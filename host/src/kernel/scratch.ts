@@ -141,7 +141,7 @@ export const KERNEL_SCRATCH_POINTER_ARGUMENTS: Readonly<Record<KernelScratchExpo
   kernel_machine_request: [2],
   kernel_link_closed: [1],
   kernel_link_frame: [2],
-  kernel_inject_datagram: [11],
+  kernel_inject_datagram: [10],
   kernel_kgpu_complete: [1],
   kernel_kgpu_drain: [1],
   kernel_kgpu_readback: [7],

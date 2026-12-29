@@ -4049,7 +4049,9 @@ pub mod abi {
     /// 209: exec starts the new program with `START` only when the old one is
     ///     gone. `REPLACE` comes first, and `STOPPED` is gone.
     /// 210: the owner can close a program's terminal (`KIND_CLOSE_TERMINAL`).
-    pub const HOST_ADAPTER_VERSION: u32 = 210;
+    /// 211: a port belongs to its socket. The host knows a datagram port by one
+    ///     number for the machine, and `kernel_inject_datagram` has no process.
+    pub const HOST_ADAPTER_VERSION: u32 = 211;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

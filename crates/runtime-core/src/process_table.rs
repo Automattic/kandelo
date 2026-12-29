@@ -26,7 +26,6 @@ use crate::ofd::FileType;
 #[cfg(test)]
 use crate::process::ThreadInfo;
 use crate::process::{ChildWaitEvent, Process, ProcessState, StdioConfig};
-use crate::socket::SocketState;
 
 const INITIAL_FORK_STATE_BUFFER_LEN: usize = 64 * 1024;
 const MAX_FORK_STATE_BUFFER_LEN: usize = 4 * 1024 * 1024;
@@ -125,8 +124,6 @@ pub struct ProcessTable {
     /// Keeping the pair prevents a stale or misrouted host dispatch from
     /// applying one process's valid TID to another process.
     current_tid_pid: u32,
-    /// Round-robin cursor for host-bridged TCP listener target selection.
-    tcp_listener_rr: PreparedMap<u16, usize>,
 }
 
 /// Native fixture recording of process-removal effects. Production streams
@@ -438,10 +435,8 @@ enum InheritedSockets {
 /// out from under the child.
 ///
 /// The function operates only on global tables and the child's own state,
-/// so it does not need access to `ProcessTable`. `parent_pid` identifies the
-/// exact source owner when copying machine-wide INET binding ownership.
+/// so it does not need access to `ProcessTable`.
 fn retain_inherited_resources(
-    parent_pid: u32,
     child: &Process,
     sockets: InheritedSockets,
 ) -> Result<(), Errno> {
@@ -451,9 +446,6 @@ fn retain_inherited_resources(
     let owned_socket_indices = socket_indices_named_by_live_ofds(&child.ofd_table, &child.sockets)?;
     let host_handle_refs = crate::ofd::PreparedHostHandleRefs::prepare(&child.ofd_table)?;
     let copy_socket_transports = sockets != InheritedSockets::SharedEndpoint;
-    for &sock_idx in &owned_socket_indices {
-        crate::socket::prepare_inet_binding_owners(parent_pid, child.pid, sock_idx)?;
-    }
 
     // Backings for eventfd/timerfd/signalfd/memfd/epoll/procfs are indexed by the
     // inherited OFD's stable negative handle. Add these fallible references
@@ -531,17 +523,13 @@ fn retain_inherited_resources(
             }
         }
     }
-    for index in owned_socket_indices {
-        crate::socket::publish_inet_binding_owners(parent_pid, child.pid, index);
-    }
-
     bump_inherited_dri_bos(child);
     Ok(())
 }
 
 #[cfg(test)]
-pub(crate) fn bump_inherited_resource_refcounts(parent_pid: u32, child: &Process) -> Result<(), Errno> {
-    retain_inherited_resources(parent_pid, child, InheritedSockets::DetachedSnapshot)
+pub(crate) fn bump_inherited_resource_refcounts(child: &Process) -> Result<(), Errno> {
+    retain_inherited_resources(child, InheritedSockets::DetachedSnapshot)
 }
 
 /// Incref every DRI bo referenced by the child's inherited card0 / renderD128
@@ -961,7 +949,6 @@ impl ProcessTable {
             gone_cpu: crate::cpu_time::CpuTime::new(0, 0),
             current_tid: 0,
             current_tid_pid: 0,
-            tcp_listener_rr: PreparedMap::new(),
         }
     }
 
@@ -1310,12 +1297,6 @@ impl ProcessTable {
         mq_table.cleanup_process(pid);
 
         // Clean up Unix socket registry entries for this process
-
-        // Clean up AF_INET bind table entries for sockets the process held.
-        crate::socket::udp_cleanup_process(pid);
-        crate::socket::udp6_cleanup_process(pid);
-        crate::socket::tcp_cleanup_process(pid);
-        crate::socket::tcp6_cleanup_process(pid);
 
         // Drop this process's PTHREAD_PROCESS_SHARED condition and barrier
         // waits. Mutexes its threads hold stay held, as POSIX's default
@@ -1983,7 +1964,7 @@ impl ProcessTable {
             self.memory_groups
                 .prepare_image(group, child_pid, generation)?;
         }
-        if let Err(error) = retain_inherited_resources(parent_pid, entry.value(), InheritedSockets::SharedEndpoint) {
+        if let Err(error) = retain_inherited_resources(entry.value(), InheritedSockets::SharedEndpoint) {
             if memory_group.is_some() {
                 self.memory_groups.rollback_removed_process(child_pid);
             }
@@ -2192,7 +2173,7 @@ impl ProcessTable {
             .exec_memory_group
             .clone();
         let entry = slot.finish(child_pid, child)?;
-        retain_inherited_resources(parent_pid, entry.value(), InheritedSockets::SharedEndpoint)?;
+        retain_inherited_resources(entry.value(), InheritedSockets::SharedEndpoint)?;
         self.processes.publish_io(entry);
 
         // Apply file actions in forward order against the child. Any failure
@@ -2569,139 +2550,14 @@ impl ProcessTable {
         })
     }
 
-    /// Pick the process/fd that should receive the next host-bridged TCP
-    /// connection for `port`.
-    ///
-    /// JS still owns the actual `net.Server`/service-worker bridge, but the
-    /// process table owns which live process currently has an inherited
-    /// listening socket. When children inherited a listener through fork,
-    /// prefer them over the original parent just as the previous host-side
-    /// policy did.
-    pub fn pick_tcp_listener_target(
-        &mut self,
-        port: u16,
-        exclude_pid: u32,
-    ) -> Result<Option<(u32, i32)>, Errno> {
-        let mut all_count = 0;
-        let mut child_count = 0;
-        for (pid, _) in self.tcp_listener_targets(port, exclude_pid) {
-            all_count += 1;
-            if self.processes.get(&pid).is_some_and(|process| process.ppid > 0) {
-                child_count += 1;
-            }
-        }
-        let count = if child_count != 0 { child_count } else { all_count };
-        if count == 0 {
-            self.tcp_listener_rr.remove(&port);
-            return Ok(None);
-        }
-        let index = self.tcp_listener_rr.get(&port).copied().unwrap_or(0) % count;
-        let target = self.tcp_listener_targets(port, exclude_pid)
-            .filter(|(pid, _)| child_count == 0 || self.processes.get(pid).is_some_and(|process| process.ppid > 0))
-            .nth(index).expect("counted listener target disappeared");
-        if let Some(cursor) = self.tcp_listener_rr.get_mut(&port) {
-            *cursor = index + 1;
-        } else {
-            self.tcp_listener_rr.try_insert_io(port, index + 1)?;
-        }
-        Ok(Some(target))
-    }
-
-    /// Put a connection from outside in the accept queue of the listening
-    /// socket at `fd`. Any process that shares the listener may accept it.
-    ///
-    /// Returns the pipe that carries what the outside sends; the next index is
-    /// the pipe that carries the answers.
-    pub fn inject_connection(
-        &mut self,
-        pid: u32,
-        fd: i32,
-        (peer_addr, peer_port): ([u8; 4], u16),
-        local_addr: [u8; 4],
-    ) -> Result<usize, Errno> {
-        let process = self.processes.get(&pid).ok_or(Errno::ESRCH)?;
-        let ofd = process.fd_table.get(fd)?.ofd_ref.0;
-        let ofd = process.ofd_table.get(ofd).ok_or(Errno::EBADF)?;
-        if ofd.file_type != FileType::Socket {
-            return Err(Errno::ENOTSOCK);
-        }
-        let listener = process.sockets.get((-(ofd.host_handle + 1)) as usize).ok_or(Errno::EBADF)?;
-        if listener.state != SocketState::Listening {
-            return Err(Errno::EINVAL);
-        }
-        // The accepted socket inherits the listener's linger, and its close can't
-        // wait for the host's queue yet. Leave the accept queue untouched.
-        if listener.linger_onoff != 0 && listener.linger_seconds != 0 {
-            return Err(Errno::EOPNOTSUPP);
-        }
-        let backlog = listener.shared_backlog_idx.ok_or(Errno::EINVAL)?;
-        let accept_wake = listener.accept_wake_idx;
-
-        // SAFETY: the kernel is entered by one caller at a time.
-        let backlogs = unsafe { crate::socket::shared_listener_backlog_table() };
-        backlogs.prepare_push(backlog)?;
-        // SAFETY: as above.
-        let pipes = unsafe { crate::pipe::global_pipe_table() };
-        let (recv_pipe_idx, send_pipe_idx) = pipes.alloc_tcp_pair(crate::pipe::DEFAULT_PIPE_CAPACITY)?;
-        let connection = crate::socket::PendingConnection {
-            local_addr,
-            peer_addr,
-            peer_addr6: [0; 16],
-            peer_is_ipv6: false,
-            peer_port,
-            peer_cred: None,
-            recv_pipe_idx,
-            send_pipe_idx,
-            host_connection_id: pipes.get(recv_pipe_idx).unwrap().tcp_connection_id(),
-        };
-        if !backlogs.publish_prepared(backlog, connection) {
-            pipes.discard_unclaimed(recv_pipe_idx);
-            pipes.discard_unclaimed(send_pipe_idx);
-            return Err(Errno::EBADF);
-        }
-        if let Some(idx) = accept_wake {
-            crate::wakeup::push_accept(idx);
-        }
-        Ok(recv_pipe_idx)
-    }
-
-    /// Where servers listen for IPv4 clients, each with one process that does. One that listens on every IPv6
-    /// address takes them, too, unless it asked not to.
-    pub fn tcp_listening(&self) -> Vec<(u32, crate::session::wire::Endpoint)> {
-        use crate::socket::SocketDomain;
-        let mut found = Vec::new();
-        for (&pid, process) in self.processes.iter().filter(|(_, process)| process.state == ProcessState::Running) {
-            for index in 0..process.sockets.len() {
-                let Some(socket) = process.sockets.get(index) else { continue };
-                if socket.state != SocketState::Listening {
-                    continue;
-                }
-                let address = match socket.domain {
-                    SocketDomain::Inet => socket.bind_addr,
-                    SocketDomain::Inet6 if crate::syscalls::takes_ipv4(&socket) => [0; 4],
-                    _ => continue,
-                };
-                let endpoint = crate::session::wire::Endpoint { address, port: socket.bind_port };
-                if !found.iter().any(|(_, known)| *known == endpoint) {
-                    found.push((pid, endpoint));
-                }
-            }
-        }
-        found
-    }
-
-    fn tcp_listener_targets(&self, port: u16, exclude_pid: u32) -> impl Iterator<Item = (u32, i32)> + '_ {
-        self.processes.iter().filter_map(move |(&pid, process)| {
-            (pid != exclude_pid && process.state == ProcessState::Running).then_some((pid, process))
-        }).flat_map(move |(pid, process)| {
-            process.fd_table.iter().filter_map(move |(fd, entry)| {
-                let ofd = process.ofd_table.get(entry.ofd_ref.0)?;
-                if ofd.file_type != FileType::Socket || ofd.host_handle >= 0 { return None; }
-                let socket_index = (-(ofd.host_handle + 1)) as usize;
-                let socket = process.sockets.get(socket_index)?;
-                (socket.state == SocketState::Listening && socket.bind_port == port).then_some((pid, fd))
-            })
-        })
+    /// One of the processes that have this socket. None does while it is on its
+    /// way from one to another.
+    pub(crate) fn process_with_socket(&self, endpoint_id: u64) -> Option<u32> {
+        let has = |process: &Process| (0..process.sockets.len())
+            .any(|index| process.sockets.get(index).is_some_and(|socket| socket.endpoint_id == endpoint_id));
+        self.processes.iter()
+            .find(|(_, process)| process.state == ProcessState::Running && has(process))
+            .map(|(&pid, _)| pid)
     }
 
     /// Select the latest status-information record for a direct child.
@@ -5988,7 +5844,7 @@ mod tests {
         );
 
         assert_eq!(
-            bump_inherited_resource_refcounts(PARENT_PID, &child),
+            bump_inherited_resource_refcounts(&child),
             Err(Errno::EBADF)
         );
         assert_eq!(crate::ofd::host_handle_ref_count(HOST_HANDLE), 0);
@@ -6326,16 +6182,13 @@ mod tests {
                 .unwrap();
             sock_idx
         };
-        let socket = table.processes[&pid].sockets.downgrade(sock_idx).unwrap();
-        crate::socket::udp_register(pid, sock_idx, socket, [127, 0, 0, 1], port, false).unwrap();
+        let socket = table.processes[&pid].sockets.endpoint(sock_idx).unwrap();
+        crate::ports::hold(crate::ports::Transport::Udp, socket, [127, 0, 0, 1], port, false).unwrap();
         sock_idx
     }
 
-    fn assert_udp_owner(port: u16, pid: u32, sock_idx: usize, present: bool) {
-        let present_in_lookup = crate::socket::udp_lookup([127, 0, 0, 1], port)
-            .iter()
-            .any(|target| target.pid == pid && target.sock_idx == sock_idx);
-        assert_eq!(present_in_lookup, present);
+    fn udp_port_is_free(port: u16) -> bool {
+        crate::ports::is_free(crate::ports::Transport::Udp, [127, 0, 0, 1], port, false)
     }
 
     #[test]
@@ -6389,82 +6242,39 @@ mod tests {
     }
 
     #[test]
-    fn fork_inherits_udp_binding_owner_before_parent_exit() {
-        const PARENT: u32 = 930_001;
-        const CHILD: u32 = 930_002;
+    fn a_forked_child_keeps_the_udp_port_after_its_parent_exits() {
         const PORT: u16 = 64_905;
 
-        crate::socket::udp_cleanup_process(PARENT);
-        crate::socket::udp_cleanup_process(CHILD);
         let mut table = ProcessTable::new();
-        table.next_task_id = PARENT;
-        assert_eq!(table.create_process().unwrap(), PARENT);
-        let sock_idx = install_bound_udp4_socket(&mut table, PARENT, PORT);
+        let parent = table.create_process().unwrap();
+        install_bound_udp4_socket(&mut table, parent, PORT);
+        let child = table.fork_process_for_caller(parent, parent).unwrap();
 
-        assert_eq!(
-            table.fork_process_for_caller(PARENT, PARENT).unwrap(),
-            CHILD
-        );
-        assert_udp_owner(PORT, PARENT, sock_idx, true);
-        assert_udp_owner(PORT, CHILD, sock_idx, true);
-
-        table.remove_process(PARENT).unwrap();
-        assert_udp_owner(PORT, PARENT, sock_idx, false);
-        assert_udp_owner(PORT, CHILD, sock_idx, true);
-        assert!(!crate::socket::udp_can_bind(
-            930_003,
-            0,
-            [127, 0, 0, 1],
-            PORT,
-            false
-        ));
-
-        table.remove_process(CHILD).unwrap();
-        assert!(crate::socket::udp_lookup([127, 0, 0, 1], PORT).is_empty());
-        assert!(crate::socket::udp_can_bind(
-            930_003,
-            0,
-            [127, 0, 0, 1],
-            PORT,
-            false
-        ));
+        table.remove_process(parent).unwrap();
+        assert!(!udp_port_is_free(PORT));
+        table.remove_process(child).unwrap();
+        assert!(udp_port_is_free(PORT));
     }
 
     #[test]
-    fn spawn_inherits_udp_binding_owner_before_parent_exit() {
+    fn a_spawned_child_keeps_the_udp_port_after_its_parent_exits() {
         use crate::process::test_host::NoopHost;
         use crate::spawn::SpawnAttrs;
 
-        const PARENT: u32 = 940_001;
         const PORT: u16 = 64_906;
 
-        crate::socket::udp_cleanup_process(PARENT);
         let mut table = ProcessTable::new();
-        table.next_task_id = PARENT;
-        assert_eq!(table.create_process().unwrap(), PARENT);
-        let sock_idx = install_bound_udp4_socket(&mut table, PARENT, PORT);
-        let mut host = NoopHost;
-
-        let child_pid = table
-            .spawn_child_for_caller(
-                PARENT,
-                PARENT,
-                &[b"/bin/child".as_slice()],
-                &[],
-                &[],
-                &SpawnAttrs::empty(),
-                &mut host,
-            )
+        let parent = table.create_process().unwrap();
+        install_bound_udp4_socket(&mut table, parent, PORT);
+        let argv = [b"/bin/child".as_slice()];
+        let child = table
+            .spawn_child_for_caller(parent, parent, &argv, &[], &[], &SpawnAttrs::empty(), &mut NoopHost)
             .unwrap();
-        assert_udp_owner(PORT, PARENT, sock_idx, true);
-        assert_udp_owner(PORT, child_pid, sock_idx, true);
 
-        table.remove_process(PARENT).unwrap();
-        assert_udp_owner(PORT, PARENT, sock_idx, false);
-        assert_udp_owner(PORT, child_pid, sock_idx, true);
-
-        table.remove_process(child_pid).unwrap();
-        assert!(crate::socket::udp_lookup([127, 0, 0, 1], PORT).is_empty());
+        table.remove_process(parent).unwrap();
+        assert!(!udp_port_is_free(PORT));
+        table.remove_process(child).unwrap();
+        assert!(udp_port_is_free(PORT));
     }
 
     #[test]
@@ -6873,7 +6683,16 @@ mod tests {
         let _device = crate::framebuffer::lock_device_for_test();
         crate::framebuffer::set_geometry(1280, 800).unwrap();
         let previous_owner = FB0_OWNER.swap(pid as i32, core::sync::atomic::Ordering::SeqCst);
-        add_listening_socket(&mut table, pid, 8080, 10);
+        // A listening socket, to be removed with the process.
+        let mut socket = crate::socket::SocketInfo::new(
+            crate::socket::SocketDomain::Inet, crate::socket::SocketType::Stream, 0,
+        );
+        socket.state = crate::socket::SocketState::Listening;
+        let socket = process.sockets.alloc(socket);
+        let description = process.ofd_table.create(
+            FileType::Socket, wasm_posix_shared::flags::O_RDWR, -((socket as i64) + 1), b"socket".to_vec(),
+        );
+        process.fd_table.alloc(crate::fd::OpenFileDescRef(description), 0).unwrap();
         let mut log = RemovalLog { events: [None; 16], length: 0 };
         {
             let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
@@ -6937,39 +6756,6 @@ mod tests {
     }
 
     #[test]
-    fn listener_cursor_refusal_preserves_selection_and_reuses_admitted_node() {
-        let mut table = ProcessTable::new();
-        let parent = table.create_process().unwrap();
-        let first = table.create_process().unwrap();
-        let second = table.create_process().unwrap();
-        table.get_mut(first).unwrap().ppid = parent;
-        table.get_mut(second).unwrap().ppid = parent;
-        add_listening_socket(&mut table, parent, 8080, 3);
-        add_listening_socket(&mut table, first, 8080, 3);
-        add_listening_socket(&mut table, second, 8080, 3);
-        {
-            let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
-            assert_eq!(table.pick_tcp_listener_target(8080, 0), Err(Errno::ENOMEM));
-            assert!(table.tcp_listener_rr.is_empty());
-        }
-        crate::prepared_map::fail_after_allocations(0);
-        assert_eq!(table.pick_tcp_listener_target(8080, 0), Err(Errno::ENOMEM));
-        assert!(table.tcp_listener_rr.is_empty());
-        assert_eq!(table.pick_tcp_listener_target(8080, 0).unwrap(), Some((first, 3)));
-        {
-            let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
-            crate::prepared_map::fail_after_allocations(0);
-            assert_eq!(table.pick_tcp_listener_target(8080, 0).unwrap(), Some((second, 3)));
-            assert_eq!(table.pick_tcp_listener_target(8080, 0).unwrap(), Some((first, 3)));
-            table.get_mut(first).unwrap().state = ProcessState::Exited;
-            table.get_mut(second).unwrap().state = ProcessState::Exited;
-            assert_eq!(table.pick_tcp_listener_target(8080, parent).unwrap(), None);
-            assert!(table.tcp_listener_rr.is_empty());
-            crate::prepared_map::fail_after_allocations(usize::MAX);
-        }
-    }
-
-    #[test]
     fn group_pid_cursor_preserves_membership_without_allocating_a_cohort() {
         let mut table = ProcessTable::new();
         let leader = table.create_process().unwrap();
@@ -6986,74 +6772,6 @@ mod tests {
         assert_eq!(table.next_pid_in_group(leader, leader), None);
     }
 
-    #[test]
-    fn tcp_listener_target_policy_prefers_fork_children() {
-        let mut table = ProcessTable::new();
-        let parent = table.create_process().unwrap();
-        let first_child = table.create_process().unwrap();
-        let second_child = table.create_process().unwrap();
-        table.processes.get_mut(&first_child).unwrap().ppid = parent;
-        table.processes.get_mut(&second_child).unwrap().ppid = parent;
-
-        add_listening_socket(&mut table, parent, 8080, 3);
-        add_listening_socket(&mut table, first_child, 8080, 3);
-        add_listening_socket(&mut table, second_child, 8080, 3);
-
-        assert_eq!(
-            table.pick_tcp_listener_target(8080, 0).unwrap(),
-            Some((first_child, 3))
-        );
-        assert_eq!(
-            table.pick_tcp_listener_target(8080, 0).unwrap(),
-            Some((second_child, 3))
-        );
-        assert_eq!(
-            table.pick_tcp_listener_target(8080, 0).unwrap(),
-            Some((first_child, 3))
-        );
-    }
-
-    #[test]
-    fn tcp_listener_target_policy_can_exclude_a_process_during_cleanup() {
-        let mut table = ProcessTable::new();
-        let parent = table.create_process().unwrap();
-        let child = table.create_process().unwrap();
-        table.processes.get_mut(&child).unwrap().ppid = parent;
-
-        add_listening_socket(&mut table, parent, 8080, 3);
-        add_listening_socket(&mut table, child, 8080, 3);
-
-        assert_eq!(
-            table.pick_tcp_listener_target(8080, parent).unwrap(),
-            Some((child, 3))
-        );
-        assert_eq!(
-            table.pick_tcp_listener_target(8080, child).unwrap(),
-            Some((parent, 3))
-        );
-        assert_eq!(table.pick_tcp_listener_target(9999, 0).unwrap(), None);
-    }
-
-    fn add_listening_socket(table: &mut ProcessTable, pid: u32, port: u16, fd: i32) {
-        use crate::fd::OpenFileDescRef;
-        use crate::socket::{SocketDomain, SocketInfo, SocketState, SocketType};
-        use wasm_posix_shared::flags::O_RDWR;
-
-        let proc = table.processes.get_mut(&pid).unwrap();
-        let mut sock = SocketInfo::new(SocketDomain::Inet, SocketType::Stream, 0);
-        sock.state = SocketState::Listening;
-        sock.bind_port = port;
-        let sock_idx = proc.sockets.alloc(sock);
-        let ofd_idx = proc.ofd_table.create(
-            FileType::Socket,
-            O_RDWR,
-            -((sock_idx as i64) + 1),
-            b"socket".to_vec(),
-        );
-        proc.fd_table
-            .alloc_at_min(OpenFileDescRef(ofd_idx), 0, fd)
-            .unwrap();
-    }
 }
 
 #[cfg(test)]

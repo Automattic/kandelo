@@ -6,7 +6,8 @@ use core::cell::{Cell, OnceCell, Ref, RefCell, RefMut, UnsafeCell};
 use crate::io_owner::IoRc;
 use wasm_posix_shared::Errno;
 
-// The numbers of connections with an end outside of the machine.
+// The numbers by which a host knows connections with an end outside of the
+// machine, and datagram sockets that it has on a guest's behalf.
 static NEXT_HOST_NET_HANDLE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
 pub fn allocate_host_net_handle() -> Result<i32, Errno> {
     NEXT_HOST_NET_HANDLE
@@ -100,78 +101,6 @@ pub struct Datagram {
     pub ancillary_fds: crate::pipe::AncillaryFds,
 }
 
-/// One process-local delivery target for an AF_INET UDP binding.
-///
-/// A logical binding can have more than one target after fork/spawn. The
-/// binding table keeps those owners together so closing one inherited copy
-/// does not release the port while another process still owns the socket.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UdpEndpoint {
-    pub pid: u32,
-    pub sock_idx: usize,
-    pub addr: [u8; 4],
-    pub port: u16,
-    pub reuse_addr: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct BindingOwner {
-    pid: u32,
-    sock_idx: usize,
-}
-
-trait HasBindingOwners {
-    fn owners(&self) -> &[BindingOwner];
-    fn owners_mut(&mut self) -> &mut crate::IoBuffer<BindingOwner>;
-}
-
-fn remove_binding_owner<T: HasBindingOwners>(bindings: &mut crate::IoBuffer<T>, pid: u32, sock_idx: usize) {
-    for binding in bindings.iter_mut() {
-        binding
-            .owners_mut()
-            .retain(|owner| owner.pid != pid || owner.sock_idx != sock_idx);
-    }
-    bindings.retain(|binding| !binding.owners().is_empty());
-}
-
-fn cleanup_binding_owner_pid<T: HasBindingOwners>(bindings: &mut crate::IoBuffer<T>, pid: u32) {
-    for binding in bindings.iter_mut() {
-        binding.owners_mut().retain(|owner| owner.pid != pid);
-    }
-    bindings.retain(|binding| !binding.owners().is_empty());
-}
-
-fn inherit_binding_owner<T: HasBindingOwners>(
-    bindings: &mut [T],
-    parent: BindingOwner,
-    child: BindingOwner,
-) {
-    for binding in bindings.iter_mut() {
-        if binding.owners().contains(&parent) && !binding.owners().contains(&child) {
-            binding.owners_mut().push(child);
-        }
-    }
-}
-
-struct UdpBinding {
-    owners: crate::IoBuffer<BindingOwner>,
-    /// The one live socket that every owner names.
-    socket: SocketTransfer,
-    addr: [u8; 4],
-    port: u16,
-    reuse_addr: bool,
-}
-
-impl HasBindingOwners for UdpBinding {
-    fn owners(&self) -> &[BindingOwner] {
-        &self.owners
-    }
-
-    fn owners_mut(&mut self) -> &mut crate::IoBuffer<BindingOwner> {
-        &mut self.owners
-    }
-}
-
 /// IPv4 multicast group state for an AF_INET datagram socket.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Ipv4MulticastMembership {
@@ -194,509 +123,6 @@ impl Ipv4MulticastMembership {
 
 #[cfg(test)]
 impl Clone for Ipv4MulticastMembership { fn clone(&self) -> Self { self.try_clone().unwrap() } }
-
-struct UdpEndpointTable(UnsafeCell<Option<crate::IoBuffer<UdpBinding>>>);
-unsafe impl Sync for UdpEndpointTable {}
-
-static UDP_ENDPOINTS: UdpEndpointTable = UdpEndpointTable(UnsafeCell::new(None));
-
-fn udp_bindings() -> &'static mut crate::IoBuffer<UdpBinding> {
-    let opt = unsafe { &mut *UDP_ENDPOINTS.0.get() };
-    opt.get_or_insert_with(crate::IoBuffer::new)
-}
-
-fn udp_addr_conflicts(a: [u8; 4], b: [u8; 4]) -> bool {
-    a == [0, 0, 0, 0] || b == [0, 0, 0, 0] || a == b
-}
-
-fn udp_addr_matches(bound: [u8; 4], dst: [u8; 4]) -> bool {
-    bound == [0, 0, 0, 0] || bound == dst
-}
-
-pub fn udp_can_bind(pid: u32, sock_idx: usize, addr: [u8; 4], port: u16, reuse_addr: bool) -> bool {
-    for binding in udp_bindings().iter() {
-        let caller_owns_binding = binding
-            .owners
-            .iter()
-            .any(|owner| owner.pid == pid && owner.sock_idx == sock_idx);
-        // Binding this same process-local socket replaces its prior table
-        // entry. Ignore that entry only when detaching this owner would
-        // remove it; inherited peers keep the logical reservation live.
-        if caller_owns_binding && binding.owners.len() == 1 {
-            continue;
-        }
-        if binding.port == port
-            && udp_addr_conflicts(binding.addr, addr)
-            && !(binding.reuse_addr && reuse_addr)
-        {
-            return false;
-        }
-    }
-    true
-}
-
-pub(crate) fn udp_register(
-    pid: u32,
-    sock_idx: usize,
-    socket: SocketTransfer,
-    addr: [u8; 4],
-    port: u16,
-    reuse_addr: bool,
-) -> Result<(), Errno> {
-    if port == 0 {
-        return Err(Errno::EINVAL);
-    }
-    if udp_bindings().iter().any(|binding| {
-        binding.addr == addr
-            && binding.port == port
-            && binding.reuse_addr == reuse_addr
-            && binding
-                .owners
-                .iter()
-                .any(|owner| owner.pid == pid && owner.sock_idx == sock_idx)
-    }) {
-        return Ok(());
-    }
-    if !udp_can_bind(pid, sock_idx, addr, port, reuse_addr) {
-        return Err(Errno::EADDRINUSE);
-    }
-    let owners = crate::IoBuffer::copy_from(&[BindingOwner { pid, sock_idx }])?;
-    udp_bindings().try_reserve(1)?;
-    remove_binding_owner(udp_bindings(), pid, sock_idx);
-    udp_bindings().push(UdpBinding {
-        owners,
-        socket,
-        addr,
-        port,
-        reuse_addr,
-    });
-    Ok(())
-}
-
-pub fn udp_unregister(pid: u32, sock_idx: usize) {
-    remove_binding_owner(udp_bindings(), pid, sock_idx);
-    crate::outside_pipes::mark_session();
-}
-
-pub fn udp_cleanup_process(pid: u32) {
-    cleanup_binding_owner_pid(udp_bindings(), pid);
-    crate::outside_pipes::mark_session();
-}
-
-/// Where IPv4 datagram sockets are bound.
-pub fn udp_bound() -> alloc::vec::Vec<crate::session::wire::Endpoint> {
-    udp_bindings()
-        .iter()
-        .map(|binding| crate::session::wire::Endpoint { address: binding.addr, port: binding.port })
-        .collect()
-}
-
-pub struct UdpEndpoints {
-    addr: [u8; 4],
-    port: u16,
-    binding_index: usize,
-    owner_index: usize,
-}
-
-impl Iterator for UdpEndpoints {
-    type Item = UdpEndpoint;
-    fn next(&mut self) -> Option<Self::Item> {
-        let bindings = udp_bindings();
-        while let Some(binding) = bindings.get(self.binding_index) {
-            if binding.port == self.port && udp_addr_matches(binding.addr, self.addr) {
-                if let Some(owner) = binding.owners.get(self.owner_index) {
-                    self.owner_index += 1;
-                    return Some(UdpEndpoint { pid: owner.pid, sock_idx: owner.sock_idx,
-                        addr: binding.addr, port: binding.port, reuse_addr: binding.reuse_addr });
-                }
-            }
-            self.binding_index += 1;
-            self.owner_index = 0;
-        }
-        None
-    }
-}
-
-pub fn udp_endpoints(dst_addr: [u8; 4], dst_port: u16) -> UdpEndpoints {
-    UdpEndpoints { addr: dst_addr, port: dst_port, binding_index: 0, owner_index: 0 }
-}
-
-/// The live sockets, in any process, bound where a datagram to this address
-/// goes. A socket that several processes share appears once.
-pub(crate) fn udp_sockets(dst_addr: [u8; 4], dst_port: u16) -> impl Iterator<Item = SocketEndpoint> {
-    (0..)
-        .map_while(|index| udp_bindings().get(index))
-        .filter(move |binding| binding.port == dst_port && udp_addr_matches(binding.addr, dst_addr))
-        .filter_map(|binding| binding.socket.retain().ok())
-}
-
-#[cfg(test)]
-pub fn udp_lookup(dst_addr: [u8; 4], dst_port: u16) -> Vec<UdpEndpoint> {
-    udp_bindings()
-        .iter()
-        .filter(|binding| binding.port == dst_port && udp_addr_matches(binding.addr, dst_addr))
-        .flat_map(|binding| {
-            binding.owners.iter().map(|owner| UdpEndpoint {
-                pid: owner.pid,
-                sock_idx: owner.sock_idx,
-                addr: binding.addr,
-                port: binding.port,
-                reuse_addr: binding.reuse_addr,
-            })
-        })
-        .collect()
-}
-
-/// One AF_INET6 UDP endpoint bound in the in-kernel loopback network.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Udp6Endpoint {
-    pub pid: u32,
-    pub sock_idx: usize,
-    pub addr: [u8; 16],
-    pub port: u16,
-    pub reuse_addr: bool,
-}
-
-struct Udp6Binding {
-    owners: crate::IoBuffer<BindingOwner>,
-    /// The one live socket that every owner names.
-    socket: SocketTransfer,
-    addr: [u8; 16],
-    port: u16,
-    reuse_addr: bool,
-}
-
-impl HasBindingOwners for Udp6Binding {
-    fn owners(&self) -> &[BindingOwner] {
-        &self.owners
-    }
-
-    fn owners_mut(&mut self) -> &mut crate::IoBuffer<BindingOwner> {
-        &mut self.owners
-    }
-}
-
-struct Udp6EndpointTable(UnsafeCell<Option<crate::IoBuffer<Udp6Binding>>>);
-unsafe impl Sync for Udp6EndpointTable {}
-
-static UDP6_ENDPOINTS: Udp6EndpointTable = Udp6EndpointTable(UnsafeCell::new(None));
-
-fn udp6_bindings() -> &'static mut crate::IoBuffer<Udp6Binding> {
-    let opt = unsafe { &mut *UDP6_ENDPOINTS.0.get() };
-    opt.get_or_insert_with(crate::IoBuffer::new)
-}
-
-fn udp6_addr_conflicts(a: [u8; 16], b: [u8; 16]) -> bool {
-    a == [0; 16] || b == [0; 16] || a == b
-}
-
-fn udp6_addr_matches(bound: [u8; 16], dst: [u8; 16]) -> bool {
-    bound == [0; 16] || bound == dst
-}
-
-pub fn udp6_can_bind(
-    pid: u32,
-    sock_idx: usize,
-    addr: [u8; 16],
-    port: u16,
-    reuse_addr: bool,
-) -> bool {
-    udp6_bindings().iter().all(|binding| {
-        let caller_owns_binding = binding
-            .owners
-            .iter()
-            .any(|owner| owner.pid == pid && owner.sock_idx == sock_idx);
-        (caller_owns_binding && binding.owners.len() == 1)
-            || binding.port != port
-            || !udp6_addr_conflicts(binding.addr, addr)
-            || (binding.reuse_addr && reuse_addr)
-    })
-}
-
-pub(crate) fn udp6_register(
-    pid: u32,
-    sock_idx: usize,
-    socket: SocketTransfer,
-    addr: [u8; 16],
-    port: u16,
-    reuse_addr: bool,
-) -> Result<(), Errno> {
-    if port == 0 {
-        return Err(Errno::EINVAL);
-    }
-    if udp6_bindings().iter().any(|binding| {
-        binding.addr == addr
-            && binding.port == port
-            && binding.reuse_addr == reuse_addr
-            && binding
-                .owners
-                .iter()
-                .any(|owner| owner.pid == pid && owner.sock_idx == sock_idx)
-    }) {
-        return Ok(());
-    }
-    if !udp6_can_bind(pid, sock_idx, addr, port, reuse_addr) {
-        return Err(Errno::EADDRINUSE);
-    }
-    let owners = crate::IoBuffer::copy_from(&[BindingOwner { pid, sock_idx }])?;
-    udp6_bindings().try_reserve(1)?;
-    remove_binding_owner(udp6_bindings(), pid, sock_idx);
-    udp6_bindings().push(Udp6Binding {
-        owners,
-        socket,
-        addr,
-        port,
-        reuse_addr,
-    });
-    Ok(())
-}
-
-pub fn udp6_unregister(pid: u32, sock_idx: usize) {
-    remove_binding_owner(udp6_bindings(), pid, sock_idx);
-}
-
-pub fn udp6_cleanup_process(pid: u32) {
-    cleanup_binding_owner_pid(udp6_bindings(), pid);
-}
-
-/// The IPv6 form of [`udp_sockets`].
-pub(crate) fn udp6_sockets(dst_addr: [u8; 16], dst_port: u16) -> impl Iterator<Item = SocketEndpoint> {
-    (0..)
-        .map_while(|index| udp6_bindings().get(index))
-        .filter(move |binding| binding.port == dst_port && udp6_addr_matches(binding.addr, dst_addr))
-        .filter_map(|binding| binding.socket.retain().ok())
-}
-
-#[cfg(test)]
-pub fn udp6_lookup(dst_addr: [u8; 16], dst_port: u16) -> Vec<Udp6Endpoint> {
-    udp6_bindings()
-        .iter()
-        .filter(|binding| binding.port == dst_port && udp6_addr_matches(binding.addr, dst_addr))
-        .flat_map(|binding| {
-            binding.owners.iter().map(|owner| Udp6Endpoint {
-                pid: owner.pid,
-                sock_idx: owner.sock_idx,
-                addr: binding.addr,
-                port: binding.port,
-                reuse_addr: binding.reuse_addr,
-            })
-        })
-        .collect()
-}
-
-/// One AF_INET TCP socket bound in the kernel-visible address table.
-#[cfg_attr(test, derive(Clone))]
-#[derive(Debug, PartialEq, Eq)]
-struct TcpBinding {
-    owners: crate::IoBuffer<BindingOwner>,
-    addr: [u8; 4],
-    port: u16,
-}
-
-impl HasBindingOwners for TcpBinding {
-    fn owners(&self) -> &[BindingOwner] {
-        &self.owners
-    }
-
-    fn owners_mut(&mut self) -> &mut crate::IoBuffer<BindingOwner> {
-        &mut self.owners
-    }
-}
-
-struct TcpBindingTable(UnsafeCell<Option<crate::IoBuffer<TcpBinding>>>);
-unsafe impl Sync for TcpBindingTable {}
-
-static TCP_BINDINGS: TcpBindingTable = TcpBindingTable(UnsafeCell::new(None));
-
-fn tcp_bindings() -> &'static mut crate::IoBuffer<TcpBinding> {
-    let opt = unsafe { &mut *TCP_BINDINGS.0.get() };
-    opt.get_or_insert_with(crate::IoBuffer::new)
-}
-
-fn tcp_addr_conflicts(a: [u8; 4], b: [u8; 4]) -> bool {
-    a == [0, 0, 0, 0] || b == [0, 0, 0, 0] || a == b
-}
-
-pub fn tcp_can_bind(pid: u32, sock_idx: usize, addr: [u8; 4], port: u16) -> bool {
-    for binding in tcp_bindings().iter() {
-        let caller_owns_binding = binding
-            .owners
-            .iter()
-            .any(|owner| owner.pid == pid && owner.sock_idx == sock_idx);
-        if caller_owns_binding && binding.owners.len() == 1 {
-            continue;
-        }
-        if binding.port == port && tcp_addr_conflicts(binding.addr, addr) {
-            return false;
-        }
-    }
-    true
-}
-
-pub fn tcp_register(pid: u32, sock_idx: usize, addr: [u8; 4], port: u16) -> Result<(), Errno> {
-    if port == 0 {
-        return Err(Errno::EINVAL);
-    }
-    if tcp_bindings().iter().any(|binding| {
-        binding.addr == addr
-            && binding.port == port
-            && binding
-                .owners
-                .iter()
-                .any(|owner| owner.pid == pid && owner.sock_idx == sock_idx)
-    }) {
-        return Ok(());
-    }
-    if !tcp_can_bind(pid, sock_idx, addr, port) {
-        return Err(Errno::EADDRINUSE);
-    }
-    let owners = crate::IoBuffer::copy_from(&[BindingOwner { pid, sock_idx }])?;
-    tcp_bindings().try_reserve(1)?;
-    remove_binding_owner(tcp_bindings(), pid, sock_idx);
-    tcp_bindings().push(TcpBinding {
-        owners,
-        addr,
-        port,
-    });
-    Ok(())
-}
-
-pub fn tcp_unregister(pid: u32, sock_idx: usize) {
-    remove_binding_owner(tcp_bindings(), pid, sock_idx);
-}
-
-pub fn tcp_cleanup_process(pid: u32) {
-    cleanup_binding_owner_pid(tcp_bindings(), pid);
-}
-
-/// One AF_INET6 TCP socket bound in the kernel-visible address table. IPv6
-/// bindings are tracked separately from IPv4; a dual-stack wildcard also
-/// reserves the IPv4 wildcard through `tcp_register`.
-#[cfg_attr(test, derive(Clone))]
-#[derive(Debug, PartialEq, Eq)]
-struct Tcp6Binding {
-    owners: crate::IoBuffer<BindingOwner>,
-    addr: [u8; 16],
-    port: u16,
-}
-
-impl HasBindingOwners for Tcp6Binding {
-    fn owners(&self) -> &[BindingOwner] {
-        &self.owners
-    }
-
-    fn owners_mut(&mut self) -> &mut crate::IoBuffer<BindingOwner> {
-        &mut self.owners
-    }
-}
-
-struct Tcp6BindingTable(UnsafeCell<Option<crate::IoBuffer<Tcp6Binding>>>);
-unsafe impl Sync for Tcp6BindingTable {}
-
-static TCP6_BINDINGS: Tcp6BindingTable = Tcp6BindingTable(UnsafeCell::new(None));
-
-fn tcp6_bindings() -> &'static mut crate::IoBuffer<Tcp6Binding> {
-    let opt = unsafe { &mut *TCP6_BINDINGS.0.get() };
-    opt.get_or_insert_with(crate::IoBuffer::new)
-}
-
-fn tcp6_addr_conflicts(a: [u8; 16], b: [u8; 16]) -> bool {
-    a == [0; 16] || b == [0; 16] || a == b
-}
-
-pub fn tcp6_can_bind(pid: u32, sock_idx: usize, addr: [u8; 16], port: u16) -> bool {
-    tcp6_bindings().iter().all(|binding| {
-        let caller_owns_binding = binding
-            .owners
-            .iter()
-            .any(|owner| owner.pid == pid && owner.sock_idx == sock_idx);
-        (caller_owns_binding && binding.owners.len() == 1)
-            || binding.port != port
-            || !tcp6_addr_conflicts(binding.addr, addr)
-    })
-}
-
-pub fn tcp6_register(pid: u32, sock_idx: usize, addr: [u8; 16], port: u16) -> Result<(), Errno> {
-    if port == 0 {
-        return Err(Errno::EINVAL);
-    }
-    if tcp6_bindings().iter().any(|binding| {
-        binding.addr == addr
-            && binding.port == port
-            && binding
-                .owners
-                .iter()
-                .any(|owner| owner.pid == pid && owner.sock_idx == sock_idx)
-    }) {
-        return Ok(());
-    }
-    if !tcp6_can_bind(pid, sock_idx, addr, port) {
-        return Err(Errno::EADDRINUSE);
-    }
-    let owners = crate::IoBuffer::copy_from(&[BindingOwner { pid, sock_idx }])?;
-    tcp6_bindings().try_reserve(1)?;
-    remove_binding_owner(tcp6_bindings(), pid, sock_idx);
-    tcp6_bindings().push(Tcp6Binding {
-        owners,
-        addr,
-        port,
-    });
-    Ok(())
-}
-
-pub fn tcp6_unregister(pid: u32, sock_idx: usize) {
-    remove_binding_owner(tcp6_bindings(), pid, sock_idx);
-}
-
-pub fn tcp6_cleanup_process(pid: u32) {
-    cleanup_binding_owner_pid(tcp6_bindings(), pid);
-}
-
-/// Add a fork/spawn child's process-local socket identity to every INET
-/// binding owned by the corresponding parent socket.
-///
-/// A dual-stack listener deliberately appears in both the IPv6 and IPv4 TCP
-/// tables; walking all four tables preserves both halves as one inherited
-/// socket. SO_REUSEADDR UDP bindings remain separate logical entries because
-/// ownership is copied only from the exact parent `(pid, sock_idx)` identity.
-pub(crate) fn prepare_inet_binding_owners(parent_pid: u32, child_pid: u32, sock_idx: usize) -> Result<(), Errno> {
-    let parent = BindingOwner { pid: parent_pid, sock_idx };
-    let child = BindingOwner { pid: child_pid, sock_idx };
-    prepare_binding_owner(udp_bindings(), parent, child)?;
-    prepare_binding_owner(udp6_bindings(), parent, child)?;
-    prepare_binding_owner(tcp_bindings(), parent, child)?;
-    prepare_binding_owner(tcp6_bindings(), parent, child)
-}
-
-fn prepare_binding_owner<T: HasBindingOwners>(bindings: &mut [T], parent: BindingOwner, child: BindingOwner) -> Result<(), Errno> {
-    for binding in bindings {
-        if binding.owners().contains(&parent) && !binding.owners().contains(&child) {
-            binding.owners_mut().try_reserve(1)?;
-        }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-pub fn inherit_inet_binding_owners(parent_pid: u32, child_pid: u32, sock_idx: usize) {
-    prepare_inet_binding_owners(parent_pid, child_pid, sock_idx).unwrap();
-    publish_inet_binding_owners(parent_pid, child_pid, sock_idx);
-}
-
-pub(crate) fn publish_inet_binding_owners(parent_pid: u32, child_pid: u32, sock_idx: usize) {
-    let parent = BindingOwner {
-        pid: parent_pid,
-        sock_idx,
-    };
-    let child = BindingOwner {
-        pid: child_pid,
-        sock_idx,
-    };
-    inherit_binding_owner(udp_bindings(), parent, child);
-    inherit_binding_owner(udp6_bindings(), parent, child);
-    inherit_binding_owner(tcp_bindings(), parent, child);
-    inherit_binding_owner(tcp6_bindings(), parent, child);
-}
 
 /// Credentials `SO_PEERCRED` reports for a socket's peer: the process ID
 /// and effective user/group IDs, captured when the connection was made
@@ -1194,6 +620,7 @@ impl Drop for UnixRegistration {
 struct SocketEndpointState {
     info: RefCell<SocketInfo>,
     unix_registration: UnixRegistration,
+    ports: crate::ports::Holder,
     rights_graph: Cell<RightsGraphNode>,
 }
 
@@ -1250,12 +677,22 @@ impl SocketEndpoint {
                 named: Cell::new(info.unix_bind_path().is_some()),
             },
             info: RefCell::new(info),
+            ports: crate::ports::Holder::default(),
             rights_graph: Cell::new(RightsGraphNode::default()),
         })?))
     }
 
     pub(crate) fn borrow(&self) -> Ref<'_, SocketInfo> {
         self.0.info.borrow()
+    }
+
+    pub(crate) fn port_holder(&self) -> &crate::ports::Holder {
+        &self.0.ports
+    }
+
+    /// Name the socket without keeping it open.
+    pub(crate) fn downgrade(&self) -> SocketTransfer {
+        SocketTransfer(self.0.downgrade())
     }
 
     pub(crate) fn borrow_mut(&self) -> RefMut<'_, SocketInfo> {
@@ -1271,8 +708,8 @@ impl SocketEndpoint {
             }
             return;
         };
-        let SocketEndpointState { info, unix_registration, .. } = state;
-        drop(unix_registration);
+        let SocketEndpointState { info, unix_registration, ports, .. } = state;
+        drop((unix_registration, ports));
         let socket = info.into_inner();
         crate::net_stream::forget(socket.host_connection_id);
         let no_linger = socket.linger_onoff != 0 && socket.linger_seconds == 0;
@@ -1561,10 +998,9 @@ impl SocketTable {
         Ok(SocketTransfer(endpoint.0.downgrade()))
     }
 
-    /// Name the socket at `idx` without keeping it open.
-    pub(crate) fn downgrade(&self, idx: usize) -> Result<SocketTransfer, Errno> {
-        let endpoint = self.entries.get(idx).and_then(Option::as_ref).ok_or(Errno::EBADF)?;
-        Ok(SocketTransfer(endpoint.0.downgrade()))
+    /// The live socket at `idx`.
+    pub(crate) fn endpoint(&self, idx: usize) -> Result<&SocketEndpoint, Errno> {
+        self.entries.get(idx).and_then(Option::as_ref).ok_or(Errno::EBADF)
     }
 
     /// Get a reference to socket info at `idx`.
@@ -2059,40 +1495,6 @@ mod tests {
         assert_eq!(table.len(), 3);
     }
 
-    /// The binding tables name a live socket; these tests need only one.
-    fn one_udp_socket() -> SocketTable {
-        let mut sockets = SocketTable::new();
-        sockets.alloc(SocketInfo::new(SocketDomain::Inet, SocketType::Dgram, 0));
-        sockets
-    }
-
-    #[test]
-    fn binding_refusal_preserves_old_endpoint_and_unpublished_child() {
-        const PARENT: u32 = 920_010;
-        const CHILD: u32 = 920_011;
-        let sockets = one_udp_socket();
-        udp_register(PARENT, 1, sockets.downgrade(0).unwrap(), [127, 0, 0, 1], 59001, false).unwrap();
-        {
-            let held = crate::io_buffer::IO_MEMORY.usage().0;
-            let _limit = crate::io_buffer::test_budget(held);
-            assert_eq!(udp_register(PARENT, 1, sockets.downgrade(0).unwrap(), [127, 0, 0, 1], 59002, false), Err(Errno::ENOMEM));
-            assert_eq!(prepare_inet_binding_owners(PARENT, CHILD, 1), Err(Errno::ENOMEM));
-            let mut endpoints = udp_endpoints([127, 0, 0, 1], 59001);
-            assert_eq!(endpoints.next().map(|endpoint| (endpoint.pid, endpoint.sock_idx)), Some((PARENT, 1)));
-            assert_eq!(endpoints.next(), None);
-            assert_eq!(udp_endpoints([127, 0, 0, 1], 59002).next(), None);
-            assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, held);
-        }
-        prepare_inet_binding_owners(PARENT, CHILD, 1).unwrap();
-        {
-            let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
-            publish_inet_binding_owners(PARENT, CHILD, 1);
-            assert_eq!(udp_endpoints([127, 0, 0, 1], 59001).count(), 2);
-        }
-        udp_cleanup_process(PARENT);
-        udp_cleanup_process(CHILD);
-    }
-
     #[test]
     fn test_create_socket_info() {
         let sock = SocketInfo::new(SocketDomain::Unix, SocketType::Stream, 0);
@@ -2234,139 +1636,5 @@ mod tests {
         assert_eq!(sock.state, SocketState::Unbound);
         sock.state = SocketState::Connected;
         assert_eq!(sock.state, SocketState::Connected);
-    }
-
-    #[test]
-    fn inherited_inet_bindings_keep_every_owner_until_final_close() {
-        const PARENT: u32 = 910_001;
-        const CHILD: u32 = 910_002;
-        const CONTENDER: u32 = 910_003;
-        const UDP4_IDX: usize = 41;
-        const UDP6_IDX: usize = 42;
-        const DUAL_STACK_TCP_IDX: usize = 43;
-        const UDP4_PORT: u16 = 64_901;
-        const UDP6_PORT: u16 = 64_902;
-        const TCP_PORT: u16 = 64_903;
-        const LOOPBACK6: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
-
-        for pid in [PARENT, CHILD, CONTENDER] {
-            udp_cleanup_process(pid);
-            udp6_cleanup_process(pid);
-            tcp_cleanup_process(pid);
-            tcp6_cleanup_process(pid);
-        }
-
-        let sockets = one_udp_socket();
-        udp_register(PARENT, UDP4_IDX, sockets.downgrade(0).unwrap(), [127, 0, 0, 1], UDP4_PORT, false).unwrap();
-        udp6_register(PARENT, UDP6_IDX, sockets.downgrade(0).unwrap(), LOOPBACK6, UDP6_PORT, false).unwrap();
-        // A dual-stack wildcard listener reserves the same socket identity in
-        // both protocol-family tables.
-        tcp6_register(PARENT, DUAL_STACK_TCP_IDX, [0; 16], TCP_PORT).unwrap();
-        tcp_register(PARENT, DUAL_STACK_TCP_IDX, [0, 0, 0, 0], TCP_PORT).unwrap();
-
-        inherit_inet_binding_owners(PARENT, CHILD, UDP4_IDX);
-        inherit_inet_binding_owners(PARENT, CHILD, UDP6_IDX);
-        inherit_inet_binding_owners(PARENT, CHILD, DUAL_STACK_TCP_IDX);
-
-        let udp4_targets = udp_lookup([127, 0, 0, 1], UDP4_PORT);
-        assert!(
-            udp4_targets
-                .iter()
-                .any(|target| target.pid == PARENT && target.sock_idx == UDP4_IDX)
-        );
-        assert!(
-            udp4_targets
-                .iter()
-                .any(|target| target.pid == CHILD && target.sock_idx == UDP4_IDX)
-        );
-        let udp6_targets = udp6_lookup(LOOPBACK6, UDP6_PORT);
-        assert!(
-            udp6_targets
-                .iter()
-                .any(|target| target.pid == PARENT && target.sock_idx == UDP6_IDX)
-        );
-        assert!(
-            udp6_targets
-                .iter()
-                .any(|target| target.pid == CHILD && target.sock_idx == UDP6_IDX)
-        );
-
-        // Parent close removes only the parent's process-local identity.
-        udp_unregister(PARENT, UDP4_IDX);
-        udp6_unregister(PARENT, UDP6_IDX);
-        tcp_unregister(PARENT, DUAL_STACK_TCP_IDX);
-        tcp6_unregister(PARENT, DUAL_STACK_TCP_IDX);
-
-        let udp4_targets = udp_lookup([127, 0, 0, 1], UDP4_PORT);
-        assert_eq!(udp4_targets.len(), 1);
-        assert_eq!(
-            (udp4_targets[0].pid, udp4_targets[0].sock_idx),
-            (CHILD, UDP4_IDX)
-        );
-        let udp6_targets = udp6_lookup(LOOPBACK6, UDP6_PORT);
-        assert_eq!(udp6_targets.len(), 1);
-        assert_eq!(
-            (udp6_targets[0].pid, udp6_targets[0].sock_idx),
-            (CHILD, UDP6_IDX)
-        );
-        assert!(!udp_can_bind(
-            CONTENDER,
-            1,
-            [127, 0, 0, 1],
-            UDP4_PORT,
-            false
-        ));
-        assert!(!udp6_can_bind(CONTENDER, 2, LOOPBACK6, UDP6_PORT, false));
-        assert!(!tcp_can_bind(CONTENDER, 3, [0, 0, 0, 0], TCP_PORT));
-        assert!(!tcp6_can_bind(CONTENDER, 3, [0; 16], TCP_PORT));
-
-        // Final close drops each logical reservation.
-        udp_unregister(CHILD, UDP4_IDX);
-        udp6_unregister(CHILD, UDP6_IDX);
-        tcp_unregister(CHILD, DUAL_STACK_TCP_IDX);
-        tcp6_unregister(CHILD, DUAL_STACK_TCP_IDX);
-        assert!(udp_lookup([127, 0, 0, 1], UDP4_PORT).is_empty());
-        assert!(udp6_lookup(LOOPBACK6, UDP6_PORT).is_empty());
-        assert!(udp_can_bind(CONTENDER, 1, [127, 0, 0, 1], UDP4_PORT, false));
-        assert!(udp6_can_bind(CONTENDER, 2, LOOPBACK6, UDP6_PORT, false));
-        assert!(tcp_can_bind(CONTENDER, 3, [0, 0, 0, 0], TCP_PORT));
-        assert!(tcp6_can_bind(CONTENDER, 3, [0; 16], TCP_PORT));
-    }
-
-    #[test]
-    fn inherited_udp_owner_does_not_merge_reuseaddr_bindings() {
-        const PARENT: u32 = 920_001;
-        const CHILD: u32 = 920_002;
-        const FIRST_IDX: usize = 51;
-        const SECOND_IDX: usize = 52;
-        const PORT: u16 = 64_904;
-
-        udp_cleanup_process(PARENT);
-        udp_cleanup_process(CHILD);
-        let sockets = one_udp_socket();
-        udp_register(PARENT, FIRST_IDX, sockets.downgrade(0).unwrap(), [0, 0, 0, 0], PORT, true).unwrap();
-        udp_register(PARENT, SECOND_IDX, sockets.downgrade(0).unwrap(), [0, 0, 0, 0], PORT, true).unwrap();
-
-        inherit_inet_binding_owners(PARENT, CHILD, FIRST_IDX);
-        let targets = udp_lookup([127, 0, 0, 1], PORT);
-        assert_eq!(targets.len(), 3);
-        assert!(
-            targets
-                .iter()
-                .any(|target| target.pid == CHILD && target.sock_idx == FIRST_IDX)
-        );
-        assert!(
-            !targets
-                .iter()
-                .any(|target| target.pid == CHILD && target.sock_idx == SECOND_IDX)
-        );
-
-        udp_unregister(PARENT, FIRST_IDX);
-        udp_unregister(CHILD, FIRST_IDX);
-        let targets = udp_lookup([127, 0, 0, 1], PORT);
-        assert_eq!(targets.len(), 1);
-        assert_eq!((targets[0].pid, targets[0].sock_idx), (PARENT, SECOND_IDX));
-
-        udp_unregister(PARENT, SECOND_IDX);
     }
 }

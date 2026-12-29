@@ -152,7 +152,7 @@ function signatures(
     },
     kernel_inject_datagram: {
       parameters: [
-        i32, i32, i32, i32, i32, i32,
+        i32, i32, i32, i32, i32,
         i32, i32, i32, i32, i32,
         pointer, i32,
       ],

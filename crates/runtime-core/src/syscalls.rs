@@ -38,6 +38,7 @@ use crate::lock::{
 };
 use crate::ofd::FileType;
 use crate::pipe::{AncillaryFds, IntoAncillaryFds, PipeBuffer, DEFAULT_PIPE_CAPACITY};
+use crate::ports::{hold, is_free, Transport};
 use crate::process::{HostIO, Process};
 use crate::signal::SignalHandler;
 use wasm_posix_shared::mmap::MAP_ANONYMOUS;
@@ -4845,29 +4846,6 @@ fn release_ofd_reference_with_preclosed(
             }
             FileType::Socket => {
                 let sock_idx = (-(host_handle + 1)) as usize;
-                if let Some(sock) = proc.sockets.get(sock_idx) {
-                    if sock.domain == crate::socket::SocketDomain::Inet
-                        && sock.sock_type == crate::socket::SocketType::Dgram
-                    {
-                        crate::socket::udp_unregister(proc.pid, sock_idx);
-                        let _ = host.host_udp_unbind(sock_idx as i32);
-                    }
-                    if sock.domain == crate::socket::SocketDomain::Inet6
-                        && sock.sock_type == crate::socket::SocketType::Dgram
-                    {
-                        crate::socket::udp6_unregister(proc.pid, sock_idx);
-                    }
-                    if matches!(
-                        sock.domain,
-                        crate::socket::SocketDomain::Inet | crate::socket::SocketDomain::Inet6
-                    ) && sock.sock_type == crate::socket::SocketType::Stream
-                    {
-                        crate::socket::tcp_unregister(proc.pid, sock_idx);
-                        if sock.domain == crate::socket::SocketDomain::Inet6 {
-                            crate::socket::tcp6_unregister(proc.pid, sock_idx);
-                        }
-                    }
-                }
                 proc.sockets.retire(sock_idx);
             }
             FileType::EventFd => {
@@ -14189,7 +14167,7 @@ fn bump_ephemeral_port(proc: &mut Process) {
 
 fn allocate_ephemeral_bind_port(
     proc: &mut Process,
-    can_bind: impl Fn(u32, u16) -> bool,
+    is_free: impl Fn(u16) -> bool,
 ) -> Result<u16, Errno> {
     if proc.next_ephemeral_port < 49152 {
         proc.next_ephemeral_port = 49152;
@@ -14198,7 +14176,7 @@ fn allocate_ephemeral_bind_port(
     loop {
         let port = proc.next_ephemeral_port;
         bump_ephemeral_port(proc);
-        if can_bind(proc.pid, port) {
+        if is_free(port) {
             return Ok(port);
         }
         if proc.next_ephemeral_port == start {
@@ -14225,18 +14203,15 @@ fn udp_bind_socket(
         udp_reuse_addr(&sock)
     };
     let assigned_port = if port == 0 {
-        allocate_ephemeral_bind_port(proc, |pid, candidate| {
-            crate::socket::udp_can_bind(pid, sock_idx, addr, candidate, reuse_addr)
-        })?
+        allocate_ephemeral_bind_port(proc, |candidate| is_free(Transport::Udp, addr, candidate, reuse_addr))?
     } else {
         port
     };
-    crate::socket::udp_register(
-        proc.pid, sock_idx, proc.sockets.downgrade(sock_idx)?, addr, assigned_port, reuse_addr,
-    )?;
+    let endpoint = proc.sockets.endpoint(sock_idx)?;
+    hold(Transport::Udp, endpoint, addr, assigned_port, reuse_addr)?;
     if !is_loopback_addr(addr) {
-        if let Err(e) = host.host_udp_bind(sock_idx as i32, &addr, assigned_port) {
-            crate::socket::udp_unregister(proc.pid, sock_idx);
+        if let Err(e) = crate::ports::host_udp(host, endpoint, addr, assigned_port) {
+            crate::ports::give_up(endpoint);
             return Err(e);
         }
     }
@@ -14600,7 +14575,7 @@ fn deliver_local_udp(
     multicast_interface: Option<[u8; 4]>,
 ) -> bool {
     let mut delivered = false;
-    for endpoint in crate::socket::udp_sockets(dst_addr, dst_port) {
+    for endpoint in crate::ports::sockets(Transport::Udp, dst_addr, dst_port) {
         let mut target = endpoint.borrow_mut();
         let accepts = match multicast_interface {
             Some(interface) => {
@@ -14863,15 +14838,11 @@ fn udp6_bind_socket(
         .unwrap_or(0)
         != 0;
     let assigned_port = if port == 0 {
-        allocate_ephemeral_bind_port(proc, |pid, candidate| {
-            crate::socket::udp6_can_bind(pid, sock_idx, addr, candidate, reuse_addr)
-        })?
+        allocate_ephemeral_bind_port(proc, |candidate| is_free(Transport::Udp, addr, candidate, reuse_addr))?
     } else {
         port
     };
-    crate::socket::udp6_register(
-        proc.pid, sock_idx, proc.sockets.downgrade(sock_idx)?, addr, assigned_port, reuse_addr,
-    )?;
+    hold(Transport::Udp, proc.sockets.endpoint(sock_idx)?, addr, assigned_port, reuse_addr)?;
 
     let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
     sock.bind_addr6 = addr;
@@ -15021,7 +14992,7 @@ fn udp6_send_datagram(
     });
     // As for IPv4 (`deliver_local_udp`), the receiver may be any process's.
     let mut delivered = false;
-    for endpoint in crate::socket::udp6_sockets(dst_addr, dst_port) {
+    for endpoint in crate::ports::sockets(Transport::Udp, dst_addr, dst_port) {
         let mut target = endpoint.borrow_mut();
         if !udp6_socket_accepts_datagram(&target, src_addr, src_port) {
             continue;
@@ -15054,16 +15025,16 @@ fn udp6_send_datagram(
     Ok(buf.len())
 }
 
-/// Queue a datagram from a machine of the session at this one's sockets.
-/// Returns whether one of them takes it.
-pub(crate) fn deliver_session_udp(
+/// Queue a datagram from outside of the machine at its sockets. Returns
+/// whether one of them takes it.
+pub(crate) fn deliver_outside_udp(
     datagram: &crate::session::wire::Datagram,
     cast: crate::session::Cast,
 ) -> bool {
     use crate::session::Cast;
     let (from, to) = (datagram.from, datagram.to);
     let mut delivered = false;
-    for endpoint in crate::socket::udp_sockets(to.address, to.port) {
+    for endpoint in crate::ports::sockets(Transport::Udp, to.address, to.port) {
         let mut target = endpoint.borrow_mut();
         let accepts = match cast {
             Cast::One => udp_socket_accepts_datagram(&target, from.address, from.port),
@@ -15101,72 +15072,15 @@ pub(crate) fn deliver_session_udp(
     delivered
 }
 
-pub fn inject_udp_datagram_into(
-    proc: &mut Process,
-    dst_addr: [u8; 4],
-    dst_port: u16,
-    src_addr: [u8; 4],
-    src_port: u16,
-    data: &[u8],
+/// Queue a datagram that the host received. Nobody need take one to a group.
+pub fn inject_udp_datagram(
+    datagram: &crate::session::wire::Datagram,
     ingress_interface: [u8; 4],
-) -> i32 {
-    use crate::socket::Datagram;
-    let multicast = is_ipv4_multicast_addr(dst_addr);
-    let mut delivered = false;
-
-    let endpoints = crate::socket::udp_endpoints(dst_addr, dst_port);
-    for endpoint in endpoints {
-        if endpoint.pid != proc.pid {
-            continue;
-        }
-        let accepts = proc
-            .sockets
-            .get(endpoint.sock_idx)
-            .as_ref()
-            .map(|sock| {
-                if multicast {
-                    udp_socket_accepts_multicast_datagram(
-                        sock,
-                        dst_addr,
-                        src_addr,
-                        src_port,
-                        ingress_interface,
-                    )
-                } else {
-                    udp_socket_accepts_datagram(sock, src_addr, src_port)
-                }
-            })
-            .unwrap_or(false);
-        if !accepts {
-            continue;
-        }
-        if let Some(mut target) = proc.sockets.get_mut(endpoint.sock_idx) {
-            udp_queue_datagram(&mut target, || Ok(Datagram {
-                data: crate::IoBuffer::copy_from(data)?,
-                src_addr,
-                src_addr6: [0; 16],
-                dst_addr,
-                dst_addr6: [0; 16],
-                src_port,
-                src_endpoint_id: 0,
-                src_unix_name: None,
-                ipv6_tclass: 0,
-                src_pid: 0,
-                src_uid: 0,
-                src_gid: 0,
-                ancillary_fds: crate::pipe::AncillaryFds::new(),
-            }));
-            delivered = true;
-            if !multicast {
-                return 0;
-            }
-        }
-    }
-    if delivered || multicast {
-        0
-    } else {
-        -(Errno::ECONNREFUSED as i32)
-    }
+) -> Result<(), Errno> {
+    use crate::session::Cast;
+    let multicast = is_ipv4_multicast_addr(datagram.to.address);
+    let cast = if multicast { Cast::Multicast(ingress_interface) } else { Cast::One };
+    if deliver_outside_udp(datagram, cast) || multicast { Ok(()) } else { Err(Errno::ECONNREFUSED) }
 }
 
 #[cfg(test)]
@@ -16277,13 +16191,11 @@ pub fn sys_bind(
             }
 
             let assigned_port = if port == 0 {
-                allocate_ephemeral_bind_port(proc, |pid, candidate| {
-                    crate::socket::tcp_can_bind(pid, sock_idx, ip, candidate)
-                })?
+                allocate_ephemeral_bind_port(proc, |candidate| is_free(Transport::Tcp, ip, candidate, false))?
             } else {
                 port
             };
-            crate::socket::tcp_register(proc.pid, sock_idx, ip, assigned_port)?;
+            hold(Transport::Tcp, proc.sockets.endpoint(sock_idx)?, ip, assigned_port, false)?;
             let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
             sock.bind_addr = ip;
             sock.bind_port = assigned_port;
@@ -16306,10 +16218,9 @@ pub fn sys_bind(
             let dual_stack = is_unspecified_addr6(ip) && !ipv6_v6only(&sock);
             drop(sock);
             let assigned_port = if port == 0 {
-                allocate_ephemeral_bind_port(proc, |pid, candidate| {
-                    crate::socket::tcp6_can_bind(pid, sock_idx, ip, candidate)
-                        && (!dual_stack
-                            || crate::socket::tcp_can_bind(pid, sock_idx, [0, 0, 0, 0], candidate))
+                allocate_ephemeral_bind_port(proc, |candidate| {
+                    is_free(Transport::Tcp, ip, candidate, false)
+                        && (!dual_stack || is_free(Transport::Tcp, [0; 4], candidate, false))
                 })?
             } else {
                 port
@@ -16320,12 +16231,11 @@ pub fn sys_bind(
             // also occupies the IPv4 port space and must conflict with an
             // AF_INET bind to the same port. Specific ::1 binds stay IPv6-only
             // and can coexist with 127.0.0.1.
-            crate::socket::tcp6_register(proc.pid, sock_idx, ip, assigned_port)?;
+            let endpoint = proc.sockets.endpoint(sock_idx)?;
+            hold(Transport::Tcp, endpoint, ip, assigned_port, false)?;
             if dual_stack {
-                if let Err(err) =
-                    crate::socket::tcp_register(proc.pid, sock_idx, [0, 0, 0, 0], assigned_port)
-                {
-                    crate::socket::tcp6_unregister(proc.pid, sock_idx);
+                if let Err(err) = hold(Transport::Tcp, endpoint, [0; 4], assigned_port, false) {
+                    crate::ports::give_up(endpoint);
                     return Err(err);
                 }
             }
@@ -16727,16 +16637,6 @@ pub fn sys_accept(proc: &mut Process, _host: &mut dyn HostIO, fd: i32) -> Result
 
 /// Give the listener's shared queue the server-side pipe ends. The caller
 /// publishes the corresponding client-side state and readiness after success.
-fn enqueue_local_stream_connection(
-    proc: &Process,
-    listener_idx: usize,
-    client_space: crate::pipe::StreamSpace,
-    connection: impl FnOnce(usize, usize) -> crate::socket::PendingConnection,
-) -> Result<(usize, usize, Option<u32>), Errno> {
-    let listener = proc.sockets.get(listener_idx).ok_or(Errno::ECONNREFUSED)?;
-    enqueue_stream_connection(&listener, client_space, connection)
-}
-
 /// `client_space` is the connecting socket's buffer space. The listener's
 /// buffer space sizes the server's end of each direction, since the
 /// accepted socket inherits it (`sys_accept`).
@@ -16958,22 +16858,7 @@ fn sys_connect_impl(
                 // to model standard bind/listen/getsockname behavior and makes
                 // unsupported remote IPv6 fail deterministically instead of
                 // being mis-parsed as IPv4.
-                let mut listener_idx = None;
-                let sock_count = proc.sockets.len();
-                for i in 0..sock_count {
-                    if let Some(s) = proc.sockets.get(i) {
-                        if s.domain == SocketDomain::Inet6
-                            && s.state == SocketState::Listening
-                            && s.bind_port == port
-                            && s.sock_type == SocketType::Stream
-                            && (is_unspecified_addr6(s.bind_addr6) || s.bind_addr6 == ip6)
-                        {
-                            listener_idx = Some(i);
-                            break;
-                        }
-                    }
-                }
-                let listener_idx = listener_idx.ok_or(Errno::ECONNREFUSED)?;
+                let listener = crate::ports::listener(ip6, port).ok_or(Errno::ECONNREFUSED)?;
                 let (client_addr6, bound_port, client_space) = {
                     let client = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
                     let addr = if is_unspecified_addr6(client.bind_addr6) { ip6 } else { client.bind_addr6 };
@@ -16981,7 +16866,7 @@ fn sys_connect_impl(
                 };
                 let client_port = if bound_port == 0 { proc.next_ephemeral_port } else { bound_port };
                 let (pipe_a_idx, pipe_b_idx, accept_wake_idx) =
-                    enqueue_local_stream_connection(proc, listener_idx, client_space, |recv_pipe_idx, send_pipe_idx| {
+                    enqueue_stream_connection(&listener.borrow(), client_space, |recv_pipe_idx, send_pipe_idx| {
                         crate::socket::PendingConnection {
                             local_addr: [0; 4],
                             peer_addr: [0; 4],
@@ -17057,28 +16942,7 @@ fn sys_connect_impl(
                     return Ok(());
                 }
 
-                // TCP STREAM connect: find listening socket on target port
-                let mut listener_idx = None;
-                let sock_count = proc.sockets.len();
-                for i in 0..sock_count {
-                    if let Some(s) = proc.sockets.get(i) {
-                        if s.state == SocketState::Listening
-                            && s.bind_port == port
-                            && s.sock_type == SocketType::Stream
-                            && match s.domain {
-                                SocketDomain::Inet => s.bind_addr == [0; 4] || s.bind_addr == ip,
-                                SocketDomain::Inet6 => {
-                                    is_unspecified_addr6(s.bind_addr6) && !ipv6_v6only(&s)
-                                }
-                                SocketDomain::Unix | SocketDomain::Netlink => false,
-                            }
-                        {
-                            listener_idx = Some(i);
-                            break;
-                        }
-                    }
-                }
-                let listener_idx = listener_idx.ok_or(Errno::ECONNREFUSED)?;
+                let listener = crate::ports::listener(ip, port).ok_or(Errno::ECONNREFUSED)?;
                 let (client_addr, bound_port, client_space) = {
                     let client = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
                     let addr = if client.bind_addr == [0; 4] { ip } else { client.bind_addr };
@@ -17086,9 +16950,9 @@ fn sys_connect_impl(
                 };
                 let client_port = if bound_port == 0 { proc.next_ephemeral_port } else { bound_port };
                 let (pipe_a_idx, pipe_b_idx, accept_wake_idx) =
-                    enqueue_local_stream_connection(proc, listener_idx, client_space, |recv_pipe_idx, send_pipe_idx| {
+                    enqueue_stream_connection(&listener.borrow(), client_space, |recv_pipe_idx, send_pipe_idx| {
                         crate::socket::PendingConnection {
-                            local_addr: [0; 4],
+                            local_addr: ip,
                             peer_addr: client_addr,
                             peer_addr6: [0; 16],
                             peer_is_ipv6: false,
@@ -36112,7 +35976,7 @@ pub(crate) mod tests {
         let written = crate::fork::serialize_fork_state(&parent, &mut fork_state).unwrap();
         let mut child = Process::new_empty_for_test(87);
         crate::fork::deserialize_allocated_fork_state(&fork_state[..written], &mut child).unwrap();
-        crate::process_table::bump_inherited_resource_refcounts(parent.pid, &child).unwrap();
+        crate::process_table::bump_inherited_resource_refcounts(&child).unwrap();
 
         // Closing any descriptor of a file drops the locks its process has on
         // it, and the child has none.
@@ -36174,7 +36038,7 @@ pub(crate) mod tests {
         let written = crate::fork::serialize_fork_state(&parent, &mut fork_state).unwrap();
         let mut child = Process::new_empty_for_test(87);
         crate::fork::deserialize_allocated_fork_state(&fork_state[..written], &mut child).unwrap();
-        crate::process_table::bump_inherited_resource_refcounts(parent.pid, &child).unwrap();
+        crate::process_table::bump_inherited_resource_refcounts(&child).unwrap();
 
         sys_close_with_locks(&mut parent, &mut locks, &mut host, first).unwrap();
         assert_eq!(locks.len(), 1);
@@ -48436,19 +48300,9 @@ impl HostIO for NetMock {
     fn test_udp_loopback_cross_process() {
         use wasm_posix_shared::socket::*;
 
-        struct UdpProcessCleanup([u32; 2]);
-        impl Drop for UdpProcessCleanup {
-            fn drop(&mut self) {
-                for pid in self.0 {
-                    crate::socket::udp_cleanup_process(pid);
-                }
-            }
-        }
-
         let mut table = crate::process_table::ProcessTable::new();
         let sender_pid = table.create_process().unwrap();
         let receiver_pid = table.create_process().unwrap();
-        let _cleanup = UdpProcessCleanup([sender_pid, receiver_pid]);
         let mut host = MockHostIO::new();
 
         let (recv_fd, destination) = {
@@ -48549,18 +48403,8 @@ impl HostIO for NetMock {
     fn test_udp6_loopback_cross_process() {
         use wasm_posix_shared::socket::*;
 
-        struct Udp6ProcessCleanup([u32; 2]);
-        impl Drop for Udp6ProcessCleanup {
-            fn drop(&mut self) {
-                for pid in self.0 {
-                    crate::socket::udp6_cleanup_process(pid);
-                }
-            }
-        }
-
         let mut table = crate::process_table::ProcessTable::new();
         let [client_pid, server_pid] = [(); 2].map(|()| table.create_process().unwrap());
-        let _cleanup = Udp6ProcessCleanup([client_pid, server_pid]);
         let mut host = MockHostIO::new();
         let mut loopback = [0u8; 28];
         loopback[0] = AF_INET6 as u8;
@@ -50224,9 +50068,6 @@ impl HostIO for NetMock {
             let proc = table.get_mut(*pid).unwrap();
             let idx = test_socket_idx(proc, *receiver);
             assert!(proc.sockets.get(idx).unwrap().dgram_queue.iter().all(|queued| queued.data != b"no-loop"));
-        }
-        for pid in pids {
-            crate::socket::udp_cleanup_process(pid);
         }
     }
 
@@ -52364,7 +52205,7 @@ impl HostIO for NetMock {
         let written = crate::fork::serialize_fork_state(parent, &mut buf).unwrap();
         let mut child = Process::new_empty_for_test(child_pid);
         crate::fork::deserialize_allocated_fork_state(&buf[..written], &mut child).unwrap();
-        crate::process_table::bump_inherited_resource_refcounts(parent.pid, &child).unwrap();
+        crate::process_table::bump_inherited_resource_refcounts(&child).unwrap();
         child
     }
 

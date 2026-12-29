@@ -349,8 +349,8 @@ describe("kernel scratch transfer capacity regressions", () => {
     );
     tcpTail.fill(0xa5);
     const inject = vi.fn((...args: number[]) => {
-      const pointer = args[11];
-      const length = args[12];
+      const pointer = args[10];
+      const length = args[11];
       expect(pointer).toBe(tcpScratchOffset);
       expect(length).toBe(tcpCapacity);
       expect(harness.kernelBytes[pointer]).toBe(0x55);
@@ -379,13 +379,11 @@ describe("kernel scratch transfer capacity regressions", () => {
 
     expect(
       (harness.worker as any).injectUdpDatagram(
-        41,
         datagram(new Uint8Array(tcpCapacity).fill(0x55)),
       ),
     ).toBe(0);
     expect(
       (harness.worker as any).injectUdpDatagram(
-        41,
         datagram(new Uint8Array(tcpCapacity + 1).fill(0x66)),
       ),
     ).toBe(90);

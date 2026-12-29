@@ -571,7 +571,7 @@ fn inheritance_rollback_does_not_release_the_parents_pair_or_leave_a_child_refer
         .ofd_table
         .create(FileType::EventFd, O_RDONLY, -999_999, b"".to_vec());
     assert_eq!(
-        crate::process_table::bump_inherited_resource_refcounts(parent.pid, &child),
+        crate::process_table::bump_inherited_resource_refcounts(&child),
         Err(Errno::EBADF)
     );
     assert!(is_live(handle));

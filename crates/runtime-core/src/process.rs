@@ -3015,6 +3015,9 @@ pub mod test_host {
         pub entropy_seeded: Option<crate::image_build_determinism::Determinism>,
         /// The machine's interface, whose address its programs may bind.
         pub network_interface: Option<crate::netif::InterfaceConfig>,
+        /// The host numbers of datagram ports, as the kernel bound (`true`) and
+        /// unbound (`false`) them.
+        pub udp_ports: alloc::vec::Vec<(i32, bool)>,
     }
 
     impl GuestMemoryHost {
@@ -3032,6 +3035,7 @@ pub mod test_host {
                 entropy_fill_calls: false,
                 entropy_seeded: None,
                 network_interface: None,
+                udp_ports: alloc::vec::Vec::new(),
             }
         }
 
@@ -3061,6 +3065,14 @@ pub mod test_host {
     impl HostIO for GuestMemoryHost {
         fn host_network_interface(&mut self) -> Option<crate::netif::InterfaceConfig> {
             self.network_interface
+        }
+        fn host_udp_bind(&mut self, handle: i32, _addr: &[u8; 4], _port: u16) -> Result<(), Errno> {
+            self.udp_ports.push((handle, true));
+            Ok(())
+        }
+        fn host_udp_unbind(&mut self, handle: i32) -> Result<(), Errno> {
+            self.udp_ports.push((handle, false));
+            Ok(())
         }
         fn proc_grow_memory(&mut self, _pid: i32, end: u64) -> Result<u64, Errno> {
             let before = self.base + self.memory.len() as u64;

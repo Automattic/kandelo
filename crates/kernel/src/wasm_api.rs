@@ -1119,7 +1119,7 @@ impl HostIO for WasmHostIO {
     }
 
     fn host_net_port(&mut self, port: u16, news: Option<crate::listeners::Port>) {
-        let (reach, pid) = news.map_or((0, 0), |port| (port.reach as u32, port.pid));
+        let (reach, pid) = news.map_or((0, 0), |port| (port.reach as u32, port.pid.unwrap_or(0)));
         unsafe { host_net_port(u32::from(port), u32::from(news.is_some()), reach, pid) }
     }
 
@@ -1173,7 +1173,7 @@ impl HostIO for WasmHostIO {
             let from = Endpoint { address: *src_addr, port: src_port };
             let to = Endpoint { address: *dst_addr, port: dst_port };
             let datagram = Datagram { from, to, data };
-            return session::with_machine(self, None, |session, machine| {
+            return session::with_machine(self, |session, machine| {
                 session.send_datagram(&datagram, machine).map(|()| data.len())
             });
         }
@@ -9629,10 +9629,6 @@ pub fn kernel_accept4(
 }
 
 /// Connect to an address. Returns 0 on success, negative errno on error.
-///
-/// If the same-process loopback connect fails with ECONNREFUSED, searches
-/// all processes in the ProcessTable for a matching listener. This enables
-/// cross-process loopback (e.g. nginx -> php-fpm).
 pub fn kernel_connect(fd: i32, addr_ptr: *const u8, addr_len: u32) -> i32 {
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
@@ -9645,29 +9641,6 @@ pub fn kernel_connect(fd: i32, addr_ptr: *const u8, addr_len: u32) -> i32 {
     };
     let result = match connect_result {
         Ok(()) => 0,
-        Err(Errno::ECONNREFUSED) if addr_len >= 3 => {
-            let family = u16::from_le_bytes([addr[0], addr[1]]);
-            if family == 2 && addr_len >= 8 {
-                // AF_INET loopback
-                let ip = syscalls::local_stream_destination([addr[4], addr[5], addr[6], addr[7]]);
-                if ip[0] == 127 || crate::netif::is_own_address(ip, &mut host) {
-                    match cross_process_loopback_connect(table, pid, fd, addr) {
-                        Ok(()) => 0,
-                        Err(e) => -(e as i32),
-                    }
-                } else {
-                    -(Errno::ECONNREFUSED as i32)
-                }
-            } else if family == 10 && addr_len >= 28 {
-                // AF_INET6 loopback
-                match cross_process_loopback_connect6(table, pid, fd, addr) {
-                    Ok(()) => 0,
-                    Err(e) => -(e as i32),
-                }
-            } else {
-                -(Errno::ECONNREFUSED as i32)
-            }
-        }
         Err(e) => -(e as i32),
     };
     if let Some((proc, advisory_locks)) = table.process_and_advisory_locks(pid) {
@@ -9679,289 +9652,6 @@ pub fn kernel_connect(fd: i32, addr_ptr: *const u8, addr_len: u32) -> i32 {
         deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     }
     result
-}
-
-/// Cross-process loopback TCP connect.
-///
-/// Searches all processes in the ProcessTable for a listening socket on the
-/// target port, then creates global pipe pairs to connect the two processes.
-fn cross_process_loopback_connect(
-    table: &mut crate::process_table::ProcessTable,
-    my_pid: u32,
-    fd: i32,
-    addr: &[u8],
-) -> Result<(), Errno> {
-    use crate::socket::{SocketDomain, SocketState, SocketType};
-    use wasm_posix_shared::socket::{IPPROTO_IPV6, IPV6_V6ONLY};
-
-    let port = u16::from_be_bytes([addr[2], addr[3]]);
-    let ip = syscalls::local_stream_destination([addr[4], addr[5], addr[6], addr[7]]);
-
-    // Validate the client and snapshot its process-local socket index before
-    // searching or mutating any other process.
-    let (sock_idx, client_space) = {
-        let proc = table.get(my_pid).ok_or(Errno::ESRCH)?;
-        let ofd_idx = syscalls::resolve_io_ofd(proc, fd)?;
-        let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
-        if ofd.file_type != FileType::Socket {
-            return Err(Errno::ENOTSOCK);
-        }
-        let sock_idx = (-(ofd.host_handle + 1)) as usize;
-        let client_sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
-        if client_sock.domain != SocketDomain::Inet || client_sock.sock_type != SocketType::Stream {
-            return Err(Errno::ECONNREFUSED);
-        }
-        (sock_idx, client_sock.stream_space())
-    };
-
-    // Search ALL processes for a listener on the target port.
-
-    // Find the listener process and socket index
-    let mut listener_pid: Option<u32> = None;
-    let mut listener_sock_idx: Option<usize> = None;
-
-    // Iterate all processes in REVERSE pid order (skip self).
-    // Prefer highest pid — when parent and child both inherit a listener
-    // (e.g. FPM master forks worker), the child (worker) is the one
-    // that actually calls accept().
-    for (pid, target_proc) in table.live_processes_descending() {
-        if pid == my_pid {
-            continue;
-        }
-        for idx in 0..target_proc.sockets.len() {
-            if let Some(s) = target_proc.sockets.get(idx) {
-                if s.state == SocketState::Listening
-                    && s.bind_port == port
-                    && s.sock_type == SocketType::Stream
-                    && match s.domain {
-                        SocketDomain::Inet => s.bind_addr == [0, 0, 0, 0] || s.bind_addr == ip,
-                        SocketDomain::Inet6 => {
-                            s.bind_addr6 == [0; 16]
-                                && s.get_option(IPPROTO_IPV6, IPV6_V6ONLY).unwrap_or(0) == 0
-                        }
-                        SocketDomain::Unix | SocketDomain::Netlink => false,
-                    }
-                {
-                    listener_pid = Some(pid);
-                    listener_sock_idx = Some(idx);
-                    break;
-                }
-            }
-        }
-        if listener_pid.is_some() {
-            break;
-        }
-    }
-
-    let listener_pid = listener_pid.ok_or(Errno::ECONNREFUSED)?;
-    let listener_sock_idx = listener_sock_idx.ok_or(Errno::ECONNREFUSED)?;
-    let (shared_idx, listener_space) = table.get(listener_pid).and_then(|proc| proc.sockets.get(listener_sock_idx))
-        .and_then(|socket| Some((socket.shared_backlog_idx?, socket.stream_space())))
-        .ok_or(Errno::ECONNREFUSED)?;
-    unsafe { crate::socket::shared_listener_backlog_table().prepare_push(shared_idx)?; }
-
-    // Allocate two pipe buffers in the GLOBAL pipe table for bidirectional data:
-    //   pipe_a: client writes → server reads
-    //   pipe_b: server writes → client reads
-    // Each holds its writer's SO_SNDBUF plus its reader's SO_RCVBUF; the
-    // accepted socket inherits the listener's sizes.
-    let pipe_table = unsafe { crate::pipe::global_pipe_table() };
-    let (pipe_a_idx, pipe_b_idx) = pipe_table.try_alloc_stream_connection(client_space, listener_space)?;
-
-    // Get the current process again (table borrow was released)
-    let proc = table.get_mut(my_pid).ok_or(Errno::ESRCH)?;
-
-    // Set up client socket (in current process)
-    let client_sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
-    let client_addr = if client_sock.bind_addr == [0; 4] {
-        ip
-    } else {
-        client_sock.bind_addr
-    };
-    let mut client_port = client_sock.bind_port;
-    drop(client_sock);
-    if client_port == 0 {
-        client_port = proc.next_ephemeral_port;
-        proc.next_ephemeral_port = proc.next_ephemeral_port.wrapping_add(1);
-        if proc.next_ephemeral_port == 0 {
-            proc.next_ephemeral_port = 49152;
-        }
-    }
-
-    let mut client = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
-    client.send_buf_idx = Some(pipe_a_idx);
-    client.recv_buf_idx = Some(pipe_b_idx);
-    client.state = SocketState::Connected;
-    client.peer_addr = ip;
-    client.peer_port = port;
-    client.global_pipes = true; // pipes are in global pipe table
-    if client.bind_port == 0 {
-        client.bind_port = client_port;
-        client.bind_addr = ip;
-    }
-
-    drop(client);
-
-    // Push the connection metadata to the listener's shared accept queue.
-    // The accepting process (any of the listener's fork-inherited copies)
-    // creates its own accepted SocketInfo lazily in sys_accept.
-    let listener_proc = table.get_mut(listener_pid).ok_or(Errno::ESRCH)?;
-    let listener_sock = listener_proc
-        .sockets
-        .get(listener_sock_idx)
-        .ok_or(Errno::ECONNREFUSED)?;
-    let shared_idx = listener_sock
-        .shared_backlog_idx
-        .ok_or(Errno::ECONNREFUSED)?;
-    let accept_wake_idx = listener_sock.accept_wake_idx;
-
-    let pc = crate::socket::PendingConnection {
-        local_addr: ip,
-        peer_addr: client_addr,
-        peer_addr6: [0; 16],
-        peer_is_ipv6: false,
-        peer_port: client_port,
-        peer_cred: None,
-        recv_pipe_idx: pipe_a_idx, // server reads client's writes
-        send_pipe_idx: pipe_b_idx, // server writes to client's reads
-        host_connection_id: 0,
-    };
-    if !unsafe { crate::socket::shared_listener_backlog_table().publish_prepared(shared_idx, pc) } {
-        return Err(Errno::ECONNREFUSED);
-    }
-
-    if let Some(idx) = accept_wake_idx {
-        crate::wakeup::push_accept(idx);
-    }
-
-    Ok(())
-}
-
-/// Cross-process AF_INET6 loopback connect. The listener's shared backlog
-/// carries a native IPv6 peer address so accept/getpeername retain the family
-/// and do not collapse the connection onto the IPv4 host bridge.
-fn cross_process_loopback_connect6(
-    table: &mut crate::process_table::ProcessTable,
-    my_pid: u32,
-    fd: i32,
-    addr: &[u8],
-) -> Result<(), Errno> {
-    use crate::socket::{SocketDomain, SocketState, SocketType};
-
-    let port = u16::from_be_bytes([addr[2], addr[3]]);
-    let mut ip = [0u8; 16];
-    ip.copy_from_slice(&addr[8..24]);
-    let loopback = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
-    if ip == [0; 16] {
-        ip = loopback;
-    }
-    if ip != loopback {
-        return Err(Errno::ECONNREFUSED);
-    }
-
-    let (sock_idx, client_space) = {
-        let proc = table.get(my_pid).ok_or(Errno::ESRCH)?;
-        let ofd_idx = syscalls::resolve_io_ofd(proc, fd)?;
-        let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
-        if ofd.file_type != FileType::Socket {
-            return Err(Errno::ENOTSOCK);
-        }
-        let sock_idx = (-(ofd.host_handle + 1)) as usize;
-        let client_sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
-        if client_sock.domain != SocketDomain::Inet6 || client_sock.sock_type != SocketType::Stream
-        {
-            return Err(Errno::ECONNREFUSED);
-        }
-        (sock_idx, client_sock.stream_space())
-    };
-    let mut listener = None;
-    for (pid, target_proc) in table.live_processes_descending() {
-        if pid == my_pid {
-            continue;
-        }
-        for idx in 0..target_proc.sockets.len() {
-            let Some(sock) = target_proc.sockets.get(idx) else {
-                continue;
-            };
-            if sock.domain == SocketDomain::Inet6
-                && sock.sock_type == SocketType::Stream
-                && sock.state == SocketState::Listening
-                && sock.bind_port == port
-                && (sock.bind_addr6 == [0; 16] || sock.bind_addr6 == ip)
-            {
-                listener = Some((pid, idx));
-                break;
-            }
-        }
-        if listener.is_some() {
-            break;
-        }
-    }
-    let (listener_pid, listener_sock_idx) = listener.ok_or(Errno::ECONNREFUSED)?;
-    let (shared_idx, listener_space) = table.get(listener_pid).and_then(|proc| proc.sockets.get(listener_sock_idx))
-        .and_then(|socket| Some((socket.shared_backlog_idx?, socket.stream_space())))
-        .ok_or(Errno::ECONNREFUSED)?;
-    unsafe { crate::socket::shared_listener_backlog_table().prepare_push(shared_idx)?; }
-
-    let pipe_table = unsafe { crate::pipe::global_pipe_table() };
-    let (pipe_a_idx, pipe_b_idx) = pipe_table.try_alloc_stream_connection(client_space, listener_space)?;
-
-    let client_proc = table.get_mut(my_pid).ok_or(Errno::ESRCH)?;
-    let client_sock = client_proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
-    let client_addr6 = if client_sock.bind_addr6 == [0; 16] {
-        loopback
-    } else {
-        client_sock.bind_addr6
-    };
-    let mut client_port = client_sock.bind_port;
-    drop(client_sock);
-    if client_port == 0 {
-        client_port = client_proc.next_ephemeral_port;
-        client_proc.next_ephemeral_port = client_proc.next_ephemeral_port.wrapping_add(1);
-        if client_proc.next_ephemeral_port == 0 {
-            client_proc.next_ephemeral_port = 49152;
-        }
-    }
-    let mut client = client_proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
-    client.send_buf_idx = Some(pipe_a_idx);
-    client.recv_buf_idx = Some(pipe_b_idx);
-    client.state = SocketState::Connected;
-    client.peer_addr6 = ip;
-    client.peer_port = port;
-    client.global_pipes = true;
-    if client.bind_port == 0 {
-        client.bind_addr6 = loopback;
-        client.bind_port = client_port;
-    }
-    drop(client);
-
-    let listener_proc = table.get_mut(listener_pid).ok_or(Errno::ESRCH)?;
-    let listener_sock = listener_proc
-        .sockets
-        .get(listener_sock_idx)
-        .ok_or(Errno::ECONNREFUSED)?;
-    let shared_idx = listener_sock
-        .shared_backlog_idx
-        .ok_or(Errno::ECONNREFUSED)?;
-    let accept_wake_idx = listener_sock.accept_wake_idx;
-    let pending = crate::socket::PendingConnection {
-        local_addr: [0;4],
-        peer_addr: [0; 4],
-        peer_addr6: client_addr6,
-        peer_is_ipv6: true,
-        peer_port: client_port,
-        peer_cred: None,
-        recv_pipe_idx: pipe_a_idx,
-        send_pipe_idx: pipe_b_idx,
-        host_connection_id: 0,
-    };
-    if !unsafe { crate::socket::shared_listener_backlog_table().publish_prepared(shared_idx, pending) } {
-        return Err(Errno::ECONNREFUSED);
-    }
-    if let Some(idx) = accept_wake_idx {
-        crate::wakeup::push_accept(idx);
-    }
-    Ok(())
 }
 
 /// Collapse a syscall result into the negative-errno convention the exported
@@ -13403,10 +13093,9 @@ pub fn kernel_pselect6(
 /// its data (`crate::net_stream`).
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_net_accept(port: u32, local_addr: u32, peer_addr: u32, peer_port: u32) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let to = Endpoint { address: local_addr.to_be_bytes(), port: port as u16 };
     let from = Endpoint { address: peer_addr.to_be_bytes(), port: peer_port as u16 };
-    match crate::net_stream::accept(table, to, from) {
+    match crate::net_stream::accept(to, from) {
         Ok(number) => number as i32,
         Err(error) => -(error as i32),
     }
@@ -13438,8 +13127,7 @@ pub extern "C" fn kernel_host_request_start(address: u32, port: u32, description
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_host_request_write(id: u32, data_ptr: *const u8, data_len: u32) -> i32 {
     let data = unsafe { slice::from_raw_parts(data_ptr, data_len as usize) };
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match crate::host_request::with(|requests| requests.write(table, &mut WasmHostIO, id, data)) {
+    match crate::host_request::with(|requests| requests.write(&mut WasmHostIO, id, data)) {
         Ok(taken) => taken as i32,
         Err(error) => -(error as i32),
     }
@@ -13451,8 +13139,7 @@ pub extern "C" fn kernel_host_request_write(id: u32, data_ptr: *const u8, data_l
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_host_request_read(id: u32, out_ptr: *mut u8, out_len: u32) -> i32 {
     let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let result = crate::host_request::with(|requests| requests.read(table, &mut WasmHostIO, id, out));
+    let result = crate::host_request::with(|requests| requests.read(&mut WasmHostIO, id, out));
     finish_machine_scm_rights_cleanup_if_pending();
     match result {
         Ok(given) => given as i32,
@@ -13482,7 +13169,7 @@ static SESSION_NAMES: spin::Mutex<(alloc::string::String, i32)> =
 /// the host if it is now in another state than `before`, and programs which
 /// machines there are.
 fn settle_session(before: session::Role) {
-    if !session::settle(unsafe { &mut *PROCESS_TABLE.0.get() }, &mut WasmHostIO) {
+    if !session::settle(&mut WasmHostIO) {
         return;
     }
     finish_machine_scm_rights_cleanup_if_pending();
@@ -13502,8 +13189,7 @@ fn settle_session(before: session::Role) {
 /// Run what a link or the host asks of the session, and what follows from it.
 fn change_session<R>(f: impl FnOnce(&mut session::Session, &mut dyn session::Machine) -> R) -> R {
     let before = session::with(|session| session.role());
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let result = session::with_machine(&mut WasmHostIO, Some(table), f);
+    let result = session::with_machine(&mut WasmHostIO, f);
     settle_session(before);
     result
 }
@@ -13628,12 +13314,11 @@ fn unit_to_i32(result: Result<(), Errno>) -> i32 {
 /// Inject a UDP datagram into the kernel's AF_INET SOCK_DGRAM receive path.
 ///
 /// The host virtual-network backend calls this after routing a datagram to a
-/// machine. The datagram is delivered only to sockets owned by `pid` whose
-/// bound address/port and connected-peer filter accept the source. The address
-/// 0.0.0.0 stands for the one of this machine, which the host does not know.
+/// machine. It goes to the sockets whose bound address and port and connected
+/// peer accept it, whichever processes have them. The address 0.0.0.0 stands
+/// for the one of this machine, which the host does not know.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_inject_datagram(
-    pid: u32,
     dst_addr_a: u32,
     dst_addr_b: u32,
     dst_addr_c: u32,
@@ -13648,29 +13333,21 @@ pub extern "C" fn kernel_inject_datagram(
     data_len: u32,
 ) -> i32 {
     let data = unsafe { slice::from_raw_parts(data_ptr, data_len as usize) };
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let proc = match table.get_mut(pid) {
-        Some(p) => p,
-        None => return -(Errno::ESRCH as i32),
+    let endpoint = |address: [u32; 4], port: u32| session::wire::Endpoint {
+        address: address.map(|octet| octet as u8),
+        port: port as u16,
     };
-    let to = [dst_addr_a as u8, dst_addr_b as u8, dst_addr_c as u8, dst_addr_d as u8];
-    syscalls::inject_udp_datagram_into(
-        proc,
-        if to == [0; 4] { crate::netif::OUTSIDE_LINK.address } else { to },
-        dst_port as u16,
-        [
-            src_addr_a as u8,
-            src_addr_b as u8,
-            src_addr_c as u8,
-            src_addr_d as u8,
-        ],
-        src_port as u16,
+    let mut to = endpoint([dst_addr_a, dst_addr_b, dst_addr_c, dst_addr_d], dst_port);
+    if to.address == [0; 4] {
+        to.address = crate::netif::OUTSIDE_LINK.address;
+    }
+    let datagram = session::wire::Datagram {
+        from: endpoint([src_addr_a, src_addr_b, src_addr_c, src_addr_d], src_port),
+        to,
         data,
-        WasmHostIO
-            .host_network_interface()
-            .map(|iface| iface.address)
-            .unwrap_or([0; 4]),
-    )
+    };
+    let interface = WasmHostIO.host_network_interface().map_or([0; 4], |iface| iface.address);
+    unit_to_i32(syscalls::inject_udp_datagram(&datagram, interface))
 }
 
 // ── PTY host exports ──
@@ -13817,6 +13494,7 @@ fn give_up_input(pid: u32) {
 fn settle_wakeup_sources() {
     crate::net_stream::settle(&mut WasmHostIO);
     crate::listeners::settle(unsafe { &*PROCESS_TABLE.0.get() }, &mut WasmHostIO);
+    crate::ports::settle(&mut WasmHostIO);
     settle_session(session::with(|session| session.role()));
     settle_exchange();
     settle_child_waits();
@@ -13840,6 +13518,7 @@ fn settle_wakeup_sources() {
         && !crate::outside_pipes::is_due()
         && !crate::listeners::is_due()
         && !crate::exchange::is_due()
+        && !crate::ports::host_is_behind()
     {
         crate::wakeup::withdraw_device_notice();
     }
