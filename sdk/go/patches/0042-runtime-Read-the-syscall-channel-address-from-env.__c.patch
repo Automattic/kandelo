@@ -1,0 +1,455 @@
+runtime: Read the syscall channel address from env.__channel_base
+
+Go kept the address of each thread's syscall channel in a word of linear
+memory, which it exported to the host through __tls_base for the host to
+fill in. Kandelo's host stopped searching programs for that word in
+Automattic/kandelo#2590, so the address stayed 0: every system call
+failed with ENOSYS, and every Go program exited with status 2 before
+main, without output.
+
+Use the interface C programs use instead. Each Wasm instance, so each
+thread, receives its channel address in the imported global
+env.__channel_base:
+
+- cmd/link imports it as global 0, before the globals it defines, and no
+  longer exports that word's address as __tls_base.
+- cmd/internal/obj/wasm numbers Go's register globals after it on
+  Kandelo, and accepts an operand for GlobalGet.
+- runtime reads it with an assembly function, kandeloChannelBase, and
+  drops the word in memory.
+
+Other WebAssembly ports keep their global numbering.
+
+Drop this patch if Go gains upstream Kandelo support.
+
+diff --git a/src/cmd/internal/obj/wasm/wasmobj.go b/src/cmd/internal/obj/wasm/wasmobj.go
+index 718d248..dce8b5c 100644
+--- a/src/cmd/internal/obj/wasm/wasmobj.go
++++ b/src/cmd/internal/obj/wasm/wasmobj.go
+@@ -1128,6 +1128,11 @@ func assemble(ctxt *obj.Link, s *obj.LSym, newprog obj.ProgAlloc) {
+ 		REG_RET3 - MINREG:  {true, 6},
+ 		REG_PAUSE - MINREG: {true, 7},
+ 	}
++	for _, v := range regVars {
++		if v != nil {
++			v.index += firstGlobal(ctxt)
++		}
++	}
+ 	var varDecls []*varDecl
+ 	useAssemblyRegMap := func() {
+ 		for i := int16(0); i < 16; i++ {
+@@ -1235,7 +1240,7 @@ func assemble(ctxt *obj.Link, s *obj.LSym, newprog obj.ProgAlloc) {
+ 
+ 	if hasLocalSP {
+ 		// Copy SP from its global variable into a local variable. Accessing a local variable is more efficient.
+-		updateLocalSP(w)
++		updateLocalSP(ctxt, w)
+ 	}
+ 
+ 	for p := s.Func().Text; p != nil; p = p.Link {
+@@ -1367,7 +1372,7 @@ func assemble(ctxt *obj.Link, s *obj.LSym, newprog obj.ProgAlloc) {
+ 				})
+ 				if hasLocalSP {
+ 					// The stack may have moved, which changes SP. Update the local SP variable.
+-					updateLocalSP(w)
++					updateLocalSP(ctxt, w)
+ 				}
+ 
+ 			default:
+@@ -1395,9 +1400,12 @@ func assemble(ctxt *obj.Link, s *obj.LSym, newprog obj.ProgAlloc) {
+ 			w.WriteByte(0x00) // reserved value
+ 			if hasLocalSP {
+ 				// The stack may have moved, which changes SP. Update the local SP variable.
+-				updateLocalSP(w)
++				updateLocalSP(ctxt, w)
+ 			}
+ 
++		case AGlobalGet:
++			writeUleb128(w, uint64(p.From.Offset))
++
+ 		case AI32Const, AI64Const:
+ 			if p.From.Name == obj.NAME_EXTERN {
+ 				size := uint8(8)
+@@ -1496,9 +1504,19 @@ func assemble(ctxt *obj.Link, s *obj.LSym, newprog obj.ProgAlloc) {
+ 	s.P = w.Bytes()
+ }
+ 
+-func updateLocalSP(w *bytes.Buffer) {
++// firstGlobal returns the index of the first global that holds a register.
++// On Kandelo, global 0 is the imported address of the syscall channel; see
++// writeImportSec in cmd/link/internal/wasm.
++func firstGlobal(ctxt *obj.Link) uint64 {
++	if ctxt.Headtype == objabi.Hkandelo {
++		return 1
++	}
++	return 0
++}
++
++func updateLocalSP(ctxt *obj.Link, w *bytes.Buffer) {
+ 	writeOpcode(w, AGlobalGet)
+-	writeUleb128(w, 0) // global SP
++	writeUleb128(w, firstGlobal(ctxt)) // global SP
+ 	writeOpcode(w, ALocalSet)
+ 	writeUleb128(w, 1) // local SP
+ }
+diff --git a/src/cmd/link/internal/wasm/asm.go b/src/cmd/link/internal/wasm/asm.go
+index 6ce6fd8..7642ed3 100644
+--- a/src/cmd/link/internal/wasm/asm.go
++++ b/src/cmd/link/internal/wasm/asm.go
+@@ -561,7 +561,6 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
+ 	hasMemoryBase := false
+ 	hasTableBase := false
+ 	hasStackPointer := false
+-	hasChannelBase := false
+ 	hasCTLSBase := len(ctxt.WasmTLSTemplate) != 0
+ 	dataAddressGlobalNames := make(map[string]string)
+ 	var cgoTopofstackGoIndex uint32
+@@ -599,8 +598,7 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
+ 						hasStackPointer = true
+ 					case "__tls_base":
+ 						hasCTLSBase = true
+-					case "__channel_base":
+-						hasChannelBase = true
++					case "__channel_base": // imported
+ 					default:
+ 						dataAddressGlobalNames[relocation.Symbol.Name] = host.Function.Name
+ 					}
+@@ -644,7 +642,7 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
+ 		}
+ 		sort.Strings(names)
+ 		globalBase := uint32(10)
+-		for _, present := range []bool{hasMemoryBase, hasTableBase, hasStackPointer, hasCTLSBase, hasChannelBase} {
++		for _, present := range []bool{hasMemoryBase, hasTableBase, hasStackPointer, hasCTLSBase} {
+ 			if present {
+ 				globalBase++
+ 			}
+@@ -673,7 +671,7 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
+ 	}
+ 	for i, fn := range ctxt.Textp {
+ 		if host, ok := ctxt.WasmHostFunctions[fn]; ok {
+-			globalIndices := make(map[string]uint32)
++			globalIndices := map[string]uint32{"__channel_base": 0}
+ 			if hasMemoryBase {
+ 				globalIndices["__memory_base"] = 10
+ 			}
+@@ -693,10 +691,6 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
+ 				globalIndices["__tls_base"] = nextGlobal
+ 				nextGlobal++
+ 			}
+-			if hasChannelBase {
+-				globalIndices["__channel_base"] = nextGlobal
+-				nextGlobal++
+-			}
+ 			for _, addressGlobal := range dataAddressGlobals {
+ 				globalIndices[addressGlobal.Name] = nextGlobal
+ 				nextGlobal++
+@@ -974,8 +968,8 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
+ 		// memory section.
+ 		writeMemorySec(ctxt, ldr)
+ 	}
+-	writeGlobalSec(ctxt, ldr, hasMemoryBase, hasTableBase, hasStackPointer, hasCTLSBase, hasChannelBase, dataAddressGlobals)
+-	writeExportSec(ctxt, ldr, len(hostImports), funcIndexes, abiVersionFuncIdx, threadSlotsFuncIdx, initTLSFuncIdx, startTLSFuncIdx, hasMemoryBase, hasTableBase, hasStackPointer, hasCTLSBase, hasChannelBase, cExports)
++	writeGlobalSec(ctxt, ldr, hasMemoryBase, hasTableBase, hasStackPointer, hasCTLSBase, dataAddressGlobals)
++	writeExportSec(ctxt, ldr, len(hostImports), funcIndexes, abiVersionFuncIdx, threadSlotsFuncIdx, initTLSFuncIdx, startTLSFuncIdx, hasMemoryBase, hasTableBase, hasStackPointer, hasCTLSBase, cExports)
+ 	if buildcfg.GOOS == "kandelo" {
+ 		sizeOffset := writeSecHeader(ctxt, sectionStart)
+ 		writeUleb128(ctxt.Out, uint64(initMemoryFuncIdx))
+@@ -1069,13 +1063,16 @@ func writeImportSec(ctxt *ld.Link, ldr *loader.Loader, hostImports []*wasmFunc,
+ 	sizeOffset := writeSecHeader(ctxt, sectionImport)
+ 
+ 	// GOOS=kandelo imports its (shared) linear memory from env.memory rather
+-	// than defining and exporting a local memory. This memory import adds one
+-	// entry to the import section but does not affect function-index space.
++	// than defining and exporting a local memory, and the address of its syscall
++	// channel from the global env.__channel_base, as C programs do. The host
++	// gives each instance, and so each thread, its own. These add entries to the
++	// import section but do not affect function-index space. The global is
++	// global 0, before the registers (firstGlobal in cmd/internal/obj/wasm).
+ 	importMemory := buildcfg.GOOS == "kandelo"
+ 
+ 	numImports := uint64(len(hostImports))
+ 	if importMemory {
+-		numImports++
++		numImports += 2
+ 	}
+ 	numImports += uint64(len(tagImportNames))
+ 	writeUleb128(ctxt.Out, numImports) // number of imports
+@@ -1115,6 +1112,12 @@ func writeImportSec(ctxt *ld.Link, ldr *loader.Loader, hostImports []*wasmFunc,
+ 		ctxt.Out.WriteByte(0x03)                // limits flags: has-max (0x01) | shared (0x02)
+ 		writeUleb128(ctxt.Out, minPages)        // min (initial) pages
+ 		writeUleb128(ctxt.Out, kandeloMaxPages) // max pages
++
++		writeName(ctxt.Out, "env")
++		writeName(ctxt.Out, "__channel_base")
++		ctxt.Out.WriteByte(0x03) // global import
++		ctxt.Out.WriteByte(I32)
++		ctxt.Out.WriteByte(0x01) // var
+ 	}
+ 	for _, name := range tagImportNames {
+ 		writeName(ctxt.Out, "env")
+@@ -1173,7 +1176,7 @@ func writeMemorySec(ctxt *ld.Link, ldr *loader.Loader) {
+ }
+ 
+ // writeGlobalSec writes the section that declares global variables.
+-func writeGlobalSec(ctxt *ld.Link, ldr *loader.Loader, hasMemoryBase, hasTableBase, hasStackPointer, hasCTLSBase, hasChannelBase bool, dataAddressGlobals []wasmDataAddressGlobal) {
++func writeGlobalSec(ctxt *ld.Link, ldr *loader.Loader, hasMemoryBase, hasTableBase, hasStackPointer, hasCTLSBase bool, dataAddressGlobals []wasmDataAddressGlobal) {
+ 	sizeOffset := writeSecHeader(ctxt, sectionGlobal)
+ 
+ 	globalRegs := []byte{
+@@ -1187,22 +1190,12 @@ func writeGlobalSec(ctxt *ld.Link, ldr *loader.Loader, hasMemoryBase, hasTableBa
+ 		I32, // 7: PAUSE
+ 	}
+ 
+-	// GOOS=kandelo synthesizes one extra, exported global, __tls_base (global
+-	// index 8), whose constant value is the linear-memory address of the
+-	// runtime.kandeloChannelBase data word. The Kandelo host locates this
+-	// exported global at instantiation, reads its value as an address, and
+-	// stores the syscall-channel offset into linear memory there (see
+-	// setupChannelBase in host/src/worker-main.ts). Because we do NOT export
+-	// __get_channel_base_addr, the host uses a detected offset of 0, i.e. it
+-	// writes at exactly __tls_base. The runtime then reads the channel offset
+-	// back from runtime.kandeloChannelBase. The name "__tls_base" mirrors the C
+-	// glue's TLS-slot mechanism; here it simply points at a reserved word.
+ 	numGlobals := len(globalRegs)
+ 	kandelo := buildcfg.GOOS == "kandelo"
+ 	if kandelo {
+-		// Two synthesized globals: __tls_base (channel-base receiver, index 8)
+-		// and __heap_base (static-data end, index 9). See below.
+-		numGlobals += 2
++		// One synthesized global: __heap_base (static-data end, index 9, after
++		// the imported __channel_base and the registers). See below.
++		numGlobals++
+ 		if hasMemoryBase {
+ 			numGlobals++
+ 		}
+@@ -1215,9 +1208,6 @@ func writeGlobalSec(ctxt *ld.Link, ldr *loader.Loader, hasMemoryBase, hasTableBa
+ 		if hasCTLSBase {
+ 			numGlobals++
+ 		}
+-		if hasChannelBase {
+-			numGlobals++
+-		}
+ 		numGlobals += len(dataAddressGlobals)
+ 	}
+ 
+@@ -1236,19 +1226,6 @@ func writeGlobalSec(ctxt *ld.Link, ldr *loader.Loader, hasMemoryBase, hasTableBa
+ 	}
+ 
+ 	if kandelo {
+-		s := ldr.Lookup("runtime.kandeloChannelBase", 0)
+-		if s == 0 {
+-			ld.Errorf("GOOS=kandelo: runtime.kandeloChannelBase symbol not defined")
+-		}
+-		addr := ldr.SymValue(s)
+-		if addr <= 0 {
+-			ld.Errorf("GOOS=kandelo: runtime.kandeloChannelBase has invalid address %d (symbol dead-code-eliminated?)", addr)
+-		}
+-		ctxt.Out.WriteByte(I32)  // __tls_base type: i32 (address)
+-		ctxt.Out.WriteByte(0x00) // immutable (const)
+-		writeI32Const(ctxt.Out, int32(addr))
+-		ctxt.Out.WriteByte(0x0b) // end
+-
+ 		// __heap_base (global index 9): an immutable i32 whose value is the end
+ 		// of the module's static data (runtime.end, the same address initBloc
+ 		// uses for the initial break). The Kandelo host reads this exported
+@@ -1294,12 +1271,6 @@ func writeGlobalSec(ctxt *ld.Link, ldr *loader.Loader, hasMemoryBase, hasTableBa
+ 			writeI32Const(ctxt.Out, 0)
+ 			ctxt.Out.WriteByte(0x0b)
+ 		}
+-		if hasChannelBase {
+-			ctxt.Out.WriteByte(I32)
+-			ctxt.Out.WriteByte(0x01)
+-			writeI32Const(ctxt.Out, 0)
+-			ctxt.Out.WriteByte(0x0b)
+-		}
+ 		for _, addressGlobal := range dataAddressGlobals {
+ 			ctxt.Out.WriteByte(I32)
+ 			ctxt.Out.WriteByte(0x00)
+@@ -1314,7 +1285,7 @@ func writeGlobalSec(ctxt *ld.Link, ldr *loader.Loader, hasMemoryBase, hasTableBa
+ // writeExportSec writes the section that declares exports.
+ // Exports can be accessed by the WebAssembly host, usually JavaScript.
+ // The wasm_export_* functions and the linear memory get exported.
+-func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcIndexes map[int64]uint32, abiVersionFuncIdx uint32, threadSlotsFuncIdx uint32, initTLSFuncIdx, startTLSFuncIdx uint32, hasMemoryBase, hasTableBase, hasStackPointer, hasCTLSBase, hasChannelBase bool, cExports []wasmCExport) {
++func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcIndexes map[int64]uint32, abiVersionFuncIdx uint32, threadSlotsFuncIdx uint32, initTLSFuncIdx, startTLSFuncIdx uint32, hasMemoryBase, hasTableBase, hasStackPointer, hasCTLSBase bool, cExports []wasmCExport) {
+ 	sizeOffset := writeSecHeader(ctxt, sectionExport)
+ 	funcIndex := func(s loader.Sym) uint32 {
+ 		idx, ok := funcIndexes[ldr.SymValue(s)]
+@@ -1356,15 +1327,15 @@ func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcI
+ 		writeUleb128(ctxt.Out, 0)     // memidx
+ 	case "kandelo":
+ 		// Kandelo native module shape: export the runtime entry point, the
+-		// __abi_version marker, the __tls_base global (channel-base receiver),
+-		// the __heap_base global (static-data end), and the single anyfunc
++		// __abi_version marker, the __heap_base global (static-data end), and
++		// the single anyfunc
+ 		// table as __indirect_function_table. Linear memory is NOT exported
+ 		// here; it is imported from env.memory (see writeImportSec).
+ 		// The export count is entry(1) + WasmExports + __abi_version(1) +
+ 		// __wasm_posix_thread_slots(1) +
+-		// __tls_base(1) + __heap_base(1) +
++		// __heap_base(1) +
+ 		// __indirect_function_table(1).
+-		exportCount := 6 + len(ldr.WasmExports) + len(cExports)
++		exportCount := 5 + len(ldr.WasmExports) + len(cExports)
+ 		bootstrap := ldr.Lookup("wasm_export_cgo_thread_bootstrap", 0)
+ 		if bootstrap != 0 && ldr.AttrReachable(bootstrap) {
+ 			exportCount++
+@@ -1376,9 +1347,6 @@ func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcI
+ 		if hasStackPointer {
+ 			exportCount++
+ 		}
+-		if hasChannelBase {
+-			exportCount++
+-		}
+ 		if initTLSFuncIdx != 0 {
+ 			exportCount++
+ 		}
+@@ -1437,13 +1405,6 @@ func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcI
+ 			ctxt.Out.WriteByte(0x00)
+ 			writeUleb128(ctxt.Out, uint64(initTLSFuncIdx))
+ 		}
+-		// __tls_base global (index 8): the 9 globals are the 8 fixed VM
+-		// registers (indices 0-7) plus this synthesized channel-base receiver
+-		// appended in writeGlobalSec.
+-		const kandeloTLSBaseGlobalIdx = 8
+-		writeName(ctxt.Out, "__tls_base") // channel-base receiver
+-		ctxt.Out.WriteByte(0x03)          // global export
+-		writeUleb128(ctxt.Out, uint64(kandeloTLSBaseGlobalIdx))
+ 		// __heap_base global (index 9): static-data end the host uses to place
+ 		// the syscall channel just above the guest data (see writeGlobalSec).
+ 		const kandeloHeapBaseGlobalIdx = 9
+@@ -1472,24 +1433,6 @@ func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcI
+ 			ctxt.Out.WriteByte(0x03)
+ 			writeUleb128(ctxt.Out, stackPointerIndex)
+ 		}
+-		if hasChannelBase {
+-			channelBaseIndex := uint64(10)
+-			if hasMemoryBase {
+-				channelBaseIndex++
+-			}
+-			if hasTableBase {
+-				channelBaseIndex++
+-			}
+-			if hasStackPointer {
+-				channelBaseIndex++
+-			}
+-			if hasCTLSBase {
+-				channelBaseIndex++
+-			}
+-			writeName(ctxt.Out, "__channel_base")
+-			ctxt.Out.WriteByte(0x03)
+-			writeUleb128(ctxt.Out, channelBaseIndex)
+-		}
+ 	case "js":
+ 		writeUleb128(ctxt.Out, uint64(4+len(ldr.WasmExports))) // number of exports
+ 		for _, name := range []string{"run", "resume", "getsp"} {
+diff --git a/src/runtime/atomic_kandelo_wasm32.s b/src/runtime/atomic_kandelo_wasm32.s
+index 08f65bf..3f14801 100644
+--- a/src/runtime/atomic_kandelo_wasm32.s
++++ b/src/runtime/atomic_kandelo_wasm32.s
+@@ -31,6 +31,14 @@ TEXT ·atomicWait32(SB), NOSPLIT, $0-20
+ 	I32Store ret+16(FP)    // store result
+ 	RET
+ 
++// func kandeloChannelBase() uint32
++// Global 0 is the imported env.__channel_base.
++TEXT ·kandeloChannelBase(SB), NOSPLIT, $0-4
++	Get SP              // result store base
++	GlobalGet $0
++	I32Store ret+0(FP)  // store result
++	RET
++
+ // func wasmThreadTramp()
+ //
+ // Fresh-instance thread entry for a second M spawned via kernel_clone. The host
+diff --git a/src/runtime/channel_kandelo.go b/src/runtime/channel_kandelo.go
+index e63005b..13af2f0 100644
+--- a/src/runtime/channel_kandelo.go
++++ b/src/runtime/channel_kandelo.go
+@@ -17,26 +17,13 @@ import (
+ // writes a request there and submits it through the host's
+ // kandelo.syscall-submit.v2 import, which returns once the kernel replied.
+ //
+-// Channel base discovery (sub-problem B)
+-// --------------------------------------
+-// Go's wasm backend cannot import a mutable global, so the guest cannot use the
+-// C glue's env.__channel_base import. Instead the linker synthesizes an
+-// exported wasm global named __tls_base (see cmd/link/internal/wasm/asm.go)
+-// whose constant value is the linear-memory address of kandeloChannelBase
+-// below. At instantiation the Kandelo host reads that exported global and
+-// stores the channel-region offset into linear memory at that address (see
+-// setupChannelBase in host/src/worker-main.ts). We deliberately do NOT export
+-// __get_channel_base_addr, so the host writes at exactly __tls_base + 0. The
+-// runtime then reads the offset back from kandeloChannelBase.
+-//
+-// kandeloChannelBase is a package-level word so its address is a stable
+-// link-time constant the linker can embed in the __tls_base global, and so the
+-// symbol stays live. It is the host's write target and a transient handoff
+-// slot, not the value syscalls read directly: at M init kandeloInitChannelBase
+-// copies it into the per-M mOS.channelBase, and doSyscall6 reads that per-M
+-// copy. kandeloStartHeapAboveChannel still reads this word to detect whether a
+-// Kandelo host provisioned the channel at all.
+-var kandeloChannelBase uint32
++// The host gives each instance, and so each M, the address of its channel in
++// the imported global env.__channel_base, as it does for C programs. The linker
++// writes the import (see cmd/link/internal/wasm/asm.go).
++
++// kandeloChannelBase returns this instance's env.__channel_base. Implemented in
++// atomic_kandelo_wasm32.s.
++func kandeloChannelBase() uint32
+ 
+ const _NSIG = 65
+ 
+@@ -181,22 +168,18 @@ func syscall_kandeloRawSyscall6(number int32, a0, a1, a2, a3, a4, a5 int64) (ret
+ var _cgo_kandelo_syscall unsafe.Pointer
+ 
+ // kandeloInitChannelBase copies this M's syscall-channel base into its own
+-// mOS.channelBase. Non-cgo builds use the serialized shared handoff word.
+-// Cgo builds instead read C's per-instance mutable __channel_base global:
+-// a C-created pthread can start concurrently with a Go M and overwrite the
+-// shared handoff word before either thread reads it.
++// mOS.channelBase.
+ //
+ // The main M calls this from osinit. A thread M calls it from its entry
+ // trampoline before performing any syscall. Foreign C threads call it after
+-// attaching an extra Go M. The parent holds kandeloCloneLock across the
+-// non-cgo shared-word handoff.
++// attaching an extra Go M.
+ //
+ //go:nosplit
+ func kandeloInitChannelBase() {
+ 	if iscgo {
+ 		getg().m.channelBase = uintptr(kandeloCgoChannelBase())
+ 	} else {
+-		getg().m.channelBase = uintptr(kandeloChannelBase)
++		getg().m.channelBase = uintptr(kandeloChannelBase())
+ 	}
+ }
+ 
+@@ -229,9 +212,9 @@ func kandeloStdoutSigpipe() {
+ //     top into the kandeloThreadHandoff* words, then calls kernel_clone with
+ //     fnPtr = PC_F of wasmThreadTramp.
+ //  2. The Kandelo host allocates a thread slot, instantiates a fresh instance
+-//     over the shared memory, writes that slot's syscall-channel offset to the
+-//     shared kandeloChannelBase word (host setupChannelBase), and calls
+-//     table.get(fnPtr)() on the exported __indirect_function_table.
++//     over the shared memory, gives it that slot's syscall-channel address as
++//     env.__channel_base, and calls table.get(fnPtr)() on the exported
++//     __indirect_function_table.
+ //  3. That call lands in wasmThreadTramp on the new instance, whose g and SP
+ //     wasm globals are ZERO. The trampoline (asm) installs g and SP from the
+ //     handoff words, then calls kandeloThreadEntry.
+diff --git a/src/runtime/os_wasmx.go b/src/runtime/os_wasmx.go
+index fb7b7ff..4ba77c4 100644
+--- a/src/runtime/os_wasmx.go
++++ b/src/runtime/os_wasmx.go
+@@ -15,8 +15,7 @@ func osinit() {
+ 	// https://webassembly.github.io/spec/core/exec/runtime.html#memory-instances
+ 	physPageSize = 64 * 1024
+ 	initWasmMemory()
+-	// Capture the main M's syscall-channel base from the location the host
+-	// wrote it (the kandeloChannelBase word at the __tls_base address) into
++	// Capture the main M's syscall-channel base into
+ 	// this M's own mOS.channelBase, so doSyscall reads a per-M base. No-op on
+ 	// js/wasip1. See kandeloInitChannelBase in channel_kandelo.go.
+ 	kandeloInitChannelBase()
