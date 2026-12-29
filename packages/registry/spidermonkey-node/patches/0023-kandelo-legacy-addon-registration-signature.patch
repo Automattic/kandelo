@@ -1,10 +1,11 @@
-# Kandelo port: type ordinary legacy addon initializers.
-# NODE_MODULE permits initializers taking only part of the registration
-# argument list. The C++ cast used by the native macro leaves an incompatible
-# function pointer on Wasm. Register a thunk with the loader's expected type
+# Kandelo port: type the initializers of addons that use V8's C++ interface.
+# NODE_MODULE, NODE_MODULE_CONTEXT_AWARE and NODE_MODULE_INIT permit
+# initializers taking only part of the registration argument list. The C++ cast
+# used by the native macros leaves an incompatible function pointer, which a
+# Wasm indirect call refuses. Register a thunk with the loader's expected type
 # and call the initializer with its declared arguments. Keep the original
-# node_module layout and ordinary native macro. Drop when upstream supplies
-# typed legacy registration for Wasm.
+# node_module layout and ordinary native macros. Drop when upstream supplies
+# typed addon registration for Wasm.
 
 --- a/src/node.h
 +++ b/src/node.h
@@ -18,31 +19,38 @@
  
  // We cannot use __POSIX__ in this header because that's only defined when
  // building Node.js.
-@@ -1364,21 +1367,84 @@
+@@ -1363,28 +1366,112 @@
+   NODE_CTOR_PREFIX void fn(void) __attribute__((constructor));        \
    NODE_CTOR_PREFIX void fn(void)
  #endif
- 
++
 +#if defined(V8_PLATFORM_KANDELO) && defined(__wasm__)
 +namespace addon_registration {
 +// A Wasm indirect call must use the initializer's real parameter list.
 +template <typename Initializer>
-+void CallLegacyInitializer(Initializer initialize,
-+                           v8::Local<v8::Object> exports,
-+                           v8::Local<v8::Value> module,
-+                           void* priv) {
++void CallInitializer(Initializer initialize,
++                     v8::Local<v8::Object> exports,
++                     v8::Local<v8::Value> module,
++                     v8::Local<v8::Context> context,
++                     void* priv) {
 +  using Exports = v8::Local<v8::Object>;
 +  using ValueModule = v8::Local<v8::Value>;
 +  using ObjectModule = v8::Local<v8::Object>;
++  using Context = v8::Local<v8::Context>;
 +  if constexpr (std::is_null_pointer_v<Initializer>) {
 +    return;
++  } else if constexpr (std::is_invocable_v<Initializer, Exports, ValueModule, Context, void*>) {
++    initialize(exports, module, context, priv);
++  } else if constexpr (std::is_invocable_v<Initializer, Exports, ObjectModule, Context, void*>) {
++    initialize(exports, module.As<v8::Object>(), context, priv);
 +  } else if constexpr (std::is_invocable_v<Initializer, Exports, ValueModule, void*>) {
 +    initialize(exports, module, priv);
 +  } else if constexpr (std::is_invocable_v<Initializer, Exports, ObjectModule, void*>) {
 +    initialize(exports, module.As<v8::Object>(), priv);
-+  } else if constexpr (std::is_invocable_v<Initializer, Exports, ValueModule, v8::Local<v8::Context>>) {
-+    // Only NODE_MODULE_CONTEXT_AWARE has a context to give. The native cast
-+    // passes a null priv here, which the initializer sees as an empty handle.
-+    initialize(exports, module, v8::Local<v8::Context>());
++  } else if constexpr (std::is_invocable_v<Initializer, Exports, ValueModule, Context>) {
++    initialize(exports, module, context);
++  } else if constexpr (std::is_invocable_v<Initializer, Exports, ObjectModule, Context>) {
++    initialize(exports, module.As<v8::Object>(), context);
 +  } else if constexpr (std::is_invocable_v<Initializer, Exports, ValueModule>) {
 +    initialize(exports, module);
 +  } else if constexpr (std::is_invocable_v<Initializer, Exports, ObjectModule>) {
@@ -53,11 +61,10 @@
 +    initialize();
 +  }
 +}
-+
-+template <typename Initializer>
-+addon_register_func LegacyEntry(Initializer initialize,
-+                                addon_register_func adapter) {
-+  if constexpr (std::is_convertible_v<Initializer, addon_register_func>) {
+ 
++template <typename Registered, typename Initializer>
++Registered Entry(Initializer initialize, Registered adapter) {
++  if constexpr (std::is_convertible_v<Initializer, Registered>) {
 +    return initialize;
 +  } else {
 +    return initialize ? adapter : nullptr;
@@ -65,22 +72,37 @@
 +}
 +}  // namespace addon_registration
 +
++// NODE_MODULE has no context to give. The native cast passes a null priv in
++// its place, which the initializer sees as an empty handle.
 +#define NODE_LEGACY_ADDON_ADAPTER(regfunc)                              \
-+  static auto _node_legacy_initializer = (regfunc);                     \
-+  static void _node_legacy_entry(v8::Local<v8::Object> exports,          \
-+                                 v8::Local<v8::Value> module,           \
-+                                 void* priv) {                         \
-+    node::addon_registration::CallLegacyInitializer(                   \
-+        _node_legacy_initializer, exports, module, priv);              \
++  static auto _node_addon_initializer = (regfunc);                      \
++  static void _node_addon_entry(v8::Local<v8::Object> exports,          \
++                                v8::Local<v8::Value> module,            \
++                                void* priv) {                           \
++    node::addon_registration::CallInitializer(                          \
++        _node_addon_initializer, exports, module,                       \
++        v8::Local<v8::Context>(), priv);                                \
++  }
++#define NODE_CONTEXT_ADDON_ADAPTER(regfunc)                             \
++  static auto _node_addon_initializer = (regfunc);                      \
++  static void _node_addon_entry(v8::Local<v8::Object> exports,          \
++                                v8::Local<v8::Value> module,            \
++                                v8::Local<v8::Context> context,         \
++                                void* priv) {                           \
++    node::addon_registration::CallInitializer(                          \
++        _node_addon_initializer, exports, module, context, priv);       \
 +  }
 +#define NODE_LEGACY_ADDON_ENTRY(regfunc) nullptr
-+#define NODE_LEGACY_ADDON_SETUP()                                     \
-+  _module.nm_register_func = node::addon_registration::LegacyEntry(   \
-+      _node_legacy_initializer, _node_legacy_entry);
++#define NODE_CONTEXT_ADDON_ENTRY(regfunc) nullptr
++#define NODE_ADDON_SETUP(field, type)                                   \
++  _module.field = node::addon_registration::Entry<node::type>(          \
++      _node_addon_initializer, _node_addon_entry);
 +#else
 +#define NODE_LEGACY_ADDON_ADAPTER(regfunc)
++#define NODE_CONTEXT_ADDON_ADAPTER(regfunc)
 +#define NODE_LEGACY_ADDON_ENTRY(regfunc) (node::addon_register_func) (regfunc)
-+#define NODE_LEGACY_ADDON_SETUP()
++#define NODE_CONTEXT_ADDON_ENTRY(regfunc) (node::addon_context_register_func) (regfunc)
++#define NODE_ADDON_SETUP(field, type)
 +#endif
 +
  #define NODE_MODULE_X(modname, regfunc, priv, flags)                  \
@@ -100,7 +122,30 @@
        NULL   /* NOLINT (readability/null_usage) */                    \
      };                                                                \
      NODE_C_CTOR(_register_ ## modname) {                              \
-+      NODE_LEGACY_ADDON_SETUP()                                       \
++      NODE_ADDON_SETUP(nm_register_func, addon_register_func)         \
+       node_module_register(&_module);                                 \
+     }                                                                 \
+   }
+ 
+ #define NODE_MODULE_CONTEXT_AWARE_X(modname, regfunc, priv, flags)    \
+   extern "C" {                                                        \
++    NODE_CONTEXT_ADDON_ADAPTER(regfunc)                               \
+     static node::node_module _module =                                \
+     {                                                                 \
+       NODE_MODULE_VERSION,                                            \
+@@ -1392,12 +1479,14 @@
+       NULL,  /* NOLINT (readability/null_usage) */                    \
+       __FILE__,                                                       \
+       NULL,  /* NOLINT (readability/null_usage) */                    \
+-      (node::addon_context_register_func) (regfunc),                  \
++      NODE_CONTEXT_ADDON_ENTRY(regfunc),                              \
+       NODE_STRINGIFY(modname),                                        \
+       priv,                                                           \
+       NULL  /* NOLINT (readability/null_usage) */                     \
+     };                                                                \
+     NODE_C_CTOR(_register_ ## modname) {                              \
++      NODE_ADDON_SETUP(nm_context_register_func,                      \
++                       addon_context_register_func)                   \
        node_module_register(&_module);                                 \
      }                                                                 \
    }
