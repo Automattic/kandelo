@@ -2765,7 +2765,7 @@ required by the host-adapter manifest:
 `kernel_process_attach_exe_path(pid, path_ptr, path_len)` for a program in
 the VFS, and `kernel_process_attach_exe_handle(pid, handle: i64, name_ptr,
 name_len)` for a program the host supplied as bytes -- a host file handle
-onto bytes the host already holds (`WasmPosixKernel.registerProgramImage`),
+onto bytes the host already holds (`HostFileImports.addProgram`),
 read through `host_pread` and never copied into kernel memory, which the
 kernel owns from the call and closes when the last description of it goes.
 The cost is Linux's: an executable replaced or unlinked while a process runs

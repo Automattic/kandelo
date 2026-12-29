@@ -8,13 +8,14 @@
 
 import {
   STRUCT_SIZE_WASM_STAT,
+  STRUCT_SIZE_WASM_STATFS,
   WASM_STAT_BLKSIZE_OFFSET,
   WASM_STAT_BLKSIZE_UNKNOWN,
   WASM_STAT_BLOCKS_OFFSET,
   WASM_STAT_BLOCKS_UNKNOWN,
   WASM_STAT_RDEV_OFFSET,
 } from "./generated/abi";
-import type { ComponentWalk, StatResult } from "./types";
+import type { ComponentWalk, StatfsResult, StatResult } from "./types";
 
 /** Names of errors, as Node gives them in `code`, and their negative errno values. */
 export const NEG_ERRNO_BY_NAME: Readonly<Record<string, number>> = {
@@ -165,6 +166,28 @@ export function encodeWasmStat(dv: DataView, stat: StatResult, offset = 0): void
   dv.setUint32(offset + WASM_STAT_BLKSIZE_OFFSET, stat.blksize ?? WASM_STAT_BLKSIZE_UNKNOWN, true);
   dv.setBigUint64(offset + WASM_STAT_BLOCKS_OFFSET,
     exactU64(stat.blocks ?? WASM_STAT_BLOCKS_UNKNOWN, "st_blocks"), true);
+}
+
+/** The kernel-host record of a file system. What a backend cannot say is 0. */
+export function encodeWasmStatfs(statfs: StatfsResult): Uint8Array {
+  const bytes = new Uint8Array(STRUCT_SIZE_WASM_STATFS);
+  const view = new DataView(bytes.buffer);
+  const whole = (value: number): number => Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+  const u32 = (at: number, value: number): void => view.setUint32(at, whole(value), true);
+  const u64 = (at: number, value: number): void =>
+    view.setBigUint64(at, BigInt(Math.min(whole(value), Number.MAX_SAFE_INTEGER)), true);
+  u32(0, statfs.type);
+  u32(4, statfs.bsize);
+  u64(8, statfs.blocks);
+  u64(16, statfs.bfree);
+  u64(24, statfs.bavail);
+  u64(32, statfs.files);
+  u64(40, statfs.ffree);
+  u64(48, statfs.fsid);
+  u32(56, statfs.namelen);
+  u32(60, statfs.frsize);
+  u32(64, statfs.flags);
+  return bytes;
 }
 
 /** `host_lstat_components` outcome: anchor i64, stopping errno i32, 4 reserved bytes. */

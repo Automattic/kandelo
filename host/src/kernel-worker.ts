@@ -1977,7 +1977,7 @@ export class CentralizedKernelWorker {
   };
 
   /** The requests of the machine's owner. */
-  readonly requests = new OwnerRequests(this.#entries, () => this.#kernel);
+  readonly requests = new OwnerRequests(this.#entries, () => this.#kernel.hostFiles);
 
   /** Read a file of the machine for this Worker, or null if there is none. */
   async #readWholeFile(path: string): Promise<Uint8Array<ArrayBuffer> | null> {
@@ -3304,7 +3304,7 @@ export class CentralizedKernelWorker {
    * `{ path }` is a program in the process's VFS, resolved and judged as the
    * process would `execve` it. `{ bytes, name }` is a program only the host
    * holds: the kernel gets a host handle onto these bytes, not a copy of them
-   * (`WasmPosixKernel.registerProgramImage`), and closes it when the last
+   * (`HostFileImports.addProgram`), and closes it when the last
    * process running the image is gone. Returns 0 or a negative errno.
    */
   attachProgram(
@@ -3321,7 +3321,7 @@ export class CentralizedKernelWorker {
     if (encoded.byteLength > region.capacity) return -ENAMETOOLONG;
     const handle = "path" in program
       ? undefined
-      : this.#kernel.registerProgramImage(program.bytes);
+      : this.#kernel.hostFiles.addProgram(program.bytes);
     let result = -EIO;
     let completed = false;
     const deferred = this.#runKernelEntryNowOrReject(

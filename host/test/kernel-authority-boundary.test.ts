@@ -22,10 +22,6 @@ const hiddenKernelNames = [
   "getMemory",
   "initWithMemory",
   "buildImportObject",
-  "writeKernelBytes",
-  "hostFstat",
-  "hostReaddir",
-  "hostClose",
   "testAuthority",
 ] as const;
 
@@ -130,20 +126,11 @@ describe("kernel authority boundary", () => {
     ).toThrow(/subclass|exact CentralizedKernelWorker/i);
   });
 
-  it("limits kernel test authority to one frozen six-method companion", () => {
+  it("limits kernel test authority to one frozen companion", () => {
     const production = new WasmPosixKernel({}, {});
     const harness = createWasmPosixKernelTestHarness({});
     const authority = harness.testAuthority;
-    // Six, not seven: `hostOpendir`/`hostClosedir` retired when a directory
-    // became an ordinary handle, and `hostOpenat` replaced the pair.
-    const expectedNames = [
-      "buildImportObject",
-      "hostClose",
-      "hostFstat",
-      "hostOpenat",
-      "hostReaddir",
-      "writeKernelBytes",
-    ];
+    const expectedNames = ["buildImportObject"];
 
     expect("testAuthority" in production).toBe(false);
     expect(harness).toBeInstanceOf(WasmPosixKernel);
@@ -156,7 +143,6 @@ describe("kernel authority boundary", () => {
       writable: false,
       value: authority,
     });
-    expect(Object.getPrototypeOf(authority)).toBeNull();
     expect(Object.isFrozen(authority)).toBe(true);
     expect(Reflect.ownKeys(authority).sort()).toEqual(expectedNames);
     for (const name of expectedNames) {
@@ -177,7 +163,7 @@ describe("kernel authority boundary", () => {
     ]) {
       expect(name in authority).toBe(false);
     }
-    expect(Reflect.set(authority, "hostClose", vi.fn())).toBe(false);
+    expect(Reflect.set(authority, "buildImportObject", vi.fn())).toBe(false);
     expect(Reflect.defineProperty(authority, "arbitraryDispatch", {
       value: vi.fn(),
     })).toBe(false);

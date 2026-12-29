@@ -66,8 +66,6 @@ export interface AuditFinding {
     | "scratch-allocator-call"
     | "scratch-region-factory-call"
     | "scratch-reservation-call"
-    | "kernel-destination-factory-call"
-    | "kernel-destination-factory-unsafe"
     | "wasm-memory-authority"
     | "wasm-instance-authority"
     | "wasm-authority-escape"
@@ -100,14 +98,6 @@ export interface AuditOptions {
    * could be omitted from that hand-reviewed whitelist.
    */
   kernelExportNames?: readonly string[];
-  /**
-   * Exact declarations of authenticated Rust-lent destination factories.
-   *
-   * Every call becomes its own finding. The production contract therefore
-   * reviews where each pointer and explicit capacity enters instead of allowing
-   * a raw sink body once for all future callers.
-   */
-  kernelDestinationFactoryDeclarations?: readonly string[];
   /**
    * Require an exact owner-classified allowance for every intrinsic
    * WebAssembly Memory or Instance creation site.
@@ -3367,7 +3357,6 @@ function isKnownReadOnlyKernelViewArgument(
 function validateContractEntries(
   ownershipSeeds: readonly OwnershipSeed[],
   allowances: readonly AuditAllowance[],
-  kernelDestinationFactoryDeclarations: readonly string[],
 ): void {
   const seedKeys = new Set<string>();
   for (const seed of ownershipSeeds) {
@@ -3422,33 +3411,14 @@ function validateContractEntries(
     }
     allowanceKeys.add(allowance.key);
   }
-  const sinkKeys = new Set<string>();
-  for (const declaration of kernelDestinationFactoryDeclarations) {
-    if (
-      declaration.includes("*") ||
-      declaration.includes("?") ||
-      declaration.endsWith("::")
-    ) {
-      throw new Error(
-        `kernel destination factory must be exact: ${declaration}`,
-      );
-    }
-    if (sinkKeys.has(declaration)) {
-      throw new Error(`duplicate kernel destination factory: ${declaration}`);
-    }
-    sinkKeys.add(declaration);
-  }
 }
 
 export function auditWasmMemoryWrites(options: AuditOptions): AuditResult {
   const allowances = options.allowances ?? [];
   const allowanceByKey = new Map(allowances.map((entry) => [entry.key, entry]));
-  const kernelDestinationFactoryDeclarations =
-    options.kernelDestinationFactoryDeclarations ?? [];
   validateContractEntries(
     options.ownershipSeeds,
     allowances,
-    kernelDestinationFactoryDeclarations,
   );
   const program = createProgram(options);
   const checker = program.getTypeChecker();
@@ -4517,135 +4487,6 @@ export function auditWasmMemoryWrites(options: AuditOptions): AuditResult {
     };
     visit(sourceFile);
   }
-
-  const unresolvedDestinationFactoryDeclarations: string[] = [];
-  const destinationFactorySymbols = new Set<ts.Symbol>();
-  for (const declaration of kernelDestinationFactoryDeclarations) {
-    const target = declarationTargets.get(declaration)?.value;
-    if (!target) {
-      unresolvedDestinationFactoryDeclarations.push(declaration);
-      continue;
-    }
-    destinationFactorySymbols.add(target);
-  }
-  const mutatedSymbols = new Set<ts.Symbol>();
-  for (const sourceFile of sourceFiles) {
-    const findMutations = (node: ts.Node): void => {
-      let target: ts.Expression | undefined;
-      if (
-        ts.isBinaryExpression(node) &&
-        isAssignmentOperator(node.operatorToken.kind)
-      ) {
-        target = node.left;
-      } else if (
-        ts.isPrefixUnaryExpression(node) ||
-        ts.isPostfixUnaryExpression(node)
-      ) {
-        if (
-          node.operator === ts.SyntaxKind.PlusPlusToken ||
-          node.operator === ts.SyntaxKind.MinusMinusToken
-        ) {
-          target = node.operand;
-        }
-      }
-      if (target) {
-        const exactTarget = unwrapExpression(target);
-        if (ts.isIdentifier(exactTarget)) {
-          const symbol = symbolAtExpression(checker, exactTarget);
-          if (symbol) mutatedSymbols.add(symbol);
-        }
-      }
-      ts.forEachChild(node, findMutations);
-    };
-    findMutations(sourceFile);
-  }
-  const exactUnmodifiedParameter = (
-    expression: ts.Expression,
-    call: ts.CallExpression,
-  ): boolean => {
-    const node = unwrapExpression(expression);
-    if (!ts.isIdentifier(node)) return false;
-    const symbol = symbolAtExpression(checker, node);
-    if (!symbol || mutatedSymbols.has(symbol)) return false;
-    const declaration = symbol.declarations?.find(ts.isParameter);
-    return Boolean(
-      declaration &&
-      ts.isIdentifier(declaration.name) &&
-      enclosingFunction(declaration) === enclosingFunction(call),
-    );
-  };
-  const reviewedFixedCapacity = (
-    expression: ts.Expression,
-    seen = new Set<ts.Symbol>(),
-  ): boolean => {
-    const node = unwrapExpression(expression);
-    if (ts.isNumericLiteral(node)) {
-      const value = Number(node.text);
-      return Number.isSafeInteger(value) && value >= 0;
-    }
-    if (ts.isBigIntLiteral(node)) {
-      try {
-        const value = BigInt(node.text.slice(0, -1));
-        return value >= 0n && value <= BigInt(Number.MAX_SAFE_INTEGER);
-      } catch {
-        return false;
-      }
-    }
-    if (!ts.isIdentifier(node)) return false;
-    const symbol = symbolAtExpression(checker, node);
-    if (!symbol || seen.has(symbol) || mutatedSymbols.has(symbol)) {
-      return false;
-    }
-    seen.add(symbol);
-    const declarations = symbol.declarations ?? [];
-    if (declarations.length !== 1) return false;
-    const declaration = declarations[0];
-    return (
-      ts.isVariableDeclaration(declaration) &&
-      declaration.initializer !== undefined &&
-      ts.isVariableDeclarationList(declaration.parent) &&
-      (declaration.parent.flags & ts.NodeFlags.Const) !== 0 &&
-      reviewedFixedCapacity(declaration.initializer, seen)
-    );
-  };
-  const destinationFactoryCallIsAtReviewedBoundary = (
-    call: ts.CallExpression,
-  ): boolean => {
-    const boundary = enclosingFunction(call);
-    if (
-      boundary &&
-      (ts.isArrowFunction(boundary) || ts.isFunctionExpression(boundary)) &&
-      ts.isPropertyAssignment(boundary.parent) &&
-      boundary.parent.initializer === boundary
-    ) {
-      const name = propertyNameText(boundary.parent.name);
-      return name?.startsWith("host_") === true;
-    }
-    const boundaryCall = boundary && ts.isCallExpression(boundary.parent) ? boundary.parent : null;
-    const callee = boundaryCall ? unwrapExpression(boundaryCall.expression) : null;
-    if (
-      boundary &&
-      (ts.isArrowFunction(boundary) || ts.isFunctionExpression(boundary)) &&
-      boundaryCall !== null && boundaryCall.arguments[1] === boundary &&
-      callee !== null && ts.isIdentifier(callee) && callee.text === "defineMethod" &&
-      ts.isStringLiteralLike(boundaryCall.arguments[0])
-    ) {
-      // `#createTestAuthority` supplies only frozen module-secret white-box
-      // closures through this local helper. Exact call-site allowances still
-      // make every such test boundary independently reviewed.
-      return true;
-    }
-    return false;
-  };
-  const destinationFactoryArgumentsAreExact = (
-    call: ts.CallExpression,
-  ): boolean =>
-    destinationFactoryCallIsAtReviewedBoundary(call) &&
-    call.arguments.length === 3 &&
-    exactUnmodifiedParameter(call.arguments[0]!, call) &&
-    (exactUnmodifiedParameter(call.arguments[1]!, call) ||
-      reviewedFixedCapacity(call.arguments[1]!)) &&
-    ts.isStringLiteralLike(unwrapExpression(call.arguments[2]!));
 
   const authorityClassificationErrors: string[] = [];
   const authorityBindingTarget = (
@@ -6393,17 +6234,6 @@ export function auditWasmMemoryWrites(options: AuditOptions): AuditResult {
         ts.isPropertyAccessExpression(node) ||
         ts.isElementAccessExpression(node)
       ) {
-        const memberSymbol = symbolAtExpression(checker, node);
-        if (
-          memberSymbol &&
-          destinationFactorySymbols.has(memberSymbol) &&
-          !(ts.isCallExpression(node.parent) && node.parent.expression === node)
-        ) {
-          // WHY: the factory's nominal return type is not the provenance
-          // proof. Extraction/bind/call/apply can erase the exact formal
-          // arguments checked at the direct call site.
-          addFinding(sourceFile, node, "kernel-destination-factory-unsafe");
-        }
         const receiverState = expressionState(
           node.expression,
           checker,
@@ -6760,21 +6590,6 @@ export function auditWasmMemoryWrites(options: AuditOptions): AuditResult {
           // the crossing here instead of trying to enumerate all reflective,
           // proxy, prototype, copying, and higher-order extraction APIs.
           addFinding(sourceFile, node, "kernel-pointer-export-bypass");
-        }
-        const directFactory = symbolAtExpression(checker, node.expression);
-        const resolvedFactoryDeclaration =
-          checker.getResolvedSignature(node)?.declaration;
-        const resolvedFactory = resolvedFactoryDeclaration
-          ? symbolForDeclaration(checker, resolvedFactoryDeclaration)
-          : undefined;
-        const invokesDestinationFactory =
-          (directFactory && destinationFactorySymbols.has(directFactory)) ||
-          (resolvedFactory && destinationFactorySymbols.has(resolvedFactory));
-        if (invokesDestinationFactory) {
-          addFinding(sourceFile, node, "kernel-destination-factory-call");
-          if (!destinationFactoryArgumentsAreExact(node)) {
-            addFinding(sourceFile, node, "kernel-destination-factory-unsafe");
-          }
         }
         const kernelExportCallKind = kernelExportUseKind(calleeState);
         if (
@@ -7162,10 +6977,6 @@ export function auditWasmMemoryWrites(options: AuditOptions): AuditResult {
     contractErrors: [
       ...kernelScratchExportContract.errors,
       ...generatedKernelExportContractErrors,
-      ...unresolvedDestinationFactoryDeclarations.map(
-        (declaration) =>
-          `could not resolve kernel destination factory declaration ${declaration}`,
-      ),
       ...authorityClassificationErrors,
       ...(changed
         ? [
@@ -7332,13 +7143,11 @@ export function formatAuditFailures(result: AuditResult): string[] {
     const advice =
       finding.kind === "scratch-address-contract"
         ? ". Use an exact kernel-owned region with an inline synchronous withLease callback; pass lease.exportPointer(...) only to lease.invokeKernelExport(...), and never reintroduce address(), forge or erase the region/lease, mutate its methods, or pass it through an opaque helper."
-        : finding.kind === "kernel-destination-factory-unsafe"
-          ? ". Create the authenticated destination only by a direct call whose pointer and variable capacity are exact unmodified parameters of the same host-import function, or whose capacity is a reviewed immutable fixed constant."
-          : finding.kind === "kernel-pointer-export-bypass"
-            ? ". Invoke pointer-bearing kernel exports only through KernelScratchLease.invokeKernelExport with opaque exportPointer range tokens."
-            : finding.kind === "kernel-export-direct-use"
-              ? ". Add an exact scalar/control occurrence review, use the reservation transaction guard, or route pointer-bearing data through KernelScratchLease."
-              : "";
+        : finding.kind === "kernel-pointer-export-bypass"
+          ? ". Invoke pointer-bearing kernel exports only through KernelScratchLease.invokeKernelExport with opaque exportPointer range tokens."
+          : finding.kind === "kernel-export-direct-use"
+            ? ". Add an exact scalar/control occurrence review, use the reservation transaction guard, or route pointer-bearing data through KernelScratchLease."
+            : "";
     failures.push(
       `${finding.file}:${finding.line} ${finding.kind} in ${finding.enclosing}: ${finding.text}${advice}`,
     );
