@@ -261,18 +261,6 @@ function signatures(
       parameters: [pointer, i32, i32, i32],
       result: i32,
     },
-    kernel_process_metadata_begin: {
-      parameters: [i32],
-      result: i32,
-    },
-    kernel_process_metadata_cancel: {
-      parameters: [i32, i32],
-      result: i32,
-    },
-    kernel_process_metadata_commit: {
-      parameters: [i32, i32],
-      result: i32,
-    },
     kernel_program_report: { parameters: [pointer, i32, pointer, i32], result: i32 },
     kernel_launch_exec: { parameters: [i32, i32, i32, i64, i64, i64, i32], result: i64 },
     kernel_hold_if_stopped: {
@@ -288,10 +276,6 @@ function signatures(
     kernel_exec_target_read: { parameters: [i32, i32, i64, pointer, pointer], result: i32 },
     kernel_exec_request_read: {
       parameters: [i32, i32, i32, i32, pointer, i32],
-      result: i32,
-    },
-    kernel_process_metadata_stage: {
-      parameters: [i32, i32, i32, pointer, i32],
       result: i32,
     },
     kernel_pty_master_read: {

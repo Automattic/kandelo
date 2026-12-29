@@ -2,10 +2,7 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 use core::ops::Deref;
-use wasm_posix_shared::{
-    platform_limits, process_metadata_contract, Errno, KernelRusage, WasmStat,
-    WasmStatfs,
-};
+use wasm_posix_shared::{Errno, KernelRusage, WasmStat, WasmStatfs};
 
 use crate::credentials::Credentials;
 use crate::exec_target::PreparedExecLedger;
@@ -1143,11 +1140,6 @@ pub struct Process {
     pub terminal: TerminalState,
     pub environ: ProcessStrings,
     pub argv: ProcessStrings,
-    /// In-progress host replacement, invisible until one token-bound commit
-    /// swaps the complete argv/environment pair.
-    metadata_replacement: Option<ProcessMetadataReplacement>,
-    /// Positive transaction tokens are never reused for this Process.
-    next_metadata_replacement_token: u32,
     pub umask: u32,
     /// Scheduling priority nice value (-20 to 19, default 0).
     pub nice: i32,
@@ -1358,72 +1350,6 @@ impl FromIterator<Vec<u8>> for ProcessStrings {
     }
 }
 
-struct ProcessMetadataReplacement {
-    token: u32,
-    argv: ProcessStrings,
-    environment: ProcessStrings,
-    failed: bool,
-}
-
-impl ProcessMetadataReplacement {
-    fn entries_mut(
-        &mut self,
-        kind: u32,
-    ) -> Result<(&mut ProcessStrings, usize), Errno> {
-        match kind {
-            process_metadata_contract::KIND_ARGV => Ok((
-                &mut self.argv,
-                platform_limits::PROCESS_STARTUP_MAX_ARGV_COUNT,
-            )),
-            process_metadata_contract::KIND_ENVIRONMENT => Ok((
-                &mut self.environment,
-                platform_limits::PROCESS_STARTUP_MAX_ENVP_COUNT,
-            )),
-            _ => Err(Errno::EINVAL),
-        }
-    }
-
-    fn stage_entry_with<F>(
-        &mut self,
-        kind: u32,
-        entry: &[u8],
-        allocate: F,
-    ) -> Result<(), Errno>
-    where
-        F: FnOnce(&[u8]) -> Result<crate::IoBuffer<u8>, Errno>,
-    {
-        if self.failed {
-            return Err(Errno::EINVAL);
-        }
-
-        let result = (|| {
-            if entry.len() > platform_limits::PROCESS_METADATA_ENTRY_MAX_BYTES {
-                return Err(Errno::E2BIG);
-            }
-            let (entries, maximum_entries) = self.entries_mut(kind)?;
-            if entries.len() >= maximum_entries {
-                return Err(Errno::E2BIG);
-            }
-
-            // Allocate the entry and the vector slot before publishing either
-            // one into the transaction. A failure therefore leaves the
-            // already-staged prefix intact for cancellation and cannot touch
-            // the live process metadata.
-            let owned = allocate(entry)?;
-            entries.try_push_owned(owned)?;
-            Ok(())
-        })();
-
-        // WHY: after any matching stage fails, committing the successfully
-        // staged prefix would recreate the partial-replacement bug even if a
-        // future host forgot its cancel path.
-        if result.is_err() {
-            self.failed = true;
-        }
-        result
-    }
-}
-
 pub struct PreparedDescriptor {
     pid: u32,
     fd: i32,
@@ -1584,8 +1510,6 @@ impl Process {
             terminal,
             environ: ProcessStrings::new(),
             argv: ProcessStrings::new(),
-            metadata_replacement: None,
-            next_metadata_replacement_token: 1,
             umask: 0o022,
             nice: 0,
             rlimits,
@@ -2964,82 +2888,6 @@ impl Process {
         out
     }
 
-    pub fn begin_metadata_replacement(&mut self) -> Result<u32, Errno> {
-        if self.metadata_replacement.is_some() {
-            return Err(Errno::EBUSY);
-        }
-
-        let token = self.next_metadata_replacement_token;
-        if token == 0 || token > i32::MAX as u32 {
-            return Err(Errno::EOVERFLOW);
-        }
-        self.next_metadata_replacement_token = token + 1;
-        self.metadata_replacement = Some(ProcessMetadataReplacement {
-            token,
-            argv: ProcessStrings::new(),
-            environment: ProcessStrings::new(),
-            failed: false,
-        });
-        Ok(token)
-    }
-
-    fn stage_metadata_entry_with<F>(
-        &mut self,
-        token: u32,
-        kind: u32,
-        entry: &[u8],
-        allocate: F,
-    ) -> Result<(), Errno>
-    where
-        F: FnOnce(&[u8]) -> Result<crate::IoBuffer<u8>, Errno>,
-    {
-        let transaction = self
-            .metadata_replacement
-            .as_mut()
-            .filter(|transaction| transaction.token == token)
-            .ok_or(Errno::EINVAL)?;
-        transaction.stage_entry_with(kind, entry, allocate)
-    }
-
-    pub fn stage_metadata_entry(
-        &mut self,
-        token: u32,
-        kind: u32,
-        entry: &[u8],
-    ) -> Result<(), Errno> {
-        self.stage_metadata_entry_with(token, kind, entry, crate::IoBuffer::copy_from)
-    }
-
-    pub fn commit_metadata_replacement(&mut self, token: u32) -> Result<(), Errno> {
-        let transaction = self
-            .metadata_replacement
-            .as_ref()
-            .filter(|transaction| transaction.token == token)
-            .ok_or(Errno::EINVAL)?;
-        if transaction.failed {
-            return Err(Errno::EINVAL);
-        }
-
-        let transaction = self
-            .metadata_replacement
-            .take()
-            .expect("validated metadata transaction disappeared");
-        // WHY: both new vectors are fully Rust-owned before either live field
-        // changes. No host import or fallible allocation occurs between these
-        // assignments, so one export makes the pair visible atomically.
-        self.argv = transaction.argv;
-        self.environ = transaction.environment;
-        Ok(())
-    }
-
-    pub fn cancel_metadata_replacement(&mut self, token: u32) -> Result<(), Errno> {
-        self.metadata_replacement
-            .as_ref()
-            .filter(|transaction| transaction.token == token)
-            .ok_or(Errno::EINVAL)?;
-        self.metadata_replacement = None;
-        Ok(())
-    }
 }
 
 /// A `HostIO` impl that returns sensible defaults for the methods our
@@ -3599,204 +3447,6 @@ mod tests {
         assert!(!proc.signals.is_pending(SIGCONT));
         assert_eq!(proc.main_thread_signals.pending & sig_bit(SIGCONT), 0);
         assert_eq!(proc.threads[0].signals.pending & sig_bit(SIGCONT), 0);
-    }
-
-    #[test]
-    fn metadata_admission_refusal_preserves_live_pair_and_releases_prepared_bytes() {
-        let baseline = crate::io_buffer::IO_MEMORY.usage().0;
-        let mut proc = Process::new(77);
-        proc.argv = ProcessStrings::copy_from(&[b"old".as_slice()]).unwrap();
-        proc.environ = ProcessStrings::copy_from(&[b"OLD=value".as_slice()]).unwrap();
-        for extra in [0, 6] {
-            let token = proc.begin_metadata_replacement().unwrap();
-            let held = crate::io_buffer::IO_MEMORY.usage().0;
-            {
-                let _limit = crate::io_buffer::test_budget(held + extra);
-                assert_eq!(proc.stage_metadata_entry(token, process_metadata_contract::KIND_ARGV, b"new"), Err(Errno::ENOMEM));
-                assert_eq!(proc.commit_metadata_replacement(token), Err(Errno::EINVAL));
-                assert_eq!(proc.argv[0], b"old");
-                assert_eq!(proc.environ[0], b"OLD=value");
-                assert!(proc.metadata_replacement.as_ref().unwrap().argv.is_empty());
-                assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, held);
-                proc.cancel_metadata_replacement(token).unwrap();
-            }
-        }
-        let token = proc.begin_metadata_replacement().unwrap();
-        proc.stage_metadata_entry(token, process_metadata_contract::KIND_ARGV, b"new").unwrap();
-        {
-            let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
-            proc.commit_metadata_replacement(token).unwrap();
-            assert_eq!(proc.argv[0], b"new");
-            assert!(proc.environ.is_empty());
-        }
-        drop(proc);
-        assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
-    }
-
-    #[test]
-    fn metadata_slot_growth_refusal_retains_staged_prefix_and_poisoned_transaction() {
-        let mut proc = Process::new(78);
-        let token = proc.begin_metadata_replacement().unwrap();
-        for _ in 0..4 {
-            proc.stage_metadata_entry(token, process_metadata_contract::KIND_ENVIRONMENT, b"PREFIX=value").unwrap();
-        }
-        let held = crate::io_buffer::IO_MEMORY.usage().0;
-        let _limit = crate::io_buffer::test_budget(held);
-        assert_eq!(proc.stage_metadata_entry(token, process_metadata_contract::KIND_ENVIRONMENT, b""), Err(Errno::ENOMEM));
-        assert_eq!(proc.metadata_replacement.as_ref().unwrap().environment.len(), 4);
-        assert_eq!(proc.metadata_replacement.as_ref().unwrap().environment[3], b"PREFIX=value");
-        assert_eq!(proc.commit_metadata_replacement(token), Err(Errno::EINVAL));
-        assert!(proc.environ.is_empty());
-        assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, held);
-        proc.cancel_metadata_replacement(token).unwrap();
-    }
-
-    #[test]
-    fn metadata_replacement_commits_both_vectors_and_preserves_empty_values() {
-        let mut proc = Process::new(77);
-        proc.argv = crate::process::ProcessStrings::copy_from(&vec![b"old".to_vec()]).unwrap();
-        proc.environ = crate::process::ProcessStrings::copy_from(&vec![b"OLD=value".to_vec()]).unwrap();
-
-        let token = proc.begin_metadata_replacement().unwrap();
-        proc.stage_metadata_entry(
-            token,
-            process_metadata_contract::KIND_ARGV,
-            b"new",
-        )
-        .unwrap();
-        proc.stage_metadata_entry(
-            token,
-            process_metadata_contract::KIND_ARGV,
-            b"",
-        )
-        .unwrap();
-        proc.commit_metadata_replacement(token).unwrap();
-
-        assert_eq!(proc.argv, vec![b"new".to_vec(), Vec::new()]);
-        assert!(proc.environ.is_empty());
-    }
-
-    #[test]
-    fn metadata_replacement_later_environment_allocation_failure_rolls_back_pair() {
-        let mut proc = Process::new(78);
-        proc.argv = crate::process::ProcessStrings::copy_from(&vec![b"old-program".to_vec(), b"old-argument".to_vec()]).unwrap();
-        proc.environ = crate::process::ProcessStrings::copy_from(&vec![b"OLD=value".to_vec()]).unwrap();
-
-        let token = proc.begin_metadata_replacement().unwrap();
-        proc.stage_metadata_entry(
-            token,
-            process_metadata_contract::KIND_ARGV,
-            b"new-program",
-        )
-        .unwrap();
-        proc.stage_metadata_entry(
-            token,
-            process_metadata_contract::KIND_ENVIRONMENT,
-            b"NEW=first",
-        )
-        .unwrap();
-        assert_eq!(
-            proc.stage_metadata_entry_with(
-                token,
-                process_metadata_contract::KIND_ENVIRONMENT,
-                b"NEW=second",
-                |_| Err(Errno::ENOMEM),
-            ),
-            Err(Errno::ENOMEM),
-        );
-
-        // A failed transaction is not committable even if a host omits its
-        // required cancel path.
-        assert_eq!(
-            proc.commit_metadata_replacement(token),
-            Err(Errno::EINVAL),
-        );
-        assert_eq!(
-            proc.argv,
-            vec![b"old-program".to_vec(), b"old-argument".to_vec()]
-        );
-        assert_eq!(proc.environ, vec![b"OLD=value".to_vec()]);
-        proc.cancel_metadata_replacement(token).unwrap();
-        assert_eq!(
-            proc.argv,
-            vec![b"old-program".to_vec(), b"old-argument".to_vec()]
-        );
-        assert_eq!(proc.environ, vec![b"OLD=value".to_vec()]);
-    }
-
-    #[test]
-    fn metadata_replacement_rejects_overlap_stale_tokens_and_unknown_kinds() {
-        let mut proc = Process::new(79);
-        proc.argv = crate::process::ProcessStrings::copy_from(&vec![b"old".to_vec()]).unwrap();
-        proc.environ = crate::process::ProcessStrings::copy_from(&vec![b"OLD=value".to_vec()]).unwrap();
-
-        let first = proc.begin_metadata_replacement().unwrap();
-        assert_eq!(
-            proc.begin_metadata_replacement(),
-            Err(Errno::EBUSY),
-        );
-        assert_eq!(
-            proc.stage_metadata_entry(
-                first + 1,
-                process_metadata_contract::KIND_ARGV,
-                b"stale",
-            ),
-            Err(Errno::EINVAL),
-        );
-        assert_eq!(
-            proc.cancel_metadata_replacement(first + 1),
-            Err(Errno::EINVAL),
-        );
-        assert_eq!(
-            proc.stage_metadata_entry(
-                first,
-                99,
-                b"unknown-kind",
-            ),
-            Err(Errno::EINVAL),
-        );
-        assert_eq!(
-            proc.commit_metadata_replacement(first),
-            Err(Errno::EINVAL),
-        );
-        proc.cancel_metadata_replacement(first).unwrap();
-        assert_eq!(proc.argv, vec![b"old".to_vec()]);
-        assert_eq!(proc.environ, vec![b"OLD=value".to_vec()]);
-
-        let second = proc.begin_metadata_replacement().unwrap();
-        assert!(second > first);
-        proc.stage_metadata_entry(
-            second,
-            process_metadata_contract::KIND_ARGV,
-            b"second",
-        )
-        .unwrap();
-        proc.stage_metadata_entry(
-            second,
-            process_metadata_contract::KIND_ENVIRONMENT,
-            b"SECOND=value",
-        )
-        .unwrap();
-        proc.commit_metadata_replacement(second).unwrap();
-        assert_eq!(proc.argv, vec![b"second".to_vec()]);
-        assert_eq!(proc.environ, vec![b"SECOND=value".to_vec()]);
-
-        let third = proc.begin_metadata_replacement().unwrap();
-        proc.stage_metadata_entry(
-            third,
-            process_metadata_contract::KIND_ARGV,
-            b"argv-only",
-        )
-        .unwrap();
-        proc.stage_metadata_entry(
-            third,
-            process_metadata_contract::KIND_ENVIRONMENT,
-            b"THIRD=value",
-        )
-        .unwrap();
-        proc.commit_metadata_replacement(third).unwrap();
-        assert_eq!(proc.argv, vec![b"argv-only".to_vec()]);
-        assert_eq!(proc.environ, vec![b"THIRD=value".to_vec()]);
     }
 
     #[test]

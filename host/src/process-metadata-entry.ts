@@ -13,7 +13,3 @@ export function processMetadataBytes(value: ProcessMetadataEntry): Uint8Array {
 export function processMetadataText(value: ProcessMetadataEntry): string {
   return typeof value === "string" ? value : decoder.decode(value);
 }
-
-export function copyProcessMetadataEntry(value: ProcessMetadataEntry): ProcessMetadataEntry {
-  return typeof value === "string" ? value : value.slice();
-}

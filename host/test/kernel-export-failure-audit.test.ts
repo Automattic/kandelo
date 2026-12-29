@@ -3,19 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   auditKernelExportFailureCatches,
   formatKernelExportFailureAudit,
-  type KernelExportFailureCatchAllowance,
 } from "./support/kernel-export-failure-audit";
-
-const reservationSettlementAllowances = [
-  {
-    owner:
-      "CentralizedKernelWorker.#replaceProcessMetadataWithinKernelEntry",
-    why:
-      "The metadata transaction catch records a branded stage or commit trap "
-      + "before finally decides whether cancellation is still safe. A trapped "
-      + "Rust instance must be poisoned without entering its cancel export.",
-  },
-] satisfies KernelExportFailureCatchAllowance[];
 
 describe("kernel export-failure catch audit", () => {
   it("rejects an errno fallback before the gate's deferred fatal observer", () => {
@@ -241,10 +229,7 @@ describe("kernel export-failure catch audit", () => {
       new URL("../src/kernel-worker.ts", import.meta.url),
       "utf8",
     );
-    const result = auditKernelExportFailureCatches(
-      source,
-      reservationSettlementAllowances,
-    );
+    const result = auditKernelExportFailureCatches(source);
     expect(formatKernelExportFailureAudit(result)).toEqual([]);
     expect(result.exportBearingOwners).toEqual(expect.arrayContaining([
       "CentralizedKernelWorker.#handleSpawn",

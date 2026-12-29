@@ -2664,7 +2664,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 187,
+      "required_host_adapter_version": 188,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2915,10 +2915,6 @@
       "kernel_process_attach_exe_handle",
       "kernel_process_attach_exe_path",
       "kernel_process_detached",
-      "kernel_process_metadata_begin",
-      "kernel_process_metadata_cancel",
-      "kernel_process_metadata_commit",
-      "kernel_process_metadata_stage",
       "kernel_program_report",
       "kernel_program_take_memory",
       "kernel_reap_exited_child",
@@ -2962,7 +2958,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 187,
+    "version": 188,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5289,26 +5285,6 @@
       "kind": "func",
       "name": "kernel_process_detached",
       "signature": "(i32) -> ()"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_process_metadata_begin",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_process_metadata_cancel",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_process_metadata_commit",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_process_metadata_stage",
-      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",

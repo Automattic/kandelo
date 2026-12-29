@@ -144,8 +144,8 @@ impl Order {
         if directory.len() >= PATH_MAX_BYTES {
             return Err(Errno::ENAMETOOLONG);
         }
-        // Which pointers the program has is not known yet. A 64-bit one is
-        // checked again when it gets them.
+        // Which pointers the program has is not known yet. The launch counts
+        // again with those (`ExecRequest::check_budget`).
         let mut budget = StartupBudget::new(4);
         let arguments = reader.texts(word(wire::ARGUMENTS_OFFSET), PROCESS_STARTUP_MAX_ARGV_COUNT, &mut budget)?;
         let variables = reader.texts(word(wire::VARIABLES_OFFSET), PROCESS_STARTUP_MAX_ENVP_COUNT, &mut budget)?;

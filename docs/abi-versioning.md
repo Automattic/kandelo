@@ -5812,3 +5812,16 @@ answer to a machine request, `KIND_LIST_DOWNLOADS`.
 `kernel_rootfs_lazy_resource_limits` is gone.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 188
+
+A program's arguments and environment come only with its launch. A host could
+also set them while it registered a program's memory, which no host did any
+more. `kernel_process_metadata_begin`, `kernel_process_metadata_stage`,
+`kernel_process_metadata_commit` and `kernel_process_metadata_cancel` are gone.
+
+`exec`, `posix_spawn` and a first program now fail with `E2BIG` when the strings
+fit in `ARG_MAX` with the pointers of the caller but not with those of the new
+program.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

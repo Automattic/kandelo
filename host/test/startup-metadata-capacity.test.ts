@@ -6,18 +6,13 @@ import {
   CH_STATUS,
   CH_SYSCALL,
   HOST_INTERCEPTED_SYSCALLS,
-  POSIX_ARG_MAX_BYTES,
   PROCESS_FORK_MODE_FORK,
   PROCESS_FORK_MODE_VFORK,
-  PROCESS_METADATA_ENTRY_MAX_BYTES,
-  PROCESS_STARTUP_MAX_ARGV_COUNT,
-  PROCESS_STARTUP_MAX_ENVP_COUNT,
 } from "../src/generated/abi";
 import { buildKernelImportsForTest } from "../src/worker-main";
 import { GroupProcessAddressSpace } from "../src/process-address-space";
 import type { ProcessMetadataEntry } from "../src/process-metadata-entry";
 
-const E2BIG = 7;
 const EFAULT = 14;
 const EINVAL = 22;
 const ERANGE = 34;
@@ -88,32 +83,6 @@ function reader(
 
 function pointer(pointerWidth: 4 | 8, offset: number): number | bigint {
   return pointerWidth === 8 ? BigInt(offset) : offset;
-}
-
-function metadataAtRepresentedBytes(
-  pointerWidth: 4 | 8,
-  representedBytes: number,
-): string[] {
-  const vectorNullBytes = 2 * pointerWidth;
-  const remaining = representedBytes - vectorNullBytes;
-  const largestContribution =
-    pointerWidth + PROCESS_METADATA_ENTRY_MAX_BYTES + 1;
-  const count = Math.ceil(remaining / largestContribution);
-  const contentBytes = remaining - count * (pointerWidth + 1);
-  if (
-    count < 0
-    || count > PROCESS_STARTUP_MAX_ARGV_COUNT
-    || contentBytes < 0
-    || contentBytes > count * PROCESS_METADATA_ENTRY_MAX_BYTES
-  ) {
-    throw new Error("cannot construct requested startup metadata boundary");
-  }
-  let left = contentBytes;
-  return Array.from({ length: count }, () => {
-    const length = Math.min(left, PROCESS_METADATA_ENTRY_MAX_BYTES);
-    left -= length;
-    return "x".repeat(length);
-  });
 }
 
 describe("process startup metadata capacity contract", () => {
@@ -229,101 +198,6 @@ describe("process startup metadata capacity contract", () => {
         expect(read(0, pointer(pointerWidth, 64), capacity)).toBe(-EINVAL);
       }
       expect([...bytes.slice(64, 80)]).toEqual(Array(16).fill(0x3c));
-    },
-  );
-
-  it.each([4, 8] as const)(
-    "accepts exact ARG_MAX and rejects ARG_MAX+1 for wasm%s",
-    (pointerWidth) => {
-      const exact = metadataAtRepresentedBytes(
-        pointerWidth,
-        POSIX_ARG_MAX_BYTES,
-      );
-      const imports = buildKernelImportsForTest(
-        new WebAssembly.Memory({ initial: 1 }),
-        0,
-        pointerWidth,
-        exact,
-        [],
-      );
-      expect(
-        (imports.kernel_get_argc as () => number)(),
-      ).toBe(exact.length);
-
-      const oversized = metadataAtRepresentedBytes(
-        pointerWidth,
-        POSIX_ARG_MAX_BYTES + 1,
-      );
-      expect(() => buildKernelImportsForTest(
-        new WebAssembly.Memory({ initial: 1 }),
-        0,
-        pointerWidth,
-        oversized,
-        [],
-      )).toThrow(`errno ${E2BIG}`);
-    },
-  );
-
-  it.each([4, 8] as const)(
-    "accepts exact startup count limits and rejects count+1 for wasm%s",
-    (pointerWidth) => {
-      const argv = Array(PROCESS_STARTUP_MAX_ARGV_COUNT).fill("");
-      const env = Array(PROCESS_STARTUP_MAX_ENVP_COUNT).fill("");
-      const imports = buildKernelImportsForTest(
-        new WebAssembly.Memory({ initial: 1 }),
-        0,
-        pointerWidth,
-        argv,
-        env,
-      );
-      expect((imports.kernel_get_argc as () => number)())
-        .toBe(PROCESS_STARTUP_MAX_ARGV_COUNT);
-      expect((imports.kernel_environ_count as () => number)())
-        .toBe(PROCESS_STARTUP_MAX_ENVP_COUNT);
-
-      expect(() => buildKernelImportsForTest(
-        new WebAssembly.Memory({ initial: 1 }),
-        0,
-        pointerWidth,
-        [...argv, ""],
-        [],
-      )).toThrow(`errno ${E2BIG}`);
-      expect(() => buildKernelImportsForTest(
-        new WebAssembly.Memory({ initial: 1 }),
-        0,
-        pointerWidth,
-        [],
-        [...env, ""],
-      )).toThrow(`errno ${E2BIG}`);
-    },
-  );
-
-  it.each([4, 8] as const)(
-    "accepts exact per-entry size and rejects one byte more for wasm%s",
-    (pointerWidth) => {
-      const exact = "x".repeat(PROCESS_METADATA_ENTRY_MAX_BYTES);
-      const imports = buildKernelImportsForTest(
-        new WebAssembly.Memory({ initial: 1 }),
-        0,
-        pointerWidth,
-        [exact],
-        [],
-      );
-      expect(
-        (imports.kernel_argv_read as EntryReader)(
-          0,
-          pointer(pointerWidth, 0),
-          0,
-        ),
-      ).toBe(PROCESS_METADATA_ENTRY_MAX_BYTES);
-
-      expect(() => buildKernelImportsForTest(
-        new WebAssembly.Memory({ initial: 1 }),
-        0,
-        pointerWidth,
-        [`${exact}x`],
-        [],
-      )).toThrow(`errno ${E2BIG}`);
     },
   );
 

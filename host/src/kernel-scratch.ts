@@ -32,9 +32,7 @@ const HOST_MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
  * borrowed bytes before returning. `kernel_handle_channel` and
  * `kernel_serve_call` scope their raw mailbox view to decoding/publishing and
  * clear the active task binding;
- * `kernel_process_metadata_stage` copies one complete entry into a token-owned
- * Rust vector before returning; both executable-target prepare exports copy
- * the path before returning. Executable admission, executable content
+ * both executable-target prepare exports copy the path before returning. Executable admission, executable content
  * identity, and process metadata reads write only their record into the lease.
  * Adding a name requires the same lifetime review and a pointer-
  * position update below.
@@ -85,7 +83,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_poll",
   "kernel_process_attach_exe_handle",
   "kernel_process_attach_exe_path",
-  "kernel_process_metadata_stage",
   "kernel_program_take_memory",
   "kernel_pty_master_read",
   "kernel_recv",
@@ -244,7 +241,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_tcsetattr":
       return REQUIRED_POINTER_2;
     case "kernel_epoll_wake_indices":
-    case "kernel_process_metadata_stage":
     case "kernel_exec_linked_libraries":
     case "kernel_exec_target_read":
     case "kernel_setsockopt":
@@ -327,7 +323,6 @@ function isKernelScratchExportName(
     case "kernel_poll":
     case "kernel_process_attach_exe_handle":
     case "kernel_process_attach_exe_path":
-    case "kernel_process_metadata_stage":
     case "kernel_pty_master_read":
     case "kernel_recv":
     case "kernel_disk_name":
