@@ -9,14 +9,6 @@ import {
   ForkExceptionBroker,
 } from "../src/fork-exception-provider";
 
-function emptyCatalog(): WebAssembly.Table {
-  return new WebAssembly.Table({
-    element: "anyfunc",
-    initial: 0,
-    maximum: 0,
-  });
-}
-
 function registration(
   activationId: number,
   exceptionProvider: ForkActivationExceptionProvider,
@@ -25,7 +17,7 @@ function registration(
     activationId,
     instance: { exports: {} } as unknown as WebAssembly.Instance,
     templateId: new Uint8Array(32).fill(activationId + 1),
-    functionCatalog: emptyCatalog(),
+    functions: () => null,
     staticRootCatalog: new WebAssembly.Table({
       element: "externref",
       initial: 0,

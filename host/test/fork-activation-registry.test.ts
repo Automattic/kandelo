@@ -10,16 +10,9 @@ import {
   FORK_MODULE_TABLE_STATE_RESTORE_EXPORT,
   FORK_MODULE_TABLE_STATE_SAVE_EXPORT,
 } from "../src/fork-activation-registry";
+import { tableFunctions } from "../src/fork-function-catalog";
 
 const PAGE_SIZE = 65_536;
-
-function emptyCatalog(): WebAssembly.Table {
-  return new WebAssembly.Table({
-    element: "anyfunc",
-    initial: 0,
-    maximum: 0,
-  });
-}
 
 function emptyStaticRootCatalog(): WebAssembly.Table {
   return new WebAssembly.Table({
@@ -74,7 +67,7 @@ function registration(
       },
     } as unknown as WebAssembly.Instance,
     templateId: new Uint8Array(32).fill(activationId + 1),
-    functionCatalog: emptyCatalog(),
+    functions: () => null,
     staticRootCatalog: emptyStaticRootCatalog(),
     staticRootHarvest: () => {},
     bootstrap: () => { calls.push(`bootstrap:${activationId}`); },
@@ -226,7 +219,7 @@ describe("ForkActivationRegistry", () => {
     parent.registerActivation({
       ...registration(0, []),
       instance: parentModule.instance,
-      functionCatalog: parentModule.functionCatalog,
+      functions: tableFunctions(parentModule.functionCatalog, "parent"),
     }, MODULE);
     // A second activation aliases the same physical process Table. The patch
     // target deliberately uses that non-canonical coordinate.
@@ -261,7 +254,7 @@ describe("ForkActivationRegistry", () => {
     child.registerActivation({
       ...registration(0, []),
       instance: childModule.instance,
-      functionCatalog: childModule.functionCatalog,
+      functions: tableFunctions(childModule.functionCatalog, "child"),
     }, MODULE);
     child.registerActivation({
       ...registration(1, []),

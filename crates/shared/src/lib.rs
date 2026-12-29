@@ -3864,7 +3864,9 @@ pub mod abi {
     ///     agent itself (`kernel_exchange_activate` and 15 others are gone).
     /// 177: the reader of Wasm files also names the frames of a captured stack
     ///     (`wr_stack`).
-    pub const HOST_ADAPTER_VERSION: u32 = 177;
+    /// 178: a program can hand out its functions by index, and its resume map
+    ///     then lists none (`program_extensions::fork_functions_v1`).
+    pub const HOST_ADAPTER_VERSION: u32 = 178;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

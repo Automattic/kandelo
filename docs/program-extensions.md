@@ -1279,7 +1279,8 @@ A module importing this interface must also:
   any map entry. The host reads it to size frame storage, and the generator
   refuses a program whose header and map disagree;
 - export one 32-bit funcref table, `__wpk_fork_resume_functions`, holding
-  every function the generated code may call;
+  every function the generated code may call, or declare
+  [`kandelo.fork-functions.v1`](#fork-functions-version-1);
 - export a growable 32-bit funcref table named `__kandelo_continuation_sites`
   with at least one slot, if it imports `__kandelo_continuation_sites_v1`;
 - have one process memory, memory32 or memory64.
@@ -1315,6 +1316,34 @@ did not know the format would otherwise run the program until its first fork.
 It refuses the unknown module before instantiation instead. The import is a
 module of its own because the format is all that changed: a new version of
 each of those interfaces would repeat all of their names.
+
+## Fork functions version 1
+
+Module `kandelo.fork-functions.v1` declares that the host gets the module's
+functions from a function it exports. The instrumenter adds it to every
+program and side module that resumes on demand.
+
+| Import | Signature | Meaning |
+|---|---|---|
+| `__kandelo_fork_functions_v1` | `() -> ()` | None. Nothing calls it; importing it is the declaration |
+
+The module must export `__kandelo_fork_function_v1`, `(index: i32) ->
+funcref`. It returns the module's function with that index in its function
+index space, imports first, or null when the module has fewer. It has no other
+effect, because the host calls it while a fork is captured. The host uses it
+
+- to name a function reference by its index in a fork, and to find the same
+  function in the child;
+- to import the functions that generated resume code calls. The module's
+  resume map sets `WPK_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES`, lists no
+  callable functions, and generated code names each by its index.
+
+Such a module has neither `__wpk_fork_function_catalog` nor
+`__wpk_fork_resume_functions`, which the interfaces with a resume map
+otherwise require. An engine fills a table in every instance, and each thread
+and forked child of a program is one. The two tables of LLVM's library held
+236,000 functions, although few threads ever fork. Hosts keep running modules
+with the tables, which do not import this.
 
 ## Continuation resume version 1
 

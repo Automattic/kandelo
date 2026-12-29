@@ -35,6 +35,8 @@ pub mod target_features;
 
 /// Fresh instances rebuild this fixed catalog from the module's static element
 /// segment, so a funcref recipe needs only a module activation and ordinal.
+/// Replay output's functions by ordinal. On-demand output has
+/// `program_extensions::fork_functions_v1::LOOKUP` instead.
 pub const FUNCTION_CATALOG_EXPORT: &str = "__wpk_fork_function_catalog";
 
 /// Declares that unwind completion is transported by the private
@@ -219,7 +221,7 @@ pub fn instrument(input: &[u8], opts: &Options) -> Result<Vec<u8>> {
         return Ok(artifact.bytes.bytes().to_vec());
     };
     let storage = &artifact_io::TemporarySpoolStorage;
-    let (complete, _) =
+    let complete =
         resume_map::attach(&artifact.bytes, map, true, limits.output_bytes, storage)?;
     Ok(complete.bytes().to_vec())
 }

@@ -2267,13 +2267,14 @@ has no replay resume thunks and no `__wpk_fork_resume_catalog`, so the
 host takes no replay resume-table slots for it. It exports its globals,
 tables, memories and tags by index, except globals that only hold an address
 (a `GOT` slot or a constant) and that no activation body uses: a C++ library
-has tens of thousands of those. It also exports
-`__wpk_fork_resume_functions`, a table
-of the functions generated code can call: what the activation bodies call
-or reference and what the map names, listed in the map in index order. The
-instrumenter narrows the table to that list from the bodies it finally
-writes, so each instance holds about half of bash's functions and a third
-of CPython's. It also adds three
+has tens of thousands of those. It also exports a function that returns any of
+its functions by index
+([`kandelo.fork-functions.v1`](program-extensions.md#fork-functions-version-1)),
+through which the host gets the functions generated code calls and names the
+function references a fork saves. WHY a function: a table is filled in every
+instance, and each thread is one. The function picks one of about √n others,
+which return about √n functions each, so a lookup compiles only two small
+functions (`crates/fork-resume/src/lookup.rs`). It also adds three
 memory accessors (load i32, load i64 and copy), which the resume map names.
 Generated code reaches program memory only through them and the bodies it
 copies, never with loads or stores of its own. The resume map
@@ -2307,9 +2308,8 @@ Shared-memory translation (`wasm32posix-shared-memory`, which derives a
 package's grouped variant from the instrumented executable) rewrites every
 body, shifts defined function indices past its growth import and appends
 functions. It records where each source instruction lands and writes the
-resume map again for its output. Translated bodies also call the
-translator's access wrappers, so it lists the callable functions again
-from the output's bodies, narrows `__wpk_fork_resume_functions` to them,
+resume map again for its output. It also writes the function lookup again, for
+the output's indices and with the functions it added,
 and exports the globals it adds under the resume export names. It rewrites the accessors' memory accesses like any other
 source code, so generated code in a grouped process addresses memory through
 the group's translation without either the generator or the host knowing
@@ -2857,11 +2857,12 @@ representation is selected by value class:
 
 - scalar locals, parameters, arguments, and carryovers use the linked frame;
 - `funcref` values use an activation-scoped immutable function catalog.
-  Each registry keeps each activation's catalog table, indexed by the
-  instrumenter's fixed function ordinals, from activation registration.
-  Fork capture, replay, peer-table checkpoints and short table patches
-  share those tables. Replay reads one entry when it decodes it. The
-  inverse index, which reads every entry, is built on the first non-null
+  Each registry keeps each activation's function lookup, or the catalog table
+  of a program built before `kandelo.fork-functions.v1`, from activation
+  registration. The numbers it takes are fixed when the module is
+  instrumented. Fork capture, replay, peer-table checkpoints and short table
+  patches share it. Replay looks one function up when it decodes it. The
+  inverse index, which looks every function up, is built on the first non-null
   encode after a membership change, so only a Worker that captures or
   journals pays for it: reading an entry makes the engine create a
   JavaScript function, and V8 gives each one an entry in a dispatch table

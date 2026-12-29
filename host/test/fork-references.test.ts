@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { ForkAnyrefTransitTable } from "../src/fork-anyref-transit";
-import { ForkFunctionCatalog } from "../src/fork-function-catalog";
+import { ForkFunctionCatalog, tableFunctions } from "../src/fork-function-catalog";
 import { type ForkReferenceModule, ForkReferences } from "../src/fork-references";
 import { ForkStaticRootCatalog } from "../src/fork-static-root-catalog";
 import type { ForkCore } from "../src/fork-core";
@@ -72,7 +72,7 @@ function program(memory = new WebAssembly.Memory({ initial: 4 }), root: object =
   own.forEach((value, index) => {
     const table = new WebAssembly.Table({ element: "anyfunc", initial: 1 });
     table.set(0, value);
-    functions.register(index * 7, table);
+    functions.register(index * 7, tableFunctions(table, "module"));
   });
   const roots = new ForkStaticRootCatalog();
   const table = new WebAssembly.Table({ element: "externref", initial: 1 });

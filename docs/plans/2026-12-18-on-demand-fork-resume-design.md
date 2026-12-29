@@ -129,7 +129,9 @@ and a funcref table `__wpk_fork_resume_functions` holding, in order, the
 functions the resume map lists as callable from generated code: the calls,
 tail calls and `ref.func` targets of activation bodies, plus the map's
 accessors, vector getters and decoders. A generated import names a slot in
-that table, not a function index. The function catalog is not enough:
+that table, not a function index. (Since 2026-12-29 the program exports a
+function that returns its functions by index instead, and the map lists none:
+see [`kandelo.fork-functions.v1`](../program-extensions.md#fork-functions-version-1).) The function catalog is not enough:
 copied code calls instrumenter helpers (frame selection, codecs, reference
 vectors) and imports as well as source functions. To restore the
 scalar-global snapshot with the state left at normal, the host calls the

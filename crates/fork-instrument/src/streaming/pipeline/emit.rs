@@ -119,6 +119,12 @@ impl FunctionTransform for Emitter<'_, '_> {
             ordinal < components.declarations.function_count(),
             "unknown native pipeline helper"
         );
+        if let Some(lookup) = &components.lookup {
+            let first = components.declarations.function_count() - lookup.functions();
+            if let Some(ordinal) = ordinal.checked_sub(first) {
+                return Ok(lookup.body(ordinal));
+            }
+        }
         macro_rules! stage {
             ($declarations:expr, $body:expr) => {
                 if ordinal < $declarations.function_count() {

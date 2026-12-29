@@ -704,7 +704,7 @@ pub mod abi {
     /// find the next caller, and the tag that unwinds a capture. With
     /// `WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS` they are the same
     /// without the enter transport and the site runner.
-    /// Then the count of functions
+    /// Then, without `WPK_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES`, the count of functions
     /// generated code may call and their indices in increasing order, each
     /// as its gap from the previous index plus one (from zero for the
     /// first); `WPK_FORK_RESUME_FUNCTIONS_EXPORT` holds them in that order.
@@ -765,6 +765,9 @@ pub mod abi {
     /// continuations (`kandelo.continuation-library.v1`). The map names the
     /// module's imports of the program's entities, and no dispatcher.
     pub const WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS: u16 = 1 << 2;
+    /// Generated code may call any function, which the host gets from the
+    /// module by its index (`program_extensions::fork_functions_v1`).
+    pub const WPK_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES: u16 = 1 << 3;
     /// How many memory accessors follow the resume map's header.
     pub const WPK_FORK_RESUME_MAP_ACCESSORS: usize = 3;
     pub const WPK_FORK_RESUME_SLOT_LOCAL: u8 = 0;
@@ -792,7 +795,8 @@ pub mod abi {
     /// generated resume code may call, in the order the resume map lists
     /// them: what the activation bodies call or reference, which includes
     /// instrumenter helpers and imports as well as source functions, and the
-    /// functions the map names.
+    /// functions the map names. A program that imports
+    /// `program_extensions::fork_functions_v1` has a function instead.
     pub const WPK_FORK_RESUME_FUNCTIONS_EXPORT: &str = "__wpk_fork_resume_functions";
     /// Imports and exports of a generated resume module. A saved stack can
     /// cross program instances (the main program and side modules); the
@@ -801,7 +805,8 @@ pub mod abi {
     /// `WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE` + "." + k under the
     /// program's export names above; functions use
     /// `WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX` followed by the slot in
-    /// `WPK_FORK_RESUME_FUNCTIONS_EXPORT`. Module
+    /// `WPK_FORK_RESUME_FUNCTIONS_EXPORT`, or by the function's index when the
+    /// map sets `WPK_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES`. Module
     /// `WPK_FORK_RESUME_GENERATED_RESUME_MODULE` provides one cursor per
     /// instance, `WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT` + "." + k (a
     /// mutable global of the process memory's pointer type, i32 or i64,

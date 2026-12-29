@@ -30,7 +30,7 @@ import {
   WPK_FORK_CAPABILITIES_VERSION as FORK_CAPABILITIES_VERSION,
 } from "../src/generated/abi";
 import { ForkAnyrefTransitTable } from "../src/fork-anyref-transit";
-import { RESUME_MAP_IMPORTS } from "../src/program-extensions";
+import { DECLARATION_IMPORTS } from "../src/program-extensions";
 import { continuationLibraryImports } from "../src/continuation-library";
 import {
   CONTINUATION_LIBRARY_MODULE,
@@ -283,7 +283,7 @@ function createTestForkActivationOwner(
         },
         ...gcTransit.accessors,
       },
-      ...RESUME_MAP_IMPORTS,
+      ...DECLARATION_IMPORTS,
     },
     activationExtensions: [FORK_RESUME_MODULE, CONTINUATION_LIBRARY_MODULE],
     prepare(request) {

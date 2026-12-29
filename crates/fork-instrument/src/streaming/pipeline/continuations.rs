@@ -135,5 +135,6 @@ pub(super) fn plan<'a>(
         fork: None,
         declarations,
         module: module.freeze(),
+        lookup: None,
     })
 }

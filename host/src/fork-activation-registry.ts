@@ -37,6 +37,8 @@ import {
 import {
   FORK_FUNCTION_CATALOG_EXPORT,
   ForkFunctionCatalog,
+  type FunctionLookup,
+  moduleFunctions,
 } from "./fork-function-catalog";
 import { tableCatalog, type CatalogedTable } from "./fork-imported-globals";
 import type {
@@ -112,7 +114,8 @@ export interface ForkActivationRegistration {
   readonly instance: WebAssembly.Instance;
   /** SHA-256 of the exact instrumented module bytes. */
   readonly templateId: Uint8Array;
-  readonly functionCatalog: WebAssembly.Table;
+  /** The functions that can become references, by number. */
+  readonly functions: FunctionLookup;
   /**
    * Immutable GC/reference roots recreated by this exact instantiation.
    *
@@ -209,7 +212,7 @@ export function forkActivationRegistrationFromInstance(options: {
     activationId,
     instance,
     templateId: copyTemplateId(options.templateId),
-    functionCatalog: requireExportTable(instance, FORK_FUNCTION_CATALOG_EXPORT),
+    functions: moduleFunctions(instance, FORK_FUNCTION_CATALOG_EXPORT, "fork module activation"),
     staticRootCatalog: requireExportTable(
       instance,
       FORK_STATIC_ROOT_CATALOG_EXPORT,
@@ -451,7 +454,7 @@ export class ForkActivationRegistry {
     try {
       this.functions.register(
         ownedRegistration.activationId,
-        ownedRegistration.functionCatalog,
+        ownedRegistration.functions,
       );
     } catch (error) {
       this.staticRoots.unregister(ownedRegistration.activationId);

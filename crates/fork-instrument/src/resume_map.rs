@@ -307,29 +307,21 @@ fn check_size(length: usize) -> Result<()> {
     Ok(())
 }
 
-/// Narrow `artifact`'s functions table to what generated code can call and
-/// append the resume header and map. Returns the result and how its code
-/// moved, which module-offset metadata (the source map) must follow.
+/// Append the resume header and map to `artifact`. Its code does not move.
 pub fn attach(
     artifact: &crate::artifact_io::MappedArtifact,
     resume: &ResumeMap,
     keep_names: bool,
     output_limit: u64,
     storage: &dyn crate::artifact_io::SpoolStorage,
-) -> Result<(crate::artifact_io::MappedArtifact, fork_resume::callable::Moved)> {
+) -> Result<crate::artifact_io::MappedArtifact> {
     use std::io::Write;
     let activations = resume.activations(artifact.bytes())?;
     let functions = map::Functions {
         accessors: resume.accessors,
         continuations: resume.continuations,
-        callable: fork_resume::callable::callable(
-            artifact.bytes(),
-            &resume.accessors,
-            resume.continuations.as_ref(),
-            &activations,
-        )?,
+        callable: map::Callable::ByIndex,
     };
-    let filled = fork_resume::callable::fill_table(artifact.bytes(), &functions.callable)?;
     let data = map::encode(&functions, &activations)?;
     check_size(data.len())?;
     let mut header = abi::WPK_FORK_RESUME_HEADER_MAGIC.to_vec();
@@ -337,16 +329,17 @@ pub fn attach(
     header.extend_from_slice(&0u16.to_le_bytes());
     header.extend_from_slice(&resume.largest_payload().to_le_bytes());
     debug_assert_eq!(header.len(), abi::WPK_FORK_RESUME_HEADER_SIZE);
+    let bytes = artifact.bytes();
     let mut spool = crate::artifact_io::ArtifactSpool::with_storage(output_limit, storage)?;
     // The names follow the code, so leaving them out moves no offset the map
     // or a source map records.
     let names = (!keep_names)
-        .then(|| trailing_names(&filled.bytes))
+        .then(|| trailing_names(bytes))
         .transpose()?
         .flatten()
-        .unwrap_or(filled.bytes.len()..filled.bytes.len());
-    spool.write_all(&filled.bytes[..names.start])?;
-    spool.write_all(&filled.bytes[names.end..])?;
+        .unwrap_or(bytes.len()..bytes.len());
+    spool.write_all(&bytes[..names.start])?;
+    spool.write_all(&bytes[names.end..])?;
     for (name, data) in [
         (abi::WPK_FORK_RESUME_HEADER_SECTION, header),
         (abi::WPK_FORK_RESUME_MAP_SECTION, data),
@@ -362,7 +355,7 @@ pub fn attach(
     }
     let attached = spool.freeze()?;
     check_landings(attached.bytes(), resume, &body_ranges(artifact.bytes())?)?;
-    Ok((attached, filled.moved))
+    Ok(attached)
 }
 
 /// Check that the generator finds each landing of `module`, the finished

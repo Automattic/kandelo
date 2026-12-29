@@ -5662,3 +5662,20 @@ version 6). An instance for the whole computer does this in the generator Worker
 The packets are as before.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### The `kandelo.fork-functions.v1` extension and host adapter 178
+
+A program or side module that resumes on demand now exports a function that
+returns its functions by index, and says so by importing the
+[program extension](program-extensions.md#fork-functions-version-1)
+`kandelo.fork-functions.v1`. It replaces the tables
+`__wpk_fork_function_catalog` and `__wpk_fork_resume_functions`, which every
+thread and forked child filled when it started. The resume map lists no
+functions for such a module: `WPK_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES` says
+that generated code names them by index.
+
+The generator and the hosts still read the tables, so programs built earlier
+run as before, also beside side modules built later and the reverse. A host
+without the extension refuses a new program before instantiation.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

@@ -275,5 +275,6 @@ pub(super) fn plan<'a>(
         }),
         declarations,
         module: module.freeze(),
+        lookup: None,
     })
 }

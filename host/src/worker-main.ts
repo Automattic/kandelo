@@ -8,7 +8,7 @@ import {
 } from "./direct/direct-kernel-instance";
 import { ForkCore, type ForkCoreModule } from "./fork-core";
 import { syscallSubmitFunction, syscallSubmitImports } from "./syscall-submit";
-import { type LoaderVersion, RESUME_MAP_IMPORTS } from "./program-extensions";
+import { DECLARATION_IMPORTS, type LoaderVersion } from "./program-extensions";
 import {
   bindProgramFacts, decodeProgramFacts, type LibraryContract, type LibraryRead, type LibraryRole, type ProgramFacts,
 } from "./program-facts";
@@ -1127,7 +1127,7 @@ function createProcessDylinkActivationOwner(
   return {
     role: options.role,
     suspendsContinuations: options.suspendsContinuations,
-    programExtensionImports: { ...options.coordinator.forkTablesImports(), ...RESUME_MAP_IMPORTS },
+    programExtensionImports: { ...options.coordinator.forkTablesImports(), ...DECLARATION_IMPORTS },
     activationExtensions: [FORK_RESUME_MODULE, CONTINUATION_LIBRARY_MODULE],
     prepare(request) {
       const replaying = request.replayActivationId !== undefined;
@@ -3554,7 +3554,7 @@ function buildImportObject(
   }
 
   const importObject: WebAssembly.Imports = {
-    ...RESUME_MAP_IMPORTS,
+    ...DECLARATION_IMPORTS,
     ...programExtensionImports,
     env: importFailures.wrapModule(envImports, isForkExceptionReraiseImport),
   };

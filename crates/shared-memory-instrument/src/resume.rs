@@ -2,12 +2,12 @@
 //!
 //! The map (`WPK_FORK_RESUME_MAP_SECTION`) says where generated resume code
 //! re-enters each activation: function indices and offsets inside each
-//! body, and which functions generated code may call. Translation shifts
+//! body. Translation shifts
 //! defined function indices past the growth import and rewrites every body,
 //! so the translator records where each source instruction lands and writes
-//! the map again for the output. Translated bodies also call the
-//! translator's own helpers, so the callable functions, and the functions
-//! table that holds them, are computed again from the output's bodies. The generated code's memory traffic needs no
+//! the map again for the output. Generated code names functions by their
+//! index in the output, the translator's own helpers included, so the output
+//! gets a new function lookup. The generated code's memory traffic needs no
 //! translation of its own: it goes through the program's memory accessors,
 //! which this translator rewrites like any other source function.
 use anyhow::{Context, Result, ensure};
@@ -16,7 +16,7 @@ use fork_resume::map::{self, ContinuationResume};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use wasm_encoder as enc;
-use wasm_posix_program_abi::abi;
+use wasm_posix_program_abi::{abi, program_extensions::fork_functions_v1 as functions};
 use wasmparser::{Parser, Payload};
 
 /// What translation records for the map.
@@ -50,14 +50,10 @@ pub(crate) fn source_map<'a>(
         data.get(4..6) == Some(&abi::WPK_FORK_RESUME_MAP_VERSION.to_le_bytes()),
         "fork instrumentation wrote an older resume map; instrument the program again"
     );
-    let Some(&(wasmparser::ExternalKind::Table, _)) =
-        exports.get(abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT)
-    else {
-        anyhow::bail!(
-            "on-demand program does not export {}",
-            abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT
-        );
-    };
+    ensure!(
+        matches!(exports.get(functions::LOOKUP), Some((wasmparser::ExternalKind::Func, _))),
+        "fork instrumentation wrote tables of the program's functions; instrument the program again"
+    );
     Ok(Some(data))
 }
 
@@ -133,17 +129,9 @@ pub(crate) fn attach(
     let functions = map::Functions {
         accessors,
         continuations,
-        callable: fork_resume::callable::callable(
-            output,
-            &accessors,
-            continuations.as_ref(),
-            &activations,
-        )?,
+        callable: map::Callable::ByIndex,
     };
-    // The output has no module-offset metadata, so how the code moved does
-    // not matter here.
-    let filled = fork_resume::callable::fill_table(output, &functions.callable)?;
-    let output = filled.bytes.as_slice();
+    let output = &fork_resume::lookup::renumber(output)?;
     let data = map::encode(&functions, &activations)?;
     let mut module = enc::Module::new();
     for payload in Parser::new(0).parse_all(output) {

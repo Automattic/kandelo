@@ -18,7 +18,7 @@ import {
 } from "../src/fork-module-state";
 import { ForkProcessContinuationCoordinator } from "../src/fork-process-continuation";
 import { forkResumeSourceFromInstance } from "../src/fork-resume-catalog";
-import { RESUME_MAP_IMPORTS } from "../src/program-extensions";
+import { DECLARATION_IMPORTS } from "../src/program-extensions";
 import {
   createForkUnwindTag,
   FORK_UNWIND_TAG_IMPORT_NAME,
@@ -109,7 +109,7 @@ export class SingleActivationForkRuntime {
       this.registry,
       `${label}: exception broker`,
     );
-    this.extensionImports = { ...this.coordinator.forkTablesImports(), ...RESUME_MAP_IMPORTS };
+    this.extensionImports = { ...this.coordinator.forkTablesImports(), ...DECLARATION_IMPORTS };
     this.envImports = {
       [FORK_UNWIND_TAG_IMPORT_NAME]:
         this.unwindTag as unknown as WebAssembly.ImportValue,
