@@ -1933,33 +1933,10 @@ export class CentralizedKernelWorker {
    */
   createProcess(): number {
     if (!this.#initialized) throw new Error("Kernel not initialized");
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      // A PID is a synchronous authority result. Returning before a queued
-      // allocation runs would let the caller attach host state to a fiction.
-      throw new KernelReentrantEntryError("kernel process creation");
-    }
-    let createdPid: number | undefined;
-    let creationError: Error | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      "kernel process creation",
-      (entry) => {
-        const pid = (this.#kernelInstanceForEntry(entry).exports.kernel_create_process as () => number)();
-        if (pid <= 0) {
-          creationError = new Error(
-            `Failed to create process: errno ${-pid}`,
-          );
-          return undefined;
-        }
-        createdPid = pid;
-        return undefined;
-      },
-    );
-    if (creationError !== undefined) throw creationError;
-    if (deferred || createdPid === undefined) {
-      throw new KernelReentrantEntryError("kernel process creation");
-    }
-    return createdPid;
+    const pid = this.#ask("kernel process creation", (entry) =>
+      (this.#kernelInstanceForEntry(entry).exports.kernel_create_process as () => number)());
+    if (pid <= 0) throw new Error(`Failed to create process: errno ${-pid}`);
+    return pid;
   }
 
   // --- kgpu host adapter boundary -------------------------------------------
@@ -2450,14 +2427,10 @@ export class CentralizedKernelWorker {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     const what = `detachment of pid=${pid}`;
     if (this.#kernelEntryGate.shouldDeferVoidIngress) throw new KernelReentrantEntryError(what);
-    let result = true;
-    this.#runImmediateKernelEntry(what, (entry) => {
+    return this.#ask(what, (entry) => {
       const registration = this.processes.get(pid);
-      if (!registration) return undefined;
-      if (space && registration.source !== space) {
-        result = false;
-        return undefined;
-      }
+      if (!registration) return true;
+      if (space && registration.source !== space) return false;
       this.#revokeStatLeaseBinding(pid, registration.memory);
       this.direct.releaseWithin(entry, pid, registration.source);
       for (const channel of registration.channels) this.retireExactChannelAsyncState(channel, entry);
@@ -2468,9 +2441,8 @@ export class CentralizedKernelWorker {
       else (this.#kernelInstanceForEntry(entry).exports.kernel_process_detached as (pid: number) => void)(pid);
       this.processes.delete(pid);
       this.#cleanupProcessNetworkWithinKernelEntry(pid, entry);
-      return undefined;
+      return true;
     });
-    return result;
   }
 
   /** Have the kernel forget `pid`, which never got a program. */
@@ -2983,11 +2955,9 @@ export class CentralizedKernelWorker {
     if (space && (registration?.source !== space || registration.replaced)) return "gone";
     // The process can be reaped by now.
     if (registration?.ended !== undefined) return registration.ended;
-    let status = -ESRCH;
-    this.#runImmediateKernelEntry(`state of pid=${pid}`, (entry) => {
+    const status = this.#ask(`state of pid=${pid}`, (entry) => {
       const read = this.#kernelInstanceForEntry(entry).exports.kernel_get_process_exit_status as (pid: number) => number;
-      status = read(pid);
-      return undefined;
+      return read(pid);
     });
     return status === -1 ? "runs" : status < 0 ? "gone" : status;
   }
@@ -3006,14 +2976,12 @@ export class CentralizedKernelWorker {
     if (this.#kernelEntryGate.shouldDeferVoidIngress) throw new KernelReentrantEntryError("the end of a Worker");
     // Another image runs as `pid` now, or none.
     if (this.processes.get(pid)?.source !== space) return WORKER_LEFT.expected;
-    let meaning: number = WORKER_LEFT.expected;
-    this.#runImmediateKernelEntry("the end of a Worker", (entry) => {
-      const left = entry.instance.exports.kernel_worker_left as (pid: number, tid: number, cause: number) => number;
-      meaning = left(pid, tid, cause === undefined ? 0 : hostProcessFailureCode(cause));
+    return this.#ask("the end of a Worker", (entry) => {
+      const left = this.#kernelInstanceForEntry(entry).exports.kernel_worker_left as (pid: number, tid: number, cause: number) => number;
+      const meaning = left(pid, tid, cause === undefined ? 0 : hostProcessFailureCode(cause));
       if (meaning < 0) throw new Error(`Kernel refused the end of thread ${tid} of process ${pid}: errno ${-meaning}`);
-      return undefined;
+      return meaning;
     });
-    return meaning;
   }
 
   /**
@@ -3226,7 +3194,8 @@ export class CentralizedKernelWorker {
     );
   }
 
-  /** The result of `ask` in a kernel entry of its own. */
+  /** The result of `ask` in a kernel entry of its own. Throws
+   * `KernelReentrantEntryError` if the kernel is busy, and its error if it failed. */
   #ask<T>(label: string, ask: (entry: KernelWorkerEntryContext) => T): T {
     let answer: T;
     this.#runImmediateKernelEntry(label, (entry) => { answer = ask(entry); return undefined; });
@@ -3515,20 +3484,16 @@ export class CentralizedKernelWorker {
 
   /** What the child of `FORK` launch `program` needs. */
   forkLaunch(program: number): ForkLaunch {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    let record: Uint8Array | undefined;
-    this.#runImmediateKernelEntry("fork launch", (entry) => {
-      record = this.#requireMainScratchRegion().withLease((lease) => {
+    const record = this.#ask("fork launch", (entry) =>
+      this.#requireMainScratchRegion().withLease((lease) => {
         const status = this.#invokeEntryScratchExport(entry, lease, "kernel_fork_launch", [
           BigInt(program), lease.exportPointer(0, FORK_LAUNCH_RECORD_BYTES), FORK_LAUNCH_RECORD_BYTES,
         ]);
         if (status < 0) throw new Error(`The kernel does not know fork launch ${program}: errno ${-status}`);
         return lease.copyOut(0, FORK_LAUNCH_RECORD_BYTES);
-      });
-      return undefined;
-    });
+      }));
     const [continuation, hasRoot, fn, argument, address, , prefixBytes, scratchBytes] =
-      readRecordFields(record!, FORK_LAUNCH_RECORD_BYTES / 8);
+      readRecordFields(record, FORK_LAUNCH_RECORD_BYTES / 8);
     return {
       continuation,
       ...(hasRoot ? { root: { function: fn, argument } } : {}),
@@ -4349,16 +4314,14 @@ export class CentralizedKernelWorker {
   /** Reap the processes of a job of the machine's owner, once all have ended and
    * none has a parent outside of it. */
   reapOwnedJobExitedProcesses(family: ReadonlySet<number>): void {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     const pids = new Uint8Array(Uint32Array.from(family).buffer);
-    let status = 0;
-    this.#runImmediateKernelEntry("owned job process reap", (entry) => {
-      status = this.#requireMainScratchRegion().withLease((lease) => {
+    const status = this.#ask("owned job process reap", (entry) => {
+      const status = this.#requireMainScratchRegion().withLease((lease) => {
         lease.copyFrom(pids);
         return this.#invokeEntryScratchExport(entry, lease, "kernel_reap_job", [lease.exportPointer(0, pids.byteLength), pids.byteLength]);
       });
       this.#settleWithinKernelEntry(entry);
-      return undefined;
+      return status;
     });
     if (status !== 0) throw new Error(`Cannot reap the processes ${[...family].join(", ")} of a job: errno ${-status}`);
   }
