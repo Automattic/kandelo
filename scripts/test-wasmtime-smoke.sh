@@ -14,7 +14,7 @@ if [ "$#" -ne 1 ]; then
 fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/kandelo-wasmtime-smoke.XXXXXX")"
-trap 'rm -rf -- "$work/shared" "$work/saved" "$work/older"; rm -- "$work/server-output" "$work/session" "$work/probe-outside" "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/blocked.wasm" "$work/spawn.wasm" "$work/fork.wasm" "$work/shared-files.wasm" "$work/wasi-calls.wasm" "$work/wasi-parent.wasm" "$work/rootfs.kandelo-disk" "$work/spawn.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
+trap 'rm -rf -- "$work/compiled" "$work/shared" "$work/saved" "$work/older"; rm -- "$work/server-output" "$work/session" "$work/probe-outside" "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/blocked.wasm" "$work/spawn.wasm" "$work/fork.wasm" "$work/shared-files.wasm" "$work/wasi-calls.wasm" "$work/wasi-parent.wasm" "$work/rootfs.kandelo-disk" "$work/spawn.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
 kernel="$1"
 host_target="$(rustc -vV | sed -n 's/^host: //p')"
 # Puts the DRM headers in the sysroot, which a rebuilt libc does not have.
@@ -31,8 +31,11 @@ wasm32posix-cc -O2 host/test/fixtures/shared-files.c -o "$work/shared-files.wasm
 scripts/run-wasm-fork-instrument.sh "$work/shared-files.wasm" -o "$work/shared-files.wasm"
 host/test/support/compile-wasi-fixture.sh host/test/fixtures/wasi-calls.c "$work/wasi-calls.wasm"
 wasm32posix-cc -O2 host/test/fixtures/wasi-parent.c -o "$work/wasi-parent.wasm"
-# The runner compiles the whole kernel for each program below, which takes it
-# about ten times as long without optimisation. Its debug assertions stay on.
+# The runner compiles the kernel for the first program below and keeps the
+# result for the others. Without optimization that takes it about ten times as
+# long. Its debug assertions stay on.
+mkdir "$work/compiled"
+export KANDELO_COMPILED_KERNELS="$work/compiled"
 CARGO_PROFILE_DEV_OPT_LEVEL=2 cargo build --locked -p host-native --target "$host_target"
 runner="${CARGO_TARGET_DIR:-target}/$host_target/debug/host-native"
 "$runner" image "$work/rootfs.kandelo-disk"

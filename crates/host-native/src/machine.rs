@@ -12,6 +12,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
+use sha2::{Digest, Sha256};
 use wasm_posix_shared::abi::{
     HOST_ADAPTER_MANIFEST_MAGIC, HOST_ADAPTER_MANIFEST_SIZE, HOST_ADAPTER_VERSION,
     HostAdapterManifest, extended_syscalls::SYS_CLONE, serve_call, host_intercepted::{SYS_EXECVE, SYS_EXECVEAT, SYS_FORK, SYS_SPAWN, SYS_VFORK},
@@ -38,6 +39,27 @@ use crate::{
 };
 
 const LAYOUT_BYTES: u32 = process_layout_contract::RECORD_BYTES;
+
+/// Compiling the kernel takes seconds of processor time. A caller that starts
+/// many machines names a directory of its own in `KANDELO_COMPILED_KERNELS`,
+/// and only the first machine compiles.
+fn compile_kernel(engine: &Engine, wasm: &[u8]) -> Result<Module> {
+    let Some(directory) = std::env::var_os("KANDELO_COMPILED_KERNELS") else {
+        return Ok(Module::new(engine, wasm)?);
+    };
+    let compiled = Path::new(&directory).join(format!("{:x}", Sha256::digest(wasm)));
+    if compiled.exists() {
+        // SAFETY: Only the lines below write here, and they rename a file into
+        // place when it is complete. Wasmtime refuses code that another version
+        // of it made, or one with other settings.
+        return Ok(unsafe { Module::deserialize_file(engine, compiled) }?);
+    }
+    let module = Module::new(engine, wasm)?;
+    let part = compiled.with_extension(std::process::id().to_string());
+    std::fs::write(&part, module.serialize()?)?;
+    std::fs::rename(part, compiled)?;
+    Ok(module)
+}
 
 /// A program that runs, or whose threads have not all left it yet.
 struct Program {
@@ -102,7 +124,8 @@ impl Machine {
             // Each command builds an engine and runs once. Favor startup cost.
             .cranelift_opt_level(OptLevel::None);
         let kernel_engine = Engine::new(&config)?;
-        let kernel_module = Module::from_file(&kernel_engine, kernel_path)?;
+        let kernel_file = std::fs::read(kernel_path)?;
+        let kernel_module = compile_kernel(&kernel_engine, &kernel_file)?;
         let memory = SharedMemory::new(&kernel_engine, wasm_memory(&kernel_module)?)?;
         // Keep the kernel's stack limit. A separate guest thread can support the
         // same large interpreter startup recursion as the Node build worker.
@@ -128,7 +151,6 @@ impl Machine {
         let scratch: u32 =
             call(&mut store, &kernel, "kernel_alloc_scratch", MIN_CHANNEL_SIZE as u32)?;
         ensure!(scratch != 0, "failed to allocate kernel channel scratch");
-        let kernel_file = std::fs::read(kernel_path)?;
         if let Some(contract) = wasm_artifact::read_custom_section(&kernel_file, wasm_artifact::ABI_CONTRACT_SECTION) {
             ensure!(contract.len() == 32, "the kernel's ABI contract is malformed");
             let part = |at: usize| u64::from_le_bytes(contract[at..at + 8].try_into().unwrap());
