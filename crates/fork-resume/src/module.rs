@@ -330,8 +330,7 @@ impl<'p> Imports<'p> {
         };
         let functions = sorted(&self.functions);
         for &(_, (program, index)) in &functions {
-            // The name is the function's slot in the program's functions
-            // table, which holds only what the resume map lists.
+            // The name holds the number by which the host finds the function.
             let slot = self.programs[program as usize]
                 .named
                 .slot(index)

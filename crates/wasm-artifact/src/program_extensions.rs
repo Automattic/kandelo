@@ -11,7 +11,8 @@ use wasm_posix_program_abi::program_extensions::{
     syscall_submit_v2 as syscall_submit2,
     fork_resume_v1 as fork_resume, continuation_resume_v1 as continuation_resume,
     continuation_resume_v2 as continuation_resume2, continuation_resume_v3 as continuation_resume3,
-    continuation_library_v1 as continuation_library, resume_map_v1 as resume_map,
+    continuation_library_v1 as continuation_library, fork_functions_v1 as fork_functions,
+    resume_map_v1 as resume_map,
     ABI56_LOADER_IMPORTS,
     RESERVED_MODULE_PREFIX,
 };
@@ -41,6 +42,7 @@ pub const IMPLEMENTED: &[&str] = &[
     continuation_resume3::MODULE,
     continuation_library::MODULE,
     resume_map::MODULE,
+    fork_functions::MODULE,
     memgroup::MODULE,
     syscall_submit::MODULE,
     syscall_submit2::MODULE,
@@ -221,6 +223,26 @@ fn exports_funcref_table(facts: &ArtifactFacts, name: &str, minimum: u64) -> boo
     }
 }
 
+fn declares_fork_functions(facts: &ArtifactFacts) -> bool {
+    facts.import_descriptors.iter().any(|import| import.module == fork_functions::MODULE)
+}
+
+/// The host gets the functions of a module that declares it from its export.
+fn describe_fork_functions_failures(facts: &ArtifactFacts, failures: &mut Vec<String>) {
+    let exported = facts.function_export_types.get(fork_functions::LOOKUP);
+    let lookup = exported.is_some_and(|types| {
+        matches!(types.as_slice(), [ty] if matches!(ty.params.as_slice(), [index] if index.code == 0x7f)
+            && matches!(ty.results.as_slice(), [found] if found.code == 0x70 && found.heap_type.is_none()))
+    });
+    if !lookup {
+        failures.push(format!(
+            "{} requires the function export {} (i32) -> funcref",
+            fork_functions::MODULE,
+            fork_functions::LOOKUP
+        ));
+    }
+}
+
 /// What generated resume code needs of a program that declares `module`.
 fn describe_resume_map_failures(facts: &ArtifactFacts, module: &str, failures: &mut Vec<String>) {
     use wasm_posix_program_abi::abi;
@@ -239,7 +261,9 @@ fn describe_resume_map_failures(facts: &ArtifactFacts, module: &str, failures: &
             ));
         }
     }
-    if !exports_funcref_table(facts, abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT, 0) {
+    if !declares_fork_functions(facts)
+        && !exports_funcref_table(facts, abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT, 0)
+    {
         failures.push(format!(
             "{module} requires one exported 32-bit funcref table {}",
             abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT
@@ -396,6 +420,9 @@ pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<Strin
         ));
     }
     describe_continuation_resume_failures(facts, supported, &mut failures);
+    if supported.contains(&fork_functions::MODULE) && declares_fork_functions(facts) {
+        describe_fork_functions_failures(facts, &mut failures);
+    }
 
     for import in &facts.import_descriptors {
         if !import.module.starts_with(RESERVED_MODULE_PREFIX)
@@ -443,6 +470,8 @@ pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<Strin
             Some(continuation_library::function)
         } else if import.module == resume_map::MODULE {
             Some(resume_map::function)
+        } else if import.module == fork_functions::MODULE {
+            Some(fork_functions::function)
         } else {
             None
         };
@@ -828,6 +857,32 @@ mod tests {
             declared("__kandelo_resume_map_v2", ""),
         ] {
             assert!(!describe_failures(&refused, IMPLEMENTED).is_empty());
+        }
+
+        // A function that returns the program's functions replaces the table.
+        let in_place = format!(r#"(table (export "{}") 1 funcref)"#, fork_resume::IN_PLACE_TABLE);
+        let looked_up = |lookup: &str, supported: &[&str]| {
+            let declaration = format!(
+                r#"(import "{}" "{}" (func))"#, fork_functions::MODULE, fork_functions::DECLARATION
+            );
+            let body = format!(
+                "(module {declaration} {imports} {in_place} {lookup} {} {map} (memory 1))",
+                capability(on_demand)
+            );
+            let bytes = wat::parse_str(body).unwrap();
+            describe_failures(&read_artifact_facts(&bytes).unwrap(), supported)
+        };
+        let export = |ty: &str| format!(r#"(func (export "{}") {ty} unreachable)"#, fork_functions::LOOKUP);
+        let lookup = export("(param i32) (result funcref)");
+        assert_eq!(looked_up(&lookup, IMPLEMENTED), Vec::<String>::new());
+        assert!(!looked_up(&lookup, &[module]).is_empty());
+        for refused in [
+            String::new(),
+            export("(param i64) (result funcref)"),
+            export("(param i32) (result externref)"),
+            export("(param i32)"),
+        ] {
+            assert!(!looked_up(&refused, IMPLEMENTED).is_empty(), "{refused}");
         }
 
         let replay = format!(

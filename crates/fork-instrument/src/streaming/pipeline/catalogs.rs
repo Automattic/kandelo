@@ -29,19 +29,20 @@ impl Catalogs {
             cursor.function,
         )?;
         cursor.advance(roots.declarations())?;
-        declare_function_catalog(
-            scan,
-            runtime,
-            module,
-            bootstrap.parent,
-            limits.metadata_bytes,
-        )?;
-        // WHY no catalog on demand: the host resumes an on-demand program's
+        // WHY no catalogs on demand: the host resumes an on-demand program's
         // frames through generated code and never reads replay thunks, the
-        // staged loader's driver's included.
+        // staged loader's driver's included. It looks functions up through
+        // code (`export_lookup`).
         let resume = if on_demand {
             None
         } else {
+            declare_function_catalog(
+                scan,
+                runtime,
+                module,
+                bootstrap.parent,
+                limits.metadata_bytes,
+            )?;
             let entries = activations
                 .entries()
                 .map(|(_, entry)| entry.resume.map(|resume| (entry.ordinal, resume)))

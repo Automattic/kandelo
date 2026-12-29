@@ -7,7 +7,7 @@ use wasm_posix_shared::program_extensions::{
     fork_tables_v1 as fork_tables, fork_resume_v1 as fork_resume,
     continuation_library_v1 as continuation_library, continuation_resume_v1 as continuation_resume,
     continuation_resume_v2 as continuation_resume2, continuation_resume_v3 as continuation_resume3,
-    resume_map_v1 as resume_map,
+    fork_functions_v1 as fork_functions, resume_map_v1 as resume_map,
 };
 use wasm_posix_shared::program_extensions::{
     memgroup_v1 as memgroup, psync_v1 as psync, stack_fault_v1 as stack_fault,
@@ -117,6 +117,9 @@ fn render() -> Rendered {
         ("CONTINUATION_LIBRARY_KIND", continuation_library::KIND),
         ("RESUME_MAP_MODULE", resume_map::MODULE),
         ("RESUME_MAP_DECLARATION", resume_map::DECLARATION),
+        ("FORK_FUNCTIONS_MODULE", fork_functions::MODULE),
+        ("FORK_FUNCTIONS_DECLARATION", fork_functions::DECLARATION),
+        ("FORK_FUNCTIONS_LOOKUP", fork_functions::LOOKUP),
     ] {
         ts.push_str(&format!("export const {name} = {value:?} as const;\n"));
     }
@@ -448,6 +451,20 @@ fn render() -> Rendered {
                 "name":wasm_posix_shared::abi::WPK_FORK_RESUME_MAP_SECTION,
                 "version":wasm_posix_shared::abi::WPK_FORK_RESUME_MAP_VERSION,
             }],
+            "memory64":false,
+        })
+    }));
+    // A function in place of the tables which the interfaces above require.
+    extensions.extend(fork_functions::FUNCTIONS.iter().map(|(name, _, _)| {
+        serde_json::json!({
+            "module":fork_functions::MODULE,"name":name,"kind":"function",
+            "status":"declaration only; never called",
+            "params":[],"results":[],
+            "required_exports":[{
+                "name":fork_functions::LOOKUP,"kind":"function",
+                "params":["i32"],"results":["funcref"],
+            }],
+            "replaces_exports":[wasm_posix_shared::abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT],
             "memory64":false,
         })
     }));

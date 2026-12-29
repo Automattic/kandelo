@@ -61,7 +61,7 @@ pub fn instrument_side_module_with_storage(
     };
     let mut artifact = instrument_inner(input, &options, limits, None, Some(storage))?;
     if let Some(map) = artifact.resume_map.take() {
-        (artifact.bytes, _) =
+        artifact.bytes =
             crate::resume_map::attach(&artifact.bytes, &map, true, limits.output_bytes, storage)?;
     }
     Ok(artifact)

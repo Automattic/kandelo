@@ -37,6 +37,7 @@ import {
   WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET,
 } from "../generated/abi";
 import { FORK_RESUME_CONTINUATION_SITES_TABLE } from "../generated/program-extensions";
+import { moduleFunctions } from "./fork-function-catalog";
 import { processDataView, type ProcessMemorySource } from "./process-memory-views";
 import { forkResumeShapeKey, type ForkResumeClientStack } from "./fork-resume-service";
 import { instantiateOnProcessMemory } from "./instance-memory-size";
@@ -472,19 +473,14 @@ function programImports(
   label: string,
 ): Record<string, WebAssembly.ImportValue> {
   const exports = program.instance.exports;
-  const functions = exports[WPK_FORK_RESUME_FUNCTIONS_EXPORT];
-  if (!(functions instanceof WebAssembly.Table)) {
-    throw new Error(`${label}: on-demand program ${program.key} exports no ${WPK_FORK_RESUME_FUNCTIONS_EXPORT} table`);
-  }
+  const functions = moduleFunctions(program.instance, WPK_FORK_RESUME_FUNCTIONS_EXPORT, `${label}: on-demand program ${program.key}`);
   const imports: Record<string, WebAssembly.ImportValue> = {};
   for (const entry of wasmModuleImports(module)) {
     if (entry.module !== moduleName) continue;
     if (entry.name.startsWith(WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX)) {
-      // The name holds the function's slot in the table, which lists only
-      // the functions generated code can call.
-      const slot = Number(entry.name.slice(WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX.length));
-      const value = Number.isSafeInteger(slot) && slot < functions.length ? functions.get(slot) : null;
-      if (typeof value !== "function") {
+      // The name holds the function's number.
+      const value = functions(Number(entry.name.slice(WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX.length)));
+      if (value === null) {
         throw new Error(`${label}: on-demand program ${program.key} has no function ${entry.name}`);
       }
       imports[entry.name] = value;

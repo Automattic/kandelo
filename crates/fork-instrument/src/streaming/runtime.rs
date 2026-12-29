@@ -324,6 +324,8 @@ impl NativeRuntime {
         if on_demand {
             use wasm_posix_program_abi::program_extensions::resume_map_v1 as map;
             function(map::MODULE, map::DECLARATION, vv)?;
+            use wasm_posix_program_abi::program_extensions::fork_functions_v1 as functions;
+            function(functions::MODULE, functions::DECLARATION, vv)?;
         }
         // The SDK provider asks the host for the resume code of saved frames.
         // WHY its own extension: `kandelo.fork-resume.v1` requires the fork

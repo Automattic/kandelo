@@ -270,7 +270,11 @@ pub fn encode(functions: &Functions, activations: &[Activation]) -> Result<Vec<u
             abi::WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS
         }
     };
-    out.extend_from_slice(&flags.to_le_bytes());
+    let by_index = match functions.callable {
+        Callable::ByIndex => abi::WPK_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES,
+        Callable::Table(_) => 0,
+    };
+    out.extend_from_slice(&(flags | by_index).to_le_bytes());
     let mut write = Writer(&mut out);
     for &accessor in &functions.accessors {
         write.u32(accessor);
@@ -291,14 +295,16 @@ pub fn encode(functions: &Functions, activations: &[Activation]) -> Result<Vec<u
             write.u32(index);
         }
     }
-    write.count(functions.callable.len())?;
-    let mut next = 0u32;
-    for &function in &functions.callable {
-        let gap = function
-            .checked_sub(next)
-            .context("resume map callable functions are not in increasing order")?;
-        write.u32(gap);
-        next = function.checked_add(1).context("resume map function overflow")?;
+    if let Callable::Table(callable) = &functions.callable {
+        write.count(callable.len())?;
+        let mut next = 0u32;
+        for &function in callable {
+            let gap = function
+                .checked_sub(next)
+                .context("resume map callable functions are not in increasing order")?;
+            write.u32(gap);
+            next = function.checked_add(1).context("resume map function overflow")?;
+        }
     }
     write.count(activations.len())?;
     let mut next_ordinal = 0u32;
@@ -513,38 +519,35 @@ pub enum ContinuationResume {
     },
 }
 
-impl Continuations {
-    /// The functions generated code calls by name.
-    pub(crate) fn callable(&self) -> Vec<u32> {
-        let mut functions: Vec<u32> = self.dispatcher.iter().map(|d| d.run).collect();
-        match self.resume {
-            ContinuationResume::Stack { suspend } => functions.push(suspend),
-            ContinuationResume::Frame { restored, leave, .. } => {
-                functions.extend([restored, leave]);
-            }
-        }
-        functions
-    }
-}
-
 /// The program functions a map names before its entries.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Functions {
     pub accessors: Accessors,
     pub continuations: Option<Continuations>,
-    /// Every function generated code may call, in increasing index order:
-    /// the program's `__wpk_fork_resume_functions` table holds them in
-    /// this order, so slot `k` holds `callable[k]`.
-    pub callable: Vec<u32>,
+    pub callable: Callable,
+}
+
+/// How the host gets the functions generated code calls.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Callable {
+    /// From the program's `fork_functions_v1::LOOKUP` export, by index.
+    #[default]
+    ByIndex,
+    /// From its `__wpk_fork_resume_functions` table, which holds these in
+    /// increasing index order. Programs built before `fork_functions_v1`.
+    Table(Vec<u32>),
 }
 
 impl Functions {
-    /// The functions table slot holding function `function`.
+    /// The number by which the host finds function `function`: its index, or
+    /// its slot in the functions table.
     pub fn slot(&self, function: u32) -> Option<u32> {
-        self.callable
-            .binary_search(&function)
-            .ok()
-            .map(|slot| slot as u32)
+        match &self.callable {
+            Callable::ByIndex => Some(function),
+            Callable::Table(functions) => {
+                functions.binary_search(&function).ok().map(|slot| slot as u32)
+            }
+        }
     }
 }
 
@@ -559,6 +562,9 @@ pub fn decode_each(
     let mut reader = Reader { data, at: 0 };
     let layout = layout(&mut reader)?;
     let flags = reader.u16()?;
+    let by_index = flags & abi::WPK_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES != 0;
+    let flags = flags & !abi::WPK_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES;
+    ensure!(!by_index || matches!(layout, Layout::Compact), "resume map has unknown flags");
     let by_stack = flags & abi::WPK_FORK_RESUME_MAP_FLAG_CONTINUATIONS != 0;
     let in_library = flags & abi::WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS != 0;
     let by_frame = in_library || flags & abi::WPK_FORK_RESUME_MAP_FLAG_FRAME_CONTINUATIONS != 0;
@@ -602,16 +608,21 @@ pub fn decode_each(
     } else {
         None
     };
-    let callable_count = reader.count(1)?;
-    let mut callable = Vec::with_capacity(callable_count);
-    let mut next = 0u32;
-    for _ in 0..callable_count {
-        let function = next
-            .checked_add(reader.u32()?)
-            .context("resume map function overflow")?;
-        callable.push(function);
-        next = function.checked_add(1).context("resume map function overflow")?;
-    }
+    let callable = if by_index {
+        Callable::ByIndex
+    } else {
+        let count = reader.count(1)?;
+        let mut callable = Vec::with_capacity(count);
+        let mut next = 0u32;
+        for _ in 0..count {
+            let function = next
+                .checked_add(reader.u32()?)
+                .context("resume map function overflow")?;
+            callable.push(function);
+            next = function.checked_add(1).context("resume map function overflow")?;
+        }
+        Callable::Table(callable)
+    };
     let count = reader.count(MIN_ENTRY)?;
     let mut next = Base::default();
     for _ in 0..count {
@@ -845,7 +856,7 @@ mod tests {
         Functions {
             accessors: [1, 2, 3],
             continuations: None,
-            callable: vec![1, 2, 3, 7],
+            callable: Callable::Table(vec![1, 2, 3, 7]),
         }
     }
 
@@ -900,7 +911,7 @@ mod tests {
         assert!(alloc::format!("{:#}", encode(&named, &swapped).unwrap_err())
             .contains("not in function order"));
         let unsorted = Functions {
-            callable: vec![3, 1],
+            callable: Callable::Table(vec![3, 1]),
             ..functions()
         };
         assert!(alloc::format!("{:#}", encode(&unsorted, &[]).unwrap_err())
@@ -947,7 +958,7 @@ mod tests {
         let named = Functions {
             accessors: [200, 201, 202],
             continuations: None,
-            callable: vec![0, 7, 11, 200, 201, 202],
+            callable: Callable::Table(vec![0, 7, 11, 200, 201, 202]),
         };
         let data = encode(&named, core::slice::from_ref(&activation)).unwrap();
         let mut decoded = Vec::new();
@@ -1127,9 +1138,26 @@ mod tests {
             assert_eq!(named.continuations, Some(expected));
             assert_eq!(encode(&named, &[]).unwrap(), data);
         }
-        for flags in [stack | frame, frame | library, 1 << 3] {
+        for flags in [stack | frame, frame | library, 1 << 4] {
             assert!(error(&with(flags, &[7, 2, 3, 4, 5])).contains("unknown flags"));
         }
+    }
+
+    /// A program that hands out its functions by index lists none.
+    #[test]
+    fn functions_by_index_are_not_listed() {
+        let by_index = abi::WPK_FORK_RESUME_MAP_FLAG_FUNCTION_INDICES;
+        let mut data = header(&[]);
+        data.truncate(abi::WPK_FORK_RESUME_MAP_HEADER_SIZE + 3);
+        data[6..8].copy_from_slice(&by_index.to_le_bytes());
+        data.push(0); // entries
+        let named = decode_each(&data, |_, _, _| Ok(())).unwrap();
+        assert_eq!(named.callable, Callable::ByIndex);
+        assert_eq!(named.slot(200), Some(200));
+        assert_eq!(encode(&named, &[]).unwrap(), data);
+        // Version 6 has no such flag.
+        data[4..6].copy_from_slice(&abi::WPK_FORK_RESUME_MAP_VERSION_6.to_le_bytes());
+        assert!(error(&data).contains("unknown flags"));
     }
 
     #[test]
