@@ -17,6 +17,8 @@ pub(crate) mod stat_invalidation;
 mod record_cache;
 mod stream_cursor;
 pub(crate) mod image_copy;
+mod image_note;
+pub(crate) use image_note::ImageNote;
 pub(crate) mod over_image;
 use image_copy::ImageEdits;
 pub(crate) use image_copy::{Copy, Portable};

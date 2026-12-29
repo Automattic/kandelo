@@ -1,8 +1,9 @@
 //! Write a running computer's disk as an image. The files are copied as they
-//! are. What belongs to this computer is not: its identity and files that are
-//! deleted but still open. An image that starts anywhere also gets addresses
-//! that work anywhere, and a size of its own.
+//! are. What belongs to this computer is not: its identity, what it remembers of
+//! its own image, and files that are deleted but still open. An image that starts
+//! anywhere also gets addresses that work anywhere, and a size of its own.
 use super::namespace::deferred::{AssembledDescriptor, visit_stream};
+use super::image_note::belongs_to_computer;
 use super::{
     DEFERRED_FILE, EncodedKey, IMAGE_METADATA, InodeRecord, Key, KifsNamespace, KifsVolume, ROOT_INODE,
     Timestamp, Usage, record_bytes,
@@ -75,6 +76,9 @@ impl ImageEdits<'_> {
         value: &[u8],
         push: &mut impl FnMut(Key<'_>, &[u8]) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
+        if belongs_to_computer(key) {
+            return Ok(());
+        }
         let owner = match key {
             Key::Attribute { inode: ROOT_INODE, kind: IMAGE_METADATA, .. }
                 if self.portable.is_some() => return Ok(()),

@@ -7,7 +7,7 @@ use crate::image_reader::IMAGE_IDENTITY;
 use crate::block_source::BlockSource;
 use crate::kifs_v3::redo_journal::{RedoJournal, checkpoint_identity};
 use crate::kifs_v3::{
-    BLOCK_BYTES, DEFAULT_VOLUME_BLOCKS, INODE_BYTES, InodeRecord, Key, KifsVolume,
+    BLOCK_BYTES, DEFAULT_VOLUME_BLOCKS, INODE_BYTES, ImageNote, InodeRecord, Key, KifsVolume,
 };
 use crate::positioned_storage::PositionedStorage;
 
@@ -63,16 +63,18 @@ fn adopt<V: PositionedStorage>(
         return Err(Errno::EIO);
     }
     let capacity = volume.usage().capacity_blocks.max(DEFAULT_VOLUME_BLOCKS);
-    adopt_as(&mut volume, identity, capacity, unproven_setid)?;
+    adopt_as(&mut volume, identity, capacity, unproven_setid, Some(image.note))?;
     Ok(volume)
 }
 
-/// Make the disk `identity` of a checked image.
+/// Make the disk `identity` of a checked image. A computer's disk also gets a
+/// `note` about the image.
 pub(super) fn adopt_as<V: PositionedStorage>(
     volume: &mut KifsVolume<V>,
     identity: [u8; 32],
     capacity_blocks: u64,
     unproven_setid: &[u64],
+    note: Option<ImageNote>,
 ) -> Result<(), Errno> {
     volume.adopt(identity, capacity_blocks, |transaction| {
         let mut bytes = [0; INODE_BYTES];
@@ -84,6 +86,9 @@ pub(super) fn adopt_as<V: PositionedStorage>(
             record.mode &= !SETID;
             transaction.put_metadata(Key::Inode(number), &record.encode()?)?;
         }
-        Ok(())
+        match note {
+            Some(note) => note.put(transaction),
+            None => Ok(()),
+        }
     })
 }

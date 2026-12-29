@@ -431,17 +431,20 @@ fn cached_directory_prefixes_follow_mode_and_name_changes() {
     rootfs::reset();
 }
 
+/// After any image. An earlier change time would be moved there.
+const LATER: i64 = 2_000_000_000;
+
 #[test]
 fn repeated_partial_writes_reuse_authenticated_bytes_and_submit_each_replacement() {
     let _mount = MOUNT.lock().unwrap();
     for error in [Errno::EIO, Errno::ENOSPC] {
         let storage = seed();
         let original_free = free_blocks();
-        rootfs::set_now(300, 1);
+        rootfs::set_now(LATER, 1);
         assert_eq!(write(25, b"first"), Ok(5));
         let second_slot = storage.0.lock().unwrap().live.len() as u64;
         let (reads, writes) = storage.io();
-        rootfs::set_now(300, 2);
+        rootfs::set_now(LATER, 2);
         assert_eq!(write(25, b"later"), Ok(5));
         assert_eq!(storage.io(), (reads, writes + 1));
 
@@ -449,7 +452,7 @@ fn repeated_partial_writes_reuse_authenticated_bytes_and_submit_each_replacement
             let disk = storage.0.lock().unwrap();
             (disk.live.len(), disk.written_bytes)
         };
-        rootfs::set_now(300, 3);
+        rootfs::set_now(LATER, 3);
         assert_eq!(write(64, &[82; 100]), Ok(100));
         assert_eq!(storage.io(), (reads, writes + 2));
         {
@@ -462,11 +465,11 @@ fn repeated_partial_writes_reuse_authenticated_bytes_and_submit_each_replacement
         // the current live bytes and the earlier acknowledged durable root.
         storage.0.lock().unwrap().write_cut = Some(WriteCut::Offset(second_slot + 64, error));
         // 2026-11-28: Force a distinct inode edit in the failing operation.
-        rootfs::set_now(300, 4);
+        rootfs::set_now(LATER, 4);
         assert_eq!(write(200, b"x"), Err(error));
         let stat = rootfs::lstat(SAVED).unwrap();
-        assert_eq!((stat.st_mtime_sec, stat.st_mtime_nsec), (300, 3));
-        assert_eq!((stat.st_ctime_sec, stat.st_ctime_nsec), (300, 3));
+        assert_eq!((stat.st_mtime_sec, stat.st_mtime_nsec), (LATER, 3));
+        assert_eq!((stat.st_ctime_sec, stat.st_ctime_nsec), (LATER, 3));
         assert_eq!(rootfs::lstat(b"/alias").unwrap().st_ino, stat.st_ino);
         let mut bytes = [0; BLOCK_BYTES];
         let mut expected = [11; BLOCK_BYTES];
@@ -482,7 +485,7 @@ fn repeated_partial_writes_reuse_authenticated_bytes_and_submit_each_replacement
         assert_eq!(bytes, [11; BLOCK_BYTES]);
 
         storage.0.lock().unwrap().write_cut = None;
-        rootfs::set_now(300, 5);
+        rootfs::set_now(LATER, 5);
         assert_eq!(write(200, b"y"), Ok(1));
         expected[200] = b'y';
         rootfs::sync_persistence().unwrap();
@@ -491,8 +494,8 @@ fn repeated_partial_writes_reuse_authenticated_bytes_and_submit_each_replacement
         assert_eq!(bytes, expected);
         let reopened = rootfs::lstat(SAVED).unwrap();
         assert_eq!((reopened.st_ino, reopened.st_nlink), (stat.st_ino, 2));
-        assert_eq!((reopened.st_mtime_sec, reopened.st_mtime_nsec), (300, 5));
-        assert_eq!((reopened.st_ctime_sec, reopened.st_ctime_nsec), (300, 5));
+        assert_eq!((reopened.st_mtime_sec, reopened.st_mtime_nsec), (LATER, 5));
+        assert_eq!((reopened.st_ctime_sec, reopened.st_ctime_nsec), (LATER, 5));
         assert_eq!(free_blocks(), original_free);
         rootfs::reset();
     }
