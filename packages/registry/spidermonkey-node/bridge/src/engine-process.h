@@ -8,6 +8,11 @@ void RegisterProcessContext();
 void RegisterNativeBufferOwnerFactory();
 void InitializeNativeContextMetadata(JSContext*);
 void InitializeNativeDiagnosticFormats(JSContext*);
+// Collects before the engine reports that a large buffer does not fit.
+void CollectForLargeAllocation();
+// Gives a large shared buffer the second try that the engine gives only an
+// ArrayBuffer. Returns whether the engine should try the allocation again.
+bool CollectForSharedBuffer(JSContext*,size_t bytes);
 void RetireProcessContext();
 bool ExposedGcEnabled();
 bool ImmutableArrayBuffersEnabled();

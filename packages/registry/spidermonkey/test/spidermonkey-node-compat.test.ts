@@ -1526,6 +1526,37 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     expect(last.times.user + last.times.sys + last.times.idle).toBeGreaterThan(0);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // V8 ends the process only when its own heap is full. A buffer that does not
+  // fit throws, after the garbage has been collected.
+  it("throws a RangeError for a buffer that does not fit in memory", async () => {
+    const result = await runNode(
+      [
+        "const makers = {",
+        "  ArrayBuffer: () => new ArrayBuffer(1.4e9),",
+        "  SharedArrayBuffer: () => new SharedArrayBuffer(1.4e9),",
+        "  Uint8Array: () => new Uint8Array(1.4e9),",
+        "};",
+        "for (const [name, make] of Object.entries(makers)) {",
+        "  let error;",
+        "  const kept = [];",
+        "  try { while (kept.length < 4) kept.push(make()); } catch (caught) { error = caught; }",
+        "  console.log(name, String(error));",
+        "}",
+        "for (const make of Object.values(makers)) for (let i = 0; i < 4; i++) make();",
+        "console.log('dropped buffers were collected');",
+      ].join("\n"),
+    );
+
+    expect(result.stderr).toBe("");
+    expect(result.stdout.trim().split("\n")).toEqual([
+      "ArrayBuffer RangeError: Array buffer allocation failed",
+      "SharedArrayBuffer RangeError: Array buffer allocation failed",
+      "Uint8Array RangeError: Array buffer allocation failed",
+      "dropped buffers were collected",
+    ]);
+    expect(result.exitCode).toBe(0);
+  }, DEFAULT_TEST_TIMEOUT);
+
   // When Node's definer declines, V8 still validates the definition against
   // the descriptor the interceptor reports, so a vm global cannot redefine a
   // non-configurable sandbox property; the expected values come from V8.

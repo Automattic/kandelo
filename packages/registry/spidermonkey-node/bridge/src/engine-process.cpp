@@ -18,6 +18,7 @@
 #include "js/Context.h"
 #include "js/ContextOptions.h"
 #include "js/GCAPI.h"
+#include "js/MemoryCallbacks.h"
 #include "jsapi.h"
 #include "kandelo-node/engine-native-api.h"
 #include "kandelo-node/engine-checks.h"
@@ -221,6 +222,7 @@ bool V8::Initialize(){
   JS::SetNativeExecutionFatalHandler(kandelo_v8_graceful_fatal);
   bridge::RegisterNativeBufferOwnerFactory();
   JS::SetProcessBuildIdOp(NativeBuildId);
+  JS::SetProcessLargeAllocationFailureCallback(bridge::CollectForLargeAllocation);
   process.phase=ProcessPhase::Starting;process.foreground=std::this_thread::get_id();
   if(const char* diagnostic=JS_InitWithFailureDiagnostic())
     kandelo_v8_graceful_fatal(diagnostic);
@@ -288,6 +290,7 @@ JSContext* NewProcessContext(){
   InitializeNativeContextMetadata(cx);
   if(!JS::InitSelfHostedCode(cx)){JS_DestroyContext(cx);return nullptr;}
   InitializeNativeDiagnosticFormats(cx);
+  JS::ContextOptionsRef(cx).setSharedBufferAllocationRetry(CollectForSharedBuffer);
   // V8 creates a fresh object each time a literal is evaluated, and Node
   // code expects a module-level literal it has dropped to become collectable
   // before the module finishes evaluating (parallel/test-process-finalization).
