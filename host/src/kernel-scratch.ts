@@ -11,7 +11,7 @@ import {
   checkedWasmGuestPointerOffset,
 } from "./wasm-guest-pointer";
 import {
-  invokeKernelEntryScopedOperation,
+  invokeScopedKernelExport,
   type KernelVoidIngressScope,
   validatedKernelEntryCallable,
   validateKernelEntryMemoryOwnership,
@@ -591,14 +591,9 @@ class ActiveKernelScratchLease implements KernelScratchLease {
             `${what} pointer argument ${index} declares ${declared} bytes but borrows ${range.length}`);
         }
       }
-      // WHY: the snapshot retains either the genuine raw Wasm function or the
-      // exact registered façade wrapper. The latter re-enters through its
-      // private gate without exposing that gate or a raw invocation closure
-      // to the scratch layer.
-      const invoke = () => (kernelExport.call as (...args: unknown[]) => unknown)(...converted);
       const result = scope === undefined
-        ? invoke()
-        : invokeKernelEntryScopedOperation(scope, kernelExport.instance, invoke);
+        ? (kernelExport.call as (...args: unknown[]) => unknown)(...converted)
+        : invokeScopedKernelExport(scope, kernelExport.instance, name, converted);
       if (typeof result !== "number") throw new KernelScratchError(`${what} returned a non-number`);
       return result;
     } finally {

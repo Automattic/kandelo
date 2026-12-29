@@ -851,7 +851,7 @@ const auditAllowances: AuditAllowance[] = [
     "host/src/process-snapshot-comparator.ts::recordComparisonMemoryShape::kernel-memory-escape::memoryShapes.set(memory, shape)",
   ]),
   ...reviewed("kernel-control", "The facade wraps every export once, when it is made; the raw functions stay in the gate.", [
-    "host/src/kernel-entry-gate.ts::createKernelEntryGatedInstance::kernel-pointer-export-bypass::Object.entries(rawExports)",
+    "host/src/kernel-entry-gate.ts::createKernelEntryGatedInstance::kernel-pointer-export-bypass::Object.entries(raw.exports)",
   ]),
   ...reviewed("scratch-core", "Looks up who made the region, in the WeakMap of this module, and gives out neither its address nor its bytes.", [
     "host/src/kernel-scratch.ts::validateKernelScratchRegionOwnership::scratch-address-contract::region",
@@ -976,18 +976,16 @@ const auditAllowances: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.startPcmWakeObserver::kernel-view-escape::Atomics.waitAsync(words, PCM_CONTROL.wakeSeq, observed)",
     "host/src/kernel-worker.ts::CentralizedKernelWorker.waitForPcmDrain::kernel-view-escape::Atomics.waitAsync( words, PCM_CONTROL.wakeSeq, observed, remaining, )",
   ]),
-  ...reviewed("kernel-control", "kernel-entry-gate.ts is the only way into the kernel's exports. It keeps what it wraps, and gives out wrappers that take the gate.", [
-    "host/src/kernel-entry-gate.ts::KernelEntryGate.runOrDeferVoidIngress::kernel-buffer-escape::this.#deferred.push({ kind: \"void-ingress\", label, operation, dedupeKey, })",
-    "host/src/kernel-entry-gate.ts::KernelEntryGate.runOrDeferVoidIngress::kernel-buffer-escape::this.#deferredKeys.add(dedupeKey)",
-    "host/src/kernel-entry-gate.ts::KernelEntryGate.runOrDeferVoidIngress::kernel-buffer-escape::this.#deferredKeys.has(dedupeKey)",
-    "host/src/kernel-entry-gate.ts::readValidatedKernelHostAdapterManifestScalar::kernel-pointer-export-bypass::Reflect.get(exports, exportName, exports)",
-    "host/src/kernel-entry-gate.ts::validatedKernelEntryCallable::kernel-pointer-export-bypass::Object.getOwnPropertyDescriptor(rawValue, \"length\")",
-    "host/src/kernel-entry-gate.ts::validatedKernelEntryCallable::kernel-pointer-export-bypass::return Object.freeze({ call: callable, argumentCount });",
-    "host/src/kernel-entry-gate.ts::validateKernelScratchAllocatorOwnership::kernel-pointer-export-bypass::validatedKernelEntryCallable(ownerInstance, name)",
+  ...reviewed("kernel-control", "kernel-entry-gate.ts is the only way into the kernel's exports. It keeps what it wraps, and gives out wrappers that take the gate. The manifest reader calls only exports without arguments.", [
+    "host/src/kernel-entry-gate.ts::KernelEntryGate.runOrDeferVoidIngress::kernel-buffer-escape::this.#queue.push({ label, operation, dedupeKey })",
+    "host/src/kernel-entry-gate.ts::KernelEntryGate.runOrDeferVoidIngress::kernel-buffer-escape::this.#queuedKeys.add(dedupeKey)",
+    "host/src/kernel-entry-gate.ts::KernelEntryGate.runOrDeferVoidIngress::kernel-buffer-escape::this.#queuedKeys.has(dedupeKey)",
+    "host/src/host-adapter-manifest.ts::requiredManifestExportValue::kernel-pointer-export-bypass::value()",
+    "host/src/kernel-entry-gate.ts::validatedKernelEntryCallable::kernel-pointer-export-bypass::return { call: instance.exports[name] as Function, argumentCount: raw.length };",
   ]),
   ...reviewed("scratch-core", "kernel-scratch.ts is the checked access to kernel memory. It proves each range against the allocation and the memory's current size before it makes a view, and refuses a view whose lease has ended.", [
     "host/src/kernel-scratch.ts::ActiveKernelScratchLease.#assertUsable::kernel-buffer-escape::this.#lent.assertActive()",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.#invokeKernelExport.invoke::kernel-pointer-export-bypass::(kernelExport.call as (...args: unknown[]) => unknown)(...converted)",
+    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.#invokeKernelExport::kernel-pointer-export-bypass::(kernelExport.call as (...args: unknown[]) => unknown)(...converted)",
     "host/src/kernel-scratch.ts::ActiveKernelScratchLease.#invokeKernelExport::kernel-buffer-escape::this.#lent.ownedRange(record.offset, record.length)",
     "host/src/kernel-scratch.ts::ActiveKernelScratchLease.#view::kernel-buffer-escape::this.#lent.currentMemoryBuffer()",
     "host/src/kernel-scratch.ts::ActiveKernelScratchLease.#view::kernel-buffer-escape::this.#lent.ownedRange(offset, length)",
@@ -1888,7 +1886,7 @@ const auditAllowances: AuditAllowance[] = [
   },
   ...reviewedScalarKernelExportCalls,
   {
-    key: "host/src/kernel-entry-gate.ts::createFrozenKernelInstanceFacade::wasm-authority-escape::WebAssembly.Instance.prototype",
+    key: "host/src/kernel-entry-gate.ts::makeFacade::wasm-authority-escape::WebAssembly.Instance.prototype",
     disposition: "kernel-control",
     why: "The frozen façade has the Instance prototype so that `instanceof` holds, but it is a plain object: only the gate's private WeakMaps authorize it.",
   },
@@ -2349,8 +2347,8 @@ describe("kernel scratch static contract", () => {
     expect(kernelScratchSource).toMatch(
       /snapshot\[name\]\s*=\s*Object\.freeze\(\{\s*call:\s*binding\.call as KernelScratchExportFunction,\s*argumentCount:\s*binding\.argumentCount,\s*instance,\s*\}\);/,
     );
-    expect(kernelScratchSource).toMatch(
-      /const invoke = \(\) => \(kernelExport\.call as \(\.\.\.args: unknown\[\]\) => unknown\)\(\.\.\.converted\);\s*const result = scope === undefined\s*\? invoke\(\)\s*: invokeKernelEntryScopedOperation\(scope, kernelExport\.instance, invoke\);/,
+    expect(kernelScratchSource).toContain(
+      ": invokeScopedKernelExport(scope, kernelExport.instance, name, converted);",
     );
     expect(hostKernelWorkerSource).not.toContain(
       "rejectReentrantKernelDispatch",

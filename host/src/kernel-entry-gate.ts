@@ -1,1486 +1,479 @@
 /**
- * Single-entry serialization for calls into the kernel WebAssembly instance.
+ * Lets one caller at a time into the kernel.
  *
- * Kernel exports may synchronously call a host import while Rust still owns
- * mutable kernel state. A host callback must therefore not enter another
- * export until the outer call has returned to the event loop.
+ * WHY: a kernel export may call an import of the host while Rust has its state
+ * half changed. Whatever the host does then must not call another export. It
+ * waits here for its turn, which is a task of its own.
+ *
+ * An entry (`runOrDeferVoidIngress`) may call several exports, through the
+ * scope that it gets and only as long as it runs. What it wants done outside of
+ * the kernel it leaves behind as an effect.
+ *
+ * If an export traps, or an entry or a protocol effect fails, nobody knows what
+ * state Rust is in. The gate then never lets anybody in again.
  */
 
-type DeferredKernelEntry = {
-  readonly kind: "void-ingress";
-  readonly label: string;
-  readonly operation: (
-    scope: KernelVoidIngressScope,
-    effects: KernelEntryEffectRegistrar,
-  ) => undefined;
-  readonly dedupeKey?: object;
-};
-
-// Type-level brand only: scopes are authenticated by their private fields.
 declare const kernelVoidIngressScopeBrand: unique symbol;
 
-/** Opaque, gate-bound authority for one synchronous void ingress. */
+/** The right to call exports, for one entry and as long as it runs. */
 export interface KernelVoidIngressScope {
   readonly [kernelVoidIngressScopeBrand]: true;
 }
 
 export interface KernelEntryEffectRegistrar {
+  /** Do this right after the entry. A failure is one of the kernel. */
   readonly deferProtocolEffect: (operation: () => undefined) => undefined;
   /**
-   * Start one host-owned asynchronous transaction after scope revocation.
-   *
-   * The callback may synchronously launch host work and register its captured-
-   * Promise continuations, but it receives no Wasm authority and must return
-   * undefined before later ingress can run. Each continuation must re-enter
-   * through a fresh identity-checked ingress before touching kernel state.
+   * The last effect: start something that goes on by itself. It runs in a task
+   * of its own, before any other entry. What it starts must enter the kernel
+   * anew, and check then whether what it was for is still there.
    */
-  readonly deferProtocolTransactionStart:
-    (operation: () => undefined) => undefined;
+  readonly deferProtocolTransactionStart: (operation: () => undefined) => undefined;
+  /** Tell somebody. A failure is theirs. */
   readonly deferObserverEffect: (operation: () => undefined) => undefined;
 }
 
-type KernelDetachedEffect = {
+type KernelEntryOperation = (scope: KernelVoidIngressScope, effects: KernelEntryEffectRegistrar) => undefined;
+
+interface Effect {
   readonly kind: "protocol" | "protocol-transaction-start" | "observer";
   readonly operation: () => undefined;
-};
-
-type GatedInstanceRecord = {
-  readonly rawInstance: WebAssembly.Instance;
-  readonly gate: KernelEntryGate;
-};
-
-
-type RawInstanceGateRecord = {
-  readonly gate: KernelEntryGate;
-  readonly facade: WebAssembly.Instance;
-};
-
-const gatedInstances = new WeakMap<WebAssembly.Instance, GatedInstanceRecord>();
-const rawInstanceGates =
-  new WeakMap<WebAssembly.Instance, RawInstanceGateRecord>();
-const scopedInstances =
-  new WeakMap<WebAssembly.Instance, GatedInstanceRecord>();
-const exactKernelEntryGates = new WeakSet<KernelEntryGate>();
-// WHY: a public property, exported class, or global symbol would let ordinary
-// host/backend failures impersonate a poisoned Wasm generation. Identity in
-// this module-private set is granted only while normalizing an actual kernel
-// export exception.
-const kernelExportFailures = new WeakSet<object>();
-
-/** Whether `value` is the normalized failure of an actual kernel export. */
-export function isKernelExportFailure(value: unknown): value is Error {
-  if (
-    value === null
-    || (typeof value !== "object" && typeof value !== "function")
-  ) {
-    return false;
-  }
-  return kernelExportFailures.has(value);
 }
+
+interface QueuedEntry {
+  readonly label: string;
+  readonly operation: KernelEntryOperation;
+  readonly dedupeKey?: object;
+}
+
+/** What a `KernelVoidIngressScope` is. */
+class EntryScope {
+  readonly effects: Effect[] = [];
+  constructor(readonly gate: KernelEntryGate, readonly label: string) {}
+}
+
+function entryScope(scope: KernelVoidIngressScope): EntryScope {
+  if (!((scope as unknown) instanceof EntryScope)) throw new Error("unknown kernel void-ingress scope");
+  return scope as unknown as EntryScope;
+}
+
+const exportFailures = new WeakSet<object>();
 
 /**
- * @internal Scratch leases use this only after validating and converting all
- * caller-controlled arguments. Ordinary host call sites must use the scoped
- * instance façade, whose wrapper evaluates arguments before entering here.
+ * Whether an export failed, and not something that the host did around it.
+ *
+ * WHY: the gate reports it only when nobody is in the kernel any more. Whoever
+ * catches it before must throw it on, and not turn it into an errno.
  */
-export function invokeKernelEntryScopedOperation<T>(
-  scope: KernelVoidIngressScope,
-  expectedInstance: WebAssembly.Instance,
-  operation: () => T,
-): T {
-  const scopeGate = voidIngressScopeGate(scope);
-  if (scopeGate === undefined) {
-    throw new Error("unknown kernel void-ingress scope");
-  }
-  const instanceRecord = gatedInstances.get(expectedInstance) as GatedInstanceRecord | undefined;
-  if (
-    instanceRecord === undefined
-    || scopeGate !== instanceRecord.gate
-  ) {
-    throw new Error(
-      "kernel void-ingress scope does not own the supplied operation",
-    );
-  }
-  return invokeInVoidIngressScope(scope, operation);
-}
-
-function normalizeCaughtFailure(message: string, cause: unknown): Error {
-  return new Error(message, { cause });
+export function isKernelExportFailure(value: unknown): value is Error {
+  return typeof value === "object" && value !== null && exportFailures.has(value);
 }
 
 export class KernelReentrantEntryError extends Error {
-  readonly exportName: string;
-  readonly activeExportName?: string;
-
-  constructor(
-    exportName: string,
-    activeExportName?: string,
-  ) {
-    super(
-      `kernel export ${exportName} cannot run while ` +
-        `${activeExportName ?? "another kernel export"} is active`,
-    );
-    this.exportName = exportName;
-    this.activeExportName = activeExportName;
+  constructor(readonly exportName: string, readonly activeExportName?: string) {
+    super(`kernel export ${exportName} cannot run while ${activeExportName ?? "another kernel export"} is active`);
     this.name = "KernelReentrantEntryError";
   }
 }
 
 /**
- * The capability held by one kernel worker for one kernel Wasm generation.
- *
- * Result-bearing reverse calls fail synchronously: their caller cannot be
- * told a truthful result before the active Rust operation finishes. Every
- * queued operation uses `runOrDeferVoidIngress` and an explicit scope token.
- */
-/**
- * The in-thread kernel's big lock as the gate takes it (experimental
- * `direct-entry` kernels).
+ * The lock that programs' Workers take for calls in their own kernel instance.
+ * `enter` waits, and traps if a Worker died while it had the lock.
  */
 export interface KernelEntryLock {
   enter(): void;
   exit(): void;
-  /** Why `enter` threw (a poisoned lock names the holder that died). */
+  /** Who died, once `enter` trapped. */
   describeEntryFailure?(): string;
 }
 
-// WHY: façade wrappers call this per export. A direct call with the argument
-// array avoids allocating an operation closure plus a Reflect.apply argument
-// list on every Wasm call. It is assigned once from the class's static block,
-// so it reaches the private entry method without a replaceable property.
-let invokeKernelExportWithArguments: <T>(
-  gate: KernelEntryGate,
-  name: string,
-  target: (...args: never[]) => T,
-  args: readonly unknown[],
-) => T;
-
-// One object per void ingress is both its token and the scope handed to the
-// operation. Its state is in private fields that only the functions below
-// (assigned from KernelEntryGate's static block) can read or change.
-let voidIngressScopeGate: (value: unknown) => KernelEntryGate | undefined;
-let invokeInVoidIngressScope: <T>(
-  scope: KernelVoidIngressScope,
-  operation: (...args: never[]) => T,
-  args?: readonly unknown[],
-) => T;
-let registerVoidIngressEffect: (
-  scope: KernelVoidIngressScope,
-  kind: KernelDetachedEffect["kind"],
-  operation: () => undefined,
-) => undefined;
-let closeVoidIngressScope: (scope: KernelVoidIngressScope) => void;
-let createVoidIngressScope: (
-  gate: KernelEntryGate,
-  label: string,
-  effects: KernelDetachedEffect[],
-) => KernelVoidIngressScope;
+/** Report what must not disturb the kernel, not even by its report. */
+function report(...what: unknown[]): void {
+  try { console.error(...what); } catch { /* There is nobody to tell. */ }
+}
 
 export class KernelEntryGate {
-  static {
-    invokeKernelExportWithArguments = (gate, name, target, args) =>
-      gate.#invokeKernelExport(name, target, args);
-
-    const constructionKey = Object.create(null) as object;
-    class VoidIngressScopeObject {
-      readonly #gate: KernelEntryGate;
-      readonly #label: string;
-      readonly #effects: KernelDetachedEffect[];
-      #acceptingEffects = true;
-
-      constructor(
-        key: object,
-        gate: KernelEntryGate,
-        label: string,
-        effects: KernelDetachedEffect[],
-      ) {
-        if (key !== constructionKey) {
-          throw new Error("kernel void-ingress scopes are gate-issued");
-        }
-        this.#gate = gate;
-        this.#label = label;
-        this.#effects = effects;
-        Object.freeze(this);
-      }
-
-      static {
-        voidIngressScopeGate = (value) =>
-          typeof value === "object" && value !== null && #gate in value
-            ? (value as VoidIngressScopeObject).#gate
-            : undefined;
-
-        invokeInVoidIngressScope = <T>(
-          scopeValue: KernelVoidIngressScope,
-          operation: (...args: never[]) => T,
-          args?: readonly unknown[],
-        ): T => {
-          const scope = scopeValue as unknown as VoidIngressScopeObject;
-          const gate = scope.#gate;
-          const label = scope.#label;
-          if (
-            gate.#activeVoidIngressToken !== scope
-            || gate.#activeVoidIngressLabel === null
-          ) {
-            throw new Error(
-              `void kernel ingress ${label} scope is no longer active`,
-            );
-          }
-          if (
-            gate.#activeExportName !== null
-            || gate.#scopedExportPermit !== null
-          ) {
-            throw new KernelReentrantEntryError(
-              label,
-              gate.#activeExportName ?? "another scoped export",
-            );
-          }
-          gate.#scopedExportPermit = scope;
-          try {
-            const result = args === undefined
-              ? (operation as () => T)()
-              : (operation as (...args: unknown[]) => T)(...args);
-            if (gate.#scopedExportPermit === scope) {
-              throw new Error(
-                `void kernel ingress ${label} scope did not invoke an export`,
-              );
-            }
-            return result;
-          } finally {
-            gate.#scopedExportPermit = null;
-          }
-        };
-
-        registerVoidIngressEffect = (scopeValue, kind, effectOperation) => {
-          const scope = scopeValue as unknown as VoidIngressScopeObject;
-          const gate = scope.#gate;
-          const label = scope.#label;
-          if (
-            !scope.#acceptingEffects
-            || gate.#activeVoidIngressToken !== scope
-            || gate.#activeVoidIngressLabel === null
-          ) {
-            throw new Error(
-              `void kernel ingress ${label} effect registration is no longer active`,
-            );
-          }
-          if (typeof effectOperation !== "function") {
-            throw new Error(
-              `void kernel ingress ${label} effect must be callable`,
-            );
-          }
-          scope.#effects.push(Object.freeze({ kind, operation: effectOperation }));
-          return undefined;
-        };
-
-        closeVoidIngressScope = (scopeValue) => {
-          (scopeValue as unknown as VoidIngressScopeObject).#acceptingEffects = false;
-        };
-
-        createVoidIngressScope = (gate, label, effects) =>
-          new VoidIngressScopeObject(
-            constructionKey,
-            gate,
-            label,
-            effects,
-          ) as unknown as KernelVoidIngressScope;
-      }
-    }
-  }
-
-  #activeExportName: string | null = null;
-  #statLeaseFence?: () => void;
-  setStatLeaseFence(fence: () => void): void {
-    this.#statLeaseFence = fence;
-  }
-  /**
-   * The in-thread kernel's big kernel lock (`direct-entry` kernels, the
-   * shipped default). Process Workers run some syscalls in their own kernel
-   * instances on the shared kernel memory; every entry this Worker makes
-   * must hold the same lock. A whole void ingress holds it, because its
-   * exports share ambient state (the bound task) between calls. The lock
-   * is recursive for this Worker.
-   */
-  #kernelLock: KernelEntryLock | null = null;
-  /** @internal */
-  setKernelLock(lock: KernelEntryLock): void {
-    if (this.#kernelLock !== null) throw new Error("kernel lock already installed");
-    this.#kernelLock = lock;
-  }
-  #fatalError: Error | null = null;
-  #deferred: DeferredKernelEntry[] = [];
-  #deferredKeys = new Set<object>();
-  #drainScheduled = false;
+  /** The export that runs. */
+  #export: string | null = null;
+  /** The entry that runs. */
+  #entry: EntryScope | null = null;
+  /** The effects of an entry run. */
+  #inEffects = false;
+  /** The start of a transaction runs, or is about to. */
+  #inTransactionStart = false;
+  #transactionStarts = 0;
+  readonly #queue: QueuedEntry[] = [];
+  readonly #queuedKeys = new Set<object>();
+  /** The queue runs, or is about to. */
   #draining = false;
-  #activeVoidIngressLabel: string | null = null;
-  #activeVoidIngressToken: object | null = null;
-  #activeHostOperationLabel: string | null = null;
-  #scopedExportPermit: object | null = null;
-  #runningDetachedPost = false;
-  #runningProtocolTransactionStart = false;
-  #pendingProtocolTransactionStarts = 0;
-  #pendingFatalReport: Error | null = null;
+  #drainScheduled = false;
+  #fatal: Error | null = null;
+  /** Whether nobody was told of `#fatal` yet. */
+  #unreported = false;
   #onFatal: ((error: Error) => void) | undefined;
+  #lock: KernelEntryLock | null = null;
+  #statLeaseFence?: () => void;
 
-  constructor(
-    onFatal?: (error: Error) => void,
-  ) {
-    if (new.target !== KernelEntryGate) {
-      throw new Error(
-        "KernelEntryGate does not permit subclass dispatch overrides",
-      );
-    }
-    exactKernelEntryGates.add(this);
+  constructor(onFatal?: (error: Error) => void) {
     this.#onFatal = onFatal;
-    // Private fields remain mutable on a frozen object. Freezing only removes
-    // the public own-property surface that an observer could otherwise use to
-    // shadow runOrDeferVoidIngress, fail, or the defer-state getter.
-    Object.freeze(this);
   }
 
-  /** @internal Install the owning worker's fatal-error sink exactly once. */
+  /** `handler` hears once of the failure that closes the gate. */
   setFatalHandler(handler: (error: Error) => void): void {
-    if (this.#onFatal !== undefined) {
-      throw new Error(
-        "kernel entry gate already has a failure handler",
-      );
-    }
+    if (this.#onFatal !== undefined) throw new Error("kernel entry gate already has a failure handler");
     this.#onFatal = handler;
   }
 
-  /** Whether a reviewed multi-export void ingress needs an owned snapshot. */
+  setKernelLock(lock: KernelEntryLock): void {
+    if (this.#lock !== null) throw new Error("kernel lock already installed");
+    this.#lock = lock;
+  }
+
+  /** `fence` runs before anything that can change files. */
+  setStatLeaseFence(fence: () => void): void {
+    this.#statLeaseFence = fence;
+  }
+
+  /** Whether an entry would have to wait now. */
   get shouldDeferVoidIngress(): boolean {
-    return this.#shouldDeferVoidIngress();
+    if (this.#fatal !== null || this.#export !== null || this.#entry !== null || this.#inEffects) return true;
+    // What starts a transaction comes before all that waits.
+    return !this.#inTransactionStart
+      && (this.#transactionStarts > 0 || this.#draining || this.#drainScheduled || this.#queue.length > 0);
   }
 
-  /**
-   * Whether a deferrable void ingress started now may run later: the gate is
-   * owned, or a direct-entry kernel lock is installed, which a process Worker
-   * may hold. A caller that passes caller-owned buffers to such an ingress
-   * copies them when this is true, so later reuse of the buffer cannot change
-   * what the kernel receives.
-   */
-  get mayDeferVoidIngress(): boolean {
-    return this.#shouldDeferVoidIngress();
+  /** What is going on, for a person. */
+  get #activity(): string {
+    return this.#export ?? this.#entry?.label
+      ?? (this.#inEffects || this.#inTransactionStart ? "detached host phase" : "queued kernel ingress");
   }
 
-  #shouldDeferVoidIngress(): boolean {
-    if (this.#runningProtocolTransactionStart) {
-      // The transaction start itself may invoke reviewed public worker roots.
-      // Those roots receive a wholly fresh scope and are part of this ordered
-      // start record, so they run before unrelated ingress already in the FIFO.
-      // A detached effect produced by one of those roots must still queue:
-      // running another root synchronously there would nest detached phases
-      // and either expose partial publication or poison the generation.
-      return this.#fatalError !== null
-        || this.#activeExportName !== null
-        || this.#activeVoidIngressLabel !== null
-        || this.#activeHostOperationLabel !== null
-        || this.#runningDetachedPost;
+  /** Call an export: for the entry that has `scope`, or by itself. */
+  invokeKernelExport<Result>(
+    name: string, target: (...args: any[]) => Result, args: readonly unknown[] = [], scope?: KernelVoidIngressScope,
+  ): Result {
+    if (this.#fatal !== null && scope === undefined) throw this.#fatal;
+    if (scope !== undefined && this.#entry !== entryScope(scope)) {
+      throw new Error(`void kernel ingress ${entryScope(scope).label} scope is no longer active`);
     }
-    return this.#fatalError !== null
-      || this.#activeExportName !== null
-      || this.#activeVoidIngressLabel !== null
-      || this.#activeHostOperationLabel !== null
-      || this.#runningDetachedPost
-      || this.#pendingProtocolTransactionStarts > 0
-      || this.#draining
-      || this.#drainScheduled
-      || this.#deferred.length > 0;
-  }
-
-  #acceptSynchronousHostOperationResult<T>(
-    label: string,
-    result: T,
-  ): T {
-    if (
-      result !== null
-      && (typeof result === "object" || typeof result === "function")
-      && typeof Reflect.get(
-        result,
-        "then",
-        result,
-      ) === "function"
-    ) {
-      const error = new Error(
-        `serialized kernel host operation ${label} returned a Promise or thenable`,
-      );
-      // WHY: the asynchronous continuation already exists and cannot be
-      // cancelled here. Releasing this marker for later kernel ingress would
-      // let that continuation overlap the host snapshot it was supposed to
-      // finish synchronously, so this is a coherence failure rather than an
-      // ordinary backend exception.
-      if (this.#fail(error)) this.#pendingFatalReport = error;
-      throw error;
-    }
-    return result;
-  }
-
-  invokeKernelExport<T>(name: string, operation: () => T): T {
-    return this.#invokeKernelExport(name, operation, undefined);
-  }
-
-  #invokeKernelExport<T>(
-    name: string,
-    operation: (...args: never[]) => T,
-    args: readonly unknown[] | undefined,
-  ): T {
-    if (this.#fatalError !== null) throw this.#fatalError;
-    if (
-      this.#activeExportName !== null
-      || this.#activeHostOperationLabel !== null
-    ) {
-      throw new KernelReentrantEntryError(
-        name,
-        this.#activeExportName ?? this.#activeHostOperationLabel ?? undefined,
-      );
-    }
-    let scopedExportAuthorized = false;
-    if (this.#activeVoidIngressToken !== null) {
-      if (this.#scopedExportPermit !== this.#activeVoidIngressToken) {
-        throw new KernelReentrantEntryError(
-          name,
-          this.#activeVoidIngressLabel ?? "scoped void ingress",
-        );
-      }
-      // WHY: consume before entering Wasm. Any host import reached by this
-      // export observes #activeExportName, and code invoked after it returns
-      // cannot reuse the one-shot token for another export.
-      this.#scopedExportPermit = null;
-      scopedExportAuthorized = true;
-    }
-    if (
-      !scopedExportAuthorized
-      && (
-        this.#draining
-        || this.#runningDetachedPost
-        || this.#runningProtocolTransactionStart
-        || this.#drainScheduled
-        || this.#deferred.length > 0
-      )
-    ) {
-      // WHY: a generic FIFO callback is host-only and receives zero implicit
-      // export authority. Otherwise an observer or other callback reached
-      // before the intended export could steal that ambient permit and
-      // overtake older ingress. Wasm-bearing operations must present the
-      // exact token issued by runOrDeferVoidIngress.
-      throw new KernelReentrantEntryError(
-        name,
-        this.#runningDetachedPost || this.#runningProtocolTransactionStart
-          ? "detached host phase"
-          : "queued kernel ingress",
-      );
+    if (this.#fatal !== null) throw this.#fatal;
+    if (this.#export !== null || (scope === undefined && (this.shouldDeferVoidIngress || this.#inTransactionStart))) {
+      throw new KernelReentrantEntryError(name, this.#activity);
     }
     this.#statLeaseFence?.();
-    const kernelLock = this.#kernelLock;
-    this.#enterKernelLock(kernelLock);
-    this.#activeExportName = name;
+    this.#takeLock();
+    this.#export = name;
     try {
-      return args === undefined
-        ? (operation as () => T)()
-        : (operation as (...args: unknown[]) => T)(...args);
+      return target(...args);
     } catch (cause) {
-      const error = normalizeCaughtFailure(
-        `kernel export ${name} failed`,
-        cause,
-      );
-      kernelExportFailures.add(error);
-      // WHY: an exception can unwind through Rust after arbitrary mutation.
-      // No caller can prove that global kernel state is reusable, so queued
-      // work must be discarded before this export releases the entry.
-      if (this.#fail(error)) {
-        this.#pendingFatalReport = error;
-      }
+      const error = new Error(`kernel export ${name} failed`, { cause });
+      exportFailures.add(error);
+      this.#close(error);
       throw error;
     } finally {
-      kernelLock?.exit();
-      this.#activeExportName = null;
-      // WHY: the fatal observer may attempt ordinary worker teardown or a
-      // fresh ingress. Report only after the exact export authority is gone;
-      // it must observe the latched generation, never the active Rust scope.
-      this.#reportPendingFatalIfRevoked();
-      // WHY: waiting for a microtask lets the outer lease copy its result,
-      // revoke its host view, cancel the Rust reservation, and restore the
-      // selected pid before any queued entry can observe that transaction.
-      this.#scheduleDrain();
+      this.#lock?.exit();
+      this.#export = null;
+      this.#goOn();
     }
   }
 
-  /**
-   * Serialize one synchronous host-only operation while the gate is idle.
-   *
-   * Unlike a void ingress scope, this grants no Wasm or detached-effect
-   * authority. A reentrant void ingress joins the FIFO; result-bearing/export
-   * entry and a nested host operation fail synchronously. Backend exceptions
-   * propagate without poisoning the kernel because no Wasm mutation was
-   * active, and the marker is always released before queued work can drain.
-   *
-   * @internal
-   */
-  runSerializedHostOperation<T>(
-    label: string,
-    operation: () => T,
-  ): T {
-    if (this.#fatalError !== null) throw this.#fatalError;
-    if (typeof operation !== "function") {
-      throw new Error(
-        "serialized kernel host operation must be callable",
-      );
+  /** Enter now, or throw. The caller needs what the entry finds. */
+  runImmediateVoidIngress(label: string, operation: KernelEntryOperation): void {
+    if (this.#fatal !== null) throw this.#fatal;
+    if (this.shouldDeferVoidIngress || this.#inTransactionStart) {
+      throw new KernelReentrantEntryError(label, this.#activity);
     }
-    if (this.#shouldDeferVoidIngress()) {
-      throw new KernelReentrantEntryError(
-        label,
-        this.#activeExportName
-          ?? this.#activeVoidIngressLabel
-          ?? this.#activeHostOperationLabel
-          ?? "active or queued kernel entry",
-      );
-    }
-    this.#statLeaseFence?.();
-    this.#activeHostOperationLabel = label;
-    try {
-      return this.#acceptSynchronousHostOperationResult(
-        label,
-        operation(),
-      );
-    } finally {
-      this.#activeHostOperationLabel = null;
-      this.#reportPendingFatalIfRevoked();
-      this.#scheduleDrain();
-    }
+    this.#runEffects(this.#enter(label, operation));
   }
 
   /**
-   * Run one synchronous void ingress only when the gate is completely idle.
-   *
-   * Unlike `runOrDeferVoidIngress`, this method never retains `operation`.
-   * Immediate-result and fault-injection seams use it when their arguments are
-   * caller-owned and cannot truthfully be snapshotted for later execution.
-   * A busy gate rejects before invoking or enqueueing the callback.
-   *
-   * @internal
-   */
-  runImmediateVoidIngress(
-    label: string,
-    operation: (
-      scope: KernelVoidIngressScope,
-      effects: KernelEntryEffectRegistrar,
-    ) => undefined,
-  ): void {
-    if (typeof label !== "string") {
-      throw new Error(
-        "immediate kernel void-ingress label must be a primitive string",
-      );
-    }
-    if (typeof operation !== "function") {
-      throw new Error(
-        "immediate kernel void-ingress operation must be callable",
-      );
-    }
-    if (this.#fatalError !== null) throw this.#fatalError;
-    if (
-      this.#runningProtocolTransactionStart
-      || this.#shouldDeferVoidIngress()
-    ) {
-      throw new KernelReentrantEntryError(
-        label,
-        this.#activeExportName
-          ?? this.#activeVoidIngressLabel
-          ?? this.#activeHostOperationLabel
-          ?? (
-            this.#runningProtocolTransactionStart
-              ? "protocol transaction start"
-              : "active or queued kernel entry"
-          ),
-      );
-    }
-    // An immediate ingress must run now, so it takes the lock blocking.
-    const effects = this.#runVoidIngress(label, operation) as KernelDetachedEffect[];
-    this.#runDetachedEffects(label, effects);
-  }
-
-  /**
-   * Run one reviewed synchronous void-ingress operation, or append it to the
-   * ingress FIFO when the kernel entry is already owned.
-   *
-   * This grants the selected operation authority for multiple sequential
-   * exports. Keep the callback narrowly scoped to the reviewed export
-   * sequence: it must not invoke user callbacks or retain authority across a
-   * Promise. The gate-bound registrar records ordered work that runs only
-   * after scope revocation. The return value is true when the operation was
-   * queued or discarded after a fatal latch, and false when it completed
-   * synchronously.
-   *
-   * `whenBusy: "reject"` is for callers that treat `true` as "did not run"
-   * and retry on a later host turn. Such an operation is never queued: when
-   * the gate is owned or a process Worker holds the kernel lock it returns
-   * true without retaining the operation. Queueing it would run it later as
-   * well as on the caller's retry.
+   * Enter now, or as soon as it is this one's turn. With `dedupeKey`, one that
+   * already waits with the same key stands for both. With "reject", nothing
+   * waits. Returns whether the operation has not run.
    */
   runOrDeferVoidIngress(
-    label: string,
-    operation: (
-      scope: KernelVoidIngressScope,
-      effects: KernelEntryEffectRegistrar,
-    ) => undefined,
-    dedupeKey?: object,
-    whenBusy: "defer" | "reject" = "defer",
+    label: string, operation: KernelEntryOperation, dedupeKey?: object, whenBusy: "defer" | "reject" = "defer",
   ): boolean {
-    if (this.#fatalError !== null) return true;
-    if (this.#shouldDeferVoidIngress()) {
-      if (whenBusy === "reject") return true;
-      if (
-        dedupeKey !== undefined
-        && this.#deferredKeys.has(dedupeKey)
-      ) {
-        return true;
-      }
-      if (dedupeKey !== undefined) {
-        this.#deferredKeys.add(dedupeKey);
-      }
-      this.#deferred.push({
-          kind: "void-ingress",
-          label,
-          operation,
-          dedupeKey,
-        });
-      return true;
+    if (this.#fatal !== null) return true;
+    if (!this.shouldDeferVoidIngress) {
+      this.#runEffects(this.#enter(label, operation));
+      return false;
     }
-    const effects = this.#runVoidIngress(label, operation);
-    this.#runDetachedEffects(label, effects);
-    return false;
-  }
-
-  #runDetachedEffects(
-    label: string,
-    effects: KernelDetachedEffect[],
-  ): void {
-    if (this.#runningDetachedPost) {
-      throw new KernelReentrantEntryError(
-        "detached host phase",
-        "another detached host phase",
-      );
-    }
-    this.#runningDetachedPost = true;
-    try {
-      const effectCount = effects.length;
-      for (let index = 0; index < effectCount; index++) {
-        // An earlier observer may intentionally retire this generation through
-        // the owning worker without throwing. A fatal latch revokes every
-        // remaining effect, including protocol publication that would
-        // otherwise make incoherent state externally visible.
-        if (this.#fatalError !== null) return;
-        const effect = effects[index]!;
-        if (effect.kind === "protocol-transaction-start") {
-          if (index !== effectCount - 1) {
-            const error = new Error(
-              "protocol transaction start must be the final detached effect",
-            );
-            if (this.#fail(error)) this.#pendingFatalReport = error;
-            throw error;
-          }
-          this.#pendingProtocolTransactionStarts++;
-          try {
-            queueMicrotask(() => {
-              this.#runProtocolTransactionStart(
-                label,
-                index,
-                effect.operation,
-              );
-            });
-          } catch (cause) {
-            this.#pendingProtocolTransactionStarts--;
-            throw cause;
-          }
-          continue;
-        }
-        try {
-          const result: unknown = effect.operation();
-          // Runtime defense in depth: do not inspect a user-controlled
-          // thenable. Any non-undefined return released this synchronous
-          // boundary early and is therefore a contract failure.
-          if (result !== undefined) {
-            throw new Error(
-              `${effect.kind} effect ${index} returned a value`,
-            );
-          }
-        } catch (cause) {
-          if (effect.kind === "observer") {
-            this.#reportDetachedFailure(label, cause);
-            if (this.#fatalError !== null) return;
-            continue;
-          }
-          if (this.#fatalError !== null) throw this.#fatalError;
-          const error = normalizeCaughtFailure(
-            `kernel protocol effect ${index} for ${label} failed`,
-            cause,
-          );
-          if (this.#fail(error)) {
-            // Latch and discard queued ingress before invoking the worker's
-            // potentially compromised fatal observer.
-            this.#pendingFatalReport = error;
-          }
-          throw error;
-        }
-        if (this.#fatalError !== null) return;
-      }
-    } finally {
-      this.#runningDetachedPost = false;
-      this.#reportPendingFatalIfRevoked();
-      // A public ingress reached by an observer joins the FIFO. The scoped
-      // phase may have had no queued work when it released its token, so the
-      // detached barrier itself must arrange the later drain.
-      this.#scheduleDrain();
-    }
-  }
-
-  #runProtocolTransactionStart(
-    label: string,
-    index: number,
-    operation: () => undefined,
-  ): void {
-    this.#pendingProtocolTransactionStarts--;
-    if (this.#fatalError !== null) return;
-    this.#statLeaseFence?.();
-    this.#runningProtocolTransactionStart = true;
-    try {
-      const result: unknown = operation();
-      if (result !== undefined) {
-        throw new Error(
-          `protocol transaction start ${index} for ${label} returned a value`,
-        );
-      }
-    } catch (cause) {
-      if (this.#fatalError !== null) return;
-      const error = normalizeCaughtFailure(
-        `protocol transaction start ${index} for ${label} failed`,
-        cause,
-      );
-      if (this.#fail(error)) this.#pendingFatalReport = error;
-    } finally {
-      this.#runningProtocolTransactionStart = false;
-      this.#reportPendingFatalIfRevoked();
-      this.#scheduleDrain();
-    }
-  }
-
-  #runVoidIngress(
-    label: string,
-    operation: (
-      scope: KernelVoidIngressScope,
-      effects: KernelEntryEffectRegistrar,
-    ) => undefined,
-  ): KernelDetachedEffect[] {
-    if (this.#fatalError !== null) throw this.#fatalError;
-    if (
-      this.#activeExportName !== null
-      || this.#activeVoidIngressLabel !== null
-      || this.#activeHostOperationLabel !== null
-    ) {
-      throw new KernelReentrantEntryError(
-        label,
-        this.#activeExportName
-          ?? this.#activeVoidIngressLabel
-          ?? this.#activeHostOperationLabel
-          ?? "kernel cleanup",
-      );
-    }
-    // WHY: this Worker takes the kernel lock as every holder does, sleeping
-    // until it is released. A process Worker holds it only while its own
-    // kernel instance runs one syscall's kernel code, which never waits on
-    // this Worker (a direct sleep releases the lock first), so the release
-    // always comes. A holder that fails inside kernel code poisons the lock
-    // (`poisonIfHeld` in its Worker; `DirectWorkers.release` for a Worker
-    // that ended), and a poisoned lock makes this enter trap: the kernel
-    // fails truthfully instead of waiting. Deferring or refusing an entry
-    // because a process Worker was in the kernel would make every
-    // result-bearing entry fail intermittently.
-    const kernelLock = this.#kernelLock;
-    const detachedEffects: KernelDetachedEffect[] = [];
-    const scope = createVoidIngressScope(this, label, detachedEffects);
-    const effectRegistrar = Object.freeze({
-      deferProtocolEffect: (effectOperation: () => undefined): undefined =>
-        registerVoidIngressEffect(scope, "protocol", effectOperation),
-      deferProtocolTransactionStart: (
-        effectOperation: () => undefined,
-      ): undefined =>
-        registerVoidIngressEffect(
-          scope,
-          "protocol-transaction-start",
-          effectOperation,
-        ),
-      deferObserverEffect: (effectOperation: () => undefined): undefined =>
-        registerVoidIngressEffect(scope, "observer", effectOperation),
-    });
-    // Taken before any gate state changes, so an enter that traps on a
-    // poisoned lock changes nothing but the failure it latches.
-    this.#enterKernelLock(kernelLock);
-    try {
-      this.#statLeaseFence?.();
-    } catch (cause) {
-      kernelLock?.exit();
-      closeVoidIngressScope(scope);
-      throw cause;
-    }
-    this.#activeVoidIngressLabel = label;
-    this.#activeVoidIngressToken = scope;
-    try {
-      const result: unknown = operation(scope, effectRegistrar);
-      // WHY: a Promise would extend this authority beyond the synchronous
-      // stack, while any other value indicates that a result-bearing boundary
-      // was accidentally routed through a void-only API.
-      if (result !== undefined) {
-        throw new Error(
-          `void kernel ingress ${label} must return undefined synchronously`,
-        );
-      }
-      if (this.#fatalError !== null) throw this.#fatalError;
-      return detachedEffects;
-    } catch (cause) {
-      if (this.#fatalError !== null) throw this.#fatalError;
-      const error = normalizeCaughtFailure(
-        `void kernel ingress ${label} failed`,
-        cause,
-      );
-      if (this.#fail(error)) {
-        this.#pendingFatalReport = error;
-      }
-      throw error;
-    } finally {
-      kernelLock?.exit();
-      closeVoidIngressScope(scope);
-      this.#scopedExportPermit = null;
-      this.#activeVoidIngressToken = null;
-      this.#activeVoidIngressLabel = null;
-      // WHY: no fatal observer receives a live scope token or registration
-      // surface. Reentrant work sees only the already-latched generation.
-      this.#reportPendingFatalIfRevoked();
-      this.#scheduleDrain();
-    }
-  }
-
-  /**
-   * Poison this generation and discard work that can no longer be executed
-   * against a coherent Rust state.
-   */
-  fail(error: Error): boolean {
-    return this.#fail(error);
-  }
-
-  /**
-   * Take the kernel lock. It traps only when poisoned: a Worker trapped or
-   * died inside kernel code (possibly while this Worker slept waiting for
-   * it, which the poison ended). No entry can run again, so latch the
-   * failure, which names the holder, and report it.
-   */
-  #enterKernelLock(kernelLock: KernelEntryLock | null): void {
-    try {
-      kernelLock?.enter();
-    } catch (cause) {
-      let message = "taking the kernel lock failed";
-      try {
-        message = kernelLock?.describeEntryFailure?.() ?? message;
-      } catch {
-        // Keep the generic message; the failure itself is what matters.
-      }
-      const error = normalizeCaughtFailure(message, cause);
-      if (this.#fail(error)) {
-        this.#pendingFatalReport = error;
-        this.#reportPendingFatalIfRevoked();
-      }
-      throw error;
-    }
-  }
-
-  #fail(error: Error): boolean {
-    if (this.#fatalError !== null) return false;
-    this.#fatalError = error;
-    this.#deferred.length = 0;
-    this.#deferredKeys.clear();
+    if (whenBusy === "reject" || (dedupeKey !== undefined && this.#queuedKeys.has(dedupeKey))) return true;
+    if (dedupeKey !== undefined) this.#queuedKeys.add(dedupeKey);
+    this.#queue.push({ label, operation, dedupeKey });
     return true;
   }
 
-  #scheduleDrain(): void {
-    if (
-      this.#drainScheduled
-      || this.#draining
-      || this.#runningDetachedPost
-      || this.#runningProtocolTransactionStart
-      || this.#pendingProtocolTransactionStarts > 0
-      || this.#fatalError !== null
-      || this.#activeHostOperationLabel !== null
-      || this.#deferred.length === 0
-    ) {
-      return;
+  /** Let nobody in any more. Returns false if that was so before. */
+  fail(error: Error): boolean {
+    if (this.#fatal !== null) return false;
+    this.#fatal = error;
+    this.#queue.length = 0;
+    this.#queuedKeys.clear();
+    return true;
+  }
+
+  /** The same, and report it once nobody is in the kernel. */
+  #close(error: Error): void {
+    if (this.fail(error)) this.#unreported = true;
+  }
+
+  #enter(label: string, operation: KernelEntryOperation): EntryScope {
+    const entry = new EntryScope(this, label);
+    this.#takeLock();
+    this.#entry = entry;
+    try {
+      this.#statLeaseFence?.();
+      const defer = (kind: Effect["kind"]) => (effect: () => undefined): undefined => {
+        if (this.#entry !== entry) throw new Error(`void kernel ingress ${label} effect registration is no longer active`);
+        entry.effects.push({ kind, operation: effect });
+      };
+      const result: unknown = operation(entry as unknown as KernelVoidIngressScope, {
+        deferProtocolEffect: defer("protocol"),
+        deferProtocolTransactionStart: defer("protocol-transaction-start"),
+        deferObserverEffect: defer("observer"),
+      });
+      if (result !== undefined) throw new Error(`void kernel ingress ${label} must return undefined synchronously`);
+      if (this.#fatal !== null) throw this.#fatal;
+      return entry;
+    } catch (cause) {
+      if (this.#fatal !== null) throw this.#fatal;
+      const error = new Error(`void kernel ingress ${label} failed`, { cause });
+      this.#close(error);
+      throw error;
+    } finally {
+      this.#lock?.exit();
+      this.#entry = null;
+      this.#goOn();
     }
+  }
+
+  /** Do what an entry left behind, in the order in which it said so. */
+  #runEffects({ label, effects }: EntryScope): void {
+    // An effect may enter the kernel only through the queue.
+    this.#inEffects = true;
+    try {
+      for (const [index, { kind, operation }] of effects.entries()) {
+        if (this.#fatal !== null) return;
+        if (kind === "protocol-transaction-start") {
+          if (index !== effects.length - 1) {
+            const error = new Error("protocol transaction start must be the final detached effect");
+            this.#close(error);
+            throw error;
+          }
+          this.#transactionStarts++;
+          queueMicrotask(() => this.#startTransaction(`${index} for ${label}`, operation));
+          return;
+        }
+        try {
+          const result: unknown = operation();
+          if (result !== undefined) throw new Error(`${kind} effect ${index} returned a value`);
+        } catch (cause) {
+          if (kind === "observer") {
+            report(`[kernel-entry-gate] detached host phase failed for ${label}`, cause);
+            continue;
+          }
+          if (this.#fatal !== null) throw this.#fatal;
+          const error = new Error(`kernel protocol effect ${index} for ${label} failed`, { cause });
+          this.#close(error);
+          throw error;
+        }
+      }
+    } finally {
+      this.#inEffects = false;
+      this.#goOn();
+    }
+  }
+
+  #startTransaction(which: string, operation: () => undefined): void {
+    this.#transactionStarts--;
+    if (this.#fatal !== null) return;
+    this.#statLeaseFence?.();
+    this.#inTransactionStart = true;
+    try {
+      const result: unknown = operation();
+      if (result !== undefined) throw new Error(`protocol transaction start ${which} returned a value`);
+    } catch (cause) {
+      this.#close(new Error(`protocol transaction start ${which} failed`, { cause }));
+    } finally {
+      this.#inTransactionStart = false;
+      this.#goOn();
+    }
+  }
+
+  #takeLock(): void {
+    if (this.#lock === null) return;
+    try {
+      this.#lock.enter();
+    } catch (cause) {
+      let message = "taking the kernel lock failed";
+      try { message = this.#lock.describeEntryFailure?.() ?? message; } catch { /* Then nobody knows who. */ }
+      const error = new Error(message, { cause });
+      this.#close(error);
+      this.#goOn();
+      throw error;
+    }
+  }
+
+  /** Something is over. Report a failure if everything is, and else let the next
+   * one in soon. */
+  #goOn(): void {
+    if (this.#export !== null || this.#entry !== null || this.#inEffects || this.#inTransactionStart
+        || this.#draining) return;
+    if (this.#unreported) {
+      this.#unreported = false;
+      try { this.#onFatal?.(this.#fatal!); } catch { report("[kernel-entry-gate] fatal-error handler failed"); }
+    }
+    if (this.#queue.length === 0 || this.#drainScheduled || this.#transactionStarts > 0) return;
     this.#drainScheduled = true;
     queueMicrotask(() => {
       this.#drainScheduled = false;
-      if (
-        this.#fatalError !== null
-        || this.#activeExportName !== null
-        || this.#activeHostOperationLabel !== null
-        || this.#runningProtocolTransactionStart
-        || this.#pendingProtocolTransactionStarts > 0
-      ) {
-        return;
-      }
-      this.#draining = true;
-      try {
-        while (
-          this.#deferred.length > 0
-          && this.#fatalError === null
-          && this.#pendingProtocolTransactionStarts === 0
-        ) {
-          const next = this.#deferred.shift() as DeferredKernelEntry;
-          if (next.dedupeKey !== undefined) {
-            this.#deferredKeys.delete(next.dedupeKey);
-          }
-          try {
-            // WHY: only the callback selected from the FIFO may cross the
-            // pending-ingress barrier, and it carries the sole export token.
-            const effects = this.#runVoidIngress(
-              next.label,
-              next.operation,
-            );
-            this.#runDetachedEffects(next.label, effects);
-          } catch (cause) {
-            if (this.#fatalError !== null) continue;
-            const error = normalizeCaughtFailure(
-              `deferred kernel entry ${next.label} failed`,
-              cause,
-            );
-            if (this.#fail(error)) {
-              this.#pendingFatalReport = error;
-            }
-          } finally {
-            // No authority-bearing state survives one selected FIFO record.
-          }
-        }
-      } finally {
-        this.#draining = false;
-        this.#reportPendingFatalIfRevoked();
-      }
+      this.#drain();
     });
   }
 
-  #reportPendingFatalIfRevoked(): void {
-    const error = this.#pendingFatalReport;
-    if (
-      error === null
-      || this.#activeExportName !== null
-      || this.#activeVoidIngressToken !== null
-      || this.#activeVoidIngressLabel !== null
-      || this.#activeHostOperationLabel !== null
-      || this.#runningDetachedPost
-      || this.#runningProtocolTransactionStart
-      || this.#draining
-    ) {
-      return;
-    }
-    this.#pendingFatalReport = null;
-    this.#reportFatal(error);
-  }
-
-  #reportFatal(error: Error): void {
-    try {
-      this.#onFatal?.(error);
-    } catch {
-      // The generation was already poisoned before the reporting callback.
-      // Keep its original coherence failure authoritative.
+  #drain(): void {
+    if (this.#export !== null || this.#inTransactionStart || this.#transactionStarts > 0) return;
+    this.#draining = true;
+    // A failure empties the queue.
+    for (let next; this.#transactionStarts === 0 && (next = this.#queue.shift()) !== undefined;) {
+      if (next.dedupeKey !== undefined) this.#queuedKeys.delete(next.dedupeKey);
       try {
-        console.error("[kernel-entry-gate] fatal-error handler failed");
-      } catch {
-        // Reporting is best-effort after the fatal latch. Never let a hostile
-        // console implementation replace the authoritative coherence error.
-      }
+        this.#runEffects(this.#enter(next.label, next.operation));
+      } catch { /* The gate is closed, and reports why. */ }
     }
-  }
-
-  #reportDetachedFailure(label: string, cause: unknown): void {
-    try {
-      console.error(`[kernel-entry-gate] detached host phase failed for ${label}`, cause);
-    } catch {
-      // The scoped Wasm phase already completed coherently. Reporting a host
-      // observer/backend failure must not replace that state or poison FIFO
-      // work that never depended on the detached callback.
-    }
+    this.#draining = false;
+    this.#goOn();
   }
 }
 
-function createFrozenKernelInstanceFacade(
-  exports: WebAssembly.Exports,
-): WebAssembly.Instance {
-  // WHY: proxying a genuine instance makes every unhandled mutation trap act
-  // on the authority-bearing target. A plain object with the
-  // same prototype keeps `instanceof WebAssembly.Instance` true.
-  const facade = Object.create(
-    WebAssembly.Instance.prototype,
-  ) as WebAssembly.Instance;
-  Object.defineProperty(facade, "exports", {
-    configurable: false,
-    enumerable: true,
-    writable: false,
-    value: exports,
-  });
+// ── A kernel instance whose exports go through the gate ──
+
+interface Gated {
+  readonly raw: WebAssembly.Instance;
+  readonly gate: KernelEntryGate;
+  /** For one entry only. */
+  readonly scope?: KernelVoidIngressScope;
+}
+
+const gatedInstances = new WeakMap<WebAssembly.Instance, Gated>();
+/** One instance has one gate: two would each let somebody in. */
+const facades = new WeakMap<WebAssembly.Instance, WebAssembly.Instance>();
+
+function makeFacade(exports: WebAssembly.Exports, gated: Gated): WebAssembly.Instance {
+  const facade = Object.create(WebAssembly.Instance.prototype, {
+    exports: { enumerable: true, value: exports },
+  }) as WebAssembly.Instance;
+  gatedInstances.set(facade, gated);
   return Object.freeze(facade);
 }
 
-/**
- * Wrap all callable exports and omit every mutable exported Wasm object.
- *
- * The frozen façade remains `instanceof WebAssembly.Instance` for APIs that
- * use that nominal check. It contains no raw instance target.
- */
-export function createKernelEntryGatedInstance(
-  rawInstance: WebAssembly.Instance,
-  gate: KernelEntryGate,
-): WebAssembly.Instance {
-  if (
-    !exactKernelEntryGates.has(gate)
-  ) {
-    throw new Error(
-      "kernel entry façade requires an exact KernelEntryGate",
-    );
-  }
-  const rawExports = rawInstance.exports as WebAssembly.Exports;
-  const existing = rawInstanceGates.get(rawInstance) as RawInstanceGateRecord | undefined;
+function gatedOf(instance: WebAssembly.Instance, what: string): Gated {
+  const gated = gatedInstances.get(instance);
+  if (gated === undefined || gated.scope !== undefined) throw new Error(`${what} requires a registered gated instance`);
+  return gated;
+}
+
+/** An instance with only the functions of `raw`, each behind `gate`. */
+export function createKernelEntryGatedInstance(raw: WebAssembly.Instance, gate: KernelEntryGate): WebAssembly.Instance {
+  const existing = facades.get(raw);
   if (existing !== undefined) {
-    if (existing.gate !== gate) {
-      // WHY: two independent gates around one raw instance would each think
-      // it owns the sole entry permit. The second façade could therefore
-      // re-enter Rust while the first gate still has an export active.
-      throw new Error(
-        "kernel WebAssembly instance is already owned by another entry gate",
-      );
-    }
-    return existing.facade;
+    if (gatedInstances.get(existing)!.gate === gate) return existing;
+    throw new Error("kernel WebAssembly instance is already owned by another entry gate");
   }
-
-  const safeExports = Object.create(null) as Record<string, Function>;
-  const exportEntries = Object.entries(rawExports);
-  for (let index = 0; index < exportEntries.length; index++) {
-    const entry = exportEntries[index]!;
-    const name = entry[0];
-    const value = entry[1];
+  const exports: Record<string, Function> = Object.create(null);
+  for (const [name, value] of Object.entries(raw.exports)) {
     if (typeof value !== "function") continue;
-    const wrapped = (...args: unknown[]): unknown =>
-      invokeKernelExportWithArguments(
-        gate,
-        name,
-        value as (...args: never[]) => unknown,
-        args,
-      );
-    Object.defineProperty(safeExports, name, {
-      enumerable: true,
-      configurable: false,
-      writable: false,
-      value: wrapped,
-    });
+    exports[name] = (...args: unknown[]): unknown =>
+      gate.invokeKernelExport(name, value as (...args: unknown[]) => unknown, args);
   }
-  Object.freeze(safeExports);
-
-  const facade = createFrozenKernelInstanceFacade(safeExports);
-  gatedInstances.set(facade, {
-        rawInstance,
-        gate,
-      });
-  rawInstanceGates.set(rawInstance, Object.freeze({ gate, facade }));
+  const facade = makeFacade(Object.freeze(exports) as WebAssembly.Exports, { raw, gate });
+  facades.set(raw, facade);
   return facade;
 }
 
 /**
- * @internal Return only exports proven to belong to a genuine raw instance or
- * an exact registered gated façade.
- */
-export function validatedKernelEntryExports(
-  instance: WebAssembly.Instance,
-): WebAssembly.Exports {
-  const gatedRecord = gatedInstances.get(instance) as GatedInstanceRecord | undefined;
-  if (gatedRecord !== undefined) {
-    const descriptor = Object.getOwnPropertyDescriptor(
-      instance,
-      "exports",
-    );
-    if (
-      descriptor === undefined
-      || descriptor.get !== undefined
-      || descriptor.value === undefined
-    ) {
-      throw new Error(
-        "registered gated kernel instance lost its frozen exports façade",
-      );
-    }
-    return descriptor.value as WebAssembly.Exports;
-  }
-  if (
-    scopedInstances.get(instance) !== undefined
-  ) {
-    throw new Error(
-      "scoped kernel entry exports cannot escape their ingress",
-    );
-  }
-  return instance.exports as WebAssembly.Exports;
-}
-
-export type KernelHostAdapterManifestScalarExport =
-  | "kernel_host_adapter_manifest_ptr"
-  | "kernel_host_adapter_manifest_len"
-  | "kernel_syscall_submit_module32_ptr"
-  | "kernel_syscall_submit_module32_len"
-  | "kernel_syscall_submit_module64_ptr"
-  | "kernel_syscall_submit_module64_len"
-  | "kernel_wasi_module32_ptr"
-  | "kernel_wasi_module32_len"
-  | "kernel_fork_resume_module32_ptr"
-  | "kernel_fork_resume_module32_len"
-  | "kernel_net_gateway_module32_ptr"
-  | "kernel_net_gateway_module32_len"
-  | "kernel_wasm_reader_module32_ptr"
-  | "kernel_wasm_reader_module32_len"
-  // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] And below.
-  | "kernel_retirement_checks_module32_ptr"
-  | "kernel_retirement_checks_module32_len";
-
-/**
- * Read one exact host-adapter manifest scalar without returning a callable or
- * an exports object.
- *
- * This is the narrow inspection boundary used while initialization owns a
- * scoped entry instance. The ordinary validator above intentionally rejects
- * that instance because its authority-bearing namespace must not escape.
- * Keep the runtime name check as well as the TypeScript union: an erased or
- * untyped caller must not turn manifest inspection into generic export-entry
- * authority. The wrapper is obtained, called, and discarded synchronously;
- * the scope still revokes it when the ingress ends.
- */
-export function readValidatedKernelHostAdapterManifestScalar(
-  instance: WebAssembly.Instance,
-  exportName: KernelHostAdapterManifestScalarExport,
-): number | bigint {
-  if (
-    exportName !== "kernel_host_adapter_manifest_ptr"
-    && exportName !== "kernel_host_adapter_manifest_len"
-    && exportName !== "kernel_syscall_submit_module32_ptr"
-    && exportName !== "kernel_syscall_submit_module32_len"
-    && exportName !== "kernel_syscall_submit_module64_ptr"
-    && exportName !== "kernel_syscall_submit_module64_len"
-    && exportName !== "kernel_wasi_module32_ptr"
-    && exportName !== "kernel_wasi_module32_len"
-    && exportName !== "kernel_fork_resume_module32_ptr"
-    && exportName !== "kernel_fork_resume_module32_len"
-    && exportName !== "kernel_net_gateway_module32_ptr"
-    && exportName !== "kernel_net_gateway_module32_len"
-    && exportName !== "kernel_wasm_reader_module32_ptr"
-    && exportName !== "kernel_wasm_reader_module32_len"
-    && exportName !== "kernel_retirement_checks_module32_ptr"
-    && exportName !== "kernel_retirement_checks_module32_len"
-  ) {
-    throw new Error(
-      "kernel export is not a host-adapter manifest scalar",
-    );
-  }
-  let exports: WebAssembly.Exports;
-  if (
-    scopedInstances.get(instance) !== undefined
-  ) {
-    const descriptor = Object.getOwnPropertyDescriptor(
-      instance,
-      "exports",
-    );
-    if (
-      descriptor === undefined
-      || descriptor.get !== undefined
-      || descriptor.value === undefined
-    ) {
-      throw new Error(
-        "registered scoped kernel instance lost its exports façade",
-      );
-    }
-    exports = descriptor.value as WebAssembly.Exports;
-  } else {
-    exports = validatedKernelEntryExports(instance);
-  }
-  const value = Reflect.get(exports, exportName, exports);
-  if (typeof value !== "function") {
-    throw new Error(
-      `kernel export ${exportName} is unavailable`,
-    );
-  }
-  const result = value();
-  if (typeof result !== "number" && typeof result !== "bigint") {
-    throw new Error(
-      `kernel export ${exportName} did not return a Wasm scalar`,
-    );
-  }
-  return result;
-}
-
-/** Return function presence without exposing the function itself. */
-export function hasValidatedKernelEntryExport(
-  instance: WebAssembly.Instance,
-  exportName: string,
-): boolean {
-  if (typeof exportName !== "string") {
-    throw new Error(
-      "kernel entry export name must be a primitive string",
-    );
-  }
-  const scopedRecord = scopedInstances.get(instance) as GatedInstanceRecord | undefined;
-  if (scopedRecord !== undefined) {
-    // WHY: a scoped façade exposes a wrapper exactly for each callable raw
-    // export. Asking the façade would build and cache this ingress's wrapper
-    // just to answer a presence question; the raw namespace answers it and
-    // only a boolean leaves this module.
-    const rawExports = scopedRecord.rawInstance.exports as WebAssembly.Exports;
-    return typeof rawExports[exportName] === "function";
-  }
-  return typeof validatedKernelEntryExports(instance)[exportName]
-    === "function";
-}
-
-/**
- * Bind one gated instance to an explicit void-ingress capability.
- *
- * Only code that receives this façade can make scoped exports. The ordinary
- * façade remains blocked for callbacks that run between reviewed exports.
+ * The same instance for the entry that has `scope`. Callbacks that run between
+ * its exports have only the other one, which refuses them meanwhile.
  */
 export function createKernelEntryScopedInstance(
-  instance: WebAssembly.Instance,
-  scope: KernelVoidIngressScope,
+  instance: WebAssembly.Instance, scope: KernelVoidIngressScope,
 ): WebAssembly.Instance {
-  const record = gatedInstances.get(instance) as GatedInstanceRecord | undefined;
-  if (record === undefined) {
-    throw new Error(
-      "scoped kernel entry requires a registered gated instance",
-    );
-  }
-  const scopeGate = voidIngressScopeGate(scope);
-  if (scopeGate === undefined) {
-    throw new Error(
-      "scoped kernel entry requires a registered void-ingress scope",
-    );
-  }
-  if (scopeGate !== record.gate) {
-    throw new Error(
-      "scoped kernel entry gate does not own the supplied scope",
-    );
-  }
-  const gatedExports = Reflect.get(
-    instance,
-    "exports",
-    instance,
-  ) as WebAssembly.Exports;
-  // An ingress touches a handful of exports, and a linear scan avoids a
-  // per-ingress dictionary object.
-  const cachedNames: string[] = [];
-  const cachedWrappers: Function[] = [];
-  const scopedExportsTarget = Object.freeze(
-    Object.create(null) as object,
-  );
-  // WHY: the kernel currently has hundreds of callable exports. Materializing
-  // a wrapper for every one on every syscall would turn an authority check
-  // into hundreds of hot-path allocations. Lazily cache only the handful this
-  // exact ingress actually requests; the underlying gated namespace exposes
-  // no Memory or other mutable Wasm object.
-  const scopedExports = new Proxy(scopedExportsTarget, {
-    get(_target, property) {
-      if (typeof property !== "string") return undefined;
-      const count = cachedNames.length;
-      for (let index = 0; index < count; index++) {
-        if (cachedNames[index] === property) return cachedWrappers[index];
-      }
-      const gatedValue = Reflect.get(
-        gatedExports,
-        property,
-        gatedExports,
-      );
-      if (typeof gatedValue !== "function") return undefined;
-      const wrapped = (...args: unknown[]): unknown =>
-        invokeInVoidIngressScope(
-          scope,
-          gatedValue as (...args: never[]) => unknown,
-          args,
-        );
-      cachedNames[count] = property;
-      cachedWrappers[count] = wrapped;
-      return wrapped;
+  const { raw, gate } = gatedOf(instance, "scoped kernel entry");
+  if (entryScope(scope).gate !== gate) throw new Error("scoped kernel entry gate does not own the supplied scope");
+  // WHY lazy: an entry calls a handful of the hundreds of exports, and there is
+  // an entry for nearly every system call.
+  const wrappers = new Map<string, Function>();
+  const exports = new Proxy(Object.freeze(Object.create(null)), {
+    get(_target, name) {
+      if (typeof name !== "string") return undefined;
+      const known = wrappers.get(name);
+      if (known !== undefined) return known;
+      const target = raw.exports[name];
+      if (typeof target !== "function") return undefined;
+      const wrapper = (...args: unknown[]): unknown =>
+        gate.invokeKernelExport(name, target as (...args: unknown[]) => unknown, args, scope);
+      wrappers.set(name, wrapper);
+      return wrapper;
     },
   }) as WebAssembly.Exports;
-  const facade = createFrozenKernelInstanceFacade(scopedExports);
-  scopedInstances.set(facade, record);
-  return facade;
+  return makeFacade(exports, { raw, gate, scope });
 }
 
-function rawKernelEntryExports(
-  instance: WebAssembly.Instance,
-): WebAssembly.Exports {
-  if (
-    scopedInstances.get(instance) !== undefined
-  ) {
-    throw new Error(
-      "scoped kernel entry instances cannot bind allocator ownership",
-    );
-  }
-  const record = (
-    gatedInstances.get(instance) as GatedInstanceRecord | undefined
-  );
-  const rawInstance = record?.rawInstance ?? instance;
-  return rawInstance.exports as WebAssembly.Exports;
+/** Call export `name` of `instance` for the entry that has `scope`. */
+export function invokeScopedKernelExport(
+  scope: KernelVoidIngressScope, instance: WebAssembly.Instance, name: string, args: readonly unknown[],
+): unknown {
+  const { raw, gate } = gatedOf(instance, "scoped kernel entry");
+  if (entryScope(scope).gate !== gate) throw new Error("scoped kernel entry gate does not own the supplied scope");
+  return gate.invokeKernelExport(name, raw.exports[name] as (...args: unknown[]) => unknown, args, scope);
 }
 
-/**
- * Safe binding metadata for one callable export. The callable is the exact
- * already-visible gated wrapper (or the raw callable only when the supplied
- * instance itself is a genuine ungated instance); raw instance/function
- * authority is never returned from a registered façade.
- */
-export interface ValidatedKernelEntryCallable {
-  readonly call: Function;
-  readonly argumentCount: number;
+// ── What may be known about an instance without entering it ──
+
+/** The instance itself, for one that has no gate or for any that has. */
+function rawExports(instance: WebAssembly.Instance): WebAssembly.Exports {
+  return (gatedInstances.get(instance)?.raw ?? instance).exports;
 }
 
-/** @internal Prove exact instance/Memory ownership without returning either raw receiver. */
-export function validateKernelEntryMemoryOwnership(
-  instance: WebAssembly.Instance,
-  memory: WebAssembly.Memory,
-): void {
-  const scopedRecord = scopedInstances.get(instance) as GatedInstanceRecord | undefined;
-  const exports = scopedRecord === undefined
-    ? rawKernelEntryExports(instance)
-    : scopedRecord.rawInstance.exports as WebAssembly.Exports;
-  if (exports.memory !== memory) {
-    throw new Error(
-      "kernel entry instance does not own the supplied WebAssembly.Memory",
-    );
-  }
+export function hasValidatedKernelEntryExport(instance: WebAssembly.Instance, name: string): boolean {
+  return typeof rawExports(instance)[name] === "function";
 }
 
-/** @internal Snapshot one safe callable plus its genuine Wasm arity. */
+/** An export as whoever has `instance` may call it, and how many arguments the
+ * real one takes. */
 export function validatedKernelEntryCallable(
-  instance: WebAssembly.Instance,
-  name: string,
-): ValidatedKernelEntryCallable | undefined {
-  if (typeof name !== "string") {
-    throw new Error(
-      "kernel entry callable name must be a primitive string",
-    );
-  }
-  const rawValue = rawKernelEntryExports(instance)[name];
-  if (typeof rawValue !== "function") return undefined;
-  const callable = validatedKernelEntryExports(instance)[name];
-  if (typeof callable !== "function") {
-    throw new Error(
-      `registered kernel entry export ${name} lost its callable façade`,
-    );
-  }
-  const lengthDescriptor =
-    Object.getOwnPropertyDescriptor(rawValue, "length");
-  const argumentCount = lengthDescriptor?.value;
-  if (
-    typeof argumentCount !== "number"
-    || !Number.isSafeInteger(argumentCount)
-    || argumentCount < 0
-  ) {
-    throw new Error(
-      `kernel entry export ${name} has an invalid Wasm arity`,
-    );
-  }
-  return Object.freeze({ call: callable, argumentCount });
+  instance: WebAssembly.Instance, name: string,
+): { readonly call: Function; readonly argumentCount: number } | undefined {
+  const raw = rawExports(instance)[name];
+  if (typeof raw !== "function") return undefined;
+  return { call: instance.exports[name] as Function, argumentCount: raw.length };
 }
 
-/**
- * Prove that a callable selected from a short-lived scoped façade belongs to
- * the same generation as a persistent allocation owner.
- *
- * No gate, raw instance, exports namespace, or replacement callable is
- * returned. Scratch allocation uses this only to bind a scoped allocator call
- * to the persistent instance that will own the resulting region.
- */
+export function validateKernelEntryMemoryOwnership(instance: WebAssembly.Instance, memory: WebAssembly.Memory): void {
+  if (rawExports(instance).memory !== memory) {
+    throw new Error("kernel entry instance does not own the supplied WebAssembly.Memory");
+  }
+}
+
+/** Refuse an allocator that is not the one of `owner`, also if it is for one
+ * entry only. */
 export function validateKernelScratchAllocatorOwnership(
-  ownerInstance: WebAssembly.Instance,
-  callableInstance: WebAssembly.Instance,
-  callable: Function,
+  owner: WebAssembly.Instance, callableInstance: WebAssembly.Instance, callable: Function,
 ): void {
-  const name = "kernel_alloc_scratch";
-  if (ownerInstance === callableInstance) {
-    if (validatedKernelEntryCallable(ownerInstance, name)?.call !== callable) {
-      throw new Error(
-        `kernel entry callable ${name} does not belong to its owner`,
-      );
-    }
-    return;
+  if (rawExports(owner) !== rawExports(callableInstance)) {
+    throw new Error("kernel entry callable kernel_alloc_scratch belongs to another generation");
   }
-  const ownerRecord = gatedInstances.get(ownerInstance) as GatedInstanceRecord | undefined;
-  const callableRecord = scopedInstances.get(callableInstance) as GatedInstanceRecord | undefined;
-  if (
-    ownerRecord === undefined
-    || callableRecord === undefined
-    || ownerRecord !== callableRecord
-  ) {
-    throw new Error(
-      `kernel entry callable ${name} belongs to another generation`,
-    );
-  }
-  const descriptor = Object.getOwnPropertyDescriptor(
-    callableInstance,
-    "exports",
-  );
-  if (
-    descriptor === undefined
-    || descriptor.get !== undefined
-    || descriptor.value === undefined
-  ) {
-    throw new Error(
-      "registered scoped kernel instance lost its exports façade",
-    );
-  }
-  const scopedExports = descriptor.value as WebAssembly.Exports;
-  if (
-    Reflect.get(scopedExports, name, scopedExports) !== callable
-  ) {
-    throw new Error(
-      `kernel entry callable ${name} is not the scoped export`,
-    );
+  if (callableInstance.exports.kernel_alloc_scratch !== callable) {
+    throw new Error("kernel entry callable kernel_alloc_scratch does not belong to its owner");
   }
 }
 
-/**
- * @internal Prove that an instance is the exact immutable façade registered
- * for one kernel entry generation. This returns no gate or invocation
- * capability.
- */
-export function validateKernelEntryGatedInstance(
-  instance: WebAssembly.Instance,
-): void {
-  if (
-    gatedInstances.get(instance) === undefined
-  ) {
-    throw new Error(
-      "kernel instance is not a registered entry-gated façade",
-    );
-  }
-  validatedKernelEntryExports(instance);
+export function validateKernelEntryGatedInstance(instance: WebAssembly.Instance): void {
+  gatedOf(instance, "kernel scratch");
 }
 
-/**
- * @internal Test initialization may supply a gate it already owns. Validate
- * that candidate without returning the registered generation's authority.
- */
-export function validateKernelEntryGateOwnership(
-  instance: WebAssembly.Instance,
-  gate: KernelEntryGate,
-): void {
-  const record = (
-    gatedInstances.get(instance) as GatedInstanceRecord | undefined
-  );
-  if (
-    record === undefined
-    || record.gate !== gate
-    || !exactKernelEntryGates.has(gate)
-  ) {
-    throw new Error(
-      "kernel entry gate does not own the supplied instance",
-    );
-  }
-  validatedKernelEntryExports(instance);
+export function validateKernelEntryGateOwnership(instance: WebAssembly.Instance, gate: KernelEntryGate): void {
+  if (gatedInstances.get(instance)?.gate !== gate) throw new Error("kernel entry gate does not own the supplied instance");
 }
