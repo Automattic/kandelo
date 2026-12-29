@@ -1,0 +1,1 @@
+**Shared libraries can contain relative pointers.** The linker refused a library whose data stores a pointer as its distance from its target, which Clang writes when it builds code to record a profile (`-fprofile-instr-generate`). Such libraries now link.

@@ -104,6 +104,11 @@
 # - Writer.cpp: let a library's __wasm_apply_data_relocs also set the pointers
 #   in the thread-local block of the thread that loads it. wasm-ld sets them
 #   only in __wasm_init_tls, which runs for the threads that start later.
+# - InputChunks.cpp: accept a relative pointer, one stored as its distance from
+#   its target, in the data of a shared library. The distance within a module
+#   is known at link time. wasm-ld refuses it ("invalid runtime relocation type
+#   in data section: R_WASM_MEMORY_ADDR_LOCREL_I32"), and Clang writes such
+#   pointers for -fprofile-instr-generate, so no library could be profiled.
 # - Relocations.cpp: -Bsymbolic leaves the weak data of a table-bound library
 #   replaceable, so that C++ type information, vtables and inline static
 #   variables are one object in a process.
@@ -1277,7 +1282,7 @@
    LLVM_DEBUG(dbgs() << "generating runtime relocations: " << name
                      << " count=" << relocations.size() << "\n");
  
-@@ -440,6 +464,42 @@ bool InputChunk::generateRelocationCode(raw_ostream &os) const {
+@@ -440,11 +464,54 @@ bool InputChunk::generateRelocationCode(raw_ostream &os) const {
    // here to apply them.
    for (const WasmRelocation &rel : relocations) {
      Symbol *sym = file->getSymbol(rel);
@@ -1320,7 +1325,19 @@
      // Runtime relocations are needed when we don't know the address of
      // a symbol statically.
      bool requiresRuntimeReloc = ctx.isPic || sym->hasGOTIndex();
-@@ -457,8 +517,19 @@ bool InputChunk::generateRelocationCode(raw_ostream &os) const {
+     if (!requiresRuntimeReloc)
+       continue;
++    // Kandelo: the distance between two places in this module's own data does
++    // not depend on where the module is loaded, so writeTo() already wrote it.
++    if (!sym->hasGOTIndex() && isa<DefinedData>(sym) &&
++        sym->isTLS() == isTLS() &&
++        (rel.Type == R_WASM_MEMORY_ADDR_LOCREL_I32 ||
++         rel.Type == R_WASM_MEMORY_ADDR_LOCREL_I64))
++      continue;
+ 
+     if (!isValidRuntimeRelocation(rel.getType())) {
+       error("invalid runtime relocation type in data section: " +
+@@ -457,8 +524,19 @@ bool InputChunk::generateRelocationCode(raw_ostream &os) const {
                        << " addend=" << rel.Addend << " index=" << rel.Index
                        << " output offset=" << offset << "\n");
  
@@ -1340,7 +1357,7 @@
  
      // In PIC mode we need to add the __memory_base
      if (ctx.isPic) {
-@@ -504,6 +575,7 @@ bool InputChunk::generateRelocationCode(raw_ostream &os) const {
+@@ -504,6 +582,7 @@ bool InputChunk::generateRelocationCode(raw_ostream &os) const {
      writeUleb128(os, 2, "align");
      writeUleb128(os, 0, "offset");
      generated = true;
