@@ -40,6 +40,7 @@ const SCRATCH_OFFSET = 4096;
 
 interface TestChannel {
   readonly pid: number;
+  readonly tid: number;
   readonly memory: WebAssembly.Memory;
   source: WebAssembly.Memory;
   readonly channelOffset: number;
@@ -69,6 +70,7 @@ function createChannel(
   const channel: TestChannel = {
     source: memory,
     pid,
+    tid: pid,
     memory,
     channelOffset,
     i32View: new Int32Array(
@@ -160,8 +162,6 @@ function mutableState(harness: SignalHarness) {
       channels: TestChannel[];
       ptrWidth: 4 | 8;
     }>;
-    activeChannels: TestChannel[];
-    channelTids: Map<string, number>;
     pendingPollRetries: Map<TestChannel, {
       timer: ReturnType<typeof setTimeout> | null;
       channel: TestChannel;
@@ -189,13 +189,6 @@ function registerProcess(
     memory: channels[0]!.memory, source: channels[0]!.source,
     channels,
     ptrWidth: 4,
-  });
-  state.activeChannels.push(...channels);
-  channels.forEach((channel, index) => {
-    state.channelTids.set(
-      `${pid}:${channel.channelOffset}`,
-      index === 0 ? pid : pid + index,
-    );
   });
 }
 

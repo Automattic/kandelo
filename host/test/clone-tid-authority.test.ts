@@ -36,11 +36,17 @@ const CLONE_ARGS = [0x0021_0100, 0x0080_0000, 0, 0x0090_0000, 0x0004_0000, 0];
 
 interface TestChannel {
   readonly pid: number;
+  readonly tid: number;
   readonly channelOffset: number;
   readonly memory: WebAssembly.Memory;
   source: ProcessMemorySource;
   i32View: Int32Array;
   handling?: boolean;
+}
+
+/** Whose the channel at `channelOffset` is, if there is one. */
+function threadAt(worker: unknown, channelOffset: number): number | undefined {
+  return (worker as any).processes.get(PID).channels.find((channel: TestChannel) => channel.channelOffset === channelOffset)?.tid;
 }
 
 function writeCloneRequest(channel: TestChannel, args: readonly number[]): void {
@@ -82,6 +88,7 @@ function makeCloneHarness(
   const channel: TestChannel = {
     source: memory,
     pid: PID,
+    tid: PID,
     channelOffset: CHANNEL_OFFSET,
     memory,
     i32View: new Int32Array(memory.buffer, CHANNEL_OFFSET),
@@ -115,8 +122,6 @@ function makeCloneHarness(
   });
   Object.assign(worker, {
     currentHandlePid: 0,
-    activeChannels: [channel],
-    channelTids: new Map<string, number>(),
     processes: new Map([[PID, {
       pid: PID,
       execGeneration: 0n,
@@ -186,6 +191,7 @@ function makeChannelOwnershipHarness() {
   const mainChannel: TestChannel = {
     source: memory,
     pid: PID,
+    tid: PID,
     channelOffset: mainChannelOffset,
     memory,
     i32View: new Int32Array(memory.buffer, mainChannelOffset),
@@ -213,8 +219,6 @@ function makeChannelOwnershipHarness() {
   });
   Object.assign(worker, {
     currentHandlePid: 0,
-    activeChannels: [mainChannel],
-    channelTids: new Map<string, number>(),
     processes: new Map([
       [PID, {
         pid: PID,
@@ -438,8 +442,6 @@ describe("kernel TID authority", () => {
       // ours to complete, even while host registration is catching up.
       expect(readCloneCompletion(h.channel).status).toBe(CHANNEL_STATUS_PENDING);
       expect((h.worker as any).processes.get(PID).channels).toEqual([h.channel]);
-      expect((h.worker as any).activeChannels).toEqual([h.channel]);
-      expect((h.worker as any).channelTids.size).toBe(0);
       expect(consoleError).toHaveBeenCalledWith(expect.stringContaining("changed exec generation"));
     } finally { consoleError.mockRestore(); }
   });
@@ -459,7 +461,7 @@ describe("kernel TID authority", () => {
       await flushCloneContinuation();
       expect(onClone).not.toHaveBeenCalled();
       expect(h.notifyThreadExit.mock.calls).toEqual([[PID, KERNEL_TID, 0]]);
-      expect((h.worker as any).channelTids.size).toBe(0);
+      expect((h.worker as any).processes.get(PID).channels.map(({ tid }: { tid: number }) => tid)).toEqual([PID]);
       expect(consoleError).toHaveBeenCalledWith(expect.stringContaining(why));
       // A kernel that stopped would answer with why it stopped.
       expect(() => h.worker.attachThreadChannel({} as never, 0)).toThrow("Unknown, expired");
@@ -502,7 +504,6 @@ describe("thread channel ownership", () => {
     expect(h.validateTask).not.toHaveBeenCalled();
     expect(original.execGeneration).toBe(0n);
     expect(original.channels).toEqual([h.mainChannel]);
-    expect((h.worker as any).activeChannels).toEqual([h.mainChannel]);
     // A refused attempt consumes its exact attachment; it cannot later be
     // redirected after the apparent generation mismatch is removed.
     h.setGeneration(0n);
@@ -530,8 +531,7 @@ describe("thread channel ownership", () => {
 
     expect(validateTask).toHaveBeenCalledTimes(1);
     expect((worker as any).processes.get(PID).channels).toHaveLength(2);
-    expect((worker as any).channelTids.get(`${PID}:${firstThreadOffset}`))
-      .toBe(KERNEL_TID);
+    expect(threadAt(worker, firstThreadOffset)).toBe(KERNEL_TID);
   });
 
   it("rejects assigning one kernel TID to a second channel", async () => {
@@ -548,14 +548,12 @@ describe("thread channel ownership", () => {
         duplicateTidAttachment,
         secondThreadOffset,
       ),
-      `Kernel TID ${KERNEL_TID} is already attached to channel ${PID}:${firstThreadOffset}`,
+      `Thread ${KERNEL_TID} of process ${PID} has a channel at ${firstThreadOffset}`,
     );
 
     expect(validateTask).toHaveBeenNthCalledWith(2, PID, KERNEL_TID);
     expect((worker as any).processes.get(PID).channels).toHaveLength(2);
-    expect((worker as any).activeChannels).toHaveLength(2);
-    expect((worker as any).channelTids.has(`${PID}:${secondThreadOffset}`))
-      .toBe(false);
+    expect(threadAt(worker, secondThreadOffset)).toBeUndefined();
   });
 
   it("rejects a wrong-but-valid sibling TID for another clone channel", async () => {
@@ -578,14 +576,13 @@ describe("thread channel ownership", () => {
         duplicateSiblingAttachment,
         thirdThreadOffset,
       ),
-      `Kernel TID ${siblingTid} is already attached to channel ${PID}:${secondThreadOffset}`,
+      `Thread ${siblingTid} of process ${PID} has a channel at ${secondThreadOffset}`,
     );
 
     expect(validateTask).toHaveBeenLastCalledWith(PID, siblingTid);
     expect(validateTask).toHaveBeenCalledTimes(3);
     expect((worker as any).processes.get(PID).channels).toHaveLength(3);
-    expect((worker as any).channelTids.has(`${PID}:${thirdThreadOffset}`))
-      .toBe(false);
+    expect(threadAt(worker, thirdThreadOffset)).toBeUndefined();
   });
 
   it("keeps concurrent pending TIDs bound to uncopyable one-shot attachments", async () => {
@@ -597,18 +594,15 @@ describe("thread channel ownership", () => {
     worker.attachThreadChannel(first, firstThreadOffset);
     worker.attachThreadChannel(sibling, secondThreadOffset);
 
-    expect((worker as any).channelTids.get(`${PID}:${firstThreadOffset}`))
-      .toBe(KERNEL_TID);
-    expect((worker as any).channelTids.get(`${PID}:${secondThreadOffset}`))
-      .toBe(siblingTid);
+    expect(threadAt(worker, firstThreadOffset)).toBe(KERNEL_TID);
+    expect(threadAt(worker, secondThreadOffset)).toBe(siblingTid);
     expect((worker as any).addChannel).toBeUndefined();
 
     // Native identity refusal happens before kernel ingress and cannot poison
     // a generation that still owns valid sibling channels.
     expect(() => worker.attachThreadChannel(first, thirdThreadOffset))
       .toThrow("Unknown, expired, or already consumed thread attachment");
-    expect((worker as any).activeChannels).toHaveLength(3);
-    expect((worker as any).channelTids.size).toBe(2);
+    expect((worker as any).processes.get(PID).channels).toHaveLength(3);
   });
 
   it("rejects a copied attachment with substituted identity", async () => {
@@ -623,7 +617,7 @@ describe("thread channel ownership", () => {
       .toThrow("Unknown, expired, or already consumed thread attachment");
     // Refusing a copied native identity does not consume the authentic proof.
     worker.attachThreadChannel(attachment, firstThreadOffset);
-    expect((worker as any).channelTids.size).toBe(1);
+    expect(threadAt(worker, firstThreadOffset)).toBe(KERNEL_TID);
   });
 
   it("releases channel ownership on removal so a later clone can reuse the slot", async () => {
@@ -637,15 +631,13 @@ describe("thread channel ownership", () => {
 
     worker.removeChannel(PID, firstThreadOffset);
 
-    expect((worker as any).channelTids.has(`${PID}:${firstThreadOffset}`))
-      .toBe(false);
+    expect(threadAt(worker, firstThreadOffset)).toBeUndefined();
 
     worker.attachThreadChannel(
       await issueThreadAttachment(replacementTid, 33, 44),
       firstThreadOffset,
     );
-    expect((worker as any).channelTids.get(`${PID}:${firstThreadOffset}`))
-      .toBe(replacementTid);
+    expect(threadAt(worker, firstThreadOffset)).toBe(replacementTid);
   });
 });
 
@@ -834,20 +826,16 @@ describe("clone teardown ownership", () => {
 
   it.each(cases)("%s withdraws exact attached transport before Rust task rollback", async (_name, width) => {
     const h = makeCloneHarness(async () => {throw new Error("launch failed after transport publication");}, KERNEL_TID, true, undefined, width);
-    const atRustCleanup: Array<{channel: boolean; tid: boolean}> = [];
+    const attachedAtRustCleanup: boolean[] = [];
     h.notifyThreadExit.mockImplementation(() => {
-      const w = h.worker as any; const key = `${PID}:${2 * WASM_PAGE_SIZE}`;
-      atRustCleanup.push({
-        channel: w.processes.get(PID).channels.some((c: TestChannel) => c.channelOffset === 2 * WASM_PAGE_SIZE),
-        tid: w.channelTids.has(key),
-      });
+      attachedAtRustCleanup.push(threadAt(h.worker, 2 * WASM_PAGE_SIZE) !== undefined);
       return 0;
     });
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       h.dispatch(cloneArgs());
       await vi.waitFor(() => expect(h.notifyThreadExit).toHaveBeenCalledOnce());
-      expect(atRustCleanup).toEqual([{channel: false, tid: false}]);
+      expect(attachedAtRustCleanup).toEqual([false]);
       expect(parentTid(h)).toBe(0);
       expect(readCloneCompletion(h.channel)).toEqual({status: CHANNEL_STATUS_COMPLETE, retVal: -1, errno: 12});
       expect(consoleError).toHaveBeenCalledOnce();
@@ -861,15 +849,11 @@ describe("clone teardown ownership", () => {
     try {
       h.dispatch(cloneArgs()); await started.promise;
       const w = h.worker as any; const registration = w.processes.get(PID);
-      const prior = registration.channels[1]; const replacement = {...prior};
+      const prior = registration.channels[1]; const replacement = {...prior, tid: KERNEL_TID + 1};
       registration.channels[1] = replacement;
-      w.activeChannels = [h.channel, replacement];
-      w.channelTids.set(`${PID}:${prior.channelOffset}`, KERNEL_TID + 1);
       launch.reject(new Error("old worker launch failed"));
       await vi.waitFor(() => expect(h.notifyThreadExit).toHaveBeenCalledOnce());
       expect(registration.channels).toEqual([h.channel, replacement]);
-      expect(w.activeChannels).toEqual([h.channel, replacement]);
-      expect(w.channelTids.get(`${PID}:${prior.channelOffset}`)).toBe(KERNEL_TID + 1);
     } finally { consoleError.mockRestore(); }
   });
 
@@ -887,11 +871,11 @@ describe("clone teardown ownership", () => {
       view.setBigInt64(CH_RETURN, 987n, true); view.setUint32(CH_ERRNO, 77, true);
       new DataView(memory.buffer).setInt32(parentTidPointer, KERNEL_TID + 1, true);
       const registration = {pid: PID, memory, source: memory, channels: [replacement], ptrWidth: width};
-      w.processes.set(PID, registration); w.activeChannels = [replacement]; h.setGeneration(1n);
+      w.processes.set(PID, registration); h.setGeneration(1n);
       h.notifyThreadExit.mockReturnValue(-3); // The exec removed the thread.
       launch.reject(new Error("old image launch failed"));
       await vi.waitFor(() => expect(h.notifyThreadExit).toHaveBeenCalledOnce());
-      expect(w.processes.get(PID)).toBe(registration); expect(w.activeChannels).toEqual([replacement]);
+      expect(w.processes.get(PID)).toBe(registration);
       expect(readCloneCompletion(replacement)).toEqual({status: CHANNEL_STATUS_PENDING, retVal: 987, errno: 77});
       expect(new DataView(memory.buffer).getInt32(parentTidPointer, true)).toBe(KERNEL_TID + 1);
       expect(h.threads.kernel_give_back_thread_slot).not.toHaveBeenCalled();
@@ -917,7 +901,7 @@ describe("clone teardown ownership", () => {
       await vi.waitFor(() => expect(h.notifyThreadExit).toHaveBeenCalledOnce());
       expect(parentTid(h)).toBe(KERNEL_TID + 1);
       expect(readCloneCompletion(h.channel).status).toBe(CHANNEL_STATUS_PENDING);
-      expect((h.worker as any).channelTids.get(`${PID}:${3 * WASM_PAGE_SIZE}`)).toBe(KERNEL_TID + 1);
+      expect(threadAt(h.worker, 3 * WASM_PAGE_SIZE)).toBe(KERNEL_TID + 1);
       newLaunch.resolve();
       await vi.waitFor(() => expect(readCloneCompletion(h.channel).status).toBe(CHANNEL_STATUS_COMPLETE));
       expect(readCloneCompletion(h.channel)).toEqual({status: CHANNEL_STATUS_COMPLETE, retVal: KERNEL_TID + 1, errno: 0});

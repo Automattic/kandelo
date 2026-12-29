@@ -251,17 +251,12 @@ describe("exec host-state transition", () => {
       const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
       const otherMemory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
       const mainChannel = createChannel(7, memory, 0);
-      const threadChannel = createChannel(7, memory, 256);
+      const threadChannel = createChannel(7, memory, 256, 11);
       const otherChannel = createChannel(8, otherMemory, 0);
       const worker = createWorker({
         processes: new Map([
           [7, { execGeneration: 0n, channels: [mainChannel, threadChannel], memory, source: memory }],
           [8, { channels: [otherChannel], memory: otherMemory, source: otherMemory }],
-        ]),
-        activeChannels: [mainChannel, threadChannel, otherChannel],
-        channelTids: new Map([
-          ["7:256", 11],
-          ["8:0", 8],
         ]),
       });
       const pendingAttachment = await issueThreadAttachment(
@@ -277,9 +272,7 @@ describe("exec host-state transition", () => {
       expect(worker.isExecHandoffActive(7)).toBe(true);
       expect(() => worker.attachThreadChannel(pendingAttachment, 512)).toThrow("replacing its image");
       expect(worker.processes.has(8)).toBe(true);
-      expect(worker.activeChannels).toEqual([otherChannel]);
-      expect(worker.channelTids.has("7:256")).toBe(false);
-      expect(worker.channelTids.get("8:0")).toBe(8);
+      expect(worker.processes.get(8).channels).toEqual([otherChannel]);
     } finally {
       vi.restoreAllMocks();
       vi.useRealTimers();
@@ -292,7 +285,6 @@ describe("exec host-state transition", () => {
     const oldChannel = createChannel(7, oldMemory, 0);
     const worker = createWorker({
       processes: new Map([[7, { execGeneration: 0n, channels: [oldChannel], memory: oldMemory, source: oldMemory }]]),
-      activeChannels: [oldChannel],
     });
     const pendingAttachment = await issueThreadAttachment(
       worker,
@@ -371,7 +363,6 @@ describe("exec host-state transition", () => {
     const kernelHandleChannel = vi.fn(() => 0);
     const worker = createWorker({
       processes: new Map([[7, { execGeneration: 0n, channels: [oldChannel], memory: oldMemory, source: oldMemory }]]),
-      activeChannels: [oldChannel],
       relistenBatchSize: 64,
       kernelInstance: {
         exports: { kernel_handle_channel: kernelHandleChannel },
@@ -387,7 +378,6 @@ describe("exec host-state transition", () => {
     try {
       worker.listenOnChannel(oldChannel);
       worker.processes.set(7, { execGeneration: 0n, channels: [newChannel], memory: newMemory, source: newMemory });
-      worker.activeChannels = [newChannel];
       wake("ok");
       await waited;
       await Promise.resolve();
@@ -652,10 +642,11 @@ function readChannelCompletion(
   };
 }
 
-function createChannel(pid: number, memory: WebAssembly.Memory, channelOffset: number): any {
+function createChannel(pid: number, memory: WebAssembly.Memory, channelOffset: number, tid = pid): any {
   return {
     source: memory,
     pid,
+    tid,
     memory,
     channelOffset,
     i32View: new Int32Array(memory.buffer, channelOffset),

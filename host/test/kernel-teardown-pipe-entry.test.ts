@@ -37,6 +37,7 @@ const SCRATCH_OFFSET = 4096;
 
 interface TestChannel {
   readonly pid: number;
+  readonly tid: number;
   readonly memory: WebAssembly.Memory;
   source: WebAssembly.Memory;
   readonly channelOffset: number;
@@ -65,6 +66,7 @@ function makeHarness(): EntryHarness {
   const channel: TestChannel = {
     source: processMemory,
     pid: PID,
+    tid: PID,
     memory: processMemory,
     channelOffset: 0,
     i32View: new Int32Array(
@@ -122,7 +124,6 @@ function makeHarness(): EntryHarness {
       channels: TestChannel[];
       ptrWidth: 4 | 8;
     }>;
-    activeChannels: TestChannel[];
     pendingPollRetries: Map<
       TestChannel,
       {
@@ -142,7 +143,6 @@ function makeHarness(): EntryHarness {
       ptrWidth: 4,
     },
   ]]);
-  state.activeChannels = [channel];
 
   // Ensure the kernel scratch was not accidentally aliased to process state.
   expect(kernelBytes.buffer).not.toBe(processMemory.buffer);

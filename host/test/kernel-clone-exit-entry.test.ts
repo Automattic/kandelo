@@ -63,6 +63,7 @@ afterEach(() => {
 
 interface TestChannel {
   readonly pid: number;
+  readonly tid: number;
   readonly memory: WebAssembly.Memory;
   source: WebAssembly.Memory;
   readonly channelOffset: number;
@@ -98,6 +99,7 @@ function makeHarness(
   const channel: TestChannel = {
     source: processMemory,
     pid: 41,
+    tid: 41,
     memory: processMemory,
     channelOffset: 0,
     i32View: new Int32Array(processMemory.buffer),
@@ -153,8 +155,6 @@ function makeHarness(
     callbacks,
   }) as unknown as Record<string, any>;
   Object.assign(worker, {
-    activeChannels: [channel],
-    channelTids: new Map([[`${channel.pid}:${channel.channelOffset}`, channel.pid]]),
     currentHandlePid: 0,
     pendingSelectRetries: new Map(),
     processes: new Map([[channel.pid, {
@@ -274,18 +274,17 @@ describe("clone and exit entry authority", () => {
     });
     const sibling: TestChannel = {
       ...harness.channel,
+      tid: 72,
       channelOffset: CH_TOTAL_SIZE,
       handling: true,
     };
     const lateSibling: TestChannel = {
       ...harness.channel,
+      tid: 73,
       channelOffset: 2 * CH_TOTAL_SIZE,
       handling: false,
     };
     harness.worker.processes.get(harness.channel.pid).channels.push(sibling, lateSibling);
-    harness.worker.activeChannels.push(sibling, lateSibling);
-    harness.worker.channelTids.set(`${sibling.pid}:${sibling.channelOffset}`, 72);
-    harness.worker.channelTids.set(`${lateSibling.pid}:${lateSibling.channelOffset}`, 73);
     const relisten = vi.fn();
     harness.worker.testAuthority.configureScratchBoundaryHooksForTest({ relistenChannel: relisten });
     writeSyscall(sibling, ABI_SYSCALLS.Read, [99n]);

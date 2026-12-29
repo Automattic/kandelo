@@ -24,10 +24,10 @@ function harness(settle: (completing: number) => number = () => 0) {
   const settled = vi.fn(settle);
   const processes = new Map(pids.map((pid) => {
     const memory = sharedMemory();
-    return [pid, { pid, memory, source: memory, execGeneration: 0n, channels: [{ pid, memory, source: memory, channelOffset: 0 }] }];
+    return [pid, { pid, memory, source: memory, execGeneration: 0n, channels: [{ pid, tid: pid, memory, source: memory, channelOffset: 0 }] }];
   }));
   const kw = Object.assign(createCentralizedKernelWorkerTestDouble(), {
-    config: {}, currentHandlePid: 0, channelTids: new Map(), processes,
+    config: {}, currentHandlePid: 0, processes,
   });
   const exports = {
     kernel_get_process_exit_signal: () => 0,

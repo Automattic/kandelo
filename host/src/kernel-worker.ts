@@ -304,6 +304,8 @@ export const SYSCALL_NAMES: Record<number, string> = ABI_SYSCALL_NAMES;
 /** Info about a registered thread channel. */
 interface ChannelInfo {
   pid: number;
+  /** The thread that asks through it. The first of a process has its pid. */
+  readonly tid: number;
   /** Exact image source captured at channel attachment, never re-resolved by PID. */
   readonly source: ProcessMemorySource;
   memory: WebAssembly.Memory;
@@ -548,14 +550,8 @@ interface UdpBindingCleanupPlan {
  * avoids installing mutable method shadows on the authority-bearing worker.
  */
 interface ScratchBoundaryTestHooks {
-  readonly guestTidForChannel?: (channel: ChannelInfo) => number;
   readonly isRegisteredChannel?: (channel: ChannelInfo) => boolean;
   readonly relistenChannel?: (channel: ChannelInfo) => void;
-}
-
-interface ThreadTransportStateTestResult {
-  readonly channelTidEntries: number;
-  readonly activeThreadChannels: number;
 }
 
 interface CentralizedKernelWorkerTestAuthority {
@@ -574,9 +570,6 @@ interface CentralizedKernelWorkerTestAuthority {
   armDirectDoorbellForTest(address: number): void;
   /** Serve the request in `channel` now, in one kernel entry. */
   dispatchScratchBoundarySyscallForTest(channel: ChannelInfo): void;
-  inspectThreadTransportStateForLifecycleTest(
-    pid: number,
-  ): ThreadTransportStateTestResult;
   replaceProcessRegistrationForLifecycleTest(options: {
     readonly pid: number;
     readonly memory: WebAssembly.Memory;
@@ -792,7 +785,6 @@ export class CentralizedKernelWorker {
   #rootfsTransportDispose: (() => void) | undefined;
   #scratchBoundaryTestHooks: ScratchBoundaryTestHooks | null = null;
   private processes = new Map<number, ProcessRegistration>();
-  private activeChannels: ChannelInfo[] = [];
   /**
    * Exact channel generations detached from dispatch but whose engine-owned
    * Atomics.waitAsync listener may still need to be woken after its guest
@@ -872,8 +864,6 @@ export class CentralizedKernelWorker {
   #registeredMemoryGroupReplicas = new WeakSet<PreparedGroupReplica>();
   /** What this host allows a process. */
   processLimits: Readonly<ProcessMemoryLimits>;
-  /** The thread of each channel that is not its process's first, by "pid:address". */
-  private channelTids = new Map<string, number>();
   /** Tracks the pid currently being serviced by kernel_handle_channel */
   private currentHandlePid = 0;
 
@@ -893,29 +883,6 @@ export class CentralizedKernelWorker {
     }
   }
 
-  private guestTidForChannel(channel: ChannelInfo): number {
-    const testHook = this.#scratchBoundaryTestHooks?.guestTidForChannel;
-    if (testHook) return testHook(channel);
-    const tid = this.channelTids.get(
-      `${channel.pid}:${channel.channelOffset}`,
-    );
-    if (tid !== undefined) return tid;
-    if (this.isMainProcessChannel(channel)) return channel.pid;
-    throw this.missingChannelTidError(channel);
-  }
-
-  private isMainProcessChannel(channel: ChannelInfo): boolean {
-    return this.processes.get(channel.pid)?.channels[0] === channel;
-  }
-
-  private missingChannelTidError(channel: ChannelInfo): KernelTaskBindingError {
-    return new KernelTaskBindingError(
-      channel.pid,
-      undefined,
-      ESRCH,
-      `No kernel-validated TID for non-main channel ${channel.channelOffset} of process ${channel.pid}`,
-    );
-  }
   /** UDP virtual-network endpoint bindings: "pid:sockIdx" */
   private udpBindings = new Set<string>();
   /** Separate scratch buffer for TCP data pumping */
@@ -1204,8 +1171,6 @@ export class CentralizedKernelWorker {
         // observation seam without exposing a generic property-name mutation
         // primitive or replacing any method on the sealed worker.
         this.#scratchBoundaryTestHooks = Object.freeze({
-          guestTidForChannel:
-            options.guestTidForChannel ?? previous?.guestTidForChannel,
           isRegisteredChannel:
             options.isRegisteredChannel ?? previous?.isRegisteredChannel,
           relistenChannel:
@@ -1221,61 +1186,6 @@ export class CentralizedKernelWorker {
             return undefined;
           },
         );
-      },
-      inspectThreadTransportStateForLifecycleTest: (pid) => {
-        const outcome: {
-          inputError?: TypeError;
-          value?: ThreadTransportStateTestResult;
-        } = {};
-        // WHY: unregister cleanup has no public observer for its two
-        // host-only pthread ownership indexes. Return only their per-PID
-        // aggregate counts so the test can prove retirement without learning
-        // or mutating any channel, continuation, or Map. Rust owns clear-TID
-        // pointers, so they are intentionally absent from this host observer.
-        this.#runImmediateKernelEntry(
-          "pthread transport state lifecycle inspection",
-          () => {
-            if (
-              !Number.isSafeInteger(pid)
-              || pid <= 0
-              || pid > MAX_KERNEL_TASK_ID
-            ) {
-              outcome.inputError = new TypeError(
-                "pthread transport lifecycle pid is invalid",
-              );
-              return undefined;
-            }
-            const prefix = `${pid}:`;
-            let channelTidEntries = 0;
-            let activeThreadChannels = 0;
-            for (const [key, tid] of this.channelTids) {
-              if (key.startsWith(prefix) && tid !== pid) {
-                channelTidEntries++;
-              }
-            }
-            for (const channel of this.activeChannels) {
-              if (channel.pid !== pid) continue;
-              const tid = this.channelTids.get(
-                `${pid}:${channel.channelOffset}`,
-              );
-              if (tid !== undefined && tid !== pid) {
-                activeThreadChannels++;
-              }
-            }
-            outcome.value = Object.freeze({
-              channelTidEntries,
-              activeThreadChannels,
-            });
-            return undefined;
-          },
-        );
-        if (outcome.inputError !== undefined) throw outcome.inputError;
-        if (outcome.value === undefined) {
-          throw new Error(
-            "pthread transport lifecycle inspection returned no result",
-          );
-        }
-        return outcome.value;
       },
       dispatchScratchBoundarySyscallForTest: (channel): void => {
         // The request without the listener that finds it, so that a test sees
@@ -1339,6 +1249,7 @@ export class CentralizedKernelWorker {
               }
               channels.push({
                   pid,
+                  tid: pid,
                   memory,
                   source: memory,
                   channelOffset,
@@ -1379,14 +1290,7 @@ export class CentralizedKernelWorker {
               writable: false, configurable: false, enumerable: true,
             });
             entry.deferProtocolEffect(() => {
-              const previous = this.processes.get(staged.pid);
-              for (const channel of previous?.channels ?? []) {
-                this.channelTids.delete(`${channel.pid}:${channel.channelOffset}`);
-              }
               this.processes.set(staged.pid, registration);
-              for (const channel of staged.channels) {
-                this.channelTids.set(`${channel.pid}:${channel.channelOffset}`, staged.pid);
-              }
             });
           },
         );
@@ -1472,8 +1376,8 @@ export class CentralizedKernelWorker {
     // request again. Drop every detached snapshot synchronously so neither
     // guest memory nor a future kernel generation remains retained.
     this.activeChannelRequests.clear();
-    for (const channel of this.activeChannels) {
-      channel.handling = true;
+    for (const { channels } of this.processes.values()) {
+      for (const channel of channels) channel.handling = true;
     }
     // WHY: this method is reachable from an export catch while the exact
     // void-ingress scope is still unwinding. The fatal latch is synchronous,
@@ -2808,6 +2712,7 @@ export class CentralizedKernelWorker {
     }
     const channel: ChannelInfo = {
       pid,
+      tid: pid,
       memory,
       source,
       channelOffset,
@@ -2869,7 +2774,6 @@ export class CentralizedKernelWorker {
         // callbacks and listeners can therefore observe either the old
         // registration or the complete new one, never a partial mixture.
         this.processes.set(pid, registration);
-        this.activeChannels.push(channel);
         this.listenOnChannel(channel);
         return undefined;
       });
@@ -3103,9 +3007,6 @@ export class CentralizedKernelWorker {
 
     this.releaseProcessViews(pid, registration.source);
 
-    // Remove channels from active list
-    this.activeChannels = this.activeChannels.filter((ch) => ch.pid !== pid);
-    this.clearProcessThreadTransportState(pid);
 
     // Clean up network listeners/endpoints for this process.
     this.#cleanupProcessNetworkWithinKernelEntry(pid, entry);
@@ -3180,8 +3081,6 @@ export class CentralizedKernelWorker {
     this.direct.releaseWithin(entry, pid, registration.source);
     this.retireAsyncChannelsForProcess(pid, entry);
     this.releaseProcessViews(pid, registration.source);
-    this.activeChannels = this.activeChannels.filter((ch) => ch.pid !== pid);
-    this.clearProcessThreadTransportState(pid);
     // Failure reports read its history until now, and what it shares is
     // written back from its memory.
     const detached = this.#kernelInstanceForEntry(entry).exports.kernel_process_detached as (pid: number) => void;
@@ -3618,13 +3517,7 @@ export class CentralizedKernelWorker {
     for (const channel of registration?.channels ?? []) {
       this.retireChannelListener(channel);
     }
-    for (const channel of this.activeChannels ?? []) {
-      if (channel.pid === pid) this.retireChannelListener(channel);
-    }
     if (registration) registration.channels = [];
-    // Remove channels from active list (stops listening on old memory)
-    this.activeChannels = this.activeChannels.filter((ch) => ch.pid !== pid);
-
     // Rust's successful exec commit consumed every old-image target binding
     // before closing CLOEXEC descriptors. The host must now forget only the
     // corresponding detached request plans; calling release again would
@@ -3632,10 +3525,6 @@ export class CentralizedKernelWorker {
     for (const channel of this.activeChannelRequests.keys()) {
       if (channel.pid === pid) this.activeChannelRequests.delete(channel);
     }
-
-    // Thread mailbox identity belongs to the old image even though exec
-    // preserves the process id. Rust retires its own clear-TID metadata.
-    this.clearProcessThreadTransportState(pid);
 
     // Keep a zero-channel registration until the replacement is installed.
     // Network endpoints use process presence as their liveness signal; deleting
@@ -3647,16 +3536,6 @@ export class CentralizedKernelWorker {
   /** True while exec has committed but the replacement channel is not installed. */
   isExecHandoffActive(pid: number): boolean {
     return this.processes.get(pid)?.channels.length === 0;
-  }
-
-  /** Remove host transport metadata for every pthread in one process image. */
-  private clearProcessThreadTransportState(pid: number): void {
-    const prefix = `${pid}:`;
-    for (const key of Array.from(this.channelTids.keys())) {
-      if (!key.startsWith(prefix)) continue;
-      const channelOffset = Number(key.slice(prefix.length));
-      this.releaseThreadChannelOwnership(pid, channelOffset);
-    }
   }
 
   /**
@@ -3791,13 +3670,7 @@ export class CentralizedKernelWorker {
       completionReceipt = receipt;
     }
 
-    const channelKey = `${pid}:${channelOffset}`;
-    const channelOffsetAlreadyOwned = registration.channels.some(
-      (channel) => channel.channelOffset === channelOffset,
-    ) || this.activeChannels.some(
-      (channel) => channel.pid === pid && channel.channelOffset === channelOffset,
-    ) || this.channelTids.has(channelKey);
-    if (channelOffsetAlreadyOwned) {
+    if (registration.channels.some((channel) => channel.channelOffset === channelOffset)) {
       throw new Error(
         `Channel offset ${channelOffset} for process ${pid} is already registered`,
       );
@@ -3807,12 +3680,8 @@ export class CentralizedKernelWorker {
     // Rust allocated this TID during clone; the host only attaches transport.
     this.validateKernelTid(pid, tid, entry);
 
-    for (const [existingChannelKey, existingTid] of this.channelTids) {
-      if (existingTid !== tid) continue;
-      throw new Error(
-        `Kernel TID ${tid} is already attached to channel ${existingChannelKey}`,
-      );
-    }
+    const other = registration.channels.find((channel) => channel.tid === tid);
+    if (other) throw new Error(`Thread ${tid} of process ${pid} has a channel at ${other.channelOffset}`);
 
     if (!Number.isSafeInteger(channelOffset) || channelOffset < 0 || channelOffset % 4) {
       throw new ProcessAddressFault('bounds');
@@ -3820,6 +3689,7 @@ export class CentralizedKernelWorker {
     checkProcessWriteRange(source, channelOffset, CH_TOTAL_SIZE);
     const channel: ChannelInfo = {
       pid,
+      tid,
       memory: registration.memory,
       source: registration.source,
       channelOffset,
@@ -3842,8 +3712,6 @@ export class CentralizedKernelWorker {
     try {
       registration.channels.push(channel);
       this.#noteGuestMayRun(registration.source);
-      this.activeChannels.push(channel);
-      this.channelTids.set(channelKey, tid);
       this.listenOnChannel(channel);
     } catch (error) {
       this.#rethrowKernelEntryFatal(error);
@@ -3885,15 +3753,6 @@ export class CentralizedKernelWorker {
         (ch) => ch.channelOffset !== channelOffset,
       );
     }
-    this.activeChannels = this.activeChannels.filter(
-      (ch) => !(ch.pid === pid && ch.channelOffset === channelOffset),
-    );
-    this.releaseThreadChannelOwnership(pid, channelOffset);
-  }
-
-  /** Release one exact mailbox/TID ownership record. Idempotent for teardown. */
-  private releaseThreadChannelOwnership(pid: number, channelOffset: number): void {
-    this.channelTids.delete(`${pid}:${channelOffset}`);
   }
 
   /**
@@ -3917,19 +3776,11 @@ export class CentralizedKernelWorker {
     if (status !== 0) throw new KernelTaskBindingError(channel.pid, tid, -status);
   }
 
-  /** Gather even partially detached channel objects before process teardown. */
   private retireAsyncChannelsForProcess(
     pid: number,
     entry: KernelWorkerEntryContext,
   ): void {
-    const channels = new Set<ChannelInfo>();
     for (const channel of this.processes.get(pid)?.channels ?? []) {
-      channels.add(channel);
-    }
-    for (const channel of this.activeChannels ?? []) {
-      if (channel.pid === pid) channels.add(channel);
-    }
-    for (const channel of channels) {
       this.retireExactChannelAsyncState(channel, entry);
     }
   }
@@ -4498,16 +4349,7 @@ export class CentralizedKernelWorker {
 
   /** Have the kernel serve the request in `channel`. It answers there itself. */
   #requestWithinKernelEntry(channel: ChannelInfo, entry: KernelWorkerEntryContext): void {
-    const { pid } = channel;
-    let tid: number;
-    try {
-      tid = this.guestTidForChannel(channel);
-    } catch (error) {
-      if (!(error instanceof KernelTaskBindingError)) throw error;
-      // Whose request it is, nobody knows. That ends the program, not the computer.
-      this.#terminateForKernelProtocolFailureWithinKernelEntry(channel, `task binding error: ${error.message}`, entry);
-      return;
-    }
+    const { pid, tid } = channel;
     const nr = processDataView(channel.source, channel.channelOffset).getUint32(CH_SYSCALL, true);
     let left: number;
     this.currentHandlePid = pid;
@@ -4526,7 +4368,7 @@ export class CentralizedKernelWorker {
 
   /** Do what the kernel left to this host after a request or an answer. */
   #afterRequestWithinKernelEntry(channel: ChannelInfo, left: number, entry: KernelWorkerEntryContext): void {
-    const { pid } = channel, tid = this.guestTidForChannel(channel), bits = CHANNEL_REQUEST.left;
+    const { pid, tid } = channel, bits = CHANNEL_REQUEST.left;
     const exports = this.#kernelInstanceForEntry(entry).exports;
     if (left < 0) {
       const { message } = new KernelTaskBindingError(pid, tid, -left);
@@ -4559,7 +4401,7 @@ export class CentralizedKernelWorker {
     const answer = this.#kernelInstanceForEntry(entry).exports.kernel_channel_answer as
       (pid: number, tid: number, channel: bigint, value: bigint, errno: number) => number;
     this.#afterRequestWithinKernelEntry(channel, answer(
-      channel.pid, this.guestTidForChannel(channel), BigInt(channel.channelOffset), BigInt(value), errno), entry);
+      channel.pid, channel.tid, BigInt(channel.channelOffset), BigInt(value), errno), entry);
   }
 
   /** Let the thread of `channel` leave its program, image `generation` of the
@@ -4571,10 +4413,7 @@ export class CentralizedKernelWorker {
     const retire = this.#kernelInstanceForEntry(entry).exports.kernel_channel_retire as
       (pid: number, tid: number, channel: bigint, generation: bigint, reason: number) => number;
     const { told, listen } = CHANNEL_REQUEST.retired;
-    // A channel can outlive the number of its thread. 0 is no thread.
-    const tid = channel.grouped?.receipt.tid ?? this.channelTids.get(`${channel.pid}:${channel.channelOffset}`)
-      ?? (this.isMainProcessChannel(channel) ? channel.pid : 0);
-    const left = retire(channel.pid, tid, BigInt(channel.channelOffset), generation, reason);
+    const left = retire(channel.pid, channel.tid, BigInt(channel.channelOffset), generation, reason);
     // A `clone` that this host still works on has no caller any more.
     if ((left & told) !== 0) this.activeChannelRequests.delete(channel);
     if ((left & listen) !== 0) entry.deferProtocolEffect(() => { this.relistenChannel(channel); });
@@ -5003,7 +4842,7 @@ export class CentralizedKernelWorker {
       // The kernel answers by itself. This record says that a thread has its
       // answer, or that this host has to ask again: for a request that nobody
       // has served yet, or a `clone` that waited.
-      const channel = this.processes.get(pid)?.channels.find((candidate) => this.guestTidForChannel(candidate) === tid);
+      const channel = this.processes.get(pid)?.channels.find((candidate) => candidate.tid === tid);
       if (channel && this.isRegisteredChannel(channel)) {
         entry.deferProtocolEffect(() => { this.relistenChannel(channel); });
       }
@@ -5419,8 +5258,7 @@ export class CentralizedKernelWorker {
       const attachedChannel = state.pendingAttachment.attachedChannel;
       if (registration?.memory === state.memory && registration.source === state.source && attachedChannel
         && attachedChannel.source === state.source
-        && registration.channels.includes(attachedChannel)
-        && this.channelTids.get(`${channel.pid}:${attachedChannelOffset}`) === tid) {
+        && registration.channels.includes(attachedChannel) && attachedChannel.tid === tid) {
         try {
           // Complete withdrawal in this entry. The public wrapper would
           // queue another numeric lookup after this identity proof and Rust
@@ -5625,7 +5463,7 @@ export class CentralizedKernelWorker {
     channel: ChannelInfo,
     entry: KernelWorkerEntryContext,
   ): KernelThreadLaunch & { readonly place?: GroupReplicaLaunch } | number | bigint {
-    const tid = this.guestTidForChannel(channel), group = this.processes.get(channel.pid)?.grouped;
+    const { tid } = channel, group = this.processes.get(channel.pid)?.grouped;
     const bytes = group ? THREAD_SLOT_GROUP_LAUNCH_BYTES : THREAD_SLOT_LAUNCH_RECORD_BYTES;
     return this.#requireMainScratchRegion().withLease((lease) => {
       const status = this.#invokeEntryScratchExport(entry, lease, "kernel_thread_create", [
