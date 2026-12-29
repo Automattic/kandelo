@@ -1,5 +1,6 @@
 import type { ForkCore } from "./fork-core";
 import {
+  RETIREMENT_IMPORT_MODULE,
   WPK_FORK_GLOBAL_CATALOG_EXPORT_PREFIX,
   WPK_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF,
   WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
@@ -278,7 +279,9 @@ function importAccesses(
  * globals.
  *
  * The API reads one value for each import, in the order the module declares
- * them. Duplicate `(module,name)` declarations therefore stay apart.
+ * them. Duplicate `(module,name)` declarations therefore stay apart. What the
+ * host itself adds to a library's code (retirement-checks.ts) is none of
+ * them, and a fork child gets it anew.
  */
 function recordingImports(
   module: WebAssembly.Module,
@@ -292,7 +295,7 @@ function recordingImports(
     new Proxy(requireImportNamespace(imports, moduleName) as object, {
       get(target, property, receiver) {
         const value = Reflect.get(target, property, receiver);
-        if (typeof property !== "string") return value;
+        if (typeof property !== "string" || moduleName === RETIREMENT_IMPORT_MODULE) return value;
         const declaration = declarations[next];
         if (declaration?.module !== moduleName || declaration.name !== property) {
           throw new Error(

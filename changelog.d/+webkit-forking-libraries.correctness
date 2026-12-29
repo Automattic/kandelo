@@ -1,0 +1,1 @@
+**Programs open libraries in Safari again.** `dlopen()` failed there with `read import "kandelo.retirement"."channel" out of order` for a library that takes part in `fork()`.
