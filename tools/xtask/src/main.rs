@@ -114,6 +114,7 @@ mod runtime_workarounds;
 mod source_archive_cache;
 mod source_extract;
 mod side_module_imports;
+mod stage_crates;
 mod stamp_abi_contract;
 mod check_rust_development;
 mod supported_program_baseline;
@@ -186,6 +187,7 @@ fn main() -> ExitCode {
         "check-rust-development" => check_rust_development::run(&rest),
         "side-module-imports" => side_module_imports::run(&rest),
         "abi-program-digest" => stamp_abi_contract::run_print(&rest),
+        "stage-crates" => stage_crates::run(&rest),
         "check-program-baseline" => supported_program_baseline::run(&rest),
         "runtime-workarounds" => runtime_workarounds::run(rest),
         "verify-fresh" => local_build::run_verify_fresh(rest),

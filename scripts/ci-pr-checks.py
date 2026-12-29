@@ -36,6 +36,7 @@ CHANGELOG_TOOL_PATHS = {
 CHECK_NAMES = {
     "browser-unit": "Run browser app unit tests",
     "changelog": "Verify changelog rendering and publication",
+    "crate-lists": "Check that packages build from all the crates they need",
     "docs": "Build the documentation site",
     "host": "Type-check the JavaScript host",
     "host-boundary": "Check that each thing the kernel needs from its host has a reason",
@@ -104,6 +105,18 @@ IMAGE_SIZE_PREFIXES = (
     "crates/runtime-core/src/rootfs", "crates/runtime-core/src/sdef",
     "tools/xtask/src/vfs_image_build",
 )
+# Lists of our crates that Cargo does not check: what a recipe copies to build
+# one of them for Kandelo, what the kernel embeds, and what the fork
+# instrumenter is built from. Per-PR CI builds no package, so a list that misses
+# a crate would show only in the next full build. The manifests of all crates
+# count: a new dependency makes such a list wrong.
+CRATE_LISTS = re.compile(r"""
+    Cargo\.toml | (?:crates/[^/]+|sdk/kandelo/[^/]+|tools/xtask)/Cargo\.toml
+    | crates/kernel/build/.*
+    | packages/registry/[^/]+/(?:build\.toml|.+\.(?:sh|py))
+    | tools/xtask/src/(?:(?:build_deps|cargo_closure|stage_crates)\.rs|stage_crates/.*)
+    | scripts/(?:ci-pr-check|fork-instrument-tool-input-hash|package-stage-crates)\.sh
+""", re.VERBOSE)
 # What the host boundary check reads, the check itself, and how it runs.
 HOST_BOUNDARY_PATHS = {
     "abi/host-boundary.toml", "abi/snapshot.json", "host/src/kernel-worker.ts",
@@ -169,6 +182,8 @@ def select(paths):
             selected.add(("host", ""))
         if path.startswith(IMAGE_SIZE_PREFIXES) or path == "scripts/ci-pr-check.sh":
             selected.add(("image-size", ""))
+        if CRATE_LISTS.fullmatch(path):
+            selected.add(("crate-lists", ""))
         if path in HOST_BOUNDARY_PATHS:
             selected.add(("host-boundary", ""))
         if path.startswith(("apps/browser-demos/", "web-libs/")):

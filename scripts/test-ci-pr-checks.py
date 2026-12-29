@@ -47,6 +47,22 @@ class SelectionTests(unittest.TestCase):
             self.assertIn("image-size", checks(path)[0], path)
         self.assertNotIn("image-size", checks("crates/runtime-core/src/signal.rs")[0])
 
+    def test_a_changed_list_of_crates_or_a_new_dependency_is_checked(self):
+        for path in (
+            "Cargo.toml",
+            "crates/wasm-artifact/Cargo.toml",
+            "crates/kernel/build/private_module.rs",
+            "packages/registry/kandelo-cc/build-kandelo-cc.sh",
+            "packages/registry/kandelo-rustc/build.toml",
+            "scripts/fork-instrument-tool-input-hash.sh",
+            "scripts/package-stage-crates.sh",
+            "tools/xtask/src/stage_crates.rs",
+        ):
+            self.assertTrue((Path(selector["ROOT"]) / path).is_file(), path)
+            self.assertIn("crate-lists", checks(path)[0], path)
+        for path in ("crates/wasm-artifact/src/facts.rs", "packages/registry/kandelo-cc/package.toml"):
+            self.assertNotIn("crate-lists", checks(path)[0], path)
+
     def test_package_input_and_unknown_path(self):
         selected, unmatched = checks("scripts/package-build-roots.sh", "unknown.txt")
         self.assertEqual(selected, {"package-inputs": []})
@@ -55,7 +71,7 @@ class SelectionTests(unittest.TestCase):
     def test_sdk_delegation_sandbox_runs_on_linux_and_macos(self):
         sandbox = {"sdk-sandbox-linux": [], "sdk-sandbox-macos": []}
         self.assertEqual(checks("crates/kandelo-cc/src/delegate/sandbox.rs")[0],
-                         {"libc-shared": [], "package-inputs": [], "rust": ["kandelo-cc"], **sandbox})
+                         {"libc-shared": [], "rust": ["kandelo-cc"], **sandbox})
         self.assertEqual(checks("sdk/src/plugin/KandeloCallTypes.cpp"),
                          ({"libc-shared": [], "package-inputs": [], **sandbox}, []))
         self.assertLessEqual(sandbox.items(), checks("flake.lock")[0].items())

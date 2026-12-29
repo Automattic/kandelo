@@ -5,9 +5,10 @@ here="$(cd "$(dirname "$0")" && pwd)"
 # the original fork instrumenter and C boundary; no second archive is built.
 kandelo_package_build_ffi_adapter() {
     local here="$1" crate=kandelo-ffi-adapter archive=libkandelo-ffi-adapter.a
-    local root work out src triple=wasm32-unknown-kandelo-std member
+    local root work out src triple=wasm32-unknown-kandelo-std
     root="$(cd "$here/../../.." && pwd)"
     source "$root/scripts/package-build-roots.sh"
+    source "$root/scripts/package-stage-crates.sh"
     kandelo_package_prepare_build_roots "$here" wasm32
     work="$KANDELO_PACKAGE_WORK_DIR"
     out="$KANDELO_PACKAGE_OUT_DIR"
@@ -25,25 +26,10 @@ kandelo_package_build_ffi_adapter() {
     fi
     [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid SDK ABI digest: $digest" >&2; return 1; }
     export KANDELO_GUEST_PROGRAM_ABI_DIGEST="$digest"
-    local -a crates=(fork-instrument-capi fork-instrument fork-resume stack-check program-abi wasm-artifact kandelo-ffi-adapter)
-    mkdir -p "$src/crates"
-    for member in "${crates[@]}"; do
-        cp -R "$root/crates/$member" "$src/crates/$member"
-        # Keep every production dependency, excluding only fixture parsers.
-        awk '/^\[dev-dependencies\]/ { skip = 1; next } /^\[/ { skip = 0 } !skip' \
-            "$root/crates/$member/Cargo.toml" > "$src/crates/$member/Cargo.toml"
-    done
-    cp "$root/Cargo.lock" "$src/Cargo.lock"
+    kandelo_stage_crates "$root" kandelo-ffi-adapter "$src"
     mkdir -p "$src/tools/xtask/src" "$src/abi"
     cp "$root/tools/xtask/src/local_abi_identity.rs" "$src/tools/xtask/src/"
     cp "$root/abi/snapshot.json" "$src/abi/"
-    {
-        printf '[workspace]\nresolver = "2"\nexclude = [".kandelo-rust", ".kandelo-patched-crates", ".kandelo-vendor"]\nmembers = [\n'
-        for member in "${crates[@]}"; do printf '  "crates/%s",\n' "$member"; done
-        printf ']\n\n'
-        sed -n '/^\[workspace.package\]/,/^$/p' "$root/Cargo.toml"
-        sed -n '/^\[profile.release\]/,/^$/p' "$root/Cargo.toml"
-    } > "$src/Cargo.toml"
     (
         source "$root/scripts/package-rust-build-env.sh"
         kandelo_package_rust_build_env "$root" "$src" "$work" \

@@ -1,18 +1,17 @@
 script_path = "packages/registry/kandelo-memgroup/build-kandelo-memgroup.sh"
 inputs = [
   "packages/registry/kandelo-memgroup/build-kandelo-memgroup.sh",
-  "crates/kandelo-memgroup/Cargo.toml",
-  "crates/kandelo-memgroup/src",
-  "crates/shared/Cargo.toml",
-  "crates/shared/src",
-  "crates/program-abi/Cargo.toml",
-  "crates/program-abi/src",
-  "Cargo.lock",
-  "Cargo.toml",
+  "cargo:kandelo-memgroup",
   "scripts/package-build-roots.sh",
+  "scripts/package-stage-crates.sh",
+  "scripts/prepare-xtask.sh",
+  "tools/xtask/src/stage_crates.rs",
+  "tools/xtask/src/cargo_closure.rs",
   "scripts/install-local-binary.sh",
   "scripts/build-rust-sysroot.sh",
   "scripts/package-rust-build-env.sh",
+  "cargo:kandelo-rustc",
+  "sdk/src/kandelo-rustc.sh",
   "sdk/rust",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
