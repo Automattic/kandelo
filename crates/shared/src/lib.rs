@@ -4024,7 +4024,10 @@ pub mod abi {
     ///     (`kernel_disk_maintain` is gone).
     /// 187: the addresses of files that are still to be fetched are the answer
     ///     to a request (`kernel_rootfs_lazy_resource_limits` is gone).
-    pub const HOST_ADAPTER_VERSION: u32 = 187;
+    /// 188: a program's arguments and environment come only with its launch;
+    ///     `kernel_process_metadata_begin`, `_stage`, `_commit` and `_cancel` are
+    ///     gone.
+    pub const HOST_ADAPTER_VERSION: u32 = 188;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -4279,10 +4282,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_process_attach_exe_handle"),
         HostAdapterKernelExport::required("kernel_process_attach_exe_path"),
         HostAdapterKernelExport::required("kernel_process_detached"),
-        HostAdapterKernelExport::required("kernel_process_metadata_begin"),
-        HostAdapterKernelExport::required("kernel_process_metadata_cancel"),
-        HostAdapterKernelExport::required("kernel_process_metadata_commit"),
-        HostAdapterKernelExport::required("kernel_process_metadata_stage"),
         HostAdapterKernelExport::required("kernel_program_report"),
         HostAdapterKernelExport::required("kernel_program_take_memory"),
         HostAdapterKernelExport::required("kernel_reap_exited_child"),

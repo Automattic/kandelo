@@ -34,8 +34,6 @@ import {
   CH_STATUS,
   CH_SYSCALL,
   HOST_INTERCEPTED_SYSCALLS,
-  PROCESS_STARTUP_MAX_ARGV_COUNT,
-  PROCESS_STARTUP_MAX_ENVP_COUNT,
   IMAGE_REQUEST_EXEC_RETIRED,
   PROGRAM_CONTROL,
 } from "../src/generated/abi";
@@ -498,43 +496,6 @@ describe("exec host-state transition", () => {
     } finally {
       waitAsync.mockRestore();
     }
-  });
-
-  it("accepts bounded metadata above 64 KiB and rejects truthful overflows", () => {
-    const worker = createWorker({});
-    const aboveHistoricalLimit = Array.from({ length: 20 }, () => "x".repeat(4096));
-
-    expect(worker.validateExecMetadata(["program"], aboveHistoricalLimit)).toBe(0);
-    expect(
-      worker.validateExecMetadata(
-        Array(PROCESS_STARTUP_MAX_ARGV_COUNT).fill(""),
-        Array(PROCESS_STARTUP_MAX_ENVP_COUNT).fill(""),
-      ),
-    ).toBe(0);
-    expect(
-      worker.validateExecMetadata(
-        Array(PROCESS_STARTUP_MAX_ARGV_COUNT + 1).fill(""),
-        [],
-      ),
-    ).toBe(-7);
-    expect(
-      worker.validateExecMetadata(
-        [],
-        Array(PROCESS_STARTUP_MAX_ENVP_COUNT + 1).fill(""),
-      ),
-    ).toBe(-7);
-    expect(worker.validateExecMetadata(["x".repeat(65_537)], [])).toBe(-7);
-    expect(worker.validateExecMetadata([], Array.from({ length: 1024 }, () => "x".repeat(4096))))
-      .toBe(-7);
-  });
-
-  it("accounts ARG_MAX using the exec caller's pointer width", () => {
-    const worker = createWorker({});
-    const nearBoundary = Array(PROCESS_STARTUP_MAX_ARGV_COUNT)
-      .fill("x".repeat(1016));
-
-    expect(worker.validateExecMetadata(nearBoundary, [], 4)).toBe(0);
-    expect(worker.validateExecMetadata(nearBoundary, [], 8)).toBe(-7);
   });
 
   it("hands an exec to the kernel, and gives the caller the errno of one it refuses", () => {
