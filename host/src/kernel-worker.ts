@@ -4766,17 +4766,16 @@ export class CentralizedKernelWorker {
     pendingThreadChannelAttachments.delete(attachment);
 
     const { pid, tid, memory, source } = pending;
-    if (this.isExecHandoffActive(pid)) {
-      throw new Error(`Process ${pid} is replacing its image`);
-    }
+    // The process may have ended or run another program while the thread's Worker
+    // was prepared. That refuses the thread only: an error thrown in this entry
+    // would stop the kernel. The caller takes the thread back.
+    if (this.isExecHandoffActive(pid)) return new Error(`Process ${pid} is replacing its image`);
     if (!this.#isProcessExecutionActiveWithinKernelEntry(pid, entry)) {
-      throw new Error(`Process ${pid} is not running`);
+      return new Error(`Process ${pid} is not running`);
     }
     const registration = this.processes.get(pid);
-    if (!registration) throw new Error(`Process ${pid} not registered`);
+    if (!registration) return new Error(`Process ${pid} not registered`);
     if (registration.memory !== memory || registration.source !== source) {
-      // An expected stale attachment is a local refusal, not uncertain Rust
-      // mutation. Leave the gate usable for its exact task rollback.
       return new Error(`Process ${pid} changed memory generation`);
     }
     const execGeneration = this.#processExecGenerationWithinKernelEntry(pid, entry);
