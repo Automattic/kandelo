@@ -132,6 +132,12 @@ pub fn evaluate(
                 .filter(|r| r.kind == RegionKind::LegacyTry)
                 .map(|r| r.handlers.len())
                 .sum::<usize>(),
+        )
+        .saturating_add(
+            body.regions
+                .iter()
+                .filter(|r| r.kind == RegionKind::Loop)
+                .count(),
         );
     let active = max_depth
         .saturating_mul(12)
@@ -210,6 +216,8 @@ pub fn evaluate(
         work: limits.work - crate::limits::units(body.instructions.len()),
         labels: Vec::new(),
         legacy_entries: BTreeMap::new(),
+        active_loops: 0,
+        settled_loops: BTreeMap::new(),
         handlers: Vec::new(),
         legacy: Vec::new(),
         output: Evaluation::default(),
@@ -263,6 +271,17 @@ struct Walk<'a, 'b, E> {
     // that path, without allocating a tree node for every entered label.
     labels: Vec<(RegionId, Option<State>)>,
     legacy_entries: BTreeMap<usize, Option<State>>,
+    active_loops: usize,
+    /// The entry state each finished loop settled on, kept while a loop
+    /// around it is active.
+    ///
+    /// WHY: the outer loop evaluates the inner one again on each of its
+    /// passes. Solving it from its new entry alone repeats every pass that
+    /// widened it before, so the work doubled with each level of nesting:
+    /// loops 23 deep in one generated Rust function never finished. An outer
+    /// loop's passes only widen its state, so the inner loop's new solution
+    /// includes its last one, and starting there reaches the same solution.
+    settled_loops: BTreeMap<RegionId, State>,
     handlers: Vec<RegionId>,
     legacy: Vec<RegionId>,
     output: Evaluation,
@@ -523,7 +542,7 @@ impl<E: Environment> Walk<'_, '_, E> {
         start: usize,
         end: usize,
     ) -> Result<State> {
-        let mut frames = vec![Frame::Region(self.region_frame(region, entry, start, end))];
+        let mut frames = vec![Frame::Region(self.region_frame(region, entry, start, end)?)];
         // What the frame now on top receives from the frame that just ended.
         let mut returned: Option<State> = None;
         loop {
@@ -569,16 +588,27 @@ impl<E: Environment> Walk<'_, '_, E> {
         }
     }
 
-    fn region_frame(&self, region: RegionId, entry: State, start: usize, end: usize) -> RegionFrame {
-        RegionFrame {
+    fn region_frame(
+        &mut self,
+        region: RegionId,
+        entry: State,
+        start: usize,
+        end: usize,
+    ) -> Result<RegionFrame> {
+        let mut ent = Some(entry);
+        if let Some(settled) = self.settled_loops.remove(&region) {
+            self.charge(settled.locals.len() + settled.stack.len() + settled.memory.len() * 3 + 1)?;
+            join_state(&mut ent, &settled);
+        }
+        Ok(RegionFrame {
             region,
             is_loop: self.body.regions[region.0].kind == RegionKind::Loop,
             results: signature(self.scan, self.body.regions[region.0].signature).1,
-            ent: Some(entry),
+            ent,
             iterations: 0,
             start,
             end,
-        }
+        })
     }
 
     /// Begin one pass over a region's instructions.
@@ -589,6 +619,7 @@ impl<E: Environment> Walk<'_, '_, E> {
         ))?;
         debug_assert!(self.labels.last().is_none_or(|entry| entry.0 < frame.region));
         self.labels.push((frame.region, None));
+        self.active_loops += usize::from(frame.is_loop);
         Ok(if frame.is_loop {
             frame.ent.as_ref().unwrap().clone()
         } else {
@@ -601,6 +632,7 @@ impl<E: Environment> Walk<'_, '_, E> {
     fn leave_region(&mut self, frame: &mut RegionFrame, mut out: State) -> Result<Option<State>> {
         let (label, branch) = self.labels.pop().unwrap();
         debug_assert_eq!(label, frame.region);
+        self.active_loops -= usize::from(frame.is_loop);
         if !frame.is_loop {
             let mut joined = Some(out);
             if let Some(branch) = branch {
@@ -631,6 +663,11 @@ impl<E: Environment> Walk<'_, '_, E> {
                     frame.ent = next;
                     return Ok(None);
                 }
+            }
+            if self.active_loops == 0 {
+                self.settled_loops.clear();
+            } else if let Some(settled) = frame.ent.take() {
+                self.settled_loops.insert(frame.region, settled);
             }
         }
         if out.stack.len() > frame.results {
@@ -704,7 +741,7 @@ impl<E: Environment> Walk<'_, '_, E> {
                     other: b,
                     start: alternative.map_or(stop, |v| v + 1),
                 }));
-                self.region_frame(region, a, i + 1, alternative.unwrap_or(stop))
+                self.region_frame(region, a, i + 1, alternative.unwrap_or(stop))?
             } else {
                 if kind == RegionKind::TryTable {
                     self.handlers.push(region);
@@ -714,7 +751,7 @@ impl<E: Environment> Walk<'_, '_, E> {
                 }
                 let end = handlers.first().copied().unwrap_or(stop);
                 run.opened = Some(opened(Resume::Body { handlers }));
-                self.region_frame(region, inner, i + 1, end)
+                self.region_frame(region, inner, i + 1, end)?
             }));
         }
         Ok(None)
@@ -732,7 +769,7 @@ impl<E: Environment> Walk<'_, '_, E> {
                     resume: Resume::Else { then: out },
                     ..opened
                 });
-                return Ok(Some(self.region_frame(region, other, start, stop)));
+                return Ok(Some(self.region_frame(region, other, start, stop)?));
             }
             Resume::Else { then } => {
                 let mut joined = Some(then);
@@ -769,7 +806,7 @@ impl<E: Environment> Walk<'_, '_, E> {
                     },
                     ..opened
                 });
-                return Ok(Some(self.region_frame(region, entry, handler + 1, end)));
+                return Ok(Some(self.region_frame(region, entry, handler + 1, end)?));
             }
         }
         let state = &mut run.state;
@@ -1057,10 +1094,13 @@ impl<E: Environment> Walk<'_, '_, E> {
                             )?;
                             if let Some(key) = k.checked_add(offset as i64) {
                                 // Saturating endpoints conservatively overlap on address overflow.
-                                state.memory.retain(|e| {
-                                    e.0.saturating_add(e.1 as i64) <= key
-                                        || key.saturating_add(width as i64) <= e.0
-                                });
+                                let end = key.saturating_add(width as i64);
+                                let first = state
+                                    .memory
+                                    .partition_point(|e| e.0.saturating_add(e.1 as i64) <= key);
+                                let overlapping =
+                                    state.memory[first..].partition_point(|e| e.0 < end);
+                                state.memory.drain(first..first + overlapping);
                                 // A load from a slot that is not recorded is
                                 // Unknown, so a frame with more slots than the
                                 // limit only loses precision.
@@ -1068,8 +1108,7 @@ impl<E: Environment> Walk<'_, '_, E> {
                                     && !matches!(args[1], Value::StackAddress(_))
                                     && state.memory.len() < self.limits.frame_slots
                                 {
-                                    state.memory.push((key, width, args[1]));
-                                    state.memory.sort_by_key(|s| (s.0, s.1));
+                                    state.memory.insert(first, (key, width, args[1]));
                                 }
                             } else {
                                 self.output.frame_escaped = true;
@@ -1083,9 +1122,13 @@ impl<E: Environment> Walk<'_, '_, E> {
                         if self.frame && width > 0 {
                             k.checked_add(offset as i64)
                                 .and_then(|key| {
-                                    state.memory.iter().find(|s| s.0 == key && s.1 == width)
+                                    let slots = &state.memory;
+                                    slots
+                                        .binary_search_by_key(&(key, width), |s| (s.0, s.1))
+                                        .ok()
+                                        .map(|slot| slots[slot].2)
                                 })
-                                .map_or(Value::Unknown, |s| s.2)
+                                .unwrap_or(Value::Unknown)
                         } else {
                             Value::Unknown
                         }
