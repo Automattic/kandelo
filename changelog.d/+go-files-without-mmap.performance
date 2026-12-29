@@ -1,0 +1,1 @@
+**Go's compiler runs two to four times as fast inside Kandelo.** It no longer maps its files as shared memory, which had made each of its system calls slow. [Go](https://github.com/Automattic/kandelo/blob/main/docs/go.md)
