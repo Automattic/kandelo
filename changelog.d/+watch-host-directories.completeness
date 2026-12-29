@@ -1,0 +1,2 @@
+**Watching a folder also reports what programs rename and delete in a mounted
+host directory.** Before, only files that were written there were reported.

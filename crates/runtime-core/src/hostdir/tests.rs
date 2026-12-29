@@ -49,6 +49,12 @@ impl HostIO for ScriptedHost {
         self.calls.push(Call::Truncate(handle));
         Ok(())
     }
+    fn host_unlinkat(&mut self, _: i64, name: &[u8], _: u32) -> Result<(), Errno> {
+        if name == b"missing" { Err(Errno::ENOENT) } else { Ok(()) }
+    }
+    fn host_renameat(&mut self, _: i64, old: &[u8], _: i64, _: &[u8]) -> Result<(), Errno> {
+        if old == b"missing" { Err(Errno::ENOENT) } else { Ok(()) }
+    }
     fn host_read(&mut self, _: i64, _: &mut [u8]) -> Result<usize, Errno> { unimplemented!() }
     fn host_write(&mut self, _: i64, _: &[u8]) -> Result<usize, Errno> { unimplemented!() }
     fn host_readdir(&mut self, _: i64, _: &mut [u8]) -> Result<Option<(u64, u32, usize)>, Errno> { unimplemented!() }
@@ -184,6 +190,32 @@ fn nothing_changes_a_read_only_mount() {
     assert_eq!(check_writable(b"/fixed-not"), Ok(()));
     assert_eq!(check_writable(b"/fixed"), refused);
     mount(&[(0, 0, "/")]);
+}
+
+/// What a program does to a host directory is seen like a change elsewhere.
+#[test]
+fn a_watch_sees_names_change_on_a_host_directory() {
+    mount(&[(0, 0, "/"), (9, 0, "/shared")]);
+    crate::fs_changes::watch(1, b"/shared").unwrap();
+    let host = &mut ScriptedHost::new(&[]);
+    unlink(host, b"/shared/gone").unwrap();
+    rename(host, b"/shared/draft", b"/shared/final").unwrap();
+    unlink(host, b"/elsewhere").unwrap();
+    assert_eq!(unlink(host, b"/shared/missing"), Err(Errno::ENOENT));
+    assert_eq!(rename(host, b"/shared/missing", b"/shared/other"), Err(Errno::ENOENT));
+
+    let mut bytes = [0; 256];
+    let used = crate::fs_changes::take(1, &mut bytes).unwrap();
+    let mut records = &bytes[..used];
+    let mut seen = Vec::new();
+    while let Some((&kind, rest)) = records.split_first() {
+        let (length, rest) = rest.split_first_chunk().unwrap();
+        let (path, rest) = rest.split_at(u32::from_le_bytes(*length) as usize);
+        seen.push((kind, path));
+        records = rest;
+    }
+    assert_eq!(seen, [(REMOVED, &b"/shared/gone"[..]), (REMOVED, b"/shared/draft"), (CHANGED, b"/shared/final")]);
+    crate::fs_changes::end(1);
 }
 
 #[test]
