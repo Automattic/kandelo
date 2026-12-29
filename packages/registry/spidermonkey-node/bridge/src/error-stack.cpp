@@ -931,6 +931,30 @@ bool NodeOriginMessage(JSContext* cx, const js::ErrorObject& error,
                              {&key, &type, &owner});
       return true;
     }
+    // "Cannot add property 2, object is not extensible" names the index, which
+    // the engine's text for an array of fixed length, a frozen one among them,
+    // leaves out.
+    if (holder && report.errorNumber == JSMSG_CANT_DEFINE_PAST_ARRAY_LENGTH) {
+      std::string key;
+      if (!v8::NodePropertyKeyDiagnostic(cx, id, key)) return false;
+      out = FormatDiagnostic({diagnostics::kAddPropertyNonExtensible, 1, diagnostics::ErrorKind::Type}, {&key});
+      return true;
+    }
+    // "Class constructor Server cannot be invoked without 'new'".
+    if (callee && report.errorNumber == JSMSG_CANT_CALL_CLASS_CONSTRUCTOR) {
+      // The name in the source, or the one from an assignment or a property;
+      // JS_GetFunctionId gives only the first.
+      JS::RootedString name(cx, callee->as<JSFunction>().fullExplicitOrInferredName());
+      std::string text;
+      if (name && JS_GetStringLength(name)) {
+        JS::UniqueChars utf8 = JS_EncodeStringToUTF8(cx, name);
+        if (!utf8) return false;
+        text = utf8.get();
+      }
+      out = text.empty() ? diagnostics::kAnonymousClassConstructorCall
+                         : FormatDiagnostic(diagnostics::kClassConstructorCall, {&text});
+      return true;
+    }
     // V8 words every rejected ArrayBuffer and SharedArrayBuffer length the
     // same way, by parameter.
     if (callee && parameter && error.type() == JSEXN_RANGEERR &&
@@ -1006,12 +1030,69 @@ bool PropertyKeyFromSource(std::u16string_view source, std::u16string* out) {
   return true;
 }
 
+// The property operation of the bytecode being executed, for engine errors
+// whose report does not say which operation failed but whose V8 text does.
+// A native caller (Object.defineProperty, Reflect.set, an addon) is at its
+// call instruction, so its errors are Other.
+enum class PropertyOperation { Other, Read, Write, Define, Delete };
+PropertyOperation CurrentPropertyOperation(JSContext* cx) {
+  jsbytecode* pc = nullptr;
+  JSScript* script = cx->currentScript(&pc, JSContext::AllowCrossRealm::Allow);
+  if (!script || !pc) return PropertyOperation::Other;
+  switch (JSOp(*pc)) {
+    case JSOp::GetProp: case JSOp::GetElem: case JSOp::GetPropSuper: case JSOp::GetElemSuper:
+      return PropertyOperation::Read;
+    case JSOp::SetProp: case JSOp::StrictSetProp: case JSOp::SetElem: case JSOp::StrictSetElem:
+    case JSOp::SetPropSuper: case JSOp::StrictSetPropSuper: case JSOp::SetElemSuper:
+    case JSOp::StrictSetElemSuper:
+      return PropertyOperation::Write;
+    // Class fields are defined with these, so they reach existing objects.
+    case JSOp::InitProp: case JSOp::InitHiddenProp: case JSOp::InitLockedProp:
+    case JSOp::InitElem: case JSOp::InitHiddenElem: case JSOp::InitLockedElem:
+      return PropertyOperation::Define;
+    case JSOp::DelProp: case JSOp::StrictDelProp: case JSOp::DelElem: case JSOp::StrictDelElem:
+      return PropertyOperation::Delete;
+    default:
+      return PropertyOperation::Other;
+  }
+}
+
+// The arithmetic instruction being executed, if any: V8 words a refused BigInt
+// by the operator, and by the conversion where there is none.
+JSOp CurrentOperation(JSContext* cx) {
+  jsbytecode* pc = nullptr;
+  JSScript* script = cx->currentScript(&pc, JSContext::AllowCrossRealm::Allow);
+  return script && pc ? JSOp(*pc) : JSOp::Nop;
+}
+bool IsUnsignedShift(JSContext* cx, std::u16string_view) { return CurrentOperation(cx) == JSOp::Ursh; }
+bool IsBinaryArithmetic(JSContext* cx, std::u16string_view) {
+  switch (CurrentOperation(cx)) {
+    case JSOp::Add: case JSOp::Sub: case JSOp::Mul: case JSOp::Div: case JSOp::Mod: case JSOp::Pow:
+    case JSOp::BitAnd: case JSOp::BitOr: case JSOp::BitXor: case JSOp::Lsh: case JSOp::Rsh:
+      return true;
+    default:
+      return false;
+  }
+}
+// Temporal's valueOf methods refuse every conversion with the same error; V8
+// tells the caller to use compare() instead, so the engine's text, which names
+// the class, is the better one to keep.
+bool IsNotTemporal(JSContext*, std::u16string_view source) {
+  for (std::u16string_view name : {u"Duration", u"Instant", u"PlainDate", u"PlainDateTime", u"PlainMonthDay",
+                                   u"PlainTime", u"PlainYearMonth", u"ZonedDateTime"}) {
+    if (source == name) return false;
+  }
+  return true;
+}
+
 struct EngineMessageRule {
   unsigned errorNumber;
   // When set, the rule applies only if the message's {1} field, SpiderMonkey's
   // explanation of the refusal, is exactly this text.
   const char* details;
   const char* text;
+  // When set, decides from the message's {0} field whether the rule applies.
+  bool (*applies)(JSContext* cx, std::u16string_view source) = nullptr;
 };
 
 // SpiderMonkey's text for the {1} explanations that V8 reports with texts of
@@ -1071,7 +1152,73 @@ constexpr EngineMessageRule kEngineMessageRules[] = {
     // A RangeError: a BigInt past the engine's size limit. The limits differ
     // (V8 allows 2^30 bits, SpiderMonkey 2^20); the text names the condition.
     {JSMSG_BIGINT_TOO_LARGE, nullptr, diagnostics::kBigIntTooBig},
+
+    // Common mistakes in ordinary code. Programs show these texts, match them
+    // and compare them in tests, and people search for them.
+    // Conversions.
+    {JSMSG_CANT_CONVERT_TO, "object", diagnostics::kNullishToObject},
+    {JSMSG_CANT_CONVERT_TO, "BigInt", "Cannot convert {0} to a BigInt"},
+    {JSMSG_CANT_CONVERT_TO, "primitive type", diagnostics::kObjectToPrimitive, IsNotTemporal},
+    {JSMSG_CANT_CONVERT_TO, "string", diagnostics::kObjectToPrimitive},
+    {JSMSG_CANT_CONVERT_TO, "number", diagnostics::kObjectToPrimitive},
+    {JSMSG_TOPRIMITIVE_RETURNED_OBJECT, nullptr, diagnostics::kObjectToPrimitive},
+    {JSMSG_SYMBOL_TO_NUMBER, nullptr, "Cannot convert a Symbol value to a number"},
+    {JSMSG_NONINTEGER_NUMBER_TO_BIGINT, nullptr,
+     "The number {0} cannot be converted to a BigInt because it is not an integer"},
+    // V8 reports a shift of two BigInts this way, and one of a BigInt and a
+    // number as mixing types. The engine does not say which it was.
+    {JSMSG_BIGINT_TO_NUMBER, nullptr, "BigInts have no unsigned right shift, use >> instead", IsUnsignedShift},
+    {JSMSG_BIGINT_TO_NUMBER, nullptr, "Cannot mix BigInt and other types, use explicit conversions",
+     IsBinaryArithmetic},
+    {JSMSG_BIGINT_TO_NUMBER, nullptr, "Cannot convert a BigInt value to a number"},
+    {JSMSG_BIGINT_DIVISION_BY_ZERO, nullptr, "Division by zero"},
+    {JSMSG_BIGINT_NEGATIVE_EXPONENT, nullptr, "Exponent must be positive"},
+    // Bindings and classes.
+    {JSMSG_BAD_CONST_ASSIGN, nullptr, "Assignment to constant variable."},
+    {JSMSG_UNINITIALIZED_LEXICAL, nullptr, "Cannot access '{0}' before initialization"},
+    {JSMSG_UNINITIALIZED_THIS, nullptr,
+     "Must call super constructor in derived class before accessing 'this' or returning from derived constructor"},
+    {JSMSG_REINIT_THIS, nullptr, "Super constructor may only be called once"},
+    {JSMSG_BAD_DERIVED_RETURN, nullptr, "Derived constructors may only return object or undefined"},
+    {JSMSG_CANT_SET_PROTO_CYCLE, nullptr, "Cyclic __proto__ value"},
+    {JSMSG_NESTING_GENERATOR, nullptr, "Generator is already running"},
+    {JSMSG_IN_STRING, nullptr, "Cannot use 'in' operator to search for '{0}' in {1}"},
+    // Built-in functions.
+    {JSMSG_BAD_ARRAY_LENGTH, nullptr, "Invalid array length"},
+    {JSMSG_EMPTY_ARRAY_REDUCE, nullptr, "Reduce of empty array with no initial value"},
+    // The engine reports a missing callback this way.
+    {JSMSG_MISSING_FUN_ARG, nullptr, "undefined is not a function"},
+    {JSMSG_BAD_URI, nullptr, "URI malformed"},
+    {JSMSG_INVALID_DATE, nullptr, "Invalid time value"},
+    {JSMSG_DATE_NOT_FINITE, nullptr, "Invalid time value"},
+    // V8 goes on to describe the path of the cycle.
+    {JSMSG_JSON_CYCLIC_VALUE, nullptr, "Converting circular structure to JSON"},
+    {JSMSG_BIGINT_NOT_SERIALIZABLE, nullptr, "Do not know how to serialize a BigInt"},
+    {JSMSG_BAD_RADIX, nullptr, "toString() radix argument must be between 2 and 36"},
+    {JSMSG_NOT_A_CODEPOINT, nullptr, "Invalid code point {0}"},
+    {JSMSG_INVALID_NORMALIZE_FORM, nullptr, "The normalization form should be one of NFC, NFD, NFKC, NFKD."},
+    {JSMSG_REQUIRES_GLOBAL_REGEXP, nullptr, "String.prototype.{0} called with a non-global RegExp argument"},
+    {JSMSG_INVALID_LANGUAGE_TAG, nullptr, "Invalid language tag: {0}"},
+    {JSMSG_OFFSET_OUT_OF_DATAVIEW, nullptr, "Offset is outside the bounds of the DataView"},
+    {JSMSG_WEAKMAP_KEY_CANT_BE_HELD_WEAKLY, nullptr, diagnostics::kInvalidWeakMapKey},
+    {JSMSG_WEAKMAP_KEY_MUST_BE_AN_OBJECT, nullptr, diagnostics::kInvalidWeakMapKey},
+    {JSMSG_BAD_WEAKMAP_KEY, nullptr, diagnostics::kInvalidWeakMapKey},
+    {JSMSG_WEAKSET_VAL_CANT_BE_HELD_WEAKLY, nullptr, diagnostics::kInvalidWeakSetValue},
+    {JSMSG_WEAKSET_VAL_MUST_BE_AN_OBJECT, nullptr, diagnostics::kInvalidWeakSetValue},
+    {JSMSG_BAD_WEAKREF_TARGET, nullptr, "WeakRef: invalid target"},
+    {JSMSG_CANNOT_RESOLVE_PROMISE_WITH_ITSELF, nullptr, "Chaining cycle detected for promise #<Promise>"},
 };
+
+// A field of an engine message in the form V8 prints it: a property key, or a
+// name, number or other word that both engines print alike.
+bool EngineFieldText(std::u16string_view source, std::u16string* out) {
+  if (PropertyKeyFromSource(source, out)) return true;
+  if (source.empty()) return false;
+  constexpr std::u16string_view kExpression = u" \t\r\n\"'`()[]{}<>,;:";
+  if (source.find_first_of(kExpression) != std::u16string_view::npos) return false;
+  out->assign(source);
+  return true;
+}
 
 // Splits an engine message into its {0} and {1} fields by matching it against
 // the error number's format string. A field the format lacks stays empty.
@@ -1142,15 +1289,19 @@ bool NormalizeEngineMessage(JSContext* cx, JS::HandleObject target,
       for (size_t i = 0; i < expected.size(); ++i) same &= details[i] == char16_t(expected[i]);
       if (!same) continue;
     }
-    std::string_view templ(rule.text);
+    if (rule.applies && !rule.applies(cx, source)) continue;
     std::u16string rewritten;
-    const size_t field = templ.find("{0}");
-    for (char c : templ.substr(0, field)) rewritten.push_back(char16_t(c));
-    if (field != std::string_view::npos) {
-      std::u16string name;
-      if (!PropertyKeyFromSource(source, &name)) return true;
-      rewritten.append(name);
-      for (char c : templ.substr(field + 3)) rewritten.push_back(char16_t(c));
+    for (std::string_view templ(rule.text); !templ.empty();) {
+      const bool first = templ.substr(0, 3) == "{0}";
+      if (first || templ.substr(0, 3) == "{1}") {
+        std::u16string field;
+        if (!EngineFieldText(first ? source : details, &field)) return true;
+        rewritten.append(field);
+        templ.remove_prefix(3);
+        continue;
+      }
+      rewritten.push_back(char16_t(templ.front()));
+      templ.remove_prefix(1);
     }
     JS::RootedString replacement(cx, JS_NewUCStringCopyN(cx, rewritten.data(), rewritten.size()));
     if (!replacement) return false;
@@ -1195,31 +1346,6 @@ bool StartsWithAscii(std::u16string_view text, std::string_view ascii) {
   if (text.size() < ascii.size()) return false;
   for (size_t i = 0; i < ascii.size(); ++i) if (text[i] != char16_t(ascii[i])) return false;
   return true;
-}
-
-// The property operation of the bytecode being executed, for engine errors
-// whose report does not say which operation failed but whose V8 text does.
-// A native caller (Object.defineProperty, Reflect.set, an addon) is at its
-// call instruction, so its errors are Other.
-enum class PropertyOperation { Other, Read, Write, Define };
-PropertyOperation CurrentPropertyOperation(JSContext* cx) {
-  jsbytecode* pc = nullptr;
-  JSScript* script = cx->currentScript(&pc, JSContext::AllowCrossRealm::Allow);
-  if (!script || !pc) return PropertyOperation::Other;
-  switch (JSOp(*pc)) {
-    case JSOp::GetProp: case JSOp::GetElem: case JSOp::GetPropSuper: case JSOp::GetElemSuper:
-      return PropertyOperation::Read;
-    case JSOp::SetProp: case JSOp::StrictSetProp: case JSOp::SetElem: case JSOp::StrictSetElem:
-    case JSOp::SetPropSuper: case JSOp::StrictSetPropSuper: case JSOp::SetElemSuper:
-    case JSOp::StrictSetElemSuper:
-      return PropertyOperation::Write;
-    // Class fields are defined with these, so they reach existing objects.
-    case JSOp::InitProp: case JSOp::InitHiddenProp: case JSOp::InitLockedProp:
-    case JSOp::InitElem: case JSOp::InitHiddenElem: case JSOp::InitLockedElem:
-      return PropertyOperation::Define;
-    default:
-      return PropertyOperation::Other;
-  }
 }
 
 // Builds V8's text from a template whose {0} is the key, from a key's
@@ -1311,6 +1437,7 @@ bool NormalizeNullishPropertyMessage(JSContext* cx, JS::HandleObject target,
   switch (CurrentPropertyOperation(cx)) {
     case PropertyOperation::Read: templ = diagnostics::kNullishPropertyRead; break;
     case PropertyOperation::Write: templ = diagnostics::kNullishPropertyWrite; break;
+    case PropertyOperation::Delete: templ = diagnostics::kNullishToObject; break;
     default: return true;
   }
 
