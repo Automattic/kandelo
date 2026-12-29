@@ -46,21 +46,23 @@ afterAll(() => { for (const cleanup of cleanups) cleanup(); });
 
 async function machine(run: (host: NodeKernelHost, output: { stdout: string; stderr: string; diagnostics: unknown[] }) => Promise<void>) {
   const output = { stdout: '', stderr: '', diagnostics: [] as unknown[] };
-  const host = new NodeKernelHost({
-    rootfsImage, maxPages: 2048, kernelMaxPages: 1024,
+  const host = new NodeKernelHost({ maxPages: 2048, kernelMaxPages: 1024,
     memoryGroups: { totalBytes: 128 * MiB, maximumGroups: 3 },
     onStdout: (_pid, bytes) => { output.stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { output.stderr += new TextDecoder().decode(bytes); },
     onHostDiagnostic: event => output.diagnostics.push(event),
   });
   try {
-    await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
+    await host.start({
+      from: rootfsImage,
+      kernel: Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer,
+    });
     await run(host, output);
   } finally { await host.destroy(); }
 }
 
 const launch = async (host: NodeKernelHost, ...argv: string[]) =>
-  (await host.spawnFromVfs('/bin/launcher', ['launcher', ...argv], { stdin: new Uint8Array() })).exit;
+  (await host.spawn('/bin/launcher', ['launcher', ...argv], { stdin: new Uint8Array() })).exit;
 
 describe('exec into a memory group', () => {
   it('makes a group again as soon as its last program has ended', async () => {
@@ -152,8 +154,8 @@ describe('exec into a memory group', () => {
 
   it('runs two groups on one machine with separate budgets', async () => {
     await machine(async (host, output) => {
-      const first = await host.spawnFromVfs('/bin/launcher', ['launcher', 'new', 'one', '/bin/member', 'hold'], { stdin: 'open' });
-      const second = await host.spawnFromVfs('/bin/launcher', ['launcher', 'new', 'two', '/bin/member', 'hold'], { stdin: 'open' });
+      const first = await host.spawn('/bin/launcher', ['launcher', 'new', 'one', '/bin/member', 'hold'], { stdin: 'open' });
+      const second = await host.spawn('/bin/launcher', ['launcher', 'new', 'two', '/bin/member', 'hold'], { stdin: 'open' });
       await expect.poll(() => (output.stdout.match(/holding/g) ?? []).length, { timeout: 60_000 }).toBe(2);
       const usage = await host.getMemoryGroupUsage();
       expect(usage).toHaveLength(2);

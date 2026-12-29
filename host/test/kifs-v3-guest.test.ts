@@ -14,18 +14,24 @@ it("boots a Kandelo disk exported from a saved computer", async () => {
   const { kernel } = readSavedShellPrograms(capacityProgram);
   const kernelBytes = Uint8Array.from(kernel).buffer;
   const path = join(directory, "snapshot.kandelo-disk");
-  const source = new NodeKernelHost({
-    rootfsImageFile: fixture.path, experimentalResizablePersistencePath: join(directory, "computer"),
-    rootfsLazyAssets: fixture.assets,
-  });
-  const restored = new NodeKernelHost({ rootfsImageFile: path, rootfsLazyAssets: fixture.assets });
+  const source = new NodeKernelHost();
+  const restored = new NodeKernelHost();
   try {
-    await source.init(kernelBytes);
+    await source.start({
+      from: { file: fixture.path },
+      kernel: kernelBytes,
+      lazyFiles: { closedAssets: fixture.assets },
+      savedComputer: { name: join(directory, "computer") },
+    });
     await source.writeFileToVfs("/opt/captured", new Uint8Array([7]));
     const exported = await source.exportBootableImage(path);
     expect(exported.length).toBe(statSync(path).size);
     await source.writeFileToVfs("/opt/captured", new Uint8Array([8]));
-    await restored.init(kernelBytes);
+    await restored.start({
+      from: { file: path },
+      kernel: kernelBytes,
+      lazyFiles: { closedAssets: fixture.assets },
+    });
     await expect(restored.readFileFromVfs("/opt/captured")).resolves.toEqual(new Uint8Array([7]));
     const member = await restored.readFileFromVfs("/opt/deferred/member");
     expect(new TextDecoder().decode(member ?? undefined)).toBe("deferred KIFS guest file\n");
@@ -49,21 +55,23 @@ it("preserves guest file and directory identities across namespace changes and r
       const output: string[] = [];
       const decoder = new TextDecoder();
       const host = new NodeKernelHost({
-        rootfsImageFile: path,
-        rootfsLazyAssets: fixture.assets,
-        experimentalResizablePersistencePath: join(directory, path === snapshot ? "copy" : "computer"),
         exchange: { activation: "off" },
         onStdout: (_pid, bytes) => output.push(decoder.decode(bytes)),
         onStderr: (_pid, bytes) => output.push(decoder.decode(bytes)),
       });
       try {
-        await host.init(kernel);
+        await host.start({
+          from: { file: path },
+          kernel,
+          lazyFiles: { closedAssets: fixture.assets },
+          savedComputer: { name: join(directory, path === snapshot ? "copy" : "computer") },
+        });
         if (args[0] === "snapshot") {
           const exported = await host.exportRootfsImageToFile(snapshot);
           expect(exported.length).toBe(statSync(snapshot).size);
           expect(Buffer.from(await host.exportRootfsImage())).toEqual(readFileSync(snapshot));
         } else {
-          const { exit } = await host.spawnFromVfs(kifsGuestPath, [kifsGuestPath, ...args], { uid: 0, gid: 0 });
+          const { exit } = await host.spawn(kifsGuestPath, [kifsGuestPath, ...args], { uid: 0, gid: 0 });
           const status = await exit;
           expect(status, output.join("")).toBe(0);
         }
@@ -112,12 +120,11 @@ it("reports the native allocation of a far-offset write on a Node directory moun
       image.reset();
     }
     const host = new NodeKernelHost({
-      rootfsImage,
       extraMounts: [{ mountPoint: "/foreign", hostPath: directory }],
     });
     try {
-      await host.init(Uint8Array.from(kernel).buffer);
-      const { exit } = await host.spawnFromVfs(kifsGuestPath, [
+      await host.start({ from: rootfsImage, kernel: Uint8Array.from(kernel).buffer });
+      const { exit } = await host.spawn(kifsGuestPath, [
         kifsGuestPath, "native-blocks", "/foreign/sparse",
         String(native.blksize), String(native.blocks),
       ], { uid: 0, gid: 0 });
@@ -146,12 +153,15 @@ it.skipIf(count === undefined)("creates small files on a 1 GiB staged package sh
       const decoder = new TextDecoder();
       let output = "";
       const write = (_pid: number, bytes: Uint8Array) => { output += decoder.decode(bytes); };
-      const host = new NodeKernelHost({ rootfsImageFile: path,
-        experimentalResizablePersistencePath: join(directory, round === "snapshot" ? "copy" : "computer"),
+      const host = new NodeKernelHost({
         exchange: { activation: "off" }, onStdout: write, onStderr: write });
       try {
         const start = performance.now();
-        await host.init(kernel);
+        await host.start({
+          from: { file: path },
+          kernel,
+          savedComputer: { name: join(directory, round === "snapshot" ? "copy" : "computer") },
+        });
         const bootMs = performance.now() - start;
         const bootPages = await host.getKernelMemoryPages();
         if (round === "restart") {
@@ -163,8 +173,8 @@ it.skipIf(count === undefined)("creates small files on a 1 GiB staged package sh
         const running = performance.now();
         const last = `/home/capacity-test/entry-${String(count! - 1).padStart(8, "0")}`;
         const status = initial
-          ? await host.spawn(program, ["kifs-capacity", "entries", "/home", String(count)], { uid: 0, gid: 0 })
-          : await (await host.spawnFromVfs("/bin/bash", ["bash", "--noprofile", "--norc", "-c",
+          ? await (await host.spawn(program, ["kifs-capacity", "entries", "/home", String(count)], { uid: 0, gid: 0 })).exit
+          : await (await host.spawn("/bin/bash", ["bash", "--noprofile", "--norc", "-c",
             'test -s "$1" && test -s /home/capacity-test/entry-00000000 && echo restart-passed', "bash", last])).exit;
         expect(status, output).toBe(0);
         expect(output).toContain(initial ? `capacity entries=${count} ` : "restart-passed");

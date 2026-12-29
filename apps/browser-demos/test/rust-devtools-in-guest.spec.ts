@@ -54,11 +54,11 @@ test("guest Rust tools format, lint, document and run a doctest on an OPFS disk"
       const host = new BrowserKernel({ maxWorkers: 8 });
       const name = `rust-devtools-${crypto.randomUUID()}`;
       try {
-        await host.initFromImage({
-          kernelWasm: await (await fetch(options.origin + "/kernel.wasm")).arrayBuffer(),
-          vfsImage: new Uint8Array(await (await fetch(options.origin + "/image.vfs")).arrayBuffer()),
-          lazyUrlMap: options.lazyUrlMap,
-          experimentalResizablePersistenceName: name, persistentComputerName: name,
+        await host.start({
+          from: new Uint8Array(await (await fetch(options.origin + "/image.vfs")).arrayBuffer()),
+          kernel: await (await fetch(options.origin + "/kernel.wasm")).arrayBuffer(),
+          lazyFiles: { urlMap: options.lazyUrlMap },
+          savedComputer: { name },
         });
         return await exerciseRustDevtools(host, options.env);
       } finally { await host.destroy(); }

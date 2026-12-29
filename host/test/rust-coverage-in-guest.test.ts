@@ -16,9 +16,14 @@ describe.skipIf(!available)('Rust coverage inside Kandelo',()=>{
   const [kernel,bundle]=paths.map(path=>readFileSync(path!));
   const {image,assets}=await createRustCargoImage(bundle!,rustCoverageFiles);
   const work=mkdtempSync(join(tmpdir(),'kandelo-rust-coverage-'));
-  const host=new NodeKernelHost({rootfsImage:image,rootfsLazyAssets:assets,maxWorkers:8,experimentalResizablePersistencePath:join(work,'journal')});
+  const host=new NodeKernelHost({maxWorkers:8});
   try{
-   await host.init(Uint8Array.from(kernel!).buffer);
+   await host.start({
+     from: image,
+     kernel: Uint8Array.from(kernel!).buffer,
+     lazyFiles: { closedAssets: assets },
+     savedComputer: { name: join(work,'journal') },
+   });
    const result=await exerciseRustCoverage(host,rustCompilerEnv);
    const output=process.env.KANDELO_TEST_REPORT_DIR;
    if(output){mkdirSync(output,{recursive:true});writeFileSync(join(output,`rust-coverage-node-${randomUUID()}.json`),JSON.stringify(result,null,2)+'\n');}

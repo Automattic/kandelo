@@ -24,9 +24,9 @@ test("native connected-name files follow peer membership and boot lifetime", asy
     const host = new BrowserKernel({ maxWorkers: 1, kernelMaxPages: 4096 });
     const peer = new BrowserKernel({ maxWorkers: 1, kernelMaxPages: 4096 });
     const path = "/run/kandelo/hosts-connected";
-    const initialize = async (machine: InstanceType<typeof BrowserKernel>) => machine.initFromImage({
-      kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
-      vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
+    const initialize = async (machine: InstanceType<typeof BrowserKernel>) => machine.start({
+      from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
+      kernel: await (await fetch(kernelUrl)).arrayBuffer(),
     });
     const read = async (machine: InstanceType<typeof BrowserKernel>) => {
       const bytes = await machine.readFileFromVfs(path);

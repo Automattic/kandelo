@@ -59,13 +59,12 @@ for (const { name, args, cwd } of cases) {
     let stdout = "";
     let stderr = "";
     const host = new NodeKernelHost({
-      rootfsImage,
       onStdout: (_pid, bytes) => { stdout += Buffer.from(bytes).toString(); },
       onStderr: (_pid, bytes) => { stderr += Buffer.from(bytes).toString(); },
     });
-    await host.init();
+    await host.start({ from: rootfsImage });
     try {
-      const exitCode = await host.spawn(program.buffer, argv, { cwd, env });
+      const exitCode = await (await host.spawn(program.buffer, argv, { cwd, env })).exit;
       await check({ exitCode, stdout, stderr });
     } finally {
       await host.destroy();

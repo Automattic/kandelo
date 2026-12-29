@@ -55,10 +55,10 @@ for (const variant of ["shared", "mixed", "plugin"] as const) {
         onHostDiagnostic: (event: unknown) => diagnostics.push(event),
       });
       try {
-        await host.initFromOwnedImage({ kernelWasm, vfsImage });
+        await host.start({ from: vfsImage, kernel: kernelWasm, transferImage: true });
         const codes: number[] = [];
         for (let run = 0; run < 2; run++) {
-          const { exit } = await host.spawnFromVfs(program, ["shared-gl"], {
+          const { exit } = await host.spawn(program, ["shared-gl"], {
             memoryGroup: { create: { name: "display", memoryBytes: 2048 * 65536, gpu: true, mode: 0o777 }, joinExisting: true },
           });
           codes.push(await exit);

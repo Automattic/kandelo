@@ -70,19 +70,19 @@ describe.skip("wlcompositor — wl_output scale", () => {
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_SCALE=2"],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
 
         expect(out.value).toContain("WLC_SCALE 2");
         expect(out.value, `logical grid is not the mode halved.\n${dump()}`)
           .toContain(`COMPOSITOR_UP w=${CANVAS_W / 2} h=${CANVAS_H / 2}`);
 
-        host.spawn(clientBytes, ["wlclient-test"], { env: ["WLC_PROTOS=1"] });
+        host.spawn(clientBytes, ["wlclient-test"], { env: ["WLC_PROTOS=1"] }).then(({ exit }) => exit);
         await waitFor(out, "XDG_OUTPUT_NAME virtual-0", 20_000, dump);
 
         // wl_output.mode is device pixels and does not shrink with the scale;
@@ -103,7 +103,7 @@ describe.skip("wlcompositor — wl_output scale", () => {
         // pixels, which is the buffer 1:1 — the case the whole scale exists
         // for. No viewport here: a viewport destination is already logical
         // and would override the division under test.
-        host.spawn(clientBytes, ["wlclient-test"], { env: ["WLC_BUFSCALE=2"] });
+        host.spawn(clientBytes, ["wlclient-test"], { env: ["WLC_BUFSCALE=2"] }).then(({ exit }) => exit);
         await waitFor(out,
                       "BUFFER_SCALE app=wlclient-test scale=2 bw=200 bh=150 w=100 h=75",
                       20_000, dump);
@@ -114,7 +114,7 @@ describe.skip("wlcompositor — wl_output scale", () => {
         // compositor sends it when the surface takes a role, not when it
         // maps, which is a frame too late. Sent at map, this client reaches
         // its first attach with no enter and bails.
-        host.spawn(clientBytes, ["wlclient-test"], { env: ["WLC_ENTERSCALE=1"] });
+        host.spawn(clientBytes, ["wlclient-test"], { env: ["WLC_ENTERSCALE=1"] }).then(({ exit }) => exit);
         await waitFor(out, "SURFACE_ENTER scale=2", 20_000, dump);
         // Its third occurrence: this client committed a frame, which it only
         // does with the enter in hand.

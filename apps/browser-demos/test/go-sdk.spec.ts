@@ -37,7 +37,7 @@ for (const procs of goSdkProbeParallelism) test(`runs the Go SDK probe with para
       onStderr: (bytes: Uint8Array) => { stderr += decoder.decode(bytes); },
     });
     try {
-      await host.initFromImage({ kernelWasm: wasm, vfsImage: new Uint8Array(image) });
+      await host.start({ from: new Uint8Array(image), kernel: wasm });
       const hostHint = navigator.hardwareConcurrency;
       // runtime.NumCPU is the processors the kernel reports: the host's, up to
       // the 32 its affinity mask can name. GOMAXPROCS still defaults to 1.
@@ -47,7 +47,7 @@ for (const procs of goSdkProbeParallelism) test(`runs the Go SDK probe with para
         hostHint,
         budget: procs === "auto" ? 2 : 1,
       });
-      const process = await host.spawnFromVfs(program, [program, String(desired), String(cpus)], { env });
+      const process = await host.spawn(program, [program, String(desired), String(cpus)], { env });
       return { status: await process.exit, stdout, stderr };
     } finally {
       await host.destroy();

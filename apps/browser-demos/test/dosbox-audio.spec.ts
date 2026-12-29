@@ -79,8 +79,10 @@ test("DOSBox delivers a continuous PC-speaker tone without recurring playback ga
       state.url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
       const kernel = state.kernel = new BrowserKernel({ audioWorkletUrl: state.url,
         onStderr: (bytes: Uint8Array) => { state.stderr += new TextDecoder().decode(bytes); } });
-      await kernel.initFromImage({ kernelWasm: await (await fetch("/__dos_kernel")).arrayBuffer(),
-        vfsImage: new Uint8Array(await (await fetch("/__dos_image")).arrayBuffer()) });
+      await kernel.start({
+        from: new Uint8Array(await (await fetch("/__dos_image")).arrayBuffer()),
+        kernel: await (await fetch("/__dos_kernel")).arrayBuffer(),
+      });
       await kernel.writeFileToVfs("/games/TONE.EXE", Uint8Array.from(tone));
       await kernel.writeFileToVfs("/games/tone.conf", new TextEncoder().encode(
         "[cpu]\ncore=normal\ncycles=fixed 3000\n[speaker]\npcspeaker=true\n[autoexec]\n@echo off\nmount c /games\nc:\ntone.exe\n",
@@ -91,7 +93,7 @@ test("DOSBox delivers a continuous PC-speaker tone without recurring playback ga
       const button = document.createElement("button"); button.textContent = "Start audio";
       button.onclick = () => { kernel.resumeAudio().catch((error: unknown) => { state.stderr += String(error); }); };
       document.body.replaceChildren(button);
-      state.child = await kernel.spawnFromVfs("/usr/bin/dosbox-pure", ["dosbox-pure", "/games/tone.conf"],
+      state.child = await kernel.spawn("/usr/bin/dosbox-pure", ["dosbox-pure", "/games/tone.conf"],
         { pty: true, uid: 1000, gid: 1000, env: ["HOME=/home/player", "XDG_DATA_HOME=/home/player/data"] });
       kernel.onPtyOutput(state.child.pid, (bytes: Uint8Array) => { state.stderr += new TextDecoder().decode(bytes); });
       void state.child.exit.then((code: number) => { state.exit = code; }, (error: unknown) => { state.exit = String(error); });

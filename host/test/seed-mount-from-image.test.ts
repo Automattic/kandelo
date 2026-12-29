@@ -38,12 +38,11 @@ function parent(): string {
 
 async function boot(rootfsImage: Uint8Array, hostPath: string, onStdout?: (data: Uint8Array) => void): Promise<NodeKernelHost> {
   const host = new NodeKernelHost({
-    rootfsImage,
     extraMounts: [{ mountPoint: "/srv", hostPath, uid: 1000, gid: 1000, seedFromImage: true }],
     onStdout: (_pid, data) => onStdout?.(data),
   });
   hosts.push(host);
-  await host.init();
+  await host.start({ from: rootfsImage });
   return host;
 }
 
@@ -57,7 +56,7 @@ describe("extraMounts seedFromImage", () => {
     expect(statSync(join(hostPath, "site")).mode & 0o7777).toBe(0o750);
     expect(readlinkSync(join(hostPath, "current"))).toBe("site/index.html");
 
-    const { exit } = await host.spawnFromVfs("/bin/bash", ["bash", "-c", "cat /srv/current && echo guest > /srv/site/made"], {
+    const { exit } = await host.spawn("/bin/bash", ["bash", "-c", "cat /srv/current && echo guest > /srv/site/made"], {
       uid: 1000, gid: 1000, env: ["PATH=/bin"],
     });
     expect(await exit).toBe(0);

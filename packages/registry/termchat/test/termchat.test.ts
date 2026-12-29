@@ -9,7 +9,7 @@ describe("termchat over ordinary guest sockets and PTYs", () => {
     const errors: string[] = [];
     const diagnostics: unknown[] = [];
     const image = await termchatImage();
-    const machines = outputs.map((_, i) => new NodeKernelHost({ rootfsImage: image.slice(),
+    const machines = outputs.map((_, i) => new NodeKernelHost({
       onPtyOutput: (_pid, bytes) => { outputs[i] += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => errors.push(new TextDecoder().decode(bytes)),
       onHostDiagnostic: value => diagnostics.push(value),
@@ -17,7 +17,7 @@ describe("termchat over ordinary guest sockets and PTYs", () => {
     const text = (i: number) => terminalText(outputs[i]);
     const send = (i: number, pid: number, value: string) => machines[i].ptyWrite(pid, new TextEncoder().encode(value + "\r"));
     try {
-      await Promise.all(machines.map(m => m.init()));
+      await Promise.all(machines.map(m => m.start({ from: image })));
       expect(await machines[0].readFileFromVfs("/usr/share/probe.bin")).toEqual(transferBytes);
       await machines[0].hostRemoteNetwork();
       const { port1, port2 } = new MessageChannel();
@@ -26,9 +26,9 @@ describe("termchat over ordinary guest sockets and PTYs", () => {
         machines[1].joinRemoteNetwork({ port: port2, maxPayload: 1200, maxControlBytes: 65536 }),
       ]);
       const opts = { env: ["HOME=/root", "TERM=xterm-256color", "LANG=C.UTF-8"], pty: true, ptyRows: 30, ptyCols: 100 };
-      const alice = await machines[0].spawnFromVfs("/usr/bin/termchat", ["termchat", "-u", "alice"], opts);
+      const alice = await machines[0].spawn("/usr/bin/termchat", ["termchat", "-u", "alice"], opts);
       await vi.waitFor(async () => expect((await machines[0].remoteNetworkSnapshot()).bindings.some(b => b.port === 5877)).toBe(true), { timeout: 30_000 });
-      const bob = await machines[1].spawnFromVfs("/usr/bin/termchat", ["termchat", "-u", "bob"], opts);
+      const bob = await machines[1].spawn("/usr/bin/termchat", ["termchat", "-u", "bob"], opts);
       await vi.waitFor(() => { expect(text(0)).toContain("bob is online"); expect(text(1)).toContain("alice is online"); }, { timeout: 30_000 });
       send(0, alice.pid, "hello-from-alice");
       await vi.waitFor(() => expect(text(1)).toContain("hello-from-alice"), { timeout: 15_000 });

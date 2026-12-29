@@ -1,8 +1,8 @@
 /** What the saved computer specs do in the page. */
-import { BrowserKernel } from "../../../../host/src/browser-kernel-host";
+import { BrowserKernel, type BrowserStartOptions } from "../../../../host/src/browser-kernel-host";
 
 type KernelOptions = NonNullable<ConstructorParameters<typeof BrowserKernel>[0]>;
-type Boot = Parameters<BrowserKernel["initFromOpfsImage"]>[0];
+type Start = Partial<BrowserStartOptions> & { mustExist?: boolean };
 export type Fault = { fault: string; close?: "refuse" };
 
 const faultWorker = new URL("./saved-computer-fault-worker.ts", import.meta.url).href;
@@ -48,7 +48,7 @@ export class Events {
 }
 
 /** Start the computer `name`. The caller destroys the kernel, also when this fails. */
-export async function start(kernel: BrowserKernel, name: string, options: Partial<Boot> = {}, fault?: Fault): Promise<void> {
+export async function start(kernel: BrowserKernel, name: string, { mustExist, ...options }: Start = {}, fault?: Fault): Promise<void> {
   const NativeWorker = Worker;
   if (fault !== undefined) {
     const url = new URL(faultWorker);
@@ -60,15 +60,14 @@ export async function start(kernel: BrowserKernel, name: string, options: Partia
     };
   }
   try {
-    await kernel.initFromOpfsImage({
-      kernelWasm: await bytes("/saved-computer-kernel.wasm"),
-      vfsImageFile: await (await diskDirectory()).getFileHandle(`${name}.base`),
-      experimentalResizablePersistenceName: name, persistentComputerName: name, ...options,
-    } as Boot);
+    await kernel.start({
+      from: { file: await (await diskDirectory()).getFileHandle(`${name}.base`) },
+      kernel: await bytes("/saved-computer-kernel.wasm"), savedComputer: { name, mustExist }, ...options,
+    });
   } finally { globalThis.Worker = NativeWorker; }
 }
 
-export async function use<T>(name: string, run: (kernel: BrowserKernel) => Promise<T>, options: Partial<Boot> = {},
+export async function use<T>(name: string, run: (kernel: BrowserKernel) => Promise<T>, options: Start = {},
   kernelOptions: KernelOptions = {}): Promise<T> {
   const kernel = new BrowserKernel({ memoryProfile: "constrained", ...kernelOptions });
   try {
@@ -78,7 +77,7 @@ export async function use<T>(name: string, run: (kernel: BrowserKernel) => Promi
 }
 
 export async function guest(kernel: BrowserKernel, mode?: string): Promise<number> {
-  const { exit } = await kernel.spawnFromVfs("/bin/persistence-overwrite", ["persistence-overwrite", ...(mode === undefined ? [] : [mode])]);
+  const { exit } = await kernel.spawn("/bin/persistence-overwrite", ["persistence-overwrite", ...(mode === undefined ? [] : [mode])]);
   return exit;
 }
 

@@ -121,7 +121,6 @@ export async function prewarmOpcache(
     // callback delegates to whichever phase is currently running.
     let activeStdoutSink: ((data: Uint8Array) => void) | null = null;
     const host = new NodeKernelHost({
-      rootfsImage: imageBytes,
       imageBuildDeterminism: options.determinismSeed === undefined ? undefined : {
         seed: options.determinismSeed,
         epochSeconds: timestampMs / 1000,
@@ -136,9 +135,12 @@ export async function prewarmOpcache(
 
     let dumpBytes: Uint8Array;
     try {
-      await host.init(options.programs === undefined
+      await host.start({
+        from: imageBytes,
+        kernel: options.programs === undefined
         ? undefined
-        : exactProgramBuffer(options.programs.kernel, "opcache kernel"));
+        : exactProgramBuffer(options.programs.kernel, "opcache kernel"),
+      });
       const programBytes = options.programs === undefined
         ? exactProgramBuffer(
           new Uint8Array(readFileSync(resolveBinary("programs/php/php.wasm"))),
@@ -150,11 +152,11 @@ export async function prewarmOpcache(
         const chunks: Uint8Array[] = [];
         activeStdoutSink = (data) => chunks.push(data);
         try {
-          const exitCode = await host.spawn(
+          const exitCode = await (await host.spawn(
             programBytes,
             ["php", ...args],
             { env: PHP_ENV, stdin },
-          );
+          )).exit;
           if (exitCode !== 0) {
             const stdoutText = new TextDecoder("utf-8", { fatal: false }).decode(
               concatChunks(chunks),

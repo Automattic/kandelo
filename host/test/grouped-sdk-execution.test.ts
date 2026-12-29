@@ -19,8 +19,7 @@ async function onMachine<T>(
   use: (host: NodeKernelHost, console: GroupedConsole, diagnostics: string[]) => Promise<T>,
 ): Promise<T> {
   const diagnostics: string[] = [], output = new GroupedConsole();
-  const host = new NodeKernelHost({
-    rootfsImage: await files.image(program, others), maxPages: program.maximumPages ?? 2048, kernelMaxPages: 1024,
+  const host = new NodeKernelHost({ maxPages: program.maximumPages ?? 2048, kernelMaxPages: 1024,
     memoryGroups: TEST_MEMORY_GROUPS,
     onStdout: (_pid, bytes) => output.onStdout(bytes),
     onStderr: (_pid, bytes) => output.onStderr(bytes),
@@ -29,7 +28,7 @@ async function onMachine<T>(
   // The kernel Worker gets a copy of the environment.
   if (program.fault) vi.stubEnv(program.fault, "once");
   try {
-    await host.init();
+    await host.start({ from: await files.image(program, others) });
     return await use(host, output, diagnostics);
   } finally {
     vi.unstubAllEnvs();

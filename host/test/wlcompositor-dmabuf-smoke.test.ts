@@ -80,13 +80,13 @@ describe.skip("wlcompositor — composites a zwp_linux_dmabuf_v1 client buffer",
         `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
-        const compExit = host.spawn(compositorBytes, ["wlcompositor"], {});
+        const compExit = host.spawn(compositorBytes, ["wlcompositor"], {}).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
 
-        const clientExit = host.spawn(clientBytes, ["wldmabuf-test", byteOrder], {});
+        const clientExit = host.spawn(clientBytes, ["wldmabuf-test", byteOrder], {}).then(({ exit }) => exit);
 
         // The client only prints DMABUF_CLIENT_OK after the compositor
         // imported its dmabuf and flipped it (frame callback fired).

@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, truncateSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, type NodeStartOptions } from "../src/node-kernel-host";
 import { imageActivationRecord } from "../../apps/browser-demos/test/support/image-activation-record";
 import {
   buildKifsGuestFixture, capacityProgram, kifsGuestPath, kifsGuestProgram, kifsGuestSuccess,
@@ -23,21 +23,20 @@ describe("KIFS v3 images", () => {
   afterAll(() => rmSync(directory, { recursive: true, force: true }));
 
   it.each([
-    ["from memory", () => ({ rootfsImage: Uint8Array.from(fixture.image) })],
-    ["in pages from a file", () => ({ rootfsImageFile: fixture.path })],
+    ["from memory", () => Uint8Array.from(fixture.image)],
+    ["in pages from a file", () => ({ file: fixture.path })],
   ])("boots %s, runs a program, and exports its disk", async (_name, image) => {
     const output: string[] = [];
     const record = (_pid: number, bytes: Uint8Array) => {
       output.push(new TextDecoder().decode(bytes));
     };
     const text = (bytes: Uint8Array | null) => new TextDecoder().decode(bytes ?? undefined);
-    const computer = () => new NodeKernelHost({
-      ...image(), rootfsLazyAssets: fixture.assets, onStdout: record, onStderr: record,
-    });
+    const computer = () => new NodeKernelHost({ onStdout: record, onStderr: record });
+    const start = () => ({ from: image(), kernel, lazyFiles: { closedAssets: fixture.assets } });
     const program = computer();
     try {
-      await program.init(kernel);
-      const { exit } = await program.spawnFromVfs(
+      await program.start(start());
+      const { exit } = await program.spawn(
         kifsGuestPath, [kifsGuestPath, "image"], { uid: 0, gid: 0 },
       );
       expect(await exit, output.join("")).toBe(0);
@@ -51,7 +50,7 @@ describe("KIFS v3 images", () => {
     const source = computer();
     let exported: Uint8Array;
     try {
-      await source.init(kernel);
+      await source.start(start());
       expect(text(await source.readFileFromVfs("/opt/deferred/member"))).toBe("deferred KIFS guest file\n");
       expect(text(await source.readFileFromVfs("/opt/deferred/file"))).toBe("deferred KIFS guest file\n");
       await source.writeFileToVfs("/opt/captured", new Uint8Array([7]));
@@ -60,9 +59,9 @@ describe("KIFS v3 images", () => {
       await source.destroy();
     }
 
-    const restored = new NodeKernelHost({ rootfsImage: exported, rootfsLazyAssets: fixture.assets });
+    const restored = new NodeKernelHost();
     try {
-      await restored.init(kernel);
+      await restored.start({ from: exported, kernel, lazyFiles: { closedAssets: fixture.assets } });
       expect(await restored.readFileFromVfs("/opt/captured")).toEqual(new Uint8Array([7]));
       expect(text(await restored.readFileFromVfs("/opt/deferred/member"))).toBe("deferred KIFS guest file\n");
     } finally {
@@ -73,13 +72,13 @@ describe("KIFS v3 images", () => {
   describe("as the disk of a new saved computer", () => {
     const text = (bytes: Uint8Array | null) => new TextDecoder().decode(bytes ?? undefined);
     const file = (path: string, suffix = "") => join(directory, `${path}${suffix}`);
-    const computer = (path: string, options = {}) => new NodeKernelHost({
-      rootfsImageFile: fixture.path, rootfsLazyAssets: fixture.assets,
-      experimentalResizablePersistencePath: file(path), ...options,
-    });
-    const use = async (host: NodeKernelHost, run: () => Promise<void>) => {
+    // A function, because the image is built before the first test.
+    const image = () => ({ from: { file: fixture.path }, kernel, lazyFiles: { closedAssets: fixture.assets } });
+    const computer = (path: string, mustExist = false): NodeStartOptions =>
+      ({ ...image(), savedComputer: { name: file(path), mustExist } });
+    const use = async (host: NodeKernelHost, start: NodeStartOptions, run: () => Promise<void>) => {
       try {
-        await host.init(kernel);
+        await host.start(start);
         await run();
       } finally { await host.destroy(); }
     };
@@ -87,9 +86,9 @@ describe("KIFS v3 images", () => {
     it("keeps its files, and its changes after a restart", async () => {
       const path = "saved";
       let saved: Uint8Array | undefined;
-      const first = computer(path);
-      await use(first, async () => {
-        const { exit } = await first.spawnFromVfs(
+      const first = new NodeKernelHost();
+      await use(first, computer(path), async () => {
+        const { exit } = await first.spawn(
           kifsGuestPath, [kifsGuestPath, "image"], { uid: 0, gid: 0 },
         );
         expect(await exit).toBe(0);
@@ -103,8 +102,8 @@ describe("KIFS v3 images", () => {
       expect(added).toBeLessThanOrEqual(4096);
       expect(existsSync(file(path, ".g1.volume"))).toBe(false);
 
-      const second = computer(path, { requireExistingRootfsPersistence: true });
-      await use(second, async () => {
+      const second = new NodeKernelHost();
+      await use(second, computer(path, true), async () => {
         expect(await second.readFileFromVfs("/opt/kept")).toEqual(new Uint8Array([7]));
         expect(await second.statVfsPath("/srv/data/private")).toMatchObject({ mode: 0o40750, uid: 1000, gid: 1001 });
         expect(await second.statVfsPath("/srv/data")).toMatchObject({ mode: 0o40755, uid: 0, gid: 0 });
@@ -112,8 +111,8 @@ describe("KIFS v3 images", () => {
         saved = await second.exportRootfsImage();
       });
       // The export is an image, not a copy of this computer's disk.
-      const third = new NodeKernelHost({ rootfsImage: saved, rootfsLazyAssets: fixture.assets });
-      await use(third, async () => {
+      const third = new NodeKernelHost();
+      await use(third, { ...image(), from: saved! }, async () => {
         expect(await third.readFileFromVfs("/opt/kept")).toEqual(new Uint8Array([7]));
         expect(text(await third.readFileFromVfs("/opt/deferred/member"))).toBe("deferred KIFS guest file\n");
       });
@@ -121,8 +120,8 @@ describe("KIFS v3 images", () => {
 
     it("starts again after an interrupted start", async () => {
       const path = "interrupted";
-      const first = computer(path);
-      await use(first, async () => {});
+      const first = new NodeKernelHost();
+      await use(first, computer(path), async () => {});
       // What is on disk when a start stops while it copies the image: controls
       // that name the image, and part of the copy.
       const started = imageActivationRecord(createHash("sha256").update(fixture.image).digest());
@@ -130,12 +129,12 @@ describe("KIFS v3 images", () => {
       truncateSync(file(path, ".g0.volume"), 4096 * 9);
       truncateSync(file(path, ".g0.volume-redo"));
       rmSync(file(path, ".g0.volume-seal"));
-      const expected = computer(path, { requireExistingRootfsPersistence: true });
-      try { await expect(expected.init(kernel)).rejects.toThrow("no valid journal generation"); }
+      const expected = new NodeKernelHost();
+      try { await expect(expected.start(computer(path, true))).rejects.toThrow("no valid journal generation"); }
       finally { await expected.destroy(); }
 
-      const second = computer(path);
-      await use(second, async () => {
+      const second = new NodeKernelHost();
+      await use(second, computer(path), async () => {
         expect(text(await second.readFileFromVfs("/opt/deferred/member"))).toBe("deferred KIFS guest file\n");
       });
     }, 60_000);
@@ -148,8 +147,8 @@ describe("KIFS v3 images", () => {
       damaged[at + 100]! ^= 1;
       const damagedImage = file("damaged.vfs");
       writeFileSync(damagedImage, damaged);
-      const host = computer("damaged", { rootfsImageFile: damagedImage });
-      await use(host, async () => {
+      const host = new NodeKernelHost();
+      await use(host, { ...computer("damaged"), from: { file: damagedImage } }, async () => {
         await expect(host.readFileFromVfs(kifsGuestPath)).rejects.toThrow("errno 5");
         expect(text(await host.readFileFromVfs("/opt/deferred/member"))).toBe("deferred KIFS guest file\n");
       });
@@ -157,8 +156,8 @@ describe("KIFS v3 images", () => {
 
     it("is not made when an existing computer was asked for", async () => {
       const path = "absent";
-      const host = computer(path, { requireExistingRootfsPersistence: true });
-      try { await expect(host.init(kernel)).rejects.toThrow("no valid journal generation"); }
+      const host = new NodeKernelHost();
+      try { await expect(host.start(computer(path, true))).rejects.toThrow("no valid journal generation"); }
       finally { await host.destroy(); }
       expect(existsSync(file(path, ".g0.volume"))).toBe(false);
     });
@@ -167,11 +166,11 @@ describe("KIFS v3 images", () => {
   it("refuses a volume that belongs to a saved computer", async () => {
     const saved = mkdtempSync(join(tmpdir(), "kandelo-kifs-v3-saved-"));
     const path = join(saved, "computer");
-    const owner = new NodeKernelHost({ rootfsImageFile: fixture.path, experimentalResizablePersistencePath: path });
-    try { await owner.init(kernel); } finally { await owner.destroy(); }
-    const host = new NodeKernelHost({ rootfsImageFile: `${path}.g0.volume` });
+    const owner = new NodeKernelHost();
+    try { await owner.start({ from: { file: fixture.path }, kernel, savedComputer: { name: path } }); } finally { await owner.destroy(); }
+    const host = new NodeKernelHost();
     try {
-      await expect(host.init(kernel)).rejects.toThrow("errno 5");
+      await expect(host.start({ from: { file: `${path}.g0.volume` }, kernel })).rejects.toThrow("errno 5");
     } finally {
       await host.destroy();
       rmSync(saved, { recursive: true, force: true });

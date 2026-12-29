@@ -26,13 +26,13 @@ test("LÖVE headless audio API plays in real time on Node", async () => {
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, extractZipEntry(archive, entry));
     }
-    await host.init();
+    await host.start({ from: "host" });
     const bytes = readFileSync(resolveBinary("programs/love/love.wasm"));
-    const code = await host.spawn(
+    const code = await (await host.spawn(
       bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
       ["love", join(root, "share/love/examples/audio-check")],
       { env: ["SDL_AUDIODRIVER=dsp"] },
-    );
+    )).exit;
     expect(code, `${stdout}\n${stderr}`).toBe(0);
     expect(stdout).toContain("love: audio API checks passed");
     expect(stderr).toContain("graphics and window modules disabled by conf.lua");
@@ -55,12 +55,12 @@ test("LÖVE reports an unavailable graphics context without trapping", async () 
     onHostDiagnostic: diagnostic => diagnostics.push(diagnostic.message),
   });
   try {
-    await host.init();
+    await host.start({ from: "host" });
     const bytes = readFileSync(resolveBinary("programs/love/love.wasm"));
-    const code = await host.spawn(
+    const code = await (await host.spawn(
       bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
       ["love", root],
-    );
+    )).exit;
     expect(code, stderr).toBe(1);
     // LÖVE links kandelo-gl (slice 7 Task 7), whose GPU serves only
     // memory-group programs (ruling H2): this ordinary launch fails at EGL

@@ -50,22 +50,25 @@ describe("supported program baseline: unchanged previously compiled programs", (
     }
     addInitialLaunchFixtures(image, readFileSync(new URL("echo.wasm", directory)));
     incompatibleFork = addIncompatibleForkFixture(image, readFileSync(new URL("environment-lifecycle.wasm", directory)));
-    host = new NodeKernelHost({ rootfsImage: await image.saveImage() });
-    await host.init(Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer);
+    host = new NodeKernelHost();
+    await host.start({
+      from: await image.saveImage(),
+      kernel: Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer,
+    });
   }, 60_000);
   afterAll(async () => { await host?.destroy(); });
 
   it("refuses unchanged retired ABI-55 bytes without deleting or restamping them", async () => {
     expect(artifactPolicyFailures(retired, { expectedAbi: 56 }))
       .toContain("ABI 55, expected 56");
-    await expect(host.spawnFromVfs("/bin/retired-abi55", ["retired-abi55"], {
+    await expect(host.spawn("/bin/retired-abi55", ["retired-abi55"], {
       ownedJob: { id: "retired-abi55", timeoutMs: 30_000 },
     })).rejects.toThrow(/built for another version of Kandelo .*\(errno 71\)/);
     expect(await host.readFileFromVfs("/bin/retired-abi55")).toEqual(Uint8Array.from(retired));
   });
 
   it("preserves incompatible user-built fork programs and explains the rebuild requirement", async () => {
-    await expect(host.spawnFromVfs("/launch/incompatible-fork", ["incompatible-fork"], {
+    await expect(host.spawn("/launch/incompatible-fork", ["incompatible-fork"], {
       uid: 1000, gid: 1000, ownedJob: { id: "incompatible-fork", timeoutMs: 30_000 },
     })).rejects.toThrow(/Rebuild user-built forking programs with the current Kandelo SDK/);
     expect(await host.readFileFromVfs("/launch/incompatible-fork")).toEqual(incompatibleFork);
@@ -73,12 +76,12 @@ describe("supported program baseline: unchanged previously compiled programs", (
 
   it("launches retained initial paths with requested credentials, cwd and shebang argv", async () => {
     const options = { uid: 1000, gid: 1000, cwd: "/launch", ownedJob: { id: "initial-path", timeoutMs: 30_000 } };
-    await expect(host.spawnFromVfs("./not-executable", ["refused"], options)).rejects.toThrow(/errno 13/);
-    await expect(host.spawnFromVfs("./missing", ["missing"], options)).rejects.toThrow(/errno 2/);
-    await expect(host.spawnFromVfs("./invalid", ["invalid"], options)).rejects.toThrow(/errno 8/);
-    await expect(host.spawnFromVfs("./echo-no-read", ["echo", "x".repeat(65_537)], options)).rejects.toThrow(/errno 7/);
+    await expect(host.spawn("./not-executable", ["refused"], options)).rejects.toThrow(/errno 13/);
+    await expect(host.spawn("./missing", ["missing"], options)).rejects.toThrow(/errno 2/);
+    await expect(host.spawn("./invalid", ["invalid"], options)).rejects.toThrow(/errno 8/);
+    await expect(host.spawn("./echo-no-read", ["echo", "x".repeat(65_537)], options)).rejects.toThrow(/errno 7/);
     for (const [path, marker] of [["./echo-no-read", "INITIAL_EXECUTE_ONLY"], ["./script", "INITIAL_SCRIPT ./script"]]) {
-      const process = await host.spawnFromVfs(path, ["original-argv", marker], options);
+      const process = await host.spawn(path, ["original-argv", marker], options);
       void process.exit.catch(() => {});
       let cursor = 0;
       let output = "";
@@ -104,7 +107,7 @@ describe("supported program baseline: unchanged previously compiled programs", (
   for (const fixture of manifest.fixtures) {
     it(`runs frozen ${fixture.name} bytes without rebuilding or restamping`, async () => {
       const id = `baseline-${fixture.name}`;
-      const process = await host.spawnFromVfs(`/bin/${fixture.name}`, [fixture.name, ...(fixture.name === "echo" ? ["BASELINE_ECHO"] : [])], {
+      const process = await host.spawn(`/bin/${fixture.name}`, [fixture.name, ...(fixture.name === "echo" ? ["BASELINE_ECHO"] : [])], {
         env: ["INITIAL=parent", "REMOVE=before-fork"],
         ownedJob: { id, timeoutMs: 30_000 },
       });

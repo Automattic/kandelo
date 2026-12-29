@@ -66,7 +66,7 @@ describe.skipIf(!hasBinaries)("teardown reclamation of Atomics.wait-blocked work
     // manifest predates the dirty worktree, producing an unrelated init
     // failure instead of exercising the teardown code under test. Prefer the
     // canonical worktree SourceOnly output over the former flat output path.
-    await host.init(loadWasm(worktreeKernelBinary));
+    await host.start({ from: "host", kernel: loadWasm(worktreeKernelBinary) });
 
     let pid = -1;
     let resolveBlocked!: () => void;
@@ -95,11 +95,12 @@ describe.skipIf(!hasBinaries)("teardown reclamation of Atomics.wait-blocked work
       // channel) and never exits on its own.
       void host
         .spawn(loadWasm(blockForeverBinary), ["block-forever"], {
-          onStarted: (p) => {
-            pid = p;
-            if (sleepingPids.has(p)) resolveBlocked();
-          },
-        })
+          stdin: "open",
+        }).then(({ pid: p, exit }) => {
+        pid = p;
+        if (sleepingPids.has(p)) resolveBlocked();
+        return exit;
+      })
         .catch(() => {});
 
       for (let i = 0; i < 200 && pid < 0; i++) await delay(20);

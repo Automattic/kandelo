@@ -209,19 +209,17 @@ async function init() {
         // The official runner owns an isolated browser context for this boot.
         // Its disk is the kind that a saved computer has.
         const name = `sqlite-tests-${crypto.randomUUID()}`;
-        await kernel.initFromOpfsImage({
-          kernelWasm: kernelBytes!,
-          vfsImageFile: stagedImage.file,
-          integrity: stagedImage.integrity,
-          persistentComputerName: name,
-          experimentalResizablePersistenceName: name,
+        await kernel.start({
+          from: { file: stagedImage.file, integrity: stagedImage.integrity },
+          kernel: kernelBytes!,
+          savedComputer: { name },
         });
         if (kernel.getRootfsFormatVersion() !== 3) {
           throw new Error("SQLite requires a file-backed KIFS v3 test volume");
         }
         console.info("[sqlite-storage] KIFS v3 on OPFS");
       } else {
-        await kernel.initFromImage({ kernelWasm: kernelBytes!, vfsImage });
+        await kernel.start({ from: vfsImage, kernel: kernelBytes! });
       }
       const textDecoder = new TextDecoder();
       const exitCode = await Promise.race([
@@ -237,11 +235,11 @@ async function init() {
           ],
           pty: true,
           stdin: new Uint8Array(0),
-          onStarted: (pid) => {
-            kernel.onPtyOutput(pid, (data) => {
-              appendStdout(textDecoder.decode(data));
-            });
-          },
+        }).then(({ pid, exit }) => {
+          kernel.onPtyOutput(pid, (data) => {
+            appendStdout(textDecoder.decode(data));
+          });
+          return exit;
         }),
         new Promise<number>((_, reject) =>
           setTimeout(() => reject(new Error("TIMEOUT")), timeoutMs),

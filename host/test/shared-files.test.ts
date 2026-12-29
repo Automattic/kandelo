@@ -28,12 +28,11 @@ describe("a shared mapping of a file", () => {
     mkdirSync(join(shared, "mapped"));
     let output = "";
     const collect = (_pid: number, text: Uint8Array) => { output += new TextDecoder().decode(text); };
-    const host = new NodeKernelHost({
-      rootfsImage, extraMounts: [{ mountPoint: "/shared", hostPath: shared }], onStdout: collect, onStderr: collect,
+    const host = new NodeKernelHost({ extraMounts: [{ mountPoint: "/shared", hostPath: shared }], onStdout: collect, onStderr: collect,
     });
     try {
-      await host.init();
-      const status = await host.spawn(new Uint8Array(bytes).buffer, ["shared-files", directory, "/program"]);
+      await host.start({ from: rootfsImage });
+      const status = await (await host.spawn(new Uint8Array(bytes).buffer, ["shared-files", directory, "/program"])).exit;
       expect({ status, output }).toEqual({ status: 0, output: "SHARED_FILES_PASS\n" });
       if (directory === "/tmp") return;
       const found = ["kept", "exited", "execed"].map((name) => readFileSync(join(shared, "mapped", name), "utf8"));

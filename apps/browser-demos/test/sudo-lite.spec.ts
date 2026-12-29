@@ -206,10 +206,7 @@ test("browser login and sudo-lite enforce real guest authentication", async ({
           },
         });
         try {
-          await kernel.initFromImage({
-            kernelWasm,
-            vfsImage: image,
-          });
+          await kernel.start({ from: image, kernel: kernelWasm });
           const exitCode = await Promise.race([
             kernel.spawn(
               launcher.slice().buffer,
@@ -219,42 +216,42 @@ test("browser login and sudo-lite enforce real guest authentication", async ({
                 gid: 0,
                 pty: true,
                 env: ["TERM=xterm-kandelo", "KANDELO_UNTRUSTED=remove-me"],
-                onStarted(pid: number) {
-                  let sentPassword = false;
-                  let sentExit = false;
-                  kernel.onPtyOutput(pid, (data: Uint8Array) => {
-                    terminal += terminalDecoder.decode(data, { stream: true });
-                    if (
-                      !sentPassword &&
-                      terminal.includes("[sudo-lite] password for maker: ")
-                    ) {
-                      sentPassword = true;
-                      // sudo changes the terminal with TCSAFLUSH after writing
-                      // its prompt. Model a human response after that flush,
-                      // rather than racing pending input into the flush.
-                      setTimeout(() => {
-                        kernel.ptyWrite(
-                          pid,
-                          enc.encode(`${passwordAttempt}\n`),
-                        );
-                      }, 100);
-                    }
-                    if (
-                      !sentExit &&
-                      (terminal.includes("uid=0 euid=0 gid=0 egid=0") ||
-                        terminal.includes("sudo-lite: authentication failed"))
-                    ) {
-                      sentExit = true;
-                      kernel.ptyWrite(pid, enc.encode("exit\n"));
-                    }
-                  });
-                  kernel.ptyWrite(
-                    pid,
-                    enc.encode("/usr/bin/sudo-lite /bin/initial-credentials\n"),
-                  );
-                },
               },
-            ),
+            ).then(({ pid, exit }) => {
+              let sentPassword = false;
+              let sentExit = false;
+              kernel.onPtyOutput(pid, (data: Uint8Array) => {
+                terminal += terminalDecoder.decode(data, { stream: true });
+                if (
+                  !sentPassword &&
+                  terminal.includes("[sudo-lite] password for maker: ")
+                ) {
+                  sentPassword = true;
+                  // sudo changes the terminal with TCSAFLUSH after writing
+                  // its prompt. Model a human response after that flush,
+                  // rather than racing pending input into the flush.
+                  setTimeout(() => {
+                    kernel.ptyWrite(
+                      pid,
+                      enc.encode(`${passwordAttempt}\n`),
+                    );
+                  }, 100);
+                }
+                if (
+                  !sentExit &&
+                  (terminal.includes("uid=0 euid=0 gid=0 egid=0") ||
+                    terminal.includes("sudo-lite: authentication failed"))
+                ) {
+                  sentExit = true;
+                  kernel.ptyWrite(pid, enc.encode("exit\n"));
+                }
+              });
+              kernel.ptyWrite(
+                pid,
+                enc.encode("/usr/bin/sudo-lite /bin/initial-credentials\n"),
+              );
+              return exit;
+            }),
             new Promise<number>((resolve) => {
               setTimeout(() => resolve(-999), 15_000);
             }),

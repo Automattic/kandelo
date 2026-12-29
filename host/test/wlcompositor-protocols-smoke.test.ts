@@ -69,13 +69,13 @@ describe.skip("wlcompositor — xdg-output + viewporter + fractional-scale", () 
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
-        const compExit = host.spawn(compositorBytes, ["wlcompositor"], {});
+        const compExit = host.spawn(compositorBytes, ["wlcompositor"], {}).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
 
-        host.spawn(clientBytes, ["wlclient-test"], { env: ["WLC_PROTOS=1"] });
+        host.spawn(clientBytes, ["wlclient-test"], { env: ["WLC_PROTOS=1"] }).then(({ exit }) => exit);
 
         // xdg_output: the single virtual output is fullscreen at (0,0) with
         // the mode as its logical size; wl_output v4 carries the same name

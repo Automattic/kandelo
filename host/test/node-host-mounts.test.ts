@@ -44,7 +44,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, "../..");
 const probeWasm = join(repoRoot, "examples/mount_probe_test.wasm");
 // The default rootfs as the resolver finds it: these tests also boot
-// `rootfsImage: "default"`, and both must mean the same image.
+// `from: "default"`, and both must mean the same image.
 const rootfsImage = tryResolveRootfsArtifact()?.selectedPath;
 const servicesSource = join(repoRoot, "images/rootfs/etc/services");
 const caCertSource = join(repoRoot, "images/rootfs/etc/ssl/cert.pem");
@@ -55,12 +55,10 @@ const haveRootfs = rootfsImage !== undefined;
 
 describe("node session seed configuration", () => {
   it("rejects a mount flag of a rootfs without one before starting a worker", async () => {
-    const host = new NodeKernelHost({
-      rootfsNosuid: true,
-    });
+    const host = new NodeKernelHost();
     try {
-      await expect(host.init(new ArrayBuffer(0))).rejects.toThrow(
-        "rootfsNosuid requires rootfsImage",
+      await expect(host.start({ from: "host", kernel: new ArrayBuffer(0), nosuid: true })).rejects.toThrow(
+        "nosuid needs an image",
       );
     } finally {
       await host.destroy();
@@ -75,8 +73,8 @@ describe("node session seed configuration", () => {
       }],
     });
     try {
-      await expect(host.init(new ArrayBuffer(0))).rejects.toThrow(
-        "sessionSeedTrees requires rootfsImage",
+      await expect(host.start({ from: "host", kernel: new ArrayBuffer(0) })).rejects.toThrow(
+        "sessionSeedTrees needs an image",
       );
     } finally {
       await host.destroy();
@@ -152,7 +150,6 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
     mkdirSync(join(fixtureRoot, "suite", "nested"), { recursive: true });
     writeFileSync(join(fixtureRoot, "suite", "fixture"), "seed");
     const host = new NodeKernelHost({
-      rootfsImage: "default" as const,
       sessionSeedTrees: [{
         sourcePath: fixtureRoot,
         destinationPath: "/var/lib/kandelo-tests/runner",
@@ -160,7 +157,7 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
     });
 
     try {
-      await host.init();
+      await host.start({ from: "default" as const });
       const entries = await host.readDirFromVfs("/var/lib/kandelo-tests/runner/suite");
       expect(entries?.map((entry) => entry.name).sort()).toEqual([
         "fixture",
@@ -201,7 +198,6 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
     function makeSeededHost(): { host: NodeKernelHost; readOut: () => string } {
       let out = "";
       const host = new NodeKernelHost({
-        rootfsImage: "default",
         sessionSeedTrees: [{
           sourcePath: fixtureRoot,
           destinationPath: "/var/lib/kandelo-tests/runner",
@@ -218,7 +214,7 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
     ): Promise<string> {
       const before = readOut().length;
       expect(
-        await host.spawn(programBytes, ["mount_probe_test", "rootfs", seedPath]),
+        await (await host.spawn(programBytes, ["mount_probe_test", "rootfs", seedPath])).exit,
       ).toBe(0);
       return readOut().slice(before);
     }
@@ -228,7 +224,7 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
     const seedHex = "73656564";
 
     try {
-      await Promise.all([first.host.init(), second.host.init()]);
+      await Promise.all([first, second].map(({ host }) => host.start({ from: "default" })));
       writeFileSync(sourceFile, "external");
 
       for (const boot of [first, second]) {
@@ -239,11 +235,11 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
 
       // Mutating the private copy in the first boot must not reach the second.
       expect(
-        await first.host.spawn(programBytes, [
+        await (await first.host.spawn(programBytes, [
           "mount_probe_test",
           "scratch",
           seedPath,
-        ]),
+        ])).exit,
       ).toBe(0);
 
       const firstAfter = await guestRead(first.host, first.readOut);
@@ -269,11 +265,10 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
   ])("refuses to start with %s for a host mount", async (_name, mountPoints) => {
     const hostPath = mkdtempSync(join(tmpdir(), "kandelo-refused-mount-"));
     const host = new NodeKernelHost({
-      rootfsImage: "default",
       extraMounts: mountPoints.map((mountPoint) => ({ mountPoint, hostPath })),
     });
     try {
-      await expect(host.init()).rejects.toThrow("The kernel refused a host mount");
+      await expect(host.start({ from: "default" })).rejects.toThrow("The kernel refused a host mount");
     } finally {
       await host.destroy();
       rmSync(hostPath, { recursive: true, force: true });
@@ -310,21 +305,20 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
       const program = readFileSync(probeWasm);
       let stdout = "";
       const host = new NodeKernelHost({
-        rootfsImage: image,
         onStdout: (_pid, data) => {
           stdout += new TextDecoder().decode(data);
         },
       });
 
       try {
-        await host.init();
-        const exitCode = await host.spawn(
+        await host.start({ from: image });
+        const exitCode = await (await host.spawn(
           program.buffer.slice(
             program.byteOffset,
             program.byteOffset + program.byteLength,
           ),
           ["mount_probe_test", "rootfs", path],
-        );
+        )).exit;
         expect(exitCode).toBe(1);
         expect(stdout).toContain("ROOTFS stat-errno=2");
       } finally {
@@ -367,27 +361,27 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
       program.byteOffset,
       program.byteOffset + program.byteLength,
     );
-    const host = new NodeKernelHost({ rootfsImage: "default" });
+    const host = new NodeKernelHost();
 
     try {
-      await host.init();
+      await host.start({ from: "default" });
       // The kernel creates its persistent init process when the first guest is
       // registered, not when the worker itself is initialized. Warm that path
       // before taking the baseline so the assertion below measures only the
       // failed child registration.
       expect(
-        await host.spawn(programBytes, [
+        await (await host.spawn(programBytes, [
           "mount_probe_test",
           "rootfs",
           "/etc/services",
-        ]),
+        ])).exit,
       ).toBe(0);
       const before = await host.enumProcs();
 
       await expect(
         host.spawn(programBytes, ["mount_probe_test", "rootfs", "/etc/services"], {
           cwd: "/no/such/cwd",
-        }),
+        }).then(({ exit }) => exit),
       ).rejects.toThrow(/it cannot start in the directory \/no\/such\/cwd \(errno 2\)/);
       expect(await host.enumProcs()).toEqual(before);
 
@@ -396,7 +390,7 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
           cwd: "/root",
           uid: 1000,
           gid: 1000,
-        }),
+        }).then(({ exit }) => exit),
       ).rejects.toThrow(/it cannot start in the directory \/root \(errno 13\)/);
       expect(await host.enumProcs()).toEqual(before);
     } finally {

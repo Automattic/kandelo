@@ -13,10 +13,10 @@ async function image() {
 function fixture() {return new Uint8Array(readFileSync(new URL('./fixtures/tcp-state-observation.wasm',import.meta.url))).buffer;}
 async function pair() {
  const output={server:'',client:'',stderr:''};const decoder=new TextDecoder();
- const server=new NodeKernelHost({rootfsImage:await image(),maxPages:4096,remoteNetwork:{role:'host'},onStdout:(_,b)=>{output.server+=decoder.decode(b);},onStderr:(_,b)=>{output.stderr+=decoder.decode(b);}});
+ const server=new NodeKernelHost({maxPages:4096,remoteNetwork:{role:'host'},onStdout:(_,b)=>{output.server+=decoder.decode(b);},onStderr:(_,b)=>{output.stderr+=decoder.decode(b);}});
  const {port1,port2}=new MessageChannel();
- const client=new NodeKernelHost({rootfsImage:await image(),maxPages:4096,remoteNetwork:{role:'joiner',peer:{port:port2,maxPayload:32,maxControlBytes:65536}},onStdout:(_,b)=>{output.client+=decoder.decode(b);},onStderr:(_,b)=>{output.stderr+=decoder.decode(b);}});
- try {await server.init();await Promise.all([server.attachRemotePeer({port:port1,maxPayload:32,maxControlBytes:65536}),client.init()]);}
+ const client=new NodeKernelHost({maxPages:4096,remoteNetwork:{role:'joiner',peer:{port:port2,maxPayload:32,maxControlBytes:65536}},onStdout:(_,b)=>{output.client+=decoder.decode(b);},onStderr:(_,b)=>{output.stderr+=decoder.decode(b);}});
+ try {await server.start({ from: await image() });await Promise.all([server.attachRemotePeer({port:port1,maxPayload:32,maxControlBytes:65536}),client.start({ from: await image() })]);}
  catch(error){await Promise.all([server.destroy(),client.destroy()]);throw error;}
  return {server,client,output,close:()=>Promise.all([server.destroy(),client.destroy()])};
 }
@@ -24,9 +24,9 @@ describe('ordinary guest TCP through dedicated Node kernel workers',()=>{
  it('preserves asynchronous connect, explicit bind, 256 KiB stream bytes, and half-close replies',async()=>{
   const p=await pair();
   try {
-   const server=p.server.spawn(fixture(),['tcp-state-observation','server']);
+   const server=p.server.spawn(fixture(),['tcp-state-observation','server']).then(({ exit }) => exit);
    await vi.waitFor(async()=>expect((await p.client.remoteNetworkSnapshot()).tcpListeners.some(l=>l.port===18087)).toBe(true));
-   const client=p.client.spawn(fixture(),['tcp-state-observation','client']);
+   const client=p.client.spawn(fixture(),['tcp-state-observation','client']).then(({ exit }) => exit);
    expect(await Promise.all([server,client])).toEqual([0,0]);
    expect(p.output.stderr).toBe(''); expect(p.output.server).toContain('accepted 10.89.0.2:18187');
    expect(p.output.server).toContain('server drained 256 KiB before FIN and replied');
@@ -36,16 +36,16 @@ describe('ordinary guest TCP through dedicated Node kernel workers',()=>{
  it('reports a remote refusal as ECONNREFUSED to nonblocking and blocking connects',async()=>{
   const p=await pair();
   try {
-   expect(await p.client.spawn(fixture(),['tcp-state-observation','refused-client'])).toBe(0);
+   expect(await (await p.client.spawn(fixture(),['tcp-state-observation','refused-client'])).exit).toBe(0);
    expect(p.output.client).toContain('refused remote connect reports ECONNREFUSED');expect(p.output.stderr).toBe('');
   }finally{await p.close();}
  },60000);
  it('reports a peer-worker disconnect as ECONNRESET to the accepted guest socket',async()=>{
   const p=await pair();
   try {
-   const server=p.server.spawn(fixture(),['tcp-state-observation','reset-server']);
+   const server=p.server.spawn(fixture(),['tcp-state-observation','reset-server']).then(({ exit }) => exit);
    await vi.waitFor(async()=>expect((await p.client.remoteNetworkSnapshot()).tcpListeners.some(l=>l.port===18087)).toBe(true));
-   const client=p.client.spawn(fixture(),['tcp-state-observation','reset-client']); void client.catch(()=>{});
+   const client=p.client.spawn(fixture(),['tcp-state-observation','reset-client']).then(({ exit }) => exit); void client.catch(()=>{});
    await vi.waitFor(()=>expect(p.output.client).toContain('reset client connected'));
    await vi.waitFor(()=>expect(p.output.server).toContain('reset payload delivered'));
    // A graceful destroy() first tears down the guest processes, so the kernel

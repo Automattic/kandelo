@@ -55,15 +55,15 @@ test("Harper shares one lazy archive for CLI linting and LSP diagnostics and cor
     kernel.subscribeLazyDownloads((event: any) => downloads.push(event));
     const env = ["HOME=/home/maker", "PATH=/usr/bin:/bin", "LANG=C.UTF-8"];
     try {
-      await kernel.initFromImage({
-        kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
-        vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
-        lazyAssetDirectory,
+      await kernel.start({
+        from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
+        kernel: await (await fetch(kernelUrl)).arrayBuffer(),
+        lazyFiles: { assetDirectory: lazyAssetDirectory },
       });
       const downloadsAtBoot = downloads.length;
       const run = async (text: string, file?: string) => {
         stdout = ""; stderr = "";
-        const { exit } = await kernel.spawnFromVfs("/usr/bin/harper-cli", ["harper-cli", "lint", "--format", "json", ...(file ? [file] : [])], {
+        const { exit } = await kernel.spawn("/usr/bin/harper-cli", ["harper-cli", "lint", "--format", "json", ...(file ? [file] : [])], {
           env, uid: 1000, gid: 1000, stdin: new TextEncoder().encode(text),
         });
         return { code: await exit, stdout, stderr };
@@ -74,7 +74,7 @@ test("Harper shares one lazy archive for CLI linting and LSP diagnostics and cor
       const downloadsAfterCli = downloads.filter(event => event.status === "complete").map(event => event.url);
       let pid = -1;
       peer = new HarperLspProbe((bytes: Uint8Array, eof: boolean) => eof ? kernel.setStdinData(pid, bytes) : kernel.appendStdinData(pid, bytes));
-      const started = await kernel.spawnFromVfs("/usr/bin/harper-ls", ["harper-ls", "--stdio"], {
+      const started = await kernel.spawn("/usr/bin/harper-ls", ["harper-ls", "--stdio"], {
         env, uid: 1000, gid: 1000, stdin: "open",
       });
       pid = started.pid;

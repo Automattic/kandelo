@@ -7,7 +7,7 @@ import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { tryResolveRootfsArtifact } from "./support/rootfs-artifact";
 
 // The default rootfs as the resolver finds it -- the same image the host
-// boots for `rootfsImage: "default"`, not a path of this file's own.
+// boots for `from: "default"`, not a path of this file's own.
 const rootfsImage = (() => {
   const artifact = tryResolveRootfsArtifact();
   if (!artifact) throw new Error("default rootfs is missing; build it with ./run.sh setup");

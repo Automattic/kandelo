@@ -46,11 +46,11 @@ for (const directSyscalls of [true, false]) {
         onStderr: (data: Uint8Array) => { output.stderr += new TextDecoder().decode(data); },
       });
       try {
-        await kernel.initFromImage({
-          kernelWasm: await (await fetch("/__idle_kernel")).arrayBuffer(),
-          vfsImage: new Uint8Array(await (await fetch("/__idle_image")).arrayBuffer()),
+        await kernel.start({
+          from: new Uint8Array(await (await fetch("/__idle_image")).arrayBuffer()),
+          kernel: await (await fetch("/__idle_kernel")).arrayBuffer(),
         });
-        const child = await kernel.spawnFromVfs("/bin/probe", ["probe"], { uid: 1000, gid: 1000 });
+        const child = await kernel.spawn("/bin/probe", ["probe"], { uid: 1000, gid: 1000 });
         const status = await child.exit;
         return { ...output, status };
       } finally {

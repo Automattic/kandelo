@@ -53,8 +53,8 @@ test("a fork waits for the memory of the child before it, and no longer", async 
         onStderr: (data: Uint8Array) => { output.stderr += decoder.decode(data); },
       });
       try {
-        await kernel.initFromImage({ vfsImage: new Uint8Array(image) });
-        return { exitCode: await kernel.spawn(new Uint8Array(program).buffer, ["fork-churn"]), ...output };
+        await kernel.start({ from: new Uint8Array(image) });
+        return { exitCode: await (await kernel.spawn(new Uint8Array(program).buffer, ["fork-churn"])).exit, ...output };
       } finally {
         await kernel.destroy();
       }
@@ -144,16 +144,14 @@ test(`browser retires exact-fenced process memory across repeated fork and exec 
           0,
           new Uint8Array(execChildBytes),
         );
-        await kernel.initFromImage({
-          vfsImage: await imageOwner.saveImage(),
-        });
+        await kernel.start({ from: await imageOwner.saveImage() });
 
         const exitCodes: number[] = [];
         for (let iteration = 0; iteration < churnIterations; iteration += 1) {
-          exitCodes.push(await kernel.spawn(
+          exitCodes.push(await (await kernel.spawn(
             new Uint8Array(forkExecBytes).buffer,
             ["fork-exec"],
-          ));
+          )).exit);
         }
         return { exitCodes, stdout, stderr, diagnostics };
       } finally {

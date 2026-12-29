@@ -1,31 +1,10 @@
 export type { MemoryGroupUsage, MemoryGroupAdmissionUsage, MemoryGroupBackingUsage } from './memory-group-usage';
-export { WasmPosixKernel } from "./kernel";
-export type { KernelCallbacks } from "./kernel";
-export { CentralizedKernelWorker } from "./kernel-worker";
-export type {
-  CentralizedKernelCallbacks,
-  ThreadLaunch,
-} from "./kernel-worker";
 export { SYSCALL_NAMES } from "./kernel-worker";
 export type { DirectSyscallCount, ProcessSnapshot, SyscallTraceEvent } from "./process-answers";
-export { NodePlatformIO } from "./vfs/host-directories";
-export { NodeWorkerAdapter } from "./worker-adapter";
 export type {
-  HostFileOffset,
-  KernelConfig,
-  NetworkIO,
-  PathconfValue,
-  PlatformIO,
-  StatResult,
-  StatfsResult,
-} from "./types";
-export { TcpNetworkBackend } from "./networking";
-export type {
-  BrowserCorsProxyConfig,
   HttpRequest,
   HttpResponse,
 } from "./networking";
-export type { WorkerAdapter, WorkerHandle } from "./worker-adapter";
 export * from "./vfs/index";
 export {
   BinaryNotFoundError,
@@ -35,13 +14,11 @@ export {
   findRepoRoot,
   binariesDir,
 } from "./binary-resolver";
-export { loadSharedLibrarySync, DynamicLinker } from "./dylink";
-export type { LoadedSharedLibrary, LoadSharedLibraryOptions } from "./dylink";
-export { WASM_PAGE_SIZE, CH_TOTAL_SIZE, PAGES_PER_THREAD } from "./constants";
-export type { ProcessMemoryLimits } from "./process-layout";
+export { WASM_PAGE_SIZE } from "./constants";
 export type { ForkAddressSpaceCopy } from "./process-memory";
 export { NodeKernelHost } from "./node-kernel-host";
-export type { NodeKernelHostOptions, SpawnOptions } from "./node-kernel-host";
+export type { NodeImageSource, NodeKernelHostOptions, NodeStartOptions, SpawnOptions } from "./node-kernel-host";
+export type { ImageSource, LazyFiles, SavedComputer, StartOptions } from "./start-options";
 export type { SdkToolDecision, SdkToolDelegationOptions } from "./sdk-tool-delegation";
 export type {
   ClipboardOfferFailure,

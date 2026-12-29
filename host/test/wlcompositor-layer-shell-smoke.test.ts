@@ -150,15 +150,15 @@ describe.skip("wlcompositor — wlr-layer-shell shell components", () => {
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle"],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
 
-        host.spawn(kbarBytes, ["kbar"], {});
+        host.spawn(kbarBytes, ["kbar"], {}).then(({ exit }) => exit);
         await waitFor(out, /KBAR_READY /, 20_000, dump);
         // kbar prints KBAR_READY once it commits its first buffer; the
         // compositor prints LAYER once it processes that commit, which is
@@ -180,8 +180,8 @@ describe.skip("wlcompositor — wlr-layer-shell shell components", () => {
           .toMatch(new RegExp(`KBAR_READY w=${CANVAS_W} h=${BAR_H}`));
 
         // 2) Windows tile into the output MINUS the bar's exclusive zone.
-        host.spawn(clientBytes, ["wlclient-test"], {});
-        host.spawn(clientBytes, ["wlclient-test"], {});
+        host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
+        host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
         await waitFor(out, /TILE n=2 i=1 /, 20_000, dump);
 
         const tiles = parseTiles(out.value, 2);
@@ -231,21 +231,21 @@ describe.skip("wlcompositor — wlr-layer-shell shell components", () => {
       };
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle"],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
 
         // A window owns the keyboard first — the launcher has to take it away.
-        host.spawn(clientBytes, ["wlclient-test"], {});
+        host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
         await waitFor(out, /KBD_FOCUS app_id=/, 20_000, dump);
 
         host.spawn(klauncherBytes, ["klauncher"], {
           env: [`KLAUNCHER_APPS_DIR=${appsDir}`],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, /KLAUNCHER_READY n=2/, 20_000, dump);
         await waitFor(out, /LAYER ns=launcher /, 20_000, dump);
 
@@ -273,7 +273,7 @@ describe.skip("wlcompositor — wlr-layer-shell shell components", () => {
         // The desktop survives the launcher going away: its layer surface is
         // torn down while the window below still holds a session, and the
         // compositor keeps serving.
-        host.spawn(kwlctlBytes, ["kwlctl", "clients"], {});
+        host.spawn(kwlctlBytes, ["kwlctl", "clients"], {}).then(({ exit }) => exit);
         await waitFor(out, /\[\{"address"/, 10_000, dump);
       } finally {
         await host.destroy().catch(() => {});
@@ -311,21 +311,21 @@ describe.skip("wlcompositor — wlr-layer-shell shell components", () => {
       };
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle"],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
 
         // A window holds the keyboard until the launcher takes it away.
-        host.spawn(clientBytes, ["wlclient-test"], {});
+        host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
         await waitFor(out, /KBD_FOCUS app_id=/, 20_000, dump);
 
         host.spawn(klauncherBytes, ["klauncher"], {
           env: [`KLAUNCHER_APPS_DIR=${appsDir}`],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, /KLAUNCHER_READY n=2/, 20_000, dump);
         await waitFor(out, /LAYER ns=launcher /, 20_000, dump);
 
@@ -368,17 +368,17 @@ describe.skip("wlcompositor — wlr-layer-shell shell components", () => {
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle"],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
-        host.spawn(kbarBytes, ["kbar"], {});
+        host.spawn(kbarBytes, ["kbar"], {}).then(({ exit }) => exit);
         await waitFor(out, /LAYER ns=bar /, 20_000, dump);
 
-        host.spawn(clientBytes, ["wlclient-test"], {});
+        host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
         await waitFor(out, /TILE n=1 i=0 /, 20_000, dump);
 
         // Click-to-focus raises whatever surface_at() returns, and that
@@ -394,7 +394,7 @@ describe.skip("wlcompositor — wlr-layer-shell shell components", () => {
 
         // The next window re-tiles, which is when a bar that had slipped into
         // the window stack would claim a tile of its own.
-        host.spawn(clientBytes, ["wlclient-test"], {});
+        host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
         await waitFor(out, /TILE n=2 i=1 /, 20_000, dump);
 
         expect(out.value, `the bar took a tile.\n${dump()}`)

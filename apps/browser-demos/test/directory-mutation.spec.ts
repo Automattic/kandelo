@@ -37,12 +37,12 @@ test("directory mutation preserves readdir and seekdir cookies on OPFS rootfs an
       const host = new BrowserKernel();
       const name = `directory-mutation-${crypto.randomUUID()}`;
       try {
-        await host.initFromImage({
-          kernelWasm: await (await fetch(options.origin + "/kernel.wasm")).arrayBuffer(),
-          vfsImage: new Uint8Array(await (await fetch(options.origin + "/image.vfs")).arrayBuffer()),
-          experimentalResizablePersistenceName: name, persistentComputerName: name,
+        await host.start({
+          from: new Uint8Array(await (await fetch(options.origin + "/image.vfs")).arrayBuffer()),
+          kernel: await (await fetch(options.origin + "/kernel.wasm")).arrayBuffer(),
+          savedComputer: { name },
         });
-        const command = await host.spawnFromVfs("/usr/bin/directory-mutation", ["directory-mutation"], {
+        const command = await host.spawn("/usr/bin/directory-mutation", ["directory-mutation"], {
           uid: 1000, gid: 1000, ownedJob: { id: "directory-mutation", timeoutMs: 300_000 },
         });
         void command.exit.catch(() => {});

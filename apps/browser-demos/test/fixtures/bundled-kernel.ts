@@ -24,8 +24,8 @@ window.runBundledKernel = async ({ kernelWasm, vfsImage, directSyscalls, argv })
     onStderr: (data: Uint8Array) => { output.stderr += new TextDecoder().decode(data); },
   });
   try {
-    await kernel.initFromImage({ kernelWasm, vfsImage });
-    const child = await kernel.spawnFromVfs(`/bin/${argv[0]}`, argv, { uid: 1000, gid: 1000 });
+    await kernel.start({ from: vfsImage, kernel: kernelWasm });
+    const child = await kernel.spawn(`/bin/${argv[0]}`, argv, { uid: 1000, gid: 1000 });
     return { status: await child.exit, ...output };
   } finally {
     await kernel.destroy();

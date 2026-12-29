@@ -26,8 +26,8 @@ window.runProgramBenchmark = (round, index, variant, workload) =>
   measureProgram(round, variant, workload, (onStdout, onStderr) => {
     const host = new BrowserKernel({ onStdout, onStderr });
     return {
-      ready: host.initFromImage({ kernelWasm: kernel.slice(0), vfsImage: new Uint8Array(images[index]) }),
-      run: async () => (await host.spawnFromVfs(workload.argv[0], workload.argv, {
+      ready: host.start({ from: new Uint8Array(images[index]), kernel: kernel.slice(0) }),
+      run: async () => (await host.spawn(workload.argv[0], workload.argv, {
         cwd: workload.cwd, env: ["PATH=/usr/bin:/bin", "HOME=/tmp", "LC_ALL=C"],
       })).exit,
       destroy: () => host.destroy(),

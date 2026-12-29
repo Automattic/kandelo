@@ -15,9 +15,8 @@ Boot a machine from an image:
 
 ```ts
 const kernel = new BrowserKernel();
-const { pid, exit } = await kernel.boot({
-  vfsImage,
-  argv: ["bash", "-l", "-i"],
+await kernel.start({ from: image });
+const { pid, exit } = await kernel.spawn("/bin/bash", ["bash", "-l", "-i"], {
   cwd: "/home/maker",
   uid: 1000,
   gid: 1000,
@@ -25,7 +24,7 @@ const { pid, exit } = await kernel.boot({
 });
 ```
 
-The kernel always owns the filesystem, and the main thread never does. It passes the VFS image bytes to the kernel worker, and the worker restores the filesystem internally before starting the first process.
+The kernel always owns the filesystem, and the main thread never does. `start` passes the image to the kernel worker, and resolves when programs can run. `spawn` resolves when its program has started: with its process ID, and with a promise of its exit status.
 
 ## Current Source-Checkout Import
 
@@ -50,7 +49,7 @@ const decoder = new TextDecoder();
 const log = document.querySelector("#log")!;
 const input = document.querySelector("input") as HTMLInputElement;
 
-const vfsImage = new Uint8Array(
+const image = new Uint8Array(
   await fetch("/images/shell.kandelo-disk").then((r) => r.arrayBuffer()),
 );
 
@@ -63,9 +62,8 @@ const kernel = new BrowserKernel({
   },
 });
 
-const { pid, exit } = await kernel.boot({
-  vfsImage,
-  argv: ["bash", "-l", "-i"],
+await kernel.start({ from: image });
+const { pid, exit } = await kernel.spawn("/bin/bash", ["bash", "-l", "-i"], {
   cwd: "/home/maker",
   env: [
     "HOME=/home/maker",
@@ -115,15 +113,24 @@ A browser app normally needs:
 - worker entry scripts emitted by the host runtime bundle
 - optional UI libraries such as xterm.js for terminals
 
-If the VFS image contains lazy files or lazy archives with relative URLs, pass the correct `lazyUrlBase` when booting:
+If the VFS image contains lazy files or lazy archives with relative URLs, say where they are:
 
 ```ts
-await kernel.boot({
-  vfsImage,
-  lazyUrlBase: new URL("/assets/", location.href).href,
-  argv: ["bash", "-l", "-i"],
+await kernel.start({
+  from: image,
+  lazyFiles: { urlBase: new URL("/assets/", location.href).href },
 });
 ```
+
+## Saved Computers
+
+A computer starts anew each time, unless it has a disk of its own:
+
+```ts
+await kernel.start({ from: image, savedComputer: { name: "my-computer" } });
+```
+
+The first start makes the disk from the image, in the browser's storage. Later starts go on where the computer stopped. Only one page can use it at a time.
 
 ## Service Worker HTTP Bridge
 
@@ -148,5 +155,5 @@ apps/browser-demos/public/service-worker.js
 
 Every machine boots from a VFS image that the kernel owns; there is no
 main-thread filesystem. Labs that load arbitrary binaries at runtime (test
-runners, REPLs) boot an image and then call `kernel.spawn(programBytes, argv)`
+runners, REPLs) start from an image and then call `kernel.spawn(programBytes, argv)`
 for each program, or write files between spawns with `writeFileToVfs()`.

@@ -168,12 +168,12 @@ describe.skip("qtgallery — the theme gallery on the wayland desktop", () => {
       };
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(loadBytes(compositorBin!), ["wlcompositor"], {
           env: [`WLC_THEME_DIR=${themesDir}`],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
 
         const galleryExit = host.spawn(loadBytes(qtgalleryBin!), ["qtgallery"], {
@@ -189,7 +189,7 @@ describe.skip("qtgallery — the theme gallery on the wayland desktop", () => {
             `FONTCONFIG_FILE=${confPath}`,
             `WLC_THEME_DIR=${themesDir}`,
           ],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "GALLERY_PLATFORM=wayland", 30_000, dump);
         await waitFor(out, "GALLERY_THEMES n=2", 10_000, dump);
         await waitFor(out, /GALLERY_EXPOSED \d+x\d+/, 30_000, dump);

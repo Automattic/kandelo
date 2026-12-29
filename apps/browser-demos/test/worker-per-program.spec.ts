@@ -34,14 +34,14 @@ test("runs each program in a Worker of its own", async ({ page, baseURL }) => {
       onStdout: (data: Uint8Array) => { stdout += new TextDecoder().decode(data); },
     });
     try {
-      await kernel.initFromImage({
-        kernelWasm: await (await fetch("/__one_kernel")).arrayBuffer(),
-        vfsImage: new Uint8Array(await (await fetch("/__one_image")).arrayBuffer()),
+      await kernel.start({
+        from: new Uint8Array(await (await fetch("/__one_image")).arrayBuffer()),
+        kernel: await (await fetch("/__one_kernel")).arrayBuffer(),
       });
       const statuses: number[] = [];
       const workers = new Set<string>();
       for (let run = 1; run <= 8; run++) {
-        const { pid, exit } = await kernel.spawnFromVfs("/bin/one", ["one"], { stdin: "open" });
+        const { pid, exit } = await kernel.spawn("/bin/one", ["one"], { stdin: "open" });
         while (stdout.split("ready\n").length - 1 < run) await new Promise(done => setTimeout(done, 5));
         for (const lock of (await navigator.locks.query()).held ?? []) {
           if (lock.name?.startsWith("kandelo-worker-life:")) workers.add(lock.clientId!);
@@ -50,7 +50,7 @@ test("runs each program in a Worker of its own", async ({ page, baseURL }) => {
         statuses.push(await exit);
       }
       // Nobody will give this one input, so it finds the end of it.
-      const alone = await kernel.spawnFromVfs("/bin/one", ["one"]);
+      const alone = await kernel.spawn("/bin/one", ["one"]);
       return { statuses, workers: workers.size, withoutInput: await alone.exit };
     } finally {
       await kernel.destroy();

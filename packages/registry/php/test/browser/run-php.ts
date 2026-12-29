@@ -129,10 +129,8 @@ async function runPhp(
   });
   let exitCode: number;
   try {
-    const { exit } = await kernel.boot({
-      kernelWasm: kernelBytes,
-      vfsImage,
-      argv: [PHP_PATH, ...argv.slice(1)],
+    await kernel.start({ from: vfsImage, kernel: kernelBytes });
+    const { exit } = await kernel.spawn(PHP_PATH, [PHP_PATH, ...argv.slice(1)], {
       env: [
         "HOME=/root",
         "TMPDIR=/tmp",

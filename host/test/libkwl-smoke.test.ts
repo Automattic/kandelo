@@ -71,12 +71,6 @@ describe("libkwl — toolkit window maps and routes input", () => {
       const out = { value: "" };
       const err = { value: "" };
       const host = new NodeKernelHost({
-        // Grouped: a kgpu display machine gives dumb buffers (libkwl's
-        // buffers, cage's pixman output) only to memory-group processes.
-        rootfsImage: await sessionRootfs("cage", [
-          ...compositorFiles("cage"),
-          ...groupedProgram("/usr/bin/kwldemo", new Uint8Array(readFileSync(kwldemoBin!))),
-        ]),
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
       });
@@ -85,10 +79,15 @@ describe("libkwl — toolkit window maps and routes input", () => {
         `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({
+          from: await sessionRootfs("cage", [
+          ...compositorFiles("cage"),
+          ...groupedProgram("/usr/bin/kwldemo", new Uint8Array(readFileSync(kwldemoBin!))),
+        ]),
+        });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
-        const { exit: cageExit } = await host.spawnFromVfs("/usr/bin/cage", ["cage", "--", "/usr/bin/kwldemo"], {
+        const { exit: cageExit } = await host.spawn("/usr/bin/cage", ["cage", "--", "/usr/bin/kwldemo"], {
           memoryGroup: SESSION_MEMORY_GROUP,
           env: WLROOTS_ENV,
         });

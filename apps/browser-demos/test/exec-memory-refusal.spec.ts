@@ -19,9 +19,9 @@ test("exec ENOMEM preserves PID and CLOEXEC descriptors and permits a later spaw
       onStderr: (bytes: Uint8Array) => { stderr += decoder.decode(bytes); },
     });
     try {
-      await kernel.initFromImage({ vfsImage: new Uint8Array(image) });
+      await kernel.start({ from: new Uint8Array(image) });
       // Ordinary process output reaches these callbacks, as in the Node test.
-      const process = await kernel.spawnFromVfs("/bin/parent", ["/bin/parent"]);
+      const process = await kernel.spawn("/bin/parent", ["/bin/parent"]);
       return { status: await process.exit, stdout, stderr };
     } finally {
       await kernel.destroy();

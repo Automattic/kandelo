@@ -117,7 +117,7 @@ describe.skip("wayland desktop liveness — flips keep flowing across drag strok
       };
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         // Match the monitor used by the strokes. The absolute device's
         // range is independent and stays fixed when the scanout changes.
         host.kmsSetDisplaySize(1, CANVAS_W, CANVAS_H);
@@ -127,11 +127,11 @@ describe.skip("wayland desktop liveness — flips keep flowing across drag strok
         host.kmsAttachStats(1, statsSab);
         const commits = () => Atomics.load(stats, 5);
 
-        host.spawn(loadBytes(compositorBin!), ["wlcompositor"], {});
+        host.spawn(loadBytes(compositorBin!), ["wlcompositor"], {}).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
-        host.spawn(loadBytes(clockBin!), ["wlclock"], {});
+        host.spawn(loadBytes(clockBin!), ["wlclock"], {}).then(({ exit }) => exit);
         await waitFor(out, "WLCLOCK_READY", 20_000, dump);
-        host.spawn(loadBytes(paintBin!), ["wlpaint"], {});
+        host.spawn(loadBytes(paintBin!), ["wlpaint"], {}).then(({ exit }) => exit);
         await waitFor(out, "WLPAINT_READY", 20_000, dump);
 
         // Idle baseline: wlclock alone must drive a healthy flip rate.

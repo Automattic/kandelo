@@ -42,8 +42,11 @@ async function createRootfs(): Promise<Uint8Array> {
 }
 
 async function bootedHost(onStdout?: (pid: number, bytes: Uint8Array) => void): Promise<NodeKernelHost> {
-  const host = new NodeKernelHost({ rootfsImage: await createRootfs(), onStdout });
-  await host.init(asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))));
+  const host = new NodeKernelHost({ onStdout });
+  await host.start({
+    from: await createRootfs(),
+    kernel: asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))),
+  });
   return host;
 }
 
@@ -83,10 +86,13 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
     const fs = KandeloImageFs.create();
     fs.mkdir("/bin", 0o755);
     fs.writeFile("/bin/reaped-leader", new Uint8Array(readFileSync(fixture.programPath)), 0o755);
-    const host = new NodeKernelHost({ rootfsImage: await fs.saveImage(), onProcessEvent: event => events.push(event) });
+    const host = new NodeKernelHost({ onProcessEvent: event => events.push(event) });
     try {
-      await host.init(asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))));
-      await host.spawnFromVfs("/bin/reaped-leader", ["reaped-leader"], {
+      await host.start({
+        from: await fs.saveImage(),
+        kernel: asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))),
+      });
+      await host.spawn("/bin/reaped-leader", ["reaped-leader"], {
         ownedJob: { id: "group", timeoutMs: 0 },
       });
       let leader = 0;
@@ -126,13 +132,15 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
     const events: ProcessGenerationEvent[] = [];
     const diagnostics: string[] = [];
     const host = new NodeKernelHost({
-      rootfsImage: await fs.saveImage(),
       onProcessGenerationEvent: event => events.push(event),
       onHostDiagnostic: diagnostic => diagnostics.push(diagnostic.message),
     });
     try {
-      await host.init(asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))));
-      await host.spawnFromVfs("/bin/parked", ["parked"], { ownedJob: { id: "parked", timeoutMs: 0 } });
+      await host.start({
+        from: await fs.saveImage(),
+        kernel: asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))),
+      });
+      await host.spawn("/bin/parked", ["parked"], { ownedJob: { id: "parked", timeoutMs: 0 } });
       let pid = 0;
       await vi.waitFor(async () => {
         const read = await host.readOwnedJob("parked", 0, 65536);
@@ -162,7 +170,7 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
     try {
       for (let round = 0; round < 3; round++) {
         const ids = Array.from({ length: 4 }, (_, index) => `cwd-${round}-${index}`);
-        await Promise.all(ids.map(id => host.spawnFromVfs("/bin/echo", ["echo", id], {
+        await Promise.all(ids.map(id => host.spawn("/bin/echo", ["echo", id], {
           cwd: "/tmp", uid: 1000, gid: 1000,
           ownedJob: { id, timeoutMs: 30_000 },
         })));
@@ -183,7 +191,7 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
     const broadcast: Uint8Array[] = [];
     const host = await bootedHost((_pid, bytes) => broadcast.push(bytes));
     try {
-      await host.spawnFromVfs("/bin/spawn-smoke", ["spawn-smoke"], {
+      await host.spawn("/bin/spawn-smoke", ["spawn-smoke"], {
         ownedJob: { id: "family", timeoutMs: 30_000 },
       });
       const read = await awaitTermination(host, "family");
@@ -201,7 +209,7 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
   it("cancels a family whose child would otherwise block forever", async () => {
     const host = await bootedHost();
     try {
-      await host.spawnFromVfs(
+      await host.spawn(
         "/bin/spawn-smoke",
         ["spawn-smoke", "/bin/block-forever"],
         { ownedJob: { id: "blocked", timeoutMs: 30_000 } },
@@ -218,7 +226,7 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
   it("owns and cancels an interactive PTY family with no deadline", async () => {
     const host = await bootedHost();
     try {
-      await host.spawnFromVfs("/bin/spawn-smoke", ["spawn-smoke", "/bin/block-forever"], {
+      await host.spawn("/bin/spawn-smoke", ["spawn-smoke", "/bin/block-forever"], {
         pty: true, ownedJob: { id: "interactive", timeoutMs: 0 }, uid: 1000, gid: 1000,
       });
       const before = await host.readOwnedJob("interactive", 0, 4096);
@@ -234,7 +242,7 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
   it("enforces the timeout even when nothing reads the job", async () => {
     const host = await bootedHost();
     try {
-      await host.spawnFromVfs("/bin/block-forever", ["block-forever"], {
+      await host.spawn("/bin/block-forever", ["block-forever"], {
         ownedJob: { id: "slow", timeoutMs: 500 },
       });
       const read = await awaitTermination(host, "slow");
@@ -247,7 +255,7 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
   it("releases a finished job and refuses to release a live one", async () => {
     const host = await bootedHost();
     try {
-      await host.spawnFromVfs("/bin/block-forever", ["block-forever"], {
+      await host.spawn("/bin/block-forever", ["block-forever"], {
         ownedJob: { id: "held", timeoutMs: 30_000 },
       });
       await expect(host.releaseOwnedJob("held")).rejects.toThrow("JOB_RUNNING");
@@ -256,7 +264,7 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
       await host.releaseOwnedJob("held");
       await expect(host.readOwnedJob("held")).rejects.toThrow("UNKNOWN_JOB");
       // The slot and the identifier are both free again.
-      await host.spawnFromVfs("/bin/spawn-smoke", ["spawn-smoke"], {
+      await host.spawn("/bin/spawn-smoke", ["spawn-smoke"], {
         ownedJob: { id: "held", timeoutMs: 30_000 },
       });
       const reused = await awaitTermination(host, "held");
@@ -270,7 +278,7 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
   it("completes a job whose root is terminated from outside", async () => {
     const host = await bootedHost();
     try {
-      const { pid } = await host.spawnFromVfs("/bin/block-forever", ["block-forever"], {
+      const { pid } = await host.spawn("/bin/block-forever", ["block-forever"], {
         ownedJob: { id: "terminated", timeoutMs: 30_000 },
       });
       await host.terminateProcess(pid, 137);
@@ -285,13 +293,13 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
     const host = await bootedHost();
     try {
       for (let index = 0; index < 65; index++) {
-        await expect(host.spawnFromVfs("/bin/echo", ["echo"], {
+        await expect(host.spawn("/bin/echo", ["echo"], {
           cwd: "/missing",
           ownedJob: { id: "refused", timeoutMs: 30_000 },
         })).rejects.toThrow("it cannot start in the directory /missing");
       }
       await expect(host.readOwnedJob("refused")).rejects.toThrow("UNKNOWN_JOB");
-      await host.spawnFromVfs("/bin/echo", ["echo", "launched"], {
+      await host.spawn("/bin/echo", ["echo", "launched"], {
         ownedJob: { id: "refused", timeoutMs: 30_000 },
       });
       const read = await awaitTermination(host, "refused");

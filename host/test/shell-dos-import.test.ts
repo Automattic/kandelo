@@ -32,13 +32,12 @@ describe("DOS and content imports in the built Kandelo shell", () => {
     let stdout = "", stderr = "";
     const downloads: LazyDownloadEvent[] = [];
     const host = new NodeKernelHost({
-      rootfsImage: image,
       onStdout: (_pid, bytes) => stdout += new TextDecoder().decode(bytes),
       onStderr: (_pid, bytes) => stderr += new TextDecoder().decode(bytes),
       onLazyDownload: event => downloads.push(event),
     });
-    await host.init(kernel);
-    const spawn = (path: string, args: string[]) => host.spawnFromVfs(path, args, { env: environment, uid: 1000, gid: 1000, cwd: home });
+    await host.start({ from: image, kernel });
+    const spawn = (path: string, args: string[]) => host.spawn(path, args, { env: environment, uid: 1000, gid: 1000, cwd: home });
     const engineDownloads = () => downloads.filter(e => e.status === "complete" && /dosbox-pure(?:\.wasm|\/dosbox-pure\.wasm)/.test(e.url));
     try {
       expect(downloads).toEqual([]);
@@ -62,11 +61,10 @@ describe("DOS and content imports in the built Kandelo shell", () => {
   it("runs ordinary Python subprocesses with pipes, status and exec errors", async () => {
     let stdout = "", stderr = "";
     const host = new NodeKernelHost({
-      rootfsImage: image,
       onStdout: (_pid, bytes) => stdout += new TextDecoder().decode(bytes),
       onStderr: (_pid, bytes) => stderr += new TextDecoder().decode(bytes),
     });
-    await host.init(kernel);
+    await host.start({ from: image, kernel });
     try {
       const script = `import subprocess
 r = subprocess.run(['/bin/sh', '-c', 'printf child-out; printf child-err >&2; exit 7'], capture_output=True, text=True)
@@ -78,7 +76,7 @@ except FileNotFoundError:
 else:
     raise AssertionError('exec error was lost')
 `;
-      const child = await host.spawnFromVfs("/usr/bin/python3", ["python3", "-c", script], {
+      const child = await host.spawn("/usr/bin/python3", ["python3", "-c", script], {
         env: environment, uid: 1000, gid: 1000, cwd: home,
       });
       expect(await child.exit, stderr).toBe(0);
@@ -89,15 +87,14 @@ else:
   it("uses the installed guest Python, ZIP importer and actual detectors before launching DOSBox", async () => {
     let stdout = "", stderr = "";
     const host = new NodeKernelHost({
-      rootfsImage: image,
       onStdout: (_pid, bytes) => stdout += new TextDecoder().decode(bytes),
       onStderr: (_pid, bytes) => stderr += new TextDecoder().decode(bytes),
     });
-    await host.init(kernel);
+    await host.start({ from: image, kernel });
     try {
       const notice = new TextEncoder().encode("Authored fixture notice.\n");
       await host.writeFileToVfs(home + "/bundle.zip", zipSync({ "game/PLAY.EXE": dosVgaExecutable(), "game/LICENSE.txt": notice }));
-      const child = await host.spawnFromVfs("/usr/bin/game-play", ["game-play", home + "/bundle.zip"], {
+      const child = await host.spawn("/usr/bin/game-play", ["game-play", home + "/bundle.zip"], {
         env: environment, uid: 1000, gid: 1000, cwd: home,
       });
       await Promise.race([

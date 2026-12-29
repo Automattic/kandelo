@@ -42,11 +42,11 @@ for (const directSyscalls of [true, false]) {
         onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
       });
       try {
-        await kernel.initFromImage({
-          kernelWasm: await (await fetch("/__shared_kernel")).arrayBuffer(),
-          vfsImage: new Uint8Array(await (await fetch("/__shared_image")).arrayBuffer()),
+        await kernel.start({
+          from: new Uint8Array(await (await fetch("/__shared_image")).arrayBuffer()),
+          kernel: await (await fetch("/__shared_kernel")).arrayBuffer(),
         });
-        const child = await kernel.spawnFromVfs("/bin/probe", ["probe"], { uid: 0, gid: 0 });
+        const child = await kernel.spawn("/bin/probe", ["probe"], { uid: 0, gid: 0 });
         const status = await child.exit;
         return { ...state, status, counts: await kernel.getDirectSyscallCounts() };
       } finally { await kernel.destroy(); }

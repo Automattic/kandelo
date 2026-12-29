@@ -61,12 +61,12 @@ it.each(["unmapped-owner", "mapped-owner", "terminate-owner", "trap-owner"])(
     });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await host.init();
+      await host.start({ from: "host" });
       const exit = host.spawn(grouped(fixture.programPath),
         ["kms-import-lifetime", mode], {
           uid: 1000, gid: 1000, memoryGroup: DISPLAY_GROUP,
-          onStarted: pid => { rootPid = pid; },
-        });
+          stdin: "open",
+        }).then(({ pid, exit }) => { rootPid = pid; return exit; });
       if (mode === "terminate-owner") {
         const allocator = await Promise.race([allocatorReady,
           exit.then(status => { throw new Error(`Guest exited before forced removal: ${status} ${stdout} ${stderr}`); })]);
@@ -101,12 +101,12 @@ it.each(["namespace", "prime"])("preserves the guest DRM file contract (%s)", as
     onHostDiagnostic: diagnostic => diagnostics.push(diagnostic),
   });
   try {
-    await host.init();
-    const code = await host.spawn(grouped(gemFixture.programPath),
+    await host.start({ from: "host" });
+    const code = await (await host.spawn(grouped(gemFixture.programPath),
       ["dri-gem-namespace", mode], {
         uid: 1000, gid: 1000, memoryGroup: DISPLAY_GROUP,
         ownedJob: { id: "gem-namespace", timeoutMs: 15_000 },
-      });
+      })).exit;
     let output = await ownedOutput(host, "gem-namespace");
     expect(code, output.stdout + output.stderr).toBe(0);
     await expect.poll(async () => {
@@ -144,13 +144,13 @@ it.each(["master", "cursor"])("retains the inherited KMS file after opener Worke
     return output;
   };
   try {
-    await host.init();
+    await host.start({ from: "host" });
     const openerExit = await host.spawn(grouped(inheritedFixture.programPath),
       ["dri-kms-inheritance", mode], {
         uid: 1000, gid: 1000, memoryGroup: DISPLAY_GROUP,
         ownedJob: { id: "kms-inherited-file", timeoutMs: 15_000 },
-        onStarted: pid => { openerPid = pid; },
-      });
+        stdin: "open",
+      }).then(({ pid, exit }) => { openerPid = pid; return exit; });
     await observeOutput();
     expect(openerExit, stdout + stderr).toBe(0);
     expect(childPid).toBeGreaterThan(0);

@@ -13,12 +13,12 @@ describe.skipIf(!available)('Rust manuals in the shell',()=>{
  it('loads matching upstream pages lazily through man lookup and rendering',async()=>{
   const image=new Uint8Array(readFileSync(join(partial,manifest!.file)));
   let stdout='',stderr='';
-  const host=new NodeKernelHost({rootfsImage:image,onStdout:(_pid,data)=>{stdout+=new TextDecoder().decode(data);},onStderr:(_pid,data)=>{stderr+=new TextDecoder().decode(data);}});
+  const host=new NodeKernelHost({onStdout:(_pid,data)=>{stdout+=new TextDecoder().decode(data);},onStderr:(_pid,data)=>{stderr+=new TextDecoder().decode(data);}});
   const pages=['cargo','cargo-test','rustc','rustdoc'];
   const script=['set -eu',...pages.flatMap(page=>[`printf '\\nMAN_BEGIN_${page}\\n'`,`MANPAGER=cat man 1 ${page}`,`printf '\\nMAN_END_${page}\\n'`])].join('\n');
   try{
-   await host.init(new Uint8Array(readFileSync(kernel!)).buffer);
-   const {exit}=await host.spawnFromVfs('/bin/bash',['bash','-lc',script],{uid:1000,gid:1000,env:['HOME=/home/maker','USER=maker','LOGNAME=maker','TERM=xterm']});
+   await host.start({ from: image, kernel: new Uint8Array(readFileSync(kernel!)).buffer });
+   const {exit}=await host.spawn('/bin/bash',['bash','-lc',script],{uid:1000,gid:1000,env:['HOME=/home/maker','USER=maker','LOGNAME=maker','TERM=xterm']});
    const status=await exit;
    expect(status,stderr).toBe(0);
    const rendered=stdout.replace(/.\x08/g,'');

@@ -42,11 +42,11 @@ for (const mode of ["namespace", "prime"]) {
         onHostDiagnostic: (diagnostic: unknown) => state.diagnostics.push(diagnostic),
       });
       try {
-        await kernel.initFromImage({
-          kernelWasm: await (await fetch("/__gem_kernel")).arrayBuffer(),
-          vfsImage: new Uint8Array(await (await fetch("/__gem_image")).arrayBuffer()),
+        await kernel.start({
+          from: new Uint8Array(await (await fetch("/__gem_image")).arrayBuffer()),
+          kernel: await (await fetch("/__gem_kernel")).arrayBuffer(),
         });
-        const child = await kernel.spawnFromVfs("/bin/probe", ["probe", mode], {
+        const child = await kernel.spawn("/bin/probe", ["probe", mode], {
           uid: 1000, gid: 1000, memoryGroup: { create: { memoryBytes: 2048 * 65536, gpu: true } },
         });
         const exitCode = await child.exit;

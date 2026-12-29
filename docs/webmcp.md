@@ -403,7 +403,7 @@ on the active terminal as a dim `[agent] <first line>` output line.
 
 The owned family is a host primitive, not a WebMCP feature. The Node and browser
 kernel workers both implement it, and `NodeKernelHost` exposes the same
-`spawnFromVfs(..., { ownedJob })`, `readOwnedJob()` and `releaseOwnedJob()` calls
+`spawn(..., { ownedJob })`, `readOwnedJob()` and `releaseOwnedJob()` calls
 as `BrowserKernel`.
 `docs/architecture.md` describes the primitive under "Owned command families
 (jobs)".

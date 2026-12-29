@@ -1,7 +1,6 @@
 import { decodeProgramText, type ProgramBytes } from "./program-bytes";
 import {
   PROCESS_MEMORY_DEFAULT_MAX_PAGES,
-  PROCESS_MEMORY_PAGES_PER_THREAD_SLOT,
   PROCESS_MEMORY_WASM_PAGE_SIZE,
   WPK_FORK_FRAME_IMPORT_COMMIT,
   WPK_FORK_FRAME_IMPORT_NEXT,
@@ -46,12 +45,6 @@ export const DEFAULT_KERNEL_MAX_PAGES = 16384;
 
 /** Default process-worker admission input shared by Node and browser hosts. */
 export const DEFAULT_MAX_WORKERS = 4;
-
-/**
- * Pages allocated per pthread slot: TLS/control, fork-save/scratch,
- * syscall channel primary, and syscall channel spill.
- */
-export const PAGES_PER_THREAD = PROCESS_MEMORY_PAGES_PER_THREAD_SLOT;
 
 /** Return true when bytes start with a WebAssembly module header. */
 export function isWasmModuleBytes(programBytes: ProgramBytes): boolean {

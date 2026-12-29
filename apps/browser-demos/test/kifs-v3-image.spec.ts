@@ -43,10 +43,10 @@ test("boots a KIFS v3 image from memory, from OPFS and as a saved computer, and 
         }
       };
       const run = (init: Init) => boot(init, async (kernel, output) => {
-        const { exit } = await kernel.spawnFromVfs(program, [program, "image"], { uid: 0, gid: 0 });
+        const { exit } = await kernel.spawn(program, [program, "image"], { uid: 0, gid: 0 });
         return { status: await exit, output: output(), member: text(await kernel.readFileFromVfs("/opt/deferred/member")) };
       });
-      const fromMemory: Init = kernel => kernel.initFromImage({ kernelWasm, vfsImage: image, closedLazyAssets });
+      const fromMemory: Init = kernel => kernel.start({ from: image, kernel: kernelWasm, lazyFiles: { closedAssets: closedLazyAssets } });
       const root = await navigator.storage.getDirectory();
       const name = `kifs-v3-image-${crypto.randomUUID()}`;
       const file = await root.getFileHandle(name, { create: true });
@@ -56,12 +56,14 @@ test("boots a KIFS v3 image from memory, from OPFS and as a saved computer, and 
         await writer.close();
         const boots = [
           await run(fromMemory),
-          await run(kernel => kernel.initFromOpfsImage({ kernelWasm, vfsImageFile: file, closedLazyAssets })),
+          await run(kernel => kernel.start({ from: { file }, kernel: kernelWasm, lazyFiles: { closedAssets: closedLazyAssets } })),
         ];
         // A saved computer keeps a disk made from the image, and its changes.
-        const saved = (requireExisting: boolean): Init => kernel => kernel.initFromOpfsImage({
-          kernelWasm, vfsImageFile: file, closedLazyAssets, persistentComputerName: name,
-          experimentalResizablePersistenceName: name, requireExistingRootfsPersistence: requireExisting,
+        const saved = (requireExisting: boolean): Init => kernel => kernel.start({
+          from: { file },
+          kernel: kernelWasm,
+          lazyFiles: { closedAssets: closedLazyAssets },
+          savedComputer: { name, mustExist: requireExisting },
         });
         boots.push(await run(saved(false)));
         const kept = await boot(saved(true), async kernel => {
@@ -76,7 +78,7 @@ test("boots a KIFS v3 image from memory, from OPFS and as a saved computer, and 
           return await kernel.exportRootfsImage() as Uint8Array;
         });
         const captured = await boot(
-          kernel => kernel.initFromImage({ kernelWasm, vfsImage, closedLazyAssets }),
+          kernel => kernel.start({ from: vfsImage, kernel: kernelWasm, lazyFiles: { closedAssets: closedLazyAssets } }),
           async kernel => Array.from(await kernel.readFileFromVfs("/opt/captured") ?? []),
         );
         return { boots, captured, kept, keptBytes };
@@ -141,12 +143,16 @@ test("makes a new computer's disk of its image, and opens it without the image",
         } finally { await kernel.destroy(); }
       };
       const failure = (init: (kernel: any) => Promise<void>) => boot(init, async () => "started").catch(error => String(error));
-      const start = (name: string, installImageSha256?: string) => (kernel: any) => kernel.initFromSavedDisk({
-        kernelWasm, closedLazyAssets, diskName: name, persistentComputerName: name, installImageSha256 });
+      const start = (name: string, installImageSha256?: string) => (kernel: any) => kernel.start({
+        from: installImageSha256 === undefined ? "disk" : { downloadedDisk: installImageSha256 },
+        kernel: kernelWasm,
+        lazyFiles: { closedAssets: closedLazyAssets },
+        savedComputer: { name },
+      });
       const digests = { image: await sha256(image) };
       const prefix = `kifs-v3-disk-${crypto.randomUUID()}`;
       const first = async (kernel: any) => {
-        const { exit } = await kernel.spawnFromVfs(program, [program, "image"], { uid: 0, gid: 0 });
+        const { exit } = await kernel.spawn(program, [program, "image"], { uid: 0, gid: 0 });
         const status = await exit;
         await kernel.writeFileToVfs("/opt/kept", new Uint8Array([8]));
         await kernel.prepareVfsDirectory("/srv/data/private", 0o750, 1000, 1001);
@@ -170,8 +176,12 @@ test("makes a new computer's disk of its image, and opens it without the image",
         const copied = `${prefix}-copied`;
         const source = await place(`${copied}.vfs`, image);
         installed.push(await boot(async kernel => {
-          await kernel.initFromOpfsImage({ kernelWasm, closedLazyAssets, vfsImageFile: source,
-            experimentalResizablePersistenceName: copied, persistentComputerName: copied });
+          await kernel.start({
+            from: { file: source },
+            kernel: kernelWasm,
+            lazyFiles: { closedAssets: closedLazyAssets },
+            savedComputer: { name: copied },
+          });
           await parent.removeEntry(`${copied}.vfs`);
         }, first));
         reopened.push(await boot(start(copied), second));

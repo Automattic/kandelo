@@ -223,12 +223,12 @@ describe.skip("waybar — upstream status bar on wlcompositor's Hyprland IPC", (
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         // Never settles: the compositor runs until its last client goes,
         // and this test leaves the bar up for host.destroy() to reap.
-        host.spawn(compositorBytes, ["wlcompositor"], {}).catch(() => {});
+        host.spawn(compositorBytes, ["wlcompositor"], {}).then(({ exit }) => exit).catch(() => {});
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
 
         const dashExit = host.spawn(dashBytes, ["dash", "-c", script], {
@@ -239,7 +239,7 @@ describe.skip("waybar — upstream status bar on wlcompositor's Hyprland IPC", (
             `XKB_CONFIG_ROOT=${xkbDir}`,
             `FONTCONFIG_FILE=${confPath}`,
           ],
-        });
+        }).then(({ exit }) => exit);
 
         // The hyprland module attached to the socket2 event stream.
         await waitFor(out, "HYPR_LISTENER", 60_000, dump);

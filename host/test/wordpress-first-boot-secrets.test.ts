@@ -52,16 +52,15 @@ interface Machine {
 async function boot(image: Uint8Array): Promise<Machine> {
   let output = "";
   const host = new NodeKernelHost({
-    rootfsImage: image,
     onStdout: (_pid, data) => { output += new TextDecoder().decode(data); },
     onStderr: (_pid, data) => { output += new TextDecoder().decode(data); },
   });
-  await host.init();
+  await host.start({ from: image });
   const machine: Machine = {
     host,
     async run(argv) {
       output = "";
-      const { exit } = await host.spawnFromVfs(argv[0], argv, {
+      const { exit } = await host.spawn(argv[0], argv, {
         env: ["PATH=/usr/sbin:/usr/bin:/sbin:/bin"],
         cwd: "/",
       });

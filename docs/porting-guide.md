@@ -511,8 +511,8 @@ derived from the spec's `resolverPath` (`shellLazyArchiveAddress`). The host
 resolves it when the kernel asks for it: an address in the image-owned
 grammar resolves to its package member under the
 deployment's lazy-asset directory (`resolveImageOwnedLazyAsset` in
-`host/src/vfs/vfs-asset-group-reference.ts`), a URL in `lazyUrlMap` uses the
-mapped address, and any other relative URL resolves against `lazyUrlBase`
+`host/src/vfs/vfs-asset-group-reference.ts`), a URL in `lazyFiles.urlMap` uses the
+mapped address, and any other relative URL resolves against `lazyFiles.urlBase`
 (the deployment's base URL by default). The image itself
 is never rewritten. When the image records a digest for the fetched bytes, the
 kernel checks it before the bytes become file contents, and a failed fetch surfaces as an I/O error on the read that needed
@@ -596,94 +596,29 @@ Follow the same layout for new ports; reviewers will expect it.
 
 ## Creating a Node.js Runner
 
-The simplest way to run a Wasm program is with `examples/run-example.ts`. For custom runners, use `CentralizedKernelWorker` directly.
-
-### Minimal runner
+The simplest way to run a Wasm program is with `examples/run-example.ts`. For custom runners, use `NodeKernelHost`.
 
 ```typescript
-import { readFileSync } from "fs";
-import { CentralizedKernelWorker } from "../host/src/kernel-worker";
-import { NodePlatformIO } from "../host/src/vfs/host-directories";
-import { NodeWorkerAdapter } from "../host/src/worker-adapter";
+import { readFileSync } from "node:fs";
+import { NodeKernelHost } from "../host/src/node-kernel-host";
 
-const CH_TOTAL_SIZE = 40 + 65536;
-const MAX_PAGES = 16384;
-
-const kernelBytes = readFileSync("host/wasm/kandelo-kernel.wasm");
-const programBytes = readFileSync("program.wasm");
-
-const io = new NodePlatformIO();
-const workerAdapter = new NodeWorkerAdapter();
-
-const kernelWorker = new CentralizedKernelWorker(
-  {},
-  io,
-  {
-    onLaunch: () => {
-      // The kernel launches a program, for fork, posix_spawn or exec. Make a
-      // program report and do what it answers with; see
-      // host/src/program-driver.ts and program-launcher.ts.
-    },
-    onClone: async (thread) => {
-      // The kernel made this thread: `thread` has its pid and tid, its start
-      // routine and argument, its stack, and its slot in the program's memory
-      // with its channel. Start a Worker for it, and then call
-      // kernelWorker.cloneDone(thread, true), or with false if that failed.
-    },
-    onExit: (pid, status) => {
-      // Handle process exit
-    },
-  },
-);
-
-// Initialize kernel
-await kernelWorker.init(kernelBytes.buffer);
-
-// Create shared memory
-const memory = new WebAssembly.Memory({
-  initial: 17, maximum: MAX_PAGES, shared: true,
+const host = new NodeKernelHost({
+  onStdout: (_pid, data) => { process.stdout.write(data); },
+  onStderr: (_pid, data) => { process.stderr.write(data); },
 });
-memory.grow(MAX_PAGES - 17);
+// "default" is the image that comes with Kandelo. It can also be the bytes of
+// an image, { file: path }, or "host": then programs see this computer's files.
+await host.start({ from: "default" });
 
-// Place channel at end of address space
-const channelOffset = (MAX_PAGES - 2) * 65536;
-new Uint8Array(memory.buffer, channelOffset, CH_TOTAL_SIZE).fill(0);
-
-// Ask Rust to create the process, then attach its host memory and channel.
-const pid = kernelWorker.createProcess();
-kernelWorker.registerProcess(pid, memory, [channelOffset]);
+// A program is a path in the computer, or its bytes.
+const { pid, exit } = await host.spawn(readFileSync("program.wasm"), ["program"]);
+process.exitCode = await exit;
+await host.destroy();
 ```
 
-For a complete example with fork/exec/clone support, see `examples/run-example.ts`.
-
-### Key API: CentralizedKernelWorker
-
-```typescript
-// Initialize with kernel wasm bytes
-await kernelWorker.init(kernelWasmBytes: ArrayBuffer)
-
-// Create a kernel Process and receive its assigned PID
-const pid = kernelWorker.createProcess()
-
-// Attach host memory and channels to that existing Process
-kernelWorker.registerProcess(pid, memory, channelOffsets, options?)
-
-// Write into the pipe that is descriptor 0 of a program started without a
-// terminal. With 1 as the last number it ends after the bytes, so
-// readers see EOF; with 0 it stays open for more. Resolves when all is written.
-await kernelWorker.requests.ask(MACHINE_REQUEST.giveInput, "", [pid, data.byteLength, 0], data)
-
-// Unregister (after exit)
-kernelWorker.unregisterProcess(pid)
-
-// For zombies (keep in kernel until reaped)
-kernelWorker.deactivateProcess(pid)
-```
-
-`ProcessTable` in the Rust kernel owns the only PID/TID sequence. It starts at
-100 and allocates identities for top-level creation, fork, `posix_spawn`, and
-thread clone. Integration code must treat callback PIDs/TIDs as read-only:
-there is no host watermark or API for choosing the next identity.
+`start` and `spawn` are the same as in the
+[browser](#browserkernel-api). The options of the constructor are about the
+machine: its memory, its network and the host directories that it mounts.
 
 ## Browser UI Integration
 
@@ -771,10 +706,10 @@ runBtn.addEventListener("click", async () => {
   });
 
   // Fetches the kernel wasm and the canonical rootfs image automatically.
-  await kernel.initFromImage({ vfsImage: "default" });
+  await kernel.start({ from: "default" });
 
-  const exitCode = await kernel.spawn(programBytes, ["my-program", "--arg"]);
-  appendOutput(`\nExited with code ${exitCode}\n`);
+  const { exit } = await kernel.spawn(programBytes, ["my-program", "--arg"]);
+  appendOutput(`\nExited with code ${await exit}\n`);
   runBtn.disabled = false;
 });
 ```
@@ -791,21 +726,29 @@ const kernel = new BrowserKernel({
   onListenTcp?: (pid, port) => void,      // Called when a port gets its first listening process
 });
 
-// Boot the kernel from a VFS image (fetches kernel wasm if not provided).
-// The kernel owns the filesystem from here on.
-await kernel.initFromImage({ kernelWasm?: ArrayBuffer, vfsImage: Uint8Array | "default" })
+// Start the computer. The kernel owns the filesystem from here on.
+await kernel.start({
+  // The image that comes with Kandelo, the bytes of one, or a file in the
+  // browser's storage.
+  from: "default" | Uint8Array | ArrayBuffer | { file: FileSystemFileHandle },
+  kernel?: ArrayBuffer,           // The kernel, if not the one that comes with it
+  savedComputer?: { name },       // Keep the files on a disk with this name
+  lazyFiles?: { urlBase?, urlMap?, assetDirectory?, closedAssets? },
+  nosuid?: boolean,
+})
 
 // Change files between process spawns (served by the kernel's filesystem)
 await kernel.writeFileToVfs("/data/config.txt", data, 0o644)
 await kernel.readFileFromVfs("/data/config.txt")
 await kernel.unlinkFileFromVfs("/data/config.txt")
 
-// Spawn a process
-const exitCode = await kernel.spawn(programBytes, argv, {
+// Run a program: a path in the computer, or its bytes. This resolves when it has
+// started; `exit` is a promise of its exit status.
+const { pid, exit } = await kernel.spawn(program, argv, {
   env?: string[],
   cwd?: string,
   // All of the input, or "open" to give it later. Without it the program finds
-  // the end of its input at once, unless onStarted is given.
+  // the end of its input at once.
   stdin?: Uint8Array | "open",
   pty?: boolean,          // Allocate a PTY for this process
 })
@@ -848,10 +791,7 @@ const [kernelBuf, vfsImageBuf] = await Promise.all([
 // The main thread decodes the image and transfers the bytes; the kernel
 // verifies and loads it. The page keeps no filesystem of its own.
 const kernel = new BrowserKernel({ onStdout, onStderr });
-await kernel.initFromImage({
-  kernelWasm: kernelBuf,
-  vfsImage: new Uint8Array(vfsImageBuf),
-});
+await kernel.start({ from: vfsImageBuf, kernel: kernelBuf });
 ```
 
 See [docs/browser-support.md](browser-support.md#vfs-images) for how to create VFS image build scripts.
@@ -861,7 +801,7 @@ files you need between spawns:
 
 ```typescript
 const kernel = new BrowserKernel();
-await kernel.initFromImage({ vfsImage: "default" });
+await kernel.start({ from: "default" });
 
 // Write a config file
 await kernel.writeFileToVfs("/etc/my.conf", new TextEncoder().encode("key=value\n"));
@@ -917,13 +857,10 @@ import { PtyTerminal } from "../../lib/pty-terminal";
 import "xterm/css/xterm.css";
 
 const kernel = new BrowserKernel({ /* ... */ });
-await kernel.init();
+await kernel.start({ from: "default" });
 
-const terminal = new PtyTerminal(kernel);
-terminal.mount(document.getElementById("terminal"));
-
-// Spawn with PTY
-const exitCode = await kernel.spawn(programBytes, ["sh"], { pty: true });
+const terminal = new PtyTerminal(document.getElementById("terminal")!, kernel);
+const exitCode = await terminal.spawn("/bin/sh", ["sh"]);
 ```
 
 ## Browser UI Patterns

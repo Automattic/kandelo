@@ -279,7 +279,7 @@ async function startMariaDB(
     onStdout: (pid, data) => appendOutput(pid, "stdout", data),
     onStderr: (pid, data) => appendOutput(pid, "stderr", data),
   });
-  await host.init();
+  await host.start({ from: "host" });
 
   const engineArgs = [`--default-storage-engine=${engine}`];
   if (engine === "InnoDB") {
@@ -327,7 +327,7 @@ async function startMariaDB(
     env: ["HOME=/tmp", "PATH=/usr/local/bin:/usr/bin:/bin", "TMPDIR=/tmp"],
     cwd: dataDir,
     stdin,
-  });
+  }).then(({ exit }) => exit);
 
   if (bootstrap) {
     await Promise.race([exitPromise, timeout(120_000, "mariadbd bootstrap timed out")]);
@@ -381,9 +381,9 @@ async function runPhpRound(
     {
       env: ["HOME=/tmp", "PATH=/usr/local/bin:/usr/bin:/bin", "TMPDIR=/tmp"],
       cwd: instance.dataDir,
-      onStarted: (startedPid) => { pid = startedPid; },
+      stdin: "open",
     },
-  );
+  ).then(({ pid: startedPid, exit }) => { pid = startedPid; return exit; });
 
   const exitCode = await Promise.race([
     exitPromise,

@@ -21,18 +21,18 @@ test("records a terminal-only indirect call trap in guest dmesg", async ({ page,
       onStdout: (bytes) => { log += new TextDecoder().decode(bytes); },
     });
     try {
-      await kernel.initFromImage({ vfsImage: new Uint8Array(image) });
+      await kernel.start({ from: new Uint8Array(image) });
       const probe = "/bin/indirect-call-trap-test";
-      const pipe = await kernel.spawnFromVfs(probe, [probe]);
+      const pipe = await kernel.spawn(probe, [probe]);
       const pipeStatus = await pipe.exit;
-      const tty = await kernel.spawnFromVfs(probe, [probe], { pty: true });
+      const tty = await kernel.spawn(probe, [probe], { pty: true });
       const ttyStatus = await tty.exit;
-      const unreachable = await kernel.spawnFromVfs(probe, [probe, "unreachable"]);
+      const unreachable = await kernel.spawn(probe, [probe, "unreachable"]);
       const unreachableStatus = await unreachable.exit;
-      const dmesg = await kernel.spawnFromVfs("/bin/dmesg", ["dmesg", "-r"]);
+      const dmesg = await kernel.spawn("/bin/dmesg", ["dmesg", "-r"]);
       const dmesgStatus = await dmesg.exit;
       const rawLog = log;
-      const dmesgOnTty = await kernel.spawnFromVfs("/bin/dmesg", ["dmesg"], {
+      const dmesgOnTty = await kernel.spawn("/bin/dmesg", ["dmesg"], {
         pty: true, env: ["TERM=xterm"],
       });
       return {

@@ -35,15 +35,14 @@ it.each([true, false])("a read-only mount cannot be changed (calls in the progra
   let output = "";
   const collect = (_pid: number, bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
   const host = new NodeKernelHost({
-    rootfsImage: image,
     directSyscalls,
     extraMounts: [{ mountPoint: "/mnt/fixed", hostPath, readonly: true }],
     onStdout: collect,
     onStderr: collect,
   });
   try {
-    await host.init();
-    const { exit } = await host.spawnFromVfs("/bin/probe", ["probe", "/mnt/fixed"], { uid: 0, gid: 0 });
+    await host.start({ from: image });
+    const { exit } = await host.spawn("/bin/probe", ["probe", "/mnt/fixed"], { uid: 0, gid: 0 });
     expect(await exit, output).toBe(0);
     const said = new Map(output.trimEnd().split("\n").map((line) => line.split(": ") as [string, string]));
     for (const call of REFUSED) expect(said.get(call), call).toBe("Read-only file system");

@@ -12,10 +12,13 @@ it("keeps open and mapped files while the memory of deleted ones is gathered", a
   const add = (_pid: number, bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
   const { image, program } = await deletedFilesMemoryFixture();
   writeFileSync(join(directory, "image"), image);
-  const host = new NodeKernelHost({ rootfsImageFile: join(directory, "image"), onStdout: add, onStderr: add });
+  const host = new NodeKernelHost({ onStdout: add, onStderr: add });
   try {
-    await host.init(Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer);
-    const code = await host.spawn(Uint8Array.from(program).buffer, [deletedFilesMemoryPath]);
+    await host.start({
+      from: { file: join(directory, "image") },
+      kernel: Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer,
+    });
+    const code = await (await host.spawn(Uint8Array.from(program).buffer, [deletedFilesMemoryPath])).exit;
     expect(output).toContain(deletedFilesMemorySuccess);
     expect(code).toBe(0);
   } finally {

@@ -76,9 +76,9 @@ for (const arch of ["wasm32", "wasm64"] as const) {
           });
           let initialized = false;
           try {
-            await kernel.initFromImage({ vfsImage: new Uint8Array(image) });
+            await kernel.start({ from: new Uint8Array(image) });
             initialized = true;
-            const exitCode = await kernel.spawn(new Uint8Array(bytes).buffer, [name]);
+            const exitCode = await (await kernel.spawn(new Uint8Array(bytes).buffer, [name])).exit;
             return { exitCode, stdout, stderr, diagnostics };
           } finally {
             if (initialized) await kernel.destroy();

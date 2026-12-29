@@ -42,10 +42,9 @@ async function machine(program: Uint8Array, onOutput: (text: string) => void): P
   fs.writeFile("/bin/start", readFileSync(starter.programPath), 0o755);
   fs.writeFile("/bin/old", program, 0o755);
   const output = (_pid: number, data: Uint8Array) => onOutput(new TextDecoder().decode(data));
-  const host = new NodeKernelHost({
-    rootfsImage: await fs.saveImage(), onPtyOutput: output, onStdout: output, onStderr: output,
+  const host = new NodeKernelHost({ onPtyOutput: output, onStdout: output, onStderr: output,
   });
-  await host.init();
+  await host.start({ from: await fs.saveImage() });
   return host;
 }
 
@@ -58,7 +57,7 @@ describe.each(Object.entries(CASES))("a program with %s", (_name, { program, mes
     let out = "";
     const host = await machine(program, (text) => { out += text; });
     try {
-      const { exit } = await host.spawnFromVfs("/bin/start", ["start", "/bin/old"], { pty });
+      const { exit } = await host.spawn("/bin/start", ["start", "/bin/old"], { pty });
       expect(await exit, out).toBe(0);
       expect(out).toBe(expected);
     } finally {
@@ -69,11 +68,11 @@ describe.each(Object.entries(CASES))("a program with %s", (_name, { program, mes
   it("is named in the error of a start from outside", async () => {
     const host = await machine(program, () => {});
     try {
-      await expect(host.spawnFromVfs("/bin/old", ["old"], { pty: true }))
+      await expect(host.spawn("/bin/old", ["old"], { pty: true }))
         // Not ENOEXEC, which any other program that cannot run gives.
         .rejects.toMatchObject({ message: expect.stringContaining(message), errno: ERRNO.EPROTO });
       // Bytes are judged by the same rules as a file.
-      await expect(host.spawn(program.slice().buffer, ["old"]))
+      await expect(host.spawn(program.slice().buffer, ["old"]).then(({ exit }) => exit))
         .rejects.toMatchObject({ message: expect.stringContaining(message.replace("/bin/old", "old")), errno: ERRNO.EPROTO });
     } finally {
       await host.destroy();

@@ -31,11 +31,11 @@ test("exec refuses a bad request with its errno and passes a good one on unchang
       onStdout: (data: Uint8Array) => { stdout += new TextDecoder().decode(data); },
     });
     try {
-      await kernel.initFromImage({
-        kernelWasm: await (await fetch("/__exec_kernel")).arrayBuffer(),
-        vfsImage: new Uint8Array(await (await fetch("/__exec_image")).arrayBuffer()),
+      await kernel.start({
+        from: new Uint8Array(await (await fetch("/__exec_image")).arrayBuffer()),
+        kernel: await (await fetch("/__exec_kernel")).arrayBuffer(),
       });
-      const program = await kernel.spawnFromVfs("/bin/probe", ["probe"]);
+      const program = await kernel.spawn("/bin/probe", ["probe"]);
       return { status: await program.exit, stdout };
     } finally {
       await kernel.destroy();

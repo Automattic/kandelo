@@ -43,7 +43,7 @@ function integrity(bytes: Uint8Array): { sha256: string; bytes: number } {
 }
 
 describe.skipIf(!available)("Node lazy archive runtime paths", () => {
-  // `rootfsLazyAssets` answers for the addresses it has and never reaches the
+  // `closedAssets` answers for the addresses it has and never reaches the
   // network. The kernel fetches an archive once and keeps it, and checks what
   // it got against the image. The names of the members are in the image, so
   // `open` works either way, and a failure appears as EIO on the read.
@@ -66,21 +66,23 @@ describe.skipIf(!available)("Node lazy archive runtime paths", () => {
     let stdout = "";
     const downloads: string[] = [];
     const host = new NodeKernelHost({
-      rootfsImage: await fs.saveImage(),
-      rootfsLazyAssets: [
-        { url: address("supplied"), bytes: archive("supplied") },
-        { url: address("changed"), bytes: changed },
-      ],
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onLazyDownload: ({ status, url }) => { if (status === "complete") downloads.push(url); },
     });
     const read = async (name: string) => {
       stdout = "";
-      const status = await host.spawn(arrayBuffer(probeBytes), ["mount_probe_test", "rootfs", `/etc/${name}`]);
+      const status = await (await host.spawn(arrayBuffer(probeBytes), ["mount_probe_test", "rootfs", `/etc/${name}`])).exit;
       return { status, stdout };
     };
     try {
-      await host.init(arrayBuffer(new Uint8Array(readFileSync(kernel!))));
+      await host.start({
+        from: await fs.saveImage(),
+        kernel: arrayBuffer(new Uint8Array(readFileSync(kernel!))),
+        lazyFiles: { closedAssets: [
+        { url: address("supplied"), bytes: archive("supplied") },
+        { url: address("changed"), bytes: changed },
+      ] },
+      });
       for (let time = 0; time < 2; time++) {
         expect(await read("supplied")).toEqual({ status: 0, stdout: expect.stringContaining("ROOTFS size=13") });
       }
@@ -109,15 +111,17 @@ describe.skipIf(!available)("Node lazy archive runtime paths", () => {
     fs.registerLazyArchive({ url, entries: parseZipCentralDirectory(archive), mountPrefix: "/", integrity: integrity(archive) });
     let stdout = "";
     const host = new NodeKernelHost({
-      rootfsImage: await fs.saveImage(),
-      rootfsLazyAssetSources: [{ url, sourceUrl: `http://127.0.0.1:${port}/blob`, sha256: integrity(archive).sha256, size: archive.length }],
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     });
     try {
-      await host.init(arrayBuffer(new Uint8Array(readFileSync(kernel!))));
+      await host.start({
+        from: await fs.saveImage(),
+        kernel: arrayBuffer(new Uint8Array(readFileSync(kernel!))),
+        lazyFiles: { sources: [{ url, sourceUrl: `http://127.0.0.1:${port}/blob`, sha256: integrity(archive).sha256, size: archive.length }] },
+      });
       expect(requests).toEqual([]);
       const probe = arrayBuffer(new Uint8Array(readFileSync(mountProbe)));
-      expect(await host.spawn(probe, ["mount_probe_test", "rootfs", "/etc/elsewhere"])).toBe(0);
+      expect(await (await host.spawn(probe, ["mount_probe_test", "rootfs", "/etc/elsewhere"])).exit).toBe(0);
       expect(stdout).toContain("ROOTFS size=13");
       expect(requests).toEqual(["/blob", "/storage"]);
     } finally {
@@ -156,7 +160,6 @@ describe.skipIf(!available)("Node lazy archive runtime paths", () => {
     let stdout = "";
     let stderr = "";
     const host = new NodeKernelHost({
-      rootfsImage: image,
       onStdout: (_pid, bytes) => {
         stdout += new TextDecoder().decode(bytes);
       },
@@ -166,12 +169,12 @@ describe.skipIf(!available)("Node lazy archive runtime paths", () => {
     });
 
     try {
-      await host.init(arrayBuffer(new Uint8Array(readFileSync(kernel!))));
-      expect(await host.spawn(arrayBuffer(probeBytes), [
+      await host.start({ from: image, kernel: arrayBuffer(new Uint8Array(readFileSync(kernel!))) });
+      expect(await (await host.spawn(arrayBuffer(probeBytes), [
         "mount_probe_test",
         "rootfs",
         "/etc/lazy-runtime-data",
-      ])).toBe(0);
+      ])).exit).toBe(0);
       expect(stdout).toContain(`ROOTFS size=${payload.byteLength}`);
       expect(stderr).toBe("");
     } finally {
@@ -200,19 +203,21 @@ describe.skipIf(!available)("Node lazy archive runtime paths", () => {
 
     let stdout = "";
     const host = new NodeKernelHost({
-      rootfsImage: await fs.saveImage(),
       onStdout: (_pid, bytes) => {
         stdout += new TextDecoder().decode(bytes);
       },
     });
 
     try {
-      await host.init(arrayBuffer(new Uint8Array(readFileSync(kernel!))));
-      expect(await host.spawn(arrayBuffer(probeBytes), [
+      await host.start({
+        from: await fs.saveImage(),
+        kernel: arrayBuffer(new Uint8Array(readFileSync(kernel!))),
+      });
+      expect(await (await host.spawn(arrayBuffer(probeBytes), [
         "mount_probe_test",
         "rootfs",
         "/etc/lazy-runtime-data",
-      ])).toBe(0);
+      ])).exit).toBe(0);
       expect(stdout).toContain(`ROOTFS size=${payload.byteLength} read=${payload.byteLength}`);
     } finally {
       await host.destroy().catch(() => {});
@@ -234,14 +239,13 @@ describe.skipIf(!available)("Node lazy archive runtime paths", () => {
 
     let stdout = "";
     const host = new NodeKernelHost({
-      rootfsImage: image,
       onStdout: (_pid, bytes) => {
         stdout += new TextDecoder().decode(bytes);
       },
     });
 
     try {
-      await host.init(arrayBuffer(new Uint8Array(readFileSync(kernel!))));
+      await host.start({ from: image, kernel: arrayBuffer(new Uint8Array(readFileSync(kernel!))) });
       const payload = new TextEncoder().encode("host-written-body");
       await host.writeFileToVfs("/host-written", payload, 0o644);
       // Host read-back through the overlay round-trips the exact bytes.
@@ -249,11 +253,11 @@ describe.skipIf(!available)("Node lazy archive runtime paths", () => {
       expect(readBack).not.toBeNull();
       expect(new TextDecoder().decode(readBack!)).toBe("host-written-body");
       // A guest reads the same path and sees the host's write via the overlay.
-      expect(await host.spawn(arrayBuffer(probeBytes), [
+      expect(await (await host.spawn(arrayBuffer(probeBytes), [
         "mount_probe_test",
         "rootfs",
         "/host-written",
-      ])).toBe(0);
+      ])).exit).toBe(0);
       expect(stdout).toContain(`ROOTFS size=${payload.byteLength}`);
     } finally {
       await host.destroy().catch(() => {});
@@ -272,18 +276,17 @@ describe.skipIf(!available)("Node lazy archive runtime paths", () => {
 
     let stdout = "";
     const host = new NodeKernelHost({
-      rootfsImage: image,
       onStdout: (_pid, bytes) => {
         stdout += new TextDecoder().decode(bytes);
       },
     });
 
     try {
-      await host.init(arrayBuffer(new Uint8Array(readFileSync(kernel!))));
+      await host.start({ from: image, kernel: arrayBuffer(new Uint8Array(readFileSync(kernel!))) });
       // Plant a real executable under `/` that the base image does not contain.
       await host.writeFileToVfs("/planted", probeBytes, 0o755);
       // Exec-resolve it by path from the overlay and run it (it reads itself).
-      const { exit } = await host.spawnFromVfs("/planted", [
+      const { exit } = await host.spawn("/planted", [
         "planted",
         "rootfs",
         "/planted",

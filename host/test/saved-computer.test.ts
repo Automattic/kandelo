@@ -17,7 +17,7 @@ import {
   CH_STATUS, CH_SYSCALL, CHANNEL_STATUS_COMPLETE, CHANNEL_STATUS_PENDING, ERRNO,
 } from "../src/generated/abi";
 import { createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, type NodeKernelHostOptions, type NodeStartOptions } from "../src/node-kernel-host";
 import { configureRootfsOverlayFromImage } from "../src/process-lifecycle";
 import type { DiskDirectory, DiskStorage } from "../src/vfs/disk-files";
 import { NodePlatformIO } from "../src/vfs/host-directories";
@@ -56,24 +56,24 @@ function makeImage(state = "abcdefgh", largeFileBytes = 0, options: { capacity?:
   return filesystem.exportImage();
 }
 
-type HostOptions = ConstructorParameters<typeof NodeKernelHost>[0];
+type Use = Omit<NodeStartOptions, "kernel"> & { machine?: NodeKernelHostOptions };
 
 /** Use a computer, and close it whatever happens. */
-async function use<T>(options: HostOptions, run: (host: NodeKernelHost) => Promise<T>): Promise<T> {
-  const host = new NodeKernelHost(options);
+async function use<T>({ machine, ...start }: Use, run: (host: NodeKernelHost) => Promise<T>): Promise<T> {
+  const host = new NodeKernelHost(machine);
   try {
-    await host.init(kernel);
+    await host.start({ ...start, kernel });
     return await run(host);
   } finally { await host.destroy(); }
 }
 
-const computer = (image: Uint8Array, options: HostOptions = {}, at = path): HostOptions =>
-  ({ rootfsImage: image, experimentalResizablePersistencePath: at, ...options });
-const existing = { requireExistingRootfsPersistence: true };
+const computer = (image: Uint8Array, { mustExist, ...machine }: NodeKernelHostOptions & { mustExist?: boolean } = {}, at = path): Use =>
+  ({ from: image, savedComputer: { name: at, mustExist }, machine });
+const existing = { mustExist: true };
 
 async function guest(host: NodeKernelHost, ...modes: string[]): Promise<void> {
   for (const mode of modes) {
-    const { exit } = await host.spawnFromVfs(guestProgram, ["persistence-overwrite", ...(mode === "" ? [] : [mode])]);
+    const { exit } = await host.spawn(guestProgram, ["persistence-overwrite", ...(mode === "" ? [] : [mode])]);
     expect(await exit, mode).toBe(0);
   }
 }
@@ -250,7 +250,7 @@ describe("a saved computer", () => {
       let output = "";
       const collect = (_pid: number, bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
       await use(computer(image, { ...options, onStdout: collect, onStderr: collect }), async host => {
-        expect(await host.spawn(program, ["kifs-capacity", action, "/"], { uid: 0, gid: 0 }), output).toBe(0);
+        expect(await (await host.spawn(program, ["kifs-capacity", action, "/"], { uid: 0, gid: 0 })).exit, output).toBe(0);
       });
       return output.match(/^journal rollover inode=\d+ links=2 bytes=\d+$/m)?.[0];
     };
@@ -282,7 +282,7 @@ describe("a saved computer", () => {
         onHostDiagnostic: event => diagnostics.push(event.message), onStdout: collect, onStderr: collect,
       }), async host => {
         if (action === "mapped-journal") await host.writeFileToVfs("/kifs-capacity", Uint8Array.from(readFileSync(capacityProgram)), 0o755);
-        const { exit } = await host.spawnFromVfs("/kifs-capacity", ["/kifs-capacity", action, "/"], { uid: 0, gid: 0 });
+        const { exit } = await host.spawn("/kifs-capacity", ["/kifs-capacity", action, "/"], { uid: 0, gid: 0 });
         expect(await exit, output).toBe(0);
         expect(output).toContain("mapped journal output verified");
         expect(diagnostics.filter(message => /compaction failed|writeback/i.test(message))).toEqual([]);
@@ -311,13 +311,13 @@ describe("a saved computer", () => {
       await expect(host.exportRootfsImageToFile(snapshot)).rejects.toThrow();
       expect(readFileSync(snapshot).equals(bytes)).toBe(true);
     });
-    await use({ rootfsImageFile: snapshot }, async host => {
+    await use({ from: { file: snapshot } }, async host => {
       expect(await state(host)).toBe("SNAP");
       expect(text(await host.readFileFromVfs("/created"))).toBe("created");
       await guest(host, "verify-fifo", "verify-socket", "verify-snapshot-sparse", "verify-snapshot-dense-reextend");
     });
-    await use({ rootfsImageFile: snapshot }, host => host.exportRootfsImageToFile(again));
-    await use({ rootfsImageFile: again }, host =>
+    await use({ from: { file: snapshot } }, host => host.exportRootfsImageToFile(again));
+    await use({ from: { file: again } }, host =>
       guest(host, "verify-snapshot-sparse", "verify-snapshot-dense-reextend"));
   }, 90_000);
 
@@ -328,7 +328,7 @@ describe("a saved computer", () => {
       const exported = await host.exportBootableImage(disk);
       expect(exported.length).toBe(readFileSync(disk).length);
       await host.writeFileToVfs("/captured", Uint8Array.of(8));
-      await use({ rootfsImageFile: disk }, async copy => {
+      await use({ from: { file: disk } }, async copy => {
         expect(await copy.readFileFromVfs("/captured")).toEqual(Uint8Array.of(7));
         expect(await state(copy)).toBe("abcdefgh");
       });
@@ -522,13 +522,13 @@ describe("a small memory budget", () => {
       expect(await host.getKernelMemoryPages()).toBeLessThanOrEqual(1024);
     });
     await use(computer(image, { ...limits, ...existing }), host => host.exportRootfsImageToFile(snapshot));
-    await use({ rootfsImageFile: snapshot, ...limits }, host => guest(host, `verify-${mode}`));
+    await use({ from: { file: snapshot }, machine: limits }, host => guest(host, `verify-${mode}`));
   }, 180_000);
 
   it("is enough for an image of any number of files", async () => {
     const filesystem = KandeloImageFs.create();
     for (let index = 0; index < 2000; index++) filesystem.writeFile(`/image-entry-${index}`, new Uint8Array([index]), 0o644);
-    const byte = await use({ rootfsImage: filesystem.exportImage(), rootfsMetadataBytes: 4096 },
+    const byte = await use({ from: filesystem.exportImage(), machine: { rootfsMetadataBytes: 4096 } },
       host => host.readFileFromVfs("/image-entry-1999"));
     expect([...byte!]).toEqual([1999 % 256]);
   });
@@ -537,8 +537,8 @@ describe("a small memory budget", () => {
     const filesystem = KandeloImageFs.create();
     const diagnostics: string[] = [];
     const image = await filesystem.saveImage({ metadata: { version: 1, createdBy: "a".repeat(5000) } });
-    const failure = await use({ rootfsImage: image, rootfsMetadataBytes: 4096,
-      onHostDiagnostic: diagnostic => diagnostics.push(diagnostic.message) }, async () => null).catch((error: Error) => error);
+    const failure = await use({ from: image, machine: { rootfsMetadataBytes: 4096,
+      onHostDiagnostic: diagnostic => { diagnostics.push(diagnostic.message); } } }, async () => null).catch((error: Error) => error);
     expect(failure?.message).toContain("kernel refused the `/` VFS image (errno 12)");
     expect(failure?.message).toContain("metadata budget");
     expect(failure?.message).not.toContain("must be rebuilt");

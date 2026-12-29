@@ -26,7 +26,7 @@ async function run(host: NodeKernelHost, path: string, argv: string[]) {
   const id = `swift-guest-${++sequence}`;
   console.log(argv.join(" "));
   const started = Date.now();
-  const { exit } = await host.spawnFromVfs(path, argv, {
+  const { exit } = await host.spawn(path, argv, {
     uid: 1000, gid: 1000, cwd: "/home/maker", env: swiftCompilerEnv,
     ownedJob: { id, timeoutMs: 900_000 },
   });
@@ -39,9 +39,9 @@ async function run(host: NodeKernelHost, path: string, argv: string[]) {
   return result;
 }
 
-const host = new NodeKernelHost({ rootfsImage: image, rootfsLazyAssets: assets, maxWorkers: 8 });
+const host = new NodeKernelHost({ maxWorkers: 8 });
 try {
-  await host.init(kernel.slice(0));
+  await host.start({ from: image, kernel: kernel.slice(0), lazyFiles: { closedAssets: assets } });
   const version = await run(host, "/usr/bin/swift-frontend", ["swift-frontend", "--version"]);
   assert.match(version.stdout, /Swift version 6\.4\.2/);
   assert.match(version.stdout, /Target: wasm32-unknown-kandelo-musl/);

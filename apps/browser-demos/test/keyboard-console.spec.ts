@@ -40,13 +40,13 @@ for (const [name, mode, bytes] of [
       const { BrowserKernel } = await import(/* @vite-ignore */ urls.kernel);
       const { BrowserInputSource } = await import(/* @vite-ignore */ urls.input);
       const state = (window as any).__keyboard = { output: "", kernel: null as any, exit: null as any };
-      const kernel = state.kernel = new BrowserKernel({});
-      await kernel.initFromImage({
-        kernelWasm: await (await fetch("/__keyboard_kernel")).arrayBuffer(),
-        vfsImage: new Uint8Array(await (await fetch("/__keyboard_image")).arrayBuffer()),
+      const kernel = state.kernel = new BrowserKernel();
+      await kernel.start({
+        from: new Uint8Array(await (await fetch("/__keyboard_image")).arrayBuffer()),
+        kernel: await (await fetch("/__keyboard_kernel")).arrayBuffer(),
       });
       kernel.attachInputSource(new BrowserInputSource(window));
-      const child = await kernel.spawnFromVfs("/bin/keyboard-console",
+      const child = await kernel.spawn("/bin/keyboard-console",
         ["keyboard-console", String(mode), String(count)], { pty: true });
       kernel.onPtyOutput(child.pid, (data: Uint8Array) => { state.output += new TextDecoder().decode(data); });
       state.exit = child.exit;

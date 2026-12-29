@@ -42,13 +42,13 @@ for (const probe of probes) {
         onHostDiagnostic: (event: { message: string }) => diagnostics.push(event.message),
       });
       try {
-        await host.initFromImage({ vfsImage: new Uint8Array(image) });
+        await host.start({ from: new Uint8Array(image) });
         const results = [];
         for (const backend of ["ordinary", "memory-group"] as const) {
           stdout = "";
           stderr = "";
           diagnostics.length = 0;
-          const { pid, exit } = await host.spawnFromVfs(path, [path, argument], {
+          const { pid, exit } = await host.spawn(path, [path, argument], {
             ...(backend === "memory-group" ? { memoryGroup: { create: { memoryBytes: 2048 * 65536 } } } : {}), pty,
           });
           if (pty) {

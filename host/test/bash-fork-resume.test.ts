@@ -49,14 +49,16 @@ describe.skipIf(!bashBinary)("bash forks", () => {
       let stderr = "";
       const host = new NodeKernelHost({
         memoryGroups: TEST_MEMORY_GROUPS,
-        rootfsImage: new Uint8Array(readFileSync(join(partialDir, partial!.file))),
         onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
       });
       const kernel = new Uint8Array(readFileSync(kernelPath!));
-      await host.init(kernel.buffer.slice(kernel.byteOffset, kernel.byteOffset + kernel.byteLength));
+      await host.start({
+        from: new Uint8Array(readFileSync(join(partialDir, partial!.file))),
+        kernel: kernel.buffer.slice(kernel.byteOffset, kernel.byteOffset + kernel.byteLength),
+      });
       try {
-        const shell = await host.spawnFromVfs("/bin/bash", ["bash", "-c", bashForkScript], {
+        const shell = await host.spawn("/bin/bash", ["bash", "-c", bashForkScript], {
           memoryGroup: memoryGroupOfPages(8192),
           stdin: new Uint8Array(),
           env: ["PATH=/bin:/usr/bin"],

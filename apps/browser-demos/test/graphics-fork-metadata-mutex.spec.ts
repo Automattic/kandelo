@@ -48,11 +48,11 @@ test(`normal ${arch} metadata mutex ${name}`, async ({ page, baseURL, browser })
         onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
       });
       (globalThis as any).__metadataMutexProbe = { kernel, state };
-      await kernel.initFromImage({
-        kernelWasm: await (await fetch("/__metadataMutex_kernel")).arrayBuffer(),
-        vfsImage: new Uint8Array(await (await fetch("/__metadataMutex_image")).arrayBuffer()),
+      await kernel.start({
+        from: new Uint8Array(await (await fetch("/__metadataMutex_image")).arrayBuffer()),
+        kernel: await (await fetch("/__metadataMutex_kernel")).arrayBuffer(),
       });
-      const child = await kernel.spawnFromVfs("/bin/probe", ["probe", scenario], { uid: 1000, gid: 1000 });
+      const child = await kernel.spawn("/bin/probe", ["probe", scenario], { uid: 1000, gid: 1000 });
       const status = await child.exit;
       await kernel.terminateProcess(child.pid, 0);
       return { ...state, status };

@@ -2,7 +2,7 @@ import type { OwnedJobRead } from "../../src/owned-jobs";
 import { readRustCompilerJob } from "./rust-guest-job";
 
 interface GuestHost {
-  spawnFromVfs(path: string, argv: string[], options: {
+  spawn(path: string, argv: string[], options: {
     uid: number; gid: number; cwd: string; env: string[];
     ownedJob: { id: string; timeoutMs: number };
   }): Promise<{ exit: Promise<unknown> }>;
@@ -14,7 +14,7 @@ interface GuestHost {
 export async function exerciseRustNativeDependencies(host: GuestHost, env: string[], expectCompilerStackLimit = false) {
   async function run(id: string, extraEnv: string[], expectedExit: number) {
     console.info("[Rust native dependency]", id);
-    const { exit } = await host.spawnFromVfs("/usr/bin/cargo",
+    const { exit } = await host.spawn("/usr/bin/cargo",
       ["cargo", "run", "--offline", "--locked", "-j1"], {
         uid: 1000, gid: 1000, cwd: "/home/maker/project/ecosystem",
         env: [...env, ...extraEnv], ownedJob: { id, timeoutMs: 600_000 },

@@ -52,10 +52,10 @@ it("keeps kernel memory flat as entropy reads grow and repeat", async () => {
     onStderr: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
   });
   try {
-    await host.init();
+    await host.start({ from: "host" });
     const bytes = new Uint8Array(readFileSync(join(import.meta.dirname, "../../examples/random_read_test.wasm")));
-    const exitCode = await host.spawn(bytes.buffer,
-      ["random-read-test", "--memory"], { stdin: "open" });
+    const exitCode = await (await host.spawn(bytes.buffer,
+      ["random-read-test", "--memory"], { stdin: "open" })).exit;
     expect(exitCode, output).toBe(0);
     await checks;
     expect(failure).toBeUndefined();
@@ -69,19 +69,19 @@ it("copies large random blocks with canonical shell dd as uid 1000", async () =>
   const coreutils = new Uint8Array(readFileSync(resolveBinary("programs/wasm32/coreutils/coreutils.wasm")));
   let output = "";
   const host = new NodeKernelHost({
-    rootfsImage: new Uint8Array(readFileSync(resolveBinary("programs/wasm32/shell.kandelo-disk"))),
-    rootfsLazyUrlBase: "https://kandelo.invalid/",
-    rootfsLazyAssets: [{
-      url: "https://kandelo.invalid/binaries/programs/wasm32/coreutils/coreutils.wasm",
-      bytes: coreutils,
-    }],
     onStdout: (_pid, data) => { output += new TextDecoder().decode(data); },
     onStderr: (_pid, data) => { output += new TextDecoder().decode(data); },
   });
   try {
-    await host.init();
+    await host.start({
+      from: new Uint8Array(readFileSync(resolveBinary("programs/wasm32/shell.kandelo-disk"))),
+      lazyFiles: { urlBase: "https://kandelo.invalid/", closedAssets: [{
+      url: "https://kandelo.invalid/binaries/programs/wasm32/coreutils/coreutils.wasm",
+      bytes: coreutils,
+    }] },
+    });
     const run = async (script: string, uid: number) => {
-      const { exit } = await host.spawnFromVfs("/bin/bash", ["bash", "-ec", script], {
+      const { exit } = await host.spawn("/bin/bash", ["bash", "-ec", script], {
         uid, gid: uid, env: ["PATH=/usr/bin:/bin"],
       });
       expect(await exit, output).toBe(0);

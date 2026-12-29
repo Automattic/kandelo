@@ -133,12 +133,12 @@ async function runProgram(
   });
   try {
     // /tmp and friends are worker-provided scratch mounts in kernel-owned mode.
-    await kernel.initFromImage({ vfsImage });
-    const exitCode = await kernel.spawn(
+    await kernel.start({ from: vfsImage });
+    const exitCode = await (await kernel.spawn(
       programBytes,
       argv,
       stdin === undefined ? undefined : { stdin },
-    );
+    )).exit;
     return { exitCode, stdout };
   } finally {
     try { await kernel.destroy(); } catch {}
@@ -174,8 +174,8 @@ async function runProgramWithExecMap(
     onStderr: () => {},
   });
   try {
-    await kernel.initFromImage({ vfsImage });
-    const exitCode = await kernel.spawn(programBytes, argv);
+    await kernel.start({ from: vfsImage });
+    const exitCode = await (await kernel.spawn(programBytes, argv)).exit;
     return {
       exitCode,
       stdout,
@@ -235,8 +235,8 @@ async function runInputDelivery(): Promise<Record<string, number>> {
   const run = inputDeliveryRun();
   const kernel = new BrowserKernel({ maxWorkers: 4, onStdout: run.onStdout, onStderr: () => {} });
   try {
-    await kernel.initFromImage({ vfsImage: await finalizeKernelOwnedImage(await createEmptyBuildFs()) });
-    return await run.measure((records) => kernel.reportInput(records), kernel.spawn(bytes, INPUT_DELIVERY_ARGV));
+    await kernel.start({ from: await finalizeKernelOwnedImage(await createEmptyBuildFs()) });
+    return await run.measure((records) => kernel.reportInput(records), kernel.spawn(bytes, INPUT_DELIVERY_ARGV).then(({ exit }) => exit));
   } finally {
     try { await kernel.destroy(); } catch {}
     await settleWebKitReclaim();
@@ -406,12 +406,12 @@ async function runWordPress(): Promise<Record<string, number>> {
   });
 
   const tBoot = performance.now();
-  await kernel.initFromImage({ kernelWasm: kernelBytes, vfsImage });
+  await kernel.start({ from: vfsImage, kernel: kernelBytes });
   try {
 
   // Spawn PHP-FPM
   log("  Starting PHP-FPM...");
-  await kernel.spawnFromVfs("/usr/sbin/php-fpm", [
+  await kernel.spawn("/usr/sbin/php-fpm", [
     "/usr/sbin/php-fpm", "-y", "/etc/php-fpm.conf", "-c", "/dev/null", "--nodaemonize",
   ]);
   // Wait for PHP-FPM to be ready
@@ -419,7 +419,7 @@ async function runWordPress(): Promise<Record<string, number>> {
 
   // Spawn nginx
   log("  Starting nginx...");
-  await kernel.spawnFromVfs("/usr/sbin/nginx", [
+  await kernel.spawn("/usr/sbin/nginx", [
     "/usr/sbin/nginx", "-p", "/etc/nginx", "-c", "nginx.conf",
   ]);
   // Wait for nginx to be ready
@@ -551,7 +551,7 @@ async function runMariaDbWithEngine(engine: string, arch: MariaDbArch = "wasm32"
     onStdout: appendMariaDbOutput,
     onStderr: appendMariaDbOutput,
   });
-  await bootstrapKernel.initFromImage({ kernelWasm: kernelBytes, vfsImage });
+  await bootstrapKernel.start({ from: vfsImage, kernel: kernelBytes });
   let client: MySqlBrowserClient | null = null;
   let serverPid: number | undefined;
   let serverExit: Promise<number> | undefined;
@@ -568,7 +568,7 @@ async function runMariaDbWithEngine(engine: string, arch: MariaDbArch = "wasm32"
     "--skip-grant-tables",
     "--key-buffer-size=1048576", "--table-open-cache=10",
     "--sort-buffer-size=262144", "--skip-networking", "--log-warnings=0",
-  ], { stdin: bootstrapStdin });
+  ], { stdin: bootstrapStdin }).then(({ exit }) => exit);
 
   const bootstrapExitCode = await withRejectingTimeout(
     bootstrapExit,
@@ -587,11 +587,7 @@ async function runMariaDbWithEngine(engine: string, arch: MariaDbArch = "wasm32"
 
   // ── Server ──
   log("  Starting server...");
-  let resolveServerStarted: ((pid: number) => void) | undefined;
-  const serverStarted = new Promise<number>((resolveStarted) => {
-    resolveServerStarted = resolveStarted;
-  });
-  serverExit = bootstrapKernel.spawn(mariadbBytes, [
+  const serverStarted = bootstrapKernel.spawn(mariadbBytes, [
     "mariadbd", "--no-defaults",
     "--user=mysql",
     "--datadir=/var/lib/mysql", "--tmpdir=/var/tmp/mysql",
@@ -601,19 +597,15 @@ async function runMariaDbWithEngine(engine: string, arch: MariaDbArch = "wasm32"
     "--sort-buffer-size=262144", "--skip-networking=0",
     "--port=3306", "--bind-address=0.0.0.0", "--socket=",
     "--max-connections=10",
-  ], {
-    // onStarted otherwise changes omitted stdin from immediate EOF to an
-    // appendable stream. Keep the benchmark server's prior stdin contract.
-    stdin: new Uint8Array(0),
-    onStarted: (pid) => resolveServerStarted?.(pid),
-  });
+  ]);
+  serverExit = serverStarted.then(({ exit }) => exit);
   void serverExit.then(
     (status) => { serverExitStatus = status; },
     () => {},
   );
   serverPid = await withRejectingTimeout(
     Promise.race([
-      serverStarted,
+      serverStarted.then(({ pid }) => pid),
       serverExit.then((status) => {
         throw new Error(
           `MariaDB ${arch} server exited with status ${status} before startup completed` +

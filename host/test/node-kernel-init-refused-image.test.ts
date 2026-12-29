@@ -36,10 +36,10 @@ describe("NodeKernelHost refuses an image the kernel rejects", () => {
       // rather than a best-effort boot of one.
       const image = await fs.saveImage({ metadata: { version: 1, kernelAbi: 7 } });
 
-      const host = new NodeKernelHost({ rootfsImage: image });
+      const host = new NodeKernelHost();
       try {
         await expect(
-          host.init(asArrayBuffer(new Uint8Array(readFileSync(kernelPath!)))),
+          host.start({ from: image, kernel: asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))) }),
         ).rejects.toThrow();
       } finally {
         await host.destroy();
@@ -60,9 +60,9 @@ describe("NodeKernelHost refuses an image the kernel rejects", () => {
       fs.writeFile("/etc/hostname", new TextEncoder().encode("kandelo\n"), 0o644);
       const image = await fs.saveImage();
 
-      const host = new NodeKernelHost({ rootfsImage: image });
+      const host = new NodeKernelHost();
       try {
-        await host.init(asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))));
+        await host.start({ from: image, kernel: asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))) });
         expect(await host.readFileFromVfs("/etc/hostname")).toEqual(
           new TextEncoder().encode("kandelo\n"),
         );

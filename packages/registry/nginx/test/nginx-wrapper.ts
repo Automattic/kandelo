@@ -121,7 +121,6 @@ async function runNginx(opts: ReturnType<typeof parseArgs>) {
   const fixtureGid = 1000;
   const hostPath = opts.version ? undefined : realpathSync(prefix);
   const host = new NodeKernelHost({
-    rootfsImage,
     extraMounts: hostPath === undefined ? [] : [{
       mountPoint: prefix, hostPath,
       uid: fixtureUid, gid: fixtureGid,
@@ -151,7 +150,7 @@ async function runNginx(opts: ReturnType<typeof parseArgs>) {
   const onInterrupt = () => stop(2);
 
   try {
-    await host.init(Uint8Array.from(kernelBytes).buffer);
+    await host.start({ from: rootfsImage, kernel: Uint8Array.from(kernelBytes).buffer });
     process.on("SIGQUIT", onQuit);
     process.on("SIGTERM", onTerm);
     process.on("SIGINT", onInterrupt);
@@ -159,8 +158,8 @@ async function runNginx(opts: ReturnType<typeof parseArgs>) {
       uid: fixtureUid,
       gid: fixtureGid,
       env: ["HOME=/tmp", "PATH=/usr/local/bin:/usr/bin:/bin"],
-      onStarted: async pid => { guestPid = pid; },
-    });
+      stdin: "open",
+    }).then(async ({ pid, exit }) => { guestPid = pid; return exit; });
 
     // The upstream driver signals this host wrapper. Publish its PID only
     // once a real nginx listener accepts a loopback connection.

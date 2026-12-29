@@ -37,7 +37,6 @@ async function main(): Promise<number> {
   // Test::Nginx can fork clients and peer servers (including UDP helpers).
   // They all need the same guest loopback as the Nginx process.
   const host = new NodeKernelHost({
-    rootfsImage: readFileSync(requiredPath("KANDELO_NGINX_ROOTFS")),
     offlineEgressLink: true,
     extraMounts: [
       readonlyMount(suiteMount, suite),
@@ -48,7 +47,10 @@ async function main(): Promise<number> {
     onStderr: (_pid, bytes) => process.stderr.write(bytes),
   });
   try {
-    await host.init(Uint8Array.from(readFileSync(requiredPath("KANDELO_NGINX_KERNEL"))).buffer);
+    await host.start({
+      from: readFileSync(requiredPath("KANDELO_NGINX_ROOTFS")),
+      kernel: Uint8Array.from(readFileSync(requiredPath("KANDELO_NGINX_KERNEL"))).buffer,
+    });
     const env = [
       "PATH=/usr/local/bin:/usr/bin:/bin",
       "HOME=/tmp",
@@ -63,7 +65,7 @@ async function main(): Promise<number> {
 
     const command = version ? "nginx" : "perl";
     const argv = version ? [command, "-V"] : [command, join(suiteMount, name)];
-    const guest = await host.spawnFromVfs(join(binaryMount, command), argv, {
+    const guest = await host.spawn(join(binaryMount, command), argv, {
       uid: runnerUid, gid: runnerGid, cwd: suiteMount, env,
     });
     return await guest.exit;

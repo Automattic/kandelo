@@ -19,10 +19,10 @@ describe("concurrent launches", () => {
   it("runs eight programs launched at once", { timeout: 60_000 }, async () => {
     const hello = loadProgramBytes(helloWasm);
     const host = new NodeKernelHost();
-    await host.init();
+    await host.start({ from: "host" });
     try {
       const results = await Promise.allSettled(
-        Array.from({ length: 8 }, () => host.spawn(hello, ["hello"], {})),
+        Array.from({ length: 8 }, () => host.spawn(hello, ["hello"], {}).then(({ exit }) => exit)),
       );
       expect(results.map((r) => (r.status === "fulfilled" ? r.value : String(r.reason))))
         .toEqual(Array(8).fill(0));

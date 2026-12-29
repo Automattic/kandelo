@@ -81,11 +81,12 @@ test('installed npm preserves offline and controlled-registry behavior', async (
                     onLazyDownload: options.onLazyDownload,
                 });
                 return {
-                    init: (kernelWasm: ArrayBuffer) => browser.initFromImage({
-                        vfsImage: options.rootfsImage, kernelWasm,
-                        lazyAssetDirectory: imageOwnedLazyAssetDirectory(),
+                    init: (kernelWasm: ArrayBuffer) => browser.start({
+                      from: options.rootfsImage,
+                      kernel: kernelWasm,
+                      lazyFiles: { assetDirectory: imageOwnedLazyAssetDirectory() },
                     }),
-                    spawnFromVfs: browser.spawnFromVfs.bind(browser),
+                    spawn: browser.spawn.bind(browser),
                     subscribeDestroyProgress: browser.subscribeDestroyProgress.bind(browser),
                     enumProcs: browser.enumProcs.bind(browser), readDirFromVfs: browser.readDirFromVfs.bind(browser),
                     readFileFromVfs: browser.readFileFromVfs.bind(browser), destroy: browser.destroy.bind(browser),

@@ -53,11 +53,10 @@ describe.skipIf(manifest === null || kernelPath === null || !manifest?.packages.
       let stdout = "", stderr = "";
       const host = new NodeKernelHost({
         maxWorkers: 4,
-        rootfsImage: image(),
         onStdout: (_p, d) => { stdout += new TextDecoder().decode(d); },
         onStderr: (_p, d) => { stderr += new TextDecoder().decode(d); },
       });
-      await host.init(ab(new Uint8Array(readFileSync(kernelPath!))));
+      await host.start({ from: image(), kernel: ab(new Uint8Array(readFileSync(kernelPath!))) });
       try {
         // The init execs login, which runs the account shell on this stdin.
         const script = [
@@ -70,13 +69,13 @@ describe.skipIf(manifest === null || kernelPath === null || !manifest?.packages.
           "exit",
           "",
         ].join("\n");
-        const exitCode = await host.spawn(ab(program), session.initial.argv, {
+        const exitCode = await (await host.spawn(ab(program), session.initial.argv, {
           env: ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/home/maker", "TERM=dumb", "TMPDIR=/tmp"],
           cwd: "/home/maker",
           uid: session.initial.uid,
           gid: session.initial.gid,
           stdin: new TextEncoder().encode(script),
-        });
+        })).exit;
 
         const detail = `exit=${exitCode}\nstdout=${stdout}\nstderr=${stderr}`;
         // The daemon's own startup banner proves it ran; the tagged line

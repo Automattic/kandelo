@@ -73,9 +73,15 @@ describe("gtk3 — packaged GTK 3.24 wayland client on cage", () => {
       const err = { value: "" };
       const diagnostics: unknown[] = [];
       const host = new NodeKernelHost({
-        // cage and its client run grouped: a kgpu display machine gives dumb
-        // buffers only to memory-group processes.
-        rootfsImage: await sessionRootfs("cage", [
+        onHostDiagnostic: diagnostic => diagnostics.push(diagnostic),
+        onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
+        onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
+      });
+      const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
+
+      try {
+        await host.start({
+          from: await sessionRootfs("cage", [
           ...compositorFiles("cage"),
           ...groupedProgram("/usr/bin/gtk3_smoke", new Uint8Array(readFileSync(gtkSmokeBin))),
           {
@@ -85,16 +91,9 @@ describe("gtk3 — packaged GTK 3.24 wayland client on cage", () => {
           },
           { path: "/etc/fonts/fonts.conf", bytes: new TextEncoder().encode(FONTS_CONF), mode: 0o644 },
         ]),
-        onHostDiagnostic: diagnostic => diagnostics.push(diagnostic),
-        onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
-        onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
-      });
-      const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
+        });
 
-      try {
-        await host.init();
-
-        const { exit: cageExit } = await host.spawnFromVfs("/usr/bin/cage", ["cage", "--", "/usr/bin/gtk3_smoke"], {
+        const { exit: cageExit } = await host.spawn("/usr/bin/cage", ["cage", "--", "/usr/bin/gtk3_smoke"], {
           env: [...WLROOTS_ENV, "HOME=/root", "GDK_BACKEND=wayland"],
           memoryGroup: SESSION_MEMORY_GROUP,
         });

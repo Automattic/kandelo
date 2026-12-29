@@ -19,14 +19,14 @@ function copyComputer(directory: string, computer: string, copy: string): void {
 }
 
 async function boot(path: string, journal: string, requireExisting = false): Promise<NodeKernelHost> {
-  const host = new NodeKernelHost({
-    rootfsImageFile: path,
-    experimentalResizablePersistencePath: journal,
-    requireExistingRootfsPersistence: requireExisting,
-  });
+  const host = new NodeKernelHost();
   try {
     const kernel = readFileSync(kernelPath);
-    await host.init(kernel.buffer.slice(kernel.byteOffset, kernel.byteOffset + kernel.byteLength) as ArrayBuffer);
+    await host.start({
+      from: { file: path },
+      kernel: kernel.buffer.slice(kernel.byteOffset, kernel.byteOffset + kernel.byteLength) as ArrayBuffer,
+      savedComputer: { name: journal, mustExist: requireExisting },
+    });
     return host;
   } catch (error) {
     await host.destroy();

@@ -31,11 +31,11 @@ for (const directSyscalls of [true, false]) {
       const add = (data: Uint8Array) => { output += new TextDecoder().decode(data); };
       const kernel = new BrowserKernel({ kernelOwnedFs: true, directSyscalls, onStdout: add, onStderr: add });
       try {
-        await kernel.initFromImage({
-          kernelWasm: await (await fetch("/__mapping_kernel")).arrayBuffer(),
-          vfsImage: new Uint8Array(await (await fetch("/__mapping_image")).arrayBuffer()),
+        await kernel.start({
+          from: new Uint8Array(await (await fetch("/__mapping_image")).arrayBuffer()),
+          kernel: await (await fetch("/__mapping_kernel")).arrayBuffer(),
         });
-        const { exit } = await kernel.spawnFromVfs("/bin/program", ["program", "shared"]);
+        const { exit } = await kernel.spawn("/bin/program", ["program", "shared"]);
         return { status: await exit, output };
       } finally {
         await kernel.destroy();

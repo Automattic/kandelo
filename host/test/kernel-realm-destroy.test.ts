@@ -101,15 +101,17 @@ describe("kernel realm destroy result", () => {
     vi.useFakeTimers();
     const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      const host = new NodeKernelHost({ rootfsImage: new Uint8Array(8), experimentalResizablePersistencePath: "persistent-shutdown" });
+      const host = new NodeKernelHost();
       const internal = host as unknown as {
         workerStarted: boolean;
         initialized: boolean;
+        saved: boolean;
         request: () => Promise<unknown>;
         terminateWorker: () => Promise<number>;
       };
       internal.workerStarted = true;
       internal.initialized = true;
+      internal.saved = true;
       internal.request = () => new Promise((resolve) => setTimeout(() => resolve(kernelRealmDestroyResult(true)), 6_000));
       internal.terminateWorker = vi.fn(async () => { internal.workerStarted = false; return 0; });
       const destruction = host.destroy();

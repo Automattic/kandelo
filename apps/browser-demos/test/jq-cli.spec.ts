@@ -72,15 +72,15 @@ test("lazy jq filters JSON with regexes and decimal precision in a browser", asy
     });
     kernel.subscribeLazyDownloads((event: any) => downloads.push(event));
     try {
-      await kernel.initFromImage({
-        kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
-        vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
+      await kernel.start({
+        from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
+        kernel: await (await fetch(kernelUrl)).arrayBuffer(),
       });
       const downloadsAtBoot = downloads.length;
       const run = async (args: string[], stdin = "", path = "/usr/bin/jq") => {
         stdout = "";
         stderr = "";
-        const { exit } = await kernel.spawnFromVfs(path, ["jq", ...args], {
+        const { exit } = await kernel.spawn(path, ["jq", ...args], {
           stdin: new TextEncoder().encode(stdin),
         });
         return { exitCode: await exit, stdout, stderr };

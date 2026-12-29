@@ -66,15 +66,15 @@ describe.skip("wlcompositor — server-side decoration negotiation", () => {
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle"],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
 
-        host.spawn(clientBytes, ["wlclient-test"], { env: ["WLC_DECOR=1"] });
+        host.spawn(clientBytes, ["wlclient-test"], { env: ["WLC_DECOR=1"] }).then(({ exit }) => exit);
         await waitFor(out, "DECOR_MODE server_side", 20_000, dump);
         expect(out.value, `client-side decoration leaked.\n${dump()}`)
           .not.toContain("DECOR_MODE client_side");
@@ -102,14 +102,14 @@ describe.skip("wlcompositor — server-side decoration negotiation", () => {
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         // No WLC_LAYOUT → the default FLOATING desktop.
-        const compExit = host.spawn(compositorBytes, ["wlcompositor"], {});
+        const compExit = host.spawn(compositorBytes, ["wlcompositor"], {}).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
 
-        host.spawn(clientBytes, ["wlclient-test"], { env: ["WLC_DECOR=1"] });
+        host.spawn(clientBytes, ["wlclient-test"], { env: ["WLC_DECOR=1"] }).then(({ exit }) => exit);
         await waitFor(out, "DECOR_MODE client_side", 20_000, dump);
         expect(out.value, `server-side decoration leaked into floating.\n${dump()}`)
           .not.toContain("DECOR_MODE server_side");

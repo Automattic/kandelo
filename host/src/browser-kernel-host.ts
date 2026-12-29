@@ -3,22 +3,19 @@ import linuxWorkerUrl from "./linux/browser-worker.ts?worker&url";
 export type { ProcessGenerationEvent } from "./process-generation-observation";
 export type { SpawnOptions } from "./machine-host";
 import type { PcmTransportSnapshot } from "./audio/pcm-transport";
-import { MachineHost, type MachineHostOptions, type SpawnOptions } from "./machine-host";
-import type { SavedDiskSource } from "./vfs/saved-computer";
-import { referenceOpfsFile, type OpfsFileReference } from "./vfs/opfs-file-reference";
+import { MachineHost, type MachineHostOptions } from "./machine-host";
+import type { ImageSource, SavedComputer, StartOptions } from "./start-options";
+import { referenceOpfsFile } from "./vfs/opfs-file-reference";
 import { createOwnedJobLifetime } from "./owned-job-lifetime";
 /**
- * BrowserKernel — Thin proxy that communicates with a dedicated kernel
- * web worker via MessagePort. The kernel worker owns the Wasm instance
- * and all process lifecycle (fork/exec/clone/exit).
- *
- * The main thread handles only UI, filesystem setup, and application-level
- * clients (MySQL, Redis) via async pipe operations.
+ * BrowserKernel — a computer in this page. Its kernel runs in a Worker of its
+ * own, and this is only the page's end: display, sound and requests.
  */
 
 import { FramebufferRegistry } from "./framebuffer/registry";
 import type { StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
 import type {
+  BrowserPlatform,
   HostDiagnostic,
   MainToKernelMessage,
   KernelToMainMessage,
@@ -43,10 +40,7 @@ import {
   selectVfsFileReadBytes,
   type RuntimeMemoryProfile,
 } from "./runtime-memory-profile";
-import {
-  copyClosedLazyAssets,
-  type ClosedLazyAsset,
-} from "./vfs/closed-lazy-assets";
+import { copyClosedLazyAssets } from "./vfs/closed-lazy-assets";
 import {
   acquireBrowserPersistenceComputerLease,
   claimBrowserPersistenceComputerLease,
@@ -137,77 +131,34 @@ export interface BrowserKernelOptions extends MachineHostOptions {
   audioWorkletUrl?: string | URL;
 }
 
-/** Options for {@link BrowserKernel.boot}, also for the program that it runs. */
-export interface BrowserKernelBootOptions extends SpawnOptions {
-  /** Keep `/` on a disk of its own, with this name in the browser's storage. */
-  experimentalResizablePersistenceName?: string;
-  persistentComputerName?: string;
-  persistenceComputerLease?: BrowserPersistenceComputerLease;
-  requireExistingRootfsPersistence?: boolean;
-  /** Kernel wasm bytes; if omitted, fetched from the bundled URL. */
-  kernelWasm?: ArrayBuffer;
+export type BrowserImageSource =
+  | ImageSource
+  /** A file in the browser's storage. Its parts are checked with `integrity` as
+   * they are read. */
+  | { file: FileSystemFileHandle; integrity?: ImageIntegrity }
+  /** The disk of `savedComputer`, which has all files. */
+  | "disk"
+  /** The same, but the disk is only an image that was downloaded to its place,
+   * and has this SHA-256. This makes it the computer's own. */
+  | { downloadedDisk: string };
+
+export interface BrowserSavedComputer extends SavedComputer {
   /**
-   * Pre-built VFS image bytes from `KandeloImageFs.saveImage()`, OR
-   * the literal `"default"` to fetch the canonical `host/wasm/rootfs.kandelo-disk`
-   * shipped with the worker entry. The worker takes ownership; the main
-   * thread no longer has FS access.
+   * What keeps other pages from using the computer meanwhile: its name if that
+   * is not `name`, or a lease that the page has already.
    */
-  vfsImage: Uint8Array | "default";
-  /** Base URL used to resolve relative lazy file/archive URLs in `vfsImage`. */
-  lazyUrlBase?: string;
-  lazyAssetDirectory?: string;
-  /**
-   * Exhaustive exact URL-to-byte transport for lazy entries in `vfsImage`.
-   * When set, an unbound URL fails instead of using ambient browser fetch.
-   */
-  closedLazyAssets?: readonly ClosedLazyAsset[];
-  /** Ignore set-user-ID and set-group-ID mode bits on `/`. */
-  rootfsNosuid?: boolean;
-  /** Argv for the first (and currently only "init") process. argv[0] should
-   *  be a path inside the VFS image. */
-  argv: string[];
+  lock?: string | BrowserPersistenceComputerLease;
 }
 
-export interface BrowserKernelOwnedImageInitOptions {
-  experimentalResizablePersistenceName?: string;
-  persistentComputerName?: string;
-  persistenceComputerLease?: BrowserPersistenceComputerLease;
-  requireExistingRootfsPersistence?: boolean;
-  kernelWasm?: ArrayBuffer;
+export interface BrowserStartOptions extends StartOptions<BrowserImageSource, BrowserSavedComputer> {
+  /** Take the buffer of `from` away from the caller instead of copying it. It
+   * must be the whole buffer. */
+  transferImage?: boolean;
   /**
-   * One whole ordinary ArrayBuffer whose ownership is transferred to the
-   * kernel worker and detached from the caller.
+   * What the computer itself asks for, if only its disk knows that. This runs
+   * once, when files can be read, and `start` resolves after it.
    */
-  vfsImage: ArrayBuffer;
-  lazyUrlBase?: string;
-  lazyAssetDirectory?: string;
-  closedLazyAssets?: readonly ClosedLazyAsset[];
-  /** Ignore set-user-ID and set-group-ID mode bits on `/`. */
-  rootfsNosuid?: boolean;
-}
-
-export interface BrowserKernelOpfsImageInitOptions extends Omit<
-  BrowserKernelOwnedImageInitOptions,
-  "vfsImage"
-> {
-  vfsImageFile: FileSystemFileHandle;
-  integrity?: ImageIntegrity;
-  lazyUrlMap?: Readonly<Record<string, string>>;
-}
-
-export interface BrowserKernelSavedDiskInitOptions extends Pick<
-  BrowserKernelOwnedImageInitOptions,
-  "persistentComputerName" | "persistenceComputerLease" | "kernelWasm" | "lazyUrlBase" | "lazyAssetDirectory"
-  | "closedLazyAssets"
-> {
-  /** The name that the disk's files have in this browser's storage. */
-  diskName: string;
-  /**
-   * Make the disk: its first volume file holds the bytes of the image with this
-   * SHA-256, and nothing else exists. Without it, open the disk. One that no
-   * install finished is refused with `UnfinishedDiskError`.
-   */
-  installImageSha256?: string;
+  limits?: () => Promise<Pick<BrowserKernelOptions, "maxWorkers" | "maxMemoryPages">>;
 }
 
 /**
@@ -274,7 +225,7 @@ async function fetchDefaultBrowserKernelArtifact(
 }
 
 /**
- * Fetch the canonical rootfs image for `vfsImage: "default"`.
+ * Fetch the image that comes with Kandelo, for `from: "default"`.
  *
  * Resolved through {@link browserDefaultRootfsVfsUrl} so the rootfs stays an
  * on-demand chunk: it is a supporting artifact (empty-filesystem `/etc`
@@ -289,7 +240,7 @@ async function fetchDefaultRootfsVfsImage(): Promise<ArrayBuffer> {
   const response = await fetch(url);
   if (!response.ok) {
     throw new Error(
-      `vfsImage:"default" could not fetch the canonical rootfs image ` +
+      `from: "default" could not fetch the canonical rootfs image ` +
         `(${response.status} ${response.statusText})`,
     );
   }
@@ -317,6 +268,20 @@ function decodeVfsImage(image: Uint8Array): Uint8Array {
   const whole = new Uint8Array(new ArrayBuffer(decoded.byteLength));
   whole.set(decoded);
   return whole;
+}
+
+function isWholeBuffer({ buffer, byteLength }: Uint8Array): boolean {
+  return buffer instanceof ArrayBuffer && byteLength === buffer.byteLength;
+}
+
+async function readImageSource(
+  from: ImageSource | { file: FileSystemFileHandle; integrity?: ImageIntegrity },
+): Promise<BrowserPlatform["image"]> {
+  if (typeof from === "object" && "file" in from) {
+    return { file: await referenceOpfsFile(from.file), integrity: from.integrity };
+  }
+  const bytes = from === "default" ? await fetchDefaultRootfsVfsImage() : from;
+  return { bytes: decodeVfsImage(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)) };
 }
 
 export class BrowserKernel extends MachineHost<MainToKernelMessage> {
@@ -365,7 +330,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
     { generation: number; released: boolean }
   >();
   /** PTY output that arrived before the main thread registered a callback —
-   * happens when `boot()` is awaited (process is running) before
+   * happens when `spawn` is awaited (process is running) before
    * PtyTerminal calls onPtyOutput. Drained when a callback registers. */
   private earlyPtyOutput = new Map<number, { chunks: Uint8Array[]; bytes: number; overflowed: boolean }>();
   private pcmPort: MessagePort | null = null;
@@ -457,165 +422,6 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
     this.report(diagnostic);
   }
 
-  /**
-   * Boot the kernel from a pre-built VFS image and spawn the first process.
-   * The worker takes ownership of the FS; the main thread no longer has FS
-   * access. Returns the first process's exit code.
-   *
-   * Demos build the VFS image with `KandeloImageFs` (the Rust image writer)
-   * and the helpers in `images/vfs/lib/image-helpers`, call `saveImage()` for
-   * bytes, then pass them here; `apps/browser-demos/lib/kernel-owned-boot.ts`
-   * does this in a disposable worker.
-   */
-  async boot(options: BrowserKernelBootOptions): Promise<{ pid: number; exit: Promise<number> }> {
-    await this.initFromImage(options);
-    return this.spawnFromVfs(options.argv[0], options.argv, options);
-  }
-
-  /**
-   * Load a pre-built VFS image into the kernel worker WITHOUT spawning a
-   * first process. The kernel parses the image and owns the filesystem; the
-   * main thread keeps no filesystem state, so the whole VFS is reclaimed when
-   * the kernel worker is terminated (no dependence on main-thread GC — the
-   * fix for the Safari image-switch OOM). Spawn processes afterward with
-   * {@link spawnFromVfs}, or call {@link boot} to load + spawn a first process
-   * in one step.
-   */
-  async initFromImage(options: {
-    experimentalResizablePersistenceName?: string;
-    persistentComputerName?: string;
-    persistenceComputerLease?: BrowserPersistenceComputerLease;
-    requireExistingRootfsPersistence?: boolean;
-    kernelWasm?: ArrayBuffer;
-    vfsImage: Uint8Array | "default";
-    lazyUrlBase?: string;
-    /** See `lazyUrlMap` on the init message: the image is never rewritten. */
-    lazyUrlMap?: Readonly<Record<string, string>>;
-    /** See `lazyAssetDirectory` on the init message. */
-    lazyAssetDirectory?: string;
-    closedLazyAssets?: readonly ClosedLazyAsset[];
-    rootfsNosuid?: boolean;
-  }): Promise<void> {
-    const [wasmBytes, vfsImage] = await Promise.all([
-      options.kernelWasm
-        ? Promise.resolve(options.kernelWasm)
-        : fetchDefaultBrowserKernelArtifact("kernelWasm"),
-      options.vfsImage === "default"
-        ? fetchDefaultRootfsVfsImage().then((b) => decodeVfsImage(new Uint8Array(b)))
-        : Promise.resolve(decodeVfsImage(options.vfsImage)),
-    ]);
-
-    await this.bootWorker({
-      kernelWasmBytes: wasmBytes,
-      vfsImage,
-      lazyUrlBase: options.lazyUrlBase ?? import.meta.env.BASE_URL,
-      lazyUrlMap: options.lazyUrlMap,
-      lazyAssetDirectory: options.lazyAssetDirectory,
-      closedLazyAssets: options.closedLazyAssets,
-      rootfsNosuid: options.rootfsNosuid,
-      experimentalResizablePersistenceName: options.experimentalResizablePersistenceName,
-      persistentComputerName: options.persistentComputerName,
-      persistenceComputerLease: options.persistenceComputerLease,
-      requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
-      takeVfsImageOwnership: false,
-    });
-  }
-
-  /**
-   * Load an image by transferring its one whole ordinary ArrayBuffer to the
-   * VFS-owning worker. Unlike {@link initFromImage}, this deliberately
-   * detaches the caller's buffer. Keeping the two entry points explicit
-   * preserves restart-friendly copy semantics for existing callers while
-   * allowing reboot pipelines to avoid an aggregate-sized structured clone.
-   */
-  async initFromOwnedImage(
-    options: BrowserKernelOwnedImageInitOptions,
-  ): Promise<void> {
-    if (!(options.vfsImage instanceof ArrayBuffer)) {
-      throw new Error(
-        "owned VFS image must be one whole ordinary ArrayBuffer",
-      );
-    }
-    const wasmBytes = options.kernelWasm
-      ? options.kernelWasm
-      : await fetchDefaultBrowserKernelArtifact("kernelWasm");
-    await this.bootWorker({
-      kernelWasmBytes: wasmBytes,
-      // A compressed image decodes into a fresh whole buffer this kernel owns,
-      // so the ownership contract holds either way.
-      vfsImage: decodeVfsImage(new Uint8Array(options.vfsImage)),
-      lazyUrlBase: options.lazyUrlBase ?? import.meta.env.BASE_URL,
-      lazyAssetDirectory: options.lazyAssetDirectory,
-      closedLazyAssets: options.closedLazyAssets,
-      rootfsNosuid: options.rootfsNosuid,
-      experimentalResizablePersistenceName: options.experimentalResizablePersistenceName,
-      persistentComputerName: options.persistentComputerName,
-      persistenceComputerLease: options.persistenceComputerLease,
-      requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
-      takeVfsImageOwnership: true,
-    });
-  }
-
-  async initFromOpfsImage(options: BrowserKernelOpfsImageInitOptions): Promise<void> {
-    const wasmBytes = options.kernelWasm
-      ? options.kernelWasm
-      : await fetchDefaultBrowserKernelArtifact("kernelWasm");
-    await this.bootWorker({
-      kernelWasmBytes: wasmBytes,
-      vfsImage: new Uint8Array(),
-      opfsImage: await referenceOpfsFile(options.vfsImageFile),
-      opfsImageIntegrity: options.integrity,
-      lazyUrlBase: options.lazyUrlBase ?? import.meta.env.BASE_URL,
-      lazyUrlMap: options.lazyUrlMap,
-      lazyAssetDirectory: options.lazyAssetDirectory,
-      closedLazyAssets: options.closedLazyAssets,
-      rootfsNosuid: options.rootfsNosuid,
-      experimentalResizablePersistenceName: options.experimentalResizablePersistenceName,
-      persistentComputerName: options.persistentComputerName,
-      persistenceComputerLease: options.persistenceComputerLease,
-      requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
-      takeVfsImageOwnership: false,
-    });
-  }
-
-  /**
-   * Boot a saved computer from its own disk, a KIFS v3 volume. With
-   * `installImageSha256`, the disk is still a downloaded image, and this makes
-   * it the computer's own.
-   */
-  async initFromSavedDisk(options: BrowserKernelSavedDiskInitOptions): Promise<void> {
-    const { installImageSha256 } = options;
-    if (installImageSha256 !== undefined && !/^[0-9a-f]{64}$/.test(installImageSha256)) {
-      throw new Error("Invalid SHA-256 of the saved computer's image");
-    }
-    await this.bootWorker({
-      kernelWasmBytes: options.kernelWasm ?? await fetchDefaultBrowserKernelArtifact("kernelWasm"),
-      vfsImage: new Uint8Array(),
-      savedDisk: { installImageSha256 },
-      lazyUrlBase: options.lazyUrlBase ?? import.meta.env.BASE_URL,
-      lazyAssetDirectory: options.lazyAssetDirectory,
-      closedLazyAssets: options.closedLazyAssets,
-      experimentalResizablePersistenceName: options.diskName,
-      persistentComputerName: options.persistentComputerName,
-      persistenceComputerLease: options.persistenceComputerLease,
-      requireExistingRootfsPersistence: installImageSha256 === undefined,
-      takeVfsImageOwnership: false,
-    });
-  }
-
-  /**
-   * Set the limits that the machine's image asks for, before its first process.
-   * `initFromSavedDisk` starts without them: they are on the disk.
-   */
-  async setProcessLimits(requested: Pick<BrowserKernelOptions, "maxWorkers" | "maxMemoryPages">): Promise<void> {
-    const clamped = clampProcessMaxPages(requested.maxMemoryPages, this.memoryProfile);
-    this.maxPages = clamped.pages;
-    this.clampedProcessMaxPagesFrom = clamped.clampedFrom;
-    this.options.maxWorkers = requested.maxWorkers ?? DEFAULT_MAX_WORKERS;
-    if (clamped.clampedFrom !== undefined) this.reportMemoryProfile();
-    await this.ask({ type: "set_process_limits", limits: this.processLimits() });
-  }
-
   private processLimits(): ProcessLimits {
     return {
       maxMemoryPages: this.maxPages,
@@ -624,78 +430,67 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
     };
   }
 
+  /** Set the limits that the computer asks for, before its first program. */
+  private async setProcessLimits(requested: Pick<BrowserKernelOptions, "maxWorkers" | "maxMemoryPages">): Promise<void> {
+    const clamped = clampProcessMaxPages(requested.maxMemoryPages, this.memoryProfile);
+    this.maxPages = clamped.pages;
+    this.clampedProcessMaxPagesFrom = clamped.clampedFrom;
+    this.options.maxWorkers = requested.maxWorkers ?? DEFAULT_MAX_WORKERS;
+    if (clamped.clampedFrom !== undefined) this.reportMemoryProfile();
+    await this.ask({ type: "set_process_limits", limits: this.processLimits() });
+  }
+
   /**
-   * Internal: set up the kernel worker, attach handlers, send the init
-   * message (with the demo's `vfsImage`), and await ready.
+   * Start the computer. Programs can run once this resolves (`spawn`).
+   *
+   * The kernel has the computer's files, and this page keeps none of them.
    */
-  private async bootWorker(opts: {
-    experimentalResizablePersistenceName?: string;
-    persistentComputerName?: string;
-    persistenceComputerLease?: BrowserPersistenceComputerLease;
-    requireExistingRootfsPersistence?: boolean;
-    kernelWasmBytes: ArrayBuffer;
-    vfsImage: Uint8Array;
-    opfsImage?: OpfsFileReference;
-    opfsImageIntegrity?: ImageIntegrity;
-    savedDisk?: SavedDiskSource;
-    lazyUrlBase?: string;
-    lazyUrlMap?: Readonly<Record<string, string>>;
-    lazyAssetDirectory?: string;
-    closedLazyAssets?: readonly ClosedLazyAsset[];
-    rootfsNosuid?: boolean;
-    takeVfsImageOwnership: boolean;
-  }): Promise<void> {
+  async start(options: BrowserStartOptions): Promise<void> {
+    const { from, savedComputer, transferImage = false } = options;
+    const downloadedDisk = typeof from === "object" && "downloadedDisk" in from ? from.downloadedDisk : undefined;
+    if (downloadedDisk !== undefined && !/^[0-9a-f]{64}$/.test(downloadedDisk)) {
+      throw new Error("Invalid SHA-256 of the saved computer's image");
+    }
+    const fromDisk = from === "disk" || downloadedDisk !== undefined;
+    if (fromDisk && savedComputer === undefined) throw new Error("A computer starts from its disk only if it is saved");
+    const [kernelWasm, image] = await Promise.all([
+      options.kernel ?? fetchDefaultBrowserKernelArtifact("kernelWasm"),
+      fromDisk ? null : readImageSource(from as Exclude<BrowserImageSource, "disk" | { downloadedDisk: string }>),
+    ]);
     if (this.workerStarted || this.workerStarting || this.persistentJournalQuiescenceUnproven) {
       throw new Error("browser kernel worker is already running");
     }
-    if (
-      opts.takeVfsImageOwnership &&
-      (
-        !(opts.vfsImage.buffer instanceof ArrayBuffer) ||
-        opts.vfsImage.byteOffset !== 0 ||
-        opts.vfsImage.byteLength !== opts.vfsImage.buffer.byteLength
-      )
-    ) {
-      throw new Error(
-        "owned VFS image must be one whole ordinary ArrayBuffer",
-      );
+    if (transferImage && !(image !== null && "bytes" in image && isWholeBuffer(image.bytes))) {
+      throw new Error("only an image that is one whole ordinary ArrayBuffer can be transferred");
     }
-    if (opts.lazyAssetDirectory !== undefined) {
+    const lazyFiles = { ...options.lazyFiles, urlBase: options.lazyFiles?.urlBase ?? import.meta.env.BASE_URL };
+    if (lazyFiles.assetDirectory !== undefined) {
       // Reject a malformed directory here, as NodeKernelHost does, rather
       // than on the first lazy read inside the worker.
-      resolveImageOwnedLazyAsset(opts.lazyAssetDirectory, "kandelo-lazy:programs/probe");
+      resolveImageOwnedLazyAsset(lazyFiles.assetDirectory, "kandelo-lazy:programs/probe");
     }
     this.kernelFatalError = null;
     this.shuttingDown = false;
-    const closedLazyAssets = opts.closedLazyAssets && copyClosedLazyAssets(opts.closedLazyAssets);
+    const closedAssets = lazyFiles.closedAssets && copyClosedLazyAssets(lazyFiles.closedAssets);
     // Create the kernel worker
     if (this.processGenerationRealm === Number.MAX_SAFE_INTEGER) {
       throw new RangeError("process observation realm space exhausted");
     }
     const observationRealm = ++this.processGenerationRealm;
-    const journalName = opts.experimentalResizablePersistenceName;
     let releaseJournalLease: BrowserPersistenceJournalLease | null = null;
     let releaseComputerLease: (() => Promise<void>) | null = null;
     this.workerStarting = true;
     try {
-      if (journalName === undefined && (opts.persistentComputerName !== undefined || opts.persistenceComputerLease !== undefined)) {
-        throw new Error("persistent computer lease requires a journal");
-      }
-      if (journalName !== undefined && opts.persistentComputerName === undefined && opts.persistenceComputerLease === undefined) {
-        throw new Error("browser rootfs persistence requires a computer name or lease");
-      }
-      if (opts.persistenceComputerLease !== undefined) {
-        if (opts.persistentComputerName !== undefined && opts.persistentComputerName !== opts.persistenceComputerLease.computerName) {
-          throw new Error("persistent computer lease names do not match");
+      if (savedComputer !== undefined) {
+        const { name, lock = name } = savedComputer;
+        if (typeof lock === "string") {
+          releaseComputerLease = await acquireBrowserPersistenceComputerLease(lock);
+        } else {
+          const releaseClaim = claimBrowserPersistenceComputerLease(lock);
+          releaseComputerLease = async () => { releaseClaim(); };
         }
-        const releaseClaim = claimBrowserPersistenceComputerLease(opts.persistenceComputerLease);
-        releaseComputerLease = async () => { releaseClaim(); };
-      } else if (opts.persistentComputerName !== undefined) {
-        releaseComputerLease = await acquireBrowserPersistenceComputerLease(opts.persistentComputerName);
+        releaseJournalLease = await acquireBrowserPersistenceJournalLease(name);
       }
-      releaseJournalLease = journalName === undefined
-        ? null
-        : await acquireBrowserPersistenceJournalLease(journalName);
       const workers = (this.options.preparedWorkers ?? new PreparedKernelWorkers()).take();
       this.options.preparedWorkers = undefined;
       this.kernelWorkerHandle = workers.kernel;
@@ -716,7 +511,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
     this.persistenceShutdownFailure = null;
     this.workerStarted = true;
     this.ownedJobLifetime = createOwnedJobLifetime();
-    this.persistentJournalQuiescenceUnproven = journalName !== undefined;
+    this.persistentJournalQuiescenceUnproven = savedComputer !== undefined;
     const worker = this.kernelWorkerHandle;
 
     worker.onmessage = (e: MessageEvent) => {
@@ -750,53 +545,38 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
       this.reportMemoryProfile();
       await this.startKernel(() => {
         // Slice so the caller's ArrayBuffer isn't detached (allows restart)
-        const transferBuf = opts.kernelWasmBytes.slice(0);
+        const kernelWasmBytes = kernelWasm.slice(0);
         this.maxVfsFileReadBytes = selectVfsFileReadBytes(this.options.maxVfsFileReadBytes, this.memoryProfile.kernelMaxPages);
-        const { options, memoryProfile } = this;
-        const savedComputer = opts.experimentalResizablePersistenceName;
-        if (opts.requireExistingRootfsPersistence && savedComputer === undefined) {
-          throw new Error("requireExistingRootfsPersistence requires a name");
-        }
+        const { options: machine, memoryProfile } = this;
         const initMsg: MainToKernelMessage = {
           ...this.startMessage(memoryProfile, this.processLimits()),
-          kernelWasmBytes: transferBuf,
+          kernelWasmBytes,
           supervisorPort: this.supervisorPort!,
-          rootfsNosuid: opts.rootfsNosuid,
-          lazyFiles: {
-            urlBase: opts.lazyUrlBase,
-            urlMap: opts.lazyUrlMap && { ...opts.lazyUrlMap },
-            assetDirectory: opts.lazyAssetDirectory,
-            closedAssets: closedLazyAssets,
+          rootfsNosuid: options.nosuid,
+          lazyFiles: { ...lazyFiles, urlMap: lazyFiles.urlMap && { ...lazyFiles.urlMap }, closedAssets },
+          savedComputer: savedComputer && {
+            name: savedComputer.name,
+            mustExist: from === "disk" || savedComputer.mustExist,
+            disk: fromDisk ? { installImageSha256: downloadedDisk } : undefined,
           },
-          savedComputer: savedComputer === undefined ? undefined
-            : { name: savedComputer, mustExist: opts.requireExistingRootfsPersistence, disk: opts.savedDisk },
           platform: {
-            image: opts.savedDisk !== undefined ? null
-              : opts.opfsImage !== undefined ? { file: opts.opfsImage, integrity: opts.opfsImageIntegrity }
-              : { bytes: opts.vfsImage },
-            gpuExecutorUrl: options.gpuExecutorUrl,
-            gpuTestHooks: options.gpuTestHooks && { ...options.gpuTestHooks },
-            displayPort: options.displayPort,
-            env: options.env,
-            enableSyscallLog: options.enableSyscallLog,
-            syscallLogPtrWidth: options.syscallLogPtrWidth,
-            dnsAliases: options.dnsAliases,
-            corsProxy: options.corsProxy,
+            image,
+            gpuExecutorUrl: machine.gpuExecutorUrl,
+            gpuTestHooks: machine.gpuTestHooks && { ...machine.gpuTestHooks },
+            displayPort: machine.displayPort,
+            env: machine.env,
+            enableSyscallLog: machine.enableSyscallLog,
+            syscallLogPtrWidth: machine.syscallLogPtrWidth,
+            dnsAliases: machine.dnsAliases,
+            corsProxy: machine.corsProxy,
           },
         };
-        const transfer: Transferable[] = [transferBuf, this.supervisorPort!];
+        const transfer: Transferable[] = [kernelWasmBytes, this.supervisorPort!];
         this.supervisorPort = null;
-        if (opts.takeVfsImageOwnership) {
-          // WHY: this API is used at durable reboot boundaries where the main
-          // thread has already hashed the image and will not reuse it. Transfer
-          // prevents a second 512 MiB structured-clone allocation while the
-          // worker hands the image to its kernel.
-          transfer.push(opts.vfsImage.buffer as ArrayBuffer);
-        }
-        for (const asset of closedLazyAssets ?? []) {
-          // These are copies, so the caller keeps its own.
-          transfer.push(asset.bytes.buffer as ArrayBuffer);
-        }
+        // A copy of a whole image can be more than the page can have.
+        if (transferImage) transfer.push((image as { bytes: Uint8Array<ArrayBuffer> }).bytes.buffer);
+        // These are copies, so the caller keeps its own.
+        for (const { bytes } of closedAssets ?? []) transfer.push(bytes.buffer as ArrayBuffer);
         if (this.options.remoteNetwork?.role === "joiner") {
           transfer.push(this.options.remoteNetwork.peer.port as MessagePort);
         }
@@ -821,6 +601,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
         });
         await this.linuxService;
       }
+      if (options.limits !== undefined) await this.setProcessLimits(await options.limits());
     } catch (error) {
       // WHY: an init_error leaves no usable kernel, but the browser worker
       // remains alive unless the host explicitly releases it. Mirror Node:
@@ -935,7 +716,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
   // ── PTY methods ──
 
   /** Register a callback for PTY output data from a process. Drains any
-   * output that arrived before this call (e.g., when boot() returns the
+   * output that arrived before this call (e.g., when `spawn` returns the
    * process is already running). */
   onPtyOutput(pid: number, callback: (data: Uint8Array) => void): void {
     const early = this.earlyPtyOutput.get(pid);

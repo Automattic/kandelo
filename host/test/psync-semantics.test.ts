@@ -18,7 +18,6 @@ describe("process-shared synchronization", () => {
     let stdout = "", stderr = "";
     const decoder = new TextDecoder();
     const host = new NodeKernelHost({
-      rootfsImage: await psyncTestImage(),
       maxPages: 2048,
       kernelMaxPages: 1024,
       memoryGroups: TEST_MEMORY_GROUPS,
@@ -26,13 +25,13 @@ describe("process-shared synchronization", () => {
       onStderr: (_pid, bytes) => { stderr += decoder.decode(bytes); },
     });
     try {
-      await host.init();
+      await host.start({ from: await psyncTestImage() });
       for (const { path, reason } of PSYNC_REJECTED) {
-        await expect(host.spawnFromVfs(path, [path])).rejects.toThrow(reason);
+        await expect(host.spawn(path, [path])).rejects.toThrow(reason);
       }
-      const undeclared = await host.spawnFromVfs(PSYNC_UNDECLARED_PATH, [PSYNC_UNDECLARED_PATH]);
+      const undeclared = await host.spawn(PSYNC_UNDECLARED_PATH, [PSYNC_UNDECLARED_PATH]);
       expect(await undeclared.exit).toBe(0);
-      const guest = await host.spawnFromVfs(PSYNC_GUEST_PATH, [PSYNC_GUEST_PATH],
+      const guest = await host.spawn(PSYNC_GUEST_PATH, [PSYNC_GUEST_PATH],
         grouped ? { memoryGroup: memoryGroupOfPages(2048, { maximumProcesses: 8, maximumTasks: 16 }) } : {});
       expect(await guest.exit, stdout + stderr).toBe(0);
       expect(checkPsyncSemantics(stdout), stdout).toEqual([]);

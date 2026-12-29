@@ -191,9 +191,7 @@ async function runBrowserVforkFixture(
             new Uint8Array(await sideResponse.arrayBuffer()),
           );
         }
-        await kernel.initFromImage({
-          vfsImage: await imageOwner.saveImage(),
-        });
+        await kernel.start({ from: await imageOwner.saveImage() });
         initialized = true;
 
         const fixtureResponse = await fetch(fixtureUrl);
@@ -202,10 +200,10 @@ async function runBrowserVforkFixture(
             `fixture fetch failed: ${fixtureResponse.status} ${fixtureUrl}`,
           );
         }
-        const exitCode = await kernel.spawn(
+        const exitCode = await (await kernel.spawn(
           await fixtureResponse.arrayBuffer(),
           fixtureArguments,
-        );
+        )).exit;
         return {
           exitCode,
           stdout,

@@ -41,11 +41,11 @@ test("cursor buffers retain their pixels across browser guest exec", async ({ pa
       onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
     });
     try {
-      await kernel.initFromImage({
-        kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
-        vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
+      await kernel.start({
+        from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
+        kernel: await (await fetch(kernelUrl)).arrayBuffer(),
       });
-      const child = await kernel.spawnFromVfs("/bin/kms-cursor", ["kms-cursor", "exec"],
+      const child = await kernel.spawn("/bin/kms-cursor", ["kms-cursor", "exec"],
         { uid: 1000, gid: 1000, memoryGroup: { create: { memoryBytes: 2048 * 65536, gpu: true } } });
       return { exitCode: await child.exit, stdout, stderr };
     } finally { await kernel.destroy(); }

@@ -112,7 +112,7 @@ test("guest Swift compiler compiles, links and runs a POSIX program", async ({ p
         const started = performance.now();
         let stdout = "", stderr = "";
         const id = `swift-browser-${++sequence}`;
-        const { exit } = await host.spawnFromVfs(path, argv, {
+        const { exit } = await host.spawn(path, argv, {
           uid: 1000, gid: 1000, cwd: "/home/maker", env, ownedJob: { id, timeoutMs: 900_000 },
         });
         void exit.catch(() => {});
@@ -145,10 +145,10 @@ test("guest Swift compiler compiles, links and runs a POSIX program", async ({ p
       try {
         // Toolchain files belong on disk: an ephemeral rootfs keeps recently read
         // archive members in kernel memory, up to a quarter of it.
-        await host.initFromImage({
-          kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
-          vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()), lazyUrlMap,
-          ...(persistent ? { experimentalResizablePersistenceName: name, persistentComputerName: name } : {}),
+        await host.start({
+          from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
+          kernel: await (await fetch(kernelUrl)).arrayBuffer(),
+          lazyFiles: { urlMap: lazyUrlMap }, savedComputer: persistent ? { name } : undefined,
         });
         for (const [path, argv] of commands) await run(path, argv);
         return results;

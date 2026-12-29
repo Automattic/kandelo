@@ -39,9 +39,7 @@ import { fileURLToPath } from "node:url";
 import { HostDirectories, NodePlatformIO, type ProgramFiles } from "./vfs/host-directories";
 import { HostFileTable } from "./vfs/host-file-table";
 import { nodeDiskDirectory } from "./vfs/node-overlay-storage";
-import {
-  NodeTimeProvider,
-} from "./vfs";
+import { NodeTimeProvider } from "./vfs/time";
 import type { LazyFetch } from "./vfs/lazy-download-event";
 import { imageReadFromContainer } from "./vfs/deferred-fetch";
 import { NodeImageReader } from "./vfs/node-image-reader";
@@ -234,7 +232,7 @@ async function prepare({ lazyFiles, platform, savedComputer, supervisorPort }: I
   const image = reader !== null
     ? { read: (at: number, into: Uint8Array) => reader.readAt(at, into), length: reader.length, integrity: platform.imageFileIntegrity }
     : platform.image && { read: imageReadFromContainer(new Uint8Array(platform.image)), length: platform.image.byteLength };
-  if (image === undefined && (platform.sessionSeedTrees?.length ?? 0) > 0) throw new Error("sessionSeedTrees requires rootfsImage");
+  if (image === undefined && (platform.sessionSeedTrees?.length ?? 0) > 0) throw new Error("sessionSeedTrees needs an image");
   if (platform.enableTcpNetwork && platform.offlineEgressLink) {
     throw new Error("enableTcpNetwork and offlineEgressLink are exclusive: a machine has one egress link");
   }

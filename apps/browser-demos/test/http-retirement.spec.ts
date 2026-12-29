@@ -34,13 +34,12 @@ test("persistent OPFS HTTP timeout waves release unaccepted ownership and preser
       let clean = false;
       try {
         const kernelWasm = await (await fetch(parameters.kernelUrl)).arrayBuffer();
-        await kernel.initFromOpfsImage({ kernelWasm, vfsImageFile: base,
-          experimentalResizablePersistenceName: name, persistentComputerName: name });
+        await kernel.start({ from: { file: base }, kernel: kernelWasm, savedComputer: { name } });
         const bytes = await kernel.readFileFromVfs("/bin/http-retirement");
         if (bytes === null) throw new Error("HTTP retirement guest missing from mounted image");
         let started!: (pid: number) => void;
         const ready = new Promise<number>(resolve => { started = resolve; });
-        const exited = kernel.spawn(bytes.buffer as ArrayBuffer, ["http-retirement", "8097"], { onStarted: started });
+        const exited = kernel.spawn(bytes.buffer as ArrayBuffer, ["http-retirement", "8097"], { stdin: "open" }).then(({ pid, exit }) => { started(pid); return exit; });
         const pid = await Promise.race([ready, exited.then(code => { throw new Error(`HTTP retirement guest exited before admission (${code})`); })]);
         const result = await exerciseHttpRetirement(kernel, pid, transcript, 8097);
         const code = await exited;

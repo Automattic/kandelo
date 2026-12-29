@@ -86,13 +86,12 @@ describe("PTY signals versus kernel-owned sleeps", () => {
     let output = "";
     const diagnostics: string[] = [];
     const host = new NodeKernelHost({
-      rootfsImage,
       onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); changed(); },
       onHostDiagnostic: (event) => diagnostics.push(event.message),
     });
-    await host.init();
+    await host.start({ from: rootfsImage });
     try {
-      const shell = await host.spawnFromVfs("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], {
+      const shell = await host.spawn("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], {
         pty: true,
         env: ["PATH=/bin", "HOME=/", "PS1=RECOVERY_PROMPT> ", "TERM=dumb"],
       });
@@ -121,7 +120,6 @@ describe("PTY signals versus kernel-owned sleeps", () => {
     const exits = new Map<number, number | undefined>();
     const diagnostics: string[] = [];
     const host = new NodeKernelHost({
-      rootfsImage,
       onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); changed(); },
       onHostDiagnostic: (event) => diagnostics.push(event.message),
       onProcessEvent: (event) => {
@@ -129,7 +127,7 @@ describe("PTY signals versus kernel-owned sleeps", () => {
         changed();
       },
     });
-    await host.init();
+    await host.start({ from: rootfsImage });
     const unsubscribe = host.subscribeSyscalls((event) => {
       if (event.nr === ABI_SYSCALLS.Nanosleep || event.nr === ABI_SYSCALLS.ClockNanosleep) {
         sleepingPid = event.pid;
@@ -137,7 +135,7 @@ describe("PTY signals versus kernel-owned sleeps", () => {
       changed();
     });
     try {
-      const shell = await host.spawnFromVfs("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], {
+      const shell = await host.spawn("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], {
         pty: true,
         env: ["PATH=/bin", "HOME=/", "PS1=INTERRUPT_PROMPT> ", "TERM=dumb"],
       });
@@ -174,7 +172,6 @@ describe("PTY signals versus kernel-owned sleeps", () => {
     const exits = new Map<number, number | undefined>();
     const diagnostics: string[] = [];
     const host = new NodeKernelHost({
-      rootfsImage,
       onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); changed(); },
       onHostDiagnostic: (event) => diagnostics.push(event.message),
       onProcessEvent: (event) => {
@@ -182,7 +179,7 @@ describe("PTY signals versus kernel-owned sleeps", () => {
         changed();
       },
     });
-    await host.init();
+    await host.start({ from: rootfsImage });
     const unsubscribe = host.subscribeSyscalls((event) => {
       if (event.nr === ABI_SYSCALLS.Nanosleep || event.nr === ABI_SYSCALLS.ClockNanosleep) {
         sleepingPid = event.pid;
@@ -205,7 +202,7 @@ describe("PTY signals versus kernel-owned sleeps", () => {
       return sleepingPid!;
     };
     try {
-      const shell = await host.spawnFromVfs("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], {
+      const shell = await host.spawn("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], {
         pty: true,
         env: ["PATH=/bin", "HOME=/", "PS1=SUSPEND_PROMPT> ", "TERM=dumb"],
       });

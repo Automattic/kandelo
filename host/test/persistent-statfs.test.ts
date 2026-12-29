@@ -27,17 +27,18 @@ it("creates and recovers more small files than the old shell headroom on Node", 
     for (const phase of ["create", "recover"]) {
       const output: string[] = [];
       const host = new NodeKernelHost({
-        rootfsImage: image,
         kernelMaxPages: 2048,
-        experimentalResizablePersistencePath: join(directory, "journal"),
-        requireExistingRootfsPersistence: phase === "recover",
         onStdout: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
         onStderr: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
       });
       try {
-        await host.init(new Uint8Array(readFileSync(kernel)).buffer);
+        await host.start({
+          from: image,
+          kernel: new Uint8Array(readFileSync(kernel)).buffer,
+          savedComputer: { name: join(directory, "journal"), mustExist: phase === "recover" },
+        });
         const bootPages = await host.getKernelMemoryPages();
-        const { exit } = await host.spawnFromVfs("/bin/bash",
+        const { exit } = await host.spawn("/bin/bash",
           ["bash", "-c", developmentInodeCapacityScript, "bash", phase], { uid: 0, gid: 0 });
         expect(await exit, output.join("")).toBe(0);
         const match = output.join("").match(new RegExp(`INODE_WORKLOAD_OK ${phase} (.*)`));
@@ -65,11 +66,11 @@ it.skipIf(!existsSync(kernel))("starts from an image with megabytes of addresses
   try {
     // The kernel reads the addresses where they are, when it needs one.
     for (const start of ["unsaved", "first", "second"]) {
-      const computer = new NodeKernelHost({ rootfsImage, kernelMaxPages: 4096,
-        ...(start === "unsaved" ? {} : { experimentalResizablePersistencePath: journal }) });
+      const computer = new NodeKernelHost({ kernelMaxPages: 4096 });
       closed = false;
       try {
-        await computer.init(kernelWasm.buffer);
+        await computer.start({ from: rootfsImage, kernel: kernelWasm.buffer,
+          ...(start === "unsaved" ? {} : { savedComputer: { name: journal } }) });
         expect((await computer.statVfsPath("/asset-0"))?.size, `${start} start`).toBe(1);
         expect(await computer.getKernelMemoryPages()).toBeLessThanOrEqual(4096);
       } finally { await computer.destroy(); closed = true; }
@@ -101,17 +102,18 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
     try {
       for (const recovered of [false, true]) {
         const output: string[] = [];
-        const host = new NodeKernelHost({
-          rootfsImage: image, kernelMaxPages,
-          experimentalResizablePersistencePath: join(directory, "journal"),
-          requireExistingRootfsPersistence: recovered,
+        const host = new NodeKernelHost({ kernelMaxPages,
           onStdout: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
           onStderr: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
         });
         closed = false;
         try {
-          await host.init(new Uint8Array(readFileSync(kernel)).buffer);
-          const { exit } = await host.spawnFromVfs("/bin/mapping-memory",
+          await host.start({
+            from: image,
+            kernel: new Uint8Array(readFileSync(kernel)).buffer,
+            savedComputer: { name: join(directory, "journal"), mustExist: recovered },
+          });
+          const { exit } = await host.spawn("/bin/mapping-memory",
             ["mapping-memory", recovered ? "verify" : "write"], { uid: 0, gid: 0 });
           expect(await exit, output.join("")).toBe(0);
           expect(output.join("")).toContain(marker);
@@ -153,15 +155,17 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
       for (const phase of ["initial", "recover", "checkpoint"]) {
         const stderr: string[] = [];
         const host = new NodeKernelHost({
-          kernelMaxPages: 1024, rootfsImage: phase === "checkpoint" ? checkpointImage! : image,
-          experimentalResizablePersistencePath: phase === "checkpoint" ? join(directory, "checkpoint-journal") : journal,
-          requireExistingRootfsPersistence: phase === "recover",
+          kernelMaxPages: 1024,
           onStderr: (_pid, bytes) => stderr.push(new TextDecoder().decode(bytes)),
         });
         try {
-          await host.init(new Uint8Array(readFileSync(kernel)).buffer);
+          await host.start({
+            from: phase === "checkpoint" ? checkpointImage! : image,
+            kernel: new Uint8Array(readFileSync(kernel)).buffer,
+            savedComputer: { name: phase === "checkpoint" ? join(directory, "checkpoint-journal") : journal, mustExist: phase === "recover" },
+          });
           for (const memberPath of memberPaths) {
-            const { exit } = await host.spawnFromVfs("/bin/coreutils", ["dd", `if=${memberPath}`, "of=/dev/null", "bs=65536", "status=none"], {
+            const { exit } = await host.spawn("/bin/coreutils", ["dd", `if=${memberPath}`, "of=/dev/null", "bs=65536", "status=none"], {
               env: ["PATH=/bin", "HOME=/"], uid: 0, gid: 0,
             });
             expect(await exit, stderr.join("")).toBe(0);
@@ -208,26 +212,28 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
     const diagnostics: string[] = [];
     const journal = join(directory, "journal");
     const host = new NodeKernelHost({
-      rootfsImage: image,
-      experimentalResizablePersistencePath: journal,
       onHostDiagnostic: diagnostic => diagnostics.push(diagnostic.source + ": " + diagnostic.message),
     });
     let reopened: NodeKernelHost | undefined;
     try {
-      await host.init(new Uint8Array(readFileSync(kernel)).buffer);
+      await host.start({
+        from: image,
+        kernel: new Uint8Array(readFileSync(kernel)).buffer,
+        savedComputer: { name: journal },
+      });
       await host.writeFileToVfs("/pending", new Uint8Array([1, 2, 3]));
-      const pending = host.spawnFromVfs("/blocked", ["blocked"])
+      const pending = host.spawn("/blocked", ["blocked"])
         .then(() => false, () => true);
       await server.requested;
       await host.destroy();
       expect(diagnostics.filter(message => message.startsWith("kernel worker destroy:"))).toEqual([]);
       expect(await pending).toBe(true);
-      reopened = new NodeKernelHost({
-        rootfsImage: image,
-        experimentalResizablePersistencePath: journal,
-        requireExistingRootfsPersistence: true,
+      reopened = new NodeKernelHost();
+      await reopened.start({
+        from: image,
+        kernel: new Uint8Array(readFileSync(kernel)).buffer,
+        savedComputer: { name: journal, mustExist: true },
       });
-      await reopened.init(new Uint8Array(readFileSync(kernel)).buffer);
       expect(await reopened.readFileFromVfs("/pending")).toEqual(new Uint8Array([1, 2, 3]));
     } finally {
       await reopened?.destroy();
@@ -245,11 +251,13 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
     filesystem.registerLazyFile("/slow", server.url, server.size, 0o600, server.sha256);
     const host = new NodeKernelHost({
       kernelMaxPages: 1024,
-      rootfsImage: filesystem.exportImage(),
-      experimentalResizablePersistencePath: join(directory, "journal"),
     });
     try {
-      await host.init(new Uint8Array(readFileSync(kernel)).buffer);
+      await host.start({
+        from: filesystem.exportImage(),
+        kernel: new Uint8Array(readFileSync(kernel)).buffer,
+        savedComputer: { name: join(directory, "journal") },
+      });
       const started = performance.now();
       const bytes = await host.readFileFromVfs("/slow");
       expect(bytes?.byteLength).toBe(server.size);
@@ -287,18 +295,19 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
         const output: string[] = [];
         const host = new NodeKernelHost({
           kernelMaxPages: 3072,
-          rootfsImage: phase === "checkpoint" ? checkpointImage! : image,
-          experimentalResizablePersistencePath: join(directory, phase === "checkpoint" ? "checkpoint-journal" : "journal"),
-          requireExistingRootfsPersistence: phase === "recover" || phase === "export",
           onStdout: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
           onStderr: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
         });
         try {
           const kernelBytes = new Uint8Array(readFileSync(kernel));
-          await host.init(kernelBytes.buffer.slice(
+          await host.start({
+            from: phase === "checkpoint" ? checkpointImage! : image,
+            kernel: kernelBytes.buffer.slice(
             kernelBytes.byteOffset,
             kernelBytes.byteOffset + kernelBytes.byteLength,
-          ) as ArrayBuffer);
+          ) as ArrayBuffer,
+            savedComputer: { name: join(directory, phase === "checkpoint" ? "checkpoint-journal" : "journal"), mustExist: phase === "recover" || phase === "export" },
+          });
           if (phase === "export") {
             const snapshotPath = join(directory, "checkpoint.vfs");
             await host.exportRootfsImageToFile(snapshotPath);
@@ -306,7 +315,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
             memory.push({ phase, pages: await host.getKernelMemoryPages() });
             continue;
           }
-          const { exit } = await host.spawnFromVfs("/bin/bash", ["bash", "-c", script, "bash", phase], {
+          const { exit } = await host.spawn("/bin/bash", ["bash", "-c", script, "bash", phase], {
             env: ["PATH=/bin", "HOME=/"],
             uid: 0,
             gid: 0,
@@ -335,22 +344,23 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
     const coreutilsBytes = new Uint8Array(readFileSync(coreutils));
     const output: string[] = [];
     const host = new NodeKernelHost({
-      rootfsImage: new Uint8Array(readFileSync(shellImage)),
-      rootfsLazyUrlBase: "https://kandelo.invalid/",
-      rootfsLazyAssets: [{
-        url: "https://kandelo.invalid/binaries/programs/wasm32/coreutils/coreutils.wasm",
-        bytes: coreutilsBytes,
-      }],
-      experimentalResizablePersistencePath: join(directory, "journal"),
       onStdout: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
       onStderr: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
     });
     try {
       const kernelBytes = new Uint8Array(readFileSync(kernel));
-      await host.init(kernelBytes.buffer.slice(
+      await host.start({
+        from: new Uint8Array(readFileSync(shellImage)),
+        kernel: kernelBytes.buffer.slice(
         kernelBytes.byteOffset,
         kernelBytes.byteOffset + kernelBytes.byteLength,
-      ) as ArrayBuffer);
+      ) as ArrayBuffer,
+        lazyFiles: { urlBase: "https://kandelo.invalid/", closedAssets: [{
+        url: "https://kandelo.invalid/binaries/programs/wasm32/coreutils/coreutils.wasm",
+        bytes: coreutilsBytes,
+      }] },
+        savedComputer: { name: join(directory, "journal") },
+      });
       const script = [
         "set -eu",
         "read -r filesystem total used_before free_before percent mount < <(df -P -k / | tail -n 1)",
@@ -362,7 +372,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
         "test \"$free_after\" -lt \"$free_before\"",
         "printf 'STATFS_NODE_OK\\n'",
       ].join("\n");
-      const { exit } = await host.spawnFromVfs("/bin/bash", ["bash", "-c", script], {
+      const { exit } = await host.spawn("/bin/bash", ["bash", "-c", script], {
         env: ["PATH=/usr/bin:/bin", "HOME=/root"],
         uid: 0,
         gid: 0,
@@ -386,17 +396,16 @@ describe("df filesystem enumeration", () => {
       for (const recovered of persistent ? [false, true] : [false]) {
         const output: string[] = [];
         const host = new NodeKernelHost({
-          rootfsImage: new Uint8Array(readFileSync(shellImage)),
-          ...(persistent ? {
-            experimentalResizablePersistencePath: join(directory, "journal"),
-            requireExistingRootfsPersistence: recovered,
-          } : {}),
           onStdout: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
           onStderr: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
         });
         try {
-          await host.init(new Uint8Array(readFileSync(kernel)).buffer);
-          const { exit } = await host.spawnFromVfs("/bin/bash", ["bash", "-c", script], {
+          await host.start({
+            from: new Uint8Array(readFileSync(shellImage)),
+            kernel: new Uint8Array(readFileSync(kernel)).buffer,
+            savedComputer: persistent ? { name: join(directory, "journal"), mustExist: recovered } : undefined,
+          });
+          const { exit } = await host.spawn("/bin/bash", ["bash", "-c", script], {
             env: ["PATH=/usr/bin:/bin", "HOME=/home/maker"], uid: 1000, gid: 1000,
           });
           expect(await exit, output.join("")).toBe(0);

@@ -33,18 +33,19 @@ describe("orphan adoption by synthetic init on the Node host", () => {
         onHostDiagnostic: (diagnostic) => diagnostics.push(diagnostic.message),
       });
 
-      await host.init();
+      await host.start({ from: "host" });
       try {
         let rootPid: number | undefined;
         const exit = host.spawn(
           loadProgramBytes(orphanReparentWasm),
           ["orphan_reparent_test", "--hold"],
           {
-            onStarted(pid) {
-              rootPid = pid;
-            },
+            stdin: "open",
           },
-        );
+        ).then(({ pid, exit }) => {
+          rootPid = pid;
+          return exit;
+        });
 
         let earlyExit: number | undefined;
         void exit.then((status) => {

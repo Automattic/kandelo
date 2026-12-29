@@ -12,17 +12,17 @@ it("builds and runs a local Go module offline from the Kandelo shell", async () 
   const stdoutDecoder = new TextDecoder();
   const stderrDecoder = new TextDecoder();
   const host = new NodeKernelHost({
-    rootfsImage: shell,
-    rootfsLazyUrlBase: goGuestLazyBase,
-    rootfsLazyAssetDirectory: goGuestLazyBase,
-    rootfsLazyAssets: [archive],
     enableTcpNetwork: false,
     onStdout: (_pid, bytes) => { stdout += stdoutDecoder.decode(bytes, { stream: true }); },
     onStderr: (_pid, bytes) => { stderr += stderrDecoder.decode(bytes, { stream: true }); },
   });
   try {
-    await host.init(kernel.slice().buffer as ArrayBuffer);
-    const process = await host.spawnFromVfs("/bin/bash", ["bash", "-ec", goGuestShellCommand()], goGuestShellOptions);
+    await host.start({
+      from: shell,
+      kernel: kernel.slice().buffer as ArrayBuffer,
+      lazyFiles: { urlBase: goGuestLazyBase, assetDirectory: goGuestLazyBase, closedAssets: [archive] },
+    });
+    const process = await host.spawn("/bin/bash", ["bash", "-ec", goGuestShellCommand()], goGuestShellOptions);
     expect(await process.exit, stderr).toBe(0);
     expect(stdout).toBe(goGuestOutput);
     for (const tool of ["compile", "asm", "link"]) {

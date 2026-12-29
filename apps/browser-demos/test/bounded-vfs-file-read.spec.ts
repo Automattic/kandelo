@@ -32,9 +32,7 @@ test(`OPFS whole-file read admission preserves ranges, symlinks, exec and recove
       const boot = async (existing: boolean) => {
         active = new BrowserKernel({ kernelMaxPages: 1024,
           maxMemoryPages: 1024, maxWorkers: 1, memoryProfile: "constrained", maxVfsFileReadBytes: 1024 });
-        await active.initFromOpfsImage({ kernelWasm, vfsImageFile: file,
-          experimentalResizablePersistenceName: name, persistentComputerName: name,
-          requireExistingRootfsPersistence: existing });
+        await active.start({ from: { file }, kernel: kernelWasm, savedComputer: { name, mustExist: existing } });
         return active;
       };
       const failures: string[] = [];
@@ -51,7 +49,7 @@ test(`OPFS whole-file read admission preserves ranges, symlinks, exec and recove
         await refused(first, "/blocked");
         const range = [...(await first.readFileRangeFromVfs("/blocked", 0, 2051))!];
         await refused(first, "/bin/probe");
-        const process = await first.spawnFromVfs("/bin/probe", ["persistence-overwrite"]);
+        const process = await first.spawn("/bin/probe", ["persistence-overwrite"]);
         const code = await process.exit;
         const written = new TextDecoder().decode((await first.readFileFromVfs("/state"))!);
         await first.destroy();

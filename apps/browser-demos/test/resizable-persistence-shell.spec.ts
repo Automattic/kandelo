@@ -68,11 +68,11 @@ test("guest df enumerates filesystems without persistence", async ({ page, baseU
     try {
       // No persistence options: explicitly exercise the memory-backed root,
       // independently of the app's managed-computer storage selection.
-      await kernel.initFromImage({
-        kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
-        vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
+      await kernel.start({
+        from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
+        kernel: await (await fetch(kernelUrl)).arrayBuffer(),
       });
-      const { exit } = await kernel.spawnFromVfs("/bin/bash", ["bash", "-c", script], {
+      const { exit } = await kernel.spawn("/bin/bash", ["bash", "-c", script], {
         uid: 1000, gid: 1000, env: ["PATH=/usr/bin:/bin", "HOME=/home/maker"],
       });
       return { code: await exit, output };

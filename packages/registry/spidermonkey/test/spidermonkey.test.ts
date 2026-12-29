@@ -309,7 +309,6 @@ describe.skipIf(!jsWasm)("SpiderMonkey js shell", () => {
     let stderr = "";
     const host = new NodeKernelHost({
       maxWorkers: 4,
-      rootfsImage: "default",
       extraMounts: [{ mountPoint: "/mnt", hostPath: tempDir, readonly: true }],
       onStdout: (_pid, data) => {
         stdout += new TextDecoder().decode(data);
@@ -320,7 +319,7 @@ describe.skipIf(!jsWasm)("SpiderMonkey js shell", () => {
     });
 
     try {
-      await host.init();
+      await host.start({ from: "default" });
       const exitCode = await withTimeout(
         withCiProgress(
           "mounted script execution",
@@ -328,7 +327,7 @@ describe.skipIf(!jsWasm)("SpiderMonkey js shell", () => {
             loadWasm(jsWasm!),
             ["js", "/mnt/args.js", "alpha", "beta"],
             {},
-          ),
+          ).then(({ exit }) => exit),
         ),
         DEFAULT_TIMEOUT,
         "script execution timed out",

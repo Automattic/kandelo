@@ -27,7 +27,7 @@ it("runs MariaDB mixed writes and source-free live recovery through the Node hos
   const accept = (_pid: number, bytes: Uint8Array) => { logs = (logs + decoder.decode(bytes)).slice(-131072); };
   const command = async (source: string) => {
     const offset = logs.length;
-    const child = await host!.spawnFromVfs("/bin/bash", ["bash", "-c", source], {
+    const child = await host!.spawn("/bin/bash", ["bash", "-c", source], {
       cwd: "/", env: ["HOME=/root", "PATH=/usr/local/bin:/usr/bin:/bin:/sbin:/usr/sbin"],
     });
     expect(await child.exit, logs).toBe(0);
@@ -51,15 +51,12 @@ it("runs MariaDB mixed writes and source-free live recovery through the Node hos
       logs = "";
       const persistent = phase !== "memory-baseline";
       const started = performance.now();
-      host = new NodeKernelHost({ maxWorkers: 16, maxPages: 4096, kernelMaxPages: 12288,
-        ...(persistent ? { rootfsImageFile: imagePath,
-          experimentalResizablePersistencePath: join(directory, "computer"),
-          requireExistingRootfsPersistence: phase === "persistent-reopen" } : {
-          rootfsImage: new Uint8Array(readFileSync(imagePath)),
-        }), onStdout: accept, onStderr: accept });
-      await host.init();
+      host = new NodeKernelHost({ maxWorkers: 16, maxPages: 4096, kernelMaxPages: 12288, onStdout: accept, onStderr: accept });
+      await host.start(persistent
+        ? { from: { file: imagePath }, savedComputer: { name: join(directory, "computer"), mustExist: phase === "persistent-reopen" } }
+        : { from: new Uint8Array(readFileSync(imagePath)) });
       let serviceExited = false;
-      const service = await host.spawnFromVfs("/sbin/dinit", ["dinit", "--container", "-p", "/run/kandelo-services/dinitctl", "nginx"], {
+      const service = await host.spawn("/sbin/dinit", ["dinit", "--container", "-p", "/run/kandelo-services/dinitctl", "nginx"], {
         cwd: "/", env: ["HOME=/root", "PATH=/usr/local/bin:/usr/bin:/bin:/sbin:/usr/sbin", "KANDELO_PREFORK_WORKERS=1"],
       });
       void service.exit.then(() => { serviceExited = true; });

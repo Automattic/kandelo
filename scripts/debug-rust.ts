@@ -35,8 +35,6 @@ const debug = await createRustDebugSession(program, bytes, breakpoint, commands,
 const transport = new NodeWorkerDebugger(debug.callbacks);
 const log = (text: string) => process.stderr.write(text + "\n");
 const host = new NodeKernelHost({
-  rootfsImage: image ? undefined : "default",
-  rootfsImageFile: image ? resolve(image) : undefined,
   onStdout: (_pid, data) => { process.stdout.write(data); },
   onStderr: (_pid, data) => { process.stderr.write(data); },
 });
@@ -44,11 +42,14 @@ const interrupt = stop;
 process.once("SIGINT", interrupt);
 try {
   await transport.start();
-  await Promise.race([host.init(kernel ? new Uint8Array(readFileSync(kernel)).buffer : undefined), transport.failure, cancelled]);
+  await Promise.race([host.start({
+    from: image ? { file: resolve(image) } : "host",
+    kernel: kernel ? new Uint8Array(readFileSync(kernel)).buffer : undefined,
+  }), transport.failure, cancelled]);
   log(`debugging ${debug.expected}; ${debug.locations.length} source breakpoint location(s)`);
   const exit = await Promise.race([host.spawn(bytes.buffer, [program, ...guestArgs], {
     env: ["PATH=/usr/bin:/bin", "HOME=/home/maker", `RUST_BACKTRACE=${process.env.RUST_BACKTRACE ?? "1"}`], stdin: new Uint8Array(),
-  }), transport.failure, cancelled]);
+  }).then(({ exit }) => exit), transport.failure, cancelled]);
   if (!debug.wasHit && !quitting) throw new Error("program exited without hitting the requested source breakpoint");
   log(`guest exited ${exit}`); process.exitCode = exit;
 } catch (error) {

@@ -2675,13 +2675,13 @@ With `NodeKernelHost`, name the native driver:
 import { NodeKernelHost } from "wasm-posix-host";
 
 const host = new NodeKernelHost({
-  rootfsImage,
   extraMounts: [{ mountPoint: "/build", hostPath: workspace }],
   sdkToolDelegation: {
     driver: "/path/to/kandelo/sdk/.build/bin/kandelo-cc",
     onDecision: (decision) => log(decision), // why each run ran where it did
   },
 });
+await host.start({ from: image });
 ```
 
 `driver` is `kandelo-cc` built for the build machine
@@ -3030,7 +3030,7 @@ group with `kandelo-memgroup`, and the kernel finds the prepared build from the
 ordinary executable's content
 ([creating and joining groups](shared-memory-groups.md#creating-joining-and-ending-groups)).
 The Node and browser embedding launchers relay a host-launched root's
-`memoryGroup` attribute for prepared bytes or installed `spawnFromVfs` paths;
+`memoryGroup` attribute for prepared bytes or installed paths;
 an ordinary launch refuses the required `kandelo.memory-group.v3.memory`
 import. Path launch keeps
 the kernel's retained executable descriptor and credentials. Compatible

@@ -127,13 +127,13 @@ describe.skip("wlcompositor — clipboard selection", () => {
       const dump = () => out.dump();
       const run = (label: string, argv: string[]) =>
         host.spawn(clipBytes, ["wlclip-test", ...argv], {
-          onStarted: (pid) => out.name(label, pid),
-        });
+          stdin: "open",
+        }).then(({ pid, exit }) => { out.name(label, pid); return exit; });
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
-        host.spawn(compositorBytes, ["wlcompositor"], {}).catch(() => {});
+        host.spawn(compositorBytes, ["wlcompositor"], {}).then(({ exit }) => exit).catch(() => {});
         await waitFor(() => out.all, "COMPOSITOR_UP", 20_000, dump);
 
         // 1. A copies while focused.
@@ -228,11 +228,11 @@ describe.skip("wlcompositor — clipboard selection", () => {
       };
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
         host.spawn(compositorBytes, ["wlcompositor"], {
           env: [`WLC_CONFIG=${confPath}`],
-        }).catch(() => {});
+        }).then(({ exit }) => exit).catch(() => {});
         await waitFor(() => out.all, "COMPOSITOR_UP", 20_000, dump);
         expect(out.all, dump()).toContain(`BINDS_LOADED n=5 source=${confPath}`);
         expect(out.all, dump()).toContain("WINDOWRULES_LOADED n=1");
@@ -241,19 +241,19 @@ describe.skip("wlcompositor — clipboard selection", () => {
         // goes: the compositor exits once its last client disconnects.
         const appExit = host.spawn(
           clipBytes, ["wlclip-test", "--app-id", "org.example.editor", "keys", "2"],
-          { onStarted: (pid) => out.name("app", pid) },
-        );
+          { stdin: "open" },
+        ).then(({ pid, exit }) => { out.name("app", pid); return exit; });
         await waitFor(() => out.of("app"), "CLIP_KEYS_READY", 20_000, dump);
 
         // A window whose app_id is foot's: tagged terminal. It maps last, so
         // it holds keyboard focus.
         const footExit = host.spawn(
           clipBytes, ["wlclip-test", "--app-id", "foot", "keys", "4"],
-          { onStarted: (pid) => out.name("foot", pid) },
-        );
+          { stdin: "open" },
+        ).then(({ pid, exit }) => { out.name("foot", pid); return exit; });
         await waitFor(() => out.of("foot"), "CLIP_KEYS_READY", 20_000, dump);
 
-        await host.spawn(kwlctlBytes, ["kwlctl", "activewindow"], {});
+        await (await host.spawn(kwlctlBytes, ["kwlctl", "activewindow"], {})).exit;
         expect(out.all, dump()).toMatch(/"class":"foot"[^\n]*"tags":\["terminal"\]/);
 
         // SUPER+V reaches foot as exactly Ctrl+Shift+V, and the release

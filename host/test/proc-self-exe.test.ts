@@ -237,14 +237,13 @@ async function runOnImage(argv: string[], directSyscalls: boolean) {
   let stdout = "";
   let stderr = "";
   const host = new NodeKernelHost({
-    rootfsImage,
     directSyscalls,
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
   });
-  await host.init();
+  await host.start({ from: rootfsImage });
   try {
-    const status = await host.spawn(new Uint8Array(readFileSync(programPath)).buffer, argv);
+    const status = await (await host.spawn(new Uint8Array(readFileSync(programPath)).buffer, argv)).exit;
     return { status, stdout, stderr, counts: await host.getDirectSyscallCounts() };
   } finally {
     await host.destroy();

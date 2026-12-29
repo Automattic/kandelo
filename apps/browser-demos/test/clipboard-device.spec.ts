@@ -38,12 +38,12 @@ test("clipboard offers and copies end in the browser", async ({ page, baseURL })
       }
     };
     try {
-      await kernel.initFromImage({
-        kernelWasm: await (await fetch("/__clipboard_kernel")).arrayBuffer(),
-        vfsImage: new Uint8Array(await (await fetch("/__clipboard_image")).arrayBuffer()),
+      await kernel.start({
+        from: new Uint8Array(await (await fetch("/__clipboard_image")).arrayBuffer()),
+        kernel: await (await fetch("/__clipboard_kernel")).arrayBuffer(),
       });
       const noAgent = await kernel.offerClipboardText("nobody home");
-      const child = await kernel.spawnFromVfs("/bin/clipboard-device", ["clipboard-device"], { stdin: "open" });
+      const child = await kernel.spawn("/bin/clipboard-device", ["clipboard-device"], { stdin: "open" });
       const go = () => kernel.appendStdinData(child.pid, new Uint8Array([0x0a]));
       await printed("CLIPDEV_HELD");
       go();

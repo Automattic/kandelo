@@ -286,7 +286,7 @@ async function init() {
     });
 
     try {
-      await kernel.initFromImage({ kernelWasm: kernelWasmBytes!, vfsImage });
+      await kernel.start({ from: vfsImage, kernel: kernelWasmBytes! });
       session = {
         kernel,
         stdout: "",
@@ -314,7 +314,7 @@ async function init() {
       await kernel.suspendAudio();
       const startedAt = performance.now();
       session.result = withTimeout(
-        kernel.spawn(wasmBytes, argv, { env: ["SDL_AUDIODRIVER=dsp"] }),
+        kernel.spawn(wasmBytes, argv, { env: ["SDL_AUDIODRIVER=dsp"] }).then(({ exit }) => exit),
         timeoutMs,
         "browser /dev/dsp guest",
       ).then(async (exitCode) => {
@@ -431,19 +431,12 @@ async function init() {
     });
 
     try {
-      await kernel.initFromImage({ kernelWasm: kernelWasmBytes!, vfsImage });
+      await kernel.start({ from: vfsImage, kernel: kernelWasmBytes! });
 
       // Run the test with a timeout
       const cwd = options?.cwd;
       const ptyInput = options?.ptyInput;
-      const spawnOpts: {
-        cwd?: string;
-        env?: string[];
-        pty?: boolean;
-        onStarted?: (pid: number) => Promise<void>;
-      } = {};
-      if (cwd) spawnOpts.cwd = cwd;
-      if (options?.env) spawnOpts.env = options.env;
+      let typeInput = async (_pid: number) => {};
       if (ptyInput) {
         if (!(ptyInput.data instanceof Uint8Array)) {
           throw new TypeError("ptyInput.data must be a Uint8Array");
@@ -451,8 +444,7 @@ async function init() {
         if (ptyInput.readyMarker.length === 0) {
           throw new TypeError("ptyInput.readyMarker must not be empty");
         }
-        spawnOpts.pty = true;
-        spawnOpts.onStarted = async (pid) => {
+        typeInput = async (pid) => {
           let observed = "";
           let markReady: (() => void) | null = null;
           const ready = new Promise<void>((resolve) => {
@@ -476,7 +468,8 @@ async function init() {
         };
       }
       const exitCode = await Promise.race([
-        kernel.spawn(wasmBytes, argv ?? ["test"], spawnOpts),
+        kernel.spawn(wasmBytes, argv ?? ["test"], { cwd, env: options?.env, pty: ptyInput != null })
+          .then(async ({ pid, exit }) => { await typeInput(pid); return exit; }),
         new Promise<number>((_, reject) =>
           setTimeout(() => reject(new Error(`TIMEOUT, last output: ${combined.slice(-400)}`)), timeoutMs),
         ),

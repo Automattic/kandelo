@@ -55,17 +55,18 @@ test("browser reparents orphans to PID 1, reaps them, and hangs up orphaned stop
       });
 
       try {
-        await kernel.initFromImage({ vfsImage });
+        await kernel.start({ from: vfsImage });
         let rootPid = 0;
         const exit: Promise<number> = kernel.spawn(
           new Uint8Array(programBytes).buffer,
           ["orphan_reparent_test", "--hold"],
           {
-            onStarted(pid: number) {
-              rootPid = pid;
-            },
+            stdin: "open",
           },
-        );
+        ).then(({ pid, exit }) => {
+          rootPid = pid;
+          return exit;
+        });
 
         let earlyExit: number | undefined;
         void exit.then((status) => {

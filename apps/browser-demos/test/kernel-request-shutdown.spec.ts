@@ -60,13 +60,12 @@ test("lost native replies settle on shutdown and OPFS writes survive strict reop
       const wasm = await (await fetch(kernelUrl)).arrayBuffer();
       const image = new Uint8Array(await (await fetch(imageUrl)).arrayBuffer());
       const name = `rpc-shutdown-${crypto.randomUUID()}`;
-      const options = { kernelWasm: wasm, vfsImage: image, experimentalResizablePersistenceName: name,
-        persistentComputerName: name };
+      const options = { from: image, kernel: wasm, savedComputer: { name } };
       const kernel = new BrowserKernel({ kernelMaxPages: 1024, maxMemoryPages: 1024 });
       let recovered: InstanceType<typeof BrowserKernel> | undefined;
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await kernel.initFromImage(options);
+        await kernel.start(options);
         await kernel.writeFileToVfs("/state", new TextEncoder().encode("before shutdown"), 0o600);
         const outcomes = Promise.allSettled([
           kernel.readFileFromVfs("/pending"),
@@ -84,7 +83,7 @@ test("lost native replies settle on shutdown and OPFS writes survive strict reop
         try { await kernel.fetchInKernel(80, { method: "GET", url: "/after-close", headers: {}, body: null }); }
         catch (error) { refusedAfterClose = error instanceof Error && error.message === "kernel host is not accepting requests"; }
         recovered = new BrowserKernel({ kernelMaxPages: 1024, maxMemoryPages: 1024 });
-        await recovered.initFromImage({ ...options, requireExistingRootfsPersistence: true });
+        await recovered.start({ ...options, savedComputer: { name, mustExist: true } });
         const saved = new TextDecoder().decode(await recovered.readFileFromVfs("/state"));
         return { heldRead, heldCount, errors, failure, uncertain, refusedAfterClose, saved };
       } finally {

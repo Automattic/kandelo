@@ -54,7 +54,7 @@ async function run(host: NodeKernelHost, argv: string[]) {
   const id = `d-guest-${++commandNumber}`;
   const timeoutMs = 600_000;
   console.log(argv.join(" "));
-  const { exit } = await host.spawnFromVfs(argv[0], argv, {
+  const { exit } = await host.spawn(argv[0], argv, {
     cwd: DUB_GUEST_CWD,
     env: DUB_GUEST_ENV,
     ownedJob: { id, timeoutMs },
@@ -76,10 +76,10 @@ const assertProgramAbi = async (host: NodeKernelHost, path: string) => {
 };
 
 try {
-  const online = new NodeKernelHost({ rootfsImage: image, maxWorkers: 10, enableTcpNetwork: true });
+  const online = new NodeKernelHost({ maxWorkers: 10, enableTcpNetwork: true });
   let cachedImage: Uint8Array;
   try {
-    await online.init(kernel.slice(0));
+    await online.start({ from: image, kernel: kernel.slice(0) });
     for (const step of DUB_GUEST_STEPS) {
       const result = await run(online, step.argv);
       if (step.stdout) assert.match(result.stdout, step.stdout);
@@ -92,9 +92,9 @@ try {
 
   // Reboot the saved filesystem without network egress and rebuild from the
   // package cache.
-  const offline = new NodeKernelHost({ rootfsImage: cachedImage, maxWorkers: 10, offlineEgressLink: true });
+  const offline = new NodeKernelHost({ maxWorkers: 10, offlineEgressLink: true });
   try {
-    await offline.init(kernel.slice(0));
+    await offline.start({ from: cachedImage, kernel: kernel.slice(0) });
     const rebuild = await run(offline, ["/usr/bin/dub", "run", "--skip-registry=all", "--force", "--verbose"]);
     assert.match(rebuild.stdout, /Building taggedalgebraic 1\.0\.1/);
     assert.match(rebuild.stdout, /DUB guest result 42/);

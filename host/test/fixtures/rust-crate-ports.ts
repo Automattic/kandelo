@@ -2,7 +2,7 @@ import type { OwnedJobRead } from "../../src/owned-jobs";
 import { readRustCompilerJob } from "./rust-guest-job";
 
 interface GuestHost {
-  spawnFromVfs(path: string, argv: string[], options: {
+  spawn(path: string, argv: string[], options: {
     uid: number; gid: number; cwd: string; env: string[];
     ownedJob: { id: string; timeoutMs: number };
   }): Promise<{ exit: Promise<unknown> }>;
@@ -39,7 +39,7 @@ export async function exerciseRustCratePorts(host: GuestHost, env: string[]) {
   };
   const cargo = async (id: string, args: string[]) => {
     console.info("[Rust crate ports]", id);
-    const { exit } = await host.spawnFromVfs("/usr/bin/cargo", ["cargo", ...args], {
+    const { exit } = await host.spawn("/usr/bin/cargo", ["cargo", ...args], {
       uid: 1000, gid: 1000, cwd: PROJECT, env, ownedJob: { id, timeoutMs: 600_000 },
     });
     void exit.catch(() => {});

@@ -68,7 +68,6 @@ export async function runGuestBuild(run: GuestBuildRun): Promise<GuestBuildResul
     }
   };
   const host = new NodeKernelHost({
-    rootfsImage: run.image,
     extraMounts: plan.mounts,
     sdkToolDelegation: plan.sdkDriver === undefined ? undefined : {
       driver: plan.sdkDriver,
@@ -84,8 +83,8 @@ export async function runGuestBuild(run: GuestBuildRun): Promise<GuestBuildResul
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await host.init(arrayBufferOf(run.kernelWasm));
-    const { exit } = await host.spawnFromVfs(plan.argv[0], plan.argv, {
+    await host.start({ from: run.image, kernel: arrayBufferOf(run.kernelWasm) });
+    const { exit } = await host.spawn(plan.argv[0], plan.argv, {
       env: plan.env,
       cwd: plan.cwd,
       uid: 0,

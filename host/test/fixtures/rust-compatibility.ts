@@ -3,7 +3,7 @@ import { nativeCSource, rustCompatibilityFiles } from "./rust-compatibility-proj
 import { readRustCompilerJob } from "./rust-guest-job";
 
 interface GuestHost {
-  spawnFromVfs(path: string, argv: string[], options: {
+  spawn(path: string, argv: string[], options: {
     uid: number; gid: number; cwd: string; env: string[];
     ownedJob: { id: string; timeoutMs: number };
   }): Promise<{ exit: Promise<unknown> }>;
@@ -28,7 +28,7 @@ export async function exerciseRustNativeCompatibility(host: GuestHost, env: stri
     expectedExit = 0, directory = cwd, expectedStatus = "completed") {
     const id = `rust-compatibility-${++sequence}`;
     console.info("[Rust compatibility]", name, program, ...args);
-    const { exit } = await host.spawnFromVfs(program, [program.split("/").at(-1)!, ...args], {
+    const { exit } = await host.spawn(program, [program.split("/").at(-1)!, ...args], {
       uid: 1000, gid: 1000, cwd: directory, env,
       ownedJob: { id, timeoutMs },
     });

@@ -19,18 +19,20 @@ async function boot(): Promise<NodeKernelHost> {
   for (const command of ["mv", "rm", "cat"]) fs.symlink("/bin/coreutils", `/bin/${command}`);
   const stderr: string[] = [];
   const host = new NodeKernelHost({
-    rootfsImage: await fs.saveImage(),
     onStderr: (_pid, bytes) => stderr.push(new TextDecoder().decode(bytes)),
     onHostDiagnostic: diagnostic => stderr.push(JSON.stringify(diagnostic)),
   });
   guestErrors.set(host, stderr);
   const bytes = readFileSync(resolveBinary("kernel.wasm"));
-  await host.init(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+  await host.start({
+    from: await fs.saveImage(),
+    kernel: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+  });
   return host;
 }
 
 async function run(host: NodeKernelHost, script: string) {
-  const process = await host.spawnFromVfs("/bin/bash", ["bash", "-c", `set -e; ${script}`], { env: ["PATH=/bin"] });
+  const process = await host.spawn("/bin/bash", ["bash", "-c", `set -e; ${script}`], { env: ["PATH=/bin"] });
   expect(await process.exit, guestErrors.get(host)?.join("")).toBe(0);
 }
 
@@ -76,11 +78,11 @@ describe("native filesystem change events", () => {
     const host = new NodeKernelHost({ onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); } });
     const events: VfsChangeEvent[] = [];
     try {
-      await host.init();
+      await host.start({ from: "host" });
       let pid = 0;
       void host.spawn(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), ["file-change-then-block"], {
-        onStarted: started => { pid = started; },
-      });
+        stdin: "open",
+      }).then(({ pid: started, exit }) => { pid = started; return exit; });
       await expect.poll(() => stdout, { timeout: 10_000 }).toBe("ready\n");
       host.subscribeVfsChanges("/tmp", event => events.push(event));
       host.appendStdinData(pid, new Uint8Array([10]));
@@ -125,7 +127,7 @@ describe("native filesystem change events", () => {
         const bytes = readFileSync(resolveBinary("programs/bash/bash.wasm"));
         const exit = host.spawn(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), ["bash", "-c",
           `set -e; exec 3>${old}; printf first >&3; mv ${old} ${renamed}; ${replaceOldName ? `printf other > ${old};` : ""} read continue; printf second >&3; exec 3>&-`,
-        ], { env: ["PATH=/bin"], onStarted: started => { pid = started; } });
+        ], { env: ["PATH=/bin"], stdin: "open" }).then(({ pid: started, exit }) => { pid = started; return exit; });
         // Observe rename before permitting the final write. A buffered rename
         // hint must not accidentally cover a later close under a stale name.
         await expect.poll(() => events.some(event => event.path === renamed),
@@ -155,7 +157,7 @@ describe("native filesystem change events", () => {
       const bytes = readFileSync(resolveBinary("programs/bash/bash.wasm"));
       const exit = host.spawn(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), ["bash", "-c",
         "set -e; exec 3>/etc/mcp/unnamed.json; printf first >&3; rm /etc/mcp/unnamed.json; read continue; printf second >&3; exec 3>&-",
-      ], { env: ["PATH=/bin"], onStarted: started => { pid = started; } });
+      ], { env: ["PATH=/bin"], stdin: "open" }).then(({ pid: started, exit }) => { pid = started; return exit; });
       await expect.poll(() => events.some(event => event.kind === "delete" && event.path === "/etc/mcp/unnamed.json"),
         { timeout: 10_000 }).toBe(true);
       events.length = 0;

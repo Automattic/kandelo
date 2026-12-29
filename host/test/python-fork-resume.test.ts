@@ -24,14 +24,16 @@ describe.skipIf(
     let stdout = "";
     let stderr = "";
     const host = new NodeKernelHost({
-      rootfsImage: new Uint8Array(readFileSync(join(partialDir, partial!.file))),
       onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
       onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
     });
     const kernel = new Uint8Array(readFileSync(kernelPath!));
-    await host.init(kernel.buffer.slice(kernel.byteOffset, kernel.byteOffset + kernel.byteLength));
+    await host.start({
+      from: new Uint8Array(readFileSync(join(partialDir, partial!.file))),
+      kernel: kernel.buffer.slice(kernel.byteOffset, kernel.byteOffset + kernel.byteLength),
+    });
     try {
-      const python = await host.spawnFromVfs("/usr/bin/python3", ["python3", "-c", pythonForkScript], {
+      const python = await host.spawn("/usr/bin/python3", ["python3", "-c", pythonForkScript], {
         stdin: new Uint8Array(),
         env: ["PATH=/usr/bin:/bin", "HOME=/tmp", "TMPDIR=/tmp"],
       });

@@ -66,12 +66,12 @@ test("Chromium preserves the SjLj controls and positive SIGCHLD path", async ({
         if (!response.ok) {
           throw new Error(`fixture fetch failed: ${response.status} ${url}`);
         }
-        const exitCode = await kernel.spawn(await response.arrayBuffer(), argv);
+        const exitCode = await (await kernel.spawn(await response.arrayBuffer(), argv)).exit;
         return { exitCode, stdout, stderr };
       };
 
       try {
-        await kernel.initFromImage({ vfsImage: "default" });
+        await kernel.start({ from: "default" });
         initialized = true;
         return {
           rawWasm32: await run(fixtureUrls.rawWasm32, [

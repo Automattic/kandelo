@@ -274,8 +274,7 @@ describe('kgpu host', () => {
     const states: unknown[] = [];
     const diagnostics: string[] = [];
     let stdout = '', stderr = '';
-    const host = new NodeKernelHost({
-      rootfsImage: new Uint8Array(readFileSync(image)), maxWorkers: 8, maxPages: 2048,
+    const host = new NodeKernelHost({ maxWorkers: 8, maxPages: 2048,
       memoryGroups: TEST_MEMORY_GROUPS,
       kgpuWebGL2Factory: new URL('./support/kgpu-webgl2-double.ts', import.meta.url).href,
       onGpuDeviceState: state => states.push(state),
@@ -288,11 +287,14 @@ describe('kgpu host', () => {
     // Clear color (0.2, 0.4, 0.6, 1.0) read back.
     const cleared = [0, 63, 127].map(i => `pixel ${i} 51 102 153 255`);
     try {
-      await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
+      await host.start({
+        from: new Uint8Array(readFileSync(image)),
+        kernel: Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer,
+      });
       expect(await host.getGpuStatus()).toMatchObject({ state: 'idle', workersStarted: 0 });
       for (let run = 1; run <= 3; run++) {
         stdout = '';
-        const { exit } = await host.spawnFromVfs(program, [program],
+        const { exit } = await host.spawn(program, [program],
           { memoryGroup: { create: { memoryBytes: size, gpu: true } }, stdin: new Uint8Array() });
         expect(await exit, `run ${run}: ${stdout}${stderr}`).toBe(0);
         expect(stdout, `run ${run}`).toBe([...cleared, 'egl ok', ''].join('\n'));
@@ -307,7 +309,7 @@ describe('kgpu host', () => {
       // A member of a group created without the GPU is refused like a
       // process in no group, and no worker starts for it.
       stdout = '';
-      const refused = await host.spawnFromVfs(program, [program],
+      const refused = await host.spawn(program, [program],
         { memoryGroup: { create: { memoryBytes: size } }, stdin: new Uint8Array() });
       expect(await refused.exit).toBe(1);
       expect(stderr).toMatch(/^kandelo-gl: eglInitialize: the GPU serves only .* \(EOPNOTSUPP\)/);
@@ -316,7 +318,7 @@ describe('kgpu host', () => {
 
       // The next group with the GPU still gets a worker.
       stdout = '';
-      const again = await host.spawnFromVfs(program, [program],
+      const again = await host.spawn(program, [program],
         { memoryGroup: { create: { memoryBytes: size, gpu: true } }, stdin: new Uint8Array() });
       expect(await again.exit, stdout + stderr).toBe(0);
       expect(stdout).toBe([...cleared, 'egl ok', ''].join('\n'));
@@ -336,7 +338,7 @@ describe('kgpu host', () => {
     try {
       vi.stubEnv('WASM_POSIX_RESOLUTION_POLICY', 'source-only-v1');
       vi.stubEnv('WASM_POSIX_SOURCE_ONLY_BINARY_ROOT', emptyRoot);
-      await host.init(kernel);
+      await host.start({ from: "host", kernel });
       expect(await host.getGpuStatus()).toMatchObject({ state: 'idle', workersStarted: 0, resets: 0 });
     } finally {
       vi.unstubAllEnvs();
@@ -352,8 +354,7 @@ describe('kgpu host', () => {
     // embedder hears exactly that through onGpuDeviceState, and its
     // restartGpu() brings the device up.
     const states: { state: string; resets: number; delayMs?: number }[] = [];
-    const host = new NodeKernelHost({
-      rootfsImage: new Uint8Array(readFileSync(image)), maxWorkers: 8, maxPages: 2048,
+    const host = new NodeKernelHost({ maxWorkers: 8, maxPages: 2048,
       memoryGroups: TEST_MEMORY_GROUPS,
       kgpuWebGL2Factory: new URL('./support/kgpu-webgl2-double.ts?lose=first-clear', import.meta.url).href,
       onGpuDeviceState: state => states.push(state),
@@ -365,9 +366,12 @@ describe('kgpu host', () => {
       }
     };
     try {
-      await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
+      await host.start({
+        from: new Uint8Array(readFileSync(image)),
+        kernel: Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer,
+      });
       for (let loss = 1; loss <= 4; loss++) {
-        const { exit } = await host.spawnFromVfs('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', '3'],
+        const { exit } = await host.spawn('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', '3'],
           { memoryGroup: DISPLAY_GROUP, stdin: new Uint8Array() });
         await exit;
         // A restart is one restarting and one up; the fourth loss is down.

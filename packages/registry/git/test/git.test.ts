@@ -111,7 +111,6 @@ describe.skipIf(!hasGit)("Git", () => {
       );
       let output = "";
       const host = new NodeKernelHost({
-        rootfsImage: "default",
         onStdout: (_pid, data) => {
           output += new TextDecoder().decode(data);
         },
@@ -120,21 +119,21 @@ describe.skipIf(!hasGit)("Git", () => {
         },
       });
       try {
-        await host.init();
+        await host.start({ from: "default" });
         expect(
-          await host.spawn(programBytes, ["git", "init", dir], {
+          await (await host.spawn(programBytes, ["git", "init", dir], {
             env: gitEnv,
-          }),
+          })).exit,
         ).toBe(0);
         output = "";
         // WHY: both operations share one dedicated kernel session, so /tmp
         // retains its lifecycle-owned append authority across the process exit.
         expect(
-          await host.spawn(
+          await (await host.spawn(
             programBytes,
             ["git", "-C", dir, "commit", "--allow-empty", "-m", "test commit"],
             { env: gitEnv },
-          ),
+          )).exit,
         ).toBe(0);
         expect(output).toContain("test commit");
         expect(output).not.toContain("usage: git");

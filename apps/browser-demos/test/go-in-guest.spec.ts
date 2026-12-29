@@ -44,14 +44,12 @@ test("builds and runs a local Go module offline from the Kandelo shell @slow", a
       onStderr: (bytes: Uint8Array) => { stderr += stderrDecoder.decode(bytes, { stream: true }); },
     });
     try {
-      await host.initFromImage({
-        kernelWasm,
-        vfsImage: new Uint8Array(image),
-        lazyUrlBase: fixture.lazyBase,
-        lazyAssetDirectory: fixture.lazyBase,
-        closedLazyAssets: [{ ...fixture.archive, bytes: new Uint8Array(archiveBytes) }],
+      await host.start({
+        from: new Uint8Array(image),
+        kernel: kernelWasm,
+        lazyFiles: { urlBase: fixture.lazyBase, assetDirectory: fixture.lazyBase, closedAssets: [{ ...fixture.archive, bytes: new Uint8Array(archiveBytes) }] },
       });
-      const process = await host.spawnFromVfs("/bin/bash", ["bash", "-ec", fixture.command], fixture.options);
+      const process = await host.spawn("/bin/bash", ["bash", "-ec", fixture.command], fixture.options);
       const status = await process.exit;
       const wasm: Uint8Array | null = status === 0 ? await host.readFileFromVfs(fixture.output) : null;
       const digest: Uint8Array | null = wasm

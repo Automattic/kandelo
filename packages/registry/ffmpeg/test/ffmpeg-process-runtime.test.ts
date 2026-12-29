@@ -60,11 +60,11 @@ async function interactive(
     onStderr: append,
     onPtyOutput: append,
   });
-  await host.init();
+  await host.start({ from: "host" });
   try {
     let started!: (pid: number) => void;
     const pidReady = new Promise<number>((r) => { started = r; });
-    const exit = host.spawn(bytes(ffmpeg!), argv, { pty, onStarted: (pid) => started(pid) });
+    const exit = host.spawn(bytes(ffmpeg!), argv, { pty, stdin: "open" }).then(({ pid, exit }) => { started(pid); return exit; });
     const pid = await pidReady;
     // An early exit must fail with FFmpeg's own output, not a driver timeout.
     const exitedEarly = exit.then((status) => {

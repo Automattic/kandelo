@@ -13,12 +13,9 @@ async function main(): Promise<void> {
     kernelBytes.byteOffset,
     kernelBytes.byteOffset + kernelBytes.byteLength,
   ) as ArrayBuffer;
-  const host = new NodeKernelHost({
-    rootfsImageFile: imagePath,
-    experimentalResizablePersistencePath: journalPath,
-  });
-  await host.init(kernel);
-  const { exit } = await host.spawnFromVfs(
+  const host = new NodeKernelHost();
+  await host.start({ from: { file: imagePath }, kernel, savedComputer: { name: journalPath } });
+  const { exit } = await host.spawn(
     "/bin/persistence-overwrite",
     ["persistence-overwrite", writeMode],
   );

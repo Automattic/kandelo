@@ -20,7 +20,7 @@ import type { ClosedLazyAsset } from "../src/vfs/closed-lazy-assets";
 //    man viewer. Lazy archives resolve through the Node host's repository
 //    resolver, as a developer's shell would.
 //  - the canonical source-only `shell.kandelo-disk`, with every docs archive it
-//    declares bound offline via `rootfsLazyAssets`, so the test never
+//    declares bound offline via `lazyFiles.closedAssets`, so the test never
 //    touches the network and fails loudly if recorded archive integrity
 //    drifts from the bytes on disk.
 //
@@ -70,7 +70,7 @@ const available =
 
 // Offline binding base for the canonical image. Its lazy archives record
 // their package-mirror path (e.g. "kandelo-lazy:programs/wasm32/man.zip"),
-// which `rootfsLazyAssetDirectory` resolves to
+// which `lazyFiles.assetDirectory` resolves to
 // `<base>assets/programs/wasm32/man.zip` before the closed, in-memory lazy
 // fetcher is consulted. No request ever leaves the process.
 const LAZY_URL_BASE = "https://kandelo.invalid/";
@@ -340,16 +340,6 @@ async function runInShell(
   let stderr = "";
   const decoder = new TextDecoder();
   const host = new NodeKernelHost({
-    // `MemoryFileSystem.fromImage` (used internally by the worker) detects
-    // the zstd magic and decompresses transparently.
-    rootfsImage: imageBytes,
-    ...(usePartial
-      ? {}
-      : {
-          rootfsLazyUrlBase: LAZY_URL_BASE,
-          rootfsLazyAssetDirectory: LAZY_URL_BASE,
-          rootfsLazyAssets: MAN_ASSETS.map(closedLazyAsset),
-        }),
     onStdout: (_pid, bytes) => {
       stdout += decoder.decode(bytes, { stream: true });
     },
@@ -359,11 +349,17 @@ async function runInShell(
   });
 
   try {
-    await host.init(asArrayBuffer(kernelBytes));
+    await host.start({
+      from: imageBytes,
+      kernel: asArrayBuffer(kernelBytes),
+      lazyFiles: usePartial ? undefined : {
+        urlBase: LAZY_URL_BASE, assetDirectory: LAZY_URL_BASE, closedAssets: MAN_ASSETS.map(closedLazyAsset),
+      },
+    });
     // `-lc` makes bash a login shell that sources /etc/profile, which in
     // turn sources /etc/profile.d/man.sh for MANPATH=/usr/share/man.
     // MANPAGER=cat after it renders inline instead of through less.
-    const { exit } = await host.spawnFromVfs(
+    const { exit } = await host.spawn(
       "/bin/bash",
       ["bash", "-lc", `export MANPAGER=cat\n${script}`],
       {

@@ -1,4 +1,3 @@
-export { TcpNetworkBackend } from "./tcp-backend";
 export type { BrowserCorsProxyConfig } from "./web-gateway";
 export type { HttpRequest, HttpResponse } from "./in-kernel-http";
 

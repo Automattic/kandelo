@@ -32,7 +32,7 @@ it.each([
     },
     onStderr: (_pid, data) => { stderr += decoder.decode(data); },
   });
-  await host.init();
+  await host.start({ from: "host" });
   const unsubscribe = pty ? host.subscribeSyscalls(({ pid: caller, nr, args }) => {
     // Ctrl-Z must wake a parent already parked in waitpid, even if the
     // child's terminal read has no data.
@@ -46,10 +46,10 @@ it.each([
   try {
     const bytes = readFileSync(fixture.programPath);
     const program = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-    const exit = host.spawn(program, ["pipe-stop-continue", mode], pty ? {
-      pty,
-      onStarted: (startedPid) => { pid = startedPid; },
-    } : undefined);
+    const exit = host.spawn(program, ["pipe-stop-continue", mode], { pty }).then((started) => {
+      pid = started.pid;
+      return started.exit;
+    });
     const timeout = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => reject(new Error(`fixture timed out\n${output}\n${stderr}`)), 20_000);
     });

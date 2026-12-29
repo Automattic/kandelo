@@ -69,14 +69,15 @@ describe("evdev — end-to-end key + pointer + ring overflow", () => {
       });
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         let pid = 0;
         const exitPromise = host.spawn(programBytes, ["input-evdev-smoke"], {
-          onStarted: (p) => {
-            pid = p;
-          },
+          stdin: "open",
+        }).then(({ pid: p, exit }) => {
+          pid = p;
+          return exit;
         });
 
         // Phase 1 — keyboard. The fixture reads without a sync byte, so its

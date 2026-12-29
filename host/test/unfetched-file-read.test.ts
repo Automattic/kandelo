@@ -23,9 +23,9 @@ it.each([
   const address = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const image = KandeloImageFs.create();
   for (const name of ["kept", "written"]) image.registerLazyFile(`/${name}`, `${address}/${name}`, 5, 0o644, "11".repeat(32));
-  const host = new NodeKernelHost({ rootfsImage: await image.saveImage() });
+  const host = new NodeKernelHost();
   ends.push(() => host.destroy());
-  await host.init();
+  await host.start({ from: await image.saveImage() });
 
   await host.writeFileToVfs("/written", new TextEncoder().encode("mine"));
   await expect(host.readFileRangeFromVfs("/kept", 0, 5)).rejects.toMatchObject({ errno: ERRNO.ENODATA });

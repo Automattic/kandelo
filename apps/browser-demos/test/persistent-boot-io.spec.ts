@@ -56,8 +56,7 @@ test(`OPFS file reads read little more than what is asked for`, async ({ page, b
         inputClosed = true;
         const kernelWasm = await (await fetch(parameters.kernelUrl)).arrayBuffer();
         active = new BrowserKernel({ kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained" });
-        await active.initFromOpfsImage({ kernelWasm, vfsImageFile: base,
-          experimentalResizablePersistenceName: name, persistentComputerName: name });
+        await active.start({ from: { file: base }, kernel: kernelWasm, savedComputer: { name } });
         const before = await statistics();
         const offset = 5 * 1024 * 1024 + 37;
         const length = 1024 * 1024 - 257;
@@ -143,9 +142,11 @@ test(`an OPFS restart leaves the contents of files alone`, async ({ page, baseUR
           journals.push(journalName);
           const boot = async (existing: boolean) => {
             active = new BrowserKernel({ kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained" });
-            await active.initFromOpfsImage({ kernelWasm, vfsImageFile: file,
-              experimentalResizablePersistenceName: journalName, persistentComputerName: journalName,
-              requireExistingRootfsPersistence: existing });
+            await active.start({
+              from: { file },
+              kernel: kernelWasm,
+              savedComputer: { name: journalName, mustExist: existing },
+            });
             return active;
           };
           const first = await boot(false);

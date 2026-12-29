@@ -166,10 +166,10 @@ test("LDC and DUB fetch, build, test and run a project in the guest", async ({ p
       const steps: StepResult[] = [];
       const programs: Array<string | null> = [];
       try {
-        await kernel.initFromImage({
-          kernelWasm: await (await fetch(request.kernelUrl)).arrayBuffer(),
-          vfsImage: new Uint8Array(await (await fetch(request.vfsUrl)).arrayBuffer()),
-          lazyUrlMap: request.lazyUrlMap,
+        await kernel.start({
+          from: new Uint8Array(await (await fetch(request.vfsUrl)).arrayBuffer()),
+          kernel: await (await fetch(request.kernelUrl)).arrayBuffer(),
+          lazyFiles: { urlMap: request.lazyUrlMap },
         });
         for (const argv of request.steps) {
           stdout = "";
@@ -177,7 +177,7 @@ test("LDC and DUB fetch, build, test and run a project in the guest", async ({ p
           const result: StepResult = { stdout: "", stderr: "" };
           let timer: ReturnType<typeof setTimeout> | undefined;
           try {
-            const { exit } = await kernel.spawnFromVfs(argv[0], argv, { cwd: request.cwd, env: request.env });
+            const { exit } = await kernel.spawn(argv[0], argv, { cwd: request.cwd, env: request.env });
             result.exitCode = await Promise.race([exit, new Promise<never>((_, reject) => {
               timer = setTimeout(() => reject(new Error(`${argv.join(" ")} timed out`)), request.stepTimeoutMs);
             })]);

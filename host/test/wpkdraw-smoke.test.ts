@@ -31,8 +31,8 @@ describe("wpkdraw — CPU raster into a wrapped heap buffer", () => {
       });
 
       try {
-        await host.init();
-        const code = await host.spawn(loadBytes(bin!), ["wpkdraw_smoke"], {});
+        await host.start({ from: "host" });
+        const code = await (await host.spawn(loadBytes(bin!), ["wpkdraw_smoke"], {})).exit;
         expect(code, out.value).toBe(0);
 
         // Opaque red fill landed in the sampled pixel (ARGB8888).

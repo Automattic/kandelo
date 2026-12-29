@@ -90,7 +90,7 @@ describe.skip("wlcompositor — config-file keybind engine", () => {
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
       const activeAddress = async (): Promise<string> => {
         out.value = out.value.replace(/\{"address"[^\n]*/g, ""); // clear stale
-        await host.spawn(kwlctlBytes, ["kwlctl", "activewindow"], {});
+        await (await host.spawn(kwlctlBytes, ["kwlctl", "activewindow"], {})).exit;
         const m = out.value.match(/\{"address":"([^"]+)"/);
         expect(m, `no activewindow.\n${dump()}`).not.toBeNull();
         return m![1];
@@ -108,22 +108,22 @@ describe.skip("wlcompositor — config-file keybind engine", () => {
       };
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         // No WLC_CONFIG -> generic defaults.
         const compExit = host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle"],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
         expect(out.value, `not default binds.\n${dump()}`)
           .toMatch(/BINDS_LOADED n=\d+ source=default/);
 
-        host.spawn(clientBytes, ["wlclient-test"], {});
-        host.spawn(clientBytes, ["wlclient-test"], {});
+        host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
+        host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
         await waitFor(out, /TILE n=2 i=1 /, 20_000, dump);
 
-        host.spawn(kwlctlBytes, ["kwlctl", "--listen"], {});
+        host.spawn(kwlctlBytes, ["kwlctl", "--listen"], {}).then(({ exit }) => exit);
         await waitFor(out, "listening", 10_000, dump);
 
         // SUPER+3 -> workspace 3, SUPER+1 -> workspace 1 (default binds).
@@ -189,20 +189,20 @@ describe.skip("wlcompositor — config-file keybind engine", () => {
       };
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle", `WLC_CONFIG=${confPath}`],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
         expect(out.value, `config not parsed.\n${dump()}`)
           .toContain(`BINDS_LOADED n=1 source=${confPath}`);
 
-        host.spawn(clientBytes, ["wlclient-test"], {});
+        host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
         await waitFor(out, "CLIENT_CONNECTED count=1", 20_000, dump);
 
-        host.spawn(kwlctlBytes, ["kwlctl", "--listen"], {});
+        host.spawn(kwlctlBytes, ["kwlctl", "--listen"], {}).then(({ exit }) => exit);
         await waitFor(out, "listening", 10_000, dump);
 
         // The parsed bind sends SUPER+5 to workspace 7, not the default 5.
@@ -255,20 +255,20 @@ describe.skip("wlcompositor — config-file keybind engine", () => {
       };
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle", `WLC_CONFIG=${confPath}`],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
         expect(out.value, `config not parsed.\n${dump()}`)
           .toContain(`BINDS_LOADED n=1 source=${confPath}`);
 
-        host.spawn(clientBytes, ["wlclient-test"], {});
+        host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
         await waitFor(out, "CLIENT_CONNECTED count=1", 20_000, dump);
 
-        host.spawn(kwlctlBytes, ["kwlctl", "--listen"], {});
+        host.spawn(kwlctlBytes, ["kwlctl", "--listen"], {}).then(({ exit }) => exit);
         await waitFor(out, "listening", 10_000, dump);
 
         tapCtrl(KEY_W);
@@ -305,20 +305,20 @@ describe.skip("wlcompositor — config-file keybind engine", () => {
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle", `WLC_CONFIG=${confPath}`],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
         expect(out.value, `config not parsed.\n${dump()}`)
           .toContain(`BINDS_LOADED n=2 source=${confPath}`);
 
-        host.spawn(clientBytes, ["wlclient-test"], {});
+        host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
         await waitFor(out, "CLIENT_CONNECTED count=1", 20_000, dump);
 
-        host.spawn(kwlctlBytes, ["kwlctl", "--listen"], {});
+        host.spawn(kwlctlBytes, ["kwlctl", "--listen"], {}).then(({ exit }) => exit);
         await waitFor(out, "listening", 10_000, dump);
 
         host.reportInput(evdevRecords([0, EV_KEY, KEY_LEFTCTRL, 1]));
@@ -388,18 +388,18 @@ describe.skip("wlcompositor — config-file keybind engine", () => {
       };
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle", `WLC_CONFIG=${confPath}`],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
         expect(out.value, `config not parsed.\n${dump()}`)
           .toContain(`BINDS_LOADED n=1 source=${confPath}`);
 
         // One client already mapped so the compositor is live (count=1).
-        host.spawn(clientBytes, ["wlclient-test"], {});
+        host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
         await waitFor(out, "CLIENT_CONNECTED count=1", 20_000, dump);
 
         // CTRL+K fires the exec bind; the compositor spawns the app and the new

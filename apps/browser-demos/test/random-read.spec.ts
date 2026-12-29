@@ -61,11 +61,11 @@ test("keeps kernel memory flat during increasing and repeated entropy reads", as
       onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
     });
     try {
-      await kernel.initFromImage({ vfsImage: "default" });
+      await kernel.start({ from: "default" });
       const response = await fetch(programUrl);
       if (!response.ok) throw new Error(`fixture fetch failed: ${response.status}`);
       const exitCode = await kernel.spawn(await response.arrayBuffer(), ["random-read-test", "--memory"],
-        { onStarted: (started: number) => { pid = started; } });
+        { stdin: "open" }).then(({ pid: started, exit }) => { pid = started; return exit; });
       await checks;
       return { exitCode, stdout, stderr, pages };
     } finally { await kernel.destroy(); }

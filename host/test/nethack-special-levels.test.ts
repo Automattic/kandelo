@@ -75,20 +75,20 @@ describe.skipIf(!available)("NetHack special levels (Node host, shell product)",
     let pty = "";
     let output = "";
     const host = new NodeKernelHost({
-      rootfsImage: new Uint8Array(readFileSync(shellImagePath!)),
-      rootfsLazyUrlBase: LAZY_URL_BASE,
-      rootfsLazyAssetDirectory: LAZY_URL_BASE,
-      rootfsLazyAssets: assetPaths.map((path, index) =>
-        closedAsset(`${LAZY_URL_BASE}assets/${lazyAssetPaths[index]}`, path!)),
       onStdout: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
       onPtyOutput: (_pid, bytes) => { pty += new TextDecoder().decode(bytes); },
     });
     try {
-      await host.init(arrayBuffer(new Uint8Array(readFileSync(kernelPath!))));
+      await host.start({
+        from: new Uint8Array(readFileSync(shellImagePath!)),
+        kernel: arrayBuffer(new Uint8Array(readFileSync(kernelPath!))),
+        lazyFiles: { urlBase: LAZY_URL_BASE, assetDirectory: LAZY_URL_BASE, closedAssets: assetPaths.map((path, index) =>
+        closedAsset(`${LAZY_URL_BASE}assets/${lazyAssetPaths[index]}`, path!)) },
+      });
       // Without a sysconf file, NetHack grants wizard mode to the login
       // named `wizard`.
-      const added = await host.spawnFromVfs("/bin/bash", ["bash", "-c",
+      const added = await host.spawn("/bin/bash", ["bash", "-c",
         "echo 'wizard:x:1002:1002:wizard:/home/wizard:/bin/bash' >> /etc/passwd && " +
           "echo 'wizard:x:1002:' >> /etc/group && " +
           "mkdir -p /home/wizard && chown 1002:1002 /home/wizard"],
@@ -96,7 +96,7 @@ describe.skipIf(!available)("NetHack special levels (Node host, shell product)",
       expect(await added.exit, output).toBe(0);
 
       let pid = -1;
-      const { exit } = await host.spawnFromVfs(
+      const { exit } = await host.spawn(
         "/bin/bash",
         ["bash", "-c", `NETHACKOPTIONS='${OPTIONS}' exec nethack -D -u wizard`],
         {
@@ -106,9 +106,8 @@ describe.skipIf(!available)("NetHack special levels (Node host, shell product)",
           pty: true,
           ptyCols: 80,
           ptyRows: 24,
-          onStarted: (started) => { pid = started; },
         },
-      );
+      ).then(({ pid: started, exit }) => { pid = started; return { pid: started, exit }; });
       let status: number | null = null;
       void exit.then((code) => { status = code; });
       const key = (text: string) => host.ptyWrite(pid, new TextEncoder().encode(text));

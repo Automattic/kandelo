@@ -73,14 +73,14 @@ describe("a Worker that dies holding the kernel lock", () => {
       image.mkdir("/tmp", 0o1777);
       const rootfsImage = await image.saveImage();
       image.reset();
-      host = new NodeKernelHost({ rootfsImage, maxPages: 2048, kernelMaxPages: 1024, memoryGroups: TEST_MEMORY_GROUPS });
-      await host.init();
+      host = new NodeKernelHost({ maxPages: 2048, kernelMaxPages: 1024, memoryGroups: TEST_MEMORY_GROUPS });
+      await host.start({ from: rootfsImage });
       let pid: number | undefined;
       const outcome = await Promise.race([
         host.spawn(Uint8Array.from(readFileSync(path)).buffer, ["direct-exit-holding-lock"], {
           memoryGroup: memoryGroupOfPages(2048, { maximumProcesses: 1, maximumTasks: 4 }),
-          stdin: new Uint8Array(), onStarted: (started) => { pid = started; },
-        }).then((status) => `exited ${status}`, (error: Error) => error.message),
+          stdin: new Uint8Array(),
+        }).then(({ pid: started, exit }) => { pid = started; return exit; }).then((status) => `exited ${status}`, (error: Error) => error.message),
         new Promise<string>((resolve) => { timer = setTimeout(() => resolve("the machine hung"), 60_000); }),
       ]);
       expect(pid).toBeDefined();

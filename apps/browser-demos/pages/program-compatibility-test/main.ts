@@ -31,16 +31,13 @@ const fixture = {
     if (!moduleResponse.ok || !imageResponse.ok) throw new Error("Compatibility fixture download failed");
     const kernelWasm = await moduleResponse.arrayBuffer();
     if (persistentName === undefined) {
-      await owner.initFromImage({ kernelWasm, vfsImage: new Uint8Array(await imageResponse.arrayBuffer()) });
+      await owner.start({ from: new Uint8Array(await imageResponse.arrayBuffer()), kernel: kernelWasm });
     } else {
       const directory = await phase("open computer directory", async () => (await browserComputerDirectory(persistentName)).getDirectoryHandle("filesystem", { create: true }));
       const source = await phase("stream source image", () => stageRawVfsSourceImage(imageResponse, () => {}, directory));
       const name = browserComputerStorageName(persistentName);
       persistent = { source, kernelWasm, name };
-      await phase("initialize OPFS kernel", () => owner.initFromOpfsImage({
-        kernelWasm, vfsImageFile: source.file,
-        experimentalResizablePersistenceName: name, persistentComputerName: name,
-      }));
+      await phase("initialize OPFS kernel", () => owner.start({ from: { file: source.file }, kernel: kernelWasm, savedComputer: { name } }));
     }
   },
   async reopen() {
@@ -48,17 +45,17 @@ const fixture = {
     await shutdownKernel();
     const owner = new BrowserKernel({ memoryProfile: "constrained", maxWorkers: 4 });
     kernel = owner;
-    await owner.initFromOpfsImage({
-      kernelWasm: persistent.kernelWasm, vfsImageFile: persistent.source.file,
-      experimentalResizablePersistenceName: persistent.name, persistentComputerName: persistent.name,
-      requireExistingRootfsPersistence: true,
+    await owner.start({
+      from: { file: persistent.source.file },
+      kernel: persistent.kernelWasm,
+      savedComputer: { name: persistent.name, mustExist: true },
     });
   },
   async run(path: string, argv: string[], env: string[] = [], uid = 1000) {
     const owner = kernel;
     if (!owner) throw new Error("The compatibility kernel is not initialized");
     const id = `compatibility-${++sequence}`;
-    const spawned = await owner.spawnFromVfs(path, argv, {
+    const spawned = await owner.spawn(path, argv, {
       uid, gid: uid, cwd: "/work",
       env: ["HOME=/work", "PATH=/bin", "TMPDIR=/work/temporary", "SQLITE_TMPDIR=/work/temporary", "WASM_OPT=/bin/wasm-opt", "BINARYEN_CORES=1", ...env],
       ownedJob: { id, timeoutMs: 120_000 },

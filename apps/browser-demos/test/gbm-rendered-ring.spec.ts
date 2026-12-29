@@ -58,11 +58,11 @@ test("grouped GBM guest retains rendered fronts across swaps and retirement", as
         onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
       });
       (globalThis as any).__gbmProbe = { kernel, state };
-      await kernel.initFromImage({
-        kernelWasm: await (await fetch("/__gbm_kernel")).arrayBuffer(),
-        vfsImage: new Uint8Array(await (await fetch("/__gbm_image")).arrayBuffer()),
+      await kernel.start({
+        from: new Uint8Array(await (await fetch("/__gbm_image")).arrayBuffer()),
+        kernel: await (await fetch("/__gbm_kernel")).arrayBuffer(),
       });
-      const child = await kernel.spawnFromVfs("/bin/probe", ["probe"],
+      const child = await kernel.spawn("/bin/probe", ["probe"],
         { uid: 1000, gid: 1000, memoryGroup: { create: { name: "display", memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true } });
       const status = await child.exit;
       await kernel.terminateProcess(child.pid, 0);

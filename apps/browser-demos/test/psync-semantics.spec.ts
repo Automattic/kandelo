@@ -46,19 +46,19 @@ for (const backend of ["ordinary", "memory-group"] as const) {
         onHostDiagnostic: (event: unknown) => diagnostics.push(event),
       });
       try {
-        await host.initFromOwnedImage({ kernelWasm, vfsImage });
+        await host.start({ from: vfsImage, kernel: kernelWasm, transferImage: true });
         for (const { path, reason } of rejected) {
           try {
-            await host.spawnFromVfs(path, [path]);
+            await host.spawn(path, [path]);
           } catch (error) {
             if (String(error).includes(reason)) continue;
             throw error;
           }
           throw Error(`Host admitted invalid psync artifact ${path}`);
         }
-        const probe = await host.spawnFromVfs(undeclared, [undeclared]);
+        const probe = await host.spawn(undeclared, [undeclared]);
         const undeclaredExit = await probe.exit;
-        const guest = await host.spawnFromVfs(program, [program], grouped ? {
+        const guest = await host.spawn(program, [program], grouped ? {
           memoryGroup: { create: { memoryBytes: 2048 * 65536, maximumProcesses: 8, maximumTasks: 16 } },
         } : {});
         const exitCode = await guest.exit;

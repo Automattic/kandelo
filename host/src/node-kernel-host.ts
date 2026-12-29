@@ -1,23 +1,19 @@
+/**
+ * NodeKernelHost — a computer in this Node.js process. Its kernel runs in a
+ * worker_thread of its own, and this is only the owner's end.
+ *
+ *   const host = new NodeKernelHost({ onStdout: (pid, data) => ... });
+ *   await host.start({ from: "default" });
+ *   const { exit } = await host.spawn("/bin/ls", ["ls", "/"]);
+ *   const status = await exit;
+ *   await host.destroy();
+ */
 import { formatErrorSummary } from "./host-diagnostic";
 import { startLinuxWorkerService } from "./linux/worker-service";
 export type { ProcessGenerationEvent } from "./process-generation-observation";
 export type { SpawnOptions } from "./machine-host";
 import { MachineHost, type MachineHostOptions } from "./machine-host";
 import { HostFileTable } from "./vfs/host-file-table";
-/**
- * NodeKernelHost — Main-thread proxy that communicates with a dedicated
- * kernel worker_thread via messages. The kernel worker owns the Wasm
- * instance and all process lifecycle (fork/exec/clone/exit).
- *
- * Analogous to BrowserKernel but for Node.js: no SharedArrayBuffer VFS,
- * no worker entry URLs, TCP bridging handled natively by NodePlatformIO.
- *
- * Usage:
- *   const host = new NodeKernelHost({ onStdout: (pid, data) => ... });
- *   await host.init();
- *   const exitCode = await host.spawn(programBytes, ["hello"], { env: [...] });
- *   await host.destroy();
- */
 import type { ImageBuildDeterminism, MachineUsage } from "./types";
 import { isImageIntegrity, type ImageIntegrity } from "./vfs/image-integrity";
 import { closeSync, existsSync, readFileSync } from "node:fs";
@@ -37,14 +33,15 @@ import { resolveImageOwnedLazyAsset } from "./vfs/vfs-asset-group-reference";
 import type {
   MainToKernelMessage,
   KernelToMainMessage,
+  NodePlatform,
 } from "./node-kernel-protocol";
+import type { ImageSource, LazyFiles, StartOptions } from "./start-options";
 import { createOwnedJobLifetime } from "./owned-job-lifetime";
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
 import { compiledWorkerEntryIsCurrent } from "./compiled-worker-entry";
 import { nodeCompiledWorkerExecArgv, SHARED_DESCRIPTORS } from "./worker-adapter";
 import {
   copyClosedLazyAssets,
-  type ClosedLazyAsset,
   type ClosedLazyAssetSource,
 } from "./vfs/closed-lazy-assets";
 import {
@@ -79,9 +76,6 @@ export interface NodeKernelHostOptions extends MachineHostOptions {
    * answers ENODEV.
    */
   kgpuWebGL2Factory?: string;
-  /** Keep `/` on a disk of its own, in files whose names begin with this absolute path. */
-  experimentalResizablePersistencePath?: string;
-  requireExistingRootfsPersistence?: boolean;
   /** The most wasm memory pages a process may have (default: 65535, just
    *  under 4 GiB). A process gets what its program declares, 1 GiB by the
    *  SDK's default, up to this cap. Memory starts smaller and grows on
@@ -150,23 +144,6 @@ export interface NodeKernelHostOptions extends MachineHostOptions {
   /** Called when a process writes PTY output */
   onPtyOutput?: (pid: number, data: Uint8Array) => void;
   /**
-   * Opt in to mount-based VFS for this kernel boot.
-   *
-   *   - `"default"` — load `<repoRoot>/host/wasm/rootfs.kandelo-disk`, falling back
-   *     to the resolver-managed `programs/rootfs.kandelo-disk` artifact, and apply
-   *     the default mounts. The kernel parses the
-   *     image and serves `/` and the scratch mounts (`/tmp` etc.) itself;
-   *     the worker's `HostDirectories` holds only the host directories
-   *     mounted beneath `/`, if any.
-   *   - `ArrayBuffer | Uint8Array` — use the supplied image bytes
-   *     instead of reading from disk.
-   *   - `undefined` (default) — use raw `NodePlatformIO` (every host
-   *     path reachable). Preserves the behaviour from before mount-based
-   *     VFS for the direct-host-fs callers (demos, scripts) that haven't migrated
-   *     to a VFS-only world yet.
-   */
-  rootfsImage?: "default" | ArrayBuffer | Uint8Array;
-  /**
    * Run the listed guest SDK programs (compiler, linker, archiver, symbol
    * lister) as the build machine's native SDK tool when every path they use
    * is on a host-backed `extraMounts` entry. Off by default; Node only. A
@@ -174,37 +151,6 @@ export interface NodeKernelHostOptions extends MachineHostOptions {
    * See docs/sdk-guide.md, "Running SDK tools natively".
    */
   sdkToolDelegation?: SdkToolDelegationOptions;
-  /** Absolute path to a decoded, quiescent image read in bounded pages. */
-  rootfsImageFile?: string;
-  /** Optional chunk hashes from a verified staged image. */
-  rootfsImageIntegrity?: ImageIntegrity;
-  /** Ignore set-user-ID and set-group-ID mode bits on `/`. Requires an image. */
-  rootfsNosuid?: boolean;
-  /**
-   * Resolve relative lazy URLs embedded in rootfsImage before transport.
-   * This is the Node peer of BrowserKernel's lazyUrlBase contract.
-   */
-  rootfsLazyUrlBase?: string;
-  /**
-   * Resolve every image-owned lazy address (`binaries/programs/...`,
-   * `kandelo-lazy:programs/...`) to its package member under this absolute
-   * directory URL before transport. The Node peer of BrowserKernel's
-   * lazyAssetDirectory contract; useful with `rootfsLazyAssets`, whose
-   * entries are keyed by canonical HTTPS URLs.
-   */
-  rootfsLazyAssetDirectory?: string;
-  /**
-   * Exhaustive exact URL-to-byte transport for lazy entries in rootfsImage.
-   * Intended for offline and pre-publication acceptance: when set, unbound
-   * URLs fail instead of falling through to ambient network fetch.
-   */
-  rootfsLazyAssets?: readonly ClosedLazyAsset[];
-  /**
-   * Fetch these files from other addresses than the image records, each when a
-   * program first reads it. Nothing else is fetched. An address can be a public
-   * blob of GitHub's container registry, such as a Homebrew bottle.
-   */
-  rootfsLazyAssetSources?: readonly ClosedLazyAssetSource[];
   extraMounts?: Array<{
     mountPoint: string;
     hostPath: string;
@@ -234,6 +180,36 @@ export interface NodeKernelHostOptions extends MachineHostOptions {
   sessionSeedTrees?: readonly NodeSessionSeedTree[];
 }
 
+export type NodeImageSource =
+  | ImageSource
+  /** The absolute path of an image that is not compressed. It is read in pieces,
+   * which are checked with `integrity`, and must not change meanwhile. */
+  | { file: string; integrity?: ImageIntegrity }
+  /** No image: programs see the files of this computer, as they are. */
+  | "host";
+
+export interface NodeStartOptions extends StartOptions<NodeImageSource> {
+  lazyFiles?: LazyFiles & {
+    /**
+     * Fetch these files from other addresses than the image records, each when
+     * a program first reads it. Nothing else is fetched. An address can be a
+     * public blob of GitHub's container registry, such as a Homebrew bottle.
+     */
+    sources?: readonly ClosedLazyAssetSource[];
+  };
+}
+
+/** What the kernel Worker gets of an image. */
+function readImageSource(from: NodeImageSource): Partial<Pick<NodePlatform, "image" | "imageFile" | "imageFileIntegrity">> {
+  if (from === "host") return {};
+  if (from === "default" || from instanceof Uint8Array || from instanceof ArrayBuffer) {
+    return { image: resolveRootfsImage(from) ?? undefined };
+  }
+  if (!isAbsolute(from.file)) throw new Error("the path of an image must be absolute");
+  if (from.integrity !== undefined && !isImageIntegrity(from.integrity)) throw new Error("the image's integrity record is invalid");
+  return { imageFile: from.file, imageFileIntegrity: from.integrity };
+}
+
 export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
   protected readonly hostName = "NodeKernelHost";
   private worker!: NodeThreadWorker;
@@ -251,80 +227,47 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
   private kernelWorkerExitExpected = false;
   private workerTermination: Promise<number> | null = null;
   protected options: NodeKernelHostOptions;
+  /** Its disk may need longer at the end. */
+  private saved = false;
 
   constructor(options?: NodeKernelHostOptions) {
     super();
     this.options = options ?? {};
   }
 
-  /** Initialize the kernel by spawning a dedicated worker_thread */
-  async init(kernelWasmBytes?: ArrayBuffer): Promise<void> {
+  /** Start the computer. Programs can run once this resolves (`spawn`). */
+  async start(options: NodeStartOptions): Promise<void> {
     if (this.kernelFatalError !== null) throw this.kernelFatalError;
     if (!this.ownedJobLifetime.token.closed) throw new Error("Previous kernel worker namespace is still active");
-    if (this.options.rootfsImageFile !== undefined && this.options.rootfsImage !== undefined) {
-      throw new Error("rootfs image cannot have both file and in-memory sources");
-    }
-    if (this.options.rootfsImageFile !== undefined && !isAbsolute(this.options.rootfsImageFile)) {
-      throw new Error("rootfs image file path must be absolute");
-    }
-    if (this.options.rootfsImageIntegrity !== undefined
-      && (this.options.rootfsImageFile === undefined
-        || !isImageIntegrity(this.options.rootfsImageIntegrity))) {
-      throw new Error("rootfs image file integrity metadata is invalid");
-    }
-    const wasmBytes = kernelWasmBytes ?? loadKernelWasm();
-    const rootfsImage = resolveRootfsImage(this.options.rootfsImage);
-    if (this.options.enableTcpNetwork && this.options.offlineEgressLink) {
+    const { from, savedComputer, lazyFiles = {}, nosuid } = options;
+    const machine = this.options;
+    if (machine.enableTcpNetwork && machine.offlineEgressLink) {
       throw new Error("enableTcpNetwork and offlineEgressLink are exclusive: a machine has one egress link");
     }
-    if (this.options.enableUdpNetwork && !this.options.enableTcpNetwork) {
+    if (machine.enableUdpNetwork && !machine.enableTcpNetwork) {
       throw new Error("enableUdpNetwork needs enableTcpNetwork, whose egress link carries it");
     }
-    const hasRootfsImage = rootfsImage !== null || this.options.rootfsImageFile !== undefined;
-    if (this.options.rootfsLazyAssets !== undefined && !hasRootfsImage) {
-      throw new Error("rootfsLazyAssets requires rootfsImage");
-    }
-    if (this.options.rootfsLazyAssetSources !== undefined && !hasRootfsImage) {
-      throw new Error("rootfsLazyAssetSources requires rootfsImage");
-    }
-    if (this.options.rootfsLazyAssets !== undefined && this.options.rootfsLazyAssetSources !== undefined) {
-      throw new Error("rootfsLazyAssets and rootfsLazyAssetSources are mutually exclusive");
-    }
-    if (this.options.rootfsLazyUrlBase !== undefined && !hasRootfsImage) {
-      throw new Error("rootfsLazyUrlBase requires rootfsImage");
-    }
-    if (this.options.rootfsNosuid !== undefined && !hasRootfsImage) {
-      throw new Error("rootfsNosuid requires rootfsImage");
-    }
-    if (this.options.experimentalResizablePersistencePath !== undefined && !hasRootfsImage) {
-      throw new Error("experimentalResizablePersistencePath requires rootfsImage");
-    }
-    if (this.options.rootfsLazyUrlBase === "") {
-      throw new Error("rootfsLazyUrlBase must not be empty");
-    }
-    if (this.options.rootfsLazyAssetDirectory !== undefined) {
-      if (!hasRootfsImage) {
-        throw new Error("rootfsLazyAssetDirectory requires rootfsImage");
+    if (from === "host") {
+      for (const [name, value] of Object.entries({
+        lazyFiles: options.lazyFiles, nosuid, savedComputer, sessionSeedTrees: machine.sessionSeedTrees?.length || undefined,
+      })) {
+        if (value !== undefined) throw new Error(`${name} needs an image`);
       }
+    }
+    if (lazyFiles.closedAssets !== undefined && lazyFiles.sources !== undefined) {
+      throw new Error("lazyFiles has either closedAssets or sources");
+    }
+    if (lazyFiles.urlBase === "") throw new Error("lazyFiles.urlBase must not be empty");
+    if (lazyFiles.assetDirectory !== undefined) {
       // Validates an absolute directory URL, as the worker will use it.
-      resolveImageOwnedLazyAsset(this.options.rootfsLazyAssetDirectory, "kandelo-lazy:programs/probe");
+      resolveImageOwnedLazyAsset(lazyFiles.assetDirectory, "kandelo-lazy:programs/probe");
     }
-    const rootfsLazyAssets = this.options.rootfsLazyAssets && copyClosedLazyAssets(this.options.rootfsLazyAssets);
-    const sessionSeedTrees = this.options.sessionSeedTrees?.map(
-      (seed) => ({
-        sourcePath: seed.sourcePath,
-        destinationPath: seed.destinationPath,
-      }),
-    );
-    if (
-      sessionSeedTrees !== undefined
-      && sessionSeedTrees.length > 0
-      && !hasRootfsImage
-    ) {
-      throw new Error("sessionSeedTrees requires rootfsImage");
-    }
+    const image = readImageSource(from);
+    const wasmBytes = options.kernel ?? loadKernelWasm();
+    const closedAssets = lazyFiles.closedAssets && copyClosedLazyAssets(lazyFiles.closedAssets);
 
-    await this.seedMountsFromImage(wasmBytes);
+    await this.seedMountsFromImage({ ...options, kernel: wasmBytes });
+    this.saved = savedComputer !== undefined;
 
     if (this.processGenerationRealm === Number.MAX_SAFE_INTEGER) {
       throw new RangeError("process observation realm space exhausted");
@@ -391,49 +334,39 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
 
     try {
       await this.startKernel(() => {
-        const maxPages = this.options.maxPages ?? NODE_MAX_PAGES;
-        const { options } = this;
-        const profile = options.kernelMaxPages === undefined ? DESKTOP_MEMORY_PROFILE
-          : { ...DESKTOP_MEMORY_PROFILE, kernelMaxPages: selectKernelMaxPages(options.kernelMaxPages) };
-        this.maxVfsFileReadBytes = selectVfsFileReadBytes(options.maxVfsFileReadBytes, options.kernelMaxPages);
-        const savedComputer = options.experimentalResizablePersistencePath;
-        if (options.requireExistingRootfsPersistence && savedComputer === undefined) {
-          throw new Error("requireExistingRootfsPersistence requires a path");
-        }
-        const building = options.imageBuildDeterminism !== undefined;
+        const maxPages = machine.maxPages ?? NODE_MAX_PAGES;
+        const profile = machine.kernelMaxPages === undefined ? DESKTOP_MEMORY_PROFILE
+          : { ...DESKTOP_MEMORY_PROFILE, kernelMaxPages: selectKernelMaxPages(machine.kernelMaxPages) };
+        this.maxVfsFileReadBytes = selectVfsFileReadBytes(machine.maxVfsFileReadBytes, machine.kernelMaxPages);
+        const building = machine.imageBuildDeterminism !== undefined;
         const initMsg: MainToKernelMessage = {
           ...this.startMessage(profile, {
             maxMemoryPages: maxPages,
-            maxProcessMemoryBytes: options.maxProcessMemoryBytes
-              ?? (options.maxWorkers ?? DEFAULT_MAX_WORKERS) * maxPages * WASM_PAGE_SIZE,
+            maxProcessMemoryBytes: machine.maxProcessMemoryBytes
+              ?? (machine.maxWorkers ?? DEFAULT_MAX_WORKERS) * maxPages * WASM_PAGE_SIZE,
           }),
           kernelWasmBytes: wasmBytes,
           supervisorPort: supervisorChannel.port1,
-          rootfsNosuid: options.rootfsNosuid,
+          rootfsNosuid: nosuid,
           lazyFiles: {
-            urlBase: options.rootfsLazyUrlBase,
-            assetDirectory: options.rootfsLazyAssetDirectory,
-            closedAssets: rootfsLazyAssets,
+            urlBase: lazyFiles.urlBase, urlMap: lazyFiles.urlMap, assetDirectory: lazyFiles.assetDirectory, closedAssets,
           },
-          savedComputer: savedComputer === undefined ? undefined
-            : { name: savedComputer, mustExist: options.requireExistingRootfsPersistence },
+          savedComputer: savedComputer && { name: savedComputer.name, mustExist: savedComputer.mustExist },
           platform: {
-            image: rootfsImage ?? undefined,
-            imageFile: options.rootfsImageFile,
-            imageFileIntegrity: options.rootfsImageIntegrity,
-            lazyAssetSources: options.rootfsLazyAssetSources?.slice(),
+            ...image,
+            lazyAssetSources: lazyFiles.sources?.slice(),
             openHostFiles: this.openHostFiles.memory,
-            extraMounts: options.extraMounts?.map(({ seedFromImage: _seed, ...mount }) => mount),
-            sessionSeedTrees,
-            enableTcpNetwork: options.enableTcpNetwork,
-            enableUdpNetwork: options.enableUdpNetwork,
-            offlineEgressLink: options.offlineEgressLink,
-            publishTcpListeners: options.publishTcpListeners,
-            kgpuWebGL2Factory: options.kgpuWebGL2Factory,
-            displayPort: options.displayPort,
-            imageBuildDeterminism: validImageBuildDeterminism(options.imageBuildDeterminism),
-            cpuCount: options.cpuCount ?? (building ? 1 : availableParallelism()),
-            machineUsage: options.machineUsage ?? (building ? undefined : "host"),
+            extraMounts: machine.extraMounts?.map(({ seedFromImage: _seed, ...mount }) => mount),
+            sessionSeedTrees: machine.sessionSeedTrees?.map(({ sourcePath, destinationPath }) => ({ sourcePath, destinationPath })),
+            enableTcpNetwork: machine.enableTcpNetwork,
+            enableUdpNetwork: machine.enableUdpNetwork,
+            offlineEgressLink: machine.offlineEgressLink,
+            publishTcpListeners: machine.publishTcpListeners,
+            kgpuWebGL2Factory: machine.kgpuWebGL2Factory,
+            displayPort: machine.displayPort,
+            imageBuildDeterminism: validImageBuildDeterminism(machine.imageBuildDeterminism),
+            cpuCount: machine.cpuCount ?? (building ? 1 : availableParallelism()),
+            machineUsage: machine.machineUsage ?? (building ? undefined : "host"),
           },
         };
         const transfer: Transferable[] = [
@@ -441,7 +374,7 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
           ...(this.options.remoteNetwork?.role === "joiner"
             ? [this.options.remoteNetwork.peer.port as import("node:worker_threads").MessagePort]
             : []),
-          ...(rootfsLazyAssets ?? []).map(
+          ...(closedAssets ?? []).map(
             (asset) => asset.bytes.buffer as ArrayBuffer,
           ),
         ];
@@ -483,36 +416,24 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
 
   /**
    * Create each missing `seedFromImage` mount's host directory from the
-   * image, read through a machine of its own that boots the same image with
-   * no mounts and is gone before this machine starts.
+   * image, read through a machine of its own that starts from the same image
+   * with no mounts and is gone before this machine starts.
    */
-  private async seedMountsFromImage(kernelWasmBytes: ArrayBuffer): Promise<void> {
+  private async seedMountsFromImage(start: NodeStartOptions): Promise<void> {
     const missing = (this.options.extraMounts ?? []).filter(
       (mount) => mount.seedFromImage === true && !existsSync(mount.hostPath),
     );
     if (missing.length === 0) return;
-    const options = this.options;
-    if (options.rootfsImage === undefined && options.rootfsImageFile === undefined) {
-      throw new Error("seedFromImage requires rootfsImage or rootfsImageFile");
-    }
-    if (options.experimentalResizablePersistencePath !== undefined) {
+    if (start.from === "host") throw new Error("seedFromImage needs an image");
+    if (start.savedComputer !== undefined) {
       throw new Error("seedFromImage cannot read a saved computer: a second machine would share its storage");
     }
+    const { rootfsMetadataBytes, maxVfsFileReadBytes, kernelMaxPages } = this.options;
     const reader = new NodeKernelHost({
-      rootfsImage: options.rootfsImage,
-      rootfsImageFile: options.rootfsImageFile,
-      rootfsImageIntegrity: options.rootfsImageIntegrity,
-      rootfsLazyUrlBase: options.rootfsLazyUrlBase,
-      rootfsLazyAssetDirectory: options.rootfsLazyAssetDirectory,
-      rootfsLazyAssets: options.rootfsLazyAssets,
-      rootfsLazyAssetSources: options.rootfsLazyAssetSources,
-      rootfsMetadataBytes: options.rootfsMetadataBytes,
-      maxVfsFileReadBytes: options.maxVfsFileReadBytes,
-      kernelMaxPages: options.kernelMaxPages,
-      exchange: { activation: "off" },
+      rootfsMetadataBytes, maxVfsFileReadBytes, kernelMaxPages, exchange: { activation: "off" },
     });
     try {
-      await reader.init(kernelWasmBytes);
+      await reader.start(start);
       for (const mount of missing) {
         await projectGuestTree(reader, mount.mountPoint, mount.hostPath, { uid: mount.uid ?? 0, gid: mount.gid ?? 0 });
       }
@@ -540,7 +461,7 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
     this.kernelWorkerExitExpected = true;
     if (this.initialized && this.kernelFatalError === null) {
       ({ failure: gracefulDetachFailure } = await this.endGracefully(
-        this.options.experimentalResizablePersistencePath !== undefined, DESTROY_REQUEST_TIMEOUT_MS));
+        this.saved, DESTROY_REQUEST_TIMEOUT_MS));
     }
     // WHY: the Worker supervisor owns every process/pthread worker for the
     // kernel worker. Once those Workers have been terminated or contained,
@@ -689,7 +610,7 @@ export function resolveRootfsArtifact(
     }
   }
   throw new Error(
-    `rootfsImage:"default" requested but no rootfs image was available.\n` +
+    `from: "default" needs the rootfs image, which is not there.\n` +
       `${failures.join("\n")}\n` +
       `Run scripts/build-rootfs.sh, fetch/build the rootfs package, or pass explicit bytes.`,
   );

@@ -33,9 +33,12 @@ describe("the physical reads of a saved computer", () => {
       const counts = new SharedArrayBuffer(32);
       const values = new BigUint64Array(counts);
       setEnvironmentData("kandelo-persistent-io-probe", { counts, path: disk, guard: { start: 0, end: 0 } });
-      host = new NodeKernelHost({ rootfsImageFile: fixture.path,
-        experimentalResizablePersistencePath: join(directory, "computer"), kernelMaxPages: 1024, maxPages: 1024 });
-      await host.init(kernelBytes.buffer.slice(kernelBytes.byteOffset, kernelBytes.byteOffset + kernelBytes.byteLength) as ArrayBuffer);
+      host = new NodeKernelHost({ kernelMaxPages: 1024, maxPages: 1024 });
+      await host.start({
+        from: { file: fixture.path },
+        kernel: kernelBytes.buffer.slice(kernelBytes.byteOffset, kernelBytes.byteOffset + kernelBytes.byteLength) as ArrayBuffer,
+        savedComputer: { name: join(directory, "computer") },
+      });
       values.fill(0n);
       const offset = 5 * 1024 * 1024 + 37;
       const length = 1024 * 1024 - 257;
@@ -68,10 +71,13 @@ describe("the physical reads of a saved computer", () => {
         const values = new BigUint64Array(counts);
         const disk = join(stage, "computer.g0.volume");
         const boot = async (existing: boolean) => {
-          const host = new NodeKernelHost({ rootfsImageFile: fixture.path,
-            experimentalResizablePersistencePath: join(stage, "computer"), requireExistingRootfsPersistence: existing,
+          const host = new NodeKernelHost({
             kernelMaxPages: 1024, maxPages: 1024 });
-          try { await host.init(kernelBytes.buffer.slice(kernelBytes.byteOffset, kernelBytes.byteOffset + kernelBytes.byteLength) as ArrayBuffer); }
+          try { await host.start({
+            from: { file: fixture.path },
+            kernel: kernelBytes.buffer.slice(kernelBytes.byteOffset, kernelBytes.byteOffset + kernelBytes.byteLength) as ArrayBuffer,
+            savedComputer: { name: join(stage, "computer"), mustExist: existing },
+          }); }
           catch (error) { await host.destroy(); throw error; }
           return host;
         };

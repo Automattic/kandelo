@@ -28,9 +28,9 @@ async function main() {
     onStdout: (_pid, data) => process.stdout.write(data),
     onStderr: (_pid, data) => process.stderr.write(data),
   });
-  await host.init();
+  await host.start({ from: "host" });
 
-  const exit = host.spawn(programArrayBuffer, ["tiny-http-server", String(port)]);
+  const exit = host.spawn(programArrayBuffer, ["tiny-http-server", String(port)]).then(({ exit }) => exit);
 
   let response;
   let lastError;

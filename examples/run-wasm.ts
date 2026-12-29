@@ -35,13 +35,13 @@ async function main(): Promise<void> {
         onStdout: (_pid, data) => process.stdout.write(data),
         onStderr: (_pid, data) => process.stderr.write(data),
     });
-    await host.init();
+    await host.start({ from: "host" });
 
     let status = 1;
     try {
         const argv = [wasmPath, ...process.argv.slice(3)];
         const timeoutMs = parseInt(process.env.TIMEOUT || "30000", 10);
-        const exitPromise = host.spawn(program, argv, { env: [] });
+        const exitPromise = host.spawn(program, argv, { env: [] }).then(({ exit }) => exit);
         const timeoutPromise = new Promise<number>((_, reject) => {
             setTimeout(() => reject(new Error("guest timed out")), timeoutMs);
         });

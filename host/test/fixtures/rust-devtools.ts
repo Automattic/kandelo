@@ -33,7 +33,7 @@ fn main() {
 };
 
 interface GuestToolHost {
-  spawnFromVfs(path: string, argv: string[], options: {
+  spawn(path: string, argv: string[], options: {
     uid: number; gid: number; cwd: string; env: string[];
     ownedJob: { id: string; timeoutMs: number };
   }): Promise<{ exit: Promise<unknown> }>;
@@ -52,7 +52,7 @@ export async function exerciseRustDevtools(host: GuestToolHost, env: string[]) {
   async function run(name: string, program: string, args: string[], expectedExit = 0, timeoutMs = 300_000) {
     const id = `rust-devtools-${++sequence}`;
     console.info("[Rust developer tools]", name, program, ...args);
-    const { exit } = await host.spawnFromVfs(`/usr/bin/${program}`, [program, ...args], {
+    const { exit } = await host.spawn(`/usr/bin/${program}`, [program, ...args], {
       uid: 1000, gid: 1000, cwd, env, ownedJob: { id, timeoutMs },
     });
     void exit.catch(() => {});
