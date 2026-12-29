@@ -1354,11 +1354,10 @@ describe("BrowserKernel", () => {
       fmt: "BGRA32",
       pixels: memory,
     });
-    (
-      kernel as unknown as {
-        pendingPtyOutput: Map<number, Uint8Array[]>;
-      }
-    ).pendingPtyOutput.set(41, [new Uint8Array([1])]);
+    const { earlyPtyOutput } = kernel as unknown as { earlyPtyOutput: Map<number, unknown> };
+    (kernel as unknown as { handleWorkerMessage(message: unknown): void })
+      .handleWorkerMessage({ type: "pty_output", pid: 41, data: new Uint8Array([1]) });
+    expect(earlyPtyOutput.size).toBe(1);
 
     const destroyPromise = kernel.destroy();
     await new Promise((r) => setTimeout(r, 0));
@@ -1373,55 +1372,31 @@ describe("BrowserKernel", () => {
     expect(worker.terminated).toBe(true);
     expect(kernel.framebuffers.get(41)?.hostBuffer?.buffer).toBeUndefined();
     expect(kernel.framebuffers.get(41)).toBeUndefined();
-    expect(
-      (
-        kernel as unknown as {
-          pendingPtyOutput: Map<number, Uint8Array[]>;
-        }
-      ).pendingPtyOutput.size,
-    ).toBe(0);
+    expect(earlyPtyOutput.size).toBe(0);
     expect(diagnostics).toEqual([
       expect.stringContaining("incomplete graceful generation detach"),
     ]);
   });
 
-  it("fails closed when PTY output floods the pre-listener race window", async () => {
+  it("loses early output only of a terminal that nobody listens to for too long", async () => {
     const BrowserKernel = await loadBrowserKernel();
     const kernel = new BrowserKernel();
-    const testable = kernel as unknown as {
-      handleWorkerMessage(message: unknown): void;
-      pendingPtyOutput: Map<number, unknown>;
-      pendingPtyOutputBytes: number;
-      pendingPtyOutputChunks: number;
-    };
+    const output = (pid: number, data: Uint8Array) =>
+      (kernel as unknown as { handleWorkerMessage(message: unknown): void })
+        .handleWorkerMessage({ type: "pty_output", pid, data });
+    output(42, new Uint8Array([1, 2]));
+    for (let index = 0; index < 100; index += 1) output(41, new Uint8Array(4_096));
+    output(42, new Uint8Array([3]));
 
-    const chunk = new Uint8Array(4_096);
-    for (let index = 0; index < 17; index += 1) {
-      testable.handleWorkerMessage({
-        type: "pty_output",
-        pid: 41,
-        data: chunk,
-      });
-    }
+    expect(() => kernel.onPtyOutput(41, vi.fn())).toThrow("exceeded 65536 bytes");
+    const heard: number[] = [];
+    kernel.onPtyOutput(42, (data) => heard.push(...data));
+    output(42, new Uint8Array([4]));
+    expect(heard).toEqual([1, 2, 3, 4]);
 
-    expect(testable.pendingPtyOutput.size).toBe(0);
-    expect(testable.pendingPtyOutputBytes).toBe(0);
-    expect(testable.pendingPtyOutputChunks).toBe(0);
-    expect(() => kernel.onPtyOutput(41, vi.fn())).toThrow(
-      "PTY output exceeded the 65536-byte pre-listener limit",
-    );
-
-    // Once the boundary fails, further candidate messages must not allocate.
-    for (let index = 0; index < 100; index += 1) {
-      testable.handleWorkerMessage({
-        type: "pty_output",
-        pid: 41,
-        data: chunk,
-      });
-    }
-    expect(testable.pendingPtyOutput.size).toBe(0);
-    expect(testable.pendingPtyOutputBytes).toBe(0);
-    expect(testable.pendingPtyOutputChunks).toBe(0);
+    // What was kept is gone, so the memory does not grow with the output.
+    const { earlyPtyOutput } = kernel as unknown as { earlyPtyOutput: Map<number, { chunks: Uint8Array[] }> };
+    expect([...earlyPtyOutput].map(([pid, { chunks }]) => [pid, chunks.length])).toEqual([[41, 0]]);
   });
 
   it("stops syscall trace polling when the browser kernel host is destroyed", async () => {
