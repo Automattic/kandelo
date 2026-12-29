@@ -5,7 +5,6 @@ import {
   allocateKernelScratchRegion,
   checkedKernelExportPointer,
   checkedMemoryRange,
-  type KernelScratchDataView,
   type KernelScratchLease,
   KernelScratchError,
 } from "../src/kernel-scratch";
@@ -117,7 +116,6 @@ describe("KernelScratchRegion", () => {
   it("exports only structural scratch capabilities, not concrete constructors", () => {
     expect(Object.hasOwn(kernelScratchModule, "KernelScratchRegion")).toBe(false);
     expect(Object.hasOwn(kernelScratchModule, "KernelScratchLease")).toBe(false);
-    expect(Object.hasOwn(kernelScratchModule, "KernelScratchDataView")).toBe(false);
   });
 
   it("keeps region capacity and authority in immutable runtime state", () => {
@@ -132,7 +130,7 @@ describe("KernelScratchRegion", () => {
     const reflected = region as unknown as Record<string, unknown>;
 
     expect(Object.isFrozen(region)).toBe(true);
-    expect(Reflect.ownKeys(region)).toEqual(["capacity"]);
+    expect(Reflect.ownKeys(region)).toEqual([]);
     expect(reflected.pointer).toBeUndefined();
     expect(reflected.memory).toBeUndefined();
     expect(reflected.kernelExports).toBeUndefined();
@@ -147,14 +145,9 @@ describe("KernelScratchRegion", () => {
     })).toThrow(KernelScratchError);
     expect(new Uint8Array(kernelMemory.buffer, 4096 + 32, 64))
       .toEqual(new Uint8Array(64).fill(0x5a));
-
-    const ReflectedConstructor = reflected.constructor as new (
-      ...args: unknown[]
-    ) => unknown;
-    expect(() => new ReflectedConstructor({})).toThrow(/cannot be constructed/i);
   });
 
-  it("exposes no reflectable lease or guarded-view authority", () => {
+  it("exposes no reflectable lease authority", () => {
     const region = allocateKernelScratchRegion(
       memory(),
       () => 4096,
@@ -168,32 +161,12 @@ describe("KernelScratchRegion", () => {
       expect(Object.isFrozen(scratch)).toBe(true);
       expect(Reflect.ownKeys(scratch)).toEqual([]);
       for (const name of [
-        "rangeForLease",
-        "currentMemoryBuffer",
-        "kernelExports",
-        "valid",
+        "lent",
         "invokingKernelExport",
       ]) {
         expect(reflectedLease[name]).toBeUndefined();
         expect(Reflect.set(scratch, name, false)).toBe(false);
       }
-      const ReflectedLeaseConstructor = reflectedLease.constructor as new (
-        ...args: unknown[]
-      ) => unknown;
-      expect(() => new ReflectedLeaseConstructor({}))
-        .toThrow(/cannot be constructed/i);
-
-      const view = scratch.dataView(0, 8);
-      const reflectedView = view as unknown as Record<string, unknown>;
-      expect(Object.isFrozen(view)).toBe(true);
-      expect(Reflect.ownKeys(view)).toEqual([]);
-      expect(reflectedView.cachedView).toBeUndefined();
-      expect(reflectedView.cachedBuffer).toBeUndefined();
-      const ReflectedViewConstructor = reflectedView.constructor as new (
-        ...args: unknown[]
-      ) => unknown;
-      expect(() => new ReflectedViewConstructor({}))
-        .toThrow(/cannot be constructed/i);
     });
   });
 
@@ -357,8 +330,8 @@ describe("KernelScratchRegion", () => {
       "test scratch",
     );
 
-    region.withLease((scratch) => scratch.fill(1, 0, 32));
-    region.withLease((scratch) => scratch.fill(2, 0, 32));
+    region.withLease((scratch) => scratch.copyFrom(new Uint8Array(32).fill(1)));
+    region.withLease((scratch) => scratch.copyFrom(new Uint8Array(32).fill(2)));
 
     expect(() => region.withLease(() => {
       region.withLease(() => undefined);
@@ -381,7 +354,7 @@ describe("KernelScratchRegion", () => {
     let escaped: KernelScratchLease | undefined;
     const hostileResult = Object.defineProperty({}, "then", {
       get() {
-        escaped!.fill(0x7f, 0, 1);
+        escaped!.copyFrom(Uint8Array.of(0x7f));
         return undefined;
       },
     });
@@ -393,307 +366,8 @@ describe("KernelScratchRegion", () => {
     expect(new Uint8Array(kernelMemory.buffer)[4096]).toBe(0);
 
     // The rejected return object did not strand the reusable region.
-    region.withLease((scratch) => scratch.fill(0x2a, 0, 1));
+    region.withLease((scratch) => scratch.copyFrom(Uint8Array.of(0x2a)));
     expect(new Uint8Array(kernelMemory.buffer)[4096]).toBe(0x2a);
-  });
-
-  it("revokes a data view, and any post-lease access", () => {
-    const region = allocateKernelScratchRegion(
-      memory(),
-      () => 4096,
-      32,
-      4,
-      "test scratch",
-    );
-    let escaped: KernelScratchDataView | undefined;
-    region.withLease((scratch) => {
-      escaped = scratch.dataView(0, 4);
-      escaped.setUint32(0, 0x1234_5678, true);
-      expect(escaped.getUint16(0, true)).toBe(0x5678);
-      expect(escaped.byteLength).toBe(4);
-    });
-
-    expect(() => escaped!.setUint32(0, 0, true))
-      .toThrow(/no longer active/i);
-  });
-
-  it.each([
-    ["u32-le", 4, 0x1008n],
-    ["u64-le", 8, 0x1008n],
-    ["u32-to-u64-le", 8, 0x1008n],
-  ] as const)(
-    "encodes a checked %s address without making its bytes readable",
-    (encoding, encodedBytes, expectedPointer) => {
-      const kernelMemory = memory();
-      const region = allocateKernelScratchRegion(
-        kernelMemory,
-        () => 4096,
-        32,
-        4,
-        "test scratch",
-      );
-
-      region.withLease((scratch) => {
-        scratch.writeAddress(0, 8, 8, encoding);
-        const view = scratch.dataView(0, 32);
-        const raw = new DataView(
-          kernelMemory.buffer,
-          4096,
-          encodedBytes,
-        );
-        expect(encodedBytes === 4
-          ? BigInt(raw.getUint32(0, true))
-          : raw.getBigUint64(0, true)
-        ).toBe(expectedPointer);
-
-        // The pointer value was written for synchronous Rust consumption, but
-        // no host read API may turn those bytes back into a retainable number.
-        expect(() => encoding === "u32-le"
-          ? view.getUint32(0, true)
-          : view.getBigUint64(0, true)
-        ).toThrow(/address bytes.*write-only/i);
-        expect(() => view.getUint8(encodedBytes - 1))
-          .toThrow(/address bytes.*write-only/i);
-        expect(() => scratch.copyOut(0, encodedBytes))
-          .toThrow(/address bytes.*write-only/i);
-        expect(() => scratch.copyTo(new Uint8Array(encodedBytes), 0))
-          .toThrow(/address bytes.*write-only/i);
-
-        // Unrelated bytes in the same lease remain normally readable.
-        view.setUint32(16, 0x1234_5678, true);
-        expect(view.getUint32(16, true)).toBe(0x1234_5678);
-      });
-
-      expect(new Uint8Array(kernelMemory.buffer, 4096, encodedBytes))
-        .toEqual(new Uint8Array(encodedBytes));
-    },
-  );
-
-  it("checks both sides and the encoding width of write-only addresses", () => {
-    const region = allocateKernelScratchRegion(
-      memory(),
-      () => 4096,
-      32,
-      4,
-      "test scratch",
-    );
-
-    expect(() => region.withLease((scratch) => {
-      scratch.writeAddress(29, 0, 1, "u32-le");
-    })).toThrow(KernelScratchError);
-    expect(() => region.withLease((scratch) => {
-      scratch.writeAddress(0, 31, 2, "u64-le");
-    })).toThrow(KernelScratchError);
-    expect(() => region.withLease((scratch) => {
-      scratch.writeAddress(0, 0, 1, "invalid" as "u32-le");
-    })).toThrow(/encoding/i);
-
-    expect(checkedKernelExportPointer(
-      0x1_0000_0000n,
-      8,
-      "high wasm64 scratch",
-    )).toBe(0x1_0000_0000);
-  });
-
-  it.each(["return", "throw"] as const)(
-    "scrubs write-only addresses before a sequential lease after callback %s",
-    (completion) => {
-      const kernelMemory = memory();
-      const region = allocateKernelScratchRegion(
-        kernelMemory,
-        () => 4096,
-        32,
-        4,
-        "test scratch",
-      );
-      const encode = () => region.withLease((scratch) => {
-        scratch.writeAddress(0, 8, 8, "u64-le");
-        if (completion === "throw") {
-          throw new Error("synthetic callback failure");
-        }
-      });
-
-      if (completion === "throw") {
-        expect(encode).toThrow("synthetic callback failure");
-      } else {
-        encode();
-      }
-
-      region.withLease((scratch) => {
-        expect(scratch.dataView(0, 8).getBigUint64(0, true)).toBe(0n);
-        expect(scratch.copyOut(0, 8)).toEqual(new Uint8Array(8));
-      });
-      expect(new Uint8Array(kernelMemory.buffer, 4096, 8))
-        .toEqual(new Uint8Array(8));
-    },
-  );
-
-  it("cannot reflectively replace the buffer used to scrub encoded addresses", () => {
-    const kernelMemory = memory();
-    const region = allocateKernelScratchRegion(
-      kernelMemory,
-      () => 4096,
-      32,
-      4,
-      "private scrub scratch",
-    );
-
-    region.withLease((scratch) => {
-      scratch.writeAddress(0, 8, 1, "u64-le");
-      expect(Reflect.set(
-        scratch,
-        "currentMemoryBuffer",
-        () => {
-          throw new Error("scrub sabotage");
-        },
-      )).toBe(false);
-    });
-
-    region.withLease((scratch) => {
-      expect(scratch.copyOut(0, 8)).toEqual(new Uint8Array(8));
-    });
-  });
-
-  it("blocks preexisting and overlapping address views", () => {
-    const region = allocateKernelScratchRegion(
-      memory(),
-      () => 4096,
-      32,
-      4,
-      "test scratch",
-    );
-
-    region.withLease((scratch) => {
-      const preexisting = scratch.dataView(0, 16);
-      scratch.writeAddress(4, 16, 8, "u64-le");
-      const overlapping = scratch.dataView(8, 8);
-
-      expect(() => preexisting.getUint8(4))
-        .toThrow(/address bytes.*write-only/i);
-      expect(() => overlapping.getUint32(0, true))
-        .toThrow(/address bytes.*write-only/i);
-      expect(() => preexisting.setUint32(4, 0, true))
-        .toThrow(/address bytes.*immutable/i);
-    });
-  });
-
-  it.each([
-    [
-      "an exact scalar setter",
-      (scratch: KernelScratchLease) =>
-        scratch.dataView(0, 32).setBigUint64(8, 0n, true),
-    ],
-    [
-      "a partially overlapping scalar setter",
-      (scratch: KernelScratchLease) =>
-        scratch.dataView(0, 32).setUint32(6, 0, true),
-    ],
-    [
-      "an exact copyFrom",
-      (scratch: KernelScratchLease) =>
-        scratch.copyFrom(new Uint8Array(8), 8),
-    ],
-    [
-      "a partially overlapping copyFrom",
-      (scratch: KernelScratchLease) =>
-        scratch.copyFrom(new Uint8Array(4), 14),
-    ],
-    [
-      "an exact fill",
-      (scratch: KernelScratchLease) => scratch.fill(0, 8, 8),
-    ],
-    [
-      "a partially overlapping fill",
-      (scratch: KernelScratchLease) => scratch.fill(0, 7, 2),
-    ],
-    [
-      "a repeated writeAddress",
-      (scratch: KernelScratchLease) =>
-        scratch.writeAddress(8, 24, 1, "u64-le"),
-    ],
-    [
-      "a partially overlapping writeAddress",
-      (scratch: KernelScratchLease) =>
-        scratch.writeAddress(12, 24, 1, "u32-le"),
-    ],
-  ] as const)("rejects %s over encoded address bytes", (_label, mutate) => {
-    const region = allocateKernelScratchRegion(
-      memory(),
-      () => 4096,
-      32,
-      4,
-      "immutable address scratch",
-    );
-
-    expect(() => region.withLease((scratch) => {
-      scratch.writeAddress(8, 24, 1, "u64-le");
-      mutate(scratch);
-    })).toThrow(/address bytes.*immutable/i);
-  });
-
-  it("keeps out-of-order address intervals sorted without blocking gaps", () => {
-    const region = allocateKernelScratchRegion(
-      memory(),
-      () => 4096,
-      32,
-      4,
-      "sorted address scratch",
-    );
-
-    region.withLease((scratch) => {
-      const view = scratch.dataView(0, 32);
-      scratch.writeAddress(16, 28, 1, "u32-le");
-      scratch.writeAddress(0, 28, 1, "u32-le");
-      view.setUint32(8, 0x1234_5678, true);
-      expect(view.getUint32(8, true)).toBe(0x1234_5678);
-      expect(() => view.getUint8(0)).toThrow(/write-only/i);
-      expect(() => view.getUint8(16)).toThrow(/write-only/i);
-    });
-  });
-
-  it("rejects coercive scalar writes before they can reenter a lease", () => {
-    const kernelMemory = memory();
-    const region = allocateKernelScratchRegion(
-      kernelMemory,
-      () => 4096,
-      32,
-      4,
-      "coercion-safe scratch",
-    );
-    let reentered = false;
-    const coercive = {
-      valueOf() {
-        reentered = true;
-        return 1;
-      },
-    };
-
-    region.withLease((scratch) => {
-      const view = scratch.dataView(0, 32);
-      expect(() => view.setUint32(
-        0,
-        coercive as unknown as number,
-        true,
-      )).toThrow(/primitive number/i);
-      expect(() => view.setBigUint64(
-        0,
-        coercive as unknown as bigint,
-        true,
-      )).toThrow(/primitive bigint/i);
-      expect(() => view.setUint8(
-        coercive as unknown as number,
-        1,
-      )).toThrow(/non-negative safe integer/i);
-      expect(() => view.setUint8(0.5, 1))
-        .toThrow(/non-negative safe integer/i);
-      expect(() => scratch.fill(
-        coercive as unknown as number,
-        0,
-        1,
-      )).toThrow(/primitive number/i);
-      expect(reentered).toBe(false);
-      expect(new Uint8Array(kernelMemory.buffer, 4096, 1)[0]).toBe(0);
-    });
   });
 
   it("rejects a structural export table before calling the allocator", () => {
@@ -706,7 +380,7 @@ describe("KernelScratchRegion", () => {
       "test scratch",
       {
         exports: {
-          kernel_send: vi.fn(() => 0),
+          kernel_start: vi.fn(() => 0),
         },
       } as unknown as WebAssembly.Instance,
     )).toThrow(/does not own.*WebAssembly\.Memory/i);
@@ -718,7 +392,7 @@ describe("KernelScratchRegion", () => {
     const secondMemory = memory();
     const instance = importedKernelExportInstance(
       secondMemory,
-      "kernel_send",
+      "kernel_start",
       ["i32", "i32", "i32", "i32"],
       () => 0,
     );
@@ -746,38 +420,12 @@ describe("KernelScratchRegion", () => {
     expect(wrapper).not.toHaveBeenCalled();
   });
 
-  it("runs an ownership handoff only after every scratch borrow is validated and remains sealed", () => {
-    const kernelMemory = memory();
-    const calls = vi.fn(() => 0);
-    const raw = importedKernelExportInstance(kernelMemory, "kernel_send", ["i32", "i32", "i32", "i32"], calls);
-    const gate = new KernelEntryGate();
-    const owner = createKernelEntryGatedInstance(raw, gate);
-    const region = allocateKernelScratchRegion(kernelMemory,
-      owner.exports.kernel_alloc_scratch as (capacity: number) => number, 32, 4, "handoff scratch", owner);
-    const marker = vi.fn();
-    gate.runImmediateVoidIngress("scratch ownership handoff", (scope) => {
-      region.withLease((lease) => {
-        const pointer = lease.exportPointer(0, 8);
-        expect(() => lease.invokeKernelExportScoped(scope, "kernel_send", [1, pointer, 9, 0], marker)).toThrow(/declares 9 bytes but borrows 8/);
-        expect(marker).not.toHaveBeenCalled();
-        expect(calls).not.toHaveBeenCalled();
-        expect(lease.invokeKernelExportScoped(scope, "kernel_send", [1, pointer, 8, 0], () => {
-          marker();
-          expect(() => lease.copyFrom(Uint8Array.of(1))).toThrow();
-        })).toBe(0);
-      });
-      return undefined;
-    });
-    expect(marker).toHaveBeenCalledOnce();
-    expect(calls).toHaveBeenCalledOnce();
-  });
-
   it("binds a scoped allocator call to its persistent gated generation", () => {
     const kernelMemory = memory();
     const allocate = vi.fn(() => 4096);
     const rawInstance = importedKernelExportInstance(
       kernelMemory,
-      "kernel_send",
+      "kernel_start",
       ["i32", "i32", "i32", "i32"],
       () => 0,
       allocate,
@@ -818,7 +466,7 @@ describe("KernelScratchRegion", () => {
 
     expect(allocate).toHaveBeenCalledOnce();
     expect(() => region!.withLease((lease) => {
-      lease.invokeKernelExport("kernel_send", [
+      lease.invokeKernelExport("kernel_start", [
         1,
         lease.exportPointer(0, 32),
         32,
@@ -840,7 +488,7 @@ describe("KernelScratchRegion", () => {
     const foreignMemory = memory();
     const foreignRaw = importedKernelExportInstance(
       foreignMemory,
-      "kernel_send",
+      "kernel_start",
       ["i32", "i32", "i32", "i32"],
       () => 0,
     );
@@ -872,7 +520,7 @@ describe("KernelScratchRegion", () => {
       const kernelMemory = memory();
       const instance = importedKernelExportInstance(
         kernelMemory,
-        "kernel_send",
+        "kernel_start",
         pointerWidth === 4
           ? ["i32", "i32", "i32", "i32"]
           : ["i32", "i64", "i32", "i32"],
@@ -897,7 +545,7 @@ describe("KernelScratchRegion", () => {
       const result = region.withLease((scratch) => {
         escapedLease = scratch;
         escapedPointer = scratch.exportPointer(8, 16);
-        return scratch.invokeKernelExport("kernel_send", [
+        return scratch.invokeKernelExport("kernel_start", [
           3,
           escapedPointer,
           16,
@@ -912,7 +560,7 @@ describe("KernelScratchRegion", () => {
         16,
         0,
       ]]);
-      expect(() => escapedLease!.invokeKernelExport("kernel_send", [
+      expect(() => escapedLease!.invokeKernelExport("kernel_start", [
         3,
         escapedPointer!,
         16,
@@ -925,7 +573,7 @@ describe("KernelScratchRegion", () => {
     const kernelMemory = memory();
     const instance = importedKernelExportInstance(
       kernelMemory,
-      "kernel_uname",
+      "kernel_take_device_notices",
       ["i32", "i32"],
       () => 0,
       () => 65_504,
@@ -940,7 +588,7 @@ describe("KernelScratchRegion", () => {
     );
 
     expect(() => region.withLease((scratch) => {
-      scratch.invokeKernelExport("kernel_uname", [
+      scratch.invokeKernelExport("kernel_take_device_notices", [
         scratch.exportPointer(0, 32),
         32,
       ]);
@@ -959,7 +607,7 @@ describe("KernelScratchRegion", () => {
     let calls = 0;
     const instance = importedKernelExportInstance(
       kernelMemory,
-      "kernel_send",
+      "kernel_start",
       ["i32", "i32", "i32", "i32"],
       () => { calls++; return 0; },
       () => {
@@ -989,7 +637,7 @@ describe("KernelScratchRegion", () => {
     first.withLease((firstLease) => {
       retained = firstLease.exportPointer(0, 1);
       expect(() => second.withLease((secondLease) => {
-        secondLease.invokeKernelExport("kernel_send", [
+        secondLease.invokeKernelExport("kernel_start", [
           1,
           retained!,
           1,
@@ -998,7 +646,7 @@ describe("KernelScratchRegion", () => {
       })).toThrow(/another lease/i);
     });
     expect(() => first.withLease((scratch) => {
-      scratch.invokeKernelExport("kernel_send", [
+      scratch.invokeKernelExport("kernel_start", [
         1,
         retained!,
         1,
@@ -1006,7 +654,7 @@ describe("KernelScratchRegion", () => {
       ]);
     })).toThrow(/owned range token/i);
     expect(() => first.withLease((scratch) => {
-      scratch.invokeKernelExport("kernel_send", [
+      scratch.invokeKernelExport("kernel_start", [
         1,
         {} as ReturnType<KernelScratchLease["exportPointer"]>,
         1,
@@ -1014,7 +662,7 @@ describe("KernelScratchRegion", () => {
       ]);
     })).toThrow(/owned range token/i);
     expect(() => first.withLease((scratch) => {
-      scratch.invokeKernelExport("kernel_send", [
+      scratch.invokeKernelExport("kernel_start", [
         scratch.exportPointer(0, 1),
         0,
         1,
@@ -1023,13 +671,13 @@ describe("KernelScratchRegion", () => {
     })).toThrow(/primitive scalar/i);
     expect(() => first.withLease((scratch) => {
       scratch.invokeKernelExport(
-        "kernel_recv",
+        "kernel_disk_name",
         [1, scratch.exportPointer(0, 1), 1, 0],
       );
     })).toThrow(/unavailable/i);
     expect(() => first.withLease((scratch) => {
       scratch.invokeKernelExport(
-        "kernel_not_reviewed" as "kernel_send",
+        "kernel_not_reviewed" as "kernel_start",
         [1, scratch.exportPointer(0, 1), 1, 0],
       );
     })).toThrow(/not approved/i);
@@ -1041,7 +689,7 @@ describe("KernelScratchRegion", () => {
     const kernelMemory = memory();
     const instance = importedKernelExportInstance(
       kernelMemory,
-      "kernel_send",
+      "kernel_start",
       ["i32", "i32", "i32", "i32"],
       calls,
     );
@@ -1057,7 +705,7 @@ describe("KernelScratchRegion", () => {
     region.withLease((scratch) => {
       const eightBytes = scratch.exportPointer(0, 8);
       expect(scratch.invokeKernelExport(
-        "kernel_send",
+        "kernel_start",
         [1, eightBytes, 8, 0],
       )).toBe(0);
 
@@ -1070,24 +718,24 @@ describe("KernelScratchRegion", () => {
         BigInt(Number.MAX_SAFE_INTEGER) + 1n,
       ]) {
         expect(() => scratch.invokeKernelExport(
-          "kernel_send",
+          "kernel_start",
           [1, eightBytes, capacity, 0],
         )).toThrow(KernelScratchError);
       }
       expect(() => scratch.invokeKernelExport(
-        "kernel_send",
+        "kernel_start",
         [1, scratch.exportPointer(0, 1), 8, 0],
       )).toThrow(/declares 8 bytes but borrows 1/i);
       expect(() => scratch.invokeKernelExport(
-        "kernel_send",
+        "kernel_start",
         [1, scratch.exportPointer(0, 0), -1, 0],
-      )).toThrow(/non-negative safe integer/i);
+      )).toThrow(/declares -1 bytes but borrows 0/i);
       expect(() => scratch.invokeKernelExport(
-        "kernel_send",
+        "kernel_start",
         [1, eightBytes, 8],
       )).toThrow(/expects 4 arguments, received 3/i);
       expect(() => scratch.invokeKernelExport(
-        "kernel_send",
+        "kernel_start",
         [1, eightBytes, 8, 0, 0],
       )).toThrow(/expects 4 arguments, received 5/i);
     });
@@ -1095,133 +743,22 @@ describe("KernelScratchRegion", () => {
     expect(calls).toHaveBeenCalledTimes(1);
   });
 
-  it("rejects misaligned and overlapping mutable export borrows", () => {
+  it("rejects overlapping export borrows", () => {
     const kernelMemory = memory();
-    const socketpair = importedKernelExportInstance(
-      kernelMemory,
-      "kernel_socketpair",
-      ["i32", "i32", "i32", "i32", "i32"],
-      () => 0,
-    );
-    const socketRegion = allocateKernelScratchRegion(
-      kernelMemory,
-      socketpair.exports.kernel_alloc_scratch as (size: number) => number,
-      32,
-      4,
-      "aligned socketpair scratch",
-      socketpair,
-    );
-    expect(() => socketRegion.withLease((scratch) => {
-      scratch.invokeKernelExport("kernel_socketpair", [
-        1,
-        1,
-        0,
-        scratch.exportPointer(1, 8),
-        8,
-      ]);
-    })).toThrow(/not 4-byte aligned/i);
-
-    const select = importedKernelExportInstance(
-      kernelMemory,
-      "kernel_select",
-      ["i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32"],
-      () => 0,
-    );
-    const selectRegion = allocateKernelScratchRegion(
-      kernelMemory,
-      select.exports.kernel_alloc_scratch as (size: number) => number,
-      32,
-      4,
-      "non-overlapping select scratch",
-      select,
-    );
-    expect(() => selectRegion.withLease((scratch) => {
-      scratch.invokeKernelExport("kernel_select", [
-        4,
-        scratch.exportPointer(0, 8),
-        8,
-        scratch.exportPointer(4, 8),
-        8,
-        0,
-        0,
-        0,
-      ]);
-    })).toThrow(/overlapping borrowed pointer ranges/i);
-    expect(() => selectRegion.withLease((scratch) => {
-      scratch.invokeKernelExport("kernel_select", [
-        4,
-        0,
-        1,
-        0,
-        0,
-        0,
-        0,
-        0,
-      ]);
-    })).toThrow(/declares 1 bytes but borrows 0/i);
-  });
-
-  it("accepts only exact-width nulls for select's optional pointers", () => {
-    for (const pointerWidth of [4, 8] as const) {
-      const calls: Array<Array<number | bigint>> = [];
-      const kernelMemory = memory();
-      const instance = importedKernelExportInstance(
-        kernelMemory,
-        "kernel_select",
-        pointerWidth === 4
-          ? ["i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32"]
-          : ["i32", "i64", "i32", "i64", "i32", "i64", "i32", "i32"],
-        (...args) => {
-          calls.push(args);
-          return 0;
-        },
-      );
-      const region = allocateKernelScratchRegion(
-        kernelMemory,
-        instance.exports.kernel_alloc_scratch as
-          (size: number) => number | bigint,
-        32,
-        pointerWidth,
-        "select scratch",
-        instance,
-      );
-      const nullPointer = pointerWidth === 4 ? 0 : 0n;
-
-      region.withLease((scratch) => {
-        scratch.invokeKernelExport("kernel_select", [
-          4,
-          scratch.exportPointer(0, 8),
-          8,
-          nullPointer,
-          0,
-          scratch.exportPointer(8, 8),
-          8,
-          0,
-        ]);
-      });
-      expect(calls[0]).toEqual([
-        4,
-        pointerWidth === 4 ? 4096 : 4096n,
-        8,
-        nullPointer,
-        0,
-        pointerWidth === 4 ? 4104 : 4104n,
-        8,
-        0,
-      ]);
-      expect(() => region.withLease((scratch) => {
-        scratch.invokeKernelExport("kernel_select", [
-          4,
-          pointerWidth === 4 ? 0n : 0,
-          0,
-          nullPointer,
-          0,
-          nullPointer,
-          0,
-          0,
-        ]);
-      })).toThrow(/exact null pointer/i);
-    }
+    const calls = vi.fn(() => 0);
+    const report = importedKernelExportInstance(
+      kernelMemory, "kernel_program_report", ["i32", "i32", "i32", "i32"], calls);
+    const region = allocateKernelScratchRegion(
+      kernelMemory, report.exports.kernel_alloc_scratch as (size: number) => number, 32, 4, "overlap scratch", report);
+    const lend = (first: [number, number], second: [number, number]) => region.withLease((scratch) =>
+      scratch.invokeKernelExport("kernel_program_report", [
+        scratch.exportPointer(...first), first[1], scratch.exportPointer(...second), second[1],
+      ]));
+    expect(() => lend([0, 8], [4, 8])).toThrow(/overlapping borrowed pointer ranges/i);
+    expect(calls).not.toHaveBeenCalled();
+    expect(lend([0, 8], [8, 8])).toBe(0);
+    // Nothing is borrowed twice here.
+    expect(lend([0, 8], [4, 0])).toBe(0);
   });
 
   it("seals escaped lease wrappers during wasm-to-host reentry and unseals after traps", () => {
@@ -1232,7 +769,7 @@ describe("KernelScratchRegion", () => {
     const kernelMemory = memory();
     const instance = importedKernelExportInstance(
       kernelMemory,
-      "kernel_send",
+      "kernel_start",
       ["i32", "i32", "i32", "i32"],
       () => {
         sealMutationResult = Reflect.set(
@@ -1261,7 +798,7 @@ describe("KernelScratchRegion", () => {
     region.withLease((scratch) => {
       escaped = scratch;
       const pointer = scratch.exportPointer(0, 1);
-      expect(scratch.invokeKernelExport("kernel_send", [1, pointer, 1, 0]))
+      expect(scratch.invokeKernelExport("kernel_start", [1, pointer, 1, 0]))
         .toBe(1);
       expect(sealMutationResult).toBe(false);
       expect(reentryError).toBeInstanceOf(KernelScratchError);
@@ -1269,12 +806,12 @@ describe("KernelScratchRegion", () => {
 
       shouldThrow = true;
       expect(() => scratch.invokeKernelExport(
-        "kernel_send",
+        "kernel_start",
         [1, pointer, 1, 0],
       )).toThrow("synthetic wasm import trap");
       shouldThrow = false;
       expect(scratch.copyOut(0, 1)).toEqual(new Uint8Array(1));
-      expect(scratch.invokeKernelExport("kernel_send", [1, pointer, 1, 0]))
+      expect(scratch.invokeKernelExport("kernel_start", [1, pointer, 1, 0]))
         .toBe(1);
     });
   });
@@ -1284,7 +821,7 @@ describe("KernelScratchRegion", () => {
     const kernelMemory = memory();
     const instance = importedKernelExportInstance(
       kernelMemory,
-      "kernel_send",
+      "kernel_start",
       ["i32", "i32", "i32", "i32"],
       () => {
         calls++;
@@ -1310,7 +847,7 @@ describe("KernelScratchRegion", () => {
             if (property === "length") {
               try {
                 scratch.invokeKernelExport(
-                  "kernel_send",
+                  "kernel_start",
                   [1, pointer, 1, 0],
                 );
               } catch (error) {
@@ -1322,7 +859,7 @@ describe("KernelScratchRegion", () => {
         },
       );
 
-      expect(scratch.invokeKernelExport("kernel_send", args)).toBe(0);
+      expect(scratch.invokeKernelExport("kernel_start", args)).toBe(0);
       expect(reentryError).toBeInstanceOf(KernelScratchError);
       expect(String(reentryError)).toMatch(/sealed during.*kernel export/i);
       expect(calls).toBe(1);
@@ -1355,34 +892,20 @@ describe("KernelScratchRegion", () => {
     expect(sentinel).toEqual(new Uint8Array(32).fill(0xa5));
   });
 
-  it("rechecks and refreshes one guarded view after shared memory growth", () => {
-    const kernelMemory = new WebAssembly.Memory({
-      initial: 1,
-      maximum: 2,
-      shared: true,
-    });
-    const region = allocateKernelScratchRegion(
-      kernelMemory,
-      () => 4096,
-      32,
-      4,
-      "test scratch",
-    );
-
+  it("reaches the allocation after the shared memory has grown", () => {
+    const kernelMemory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+    const region = allocateKernelScratchRegion(kernelMemory, () => 4096, 32, 4, "test scratch");
     region.withLease((scratch) => {
-      const view = scratch.dataView(0, 8);
-      view.setUint32(0, 0x1234_5678, true);
-
+      scratch.copyFrom(Uint8Array.of(1, 2));
       const previousBuffer = kernelMemory.buffer;
       kernelMemory.grow(1);
       expect(kernelMemory.buffer).not.toBe(previousBuffer);
-
-      view.setUint32(4, 0x90ab_cdef, true);
-      expect(view.getUint32(0, true)).toBe(0x1234_5678);
+      scratch.copyFrom(Uint8Array.of(3), 2);
+      const copy = scratch.copyOut(0, 3);
+      expect([...copy]).toEqual([1, 2, 3]);
+      // A decoder may refuse shared memory, and a later call may change it.
+      expect(copy.buffer).toBeInstanceOf(ArrayBuffer);
     });
-
-    const output = new DataView(kernelMemory.buffer, 4096, 8);
-    expect(output.getUint32(4, true)).toBe(0x90ab_cdef);
   });
 
   it("normalizes the signed high bit of a wasm32 reservation result", () => {

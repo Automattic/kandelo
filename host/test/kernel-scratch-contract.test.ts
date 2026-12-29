@@ -49,8 +49,7 @@ import {
 } from "../src/generated/abi";
 import {
   KERNEL_SCRATCH_EXPORT_NAMES,
-  kernelScratchNullablePointerArguments,
-  kernelScratchRequiredPointerArguments,
+  KERNEL_SCRATCH_POINTER_ARGUMENTS,
   type KernelScratchExportName,
 } from "../src/kernel-scratch";
 import {
@@ -349,14 +348,7 @@ function assertKernelScratchPointerRoleContract(
   source: string,
   exportName: KernelScratchExportName,
 ): void {
-  const required = [...kernelScratchRequiredPointerArguments(exportName)];
-  const nullable = [...kernelScratchNullablePointerArguments(exportName)];
-  const hostPointerIndexes = [...required, ...nullable].sort(
-    (left, right) => left - right,
-  );
-  if (new Set(hostPointerIndexes).size !== hostPointerIndexes.length) {
-    throw new Error(`${exportName} host pointer roles are not unique`);
-  }
+  const hostPointerIndexes = KERNEL_SCRATCH_POINTER_ARGUMENTS[exportName];
   const rustPointerIndexes = rustKernelScratchPointerIndexes(
     source,
     exportName,
@@ -994,49 +986,22 @@ const auditAllowances: AuditAllowance[] = [
     "host/src/kernel-entry-gate.ts::validateKernelScratchAllocatorOwnership::kernel-pointer-export-bypass::validatedKernelEntryCallable(ownerInstance, name)",
   ]),
   ...reviewed("scratch-core", "kernel-scratch.ts is the checked access to kernel memory. It proves each range against the allocation and the memory's current size before it makes a view, and refuses a view whose lease has ended.", [
-    "host/src/kernel-scratch.ts::ActiveKernelScratchDataView.#currentView::kernel-buffer-store::this.#cachedBuffer = refreshed.buffer",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchDataView.#currentView::kernel-view-return::return this.#cachedView;",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchDataView.#currentView::kernel-view-store::this.#cachedView = refreshed.view",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchDataView.#readableView::kernel-view-return::return this.#currentView();",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchDataView.#writableView::kernel-view-return::return this.#currentView();",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchDataView.constructor::kernel-buffer-store::this.#activeMemoryBuffer = activeMemoryBuffer",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchDataView.constructor::kernel-buffer-store::this.#cachedBuffer = initial.buffer",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchDataView.constructor::kernel-buffer-store::this.#refreshView = refreshView",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchDataView.constructor::kernel-view-store::this.#cachedView = initial.view",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchDataView.constructor::kernel-view-store::this.#refreshView = refreshView",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchDataView.setBigInt64::kernel-write::this.#writableView(byteOffset, 8).setBigInt64(byteOffset, value, littleEndian)",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchDataView.setBigUint64::kernel-write::this.#writableView(byteOffset, 8).setBigUint64(byteOffset, value, littleEndian)",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchDataView.setFloat32::kernel-write::this.#writableView(byteOffset, 4).setFloat32(byteOffset, value, littleEndian)",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchDataView.setFloat64::kernel-write::this.#writableView(byteOffset, 8).setFloat64(byteOffset, value, littleEndian)",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchDataView.setInt16::kernel-write::this.#writableView(byteOffset, 2).setInt16(byteOffset, value, littleEndian)",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchDataView.setInt32::kernel-write::this.#writableView(byteOffset, 4).setInt32(byteOffset, value, littleEndian)",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchDataView.setInt8::kernel-write::this.#writableView(byteOffset, 1).setInt8(byteOffset, value)",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchDataView.setUint16::kernel-write::this.#writableView(byteOffset, 2).setUint16(byteOffset, value, littleEndian)",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchDataView.setUint32::kernel-write::this.#writableView(byteOffset, 4).setUint32(byteOffset, value, littleEndian)",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchDataView.setUint8::kernel-write::this.#writableView(byteOffset, 1).setUint8(byteOffset, value)",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.#invalidate::kernel-view::new Uint8Array( buffer, range.start, range.end - range.start, )",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.#invalidate::kernel-write::encodedAddress.fill(0)",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.#invokeKernelExport.invoke::kernel-pointer-export-bypass::(kernelExport.call as (...args: unknown[]) => unknown)(...convertedArgs)",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.constructor::kernel-buffer-store::this.#currentMemoryBuffer = currentMemoryBuffer",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.constructor::kernel-pointer-export-bypass::this.#kernelExports = kernelExports",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.copyFrom::kernel-view::new Uint8Array( this.#currentMemoryBuffer(), destination.pointer, destination.length, )",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.copyFrom::kernel-write::exactDestination.set(exactSource)",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.copyOut::kernel-view::new Uint8Array( this.#currentMemoryBuffer(), source.pointer, source.length, )",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.copyTo::kernel-view::new Uint8Array( this.#currentMemoryBuffer(), source.pointer, source.length, )",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.dataView::kernel-buffer-return::return this.#currentMemoryBuffer();",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.dataView.refreshView::kernel-buffer-return::buffer",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.dataView.refreshView::kernel-view-return::new DataView( buffer, range.pointer, range.length, )",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.dataView.refreshView::kernel-view::new DataView( buffer, range.pointer, range.length, )",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.fill::kernel-view::new Uint8Array( this.#currentMemoryBuffer(), destination.pointer, destination.length, )",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.fill::kernel-write::exactDestination.fill(value)",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.writeAddress::kernel-view::new DataView( this.#currentMemoryBuffer(), destination.pointer, destination.length, )",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.writeAddress::kernel-write::destinationView.setBigUint64(0, BigInt(source.pointer), true)",
-    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.writeAddress::kernel-write::destinationView.setUint32(0, source.pointer, true)",
-    "host/src/kernel-scratch.ts::checkedRangeEnd::kernel-buffer-escape::Number.isSafeInteger(limit)",
-    "host/src/kernel-scratch.ts::checkedRangeEnd::kernel-memory-escape::Number.isSafeInteger(limit)",
-    "host/src/kernel-scratch.ts::OwnedKernelScratchRegion.allocate::kernel-pointer-export-bypass::snapshotKernelScratchExports( kernelInstance, memory, label, allocator, allocatorInstance, )",
+    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.#assertUsable::kernel-buffer-escape::this.#lent.assertActive()",
+    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.#invokeKernelExport.invoke::kernel-pointer-export-bypass::(kernelExport.call as (...args: unknown[]) => unknown)(...converted)",
+    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.#invokeKernelExport::kernel-buffer-escape::this.#lent.ownedRange(record.offset, record.length)",
+    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.#view::kernel-buffer-escape::this.#lent.currentMemoryBuffer()",
+    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.#view::kernel-buffer-escape::this.#lent.ownedRange(offset, length)",
+    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.#view::kernel-view-return::return new Uint8Array(this.#lent.currentMemoryBuffer(), range.pointer, range.length);",
+    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.#view::kernel-view::new Uint8Array(this.#lent.currentMemoryBuffer(), range.pointer, range.length)",
+    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.constructor::kernel-buffer-store::this.#lent = lent",
+    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.constructor::kernel-pointer-export-bypass::this.#lent = lent",
+    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.copyFrom::kernel-write::this.#view(destinationOffset, count).set(new Uint8Array(source.buffer, source.byteOffset + from, count))",
+    "host/src/kernel-scratch.ts::ActiveKernelScratchLease.exportPointer::kernel-buffer-escape::this.#lent.ownedRange(offset, length)",
     "host/src/kernel-scratch.ts::OwnedKernelScratchRegion.constructor::kernel-pointer-export-bypass::this.#kernelExports = kernelExports",
     "host/src/kernel-scratch.ts::OwnedKernelScratchRegion.withLease::kernel-buffer-return::return this.#memory.buffer;",
+    "host/src/kernel-scratch.ts::allocateKernelScratchRegion::kernel-pointer-export-bypass::snapshotKernelScratchExports(kernelInstance, memory, label, allocator, allocatorInstance)",
+    "host/src/kernel-scratch.ts::checkedRangeEnd::kernel-buffer-escape::Number.isSafeInteger(limit)",
+    "host/src/kernel-scratch.ts::checkedRangeEnd::kernel-memory-escape::Number.isSafeInteger(limit)",
     "host/src/kernel-scratch.ts::snapshotKernelScratchExports::kernel-pointer-export-bypass::return Object.freeze(snapshot);",
     "host/src/kernel-scratch.ts::snapshotKernelScratchExports::kernel-pointer-export-bypass::snapshot[name] = Object.freeze({ call: binding.call as KernelScratchExportFunction, argumentCount: binding.argumentCount, instance, })",
     "host/src/kernel-scratch.ts::snapshotKernelScratchExports::kernel-pointer-export-bypass::validatedKernelEntryCallable(instance, name)",
@@ -2226,14 +2191,9 @@ const auditAllowances: AuditAllowance[] = [
     why: "The unforgeable region constructor stores the factory-validated kernel memory in a true private slot so every lease can recheck current bounds.",
   },
   {
-    key: "host/src/kernel-scratch.ts::OwnedKernelScratchRegion.allocate::kernel-memory-escape::ownedKernelScratchRegionOwnerships.set(region, Object.freeze({ memory, pointerWidth, instance: kernelInstance ?? null, }))",
+    key: "host/src/kernel-scratch.ts::allocateKernelScratchRegion::kernel-memory-escape::ownedKernelScratchRegionOwnerships.set(region, { memory, pointerWidth, instance: kernelInstance ?? null })",
     disposition: "scratch-core",
     why: "The allocator records the exact factory-proven memory, pointer width, and gated instance in a module-private WeakMap so test validation can authenticate the region without exposing its pointer.",
-  },
-  {
-    key: "host/src/kernel-scratch.ts::OwnedKernelScratchRegion.allocate::kernel-memory-escape::Object.freeze({ memory, pointerWidth, instance: kernelInstance ?? null, })",
-    disposition: "scratch-core",
-    why: "This frozen allocation-ownership record stays reachable only through the module-private WeakMap and is compared against the exact gated generation before any test region is accepted.",
   },
   {
     key: "host/src/memory-groups.ts::MemoryGroups.#scratch::scratch-address-contract::scratch",
@@ -2246,7 +2206,7 @@ const auditAllowances: AuditAllowance[] = [
     why: 'This exact constructor argument goes only to validateKernelScratchRegionOwnership before the validated projection enters the private bridge slot. The validator checks the allocator-owned WeakMap identity, actual Memory and matching gated kernel generation; it creates no lease or pointer from the structural input.',
   },
   {
-    key: "host/src/kernel-scratch.ts::OwnedKernelScratchRegion.allocate::scratch-allocator-call::allocator(capacity)",
+    key: "host/src/kernel-scratch.ts::allocateKernelScratchRegion::scratch-allocator-call::allocator(capacity)",
     disposition: "scratch-core",
     why: "This is the sole allocator invocation; the returned pointer remains private and is validated with its requested capacity.",
   },
@@ -2364,16 +2324,14 @@ describe("kernel scratch static contract", () => {
 
   it("rejects a same-Wasm-signature pointer-pair reorder", () => {
     const original =
-      'pub extern "C" fn kernel_send(fd: i32, buf_ptr: *const u8, ' +
-      "buf_len: u32, flags: u32) -> i32";
+      'pub extern "C" fn kernel_start(record_len: u32, record_ptr: *mut u8, capacity: u32) -> i32';
     const reordered =
-      'pub extern "C" fn kernel_send(buf_ptr: *const u8, buf_len: u32, ' +
-      "fd: i32, flags: u32) -> i32";
+      'pub extern "C" fn kernel_start(record_ptr: *mut u8, record_len: u32, capacity: u32) -> i32';
     expect(kernelWasmApiSource).toContain(original);
     const mutated = kernelWasmApiSource.replace(original, reordered);
     expect(() =>
-      assertKernelScratchPointerRoleContract(mutated, "kernel_send"),
-    ).toThrow(/kernel_send Rust\/host pointer-role drift/);
+      assertKernelScratchPointerRoleContract(mutated, "kernel_start"),
+    ).toThrow(/kernel_start Rust\/host pointer-role drift/);
   });
 
   it("publishes only gated exports and package-private raw authority", () => {
@@ -2392,7 +2350,7 @@ describe("kernel scratch static contract", () => {
       /snapshot\[name\]\s*=\s*Object\.freeze\(\{\s*call:\s*binding\.call as KernelScratchExportFunction,\s*argumentCount:\s*binding\.argumentCount,\s*instance,\s*\}\);/,
     );
     expect(kernelScratchSource).toMatch(
-      /const invoke = \(\) => \(kernelExport\.call as \(\.\.\.args: unknown\[\]\) => unknown\)\(\.\.\.convertedArgs\);\s*const result = scope === undefined\s*\? invoke\(\)\s*: invokeKernelEntryScopedOperation\(\s*scope,\s*kernelExport\.instance,\s*invoke,\s*beforeInvoke,\s*\);/,
+      /const invoke = \(\) => \(kernelExport\.call as \(\.\.\.args: unknown\[\]\) => unknown\)\(\.\.\.converted\);\s*const result = scope === undefined\s*\? invoke\(\)\s*: invokeKernelEntryScopedOperation\(scope, kernelExport\.instance, invoke\);/,
     );
     expect(hostKernelWorkerSource).not.toContain(
       "rejectReentrantKernelDispatch",
