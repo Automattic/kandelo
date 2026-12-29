@@ -315,7 +315,7 @@ as dense list indexes.
 | `pivot_root()` | Stub | Returns EPERM. |
 | `mkfifo()` / `mkfifoat()` / `mknod()` / `mknodat()` | Partial | S_IFREG and S_IFIFO are supported. A FIFO has a VFS marker for namespace and metadata plus a kernel pipe for I/O, with mode/umask/ownership, hard links, rename, unlink, forked descriptors, and blocking rendezvous preserved. Device nodes (S_IFCHR, S_IFBLK) return EPERM. A loaded rootfs VFS snapshot or resizable journal reconstructs FIFO pipe registration, including hard-link aliases; pipe contents remain session-local. |
 | `quotactl()` | Stub | Returns ENOSYS. |
-| `renameat2()` | Partial | `RENAME_NOREPLACE` fails with EEXIST when the new name exists. Other flags, such as `RENAME_EXCHANGE`, return EINVAL, as Linux does where a file system lacks them. |
+| `renameat2()` | Partial | Not in POSIX. Kandelo has it for the people who use its programs, not to be compatible with Linux: `RENAME_NOREPLACE` lets `mv --no-clobber`, installers and editors rename a file without ever replacing one that another program made a moment before, which `rename()` can't promise. macOS offers the same as `renamex_np()`. It fails with EEXIST when the new name exists. Other flags, such as `RENAME_EXCHANGE`, return EINVAL, and programs then use their own fallback. |
 | `faccessat2()` | Full | Delegates to faccessat. Extra flags parameter ignored. |
 | `fchmodat2()` | Partial | Uses the `fchmodat` implementation and its AT_SYMLINK_NOFOLLOW behavior. AT_EMPTY_PATH and other unsupported flags return EINVAL. |
 | `getdents64()` | Partial | Host-backed directories, procfs, and devfs emit complete Linux directory records with the same cursor rules. A full buffer retains the next record, a later host error returns the complete prefix already copied, and EINVAL is returned only when an otherwise empty buffer cannot hold the next record. Each `d_off` is a stable next-record cookie: zero rewinds before `.`, the cookie after `.` resumes at `..`, and `lseek(fd, cookie, SEEK_SET)` resumes host and kernel-generated directories at that position. On `/` and `/tmp` the position stays valid when entries are added or removed (on a saved computer, for the first 3000 or so names of a listing; see `docs/architecture.md`). In a host directory it counts entries, so it is inexact after such a change. `dup()`, fork, `posix_spawn()`, retained legacy exec, and `SCM_RIGHTS` share that cookie. Each process retains its own host iterator; a generation mismatch closes and reconstructs it at the latest shared cookie, subject to the pathname-backed directory identity limitation above. |
@@ -1045,7 +1045,7 @@ These features require SharedArrayBuffer (and cross-origin isolation headers in 
 - **Kernel syscalls:** rt_sigtimedwait, preadv/pwritev, sendfile, statx
 - **Scheduler stubs:** sched_getparam/setparam/getscheduler/setscheduler/priorities/affinity (9 syscalls)
 - **File I/O extensions:** preadv2/pwritev2, fallocate, copy_file_range, splice/tee/vmsplice, readahead
-- **Filesystem stubs:** chroot, mount/umount2, mknod/mknodat, renameat2, faccessat2/fchmodat2
+- **Filesystem stubs:** chroot, mount/umount2, mknod/mknodat, renameat2 (since then more than a stub, see its row), faccessat2/fchmodat2
 - **Time stubs:** clock_settime, settimeofday, adjtimex, utimes/futimesat
 - **Process stubs:** fork/vfork/clone (ENOSYS), execve/execveat, unshare/setns
 - **Event stubs:** eventfd2, signalfd4, timerfd_*, inotify_*, fanotify_*
