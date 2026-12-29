@@ -107,13 +107,12 @@ it("names what a platform's failures mean", () => {
   expect(fetchErrno(loop)).toBe(ERRNO.EIO);
 });
 
-it("refuses a length the image does not name before it reads the body", async () => {
-  const pull = vi.fn();
-  const { ends, once } = harness(async () =>
-    new Response(new ReadableStream({ pull }, { highWaterMark: 0 }), { headers: { "content-length": "9" } }));
+it("does not take the length of a compressed response for that of the file", async () => {
+  const { ends, once, pieces } = harness(async () =>
+    new Response("eight...", { headers: { "content-length": "28", "content-encoding": "gzip" } }));
   await once(1, 8).done;
-  expect(ends).toEqual([[1, -ERRNO.EFBIG, undefined]]);
-  expect(pull).not.toHaveBeenCalled();
+  expect(ends).toEqual([[1, 0, undefined]]);
+  expect(pieces).toHaveLength(1);
 });
 
 it("passes a reload to the fetcher as one that bypasses caches", async () => {
@@ -202,7 +201,7 @@ it("reports progress, and a failure only once the kernel gives up", async () => 
   await once(2).done;
   await turns();
   expect(events.slice(1)).toEqual([
-    { ...file, status: "progress", loadedBytes: 4, totalBytes: 4 },
+    { ...file, status: "progress", loadedBytes: 4, totalBytes: 8 },
     { ...file, status: "complete", loadedBytes: 4 },
   ]);
   answers.push(new Response(null, { status: 503 }));
