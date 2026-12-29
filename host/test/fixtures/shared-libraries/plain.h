@@ -11,3 +11,5 @@ extern int plain_events;
 /* What the second library's constructor got from plain_double. */
 extern int plain_early;
 int plain_jump(int);
+/* Read through a distance stored in the library's data. */
+int plain_near(void);

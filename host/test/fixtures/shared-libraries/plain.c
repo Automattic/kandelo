@@ -13,6 +13,16 @@ int plain_early;
 
 __attribute__((constructor)) static void start(void) { plain_events = plain_counter; }
 
+/* A pointer stored as its distance from the target, which needs no relocation
+ * at run time. Clang writes such pointers for profiling and coverage, but C has
+ * no way to spell one. */
+__attribute__((visibility("hidden"))) int plain_near_target = 1234;
+extern const int plain_near_distance __attribute__((visibility("hidden")));
+__asm__(".section .data.plain_near_distance,\"\",@\n.hidden plain_near_distance\n.globl plain_near_distance\n"
+        ".p2align 2\nplain_near_distance:\n.int32 plain_near_target-plain_near_distance\n"
+        ".size plain_near_distance, 4\n");
+int plain_near(void) { return *(int *)((char *)&plain_near_distance + plain_near_distance); }
+
 int plain_bump(void) { return ++plain_counter; }
 int *plain_address(void) { return &plain_counter; }
 int plain_double(int x) { return 2 * x; }
