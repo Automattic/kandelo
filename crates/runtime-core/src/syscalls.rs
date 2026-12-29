@@ -1096,12 +1096,7 @@ fn commit_exec_state_impl(
     }
     proc.posix_timers.clear();
     proc.interrupt = Default::default();
-    proc.fork_child = false;
     proc.vfork_child = false;
-    proc.fork_exec_path = None;
-    proc.fork_exec_argv = None;
-    proc.fork_fd_actions.clear();
-    proc.fork_pipe_replay = crate::io_buffer::IoBuffer::new();
     proc.fork_count = 0;
     proc.has_exec = true;
     Ok(())
@@ -7958,17 +7953,6 @@ fn sys_dup3_impl(
 
 /// Create a pipe, returning (read_fd, write_fd).
 pub fn sys_pipe(proc: &mut Process) -> Result<(i32, i32), Errno> {
-    // Fork child re-execution: return inherited pipe FDs instead of creating
-    // new pipes. The child re-executes _start and calls pipe() again, but
-    // should get the same FDs pointing to the shared pipe buffers.
-    if proc.fork_child && !proc.fork_pipe_replay.is_empty() {
-        let (read_fd, write_fd) = proc.fork_pipe_replay.remove(0);
-        if proc.fork_pipe_replay.is_empty() {
-            proc.fork_pipe_replay = crate::io_buffer::IoBuffer::new();
-        }
-        return Ok((read_fd, write_fd));
-    }
-
     let read = proc.prepare_descriptor(FileType::Pipe, O_RDONLY, b"/dev/pipe")?;
     let write = match proc.prepare_descriptor(FileType::Pipe, O_WRONLY, b"/dev/pipe") {
         Ok(write) => write,
@@ -46717,16 +46701,6 @@ pub(crate) mod tests {
         let n = sys_realpath(&mut proc, &mut host, b"child", &mut deep_exact).unwrap();
         assert_eq!(n, deep_result.len());
         assert_eq!(deep_exact, deep_result);
-    }
-
-    #[test]
-    fn test_fork_child_fields_default_to_false() {
-        let proc = Process::new(1);
-        assert!(!proc.fork_child);
-        assert!(!proc.vfork_child);
-        assert!(proc.fork_exec_path.is_none());
-        assert!(proc.fork_exec_argv.is_none());
-        assert!(proc.fork_fd_actions.is_empty());
     }
 
     #[test]

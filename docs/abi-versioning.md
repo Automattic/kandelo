@@ -6127,6 +6127,12 @@ way to do each of these:
   `WPK_EXPORT_FENCE`) are unknown requests now. Since adapter 50 the kernel had
   refused them all.
 - **`/proc/kandelo/memgroups/machine`** is `/proc/kandelo/memgroups/computer`.
+- **A child that execs at its start:** eight imports with which libc asked
+  whether it had to (`kernel_is_fork_child`, `kernel_apply_fork_fd_actions`,
+  `kernel_get_fork_exec_path`, `_argc` and `_argv`, `kernel_clear_fork_exec`,
+  `kernel_push_argv` and `kernel_execve`). The answer was always no: a forked
+  child goes on from its saved stack, and `posix_spawn` starts its program
+  itself. `kernel_exit`, `kernel_clone` and `kernel_fork` stay.
 - **References and imported globals of a fork:** the constants of their old
   descriptions are gone. Hosts have not read them since adapter 168.
 - **A thread's variables:** each pthread has a block of its own for them. Before,

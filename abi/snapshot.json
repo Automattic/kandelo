@@ -3325,11 +3325,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_apply_fork_fd_actions",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_argv_read",
       "signature": "(i32,i32,i32) -> (i32)"
     },
@@ -3347,11 +3342,6 @@
       "kind": "func",
       "name": "kernel_channel_retire",
       "signature": "(i32,i32,i64,i64,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_clear_fork_exec",
-      "signature": "() -> (i32)"
     },
     {
       "kind": "func",
@@ -3815,21 +3805,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_get_fork_exec_argc",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_get_fork_exec_argv",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_get_fork_exec_path",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_get_process_exec_generation",
       "signature": "(i32,i32,i32) -> (i32)"
     },
@@ -3952,11 +3927,6 @@
       "kind": "func",
       "name": "kernel_ioctl",
       "signature": "(i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_is_fork_child",
-      "signature": "() -> (i32)"
     },
     {
       "kind": "func",
@@ -4172,11 +4142,6 @@
       "kind": "func",
       "name": "kernel_pty_master_read",
       "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_push_argv",
-      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",

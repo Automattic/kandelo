@@ -1206,49 +1206,6 @@ fn serialize_fork_state_into(proc: &Process, mut w: &mut Writer<'_>) -> Result<u
         w.write_u32(m.flags)?;
     }
 
-    // ── Fork exec state (v3) ──
-    // exec_path: u32 len then bytes (0 = none)
-    match &proc.fork_exec_path {
-        Some(path) => {
-            w.write_u32(path.len() as u32)?;
-            w.write_bytes(path)?;
-        }
-        None => w.write_u32(0)?,
-    }
-    // exec_argv: u32 count then each (u32 len, bytes)
-    match &proc.fork_exec_argv {
-        Some(argv) => {
-            w.write_u32(argv.len() as u32)?;
-            for arg in argv {
-                w.write_u32(arg.len() as u32)?;
-                w.write_bytes(arg)?;
-            }
-        }
-        None => w.write_u32(0)?,
-    }
-    // fd_actions: u32 count then each (u32 type, u32 fd1, u32 fd2)
-    w.write_u32(proc.fork_fd_actions.len() as u32)?;
-    for action in &proc.fork_fd_actions {
-        use crate::process::FdAction;
-        match action {
-            FdAction::Dup2 { old_fd, new_fd } => {
-                w.write_u32(0)?;
-                w.write_u32(*old_fd as u32)?;
-                w.write_u32(*new_fd as u32)?;
-            }
-            FdAction::Close { fd } => {
-                w.write_u32(1)?;
-                w.write_u32(*fd as u32)?;
-                w.write_u32(0)?;
-            }
-            FdAction::Open { fd, .. } => {
-                w.write_u32(2)?;
-                w.write_u32(*fd as u32)?;
-                w.write_u32(0)?;
-            }
-        }
-    }
-
     // ── Socket table (v10) ──
     {
         use crate::socket::{SocketDomain, SocketState, SocketType};
@@ -1629,53 +1586,6 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
     }
     memory.set_mappings(mappings);
 
-    // ── Fork exec state ──
-    let path_len = r.read_u32()? as usize;
-    let fork_exec_path = if path_len > 0 {
-        Some(crate::IoBuffer::copy_from(r.read_bounded_bytes(path_len, MAX_PATH_LEN)?)?)
-    } else {
-        None
-    };
-    let argc = r.read_u32()? as usize;
-    let fork_exec_argv = if argc > 0 {
-        if argc > MAX_ARGV as usize {
-            return Err(Errno::EINVAL);
-        }
-        let mut args = crate::process::ProcessStrings::try_with_capacity(argc)?;
-        for _ in 0..argc {
-            let len = r.read_u32()? as usize;
-            args.try_push(r.read_bounded_bytes(len, MAX_STRING_LEN)?)?;
-        }
-        Some(args)
-    } else {
-        None
-    };
-    let mut fork_fd_actions = crate::IoBuffer::new();
-    let action_count = r.read_u32()? as usize;
-    let action_bytes = action_count.checked_mul(12).ok_or(Errno::EINVAL)?;
-    if r.remaining() < action_bytes {
-        return Err(Errno::EINVAL);
-    }
-    fork_fd_actions.try_reserve_exact(action_count)?;
-    for _ in 0..action_count {
-        let action_type = r.read_u32()?;
-        let fd1 = r.read_u32()? as i32;
-        let fd2 = r.read_u32()? as i32;
-        use crate::process::FdAction;
-        match action_type {
-            0 => fork_fd_actions.push(FdAction::Dup2 {
-                old_fd: fd1,
-                new_fd: fd2,
-            }),
-            1 => fork_fd_actions.push(FdAction::Close { fd: fd1 }),
-            2 => {
-                // Open actions contain host-owned prepared state and are not
-                // reconstructed from the serialized compatibility record.
-            }
-            _ => return Err(Errno::EINVAL),
-        }
-    }
-
     // ── Socket table ──
     let mut sockets = SocketTable::new();
     {
@@ -1847,16 +1757,12 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
     child.interrupt = Default::default();
     child.thread_name =
         [0u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
-    child.fork_child = true;
     // The host selects ordinary versus vfork only after this common POSIX
     // state snapshot has been installed. Never inherit a parent's transient
     // borrowing marker through serialized process state.
     child.vfork_child = false;
     child.mask_waits.clear();
     child.caught_handler_depth = 0;
-    child.fork_exec_path = fork_exec_path;
-    child.fork_exec_argv = fork_exec_argv;
-    child.fork_fd_actions = fork_fd_actions;
     child.clear_threads(); // POSIX: child has one task, the process leader.
     // Epoll instances are NOT cleared here: an epoll fd names an open file
     // description, and the child's inherited descriptor refers to the same
@@ -1864,7 +1770,6 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
     // `descriptor_backing::with_epolls`, keyed by the OFD's handle, and
     // `bump_inherited_resource_refcounts` takes the child's reference.
     child.posix_timers.clear();
-    child.fork_pipe_replay = IoBuffer::new();
     child.has_exec = false;
     // Framebuffer ownership is not inherited. The same-computer ProcessTable
     // installs retained CPU DRI mappings from its live parent after parsing;
@@ -2321,20 +2226,15 @@ pub fn deserialize_exec_state(buf: &[u8], pid: u32) -> Result<Process, Errno> {
     process.interrupt = Default::default();
     process.thread_name =
         [0u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
-    process.fork_child = false;
     process.vfork_child = false;
     process.mask_waits.clear();
     process.caught_handler_depth = 0;
-    process.fork_exec_path = None;
-    process.fork_exec_argv = None;
-    process.fork_fd_actions.clear();
     process.clear_threads(); // exec resets to the process leader only.
     // An epoll fd without FD_CLOEXEC survives exec on Linux, interest list
     // included, because the open file description survives. Ownership is
     // OFD-keyed in `descriptor_backing`, and CLOEXEC-dropped descriptors
     // release their reference through `removed_backings_for_exec`.
     process.posix_timers.clear();
-    process.fork_pipe_replay = IoBuffer::new();
     process.has_exec = false;
     process.fb_binding = None;
     process.memory.dri_bindings.clear();
@@ -2853,49 +2753,6 @@ mod tests {
         let child = deserialize_fork_state(&buf[..written], 6).unwrap();
 
         assert_eq!(child.rlimits[7], [512, 1024]);
-    }
-
-    #[test]
-    fn test_fork_exec_params_roundtrip() {
-        use crate::process::FdAction;
-        let mut proc = Process::new(1);
-        proc.fork_exec_path = Some(crate::IoBuffer::copy_from(b"/usr/bin/echo").unwrap());
-        proc.fork_exec_argv = Some(crate::process::ProcessStrings::copy_from(&[b"echo".as_slice(), b"hello".as_slice(), b"world".as_slice()]).unwrap());
-        proc.fork_fd_actions = crate::IoBuffer::try_adopt(vec![
-            FdAction::Close { fd: 3 },
-            FdAction::Dup2 {
-                old_fd: 4,
-                new_fd: 1,
-            },
-            FdAction::Close { fd: 4 },
-        ]).unwrap();
-
-        let mut buf = vec![0u8; 64 * 1024];
-        let written = serialize_fork_state(&proc, &mut buf).unwrap();
-        let child = deserialize_fork_state(&buf[..written], 42).unwrap();
-
-        assert!(child.fork_child);
-        assert_eq!(
-            child.fork_exec_path.as_deref(),
-            Some(b"/usr/bin/echo".as_slice())
-        );
-        let argv = child.fork_exec_argv.unwrap();
-        assert_eq!(argv.len(), 3);
-        assert_eq!(argv[0], b"echo");
-        assert_eq!(argv[1], b"hello");
-        assert_eq!(argv[2], b"world");
-        assert_eq!(child.fork_fd_actions.len(), 3);
-        match &child.fork_fd_actions[0] {
-            FdAction::Close { fd } => assert_eq!(*fd, 3),
-            _ => panic!("expected Close"),
-        }
-        match &child.fork_fd_actions[1] {
-            FdAction::Dup2 { old_fd, new_fd } => {
-                assert_eq!(*old_fd, 4);
-                assert_eq!(*new_fd, 1);
-            }
-            _ => panic!("expected Dup2"),
-        }
     }
 
     #[test]
