@@ -2341,7 +2341,7 @@ rather than simulated Ctrl+C input. No guest ABI or syscall changed.
 2. The kernel reads and checks it, makes the thread with a slot in the process's memory, grows the memory over that slot if it has to, and writes the thread's id to the caller's word (`runtime_core::thread_create`). A request it refuses has changed nothing.
 3. It leaves to the host what it needs to start the thread, in the room of the request, and returns `CLONE`. The caller waits.
 4. The host listens to the thread's channel from then on, and starts a Worker that shares the program's `WebAssembly.Memory`.
-5. The Worker runs `centralizedThreadWorkerMain`, calls `__wasm_thread_init` to set up TLS, and then the thread's start routine.
+5. The Worker makes a new instance of the program on that memory and calls its export `__kandelo_thread_start` (`centralizedThreadWorkerMain`). That function is libc's: it sets the thread's stack pointer, thread-local variables and thread pointer, and calls the thread's start routine.
 6. When the Worker can run, or could not be started, the host says so with `kernel_clone_done`.
 
 Threads share memory with the parent (CLONE_VM) but have their own channel and fork-save scratch page, and a block of their own with their thread-local variables.
@@ -2659,7 +2659,7 @@ The kernel keeps the slots of each process (`runtime_core::thread_slots`). It ta
 
 The kernel reads `__tls_size` and `__tls_align` from the executable, and
 reserves a block of whole pages for each pthread, aligned as the program needs
-it. The worker receives its address and length before `__wasm_init_tls` runs.
+it. The program's `__kandelo_thread_start` gets its address and fills it.
 The block follows the thread's lifetime. Fork reserves the calling thread's
 block at the same address in the child, with its live contents. In a memory
 group a thread's slot and block are one mapping, because the group changes a

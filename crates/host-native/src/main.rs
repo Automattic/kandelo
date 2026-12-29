@@ -856,26 +856,9 @@ fn run_guest(guest: &Guest, channel: u64, start: Start) -> Result<()> {
     if let Some(child) = child {
         return forks::run_child(&mut store, &child);
     }
-    if let Some((function, argument, stack, tls, thread_pointer)) = thread {
-        // The shared memory already holds the program's data, which the start
-        // function sees. The rest is this thread's own.
-        let set_up = |store: &mut Store<GuestHost>, name: &str, value: u32| -> Result<()> {
-            Ok(instance
-                .get_typed_func::<u32, ()>(&mut *store, name)?
-                .call(store, value)?)
-        };
-        set_up(&mut store, "__wasm_init_tls", tls)?;
-        instance
-            .get_global(&mut store, "__stack_pointer")
-            .context("a threaded program must export __stack_pointer")?
-            .set(&mut store, Val::I32((stack & !15) as i32))?;
-        set_up(&mut store, "__wasm_thread_init", thread_pointer)?;
-        let entry = instance
-            .get_table(&mut store, "__indirect_function_table")
-            .and_then(|table| table.get(&mut store, function.into()))
-            .and_then(|entry| entry.as_func().flatten().copied())
-            .context("the thread's start routine is not a function")?;
-        let returned = entry.typed::<u32, u32>(&store)?.call(&mut store, argument);
+    if let Some(arguments) = thread {
+        let start = instance.get_typed_func::<(u32, u32, u32, u32, u32), i32>(&mut store, abi::THREAD_START_EXPORT)?;
+        let returned = start.call(&mut store, arguments);
         let returned = forks::go_on(&mut store, returned.map(drop).map_err(Into::into));
         if store.data().exited {
             return Ok(());

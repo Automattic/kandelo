@@ -6,7 +6,7 @@
  * sharing linear memory) gets its own copy automatically.
  *
  * The main thread sets __wasm_thread_pointer to point at __wasm_tp_storage.
- * Thread workers set it via __wasm_thread_init() before running.
+ * __kandelo_thread_start() sets it in every other thread.
  *
  * TLS_ABOVE_TP is not set, so TP points directly at struct pthread.
  */

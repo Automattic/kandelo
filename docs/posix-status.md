@@ -946,7 +946,7 @@ and `tls`/`https` keep-alive items listed there are now resolved.)
 
 **Threading:**
 - `pthread_getattr_np()` — reports stack bounds from the linker for the initial thread and from the thread's recorded stack allocation for pthreads.
-- `clone()` — CLONE_VM|CLONE_THREAD: the Rust `ProcessTable` allocates the TID from its global PID/TID sequence, and the host spawns a thread Worker sharing the parent's Memory. TLS initialization via `__wasm_thread_init` export.
+- `clone()` — CLONE_VM|CLONE_THREAD: the Rust `ProcessTable` allocates the TID from its global PID/TID sequence, and the host spawns a thread Worker sharing the parent's Memory. The program's export `__kandelo_thread_start` gives the thread its stack, its thread-local variables and its thread pointer.
 - `gettid()` — returns actual TID for threads, pid for main thread
 - `set_tid_address()` — stores tidptr; kernel writes 0 + futex-wakes on thread exit (CLONE_CHILD_CLEARTID)
 - `futex()` — WAIT/WAKE/REQUEUE/CMP_REQUEUE/WAKE_OP are implemented within one process; cross-process waits/wakes remain unsupported even over a coordinated shared mapping

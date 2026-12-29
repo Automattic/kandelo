@@ -2436,7 +2436,7 @@
 +    // A file-backed compiler runtime definition (for example Wasm SjLj)
 +    // can be a normal side-module import. Keep host entry points and
 +    // private platform hooks out of the guest namespace.
-+    if (exportName == "_start" || exportName == "__wasm_thread_init" ||
++    if (exportName == "_start" ||
 +        exportName.starts_with("__wasm_posix_") ||
 +        exportName.starts_with("__kandelo_") ||
 +        exportName.starts_with("wpk_fork_") ||

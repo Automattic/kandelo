@@ -16,8 +16,7 @@ link_flags=(
     "export-""table"
     "growable-""table"
     "export=__""heap_base"
-    "export=__""wasm_thread_init"
-    "export=__""wasm_init_tls"
+    "export=__""kandelo_thread_start"
 )
 bootstrap="lib/""crt1.o"
 host_allowance="kandelo-host-""imports.txt"

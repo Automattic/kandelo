@@ -81,6 +81,7 @@ import {
   PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM64,
   PROCESS_MEMORY_DLOPEN_LOCK_OFFSET_WASM32,
   PROCESS_MEMORY_DLOPEN_LOCK_OFFSET_WASM64,
+  PROCESS_MEMORY_THREAD_START_EXPORT,
 } from "../generated/abi";
 import {
   FORK_SAVE_BUFFER_SIZE,
@@ -3138,57 +3139,11 @@ function sendThreadExit(
 }
 
 /**
- * Thread worker entry point.
- *
- * Threads share the parent process's Memory. This function:
- * 1. Instantiates the same Wasm module with the shared memory, which has
- *    everything already
- * 2. Allocates TLS for the thread
- * 3. Sets the channel base and stack pointer
- * 4. Calls the thread function via the indirect function table
- * 5. On return: performs CLONE_CHILD_CLEARTID (write 0 + futex wake at ctidPtr)
- *
- * If the thread function calls fork(), this entry point drives the
- * `wpk_fork_*` unwind/SYS_FORK/rewind loop just like the main process worker,
- * but rooted at the pthread function and this thread's channel-local fork
- * buffer.
+ * Run a thread: a new instance of the program on the memory of its process.
+ * The program's own code gives the thread its stack and its variables
+ * (`PROCESS_MEMORY_THREAD_START_EXPORT`). If the thread forks, this drives the
+ * steps of that as the process's first Worker does, from that function on.
  */
-/**
- * Build the JS argument list for calling a wasm pthread entry function through
- * the indirect function table.
- *
- * Kandelo user programs are post-processed with binaryen's `--fpcast-emu` (see
- * optimize_wasm in scripts/ports/*), which rewrites every indirectly-called
- * function — including pthread entry points, which the host reaches via
- * `table.get(fnPtr)` — to a single uniform trampoline signature with N i64
- * parameters and an i64 result. Calling such a trampoline with the plain C ABI
- * (`fn(argPtr)` where argPtr is a JS number) throws
- * `TypeError: Cannot convert <n> to a BigInt`, because the first parameter is
- * i64. This surfaced as the first fork-instrumented *and* threaded program
- * (pcmanfm) crashing on its first worker thread.
- *
- * A plain (un-emulated) entry has exactly one pointer parameter, so the
- * function wrapper's parameter count distinguishes the two: `length <= 1` is the
- * plain C ABI (i32 pointer on wasm32, i64 on wasm64); `length > 1` is the
- * fpcast-emu trampoline, whose parameters are all i64 — pass the pointer arg
- * first as a BigInt and zero-fill the remaining slots.
- */
-function buildThreadEntryArgs(
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  threadFn: (...args: any[]) => unknown,
-  argPtr: number,
-  ptrWidth: number,
-): (number | bigint)[] {
-  const argc = threadFn.length;
-  if (argc <= 1) {
-    const arg = ptrWidth === 8 ? BigInt(argPtr) : argPtr;
-    return argc === 0 ? [] : [arg];
-  }
-  const args: (number | bigint)[] = new Array(argc).fill(0n);
-  args[0] = BigInt(argPtr);
-  return args;
-}
-
 export async function centralizedThreadWorkerMain(
   port: MessagePort,
   initData: CentralizedThreadInitMessage,
@@ -3209,7 +3164,6 @@ export async function centralizedThreadWorkerMain(
   const { startupPermit } = initData;
   if (isProcessWorkerStartupCanceled(startupPermit)) return;
   const memory = grouped?.source ?? physicalMemory;
-  const { offset: tlsOffset, byteLength: tlsByteLength } = initData.tls;
   const ptrWidth = initData.ptrWidth ?? 4;
 
   // WHY: synchronize the received memory before this isolate binds any view
@@ -3508,7 +3462,7 @@ export async function centralizedThreadWorkerMain(
       importFailures,
       facts.refusesLibraries,
       initData.realtimeClock,
-      tlsOffset,
+      initData.tls.offset,
     );
     if (threadActivationRegistry) {
       threadTableReplication = createProcessTableReplicationOwner({
@@ -3667,64 +3621,14 @@ export async function centralizedThreadWorkerMain(
     }
     threadTableReplication?.reconcileNow();
 
-    // The host reserves the executable TLS range before starting this worker.
-    const wasmInitTls = instance.exports.__wasm_init_tls as
-      ((addr: number | bigint) => void) | undefined;
-    if (wasmInitTls && tlsOffset > 0) {
-      const size = instance.exports.__tls_size;
-      const align = instance.exports.__tls_align;
-      if (
-        !Number.isSafeInteger(tlsOffset + tlsByteLength)
-        || tlsByteLength < 0 || tlsOffset + tlsByteLength > processMemoryByteLength(memory)
-        || (size instanceof WebAssembly.Global && Number(size.value) > tlsByteLength)
-        || (align instanceof WebAssembly.Global && tlsOffset % Number(align.value) !== 0)
-      ) {
-        throw new Error("pthread executable TLS reservation does not match its Wasm layout");
-      }
-      wasmInitTls(ptrWidth === 8 ? BigInt(tlsOffset) : tlsOffset);
+    const start = instance.exports[PROCESS_MEMORY_THREAD_START_EXPORT];
+    if (typeof start !== "function") {
+      throw new Error(`the program cannot start a thread: it has no export ${PROCESS_MEMORY_THREAD_START_EXPORT}`);
     }
-
-    // Set __stack_pointer, rounded down to the 16-byte alignment the wasm
-    // C ABI requires of it. musl's pthread_create only aligns the new
-    // thread's stack to sizeof(uintptr_t) — 4 here — and then subtracts
-    // `struct start_args`, so the value it hands to clone is routinely 4
-    // mod 8. Clang lays out a callee's frame from an SP it assumes is
-    // 16-aligned, so on such a thread every 64-bit vararg is written and
-    // read four bytes apart: printf("%lld", 1000) prints garbage, and
-    // GDBus EXTERNAL auth claims uid 0 for every process. Rounding down
-    // stays inside the thread's own stack region.
-    const stackPointer = instance.exports.__stack_pointer as WebAssembly.Global | undefined;
-    if (stackPointer) {
-      const alignedStackPtr = stackPtr - (stackPtr % 16);
-      stackPointer.value = ptrWidth === 8 ? BigInt(alignedStackPtr) : alignedStackPtr;
-    }
-
-    // Initialize musl thread pointer if available
-    const wasmThreadInit = instance.exports.__wasm_thread_init as
-      ((tp: number | bigint) => void) | undefined;
-    if (wasmThreadInit && tlsPtr > 0) {
-      wasmThreadInit(ptrWidth === 8 ? BigInt(tlsPtr) : tlsPtr);
-    }
-
-    // Call the thread function via indirect function table
-    const table = threadTable;
-    if (!table) {
-      throw new Error(
-        "No __indirect_function_table export — cannot call thread function",
-      );
-    }
-
-    // On wasm64, table indices may require BigInt (table64 extension)
-    const tableIdx = ptrWidth === 8 ? BigInt(fnPtr) : fnPtr;
-    const threadFn = table.get(tableIdx as number) as
-      ((...args: (number | bigint)[]) => number | bigint) | null;
-    if (!threadFn) {
-      throw new Error(`Thread function at table index ${fnPtr} is null`);
-    }
-
-    const threadArgs = buildThreadEntryArgs(threadFn, argPtr, ptrWidth);
-    // A forking thread resumes through generated code rooted at its start
-    // function, as the process's main entry does.
+    const startArguments = [fnPtr, argPtr, stackPtr, initData.tls.offset, tlsPtr]
+      .map((value) => ptrWidth === 8 ? BigInt(value) : value);
+    // A forking thread resumes through generated code rooted at the export
+    // above, as the process's first Worker does at its entry.
     if (hasForkInstrumentation) {
       threadResumePrograms.add(0, {
         key: forkResumeProgramKey(threadTemplateId!),
@@ -3738,9 +3642,11 @@ export async function centralizedThreadWorkerMain(
     }
     // WHY: clone success must not let the parent immediately exit while a
     // published sibling is still asynchronously initializing its instance.
-    // This acknowledges TLS/table/channel setup, not terminal quiescence.
+    // This acknowledges the instance, its table and its channel, not terminal
+    // quiescence. The thread's variables are filled after it, in the thread's
+    // own block, which nothing else reads or frees before the thread ends.
     port.postMessage({ type: "thread_ready", pid, tid } satisfies WorkerToHostMessage);
-    const run = (): unknown => threadFn(...threadArgs);
+    const run = (): unknown => start(...startArguments);
     const result = Number(threadProcessContinuation
       ? threadProcessContinuation.runToEnd(run, (error) => isForkUnwindException(error, threadForkUnwindTag))
       : run());

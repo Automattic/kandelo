@@ -1,0 +1,214 @@
+cmd/link: Export one function that starts a thread
+
+To run a thread, a host set up a new instance of the program itself:
+its stack pointer, its thread-local variables and its thread pointer,
+through four exports, and then called a function in the program's table.
+Since program ABI 57 it calls one export, __kandelo_thread_start, and
+the program does the rest. C programs get it from Kandelo's libc.
+
+Go's own linker does not link that libc, so it writes the function, in
+place of the exports __wasm_init_tls and __wasm_thread_init.
+
+Drop this patch if Go gains upstream Kandelo support.
+
+diff --git a/src/cmd/link/internal/wasm/asm.go b/src/cmd/link/internal/wasm/asm.go
+index 228d3ca1..d1b51c50 100644
+--- a/src/cmd/link/internal/wasm/asm.go
++++ b/src/cmd/link/internal/wasm/asm.go
+@@ -878,6 +878,53 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
+ 		startBody.WriteByte(0x0b)
+ 		fns = append(fns, &wasmFunc{Name: "__kandelo_start_tls", Type: startType, Code: startBody.Bytes()})
+ 	}
++	var threadStartFuncIdx uint32
++	if buildcfg.GOOS == "kandelo" {
++		// The host runs a thread with one call in a new instance:
++		// __kandelo_thread_start(function, argument, stack, tls, thread
++		// pointer). A C program has it from libc
++		// (libc/musl-overlay/src/thread/wasm32posix/__kandelo_thread_start.S).
++		// Go code brings its own stack (wasmThreadTramp); the rest is for C.
++		startType := lookupType(&wasmFuncType{Params: []byte{I32, I32, I32, I32, I32}, Results: []byte{I32}}, &types)
++		entryType := lookupType(&wasmFuncType{Params: []byte{I32}, Results: []byte{I32}}, &types)
++		var body bytes.Buffer
++		getLocal := func(index uint64) {
++			body.WriteByte(0x20) // local.get
++			writeUleb128(&body, index)
++		}
++		call := func(index uint32) {
++			body.WriteByte(0x10) // call
++			writeUleb128(&body, uint64(index))
++		}
++		writeUleb128(&body, 0) // locals
++		if hasStackPointer {
++			stackPointer := uint64(10) // as in writeExportSec
++			for _, present := range []bool{hasMemoryBase, hasTableBase} {
++				if present {
++					stackPointer++
++				}
++			}
++			getLocal(2)
++			writeI32Const(&body, -16)
++			body.Write([]byte{0x71, 0x24}) // i32.and, global.set
++			writeUleb128(&body, stackPointer)
++		}
++		if initTLSFuncIdx != 0 {
++			getLocal(3)
++			call(initTLSFuncIdx)
++		}
++		if threadInit := ldr.Lookup("__wasm_thread_init", 0); threadInit != 0 && ldr.AttrReachable(threadInit) {
++			getLocal(4)
++			call(uint32(len(hostImports)) + funcIndexes[ldr.SymValue(threadInit)])
++		}
++		getLocal(1)
++		getLocal(0)
++		body.WriteByte(0x11) // call_indirect
++		writeUleb128(&body, uint64(entryType))
++		body.Write([]byte{0x00, 0x0b}) // table 0, end
++		threadStartFuncIdx = uint32(len(hostImports) + len(fns))
++		fns = append(fns, &wasmFunc{Name: "__kandelo_thread_start", Type: startType, Code: body.Bytes()})
++	}
+ 
+ 	segments := collectDataSegments()
+ 	var initMemoryFuncIdx uint32
+@@ -921,7 +968,7 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
+ 		writeMemorySec(ctxt, ldr)
+ 	}
+ 	writeGlobalSec(ctxt, ldr, hasMemoryBase, hasTableBase, hasStackPointer, hasCTLSBase, dataAddressGlobals)
+-	writeExportSec(ctxt, ldr, len(hostImports), funcIndexes, abiVersionFuncIdx, threadSlotsFuncIdx, initMemoryFuncIdx, initTLSFuncIdx, startTLSFuncIdx, hasMemoryBase, hasTableBase, hasStackPointer, hasCTLSBase, cExports)
++	writeExportSec(ctxt, ldr, len(hostImports), funcIndexes, abiVersionFuncIdx, threadSlotsFuncIdx, initMemoryFuncIdx, threadStartFuncIdx, startTLSFuncIdx, hasMemoryBase, hasTableBase, hasStackPointer, hasCTLSBase, cExports)
+ 	writeElementSec(ctxt, uint64(len(hostImports)), tableOffset, uint64(len(fns)))
+ 	if buildcfg.GOOS == "kandelo" {
+ 		sizeOffset := writeSecHeader(ctxt, sectionDataCount)
+@@ -1225,7 +1272,7 @@ func writeGlobalSec(ctxt *ld.Link, ldr *loader.Loader, hasMemoryBase, hasTableBa
+ // writeExportSec writes the section that declares exports.
+ // Exports can be accessed by the WebAssembly host, usually JavaScript.
+ // The wasm_export_* functions and the linear memory get exported.
+-func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcIndexes map[int64]uint32, abiVersionFuncIdx uint32, threadSlotsFuncIdx uint32, initMemoryFuncIdx uint32, initTLSFuncIdx, startTLSFuncIdx uint32, hasMemoryBase, hasTableBase, hasStackPointer, hasCTLSBase bool, cExports []wasmCExport) {
++func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcIndexes map[int64]uint32, abiVersionFuncIdx uint32, threadSlotsFuncIdx uint32, initMemoryFuncIdx uint32, threadStartFuncIdx, startTLSFuncIdx uint32, hasMemoryBase, hasTableBase, hasStackPointer, hasCTLSBase bool, cExports []wasmCExport) {
+ 	sizeOffset := writeSecHeader(ctxt, sectionExport)
+ 	funcIndex := func(s loader.Sym) uint32 {
+ 		idx, ok := funcIndexes[ldr.SymValue(s)]
+@@ -1273,23 +1320,16 @@ func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcI
+ 		// here; it is imported from env.memory (see writeImportSec).
+ 		// The export count is entry(1) + WasmExports + __abi_version(1) +
+ 		// __wasm_posix_thread_slots(1) + __wasm_init_memory(1) +
+-		// __heap_base(1) +
++		// __kandelo_thread_start(1) + __heap_base(1) +
+ 		// __indirect_function_table(1).
+-		exportCount := 6 + len(ldr.WasmExports) + len(cExports)
++		exportCount := 7 + len(ldr.WasmExports) + len(cExports)
+ 		bootstrap := ldr.Lookup("wasm_export_cgo_thread_bootstrap", 0)
+ 		if bootstrap != 0 && ldr.AttrReachable(bootstrap) {
+ 			exportCount++
+ 		}
+-		threadInit := ldr.Lookup("__wasm_thread_init", 0)
+-		if threadInit != 0 && ldr.AttrReachable(threadInit) {
+-			exportCount++
+-		}
+ 		if hasStackPointer {
+ 			exportCount++
+ 		}
+-		if initTLSFuncIdx != 0 {
+-			exportCount++
+-		}
+ 		writeUleb128(ctxt.Out, uint64(exportCount)) // number of exports
+ 		var entry, entryExpName string
+ 		switch ctxt.BuildMode {
+@@ -1328,12 +1368,6 @@ func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcI
+ 			ctxt.Out.WriteByte(0x00)
+ 			writeUleb128(ctxt.Out, uint64(idx))
+ 		}
+-		if threadInit != 0 && ldr.AttrReachable(threadInit) {
+-			idx := funcIndex(threadInit)
+-			writeName(ctxt.Out, "__wasm_thread_init")
+-			ctxt.Out.WriteByte(0x00)
+-			writeUleb128(ctxt.Out, uint64(idx))
+-		}
+ 		writeName(ctxt.Out, "__abi_version")               // Kandelo ABI marker
+ 		ctxt.Out.WriteByte(0x00)                           // func export
+ 		writeUleb128(ctxt.Out, uint64(abiVersionFuncIdx))  // funcidx
+@@ -1345,11 +1379,9 @@ func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcI
+ 		writeName(ctxt.Out, "__wasm_init_memory")
+ 		ctxt.Out.WriteByte(0x00)
+ 		writeUleb128(ctxt.Out, uint64(initMemoryFuncIdx))
+-		if initTLSFuncIdx != 0 {
+-			writeName(ctxt.Out, "__wasm_init_tls")
+-			ctxt.Out.WriteByte(0x00)
+-			writeUleb128(ctxt.Out, uint64(initTLSFuncIdx))
+-		}
++		writeName(ctxt.Out, "__kandelo_thread_start") // runs a thread
++		ctxt.Out.WriteByte(0x00)
++		writeUleb128(ctxt.Out, uint64(threadStartFuncIdx))
+ 		// __heap_base global (index 9): static-data end the host uses to place
+ 		// the syscall channel just above the guest data (see writeGlobalSec).
+ 		const kandeloHeapBaseGlobalIdx = 9
+@@ -1357,14 +1389,11 @@ func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcI
+ 		ctxt.Out.WriteByte(0x03)           // global export
+ 		writeUleb128(ctxt.Out, uint64(kandeloHeapBaseGlobalIdx))
+ 		// __indirect_function_table (table index 0): the single anyfunc table
+-		// writeTableSec declares and writeElementSec fills. The Kandelo host's
+-		// thread bootstrap invokes a new M's entry via table.get(fnPtr)(), where
+-		// fnPtr is the function table handle, separate from its logical Go PC;
+-		// exporting the table is the prerequisite for that call.
+-		// It changes nothing at runtime for a single-M process.
++		// writeTableSec declares and writeElementSec fills. Libraries that the
++		// program loads share it.
+ 		const kandeloIndirectFuncTableIdx = 0
+-		writeName(ctxt.Out, "__indirect_function_table") // thread-entry dispatch
+-		ctxt.Out.WriteByte(0x01)                         // table export
++		writeName(ctxt.Out, "__indirect_function_table")
++		ctxt.Out.WriteByte(0x01) // table export
+ 		writeUleb128(ctxt.Out, uint64(kandeloIndirectFuncTableIdx))
+ 		if hasStackPointer {
+ 			stackPointerIndex := uint64(10)
+diff --git a/src/runtime/atomic_kandelo_wasm32.s b/src/runtime/atomic_kandelo_wasm32.s
+index 3f148016..d077bf66 100644
+--- a/src/runtime/atomic_kandelo_wasm32.s
++++ b/src/runtime/atomic_kandelo_wasm32.s
+@@ -41,8 +41,8 @@ TEXT ·kandeloChannelBase(SB), NOSPLIT, $0-4
+ 
+ // func wasmThreadTramp()
+ //
+-// Fresh-instance thread entry for a second M spawned via kernel_clone. The host
+-// calls table.get(handle)(0) on a brand-new WebAssembly.Instance, so on entry the
++// Fresh-instance thread entry for a second M spawned via kernel_clone. The linker's
++// __kandelo_thread_start calls it in a brand-new WebAssembly.Instance, so on entry the
+ // g and SP wasm globals are ZERO: no Go stack and no current g exist yet. Before
+ // any Go code runs, install SP and g from the handoff words the parent M wrote
+ // in newosprocKandelo, mirroring how _rt0_wasm32_kandelo bootstraps the main
+@@ -67,8 +67,8 @@ TEXT ·wasmThreadTramp(SB), NOSPLIT, $0
+ 	Set SP
+ 
+ 	// Enter Go with a fresh PC_B. wasmThreadTramp carries the default Go wasm
+-	// signature (i32 PC_B) -> (i32 unwind flag): the host calls it as
+-	// table.get(fnPtr)(0) and reads the i32 result as the thread exit status.
++	// signature (i32 PC_B) -> (i32 unwind flag): the host gives it 0
++	// and reads the i32 result as the thread exit status.
+ 	// The scheduler may unwind while switching goroutines. Resume the next PC
+ 	// from the Go stack, just as _rt0_wasm32_kandelo does for the main M.
+ 	I32Const $0
+diff --git a/src/runtime/channel_kandelo.go b/src/runtime/channel_kandelo.go
+index 60afba1f..d1e42ac1 100644
+--- a/src/runtime/channel_kandelo.go
++++ b/src/runtime/channel_kandelo.go
+@@ -182,9 +182,9 @@ func kandeloStdoutSigpipe() {
+ //     top into the kandeloThreadHandoff* words, then calls kernel_clone with
+ //     fnPtr = PC_F of wasmThreadTramp.
+ //  2. The Kandelo host allocates a thread slot, instantiates a fresh instance
+-//     over the shared memory, gives it that slot's syscall-channel address as
+-//     env.__channel_base, and calls table.get(fnPtr)() on the exported
+-//     __indirect_function_table.
++//     over the shared memory, gives it the address of its syscall channel as a
++//     global, and calls its export __kandelo_thread_start, which the linker
++//     writes and which calls fnPtr.
+ //  3. That call lands in wasmThreadTramp on the new instance, whose g and SP
+ //     wasm globals are ZERO. The trampoline (asm) installs g and SP from the
+ //     handoff words, then calls kandeloThreadEntry.
+@@ -222,7 +222,7 @@ const (
+ // musl's __clone (libc/musl/src/thread/wasm64posix/clone.c) and the Kandelo host
+ // kernel_clone (host/src/program/main.ts): the host records fnPtr in the channel
+ // data area and, after the SYS_CLONE channel transaction returns the new tid,
+-// instantiates the thread and calls table.get(fnPtr)(). Returns the child tid,
++// instantiates the thread, which calls fnPtr. Returns the child tid,
+ // or a negative errno.
+ //
+ //go:wasmimport kernel kernel_clone
