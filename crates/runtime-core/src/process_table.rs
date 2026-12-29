@@ -678,13 +678,14 @@ impl ProcessTable {
         }
         let generation = proc.exec_generation;
         let (proc, locks) = self.process_and_advisory_locks(pid).ok_or(Errno::ESRCH)?;
+        let space = proc.memory.address_space_id();
         let ctid = crate::syscalls::cleanup_exiting_thread_with_state(proc, locks, host, tid)?.ctid_ptr;
         if clear_child_tid
             && ctid != 0
             && matches!(proc.state, ProcessState::Running | ProcessState::Stopped)
             && host.proc_write_bytes(pid as i32, ctid as u64, &0u32.to_le_bytes()) == 0
         {
-            crate::wait_park::with(|parks| parks.futex_wake(pid, ctid as u64, 1, u32::MAX));
+            crate::wait_park::with(|parks| parks.futex_wake(space, ctid as u64, 1, u32::MAX));
         }
         self
             .memory_groups()
@@ -3605,6 +3606,21 @@ mod wait_tests {
         }
         table.remove_process(pid).unwrap();
         assert!(table.processes.values().any(|proc| proc.memory.psync_mapping_key(shared + 0x10008) == shared_key));
+    }
+
+    /// A lock that one of them holds must wake the other
+    /// (`syscalls::sys_futex`).
+    #[test]
+    fn only_a_vfork_child_waits_on_the_futexes_of_its_parent() {
+        use wasm_posix_shared::fork_contract::Mode;
+
+        let mut table = ProcessTable::new();
+        let pid = table.create_process().unwrap();
+        for mode in [Mode::Fork, Mode::Vfork] {
+            let child = table.fork_process_for_caller_with_mode(pid, pid, mode).unwrap();
+            let space = |pid| table.get(pid).unwrap().memory.address_space_id();
+            assert_eq!(space(child) == space(pid), mode == Mode::Vfork);
+        }
     }
 
     #[test]

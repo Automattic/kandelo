@@ -476,14 +476,14 @@ mod tests {
         target.record_read(0, IMAGE).unwrap();
         (proc.prepared_exec_targets.insert(target).unwrap(), idx)
     }
-    fn park_ctid(pid: u32, addr: u64) -> usize {
+    fn park_ctid(pid: u32, space: u64, addr: u64) -> usize {
         crate::wait_park::with(|parks| {
             parks
                 .park(
                     pid,
                     pid,
                     WaitKind::Futex,
-                    vec![WakeSource::Futex { pid, addr }],
+                    vec![WakeSource::Futex { space, addr }],
                     None,
                     Resume::Futex {
                         bitset: u32::MAX,
@@ -773,7 +773,7 @@ mod tests {
             let (mut table, mut host, pid, _, _guard) = fixture();
             let tid = table.create_thread(pid, pid, 0, 0, ptr).unwrap();
             let before = if ptr != 0 {
-                park_ctid(pid, ptr as u64)
+                park_ctid(pid, table.get(pid).unwrap().memory.address_space_id(), ptr as u64)
             } else {
                 crate::wait_park::with(|parks| parks.pending_completions())
             };
