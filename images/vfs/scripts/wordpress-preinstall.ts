@@ -189,7 +189,6 @@ export async function preinstallWordPressMariaDb(
   }, {
     determinismSeed: DETERMINISM_SEED_WORDPRESS_MARIADB_INSTALL,
     maxWorkers: 16,
-    dataBufferSize: 256 * 1024,
     programs,
   });
 }

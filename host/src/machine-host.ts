@@ -78,7 +78,8 @@ export interface MachineHostOptions {
   exchange?: { activation?: "on-demand" | "off" };
   /** Enable the guest-local linux-run service. No Linux instance starts until use. */
   linux?: boolean | LinuxOptions;
-  /** Maximum concurrent workers (default: 4) */
+  /** How many processes of the largest size the default of
+   * `maxProcessMemoryBytes` has room for (default: 4). */
   maxWorkers?: number;
   kernelMaxPages?: number;
   rootfsMetadataBytes?: number;

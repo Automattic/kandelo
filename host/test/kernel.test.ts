@@ -58,7 +58,7 @@ describe("CentralizedKernelWorker", () => {
     const wasmBytes = readFileSync(resolveBinary("kernel.wasm"));
 
     const kernelWorker = new CentralizedKernelWorker(
-      { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
+      {},
       new NodePlatformIO(),
     );
 

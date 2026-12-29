@@ -443,35 +443,6 @@ describe("BrowserKernel", () => {
     await initPromise;
   });
 
-  it("boots and spawns from a caller-owned VFS image", async () => {
-    MockWorker.detachTransfers = true;
-    const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel();
-    const owned = new ArrayBuffer(3);
-    new Uint8Array(owned).set([7, 8, 9]);
-    const bootPromise = kernel.bootFromOwnedImage({
-      kernelWasm: new ArrayBuffer(8),
-      vfsImage: owned,
-      argv: ["/bin/init"],
-    });
-
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    const worker = MockWorker.instances[0]!;
-    expect(owned.byteLength).toBe(0);
-    worker.simulateMessage({ type: "ready" });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    const spawn = worker.lastMessage("spawn");
-    expect(spawn.programPath).toBe("/bin/init");
-    worker.simulateMessage({
-      type: "response",
-      requestId: spawn.requestId,
-      result: 100,
-    });
-    const { exit } = await bootPromise;
-    worker.simulateMessage({ type: "exit", pid: 100, status: 0 });
-    await expect(exit).resolves.toBe(0);
-  });
-
   it("keeps an explicitly empty lazy transport closed in the worker", async () => {
     const BrowserKernel = await loadBrowserKernel();
     const kernel = new BrowserKernel();

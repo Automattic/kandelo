@@ -27,7 +27,7 @@ describe("what a kernel worker reads of a program", () => {
   let cache: CentralizedKernelWorker["wasmModules"];
   beforeAll(async () => {
     const kernel = new CentralizedKernelWorker(
-      { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true }, new NodePlatformIO());
+      {}, new NodePlatformIO());
     await kernel.init(Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer);
     cache = kernel.wasmModules;
   });

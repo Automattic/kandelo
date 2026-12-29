@@ -94,7 +94,6 @@ export interface SetProcessLimitsMessage {
 }
 
 export interface ProcessLimits {
-  maxWorkers: number;
   maxMemoryPages: number;
   /** See `InitMessage.config.maxProcessMemoryBytes`. */
   maxProcessMemoryBytes: number;

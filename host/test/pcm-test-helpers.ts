@@ -148,7 +148,6 @@ export function createPcmKernelWorker(options: {
   );
   const worker = createCentralizedKernelWorkerTestDouble({
     config: {
-      maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true,
       sound: options.observeConsumerWake ? PcmTransportMode.SharedClock : PcmTransportMode.Silent,
     },
   });

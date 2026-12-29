@@ -363,7 +363,6 @@ async function handleInit(msg: InitMessage) {
     },
     io,
     config: {
-      dataBufferSize: platform.dataBufferSize ?? 65536,
       enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG,
       publishTcpListeners: platform.publishTcpListeners,
       imageBuildDeterminism: platform.imageBuildDeterminism,
