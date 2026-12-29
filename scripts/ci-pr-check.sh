@@ -27,6 +27,38 @@ case "$check" in
         python3 scripts/test-check-host-boundary.py
         python3 scripts/check-host-boundary.py
         ;;
+    source-tests)
+        # Every Vitest file that its class says needs no kernel, package or
+        # image. Many of them read our source as text or keep lists of places in
+        # it, so a change that only moves lines can break them.
+        npm ci --no-audit --no-fund
+        npm --prefix host ci --no-audit --no-fund
+        # Some ask xtask. Without this, the first would build it in its own time.
+        # WHY not prepare-xtask.sh: where there is Nix, it enters the
+        # development shell, whose linker takes 20 minutes to build in CI.
+        target="$(rustc -vV | awk '/^host: / { print $2 }')"
+        cargo build --locked --release --package xtask --target "$target"
+        export WASM_POSIX_XTASK_BIN="$PWD/target/$target/release/xtask"
+        # shellcheck source=check-vitest-evidence-classes.sh
+        source scripts/check-vitest-evidence-classes.sh
+        lists="${RUNNER_TEMP:-$PWD/.scratch}/vitest-classes"
+        read_vitest_evidence_classes "$PWD" "$lists"
+        files=()
+        while IFS= read -r file; do
+            case "$file" in
+                host/*) files+=("${file#host/}") ;;
+                *) files+=("../$file") ;;
+            esac
+        done < "$lists/source-only"
+        cd host
+        # Some assemble a small Wasm module or make an archive. The development
+        # shell has the tools; elsewhere, take the same ones from its lock file.
+        run=()
+        if ! command -v wat2wasm > /dev/null || ! command -v python3.14 > /dev/null; then
+            run=(nix shell --inputs-from .. nixpkgs#wabt nixpkgs#python3 --command)
+        fi
+        KANDELO_TEST_SETUP=none ${run[@]+"${run[@]}"} npx vitest run "${files[@]}"
+        ;;
     test-classes)
         # Listing files needs Vitest and its config's imports, but no built
         # artifact: the check stops before any test or global setup runs.

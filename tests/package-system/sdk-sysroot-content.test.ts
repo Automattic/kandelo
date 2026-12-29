@@ -302,6 +302,8 @@ describe("guest SDK sysroot content", () => {
     const continuationDir = join(root, "kandelo-continuation");
     const continuation = ["include/kandelo-continuation.h", "lib/libkandelo-continuation.a"];
     for (const path of continuation) writeFile(continuationDir, path);
+    const profileRuntimeDir = join(root, "clang-profile-runtime");
+    writeFile(profileRuntimeDir, "lib/libclang_rt.profile.a");
     const resourceDir = join(root, "clang-resource");
     writeFile(resourceDir, "include/stddef.h");
     // CLANG_RESOURCE_DIR skips the version comparison; the script still
@@ -313,7 +315,7 @@ describe("guest SDK sysroot content", () => {
     const output = join(root, "out", "kandelo-sdk.zip");
     const result = run(
       "bash",
-      [zipScript, clangDir, libcxxDir, kandeloCcDir, binaryenDir, continuationDir, output],
+      [zipScript, clangDir, libcxxDir, kandeloCcDir, binaryenDir, continuationDir, profileRuntimeDir, output],
       {
         CLANG_RESOURCE_DIR: resourceDir,
         PATH: `${fakeBin}:${process.env.PATH}`,
@@ -345,6 +347,7 @@ describe("guest SDK sysroot content", () => {
         "include/c++/v1/vector",
         "lib/libc++.a",
         "lib/libc++abi.a",
+        "lib/libclang_rt.profile.a",
         "lib/libunwind-module.a",
       ].sort(),
     );

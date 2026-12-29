@@ -20,7 +20,7 @@ class SelectionTests(unittest.TestCase):
     def test_changed_crate_and_interface(self):
         self.assertEqual(checks("crates/shared/src/lib.rs")[0], {
             # The host's TypeScript constants are generated from this crate.
-            "host": [], "package-inputs": [], "rust": ["wasm-posix-shared"],
+            "host": [], "package-inputs": [], "rust": ["wasm-posix-shared"], "source-tests": [],
         })
 
     def test_image_scripts_are_type_checked_with_the_host(self):
@@ -65,16 +65,16 @@ class SelectionTests(unittest.TestCase):
 
     def test_package_input_and_unknown_path(self):
         selected, unmatched = checks("scripts/package-build-roots.sh", "unknown.txt")
-        self.assertEqual(selected, {"package-inputs": []})
+        self.assertEqual(selected, {"package-inputs": [], "source-tests": []})
         self.assertEqual(unmatched, ["unknown.txt"])
 
     def test_sdk_delegation_sandbox_runs_on_linux_and_macos(self):
         sandbox = {"sdk-sandbox-linux": [], "sdk-sandbox-macos": []}
         libc = {"libc-shared": [], "libc-shared-programs": []}
         self.assertEqual(checks("crates/kandelo-cc/src/delegate/sandbox.rs")[0],
-                         {**libc, "rust": ["kandelo-cc"], **sandbox})
+                         {**libc, "rust": ["kandelo-cc"], "source-tests": [], **sandbox})
         self.assertEqual(checks("sdk/src/plugin/KandeloCallTypes.cpp"),
-                         ({**libc, "package-inputs": [], **sandbox}, []))
+                         ({**libc, "package-inputs": [], "source-tests": [], **sandbox}, []))
         self.assertLessEqual(sandbox.items(), checks("flake.lock")[0].items())
         # Other crates and workspace dependency changes do not select it.
         self.assertNotIn("sdk-sandbox-macos", checks("crates/runtime-core/src/lib.rs")[0])
@@ -120,6 +120,14 @@ class SelectionTests(unittest.TestCase):
             self.assertIn("test-classes", checks(path)[0], path)
         self.assertNotIn("test-classes", checks("host/src/kernel-worker.ts")[0])
         self.assertNotIn("test-classes", checks("host/test/fixtures/new-thing.c")[0])
+
+    def test_the_files_that_need_no_build_run_for_all_code(self):
+        for path in ("host/src/kernel-worker.ts", "crates/runtime-core/src/lib.rs", "packages/registry/zip/build.toml",
+                     "images/vfs/scripts/build-kandelo-sdk-zip.sh", "unknown.txt"):
+            self.assertIn("source-tests", checks(path)[0], path)
+        for path in ("docs/architecture.md", "changelog.d/+example.features", "docs-site/index.md",
+                     ".github/workflows/changelog-prepare.yml", "packages/registry/zip/README.md"):
+            self.assertNotIn("source-tests", checks(path)[0], path)
 
     def test_host_boundary_check_covers_what_it_reads(self):
         for path in ("abi/host-boundary.toml", "abi/snapshot.json",
