@@ -755,10 +755,10 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#afterRequestWithinKernelEntry::kernel-export-direct-use::(exports.kernel_wait_next_timeout_ns as () => bigint)()",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#answerWithinKernelEntry::kernel-export-direct-use::answer( channel.pid, this.guestTidForChannel(channel), BigInt(channel.channelOffset), BigInt(value), errno)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#answerWithinKernelEntry::kernel-export-direct-use::answer( channel.pid, channel.tid, BigInt(channel.channelOffset), BigInt(value), errno)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#retireChannelWithinKernelEntry::kernel-export-direct-use::retire(channel.pid, tid, BigInt(channel.channelOffset), generation, reason)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#retireChannelWithinKernelEntry::kernel-export-direct-use::retire(channel.pid, channel.tid, BigInt(channel.channelOffset), generation, reason)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#attachGroupChannelWithinKernelEntry::kernel-export-direct-use::attach(channel.pid, tid, BigInt(channel.channelOffset))",

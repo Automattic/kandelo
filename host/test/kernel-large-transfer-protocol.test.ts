@@ -38,6 +38,7 @@ afterEach(() => {
 
 interface TestChannel {
   pid: number;
+  tid: number;
   memory: WebAssembly.Memory;
   source: WebAssembly.Memory;
   channelOffset: number;
@@ -83,6 +84,7 @@ function makeChannel(pid: number): TestChannel {
   const memory = sharedMemory();
   return {
     pid,
+    tid: pid,
     memory,
     source: memory,
     channelOffset: 0,
@@ -205,8 +207,6 @@ function makeTransferHarness(
   // authority as mutable structural fields.
   Object.assign(worker, {
     currentHandlePid: 0,
-    activeChannels: [channel],
-    channelTids: new Map(),
     processes: new Map([[channel.pid, {
       pid: channel.pid,
       memory: channel.memory,
@@ -309,7 +309,6 @@ function addChannel(
     execGeneration: 0n, channels: [channel],
     ptrWidth: pointerWidth,
   });
-  harness.worker.activeChannels.push(channel);
 }
 
 describe("kernel-owned large transfer reservation protocol", () => {

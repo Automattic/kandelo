@@ -208,7 +208,6 @@ describe("browser channel-listener scheduling", () => {
       memory: replacementMemory, source: replacementMemory,
       channels: [replacement],
     });
-    worker.activeChannels = [replacement];
     tasks.runNextImmediate();
 
     expect(handleChannel).not.toHaveBeenCalled();
@@ -221,7 +220,6 @@ describe("browser channel-listener scheduling", () => {
 
     worker.relistenChannel(channel);
     worker.processes.delete(channel.pid);
-    worker.activeChannels = [];
     tasks.runNextImmediate();
 
     expect(waitAsync).not.toHaveBeenCalled();
@@ -252,7 +250,6 @@ function createScheduler(
   const answer = reportAnswers(kernelExports, kernelMemory, channels.answer);
   const worker = Object.assign(createCentralizedKernelWorkerTestDouble(), {
     processes: new Map([[pid, { pid, execGeneration: 0n, memory, source: memory, channels: [channel] }]]),
-    activeChannels: [channel],
     relistenBatchSize: 1,
     relistenCount: 0,
   });
@@ -276,6 +273,7 @@ function createChannel(pid: number, memory: WebAssembly.Memory): any {
   return {
     source: memory,
     pid,
+    tid: pid,
     memory,
     channelOffset: 0,
     i32View: new Int32Array(memory.buffer),

@@ -35,6 +35,7 @@ const ENOMEM = 12;
 const EINVAL = 22;
 interface TestChannel {
   pid: number;
+  tid: number;
   memory: WebAssembly.Memory;
   source: WebAssembly.Memory;
   channelOffset: number;
@@ -136,6 +137,7 @@ function makeScratchHarness(
   );
   const channel: TestChannel = {
     pid,
+    tid: pid,
     memory: processMemory,
     source: processMemory,
     channelOffset,
@@ -208,8 +210,6 @@ function makeScratchHarness(
     tcpScratch: scratchRegion,
   });
   worker.testAuthority.configureScratchBoundaryHooksForTest({
-    guestTidForChannel: () => pid,
-    getReadinessDeadline: () => 0,
     isRegisteredChannel: () => true,
     relistenChannel: vi.fn(),
   });
@@ -252,7 +252,6 @@ function prepareGenericSyscallHarness(
   ptrWidth: 4 | 8,
 ): void {
   harness.worker.config = {};
-  harness.worker.channelTids = new Map();
   harness.worker.processes = new Map([
     [
       harness.channel.pid,
