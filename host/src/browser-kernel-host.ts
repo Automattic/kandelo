@@ -1,10 +1,10 @@
 import { startLinuxWorkerService } from "./linux/worker-service";
 import linuxWorkerUrl from "./linux/browser-worker.ts?worker&url";
-import type { MemoryGroupLaunch } from './memory-group-launch';
 export type { ProcessGenerationEvent } from "./process-generation-observation";
+export type { SpawnOptions } from "./machine-host";
 import { exchangeByteLimit } from "./exchange-controller";
 import type { PcmTransportSnapshot } from "./audio/pcm-transport";
-import { MachineHost, type MachineHostOptions } from "./machine-host";
+import { MachineHost, type MachineHostOptions, type SpawnOptions } from "./machine-host";
 import type { SavedDiskSource } from "./vfs/saved-computer";
 import { referenceOpfsFile, type OpfsFileReference } from "./vfs/opfs-file-reference";
 import { createOwnedJobLifetime } from "./owned-job-lifetime";
@@ -27,6 +27,7 @@ import type {
   ProcessLimits,
 } from "./browser-kernel-protocol";
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
+import { withBrowserMitmCaEnv } from "./networking/browser-mitm-ca-env";
 import type { BrowserCorsProxyConfig } from "./networking/web-gateway";
 
 export type { HttpRequest, HttpResponse };
@@ -140,8 +141,8 @@ export interface BrowserKernelOptions extends MachineHostOptions {
   audioWorkletUrl?: string | URL;
 }
 
-/** Options for {@link BrowserKernel.boot}. */
-export interface BrowserKernelBootOptions {
+/** Options for {@link BrowserKernel.boot}, also for the program that it runs. */
+export interface BrowserKernelBootOptions extends SpawnOptions {
   /** Keep `/` on a disk of its own, with this name in the browser's storage. */
   experimentalResizablePersistenceName?: string;
   persistentComputerName?: string;
@@ -169,18 +170,6 @@ export interface BrowserKernelBootOptions {
   /** Argv for the first (and currently only "init") process. argv[0] should
    *  be a path inside the VFS image. */
   argv: string[];
-  /** Override the kernel's default environment for the first process. */
-  env?: string[];
-  /** Working directory for the first process. */
-  cwd?: string;
-  /** Initial real/effective user ID for the first process. */
-  uid?: number;
-  /** Initial real/effective group ID for the first process. */
-  gid?: number;
-  /** Allocate a PTY for the first process. */
-  pty?: boolean;
-  /** Initial stdin bytes (with implicit EOF). */
-  stdin?: Uint8Array;
 }
 
 export interface BrowserKernelOwnedImageInitOptions {
@@ -490,10 +479,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
    */
   async boot(options: BrowserKernelBootOptions): Promise<{ pid: number; exit: Promise<number> }> {
     await this.initFromImage(options);
-
-    // The Rust ProcessTable allocates the first PID; the worker transports it
-    // in the response and does not maintain an allocation authority of its own.
-    return this.spawnFirstProcess(options);
+    return this.spawnFromVfs(options.argv[0], options.argv, options);
   }
 
   /**
@@ -938,152 +924,6 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
     }
   }
 
-  /**
-   * Internal: send a spawn message for the first user process. The
-   * Rust kernel allocates the pid; the worker returns it in the response.
-   * The exit promise is wired up after the pid is known.
-   */
-  private async spawnFirstProcess(
-    options: BrowserKernelBootOptions,
-  ): Promise<{ pid: number; exit: Promise<number> }> {
-    const spawnStartedBeforeExitSequence = this.exitSequence;
-    const stdin = options.stdin ?? (!options.pty ? new Uint8Array() : undefined);
-
-    const pid = await this.ask({
-      type: "spawn",
-      // No pid — the Rust kernel allocates it and the worker returns it.
-      programPath: options.argv[0],
-      argv: options.argv,
-      env: this.mergeEnv(options.env ?? this.options.env),
-      cwd: options.cwd,
-      uid: options.uid,
-      gid: options.gid,
-      pty: options.pty,
-      stdin,
-      maxPages: this.maxPages,
-    }) as number;
-
-    const exit = this.exitOf(pid, spawnStartedBeforeExitSequence);
-
-    this.options.onProcessEvent?.({ kind: "spawn", pid });
-    return { pid, exit };
-  }
-
-
-  /**
-   * Spawn a new process and return a promise that resolves with the exit code.
-   *
-   * `onStarted(pid)` fires once the kernel has registered the process and the
-   * spawn request is acknowledged — but BEFORE awaiting the exit promise. Use
-   * this to capture the pid for follow-up calls like `getForkCount(pid)` (the
-   * spawn-regression-guardrail pattern; see
-   * `apps/browser-demos/pages/benchmark/main.ts`).
-   * Mirrors `NodeKernelHost.spawn`'s `onStarted` option.
-   */
-  async spawn(
-    programBytes: ArrayBuffer,
-    argv: string[],
-    options?: {
-      /** Start this root in a memory group; see `MemoryGroupLaunch`. */
-      memoryGroup?: MemoryGroupLaunch;
-      env?: string[];
-      cwd?: string;
-      stdin?: Uint8Array;
-      pty?: boolean;
-      uid?: number;
-      gid?: number;
-      onStarted?: (pid: number) => void | Promise<void>;
-      ptyCols?: number;
-      ptyRows?: number;
-    },
-  ): Promise<number> {
-    const spawnStartedBeforeExitSequence = this.exitSequence;
-    const stdin =
-      options?.stdin ??
-      (!options?.pty && !options?.onStarted ? new Uint8Array() : undefined);
-
-    // Clone programBytes since it gets transferred (detached)
-    const bytesToSend = programBytes.slice(0);
-
-    const pid = await this.ask({
-      type: "spawn",
-      ...(options?.memoryGroup === undefined ? {} : { memoryGroup: options.memoryGroup }),
-      programBytes: bytesToSend,
-      argv,
-      env: this.mergeEnv(options?.env ?? this.options.env),
-      cwd: options?.cwd,
-      uid: options?.uid,
-      gid: options?.gid,
-      pty: options?.pty,
-      ptyCols: options?.ptyCols,
-      ptyRows: options?.ptyRows,
-      stdin,
-      maxPages: this.maxPages,
-    }, [bytesToSend]) as number;
-
-    const exitPromise = this.exitOf(pid, spawnStartedBeforeExitSequence);
-
-    this.options.onProcessEvent?.({ kind: "spawn", pid });
-
-    if (options?.onStarted) {
-      await options.onStarted(pid);
-    }
-
-    return exitPromise;
-  }
-
-  /**
-   * Spawn a process whose binary already lives in the kernel-owned VFS.
-   * Returns the kernel-allocated pid + an exit promise.
-   *
-   * This does not transfer any `programBytes` across the worker boundary —
-   * the kernel reads the binary out of its own filesystem at `programPath`. Use
-   * this whenever the binary is already in the VFS, to avoid re-shipping
-   * multi-megabyte binaries the kernel already has.
-   *
-   * Like every top-level spawn path, the Rust kernel allocates the pid and
-   * the worker returns it.
-   */
-  async spawnFromVfs(
-    programPath: string,
-    argv: string[],
-    options?: {
-      /** Start this root in a memory group; see `MemoryGroupLaunch`. */
-      memoryGroup?: MemoryGroupLaunch;
-      ownedJob?: { id: string; timeoutMs: number };
-      env?: string[];
-      cwd?: string;
-      uid?: number;
-      gid?: number;
-      pty?: boolean;
-      stdin?: Uint8Array;
-      ptyCols?: number;
-      ptyRows?: number;
-    },
-  ): Promise<{ pid: number; exit: Promise<number> }> {
-    const spawnStartedBeforeExitSequence = this.exitSequence;
-    const pid = await this.ask({
-      type: "spawn",
-      ownedJob: options?.ownedJob,
-      ...(options?.memoryGroup === undefined ? {} : { memoryGroup: options.memoryGroup }),
-      programPath,
-      argv,
-      env: this.mergeEnv(options?.env ?? this.options.env),
-      cwd: options?.cwd,
-      uid: options?.uid,
-      gid: options?.gid,
-      pty: options?.pty,
-      ptyCols: options?.ptyCols,
-      ptyRows: options?.ptyRows,
-      stdin: options?.stdin,
-      maxPages: this.maxPages,
-    }) as number;
-
-    const exit = this.exitOf(pid, spawnStartedBeforeExitSequence);
-
-    return { pid, exit };
-  }
-
   /** The on-disk KIFS version reported at successful rootfs boot. */
   getRootfsFormatVersion(): number | undefined {
     return this.rootfsFormatVersion;
@@ -1345,22 +1185,9 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
 
   // ── Private helpers ──
 
-  /** Ensure SSL cert env vars select the image-owned platform trust bundle.
-   *  OpenSSL's configured directory is `/etc/ssl`; browser sessions replace
-   *  only this CA-bundle path with their ephemeral MITM root. */
-  private mergeEnv(env: string[]): string[] {
-    const sslVars = [
-      "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
-      "SSL_CERT_DIR=/etc/ssl/certs",
-    ];
-    const result = [...env];
-    for (const v of sslVars) {
-      const key = v.split("=")[0];
-      if (!result.some(e => e.startsWith(key + "="))) {
-        result.push(v);
-      }
-    }
-    return result;
+  /** Without its own, a program has the environment of `BrowserKernelOptions`. */
+  protected override environment(given: readonly string[] = this.options.env): string[] {
+    return withBrowserMitmCaEnv(super.environment(given));
   }
 
   protected sendToWorker(msg: MainToKernelMessage, transfer?: Transferable[]): void {

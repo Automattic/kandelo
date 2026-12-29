@@ -14,9 +14,8 @@ import type { HostDiagnostic } from "./host-diagnostic";
 import { formatHostErrorDiagnostic } from "./host-diagnostic";
 import { retryKernelEntryResultForGeneration } from "./kernel-entry-retry";
 import type { CentralizedKernelWorker, CentralizedKernelCallbacks } from "./kernel-worker";
-import type { PtyOutputMessage } from "./kernel-protocol-shared";
+import type { PtyOutputMessage, RunProgramMessage } from "./kernel-protocol-shared";
 import { isGone, MACHINE_REQUEST } from "./machine-request";
-import type { MemoryGroupLaunch } from "./memory-group-launch";
 import { OwnedJobs } from "./owned-jobs";
 import { ProcessGenerationObservations, type ProcessGenerationEventData } from "./process-generation-observation";
 import {
@@ -24,7 +23,6 @@ import {
 } from "./process-lifecycle";
 import type { ProcessMemories } from "./process-memories";
 import { ProcessMemoryCreatorGate } from "./process-memory-creator-gate";
-import type { ProcessMetadataEntry } from "./process-metadata-entry";
 import { ProgramDriver } from "./program-driver";
 import { ProgramLauncher, type LaunchedImage } from "./program-launcher";
 import { programWorkerEvents } from "./program-worker-events";
@@ -45,26 +43,6 @@ export type ProgramMessage =
     type: "destroy_progress";
     event: { phase: "terminating" | "draining"; completed: number; total: number; totalProvisional: boolean };
   };
-
-/** A main thread's request for a program. */
-export interface SpawnRequest {
-  readonly requestId: number;
-  readonly programBytes?: ArrayBuffer;
-  readonly programPath?: string;
-  readonly argv: ProcessMetadataEntry[];
-  readonly cwd?: string;
-  readonly uid?: number;
-  readonly gid?: number;
-  readonly pty?: boolean;
-  readonly ptyRows?: number;
-  readonly ptyCols?: number;
-  readonly stdin?: Uint8Array | ArrayBuffer;
-  readonly maxAddr?: number;
-  /** Fewer or more pages of memory than the machine gives a program. */
-  readonly maxPages?: number;
-  readonly memoryGroup?: MemoryGroupLaunch;
-  readonly ownedJob?: { readonly id: string; readonly timeoutMs: number };
-}
 
 export interface ProgramPlatform<Image extends LaunchedImage> {
   /** Read on every use: a host creates these after this record. */
@@ -323,41 +301,37 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
   }
 
   /** Start a program for the main thread, and answer it. */
-  async spawn(request: SpawnRequest, env: ProcessMetadataEntry[]): Promise<void> {
+  async spawn(request: RunProgramMessage): Promise<void> {
     try {
-      await this.creators.run("a host-spawned process Worker", () => this.#spawn(request, env));
+      await this.creators.run("a host-spawned process Worker", () => this.#spawn(request));
     } catch (error) {
       this.lifecycle.respondError(request.requestId, formatHostErrorDiagnostic(error));
     }
   }
 
-  async #spawn(request: SpawnRequest, env: ProcessMetadataEntry[]): Promise<void> {
+  async #spawn({ requestId, program, order, terminal, stdin, ownedJob }: RunProgramMessage): Promise<void> {
     const { lifecycle, jobs } = this;
-    const { ownedJob, stdin } = request;
     let created: number | undefined;
     let endMutation: (() => void) | undefined;
     try {
       endMutation = this.snapshotGate.beginMutation("spawn a process");
       const kernel = this.#platform.kernel();
       const pid = await this.#launcher.first({
-        ...request,
-        env,
-        terminal: request.pty ? { rows: request.ptyRows, columns: request.ptyCols } : undefined,
+        program, order,
         created: (pid) => {
           created = pid;
           if (ownedJob) jobs.create(ownedJob.id, pid, ownedJob.timeoutMs);
-          if (request.pty) return kernel.onPtyOutput(pid, (data) => this.#platform.post({ type: "pty_output", pid, data }));
+          if (terminal) return kernel.onPtyOutput(pid, (data) => this.#platform.post({ type: "pty_output", pid, data }));
           if (!stdin) return;
           // The answer comes when the program has read enough. If it ends
           // before that, nobody misses the rest.
-          const input = stdin instanceof Uint8Array ? stdin : new Uint8Array(stdin);
-          kernel.askMachine(MACHINE_REQUEST.giveInput, "", [pid, input.byteLength, 1], input).catch(() => {});
+          kernel.askMachine(MACHINE_REQUEST.giveInput, "", [pid, stdin.byteLength, 1], stdin).catch(() => {});
         },
       });
-      lifecycle.respond(request.requestId, pid);
+      lifecycle.respond(requestId, pid);
     } catch (error) {
       if (created !== undefined && !this.images.has(created)) jobs.abandon(created);
-      lifecycle.respondError(request.requestId, spawnFailureMessage(error, request.programPath),
+      lifecycle.respondError(requestId, spawnFailureMessage(error, typeof program === "string" ? program : undefined),
         error instanceof PreparedExecTargetError ? error.errno : undefined);
     } finally {
       endMutation?.();

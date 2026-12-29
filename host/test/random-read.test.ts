@@ -55,7 +55,7 @@ it("keeps kernel memory flat as entropy reads grow and repeat", async () => {
     await host.init();
     const bytes = new Uint8Array(readFileSync(join(import.meta.dirname, "../../examples/random_read_test.wasm")));
     const exitCode = await host.spawn(bytes.buffer,
-      ["random-read-test", "--memory"], { onStarted: () => {} });
+      ["random-read-test", "--memory"], { stdin: "open" });
     expect(exitCode, output).toBe(0);
     await checks;
     expect(failure).toBeUndefined();

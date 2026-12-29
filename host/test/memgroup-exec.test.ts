@@ -152,8 +152,8 @@ describe('exec into a memory group', () => {
 
   it('runs two groups on one machine with separate budgets', async () => {
     await machine(async (host, output) => {
-      const first = await host.spawnFromVfs('/bin/launcher', ['launcher', 'new', 'one', '/bin/member', 'hold'], { onStarted: () => {} });
-      const second = await host.spawnFromVfs('/bin/launcher', ['launcher', 'new', 'two', '/bin/member', 'hold'], { onStarted: () => {} });
+      const first = await host.spawnFromVfs('/bin/launcher', ['launcher', 'new', 'one', '/bin/member', 'hold'], { stdin: 'open' });
+      const second = await host.spawnFromVfs('/bin/launcher', ['launcher', 'new', 'two', '/bin/member', 'hold'], { stdin: 'open' });
       await expect.poll(() => (output.stdout.match(/holding/g) ?? []).length, { timeout: 60_000 }).toBe(2);
       const usage = await host.getMemoryGroupUsage();
       expect(usage).toHaveLength(2);

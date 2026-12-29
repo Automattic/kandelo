@@ -364,8 +364,7 @@ describe.skipIf(kernelPath === null)('grouped side modules', () => {
       await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
       const { pid, exit } = await host.spawnFromVfs(GUEST_MAIN,
         ['grouped-side-module', GUEST_LIB, GUEST_NO_VARIANT, 'sample', GUEST_UNSTAMPED],
-        // onStarted keeps stdin open for appendStdinData (no implicit EOF).
-        { memoryGroup: GROUP, onStarted: () => {} });
+        { memoryGroup: GROUP, stdin: 'open' });
       const pages: number[] = [];
       for (const text of ['sample start\n', 'sample before\n', 'sample refused refused\n', 'sample refused-again refused\n',
         'sample loaded 1\n']) {

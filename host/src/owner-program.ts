@@ -2,9 +2,8 @@
  * How whoever owns a machine asks it to run a program: one request, which the
  * kernel reads (`runtime_core::owner_program`). Nothing here decides anything.
  */
-import { PreparedExecTargetError } from "./exec-target";
 import { ERRNO, MACHINE_REQUEST_WIRE } from "./generated/abi";
-import { AnswerReader, joinPieces } from "./machine-request";
+import { MachineRequestError } from "./machine-request";
 import { encodeMemoryGroupCreate, encodeMemoryGroupName, type MemoryGroupLaunch } from "./memory-group-launch";
 import { processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 
@@ -59,27 +58,12 @@ function groupBytes(launch: MemoryGroupLaunch | undefined): Uint8Array {
   if (launch === undefined) return new Uint8Array(0);
   const bytes = "create" in launch
     ? encodeMemoryGroupCreate(launch.create, launch.joinExisting) : encodeMemoryGroupName(launch.name);
-  if (bytes === null) throw new PreparedExecTargetError("The memory group cannot be one", ERRNO.EINVAL);
+  if (bytes === null) throw new MachineRequestError("the memory group cannot be one", ERRNO.EINVAL);
   return bytes;
 }
 
-/**
- * Listen to the answer. `made` hears the number of the process, before anything
- * of the program runs. `over` hears that it is about to, or why it cannot.
- */
-export function ownerProgramAnswer(
-  made: (pid: number) => void, over: (pid: number | undefined, refusal?: PreparedExecTargetError) => void,
-): (pieces: Uint8Array[], end?: number) => void {
-  const all: Uint8Array[] = [];
-  let pid: number | undefined;
-  return (pieces, end) => {
-    all.push(...pieces);
-    if (pid === undefined && all.length > 0) made(pid = new AnswerReader(joinPieces(all)).word());
-    if (end === undefined) return;
-    if (end === 0) return over(pid);
-    const reason = pid === undefined ? "" : new TextDecoder().decode(joinPieces(all, 4));
-    over(pid, reason === ""
-      ? new PreparedExecTargetError("the kernel could not start the program", end, false)
-      : new PreparedExecTargetError(`the program is not runnable: ${reason}`, end));
-  };
+/** `given`, and each of `usual` whose name it does not have. */
+export function withVariables(given: readonly string[], usual: readonly string[]): string[] {
+  const named = new Set(given.map((entry) => entry.split("=", 1)[0]));
+  return [...given, ...usual.filter((entry) => !named.has(entry.split("=", 1)[0]))];
 }

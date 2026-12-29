@@ -118,7 +118,7 @@ async function runningProcess(
   worker: MockNodeWorker,
 ): Promise<{ exit: Promise<number> }> {
   const spawning = host.spawnFromVfs("/bin/sleep", ["/bin/sleep"]);
-  const spawn = worker.lastMessage("spawn");
+  const spawn = worker.lastMessage("run_program");
   expect(spawn).toBeDefined();
   worker.emit("message", {
     type: "response",

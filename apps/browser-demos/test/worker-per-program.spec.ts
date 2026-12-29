@@ -41,7 +41,7 @@ test("runs each program in a Worker of its own", async ({ page, baseURL }) => {
       const statuses: number[] = [];
       const workers = new Set<string>();
       for (let run = 1; run <= 8; run++) {
-        const { pid, exit } = await kernel.spawnFromVfs("/bin/one", ["one"]);
+        const { pid, exit } = await kernel.spawnFromVfs("/bin/one", ["one"], { stdin: "open" });
         while (stdout.split("ready\n").length - 1 < run) await new Promise(done => setTimeout(done, 5));
         for (const lock of (await navigator.locks.query()).held ?? []) {
           if (lock.name?.startsWith("kandelo-worker-life:")) workers.add(lock.clientId!);
@@ -49,10 +49,12 @@ test("runs each program in a Worker of its own", async ({ page, baseURL }) => {
         kernel.appendStdinData(pid, new Uint8Array([10]));
         statuses.push(await exit);
       }
-      return { statuses, workers: workers.size };
+      // Nobody will give this one input, so it finds the end of it.
+      const alone = await kernel.spawnFromVfs("/bin/one", ["one"]);
+      return { statuses, workers: workers.size, withoutInput: await alone.exit };
     } finally {
       await kernel.destroy();
     }
   }, { url: new URL(`/@fs${module}`, baseURL).href });
-  expect(result).toEqual({ statuses: Array(8).fill(0), workers: 8 });
+  expect(result).toEqual({ statuses: Array(8).fill(0), workers: 8, withoutInput: 1 });
 });

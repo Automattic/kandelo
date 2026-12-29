@@ -15,7 +15,7 @@ import { machineRequests, type ServedRequest } from "./machine-requests";
  * shares the main thread.
  *
  * Protocol (see node-kernel-protocol.ts):
- *   Main → Worker: init, spawn, machine_request, terminate_process, destroy
+ *   Main → Worker: init, run_program, machine_request, terminate_process, destroy
  *   Worker → Main: ready, response, exit, stdout, stderr, host_diagnostic,
  *                  pty_output, lazy_download, disk_storage
  */
@@ -660,9 +660,6 @@ port.on("message", (msg: MainToKernelMessage) => {
             : error instanceof OlderComputerError ? { recovery: "older-computer" as const } : {}),
         });
       });
-      break;
-    case "spawn":
-      void runtime.spawn(msg, msg.env ?? []);
       break;
     case "destroy":
       void handleDestroy(msg);

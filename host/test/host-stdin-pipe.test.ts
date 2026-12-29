@@ -153,7 +153,7 @@ describe("host-supplied stdin", () => {
         const exit = host.spawn(
           dashBytes(),
           ["sh", "-c", "sh -c 'echo \"child=$$\"; exec head -c 5'; echo; echo done"],
-          { onStarted: () => {} },
+          { stdin: "open" },
         );
         const deadline = Date.now() + 30_000;
         let child = 0;

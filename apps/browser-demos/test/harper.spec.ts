@@ -75,7 +75,7 @@ test("Harper shares one lazy archive for CLI linting and LSP diagnostics and cor
       let pid = -1;
       peer = new HarperLspProbe((bytes: Uint8Array, eof: boolean) => eof ? kernel.setStdinData(pid, bytes) : kernel.appendStdinData(pid, bytes));
       const started = await kernel.spawnFromVfs("/usr/bin/harper-ls", ["harper-ls", "--stdio"], {
-        env, uid: 1000, gid: 1000,
+        env, uid: 1000, gid: 1000, stdin: "open",
       });
       pid = started.pid;
       const lsp = await exerciseHarperLsp(peer);

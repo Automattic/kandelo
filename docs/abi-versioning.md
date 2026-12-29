@@ -5886,3 +5886,12 @@ that ends no running program can do nothing there. `kernel_direct_teardown_task`
 is gone.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 193
+
+The host that runs the kernel gives its own requests numbers from
+`machine_request_wire::FIRST_HOST_REQUEST` on. `KIND_RUN_PROGRAM` under a lower
+number is `EPERM`: a page asks the host to run a program, and the host sees it
+through.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
