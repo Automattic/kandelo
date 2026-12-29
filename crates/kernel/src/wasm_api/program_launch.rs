@@ -204,7 +204,7 @@ impl LaunchKernel for Launches {
         super::channel_request::is_closed(pid, channel)
     }
 
-    fn commit(&mut self, order: &Order, target: u32) -> Result<bool, Errno> {
+    fn commit(&mut self, order: &Order, target: u32) -> Result<(), Errno> {
         let table = unsafe { &mut *PROCESS_TABLE.0.get() };
         let (pid, caller) = (order.pid, order.caller_pid);
         match order.place {
@@ -222,7 +222,7 @@ impl LaunchKernel for Launches {
             Place::Empty => table.commit_initial_target(&mut WasmHostIO, pid, target)?,
             Place::Fork | Place::Vfork => return Err(Errno::EINVAL),
         }
-        Ok(table.get(pid).is_some_and(|proc| proc.secure_exec))
+        Ok(())
     }
 
     fn answer(&mut self, order: &Order, result: Result<(), Errno>, runs: bool) -> bool {
@@ -481,10 +481,10 @@ pub extern "C" fn kernel_program_take_memory(
     }
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let (answer, generation, secure, status) = match take_memory(table, pid, channel, place) {
-        Ok(Taken::Runs(image)) => (contract::RUNS, image.generation, u32::from(image.secure), 0),
-        Ok(Taken::Ended(status)) => (contract::ENDED, 0, 0, status),
-        Ok(Taken::Reaped) => (contract::REAPED, 0, 0, 0),
+    let (answer, generation, status) = match take_memory(table, pid, channel, place) {
+        Ok(Taken::Runs(generation)) => (contract::RUNS, generation, 0),
+        Ok(Taken::Ended(status)) => (contract::ENDED, 0, status),
+        Ok(Taken::Reaped) => (contract::REAPED, 0, 0),
         Err(error) => return -(error as i32),
     };
     // The kernel answers in the channels of a group by the group's own books.
@@ -502,8 +502,7 @@ pub extern "C" fn kernel_program_take_memory(
     }
     let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, contract::RECORD_BYTES as usize) };
     out[..8].copy_from_slice(&generation.to_le_bytes());
-    out[8..12].copy_from_slice(&secure.to_le_bytes());
-    out[12..].copy_from_slice(&status.to_le_bytes());
+    out[8..12].copy_from_slice(&status.to_le_bytes());
     answer
 }
 

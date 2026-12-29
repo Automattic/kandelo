@@ -15,7 +15,7 @@ use wasm_posix_shared::process_memory::THREAD_SLOT_CHANNEL_PRIMARY_PAGE;
 use wasm_posix_shared::thread_slot_contract::LAUNCH_RECORD_BYTES;
 use wasmtime::SharedMemory;
 
-use crate::{GUEST_THREAD_STACK, Guest, PAGE_BYTES, Startup, atomic_status, read, u32_at, u64_at};
+use crate::{GUEST_THREAD_STACK, Guest, PAGE_BYTES, atomic_status, read, u32_at, u64_at};
 use std::sync::atomic::Ordering;
 
 /// What the pump waits for. A number is the id of a guest thread.
@@ -29,7 +29,7 @@ pub enum Event {
 
 /// Where a thread starts.
 pub enum Start {
-    Main(Startup),
+    Main,
     /// Where its parent forked.
     Forked(crate::forks::Child),
     Thread {

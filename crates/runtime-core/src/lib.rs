@@ -145,6 +145,7 @@ pub mod session;
 pub mod signal;
 pub mod socket;
 pub mod spawn;
+pub mod startup;
 pub mod syscalls;
 pub mod sysfs;
 pub mod terminal;

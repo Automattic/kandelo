@@ -23,7 +23,7 @@ impl LaunchKernel for NoLaunches {
     fn reap(&mut self, pid: u32) { self.reaped.push(pid) }
     fn in_group(&mut self, pid: u32) -> bool { pid == IN_GROUP }
     fn is_channel_closed(&mut self, _: u32, channel: u64) -> bool { !self.called.contains(&channel) }
-    fn commit(&mut self, _: &Order, _: u32) -> Result<bool, Errno> { Ok(false) }
+    fn commit(&mut self, _: &Order, _: u32) -> Result<(), Errno> { Ok(()) }
     fn answer(&mut self, _: &Order, _: Result<(), Errno>, _: bool) -> bool { true }
     fn contain(&mut self, _: &Order) -> u32 { unreachable!() }
 }
@@ -43,7 +43,7 @@ struct Fake {
     find: Vec<Result<Backend, Errno>>,
     place: Place,
     ended: bool,
-    commit: Result<bool, Errno>,
+    commit: Result<(), Errno>,
     ends_with_commit: bool,
     caller_lives: bool,
     committed: u32,
@@ -72,7 +72,7 @@ impl LaunchKernel for Fake {
     fn reap(&mut self, _: u32) { unreachable!() }
     fn in_group(&mut self, _: u32) -> bool { false }
     fn is_channel_closed(&mut self, _: u32, _: u64) -> bool { unreachable!() }
-    fn commit(&mut self, _: &Order, target: u32) -> Result<bool, Errno> {
+    fn commit(&mut self, _: &Order, target: u32) -> Result<(), Errno> {
         assert_eq!(target, TARGET);
         assert!(!self.ended, "an ended child gets no program");
         self.committed += 1;
@@ -103,7 +103,7 @@ impl Computer {
             find: vec![Ok(Backend::Own)],
             place: Place::Child,
             ended: false,
-            commit: Ok(false),
+            commit: Ok(()),
             ends_with_commit: false,
             caller_lives: true,
             committed: 0,
@@ -294,7 +294,6 @@ fn a_program_for_the_callers_own_process_makes_no_child() {
         for group in [0, 3] {
             let (mut computer, effects) = Computer::new(|kernel| {
                 kernel.place = place;
-                kernel.commit = Ok(true);
                 kernel.find = vec![Ok(if group == 0 { Backend::Own } else { Backend::Group(group) })];
             });
             assert_eq!(effects, [PREPARE]);
@@ -306,7 +305,7 @@ fn a_program_for_the_callers_own_process_makes_no_child() {
                 assert_eq!(computer.tell(&[PREPARED]), []);
                 effects = computer.old_program(OLD, fact::ENDED, reason::REPLACED);
             }
-            let start = Record { kind: effect::START, program: computer.id, task: PARENT, a: group, b: 1, c: replaces };
+            let start = Record { kind: effect::START, program: computer.id, task: PARENT, a: group, b: 0, c: replaces };
             assert_eq!((effects, computer.over()), (vec![start], true));
         }
     }

@@ -6,15 +6,13 @@
  * a Wasm call_indirect type mismatch. This version uses 2 args.
  *
  * Additionally, the standard __init_libc is replaced with a simplified
- * version for Wasm. No initial process stack carries an auxiliary vector,
- * so libc supplies one, and it avoids TLS init (single-threaded).
+ * version for Wasm, which avoids TLS init (single-threaded).
  */
 
 #include <stdlib.h>
 #include <unistd.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <stdint.h>
 #include <elf.h>
 #include "syscall.h"
 #include "atomic.h"
@@ -33,9 +31,6 @@ extern unsigned long __wasm_tp_storage[64];
 extern _Thread_local unsigned long __wasm_thread_pointer;
 int __init_tp(void *);
 
-extern int32_t kernel_get_secure_exec(void)
-	__attribute__((import_module("kernel"), import_name("kernel_get_secure_exec")));
-
 static _Noreturn void secure_startup_failure(void)
 {
 	__syscall(SYS_exit_group, 127);
@@ -53,17 +48,6 @@ static void secure_standard_fds(void)
 		if (opened != fd) __syscall(SYS_close, opened);
 	}
 }
-
-/* The auxiliary vector a Linux kernel places after envp. Kandelo starts
- * processes without such a stack, so libc provides the entries whose values
- * are fixed for the platform. Programs read them through getauxval: LLVM, for
- * one, takes its page size from AT_PAGESZ. getauxval answers AT_SECURE from
- * libc.secure. */
-static size_t kandelo_auxv[] = {
-	AT_PAGESZ, 65536, /* one Wasm page; sysconf(_SC_PAGESIZE) agrees */
-	AT_CLKTCK, 100,   /* sysconf(_SC_CLK_TCK) */
-	AT_NULL, 0,
-};
 
 /* musl's static startup makes the stack size a program's link requested,
  * which `-z stack-size=` records in its PT_GNU_STACK header, the default for
@@ -85,13 +69,17 @@ static void init_default_thread_stack(void)
 
 void __init_libc(char **envp, char *pn)
 {
-	size_t i;
-	libc.secure = kernel_get_secure_exec() != 0;
+	size_t i, *auxv;
+	/* The kernel puts the auxiliary vector after the environment (crt1.c).
+	 * getauxval answers AT_SECURE from libc.secure. */
+	for (i=0; envp[i]; i++);
+	libc.auxv = auxv = (void *)(envp+i+1);
+	for (i=0; auxv[i]; i+=2) {
+		if (auxv[i] == AT_PAGESZ) libc.page_size = auxv[i+1];
+		if (auxv[i] == AT_SECURE) libc.secure = auxv[i+1] != 0;
+	}
 	if (libc.secure) secure_standard_fds();
 	__environ = envp;
-
-	libc.auxv = kandelo_auxv;
-	libc.page_size = kandelo_auxv[1];
 	init_default_thread_stack();
 
 	/* Set minimal TLS metrics so pthread_create's __copy_tls can

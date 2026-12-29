@@ -1244,6 +1244,21 @@
         "musl_name": "interrupt_after",
         "number": 416,
         "result": "i32"
+      },
+      {
+        "arguments": [
+          {
+            "index": 0,
+            "kind": "process-address"
+          },
+          {
+            "index": 1,
+            "kind": "process-size"
+          }
+        ],
+        "musl_name": "startup",
+        "number": 417,
+        "result": "i32"
       }
     ]
   },
@@ -3334,11 +3349,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_argv_read",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_background_step",
       "signature": "() -> (i32)"
     },
@@ -3520,16 +3530,6 @@
     {
       "kind": "func",
       "name": "kernel_dup3",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_environ_count",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_environ_get",
       "signature": "(i32,i32,i32) -> (i32)"
     },
     {
@@ -3806,11 +3806,6 @@
       "kind": "func",
       "name": "kernel_ftruncate",
       "signature": "(i32,i64) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_get_argc",
-      "signature": "() -> (i32)"
     },
     {
       "kind": "func",
@@ -8097,8 +8092,7 @@
     "ended": 1,
     "fields": {
       "generation": 0,
-      "secure": 8,
-      "status": 12
+      "status": 8
     },
     "reaped": 2,
     "record_bytes": 16,
@@ -11386,6 +11380,10 @@
     {
       "name": "InterruptAfter",
       "number": 416
+    },
+    {
+      "name": "Startup",
+      "number": 417
     }
   ],
   "thread_slot_contract": {

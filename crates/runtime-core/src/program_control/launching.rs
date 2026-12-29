@@ -125,9 +125,8 @@ pub trait LaunchKernel {
     /// Whether `channel` of process `pid` is still as it was closed: its thread
     /// has made no system call since.
     fn is_channel_closed(&mut self, pid: u32, channel: u64) -> bool;
-    /// Make the program the image of the process. Returns whether it runs with
-    /// more rights than its caller has (`AT_SECURE`).
-    fn commit(&mut self, order: &Order, target: u32) -> Result<bool, Errno>;
+    /// Make the program the image of the process.
+    fn commit(&mut self, order: &Order, target: u32) -> Result<(), Errno>;
     /// Answer the caller. A child whose launch failed goes. So does one
     /// whose caller is gone, which this returns as `false`: nobody could ever
     /// learn of it. One that `runs` stays, as any orphan does. A caller whose
@@ -150,7 +149,7 @@ enum Phase {
     Prepared { target: u32, group: u32 },
     /// It is the image of the process. The program before it, which is `old` once
     /// the host has named it, still has Workers.
-    Replacing { group: u32, secure: bool, old: Option<u64> },
+    Replacing { group: u32, old: Option<u64> },
     /// The `vfork` child runs, or did, on its caller's memory.
     Lent,
     /// It uses that memory no more, or nobody knows.
@@ -294,33 +293,30 @@ impl Launch {
                         continue;
                     }
                     // A child's parent learns from the usual wait how it ended.
-                    let secure = match if ended { Ok(false) } else { kernel.commit(&order, target) } {
-                        Ok(secure) => secure,
-                        Err(error) => {
-                            self.phase = Phase::Failed(error);
-                            continue;
-                        }
-                    };
+                    if !ended && let Err(error) = kernel.commit(&order, target) {
+                        self.phase = Phase::Failed(error);
+                        continue;
+                    }
                     if order.place == Place::Caller {
                         kernel.answer(&order, Ok(()), true);
                         tell(effect::REPLACE, 0, 0, 0);
-                        self.phase = Phase::Replacing { group, secure, old: None };
+                        self.phase = Phase::Replacing { group, old: None };
                         continue;
                     }
                     if order.place == Place::Empty {
                         kernel.answer(&order, Ok(()), true);
-                        tell(effect::START, group, u32::from(secure), 0);
+                        tell(effect::START, group, 0, 0);
                         return true;
                     }
                     let kept = kernel.answer(&order, Ok(()), false);
                     if kept && !ended {
-                        tell(effect::START, group, u32::from(secure), 0);
+                        tell(effect::START, group, 0, 0);
                     } else {
                         tell(effect::DROP, if kept { drop::ENDED } else { drop::REMOVED }, 0, 0);
                     }
                     return true;
                 }
-                Phase::Replacing { group, secure, old } => {
+                Phase::Replacing { group, old } => {
                     let succession = match old {
                         // The commit itself can have ended the process.
                         _ if kernel.ended(order.pid) => Succession::None,
@@ -329,7 +325,7 @@ impl Launch {
                     };
                     match succession {
                         Succession::NotYet => return false,
-                        Succession::Open => tell(effect::START, group, u32::from(secure), 1),
+                        Succession::Open => tell(effect::START, group, 0, 1),
                         Succession::None => tell(effect::DROP, drop::ENDED, 0, 0),
                     }
                     return true;

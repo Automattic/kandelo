@@ -62,7 +62,7 @@ test("process exit escapes guest exception handlers", async ({ page, baseURL }) 
     const view = new DataView(memory.buffer);
     view.setUint32(channelOffset + CH_SIG_SIGNUM, 9, true);
     view.setUint32(channelOffset + CH_SIG_SI_CODE, EXEC_RETIRE_SIGNAL_CODE, true);
-    const imports = buildKernelImportsForTest(memory, channelOffset, 4);
+    const imports = buildKernelImportsForTest(memory, channelOffset);
     let trapped = false;
     try {
       runWith(imports.kernel_exit)();

@@ -1,5 +1,4 @@
 import { askForLibrary, decodeLibraryFacts, type LibraryFacts } from "./library-facts";
-import { processMetadataBytes, type ProcessMetadataEntry } from "../shared/process-metadata-entry";
 import { privateProgramBytes, releaseBytes, type ProgramBytes } from "../shared/program-bytes";
 import { ProcessImportFailures } from "./process-import-failure";
 import { beginProcessWorkerExecution, isProcessWorkerStartupCanceled } from "./worker-quiescence";
@@ -527,23 +526,15 @@ function continuationMunmap(
   }
 }
 
-/**
- * Build kernel.* import stubs for channel-mode Wasm modules.
- * Both process and thread workers need these because the musl overlay CRT
- * imports kernel.* functions for argc/argv, environ, fork state, and clone.
- *
- * Startup metadata pointers are checked against their declared process
- * pointer width before any guest-memory view is created.
- */
+/** What every program imports from `kernel`: the ways out of a thread, into a
+ * new one and into a new process, which only the host can finish. */
 type KernelImports = Record<string, WebAssembly.ExportValue> & {
   kernel_exit: (status: number) => void;
   kernel_fork: (mode: number) => number;
 };
 
-const STARTUP_EAGAIN = 11;
-const STARTUP_EFAULT = 14;
-const STARTUP_EINVAL = 22;
-const STARTUP_ERANGE = 34;
+const EAGAIN = 11;
+const EINVAL = 22;
 
 function processForkMode(value: number): ProcessForkMode | null {
   if (value === PROCESS_FORK_MODE_FORK) return PROCESS_FORK_MODE_FORK;
@@ -564,79 +555,14 @@ const TOOLCHAIN_EXPORT = /^(__wasm_|__wpk_|wpk_|__kandelo_|__abi_version$)/;
 function buildKernelImports(
   memory: ProcessMemorySource,
   channelOffset: number,
-  ptrWidth: 4 | 8,
-  argv: ProcessMetadataEntry[] | undefined,
-  envVars: ProcessMetadataEntry[] | undefined,
-  secureExec: boolean,
   onKernelExit?: (status: number) => void,
   groupedWait32?: GroupedWorkerWait32,
 ): KernelImports {
   const channel = new WorkerChannelIPC(memory, channelOffset, groupedWait32);
-  // Startup code asks for a string's length first and then for the string.
-  // Keep copies, so that it gets the same one both times.
-  const encode = (entries: readonly ProcessMetadataEntry[] = []) => entries.map((entry) => processMetadataBytes(entry).slice());
-  const metadata = { argv: encode(argv), env: encode(envVars) };
   // The legacy clone payload remains a fixed wasm32 pair in CH_DATA.
   const n = (value: number | bigint): number =>
     typeof value === "bigint" ? Number(value) : value;
-  const copyEntry = (
-    entries: readonly Uint8Array[],
-    index: number,
-    bufPtr: WasmGuestPointer,
-    bufCapacity: number,
-    label: string,
-  ): number => {
-    if (
-      !Number.isSafeInteger(index)
-      || index < 0
-      || index >= entries.length
-      || !Number.isSafeInteger(bufCapacity)
-      || bufCapacity < 0
-    ) {
-      return -STARTUP_EINVAL;
-    }
-    const encoded = entries[index];
-    if (bufCapacity === 0) {
-      // Zero capacity is a side-effect-free complete-length query. The CRT
-      // follows it with one exact-capacity copy into its mmap-owned region.
-      return encoded.byteLength;
-    }
-    if (bufCapacity < encoded.byteLength) return -STARTUP_ERANGE;
-    if (bufPtr === 0 || bufPtr === 0n) return -STARTUP_EFAULT;
-
-    let range: { offset: number; length: number };
-    try {
-      range = checkedWasmMemoryRange(
-        memory,
-        bufPtr,
-        encoded.byteLength,
-        ptrWidth,
-        label,
-      );
-      // Own the launch snapshot; grouped writes preflight every mapped page.
-      writeProcessBytes(memory, range.offset, encoded);
-    } catch {
-      return -STARTUP_EFAULT;
-    }
-    return encoded.byteLength;
-  };
-
   return {
-    // CRT argv support
-    kernel_get_argc: (): number => metadata.argv.length,
-    kernel_argv_read: (index: number, bufPtr: number | bigint, bufMax: number): number => {
-      return copyEntry(metadata.argv, index, bufPtr, bufMax, "kernel_argv_read");
-    },
-
-    // CRT environ support
-    kernel_environ_count: (): number => metadata.env.length,
-    kernel_environ_get: (index: number, bufPtr: number | bigint, bufMax: number): number => {
-      return copyEntry(metadata.env, index, bufPtr, bufMax, "kernel_environ_get");
-    },
-
-    // Sticky kernel-owned state captured for this exact process image.
-    kernel_get_secure_exec: (): number => secureExec ? 1 : 0,
-
     // Exit dispatches through channel (SYS_EXIT)
     kernel_exit: (status: number): void => {
       const view = processDataView(memory);
@@ -707,7 +633,7 @@ function buildKernelImports(
     // Fork dispatches through the mode's dedicated channel syscall.
     kernel_fork: (rawMode: number): number => {
       const mode = processForkMode(rawMode);
-      if (mode === null) return -STARTUP_EINVAL;
+      if (mode === null) return -EINVAL;
       const view = processDataView(memory);
       const base = channelOffset;
       view.setInt32(
@@ -733,26 +659,11 @@ function buildKernelImports(
   };
 }
 
-/** @internal Exported for focused startup import contract tests. */
+/** @internal Exported for tests of these imports. */
 export function buildKernelImportsForTest(
-  memory: ProcessMemorySource,
-  channelOffset: number,
-  ptrWidth: 4 | 8,
-  argv: ProcessMetadataEntry[] = [],
-  env: ProcessMetadataEntry[] = [],
-  secureExec: boolean = false,
-  groupedWait32?: GroupedWorkerWait32,
+  memory: ProcessMemorySource, channelOffset: number, groupedWait32?: GroupedWorkerWait32,
 ): Record<string, WebAssembly.ExportValue> {
-  return buildKernelImports(
-    memory,
-    channelOffset,
-    ptrWidth,
-    argv,
-    env,
-    secureExec,
-    undefined,
-    groupedWait32,
-  );
+  return buildKernelImports(memory, channelOffset, undefined, groupedWait32);
 }
 
 export interface DlopenSupport {
@@ -2586,10 +2497,6 @@ export async function centralizedWorkerMain(
     const kernelImports = buildKernelImports(
       memory,
       channelOffset,
-      ptrWidth,
-      initData.argv || [],
-      initData.env || [],
-      initData.secureExec,
       () => {
         exited = true;
       },
@@ -2675,7 +2582,7 @@ export async function centralizedWorkerMain(
       // A vfork child may not create another pthread owner before exec. Keep
       // the request off its channel entirely; Rust's Process marker remains a
       // second defense for malformed or direct host traffic.
-      kernelImports.kernel_clone = () => -STARTUP_EAGAIN;
+      kernelImports.kernel_clone = () => -EAGAIN;
     }
 
     if (hasForkInstrumentation) {
@@ -3485,10 +3392,6 @@ export async function centralizedThreadWorkerMain(
     const kernelImports = buildKernelImports(
       memory,
       channelOffset,
-      ptrWidth,
-      undefined,
-      undefined,
-      initData.secureExec,
       () => {
         exited = true;
       },

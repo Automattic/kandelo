@@ -861,9 +861,9 @@ A program's arguments and environment come only from the request that started
 it (`exec_request.rs`). The kernel counts them twice against `ARG_MAX`: when it
 reads them, with the pointers of whoever asked, and when it has found the
 program, with those of the program itself. A launch that fails leaves the old
-strings in place. The host reads the strings of the request for the program's
-Worker and checks nothing. Relative spawn/exec and mapping resolution cannot
-fall back to a fixed or truncating canonical-path query.
+strings in place. The host passes none of them to the program: the kernel writes
+them there when it starts (`startup.rs`). Relative spawn/exec and mapping
+resolution cannot fall back to a fixed or truncating canonical-path query.
 
 System V control operations use the same capacity-bearing main region, but
 their wire sizes also depend on the caller. The required structure-size exports
@@ -2023,18 +2023,12 @@ itself.
    Worker on the marker instead of returning to guest code. A thread
    that makes no further syscall, such as one in a long compute loop, is
    terminated when the host's five-second retirement limit expires.
-8. The new program starts from `_start` with the given argv/envp. The process
-   worker holds one immutable UTF-8 snapshot for the complete launch. The CRT
-   first queries every entry length with zero destination capacity, verifies
-   the generated count, per-entry, and caller-width aggregate limits, and then
-   obtains an exact-lifetime anonymous mapping through the ordinary syscall
-   channel. Each second call carries that entry's exact capacity and must
-   either copy the complete unchanged bytes or return `ERANGE`; allocation
-   failure, an invalid guest pointer/range, or a query/copy mismatch traps
-   before `_start_c` publishes any argv or environment pointer. The mapping
-   remains live because libc's `argv` and `environ` retain those pointers.
-   This is guest-process memory, not kernel scratch, and it avoids reserving a
-   4 MiB worst-case static buffer in every program.
+8. The new program starts from `_start`. Its startup code asks the kernel
+   (`SYS_STARTUP`) how much room the arguments, the environment and the
+   auxiliary vector take, maps as much memory, and has the kernel write them
+   there (`crates/runtime-core/src/startup.rs`). If either fails, the program
+   traps before libc has any state. The memory stays mapped, because libc's
+   `argv` and `environ` point into it.
 
 The layout has to follow `__heap_base`: without it,
 `MemoryManager` falls back to a hardcoded 16MB `INITIAL_BRK`, which can land

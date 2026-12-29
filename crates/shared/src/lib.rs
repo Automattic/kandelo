@@ -233,10 +233,8 @@ pub mod program_start_contract {
     pub const RECORD_FIELDS: &[(&str, usize)] = &[
         // u64: exec gives a process another one with every program.
         ("generation", 0),
-        // u32: 1 if the program runs with more rights than its caller has.
-        ("secure", 8),
         // i32: how the process ended, if the answer is `ENDED`.
-        ("status", 12),
+        ("status", 8),
     ];
     /// The process has the memory, and its program may run.
     pub const RUNS: i32 = 0;
@@ -617,9 +615,8 @@ pub mod syscall_submit {
 /// instantiates it on the memory of a program that imports [`wasi::PROGRAM_MODULE`],
 /// calls [`wasi::EXPORT_START`], and gives the program its other exports.
 ///
-/// Besides the names below and the program's memory it imports what every
-/// program gets: `kernel_exit`, `kernel_get_argc`, `kernel_argv_read`,
-/// `kernel_environ_count` and `kernel_environ_get` from `kernel`.
+/// Besides the names below and the program's memory it imports `kernel_exit`
+/// from `kernel`, as every program does.
 pub mod wasi {
     /// What a WASI program imports its functions from.
     pub const PROGRAM_MODULE: &str = "wasi_snapshot_preview1";
@@ -4475,6 +4472,10 @@ pub mod abi {
         /// program when `seconds` have passed, or never if that is not
         /// positive. A process has one such timer.
         pub const SYS_INTERRUPT_AFTER: u32 = 416;
+        /// `(address, capacity)`: write what the program starts with, its
+        /// arguments, environment and auxiliary vector, to `address`. Returns
+        /// how many bytes that takes, and writes nothing if there is less room.
+        pub const SYS_STARTUP: u32 = 417;
 
         pub const SYSCALLS: &[AbiSyscallNumber] = &[
             AbiSyscallNumber {
@@ -4892,6 +4893,10 @@ pub mod abi {
             AbiSyscallNumber {
                 name: "InterruptAfter",
                 number: SYS_INTERRUPT_AFTER,
+            },
+            AbiSyscallNumber {
+                name: "Startup",
+                number: SYS_STARTUP,
             },
         ];
     }

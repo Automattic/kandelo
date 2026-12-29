@@ -82,6 +82,7 @@ test("a posix_spawn child whose Worker cannot start dies of SIGKILL", async ({
       const exitCode = await (await kernel.spawn(
         new Uint8Array(programBytes).buffer,
         ["spawn-worker-start-refusal"],
+        { env: ["KANDELO_TEST_SPAWN_WORKER_START_FAILURE=once"] },
       )).exit;
       return { exitCode, stdout, diagnostics };
     } finally {

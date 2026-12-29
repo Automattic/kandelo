@@ -48,7 +48,7 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
   const note = <T>(line: string, value: T): T => { log.push(line); return value; };
   let startAsked = Promise.withResolvers<void>();
   const program: PreparedProgram = {
-    diagnosticPath: "/bin/child", argv: ["child"], envp: [], layout,
+    diagnosticPath: "/bin/child", layout,
     targetBytes: programBytes.buffer as SharedArrayBuffer, targetModule: programModule,
   };
   const { effects: EFFECT, facts: FACT, drops: DROP, reasons: REASON, kernel_programs } = PROGRAM_CONTROL;
@@ -127,7 +127,7 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     registerProcess(pid) {
       // The launch goes on in the same turn.
       setTimeout(startAsked.resolve);
-      return note(`register ${pid}`, answers.reaped ? { ended: undefined } : answers.lives && answers.ended === undefined ? { secureExec: false } : { ended: answers.ended ?? 137 });
+      return note(`register ${pid}`, answers.reaped ? { ended: undefined } : answers.lives && answers.ended === undefined ? { runs: true } : { ended: answers.ended ?? 137 });
     },
     replacedMainWasTold: (pid) => note(`replaced ${pid}`, true),
     programState: (pid) => note(`state of ${pid}`, answers.ended ?? (answers.lives && !answers.reaped ? "runs" : "gone")),

@@ -1,5 +1,4 @@
 import type { GroupReplicaLaunch } from "../kernel/group-memory-transport";
-import type { ProcessMetadataEntry } from "../shared/process-metadata-entry";
 import type { StatLeaseBinding } from "./stat-lease";
 import type { SyscallSubmitModules } from "./syscall-submit";
 import type { LibraryImage } from "./library-image";
@@ -119,12 +118,6 @@ export interface CentralizedWorkerInitMessage {
   memory: WebAssembly.Memory;
   /** Channel offset within the shared Memory for this thread's syscall channel */
   channelOffset: number;
-  /** Kernel-owned sticky secure-execution state for this exact image. */
-  secureExec: boolean;
-  /** Optional env vars to set up in the program */
-  env?: ProcessMetadataEntry[];
-  /** Optional argv */
-  argv?: ProcessMetadataEntry[];
   /** If true, this is a fork child — drive wpk_fork_rewind_begin instead of normal _start */
   isForkChild?: boolean;
   /** Exact ordinary/vfork mode captured by the inherited fork import. */
@@ -201,8 +194,6 @@ export interface CentralizedThreadInitMessage {
    * archive head relative to this live shared-memory anchor before fork. */
   processChannelOffset: number;
   channelOffset: number;
-  /** Same sticky image marker as the process worker. */
-  secureExec: boolean;
   fnPtr: number;
   argPtr: number;
   stackPtr: number;

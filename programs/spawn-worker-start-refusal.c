@@ -2,12 +2,12 @@
 // the system killed, and the computer keeps running.
 //
 // The parent spawns this program twice from /bin/spawn-worker-start-refusal.
-// The first child's environment carries
-// KANDELO_TEST_SPAWN_WORKER_START_FAILURE=once, which makes the host's Worker
-// construction for that child fail the way an engine refusing resources
-// fails it. posix_spawn has already returned that child's pid, so the parent
+// The test starts it with
+// KANDELO_TEST_SPAWN_WORKER_START_FAILURE=once in its environment, which makes
+// the host's Worker construction for the first child fail the way an engine
+// refusing resources fails it. posix_spawn has already returned that child's pid, so the parent
 // must receive SIGCHLD and reap it with a SIGKILL wait status. The second
-// spawn, with no injection, must start and exit normally.
+// spawn must start and exit normally.
 //
 // WHY C: the test must drive posix_spawn, SIGCHLD and waitpid through libc
 // the way guest C programs do, so the parent sees the wait status a real
@@ -35,7 +35,8 @@ static void on_sigchld(int signo) {
     sigchld_count++;
 }
 
-static int spawn_and_wait(char **envp, int *status) {
+static int spawn_and_wait(int *status) {
+    char *envp[] = { NULL };
     char *argv[] = { (char *)"spawn-worker-start-refusal", (char *)"child", NULL };
     pid_t pid = -1;
     int rc = posix_spawn(&pid, SELF, NULL, NULL, argv, envp);
@@ -70,8 +71,7 @@ int main(int argc, char **argv) {
     }
 
     int status = 0;
-    char *refused_env[] = { (char *)"KANDELO_TEST_SPAWN_WORKER_START_FAILURE=once", NULL };
-    if (spawn_and_wait(refused_env, &status) != 0) return 1;
+    if (spawn_and_wait(&status) != 0) return 1;
     if (!WIFSIGNALED(status)) {
         printf("FAIL: refused child status=0x%x was not a signal death\n", status);
         return 1;
@@ -88,8 +88,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    char *plain_env[] = { NULL };
-    if (spawn_and_wait(plain_env, &status) != 0) return 1;
+    if (spawn_and_wait(&status) != 0) return 1;
     if (!WIFEXITED(status)) {
         printf("FAIL: second child status=0x%x did not exit\n", status);
         return 1;

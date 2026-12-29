@@ -317,6 +317,7 @@
 #define __NR_execveat       386
 #define __NR_exit_group     387
 #define __NR_interrupt_after 416
+#define __NR_startup        417
 #define __NR_recvmsg        138
 #define __NR_sendmsg        137
 

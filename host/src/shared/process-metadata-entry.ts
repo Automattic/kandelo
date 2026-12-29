@@ -3,13 +3,7 @@
 export type ProcessMetadataEntry = string | Uint8Array;
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 export function processMetadataBytes(value: ProcessMetadataEntry): Uint8Array {
   return typeof value === "string" ? encoder.encode(value) : value;
-}
-
-/** Describe metadata for a host-side diagnostic or test selector. */
-export function processMetadataText(value: ProcessMetadataEntry): string {
-  return typeof value === "string" ? value : decoder.decode(value);
 }

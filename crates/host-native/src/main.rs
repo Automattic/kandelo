@@ -699,7 +699,6 @@ impl Guest {
 
 struct GuestHost {
     memory: SharedMemory,
-    startup: Startup,
     /// Whether the thread left through `kernel_exit`.
     exited: bool,
     channel: u64,
@@ -709,57 +708,23 @@ struct GuestHost {
     forks: Option<forks::Forks>,
 }
 
-fn startup_entry(
-    memory: &SharedMemory,
-    entries: &[Vec<u8>],
-    index: u32,
-    ptr: u32,
-    capacity: i32,
-) -> i32 {
-    let Some(entry) = entries.get(index as usize) else {
-        return -(Errno::EINVAL as i32);
-    };
-    if capacity < 0 {
-        return -(Errno::EINVAL as i32);
-    }
-    let length = entry.len() as i32;
-    if capacity == 0 {
-        return length;
-    }
-    if capacity < length {
-        return -(Errno::ERANGE as i32);
-    }
-    if ptr == 0 || write(memory, u64::from(ptr), entry).is_err() {
-        return -(Errno::EFAULT as i32);
-    }
-    length
-}
-
 fn run_guest(guest: &Guest, channel: u64, start: Start) -> Result<()> {
     let Guest { engine, module, submit_module, wasi_module, memory, forks } = guest;
     let mut child = None;
-    let (startup, thread) = match start {
-        Start::Main(startup) => (startup, None),
+    let thread = match start {
+        Start::Main => None,
         Start::Forked(start) => {
             child = Some(start);
-            (Startup::default(), None)
+            None
         }
-        Start::Thread {
-            function,
-            argument,
-            stack,
-            tls,
-            thread_pointer,
-        } => (
-            Startup::default(),
-            Some((function, argument, stack, tls, thread_pointer)),
-        ),
+        Start::Thread { function, argument, stack, tls, thread_pointer } => {
+            Some((function, argument, stack, tls, thread_pointer))
+        }
     };
     let mut store = Store::new(
         engine,
         GuestHost {
             memory: memory.clone(),
-            startup,
             exited: false,
             channel,
             submit: None,
@@ -779,32 +744,6 @@ fn run_guest(guest: &Guest, channel: u64, start: Start) -> Result<()> {
         store.data_mut().forks = Some(forks::Forks::new(program.clone(), channel.try_into()?, base)?);
         forks::link(&mut linker)?;
     }
-    linker.func_wrap(
-        "kernel",
-        "kernel_get_argc",
-        |caller: Caller<'_, GuestHost>| -> i32 { caller.data().startup.argv.len() as i32 },
-    )?;
-    linker.func_wrap(
-        "kernel",
-        "kernel_environ_count",
-        |caller: Caller<'_, GuestHost>| -> i32 { caller.data().startup.env.len() as i32 },
-    )?;
-    for (name, argv) in [("kernel_argv_read", true), ("kernel_environ_get", false)] {
-        linker.func_wrap(
-            "kernel",
-            name,
-            move |caller: Caller<'_, GuestHost>, index: u32, ptr: u32, capacity: i32| -> i32 {
-                let host = caller.data();
-                let entries = if argv {
-                    &host.startup.argv
-                } else {
-                    &host.startup.env
-                };
-                startup_entry(&host.memory, entries, index, ptr, capacity)
-            },
-        )?;
-    }
-    linker.func_wrap("kernel", "kernel_get_secure_exec", || -> i32 { 0 })?;
     use wasm_posix_shared::program_extensions::{
         clock_v1, stat_cache_v1, syscall_submit_v2,
     };

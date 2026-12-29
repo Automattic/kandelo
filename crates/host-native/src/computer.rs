@@ -22,7 +22,7 @@ use wasm_posix_shared::program_control::{Record, detach, detached, effect, fact,
 use wasm_posix_shared::{
     ABI_VERSION, Errno, channel::MIN_CHANNEL_SIZE, fork_contract, fork_launch_contract, pcm, process_layout_contract, process_memory,
     program_start_contract,
-    process_metadata_contract as metadata, thread_slot_contract, wait_completion_wire as wait,
+    thread_slot_contract, wait_completion_wire as wait,
     wasi,
 };
 use wasmtime::{
@@ -364,7 +364,7 @@ impl Computer {
 
     /// Run a program that the kernel has committed as process `pid`.
     fn start(&mut self, pid: u32, Prepared { mut program, channel, start }: Prepared) -> Result<()> {
-        if let Start::Main(_) = start {
+        if let Start::Main = start {
             program.generation = self.take_memory(pid, channel, 0)?;
         }
         self.main_channels.insert(pid, channel);
@@ -412,7 +412,7 @@ impl Computer {
                 effect::TRY_IMAGE => bail!("this host has no memory groups"),
                 effect::PREPARE => {
                     ensure!(c == 0, "this host has no memory groups");
-                    let errno = match self.prepare(pid, b, a)? {
+                    let errno = match self.prepare(pid, a)? {
                         Ok(prepared) => {
                             self.launches.insert(program, prepared);
                             0
@@ -455,12 +455,7 @@ impl Computer {
     }
 
     /// Compile what exec target `target` of `pid` holds, and make its memory.
-    fn prepare(&mut self, pid: u32, request: u32, target: u32) -> Result<Result<Prepared, Errno>> {
-        let startup = Startup {
-            argv: self.startup_entries(pid, request, metadata::KIND_ARGV)?,
-            env: self.startup_entries(pid, request, metadata::KIND_ENVIRONMENT)?,
-            ..Startup::default()
-        };
+    fn prepare(&mut self, pid: u32, target: u32) -> Result<Result<Prepared, Errno>> {
         let size: i64 = self.call("kernel_exec_target_size", (pid, target))?;
         let mut bytes = Vec::with_capacity(usize::try_from(size).context("program size")?);
         while (bytes.len() as i64) < size {
@@ -481,19 +476,7 @@ impl Computer {
         if layout < 0 {
             return Ok(Err(Errno::from_u32(layout.unsigned_abs()).unwrap_or(Errno::EIO)));
         }
-        self.make_program(module, forks, Start::Main(startup))
-    }
-
-    fn startup_entries(&mut self, pid: u32, request: u32, kind: u32) -> Result<Vec<Vec<u8>>> {
-        let mut entries = Vec::new();
-        loop {
-            let place = (pid, request, kind, entries.len() as u32, self.scratch, MIN_CHANNEL_SIZE as u32);
-            match self.call::<_, i32>("kernel_exec_request_read", place)? {
-                length @ 0.. => entries.push(read(&self.memory, self.scratch.into(), length as usize)?),
-                end if end == -(Errno::EINVAL as i32) => return Ok(entries),
-                error => bail!("reading a startup entry returned {error}"),
-            }
-        }
+        self.make_program(module, forks, Start::Main)
     }
 
     // ── The session ─────────────────────────────────────────────────────────

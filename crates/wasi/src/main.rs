@@ -31,13 +31,14 @@ mod wasm {
     use kandelo_wasi::*;
     use wasm_posix_shared::abi::extended_syscalls::{
         SYS_ACCEPT4, SYS_EXIT_GROUP, SYS_FALLOCATE, SYS_GETRANDOM, SYS_PPOLL, SYS_PREADV,
-        SYS_PWRITEV, SYS_SCHED_YIELD,
+        SYS_PWRITEV, SYS_SCHED_YIELD, SYS_STARTUP,
     };
     use wasm_posix_shared::fcntl_cmd::{F_GETFL, F_SETFL};
     use wasm_posix_shared::flags::{
         AT_FDCWD, AT_REMOVEDIR, AT_SYMLINK_NOFOLLOW, O_DIRECTORY, O_NONBLOCK, O_RDONLY,
     };
     use wasm_posix_shared::ioctl_contract::{FIONREAD, TIOCGWINSZ};
+    use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
     use wasm_posix_shared::poll::{POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT};
     use wasm_posix_shared::process_layout::{msghdr, stat};
     use wasm_posix_shared::seek::{SEEK_CUR, SEEK_SET};
@@ -105,10 +106,6 @@ mod wasm {
     #[link(wasm_import_module = "kernel")]
     unsafe extern "C" {
         safe fn kernel_exit(status: i32) -> !;
-        safe fn kernel_get_argc() -> u32;
-        safe fn kernel_argv_read(index: u32, buffer: u32, capacity: u32) -> i32;
-        safe fn kernel_environ_count() -> u32;
-        safe fn kernel_environ_get(index: u32, buffer: u32, capacity: u32) -> i32;
     }
 
     /// Read a value of the program's. It checks nothing: 0 is an address like
@@ -270,56 +267,75 @@ mod wasm {
 
     // ── Arguments and environment ────────────────────────────────────────────
 
-    /// Write how many entries there are, and how many bytes they need.
+    /// Look at the arguments that the program starts with, or at its variables:
+    /// how many there are, where the pointers to them are, and how many bytes
+    /// they take. They lie one behind the other (`runtime_core::startup`).
     #[inline(always)]
-    fn sizes(count: u32, read: impl Fn(u32, u32, u32) -> i32, count_out: u32, bytes_out: u32) -> Outcome {
-        let mut bytes = 0;
-        for index in 0..count {
-            let length = read(index, 0, 0);
-            if length < 0 {
-                return Err(errno(length.unsigned_abs()));
+    fn with_strings(variables: bool, look: impl FnOnce(u32, u32, u32)) -> Outcome {
+        let size = call(SYS_STARTUP, [0; 5])?;
+        let (access, kind) = (PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
+        let block = call(Syscall::Mmap, [0, size, access.into(), kind.into(), -1])?;
+        let given = call(SYS_STARTUP, [block, size, 0, 0, 0]);
+        if given.is_ok() {
+            let block = block as u32;
+            let arguments = block + 4;
+            let argc = load::<u32>(block);
+            let environment = arguments + 4 * (argc + 1);
+            let mut envc = 0;
+            while load::<u32>(environment + 4 * envc) != 0 {
+                envc += 1;
             }
-            bytes += length as u32 + 1;
+            let end = block + size as u32;
+            let first_variable = if envc == 0 { end } else { load(environment) };
+            if variables {
+                look(envc, environment, end - first_variable);
+            } else {
+                look(argc, arguments, first_variable - load::<u32>(arguments));
+            }
         }
-        store(count_out, count);
-        store(bytes_out, bytes);
-        Ok(())
+        call(Syscall::Munmap, [block, size, 0, 0, 0])?;
+        given.map(|_| ())
     }
 
-    /// Write the entries to `buffer`, and where each is to `pointers`.
+    /// Write how many strings there are, and how many bytes they take.
     #[inline(always)]
-    fn entries(count: u32, read: impl Fn(u32, u32, u32) -> i32, pointers: u32, mut buffer: u32) -> Outcome {
-        for index in 0..count {
-            store(pointers + index * 4, buffer);
-            let mut length = read(index, 0, 0);
-            if length > 0 {
-                length = read(index, buffer, length as u32);
+    fn sizes(variables: bool, count_out: u32, bytes_out: u32) -> Outcome {
+        with_strings(variables, |count, _, bytes| {
+            store(count_out, count);
+            store(bytes_out, bytes);
+        })
+    }
+
+    /// Write the strings to `buffer`, and where each is to `pointers`.
+    #[inline(always)]
+    fn entries(variables: bool, pointers: u32, buffer: u32) -> Outcome {
+        with_strings(variables, |count, strings, bytes| {
+            if count == 0 {
+                return;
             }
-            if length < 0 {
-                return Err(errno(length.unsigned_abs()));
+            let first = load::<u32>(strings);
+            copy(first, buffer, bytes);
+            for index in 0..count {
+                store(pointers + index * 4, load::<u32>(strings + index * 4) - first + buffer);
             }
-            buffer += length as u32;
-            store(buffer, 0u8);
-            buffer += 1;
-        }
-        Ok(())
+        })
     }
 
     wasi! {
         fn args_sizes_get(count_out: u32, bytes_out: u32) {
-            sizes(kernel_get_argc(), |i, at, room| kernel_argv_read(i, at, room), count_out, bytes_out)
+            sizes(false, count_out, bytes_out)
         }
 
         fn args_get(pointers: u32, buffer: u32) {
-            entries(kernel_get_argc(), |i, at, room| kernel_argv_read(i, at, room), pointers, buffer)
+            entries(false, pointers, buffer)
         }
 
         fn environ_sizes_get(count_out: u32, bytes_out: u32) {
-            sizes(kernel_environ_count(), |i, at, room| kernel_environ_get(i, at, room), count_out, bytes_out)
+            sizes(true, count_out, bytes_out)
         }
 
         fn environ_get(pointers: u32, buffer: u32) {
-            entries(kernel_environ_count(), |i, at, room| kernel_environ_get(i, at, room), pointers, buffer)
+            entries(true, pointers, buffer)
         }
     }
 

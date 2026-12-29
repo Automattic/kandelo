@@ -17,18 +17,11 @@ use crate::process::ProcessState;
 use crate::process_table::{ProcessTable, SYNTHETIC_INIT_PID};
 use wasm_posix_shared::Errno;
 
-/// What a host keeps of the program.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Image {
-    /// Exec gives a process another one with every program.
-    pub generation: u64,
-    /// It runs with more rights than its caller has (`AT_SECURE`).
-    pub secure: bool,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Taken {
-    Runs(Image),
+    /// The program of this generation. Exec gives a process another one with
+    /// every program.
+    Runs(u64),
     /// The process ended with this status, as a shell reports it.
     Ended(i32),
     /// It ended, and somebody waited for it already.
@@ -61,7 +54,7 @@ pub fn take_memory(table: &mut ProcessTable, pid: u32, channel: u64, place: u64)
     if place == 0 {
         process.main_channel_addr = channel;
     }
-    Ok(Taken::Runs(Image { generation: process.exec_generation, secure: process.secure_exec }))
+    Ok(Taken::Runs(process.exec_generation))
 }
 
 #[cfg(test)]
@@ -73,9 +66,8 @@ mod tests {
         let mut table = ProcessTable::new();
         let pid = table.create_process().unwrap();
         let process = table.get_mut(pid).unwrap();
-        (process.exec_generation, process.secure_exec) = (u64::MAX, true);
-        assert_eq!(take_memory(&mut table, pid, 0x2_0000, 0),
-            Ok(Taken::Runs(Image { generation: u64::MAX, secure: true })));
+        process.exec_generation = u64::MAX;
+        assert_eq!(take_memory(&mut table, pid, 0x2_0000, 0), Ok(Taken::Runs(u64::MAX)));
         assert_eq!(table.get(pid).unwrap().main_channel_addr, 0x2_0000);
         // A stopped process may have a program; it waits at its first call.
         table.get_mut(pid).unwrap().state = ProcessState::Stopped;

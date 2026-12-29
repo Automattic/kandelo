@@ -12,7 +12,7 @@ const include = [
   "test/process-wait-lifecycle.test.ts",
   "test/shared-memory-coherence.test.ts",
   "test/signal-accept-livelock.test.ts",
-  "test/startup-metadata-capacity.test.ts",
+  "test/process-kernel-imports.test.ts",
   "test/memory-group-admission.test.ts",
   "test/memory-group-protocol.test.ts",
   "test/group-memory-transport.test.ts",

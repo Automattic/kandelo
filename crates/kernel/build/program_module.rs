@@ -72,10 +72,6 @@ pub const WASI: Module = Module {
     functions: &[
         (wasi::HOST_MODULE, wasi::HOST_SUBMIT, &[I32, I32, I32], &[I32]),
         ("kernel", "kernel_exit", &[I32], &[]),
-        ("kernel", "kernel_get_argc", &[], &[I32]),
-        ("kernel", "kernel_argv_read", &[I32, I32, I32], &[I32]),
-        ("kernel", "kernel_environ_count", &[], &[I32]),
-        ("kernel", "kernel_environ_get", &[I32, I32, I32], &[I32]),
     ],
     submits: None,
 };
