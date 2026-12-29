@@ -4,11 +4,34 @@
 #include "js/Promise.h"
 #include "js/MemoryCallbacks.h"
 #include "gc/PublicIterators.h"
+#include "vm/ErrorObject.h"
+#include "vm/SelfHosting.h"
 #include "v8-platform.h"
 
 namespace v8 {
 void InitializeNativeCodeGeneration(State&);
 void RetireNativeCodeGeneration(State&);
+namespace {
+bool InvokeNativeTemplate(JSContext*,unsigned,JS::Value*);
+// Which running built-in functions V8 shows in an Error's stack: all but
+// - Node's own functions in C++, which run as API callbacks;
+// - Reflect.apply and Reflect.construct, which end in a jump to their target;
+// - the Array and Proxy constructors, which enter the runtime without a frame;
+// - the call that makes the stack: an Error constructor, or captureStackTrace.
+bool ShowsBuiltinFrame(JSFunction* function,bool newest){
+  if(function->isBuiltinNative()){
+    if(function->native()==Invoke||function->native()==InvokeNativeTemplate)return false;
+    const auto key=JS::IdentifyStandardConstructor(function);
+    if(key==JSProto_Array||key==JSProto_Proxy)return false;
+    if(!newest)return true;
+    const auto* name=function->maybePartialExplicitName();
+    return !js::IsErrorProtoKey(key)&&!(name&&js::StringEqualsLiteral(name,"captureStackTrace"));
+  }
+  const auto* name=js::GetClonedSelfHostedFunctionName(function);
+  return !name||(!js::StringEqualsLiteral(name,"Reflect_apply")&&
+                 !js::StringEqualsLiteral(name,"Reflect_construct"));
+}
+}
 struct NativeAsyncDelivery {
   js::UniquePtr<JS::Dispatchable> task;
   std::list<std::shared_ptr<NativeAsyncDelivery>>::iterator position;
@@ -368,6 +391,7 @@ void Isolate::Initialize(Isolate* isolate,const CreateParams& params){
       if(RegisterNativeEngineState(data.state)){
         data.registered=true;
         data.cx->embedderFrameMetadataCapture=CaptureNativeFrameMetadata;
+        data.cx->embedderBuiltinFrameFilter=ShowsBuiltinFrame;
         data.cx->embedderIndexedPromiseFrames = true;
         InitializeNativeCodeGeneration(*data.state);
         JS::SetOutOfMemoryCallback(data.cx,NativeEngineOutOfMemory,isolate);
@@ -528,6 +552,7 @@ void Isolate::Deinitialize(){
         data.cx->embedderPromiseLifecycleData=nullptr;
         data.state->promiseHook=nullptr;
         data.cx->embedderFrameMetadataCapture=nullptr;
+        data.cx->embedderBuiltinFrameFilter=nullptr;
         data.state->sourceRegistry.reset();
         RetireNativeEngineState(data.cx);data.registered=false;
       }

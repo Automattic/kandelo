@@ -3,11 +3,17 @@
 #include "js/CharacterEncoding.h"
 #include "util/Unicode.h"
 #include "vm/JSScript.h"
+#include "vm/SavedFrame.h"
 #include <algorithm>
 #include <string>
 #include <string_view>
 #include <tuple>
 namespace kandelo::node {
+// Whether a saved frame is a built-in function, which has no script. V8 shows
+// one in an Error's stack only.
+inline bool IsBuiltinFrame(js::SavedFrame& frame) {
+  return frame.getKandeloSourceKind() == js::SavedFrame::KandeloSourceKind::Builtin;
+}
 // Advance a position over source text, counting lines as JavaScript does.
 template <typename Number>
 inline void AdvanceSourceCoordinates(const char16_t* units, size_t length,

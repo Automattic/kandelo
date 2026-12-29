@@ -1073,6 +1073,65 @@ Promise.all([direct(), nested()]).then((s) => console.log(s.map((t) => t.split('
   // V8 names the pattern and flags it refuses, and marks the whole literal in
   // the source. Node's REPL prints both. The expected values are those host
   // Node 26.5 reports for the same patterns and sources.
+  it("shows built-in functions in stack traces as V8 does", async () => {
+    // Each statement calls boom through a built-in function, or fails in one.
+    const cases: [statement: string, frames: string[]][] = [
+      ["[1].map(boom)", ["Array.map (<anonymous>)"]],
+      ["[2, 1].sort(boom)", ["Array.sort (<anonymous>)"]],
+      ["Array.from([1], boom)", ["Array.from (<anonymous>)"]],
+      ["new Uint8Array(1).forEach(boom)", ["Uint8Array.forEach (<anonymous>)"]],
+      ["new Map([[1, 1]]).forEach(boom)", ["Map.forEach (<anonymous>)"]],
+      ["new Set([1]).forEach(boom)", ["Set.forEach (<anonymous>)"]],
+      ["new Promise()", ["new Promise (<anonymous>)"]],
+      ["'a'.replace('a', boom)", ["String.replace (<anonymous>)"]],
+      ["JSON.parse('1', boom)", ["JSON.parse (<anonymous>)"]],
+      ["JSON.stringify(1, boom)", ["JSON.stringify (<anonymous>)"]],
+      ["[1].map(() => [1].filter(boom))", ["Array.filter (<anonymous>)", "Array.map (<anonymous>)"]],
+      ["(function* () { boom(); })().next()", ["Generator.next (<anonymous>)"]],
+      ["Object.keys(new Proxy({}, { ownKeys() { boom(); } }))", ["Object.keys (<anonymous>)"]],
+      ["Array.prototype.map.call([1], boom)", ["Array.map (<anonymous>)"]],
+      ["Array.prototype.map.bind([1], boom)()", ["Array.map (<anonymous>)"]],
+      ["[1].map(...[boom])", ["Array.map (<anonymous>)"]],
+      ["JSON.parse('{')", ["JSON.parse (<anonymous>)"]],
+      ["Object.keys(null)", ["Object.keys (<anonymous>)"]],
+      ["'a'.repeat(-1)", ["String.repeat (<anonymous>)"]],
+      ["new Map([1])", ["new Map (<anonymous>)"]],
+      ["decodeURIComponent('%')", ["decodeURIComponent (<anonymous>)"]],
+      ["[1].map(5)", ["Array.map (<anonymous>)"]],
+      // Calls that end in a jump to their target, and the constructor of the error.
+      ["boom.call(null)", []],
+      ["boom.apply(null, [])", []],
+      ["boom.bind(null)()", []],
+      ["Reflect.apply(boom, null, [])", []],
+      ["new Array(-1)", []],
+      ["new Proxy({}, null)", []],
+      ["(() => { throw new RangeError('x'); })()", []],
+    ];
+    const result = await runNode(
+      `function boom() { throw new Error("x"); }
+      const cases = [${cases.map(([statement]) => `() => { ${statement}; }`).join(",\n")}];
+      for (const run of cases) {
+        try { run(); console.log("[]"); } catch (error) {
+          console.log(JSON.stringify(error.stack.split("\\n")
+            .filter((line) => line.endsWith("(<anonymous>)")).map((line) => line.replace(/^ *at /, ""))));
+        }
+      }
+      // What a built-in function's CallSite says of itself.
+      Error.prepareStackTrace = (error, sites) => sites;
+      let sites;
+      [1].map(() => { sites = new Error("x").stack; });
+      const site = sites[1];
+      console.log(JSON.stringify([String(site), site.getTypeName(), site.getFunctionName(), site.getMethodName(),
+        site.getFileName(), site.getLineNumber(), site.getColumnNumber(), site.isNative(), site.isToplevel()]));`,
+      DEFAULT_TIMEOUT,
+    );
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    const reported = result.stdout.trim().split("\n").map((line) => JSON.parse(line));
+    expect(cases.map(([statement], index) => [statement, reported[index]])).toEqual(cases);
+    expect(reported.at(-1)).toEqual(["Array.map (<anonymous>)", "Array", "map", "map", null, null, null, false, false]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("reports invalid regular expressions in V8's words", async () => {
     const patterns: [args: [pattern: string, flags?: string | null], error: string][] = [
       [["("], "SyntaxError: Invalid regular expression: /(/: Unterminated group"],

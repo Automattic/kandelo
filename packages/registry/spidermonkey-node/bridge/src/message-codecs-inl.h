@@ -110,6 +110,9 @@ Local<Message> NativeMessage(Isolate* isolate,Local<Value> exception,JS::HandleO
   // A caught exception without a throw stack must never acquire this caller's location.
   if(!location&&!atThrow&&!JS::CaptureCurrentStack(cx,&location))return {};
   if(location){location=js::CheckedUnwrapDynamic(location,cx,false);CHECK(location&&location->is<js::SavedFrame>());}
+  // V8 locates a message at the newest script frame, below any built-ins.
+  while(location&&kandelo::node::IsBuiltinFrame(location->as<js::SavedFrame>()))
+    location=location->as<js::SavedFrame>().getParent();
   JS::ExceptionStack pending(cx,value,location);JS::ErrorReportBuilder builder(cx);
   if(!builder.init(cx,pending,JS::ErrorReportBuilder::NoSideEffects))return {};
   auto* report=builder.report();CHECK(report);

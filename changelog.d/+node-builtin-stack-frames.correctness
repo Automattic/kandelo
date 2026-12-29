@@ -1,0 +1,1 @@
+**Stack traces in Kandelo's Node show built-in functions, as they do in Node.** A callback's caller was missing: the trace went from the callback straight to the function that called `map`. It now has `at Array.map (<anonymous>)` in between, and an error thrown by a built-in starts with it: `at JSON.parse (<anonymous>)`.

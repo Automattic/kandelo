@@ -39,9 +39,15 @@ bool ParseJson(JSContext* cx,unsigned argc,JS::Value* vp){
   auto args=JS::CallArgsFromVp(argc,vp);
   JS::RootedString text(cx,JS::ToString(cx,args.get(0)));
   if(!text)return false;
-  if(JS_ParseJSONWithReviver(cx,text,args.get(1),args.rval()))return true;
-  (void)DescribeJsonSyntaxError(cx,text);
-  return false;
+  // args.rval() is the caller's callee slot, where an error's stack finds this
+  // function while it runs.
+  JS::RootedValue result(cx);
+  if(!JS_ParseJSONWithReviver(cx,text,args.get(1),&result)){
+    (void)DescribeJsonSyntaxError(cx,text);
+    return false;
+  }
+  args.rval().set(result);
+  return true;
 }
 // Replaces the realm's JSON.parse before any script can see the engine's.
 bool InstallJsonParse(JSContext* cx){
