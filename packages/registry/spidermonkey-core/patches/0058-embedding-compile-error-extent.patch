@@ -1,0 +1,187 @@
+# Kandelo patch rationale (embedding compile error extent)
+#
+# Purpose: give an embedding the source range of the token that a compile
+# error is about, for every error that concerns one token.
+#
+# Reason: a report has only a start. An embedding that underlines the source,
+# as Node does with carets, could do so only for the errors whose diagnostic
+# already named a token. For a token the scanner could not finish, the report
+# points at the unit that stopped it, and where that token began was lost.
+#
+# Justification: the tokenizer knows where each token began, so it records
+# that offset when it starts one. The parser knows its current token. Neither
+# the message nor the reported position changes, and an embedding that does
+# not read the extent sees no difference.
+#
+# Exit condition: remove when upstream reports the range of a compile error.
+#
+--- a/js/src/frontend/Parser.cpp
++++ b/js/src/frontend/Parser.cpp
+@@ -159,13 +159,8 @@ bool GeneralParser<ParseHandler, Unit>::fillParserTokenDiagnostic(
+ 
+ template <class ParseHandler, typename Unit>
+ void GeneralParser<ParseHandler, Unit>::fillParserTokenExtent(
+-    const TokenPos& pos, JS::ParserDiagnostic* diagnostic) {
+-  JS::LimitedColumnNumberOneOrigin column;
+-  tokenStream.computeLineAndColumn(pos.begin, &diagnostic->tokenLine, &column);
+-  diagnostic->tokenColumn = column.oneOriginValue();
+-  tokenStream.computeLineAndColumn(pos.end, &diagnostic->tokenEndLine,
+-                                   &column);
+-  diagnostic->tokenEndColumn = column.oneOriginValue();
++    const TokenPos& pos, JS::ParserDiagnostic* diagnostic) const {
++  tokenStream.computeTokenExtent(pos, diagnostic);
+ }
+ 
+ template <class ParseHandler, typename Unit>
+@@ -10991,6 +10986,13 @@ bool ParserBase::checkAndMarkSuperScope() {
+ template <class ParseHandler, typename Unit>
+ bool GeneralParser<ParseHandler, Unit>::computeErrorMetadata(
+     ErrorMetadata* err, const ErrorReportMixin::ErrorOffset& offset) const {
++  // A report at the start of the current token is about that token unless its
++  // diagnostic names another.
++  if (!err->parserDiagnostic.tokenLine &&
++      (offset.is<ErrorReportMixin::Current>() ||
++       (offset.is<uint32_t>() && offset.as<uint32_t>() == pos().begin))) {
++    fillParserTokenExtent(pos(), &err->parserDiagnostic);
++  }
+   if (offset.is<ErrorReportMixin::Current>()) {
+     return tokenStream.computeErrorMetadata(err, AsVariant(pos().begin));
+   }
+--- a/js/src/frontend/Parser.h
++++ b/js/src/frontend/Parser.h
+@@ -970,7 +970,7 @@ class MOZ_STACK_CLASS GeneralParser : public PerHandlerParser<ParseHandler> {
+                                  JS::ParserDiagnostic* diagnostic);
+   // Record the extent of the token at `pos` in report coordinates.
+   void fillParserTokenExtent(const TokenPos& pos,
+-                             JS::ParserDiagnostic* diagnostic);
++                             JS::ParserDiagnostic* diagnostic) const;
+   // Report input that continues after a complete script or module.
+   void errorWithTrailingInput(TokenKind actual, const char* what);
+   void errorWithParserToken(TokenKind actual, bool lookahead,
+--- a/js/src/frontend/TokenStream.cpp
++++ b/js/src/frontend/TokenStream.cpp
+@@ -1640,7 +1640,12 @@ bool TokenStreamSpecific<Unit, AnyCharsAccess>::computeErrorMetadata(
+   if (errorOffset.is<uint32_t>()) {
+     offset = errorOffset.as<uint32_t>();
+   } else {
++    // The tokenizer reports at the unit it could not accept. The token that
++    // unit belongs to runs from its first unit up to there.
+     offset = this->sourceUnits.offset();
++    if (!err->parserDiagnostic.tokenLine) {
++      computeTokenExtent(TokenPos(scanStart_, offset), &err->parserDiagnostic);
++    }
+   }
+ 
+   // This function's return value isn't a success/failure indication: it
+@@ -2645,7 +2650,7 @@ template <typename Unit, class AnyCharsAccess>
+     if (MOZ_UNLIKELY(unit == EOF)) {
+       MOZ_ASSERT(this->sourceUnits.atEnd());
+       anyCharsAccess().flags.isEOF = true;
+-      TokenStart start(this->sourceUnits, 0);
++      TokenStart start = beginToken(0);
+       newSimpleToken(TokenKind::Eof, start, modifier, ttp);
+       return true;
+     }
+@@ -2656,7 +2661,7 @@ template <typename Unit, class AnyCharsAccess>
+       // where |unicode::IsSpace| requires consuming a variable number of code
+       // units, it's easier to assume it's an identifier and maybe do a little
+       // wasted work, than to unget and compute and reget if whitespace.
+-      TokenStart start(this->sourceUnits, 0);
++      TokenStart start = beginToken(0);
+       const Unit* identStart = this->sourceUnits.addressOfNextCodeUnit();
+ 
+       PeekedCodePoint<Unit> peeked = this->sourceUnits.peekCodePoint();
+@@ -2729,7 +2734,7 @@ template <typename Unit, class AnyCharsAccess>
+     // Look for an unambiguous single-char token.
+     //
+     if (c1kind <= OneChar_Max) {
+-      TokenStart start(this->sourceUnits, -1);
++      TokenStart start = beginToken(-1);
+       newSimpleToken(TokenKind(c1kind), start, modifier, ttp);
+       return true;
+     }
+@@ -2743,7 +2748,7 @@ template <typename Unit, class AnyCharsAccess>
+     // Look for an identifier.
+     //
+     if (c1kind == Ident) {
+-      TokenStart start(this->sourceUnits, -1);
++      TokenStart start = beginToken(-1);
+       return identifierName(
+           start, this->sourceUnits.addressOfNextCodeUnit() - 1,
+           IdentifierEscapes::None, modifier, NameVisibility::Public, ttp);
+@@ -2752,7 +2757,7 @@ template <typename Unit, class AnyCharsAccess>
+     // Look for a decimal number.
+     //
+     if (c1kind == Dec) {
+-      TokenStart start(this->sourceUnits, -1);
++      TokenStart start = beginToken(-1);
+       const Unit* numStart = this->sourceUnits.addressOfNextCodeUnit() - 1;
+       return decimalNumber(unit, start, numStart, modifier, ttp);
+     }
+@@ -2783,7 +2788,7 @@ template <typename Unit, class AnyCharsAccess>
+     // decimal) number.
+     //
+     if (c1kind == ZeroDigit) {
+-      TokenStart start(this->sourceUnits, -1);
++      TokenStart start = beginToken(-1);
+       int radix;
+       bool isBigInt = false;
+       const Unit* numStart;
+@@ -2935,7 +2940,7 @@ template <typename Unit, class AnyCharsAccess>
+     // creation code for all such tokens.  All other tokens must be handled
+     // by returning (or by continuing from the loop enclosing this).
+     //
+-    TokenStart start(this->sourceUnits, -1);
++    TokenStart start = beginToken(-1);
+     TokenKind simpleKind;
+ #ifdef DEBUG
+     simpleKind = TokenKind::Limit;  // sentinel value for code after switch
+@@ -2977,7 +2982,7 @@ template <typename Unit, class AnyCharsAccess>
+           this->sourceUnits.consumeRestOfSingleLineComment();
+           continue;
+         }
+-        TokenStart start(this->sourceUnits, -1);
++        TokenStart start = beginToken(-1);
+         const Unit* identStart = this->sourceUnits.addressOfNextCodeUnit() - 1;
+         IdentifierEscapes sawEscape;
+         if (!matchIdentifierStart(&sawEscape)) {
+@@ -3244,7 +3249,7 @@ bool TokenStreamSpecific<Unit, AnyCharsAccess>::getStringOrTemplateToken(
+   bool parsingTemplate = (untilChar == '`');
+   bool templateHead = false;
+ 
+-  TokenStart start(this->sourceUnits, -1);
++  TokenStart start = beginToken(-1);
+   this->charBuffer.clear();
+ 
+   // Run the bad-token code for every path out of this function except the
+--- a/js/src/frontend/TokenStream.h
++++ b/js/src/frontend/TokenStream.h
+@@ -2464,6 +2464,28 @@ class MOZ_STACK_CLASS TokenStreamSpecific
+  private:
+   using typename CharsBase::SourceUnits;
+ 
++  // Offset of the first unit of the token being read, for a report about a
++  // token that cannot be completed.
++  uint32_t scanStart_ = 0;
++
++  // Begin a token at the current offset plus |adjust|.
++  TokenStart beginToken(ptrdiff_t adjust) {
++    TokenStart start(this->sourceUnits, adjust);
++    scanStart_ = start.offset();
++    return start;
++  }
++
++ public:
++  // Record the source from |pos.begin| up to |pos.end| in report coordinates.
++  void computeTokenExtent(const TokenPos& pos,
++                          JS::ParserDiagnostic* diagnostic) const {
++    JS::LimitedColumnNumberOneOrigin column;
++    computeLineAndColumn(pos.begin, &diagnostic->tokenLine, &column);
++    diagnostic->tokenColumn = column.oneOriginValue();
++    computeLineAndColumn(pos.end, &diagnostic->tokenEndLine, &column);
++    diagnostic->tokenEndColumn = column.oneOriginValue();
++  }
++
+  private:
+   using CharsBase::atomizeSourceChars;
+   using GeneralCharsBase::badToken;

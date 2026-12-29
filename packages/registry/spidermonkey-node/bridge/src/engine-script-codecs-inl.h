@@ -271,6 +271,96 @@ const char* NodeScannerMessage(const JSErrorReport& report) {
     default: return nullptr;
   }
 }
+// The one word or name in the engine's own text of a report.
+std::string NodeReportArgument(const JSErrorReport& report) {
+  const JSErrorFormatString* format = js::GetErrorMessage(nullptr, report.errorNumber);
+  if (!format || !report.message()) return {};
+  const std::string text(format->format), message(report.message().c_str());
+  const auto at = text.find("{0}");
+  if (at == std::string::npos) return {};
+  const std::string before = text.substr(0, at), after = text.substr(at + 3);
+  if (message.size() < before.size() + after.size() ||
+      message.compare(0, before.size(), before) ||
+      message.compare(message.size() - after.size(), after.size(), after)) return {};
+  return message.substr(before.size(), message.size() - before.size() - after.size());
+}
+// V8's words for source its parser refuses, by the SpiderMonkey error for the
+// same source; {0} stands for NodeReportArgument. Where V8 decides by a fact
+// that the report does not have, the engine's words stay: which operator an
+// increment or decrement is, a label's name, the token after a missing ':' or
+// name, the kind of a method called constructor, and whether a function in a
+// statement's place, or a binding called yield, is in strict mode code.
+const char* NodeParserMessage(const JSErrorReport& report) {
+  const auto& diagnostic = report.parserDiagnostic;
+  switch (report.errorNumber) {
+    // V8 names what it found instead. Only the end of input has no extent.
+    case JSMSG_CURLY_IN_COMPOUND:
+    case JSMSG_CURLY_AFTER_BODY:
+    case JSMSG_MISSING_FORMAL:
+    case JSMSG_MISSING_EXPR_AFTER_THROW:
+    case JSMSG_NAME_AFTER_DOT:
+      if (diagnostic.tokenLine && diagnostic.tokenLine == diagnostic.tokenEndLine &&
+          diagnostic.tokenColumn == diagnostic.tokenEndColumn)
+        return node_diagnostics::UnexpectedTokenMessage(UnexpectedToken::EndOfInput, false);
+      return nullptr;
+    case JSMSG_RESERVED_ID: {
+      const auto word = NodeReportArgument(report);
+      if (word == "yield") return nullptr;
+      return node_diagnostics::UnexpectedTokenMessage(
+          word == "await" || word == "enum" ? UnexpectedToken::Reserved
+                                            : UnexpectedToken::StrictReserved, true);
+    }
+    case JSMSG_FOR_AWAIT_OUTSIDE_ASYNC:
+      return node_diagnostics::UnexpectedTokenMessage(UnexpectedToken::Reserved, false);
+    case JSMSG_FORBIDDEN_AS_STATEMENT: {
+      const auto what = NodeReportArgument(report);
+      if (what == "lexical declarations") return node_diagnostics::kUnexpectedLexicalDeclaration;
+      if (what == "generator declarations")
+        return node_diagnostics::kGeneratorInSingleStatementContext;
+      if (what == "async function declarations")
+        return node_diagnostics::kAsyncFunctionInSingleStatementContext;
+      return what == "classes" ? "Unexpected token 'class'" : nullptr;
+    }
+    case JSMSG_ACCESSOR_WRONG_ARGS:
+      return report.message() && !std::strncmp(report.message().c_str(), "getter", 6)
+                 ? node_diagnostics::kBadGetterArity : node_diagnostics::kBadSetterArity;
+    case JSMSG_BAD_RETURN_OR_YIELD:
+      return NodeReportArgumentIs(report, "return") ? node_diagnostics::kIllegalReturn : nullptr;
+    case JSMSG_TOUGH_BREAK: return node_diagnostics::kIllegalBreak;
+    case JSMSG_BAD_CONTINUE: return node_diagnostics::kNoIterationStatement;
+    case JSMSG_LINE_BREAK_AFTER_THROW: return node_diagnostics::kNewlineAfterThrow;
+    case JSMSG_CATCH_OR_FINALLY: return node_diagnostics::kNoCatchOrFinally;
+    case JSMSG_TOO_MANY_DEFAULTS: return node_diagnostics::kMultipleDefaultsInSwitch;
+    case JSMSG_UNNAMED_FUNCTION_STMT: return node_diagnostics::kMissingFunctionName;
+    case JSMSG_BAD_LEFTSIDE_OF_ASS: return node_diagnostics::kInvalidLhsInAssignment;
+    case JSMSG_BAD_FOR_LEFTSIDE: return node_diagnostics::kInvalidLhsInFor;
+    case JSMSG_BAD_DESTRUCT_TARGET: return node_diagnostics::kInvalidDestructuringTarget;
+    case JSMSG_OF_AFTER_FOR_LOOP_DECL: return node_diagnostics::kForOfLoopInitializer;
+    case JSMSG_LEXICAL_DECL_DEFINES_LET: return node_diagnostics::kLetInLexicalBinding;
+    case JSMSG_GENERATOR_LABEL: return node_diagnostics::kGeneratorInSingleStatementContext;
+    case JSMSG_DUPLICATE_FORMAL:
+    case JSMSG_BAD_DUP_ARGS: return node_diagnostics::kParamDupe;
+    case JSMSG_PARAMETER_AFTER_REST: return node_diagnostics::kParamAfterRest;
+    case JSMSG_REST_WITH_COMMA: return node_diagnostics::kElementAfterRest;
+    case JSMSG_DUPLICATE_PROTO_PROPERTY: return node_diagnostics::kDuplicateProto;
+    case JSMSG_DUPLICATE_CONSTRUCTOR: return node_diagnostics::kDuplicateConstructor;
+    case JSMSG_MISSING_PRIVATE_DECL: return node_diagnostics::kInvalidPrivateFieldResolution;
+    case JSMSG_BAD_SUPER:
+    case JSMSG_BAD_SUPERCALL:
+    case JSMSG_BAD_SUPERPROP: return node_diagnostics::kUnexpectedSuper;
+    case JSMSG_BAD_NEWTARGET: return node_diagnostics::kUnexpectedNewTarget;
+    case JSMSG_YIELD_IN_PARAMETER: return node_diagnostics::kYieldInParameter;
+    case JSMSG_STRICT_CODE_WITH: return node_diagnostics::kStrictWith;
+    case JSMSG_DEPRECATED_DELETE_OPERAND: return node_diagnostics::kStrictDelete;
+    case JSMSG_BAD_STRICT_ASSIGN:
+    case JSMSG_BAD_STRICT_ASSIGN_EVAL:
+    case JSMSG_BAD_STRICT_ASSIGN_ARGUMENTS: return node_diagnostics::kStrictEvalArguments;
+    case JSMSG_BAD_NEW_OPTIONAL: return node_diagnostics::kOptionalChainingNoNew;
+    case JSMSG_BAD_OPTIONAL_TEMPLATE: return node_diagnostics::kOptionalChainingNoTemplate;
+    case JSMSG_BAD_POW_LEFTSIDE: return node_diagnostics::kUnexpectedTokenUnaryExponentiation;
+    default: return nullptr;
+  }
+}
 // Restate a compiler error as V8 does, at the token V8 names: SpiderMonkey
 // reports a lookahead failure at the token before it, and a body closed early
 // at the token after the body. The diagnostic's own token extent gives V8's
@@ -287,7 +377,9 @@ bool FormatNodeCompileError(JSContext* cx, JSErrorReport* report) {
       if (at != std::string::npos) text.replace(at, 3, argument);
       return text;
     };
-    if (report->errorNumber == JSMSG_REDECLARED_VAR &&
+    // A private name used twice has its own number in the engine.
+    if ((report->errorNumber == JSMSG_REDECLARED_VAR ||
+         report->errorNumber == JSMSG_MISMATCHED_PLACEMENT) &&
         diagnostic.origin == JS::ParserDiagnostic::Origin::Redeclaration &&
         diagnostic.identifier) {
       message = fill(node_diagnostics::kRedeclaration, diagnostic.identifier);
@@ -306,6 +398,8 @@ bool FormatNodeCompileError(JSContext* cx, JSErrorReport* report) {
                      text.c_str());
     } else if (const char* scanner = NodeScannerMessage(*report)) {
       message = scanner;
+    } else if (const char* parser = NodeParserMessage(*report)) {
+      message = fill(parser, NodeReportArgument(*report).c_str());
     } else {
       return true;
     }
