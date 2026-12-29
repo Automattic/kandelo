@@ -126,8 +126,6 @@ export interface CentralizedWorkerInitMessage {
   env?: ProcessMetadataEntry[];
   /** Optional argv */
   argv?: ProcessMetadataEntry[];
-  /** Optional cwd */
-  cwd?: string;
   /** If true, this is a fork child — drive wpk_fork_rewind_begin instead of normal _start */
   isForkChild?: boolean;
   /** Exact ordinary/vfork mode captured by the inherited fork import. */

@@ -103,7 +103,7 @@ access.close = function () {
 await import("../../../../host/src/browser-kernel-worker-entry");
 const handle = self.onmessage!;
 self.onmessage = event => {
-  if (event.data?.type === "spawn") armed = true;
+  if (event.data?.type === "run_program") armed = true;
   if (fault === "destroy" && event.data?.type === "destroy") return;
   handle.call(self, event);
 };

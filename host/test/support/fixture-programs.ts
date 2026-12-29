@@ -1,5 +1,6 @@
 import type { CentralizedKernelWorker } from "../../src/kernel-worker";
 import type { MemoryGroupLaunch } from "../../src/memory-group-launch";
+import { encodeOwnerProgram } from "../../src/owner-program";
 import type { ProcessMemories } from "../../src/process-memories";
 import { ProgramRuntime } from "../../src/program-runtime";
 import type { WorkerAdapter } from "../../src/worker-adapter";
@@ -64,7 +65,10 @@ export function fixturePrograms(kernel: () => CentralizedKernelWorker, options: 
       const requestId = ++requests;
       const answer = Promise.withResolvers<number>();
       answers.set(requestId, answer);
-      await runtime.spawn({ requestId, programPath: path, argv, memoryGroup, maxPages: maximumPages }, env);
+      await runtime.spawn({
+        type: "run_program", requestId, program: path, terminal: false,
+        order: encodeOwnerProgram({ argv, env, memoryGroup, maxPages: maximumPages }),
+      });
       answers.delete(requestId);
       return answer.promise;
     },

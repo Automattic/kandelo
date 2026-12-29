@@ -59,7 +59,7 @@ export function machineRequests<Program extends LaunchedImage>(
   };
 
   // What a function returns, or its promise resolves to, is the answer.
-  const questions: Table<Exclude<Question, { type: "machine_request" | "terminate_process" }>, unknown> = {
+  const questions: Table<Exclude<Question, { type: "machine_request" | "run_program" | "terminate_process" }>, unknown> = {
     read_owned_job: ({ jobId, offset, limit }) => jobs.read(jobId, offset, limit),
     cancel_owned_job({ jobId, offset, limit }) {
       jobs.cancel(jobId);
@@ -102,6 +102,10 @@ export function machineRequests<Program extends LaunchedImage>(
     const { type } = message;
     if (Object.hasOwn(notices, type)) {
       (notices as Record<string, (message: unknown) => void>)[type]!(message);
+      return true;
+    }
+    if (type === "run_program") {
+      void runtime.spawn(message as Extract<Question, { type: "run_program" }>);
       return true;
     }
     if (type === "terminate_process") {

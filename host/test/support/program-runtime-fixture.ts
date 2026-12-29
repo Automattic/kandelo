@@ -238,7 +238,9 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
         },
         removeProcessFromKernelTable: (pid) => note(`remove ${pid}`, undefined),
       } satisfies Partial<CentralizedKernelWorker>);
-      await runtime.spawn({ requestId: 9, programPath: "/bin/first", argv: ["first"] }, []);
+      await runtime.spawn({
+        type: "run_program", requestId: 9, program: "/bin/first", terminal: false, order: new Uint8Array(),
+      });
       return messages.find((message) => message.type === "response")!;
     },
     /** The Worker said that it no longer uses its memory. */

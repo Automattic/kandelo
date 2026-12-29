@@ -21,7 +21,6 @@ const npmDist = join(__dirname, "../../../../packages/registry/npm/dist");
 const npmCli = join(npmDist, "bin/npm-cli.js");
 const hasNpm = existsSync(npmCli);
 
-let nodeModule: WebAssembly.Module | undefined;
 
 function loadWasm(path: string): ArrayBuffer {
   const buf = readFileSync(path);
@@ -34,7 +33,6 @@ function runNodeScript(
 ) {
   return runCentralizedProgram({
     programPath: nodeWasm!,
-    programModule: nodeModule,
     argv: ["node", "-e", source],
     enableTcpNetwork: options.enableTcpNetwork,
     timeout: options.timeout ?? 30_000,
@@ -97,10 +95,6 @@ async function pickWasmDialHost() {
 const wasmDialHost = await pickWasmDialHost();
 
 describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility parity", () => {
-  beforeAll(async () => {
-    nodeModule = await WebAssembly.compile(loadWasm(nodeWasm!));
-  }, 90_000);
-
   describe("crypto", () => {
     it.each<[string, string, string]>([
       ["sha1", "", "da39a3ee5e6b4b0d3255bfef95601890afd80709"],
@@ -305,7 +299,6 @@ describe.skip(
     let echoPort: number;
 
     beforeAll(async () => {
-      nodeModule ??= await WebAssembly.compile(loadWasm(nodeWasm!));
       echoServer = net.createServer((socket) => {
         socket.on("data", (data) => {
           socket.write(data);

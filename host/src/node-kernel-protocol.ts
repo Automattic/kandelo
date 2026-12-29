@@ -7,7 +7,6 @@ import type {
   StderrMessage,
   StdoutMessage,
 } from "./kernel-protocol-shared";
-import type { MemoryGroupLaunch } from './memory-group-launch';
 import type { StartMessage } from "./start-computer";
 
 /**
@@ -83,37 +82,6 @@ export interface NodePlatform {
   machineUsage?: "host" | MachineUsage;
 }
 
-export interface SpawnMessage {
-  /** A host-launched root's memory-group request, relayed to the kernel. */
-  memoryGroup?: MemoryGroupLaunch;
-  type: "spawn";
-  requestId: number;
-  /** Own this process and its descendants as one cancellable command family. */
-  ownedJob?: { id: string; timeoutMs: number };
-  /**
-   * Supply exactly one program source. `programPath` resolves inside the
-   * worker-owned VFS and is the Node peer of BrowserKernel.spawnFromVfs().
-   */
-  programBytes?: ArrayBuffer;
-  programPath?: string;
-  argv: string[];
-  env?: string[];
-  cwd?: string;
-  /** Initial real/effective user ID for the process. Defaults to root. */
-  uid?: number;
-  /** Initial real/effective group ID for the process. Defaults to root. */
-  gid?: number;
-  pty?: boolean;
-  /** Initial PTY winsize. When set with `pty: true`, the kernel applies
-   *  the winsize before the wasm program starts so the first ioctl
-   *  returns the correct cols/rows. */
-  ptyCols?: number;
-  ptyRows?: number;
-  stdin?: Uint8Array;
-  /** Limit heap growth to protect thread channel pages */
-  maxAddr?: number;
-}
-
 export interface ExportRootfsImageToFileMessage {
   type: "export_rootfs_image_to_file";
   requestId: number;
@@ -124,7 +92,6 @@ export interface ExportRootfsImageToFileMessage {
 export type MainToKernelMessage =
   | SharedToWorker
   | InitMessage
-  | SpawnMessage
   | ExportRootfsImageToFileMessage;
 
 // ── Kernel Worker → Main Thread ──

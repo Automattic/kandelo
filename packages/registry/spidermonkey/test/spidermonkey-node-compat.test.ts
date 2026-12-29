@@ -13,7 +13,7 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { tryResolveBinary } from "../../../../host/src/binary-resolver";
 import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
@@ -35,7 +35,6 @@ const LONG_TEST_TIMEOUT = LONG_TIMEOUT + 60_000;
 const NPM_INSTALL_TIMEOUT = process.env.CI ? 360_000 : 180_000;
 const NPM_INSTALL_TEST_TIMEOUT = NPM_INSTALL_TIMEOUT + 60_000;
 const CI_PROGRESS_INTERVAL = 15_000;
-let nodeModule: WebAssembly.Module | undefined;
 
 const NPM_RUNNER = `const invoked = process.argv[2] || 'npm';
 process.argv.splice(2, 1);
@@ -303,7 +302,6 @@ async function runNode(
     label,
     runCentralizedProgram({
       programPath: nodeWasm!,
-      programModule: nodeModule,
       argv: ["node", ...nodeOptions, "-e", source],
       timeout,
     }),
@@ -335,13 +333,6 @@ async function withCiProgress<T>(label: string, promise: Promise<T>): Promise<T>
 }
 
 describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
-  beforeAll(async () => {
-    nodeModule = await withCiProgress(
-      "precompile node.wasm",
-      WebAssembly.compile(loadWasm(nodeWasm!)),
-    );
-  }, DEFAULT_TEST_TIMEOUT);
-
   it("evaluates Node-style -e scripts with process and console globals", async () => {
     const result = await runNode(
       "console.log('hello', process.arch, process.platform, process.version)",
@@ -354,7 +345,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
   it("prints the Node compatibility version", async () => {
     const result = await runCentralizedProgram({
       programPath: nodeWasm!,
-      programModule: nodeModule,
       argv: ["node", "--version"],
     });
 
@@ -371,7 +361,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     const run = (...options: string[]) =>
       runCentralizedProgram({
         programPath: nodeWasm!,
-        programModule: nodeModule,
         argv: ["node", ...options, "-e", ""],
       });
 
@@ -391,9 +380,9 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     expect(fatal.stderr.trim()).toMatch(new RegExp(`: ${deferred}$`));
   }, DEFAULT_TEST_TIMEOUT);
 
-  it("carries the complete fork instrumentation required by package policy", () => {
+  it("carries the complete fork instrumentation required by package policy", async () => {
     const exportNames = new Set(
-      WebAssembly.Module.exports(nodeModule!).map((entry) => entry.name),
+      WebAssembly.Module.exports(await WebAssembly.compile(loadWasm(nodeWasm!))).map((entry) => entry.name),
     );
 
     expect(exportNames.has("wpk_fork_state")).toBe(true);
@@ -579,7 +568,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
               "--no-audit",
             ],
             {
-              programModule: nodeModule,
               cwd: "/home/maker",
               env,
               pty: true,
@@ -608,7 +596,7 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
           host.spawn(
             nodeBytes,
             ["node", "/home/maker/node_modules/.bin/cowsay", "Kandelo"],
-            { programModule: nodeModule, cwd: "/home/maker", env },
+            { cwd: "/home/maker", env },
           ),
         );
 
@@ -957,7 +945,7 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
       const exitCode = await host.spawn(
         loadWasm(nodeWasm!),
         ["node", "/mnt/entry.js", "alpha", "beta"],
-        { programModule: nodeModule },
+        {},
       );
 
       expect(exitCode).toBe(0);
@@ -1007,7 +995,7 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
       const exitCode = await host.spawn(
         loadWasm(nodeWasm!),
         ["node", "/mnt/.bin/tool"],
-        { programModule: nodeModule },
+        {},
       );
 
       expect(exitCode).toBe(0);
@@ -1054,7 +1042,7 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
       const exitCode = await host.spawn(
         loadWasm(nodeWasm!),
         ["node", "/mnt/tool.js", "alpha", "beta"],
-        { programModule: nodeModule },
+        {},
       );
 
       expect(exitCode).toBe(0);
@@ -1106,7 +1094,7 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
       const exitCode = await host.spawn(
         loadWasm(nodeWasm!),
         ["node", "/mnt/pkg/bin/tool.js", "alpha", "beta"],
-        { programModule: nodeModule },
+        {},
       );
 
       expect(exitCode).toBe(0);
@@ -1149,7 +1137,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
       "forwards only changed options",
       runCentralizedProgram({
         programPath: nodeWasm!,
-        programModule: nodeModule,
         argv: [
           "node",
           "--expose-internals",
@@ -1175,7 +1162,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
       "applies --stack-trace-limit",
       runCentralizedProgram({
         programPath: nodeWasm!,
-        programModule: nodeModule,
         argv: [
           "node",
           "--stack-trace-limit=3",
@@ -1202,7 +1188,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
       "applies --max-old-space-size",
       runCentralizedProgram({
         programPath: nodeWasm!,
-        programModule: nodeModule,
         argv: ["node", "--max-old-space-size=512", "-e", script],
         timeout: DEFAULT_TIMEOUT,
       }),
@@ -1215,7 +1200,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
       "applies NODE_OPTIONS=--max-old-space-size",
       runCentralizedProgram({
         programPath: nodeWasm!,
-        programModule: nodeModule,
         argv: ["node", "-e", script],
         env: ["NODE_OPTIONS=--max-old-space-size=256"],
         timeout: DEFAULT_TIMEOUT,
@@ -1235,7 +1219,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
       "applies --max-semi-space-size",
       runCentralizedProgram({
         programPath: nodeWasm!,
-        programModule: nodeModule,
         argv: [
           "node",
           "--max-old-space-size=16",
@@ -1254,7 +1237,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
       "applies --max-semi-space-size=0",
       runCentralizedProgram({
         programPath: nodeWasm!,
-        programModule: nodeModule,
         argv: ["node", "--max-semi-space-size=0", "-p", "1"],
         timeout: DEFAULT_TIMEOUT,
       }),
@@ -1271,7 +1253,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
       "structured-clones process.env",
       runCentralizedProgram({
         programPath: nodeWasm!,
-        programModule: nodeModule,
         argv: [
           "node",
           "-e",
@@ -1296,7 +1277,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
   it("collects dropped module-level literals before the module finishes", async () => {
     const result = await runCentralizedProgram({
       programPath: nodeWasm!,
-      programModule: nodeModule,
       argv: [
         "node",
         "--expose-gc",
@@ -1325,7 +1305,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
   it("accepts V8's gc() options, including asynchronous collection", async () => {
     const result = await runCentralizedProgram({
       programPath: nodeWasm!,
-      programModule: nodeModule,
       argv: [
         "node",
         "--expose-gc",
@@ -1367,7 +1346,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
   it("reads a worker's heap snapshot on the parent thread", async () => {
     const result = await runCentralizedProgram({
       programPath: nodeWasm!,
-      programModule: nodeModule,
       argv: [
         "node",
         "-e",
@@ -1466,7 +1444,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
   it("names heap snapshot objects after their constructors", async () => {
     const result = await runCentralizedProgram({
       programPath: nodeWasm!,
-      programModule: nodeModule,
       argv: [
         "node",
         "-e",
@@ -1544,7 +1521,7 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
       const exitCode = await host.spawn(
         loadWasm(nodeWasm!),
         ["node", "/mnt/pkg/fail.js"],
-        { programModule: nodeModule },
+        {},
       );
 
       expect(exitCode).toBe(1);
@@ -1904,7 +1881,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
   it("collects dropped vm contexts as V8 does", async () => {
     const result = await runCentralizedProgram({
       programPath: nodeWasm!,
-      programModule: nodeModule,
       argv: [
         "node",
         "--expose-gc",
@@ -1941,7 +1917,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
   it("collects garbage before failing at the heap cap as V8 does", async () => {
     const result = await runCentralizedProgram({
       programPath: nodeWasm!,
-      programModule: nodeModule,
       argv: [
         "node",
         "--max-old-space-size=32",

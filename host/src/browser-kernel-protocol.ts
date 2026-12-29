@@ -7,7 +7,6 @@ import type {
   StderrMessage,
   StdoutMessage,
 } from "./kernel-protocol-shared";
-import type { MemoryGroupLaunch } from './memory-group-launch';
 import type { StartMessage } from "./start-computer";
 import type { ImageIntegrity } from "./vfs/image-integrity";
 import type { OpfsFileReference } from "./vfs/opfs-file-reference";
@@ -57,31 +56,6 @@ export interface BrowserPlatform {
   corsProxy?: BrowserCorsProxyConfig;
 }
 
-export interface SpawnMessage {
-  /** A host-launched root's memory-group request, relayed to the kernel. */
-  memoryGroup?: MemoryGroupLaunch;
-  ownedJob?: { id: string; timeoutMs: number };
-  type: "spawn";
-  requestId: number;
-  programPath?: string;
-  programBytes?: ArrayBuffer;
-  argv: string[];
-  env: string[];
-  cwd?: string;
-  /** Initial real/effective user ID for the process. Defaults to root. */
-  uid?: number;
-  /** Initial real/effective group ID for the process. Defaults to root. */
-  gid?: number;
-  pty?: boolean;
-  /** Initial PTY winsize. When set with `pty: true`, the kernel applies
-   *  the winsize before the wasm program starts so the first ioctl
-   *  returns the correct cols/rows. */
-  ptyCols?: number;
-  ptyRows?: number;
-  stdin?: Uint8Array;
-  maxPages?: number;
-}
-
 /**
  * Set the limits that the machine's image asks for, before the first process.
  * They are in `init` when the page has read the image. A saved computer's page
@@ -127,7 +101,6 @@ export interface RootfsImageExportProgressMessage {
 export type MainToKernelMessage =
   | SharedToWorker
   | InitMessage
-  | SpawnMessage
   | SetProcessLimitsMessage
   | ExportRootfsImageToFileMessage
   | { type: "pcm_output_failed" }

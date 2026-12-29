@@ -75,7 +75,6 @@ import {
 import {
   encodeMachineRequest, isAbsent, MACHINE_REQUEST, MachineRequestError, readFileAnswer, type MachineAnswerListener,
 } from "./machine-request";
-import { ownerProgramAnswer } from "./owner-program";
 
 import { LongTimeouts } from "./long-timeout";
 import { negErrno } from "./host-file-records";
@@ -119,6 +118,7 @@ import {
   prepareProgram,
   type PreparedProgram, type SuppliedProgram,
   prepareSdkGroupImage,
+  ownerProgramAnswer,
   PreparedExecTargetError,
   type PreparedExecKernel,
   type ExecRequestArguments,
@@ -2026,7 +2026,9 @@ export class CentralizedKernelWorker {
 
   /** The number of a request of this Worker. The owner counts from 1 and does
    * not come this far. */
-  #ownMachineRequest(): number { return 0x8000_0000 + (this.#ownMachineRequests++ & 0x7fff_ffff); }
+  #ownMachineRequest(): number {
+    return MACHINE_REQUEST_WIRE.firstHostRequest + (this.#ownMachineRequests++ & 0x7fff_ffff);
+  }
 
   /**
    * Have the kernel run a program for the machine's owner: the machine's file

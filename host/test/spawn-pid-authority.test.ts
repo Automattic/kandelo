@@ -90,13 +90,8 @@ describe("kernel task-ID authority", () => {
       join(repoRoot, "host", "src", "browser-kernel-worker-entry.ts"),
       "utf8",
     );
-    const browserProtocol = readFileSync(
-      join(repoRoot, "host", "src", "browser-kernel-protocol.ts"),
-      "utf8",
-    );
-    const spawnMessage = browserProtocol.match(
-      /export interface SpawnMessage \{[\s\S]*?\n\}/,
-    )?.[0];
+    const protocol = readFileSync(join(repoRoot, "host", "src", "kernel-protocol-shared.ts"), "utf8");
+    const spawnMessage = protocol.match(/export interface RunProgramMessage \{[\s\S]*?\n\}/)?.[0];
 
     const launcher = readFileSync(join(repoRoot, "host", "src", "program-launcher.ts"), "utf8");
     expect(launcher).toContain("kernel.runProgram(");
