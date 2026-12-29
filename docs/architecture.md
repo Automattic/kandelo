@@ -3571,13 +3571,24 @@ For a computer that keeps nothing, the worker entry hands the kernel worker the
 decoded image bytes (`configureRootfsOverlay`), and `init` calls
 `kernel_rootfs_load_image`. The kernel parses the image itself. It checks the
 volume's tree (`crates/runtime-core/src/rootfs/image_check.rs`) and takes the
-directories, metadata, deferred files and archives from its records in the same
-pass (`kifs_image.rs` beside it). An image whose metadata declares a different `kernelAbi`, and one in a format
+metadata and archives from its records (`kifs_image.rs` beside it). An image whose metadata declares a different `kernelAbi`, and one in a format
 from before KIFS v3, are refused (`EPROTO` / `EOPNOTSUPP`), and the boot fails
 at that cause; there is no host-side fallback.
 
-This tree's metadata, every guest change, and every file the guest creates are
-in the kernel's own memory. Unmodified file content stays in the image:
+Loading makes only the root directory. The kernel reads any other directory
+from the image the first time something looks a name up in it, lists it or
+changes it, and keeps it in memory from then on. Until then `stat` of the
+directory needs only its parent. A directory that holds a FIFO is read at boot,
+because the kernel's FIFO table lists every FIFO. An image can therefore hold
+more files than the metadata budget below has room for, as long as one session
+does not use them all. Two operations read every directory: exporting the
+filesystem as an image, and adding one image to another. A program that visits
+the whole tree, like `find /`, reads them all too; where they do not fit, its
+calls fail with `ENOMEM`.
+
+The metadata of directories read so far, every guest change, and every file the
+guest creates are in the kernel's own memory. Unmodified file content stays in
+the image:
 the kernel reads it on demand through `host_image_read`, a positioned window
 onto the bytes the worker entry holds (`imageReadFromContainer` in
 `host/src/vfs/deferred-fetch.ts`). Writing to an image-backed file

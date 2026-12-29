@@ -139,6 +139,14 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         self.descriptor(file_key(inode), false, true)
     }
 
+    /// Files whose bytes are at an address of their own.
+    pub(crate) fn visit_addressed_files(
+        &mut self,
+        visit: impl FnMut(u64) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        self.volume.visit_addressed_files(visit)
+    }
+
     pub(crate) fn archive(&mut self, id: u32) -> Result<Descriptor, Errno> {
         self.archive_and_payload(id, false).map(|(description, _)| description)
     }

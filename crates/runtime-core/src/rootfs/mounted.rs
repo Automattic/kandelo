@@ -442,13 +442,15 @@ fn memory_getdents(
     use super::DT_DIR;
     let root = state.mount_root()?;
     let idx = state.walk(root, comps)?;
+    state.read_directory(idx)?;
+    let parent = match comps.split_last() {
+        Some((_, parent)) => state.walk(root, parent)?,
+        None => idx,
+    };
+    let parent_ino = state.get(parent).ok_or(Errno::ENOENT)?.ino;
     let dir = state.get(idx).ok_or(Errno::ENOENT)?;
     let InodeKind::Dir(map) = &dir.kind else {
         return Err(Errno::ENOTDIR);
-    };
-    let parent_ino = match comps.split_last() {
-        Some((_, parent)) => state.get(state.walk(root, parent)?).ok_or(Errno::ENOENT)?.ino,
-        None => dir.ino,
     };
     for &child_idx in map.values() {
         state.get(child_idx).ok_or(Errno::ENOENT)?;

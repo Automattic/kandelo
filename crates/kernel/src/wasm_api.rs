@@ -2223,8 +2223,9 @@ pub extern "C" fn kernel_rootfs_io_limit_bytes() -> u32 {
 /// `image_len` is the byte length of the whole image, a KIFS v3 volume; the
 /// kernel pulls the bytes it needs through
 /// `env.host_image_read` as it walks. It reads the tree and the deferred-file
-/// records but no file contents, so a large image is never made resident in
-/// kernel memory.
+/// records but no file contents, and keeps none of the names: each directory
+/// is read again when something first looks in it. So a large image is never
+/// made resident in kernel memory.
 ///
 /// This is the only way a host loads the base tree (the RTFS manifest export,
 /// `kernel_rootfs_load_manifest`, was removed on 2026-10-02 with no host
@@ -2234,7 +2235,9 @@ pub extern "C" fn kernel_rootfs_io_limit_bytes() -> u32 {
 /// `rootfs::load_image`.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_load_image(image_len_lo: u32, image_len_hi: u32) -> i32 {
-    read_root_image(image_len_lo, image_len_hi, |length, source| crate::rootfs::load_image(length, source))
+    read_root_image(image_len_lo, image_len_hi, |length, source| {
+        crate::rootfs::load_image(length, source, alloc::boxed::Box::new(RootImage(length)))
+    })
 }
 
 /// Check the image that `host_disk_load_image` asked for. The new computer's
@@ -2243,6 +2246,35 @@ pub extern "C" fn kernel_rootfs_load_image(image_len_lo: u32, image_len_hi: u32)
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_disk_check_image(image_len_lo: u32, image_len_hi: u32) -> i32 {
     read_root_image(image_len_lo, image_len_hi, |length, source| crate::rootfs::check_image(length, source))
+}
+
+/// The `/` image, which the host serves for as long as the machine runs.
+struct RootImage(u64);
+
+impl crate::positioned_storage::PositionedStorage for RootImage {
+    fn len(&mut self) -> Result<u64, Errno> {
+        Ok(self.0)
+    }
+    fn read_exact_at(&mut self, mut offset: u64, mut bytes: &mut [u8]) -> Result<(), Errno> {
+        while !bytes.is_empty() {
+            let count = WasmHostIO.image_read(bytes, offset)?;
+            if count == 0 {
+                return Err(Errno::EIO);
+            }
+            bytes = bytes.get_mut(count..).ok_or(Errno::EIO)?;
+            offset += count as u64;
+        }
+        Ok(())
+    }
+    fn write_all_at(&mut self, _: u64, _: &[u8]) -> Result<(), Errno> {
+        Err(Errno::EROFS)
+    }
+    fn flush(&mut self) -> Result<(), Errno> {
+        Err(Errno::EROFS)
+    }
+    fn truncate(&mut self, _: u64) -> Result<(), Errno> {
+        Err(Errno::EROFS)
+    }
 }
 
 fn read_root_image(

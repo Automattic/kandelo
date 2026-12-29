@@ -371,6 +371,11 @@ impl<S: PositionedStorage> CachedStorage<S> {
     pub(crate) fn new(storage: S) -> Self {
         Self { storage, source: Source::new(), length: None }
     }
+
+    /// Storage of `length` bytes that is also read as `source`.
+    pub(crate) fn of(storage: S, source: Source, length: u64) -> Self {
+        Self { storage, source, length: Some(length) }
+    }
 }
 
 impl<S> Drop for CachedStorage<S> {

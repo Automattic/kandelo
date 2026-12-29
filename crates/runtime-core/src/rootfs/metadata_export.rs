@@ -90,7 +90,7 @@ fn tree<'a>(state: &'a RootfsState, walk: &mut Walk<'a>, sink: &mut Sink<'_>, en
     let mut count = 0u32;
     walk.visit(state, |inode, path| {
         let (kind, target): (u8, &[u8]) = match &inode.kind {
-            InodeKind::Dir(_) => (EXPORT_KIND_DIR, b""),
+            InodeKind::Dir(_) | InodeKind::ImageDirectory { .. } => (EXPORT_KIND_DIR, b""),
             InodeKind::BaseRegular { .. } => (EXPORT_KIND_BASE_REGULAR, b""),
             InodeKind::Regular(_) | InodeKind::VolumeRegular => (EXPORT_KIND_COW_REGULAR, b""),
             InodeKind::Symlink(target) => (EXPORT_KIND_SYMLINK, target),
@@ -114,6 +114,7 @@ fn tree<'a>(state: &'a RootfsState, walk: &mut Walk<'a>, sink: &mut Sink<'_>, en
 
 pub(super) fn read_tree(offset: usize, output: &mut [u8], expected: Option<TreeSummary>) -> Result<(TreeSummary, usize), Errno> {
     ROOTFS.with(|state| {
+        state.read_every_directory()?;
         let mut walk = Walk::new();
         let mut probe = Sink::new(None, 0);
         let entries = tree(state, &mut walk, &mut probe, 0)?;
@@ -205,6 +206,7 @@ fn lazy_archives(state: &RootfsState, sink: &mut Sink<'_>) -> Result<(), Errno> 
 
 pub(super) fn serialize_lazy(output: Option<&mut [u8]>) -> Result<usize, Errno> {
     ROOTFS.with(|state| {
+        state.read_every_directory()?;
         let mut probe = Sink::new(None, 0);
         let files = lazy(state, &mut probe, 0)?;
         let length = probe.position;

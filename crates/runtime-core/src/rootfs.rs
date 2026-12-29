@@ -86,7 +86,7 @@ const DT_SOCK: u32 = 12;
 /// Dirent `d_type` for an inode.
 fn dirent_type(inode: &Inode) -> u8 {
     match inode.kind {
-        InodeKind::Dir(_) => DT_DIR as u8,
+        InodeKind::Dir(_) | InodeKind::ImageDirectory { .. } => DT_DIR as u8,
         InodeKind::Symlink(_) => DT_LNK as u8,
         InodeKind::BaseRegular { .. }
         | InodeKind::Regular(_)
@@ -122,6 +122,9 @@ pub(crate) const ROOTFS_DEV: u64 = 0x7300_0000;
 /// created files).
 enum InodeKind {
     Dir(DirectoryEntries<'static>),
+    /// A directory of the `/` image whose names nothing has asked for. It has
+    /// at least one. See [`RootfsState::read_directory`].
+    ImageDirectory { entries: u64 },
     /// A base regular file: immutable content the overlay did not create.
     /// `size` is authoritative metadata from whichever loader placed the node,
     /// and `source` says where the bytes come from — see [`BaseSource`].
@@ -291,6 +294,7 @@ impl Inode {
     fn apparent_size(&self) -> u64 {
         match &self.kind {
             InodeKind::Dir(entries) => entries.len() as u64,
+            InodeKind::ImageDirectory { entries } => *entries,
             InodeKind::BaseRegular { size, .. } => *size,
             InodeKind::Regular(data) => data.len() as u64,
             InodeKind::VolumeRegular => 0,
@@ -302,7 +306,7 @@ impl Inode {
 
     fn stat(&self) -> WasmStat {
         let type_bits = match self.kind {
-            InodeKind::Dir(_) => S_IFDIR,
+            InodeKind::Dir(_) | InodeKind::ImageDirectory { .. } => S_IFDIR,
             InodeKind::BaseRegular { .. }
             | InodeKind::Regular(_)
             | InodeKind::VolumeRegular
@@ -324,7 +328,8 @@ impl Inode {
             InodeKind::BaseRegular { source: BaseSource::Host, .. }
             | InodeKind::LazyMember { .. } => wasm_posix_shared::STAT_BLOCKS_UNKNOWN,
             // Directory and link contents live in namespace metadata.
-            InodeKind::Dir(_) | InodeKind::Symlink(_) | InodeKind::Special(_) => 0,
+            InodeKind::Dir(_) | InodeKind::ImageDirectory { .. }
+            | InodeKind::Symlink(_) | InodeKind::Special(_) => 0,
         };
         WasmStat {
             st_dev: ROOTFS_DEV,
@@ -350,7 +355,7 @@ impl Inode {
     }
 
     fn is_dir(&self) -> bool {
-        matches!(self.kind, InodeKind::Dir(_))
+        matches!(self.kind, InodeKind::Dir(_) | InodeKind::ImageDirectory { .. })
     }
 
     /// Stamp mtime and ctime (a content mutation: write, truncate), and advance
@@ -465,6 +470,8 @@ struct RootfsState {
     /// Held because the image is the byte store for every `BaseSource::Image`
     /// file, for the life of the session — not just for the boot walk.
     image: Option<ImageGeometry>,
+    /// The names in the image, for the directories not read yet.
+    image_tree: Option<Box<kifs_image::ImageTree>>,
     /// The mounted disk is a builder's: see [`image_build`].
     building: bool,
     /// Set-id files that a disk made of the image must not trust. The check of
@@ -591,6 +598,7 @@ impl RootfsState {
             archives: BTreeMap::new(),
             export_timestamp_ms: None,
             image: None,
+            image_tree: None,
             building: false,
             unproven_setid: crate::IoBuffer::new(),
             image_capacity_bytes: None,
@@ -792,17 +800,58 @@ impl RootfsState {
 
     /// Walk `components` from the root, returning the target inode index. Every
     /// intermediate component must be an existing directory.
-    fn walk(&self, mut cur: u32, components: &[&[u8]]) -> Result<u32, Errno> {
+    fn walk(&mut self, mut cur: u32, components: &[&[u8]]) -> Result<u32, Errno> {
         for comp in components {
-            let inode = self.get(cur).ok_or(Errno::ENOENT)?;
-            match &inode.kind {
-                InodeKind::Dir(entries) => {
-                    cur = *entries.get(*comp).ok_or(Errno::ENOENT)?;
-                }
-                _ => return Err(Errno::ENOTDIR),
-            }
+            cur = self.child(cur, comp)?.ok_or(Errno::ENOENT)?;
         }
         Ok(cur)
+    }
+
+    fn child(&mut self, directory: u32, name: &[u8]) -> Result<Option<u32>, Errno> {
+        Ok(match &self.get(directory).ok_or(Errno::ENOENT)?.kind {
+            InodeKind::Dir(entries) => entries.get(name),
+            _ => self.names(directory)?.get(name),
+        }.copied())
+    }
+
+    /// Read a directory of the `/` image into memory, the first time something
+    /// looks in it. An image can have more files than memory has room for, and
+    /// a computer looks at few of them.
+    ///
+    /// A failure changes nothing. An in-thread call may be refused here and
+    /// run again on the kernel Worker, so a call reads the directories it
+    /// needs before it changes anything.
+    fn read_directory(&mut self, index: u32) -> Result<(), Errno> {
+        match self.get(index).ok_or(Errno::ENOENT)?.kind {
+            InodeKind::ImageDirectory { .. } => kifs_image::read_directory(self, index),
+            _ => Ok(()),
+        }
+    }
+
+    /// Read every directory that is still only in the image.
+    fn read_every_directory(&mut self) -> Result<(), Errno> {
+        // What is read adds directories, mostly at the end.
+        let mut more = self.image_tree.is_some();
+        while core::mem::take(&mut more) {
+            let mut index = 0;
+            while index < self.inodes.len() {
+                if matches!(&self.inodes[index], Some(inode) if matches!(inode.kind, InodeKind::ImageDirectory { .. })) {
+                    self.read_directory(index as u32)?;
+                    more = true;
+                }
+                index += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// The names in the directory at `index`.
+    fn names(&mut self, index: u32) -> Result<&mut DirectoryEntries<'static>, Errno> {
+        self.read_directory(index)?;
+        match &mut self.get_mut(index).ok_or(Errno::ENOENT)?.kind {
+            InodeKind::Dir(entries) => Ok(entries),
+            _ => Err(Errno::ENOTDIR),
+        }
     }
 
     /// Resolve a path to (parent_dir_idx, final_component, target_if_present).
@@ -819,11 +868,7 @@ impl RootfsState {
         let (parent_comps, last) = rel.split_at(rel.len() - 1);
         let parent = self.walk(root, parent_comps)?;
         let last = last[0];
-        let parent_inode = self.get(parent).ok_or(Errno::ENOENT)?;
-        let target = match &parent_inode.kind {
-            InodeKind::Dir(entries) => entries.get(last).copied(),
-            _ => return Err(Errno::ENOTDIR),
-        };
+        let target = self.child(parent, last)?;
         Ok((parent, Some(last), target))
     }
 
@@ -839,6 +884,9 @@ impl RootfsState {
             if let Some(key) = self.get(idx).map(|inode| inode.ino) {
                 self.verified_reads.invalidate(key);
                 crate::psync::retire_file(ROOTFS_DEV, key, 0);
+                if let Some(tree) = &mut self.image_tree {
+                    tree.forget(key);
+                }
             }
             self.inodes[idx as usize] = None;
             self.free_inodes.push(idx);
@@ -1631,6 +1679,8 @@ pub fn io_budget_usage() -> (usize, usize) {
 
 type NamespaceEntries<'a> = crate::directory_entries::DirectoryBookmark<'a>;
 
+/// Walks what is in memory: it passes over directories of the image that have
+/// not been read.
 struct NamespaceCursor<'a> {
     state: &'a RootfsState,
     entries: Option<crate::directory_entries::DirectoryIter<'a>>,
@@ -1649,6 +1699,7 @@ impl<'a> NamespaceCursor<'a> {
         let entries = match state.root {
             Some(root) => match &state.get(root).ok_or(Errno::EIO)?.kind {
                 InodeKind::Dir(entries) => Some(entries.iter()),
+                InodeKind::ImageDirectory { .. } => None,
                 _ => return Err(Errno::EIO),
             },
             None => None,
@@ -1865,17 +1916,12 @@ fn link_into_parent(
 ) -> Result<(), Errno> {
     let root = state.mount_root()?;
     let parent = state.walk(root, parent_comps)?;
-    match state.get_mut(parent).map(|i| &mut i.kind) {
-        Some(InodeKind::Dir(entries)) => {
-            if entries.contains_key(last) {
-                return Err(Errno::EEXIST);
-            }
-            entries.try_insert(last, child)?;
-            Ok(())
-        }
-        Some(_) => Err(Errno::ENOTDIR),
-        None => Err(Errno::ENOENT),
+    let names = state.names(parent)?;
+    if names.contains_key(last) {
+        return Err(Errno::EEXIST);
     }
+    names.try_insert(last, child)?;
+    Ok(())
 }
 
 /// Insert a base directory. For `/` this sets the root's metadata (creating the
@@ -2797,13 +2843,6 @@ fn install_mounted_kifs(mounted: kifs_mount::MountedKifs) -> Result<(), Errno> {
     result
 }
 
-fn load_image_volume<F>(image_len: u64, byte_source: F) -> Result<usize, Errno>
-where
-    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-{
-    let source = HostImageSource { byte_source: core::cell::RefCell::new(byte_source), len: image_len, pages: None };
-    kifs_image::load(&source, crate::page_cache::Source::new())
-}
 
 /// Check the `/` image that a new saved computer starts from, as
 /// [`load_image`] does, without loading its tree: [`install_image`] makes the
@@ -2828,19 +2867,25 @@ where
     Ok(entries)
 }
 
-/// Replace the base layer by reading the `/` image, a KIFS v3 volume, through
-/// [`ByteReq::Image`]. The host does not resolve names; it is a positioned
-/// byte window over one image it already holds.
+/// Make the `/` image, a KIFS v3 volume, the base layer. This checks all of it,
+/// read through [`ByteReq::Image`], and keeps `image`, the same bytes, to read
+/// each directory from when something first looks in it. The host does not
+/// resolve names; it is a positioned byte window over one image it already
+/// holds.
 ///
-/// `image_len` is the length of the whole image. Returns the number of entries
-/// inserted. A malformed image is refused with `EINVAL` or `EIO`, one in a
+/// `image_len` is the length of the whole image. Returns the number of names
+/// in it. A malformed image is refused with `EINVAL` or `EIO`, one in a
 /// format before v3 with `EOPNOTSUPP`, and one built for another kernel with
 /// `EPROTO`. The store is empty then: a partial tree is never left behind.
-pub fn load_image<F>(image_len: u64, byte_source: F) -> Result<usize, Errno>
+pub fn load_image<F>(
+    image_len: u64,
+    byte_source: F,
+    image: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+) -> Result<usize, Errno>
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
-    let result = load_image_for_composition(image_len, byte_source).and_then(|count| {
+    let result = load_image_for_composition(image_len, byte_source, image).and_then(|count| {
         ensure_kernel_mount_points()?;
         Ok(count)
     });
@@ -2848,12 +2893,17 @@ where
     result
 }
 
-pub fn load_image_for_composition<F>(image_len: u64, byte_source: F) -> Result<usize, Errno>
+pub fn load_image_for_composition<F>(
+    image_len: u64,
+    byte_source: F,
+    image: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+) -> Result<usize, Errno>
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
     reset();
-    let result = load_image_volume(image_len, byte_source).and_then(|count| {
+    let source = HostImageSource { byte_source: core::cell::RefCell::new(byte_source), len: image_len, pages: None };
+    let result = kifs_image::load(&source, image).and_then(|count| {
         restore_fifo_registry()?;
         Ok(count)
     });
@@ -3230,7 +3280,7 @@ where
                 BaseSource::Host => Ok(Base::BaseRegular(*size)),
             },
             InodeKind::Regular(_) | InodeKind::VolumeRegular => Ok(Base::None),
-            InodeKind::Dir(_) => Err(Errno::EISDIR),
+            InodeKind::Dir(_) | InodeKind::ImageDirectory { .. } => Err(Errno::EISDIR),
             InodeKind::Symlink(_) => Err(Errno::EINVAL),
             InodeKind::Special(_) => Err(Errno::EINVAL),
             InodeKind::LazyMember {
@@ -3387,11 +3437,14 @@ impl RootfsState {
     /// errs toward the cap. A file renamed out of the directory stops counting
     /// (it is no longer a log); one renamed in is counted from then on, and is
     /// not itself refused.
-    fn var_log_usage(&self, target: u32) -> Result<Option<(u64, bool)>, Errno> {
+    fn var_log_usage(&mut self, target: u32) -> Result<Option<(u64, bool)>, Errno> {
         #[cfg(test)]
         self.var_log_walks.set(self.var_log_walks.get() + 1);
         let Some(root) = self.root else { return Ok(None) };
-        let Ok(dir) = self.walk(root, &[b"var", b"log"]) else { return Ok(None) };
+        let dir = match self.walk(root, &[b"var", b"log"]) {
+            Err(Errno::ENOENT | Errno::ENOTDIR) => return Ok(None),
+            dir => dir?,
+        };
         if !self.get(dir).is_some_and(Inode::is_dir) {
             return Ok(None);
         }
@@ -3400,6 +3453,7 @@ impl RootfsState {
         stack.push(dir);
         let (mut used, mut member, mut directories) = (0u64, false, 0usize);
         while let Some(index) = stack.pop() {
+            self.read_directory(index)?;
             let inode = self.get(index).ok_or(Errno::EIO)?;
             match &inode.kind {
                 InodeKind::Dir(entries) => {
@@ -3419,7 +3473,7 @@ impl RootfsState {
                     used = used.saturating_add(inode.apparent_size());
                     member |= index == target;
                 }
-                InodeKind::Symlink(_) | InodeKind::Special(_) => {}
+                InodeKind::ImageDirectory { .. } | InodeKind::Symlink(_) | InodeKind::Special(_) => {}
             }
         }
         Ok(Some((used, member)))
@@ -3429,7 +3483,7 @@ impl RootfsState {
     /// under the `/var/log` cap. Returns `end` when the cap does not apply
     /// (an overwrite, or a file outside `/var/log`), a smaller end when only
     /// part of the growth fits, and `ENOSPC` when none of it does.
-    fn var_log_admit(&self, target: u32, old_size: u64, end: u64, offset: u64) -> Result<u64, Errno> {
+    fn var_log_admit(&mut self, target: u32, old_size: u64, end: u64, offset: u64) -> Result<u64, Errno> {
         if end <= old_size {
             return Ok(end);
         }
@@ -3490,6 +3544,7 @@ fn mark_var_log_names(path: &[u8]) {
                 let children: Vec<u32> = entries.values().copied().collect();
                 stack.extend(children);
             } else {
+                // A directory of the image not read yet passes this on.
                 inode.in_var_log = true;
             }
         }
@@ -3982,7 +4037,7 @@ where
                 BaseSource::Image => Ok(Plan::Image(*blob_id, *size)),
                 BaseSource::Host => Ok(Plan::Deferred(inode.deferred_uri.to_vec(), *size)),
             },
-            InodeKind::Dir(_) => Err(Errno::EISDIR),
+            InodeKind::Dir(_) | InodeKind::ImageDirectory { .. } => Err(Errno::EISDIR),
             InodeKind::Symlink(_) => Err(Errno::EINVAL),
             InodeKind::Special(_) => Err(Errno::EINVAL),
             InodeKind::LazyMember {
@@ -4518,7 +4573,7 @@ pub(crate) fn retain_directory(path: &[u8]) -> Result<(i64, WasmStat), Errno> {
     let index = walk_to_inode(path)?;
     ROOTFS.with(|state| {
         let inode = state.get_mut(index).ok_or(Errno::ENOENT)?;
-        if !matches!(inode.kind, InodeKind::Dir(_)) {
+        if !inode.is_dir() {
             return Err(Errno::ENOTDIR);
         }
         inode.open_count = inode.open_count.checked_add(1).ok_or(Errno::EOVERFLOW)?;
@@ -4542,13 +4597,15 @@ pub(crate) fn watch_directory(
     }
     let at_path = walk_to_inode(path).ok();
     ROOTFS.with(|state| {
-        let matches = |inode: &Inode| matches!(inode.kind, InodeKind::Dir(_)) &&
-            crate::vfs_events::identity(inode.stat()) == id;
-        if let Some(index) = at_path.filter(|&i| state.get(i).is_some_and(matches)) {
-            return Ok(WatchedDirectory::Resident(index));
-        }
-        state.inodes.iter().position(|slot| slot.as_ref().is_some_and(matches))
-            .map(|index| WatchedDirectory::Resident(index as u32)).ok_or(Errno::ENOENT)
+        let matches = |inode: &Inode| inode.is_dir() && crate::vfs_events::identity(inode.stat()) == id;
+        let index = match at_path.filter(|&i| state.get(i).is_some_and(matches)) {
+            Some(index) => index,
+            None => state.inodes.iter().position(|slot| slot.as_ref().is_some_and(matches))
+                .ok_or(Errno::ENOENT)? as u32,
+        };
+        // An event names the file it is about.
+        state.read_directory(index)?;
+        Ok(WatchedDirectory::Resident(index))
     })
 }
 
@@ -4919,7 +4976,7 @@ pub const EXPORT_KIND_LAZY_MEMBER: u8 = 6;
 #[cfg(test)]
 fn export_emit(out: &mut Vec<u8>, inode: &Inode, abs_path: &[u8]) {
     let (kind, target): (u8, &[u8]) = match &inode.kind {
-        InodeKind::Dir(_) => (EXPORT_KIND_DIR, b""),
+        InodeKind::Dir(_) | InodeKind::ImageDirectory { .. } => (EXPORT_KIND_DIR, b""),
         InodeKind::BaseRegular { .. } => (EXPORT_KIND_BASE_REGULAR, b""),
         InodeKind::Regular(_) | InodeKind::VolumeRegular => (EXPORT_KIND_COW_REGULAR, b""),
         InodeKind::Symlink(t) => (EXPORT_KIND_SYMLINK, t.as_slice()),
@@ -4971,6 +5028,7 @@ fn export_walk(state: &RootfsState, idx: u32, abs_path: &[u8], out: &mut Vec<u8>
 #[cfg(test)]
 pub fn export_tree() -> Vec<u8> {
     ROOTFS.with(|state| {
+        state.read_every_directory().unwrap();
         let mut out = Vec::new();
         out.extend_from_slice(&EXPORT_MAGIC.to_le_bytes());
         out.extend_from_slice(&EXPORT_VERSION.to_le_bytes());
@@ -5235,6 +5293,7 @@ fn lazy_walk(state: &RootfsState, idx: u32, abs_path: &[u8], out: &mut Vec<LazyE
 #[cfg(test)]
 pub fn lazy_entries() -> Vec<LazyEntryView> {
     ROOTFS.with(|state| {
+        state.read_every_directory().unwrap();
         let mut out = Vec::new();
         if let Some(root) = state.root {
             lazy_walk(state, root, b"/", &mut out);
@@ -5253,7 +5312,11 @@ pub fn serialize_lazy_entries(output: Option<&mut [u8]>) -> Result<usize, Errno>
 /// materialization still checks each individual file/archive and its digest.
 pub fn lazy_resource_limits() -> Result<crate::IoBuffer<(crate::IoBuffer<u8>, u64)>, Errno> {
     ROOTFS.with(|state| {
+        let unread = kifs_image::unread_addresses(state)?;
         let mut resources = crate::IoBuffer::new();
+        for (uri, size) in unread.iter() {
+            resources.try_push((&**uri, *size))?;
+        }
         for inode in state.inodes.iter().flatten() {
             if !inode.deferred_uri.is_empty() {
                 resources.try_push((inode.deferred_uri.as_ref(), inode.stat().st_size))?;
@@ -5775,7 +5838,8 @@ pub(crate) mod tests {
         let handle = open(b"/held", O_RDONLY, 0, 0, 0).unwrap();
         let fields = ROOTFS.with(|state| {
             let root = state.root.unwrap();
-            let inode = state.get(state.walk(root, &[b"held"]).unwrap()).unwrap();
+            let held = state.walk(root, &[b"held"]).unwrap();
+            let inode = state.get(held).unwrap();
             assert_eq!(inode.deferred_payload.as_slice(), b"old payload");
             assert_eq!(inode.deferred_uri.as_slice(), b"https://old.invalid/file");
             2 * (inode.deferred_payload.capacity() + inode.deferred_uri.capacity())
@@ -10286,6 +10350,7 @@ pub(crate) mod tests {
     // -----------------------------------------------------------------------
 
     mod image_build;
+    mod image_directories;
     mod kifs_image;
     mod kifs_install;
 
@@ -10305,6 +10370,44 @@ pub(crate) mod tests {
             }
             _ => Err(Errno::ENOSYS),
         }
+    }
+
+    /// The production function, for an image that a test serves with a closure:
+    /// the store keeps a copy to read its directories from.
+    fn load_image<F>(image_len: u64, byte_source: F) -> Result<usize, Errno>
+    where
+        F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+    {
+        load_copied(image_len, byte_source, |length, source, image| super::load_image(length, source, image))
+    }
+
+    fn load_image_for_composition<F>(image_len: u64, byte_source: F) -> Result<usize, Errno>
+    where
+        F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+    {
+        load_copied(image_len, byte_source, |length, source, image| {
+            super::load_image_for_composition(length, source, image)
+        })
+    }
+
+    fn load_copied<F>(
+        image_len: u64,
+        mut byte_source: F,
+        load: impl FnOnce(u64, &mut F, Box<dyn crate::positioned_storage::PositionedStorage + Send>) -> Result<usize, Errno>,
+    ) -> Result<usize, Errno>
+    where
+        F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+    {
+        reset();
+        let mut image = alloc::vec![0; image_len as usize];
+        let mut copied = 0;
+        while copied < image.len() {
+            match byte_source(ByteReq::Image { offset: copied as u64 }, &mut image[copied..])? {
+                0 => break,
+                count => copied += count,
+            }
+        }
+        load(image_len, &mut byte_source, Box::new(SharedJournalStorage(Arc::new(Mutex::new(image)))))
     }
 
     #[test]
@@ -10338,31 +10441,6 @@ pub(crate) mod tests {
         let n = readlink(b"/link", &mut target).expect("readlink");
         assert_eq!(n, link.st_size as usize);
         assert!(!target[..n].is_empty());
-    }
-
-    #[test]
-    fn image_load_traversal_refusal_resets_partial_tree_and_retries() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_image().to_vec();
-        let mut source = image_host(&image);
-        let mut blocker = None;
-        let mut triggered = false;
-        let result = load_image(image.len() as u64, |request, destination| {
-            if !triggered && ROOTFS.with(|state| state.mount_root().is_ok()) {
-                let available = ROOTFS_METADATA.usage().1 * 2 - ROOTFS_METADATA.temporary_usage();
-                blocker = Some(ROOTFS_METADATA.reserve_temporary(available)?);
-                triggered = true;
-            }
-            source(request, destination)
-        });
-        assert!(triggered);
-        assert_eq!(result, Err(Errno::ENOMEM));
-        assert_eq!(metadata_budget_usage().0, 0);
-        drop(blocker);
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-        load_image(image.len() as u64, &mut source).unwrap();
-        assert!(lstat(b"/hello.txt").is_ok());
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
     }
 
     #[test]

@@ -572,13 +572,15 @@ fn loading_a_v3_image_does_not_read_file_blocks() {
         .position(|window| window == last_block())
         .unwrap();
     let mut fetched = image_host(&image);
-    let count = load_image(image.len() as u64, |request, output| {
+    let stored = memory();
+    stored.0.lock().extend_from_slice(&image);
+    let count = super::super::load_image(image.len() as u64, |request, output| {
         if let ByteReq::Image { offset } = request {
             let end = offset + output.len() as u64;
             assert!(end <= block as u64 || offset >= (block + BLOCK_BYTES) as u64);
         }
         fetched(request, output)
-    });
+    }, Box::new(stored));
     drop(fetched);
     assert_eq!(count, Ok(6));
 

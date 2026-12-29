@@ -38,6 +38,7 @@ pub(super) fn rmdir(comps: &[&[u8]]) -> Result<(), Errno> {
                     return Err(Errno::ENOTEMPTY);
                 }
             }
+            InodeKind::ImageDirectory { .. } => return Err(Errno::ENOTEMPTY),
             _ => return Err(Errno::ENOTDIR),
         }
         if let Some(InodeKind::Dir(entries)) = state.get_mut(parent).map(|i| &mut i.kind) { entries.remove(last); }
@@ -465,6 +466,7 @@ pub(super) fn size(inode: &Inode) -> Result<i64, Errno> {
 pub(super) fn pin_directory(state: &mut RootfsState, comps: &[&[u8]]) -> Result<u32, Errno> {
     let root = state.mount_root()?;
     let idx = state.walk(root, comps)?;
+    state.read_directory(idx)?;
     match &state.get(idx).ok_or(Errno::ENOENT)?.kind {
         InodeKind::Dir(map) => {
             for &child_idx in map.values() {

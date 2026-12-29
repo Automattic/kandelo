@@ -338,6 +338,7 @@ fn visit_attributes(
 
 fn source_inodes() -> Result<(IoBuffer<SourceInode>, u64), Errno> {
     ROOTFS.with(|state| {
+        state.read_every_directory()?;
         let root = state
             .root
             .and_then(|index| state.get(index))

@@ -456,6 +456,21 @@ impl<S: PositionedStorage> KifsVolume<S> {
         })
     }
 
+    /// Files whose bytes are elsewhere, at an address of their own.
+    pub(crate) fn visit_addressed_files(
+        &mut self,
+        mut visit: impl FnMut(u64) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        self.visit_range(&[4], &[5], |key, value| {
+            if let Key::Attribute { inode, kind: DEFERRED_FILE, chunk: 0 } = key
+                && value.starts_with(&[0; 4])
+            {
+                visit(inode)?;
+            }
+            Ok(true)
+        })
+    }
+
     /// The inode that each name in the volume stands for.
     pub(crate) fn visit_names(
         &mut self,
