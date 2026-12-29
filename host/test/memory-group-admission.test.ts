@@ -18,13 +18,6 @@ function harness(pointerWidth: 4 | 8 = 4) {
       expect(pid).toBe(100); expect(capacity).toBe(8);
       new DataView(memory.buffer).setBigUint64(Number(pointer), GENERATION, true); return 8;
     },
-    kernel_memory_group_task_receipt: (pid: number, tid: number, pointer: number | bigint, capacity: number) => {
-      expect(capacity).toBe(P.receipt_bytes);
-      const data = new DataView(memory.buffer, Number(pointer), capacity), f = P.receipt_fields;
-      data.setUint32(f.group, 23, true); data.setUint32(f.pid, pid, true); data.setUint32(f.tid, tid, true);
-      data.setUint32(f.reserved, 0, true); data.setBigUint64(f.serial, SERIAL, true); data.setBigUint64(f.generation, GENERATION, true);
-      return capacity;
-    },
     kernel_memory_group_snapshot: (group: number, pointer: number | bigint, capacity: number) => {
       expect(capacity).toBe(P.snapshot_bytes);
       const values = { group, maximumPages: 1024, maximumProcesses: 4, maximumTasks: 8,
@@ -52,7 +45,7 @@ describe('kernel-Worker memory group metadata transport', () => {
     const memory = new WebAssembly.Memory({ initial: 3, maximum: 3, shared: true });
     expect(() => worker.registerProcess(100, memory, [65536])).toThrow('did not take the memory of a program');
   });
-  it.each([4, 8] as const)('uses scoped metadata and exact unsigned receipts at kernel width %s', async width => {
+  it.each([4, 8] as const)('uses scoped metadata at kernel width %s', async width => {
     const { worker, implementations, memory } = harness(width);
     const snapshot = worker.inspectMemoryGroup(23);
     expect(snapshot).toMatchObject({ group: 23, accepting: true, tasks: 2, quarantinedTasks: 1, backings: 3, images: 2 });

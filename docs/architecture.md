@@ -164,7 +164,6 @@ Key kernel exports (called by the host):
 
 ```
 kernel_create_process() → assigned_pid | -errno
-kernel_validate_task(pid, tid) → 0 | -errno
 kernel_set_current_tid(pid, tid) → 0 | -errno
 kernel_launch_fork(pid, caller_tid, mode, prefix_bytes, scratch_bytes) → wait_generation | -errno
 kernel_fork_launch(program, out_ptr, out_len) → 0 | -errno
@@ -185,13 +184,11 @@ kernel_drain_wait_completions(out_ptr, out_len, max_records) → record_count | 
 kernel_wait_next_timeout_ns() → relative_ns | -1   (earliest park, timerfd, process timer or device deadline)
 kernel_exec_target_layout(owner_pid, target, maximum_pages, threads, out_ptr, out_len) → 0 | -errno
 kernel_host_program_layout(pid, maximum_pages, threads, out_ptr, out_len) → 0 | -errno
-kernel_thread_create(pid, caller_tid, channel, out_ptr, out_len) → 0 | -errno
-kernel_thread_launch_failed(pid, tid) → 0 | -errno
+kernel_clone_done(pid, caller_tid, tid, started) → what is left for the host | -errno
 kernel_give_back_thread_slot(pid, slot, surely) → 0 | -errno
 kernel_alloc_scratch(size) → kernel_owned_pointer | 0
 
 kernel_channel_request(room, length, pid, tid, channel, generation) → what is left for the host | -errno
-kernel_channel_answer(pid, tid, channel, value, errno) → what is left for the host | -errno
 kernel_channel_retire(pid, tid, channel, reason)
 kernel_set_max_addr(pid, addr) → 0
 kernel_set_wait_queue_enabled(enabled) → previous | -errno
@@ -1507,15 +1504,10 @@ of a program that the machine's owner starts, and answers with its PID
 only attaches host memory, syscall channels, and worker metadata to an existing
 running or stopped kernel process. It rejects unknown and synthetic PID 1
 records, answers the exit status of a process that has ended, and cannot create
-or reserve one. Adding a syscall channel calls
-the read-only `kernel_validate_task(pid, tid)`, which accepts only that
-process's main task or one of its kernel-allocated threads before the host
-records the channel. For a cloned pthread, the callback receives a one-shot
-transport proof bound to the exact clone result; `attachThreadChannel` derives
-the PID and TID from that proof, rejects replay and duplicate mailbox ownership,
-and never accepts a caller-selected numeric identity. Validation does not
-install dispatch authority. Immediately before each mailbox call, the host
-calls `kernel_set_current_tid(pid, tid)`;
+or reserve one. The channel of a further thread comes only from the kernel's
+record of the `clone` that made it. Each request names the thread that asks, and
+the kernel refuses one that is not of that process
+(`kernel_set_current_tid(pid, tid)`);
 `kernel_handle_channel` consumes and clears that exact pair on every returning
 path, including the kernel-side exit transaction. Returning is required here
 because a trapped WebAssembly export skips the compiler's shadow-stack
@@ -2368,38 +2360,28 @@ rather than simulated Ctrl+C input. No guest ABI or syscall changed.
 
 ### clone() (threads)
 
-1. User calls `clone(CLONE_VM | CLONE_THREAD, ...)`. The host passes the caller's channel to `kernel_thread_create`
-2. The kernel reads and checks the request, makes the thread with a slot in the process's memory and writes its TID to the caller's word (`runtime_core::thread_create`). A request it refuses has changed nothing
-3. Host grows the process `WebAssembly.Memory` only far enough to cover that slot
-4. Host spawns a new worker that shares the parent's `WebAssembly.Memory`
-5. Thread worker runs `centralizedThreadWorkerMain`, calls `__wasm_thread_init` to set up TLS
-6. Thread starts executing the given function pointer with the given argument
+1. A program calls `clone(CLONE_VM | CLONE_THREAD, ...)`, a request like any other (`kernel_channel_request`).
+2. The kernel reads and checks it, makes the thread with a slot in the process's memory, grows the memory over that slot if it has to, and writes the thread's id to the caller's word (`runtime_core::thread_create`). A request it refuses has changed nothing.
+3. It leaves to the host what it needs to start the thread, in the room of the request, and returns `CLONE`. The caller waits.
+4. The host listens to the thread's channel from then on, and starts a Worker that shares the program's `WebAssembly.Memory`.
+5. The Worker runs `centralizedThreadWorkerMain`, calls `__wasm_thread_init` to set up TLS, and then the thread's start routine.
+6. When the Worker can run, or could not be started, the host says so with `kernel_clone_done`.
 
 Threads share memory with the parent (CLONE_VM) but have their own channel, fork-save scratch page, and TLS/control page.
 
-Rust allocates the exact TID before the detached host Worker launch. Every
-late launch outcome keeps cleanup authority for that allocation, including
-after teardown completed the caller's mailbox or exec replaced its image.
-Cleanup enters a fresh canonical kernel scope without requiring the old
-mailbox to remain pending. Publishing a clone result separately requires
-the same frozen request, channel object, registration, Memory and Rust exec
-generation; Rust commits exec before the replacement host registration.
+The kernel remembers which thread a waiting `clone` made. `kernel_clone_done`
+answers the caller only if it still waits for that thread: with the thread's id,
+or with `ENOMEM`. A caller that a signal, `exec` or the end of the program told to
+leave meanwhile hears nothing more, and neither does a later `clone` of the same
+caller. A thread whose Worker runs lives on without its caller. For a thread
+without a Worker the kernel removes all that it made. It clears the caller's word
+only while that still has this thread's id. The slot comes back last, when the
+host says that nothing can write there any more (`kernel_give_back_thread_slot`).
 
-A successful callback that attached its thread transfers ownership to the
-host Worker registry, including a job-control-deferred Worker. If the parent
-result becomes stale afterward, the host keeps that thread's channel until
-ordinary generation teardown and cooperative exit release it. Revoking the
-channel here would prevent the Worker's memory-quiescence acknowledgement.
-Only unlaunched, rejected or unattached allocations use clone rollback.
-
-Rollback removes only the exact attached channel and TID. It clears a
-parent-TID word only while that word still names the allocation, preserving
-replacement task state. A terminal creator-gate refusal has a private error
-identity and is classified only after rollback succeeds. A still-pending
-caller receives failure; genuine Worker failures remain diagnostic and
-uncertain rollback remains fatal. Node and browser share this path without
-a guest ABI or channel-wire change. Cross-engine lifecycle and memory
-acceptance remains required for the combined graphics candidate.
+A computer that shuts down starts no more threads, and the host does not report
+that as a failure. If the host cannot say who has a thread's memory, the kernel
+stops. In a memory group, the program's other threads have to stand still before
+the kernel can make one more; the caller waits in the kernel until then.
 
 Maintainer decision D-59 approves an exec/exit-only boundary for inherited
 native Wayland connections after multithreaded fork: reject their use and

@@ -19,12 +19,24 @@ const run = (mode: string, onKernelReady: (kernel: CentralizedKernelWorker) => v
 
 const byte = new TextEncoder().encode("x");
 
+interface Thread { pid: number; tid: number; channelOffset: number }
+
+/** Call `then` for each thread before its Worker is made. */
+function onThread(kernel: CentralizedKernelWorker, then: (thread: Thread) => void): void {
+  const { direct } = kernel, attachment = direct.attachment.bind(direct);
+  const { processes } = kernel as unknown as { processes: Map<number, { channels: Thread[] }> };
+  direct.attachment = (pid, tid, ...rest) => {
+    if (tid !== pid) then(processes.get(pid)!.channels.find((channel) => channel.tid === tid)!);
+    return attachment(pid, tid, ...rest);
+  };
+}
+
 it("goes on when an exec replaces the program while a thread's Worker starts", async () => {
   const answers: unknown[] = [];
   const { stdout, stderr, exitCode } = await run("exec", (kernel) => {
     let threads = 0, asked = false;
-    const attach = kernel.attachThreadChannel.bind(kernel), mayStart = kernel.workerMayStart.bind(kernel);
-    kernel.attachThreadChannel = (...args) => { attach(...args); threads += 1; };
+    const mayStart = kernel.workerMayStart.bind(kernel);
+    onThread(kernel, () => { threads += 1; });
     kernel.workerMayStart = (pid, space) => {
       const answer = mayStart(pid, space);
       if (threads < 2) return answer;
@@ -46,21 +58,19 @@ it("goes on when an exec replaces the program while a thread's Worker starts", a
 it("goes on when a thread's Worker fails after its program was reaped", async () => {
   let reported = false;
   const { stdout, stderr, exitCode } = await run("reap", (kernel) => {
-    const threads: { pid: number; tid: number; channel: number }[] = [];
-    const attach = kernel.attachThreadChannel.bind(kernel);
-    kernel.attachThreadChannel = (attachment, channel) => {
-      attach(attachment, channel);
-      threads.push({ pid: attachment.pid, tid: attachment.tid, channel });
+    const threads: Thread[] = [];
+    onThread(kernel, (thread) => {
+      threads.push(thread);
       if (threads.length !== 2) return;
       // The parent makes its own thread once it has reaped the child.
       const [ended, own] = threads;
       setImmediate(() => {
         // What `ThreadWorkers` does for a Worker that fails.
-        kernel.finalizeThreadExit(ended!.pid, ended!.tid, ended!.channel);
+        kernel.finalizeThreadExit(ended!.pid, ended!.tid, ended!.channelOffset);
         reported = true;
         void giveInput(kernel, own!.pid, byte);
       });
-    };
+    });
   });
   expect({ stdout, stderr, exitCode, reported }).toEqual({ stdout: "reaped\n", stderr: "", exitCode: 0, reported: true });
 });

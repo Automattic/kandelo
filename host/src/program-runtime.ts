@@ -366,7 +366,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
     const { creators } = this;
     return {
       onLaunch: () => this.programs.poll(),
-      onClone: (attachment) => creators.run("a pthread Worker", () => this.threads.launch(attachment)),
+      onClone: (thread) => this.threads.launch(thread, (start) => creators.run("a pthread Worker", start)),
       onExit: (pid, status) => this.exited(pid, status),
       onGroupMemoryDropped: (bytes) => this.#platform.memories().pressCollector(bytes),
     };

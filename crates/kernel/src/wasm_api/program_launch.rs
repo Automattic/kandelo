@@ -478,6 +478,12 @@ pub extern "C" fn kernel_program_take_memory(
         Ok(Taken::Ended(status)) => (contract::ENDED, 0, 0, status),
         Err(error) => return -(error as i32),
     };
+    // The kernel answers in the channels of a group by the group's own books.
+    if answer == contract::RUNS && place != 0 {
+        if let Err(error) = channel_request::attach(pid, pid, channel) {
+            return -(error as i32);
+        }
+    }
     // A memory group has copied what the parent maps with its pages.
     if answer == contract::RUNS && parent != 0 && place == 0 {
         let shared = shared_memory::inherit(parent, pid);

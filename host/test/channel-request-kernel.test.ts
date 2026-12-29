@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolveBinary } from "../src/binary-resolver";
 import { encodeComputerStart } from "../src/computer-start";
 import { readImportedMemoryLimits } from "../src/constants";
+import { decodeThreadLaunch } from "../src/thread-slots";
 import type { KernelConfig } from "../src/types";
 import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
 import {
@@ -10,7 +11,7 @@ import {
   CH_TOTAL_SIZE, CHANNEL_REQUEST, CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED,
   CHANNEL_REQUEST_FLAGS_KNOWN_MASK, CHANNEL_STATUS_COMPLETE, CHANNEL_STATUS_IDLE,
   CHANNEL_STATUS_PENDING, ERRNO, HOST_PROCESS_FAILURES, WAIT_COMPLETION_FIELDS, WAIT_COMPLETION_FLAGS,
-  RETIREMENT_WORD_OFFSET, WAIT_COMPLETION_RECORD_BYTES,
+  PROCESS_LAYOUT_RECORD_BYTES, RETIREMENT_WORD_OFFSET, THREAD_SLOT_LAUNCH_RECORD_BYTES, WAIT_COMPLETION_RECORD_BYTES,
 } from "../src/generated/abi";
 
 const { left, retire, retired } = CHANNEL_REQUEST;
@@ -19,10 +20,25 @@ const CHANNEL = 65_536;
 
 type Exports = Record<string, (...args: any[]) => any>;
 
+/** A program that only says what memory it needs. */
+const PROGRAM = (() => {
+  const text = (value: string) => [value.length, ...new TextEncoder().encode(value)];
+  const section = (id: number, ...bytes: number[]) => [id, bytes.length, ...bytes];
+  return Uint8Array.from([
+    0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    // (import "env" "memory" (memory 4 128 shared))
+    ...section(2, 1, ...text("env"), ...text("memory"), 2, 3, 4, 0x80, 1),
+    // (global (export "__heap_base") i32 (i32.const 0x30000))
+    ...section(6, 1, 0x7f, 0, 0x41, 0x80, 0x80, 0x0c, 0x0b),
+    ...section(7, 1, ...text("__heap_base"), 3, 0),
+  ]);
+})();
+const PROGRAM_HANDLE = 1_000n;
+
 /** The kernel alone, with one program whose memory and channel this test plays. */
 class Machine {
-  readonly program = new WebAssembly.Memory({ initial: 4, maximum: 4 });
-  readonly mailbox = new DataView(this.program.buffer, CHANNEL);
+  readonly program = new WebAssembly.Memory({ initial: 4, maximum: 128, shared: true });
+  get mailbox(): DataView { return new DataView(this.program.buffer, CHANNEL); }
   readonly published: number[] = [];
   readonly log: string[] = [];
   /** How often an idle channel was closed. */
@@ -66,6 +82,29 @@ class Machine {
         return 0;
       },
       host_close_channel: () => { machine.closed += 1; },
+      host_proc_grow_memory: (_pid: number, end: bigint) => {
+        const before = machine.program.buffer.byteLength;
+        const missing = Math.ceil((Number(end) - before) / 65_536);
+        if (missing > 0) machine.program.grow(missing);
+        return BigInt(before);
+      },
+      host_proc_clear_memory: (_pid: number, at: bigint, length: bigint) => {
+        guest(at, Number(length)).fill(0);
+        return 0;
+      },
+      host_fstat: (handle: bigint, out: number) => {
+        expect(handle).toBe(PROGRAM_HANDLE);
+        // Its mode and size (`WasmStat`).
+        const stat = new DataView(memory.buffer, out);
+        stat.setUint32(16, 0o100555, true);
+        stat.setBigUint64(32, BigInt(PROGRAM.length), true);
+        return 0;
+      },
+      host_pread: (_handle: bigint, out: number, length: number, offset: number) => {
+        const bytes = PROGRAM.subarray(offset, offset + length);
+        kernel(out, bytes.length).set(bytes);
+        return bytes.length;
+      },
       host_debug_log: (at: number, length: number) => {
         machine.log.push(new TextDecoder().decode(kernel(at, length).slice()));
       },
@@ -90,6 +129,14 @@ class Machine {
 
   call(name: string, ...args: unknown[]): any {
     return this.#exports[name]!(...args);
+  }
+
+  /** Give the process a program that may have `threads` threads. */
+  runProgram(threads: number): void {
+    const name = new TextEncoder().encode("program");
+    new Uint8Array(this.memory.buffer, this.room, name.length).set(name);
+    expect(this.call("kernel_process_attach_exe_handle", this.pid, PROGRAM_HANDLE, this.room, name.length)).toBe(0);
+    expect(this.call("kernel_host_program_layout", this.pid, 128, threads, this.room, PROCESS_LAYOUT_RECORD_BYTES)).toBe(0);
   }
 
   retire(reason: number): number {
@@ -297,4 +344,75 @@ describe("a request in a channel", () => {
     expect(machine.answer).toMatchObject({ errno: ERRNO.EINTR, signal: SIGKILL, reason: EXIT_RETIRE_SIGNAL_CODE });
   });
 
+});
+
+describe("a `clone`", () => {
+  // CLONE_VM, CLONE_THREAD and CLONE_PARENT_SETTID.
+  const PARENT_WORD = 1_024, FLAGS = 0x0011_0100;
+  let machine: Machine;
+  beforeEach(async () => {
+    machine = await Machine.start();
+    machine.runProgram(2);
+    machine.mailbox.setBigInt64(CH_ARGS, BigInt(FLAGS), true);
+    machine.mailbox.setBigInt64(CH_ARGS + 16, BigInt(PARENT_WORD), true);
+  });
+
+  const word = () => new DataView(machine.program.buffer).getUint32(PARENT_WORD, true);
+  /** Make a thread. Returns its id, as the record for the host has it. */
+  const make = (): number => {
+    expect(machine.ask(ABI_SYSCALLS.Clone) & (left.clone | left.answered)).toBe(left.clone);
+    return Number(decodeThreadLaunch(new Uint8Array(machine.memory.buffer, machine.room, THREAD_SLOT_LAUNCH_RECORD_BYTES).slice()).tid);
+  };
+  const done = (tid: number, started: boolean) => machine.call("kernel_clone_done", machine.pid, machine.pid, tid, started ? 1 : 0);
+  const lives = (tid: number) => machine.call("kernel_set_current_tid", machine.pid, tid) === 0;
+
+  it("returns when the host has started its thread", () => {
+    const tid = make();
+    expect(word()).toBe(tid);
+    expect(machine.look(), "the host may look twice").toBe(left.waits);
+    expect(machine.answer.status).toBe(CHANNEL_STATUS_PENDING);
+    expect(done(tid, true) & left.answered).toBe(left.answered);
+    expect(machine.answer).toMatchObject({ status: CHANNEL_STATUS_COMPLETE, value: tid, errno: 0 });
+    expect(lives(tid)).toBe(true);
+    expect(done(tid, true) & left.answered, "only one answer").toBe(0);
+    expect(machine.published).toEqual([tid]);
+  });
+
+  it("fails without a trace of the thread if the host could not start it", () => {
+    const tid = make();
+    expect(done(tid, false) & left.answered).toBe(left.answered);
+    expect(machine.answer).toMatchObject({ value: -1, errno: ERRNO.ENOMEM });
+    expect(word()).toBe(0);
+    expect(lives(tid)).toBe(false);
+  });
+
+  it("is not answered again if its thread had to leave meanwhile, nor is a later one", () => {
+    const first = make();
+    machine.retire(retire.process_ended);
+    expect(machine.published).toEqual([-1]);
+    const second = make();
+    expect(done(first, false) & left.answered).toBe(0);
+    expect(word(), "the word is the later one's").toBe(second);
+    expect(machine.answer.status).toBe(CHANNEL_STATUS_PENDING);
+    expect(done(second, true) & left.answered).toBe(left.answered);
+    expect(machine.published).toEqual([-1, second]);
+  });
+
+  it("returns only when its stopped process goes on", () => {
+    const tid = make();
+    machine.signal(SIGSTOP);
+    expect(done(tid, true) & left.answered).toBe(0);
+    expect(machine.published).toEqual([]);
+    machine.signal(SIGCONT);
+    machine.records();
+    expect(machine.published).toEqual([tid]);
+  });
+
+  it("says once why there are no more threads", () => {
+    for (const _thread of [1, 2]) done(make(), true);
+    expect(machine.ask(ABI_SYSCALLS.Clone) & (left.clone | left.answered)).toBe(left.answered);
+    expect(machine.answer).toMatchObject({ value: -1, errno: ERRNO.EAGAIN });
+    machine.ask(ABI_SYSCALLS.Clone);
+    expect(machine.log).toEqual([expect.stringContaining(`pid=${machine.pid} has as many threads as it may`)]);
+  });
 });

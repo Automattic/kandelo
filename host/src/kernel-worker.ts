@@ -13,14 +13,13 @@ import { CERT_BYTES, importsStatCache, StatLeasePublisher, type StatLeaseBinding
 import { sharedMemoryProgramPath, MemoryGroupSourceDigests } from './shared-memory-program';
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import { readRecordFields } from "./kernel-record";
-import { decodeThreadLaunch, type KernelThreadLaunch, type KernelThreadSlot } from './thread-slots';
+import { decodeThreadLaunch, type KernelThreadLaunch } from './thread-slots';
 import { decodeProcessLayout, type ProcessLayout, type ProcessMemoryLimits } from './process-layout';
 import { retryKernelEntryResult } from './kernel-entry-retry';
-import { GroupProcessAddressSpace, ProcessAddressFault, type NativeI32Observation } from "./process-address-space";
+import { GroupProcessAddressSpace, type NativeI32Observation } from "./process-address-space";
 import { processDataView, readProcessBytes, checkProcessWriteRange, prepareProcessNativeObservationI32, type ProcessMemorySource } from "./process-memory-views";
 import {
-  decodeMemoryGroupReceipt, decodeMemoryGroupSnapshot, memoryGroupU32,
-  MemoryGroupProtocolFault, type MemoryGroupSnapshot, type MemoryGroupTaskReceipt,
+  decodeMemoryGroupSnapshot, MemoryGroupProtocolFault, memoryGroupU32, type MemoryGroupSnapshot, type MemoryGroupTaskReceipt,
 } from "./memory-group-protocol";
 import { MEMORY_GROUP_PROTOCOL, PROGRAM_CONTROL, PROGRAM_START } from "./generated/abi";
 import {
@@ -62,7 +61,6 @@ import { hostFilePositionToSafeNumber } from "./file-offset";
 import { ERRNO, KGPU_OUTBOX_CAPACITY } from "./generated/abi";
 import type { KgpuReadback } from "./kgpu/protocol";
 import { KgpuHost, type GpuDeviceState, type KgpuFrameStats, type KgpuHostStatus } from "./kgpu/kgpu-host";
-import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-gate";
 import { encodeComputerStart } from "./computer-start";
 import { isImageIntegrity, type ImageIntegrity } from "./vfs/image-integrity";
 import { NoValidOverlayGenerationError, OlderComputerError, type SavedComputerOptions, UnconfirmedDiskError, UnfinishedDiskError } from "./vfs/saved-computer";
@@ -104,7 +102,6 @@ import {
   type KernelScratchLease,
   type KernelScratchRegion,
 } from "./kernel-scratch";
-import { type ChannelScalarValue } from "./channel-scalar-contract";
 import {
   reapHostOwnedExitedProcess as reapHostOwnedExitedProcessFromKernel,
   reapOwnedJobExitedProcesses as reapOwnedJobExitedProcessesFromKernel,
@@ -154,10 +151,7 @@ import {
   ABI_SYSCALL_NAMES,
   ABI_SYSCALLS,
   CHANNEL_STATUS_PENDING,
-  CH_ARG_SIZE,
   CHANNEL_REQUEST,
-  CH_ARGS,
-  CH_ARGS_COUNT,
   CH_STATUS,
   CH_SYSCALL,
   CH_TOTAL_SIZE,
@@ -173,7 +167,6 @@ import {
   PROCESS_MEMORY_DEFAULT_MAX_PAGES,
   PROCESS_MEMORY_DEFAULT_THREAD_SLOTS,
   FORK_LAUNCH_RECORD_BYTES,
-  THREAD_SLOT_CREATE_WAITS,
   THREAD_SLOT_GROUP_LAUNCH_BYTES,
   THREAD_SLOT_LAUNCH_RECORD_BYTES,
   DISK_DONE_OLDER_FORMAT,
@@ -287,7 +280,6 @@ const KERNEL_WAKE_QUIET = 4;
 
 
 /** Syscall numbers for fork/exec/clone */
-const SYS_CLONE = ABI_SYSCALLS.Clone;
 const SYS_EXIT = ABI_SYSCALLS.Exit;
 
 
@@ -312,16 +304,8 @@ interface ChannelInfo {
   channelOffset: number;
   /** Legacy native-only view; virtual channels never expose a physical view. */
   i32View?: Int32Array;
-  /** True while this channel is being handled by handleSyscall or an async
-   *  fork, exec or clone path. */
-  handling?: boolean;
-  /** Where the channel lies, and whose it is, if its program is in a memory group. */
-  readonly grouped?: { readonly store: GroupMemoryTransport; readonly receipt: MemoryGroupTaskReceipt };
-}
-
-/** A request that this host takes part in. */
-interface FrozenChannelRequest {
-  readonly syscallNr: number;
+  /** Its thread as the kernel names it, if its program is in a memory group. */
+  readonly receipt?: MemoryGroupTaskReceipt;
 }
 
 function decodePieces(pieces: readonly Uint8Array[]): string {
@@ -341,8 +325,6 @@ interface ProcessRegistration {
     readonly receipt: MemoryGroupTaskReceipt;
   };
   memory: WebAssembly.Memory;
-  /** Whether the console already heard that it may have no more threads. */
-  reportedThreadLimit?: true;
   channels: ChannelInfo[];
   /** Set between the commit of an exec and the start of the new program. Its
    * threads keep their channels until their Workers are gone: one that computes
@@ -386,86 +368,16 @@ export interface ForkLaunch {
   readonly slot?: { readonly address: number; readonly prefixBytes: number; readonly scratchBytes: number };
 }
 
-const threadChannelAttachmentBrand: unique symbol = Symbol(
-  "ThreadChannelAttachment",
-);
-
-/**
- * One clone allocation event that may attach exactly one host syscall channel.
- *
- * The Rust kernel chose `tid`. Host launch code may read these immutable values
- * to initialize the thread Worker, but it cannot supply or replace the task
- * identity when attaching the channel. Object identity is validated at runtime;
- * copying these fields does not create another attachment authority.
- */
-export interface ThreadChannelAttachment {
-  readonly [threadChannelAttachmentBrand]: true;
+/** A thread that a `clone` made, and that the host starts. */
+export interface ThreadLaunch extends KernelThreadLaunch {
   readonly pid: number;
-  readonly tid: number;
-  readonly fnPtr: number;
-  readonly argPtr: number;
-  readonly stackPtr: number;
-  readonly tlsPtr: number;
-  readonly ctidPtr: number;
+  /** The thread that waits in `clone`. */
+  readonly caller: number;
   readonly memory: WebAssembly.Memory;
-  /** The thread's own part of that memory. The kernel has made it ready. */
-  readonly slot: KernelThreadSlot;
+  /** The program's memory, which says which of `pid`'s programs it is. */
+  readonly space: ProcessMemorySource;
   /** In a memory group, what the thread's Worker needs to find its pages. */
   readonly place?: GroupReplicaLaunch;
-}
-
-interface PendingThreadChannelAttachment {
-  readonly owner: CentralizedKernelWorker;
-  readonly pid: number;
-  readonly tid: number;
-  readonly memory: WebAssembly.Memory;
-  readonly source: ProcessMemorySource;
-  attachedChannelOffset?: number;
-  attachedChannel?: ChannelInfo;
-  readonly creatorChannel: ChannelInfo;
-  readonly creatorRequest: FrozenChannelRequest | undefined;
-}
-
-interface CloneRollbackState {
-  readonly launch: KernelThreadLaunch;
-  readonly registration: ProcessRegistration | undefined;
-  readonly request: FrozenChannelRequest | undefined;
-  readonly memory: WebAssembly.Memory;
-  readonly source: ProcessMemorySource;
-  readonly origArgs: number[];
-  transferred?: boolean;
-  readonly cloneAttachment: ThreadChannelAttachment;
-  readonly pendingAttachment: PendingThreadChannelAttachment;
-}
-
-// Module-private authority store: neither a caller nor a subclass can mint a
-// capability or install a forged WeakMap record through the public object.
-const pendingThreadChannelAttachments =
-  new WeakMap<ThreadChannelAttachment, PendingThreadChannelAttachment>();
-
-function createThreadChannelAttachment(
-  owner: CentralizedKernelWorker,
-  pid: number,
-  tid: number,
-  launch: KernelThreadLaunch,
-  place: GroupReplicaLaunch | undefined,
-  memory: WebAssembly.Memory,
-  source: ProcessMemorySource,
-  creatorChannel: ChannelInfo,
-  creatorRequest: FrozenChannelRequest | undefined,
-): {
-  attachment: ThreadChannelAttachment;
-  pending: PendingThreadChannelAttachment;
-} {
-  const { slot, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr } = launch;
-  const attachment: ThreadChannelAttachment = Object.freeze({
-    [threadChannelAttachmentBrand]: true as const, pid, tid, memory, slot, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr, place,
-  });
-  const pending: PendingThreadChannelAttachment = {
-    owner, pid, tid, memory, source, creatorChannel, creatorRequest,
-  };
-  pendingThreadChannelAttachments.set(attachment, pending);
-  return { attachment, pending };
 }
 
 /** Callbacks for fork/exec/exit handling. */
@@ -502,19 +414,9 @@ export interface CentralizedKernelCallbacks {
   /** The kernel gave up the memory of a memory group, of this size. */
   onGroupMemoryDropped?: (bytes: number) => void;
 
-  /**
-   * Called when a process calls clone (thread creation). The callback should
-   * spawn a thread Worker sharing the parent's Memory. The Rust kernel has
-   * already allocated the task identity. The host creates a one-shot transport
-   * proof bound to that exact clone result; the callback may read its fields
-   * for Worker initialization, then must consume it with
-   * `attachThreadChannel`. It cannot supply or replace the PID/TID.
-   * Resolve only after its started or job-control-deferred Worker and memory
-   * owners are published in the exact host generation. Success transfers
-   * lifetime custody there before the caller's result can be published;
-   * rejection retains clone rollback responsibility here.
-   */
-  onClone?: (attachment: ThreadChannelAttachment) => Promise<void>;
+  /** Start the Worker of a thread, and say how that went (`cloneDone`). If this
+   * rejects, nobody knows who has the thread's memory, and the kernel stops. */
+  onClone?: (thread: ThreadLaunch) => Promise<void>;
 
   /**
    * The kernel's kgpu outbox went from empty to non-empty. Called from
@@ -856,22 +758,6 @@ export class CentralizedKernelWorker {
   /** Tracks the pid currently being serviced by kernel_handle_channel */
   private currentHandlePid = 0;
 
-  private validateKernelTid(
-    pid: number,
-    tid: number,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    const validateTask = this.#kernelInstanceIfAvailableForEntry(entry)?.exports.kernel_validate_task as
-      ((pid: number, tid: number) => number) | undefined;
-    if (!validateTask) {
-      throw new Error("Kernel missing kernel_validate_task export");
-    }
-    const result = validateTask(pid, tid);
-    if (result < 0) {
-      throw new KernelTaskBindingError(pid, tid, -result);
-    }
-  }
-
   /** UDP virtual-network endpoint bindings: "pid:sockIdx" */
   private udpBindings = new Set<string>();
   /** Separate scratch buffer for TCP data pumping */
@@ -884,11 +770,6 @@ export class CentralizedKernelWorker {
   readonly #kgpuHost: KgpuHost | null;
   /** Node.js net module (loaded dynamically for browser compatibility) */
   private netModule: typeof import("net") | null = null;
-  /** The `clone` requests that this host works on. The object is the request's identity. */
-  private activeChannelRequests = new Map<
-    ChannelInfo,
-    FrozenChannelRequest
-  >();
   /** The one host timer that re-enters the kernel at its next park
    * deadline (`kernel_wait_next_timeout_ns`), and when it is due. */
   #kernelWaitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1361,13 +1242,6 @@ export class CentralizedKernelWorker {
     void this.#kgpuHost?.terminate().catch(() => {});
     this.#forkResumeService.terminate();
     this.#retirementChecks?.service.terminate();
-    // A poisoned generation can never execute or explicitly settle a parked
-    // request again. Drop every detached snapshot synchronously so neither
-    // guest memory nor a future kernel generation remains retained.
-    this.activeChannelRequests.clear();
-    for (const { channels } of this.processes.values()) {
-      for (const channel of channels) channel.handling = true;
-    }
     // WHY: this method is reachable from an export catch while the exact
     // void-ingress scope is still unwinding. The fatal latch is synchronous,
     // but the host observer must run only after every entry token is revoked.
@@ -2590,20 +2464,6 @@ export class CentralizedKernelWorker {
     return this.#kgpuScratchRegion;
   }
 
-  #readMemoryGroupReceiptWithinKernelEntry(
-    pid: number, tid: number, generation: bigint, entry: KernelWorkerEntryContext,
-  ): MemoryGroupTaskReceipt | number {
-    return this.#requireMainScratchRegion().withLease(lease => {
-      const size = MEMORY_GROUP_PROTOCOL.receipt_bytes;
-      const status = this.#invokeEntryScratchExport(entry, lease, "kernel_memory_group_task_receipt",
-        [pid, tid, lease.exportPointer(0, size), size]);
-      if (status < 0) return this.#checkedMemoryGroupStatus(status);
-      if (status !== size) this.#memoryGroupProtocolError("Invalid task receipt byte count");
-      try { return decodeMemoryGroupReceipt(lease.copyOut(0, size), { pid, tid, generation }); }
-      catch (error) { return this.#memoryGroupProtocolError("Invalid kernel task receipt", error); }
-    });
-  }
-
   #memoryGroupAdmissionAvailable(entry: KernelWorkerEntryContext, required: number = MEMORY_GROUP_PROTOCOL.capability_admission): boolean {
     const exports = this.#kernelInstanceForEntry(entry).exports;
     const protocol = exports.kernel_memory_group_protocol_version, capabilities = exports.kernel_memory_group_capabilities;
@@ -2706,7 +2566,7 @@ export class CentralizedKernelWorker {
       source,
       channelOffset,
       i32View: grouped ? undefined : new Int32Array(memory.buffer, channelOffset),
-      grouped: grouped && { store: grouped.store, receipt: grouped.receipt },
+      receipt: grouped?.receipt,
     };
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     const operation = `kernel process registration pid=${pid}`;
@@ -2755,10 +2615,7 @@ export class CentralizedKernelWorker {
         value: execGeneration, writable: false, configurable: false, enumerable: true,
       });
       this.#noteGuestMayRun(source);
-      if (grouped) {
-        this.#attachGroupChannelWithinKernelEntry(channel, pid, entry);
-        this.#registeredMemoryGroupReplicas.add(grouped.handle);
-      }
+      if (grouped) this.#registeredMemoryGroupReplicas.add(grouped.handle);
       entry.deferProtocolEffect(() => {
         // WHY: publish the replacement channel generation only after every
         // Rust mutation has completed and the entry scope is revoked. Host
@@ -3524,144 +3381,6 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Consume a host-side clone attachment proof and attach its one channel.
-   *
-   * PID, TID and process-memory generation all come
-   * from the capability's private WeakMap record. The caller chooses only the
-   * transport mailbox it allocated; it cannot name a task or copy/reuse an
-   * attachment object to create another authority.
-   */
-  attachThreadChannel(
-    attachment: ThreadChannelAttachment,
-    channelOffset: number,
-  ): void {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const pending = pendingThreadChannelAttachments.get(attachment);
-    if (!pending || pending.owner !== this) throw new Error('Unknown, expired, or already consumed thread attachment');
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("thread channel attachment");
-    }
-    let attachmentError: Error | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      "thread channel attachment",
-      (entry) => {
-        attachmentError = this.#attachThreadChannelWithinKernelEntry(
-          attachment,
-          channelOffset,
-          entry,
-        );
-        return undefined;
-      },
-    );
-    if (deferred) {
-      throw new KernelReentrantEntryError("thread channel attachment");
-    }
-    if (attachmentError !== undefined) throw attachmentError;
-  }
-
-  #attachThreadChannelWithinKernelEntry(
-    attachment: ThreadChannelAttachment,
-    channelOffset: number,
-    entry: KernelWorkerEntryContext,
-  ): Error | undefined {
-    const pending = pendingThreadChannelAttachments.get(attachment);
-    if (!pending || pending.owner !== this) {
-      throw new Error("Unknown, expired, or already consumed thread attachment");
-    }
-    // Consume before validation. One clone event authorizes one attachment
-    // attempt; a failed attempt cannot be redirected to a different mailbox.
-    pendingThreadChannelAttachments.delete(attachment);
-
-    const { pid, tid, memory, source } = pending;
-    // The process may have ended or run another program while the thread's Worker
-    // was prepared. That refuses the thread only: an error thrown in this entry
-    // would stop the kernel. The caller takes the thread back.
-    if (this.isExecHandoffActive(pid)) return new Error(`Process ${pid} is replacing its image`);
-    if (!this.#isProcessExecutionActiveWithinKernelEntry(pid, entry)) {
-      return new Error(`Process ${pid} is not running`);
-    }
-    const registration = this.processes.get(pid);
-    if (!registration) return new Error(`Process ${pid} not registered`);
-    if (registration.memory !== memory || registration.source !== source) {
-      return new Error(`Process ${pid} changed memory generation`);
-    }
-    const execGeneration = this.#processExecGenerationWithinKernelEntry(pid, entry);
-    if (execGeneration instanceof Error) return execGeneration;
-    if (execGeneration !== registration.execGeneration) {
-      return new Error(`Process ${pid} changed exec generation`);
-    }
-    if (
-      !Number.isSafeInteger(tid)
-      || tid <= 0
-      || tid > MAX_KERNEL_TASK_ID
-      || tid === pid
-    ) {
-      throw new Error(
-        `Thread channel for process ${pid} requires a positive, non-leader kernel TID`,
-      );
-    }
-
-    let completionReceipt: MemoryGroupTaskReceipt | undefined;
-    if (source instanceof GroupProcessAddressSpace) {
-      if (!memoryGroupU32(channelOffset)) return new ProcessAddressFault('bounds');
-      const group = registration.grouped;
-      if (!group) return new Error('Grouped thread attachment requires an actual kernel binding owner');
-      const receipt = this.#readMemoryGroupReceiptWithinKernelEntry(pid, tid, execGeneration, entry);
-      if (typeof receipt === 'number') return new Error(`Grouped attachment lost its kernel task: errno ${-receipt}`);
-      completionReceipt = receipt;
-    }
-
-    if (registration.channels.some((channel) => channel.channelOffset === channelOffset)) {
-      throw new Error(
-        `Channel offset ${channelOffset} for process ${pid} is already registered`,
-      );
-    }
-
-    // Validate the channel's task identity before mutating host registration.
-    // Rust allocated this TID during clone; the host only attaches transport.
-    this.validateKernelTid(pid, tid, entry);
-
-    const other = registration.channels.find((channel) => channel.tid === tid);
-    if (other) throw new Error(`Thread ${tid} of process ${pid} has a channel at ${other.channelOffset}`);
-
-    if (!Number.isSafeInteger(channelOffset) || channelOffset < 0 || channelOffset % 4) {
-      throw new ProcessAddressFault('bounds');
-    }
-    checkProcessWriteRange(source, channelOffset, CH_TOTAL_SIZE);
-    const channel: ChannelInfo = {
-      pid,
-      tid,
-      memory: registration.memory,
-      source: registration.source,
-      channelOffset,
-      i32View: source instanceof GroupProcessAddressSpace ? undefined
-        : new Int32Array(source.buffer, channelOffset),
-      grouped: completionReceipt && { store: registration.grouped!.store, receipt: completionReceipt },
-    };
-    if (completionReceipt) this.#attachGroupChannelWithinKernelEntry(channel, tid, entry);
-    entry.deferObserverEffect(() => {
-      // WHY: weak target observation may enter arbitrary host code. The
-      // channel becomes observable only after attachment completes and the
-      // kernel entry scope is revoked.
-      this.observeProcessMemoryTarget(registration.memory, channel);
-      if (channel.i32View) this.observeProcessMemoryTarget(registration.memory, channel.i32View);
-      return undefined;
-    });
-
-    pending.attachedChannelOffset = channelOffset;
-    pending.attachedChannel = channel;
-    try {
-      registration.channels.push(channel);
-      this.#noteGuestMayRun(registration.source);
-      this.listenOnChannel(channel);
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      this.#removeChannelWithinKernelEntry(pid, channelOffset, entry);
-      throw error;
-    }
-  }
-
-  /**
    * Remove a channel from a process registration (e.g. when a thread exits).
    */
   removeChannel(pid: number, channelOffset: number): void {
@@ -3704,17 +3423,8 @@ export class CentralizedKernelWorker {
     channel: ChannelInfo,
     entry: KernelWorkerEntryContext,
   ): void {
-    if (channel.grouped) this.#retireChannelWithinKernelEntry(channel, CHANNEL_REQUEST.retire.channel_closed, entry);
+    if (channel.receipt) this.#retireChannelWithinKernelEntry(channel, CHANNEL_REQUEST.retire.channel_closed, entry);
     this.retireChannelListener(channel);
-    this.activeChannelRequests.delete(channel);
-  }
-
-  /** The kernel answers in the channels of a memory group by its own books. */
-  #attachGroupChannelWithinKernelEntry(channel: ChannelInfo, tid: number, entry: KernelWorkerEntryContext): void {
-    const attach = this.#kernelInstanceForEntry(entry).exports.kernel_channel_attach as
-      (pid: number, tid: number, channel: bigint) => number;
-    const status = attach(channel.pid, tid, BigInt(channel.channelOffset));
-    if (status !== 0) throw new KernelTaskBindingError(channel.pid, tid, -status);
   }
 
   private retireAsyncChannelsForProcess(
@@ -4098,15 +3808,6 @@ export class CentralizedKernelWorker {
     }
   }
 
-  /** Terminal reporting only: completion/rollback callbacks above still own
-   * fresh ingress. This observer neither enters Rust nor publishes a mailbox,
-   * and must also consume a rejection after that ingress has failed the gate. */
-  #observeProtocolCompletionFailure(completion: Promise<unknown>): void {
-    completion.catch((cause: unknown) => {
-      this.#failKernelInstance(kernelEntryEffectFailure('protocol completion failed', cause));
-    });
-  }
-
   /** Refresh the exact mailbox word on both address-space backends. */
   private loadChannelStatus(channel: ChannelInfo): number {
     if (channel.source instanceof GroupProcessAddressSpace) {
@@ -4181,7 +3882,7 @@ export class CentralizedKernelWorker {
       }
       let observation: NativeI32Observation;
       try {
-        observation = grouped.store.prepareChannelObservation(grouped.handle, channel.grouped!.receipt, channel.channelOffset + CH_STATUS, entry);
+        observation = grouped.store.prepareChannelObservation(grouped.handle, channel.receipt!, channel.channelOffset + CH_STATUS, entry);
       } catch (error) {
         if (!(error instanceof GroupMemoryStorageRefusal) || error.errno !== ESRCH) throw error;
         entry.deferProtocolEffect(() => {
@@ -4275,19 +3976,23 @@ export class CentralizedKernelWorker {
   #requestWithinKernelEntry(channel: ChannelInfo, entry: KernelWorkerEntryContext): void {
     const { pid, tid } = channel;
     const nr = processDataView(channel.source, channel.channelOffset).getUint32(CH_SYSCALL, true);
-    let left: number;
+    let left: number, made: Uint8Array | undefined;
     this.currentHandlePid = pid;
     try {
-      left = this.#requireMainScratchRegion().withLease((lease) =>
-        this.#invokeEntryScratchExport(entry, lease, "kernel_channel_request", [
+      left = this.#requireMainScratchRegion().withLease((lease) => {
+        const left = this.#invokeEntryScratchExport(entry, lease, "kernel_channel_request", [
           lease.exportPointer(0, CH_TOTAL_SIZE), CH_TOTAL_SIZE, pid, tid, BigInt(channel.channelOffset),
           this.processes.get(pid)!.execGeneration,
-        ]));
+        ]);
+        if (left > 0 && (left & CHANNEL_REQUEST.left.clone) !== 0) made = lease.copyOut(0, THREAD_SLOT_GROUP_LAUNCH_BYTES);
+        return left;
+      });
     } finally {
       this.currentHandlePid = 0;
     }
     if ((left & CHANNEL_REQUEST.left.stat) !== 0 && left > 0) this.#offerStatLease(channel, tid, nr, entry);
     this.#afterRequestWithinKernelEntry(channel, left, entry);
+    if (made) this.#startThreadWithinKernelEntry(this.#threadLaunch(channel, made), entry);
   }
 
   /** Do what the kernel left to this host after a request or an answer. */
@@ -4304,28 +4009,9 @@ export class CentralizedKernelWorker {
     this.drainAllPtyOutputs(entry);
     if ((left & bits.events) !== 0) this.#settleWithinKernelEntry(entry);
     if ((left & bits.timer) !== 0) this.#armKernelWaitTimer((exports.kernel_wait_next_timeout_ns as () => bigint)());
-    if ((left & bits.clone) !== 0) {
-      const view = processDataView(channel.source, channel.channelOffset);
-      this.activeChannelRequests.set(channel, { syscallNr: SYS_CLONE });
-      channel.handling = true;
-      this.handleClone(channel, Array.from({ length: CH_ARGS_COUNT }, (_, index) =>
-        Number(BigInt.asIntN(32, view.getBigInt64(CH_ARGS + index * CH_ARG_SIZE, true)))), entry);
-    } else if ((left & bits.answered) !== 0) {
-      entry.deferProtocolEffect(() => { this.relistenChannel(channel); });
-    }
+    if ((left & bits.answered) !== 0) entry.deferProtocolEffect(() => { this.relistenChannel(channel); });
     // One that waits needs no listener: that would wake this Worker with each
     // answer. A record of the kernel says when to look again.
-  }
-
-  /** Answer a request that this host took part in (`clone`). */
-  #answerWithinKernelEntry(
-    channel: ChannelInfo, value: ChannelScalarValue, errno: number, entry: KernelWorkerEntryContext,
-  ): void {
-    this.activeChannelRequests.delete(channel);
-    const answer = this.#kernelInstanceForEntry(entry).exports.kernel_channel_answer as
-      (pid: number, tid: number, channel: bigint, value: bigint, errno: number) => number;
-    this.#afterRequestWithinKernelEntry(channel, answer(
-      channel.pid, channel.tid, BigInt(channel.channelOffset), BigInt(value), errno), entry);
   }
 
   /** Let the thread of `channel` leave its program, image `generation` of the
@@ -4338,8 +4024,6 @@ export class CentralizedKernelWorker {
       (pid: number, tid: number, channel: bigint, generation: bigint, reason: number) => number;
     const { told, listen } = CHANNEL_REQUEST.retired;
     const left = retire(channel.pid, channel.tid, BigInt(channel.channelOffset), generation, reason);
-    // A `clone` that this host still works on has no caller any more.
-    if ((left & told) !== 0) this.activeChannelRequests.delete(channel);
     if ((left & listen) !== 0) entry.deferProtocolEffect(() => { this.relistenChannel(channel); });
     return (left & told) !== 0;
   }
@@ -4444,7 +4128,7 @@ export class CentralizedKernelWorker {
     operation: (entry: KernelWorkerEntryContext) => undefined,
     dedupeKey: object = channel,
   ): void {
-    const deferred = this.#runOrDeferKernelEntry(
+    this.#runOrDeferKernelEntry(
       `${label} pid=${channel.pid}`,
       (entry) => {
         if (
@@ -4454,12 +4138,9 @@ export class CentralizedKernelWorker {
           return;
         }
         if (this.loadChannelStatus(channel) !== CH_PENDING) {
-          // The request has its answer already. This no longer owns work, and
-          // must not leave teardown convinced that a handler is active. Nobody
-          // else may be listening for the next request. After exit there is
-          // none, and a listener would take the first wake of a thread that
-          // gets the channel next.
-          channel.handling = false;
+          // The request has its answer already. Nobody else may be listening
+          // for the next one. After exit there is none, and a listener would
+          // take the first wake of a thread that gets the channel next.
           if (processDataView(channel.source, channel.channelOffset).getUint32(CH_SYSCALL, true) !== SYS_EXIT) {
             entry.deferProtocolEffect(() => { this.relistenChannel(channel); });
           }
@@ -4472,7 +4153,6 @@ export class CentralizedKernelWorker {
       },
       dedupeKey,
     );
-    if (deferred) channel.handling = true;
   }
 
   #kernelInstanceForEntry(
@@ -4483,12 +4163,6 @@ export class CentralizedKernelWorker {
       throw new Error("Kernel is not initialized for kernel entry");
     }
     return instance;
-  }
-
-  #kernelInstanceIfAvailableForEntry(
-    entry?: KernelWorkerEntryContext,
-  ): WebAssembly.Instance | null {
-    return entry?.instance ?? this.#kernelInstance;
   }
 
   #kernelEntryContext(
@@ -4553,7 +4227,6 @@ export class CentralizedKernelWorker {
     entry: KernelWorkerEntryContext,
   ): void {
     console.error(`[handleSyscall] FATAL ${reason}`);
-    channel.handling = true;
     this.#notifyHostProcessCrashedWithinKernelEntry(channel.pid, "protocolFailure", entry);
   }
 
@@ -4634,13 +4307,7 @@ export class CentralizedKernelWorker {
       testHook(channel);
       return;
     }
-    if (this.#kernelFatalError !== null) {
-      channel.handling = true;
-      return;
-    }
-
-    channel.handling = false;
-    if (!this.isRegisteredChannel(channel)) return;
+    if (this.#kernelFatalError !== null || !this.isRegisteredChannel(channel)) return;
     this.relistenCount++;
     const useImmediate = this.relistenCount >= this.relistenBatchSize;
     if (useImmediate) {
@@ -4837,322 +4504,60 @@ export class CentralizedKernelWorker {
     }, target, grouped);
   }
 
-  /**
-   * Handle SYS_CLONE: thread creation. Call the onClone callback to spawn
-   * a thread Worker sharing the parent's Memory.
-   */
-  private handleClone(
-    channel: ChannelInfo,
-    origArgs: number[],
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const cloneCallback = this.callbacks.onClone;
-    if (!cloneCallback) {
-      this.#answerWithinKernelEntry(channel, -1, ENOSYS, entry);
-      return;
-    }
-
-    // The kernel reads the request from the channel, checks it, makes the
-    // thread with its slot and writes its id to the caller's word.
-    const launch = this.#createThreadWithinKernelEntry(channel, entry);
-    if (typeof launch === "bigint") {
-      // The kernel lets the request come again once the threads of its memory
-      // group stood still.
-      this.activeChannelRequests.delete(channel);
-      channel.handling = false;
-      this.#afterRequestWithinKernelEntry(channel, CHANNEL_REQUEST.left.waits | CHANNEL_REQUEST.left.events, entry);
-      return;
-    }
-    if (typeof launch === "number") {
-      const registration = this.processes.get(channel.pid);
-      if (launch === EAGAIN && registration && !registration.reportedThreadLimit) {
-        registration.reportedThreadLimit = true;
-        entry.deferObserverEffect(() => {
-          console.warn(`[kernel-worker] pid=${channel.pid} has as many threads as it may. Rebuild it with `
-            + "--kandelo-thread-slots=N, or raise the host's defaultThreadSlots.");
-          return undefined;
-        });
-      }
-      this.#answerWithinKernelEntry(channel, -1, launch, entry);
-      return;
-    }
-    this.#launchThreadWithinKernelEntry(channel, this.processes.get(channel.pid),
-      this.activeChannelRequests.get(channel), launch, launch.place, origArgs, entry);
+  /** What `record` says about the thread that the `clone` in a channel made. */
+  #threadLaunch({ pid, tid: caller, memory, source: space }: ChannelInfo, record: Uint8Array): ThreadLaunch {
+    const launch = decodeThreadLaunch(record.subarray(0, THREAD_SLOT_LAUNCH_RECORD_BYTES));
+    const group = this.processes.get(pid)?.grouped;
+    const place = group?.store.workerLaunch(
+      record.slice(THREAD_SLOT_LAUNCH_RECORD_BYTES),
+      { group: group.receipt.group, pid, generation: group.receipt.generation, tid: launch.tid },
+    );
+    return { ...launch, pid, caller, memory, space, place };
   }
 
-  /** The kernel made the thread that `channel` asked for. Have its Worker
-   * started; the caller hears of the thread once that Worker can run. */
-  #launchThreadWithinKernelEntry(
-    channel: ChannelInfo,
-    registration: ProcessRegistration | undefined,
-    request: FrozenChannelRequest | undefined,
-    launch: KernelThreadLaunch,
-    place: GroupReplicaLaunch | undefined,
-    origArgs: number[],
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const { tid } = launch;
-    const { attachment, pending } = createThreadChannelAttachment(
-      this, channel.pid, tid, launch, place, channel.memory, channel.source, channel, request,
-    );
-    const cloneState: CloneRollbackState = {
-      launch,
-      registration,
-      request,
-      memory: channel.memory,
-      source: channel.source,
-      origArgs,
-      cloneAttachment: attachment,
-      pendingAttachment: pending,
+  /** Listen to a new thread, and have its Worker started. */
+  #startThreadWithinKernelEntry(thread: ThreadLaunch, entry: KernelWorkerEntryContext): void {
+    const { pid, tid, memory, space: source, slot: { channelOffset }, place } = thread;
+    const channel: ChannelInfo = {
+      pid, tid, memory, source, channelOffset,
+      i32View: place ? undefined : new Int32Array(memory.buffer, channelOffset),
+      receipt: place?.expectation.receipt,
     };
-    // This
-    // distinguishes this suspended clone from a mailbox already woken
-    // for teardown, before a later guest request can be selected.
-    channel.handling = true;
-
+    this.processes.get(pid)!.channels.push(channel);
+    this.#noteGuestMayRun(source);
+    entry.deferObserverEffect(() => {
+      // Weak observation can run any code of the host.
+      for (const target of [channel, channel.i32View]) if (target) this.observeProcessMemoryTarget(memory, target);
+      return undefined;
+    });
+    entry.deferProtocolEffect(() => { this.listenOnChannel(channel); return undefined; });
     entry.deferProtocolTransactionStart(() => {
-      // Destroy can complete the original mailbox while this detached start
-      // waits its turn. Its Rust allocation still needs rollback even though
-      // the channel-dispatch gate would now refuse that old mailbox.
-      if (!this.#isCurrentCloneRequest(channel, cloneState)) {
-        this.#runOrDeferAllocatedCloneCompletionKernelEntry(
-          tid,
-          `cancelled clone launch pid=${channel.pid}`,
-          (cancellationEntry) => {
-            this.#finishFailedCloneWithinKernelEntry(
-              channel, cloneState, undefined, true,
-              cancellationEntry,
-            );
-            return undefined;
-          },
-          cloneState,
-        );
-        return undefined;
-      }
-      let transaction: Promise<void>;
-      try {
-        transaction = Promise.resolve(
-          this.callbacks.onClone!(attachment),
-        );
-      } catch (cause) {
-        this.#runOrDeferAllocatedCloneCompletionKernelEntry(
-          tid,
-          `clone launch failure pid=${channel.pid}`,
-          (failureEntry) => {
-            this.#finishFailedCloneWithinKernelEntry(
-              channel, cloneState, cause, false, failureEntry,
-            );
-            return undefined;
-          },
-          cloneState,
-        );
-        return undefined;
-      }
-      const completion = transaction.then(() => {
-        this.#runOrDeferAllocatedCloneCompletionKernelEntry(
-          tid,
-          `clone launch completion pid=${channel.pid}`,
-          (completionEntry) => {
-              // A successful callback without an attachment is a real contract
-              // failure even when teardown already retired its caller.
-              if (pending.attachedChannelOffset === undefined) {
-                this.#finishFailedCloneWithinKernelEntry(
-                  channel, cloneState,
-                  new Error(`onClone returned without attaching kernel tid ${tid}`),
-                  false, completionEntry,
-                );
-                return undefined;
-              }
-              // The callback published its Worker owner before resolving. A
-              // retired caller only loses result-publication authority; removing
-              // this transferred channel would prevent that Worker's cooperative
-              // exit and its exact memory-quiescence acknowledgement.
-              cloneState.transferred = true;
-              pendingThreadChannelAttachments.delete(attachment);
-              if (
-                !this.#isCurrentCloneImageWithinKernelEntry(
-                  channel, cloneState, completionEntry,
-                )
-              ) {
-                return undefined;
-              }
-              this.#answerWithinKernelEntry(channel, tid, 0, completionEntry);
-              return undefined;
-          },
-          cloneState,
-        );
-      }).catch((cause: unknown) => {
-        this.#runOrDeferAllocatedCloneCompletionKernelEntry(
-          tid,
-          `clone launch rejection pid=${channel.pid}`,
-          (failureEntry) => {
-            this.#finishFailedCloneWithinKernelEntry(
-              channel, cloneState, cause, false, failureEntry,
-            );
-            return undefined;
-          },
-          cloneState,
-        );
+      const start = this.callbacks.onClone ?? (() => Promise.reject(new Error("this host starts no threads")));
+      start(thread).catch((cause: unknown) => {
+        this.#failKernelInstance(kernelEntryEffectFailure(`starting thread ${tid} of pid=${pid}`, cause));
       });
-      this.#observeProtocolCompletionFailure(completion);
       return undefined;
     });
   }
 
-  /**
-   * An allocated TID needs cleanup after its caller mailbox has retired.
-   * This canonical ingress therefore does not use the pending-channel gate;
-   * completion bodies separately prove the exact frozen request and image.
-   */
-  #runOrDeferAllocatedCloneCompletionKernelEntry(
-    tid: number,
-    label: string,
-    operation: (entry: KernelWorkerEntryContext) => undefined,
-    state: CloneRollbackState,
-  ): void {
-    this.#kernelEntryGate.runOrDeferVoidIngress(
-      `${label} tid=${tid}`,
-      (scope, effects) => this.#runKernelEntryOperation(scope, effects, operation),
-      state,
-    );
-  }
-
-  /** A logical completion revokes the existing frozen request identity. */
-  #isCurrentCloneRequest(channel: ChannelInfo, state: CloneRollbackState): boolean {
-    const registration = state.registration;
-    if (
-      !registration || !state.request || state.request.syscallNr !== SYS_CLONE
-      || this.processes.get(channel.pid) !== registration
-      || registration.memory !== state.memory || channel.memory !== state.memory
-      || registration.source !== state.source || channel.source !== state.source
-      || !this.isRegisteredChannel(channel) || channel.handling !== true
-      || this.activeChannelRequests.get(channel) !== state.request
-    ) return false;
-    return this.loadChannelStatus(channel) === CH_PENDING
-      && processDataView(state.source, channel.channelOffset).getUint32(CH_SYSCALL, true) === SYS_CLONE;
-  }
-
-  #isCurrentCloneImageWithinKernelEntry(
-    channel: ChannelInfo,
-    state: CloneRollbackState,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    if (!this.#isCurrentCloneRequest(channel, state)
-      || !this.#isProcessExecutionActiveWithinKernelEntry(channel.pid, entry)) return false;
-    // Rust exec commit precedes replacement host registration. The old host
-    // object can still match while it has already lost image authority.
-    const generation = this.#processExecGenerationWithinKernelEntry(channel.pid, entry);
-    if (generation instanceof Error) {
-      this.#terminateForKernelProtocolFailureWithinKernelEntry(
-        channel, `cannot confirm clone exec generation: ${generation.message}`, entry,
-      );
-      return false;
-    }
-    return generation === state.registration!.execGeneration;
-  }
-
-  /** Rollback owns an exact TID independently of the old mailbox's lifetime. */
-  #finishFailedCloneWithinKernelEntry(
-    channel: ChannelInfo,
-    state: CloneRollbackState,
-    cause: unknown,
-    cancelled: boolean,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const { tid } = state.launch;
-    if (state.transferred) {
-      // Successful launch has already made the thread observable. A later
-      // publication failure cannot undo it as though no Worker ever ran.
-      this.#failCloneProtocolWithinKernelEntry(
-        channel, `clone completion failed after host adoption of tid ${tid}: ${String(cause)}`, entry,
-      );
-      return;
-    }
-    try {
-      this.#rollbackCloneWithinKernelEntry(channel, state, entry);
-    } catch (rollbackError) {
-      this.#rethrowKernelEntryFatal(rollbackError);
-      this.#failCloneProtocolWithinKernelEntry(
-        channel,
-        `could not roll back allocated tid ${tid}: ${
-          rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
-        }`,
-        entry,
-      );
-      return;
-    }
-    this.#completeFailedCloneWithinKernelEntry(channel, state, cause, cancelled, entry);
-  }
-
-  #failCloneProtocolWithinKernelEntry(channel: ChannelInfo, reason: string, entry: KernelWorkerEntryContext): void {
-    this.#terminateForKernelProtocolFailureWithinKernelEntry(channel, reason, entry);
-  }
-
-  #completeFailedCloneWithinKernelEntry(channel: ChannelInfo, state: CloneRollbackState,
-    cause: unknown, cancelled: boolean, entry: KernelWorkerEntryContext): void {
-    // Classify refusal only after exact rollback; unknown ownership stays fatal.
-    if (!cancelled && !isProcessMemoryCreatorAdmissionClosed(cause)) {
-      entry.deferObserverEffect(() => {
-        console.error(`[kernel-worker] onClone failed: ${String(cause)}`);
-        return undefined;
-      });
-    }
-    if (!this.#isCurrentCloneImageWithinKernelEntry(channel, state, entry)) return;
-    this.#answerWithinKernelEntry(channel, -1, ENOMEM, entry);
-  }
-
-  /**
-   * Roll back every host and Rust owner created for one clone attempt.
-   *
-   * WHY: clone launch finishes from several asynchronous outcomes. The state
-   * object retains only host identities; each outcome must supply its own
-   * fresh lexical entry instead of a closure alias retaining old authority.
-   */
-  #rollbackCloneWithinKernelEntry(
-    channel: ChannelInfo,
-    state: CloneRollbackState,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const { tid } = state.launch;
-    pendingThreadChannelAttachments.delete(state.cloneAttachment);
-    let transportRollbackError: unknown;
-    const attachedChannelOffset =
-      state.pendingAttachment.attachedChannelOffset;
-    if (attachedChannelOffset !== undefined) {
-      // A slot can be reused by another pthread in the same Memory as well
-      // as by exec. Only the exact attached channel AND Rust TID are ours.
-      const registration = this.processes.get(channel.pid);
-      const attachedChannel = state.pendingAttachment.attachedChannel;
-      if (registration?.memory === state.memory && registration.source === state.source && attachedChannel
-        && attachedChannel.source === state.source
-        && registration.channels.includes(attachedChannel) && attachedChannel.tid === tid) {
-        try {
-          // Complete withdrawal in this entry. The public wrapper would
-          // queue another numeric lookup after this identity proof and Rust
-          // rollback, when a replacement could already own the same slot.
-          this.#removeChannelWithinKernelEntry(channel.pid, attachedChannelOffset, entry);
-        } catch (error) {
-          this.#rethrowKernelEntryFatal(error);
-          transportRollbackError = error;
-        }
+  /** The Worker of `thread` runs, or there is none, and the kernel takes the
+   * thread back. It tells the caller of `clone` if that still waits. */
+  cloneDone({ pid, tid, caller, space, slot }: ThreadLaunch, started: boolean): void {
+    if (this.#kernelFatalError !== null) return;
+    this.#runImmediateKernelEntry(`clone done pid=${pid} tid=${tid}`, (entry) => {
+      const done = this.#kernelInstanceForEntry(entry).exports.kernel_clone_done as
+        (pid: number, caller: number, tid: number, started: number) => number;
+      const left = done(pid, caller, tid, started ? 1 : 0);
+      if (left < 0) throw new KernelTaskBindingError(pid, tid, -left);
+      const registration = this.processes.get(pid);
+      if (registration?.source === space) {
+        if (!started) this.#removeChannelWithinKernelEntry(pid, slot.channelOffset, entry);
+        const channel = registration.channels.find((channel) => channel.tid === caller);
+        if (channel) this.#afterRequestWithinKernelEntry(channel, left, entry);
       }
-      state.pendingAttachment.attachedChannelOffset = undefined;
-      state.pendingAttachment.attachedChannel = undefined;
-    }
-    this.#threadLaunchFailedWithinKernelEntry(channel.pid, tid, entry);
-    // Once a channel was attached, a Worker may have been started in the
-    // slot; then its owner gives the slot back, when that Worker is gone.
-    if (attachedChannelOffset === undefined) {
-      entry.deferProtocolEffect(() => {
-        void this.giveBackThreadSlot(channel.pid, state.launch.slot.id, true)
-          .catch((error) => this.#failKernelInstance(error));
-        return undefined;
-      });
-    }
-    if (transportRollbackError !== undefined) {
-      throw transportRollbackError;
-    }
-
+      this.#settleWithinKernelEntry(entry);
+      return undefined;
+    });
   }
 
   /**
@@ -5322,44 +4727,6 @@ export class CentralizedKernelWorker {
       );
     }
     return ctidPtr;
-  }
-
-  /** What the kernel needs from the host to start the thread that `channel`
-   * asks for, or the errno of a request it refuses. */
-  #createThreadWithinKernelEntry(
-    channel: ChannelInfo,
-    entry: KernelWorkerEntryContext,
-  ): KernelThreadLaunch & { readonly place?: GroupReplicaLaunch } | number | bigint {
-    const { tid } = channel, group = this.processes.get(channel.pid)?.grouped;
-    const bytes = group ? THREAD_SLOT_GROUP_LAUNCH_BYTES : THREAD_SLOT_LAUNCH_RECORD_BYTES;
-    return this.#requireMainScratchRegion().withLease((lease) => {
-      const status = this.#invokeEntryScratchExport(entry, lease, "kernel_thread_create", [
-        channel.pid, tid, BigInt(channel.channelOffset), lease.exportPointer(0, bytes), bytes,
-      ]);
-      if (status < 0) return -status;
-      if (status === THREAD_SLOT_CREATE_WAITS) return lease.dataView(0, 8).getBigUint64(0, true);
-      const launch = decodeThreadLaunch(lease.copyOut(0, THREAD_SLOT_LAUNCH_RECORD_BYTES));
-      if (!group) return launch;
-      const place = lease.copyOut(THREAD_SLOT_LAUNCH_RECORD_BYTES, bytes - THREAD_SLOT_LAUNCH_RECORD_BYTES);
-      const { group: id, generation } = group.receipt;
-      return { ...launch, place: group.store.workerLaunch(place, { group: id, pid: channel.pid, generation, tid: launch.tid }) };
-    });
-  }
-
-  /** Leave no trace of a thread that no Worker runs, up to its slot. An error other than
-   * ESRCH leaves it unknown who owns the thread, and stays fatal. */
-  #threadLaunchFailedWithinKernelEntry(
-    pid: number,
-    tid: number,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const launchFailed = this.#kernelInstanceForEntry(entry).exports.kernel_thread_launch_failed as (
-      pid: number, tid: number,
-    ) => number;
-    const status = launchFailed(pid, tid);
-    // An exec that replaced the program has removed the thread already.
-    if (status === 0 || status === -ESRCH) return;
-    throw new KernelTaskBindingError(pid, tid, -status);
   }
 
   /**

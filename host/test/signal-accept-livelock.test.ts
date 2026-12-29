@@ -45,7 +45,6 @@ interface TestChannel {
   source: WebAssembly.Memory;
   readonly channelOffset: number;
   i32View: Int32Array;
-  handling: boolean;
 }
 
 interface SignalHarness {
@@ -78,7 +77,6 @@ function createChannel(
       channelOffset,
       CH_TOTAL_SIZE / Int32Array.BYTES_PER_ELEMENT,
     ),
-    handling: true,
   };
   const view = new DataView(memory.buffer, channelOffset);
   view.setUint32(CH_STATUS, CHANNEL_STATUS_PENDING, true);

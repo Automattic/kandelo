@@ -56,7 +56,7 @@ struct Task {
     thread: JoinHandle<()>,
 }
 
-/// What `kernel_thread_create` says about a new thread.
+/// What the kernel says about a new thread.
 pub struct Launch {
     pub tid: u32,
     pub slot: u32,

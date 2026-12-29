@@ -21,32 +21,40 @@ pub(super) fn current(pid: u32, tid: u32) -> Option<ReceiptRecord> {
     receipt(pid, tid, generation)
 }
 
-/// Whether the thread's `clone` is served, waits for nothing in the kernel and
-/// has made no thread yet: the host asks for that now.
-fn goes_on(receipt: ReceiptRecord) -> bool {
-    matches!(table().taken_group_request(receipt), Some(Taken::Served { syscall: ext::SYS_CLONE, cloned: false, .. }))
-        && !crate::wait_park::with(|parks| parks.owns_task(receipt.pid, receipt.tid))
+/// The served call `token` of a thread, as the functions for all programs take it.
+fn call(receipt: ReceiptRecord, channel: u64, flags: u32, token: u64) -> Request {
+    Request { channel, flags, state: RequestState::Waits, group: Some((receipt, token)) }
 }
 
-/// The kernel made the thread that the `clone` of `tid` asked for.
-pub(in super::super) fn cloned(pid: u32, tid: u32) {
-    if let Some(receipt) = current(pid, tid) {
-        table().note_group_clone(receipt).unwrap_or_else(|error| lost(error));
-    }
+/// The `clone` that waited for the group's memory, and can make its thread now.
+fn goes_on(receipt: ReceiptRecord) -> Option<u64> {
+    let Taken::Served { syscall: ext::SYS_CLONE, cloned: None, token } = table().taken_group_request(receipt)? else {
+        return None;
+    };
+    (!crate::wait_park::with(|parks| parks.owns_task(receipt.pid, receipt.tid))).then_some(token)
 }
 
-/// The request of a thread that the host has the answer to.
-pub(super) fn served(pid: u32, tid: u32) -> Option<Request> {
+/// The `clone` of a thread made thread `made`, which gets its channel there.
+pub(super) fn cloned(receipt: ReceiptRecord, made: u32, channel: u64) {
+    attach(receipt.pid, made, channel)
+        .and_then(|()| table().note_group_clone(receipt, made))
+        .unwrap_or_else(|error| lost(error));
+}
+
+/// The `clone` with which thread `tid` made thread `made`, if `tid` waits for
+/// the host to start that.
+pub(super) fn take_clone(pid: u32, tid: u32, made: u32) -> Option<Request> {
     let receipt = current(pid, tid)?;
-    let Some(Taken::Served { token, .. }) = table().taken_group_request(receipt) else { return None };
-    Some(Request { channel: 0, flags: 0, state: RequestState::Waits, group: Some((receipt, token)) })
+    match table().taken_group_request(receipt)? {
+        Taken::Served { token, cloned: Some(cloned), .. } if cloned == made => Some(call(receipt, 0, 0, token)),
+        _ => None,
+    }
 }
 
 pub(super) fn request(scratch: usize, channel: u64, receipt: ReceiptRecord) -> Result<u32, Errno> {
     let ReceiptRecord { pid, tid, .. } = receipt;
-    // A `clone` that waited for the group's memory goes on in the host.
-    if goes_on(receipt) {
-        return Ok(left::CLONE);
+    if let Some(token) = goes_on(receipt) {
+        return clone(scratch, pid, tid, call(receipt, channel, 0, token));
     }
     let taken = {
         let _gkl = GklGuard::acquire();
@@ -54,8 +62,7 @@ pub(super) fn request(scratch: usize, channel: u64, receipt: ReceiptRecord) -> R
     };
     let Left::Serve { token, flags } = taken else { return Ok(said(receipt, taken) | news()) };
     let header = read_header(pid, channel)?;
-    let request = Request { channel, flags, state: RequestState::Waits, group: Some((receipt, token)) };
-    act(scratch, pid, tid, request, &header)
+    act(scratch, pid, tid, call(receipt, channel, flags, token), &header)
 }
 
 /// The served call of a thread waits, in the kernel or in the host.
@@ -63,13 +70,6 @@ pub(super) fn waits(receipt: ReceiptRecord) -> Result<u32, Errno> {
     let _gkl = GklGuard::acquire();
     let left = table().group_request_waits(receipt, &mut WasmHostIO)?;
     Ok(said(receipt, left))
-}
-
-/// The `clone` of a thread waits for its group.
-pub(in super::super) fn clone_waits(pid: u32, tid: u32) {
-    if let Some(receipt) = current(pid, tid) {
-        waits(receipt).unwrap_or_else(|error| lost(error));
-    }
 }
 
 /// Give the thread the answer to call `token`.
@@ -114,8 +114,7 @@ pub(super) fn deliver(receipt: ReceiptRecord, value: i32, errno: u32, flags: u32
     let _gkl = GklGuard::acquire();
     let ReceiptRecord { pid, tid, .. } = receipt;
     let went = match table().taken_group_request(receipt) {
-        // The host makes the request again, goes on with the clone, or looks
-        // for the next request.
+        // The host makes the request again, or looks for the next one.
         Some(Taken::New) | None if flags & FLAG_CONTINUED != 0 => return true,
         Some(Taken::Served { syscall: ext::SYS_CLONE, .. }) if flags & FLAG_CONTINUED != 0 => return true,
         // It was answered when its program ended.
@@ -124,9 +123,7 @@ pub(super) fn deliver(receipt: ReceiptRecord, value: i32, errno: u32, flags: u32
         Some(Taken::Served { .. }) if flags & FLAG_CONTINUED != 0 => return false,
         Some(Taken::Answered) => go_on(receipt),
         Some(Taken::Served { token, .. }) => finish(
-            pid, tid,
-            Request { channel: 0, flags: 0, state: RequestState::Waits, group: Some((receipt, token)) },
-            value.into(), errno, flags & FLAG_SUPPRESS_RESTART != 0,
+            pid, tid, call(receipt, 0, 0, token), value.into(), errno, flags & FLAG_SUPPRESS_RESTART != 0,
         ),
     };
     went.unwrap_or_else(|error| lost(error)) & left::ANSWERED != 0
@@ -160,8 +157,9 @@ pub(super) fn retire(receipt: ReceiptRecord, reason: u32) -> bool {
     }
 }
 
-/// The host has a channel for thread `tid` of `pid`, if that is in a group.
-pub(super) fn attach(pid: u32, tid: u32, channel: u64) -> Result<(), Errno> {
+/// Thread `tid` of `pid` has its channel there. That is nothing to note for a
+/// program in no group.
+pub(in super::super) fn attach(pid: u32, tid: u32, channel: u64) -> Result<(), Errno> {
     let _gkl = GklGuard::acquire();
     // Its image may still be on the way: `current` would not find it.
     let Some(admission) = table().memory_group_task(pid, tid)? else { return Ok(()) };
