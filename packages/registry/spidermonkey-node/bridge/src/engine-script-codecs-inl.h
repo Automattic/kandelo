@@ -121,6 +121,10 @@ const JSErrorFormatString* NodeParserErrorFormat(void* data, unsigned number) {
       "JSMSG_IMPORT_DECL_AT_TOP_LEVEL", node_diagnostics::kScriptImport);
   static constexpr auto scriptImportMeta = NodeDiagnosticFormat(
       "JSMSG_IMPORT_META_OUTSIDE_MODULE", node_diagnostics::kScriptImportMeta);
+  static constexpr auto awaitOutsideAsync = NodeDiagnosticFormat(
+      "JSMSG_AWAIT_OUTSIDE_ASYNC_OR_MODULE", node_diagnostics::kAwaitNotInAsyncContext);
+  static constexpr auto awaitInParameter = NodeDiagnosticFormat(
+      "JSMSG_AWAIT_IN_PARAMETER", node_diagnostics::kAwaitExpressionFormalParameter);
   switch (number) {
     case JSMSG_BAD_CONST_DECL:
       return &constInitializer;
@@ -131,6 +135,10 @@ const JSErrorFormatString* NodeParserErrorFormat(void* data, unsigned number) {
       break;
     case JSMSG_IMPORT_META_OUTSIDE_MODULE:
       return &scriptImportMeta;
+    case JSMSG_AWAIT_OUTSIDE_ASYNC_OR_MODULE:
+      return &awaitOutsideAsync;
+    case JSMSG_AWAIT_IN_PARAMETER:
+      return &awaitInParameter;
     default:
       break;
   }
