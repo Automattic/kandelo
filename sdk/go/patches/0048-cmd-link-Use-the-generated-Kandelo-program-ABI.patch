@@ -1,0 +1,55 @@
+cmd/link: Use the generated Kandelo program ABI
+
+The linker had its own copy of the version of Kandelo's program ABI and
+of the digest of that ABI, which it writes into every program. Both had
+to be typed in again after each change of the ABI. Kandelo refuses a
+program whose version or digest is not its own, so a forgotten copy
+meant that no Go program ran.
+
+Drop the copies. Kandelo's `cargo xtask dump-abi` generates both from
+the Rust definitions into
+sdk/go/generated/src/cmd/link/internal/wasm/zkandeloabi.go, and
+kandelo_go_patch_sources adds that file to the tree after this patch
+series. The ABI check fails when the committed file drifts.
+
+This patch lives with the rest of the Kandelo port and goes when the
+port does.
+
+diff --git a/src/cmd/link/internal/wasm/asm.go b/src/cmd/link/internal/wasm/asm.go
+index e8732b2f..9e715930 100644
+--- a/src/cmd/link/internal/wasm/asm.go
++++ b/src/cmd/link/internal/wasm/asm.go
+@@ -796,12 +796,7 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
+ 		// is returned directly (following at most one call wrapper). A normal
+ 		// Go wasm function carries an SP/resume prologue the parser would
+ 		// reject, so the body is emitted directly here.
+-		//
+-		// kandeloABIVersion must stay in sync with ABI_VERSION in the Kandelo
+-		// repository's crates/program-abi/src/lib.rs. It is hardcoded here; when
+-		// upstream Kandelo bumps ABI_VERSION, bump this to match (the host
+-		// hard-rejects a mismatched marker). Last synced: ABI 56.
+-		const kandeloABIVersion = 56
++		// The host refuses a program of another ABI version.
+ 		abiType := lookupType(&wasmFuncType{Results: []byte{I32}}, &types)
+ 		var body bytes.Buffer
+ 		writeUleb128(&body, 0)                  // local declaration count
+@@ -943,18 +938,11 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
+ 	writeDataSec(ctxt, segments, buildcfg.GOOS == "kandelo")
+ 	writeProducerSec(ctxt)
+ 	if buildcfg.GOOS == "kandelo" {
+-		// Match libc/glue/kandelo-abi-contract.txt from the ABI-56 SDK.
+ 		// The digest belongs to this linker revision so a newer SDK cannot
+ 		// accidentally label output from an older runtime as compatible.
+-		digest := [...]byte{
+-			0x54, 0xb1, 0x13, 0xfe, 0x33, 0xc9, 0x1c, 0x5c,
+-			0x45, 0x43, 0xf2, 0x92, 0xd1, 0xee, 0x83, 0x67,
+-			0x8c, 0xc8, 0xd2, 0x7f, 0xb8, 0x91, 0xc0, 0xf6,
+-			0x3d, 0xc9, 0x23, 0x11, 0x8c, 0xc5, 0x8f, 0x43,
+-		}
+ 		sizeOffset := writeSecHeader(ctxt, sectionCustom)
+ 		writeName(ctxt.Out, "kandelo.abi.contract")
+-		ctxt.Out.Write(digest[:])
++		ctxt.Out.Write(kandeloABIContract[:])
+ 		writeSecSize(ctxt, sizeOffset)
+ 	}
+ 	if !*ld.FlagS {
