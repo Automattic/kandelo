@@ -105,7 +105,7 @@ import {
 } from "../src/boot-descriptor";
 import { webPreviewForMachineChromeMessage } from "../src/machine-chrome-message";
 import { followShellOutput } from "../src/demo-dock-action";
-import { hostPointerLost, hostPointerRecord } from "../../../host/src/input/host-input";
+import { hostPointerLost, hostPointerRecord } from "../../../host/web/src/input/host-input";
 
 /**
  * Vitest coverage for the kandelo-session kernel-host surface:

@@ -9,7 +9,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const viteUrlStub = resolve(__dirname, "test/fixtures/vite-url-stub.ts");
 
 /**
- * Resolve the Vite-specific `?url` / `?worker&url` imports (and the
+ * Resolve the Vite-specific `?url` imports (and the
  * `@kernel-wasm` alias) to a plain string stub so vitest can load
  * modules that originate from the browser demos (e.g. BrowserKernel)
  * without spinning up a real Vite environment. Tests that need a real
@@ -29,7 +29,7 @@ export default defineConfig({
         if (source === "@kernel-wasm" || source === "@kernel-wasm?url") {
           return viteUrlStub;
         }
-        if (source.endsWith("?url") || source.endsWith("?worker&url")) {
+        if (source.endsWith("?url")) {
           return viteUrlStub;
         }
         return null;
@@ -39,6 +39,8 @@ export default defineConfig({
   test: {
     include: [
       "test/**/*.test.ts",
+      "node/test/**/*.test.ts",
+      "web/test/**/*.test.ts",
       "../web-libs/**/*.test.ts",
       "../packages/registry/*/test/**/*.test.ts",
       "../tests/package-system/**/*.test.ts",

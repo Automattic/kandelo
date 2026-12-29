@@ -20,7 +20,7 @@ import type { DevLazyAssetSource } from "./vite/dev-lazy-assets";
 import type {
   SourceOnlyBinarySnapshot,
   SourceOnlyBinarySnapshotSession,
-} from "../../host/src/binary-resolver";
+} from "../../host/node/src/binary-resolver";
 
 const VIRTUAL_PREFIX = "\0kandelo-source-only-asset:";
 const MODULE_PREFIX = "virtual:kandelo-source-only-asset:";

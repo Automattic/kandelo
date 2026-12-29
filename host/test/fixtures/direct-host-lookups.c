@@ -1,5 +1,5 @@
 // Looks names up in a host directory mounted at argv[1], beside the root file
-// system, and prints what each call says. host/test/direct-host-lookups.test.ts
+// system, and prints what each call says. host/node/test/direct-host-lookups.test.ts
 // runs it with direct syscalls on and off and compares the output.
 #define _GNU_SOURCE
 #include <dirent.h>

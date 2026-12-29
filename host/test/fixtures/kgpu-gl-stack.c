@@ -7,7 +7,7 @@
  * the engine's own call stack. The front end bounds its recursion
  * (kandelo-glsl MAX_NESTING, iterative operator and else-if chains,
  * structure facts computed once); this program checks that its worst
- * cases fit a default thread. host/test/kgpu-gl-link.test.ts runs it.
+ * cases fit a default thread. host/node/test/kgpu-gl-link.test.ts runs it.
  *
  * It makes a surfaceless ES 2 context, starts one pthread with default
  * attributes, and there paints the unused part of the thread's stack,

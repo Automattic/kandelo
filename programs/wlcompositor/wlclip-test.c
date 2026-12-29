@@ -1,7 +1,7 @@
 /*
  * wlclip-test — the clipboard gate's Wayland client. A raw
  * libwayland-client program that drives wlcompositor's selection so
- * host/test/wlcompositor-clipboard-smoke.test.ts can assert real transfers.
+ * host/node/test/wlcompositor-clipboard-smoke.test.ts can assert real transfers.
  * One binary, several roles (argv[1]):
  *
  *   copy TEXT        map a window, and once it has keyboard focus set the

@@ -15,7 +15,7 @@ test("boots a portable VFS image exported from a saved OPFS computer", async ({ 
     const inputs = readSavedShellPrograms(capacityProgram);
     const imageUrl = new URL("/kifs-portable-source.kifs", baseURL).href;
     const kernelUrl = new URL("/kifs-portable-kernel.wasm", baseURL).href;
-    const adapterUrl = new URL("/@fs/" + join(repository, "host/src/browser-kernel-host.ts"), baseURL).href;
+    const adapterUrl = new URL("/@fs/" + join(repository, "host/web/src/browser-kernel-host.ts"), baseURL).href;
     await page.route(imageUrl, route => route.fulfill({ body: fixture.image }));
     await page.route(kernelUrl, route => route.fulfill({ body: inputs.kernel }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
@@ -64,7 +64,7 @@ test("preserves guest file and directory identities across namespace changes and
     const inputs = readSavedShellPrograms(capacityProgram);
     const imageUrl = new URL("/kifs-v3-guest.kifs", baseURL).href;
     const kernelUrl = new URL("/kifs-v3-guest-kernel.wasm", baseURL).href;
-    const adapterUrl = new URL("/@fs/" + join(repository, "host/src/browser-kernel-host.ts"), baseURL).href;
+    const adapterUrl = new URL("/@fs/" + join(repository, "host/web/src/browser-kernel-host.ts"), baseURL).href;
     await page.route(imageUrl, (route) => route.fulfill({ body: fixture.image }));
     await page.route(kernelUrl, (route) => route.fulfill({ body: inputs.kernel }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
@@ -204,7 +204,7 @@ test("creates small files on a 1 GiB staged package shell and reopens it", async
         const disks = await root.getDirectoryHandle("kandelo-persistent-overlay");
         for await (const entry of (disks as any).keys()) if (entry.startsWith(name)) await disks.removeEntry(entry);
       }
-    }, { adapterUrl: url("/@fs/" + join(repository, "host/src/browser-kernel-host.ts")), count: count! });
+    }, { adapterUrl: url("/@fs/" + join(repository, "host/web/src/browser-kernel-host.ts")), count: count! });
     expect(result.rounds[0]!.output).toContain(`capacity entries=${count} `);
     expect(result.rounds[1]!.output).toContain("restart-passed");
     expect(result.rounds[2]!.output).toContain("restart-passed");

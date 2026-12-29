@@ -40,8 +40,8 @@ host_tests=(
   test/fork-mechanism-trace.test.ts
   test/vfork-side-module-fixture.test.ts
   test/worker-quiescence.test.ts
-  test/vfork-lifecycle-guest.test.ts
-  test/fork-from-dlopen-side-module-e2e.test.ts
+  node/test/vfork-lifecycle-guest.test.ts
+  node/test/fork-from-dlopen-side-module-e2e.test.ts
   test/fork-memory-clone-guest.test.ts
   test/process-table-replication.test.ts
   test/dylink-fork-archive.test.ts

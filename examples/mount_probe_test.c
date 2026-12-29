@@ -1,7 +1,7 @@
 /*
  * mount_probe_test — exercise the Node-host default mount layout.
  *
- * Drives three integration points used by host/test/node-host-mounts.test.ts:
+ * Drives three integration points used by host/node/test/node-host-mounts.test.ts:
  *
  *   probe-rootfs       stat + open + read /etc/services and report bytes
  *                      (proves a rootfs image mount is wired and readable)

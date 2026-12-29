@@ -31,9 +31,9 @@ import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
  */
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { NodeKernelHost } from "../../../host/src/node-kernel-host";
+import { NodeKernelHost } from "../../../host/node/src/node-kernel-host";
 import { encodeOpcachePaths, opcacheCompileScript, startOpcacheCompiler } from "./opcache-fpm";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { writeVfsBinary, ensureDirRecursive } from "../lib/image-helpers";
 import { sourceDateEpochMilliseconds } from "./vfs-image-helpers";
 

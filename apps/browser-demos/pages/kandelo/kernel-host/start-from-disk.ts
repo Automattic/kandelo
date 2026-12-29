@@ -1,4 +1,4 @@
-import type { BrowserKernel, BrowserKernelSavedDiskInitOptions } from "../../../../../host/src/browser-kernel-host";
+import type { BrowserKernel, BrowserKernelSavedDiskInitOptions } from "../../../../../host/web/src/browser-kernel-host";
 import type { StagedSourceImage } from "./opfs-source-image";
 import { moveImageIntoDisk } from "./saved-disk";
 

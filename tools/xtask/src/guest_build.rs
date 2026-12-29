@@ -27,7 +27,7 @@ struct Mount {
     readonly: bool,
 }
 
-/// `GuestBuildPlan` in host/src/node-guest-build.ts.
+/// `GuestBuildPlan` in host/node/src/node-guest-build.ts.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Plan {

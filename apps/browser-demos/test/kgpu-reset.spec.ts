@@ -13,7 +13,7 @@
 // renders and reads back.
 //
 // WHY a browser spec: only a browser loses a real WebGL context.
-// host/test/kgpu-host.test.ts (`worker_crash_restarts_device`) proves the
+// host/node/test/kgpu-host.test.ts (`worker_crash_restarts_device`) proves the
 // same recovery on Node, where the GPU worker is killed instead.
 import { test, expect } from '../playwright-test';
 import type { Page } from '@playwright/test';
@@ -21,7 +21,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { KandeloImageFs } from '../../../images/vfs/lib/kandelo-image-fs';
-import { resolveBinary } from '../../../host/src/binary-resolver';
+import { resolveBinary } from '../../../host/node/src/binary-resolver';
 import { assertFreshGpuExecutor } from '../../../host/test/support/kgpu-executor-fresh';
 import { buildProgramsFixture, requireBuiltFixtures } from './support/program-fixtures';
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from './support/browser-memory-boundary';
@@ -87,7 +87,7 @@ test('webgl_context_loss_reports_reset_and_restarts', async ({ page }, info) => 
     await installBrowserMemoryBoundaryProbe(page);
     await page.goto(`/@fs${out}/index.html`);
     const result = await page.evaluate(async ({ root, out, loseAfter }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel } = await import(`/@fs${root}/host/web/src/browser-kernel-host.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         let stdout = '', stderr = '';
@@ -167,7 +167,7 @@ test('webgl_context_loss_reports_reset_and_restarts', async ({ page }, info) => 
 // costs one reset; the kernel restarts the device after three resets in
 // 60 s and keeps it down after the fourth (ruling G6, Rust). The page
 // hears exactly that through `onGpuDeviceState`, as Node does
-// (host/test/kgpu-host.test.ts `device_state_follows_rust_policy`), and
+// (host/node/test/kgpu-host.test.ts `device_state_follows_rust_policy`), and
 // `restartGpu()` brings the device up. Each run starts in a GPU group of
 // its own that ends with it, so a restart that has not served by then is
 // held for the next run's group, and the fault is reported over.
@@ -179,7 +179,7 @@ test('device_state_reaches_the_embedder', async ({ page }, info) => {
     await installGroupsEnded(page);
     await page.goto(`/@fs${out}/index.html`);
     const result = await page.evaluate(async ({ root, out, loseAfter }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel } = await import(`/@fs${root}/host/web/src/browser-kernel-host.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         const states: { state: string; resets: number; delayMs?: number }[] = [];
@@ -241,7 +241,7 @@ test('restart_button_restarts_the_device', async ({ page }, info) => {
     await installGroupsEnded(page);
     await page.goto(`/@fs${out}/index.html`);
     await page.evaluate(async ({ root, out, loseAfter }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel } = await import(`/@fs${root}/host/web/src/browser-kernel-host.ts`);
         const { mountGpuDeviceToast } = await import(`/@fs${root}/apps/browser-demos/test/support/gpu-device-toast-harness.tsx`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));

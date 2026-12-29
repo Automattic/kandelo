@@ -1,7 +1,7 @@
 /**
  * Regression tests for the wasm-port `a_crash` + `{type:"exit"}`-handler
  * cascade fixed in this PR. See the docstring in
- * `host/test/exec-brk-base.test.ts` for the full investigation.
+ * `host/node/test/exec-brk-base.test.ts` for the full investigation.
  *
  * These tests don't depend on mariadbd — they exercise the same code
  * paths with minimal C programs:

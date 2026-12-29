@@ -18,7 +18,7 @@
  * main execs /bin/exec-child while one does.
  *
  * Exits non-zero, naming the case, at the first wrong result. Used by
- * host/test/direct-syscall-glue.test.ts and
+ * host/node/test/direct-syscall-glue.test.ts and
  * apps/browser-demos/test/direct-syscall-glue.spec.ts.
  */
 #define _GNU_SOURCE

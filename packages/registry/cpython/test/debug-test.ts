@@ -6,9 +6,9 @@ import { readFileSync } from "fs";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
 import { CAPTURED_STDIO, CentralizedKernelWorker } from "../../../../host/src/kernel-worker";
-import { NodePlatformIO } from "../../../../host/src/vfs/host-directories";
-import { NodeWorkerAdapter } from "../../../../host/src/worker-adapter";
-import { resolveBinary } from "../../../../host/src/binary-resolver";
+import { NodePlatformIO } from "../../../../host/node/src/vfs/host-directories";
+import { NodeWorkerAdapter } from "../../../../host/node/src/worker-adapter-node";
+import { resolveBinary } from "../../../../host/node/src/binary-resolver";
 import type {
   CentralizedWorkerInitMessage,
 } from "../../../../host/src/worker-protocol";

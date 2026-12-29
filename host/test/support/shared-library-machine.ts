@@ -5,8 +5,8 @@
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { ensureDirRecursive, writeVfsBinary } from "../../../images/vfs/lib/image-helpers";
-import { resolveBinary } from "../../src/binary-resolver";
-import { NodeKernelHost } from "../../src/node-kernel-host";
+import { resolveBinary } from "../../node/src/binary-resolver";
+import { NodeKernelHost } from "../../node/src/node-kernel-host";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import type { MemoryGroupLaunch } from "../../src/memory-group-launch";
 import type { SharedLibraryStats } from "../../src/shared-libraries";

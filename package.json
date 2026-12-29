@@ -13,9 +13,10 @@
     "bench:browser": "npx tsx benchmarks/run.ts --host browser",
     "bench:compare": "npx tsx benchmarks/compare.ts",
     "bench:php-mariadb": "npx tsx benchmarks/php-mariadb-transport.ts",
-    "pack:host": "npm --prefix host pack",
+    "pack:node": "npm --prefix host/node pack",
+    "pack:web": "npm --prefix host/web pack",
     "pack:sdk": "npm --prefix sdk pack",
-    "pack:packages": "npm run pack:host && npm run pack:sdk"
+    "pack:packages": "npm run pack:node && npm run pack:web && npm run pack:sdk"
   },
   "devDependencies": {
     "@babel/parser": "^8.1.0",

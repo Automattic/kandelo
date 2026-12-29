@@ -1,4 +1,4 @@
-/* A minimal Kandelo exchange consumer, for host/test/exchange-node.test.ts.
+/* A minimal Kandelo exchange consumer, for host/node/test/exchange-node.test.ts.
  *
  * It holds /run/kandelo/exchange/events, takes one batch, and for each input
  * publishes an uppercased copy through a work session, linked to the input

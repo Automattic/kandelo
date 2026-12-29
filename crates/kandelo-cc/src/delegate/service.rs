@@ -1,6 +1,6 @@
 //! `kandelo-cc delegate --service`: one machine's delegation service.
 //!
-//! The Node host (`host/src/sdk-tool-delegation.ts`) starts one of these per
+//! The Node host (`host/node/src/sdk-tool-delegation.ts`) starts one of these per
 //! machine. It gives this program what only the host has, the guest's files
 //! and connections, and this program does the rest: it prepares a native copy
 //! of the guest's SDK, starts a supervisor for each connection, reports what

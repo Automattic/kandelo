@@ -1,4 +1,4 @@
-import "../../../../host/src/browser-kernel-worker-entry";
+import "../../../../host/web/src/browser-kernel-worker-entry";
 
 // The kernel Worker, in a browser that says no storage is left. The page's
 // test turns this off to see the notice go.

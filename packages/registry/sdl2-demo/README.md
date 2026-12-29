@@ -25,7 +25,7 @@ checks the linked program.
 The SDL2 computer is a kgpu display machine and runs the grouped program.
 Outside a memory group the ordinary output's EGL initialization fails with
 one `kandelo-gl` diagnostic (ruling H2). Evidence:
-`host/test/kgpu-demos.test.ts`, `host/test/sdl2.test.ts` and
+`host/node/test/kgpu-demos.test.ts`, `host/node/test/sdl2.test.ts` and
 `apps/browser-demos/test/kandelo-kgpu-demos.spec.ts`.
 
 No man pages: the program is a demo with no options.

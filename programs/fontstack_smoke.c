@@ -12,7 +12,7 @@
  *   [GLYPH] 'A' rasterizes with nonzero ink coverage.
  *
  * Prints one line per checkpoint and "FONTSTACK_SMOKE_OK" on success;
- * exits non-zero on any failure. host/test/fontstack-smoke.test.ts
+ * exits non-zero on any failure. host/node/test/fontstack-smoke.test.ts
  * stages the config + font and asserts the markers.
  */
 #include <stdio.h>

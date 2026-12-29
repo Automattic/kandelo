@@ -1,7 +1,7 @@
 /*
  * wldmabuf-test — the PR11 gate's Wayland client. A minimal raw
  * libwayland-client program that drives wlcompositor's zwp_linux_dmabuf_v1
- * path so host/test/wlcompositor-dmabuf-smoke.test.ts can assert the
+ * path so host/node/test/wlcompositor-dmabuf-smoke.test.ts can assert the
  * compositor imports and composites a dmabuf-supplied buffer:
  *
  *   1. connect, bind the globals it needs (wl_compositor, zwp_linux_dmabuf_v1,

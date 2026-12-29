@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
@@ -44,8 +44,8 @@ test("a real mouse moves, clicks and turns the machine's pointer", async ({ page
     kernel.attachInputSource(new BrowserInputSource(window));
     state.exit = (await kernel.spawnFromVfs("/bin/pointer-devices", ["pointer-devices", "2"], {})).exit;
   }, {
-    kernel: moduleUrl("../../../host/src/browser-kernel-host.ts"),
-    input: moduleUrl("../../../host/src/input/browser-input-source.ts"),
+    kernel: moduleUrl("../../../host/web/src/browser-kernel-host.ts"),
+    input: moduleUrl("../../../host/web/src/input/browser-input-source.ts"),
   });
   try {
     const output = () => page.evaluate(() => (window as any).__pointer.output as string);

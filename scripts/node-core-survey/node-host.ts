@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-import { NodeKernelHost, type NodeKernelHostOptions } from "../../host/src/node-kernel-host";
+import { NodeKernelHost, type NodeKernelHostOptions } from "../../host/node/src/node-kernel-host";
 import { runGuestShard } from "./guest-shard";
 import { fileDigest, loadInputs, loadPeerFixtures, writeGuestReport } from "./inputs";
 import { runPeerHttps } from "./peer-https";

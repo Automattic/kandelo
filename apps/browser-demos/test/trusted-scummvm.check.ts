@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
-import { resolveBinary } from '../../../host/src/binary-resolver';
+import { resolveBinary } from '../../../host/node/src/binary-resolver';
 import { expect, type Page } from '../playwright-test';
 import { test } from './support/persistent-page';
 import { CageSession } from './support/trusted-cage';

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { BrowserKernel } from "@host/browser-kernel-host";
+import type { BrowserKernel } from "../../../../../host/web/src/browser-kernel-host";
 import { UnconfirmedPersistentKernelQuiescence, withPersistentKernelCleanup } from "./persistent-kernel-lifecycle";
 
 test("successful persistent operations return only after cleanup", async () => {

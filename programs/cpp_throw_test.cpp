@@ -1,4 +1,4 @@
-// C++ exceptions with the SDK's default flags (host/test/cpp-throw-test.test.ts).
+// C++ exceptions with the SDK's default flags (host/node/test/cpp-throw-test.test.ts).
 // scripts/build-programs.sh compiles this with no exception flag at all:
 // the SDK enables Wasm exception handling for C++ (docs/sdk-guide.md, "C++
 // exceptions"), so software built by CMake, Meson or autotools gets working

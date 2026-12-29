@@ -31,7 +31,7 @@ program. The ordinary output finds no GPU outside a memory group:
 dock and `kandelo-page-terminal --display=kms COMMAND`, and the program
 exits (ruling H2; [architecture](../../../docs/architecture.md), Known
 gaps, "Moved programs draw only on a kgpu display machine"). Evidence:
-`host/test/kgpu-demos.test.ts` (Node, the WebGL 2 double) and
+`host/node/test/kgpu-demos.test.ts` (Node, the WebGL 2 double) and
 `apps/browser-demos/test/kandelo-kgpu-demos.spec.ts` (Firefox, WebKit,
 Chromium).
 

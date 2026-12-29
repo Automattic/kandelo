@@ -1,7 +1,7 @@
 import { expect, test } from "../playwright-test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { dosSmokeImage } from "../../../packages/registry/dosbox-pure/test/fixtures";
 import { dosPcSpeakerExecutable } from "./support/dos-program";
 
@@ -70,7 +70,7 @@ test("DOSBox delivers a continuous PC-speaker tone without recurring playback ga
   await page.route("**/__dos_image", async route => route.fulfill({ body: Buffer.from(await dosSmokeImage()) }));
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const moduleUrl = (path: string) => new URL(`/@fs/${fileURLToPath(new URL(path, import.meta.url))}`, baseURL).href;
-  const workletSource = readFileSync(fileURLToPath(new URL("../../../host/src/audio/pcm-audio-worklet.js", import.meta.url)), "utf8");
+  const workletSource = readFileSync(fileURLToPath(new URL("../../../host/web/src/audio/pcm-audio-worklet.js", import.meta.url)), "utf8");
   expect(workletSource).toContain(productionRegistration);
   try {
     await page.evaluate(async ({ kernelUrl, source, tone }) => {
@@ -95,7 +95,7 @@ test("DOSBox delivers a continuous PC-speaker tone without recurring playback ga
         { pty: true, uid: 1000, gid: 1000, env: ["HOME=/home/player", "XDG_DATA_HOME=/home/player/data"] });
       kernel.onPtyOutput(state.child.pid, (bytes: Uint8Array) => { state.stderr += new TextDecoder().decode(bytes); });
       void state.child.exit.then((code: number) => { state.exit = code; }, (error: unknown) => { state.exit = String(error); });
-    }, { kernelUrl: moduleUrl("../../../host/src/browser-kernel-host.ts"),
+    }, { kernelUrl: moduleUrl("../../../host/web/src/browser-kernel-host.ts"),
       source: workletSource.replace(productionRegistration, observedRegistration),
       tone: Array.from(dosPcSpeakerExecutable()) });
     await page.getByRole("button", { name: "Start audio", exact: true }).click();

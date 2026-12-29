@@ -55,10 +55,10 @@ allowed=(
   "web-libs/kandelo-session/test/demo-config.test.ts"
   "tests/package-system/source-rootfs-shell-bridge.test.ts"
   "scripts/check-kgpu-gl-imports.py"
-  "host/test/kgpu-boundary.test.ts"
-  "host/test/kgpu-gl-link.test.ts"
+  "host/node/test/kgpu-boundary.test.ts"
+  "host/node/test/kgpu-gl-link.test.ts"
   # The runner's usage error for the retired --stack switch.
-  "host/test/graphics-cts-guest.test.ts"
+  "host/node/test/graphics-cts-guest.test.ts"
 )
 
 # Retired runtime-workaround entries keep their history (K0).

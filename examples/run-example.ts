@@ -15,8 +15,8 @@
 
 import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from "fs";
 import { resolve, dirname, isAbsolute } from "path";
-import { NodeKernelHost } from "../host/src/node-kernel-host";
-import { resolveBinary, tryResolveBinaries } from "../host/src/binary-resolver";
+import { NodeKernelHost } from "../host/node/src/node-kernel-host";
+import { resolveBinary, tryResolveBinaries } from "../host/node/src/binary-resolver";
 import { writeAllSync } from "./run-example-output";
 import { assertPersistentFixtureUnchanged, inspectPersistentFixture } from "./run-example-persistence-verification";
 import {

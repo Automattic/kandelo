@@ -1,6 +1,6 @@
 import { expect, test } from "../playwright-test";
 import { readFile } from "node:fs/promises";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import type { HostDiagnostic } from "../../../host/src/host-diagnostic";
 
 const dashPath = resolveBinary("programs/dash.wasm");

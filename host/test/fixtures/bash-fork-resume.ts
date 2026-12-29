@@ -1,4 +1,4 @@
-// Bash fork cases shared by the Node test (host/test/bash-fork-resume.test.ts)
+// Bash fork cases shared by the Node test (host/node/test/bash-fork-resume.test.ts)
 // and the browser spec (apps/browser-demos/test/bash-fork-resume.spec.ts).
 // Each line forks: subshells and command substitutions in loops, nested and
 // recursive substitutions (deeper stacks at the fork site), and the paths

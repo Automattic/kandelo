@@ -102,7 +102,6 @@ export function isKernelPortMessage(value: unknown): value is KernelPortMessage 
 /** The browser supervisor's first message (it runs in the process Worker entry). */
 export interface BrowserSupervisorInit {
   type: "kandelo_worker_supervisor";
-  workerEntryUrl: string;
   port: MessagePort;
 }
 

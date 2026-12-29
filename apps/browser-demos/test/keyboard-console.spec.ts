@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
@@ -52,8 +52,8 @@ for (const [name, mode, bytes] of [
       state.exit = child.exit;
     }, {
       urls: {
-        kernel: moduleUrl("../../../host/src/browser-kernel-host.ts"),
-        input: moduleUrl("../../../host/src/input/browser-input-source.ts"),
+        kernel: moduleUrl("../../../host/web/src/browser-kernel-host.ts"),
+        input: moduleUrl("../../../host/web/src/input/browser-input-source.ts"),
       },
       mode,
       count: bytes.split(" ").length,

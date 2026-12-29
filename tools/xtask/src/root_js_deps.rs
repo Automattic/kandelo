@@ -17,9 +17,10 @@
 //! locked version. A tree that already satisfies the lock (a CI `npm ci`, a
 //! previous run) is left untouched, so this is a no-op on the common path.
 //!
-//! Builds that boot a kernel (nethack, coreutils-docs, ...) run `host/src`
-//! TypeScript through the root `tsx`. Node resolves those imports from the
-//! root `node_modules/`, never `host/node_modules/`, which nothing in the
+//! Builds that boot a kernel (nethack, coreutils-docs, ...) run the host
+//! TypeScript (`host/src`, `host/node/src`) through the root `tsx`. Node
+//! resolves those imports from the root `node_modules/`, never
+//! `host/node_modules/`, which nothing in the
 //! engine installs. So the root `package.json` must also declare every
 //! `host/package.json` runtime dependency; a unit test below enforces that.
 
@@ -159,7 +160,7 @@ mod tests {
         assert_eq!(reason.as_deref(), Some("node_modules/tsx is not installed"));
     }
 
-    /// Sealed package builds resolve `host/src` imports from the root
+    /// Sealed package builds resolve host imports from the root
     /// `node_modules/`, so a host runtime dependency missing from the root
     /// manifest fails only inside those builds (`ERR_MODULE_NOT_FOUND`).
     #[test]
@@ -189,7 +190,7 @@ mod tests {
         assert!(
             problems.is_empty(),
             "root package.json dependencies must match host/package.json runtime \
-             dependencies (sealed package builds run host/src from the root \
+             dependencies (sealed package builds run the host from the root \
              node_modules): {}",
             problems.join("; ")
         );

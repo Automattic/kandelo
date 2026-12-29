@@ -13,7 +13,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { KandeloImageFs } from '../../../images/vfs/lib/kandelo-image-fs';
-import { resolveBinary } from '../../../host/src/binary-resolver';
+import { resolveBinary } from '../../../host/node/src/binary-resolver';
 import { assertFreshGpuExecutor } from '../../../host/test/support/kgpu-executor-fresh';
 import { buildProgramsFixture, requireBuiltFixtures } from './support/program-fixtures';
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from './support/browser-memory-boundary';
@@ -57,7 +57,7 @@ type Machine = { runs: Run[]; diagnostics: unknown[] };
  * device frames after its exit. */
 async function machine(page: import('@playwright/test').Page, count: number, path = '/bin/kgpu-egl-float'): Promise<Machine> {
     return await page.evaluate(async ({ root, out, count, path }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel } = await import(`/@fs${root}/host/web/src/browser-kernel-host.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         let stdout = '', stderr = '';

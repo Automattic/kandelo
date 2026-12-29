@@ -11,7 +11,7 @@ import {
 
 const repoRoot = resolve(import.meta.dirname, "../../..");
 const modulePaths = {
-  browserKernel: resolve(repoRoot, "host/src/browser-kernel-host.ts"),
+  browserKernel: resolve(repoRoot, "host/web/src/browser-kernel-host.ts"),
   imageFsModule: resolve(repoRoot, "images/vfs/lib/kandelo-image-fs.ts"),
   imageModuleWasm: resolve(repoRoot, "local-binaries/kandelo_image_module32.wasm"),
   experimentalTerminalSession: resolve(

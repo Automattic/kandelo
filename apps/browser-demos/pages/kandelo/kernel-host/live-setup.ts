@@ -22,7 +22,7 @@ import gpuExecutorUrl from "@kandelo-gpu-executor32-wasm?url";
 import { isDiskImageFilename, stripDiskImageExtension } from "../../../../../web-libs/kandelo-session/src/disk-image-name";
 // Builds a LiveKernelHost over a real BrowserKernel for the Kandelo page.
 
-import { BrowserKernel, PreparedKernelWorkers } from "@host/browser-kernel-host";
+import { BrowserKernel, PreparedKernelWorkers } from "../../../../../host/web/src/browser-kernel-host";
 import { formatErrorSummary, formatHostErrorDiagnostic } from "@host/host-diagnostic";
 import { isUnfinishedDiskError } from "@host/vfs/saved-computer";
 import { setWebMcpSession, type WebMcpIdentity } from "../webmcp/runtime";
@@ -32,7 +32,7 @@ import { composeImageInWorker } from "./image-composer-client";
 import { logEachStepOnce } from "./boot-log";
 import { imageMachine, machineProfileFile, resolveImageProfileId, type ComposeImageResult, type ImageMachine } from "./image-composer";
 import { readDiskDemoConfig, readDiskMachine } from "./disk-machine";
-import { acquireBrowserPersistenceComputerLease, type BrowserPersistenceComputerLease } from "../../../../../host/src/browser-persistence-computer-lease";
+import { acquireBrowserPersistenceComputerLease, type BrowserPersistenceComputerLease } from "../../../../../host/web/src/browser-persistence-computer-lease";
 import { assertSavedComputerBootAllowed, hasDiskFiles, recordedLazyAddresses, refuseOlderComputer, removeUnfinishedDisk } from "./saved-disk";
 import { startFromDisk } from "./start-from-disk";
 import { UnconfirmedPersistentKernelQuiescence, UnconfirmedPersistentBridgeQuiescence } from "./persistent-kernel-lifecycle";
@@ -55,7 +55,7 @@ import {
   imageOwnedLazyAssetDirectory,
   type ImageOwnedRuntimeLazyAssets,
 } from "../../../lib/init/image-owned-runtime-urls";
-import { BrowserInputSource } from "../../../../../host/src/input/browser-input-source";
+import { BrowserInputSource } from "../../../../../host/web/src/input/browser-input-source";
 import {
   CopyOutFailure,
   startHostClipboardCopyOut,

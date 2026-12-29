@@ -9,7 +9,7 @@
  * to Rust.
  */
 import { readFileSync } from "node:fs";
-import { resolveBinary } from "../host/src/binary-resolver";
+import { resolveBinary } from "../host/node/src/binary-resolver";
 import { KandeloImageFs } from "../images/vfs/lib/kandelo-image-fs";
 import { assertKandeloFilesystemLayout } from "../images/vfs/scripts/filesystem-layout";
 import type { FilesystemLayoutScope } from "../images/vfs/lib/vfs-image-filesystem";

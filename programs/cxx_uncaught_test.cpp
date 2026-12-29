@@ -1,5 +1,5 @@
 // A C++ exception that no handler catches calls std::terminate
-// (host/test/cxx-terminate.test.ts).
+// (host/node/test/cxx-terminate.test.ts).
 //
 // [except.handle]: when no handler matches, std::terminate is called. Its
 // default handler (libc++abi's) prints "terminating due to uncaught

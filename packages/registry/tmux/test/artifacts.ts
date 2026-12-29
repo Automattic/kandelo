@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveBinary } from "../../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../../host/node/src/binary-resolver";
 import { extractZipEntry, parseZipCentralDirectory } from "../../../../images/vfs/lib/zip";
 import { NCURSES_TERMINFO_RUNTIME_FILE } from "../../../../images/vfs/scripts/shell-lazy-archives";
 

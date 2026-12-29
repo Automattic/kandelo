@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { vi } from "vitest";
-import { resolveBinary } from "../../src/binary-resolver";
+import { resolveBinary } from "../../node/src/binary-resolver";
 import { createWorkerAbsence, DeferredWorkerHandle } from "../../src/deferred-worker-handle";
 import { CentralizedKernelWorker } from "../../src/kernel-worker";
-import { NodePlatformIO } from "../../src/vfs/host-directories";
+import { NodePlatformIO } from "../../node/src/vfs/host-directories";
 import { ProcessGenerationObservations } from "../../src/process-generation-observation";
 import {
   ProgramDriver, type EndedProgram, type ProgramDriverHost, type ProgramDriverKernel, type ProgramImage,

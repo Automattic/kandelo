@@ -17,8 +17,8 @@ import {
 import os from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost } from "../host/src/node-kernel-host";
-import { tryResolveBinary } from "../host/src/binary-resolver";
+import { NodeKernelHost } from "../host/node/src/node-kernel-host";
+import { tryResolveBinary } from "../host/node/src/binary-resolver";
 import { ensureSourceExtract } from "../images/vfs/scripts/source-extract-helper";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));

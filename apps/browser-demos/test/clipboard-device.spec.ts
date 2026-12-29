@@ -2,10 +2,10 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
 import { buildProgramsFixture, requireBuiltFixtures } from "./support/program-fixtures";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
-// The browser half of host/test/clipboard-device.test.ts: how an offer of
+// The browser half of host/node/test/clipboard-device.test.ts: how an offer of
 // clipboard text and a wait for the desktop's selection end.
 
 test.use({ serviceWorkers: "block" });
@@ -25,7 +25,7 @@ test("clipboard offers and copies end in the browser", async ({ page, baseURL })
   await page.route("**/__clipboard_kernel", route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
   await page.route("**/__clipboard_image", route => route.fulfill({ body: Buffer.from(imageBytes) }));
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-  const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+  const module = fileURLToPath(new URL("../../../host/web/src/browser-kernel-host.ts", import.meta.url));
   const result = await page.evaluate(async (url) => {
     const { BrowserKernel } = await import(/* @vite-ignore */ url);
     let output = "";

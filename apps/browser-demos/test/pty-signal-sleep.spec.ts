@@ -1,7 +1,7 @@
 import { expect, test } from "../playwright-test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { ABI_SYSCALLS, CH_DATA_SIZE } from "../../../host/src/generated/abi";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
@@ -61,7 +61,7 @@ test("PTY Bash runs external commands after repeated Ctrl-C at its prompt", asyn
       await kernel.destroy();
     }
   }, {
-    moduleUrl: new URL(`/@fs/${resolve(import.meta.dirname, "../../../host/src/browser-kernel-host.ts")}`, baseURL).href,
+    moduleUrl: new URL(`/@fs/${resolve(import.meta.dirname, "../../../host/web/src/browser-kernel-host.ts")}`, baseURL).href,
     imageBytes: Array.from(await image.saveImage()),
   });
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -134,7 +134,7 @@ test("PTY Ctrl-C interrupts a foreground kernel sleep with status 130", async ({
       await kernel.destroy();
     }
   }, {
-    moduleUrl: new URL(`/@fs/${resolve(import.meta.dirname, "../../../host/src/browser-kernel-host.ts")}`, baseURL).href,
+    moduleUrl: new URL(`/@fs/${resolve(import.meta.dirname, "../../../host/web/src/browser-kernel-host.ts")}`, baseURL).href,
     imageBytes: Array.from(await image.saveImage()),
     sleepCalls: [ABI_SYSCALLS.Nanosleep, ABI_SYSCALLS.ClockNanosleep],
   });
@@ -254,7 +254,7 @@ for (const [pipeline, title] of [
         await kernel.destroy();
       }
     }, {
-      moduleUrl: new URL("/@fs/" + resolve(import.meta.dirname, "../../../host/src/browser-kernel-host.ts"), baseURL).href,
+      moduleUrl: new URL("/@fs/" + resolve(import.meta.dirname, "../../../host/web/src/browser-kernel-host.ts"), baseURL).href,
       imageBytes: Array.from(await image.saveImage()),
       calls: { sleep: [ABI_SYSCALLS.Nanosleep, ABI_SYSCALLS.ClockNanosleep], kill: ABI_SYSCALLS.Kill, read: ABI_SYSCALLS.Read },
       channelDataSize: CH_DATA_SIZE,

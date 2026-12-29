@@ -7,7 +7,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { assertFreshGpuExecutor } from "../../../host/test/support/kgpu-executor-fresh";
 import { buildSharedGlFixture, SHARED_GL_PROGRAM, sharedGlOutput, type SharedGlFixture } from "../../../host/test/support/shared-gl-fixture";
 import { buildImage } from "../../../host/test/support/shared-library-machine";
@@ -43,7 +43,7 @@ for (const variant of ["shared", "mixed", "plugin"] as const) {
     await installBrowserMemoryBoundaryProbe(page);
     await page.goto(`/@fs${out}/index.html`);
     const result = await page.evaluate(async ({ root, out, variant, program }) => {
-      const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+      const { BrowserKernel } = await import(`/@fs${root}/host/web/src/browser-kernel-host.ts`);
       const [kernelWasm, vfsImage] = await Promise.all(["kernel.wasm", `${variant}.image`]
         .map((name) => fetch(`/@fs${out}/${name}`).then((response) => response.arrayBuffer())));
       let stdout = "", stderr = "";

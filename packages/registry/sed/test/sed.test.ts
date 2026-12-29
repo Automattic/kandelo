@@ -3,7 +3,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../../host/node/src/binary-resolver";
 
 const sedBinary = tryResolveBinary("programs/sed/sed.wasm");
 

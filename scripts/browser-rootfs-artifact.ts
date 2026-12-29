@@ -1,4 +1,4 @@
-import { tryResolveBinary } from "../host/src/binary-resolver";
+import { tryResolveBinary } from "../host/node/src/binary-resolver";
 
 export const browserRootfsRequest = "programs/wasm32/rootfs.kandelo-disk";
 

@@ -9,7 +9,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../../host/node/src/binary-resolver";
 
 const coreutils = tryResolveBinary("programs/coreutils/coreutils.wasm");
 // Any POSIX shell will do; full builds have dash, the partial shell image bash.

@@ -5,10 +5,10 @@ import { fileURLToPath } from "node:url";
 
 import { expect, test } from "../../apps/browser-demos/playwright-test";
 import { fileDigest, loadInputs, loadPeerFixtures, writeGuestReport } from "./inputs";
-import type { NodeKernelHostOptions } from "../../host/src/node-kernel-host";
+import type { NodeKernelHostOptions } from "../../host/node/src/node-kernel-host";
 
 const currentDirectory = fileURLToPath(new URL(".", import.meta.url));
-const kernelPath = fileURLToPath(new URL("../../host/src/browser-kernel-host.ts", import.meta.url));
+const kernelPath = fileURLToPath(new URL("../../host/web/src/browser-kernel-host.ts", import.meta.url));
 
 test("Node core compatibility on the installed guest", async ({ page, browser, browserName, baseURL }) => {
   test.setTimeout(1_500_000);
@@ -83,7 +83,7 @@ test("Node core compatibility on the installed guest", async ({ page, browser, b
         }
 
         const [{ BrowserKernel }, image, kernel] = await Promise.all([
-          import(/* @vite-ignore */ kernelUrl) as Promise<typeof import("../../host/src/browser-kernel-host")>,
+          import(/* @vite-ignore */ kernelUrl) as Promise<typeof import("../../host/web/src/browser-kernel-host")>,
           fetchBytes("image"), fetchBytes("kernel"),
         ]);
         const createHost = (options: NodeKernelHostOptions) => {

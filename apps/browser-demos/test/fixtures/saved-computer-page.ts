@@ -1,5 +1,5 @@
 /** What the saved computer specs do in the page. */
-import { BrowserKernel } from "../../../../host/src/browser-kernel-host";
+import { BrowserKernel } from "../../../../host/web/src/browser-kernel-host";
 
 type KernelOptions = NonNullable<ConstructorParameters<typeof BrowserKernel>[0]>;
 type Boot = Parameters<BrowserKernel["initFromOpfsImage"]>[0];

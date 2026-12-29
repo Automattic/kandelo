@@ -7,7 +7,7 @@
 // element buffer, and a uniform uploaded to a program while the GL context
 // last installed another (slice 4b Task 5 obligation 8).
 //
-// WHY a browser spec: host/test/kgpu-host.test.ts runs the same program
+// WHY a browser spec: host/node/test/kgpu-host.test.ts runs the same program
 // over the WebGL 2 test double, which validates shaders with glslang. Only
 // a real engine (ANGLE in Chromium and WebKit, Firefox's own translator)
 // shows whether it accepts the emitted shaders and draws what GLES 2.0
@@ -19,7 +19,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { KandeloImageFs } from '../../../images/vfs/lib/kandelo-image-fs';
-import { resolveBinary } from '../../../host/src/binary-resolver';
+import { resolveBinary } from '../../../host/node/src/binary-resolver';
 import { assertFreshGpuExecutor } from '../../../host/test/support/kgpu-executor-fresh';
 import { buildProgramsFixture, requireBuiltFixtures } from './support/program-fixtures';
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from './support/browser-memory-boundary';
@@ -63,7 +63,7 @@ type Machine = { runs: Run[]; diagnostics: unknown[] };
  * device frames after its exit. */
 async function machine(page: import('@playwright/test').Page, count: number, path = '/bin/kgpu-egl-triangle'): Promise<Machine> {
     return await page.evaluate(async ({ root, out, count, path }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel } = await import(`/@fs${root}/host/web/src/browser-kernel-host.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         let stdout = '', stderr = '';

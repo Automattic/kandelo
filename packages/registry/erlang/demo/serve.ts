@@ -11,8 +11,8 @@
 
 import { readFileSync, existsSync, writeFileSync, appendFileSync } from "fs";
 import { resolve, dirname } from "path";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
-import { findRepoRoot, tryResolveBinary } from "../../../../host/src/binary-resolver";
+import { NodeKernelHost } from "../../../../host/node/src/node-kernel-host";
+import { findRepoRoot, tryResolveBinary } from "../../../../host/node/src/binary-resolver";
 
 const scriptDir = dirname(new URL(import.meta.url).pathname);
 const repoRoot = findRepoRoot();

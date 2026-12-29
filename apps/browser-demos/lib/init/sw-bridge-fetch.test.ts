@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { HttpBridgeHost } from "../http-bridge";
 import { attachBridgeToKernel } from "./sw-bridge-fetch";
-import type { BrowserKernel } from "@host/browser-kernel-host";
+import type { BrowserKernel } from "../../../../host/web/src/browser-kernel-host";
 
 for (const active of [true, false]) {
   test(`a ${active ? "live" : "retired"} bridge only forwards requests for its active kernel`, { timeout: 5_000 }, async () => {

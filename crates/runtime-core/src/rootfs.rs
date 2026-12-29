@@ -4872,7 +4872,7 @@ pub fn statfs(path: &[u8]) -> Result<WasmStatfs, Errno> {
 // ---------------------------------------------------------------------------
 // Tree export (RXPT): serialize the overlay-owned `/` tree's METADATA. This is
 // a metadata-only view of the authoritative overlay state; its caller is the
-// host test suite (`host/test/rootfs-image-load.test.ts`, through
+// host test suite (`host/node/test/rootfs-image-load.test.ts`, through
 // `kernel_rootfs_export_tree`). The image a builder or the host's
 // `handleExportRootfsImage` saves comes from `export_volume`.
 //

@@ -323,7 +323,7 @@ Key host components:
 | NodePlatformIO | `vfs/host-directories.ts` | The Node host's whole file system as `/`, for a machine started without a root image: a `HostDirectories` with one mount |
 | Image transport | `vfs/vfs-image-transport.ts`, `vfs/deferred-fetch.ts` | zstd decode of the boot image; host fetch of deferred files the image names |
 | NetworkIO backends | `networking/*.ts` | Host-side external TCP/HTTP bridges and local virtual UDP/TCP networking |
-| NodeWorkerAdapter | `worker-adapter.ts` | Creates Node.js worker_threads |
+| NodeWorkerAdapter | `worker-adapter-node.ts` | Creates Node.js worker_threads |
 | BrowserWorkerAdapter | `worker-adapter-browser.ts` | Creates Web Workers |
 | SpareWorkerPool | `spare-worker-pool.ts` | Keeps process and thread Workers started before a launch takes them |
 | Worker supervisor | `worker-supervisor.ts`, `supervised-worker-adapter.ts` | The kernel Worker's sibling that owns every process and thread Worker |
@@ -339,7 +339,7 @@ The kernel Worker uses `SupervisedWorkerAdapter`, whose `createWorker` stays
 synchronous. Other Workers (GPU, the browser's process-memory factory) belong to the kernel Worker.
 
 `NodeWorkerAdapter` prefers the compiled worker entry distributed with the
-host package. In a source checkout without `host/dist`, it bundles the
+host package. In a source checkout without `host/node/dist`, it bundles the
 TypeScript entry once per adapter and reuses that temporary module for later
 process workers; if bundling is unavailable, it falls back to the `tsx`
 loader. Browser worker entries are bundled by the browser build and do not use
@@ -1884,7 +1884,7 @@ compares a shared generation, instantiates missing side modules at their exact
 bases, registers fresh function/exception catalogs, and applies the typed table
 journal. The same mechanism supports `dlopen`/`dlsym` from a pthread and fork
 from a pthread after dynamic loading, both tested on both backends
-(`host/test/grouped-side-modules.test.ts`, `pthread_dlopen_serves_every_thread`:
+(`host/node/test/grouped-side-modules.test.ts`, `pthread_dlopen_serves_every_thread`:
 a pthread loads and calls a module and exits, then the main thread and a
 second pthread call it with their own thread-local blocks and the main
 thread closes it); the fork child reconstructs only the calling thread but
@@ -3404,7 +3404,7 @@ Node.js and the browser behave the same: both hosts hand the kernel the boot
 image and neither keeps a filesystem of its own for `/` or the scratch
 prefixes. The only host-backed mounts left are on Node: `extraMounts` (host
 directories) and session seed trees; each is a mount of `HostDirectories`
-(`host/src/vfs/host-directories.ts`). The browser has none. The kernel routes
+(`host/node/src/vfs/host-directories.ts`). The browser has none. The kernel routes
 paths to mounts and fails cross-mount operations (`rename`, `link`) with
 `EXDEV`.
 
@@ -5265,7 +5265,7 @@ is replaced; its ports and event listeners do not retain a retired kernel.
 
 `TcpNetworkBackend` and `WebGateway` share one numeric-address and hostname validator. It accepts decimal one-, two-, three-, and four-component IPv4 forms within their component widths, rejects malformed or overflowing numeric forms, enforces ASCII host-label syntax and DNS length limits, and preserves one trailing root dot. The Node TCP backend resolves validated names through the host resolver. The browser HTTP fetch/TLS bridges synthesize IPv4 mappings for syntactically acceptable DNS names; the kernel itself resolves the names of a session's machines before it asks either. None of the browser paths adds browser DNS resolution or AF_INET6 transport.
 
-Each of these internet backends presents itself to the guest as a NAT link of its own, the shape QEMU's user-mode networking gives a guest (`host/src/networking/egress-link.ts`). The guest owns `10.0.2.15/24` on it; every off-link destination is behind the host, and `getsockname` on an internet stream reports `10.0.2.15` with the stream's port, never the host's real address. The browser bridges hand out made-up addresses from `198.18.0.0/15`, the range reserved for benchmarking networks: it is never routed on the internet and cannot overlap a session's `10.89.0.0/24`, and addresses are assigned in order, so two names never share one. On the Node host the gateway also carries UDP when the host sets `enableUdpNetwork` as well as `enableTcpNetwork` (`host/src/networking/node-udp-nat.ts`): each guest socket that sends beyond the machine gets a host socket of its own, and only addresses it has sent to may answer. Without the option it carries TCP only, like the browser's, as a page cannot open a UDP socket. There, and for multicast, broadcast and the machine's own `eth0` address everywhere, a datagram fails with `EHOSTUNREACH`, POSIX's "the destination host cannot be reached (... a remote router cannot reach it)": the route exists, and the router on it cannot deliver UDP. It is neither dropped silently nor reported as `ENETUNREACH`, which would deny the route TCP uses. Where the gateway carries no UDP, a program that sends it beyond the machine sees that error; a Doom LAN server, for example, must run with `-privateserver`, because its internet master-server registration fails and fbdoom stops with a fatal error on a failed send.
+Each of these internet backends presents itself to the guest as a NAT link of its own, the shape QEMU's user-mode networking gives a guest (`host/src/networking/egress-link.ts`). The guest owns `10.0.2.15/24` on it; every off-link destination is behind the host, and `getsockname` on an internet stream reports `10.0.2.15` with the stream's port, never the host's real address. The browser bridges hand out made-up addresses from `198.18.0.0/15`, the range reserved for benchmarking networks: it is never routed on the internet and cannot overlap a session's `10.89.0.0/24`, and addresses are assigned in order, so two names never share one. On the Node host the gateway also carries UDP when the host sets `enableUdpNetwork` as well as `enableTcpNetwork` (`host/node/src/networking/node-udp-nat.ts`): each guest socket that sends beyond the machine gets a host socket of its own, and only addresses it has sent to may answer. Without the option it carries TCP only, like the browser's, as a page cannot open a UDP socket. There, and for multicast, broadcast and the machine's own `eth0` address everywhere, a datagram fails with `EHOSTUNREACH`, POSIX's "the destination host cannot be reached (... a remote router cannot reach it)": the route exists, and the router on it cannot deliver UDP. It is neither dropped silently nor reported as `ENETUNREACH`, which would deny the route TCP uses. Where the gateway carries no UDP, a program that sends it beyond the machine sees that error; a Doom LAN server, for example, must run with `-privateserver`, because its internet master-server registration fails and fbdoom stops with a fatal error on a failed send.
 
 WebRTC or proxy-based external transports should attach as additional `NetworkIO` backends behind the same POSIX socket layer rather than adding host-specific socket APIs visible to guest programs.
 
@@ -5357,7 +5357,7 @@ configuration, and killing native processes when the machine goes away. See
 
 The kernel Worker and the service share a MessagePort. Each end of a connection
 sends at most 256 KiB more than the other has read.
-`host/test/host-tcp-service.test.ts` covers stream behavior, session isolation
+`host/node/test/host-tcp-service.test.ts` covers stream behavior, session isolation
 and a Node guest's blocking connect, `poll` and half-close.
 `apps/browser-demos/test/host-tcp-service.spec.ts` runs the guest probe through
 the browser host.
@@ -5471,7 +5471,7 @@ ABI version bumped 5 → 6 to capture the new `repr(C)` structs `FbBitfield`, `F
 ## Input
 
 A host reports what happened at its keyboard and pointer
-(`shared::host_input_wire`, encoded by `host/src/input/host-input.ts` in the
+(`shared::host_input_wire`, encoded by `host/web/src/input/host-input.ts` in the
 page). The kernel decides what it means, so every host shares the rules. A
 report wakes blocked readers once, after all of its records.
 
@@ -5849,8 +5849,8 @@ to do with. It is independent of drag and drop; the design is
   publish helpers, and the `attr` package's `getfattr` and `setfattr` let
   shell handlers read and set attributes.
 
-Gated by `host/test/exchange-node.test.ts` with
-`programs/exchange-consumer.c`, `host/test/exchange-agent.test.ts` (the
+Gated by `host/node/test/exchange-node.test.ts` with
+`programs/exchange-consumer.c`, `host/node/test/exchange-agent.test.ts` (the
 userland), `host/test/exchange-controller.test.ts`,
 `host/test/exchange-host.test.ts` and the `exchange` tests in
 `crates/runtime-core`.
@@ -6552,7 +6552,7 @@ the client's status. It reaches the platform the way a Linux compositor does:
   composites into DRM dumb buffers, which the GPU worker's presenter scans
   out from the CPU, and reads a client's `wl_shm` pool by mapping the pool
   fd, a PRIME fd or a memfd. The Node smokes run pixman on ordinary
-  machines; `host/test/kgpu-desktop.test.ts` runs the GLES2 renderer on a
+  machines; `host/node/test/kgpu-desktop.test.ts` runs the GLES2 renderer on a
   Node display machine against the WebGL 2 test double.
 - **Input.** libinput's udev backend reads the evdev devices, and cage
   routes keys and buttons to the focused toplevel.
@@ -6580,7 +6580,7 @@ remounting a pane retires or replaces the observation target. Terminal and
 demo dock controls reserve the same row height, so switching views does not
 invent a monitor resize while a hidden KMS pane is being measured.
 
-Gates: `host/test/cage-smoke.test.ts` (a raw libwayland client gets a
+Gates: `host/node/test/cage-smoke.test.ts` (a raw libwayland client gets a
 configure, a presentation feedback after a real page flip, the keymap, a key
 and a button), and foot, GTK3, libkwl and wlterm as session clients
 (`host/test/{foot,gtk3,libkwl,wlterm}-smoke.test.ts`), all on the pixman
@@ -6627,7 +6627,7 @@ unprototyped function, and a WebAssembly indirect call traps on the type
 mismatch, so `patches/0001-*` gives each slot a function of its event's
 prototype.
 
-Gate: `host/test/sway-smoke.test.ts`, on the pixman renderer in Node: two
+Gate: `host/node/test/sway-smoke.test.ts`, on the pixman renderer in Node: two
 clients from the config tile side by side in `swaymsg -t get_tree`, a click
 focuses each and it receives a button and a key, and `swaymsg exit` ends the
 session with status 0. A config `bar` block starts swaybar, which reserves
@@ -6660,7 +6660,7 @@ display machine (the presenter, aims through the published KMS geometry,
 recovery after a GPU reset, Freeciv floating in sway and taking an aimed
 click, ScummVM redrawn at a halved tile, no old-stack refusal while SFWBar
 runs, and the GPU worker's retirement at a switch), and
-`host/test/kgpu-desktop.test.ts` the GLES2 path on Node and SFWBar's import
+`host/node/test/kgpu-desktop.test.ts` the GLES2 path on Node and SFWBar's import
 list.
 
 ## Wayland compositor (`wlcompositor`, `wlterm`)
@@ -6671,7 +6671,7 @@ The compositor owns fd mapping, buffer offsets and texture upload; clients
 need no renderer-specific pool allocator. Node exercises the same pool
 protocol through CPU compositing, while browser specs exercise GPU drawing.
 
-On top of the DRM/KMS + evdev surfaces above sits a real Wayland stack that runs entirely in-kernel — no host-side Wayland. `programs/wlcompositor/` is a Wayland server (a desktop machine's launcher script, `wldesktop` or `omarchydesktop`, starts it in the background and waits for its socket) built against a wasm32 port of `libwayland-server`: it owns the `card0` scanout (via the same KMSDRM/`libgbm` path SDL2 uses), reads input from `/dev/input/event0` (keyboard) and `event1` (pointer) through a real `libinput` 1.28.1 port, and exports the core protocol plus `wl_shm`, `xdg_shell`, `wl_seat`, `wl_output`, `zwp_linux_dmabuf_v1`, and `wp_presentation` (clock_id `CLOCK_MONOTONIC`; `presented` feedback carries the PAGE_FLIP timestamp, refresh interval, and flip sequence — the frame-pacing signal `foot` and other upstream clients consume), plus the logical-output/scale surface GTK3, Waybar and mako query: `wl_output` at v4 (`name`/`description` — mako binds v4 unconditionally), `zxdg_output_manager_v1` (v3; the single virtual output at (0,0), logical size = the mode), `wp_fractional_scale_manager_v1` (fixed `preferred_scale` 120 = scale 1), and `wp_viewporter` (per-surface crop + scale, honored by both compositing paths — nearest-sampled in the CPU blit, a uv sub-rect on the GPU quad; gated by `host/test/wlcompositor-protocols-smoke.test.ts`). Desktop clients connect to a Unix socket under the session’s private `XDG_RUNTIME_DIR`, with `wayland-0` as the default socket name. A `wl_shm` pool is any mappable fd the client passes over `SCM_RIGHTS` — a memfd, a `/dev/shm` file, or a `gbm` dumb BO's prime-fd — and the compositor maps it `PROT_READ`/`MAP_SHARED` at `create_pool` (remapping on `resize`, refusing a shrink, as libwayland's `wl_shm` does), so each buffer is read at its offset in that mapping and the kernel's shared-mapping coherence (see `mmap()` in `docs/posix-status.md`) carries the client's later stores into it at the compositor's syscall boundaries (`host/test/wlcompositor-shm-memfd-smoke.test.ts`). A dumb BO's prime-fd can also arrive over `zwp_linux_dmabuf_v1` (advertised at version 3, `XRGB8888`/`ARGB8888`/`XBGR8888`/`ABGR8888` + `LINEAR` only, no feedback; a GL client's buffer from `libwayland-egl` is `XBGR8888`, because a WebGL RGBA texture stores `[R,G,B,A]` bytes, and the compositor samples it without the red/blue swizzle it applies to `XRGB8888` `[B,G,R,X]` buffers): `zwp_linux_buffer_params_v1.create[_immed]` first imports the plane with `gbm_bo_import` as the claimed fourcc and refuses a buffer no import can sample (`failed`, or `invalid_wl_buffer` for `create_immed`): a plane outside its dma-buf, or a GPU-tier buffer made in storage that fourcc does not name. `add`/`create[_immed]` wrap the plane fd in a synthetic single-ref `shm_pool` so the resulting `wl_buffer` reuses the exact `shm_buffer` import/composite/destroy path. Compositing is GPU-first: the compositor makes an EGL context on its GBM device and imports each client dma-buf with `eglCreateImageKHR(EGL_LINUX_DMA_BUF_EXT)` and `glEGLImageTargetTexture2DOES`, so the texture shares the client's BO and needs no rebind per commit; a `wl_shm` buffer whose pool is no dma-buf, or that starts partway into its pool, is uploaded from the pool mapping instead (`glTexImage2D`, then `glTexSubImage2D` per dirtying commit), and the wallpaper is one plain texture. It renders wallpaper, z-ordered window quads and the focus border in one submission per frame. Without GL (`WLC_NO_GPU=1`, a machine with no renderer, or a runtime failure) it CPU-blits into the scanout buffer, reading `wl_shm` buffers from the pool mapping and `linux-dmabuf` buffers through `gbm_bo_import`. The `wayland-demo` package has no grouped output yet, so `wlcompositor`, which makes dumb buffers, cannot start on a display machine; see [Known gaps](#known-gaps). Either way it keeps committing PAGE_FLIPs as the frame clock. Keymaps are compiled with a wasm32 `libxkbcommon` port and handed to clients as an mmap'd fd over `wl_keyboard.keymap`.
+On top of the DRM/KMS + evdev surfaces above sits a real Wayland stack that runs entirely in-kernel — no host-side Wayland. `programs/wlcompositor/` is a Wayland server (a desktop machine's launcher script, `wldesktop` or `omarchydesktop`, starts it in the background and waits for its socket) built against a wasm32 port of `libwayland-server`: it owns the `card0` scanout (via the same KMSDRM/`libgbm` path SDL2 uses), reads input from `/dev/input/event0` (keyboard) and `event1` (pointer) through a real `libinput` 1.28.1 port, and exports the core protocol plus `wl_shm`, `xdg_shell`, `wl_seat`, `wl_output`, `zwp_linux_dmabuf_v1`, and `wp_presentation` (clock_id `CLOCK_MONOTONIC`; `presented` feedback carries the PAGE_FLIP timestamp, refresh interval, and flip sequence — the frame-pacing signal `foot` and other upstream clients consume), plus the logical-output/scale surface GTK3, Waybar and mako query: `wl_output` at v4 (`name`/`description` — mako binds v4 unconditionally), `zxdg_output_manager_v1` (v3; the single virtual output at (0,0), logical size = the mode), `wp_fractional_scale_manager_v1` (fixed `preferred_scale` 120 = scale 1), and `wp_viewporter` (per-surface crop + scale, honored by both compositing paths — nearest-sampled in the CPU blit, a uv sub-rect on the GPU quad; gated by `host/node/test/wlcompositor-protocols-smoke.test.ts`). Desktop clients connect to a Unix socket under the session’s private `XDG_RUNTIME_DIR`, with `wayland-0` as the default socket name. A `wl_shm` pool is any mappable fd the client passes over `SCM_RIGHTS` — a memfd, a `/dev/shm` file, or a `gbm` dumb BO's prime-fd — and the compositor maps it `PROT_READ`/`MAP_SHARED` at `create_pool` (remapping on `resize`, refusing a shrink, as libwayland's `wl_shm` does), so each buffer is read at its offset in that mapping and the kernel's shared-mapping coherence (see `mmap()` in `docs/posix-status.md`) carries the client's later stores into it at the compositor's syscall boundaries (`host/node/test/wlcompositor-shm-memfd-smoke.test.ts`). A dumb BO's prime-fd can also arrive over `zwp_linux_dmabuf_v1` (advertised at version 3, `XRGB8888`/`ARGB8888`/`XBGR8888`/`ABGR8888` + `LINEAR` only, no feedback; a GL client's buffer from `libwayland-egl` is `XBGR8888`, because a WebGL RGBA texture stores `[R,G,B,A]` bytes, and the compositor samples it without the red/blue swizzle it applies to `XRGB8888` `[B,G,R,X]` buffers): `zwp_linux_buffer_params_v1.create[_immed]` first imports the plane with `gbm_bo_import` as the claimed fourcc and refuses a buffer no import can sample (`failed`, or `invalid_wl_buffer` for `create_immed`): a plane outside its dma-buf, or a GPU-tier buffer made in storage that fourcc does not name. `add`/`create[_immed]` wrap the plane fd in a synthetic single-ref `shm_pool` so the resulting `wl_buffer` reuses the exact `shm_buffer` import/composite/destroy path. Compositing is GPU-first: the compositor makes an EGL context on its GBM device and imports each client dma-buf with `eglCreateImageKHR(EGL_LINUX_DMA_BUF_EXT)` and `glEGLImageTargetTexture2DOES`, so the texture shares the client's BO and needs no rebind per commit; a `wl_shm` buffer whose pool is no dma-buf, or that starts partway into its pool, is uploaded from the pool mapping instead (`glTexImage2D`, then `glTexSubImage2D` per dirtying commit), and the wallpaper is one plain texture. It renders wallpaper, z-ordered window quads and the focus border in one submission per frame. Without GL (`WLC_NO_GPU=1`, a machine with no renderer, or a runtime failure) it CPU-blits into the scanout buffer, reading `wl_shm` buffers from the pool mapping and `linux-dmabuf` buffers through `gbm_bo_import`. The `wayland-demo` package has no grouped output yet, so `wlcompositor`, which makes dumb buffers, cannot start on a display machine; see [Known gaps](#known-gaps). Either way it keeps committing PAGE_FLIPs as the frame clock. Keymaps are compiled with a wasm32 `libxkbcommon` port and handed to clients as an mmap'd fd over `wl_keyboard.keymap`.
 
 Kandelo-authored clients build on `libkwl` (`examples/libs/libkwl/`), a small toolkit over `libwayland-client` that wraps registry bind, an `xdg` CSD toplevel, double-buffered `wl_shm` back buffers, xkb keysym/UTF-8 translation, and a `kwl_dispatch` event loop; it exposes `kwl_display_fd()` so an app can `poll` the Wayland connection alongside its own fds. Drawing goes through `libwpkdraw` (`examples/libs/wpkdraw/`), a CPU rasterizer (alpha-blended clear/pixel/rect + an `stb_truetype` font engine over a bundled Inconsolata) that renders into a caller-owned ARGB buffer. `programs/wlterm/` is the first real client: a terminal that `forkpty()`s `sh` (bash, which every Kandelo image binds to `/bin/sh`), runs an in-tree VT100 core (`vt100.c`), and multiplexes the Wayland display fd and the PTY master fd in one `poll` loop — Wayland key events become PTY writes, PTY output feeds the VT100 grid and is rendered back into the libkwl window. Because `wlterm` forks, its wasm is mandatorily processed by `wasm-fork-instrument` (see [fork-instrumentation.md](fork-instrumentation.md)).
 
@@ -6704,7 +6704,7 @@ The same `wlcompositor` binary is also a Hyprland-class tiling WM (PR14); the fl
 - **Hyprland IPC compatibility.** The same command table and event bus are also served on Hyprland's own socket pair, where an unmodified Waybar looks for them: `$XDG_RUNTIME_DIR/hypr/wlcompositor/.socket.sock` (request/reply) and `.socket2.sock` (the event stream, which needs no handshake — a client that connects is a listener). `main()` exports `HYPRLAND_INSTANCE_SIGNATURE=wlcompositor` and passes the session's runtime directory to clients it starts. The query replies carry the `hyprctl -j` field set Waybar's `hyprland/*` modules read — window `class`/`title`/`workspace`/`floating`/`mapped`, workspace `id`/`name`/`monitor`/`windows`, and a single `virtual-0` monitor — and the events it subscribes to: `workspace`/`workspacev2`, `createworkspace`/`destroyworkspace` (+`v2`), `focusedmon`(`v2`), `activewindow`/`activewindowv2`, `openwindow`/`closewindow`, `movewindow`(`v2`), `windowtitle`(`v2`), in Hyprland's order: a new window's workspace is created, the window opens, then it takes focus. Window titles exist only for this: `xdg_toplevel.set_title` is stored on the surface and relayed, never drawn (clients keep their own CSD titlebars).
 - **Keybinds.** A config-driven bind table parsed from `WLC_CONFIG` / `/etc/kandelo/wlcompositor.conf` (a hyprland.conf-shaped subset: `bind = MODS, KEY, DISPATCHER[, ARGS]`); absent config installs generic SUPER-based defaults, not demo-specific ones. Keys are intercepted in the compositor's keyboard path before the focused client: a bind matches on the pressed key's shift-independent base keysym plus an exact modifier mask. Modifiers: `SUPER` (Mod4), `SHIFT`, `CTRL`, `ALT` (Mod1) — the self-contained xkb keymap carries `Super_L`, both Shifts, `Control_L`, `Alt_L`, the four arrow keys, `F1`–`F12`, and the nav cluster (Home/End/PgUp/PgDn/Insert/Delete). `CTRL` exists because a browser reserves the Cmd/Win (`SUPER`) key, so the in-browser demo mirrors every `SUPER` bind onto `CTRL`. Dispatchers: `exec`, `workspace`, `movetoworkspace`, `killactive`, `cyclenext`/`cycleprev` (focus cycling without z-order reordering, so a tiled layout keeps its geometry). The `exec` dispatcher is how new panes are opened Hyprland-style — a per-app launch bind rather than a launcher UI: the `/?demo=hyprland` config binds `Return`→`wlterm`, `K`→`wlclock`, `P`→`wlpaint` (each on both `SUPER` and `CTRL`), and on the keypress the compositor runs `kwlctl_exec` → `posix_spawnp` of the `/usr/local/bin` binary, which connects as a new tiled client. Because bound combos are grabbed before the focused client, a `CTRL`-letter launch bind shadows the terminal's like-named control key in-browser; the clock is deliberately on `K` (not `C`) so `Ctrl+C` SIGINT still reaches `wlterm`. A real Hyprland session drives these on `SUPER` and avoids the clash entirely. `killactive` sends `xdg_toplevel.close` to the focused window; the client is responsible for tearing its surface down (the compositor retiles once the surface is destroyed). `wlterm` closes its window immediately and sends `SIGHUP` to hang its shell up. The platform also wakes blocked PTY reads and readiness waits when the final endpoint closes, so peer hangup is observable without waiting for a retry timer. The `ARGS` field is the rest of the line, commas included, as in Hyprland.
 - **`sendshortcut` and window tags.** `sendshortcut, MODS, KEY` (Hyprland's dispatcher) delivers a chord to the focused surface as `wl_keyboard` events: a `modifiers` event carrying exactly the chord's modifiers, the key's press and release, then a `modifiers` event restoring the real state. The chord's modifiers replace the held ones rather than merging with them, so `SUPER+V` bound to `sendshortcut, CTRL SHIFT, V` reaches the client as Ctrl+Shift+V while SUPER is still physically down (the problem Omarchy's `clipboard.lua` works around). Hyprland's optional third argument, a target window, is not supported and must be empty. `windowrule = tag +NAME, class:REGEX` tags every window whose `app_id` the POSIX extended regex matches in full; `kwlctl clients`/`activewindow` report the tags. `kandelo:sendshortcutiftag, TAG, MODS, KEY, MODS, KEY` sends the first chord when the focused window carries `TAG` and the second otherwise. It has no Hyprland equivalent: Omarchy chooses the chord in a Lua function (`universal_clipboard_shortcut`), and `wlcompositor` has no Lua, so this dispatcher is a Kandelo stand-in for that one function, and its `kandelo:` prefix (the namespace style of Hyprland plugin dispatchers) says so in the config. Rules support only `tag +NAME` and only the `class:` matcher; anything else is refused with a message on stderr.
-- **Clipboard (the selection).** `wl_data_device_manager` v3 and `zwlr_data_control_manager_v1` v2 share one selection per seat. A client sets it with `wl_data_device.set_selection` (a serial older than the current selection's is dropped, as wlroots does) or, with no window and no serial, through data-control (a clipboard tool or agent). Setting it sends `cancelled` to the source it replaces. The compositor offers the selection — a fresh `wl_data_offer`, one `offer` event per MIME type, then `selection` — to a client just before that client receives keyboard focus, again when the selection changes while it is focused, and when it creates its data device while focused; data-control devices receive every change regardless of focus. A paste is `wl_data_offer.receive(mime, fd)`: the compositor forwards the fd to the source client as `send(mime, fd)` and closes its own copy, so the two clients exchange the bytes over the pipe directly (the pipe's write end crosses the Wayland socket twice by `SCM_RIGHTS`) and the compositor never reads them. An offer whose source is no longer the selection gets its fd closed at once, so the reader sees EOF. Drag-and-drop (`start_drag` is a no-op; an offer's `accept`/`finish`/`set_actions` are accepted for v3 clients) and the primary selection (neither `zwp_primary_selection` nor data-control's `set_primary_selection`) are not implemented. Gated by `host/test/wlcompositor-clipboard-smoke.test.ts` with the `programs/wlcompositor/wlclip-test.c` client.
+- **Clipboard (the selection).** `wl_data_device_manager` v3 and `zwlr_data_control_manager_v1` v2 share one selection per seat. A client sets it with `wl_data_device.set_selection` (a serial older than the current selection's is dropped, as wlroots does) or, with no window and no serial, through data-control (a clipboard tool or agent). Setting it sends `cancelled` to the source it replaces. The compositor offers the selection — a fresh `wl_data_offer`, one `offer` event per MIME type, then `selection` — to a client just before that client receives keyboard focus, again when the selection changes while it is focused, and when it creates its data device while focused; data-control devices receive every change regardless of focus. A paste is `wl_data_offer.receive(mime, fd)`: the compositor forwards the fd to the source client as `send(mime, fd)` and closes its own copy, so the two clients exchange the bytes over the pipe directly (the pipe's write end crosses the Wayland socket twice by `SCM_RIGHTS`) and the compositor never reads them. An offer whose source is no longer the selection gets its fd closed at once, so the reader sees EOF. Drag-and-drop (`start_drag` is a no-op; an offer's `accept`/`finish`/`set_actions` are accepted for v3 clients) and the primary selection (neither `zwp_primary_selection` nor data-control's `set_primary_selection`) are not implemented. Gated by `host/node/test/wlcompositor-clipboard-smoke.test.ts` with the `programs/wlcompositor/wlclip-test.c` client.
 - **Server-side decoration.** The compositor advertises `zxdg_decoration_manager_v1` and negotiates the mode by layout: `dwindle` → `SERVER_SIDE` (a tiled window has no titlebar), `floating` → `CLIENT_SIDE` (the client keeps its CSD titlebar). A libkwl client honors the negotiated mode (`decoration_configure`): under SSD it sets its titlebar height to 0 and treats all pointer events as content, so the tiled desktop looks like Hyprland.
 - **Client-side resize.** The compositor composites each surface at its **native** buffer size (`blit_surface` does not scale to the tile; the one exception is an explicit `wp_viewport` destination, which scales that surface's committed source rect), so tiling requires the *client* to resize into the size the compositor dictates. `retile()` sends `xdg_toplevel.configure(w,h)`; libkwl records it and, on the `xdg_surface.configure` ack barrier, rebuilds both `wl_shm` buffers at the new size and pushes a `KWL_RESIZE` event (new content w/h). Clients react: `wlclock` recomputes its dial geometry, `wlterm` reflows its VT100 grid (`vt100_resize` + `TIOCSWINSZ` + `SIGWINCH`), `wlpaint` reallocates its canvas (preserving the painting) so the toolbar + drawing area fill the whole tile rather than a fixed 640×420 corner. The initial `get_toplevel` `configure(0,0)` ("you decide") is ignored, so a floating client (`/?demo=wayland`) never resizes and is byte-identical to before.
 
@@ -6849,14 +6849,14 @@ What it took, on each side of the protocol:
   (rasterizer), `fontconfig` 2.15.0 (font discovery — reads the config
   `FONTCONFIG_FILE` names and scans the font dirs it lists), `fcft` 3.1.9 (the
   glyph-cache layer foot draws with) and `tllist` 1.1.0, over `pixman` 0.42.2
-  and `utf8proc` 2.9.0. Gates: `host/test/fontstack-smoke.test.ts` and the
+  and `utf8proc` 2.9.0. Gates: `host/node/test/fontstack-smoke.test.ts` and the
   per-package `host/test/{pixman,utf8proc}-smoke.test.ts`.
 - **Kernel: signals interrupt epoll waits.** foot's SIGCHLD
   reaper parks in `epoll_pwait` with the signal unblocked only inside the
   wait. The kernel keeps that mask for the whole wait, which ends with EINTR
   once a signal the mask allows is deliverable.
 
-Gated end-to-end by `host/test/foot-smoke.test.ts` (foot as the session
+Gated end-to-end by `host/node/test/foot-smoke.test.ts` (foot as the session
 client of cage: connect, fontconfig+fcft startup, a mapped toplevel through
 the gbm pool path, keys typed into its forked `dash`, clean exit). In the
 browser, foot is a launcher entry of the Omarchy machine — a lazy binary at
@@ -6883,7 +6883,7 @@ pool exhaustion aborts naming the class). A signature outside the generated
 families aborts printing its key — coverage is a one-line bound change in the
 generator. `ffi_cif` deliberately gained no fields across the rewrite:
 libwayland embeds it by value, so its cached archive stays ABI-compatible.
-Gated by `host/test/libffi-full-unit.test.ts` (native + wasm-under-kernel
+Gated by `host/node/test/libffi-full-unit.test.ts` (native + wasm-under-kernel
 matrix over arities × types × call/closure via `programs/libffi_full_test.c`)
 and `host/test/libffi-shim-unit.test.ts` (the PR1 Wayland arity gate, kept
 green through the rewrite).
@@ -7776,7 +7776,7 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   `SA_RESTART` path. Every create waits this way. Node
   tests: `restart_that_never_serves_takes_the_device_down` and
   `signal_ends_a_create_waiting_for_a_restart_with_eintr`
-  (`host/test/kgpu-host.test.ts`). A device the kernel keeps down stays so
+  (`host/node/test/kgpu-host.test.ts`). A device the kernel keeps down stays so
   until `BrowserKernel.restartGpu()` or `NodeKernelHost.restartGpu()`. `getGpuStatus()` on both embedders
   reports the device's state, workers started and resets, for inspection.
 - **The device's state reaches the user (slice 6 ruling H9).** The kernel
@@ -7850,7 +7850,7 @@ choice; since the Rust GPU switch every machine is a display machine.
   kernel log once per process (`dri::old_gl`). `CREATE_GPU_BO` on a
   machine with no kgpu display answers `ENODEV` too.
   `frozen_old_stack_program_fails_cleanly`
-  (`host/test/old-gl-refusal.test.ts`) runs a program built before the
+  (`host/node/test/old-gl-refusal.test.ts`) runs a program built before the
   switch, ordinary and grouped, and pins the answer and the log line.
 - **Formats and tier.** `DRM_IOCTL_WPK_CREATE_GPU_BO` makes a
   `BoTier::Kgpu` BO of `ARGB8888` or `ABGR8888` (RGBA8 storage) or
@@ -8367,7 +8367,7 @@ presenter ever sees a kgpu BO.
   `display_records_apply_in_ring_order`,
   `vblank_reports_highest_applied_seq`,
   `malformed_display_record_faults_device`. Node
-  (`host/test/kgpu-display.test.ts`, null backend):
+  (`host/node/test/kgpu-display.test.ts`, null backend):
   `kms_dumb_flips_at_the_gpu_workers_vblanks` (`programs/kgpu-kms-dumb.c`),
   `flip_completes_while_device_down` and
   `vblank_scheduler_skips_raf_on_webkit`.
@@ -8631,11 +8631,11 @@ nothing measurable.
 ### The Node boundary
 
 On Node the same kernel device, `KgpuHost`, GPU worker and executor run,
-with the worker on `worker_threads` (`host/src/kgpu-node.ts`). Node has no
+with the worker on `worker_threads` (`host/node/src/kgpu-node.ts`). Node has no
 WebGL 2. Unless the embedder passes `NodeKernelHostOptions.kgpuWebGL2Factory`,
 a module whose `createWebGL2Context()` returns `{ gl, canvas }`, the
 renderer is never set and context creation answers `-19`. The device does
-not pretend to draw. `host/test/kgpu-host.test.ts` runs the whole path on
+not pretend to draw. `host/node/test/kgpu-host.test.ts` runs the whole path on
 Node against a WebGL 2 test double. It covers backpressure, pins held
 across exit, worker crash and reset, and the no-renderer answer, and runs
 the userspace driver's programs: a clear and readback, a fork child that
@@ -8673,7 +8673,7 @@ pointer-typed native handles. `cargo xtask khronos-headers verify-upstream`
 derives them again. The library allocates with the program's musl `malloc`, and
 a panic writes `kandelo-gl: panic: <message>` and calls `abort()`. Its only
 host import is `kandelo.kgpu.v2.__kandelo_kgpu_v2` (since slice 5 Task 4;
-`host/test/kgpu-gl-link.test.ts` checks the linked program's imports).
+`host/node/test/kgpu-gl-link.test.ts` checks the linked program's imports).
 
 All EGL and GL state lives in the process and is validated there. The
 driver calls kgpu to create and destroy contexts, submit, wait, ask a lost
@@ -10744,14 +10744,14 @@ Main Thread                              Kernel Worker
 └── PTY terminal (xterm.js)              └── Connection pump, blocking retries
 ```
 
-**`BrowserKernel`** (`host/src/browser-kernel-host.ts`): Main-thread proxy that communicates with the browser kernel worker via `postMessage`. This is host/runtime code, maintained beside the Node.js host (`host/src/node-kernel-host.ts`). Browser apps and demos consume it; they do not own it. The current API has two boot paths:
+**`BrowserKernel`** (`host/web/src/browser-kernel-host.ts`): Main-thread proxy that communicates with the browser kernel worker via `postMessage`. This is host/runtime code, maintained beside the Node.js host (`host/node/src/node-kernel-host.ts`). Browser apps and demos consume it; they do not own it. The current API has two boot paths:
 
 - `kernel.boot({ kernelWasm, vfsImage, argv, env, ... })` — preferred. The main thread zstd-decodes the image and transfers the bytes; the kernel parses it and serves `/` itself, and the worker exec()s `argv[0]` as the first user process. The main thread keeps no filesystem state, and all FS operations stay inside the kernel.
 - `kernel.spawn(programBytes, argv, opts)` — legacy. Posts the wasm bytes to the kernel worker; the Rust `ProcessTable` allocates the PID, then the worker attaches host state, starts the process worker, and returns the assigned PID. Kept for transient binary launches (REPLs, test runners, benchmarks) that the kernel can't currently load via fork+exec from a baked binary.
 
 The remaining methods (`connectToGuest`, stdin/PTY routing, framebuffer registry mirroring, HTTP bridge handoff) are pid-addressed and work the same in both boot paths.
 
-**Browser kernel worker** (`host/src/browser-kernel-worker-entry.ts`): Dedicated web worker that hosts `CentralizedKernelWorker`, following the standard architecture requirement. Process workers are sub-workers created by the kernel worker. Syscall notification remains event-driven through `Atomics.waitAsync`, not channel polling. The browser config uses batch size 1 so every relisten and already-`PENDING` dispatch is deferred through the MessageChannel-backed `setImmediate` queue; this keeps syscall handling and worker messages progressing together under multi-process bridge load. Node.js retains its native/default batching unchanged.
+**Browser kernel worker** (`host/web/src/browser-kernel-worker-entry.ts`): Dedicated web worker that hosts `CentralizedKernelWorker`, following the standard architecture requirement. Process workers are sub-workers created by the kernel worker. Syscall notification remains event-driven through `Atomics.waitAsync`, not channel polling. The browser config uses batch size 1 so every relisten and already-`PENDING` dispatch is deferred through the MessageChannel-backed `setImmediate` queue; this keeps syscall handling and worker messages progressing together under multi-process bridge load. Node.js retains its native/default batching unchanged.
 
 **HTTP readiness ownership:** the page reuses its host while replacing machine
 activations, so each activation owns a distinct abort controller for preview
@@ -10882,7 +10882,7 @@ order:
 4. `sdk` — verifies the `wasm32posix-cc` toolchain wrappers resolve against `sysroot`
 5. `engine` — builds every package in the local-build graph, including the kernel: `cargo build` with `-Z build-std=core,alloc` targeting `wasm32-unknown-unknown`, then copies `kandelo-kernel.wasm` to `host/wasm/`
 6. `rootfs` — builds the canonical rootfs image via `scripts/build-rootfs.sh`, which writes the package fragment with `xtask vfs-image prepare-rootfs` and assembles the top-level `rootfs.kandelo-manifest` + `images/rootfs/` source tree with `xtask vfs-image build`, stamps the current `ABI_VERSION` into image metadata, and writes `host/wasm/rootfs.kandelo-disk`
-7. `host-dist` — builds the TypeScript host via `npm run build` (tsup → ESM + CJS)
+7. `host-dist` — builds the TypeScript host via `npm run build` (Vite → ESM + CJS)
 
 ```bash
 ./run.sh setup

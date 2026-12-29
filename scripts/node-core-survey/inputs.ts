@@ -5,7 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 
-import { createSourceOnlyBinarySnapshotSession } from "../../host/src/binary-resolver";
+import { createSourceOnlyBinarySnapshotSession } from "../../host/node/src/binary-resolver";
 import { isExternalLazyReference, normalizeImageOwnedLazyReference, resolveImageOwnedLazyAsset } from "../../host/src/vfs/vfs-asset-group-reference";
 import { extractZipEntryBounded, parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";

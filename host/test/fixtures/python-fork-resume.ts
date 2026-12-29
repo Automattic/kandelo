@@ -1,4 +1,4 @@
-// CPython fork cases shared by the Node test (host/test/python-fork-resume.test.ts)
+// CPython fork cases shared by the Node test (host/node/test/python-fork-resume.test.ts)
 // and the browser spec (apps/browser-demos/test/python-fork-resume.spec.ts):
 // a fork loop with exit statuses, a fork 30 Python frames deep, a fork while
 // an exception is being handled, subprocess of a shell and of Python, and a

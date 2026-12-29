@@ -1,6 +1,6 @@
 /*
  * kgpu-wayland-client: an xdg-shell Wayland EGL client on kandelo-gl, for
- * host/test/kgpu-desktop.test.ts (Rust GPU slice 7 Task 2 review I1/I2).
+ * host/node/test/kgpu-desktop.test.ts (Rust GPU slice 7 Task 2 review I1/I2).
  *
  * It connects to the compositor named by WAYLAND_DISPLAY (the test
  * starts it from Sway's config, so it inherits Sway's socket), maps one

@@ -5,7 +5,7 @@
 // forked child over SCM_RIGHTS; the child samples it as an EGLImage
 // texture and reads 255 0 0 255. Both print "image ok".
 //
-// WHY a browser spec: host/test/kgpu-host.test.ts runs the same program
+// WHY a browser spec: host/node/test/kgpu-host.test.ts runs the same program
 // over the WebGL 2 test double. Only a real engine shows that a BO's
 // texture attached to two contexts' framebuffers and sampled through a
 // sampler object gives the bytes the other process wrote.
@@ -14,7 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { KandeloImageFs } from '../../../images/vfs/lib/kandelo-image-fs';
-import { resolveBinary } from '../../../host/src/binary-resolver';
+import { resolveBinary } from '../../../host/node/src/binary-resolver';
 import { assertFreshGpuExecutor } from '../../../host/test/support/kgpu-executor-fresh';
 import { buildProgramsFixture, requireBuiltFixtures } from './support/program-fixtures';
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from './support/browser-memory-boundary';
@@ -55,7 +55,7 @@ test('egl_image_shares_a_kgpu_bo_between_processes', async ({ page }, info) => {
     await installBrowserMemoryBoundaryProbe(page);
     await page.goto(`/@fs${out}/index.html`);
     const result = await page.evaluate(async ({ root, out }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel } = await import(`/@fs${root}/host/web/src/browser-kernel-host.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         let stdout = '', stderr = '';

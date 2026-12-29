@@ -4,7 +4,7 @@
  * With the direct glue the read sleeps in the main thread's own Worker; its
  * thread CPU clock must not count that wait, as it does not count a wait
  * parked on the channel. Prints "blocked_ms N cpu_ms M". Used by
- * host/test/direct-syscall-glue.test.ts and
+ * host/node/test/direct-syscall-glue.test.ts and
  * apps/browser-demos/test/direct-syscall-glue.spec.ts.
  */
 #include <pthread.h>

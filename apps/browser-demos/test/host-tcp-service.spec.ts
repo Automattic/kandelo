@@ -18,11 +18,11 @@ test("browser guests reach a registered host TCP service and get ECONNREFUSED wi
   const fs = KandeloImageFs.create();
   for (const dir of ["/etc", "/tmp", "/root"]) fs.mkdir(dir, 0o755);
   const vfsImage = await fs.saveImage();
-  const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+  const modulePath = fileURLToPath(new URL("../../../host/web/src/browser-kernel-host.ts", import.meta.url));
   await page.goto("/trap-signal-test.html");
 
   const result = await page.evaluate(async ({ modulePath, image, program }) => {
-    const { BrowserKernel }: typeof import("../../../host/src/browser-kernel-host") =
+    const { BrowserKernel }: typeof import("../../../host/web/src/browser-kernel-host") =
       await import(/* @vite-ignore */ modulePath);
     let stdout = "";
     let stderr = "";
@@ -82,10 +82,10 @@ test("the page connects to a server in the machine", async ({ page, baseURL }) =
     const image = await fs.saveImage();
     await page.route("**/__echo_image", (route) => route.fulfill({ body: Buffer.from(image) }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+    const modulePath = fileURLToPath(new URL("../../../host/web/src/browser-kernel-host.ts", import.meta.url));
 
     const result = await page.evaluate(async (url) => {
-      const { BrowserKernel }: typeof import("../../../host/src/browser-kernel-host") =
+      const { BrowserKernel }: typeof import("../../../host/web/src/browser-kernel-host") =
         await import(/* @vite-ignore */ url);
       const host = new BrowserKernel();
       try {

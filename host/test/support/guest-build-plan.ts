@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { prepareXtask } from "../../src/binary-resolver";
-import type { GuestBuildPlan } from "../../src/node-guest-build";
+import { prepareXtask } from "../../node/src/binary-resolver";
+import type { GuestBuildPlan } from "../../node/src/node-guest-build";
 
 const repoRoot = join(import.meta.dirname, "../../..");
 

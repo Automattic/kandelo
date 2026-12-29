@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { findRepoRoot } from "../../../../host/src/binary-resolver";
+import { findRepoRoot } from "../../../../host/node/src/binary-resolver";
 
 /**
  * Where `scripts/build-programs.sh` writes a test program, given its path

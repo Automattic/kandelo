@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { resolveBinary } from "../../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../../host/node/src/binary-resolver";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
 import { TMUX_CONTROL_MARKERS, TMUX_CONTROL_SCRIPT } from "./contracts";
 import { tmuxProgram, tmuxTerminfoFiles } from "./artifacts";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive, writeVfsBinary } from "../../../../images/vfs/lib/image-helpers";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { NodeKernelHost } from "../../../../host/node/src/node-kernel-host";
 
 async function tmuxTestImage(): Promise<Uint8Array> {
   const image = KandeloImageFs.create();

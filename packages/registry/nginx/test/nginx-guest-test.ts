@@ -1,7 +1,7 @@
 /** Run one stock Test::Nginx TAP producer in a private Kandelo guest. */
 import { readFileSync, realpathSync } from "node:fs";
 import { basename, join } from "node:path";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { NodeKernelHost } from "../../../../host/node/src/node-kernel-host";
 
 const suiteMount = "/opt/nginx-tests";
 const binaryMount = "/opt/nginx-test-bin";

@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
 import { test as persistentTest } from "./support/persistent-page";
 import { SHELL_LAZY_BINARY_SPECS } from "../../../images/vfs/lib/init/shell-program-manifests";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { ABI_VERSION } from "../../../host/src/generated/abi";
 import { ensureDirRecursive } from "../../../images/vfs/lib/image-helpers";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
@@ -60,7 +60,7 @@ test("lazy jq filters JSON with regexes and decimal precision in a browser", asy
   }
   await page.goto(new URL("/pages/test-runner/?minimal=1", baseURL).href);
   await page.waitForFunction(() => (window as any).__testRunnerReady === true);
-  const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+  const modulePath = fileURLToPath(new URL("../../../host/web/src/browser-kernel-host.ts", import.meta.url));
   const results = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl }) => {
     const { BrowserKernel } = await import(moduleUrl);
     let stdout = "";

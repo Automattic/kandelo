@@ -4,13 +4,13 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { sharedMemoryProgramPath } from "../../../host/src/shared-memory-program";
 import { buildImage } from "../../../host/test/support/shared-library-machine";
 import type { WasmModuleCacheStats } from "../../../host/src/wasm-module-cache";
 
 // Programs linked against the same libraries share one compiled copy of each
-// (host/src/shared-libraries.ts). host/test/shared-libraries.test.ts has the
+// (host/src/shared-libraries.ts). host/node/test/shared-libraries.test.ts has the
 // Node half and the failures.
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -69,7 +69,7 @@ test("programs in a memory group share them", async ({ page }) => {
   writeFileSync(join(out, "index.html"), "<!doctype html><title>Shared libraries in a memory group</title>");
   await page.goto(`/@fs${out}/index.html`);
   const result = await page.evaluate(async ({ root, out }) => {
-    const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+    const { BrowserKernel } = await import(`/@fs${root}/host/web/src/browser-kernel-host.ts`);
     const [kernelWasm, vfsImage] = await Promise.all(["kernel.wasm", "group.image"]
       .map((name) => fetch(`/@fs${out}/${name}`).then((response) => response.arrayBuffer())));
     let output = "";

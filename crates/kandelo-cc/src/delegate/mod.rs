@@ -3,7 +3,7 @@
 //! A Node host operator can let guest processes that run the SDK driver
 //! (`cc`, `c++`, `clang`, `wasm32posix-ar`, ...) have the build machine run
 //! the same SDK tool natively instead. The two SDKs are built from the same
-//! sources and produce the same bytes (`host/test/guest-sdk-equivalence.test.ts`),
+//! sources and produce the same bytes (`host/node/test/guest-sdk-equivalence.test.ts`),
 //! so the substitution changes how long a build takes, not what it builds.
 //! See docs/sdk-guide.md, "Running SDK tools natively".
 //!
@@ -30,7 +30,7 @@
 //!   It copies the guest's SDK out of the guest filesystem, starts a
 //!   supervisor for each connection, and cleans up.
 //!
-//! `host/src/sdk-tool-delegation.ts` provides what only the host has: the
+//! `host/node/src/sdk-tool-delegation.ts` provides what only the host has: the
 //! guest's connections, whose bytes it passes through without reading them,
 //! the guest's files, and the operator's configuration.
 

@@ -1,12 +1,12 @@
 import { expect, test } from "../playwright-test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
 // The browser's side of "requests to a server that answers many" in
-// host/test/in-kernel-http.test.ts.
+// host/node/test/in-kernel-http.test.ts.
 test("a page's requests to a server in the machine arrive whole", async ({ page, baseURL }) => {
   test.setTimeout(300_000);
   const compiled = compileSdkFixture(new URL("../../../host/test/fixtures/http-echo-server.c", import.meta.url));
@@ -18,7 +18,7 @@ test("a page's requests to a server in the machine arrive whole", async ({ page,
     await page.route("**/__requests_kernel", route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
     await page.route("**/__requests_image", route => route.fulfill({ body: Buffer.from(imageBytes) }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+    const module = fileURLToPath(new URL("../../../host/web/src/browser-kernel-host.ts", import.meta.url));
     const result = await page.evaluate(async (url) => {
       const { BrowserKernel } = await import(/* @vite-ignore */ url);
       let listening!: () => void;

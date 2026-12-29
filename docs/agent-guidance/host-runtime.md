@@ -183,9 +183,9 @@ concurrent launches with a requested working directory on both hosts.
 
 | Concern | Node.js | Browser |
 |---|---|---|
-| Host proxy | `host/src/node-kernel-host.ts` | `host/src/browser-kernel-host.ts` |
-| Kernel-worker entry | `host/src/node-kernel-worker-entry.ts` | `host/src/browser-kernel-worker-entry.ts` |
-| Worker adapter | `host/src/worker-adapter.ts` | `host/src/worker-adapter-browser.ts` |
+| Host proxy | `host/node/src/node-kernel-host.ts` | `host/web/src/browser-kernel-host.ts` |
+| Kernel-worker entry | `host/node/src/node-kernel-worker-entry.ts` | `host/web/src/browser-kernel-worker-entry.ts` |
+| Worker adapter | `host/src/worker-adapter.ts` | `host/web/src/worker-adapter-browser.ts` |
 | Process-worker runtime | shared `host/src/worker-main.ts` | shared `host/src/worker-main.ts` |
 | Kernel worker | shared `host/src/kernel-worker.ts` | shared `host/src/kernel-worker.ts` |
 | Starting programs | shared `host/src/program-launcher.ts` | shared `host/src/program-launcher.ts` |

@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { checkPsyncSemantics } from "../../../host/test/fixtures/psync-semantics";
 import { PSYNC_GUEST_PATH, PSYNC_REJECTED, PSYNC_UNDECLARED_PATH, psyncTestImage } from "../../../host/test/fixtures/psync-test-image";
 
@@ -29,7 +29,7 @@ for (const backend of ["ordinary", "memory-group"] as const) {
     page.on("pageerror", error => pageErrors.push(error.message));
     await page.goto(`/@fs${directory}/index.html`);
     const result = await page.evaluate(async ({ repository, directory, backend, program, undeclared, rejected }) => {
-      const { BrowserKernel } = await import(`/@fs${repository}/host/src/browser-kernel-host.ts`);
+      const { BrowserKernel } = await import(`/@fs${repository}/host/web/src/browser-kernel-host.ts`);
       const [kernelWasm, vfsImage] = await Promise.all(["kernel.wasm", "rootfs.vfs"].map(async asset => {
         const response = await fetch(`/@fs${directory}/${asset}`);
         if (!response.ok) throw Error(`Could not load ${asset}: ${response.status}`);

@@ -7,7 +7,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "../../..");
 const browserKernelModulePath = resolve(
   repoRoot,
-  "host/src/browser-kernel-host.ts",
+  "host/web/src/browser-kernel-host.ts",
 );
 const kernelBootHelpersModulePath = resolve(
   repoRoot,

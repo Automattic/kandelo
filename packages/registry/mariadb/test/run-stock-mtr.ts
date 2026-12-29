@@ -1,7 +1,7 @@
 /** Run the pinned upstream MariaDB harness inside a private Kandelo guest. */
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { NodeKernelHost } from "../../../../host/node/src/node-kernel-host";
 import { MARIADB_STOCK_VARDIR, mariaDbStockCommand } from "./stock-command";
 import { prepareMariaDbStockImage } from "./stock-inputs";
 

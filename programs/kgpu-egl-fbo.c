@@ -34,7 +34,7 @@
  * executor framebuffers, the attachments, the RGBA8 reads the driver packs
  * into the requested pair, and a copy whose type follows its source, on
  * the engine's own WebGL 2 (apps/browser-demos/test/kgpu-egl-clear.spec.ts)
- * and the WebGL 2 test double (host/test/kgpu-host.test.ts). Only the
+ * and the WebGL 2 test double (host/node/test/kgpu-host.test.ts). Only the
  * Khronos headers are used.
  *
  * A failing EGL or GL call prints `kgpu-egl-fbo: <call> failed: 0x<error>`

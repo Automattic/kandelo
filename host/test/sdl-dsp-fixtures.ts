@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { tryResolveBinarySet } from "../src/binary-resolver";
+import { tryResolveBinarySet } from "../node/src/binary-resolver";
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(testDir, "../..");

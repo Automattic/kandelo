@@ -4,7 +4,7 @@
 // Every launch is an ordinary `spawnFromVfs` of the utility by path, as a
 // terminal command is; nothing tells the host which group to use.
 //
-// WHY a browser spec: host/test/memgroup-utility.test.ts proves the same on
+// WHY a browser spec: host/node/test/memgroup-utility.test.ts proves the same on
 // Node. An exec into a group retires the ordinary image and starts a grouped
 // root for the same process, and an exec out of one does the reverse; each
 // host's kernel worker entry carries that out with its own Workers.
@@ -15,7 +15,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join, resolve } from 'node:path';
 import { KandeloImageFs } from '../../../images/vfs/lib/kandelo-image-fs';
 import { ensureDirRecursive } from '../../../images/vfs/scripts/vfs-image-helpers';
-import { resolveBinary } from '../../../host/src/binary-resolver';
+import { resolveBinary } from '../../../host/node/src/binary-resolver';
 import { sharedMemoryProgramPath } from '../../../host/src/shared-memory-program';
 import { extractZipEntry, parseZipCentralDirectory } from '../../../images/vfs/lib/zip';
 import { compileSdkFixture } from '../../../host/test/support/compile-sdk-fixture';
@@ -76,7 +76,7 @@ type Run = { argv: string[]; code: number; stdout: string; stderr: string; group
  * its retirement follows the exit. */
 async function machine(page: import('@playwright/test').Page, commands: string[][]): Promise<{ runs: Run[]; diagnostics: unknown[] }> {
     return await page.evaluate(async ({ root, out, commands, utility, total }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel } = await import(`/@fs${root}/host/web/src/browser-kernel-host.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         let stdout = '', stderr = '';

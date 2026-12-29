@@ -20,7 +20,7 @@ test("boots a KIFS v3 image from memory, from OPFS and as a saved computer, and 
     const inputs = readSavedShellPrograms(capacityProgram);
     const imageUrl = new URL("/kifs-v3-image.kifs", baseURL).href;
     const kernelUrl = new URL("/kifs-v3-image-kernel.wasm", baseURL).href;
-    const adapterUrl = new URL("/@fs/" + join(repository, "host/src/browser-kernel-host.ts"), baseURL).href;
+    const adapterUrl = new URL("/@fs/" + join(repository, "host/web/src/browser-kernel-host.ts"), baseURL).href;
     await page.route(imageUrl, route => route.fulfill({ body: fixture.image }));
     await page.route(kernelUrl, route => route.fulfill({ body: inputs.kernel }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
@@ -111,7 +111,7 @@ test("makes a new computer's disk of its image, and opens it without the image",
     for (const [path, body] of Object.entries(bodies)) {
       await page.route(new URL(path, baseURL).href, route => route.fulfill({ body }));
     }
-    const adapterUrl = new URL("/@fs/" + join(repository, "host/src/browser-kernel-host.ts"), baseURL).href;
+    const adapterUrl = new URL("/@fs/" + join(repository, "host/web/src/browser-kernel-host.ts"), baseURL).href;
     const programAt = fixture.image.indexOf(readFileSync(kifsGuestProgram).subarray(0, 4096));
     expect(programAt).toBeGreaterThan(0);
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);

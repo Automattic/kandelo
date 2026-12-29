@@ -1,5 +1,5 @@
 /*
- * libinput port smoke test (PR5c), driven by host/test/libinput-smoke.test.ts.
+ * libinput port smoke test (PR5c), driven by host/node/test/libinput-smoke.test.ts.
  *
  * Exercises the REAL libinput 1.25.0 path backend end-to-end — the full
  * PR5a+PR5b+PR5c chain in one shot:

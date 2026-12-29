@@ -64,7 +64,7 @@ describe("drainRetainedInstances", () => {
   });
 });
 
-// Every instantiation in host/src either records its instance for the drain
+// Every instantiation in the host sources either records its instance for the drain
 // or is listed here with why it needs none. A site that is neither fails, so
 // a new helper on process or kernel memory cannot be forgotten.
 const NEEDS_NO_DRAIN: Record<string, string> = {
@@ -116,7 +116,7 @@ describe("shared-memory instance records", () => {
     const unrepaired: string[] = [];
     const used = new Set<string>();
     const usedSingleThread = new Set<string>();
-    for (const path of sources(join(root, "host", "src"))) {
+    for (const path of ["src", "node/src", "web/src"].flatMap((dir) => sources(join(root, "host", dir)))) {
       const file = relative(root, path);
       const lines = readFileSync(path, "utf8").split("\n");
       lines.forEach((line, index) => {

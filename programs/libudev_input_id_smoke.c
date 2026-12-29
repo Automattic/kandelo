@@ -1,6 +1,6 @@
 /*
  * libudev-zero + input_id smoke test, driven by
- * host/test/libudev-input-id-smoke.test.ts.
+ * host/node/test/libudev-input-id-smoke.test.ts.
  *
  * Reproduces libinput's path-backend device creation exactly: stat the
  * devnode, hand ONLY the resulting st_rdev to

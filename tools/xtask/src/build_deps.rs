@@ -181,7 +181,7 @@ pub(crate) fn ambient_resolution_policy() -> Result<ResolvePolicy, String> {
 
 /// Root directory of the package cache. `WASM_POSIX_BINARY_CACHE_ROOT` is the
 /// explicit override, which `binaryProgramCacheRoot` in
-/// `host/src/binary-resolver.ts` honors the same way.
+/// `host/node/src/binary-resolver.ts` honors the same way.
 /// Otherwise honors `XDG_CACHE_HOME`, then `$HOME/.cache`.
 pub fn default_cache_root() -> PathBuf {
     if let Some(explicit) = std::env::var_os("WASM_POSIX_BINARY_CACHE_ROOT") {

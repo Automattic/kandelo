@@ -289,7 +289,7 @@ build_cpp_program() {
 
     echo "  Compiling $name (C++)..."
     rm -f "$wasm" "$raw_wasm" "$next_wasm"
-    # lto_* programs test link-time optimization (host/test/sdk-lto.test.ts).
+    # lto_* programs test link-time optimization (host/node/test/sdk-lto.test.ts).
     local lto=()
     case "$name" in
         lto_full_*) lto=(-flto) ;;
@@ -1259,7 +1259,7 @@ if ls "$REPO_ROOT"/programs/wlcompositor/*.c >/dev/null 2>&1; then
 
     # Clipboard client: the wl_data_device selection and the
     # zwlr_data_control path, in the roles
-    # host/test/wlcompositor-clipboard-smoke.test.ts gives it.
+    # host/node/test/wlcompositor-clipboard-smoke.test.ts gives it.
     if [ -f "$REPO_ROOT/programs/wlcompositor/wlclip-test.c" ]; then
         clip_wasm="$OUT_DIR_32/wlclip-test.wasm"
         echo "  Compiling wlclip-test (clipboard client)..."
@@ -1278,7 +1278,7 @@ if ls "$REPO_ROOT"/programs/wlcompositor/*.c >/dev/null 2>&1; then
     fi
 
     # dmabuf client (PR11): drives the zwp_linux_dmabuf_v1 buffer path so
-    # host/test/wlcompositor-dmabuf-smoke.test.ts can assert the compositor
+    # host/node/test/wlcompositor-dmabuf-smoke.test.ts can assert the compositor
     # composites a dmabuf-imported buffer. Links the dmabuf client glue.
     if [ -f "$REPO_ROOT/programs/wlcompositor/wldmabuf-test.c" ]; then
         dmabuf_wasm="$OUT_DIR_32/wldmabuf-test.wasm"

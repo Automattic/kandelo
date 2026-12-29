@@ -112,7 +112,7 @@ errors print Rust diagnostics (including error codes) and terminate by
 procedural macros, dynamic backends, arbitrary crates remain unvalidated. Programs reaching `fork` still require normal fork
 instrumentation before guest execution.
 
-The acceptance fixtures are `host/test/rustc-in-guest.test.ts` and
+The acceptance fixtures are `host/node/test/rustc-in-guest.test.ts` and
 `apps/browser-demos/test/rustc-in-guest.spec.ts`. Set
 `KANDELO_REQUIRE_GUEST_RUSTC=1` when running them to fail on missing
 experimental artifacts rather than skip. They cover type-checking,
@@ -258,7 +258,7 @@ Vendored sources and path dependencies avoid registry access. Crates whose
 platform code does not recognize Kandelo still need portability work, just
 as they do when cross-compiled on the build machine.
 
-The acceptance fixtures are `host/test/cargo-in-guest.test.ts` and
+The acceptance fixtures are `host/node/test/cargo-in-guest.test.ts` and
 `apps/browser-demos/test/cargo-in-guest.spec.ts`. The partial shell's login
 terminal and lazy tools are covered by
 `apps/browser-demos/test/cargo-partial-image.spec.ts`. Set
@@ -342,7 +342,7 @@ Supporting them needs further target/compiler work and loader validation;
 installing rustdoc, rustfmt and Clippy does not provide that support.
 
 Node, Chromium, Firefox and WebKit acceptance run this same workload.
-The fixtures are `host/test/rust-compatibility-in-guest.test.ts` and
+The fixtures are `host/node/test/rust-compatibility-in-guest.test.ts` and
 `apps/browser-demos/test/rust-compatibility-in-guest.spec.ts`. This does not
 establish compatibility with arbitrary configure scripts, C++ exception unwinding across Rust,
 or arbitrary native-build helper crates. Registry `libc` builds as the SDK's port (see

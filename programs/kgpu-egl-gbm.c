@@ -1,6 +1,6 @@
 /*
  * kgpu-egl-gbm: EGL on GBM with kandelo-gl, on a kgpu display machine
- * (Rust GPU slice 5 Task 9), for host/test/kgpu-display.test.ts and
+ * (Rust GPU slice 5 Task 9), for host/node/test/kgpu-display.test.ts and
  * apps/browser-demos/test/kgpu-egl-gbm.spec.ts.
  *
  * It masters card0, makes a GBM device and an XRGB8888 GBM surface at the

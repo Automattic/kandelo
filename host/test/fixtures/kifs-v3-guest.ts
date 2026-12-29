@@ -4,8 +4,8 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { resolveBinary } from "../../src/binary-resolver";
-import { nodeStorage } from "../../src/vfs/node-overlay-storage";
+import { resolveBinary } from "../../node/src/binary-resolver";
+import { nodeStorage } from "../../node/src/vfs/node-overlay-storage";
 import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
 
 export const capacityProgram = process.env.KANDELO_KIFS_BENCH_GUEST === undefined

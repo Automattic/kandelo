@@ -16,7 +16,7 @@ import { join, dirname, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
 import { readBrowserMemory64FixtureSources } from "../../scripts/check-browser-memory64-example-fixtures";
-import { prepareXtask } from "../src/binary-resolver";
+import { prepareXtask } from "../node/src/binary-resolver";
 import {
   captureProgramFixtureBuildContract,
   programFixtureNeedsRebuild,

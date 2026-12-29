@@ -17,7 +17,7 @@ import {
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const browserKernelModulePath = resolve(
   __dirname,
-  "../../../host/src/browser-kernel-host.ts",
+  "../../../host/web/src/browser-kernel-host.ts",
 );
 // The Rust image writer. Its wasm is handed in as bytes from Node, the same
 // shape the program fixtures already use -- the bridge stopped importing node

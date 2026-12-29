@@ -11,7 +11,7 @@
 //! - **C-08/C-09**: ref-typed catch operands are captured as complete
 //!   exception recipes and reconstructed with `throw_ref`.
 //!
-//! These complement `host/test/fork-instrument-coverage.test.ts`
+//! These complement `host/node/test/fork-instrument-coverage.test.ts`
 //! by covering patterns whose validation can be done at the
 //! fork-instrument tool level without requiring a runnable program.
 

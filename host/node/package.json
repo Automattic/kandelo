@@ -1,0 +1,62 @@
+{
+  "name": "@kandelo/node",
+  "version": "0.1.0",
+  "license": "GPL-2.0-or-later",
+  "engines": {
+    "node": "^24.19.0 || >=26.4.0"
+  },
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/types/node/src/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/types/node/src/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/types/node/src/index.d.ts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./vfs": {
+      "import": {
+        "types": "./dist/types/node/src/vfs/index.d.ts",
+        "default": "./dist/vfs/index.js"
+      },
+      "require": {
+        "types": "./dist/types/node/src/vfs/index.d.ts",
+        "default": "./dist/vfs/index.cjs"
+      }
+    },
+    "./networking": {
+      "import": {
+        "types": "./dist/types/node/src/networking/index.d.ts",
+        "default": "./dist/networking/index.js"
+      },
+      "require": {
+        "types": "./dist/types/node/src/networking/index.d.ts",
+        "default": "./dist/networking/index.cjs"
+      }
+    },
+    "./kernel.wasm": "./wasm/kernel.wasm",
+    "./package.json": "./package.json"
+  },
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "wasm"
+  ],
+  "scripts": {
+    "build": "vite build && tsc --emitDeclarationOnly",
+    "dev": "vite build --watch",
+    "prepack": "npm run build && bash ../../scripts/prepare-node-package.sh"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.5.0",
+    "fflate": "^0.8.4",
+    "fzstd": "^0.1.1",
+    "unkernel": "0.3.0-261130-3ef745b"
+  }
+}

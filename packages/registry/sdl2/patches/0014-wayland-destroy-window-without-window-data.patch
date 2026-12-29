@@ -18,7 +18,7 @@
 # NULL read; WebAssembly has no unmapped page at address 0, so the read
 # returns whatever low memory holds and the program fails later and
 # elsewhere. The fix is upstream's own one-line change. Covered by
-# host/test/kgpu-demos.test.ts `sdl2_wayland_client_reports_failed_egl_without_abort`.
+# host/node/test/kgpu-demos.test.ts `sdl2_wayland_client_reports_failed_egl_without_abort`.
 #
 # Exit: drop it when the packaged SDL2 is a release containing 99ecc409cf75
 # (https://github.com/libsdl-org/SDL/commit/99ecc409cf75).

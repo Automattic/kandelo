@@ -1491,8 +1491,8 @@ memory bytes in the child and can be reused by later child `brk`, `mmap`, or
 move the saved `__tls_base`, thread-local state, and fork-save buffer during
 rewind.
 
-This path is covered by `host/test/fork-from-thread.test.ts` (including a second
-fork in the child before exec), `host/test/fork-instrument-coverage.test.ts`
+This path is covered by `host/node/test/fork-from-thread.test.ts` (including a second
+fork in the child before exec), `host/node/test/fork-instrument-coverage.test.ts`
 P-06 (`pthread_create` worker calls `fork`), and K-03
 (`pthread_cleanup_push` handler calls `fork`).
 
@@ -3537,7 +3537,7 @@ enclosing instr returns an i32, a brief juggle through `tmp_result_local`).
 Nested dispatch, carryover and materialization coverage lives in
 `tests/streaming_dispatch.rs`, `tests/streaming_frames.rs` and their Node
 replay fixtures. Add regressions there or in
-`host/test/fork-instrument-coverage.test.ts`
+`host/node/test/fork-instrument-coverage.test.ts`
 depending on whether the bug is a tool-level transform issue or an end-to-end
 host/runtime issue.
 

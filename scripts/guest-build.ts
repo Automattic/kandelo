@@ -9,7 +9,7 @@
  */
 import { closeSync, openSync, readFileSync, writeSync } from "node:fs";
 
-import { runGuestBuild, type GuestBuildPlan } from "../host/src/node-guest-build";
+import { runGuestBuild, type GuestBuildPlan } from "../host/node/src/node-guest-build";
 
 const plan = JSON.parse(readFileSync(0, "utf8")) as GuestBuildPlan & { kernel: string; image: string; log?: string };
 const logFd = plan.log === undefined ? undefined : openSync(plan.log, "w");

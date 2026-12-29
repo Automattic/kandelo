@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
-import { resolveBinary } from "../../src/binary-resolver";
+import { resolveBinary } from "../../node/src/binary-resolver";
 import { CAPTURED_STDIO, CentralizedKernelWorker } from "../../src/kernel-worker";
 import type { ProcessLayout } from "../../src/process-layout";
-import { NodePlatformIO } from "../../src/vfs/host-directories";
+import { NodePlatformIO } from "../../node/src/vfs/host-directories";
 import { layOutProgram } from "./test-process";
 
 /** The memory the kernel gives a program when it starts, in bytes. */

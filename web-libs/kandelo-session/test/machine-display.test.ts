@@ -33,7 +33,7 @@ import {
   memoryGroupShellPrefix,
   shellSingleQuote,
 } from "../src/machine-display";
-import { hostPointerRecord } from "../../../host/src/input/host-input";
+import { hostPointerRecord } from "../../../host/web/src/input/host-input";
 
 /** The memory group a display machine's profile declares. */
 const DISPLAY_GROUP = { name: "display", memory: "512M", gpu: true } as const;

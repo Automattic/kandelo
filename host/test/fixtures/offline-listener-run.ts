@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { NodeKernelHost } from "../../src/node-kernel-host";
+import { NodeKernelHost } from "../../node/src/node-kernel-host";
 
 // Occupy only an OS-assigned port owned by this fixture. Neither the baseline
 // nor the fixed run can publish onto a user's or another agent's server.

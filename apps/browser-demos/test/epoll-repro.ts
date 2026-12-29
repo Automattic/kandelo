@@ -6,7 +6,7 @@ import {
   CAPTURED_STDIO,
   createCentralizedKernelWorkerTestDouble,
 } from "../../../host/src/kernel-worker.ts";
-import { resolveBinary } from "../../../host/src/binary-resolver.ts";
+import { resolveBinary } from "../../../host/node/src/binary-resolver.ts";
 import {
   CH_ARGS,
   CH_ARG_SIZE,

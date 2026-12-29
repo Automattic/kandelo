@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { parseZipCentralDirectory } from "../../../images/vfs/lib/zip";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { ZIG_BUNDLE_ADDRESS } from "./bundle-address";

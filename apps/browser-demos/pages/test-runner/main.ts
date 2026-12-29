@@ -5,12 +5,12 @@
  * Each call creates a fresh BrowserKernel, runs the program, cleans up,
  * and returns { exitCode, stdout, stderr, hostDiagnostics }.
  */
-import { BrowserKernel } from "@host/browser-kernel-host";
+import { BrowserKernel } from "../../../../host/web/src/browser-kernel-host";
 import { writeVfsBinary } from "../../../../images/vfs/lib/image-helpers";
 import type { HostDiagnostic } from "@host/host-diagnostic";
 import type { WasmModuleCacheStats } from "@host/wasm-module-cache";
 import type { BrowserCorsProxyConfig } from "@host/networking/web-gateway";
-import pcmAudioWorkletUrl from "@host/audio/pcm-audio-worklet.js?url";
+import pcmAudioWorkletUrl from "../../../../host/web/src/audio/pcm-audio-worklet.js?url";
 import {
   createEmptyBuildFs,
   createBuildFsWithEtc,

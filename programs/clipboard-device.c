@@ -1,6 +1,6 @@
 /*
  * clipboard-device — /dev/kandelo/clipboard from a guest's point of view,
- * driven by host/test/clipboard-device.test.ts (wasm32 and wasm64).
+ * driven by host/node/test/clipboard-device.test.ts (wasm32 and wasm64).
  *
  * The host offers text with offerClipboardText() each time this program
  * prints a *_WAIT marker; the program checks what a C agent relies on:

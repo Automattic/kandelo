@@ -100,7 +100,7 @@ access.close = function () {
   names.delete(this);
 };
 
-await import("../../../../host/src/browser-kernel-worker-entry");
+await import("../../../../host/web/src/browser-kernel-worker-entry");
 const handle = self.onmessage!;
 self.onmessage = event => {
   if (event.data?.type === "spawn") armed = true;

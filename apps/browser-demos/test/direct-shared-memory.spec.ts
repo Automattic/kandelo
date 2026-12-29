@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { ABI_SYSCALLS } from "../../../host/src/generated/abi";
 import type { DirectSyscallCount } from "../../../host/src/process-answers";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
@@ -32,7 +32,7 @@ for (const directSyscalls of [true, false]) {
     page.on("pageerror", error => errors.push(error.message));
     page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+    const module = fileURLToPath(new URL("../../../host/web/src/browser-kernel-host.ts", import.meta.url));
     const result = await page.evaluate(async ({ url, directSyscalls }) => {
       const { BrowserKernel } = await import(/* @vite-ignore */ url);
       const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };

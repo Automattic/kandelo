@@ -1,4 +1,4 @@
-/* host/test/kgpu-host.test.ts `glfinish_waits_for_gpu_completion`: times
+/* host/node/test/kgpu-host.test.ts `glfinish_waits_for_gpu_completion`: times
  * glFinish after a clear, and glReadPixels after another, on a pbuffer.
  *
  * GLES 2.0.25 §5.1: glFinish returns only once every earlier command has

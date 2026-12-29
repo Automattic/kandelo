@@ -219,7 +219,7 @@ describe("browser binary dependencies", () => {
   });
 
   it("never imports a multi-member package output at its flat spelling", () => {
-    // `selectedFlatProgramPackage` in host/src/binary-resolver.ts throws for
+    // `selectedFlatProgramPackage` in host/node/src/binary-resolver.ts throws for
     // the legacy flat spelling of an output owned by a multi-member package.
     // An import written that way therefore fails at resolve time rather than
     // at build time, so check every `@binaries` import against the index.

@@ -171,13 +171,13 @@ Service Worker ──MessagePort──> Kernel Worker       │
 
 | Component | Location | Purpose |
 |-----------|----------|---------|
-| `BrowserKernel` | `host/src/browser-kernel-host.ts` | Main-thread proxy that sends messages to the browser kernel worker |
-| Browser kernel worker entry | `host/src/browser-kernel-worker-entry.ts` | Hosts CentralizedKernelWorker and owns process lifecycle |
+| `BrowserKernel` | `host/web/src/browser-kernel-host.ts` | Main-thread proxy that sends messages to the browser kernel worker |
+| Browser kernel worker entry | `host/web/src/browser-kernel-worker-entry.ts` | Hosts CentralizedKernelWorker and owns process lifecycle |
 | `CentralizedKernelWorker` | Kernel worker | Kernel instance, handles all syscalls |
 | Worker supervisor | `host/src/worker-supervisor.ts`, started from the process worker entry | Sibling of the kernel worker that owns every process and thread Worker ([in-thread kernel](in-thread-kernel.md#the-worker-supervisor)) |
 | Process Workers | Sub-workers of the Worker supervisor | One per process, communicates via SharedArrayBuffer + Atomics |
 | Service Worker | `apps/browser-demos/public/service-worker.js` | Intercepts HTTP for nginx/WordPress demos |
-| Connection pump | `host/src/browser-kernel-worker-entry.ts` | Bridges HTTP requests to kernel TCP pipes |
+| Connection pump | `host/web/src/browser-kernel-worker-entry.ts` | Bridges HTTP requests to kernel TCP pipes |
 
 Production worker bundles are minified and hold only ASCII characters. Every
 guest process and thread loads the worker entry, and V8 stores a script with
@@ -471,8 +471,8 @@ pipe pair.
   boot-time `mkdir` would have to be a separate, journaled step on every host.
   Instead the producers provide it: the canonical rootfs `rootfs.kandelo-manifest` declares
   it, `addDinitInit` (every dinit-based image) creates it, and the Ruby to-do
-  builder creates it directly. `host/test/var-log-image-contract.test.ts` and
-  `host/test/dinit-image-helpers.test.ts` pin that. An image built by other
+  builder creates it directly. `host/node/test/var-log-image-contract.test.ts` and
+  `host/node/test/dinit-image-helpers.test.ts` pin that. An image built by other
   means, such as a bare-bones image with no dinit and no syslog daemon, has
   no `/var/log` unless its builder adds one.
 - Reading the log. `dmesg` prints the kernel's own message ring -- boot
@@ -699,8 +699,8 @@ wired to xterm.js by `apps/browser-demos/lib/terminal-links.ts`:
   Memory growth needs no UI rebind because the copier reads the current guest
   buffer on each tick. Browser consumers use the framebuffer handle rather
   than `getProcessMemory()`.
-- `host/src/framebuffer/canvas-renderer.ts::attachCanvas(canvas, registry, pid, opts)` is the consumer-side renderer.
-- Keyboard input: while the canvas holds focus, the page reports each `keydown` and `keyup` to the kernel as the browser named it (`host/src/input/browser-input-source.ts`). The kernel turns it into a key code (`crates/runtime-core/src/input/keyboard.rs`) and gives it both to `/dev/input/event0` and to the terminal of the program that owns `/dev/fb0`. What the terminal gets depends on the mode the program chose with `KDSKBMODE`: characters by default, key codes in `K_MEDIUMRAW`, which Doom, Quake, DOSBox Pure and the retro emulators ask for. Ctrl+Shift+Esc is reserved as the host escape from keyboard capture.
+- `host/web/src/framebuffer/canvas-renderer.ts::attachCanvas(canvas, registry, pid, opts)` is the consumer-side renderer.
+- Keyboard input: while the canvas holds focus, the page reports each `keydown` and `keyup` to the kernel as the browser named it (`host/web/src/input/browser-input-source.ts`). The kernel turns it into a key code (`crates/runtime-core/src/input/keyboard.rs`) and gives it both to `/dev/input/event0` and to the terminal of the program that owns `/dev/fb0`. What the terminal gets depends on the mode the program chose with `KDSKBMODE`: characters by default, key codes in `K_MEDIUMRAW`, which Doom, Quake, DOSBox Pure and the retro emulators ask for. Ctrl+Shift+Esc is reserved as the host escape from keyboard capture.
 - A program can bind `/dev/fb0` without a terminal: the retro ROM exchange handler starts the emulator with stdin on `/dev/null`, and the emulator then reads `/dev/input/event0`. A program reads one source, never both, or it sees every key twice. Images that declare `evdev-input` capture keys over their display surface; for other images the shell captures them over the KMS canvas and the focused framebuffer canvas (`apps/browser-demos/pages/kandelo/kernel-host/live-setup.ts`).
 - Limitations: `fork` does not auto-bind the child; multi-buffering / vsync via
   `FBIOPAN_DISPLAY` is a no-op. Device/CRTC-owned surfaces, per-handle rights,
@@ -786,7 +786,7 @@ fragment shaders, which an ES 3.0 context runs. Examples that ship only a
 GLSL ES 1.00 fragment shader cannot link it with rlgl's GLSL ES 3.00
 vertex shader and are left out. Examples that set `FLAG_MSAA_4X_HINT`
 get a window config with `EGL_SAMPLES` 4. The Node test
-(`host/test/kgpu-demos.test.ts`) checks the gallery's and two examples'
+(`host/node/test/kgpu-demos.test.ts`) checks the gallery's and two examples'
 context versions on the WebGL 2 double, and that the multisampled
 example's window is four-sample storage resolved by blits; the double
 keeps one value per pixel, so only a browser shows antialiased edges. The
@@ -804,7 +804,7 @@ so a loaded machine can push Firefox under the floor. The follow-ups that widen
 the margin are translator loop hoisting and lower syscall latency.
 
 ### Mouse input (`/dev/input/mice`)
-- The page reports pointer events as they are (`host/src/input/host-input.ts`), and the kernel makes PS/2 packets for `/dev/input/mice` and evdev events for `/dev/input/event1` from the same one. See [Input](architecture.md#input).
+- The page reports pointer events as they are (`host/web/src/input/host-input.ts`), and the kernel makes PS/2 packets for `/dev/input/mice` and evdev events for `/dev/input/event1` from the same one. See [Input](architecture.md#input).
 - **Pointer Lock recommended.** The DOOM demo calls `canvas.requestPointerLock()` on first click so the browser delivers unbounded relative motion (`MouseEvent.movementX/Y`). A framebuffer program gets mouse motion only while the lock is held. Press `Esc` to release the lock.
 - Right-click suppresses the browser context menu via `contextmenu` `preventDefault()`.
 - Single-owner device (one process can hold `/dev/input/mice` open at a time; second open from another pid returns `EBUSY`).
@@ -1167,8 +1167,8 @@ toolkit client picks its initial size as a constant, and a constant
 that suited a 2255×1080 desktop covers nearly all of a 1280×613 one;
 the compositor clamps a floating window's position but not its size.
 On a desktop roomy enough for the constant this changes nothing.
-`host/test/wlcompositor-output-scale-smoke.test.ts` and
-`host/test/mako-smoke.test.ts` gate the scaled path at `WLC_SCALE=2`.
+`host/node/test/wlcompositor-output-scale-smoke.test.ts` and
+`host/node/test/mako-smoke.test.ts` gate the scaled path at `WLC_SCALE=2`.
 
 The Omarchy themes paint gradient wallpapers for now. Each
 `theme.conf` names its two gradient colours (`wallpaper_top`,
@@ -1176,7 +1176,7 @@ The Omarchy themes paint gradient wallpapers for now. Each
 output's resolution. wlcompositor also supports image wallpapers: a
 theme's `wallpaper = <file>` names a KWLP raw-pixel image, which it
 centre-crops to the output's aspect and then scales
-(`host/test/wlcompositor-theme-smoke.test.ts` covers it), but the shell
+(`host/node/test/wlcompositor-theme-smoke.test.ts` covers it), but the shell
 image does not ship any. **Short-term follow-up:** ship each theme's
 real Omarchy background. The images must come from upstream as sourced
 inputs (URL, sha256, license) and be converted to KWLP in the
@@ -1712,7 +1712,7 @@ See
 [architecture.md](architecture.md#desktop-shell-zwlr_layer_shell_v1-kbar-klauncher-themes).
 Gated node-side by
 `host/test/wlcompositor-{layer-shell,theme,shell-protocols}-smoke.test.ts`,
-`host/test/quickshell-shell-smoke.test.ts` and in the browser by
+`host/node/test/quickshell-shell-smoke.test.ts` and in the browser by
 `apps/browser-demos/test/kandelo-omarchy.spec.ts`.
 
 Run the browser app: `cd apps/browser-demos && npm run dev`, then open
@@ -2051,7 +2051,7 @@ keeps its boot-lifetime files in the user's runtime directory,
 `$XDG_RUNTIME_DIR` or `/run/user/<uid>`: its pid in `retro.pid`. A
 background game's output goes to `retro.log` there.
 
-Gated in Node by `host/test/retro-emulators-cli-smoke.test.ts` (each
+Gated in Node by `host/node/test/retro-emulators-cli-smoke.test.ts` (each
 emulator initialises its core and lists its keys by the core's button
 names, including F2 and F4; a European ROM's name sets PAL timing; with no
 terminal the emulator reads `/dev/input/event0`, ignores Esc, saves and
@@ -2475,7 +2475,7 @@ The startup preference is one exclusive website target or no website. It is
 separate from the filesystem's byte capacity, browser quota, memory budget and
 cache limits. This prototype does not increase those limits.
 
-`host/test/image-families-live.test.ts` exercises the real guest services and
+`host/node/test/image-families-live.test.ts` exercises the real guest services and
 delegated permissions on Node. The browser image-family tests exercise all
 five website activities, verify that a refresh creates a new kernel and a
 visible running document, and reopen the same computer to check its startup

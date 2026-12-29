@@ -1,5 +1,5 @@
 /*
- * Guest side of host/test/kgpu-host.test.ts: drive kandelo.kgpu.v2 through
+ * Guest side of host/node/test/kgpu-host.test.ts: drive kandelo.kgpu.v2 through
  * the real process worker, kernel device, kernel-worker GPU host and GPU
  * worker, using only <kandelo/kgpu_v2.h> and <kandelo/kgpu_stream.h> as a GL
  * driver would. Each step prints one line the test reads.

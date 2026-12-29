@@ -1,7 +1,7 @@
 /*
  * dsp_mix_test — several simultaneous /dev/dsp writers.
  *
- * Used by host/test/audio-mix.test.ts to verify OSS virtual channels: each
+ * Used by host/node/test/audio-mix.test.ts to verify OSS virtual channels: each
  * open of /dev/dsp is its own stream, the kernel mixes them, and each stream
  * keeps its own delay, drain and underrun behavior.
  *

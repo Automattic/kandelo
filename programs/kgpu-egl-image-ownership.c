@@ -8,7 +8,7 @@
  *
  * Links the SDK sysroot's Rust driver (libEGL.a), then libgbm and libdrm
  * (scripts/build-programs.sh), and runs grouped on a kgpu display machine
- * (host/test/kgpu-host.test.ts), where GBM BOs are kgpu BOs.
+ * (host/node/test/kgpu-host.test.ts), where GBM BOs are kgpu BOs.
  */
 #define EGL_EGLEXT_PROTOTYPES
 #define GL_GLEXT_PROTOTYPES

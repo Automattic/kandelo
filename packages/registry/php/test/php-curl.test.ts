@@ -14,8 +14,8 @@ import {
 import {
   prepareXtask,
   tryResolveBinary,
-} from "../../../../host/src/binary-resolver";
-import { NodePlatformIO } from "../../../../host/src/vfs/host-directories";
+} from "../../../../host/node/src/binary-resolver";
+import { NodePlatformIO } from "../../../../host/node/src/vfs/host-directories";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, "../../../..");

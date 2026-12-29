@@ -1,0 +1,80 @@
+/**
+ * A program built for another version of Kandelo, or that needs what this one
+ * lacks, does not start. `ENOEXEC` alone does not tell a person why, so the kernel says it: on the terminal of the process
+ * that tried, in the kernel log, and in the error of a page's own start.
+ */
+import { readFileSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
+import { ABI_VERSION, ERRNO } from "../../src/generated/abi";
+import { NodeKernelHost } from "../src/node-kernel-host";
+import { compileSdkFixture } from "../../test/support/compile-sdk-fixture";
+import { programOfAbi } from "../../test/support/program-of-abi";
+
+const OTHER = ABI_VERSION - 1;
+const AGAIN = "Build it again, or install a current copy.";
+const CASES: Record<string, { program: Uint8Array; message: string }> = {
+  "another ABI": {
+    program: programOfAbi(OTHER),
+    message: `/bin/old was built for another version of Kandelo (program ABI ${OTHER}, this one has `
+      + `${ABI_VERSION}). ${AGAIN}`,
+  },
+  "another ABI contract": {
+    program: programOfAbi(ABI_VERSION, { contract: 2 }),
+    message: "/bin/old was built for another version of Kandelo (its program ABI has the same number but not "
+      + `the same contents). ${AGAIN}`,
+  },
+  "an import that nobody provides": {
+    program: programOfAbi(ABI_VERSION, { imports: ["re_search", "bad\x1b[2J"] }),
+    message: `/bin/old needs env.re_search, env.bad?[2J, which this version of Kandelo does not provide. ${AGAIN}`,
+  },
+};
+
+let starter: ReturnType<typeof compileSdkFixture>;
+beforeAll(() => {
+  starter = compileSdkFixture(new URL("../../test/fixtures/start-other-version.c", import.meta.url));
+}, 120_000);
+afterAll(() => starter?.cleanup());
+
+async function machine(program: Uint8Array, onOutput: (text: string) => void): Promise<NodeKernelHost> {
+  const fs = KandeloImageFs.create();
+  fs.mkdir("/bin", 0o755);
+  fs.writeFile("/bin/start", readFileSync(starter.programPath), 0o755);
+  fs.writeFile("/bin/old", program, 0o755);
+  const output = (_pid: number, data: Uint8Array) => onOutput(new TextDecoder().decode(data));
+  const host = new NodeKernelHost({
+    rootfsImage: await fs.saveImage(), onPtyOutput: output, onStdout: output, onStderr: output,
+  });
+  await host.init();
+  return host;
+}
+
+describe.each(Object.entries(CASES))("a program with %s", (_name, { program, message }) => {
+  it.each([
+    ["on the terminal", true, `Kandelo: ${message}\r\nspawn 1\r\nKandelo: ${message}\r\nexec 1\r\n`],
+    // What a script reads must stay what the program wrote.
+    ["and not in the output of a process without one", false, "spawn 1\nexec 1\n"],
+  ])("is named %s", async (_where, pty, expected) => {
+    let out = "";
+    const host = await machine(program, (text) => { out += text; });
+    try {
+      const { exit } = await host.spawnFromVfs("/bin/start", ["start", "/bin/old"], { pty });
+      expect(await exit, out).toBe(0);
+      expect(out).toBe(expected);
+    } finally {
+      await host.destroy();
+    }
+  }, 60_000);
+
+  it("is named in the error of a start from outside", async () => {
+    const host = await machine(program, () => {});
+    try {
+      await expect(host.spawnFromVfs("/bin/old", ["old"], { pty: true }))
+        // Not ENOEXEC, which any other program that cannot run gives.
+        .rejects.toMatchObject({ message: expect.stringContaining(message), errno: ERRNO.EPROTO });
+      await expect(host.spawn(program.slice().buffer, ["old"])).rejects.toThrow(/^ENOEXEC: refusing unsafe program artifact/);
+    } finally {
+      await host.destroy();
+    }
+  }, 60_000);
+});

@@ -18,7 +18,7 @@ the `rust-std.zip` of the `rustc` package, the std it is installed with. Its nat
 archive is bundled into the rlib through ordinary rustc static linking.
 The separate C archive is also available for explicit SDK integration.
 
-`host/test/rust-coverage-in-guest.test.ts` and its browser counterpart build
+`host/node/test/rust-coverage-in-guest.test.ts` and its browser counterpart build
 an ordinary Cargo project with `-C instrument-coverage` inside Kandelo, on
 Node, Chromium, Firefox and WebKit. The matching guest LLVM 23.1.8 tools merge
 the profiles written at normal process exit, report them as JSON, text and

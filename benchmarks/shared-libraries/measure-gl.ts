@@ -26,7 +26,7 @@ import type { TimedRun } from "./machine";
 const { buildImage } = await import("../../host/test/support/shared-library-machine");
 const { buildSharedGlFixture, SHARED_GL_PROGRAM } = await import("../../host/test/support/shared-gl-fixture");
 const { sharedMemoryProgramPath } = await import("../../host/src/shared-memory-program");
-const { resolveBinary } = await import("../../host/src/binary-resolver");
+const { resolveBinary } = await import("../../host/node/src/binary-resolver");
 
 const [engineName, workDir, rounds = "5", part = "time"] = process.argv.slice(2);
 const work = resolve(workDir!);

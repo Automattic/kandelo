@@ -4,7 +4,7 @@
  * blocked in read() on /dev/input/event1
  * (benchmarks/programs/input-delivery.c), and time them.
  */
-import { hostPointerRecord } from "../host/src/input/host-input";
+import { hostPointerRecord } from "../host/web/src/input/host-input";
 
 /** A move is three events and the device queues 1,024 for a reader. */
 const MOVES_PER_WAVE = 300;

@@ -2,7 +2,7 @@
  * kgpu-restart-wait: a kandelo.kgpu.v2 context create made while the
  * kernel restarts the device waits for the restart, and that wait is
  * bounded and interruptible (Rust GPU slice 7 Task 3, ruling T1), for
- * host/test/kgpu-host.test.ts. The test launches it after killing the GPU
+ * host/node/test/kgpu-host.test.ts. The test launches it after killing the GPU
  * worker, while the restarted worker's init is held.
  *
  *   argv[1] "create": one raw create; prints `create <answer>` (0 once the

@@ -18,7 +18,7 @@
  *   [KEYSYM]  xkb_keysym_to_utf8 / from_name round-trip a non-ASCII sym.
  *
  * Prints one line per checkpoint and "XKB_SMOKE_OK" on success; exits
- * non-zero on any failure. host/test/libxkbcommon-smoke.test.ts asserts
+ * non-zero on any failure. host/node/test/libxkbcommon-smoke.test.ts asserts
  * the markers.
  */
 #include <stdio.h>

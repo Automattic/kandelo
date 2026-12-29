@@ -64,7 +64,7 @@ test("guest Cargo coverage reports real branches, children, threads and unit tes
       } finally { await host.destroy(); }
     }, {
       origin, lazyUrlMap, env: rustCompilerEnv,
-      kernelModule: moduleUrl("../../../host/src/browser-kernel-host.ts"),
+      kernelModule: moduleUrl("../../../host/web/src/browser-kernel-host.ts"),
       fixtureModule: moduleUrl("../../../host/test/fixtures/rust-coverage.ts"),
     });
     expect(result.profileFiles.subprocess).toHaveLength(2);

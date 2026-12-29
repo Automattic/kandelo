@@ -6,7 +6,7 @@
  * each 32-bit argument word lands in the right parameter slot. This was
  * the PR1 de-risk gate for the libwayland port and must stay green
  * through the PR20 full-port rewrite; the PR20 matrix itself lives in
- * host/test/libffi-full-unit.test.ts.
+ * host/node/test/libffi-full-unit.test.ts.
  */
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";

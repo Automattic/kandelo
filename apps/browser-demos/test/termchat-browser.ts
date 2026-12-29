@@ -1,6 +1,6 @@
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { BrowserKernel } from "../../../host/src/browser-kernel-host";
+import { BrowserKernel } from "../../../host/web/src/browser-kernel-host";
 
 /** Production browser workers, real guest PTYs and xterm rendering. Images
  * are composed on the Node test side: the page never owns a VFS buffer. */

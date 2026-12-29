@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
-import { resolveBinary } from "../../../../host/src/binary-resolver";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { resolveBinary } from "../../../../host/node/src/binary-resolver";
+import { NodeKernelHost } from "../../../../host/node/src/node-kernel-host";
 import {
   LOCAL_STEPS,
   SKOPEO_ENV,

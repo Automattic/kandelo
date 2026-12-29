@@ -64,7 +64,7 @@ test("guest Rust tools format, lint, document and run a doctest on an OPFS disk"
       } finally { await host.destroy(); }
     }, {
       origin, lazyUrlMap, env: rustCompilerEnv,
-      kernelModule: moduleUrl("../../../host/src/browser-kernel-host.ts"),
+      kernelModule: moduleUrl("../../../host/web/src/browser-kernel-host.ts"),
       fixtureModule: moduleUrl("../../../host/test/fixtures/rust-devtools.ts"),
     });
     expect(result.results["doctests"].stdout).toContain("1 passed; 0 failed");

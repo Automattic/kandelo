@@ -2,7 +2,7 @@ import { createServer, type Server } from "node:http";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test } from "../../../../apps/browser-demos/playwright-test";
-import { resolveBinary } from "../../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../../host/node/src/binary-resolver";
 import {
   LOCAL_STEPS,
   REGISTRY_STEPS,
@@ -105,7 +105,7 @@ async function runSession(
   files: string[],
 ): Promise<Session> {
   await page.goto("/trap-signal-test.html");
-  const module = resolve(import.meta.dirname, "../../../../host/src/browser-kernel-host.ts");
+  const module = resolve(import.meta.dirname, "../../../../host/web/src/browser-kernel-host.ts");
   const result = await page.evaluate(async ({ moduleUrl, origin, program, env, steps, files }) => {
     const { BrowserKernel } = await import(/* @vite-ignore */ moduleUrl);
     const [kernelWasm, image] = await Promise.all(

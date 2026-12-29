@@ -1,5 +1,5 @@
 /*
- * dri-modeset — KMS page-flip test fixture for host/test/dri-modeset.test.ts.
+ * dri-modeset — KMS page-flip test fixture for host/node/test/dri-modeset.test.ts.
  *
  * Replaces what programs/modeset.c used to be before commit 0357884bf
  * turned the demo binary into Pavel's fluid-sim. The vitest still

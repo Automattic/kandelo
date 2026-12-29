@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { resolveBinary } from "../../src/binary-resolver";
+import { resolveBinary } from "../../node/src/binary-resolver";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { compileSdkFixture } from "./compile-sdk-fixture";
 

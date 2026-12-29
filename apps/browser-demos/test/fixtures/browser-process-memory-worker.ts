@@ -1,4 +1,4 @@
-import { BrowserProcessMemoryFactory } from "../../../../host/src/browser-process-memory-factory";
+import { BrowserProcessMemoryFactory } from "../../../../host/web/src/browser-process-memory-factory";
 import { grantedMemories } from "../../../../host/test/support/granted-memories";
 
 self.onmessage = async (event: MessageEvent<4 | 8 | "refusal" | "reported-refusal">) => {

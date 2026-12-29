@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
@@ -24,7 +24,7 @@ for (const directSyscalls of [true, false]) {
     await page.route("**/__mapping_kernel", route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
     await page.route("**/__mapping_image", route => route.fulfill({ body: Buffer.from(imageBytes) }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+    const module = fileURLToPath(new URL("../../../host/web/src/browser-kernel-host.ts", import.meta.url));
     const result = await page.evaluate(async ({ url, directSyscalls }) => {
       const { BrowserKernel } = await import(/* @vite-ignore */ url);
       let output = "";

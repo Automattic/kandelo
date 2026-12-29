@@ -1,7 +1,7 @@
 #!/usr/bin/env -S npx tsx
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
-import { NodeKernelHost } from "../host/src/node-kernel-host";
+import { NodeKernelHost } from "../host/node/src/node-kernel-host";
 import { createRustDebugSession } from "./lib/rust-debug-session";
 import { NodeWorkerDebugger } from "./lib/node-worker-debugger";
 

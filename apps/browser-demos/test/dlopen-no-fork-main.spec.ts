@@ -10,7 +10,7 @@ import {
   type NoForkDlopenFixture,
 } from "../../../host/test/no-fork-dlopen-fixture";
 
-// Browser twin of host/test/dlopen-no-fork-main-e2e.test.ts: a main program
+// Browser twin of host/node/test/dlopen-no-fork-main-e2e.test.ts: a main program
 // that can dlopen without fork makes no function resumable, so the browser
 // host must load plain and instrumented side modules, whose fork() fails, and
 // let each pthread Worker call a module another thread mapped.

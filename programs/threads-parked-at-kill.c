@@ -5,7 +5,7 @@
  * reading a pipe nobody writes, as does the main thread. On a kernel with
  * direct syscalls a pipe read runs in the calling thread's own Worker, so
  * the first reads are counted there and the blocked ones sleep there. The
- * host test (host/test/node-owned-jobs.test.ts) cancels the job and requires
+ * host test (host/node/test/node-owned-jobs.test.ts) cancels the job and requires
  * each thread to unwind and acknowledge its fence, rather than be terminated.
  */
 #include <pthread.h>

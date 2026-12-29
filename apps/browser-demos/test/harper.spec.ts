@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
 import { registerDeclaredShellLazyArchive, SHELL_LAZY_ARCHIVE_SPECS } from "../../../images/vfs/scripts/shell-lazy-archives";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { ABI_VERSION } from "../../../host/src/generated/abi";
 import { ensureDirRecursive } from "../../../images/vfs/lib/image-helpers";
 import { resolveImageOwnedLazyAsset } from "../../../host/src/vfs/vfs-asset-group-reference";
@@ -89,7 +89,7 @@ test("Harper shares one lazy archive for CLI linting and LSP diagnostics and cor
       await kernel.destroy();
     }
   }, {
-    kernelModule: moduleUrl("../../../host/src/browser-kernel-host.ts"),
+    kernelModule: moduleUrl("../../../host/web/src/browser-kernel-host.ts"),
     probeModule: moduleUrl("../../../host/test/support/harper-lsp-probe.ts"),
     kernelUrl, imageUrl, lazyAssetDirectory,
   });

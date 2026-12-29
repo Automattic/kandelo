@@ -7,7 +7,7 @@
 // Kept in sync with the built-in PLASMA_SRC fallback in
 // programs/sdl2/main.c — if you edit one, edit both. The duplication
 // is so the binary still renders when no VFS shader is staged (e.g.
-// host/test/sdl2.test.ts under NodeKernelHost).
+// host/node/test/sdl2.test.ts under NodeKernelHost).
 
 void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   vec2 uv = fragCoord / iResolution.xy;

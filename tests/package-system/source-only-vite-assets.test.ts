@@ -25,7 +25,7 @@ import {
 import type {
   SourceOnlyBinarySnapshot,
   SourceOnlyBinarySnapshotSession,
-} from "../../host/src/binary-resolver";
+} from "../../host/node/src/binary-resolver";
 import type { Plugin } from "vite";
 
 describe("normal binary mirror URL globs", () => {

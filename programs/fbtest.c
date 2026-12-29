@@ -3,7 +3,7 @@
  * known pattern, and pause. `fbtest WIDTH HEIGHT` first selects that mode
  * with FBIOPUT_VSCREENINFO.
  *
- * Used by host/test/framebuffer-integration.test.ts to verify the kernel
+ * Used by host/node/test/framebuffer-integration.test.ts to verify the kernel
  * binds the framebuffer correctly and the host can read pixel bytes back
  * out of the bound region of the process Memory SAB.
  *

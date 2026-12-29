@@ -2,8 +2,8 @@
  * Shared process-lifecycle logic for the Node and browser kernel worker
  * entries.
  *
- * `host/src/browser-kernel-worker-entry.ts` and
- * `host/src/node-kernel-worker-entry.ts` implement the same fork / vfork /
+ * `host/web/src/browser-kernel-worker-entry.ts` and
+ * `host/node/src/node-kernel-worker-entry.ts` implement the same fork / vfork /
  * clone / exec / spawn / exit / thread lifecycle twice. 105 commits since
  * 2026-06-01 touched an entry file and 73 of them (70%) had to touch both —
  * and the two copies have drifted regardless, in ways ranging from harmless

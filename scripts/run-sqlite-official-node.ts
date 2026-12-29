@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { resolve } from "node:path";
-import { NodeKernelHost } from "../host/src/node-kernel-host";
+import { NodeKernelHost } from "../host/node/src/node-kernel-host";
 
 const guestWorkdir = "/var/lib/kandelo-tests/sqlite";
 const guestProgram = guestWorkdir + "/testfixture.wasm";

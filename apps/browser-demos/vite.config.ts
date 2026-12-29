@@ -22,7 +22,7 @@ import {
   tryResolveBinary,
   tryResolveBinaries,
   resolveIndependentBinaries,
-} from "../../host/src/binary-resolver";
+} from "../../host/node/src/binary-resolver";
 import {
   browserRootfsRequest,
   resolveDefaultBrowserRootfs,
@@ -1018,7 +1018,7 @@ export default defineConfig(() => {
       ws: disableBrowserTestHmr ? false : undefined,
       watch: disableBrowserTestHmr
         ? {
-            ignored: ["**/test-runs/**", "**/host/dist/**"],
+            ignored: ["**/test-runs/**", "**/host/node/dist/**"],
           }
         : undefined,
       fs: {

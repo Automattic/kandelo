@@ -7,8 +7,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { tryResolveBinary } from "../../../../host/node/src/binary-resolver";
+import { NodeKernelHost } from "../../../../host/node/src/node-kernel-host";
 import {
   makeHostScratchTempRoot,
   runCentralizedProgram,

@@ -135,8 +135,8 @@ All carry the registry tag:
   `killBlockedProcessForTeardown()` (per-pid), and `wakeChannelForTeardownExit()`.
 - `crates/runtime-core/src/program_control/mod.rs` — `COOPERATIVE_EXIT_MS`, the
   wait for woken programs at shutdown.
-- `host/src/browser-kernel-worker-entry.ts` and
-  `host/src/node-kernel-worker-entry.ts` — `performDestroy`, which starts it.
+- `host/web/src/browser-kernel-worker-entry.ts` and
+  `host/node/src/node-kernel-worker-entry.ts` — `performDestroy`, which starts it.
 
 Note the musl glue change means every program binary must be **relinked** to pick
 up the new `kernel_exit`-on-SIGKILL behavior; CI rebuilds them from source.
@@ -177,7 +177,7 @@ The removal criteria and steps are in the registry entry
 
 ## Validation (while the workaround is in place)
 
-- **Cross-engine teardown test** (`host/test/teardown-reclaim.test.ts`): spawns a
+- **Cross-engine teardown test** (`host/node/test/teardown-reclaim.test.ts`): spawns a
   daemon parked in a blocking syscall (`examples/block-forever.c`), destroys the
   kernel, and asserts it was woken into a cooperative exit (status 137 = 128 +
   SIGKILL) rather than force-terminated. Runs under **both** V8 and JSC:

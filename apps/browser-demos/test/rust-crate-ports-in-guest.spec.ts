@@ -14,7 +14,7 @@ import {
 import { rustSourceFixtureFiles } from "../../../host/test/fixtures/rust-native-dependency-source";
 
 const paths = resolveRustCargoArtifacts();
-// Browser twin of host/test/rust-crate-ports-in-guest.test.ts.
+// Browser twin of host/node/test/rust-crate-ports-in-guest.test.ts.
 const fixturePath = process.env.KANDELO_GUEST_RUST_CRATE_PORT_FIXTURES;
 const available = paths.every(path => path !== null) && fixturePath !== undefined;
 if (!available && process.env.KANDELO_REQUIRE_GUEST_CARGO === "1") {
@@ -73,7 +73,7 @@ test("guest Cargo builds registry libc and psm as the SDK's ports", async ({ pag
       } finally { await host.destroy(); }
     }, {
       origin, lazyUrlMap, env: rustCompilerEnv,
-      kernelModule: moduleUrl("../../../host/src/browser-kernel-host.ts"),
+      kernelModule: moduleUrl("../../../host/web/src/browser-kernel-host.ts"),
       fixtureModule: moduleUrl("../../../host/test/fixtures/rust-crate-ports.ts"),
     });
     await test.info().attach("crate-port-results", {

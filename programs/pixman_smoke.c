@@ -10,7 +10,7 @@
  *   [OVER]  an opaque red solid composited OP_OVER replaces it.
  *
  * Prints one line per checkpoint and "PIXMAN_SMOKE_OK" on success;
- * exits non-zero on any failure. host/test/pixman-smoke.test.ts asserts
+ * exits non-zero on any failure. host/node/test/pixman-smoke.test.ts asserts
  * the markers.
  */
 #include <stdio.h>

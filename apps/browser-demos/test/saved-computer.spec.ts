@@ -1,15 +1,15 @@
-/** Saved computers in real browser storage. `host/test/saved-computer.test.ts` has more, on Node.js. */
+/** Saved computers in real browser storage. `host/node/test/saved-computer.test.ts` has more, on Node.js. */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { persistenceOverwriteProgramPath } from "../../../host/test/fixtures/persistence-overwrite-program";
 import { expect, type Page } from "../playwright-test";
 import { opfsTest as test } from "./support/opfs-page";
 
 type Tools = typeof import("./fixtures/saved-computer-page");
 const tools = `/@fs${resolve(import.meta.dirname, "fixtures/saved-computer-page.ts")}`;
-const leases = `/@fs${resolve(import.meta.dirname, "../../../host/src/browser-persistence-computer-lease.ts")}`;
+const leases = `/@fs${resolve(import.meta.dirname, "../../../host/web/src/browser-persistence-computer-lease.ts")}`;
 
 async function open(page: Page): Promise<void> {
   const filesystem = KandeloImageFs.create();
@@ -152,7 +152,7 @@ test("stays locked after a shutdown that nobody confirmed, until the tab closes"
   const result = await page.evaluate(async ({ url, leases }) => {
     const { BrowserKernel, failure, newComputer, start, use } = await import(url) as Tools;
     const { acquireBrowserPersistenceComputerLease } = await import(leases) as
-      typeof import("../../../host/src/browser-persistence-computer-lease");
+      typeof import("../../../host/web/src/browser-persistence-computer-lease");
     const name = await newComputer("locked");
     const lease = await acquireBrowserPersistenceComputerLease(name);
     const kernel = new BrowserKernel();

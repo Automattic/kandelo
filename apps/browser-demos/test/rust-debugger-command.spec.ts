@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, test } from '../playwright-test';
 import { KandeloImageFs } from '../../../images/vfs/lib/kandelo-image-fs';
-import { resolveBinary } from '../../../host/src/binary-resolver';
+import { resolveBinary } from '../../../host/node/src/binary-resolver';
 import { buildRustBacktraceFixture } from '../../../host/test/fixtures/rust-backtrace-build';
 import { prepareRuntimeMetadataXtask } from '../../../scripts/package-runtime-file';
 

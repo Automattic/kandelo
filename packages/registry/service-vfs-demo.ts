@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { Socket } from "node:net";
 import { join } from "node:path";
-import { NodeKernelHost } from "../../host/src/node-kernel-host";
-import { findRepoRoot, tryResolveBinary } from "../../host/src/binary-resolver";
+import { NodeKernelHost } from "../../host/node/src/node-kernel-host";
+import { findRepoRoot, tryResolveBinary } from "../../host/node/src/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive, writeVfsFile } from "../../images/vfs/lib/image-helpers";
 import { SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES } from "../../web-libs/kandelo-session/src/vfs-capacity";

@@ -51,9 +51,9 @@ test("primed audio clocks do not retain kernel transports before explicit demand
       return { beforeDemand, afterDemand: { contexts, nodes, detached }, attached, state: active.getState() };
     } finally { globalThis.AudioContext = NativeContext; }
   }, {
-    driver: new URL(`/@fs/${resolve("../../host/src/audio/browser-pcm-driver.ts")}`, baseURL).href,
+    driver: new URL(`/@fs/${resolve("../../host/web/src/audio/browser-pcm-driver.ts")}`, baseURL).href,
     helper: new URL(`/@fs/${resolve("../../host/test/pcm-test-helpers.ts")}`, baseURL).href,
-    worklet: new URL(`/@fs/${resolve("../../host/src/audio/pcm-audio-worklet.js")}`, baseURL).href,
+    worklet: new URL(`/@fs/${resolve("../../host/web/src/audio/pcm-audio-worklet.js")}`, baseURL).href,
   });
   expect(result).toEqual({ beforeDemand: { contexts: 1, nodes: 0, detached: 0 },
     afterDemand: { contexts: 1, nodes: 1, detached: 1 }, attached: 1, state: "closed" });
@@ -85,9 +85,9 @@ test("PCM preparation retires a real worklet after connection refusal", async ({
     }
     return { failure, detached, state: driver.getState() };
   }, {
-    driver: new URL(`/@fs/${resolve("../../host/src/audio/browser-pcm-driver.ts")}`, baseURL).href,
+    driver: new URL(`/@fs/${resolve("../../host/web/src/audio/browser-pcm-driver.ts")}`, baseURL).href,
     helper: new URL(`/@fs/${resolve("../../host/test/pcm-test-helpers.ts")}`, baseURL).href,
-    worklet: new URL(`/@fs/${resolve("../../host/src/audio/pcm-audio-worklet.js")}`, baseURL).href,
+    worklet: new URL(`/@fs/${resolve("../../host/web/src/audio/pcm-audio-worklet.js")}`, baseURL).href,
   });
   expect(result).toEqual({ failure: "injected connection refusal", detached: [true], state: "closed" });
 });
@@ -98,9 +98,9 @@ for (const state of ["suspended", "running", "fresh-running", "settled", "conten
       "pinned macOS Firefox leaves plain AudioContext.resume pending even after a trusted click; suspended detach remains covered");
     await page.goto("/trap-signal-test.html");
     const urls = {
-      driver: new URL(`/@fs/${resolve("../../host/src/audio/browser-pcm-driver.ts")}`, baseURL).href,
+      driver: new URL(`/@fs/${resolve("../../host/web/src/audio/browser-pcm-driver.ts")}`, baseURL).href,
       helper: new URL(`/@fs/${resolve("../../host/test/pcm-test-helpers.ts")}`, baseURL).href,
-      worklet: new URL(`/@fs/${resolve("../../host/src/audio/pcm-audio-worklet.js")}`, baseURL).href,
+      worklet: new URL(`/@fs/${resolve("../../host/web/src/audio/pcm-audio-worklet.js")}`, baseURL).href,
       transport: new URL(`/@fs/${resolve("../../host/src/audio/pcm-transport.ts")}`, baseURL).href,
       contended: state === "contended",
       freshRunning: state === "fresh-running",

@@ -7,7 +7,7 @@
 // `KgpuHost` relays each frame to the page's sink, which the spec reads.
 //
 // WHY a browser spec: on Node the presenter runs over the null backend,
-// which draws nothing (host/test/kgpu-display.test.ts runs the same
+// which draws nothing (host/node/test/kgpu-display.test.ts runs the same
 // program there). Only a real engine shows that a window frame reaches
 // the screen the right way up: DRM buffers are stored top row first, so
 // the driver renders y-flipped, and a mistake in any obligation (clip
@@ -17,7 +17,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { KandeloImageFs } from '../../../images/vfs/lib/kandelo-image-fs';
-import { resolveBinary } from '../../../host/src/binary-resolver';
+import { resolveBinary } from '../../../host/node/src/binary-resolver';
 import { assertFreshGpuExecutor } from '../../../host/test/support/kgpu-executor-fresh';
 import { buildProgramsFixture, requireBuiltFixtures } from './support/program-fixtures';
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from './support/browser-memory-boundary';
@@ -54,7 +54,7 @@ test.afterAll(() => { if (out) rmSync(out, { recursive: true, force: true }); })
 async function run(page: import('@playwright/test').Page, points: (w: number, h: number) => [number, number][]) {
     await page.goto(`/@fs${out}/index.html`);
     return page.evaluate(async ({ root, out, pointsSource }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel } = await import(`/@fs${root}/host/web/src/browser-kernel-host.ts`);
         const { attachKgpuDisplaySink } = await import(`/@fs${root}/host/src/kgpu/display-sink.ts`);
         const pointsOf = new Function(`return ${pointsSource}`)() as (w: number, h: number) => [number, number][];
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']

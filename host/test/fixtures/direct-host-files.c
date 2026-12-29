@@ -1,5 +1,5 @@
 // Reads, writes and closes files in a host directory mounted at argv[1], and
-// prints what each call says. host/test/direct-host-files.test.ts runs it with
+// prints what each call says. host/node/test/direct-host-files.test.ts runs it with
 // direct syscalls on and off and compares the output.
 #define _GNU_SOURCE
 #include <errno.h>

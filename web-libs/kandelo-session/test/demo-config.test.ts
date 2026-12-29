@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { findRepoRoot } from "../../../host/src/binary-resolver";
+import { findRepoRoot } from "../../../host/node/src/binary-resolver";
 import { TRACKED_DEMO_CONFIG_SOURCES } from "../../../images/vfs/scripts/tracked-demo-config";
 import {
   MAX_KANDELO_DEMO_CONFIG_BYTES,

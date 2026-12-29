@@ -40,7 +40,7 @@ test("absolute futex deadlines expire in production browser workers", async ({ p
         });
         return { exitCode, stdout, stderr, diagnostics };
       } finally { cancelWatchdog?.(); await kernel.destroy(); }
-    }, { moduleUrl: new URL(`/@fs/${resolve(root, "host/src/browser-kernel-host.ts")}`, baseURL).href,
+    }, { moduleUrl: new URL(`/@fs/${resolve(root, "host/web/src/browser-kernel-host.ts")}`, baseURL).href,
       imageBytes });
     expect(result).toEqual({ exitCode: 0, stdout: "FUTEX_DEADLINES_PASS\n", stderr: "", diagnostics: [] });
     expect(errors).toEqual([]);

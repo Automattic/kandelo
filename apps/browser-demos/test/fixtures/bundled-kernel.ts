@@ -1,6 +1,6 @@
 // The page bundled-process-churn.spec.ts builds for production: it runs one
 // program of an image on a kernel of its own.
-import { BrowserKernel } from "@host/browser-kernel-host";
+import { BrowserKernel } from "../../../../host/web/src/browser-kernel-host";
 
 interface BundledKernelRun {
   kernelWasm: ArrayBuffer;

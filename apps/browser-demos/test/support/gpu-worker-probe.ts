@@ -4,7 +4,7 @@ import type { Page, Worker } from "../../playwright-test";
 // ruling H12, Review focus 3).
 //
 // The GPU worker is a nested worker: the kernel worker creates it
-// (host/src/kgpu-browser.ts). Three observations, because the engines
+// (host/web/src/kgpu-browser.ts). Three observations, because the engines
 // differ in what a test can see:
 //
 // - Playwright lists nested workers on Chromium and Firefox but not on

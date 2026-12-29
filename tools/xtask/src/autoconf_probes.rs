@@ -75,6 +75,7 @@ const MEASURED_INPUTS: &str = "# Measured on inputs sha256:";
 const MEASUREMENT_INPUTS: &[&str] = &[
     "cargo:kandelo",
     "host/src",
+    "host/node/src",
     "examples/run-example-rootfs.ts",
     "scripts/autoconf-probe-server.ts",
 ];

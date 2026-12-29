@@ -3,7 +3,7 @@
 //
 // Painting: host.attachFramebuffer(canvas) returns a FramebufferHandle; the
 // host owns the requestAnimationFrame loop and BGRA→RGBA swizzle (see
-// host/src/framebuffer/canvas-renderer.ts).
+// host/web/src/framebuffer/canvas-renderer.ts).
 //
 // Keys: the canvas is tabindex=0 + click-to-focus. While it is focused, the
 // machine's input source (live-setup.ts) reports its keys to the kernel, which
@@ -16,7 +16,7 @@ import { useDemoExchange, useKernelHost, usePresentation, useStatus } from "../k
 import {
   attachPointerLockMouse,
   type PointerLockMouseHandle,
-} from "../../../../../host/src/framebuffer/browser-controls";
+} from "../../../../../host/web/src/framebuffer/browser-controls";
 import type { FramebufferHandle } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import {
   stopDeviceOwner,

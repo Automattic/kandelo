@@ -4,7 +4,7 @@
  * The Node/Playwright driver parses .phpt files and asks this page to run
  * transient PHP scripts inside a VFS image containing php-src test assets.
  */
-import { BrowserKernel } from "@host/browser-kernel-host";
+import { BrowserKernel } from "../../../../host/web/src/browser-kernel-host";
 import { resolveBrowserCorsProxyConfig } from "../../lib/browser-cors-proxy";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { restoreVerifiedImageForBuild } from "../../lib/kernel-owned-boot";

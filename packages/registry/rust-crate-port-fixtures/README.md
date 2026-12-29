@@ -8,7 +8,7 @@ output is `share/kandelo/rust-crate-port-fixtures.zip`; it contains sources
 and licenses, and `psm`'s own prebuilt `src/arch/wasm32.o`, which the Kandelo
 port does not use.
 
-Guest acceptance (`host/test/rust-crate-ports-in-guest.test.ts` and its
+Guest acceptance (`host/node/test/rust-crate-ports-in-guest.test.ts` and its
 browser twin) copies this tree into the persistent VFS and runs
 `cargo run --offline --locked -j1`. The SDK's `cargo` builds `libc` and `psm`
 as its Kandelo ports from a private lockfile

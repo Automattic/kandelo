@@ -14,7 +14,7 @@
  * of its kgpu contexts, which belong to the parent process. The driver
  * drops the inherited state in its pthread_atfork child handler without
  * destroying anything, so the child starts clean and the parent's
- * contexts are untouched. host/test/kgpu-host.test.ts runs it on Node.
+ * contexts are untouched. host/node/test/kgpu-host.test.ts runs it on Node.
  *
  * Any failing call prints `kgpu-egl-fork: <who> <call> failed: 0x<error>`
  * and exits 1.

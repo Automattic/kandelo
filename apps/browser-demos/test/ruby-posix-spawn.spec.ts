@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive, writeVfsBinary } from "../../../images/vfs/lib/image-helpers";
-import { tryResolveBinary } from "../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../host/node/src/binary-resolver";
 import { initialAddressSpaceBytes } from "../../../host/test/support/program-layout";
 import {
   RUBY_PRIVILEGED_FORK_MARKER,
@@ -31,7 +31,7 @@ const execChildBinaryPath = buildProgramsFixture("programs/wasm32/exec-child.was
 const artifactsAvailable = rubyBinaryPath !== null;
 const browserKernelModulePath = resolve(
   repoRoot,
-  "host/src/browser-kernel-host.ts",
+  "host/web/src/browser-kernel-host.ts",
 );
 
 interface RubyBrowserCase {

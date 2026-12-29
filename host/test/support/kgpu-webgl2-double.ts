@@ -542,7 +542,7 @@ const fenceHoldMs = Number(/^hold(\d+)$/.exec(params.get('fences') ?? '')?.[1] ?
 // records and completions (below), each with the double's clock (`at`), on the
 // BroadcastChannel <name>. The double runs in the GPU worker's realm, which a test cannot
 // reach otherwise; Node's BroadcastChannel crosses worker threads. It is
-// how host/test/kgpu-desktop.test.ts sees wlroots' uploads of a client's
+// how host/node/test/kgpu-desktop.test.ts sees wlroots' uploads of a client's
 // wl_shm buffer.
 const TRACED_OBJECTS = new Set(['createTexture', 'deleteTexture', 'createRenderbuffer', 'deleteRenderbuffer']);
 const uploadTrace = params.get('trace') ? new BroadcastChannel(params.get('trace')!) : null;
@@ -568,7 +568,7 @@ function traceId(object: unknown): number | null {
 // completion it hands back (kind, context, seqno), through the shell's
 // factory observer (`observeKgpuRecord`, `observeKgpuCompletion` in
 // gpu-worker.ts). The Rust executor still decodes every record; this only
-// reports what crossed. It is how host/test/kgpu-desktop.test.ts sees
+// reports what crossed. It is how host/node/test/kgpu-desktop.test.ts sees
 // which BOs Sway's submissions name, with what access, and whether a
 // client's submission reached the GPU worker while Sway's read was still
 // outstanding (ruling F19).

@@ -1,6 +1,6 @@
 // Shared execution assertions promoted from the qualified npm consumer runner.
 // No automatic retries. Invocation limits include descendant retirement.
-import type { NodeKernelHost } from '../../../../host/src/node-kernel-host';
+import type { NodeKernelHost } from '../../../../host/node/src/node-kernel-host';
 type Host = Pick<NodeKernelHost, 'init' | 'spawnFromVfs' | 'subscribeDestroyProgress' | 'destroy' | 'enumProcs' | 'readDirFromVfs' | 'readFileFromVfs'>;
 type Options = ConstructorParameters<typeof NodeKernelHost>[0];
 export async function runNpmCases(image: Uint8Array, kernel: Uint8Array, inventory: any, createHost: (options: Options) => Host, checkpoint: (receipt: any) => void = () => { }, readinessStartedAt?: number) {

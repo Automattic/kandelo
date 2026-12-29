@@ -218,7 +218,7 @@ async function readDesktopDims(page: Page): Promise<void> {
  *      kernel's munmap length-rounding address-space leak — both of
  *      which froze the composited desktop right after a paint drag
  *      while every marker-based gate still passed. Node-side twin:
- *      host/test/wldesktop-liveness-smoke.test.ts.
+ *      host/node/test/wldesktop-liveness-smoke.test.ts.
  *   5. No flicker: 120 rapid canvas screenshots and no sample compresses
  *      below 90% of the median PNG size. The 60 Hz presenter pump reads
  *      `currentFb`, which only PAGE_FLIP latching keeps pointed at the

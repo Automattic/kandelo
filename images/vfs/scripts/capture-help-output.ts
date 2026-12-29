@@ -53,7 +53,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { KandeloImageFs } from "../lib/kandelo-image-fs";
-import { NodeKernelHost } from "../../../host/src/node-kernel-host";
+import { NodeKernelHost } from "../../../host/node/src/node-kernel-host";
 import { ensureDirRecursive } from "../lib/image-helpers";
 import { maybeDecompressImage } from "../../../host/src/vfs/vfs-image-transport";
 

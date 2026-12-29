@@ -2,7 +2,7 @@
  * audiotest — open /dev/dsp, configure OSS sample rate / format /
  * channel count, write a known PCM frame sequence, then exit.
  *
- * Used by host/test/audio-integration.test.ts to verify the kernel
+ * Used by host/node/test/audio-integration.test.ts to verify the kernel
  *   - exposes /dev/dsp
  *   - accepts OSS ioctls (SNDCTL_DSP_SPEED / STEREO / SETFMT / GETFMTS)
  *   - compiles against Kandelo's installed OSS source-compatibility header

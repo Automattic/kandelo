@@ -231,9 +231,8 @@ const kernelEntryGateSource = readFileSync(
   new URL("../src/kernel-entry-gate.ts", import.meta.url),
   "utf8",
 );
-const hostIndexSource = readFileSync(
-  new URL("../src/index.ts", import.meta.url),
-  "utf8",
+const packageIndexSources = ["../node/src/index.ts", "../web/src/index.ts"].map(
+  (index) => readFileSync(new URL(index, import.meta.url), "utf8"),
 );
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
@@ -1104,36 +1103,36 @@ const auditAllowances: AuditAllowance[] = [
     why: "Keeps kernel_direct_poison_if_holder, an (i32)->i32 scalar export, for the reviewed call in the constructor's runtime access.",
   },
   ...reviewed("kernel-control", "The audio transport is a range that the kernel lends for as long as the host has it (`claimPcmTransport`). Its words are read and written with Atomics, at the fixed places of PCM_CONTROL and in the data range the descriptor names.", [
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.constructor::kernel-view-store::this.source = pcmControlWords(original)",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.constructor::kernel-view-store::this.sourceRing = pcmDataBytes(original)",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.constructor::kernel-view-store::this.target = pcmControlWords(this.transport)",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.constructor::kernel-view-store::this.targetRing = pcmDataBytes(this.transport)",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.and(s, C.flags, ~F.UnderrunActive)",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.and(t, C.flags, ~F.Configuring)",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.and(t, C.flags, ~F.UnderrunActive)",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.or(s, C.flags, F.FatalError)",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.or(s, C.flags, hostFlags & F.UnderrunActive)",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.or(t, C.flags, Atomics.load(s, C.flags) & ~F.Configuring)",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.or(t, C.flags, F.Configuring)",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.store(s, C.underruns, Atomics.load(t, C.underruns))",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.store(t, C.generation, config.generation)",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.store(t, C.state, config.state)",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.store(t, C.underruns, Atomics.load(s, C.underruns))",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.store(t, field, Atomics.load(s, field))",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.and(s, C.flags, ~F.UnderrunActive)",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.and(t, C.flags, ~F.Configuring)",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.and(t, C.flags, ~F.UnderrunActive)",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.or(s, C.flags, F.FatalError)",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.or(s, C.flags, hostFlags & F.UnderrunActive)",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.or(t, C.flags, Atomics.load(s, C.flags) & ~F.Configuring)",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.or(t, C.flags, F.Configuring)",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.store(s, C.underruns, Atomics.load(t, C.underruns))",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.store(t, C.generation, config.generation)",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.store(t, C.state, config.state)",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.store(t, C.underruns, Atomics.load(s, C.underruns))",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.store(t, field, Atomics.load(s, field))",
-    "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::this.targetRing.set(this.sourceRing.subarray(offset, offset + count), offset)",
-    ["host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::this.targetRing.set(this.sourceRing)", 2],
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.constructor::kernel-view-store::this.source = pcmControlWords(original)",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.constructor::kernel-view-store::this.sourceRing = pcmDataBytes(original)",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.constructor::kernel-view-store::this.target = pcmControlWords(this.transport)",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.constructor::kernel-view-store::this.targetRing = pcmDataBytes(this.transport)",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.and(s, C.flags, ~F.UnderrunActive)",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.and(t, C.flags, ~F.Configuring)",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.and(t, C.flags, ~F.UnderrunActive)",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.or(s, C.flags, F.FatalError)",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.or(s, C.flags, hostFlags & F.UnderrunActive)",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.or(t, C.flags, Atomics.load(s, C.flags) & ~F.Configuring)",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.or(t, C.flags, F.Configuring)",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.store(s, C.underruns, Atomics.load(t, C.underruns))",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.store(t, C.generation, config.generation)",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.store(t, C.state, config.state)",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.store(t, C.underruns, Atomics.load(s, C.underruns))",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-view-escape::Atomics.store(t, field, Atomics.load(s, field))",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.and(s, C.flags, ~F.UnderrunActive)",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.and(t, C.flags, ~F.Configuring)",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.and(t, C.flags, ~F.UnderrunActive)",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.or(s, C.flags, F.FatalError)",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.or(s, C.flags, hostFlags & F.UnderrunActive)",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.or(t, C.flags, Atomics.load(s, C.flags) & ~F.Configuring)",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.or(t, C.flags, F.Configuring)",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.store(s, C.underruns, Atomics.load(t, C.underruns))",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.store(t, C.generation, config.generation)",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.store(t, C.state, config.state)",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.store(t, C.underruns, Atomics.load(s, C.underruns))",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::Atomics.store(t, field, Atomics.load(s, field))",
+    "host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::this.targetRing.set(this.sourceRing.subarray(offset, offset + count), offset)",
+    ["host/web/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.sync::kernel-write::this.targetRing.set(this.sourceRing)", 2],
     "host/src/audio/pcm-transport.ts::markPcmFatalError::kernel-view-escape::Atomics.and(words, PCM_CONTROL.flags, ~PcmTransportFlag.UnderrunActive)",
     "host/src/audio/pcm-transport.ts::markPcmFatalError::kernel-view-escape::Atomics.or(words, PCM_CONTROL.flags, PcmTransportFlag.FatalError)",
     "host/src/audio/pcm-transport.ts::markPcmFatalError::kernel-write::Atomics.and(words, PCM_CONTROL.flags, ~PcmTransportFlag.UnderrunActive)",
@@ -1455,18 +1454,18 @@ const auditAllowances: AuditAllowance[] = [
     why: "Returns the kernel Memory this Worker's own direct-kernel preparation already holds, for the Worker entry's drain only. On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), a process Worker's drain, once its activation ends, keeps its own kernel Memory referenced until every instance it retained is collected, so the instances unregister from a live memory. drainRetainedInstances holds the reference and clones its buffer to drive a collection (see the structuredClone allowance); nothing reads, writes or posts the memory there.",
   },
   {
-    key: "host/src/worker-entry-browser.ts::<module>::kernel-memory-return::init.direct?.memory",
+    key: "host/web/src/worker-entry-browser.ts::<module>::kernel-memory-return::init.direct?.memory",
     disposition: "kernel-control",
     count: 2,
     why: "The process and thread init paths name the attachment's kernel Memory for the drain they pass to the terminal fence. On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), a process Worker's drain, once its activation ends, keeps its own kernel Memory referenced until every instance it retained is collected, so the instances unregister from a live memory. drainRetainedInstances holds the reference and clones its buffer to drive a collection (see the structuredClone allowance); nothing reads, writes or posts the memory there.",
   },
   {
-    key: "host/src/worker-entry-browser.ts::<module>::kernel-memory-return::preparedKernelMemory()",
+    key: "host/web/src/worker-entry-browser.ts::<module>::kernel-memory-return::preparedKernelMemory()",
     disposition: "kernel-control",
     why: "A stopped spare names its prepared kernel Memory for the drain its terminal fence runs. On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), a process Worker's drain, once its activation ends, keeps its own kernel Memory referenced until every instance it retained is collected, so the instances unregister from a live memory. drainRetainedInstances holds the reference and clones its buffer to drive a collection (see the structuredClone allowance); nothing reads, writes or posts the memory there.",
   },
   {
-    key: "host/src/worker-entry-browser.ts::drainFor::kernel-memory-escape::memories().filter((m): m is WebAssembly.Memory => m !== undefined)",
+    key: "host/web/src/worker-entry-browser.ts::drainFor::kernel-memory-escape::memories().filter((m): m is WebAssembly.Memory => m !== undefined)",
     disposition: "kernel-control",
     why: "On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), a process Worker's drain, once its activation ends, keeps its own kernel Memory referenced until every instance it retained is collected, so the instances unregister from a live memory. drainRetainedInstances holds the reference and clones its buffer to drive a collection (see the structuredClone allowance); nothing reads, writes or posts the memory there.",
   },
@@ -1481,12 +1480,12 @@ const auditAllowances: AuditAllowance[] = [
     why: "On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), the drain clones the buffer of each Memory the Worker already holds, the kernel Memory among them, and drops the clone at once: the engine charges each new wrapper of a shared buffer with its whole length, which prompts the full collection that collects the retained instances. The clone wraps the same bytes and stays in the Worker; nothing reads, writes, keeps or posts it.",
   },
   {
-    key: "host/src/node-kernel-worker-entry.ts::handleInit::kernel-memory-return::kernelWorker?.directPreparation()",
+    key: "host/node/src/node-kernel-worker-entry.ts::handleInit::kernel-memory-return::kernelWorker?.directPreparation()",
     disposition: "kernel-control",
     why: "The Node adapter's spare-preparation provider: it returns the shared kernel Memory and kernel Module, for a spare Worker to instantiate its own kernel instance before a launch takes it. The adapter only transports it by structured clone; in the Worker only prepareDirectKernel reads it, and the guest program receives the syscall trampoline, never the Memory (worker-entry.ts, worker-entry-browser.ts).",
   },
   {
-    key: "host/src/browser-kernel-worker-entry.ts::handleInit::kernel-memory-return::kernelWorker?.directPreparation()",
+    key: "host/web/src/browser-kernel-worker-entry.ts::handleInit::kernel-memory-return::kernelWorker?.directPreparation()",
     disposition: "kernel-control",
     why: "The browser adapter's spare-preparation provider: it returns the shared kernel Memory and kernel Module, for a spare Worker to instantiate its own kernel instance before a launch takes it. The adapter only transports it by structured clone; in the Worker only prepareDirectKernel reads it, and the guest program receives the syscall trampoline, never the Memory (worker-entry.ts, worker-entry-browser.ts).",
   },
@@ -1667,17 +1666,17 @@ const auditAllowances: AuditAllowance[] = [
   {
     key: "host/src/direct/direct-kernel-instance.ts::exitWhileHoldingLock::kernel-export-direct-use::(kernel.kernel_direct_bkl_addr as () => number)()",
     disposition: "kernel-control",
-    why: "Test-only fault boundary (KANDELO_TEST_DIRECT_EXIT_HOLDING_LOCK=1 on Node, host/test/worker-supervisor-dead-holder.test.ts): inside a direct clock_gettime, with the kernel lock held, it reads the lock word's address (kernel_direct_bkl_addr, ()->i32) and only reads and waits on that one word until the kernel Worker sleeps on it, then ends the Worker. It writes no kernel memory and lends no range or scratch.",
+    why: "Test-only fault boundary (KANDELO_TEST_DIRECT_EXIT_HOLDING_LOCK=1 on Node, host/node/test/worker-supervisor-dead-holder.test.ts): inside a direct clock_gettime, with the kernel lock held, it reads the lock word's address (kernel_direct_bkl_addr, ()->i32) and only reads and waits on that one word until the kernel Worker sleeps on it, then ends the Worker. It writes no kernel memory and lends no range or scratch.",
   },
   {
     key: "host/src/direct/direct-kernel-instance.ts::exitWhileHoldingLock::kernel-view::new Int32Array(memory.buffer, (kernel.kernel_direct_bkl_addr as () => number)(), 1)",
     disposition: "kernel-read",
-    why: "Test-only fault boundary (KANDELO_TEST_DIRECT_EXIT_HOLDING_LOCK=1 on Node, host/test/worker-supervisor-dead-holder.test.ts): inside a direct clock_gettime, with the kernel lock held, it reads the lock word's address (kernel_direct_bkl_addr, ()->i32) and only reads and waits on that one word until the kernel Worker sleeps on it, then ends the Worker. It writes no kernel memory and lends no range or scratch.",
+    why: "Test-only fault boundary (KANDELO_TEST_DIRECT_EXIT_HOLDING_LOCK=1 on Node, host/node/test/worker-supervisor-dead-holder.test.ts): inside a direct clock_gettime, with the kernel lock held, it reads the lock word's address (kernel_direct_bkl_addr, ()->i32) and only reads and waits on that one word until the kernel Worker sleeps on it, then ends the Worker. It writes no kernel memory and lends no range or scratch.",
   },
   {
     key: "host/src/direct/direct-kernel-instance.ts::instantiateKernel::kernel-pointer-export-bypass::exitWhileHoldingLock(testInstance.exports as Record<string, unknown>, memory)",
     disposition: "kernel-control",
-    why: "Test-only fault boundary (KANDELO_TEST_DIRECT_EXIT_HOLDING_LOCK=1 on Node, host/test/worker-supervisor-dead-holder.test.ts): inside a direct clock_gettime, with the kernel lock held, it reads the lock word's address (kernel_direct_bkl_addr, ()->i32) and only reads and waits on that one word until the kernel Worker sleeps on it, then ends the Worker. It writes no kernel memory and lends no range or scratch.",
+    why: "Test-only fault boundary (KANDELO_TEST_DIRECT_EXIT_HOLDING_LOCK=1 on Node, host/node/test/worker-supervisor-dead-holder.test.ts): inside a direct clock_gettime, with the kernel lock held, it reads the lock word's address (kernel_direct_bkl_addr, ()->i32) and only reads and waits on that one word until the kernel Worker sleeps on it, then ends the Worker. It writes no kernel memory and lends no range or scratch.",
   },
   {
     key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::kernel-memory-escape::new WebAssembly.Instance(module, { env })",
@@ -2794,7 +2793,9 @@ describe("kernel scratch static contract", () => {
     expect(hostKernelSource).not.toMatch(
       /\bgetMemory\s*\(\s*\)\s*:\s*WebAssembly\.Memory/,
     );
-    expect(hostIndexSource).not.toContain("getWasmPosixKernelRuntimeAccess");
+    for (const source of packageIndexSources) {
+      expect(source).not.toContain("getWasmPosixKernelRuntimeAccess");
+    }
     expect(kernelEntryGateSource).toContain(
       'if (typeof value !== "function") continue;',
     );

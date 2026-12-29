@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { createSourceOnlyBinarySnapshotSession, resolveBinary } from "../../src/binary-resolver";
+import { createSourceOnlyBinarySnapshotSession, resolveBinary } from "../../node/src/binary-resolver";
 import { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload } from "../../src/constants";
 
 const archivePath = "programs/wasm32/go.zip";

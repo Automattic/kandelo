@@ -1,4 +1,4 @@
-import { BrowserKernel } from "../../../../../host/src/browser-kernel-host";
+import { BrowserKernel } from "../../../../../host/web/src/browser-kernel-host";
 import { createEmptyBuildFs } from "../../../../../apps/browser-demos/lib/kernel-owned-boot";
 import {
   ensureDir,

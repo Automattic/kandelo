@@ -10,8 +10,8 @@ import {
   makeHostScratchTempRoot,
   runCentralizedProgram,
 } from "../../../../host/test/centralized-test-helper";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
-import { NodePlatformIO } from "../../../../host/src/vfs/host-directories";
+import { tryResolveBinary } from "../../../../host/node/src/binary-resolver";
+import { NodePlatformIO } from "../../../../host/node/src/vfs/host-directories";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const curlBinaryPath =

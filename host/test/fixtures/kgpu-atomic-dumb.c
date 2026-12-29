@@ -1,7 +1,7 @@
 /*
  * kgpu-atomic-dumb: blocking atomic KMS commits of dumb buffers on a kgpu
  * display machine, as wlroots' pixman renderer makes them (Rust GPU
- * slice 7 Task 2, blocker B1), for host/test/kgpu-display.test.ts.
+ * slice 7 Task 2, blocker B1), for host/node/test/kgpu-display.test.ts.
  *
  * It masters card0, takes the atomic client cap, and lights the CRTC with
  * one blocking commit (ALLOW_MODESET, no NONBLOCK, no event) that sets the

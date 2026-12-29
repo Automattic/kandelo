@@ -818,7 +818,7 @@ What this shows:
   once it retires; Slice 4b's renderer lost its context in about that
   window instead.
 - **`glFinish` itself now waits for completion.** That is pinned by
-  `host/test/kgpu-host.test.ts` `glfinish_waits_for_gpu_completion`, which
+  `host/node/test/kgpu-host.test.ts` `glfinish_waits_for_gpu_completion`, which
   is not a dEQP result. dEQP's `functional.flush_finish` group was not
   rerun.
 

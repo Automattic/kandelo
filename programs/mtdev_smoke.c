@@ -1,5 +1,5 @@
 /*
- * mtdev smoke test, driven by host/test/mtdev-smoke.test.ts.
+ * mtdev smoke test, driven by host/node/test/mtdev-smoke.test.ts.
  *
  * mtdev is link-only for our devices: libinput references five mtdev
  * symbols but calls them solely for legacy protocol-A multitouch

@@ -1,5 +1,5 @@
 /*
- * Guest side of host/test/kgpu-boundary.test.ts: drive the kandelo.kgpu.v2
+ * Guest side of host/node/test/kgpu-boundary.test.ts: drive the kandelo.kgpu.v2
  * import through the real process worker and kernel, in steps the test
  * observes on stdout. The program only uses <kandelo/kgpu_v2.h> and
  * <kandelo/kgpu_stream.h>, as a GL driver would.

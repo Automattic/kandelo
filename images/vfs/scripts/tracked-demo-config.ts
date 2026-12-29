@@ -9,7 +9,7 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { findRepoRoot } from "../../../host/src/binary-resolver";
+import { findRepoRoot } from "../../../host/node/src/binary-resolver";
 import {
   MAX_KANDELO_DEMO_CONFIG_BYTES,
   parseKandeloDemoConfig,

@@ -46,7 +46,7 @@ import {
   type BenchmarkRuntimeArtifactSelections,
 } from "./artifact-selection.js";
 import { assertRequiredBenchmarkArtifacts } from "./artifact-evidence.js";
-import { compiledWorkerEntryIsCurrent } from "../host/src/compiled-worker-entry.js";
+import { compiledWorkerEntryIsCurrent } from "../host/node/src/compiled-worker-entry.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..");
@@ -516,23 +516,33 @@ export async function collectBenchmarkArtifacts(options: {
     }),
   );
   const directories: Record<string, BenchmarkArtifactDirectory> = {};
-  const hostSourceRoot = resolve(repoRoot, "host/src");
   directories["runtime.hostSources"] = fingerprintDirectory(
     "host/src",
-    hostSourceRoot,
+    resolve(repoRoot, "host/src"),
+    [],
+  );
+  const nodeHostSourceRoot = resolve(repoRoot, "host/node/src");
+  directories["runtime.nodeHostSources"] = fingerprintDirectory(
+    "host/node/src",
+    nodeHostSourceRoot,
+    [],
+  );
+  directories["runtime.webHostSources"] = fingerprintDirectory(
+    "host/web/src",
+    resolve(repoRoot, "host/web/src"),
     [],
   );
   if (options.host === "node") {
     const workerSource = resolve(
-      hostSourceRoot,
+      nodeHostSourceRoot,
       "node-kernel-worker-entry.ts",
     );
     const workerBundle = resolve(
       repoRoot,
-      "host/dist/node-kernel-worker-entry.js",
+      "host/node/dist/node-kernel-worker-entry.js",
     );
     const bundleEvidence = fingerprintSelectedFile(
-      "host/dist/node-kernel-worker-entry.js",
+      "host/node/dist/node-kernel-worker-entry.js",
       workerBundle,
       { required: true, used: true },
     );

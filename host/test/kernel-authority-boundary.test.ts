@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it, vi } from "vitest";
 
-import * as browserEntry from "../src/browser";
-import * as nodeEntry from "../src/index";
+import * as browserEntry from "../web/src/index";
+import * as nodeEntry from "../node/src/index";
 import {
   CentralizedKernelWorker,
   createCentralizedKernelWorkerTestDouble,
@@ -263,13 +263,15 @@ describe("kernel authority boundary", () => {
       }
     }
 
-    const packageJson = JSON.parse(readFileSync(
-      new URL("../package.json", import.meta.url),
-      "utf8",
-    )) as { exports: Record<string, unknown> };
-    expect(packageJson.exports).not.toHaveProperty("./kernel");
-    expect(packageJson.exports).not.toHaveProperty("./kernel-worker");
-    expect(packageJson.exports).not.toHaveProperty("./kernel-entry-gate");
+    for (const manifest of ["../node/package.json", "../web/package.json"]) {
+      const packageJson = JSON.parse(readFileSync(
+        new URL(manifest, import.meta.url),
+        "utf8",
+      )) as { exports: Record<string, unknown> };
+      expect(packageJson.exports).not.toHaveProperty("./kernel");
+      expect(packageJson.exports).not.toHaveProperty("./kernel-worker");
+      expect(packageJson.exports).not.toHaveProperty("./kernel-entry-gate");
+    }
   });
 
 });

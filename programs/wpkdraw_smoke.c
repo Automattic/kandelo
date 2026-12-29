@@ -1,5 +1,5 @@
 /* wpkdraw Phase-1 gate: raster into a plain heap buffer (no compositor,
- * no KMS) and self-report so host/test/wpkdraw-smoke.test.ts can assert
+ * no KMS) and self-report so host/node/test/wpkdraw-smoke.test.ts can assert
  * pixels without a framebuffer.
  *
  * Wraps a heap buffer as a wpk_surface, clears it, fills a red rect, and

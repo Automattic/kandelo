@@ -24,7 +24,7 @@ reaching `"closed"` each time. Chromium reaped the thread.
 
 ## Workaround and its cost
 
-`host/src/audio/browser-pcm-driver.ts` keeps one page-wide `AudioContext`
+`host/web/src/audio/browser-pcm-driver.ts` keeps one page-wide `AudioContext`
 (`sharedAudioContext`) for every machine the page boots (PR #1410). The
 worklet module is registered once; each machine creates and tears down only
 its `AudioWorkletNode`; teardown suspends the context instead of closing
@@ -32,7 +32,7 @@ it. The single rendering thread is a fixed cost instead of a per-switch
 leak, and the user's audio activation survives machine switches, since
 autoplay policy attaches to the context. Callers that pass
 `options.createContext` (tests, embedders) keep a private context and the
-old close-the-context behavior. `host/test/browser-kernel.test.ts` resets
+old close-the-context behavior. `host/web/test/browser-kernel.test.ts` resets
 modules between tests because of the shared context.
 
 Cost: one audio rendering thread lives for the life of the page once any

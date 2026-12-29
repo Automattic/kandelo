@@ -12,7 +12,7 @@ A program ABI 56 binary that uses the old GL stack: the SDK sysroot's C
 `libEGL`/`libGLESv2`, which spoke the `GLIO_*` ioctls on `/dev/dri/card0`.
 The Rust GPU switch deleted that stack, and the kernel answers every
 old-stack GL request with `ENODEV` and one kmsg line per process.
-`host/test/old-gl-refusal.test.ts` runs this binary to show that such a
+`host/node/test/old-gl-refusal.test.ts` runs this binary to show that such a
 program fails cleanly: no hang, no kernel fault, no fake success.
 
 - Source: `host/test/fixtures/old-stack-gl-context.c` at commit

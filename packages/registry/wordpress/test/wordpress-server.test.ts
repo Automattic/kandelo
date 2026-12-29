@@ -19,8 +19,8 @@ import { describe, it, expect } from "vitest";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
+import { NodeKernelHost } from "../../../../host/node/src/node-kernel-host";
+import { tryResolveBinary } from "../../../../host/node/src/binary-resolver";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, "../../../..");

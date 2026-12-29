@@ -22,7 +22,7 @@ import { expect, type Locator, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { findRepoRoot } from "../../../host/src/binary-resolver";
+import { findRepoRoot } from "../../../host/node/src/binary-resolver";
 import { gotoMachineOrSkip } from "./support/kandelo-machine";
 
 const ROM_DIR = join(

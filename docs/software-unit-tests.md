@@ -377,7 +377,7 @@ Local checks run before this handoff commit:
 
 - `git diff --check`
 - `npm --prefix host run typecheck`
-- `npm --prefix host test -- --run test/multi-worker.test.ts test/select-timeout-retry.test.ts` — 12 pass
+- `npm --prefix host test -- --run node/test/multi-worker.test.ts test/select-timeout-retry.test.ts` — 12 pass
 - `cargo test -p kandelo --target x86_64-unknown-linux-gnu poll_waitable_child --lib` — 5 pass
 - Targeted Node PHPT opcache side-module check above — 1 pass
 

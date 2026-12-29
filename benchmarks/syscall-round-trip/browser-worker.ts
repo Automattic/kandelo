@@ -1,5 +1,5 @@
-import { installBrowserSetImmediatePolyfill } from "../../host/src/browser-immediate-polyfill";
-import { BrowserWorkerAdapter } from "../../host/src/worker-adapter-browser";
+import { installBrowserSetImmediatePolyfill } from "../../host/web/src/browser-immediate-polyfill";
+import { BrowserWorkerAdapter } from "../../host/web/src/worker-adapter-browser";
 import { BrowserTimeProvider } from "../../host/src/vfs/time";
 import { runSdkExecution } from "../../host/test/fixtures/grouped-sdk-execution";
 

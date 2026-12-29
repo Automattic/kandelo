@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { findRepoRoot, resolveBinary } from "../../src/binary-resolver";
+import { findRepoRoot, resolveBinary } from "../../node/src/binary-resolver";
 import { maybeDecompressImage } from "../../src/vfs/vfs-image-transport";
 
 export function readSavedShellPrograms(defaultGuest: string) {

@@ -1,4 +1,4 @@
-// The side module of host/test/grouped-side-modules.test.ts. Shape's and
+// The side module of host/node/test/grouped-side-modules.test.ts. Shape's and
 // MainError's vtables and typeinfo resolve against the main executable's
 // exports; the module's catch handler needs its own unwinder (see the test).
 #include <stdexcept>

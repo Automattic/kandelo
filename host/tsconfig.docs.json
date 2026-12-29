@@ -6,8 +6,8 @@
     "rootDir": ".."
   },
   "files": [
-    "src/index.ts",
-    "src/browser.ts"
+    "node/src/index.ts",
+    "web/src/index.ts"
   ],
   "include": []
 }

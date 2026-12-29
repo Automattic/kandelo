@@ -1,5 +1,5 @@
 /**
- * Side-module fork fixtures shared by host/test/fork-on-demand-side-module.test.ts
+ * Side-module fork fixtures shared by host/node/test/fork-on-demand-side-module.test.ts
  * and the browser spec apps/browser-demos/test/fork-on-demand-resume.spec.ts:
  * a program that dlopens a library, each built and fork-instrumented in a
  * given resume mode.

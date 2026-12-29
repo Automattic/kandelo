@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { expect } from "@playwright/test";
 import { opfsTest as test } from "./support/opfs-page";
-import { tryResolveBinaries } from "../../../host/src/binary-resolver";
+import { tryResolveBinaries } from "../../../host/node/src/binary-resolver";
 import {
   createSwiftCompilerImage, swiftCompileArgv, swiftCompilerEnv, swiftLinkArgv,
 } from "../../../host/test/fixtures/swift-compiler";
@@ -95,7 +95,7 @@ test("guest Swift compiler compiles, links and runs a POSIX program", async ({ p
       ...[...members.keys()].map((uri, index) => [uri, `${origin}/member/${index}`]),
     ]);
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+    const modulePath = fileURLToPath(new URL("../../../host/web/src/browser-kernel-host.ts", import.meta.url));
     const commands: Array<[string, string[]]> = [
       ["/usr/bin/swift-frontend", ["swift-frontend", "--version"]],
       ["/usr/bin/swift-frontend", swiftCompileArgv("posix.swift", "posix.o", "posix")],

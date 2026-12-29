@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import type { WasmModuleCacheStats } from "../../../host/src/wasm-module-cache";
 
 // Programs that open the same libraries share one compiled copy of each
-// (host/src/shared-libraries.ts). host/test/loaded-libraries.test.ts has the
+// (host/src/shared-libraries.ts). host/node/test/loaded-libraries.test.ts has the
 // Node half and the refusals.
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");

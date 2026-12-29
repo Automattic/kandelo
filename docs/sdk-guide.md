@@ -854,9 +854,9 @@ package does this, because LLVM's CMake links every tool with `-ldl`.
 Libtool, CMake and Meson build plugin modules natively inside Kandelo:
 see [GNU build tools](#gnu-build-tools) and
 [CMake inside Kandelo](#cmake-inside-kandelo).
-`host/test/guest-plugins.test.ts` builds a program and a plugin that calls
+`host/node/test/guest-plugins.test.ts` builds a program and a plugin that calls
 back into it and into libc with each of them, and runs it.
-`host/test/sdk-plugin-modules.test.ts` checks the SDK contract above with
+`host/node/test/sdk-plugin-modules.test.ts` checks the SDK contract above with
 the build machine's `cc`: `-rdynamic` without `-ldl`, the export set, no
 fork import, no loader in a program that never calls `dlopen`, a C++ plugin
 that binds its own inline, virtual and template definitions, and a plugin
@@ -2302,7 +2302,7 @@ Kandelo the driver uses the fixed `/usr` layout above (overridable with
 the same `WASM_POSIX_*` variables), clang has the facts plugin
 compiled in (see [Compiler facts for fork instrumentation](#compiler-facts-for-fork-instrumentation)),
 and the driver searches the guest's `/usr/local` (below).
-`host/test/guest-sdk-equivalence.test.ts` builds one set of commands with
+`host/node/test/guest-sdk-equivalence.test.ts` builds one set of commands with
 both SDKs and requires identical bytes. The LLVM tools receive the normal
 host-side continuation instrumentation before packaging: their linked
 code imports `fork`, so untransformed tools fail the runtime's executable
@@ -2451,7 +2451,7 @@ program's exit status and output on a successful compile. It records only
 the paired driver and worker diagnostics as evidence of the stack limit.
 
 Compiler acceptance boots the actual base shell on Node and in a browser.
-`host/test/clang-in-guest.test.ts` checks deferred image entries and one
+`host/node/test/clang-in-guest.test.ts` checks deferred image entries and one
 SDK download, then compiles/runs `int main(void)`, argc/argv main,
 nonstandard `void main`, mmap writeback, small C++, and C++ containers/entropy.
 An archive case compiles an object, exercises `llvm-ar`, `llvm-ranlib`,
@@ -2566,11 +2566,11 @@ and fork instrumentation the SDK driver adds.
 puts under `/usr/local` and the libraries `cc` links against. The SDK's
 `wasm32posix-pkg-config` runs it too.
 
-`host/test/guest-autotools.test.ts` builds a project that uses every one
+`host/node/test/guest-autotools.test.ts` builds a project that uses every one
 of these tools (an Autoconf Archive macro, Libtool, a Bison grammar, a
 gperf table, a Texinfo manual, a help2man page and a pkg-config module)
 with `autoreconf -fi`, `./configure`, `make` and `make check` in the build
-image. `host/test/guest-meson.test.ts` configures a Meson project (header,
+image. `host/node/test/guest-meson.test.ts` configures a Meson project (header,
 function and size probes, a static library and an executable linked
 against it), builds it with Ninja, and runs `meson test` and
 `meson install` there. In the browser,
@@ -2633,7 +2633,7 @@ lookup fails ("Could not resolve hostname"). Guest package builds
 download at configure time.
 
 `ccmake`, `cmake-gui` and `cmake --debugger` are not built
-(`packages/registry/cmake/README.md`). `host/test/guest-cmake.test.ts`
+(`packages/registry/cmake/README.md`). `host/node/test/guest-cmake.test.ts`
 configures, builds, tests and packages a C and C++ project with a static
 library, a pkg-config module, configure checks that run, a `SHARED` library,
 `ctest` and `cpack`, in the build image.
@@ -2672,7 +2672,7 @@ operator can turn it on. The browser host has no such service.
 With `NodeKernelHost`, name the native driver:
 
 ```ts
-import { NodeKernelHost } from "wasm-posix-host";
+import { NodeKernelHost } from "@kandelo/node";
 
 const host = new NodeKernelHost({
   rootfsImage,
@@ -2950,7 +2950,7 @@ does not run as root. The [0600 host mode](package-management.md#building-inside
 of guest-created files is unchanged; natively created files have their
 real mode on the host.
 
-`host/test/sdk-tool-delegation.test.ts` builds C, C++, debug objects,
+`host/node/test/sdk-tool-delegation.test.ts` builds C, C++, debug objects,
 archives, symbol listings, dependency files, preprocessor output,
 diagnostics and response-file builds with delegation off and on and
 requires identical bytes, runs the programs in the guest, and checks
@@ -2959,7 +2959,7 @@ pipe, a terminal on standard error and teardown. With
 `KANDELO_GNU_HELLO_TARBALL` set to the GNU hello 2.12.2 release tarball it
 also compares `./configure && make` of GNU hello.
 
-`host/test/sdk-delegation-service.test.ts` tests the service without a guest
+`host/node/test/sdk-delegation-service.test.ts` tests the service without a guest
 compiler, by playing the guest's filesystem and its `cc`.
 
 `crates/kandelo-cc/tests/delegate_sandbox.rs` tests the sandbox without a

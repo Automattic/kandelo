@@ -1,4 +1,4 @@
-import { BrowserKernel } from "@host/browser-kernel-host";
+import { BrowserKernel } from "../../../host/web/src/browser-kernel-host";
 import kernelWasmUrl from "@kernel-wasm?url";
 import { GPU_LAUNCH, MeasuredMachine } from "../machine";
 

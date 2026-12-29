@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test, type BrowserContext } from "../playwright-test";
 import { frozenPreparationSource, programCompatibilityManifest } from "../../../host/test/fixtures/program-compatibility";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import type { ProgramCompatibilityFixture } from "../pages/program-compatibility-test/main";
 
 const marker: Record<string, string> = {

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "../../playwright-test";
-import { resolveBinary } from "../../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../../host/node/src/binary-resolver";
 import { groupedFixture } from "../../../../host/test/support/grouped-fixture";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from "./browser-memory-boundary";
@@ -36,7 +36,7 @@ export async function runGbmFixture(
   page.on("pageerror", error => errors.push(error.message));
   await installBrowserMemoryBoundaryProbe(page);
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-  const module = fileURLToPath(new URL("../../../../host/src/browser-kernel-host.ts", import.meta.url));
+  const module = fileURLToPath(new URL("../../../../host/web/src/browser-kernel-host.ts", import.meta.url));
   const result = await page.evaluate(async ({ url, grouped, args }) => {
     const { BrowserKernel } = await import(/* @vite-ignore */ url);
     const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };

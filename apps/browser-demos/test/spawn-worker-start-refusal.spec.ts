@@ -1,5 +1,5 @@
 /**
- * Browser peer of host/test/spawn-worker-start-refusal.test.ts.
+ * Browser peer of host/node/test/spawn-worker-start-refusal.test.ts.
  *
  * Chromium throws `DataCloneError: Data cannot be cloned, out of memory` from
  * a Worker's start message when it refuses resources. A posix_spawn child
@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const browserKernelModulePath = resolve(
   here,
-  "../../../host/src/browser-kernel-host.ts",
+  "../../../host/web/src/browser-kernel-host.ts",
 );
 const imageFsModulePath = resolve(
   here,

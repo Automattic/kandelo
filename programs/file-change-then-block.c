@@ -1,6 +1,6 @@
 /* Changes a file and then blocks for good, both without the kernel Worker's
  * help (docs/in-thread-kernel.md), so nothing but the change itself can make
- * the host look for it. Driven by host/test/vfs-changes.test.ts. */
+ * the host look for it. Driven by host/node/test/vfs-changes.test.ts. */
 #include <fcntl.h>
 #include <stdio.h>
 #include <unistd.h>

@@ -60,4 +60,4 @@ platform limits.
   selection, broadcast-with-`SO_BROADCAST`, cross-interface delivery, and one
   blackhole send after read shutdown.
 - `cd host && npx vitest run test/virtual-network.test.ts
-  test/virtual-network-e2e.test.ts`: 13 pass, 0 fail.
+  node/test/virtual-network-e2e.test.ts`: 13 pass, 0 fail.

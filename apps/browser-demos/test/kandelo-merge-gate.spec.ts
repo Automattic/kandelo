@@ -451,7 +451,7 @@ test("web-stack-nginx-php-browser-startup: Kandelo nginx + PHP demo serves dynam
 // reverse-proxies the static Notes API page and its live /api/* JSON
 // endpoints to a Python (wsgiref) app over SQLite, all inside the same
 // Kandelo machine. The Node counterpart is "web-stack-service-switch" in
-// host/test/image-families-live.test.ts; both are registered for
+// host/node/test/image-families-live.test.ts; both are registered for
 // browser-web-stack in tests/vfs-products.toml.
 test("web-stack-nginx-python-browser-startup: Kandelo nginx + Python demo serves the Notes API through the web preview", async ({ page }) => {
   // PARTIALLY-CLOSED BROWSER PLATFORM GAP. notes-app's startup
@@ -468,7 +468,7 @@ test("web-stack-nginx-python-browser-startup: Kandelo nginx + Python demo serves
   // lost notes-app and nginx together and every /api/* request returned
   // nginx's HTML error page instead of JSON. The Node host survives because
   // NodeKernelHost gives its worker a 32 MB stack (nodeWorkerStackSizeMb() in
-  // host/src/worker-adapter.ts); the browser has no equivalent knob (confirmed:
+  // host/node/src/worker-adapter-node.ts); the browser has no equivalent knob (confirmed:
   // even chromium --js-flags=--stack-size does not enlarge a Worker's stack).
   //
   // FIXED (build-time bytecode prewarm): the web-stack image builder
