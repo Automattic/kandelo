@@ -70,7 +70,9 @@ describe("exchange records", () => {
 describe("exchange source cache", () => {
   it("answers EAGAIN on a miss, asks once per window, then serves hits", () => {
     const requests: Array<[bigint, bigint, number]> = [];
-    const cache = new ExchangeSourceCache((s, o, n) => requests.push([s, o, n]), 8);
+    let answers = 0;
+    const cache = new ExchangeSourceCache(() => { answers++; }, 8);
+    cache.requestRange = (...request) => { requests.push(request); };
     const dest = new Uint8Array(4);
     expect(cache.read(1n, 0n, dest)).toBe(-11);
     expect(cache.read(1n, 0n, dest)).toBe(-11);
@@ -81,6 +83,9 @@ describe("exchange source cache", () => {
     expect(cache.read(1n, 6n, dest)).toBe(2);
     expect(cache.read(1n, 8n, dest)).toBe(-11);
     expect(requests.at(-1)).toEqual([1n, 8n, 8]);
+    expect(answers, "the kernel hears of it").toBe(1);
+    cache.fail(1n);
+    expect(answers).toBe(2);
   });
 
   it("treats a source shorter than requested as an I/O error and remembers failures", () => {

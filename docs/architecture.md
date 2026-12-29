@@ -1508,7 +1508,7 @@ reparented to, and the kernel reaps those children on its behalf (see
 
 Callers never choose an ID or advance a watermark. The kernel makes the process
 of a program that the machine's owner starts, and answers with its PID
-(`CentralizedKernelWorker.runProgram(...)`). `registerProcess(pid, ...)`
+(`OwnerRequests.runProgram(...)`). `registerProcess(pid, ...)`
 only attaches host memory, syscall channels, and worker metadata to an existing
 running or stopped kernel process. It rejects unknown and synthetic PID 1
 records, answers the exit status of a process that has ended, and cannot create

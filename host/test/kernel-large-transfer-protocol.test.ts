@@ -377,7 +377,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
       harness.worker.ptyOutputCallbacks.set(7, (data: Uint8Array) => {
         order.push("callback");
         expect(Array.from(data)).toEqual([0x5a]);
-        harness.worker.endMachineRequest(9);
+        harness.worker.requests.end(9);
       });
       writeSyscall(harness.channel, ABI_SYSCALLS.Getpid, []);
 
@@ -437,9 +437,9 @@ describe("kernel-owned large transfer reservation protocol", () => {
       const request = Uint8Array.from({ length: capacity + 1 }, (_, index) => index + 1);
 
       harness.gate.invokeKernelExport("outer", () => {
-        harness.worker.machineRequest(7, request, () => {
+        harness.worker.requests.pass(7, request, () => {
           order.push("listener");
-          harness.worker.endMachineRequest(9);
+          harness.worker.requests.end(9);
         });
         harness.gate.runOrDeferVoidIngress("follower", () => { order.push("follower"); });
       });
@@ -497,7 +497,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
       const request = new Uint8Array([1, 2, 3]);
       const udpInput = new Uint8Array([4, 5, 6]);
 
-      harness.worker.machineRequest(7, request.slice(), () => {});
+      harness.worker.requests.pass(7, request.slice(), () => {});
       expect(harness.worker.injectUdpDatagram(harness.channel.pid, {
         srcAddr: new Uint8Array([10, 0, 0, 1]),
         srcPort: 1000,
@@ -505,7 +505,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
         dstPort: 2000,
         data: udpInput,
       })).toBe(0);
-      harness.worker.endMachineRequest(9);
+      harness.worker.requests.end(9);
       request.fill(9);
       udpInput.fill(9);
       expect(order).toEqual(["request", "udp", "end"]);
@@ -557,7 +557,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
       const udpInput = new Uint8Array([4, 5, 6]);
 
       harness.gate.invokeKernelExport("kernel_handle_channel", () => {
-        harness.worker.machineRequest(7, request.slice(), () => {});
+        harness.worker.requests.pass(7, request.slice(), () => {});
         expect(harness.worker.injectUdpDatagram(harness.channel.pid, {
           srcAddr: new Uint8Array([10, 0, 0, 1]),
           srcPort: 1000,
@@ -565,7 +565,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
           dstPort: 2000,
           data: udpInput,
         })).toBe(0);
-        harness.worker.endMachineRequest(9);
+        harness.worker.requests.end(9);
         request.fill(9);
         udpInput.fill(9);
         expect(order).toEqual([]);

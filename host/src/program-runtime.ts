@@ -191,7 +191,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
     this.jobs = new OwnedJobs((pid) => {
       // A committed child can still be awaiting its Worker; let launch settle first.
       if (images.has(pid)) {
-        void kernel().askMachine(MACHINE_REQUEST.signal, "", [pid, 9]).catch((error: unknown) => {
+        void kernel().requests.ask(MACHINE_REQUEST.signal, "", [pid, 9]).catch((error: unknown) => {
           // It has ended by itself.
           if (!isGone(error)) platform.fatal(error instanceof Error ? error : new Error(String(error)));
         });
@@ -325,7 +325,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
           if (!stdin) return;
           // The answer comes when the program has read enough. If it ends
           // before that, nobody misses the rest.
-          kernel.askMachine(MACHINE_REQUEST.giveInput, "", [pid, stdin.byteLength, 1], stdin).catch(() => {});
+          kernel.requests.ask(MACHINE_REQUEST.giveInput, "", [pid, stdin.byteLength, 1], stdin).catch(() => {});
         },
       });
       lifecycle.respond(requestId, pid);

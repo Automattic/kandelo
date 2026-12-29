@@ -181,11 +181,14 @@ export class ExchangeSourceCache {
   readonly #windows = new Map<bigint, CachedRange>();
   readonly #inFlight = new Map<bigint, bigint>();
   readonly #failed = new Map<bigint, number>();
-  readonly #request: ExchangeRangeRequester;
+  readonly #answered: () => void;
   readonly #windowBytes: number;
+  /** Whoever offered the files, and so has their bytes. */
+  requestRange: ExchangeRangeRequester = () => {};
 
-  constructor(request: ExchangeRangeRequester, windowBytes = 1 << 20) {
-    this.#request = request;
+  /** `answered`: what a read waits for may be here. */
+  constructor(answered: () => void, windowBytes = 1 << 20) {
+    this.#answered = answered;
     this.#windowBytes = windowBytes;
   }
 
@@ -209,7 +212,7 @@ export class ExchangeSourceCache {
     }
     if (this.#inFlight.get(source) !== offset) {
       this.#inFlight.set(source, offset);
-      this.#request(source, offset, Math.max(this.#windowBytes, dest.byteLength));
+      this.requestRange(source, offset, Math.max(this.#windowBytes, dest.byteLength));
     }
     return -EAGAIN;
   }
@@ -218,6 +221,7 @@ export class ExchangeSourceCache {
   fulfill(source: bigint, offset: bigint, requested: number, bytes: Uint8Array): void {
     if (this.#inFlight.get(source) === offset) this.#inFlight.delete(source);
     this.#windows.set(source, { offset, bytes, requested });
+    this.#answered();
   }
 
   /** The source could not answer: later reads fail with `errno` (EIO if unset). */
@@ -225,6 +229,7 @@ export class ExchangeSourceCache {
     this.#inFlight.delete(source);
     this.#windows.delete(source);
     this.#failed.set(source, errno);
+    this.#answered();
   }
 
   /** The kernel no longer references the source. */
@@ -233,7 +238,6 @@ export class ExchangeSourceCache {
     this.#windows.delete(source);
     this.#failed.delete(source);
   }
-
 }
 
 /** Main → kernel worker: the bytes (or failure) for a range request. */

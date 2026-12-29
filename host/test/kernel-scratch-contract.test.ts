@@ -903,6 +903,9 @@ const auditAllowances: AuditAllowance[] = [
   ...reviewed("scratch-core", "Looks up who made the region, in the WeakMap of this module, and gives out neither its address nor its bytes.", [
     "host/src/kernel-scratch.ts::validateKernelScratchRegionOwnership::scratch-address-contract::region",
   ]),
+  ...reviewed("scratch-core", "Goes only to the function that proves who made the region, and the result of that is what is used.", [
+    "host/src/owner-requests.ts::OwnerRequests.#goOn::scratch-address-contract::scratch",
+  ]),
   {
     key: "host/src/kernel.ts::WasmPosixKernel.#directLockEntryFailure::kernel-export-direct-use::this.#directLockHolder?.()",
     disposition: "kernel-control",
@@ -2300,11 +2303,6 @@ const auditAllowances: AuditAllowance[] = [
     key: 'host/src/kernel-worker.ts::CentralizedKernelWorker.init::scratch-region-factory-call::allocateKernelScratchRegion( this.#kernelMemory!, allocScratch, 65536, this.#kernelPointerWidth, "kernel TCP scratch", this.#kernelInstance!, instance, )',
     disposition: "scratch-core",
     why: "The TCP region invokes allocation through the revocable init scope but binds its reviewed fixed capacity to the same generation's persistent private memory and gate owner before network callbacks can use it.",
-  },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.endMachineRequest::kernel-export-direct-use::(this.#kernelInstanceForEntry(entry).exports.kernel_machine_request_end as (id: number) => void)(id)",
-    disposition: "kernel-control",
-    why: "This export takes only the number of a request, returns nothing, and runs in a live kernel entry.",
   },
   {
     key: "host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-memory-return::memory",

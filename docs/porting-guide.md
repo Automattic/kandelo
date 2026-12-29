@@ -673,7 +673,7 @@ kernelWorker.registerProcess(pid, memory, channelOffsets, options?)
 // Write into the pipe that is descriptor 0 of a program started without a
 // terminal. With 1 as the last number it ends after the bytes, so
 // readers see EOF; with 0 it stays open for more. Resolves when all is written.
-await kernelWorker.askMachine(MACHINE_REQUEST.giveInput, "", [pid, data.byteLength, 0], data)
+await kernelWorker.requests.ask(MACHINE_REQUEST.giveInput, "", [pid, data.byteLength, 0], data)
 
 // Unregister (after exit)
 kernelWorker.unregisterProcess(pid)

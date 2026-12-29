@@ -1,6 +1,7 @@
 import { vi } from "vitest";
 import { PROCESS_FORK_MODE_FORK, PROCESS_FORK_MODE_VFORK, PROGRAM_CONTROL, WORKER_LEFT } from "../../src/generated/abi";
 import type { CentralizedKernelWorker } from "../../src/kernel-worker";
+import type { OwnerRequests } from "../../src/owner-requests";
 import type { PreparedProgram } from "../../src/exec-target";
 import type { ProcessLayout } from "../../src/process-layout";
 import type { LaunchedImage } from "../../src/program-launcher";
@@ -215,27 +216,29 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     async first(errno = 0, reason = "", stage: "find" | "commit" = "find"): Promise<Extract<ProgramMessage, { type: "response" }>> {
       const program = nextLaunch++;
       Object.assign(kernel, {
-        async runProgram(_path, _image, _body, made) {
-          made(note("create", FIRST));
-          const refused = errno !== 0;
-          const answered = new Promise<void>((resolve, reject) => {
-            launches.set(program, { pid: FIRST, exec: false, stays: true, prepared(failed) {
-              launches.delete(program);
-              if (failed === 0) resolve(); else reject(refusal(failed));
-            } });
-          });
-          const refusal = (failed: number) => {
-            note(`refuse ${FIRST}`, undefined);
-            return reason === ""
-              ? new PreparedExecTargetError("the kernel could not start the program", failed, false)
-              : new PreparedExecTargetError(`the program is not runnable: ${reason}`, failed);
-          };
-          answers.commit = stage === "commit" ? errno : 0;
-          if (stage === "find" && refused) throw refusal(errno);
-          tell(EFFECT.prepare, { program, task: FIRST });
-          callbacks.onLaunch!();
-          return answered;
-        },
+        requests: {
+          async runProgram(_path, _image, _body, made) {
+            made(note("create", FIRST));
+            const refused = errno !== 0;
+            const answered = new Promise<void>((resolve, reject) => {
+              launches.set(program, { pid: FIRST, exec: false, stays: true, prepared(failed) {
+                launches.delete(program);
+                if (failed === 0) resolve(); else reject(refusal(failed));
+              } });
+            });
+            const refusal = (failed: number) => {
+              note(`refuse ${FIRST}`, undefined);
+              return reason === ""
+                ? new PreparedExecTargetError("the kernel could not start the program", failed, false)
+                : new PreparedExecTargetError(`the program is not runnable: ${reason}`, failed);
+            };
+            answers.commit = stage === "commit" ? errno : 0;
+            if (stage === "find" && refused) throw refusal(errno);
+            tell(EFFECT.prepare, { program, task: FIRST });
+            callbacks.onLaunch!();
+            return answered;
+          },
+        } as Partial<OwnerRequests> as OwnerRequests,
         removeProcessFromKernelTable: (pid) => note(`remove ${pid}`, undefined),
       } satisfies Partial<CentralizedKernelWorker>);
       await runtime.spawn({
