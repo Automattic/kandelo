@@ -103,7 +103,6 @@ pub struct Commit {
 /// (`drm_atomic_helper_commit_planes` runs after the fences signal), so the
 /// host goes on presenting the previous frame meanwhile.
 pub(crate) struct HostEffects {
-    pid: i32,
     presented_before: (u32, [u32; 4]),
     cursor_before: PresentedCursor,
     cursor_request: Option<CursorRequest>,
@@ -114,43 +113,15 @@ pub(crate) struct HostEffects {
 }
 
 impl HostEffects {
-    fn publish(self, host: &mut dyn HostIO) {
-        if crate::dri::kgpu::display_attached() {
-            return self.publish_display(host);
-        }
-        // Off a display machine nothing presents the scanout: the Rust GPU
-        // switch removed the host presenter and its `host_kms_*` imports.
-        // The kernel's state (`presented_primary`, the LUT) is all there is;
-        // the releases that follow a commit are the same as on any machine.
-        let ctx = CommitContext { host, pid: self.pid };
-        if self.primary_replaced {
-            if let Some(closed) = kms::replace_closed_scanout(None) {
-                if closed.fb_id == kms::crtc_fb() {
-                    kms::replace_closed_scanout(Some(closed));
-                } else {
-                    crate::dri::ioctl_kms::release_kms_fb(ctx.host, closed.pid, closed.fb.bo_id);
-                }
-            }
-        }
-        if let Some(old) = self.old_cursor_bo {
-            if crate::dri::with_registry(|r| r.decref(old)) == Some(0) {
-                crate::syscalls::apply_dri_release_effect(
-                    ctx.pid, crate::syscalls::DriReleaseEffect::DestroyBo(old), ctx.host);
-            }
-        }
-    }
-}
-
-impl HostEffects {
-    /// On a kgpu display machine (Rust GPU slice 5 ruling G1, Task 8a) the
-    /// effects are display records in the kgpu ring: the scanout (or
-    /// `Dark`), the cursor and the
-    /// color stage, each noted for the device's next entry, which queues
-    /// it behind every submission committed before it (G8). The releases
-    /// that follow them are the same as on any machine.
-    fn publish_display(self, host: &mut dyn HostIO) {
+    /// On a display machine the scanout (or `Dark`), the cursor and the color
+    /// stage become display records in the kgpu ring, each noted for the
+    /// device's next entry, which queues it behind every submission committed
+    /// before it. Elsewhere nothing presents them, and the kernel's state is
+    /// all there is. The releases are the same on every machine.
+    fn publish(self) {
+        let shown = crate::dri::kgpu::display_attached();
         let presented = presented_primary();
-        if presented != self.presented_before || self.flip {
+        if shown && (presented != self.presented_before || self.flip) {
             note_primary(presented);
         }
         if self.primary_replaced {
@@ -158,21 +129,18 @@ impl HostEffects {
                 if closed.fb_id == kms::crtc_fb() {
                     kms::replace_closed_scanout(Some(closed));
                 } else {
-                    crate::dri::ioctl_kms::release_kms_fb(host, closed.pid, closed.fb.bo_id);
+                    crate::dri::ioctl_kms::release_kms_fb(closed.fb.bo_id);
                 }
             }
         }
         let cursor = presented_cursor();
-        if cursor != self.cursor_before || self.cursor_request.is_some() {
+        if shown && (cursor != self.cursor_before || self.cursor_request.is_some()) {
             note_cursor(cursor);
         }
         if let Some(old) = self.old_cursor_bo {
-            if crate::dri::with_registry(|r| r.decref(old)) == Some(0) {
-                crate::syscalls::apply_dri_release_effect(
-                    self.pid, crate::syscalls::DriReleaseEffect::DestroyBo(old), host);
-            }
+            crate::dri::with_registry(|r| r.decref(old));
         }
-        if self.gamma_changed {
+        if shown && self.gamma_changed {
             note_gamma();
         }
     }
@@ -293,7 +261,7 @@ impl PendingFences {
 /// the host timer's vblank (any machine, or a display machine whose
 /// device is down, when no executor exists to apply records): it
 /// completes the commit at once.
-pub fn retire_pending_commit(host: &mut dyn HostIO, now_ns: i64, applied: Option<u64>) -> bool {
+pub fn retire_pending_commit(now_ns: i64, applied: Option<u64>) -> bool {
     let device = kms::dev();
     if device.pending_commit.is_none() {
         return false;
@@ -307,10 +275,10 @@ pub fn retire_pending_commit(host: &mut dyn HostIO, now_ns: i64, applied: Option
     // display records, and the commit stays pending until the executor has
     // applied them. It is safe on every machine because nothing on the
     // publish path reads `pending_commit` or `commit_fences`: the effects
-    // are host imports or display notes, and `release_kms_fb` runs only for
-    // a closed framebuffer that is not scanned out (Task 8a review M8).
+    // are display notes, and `release_kms_fb` runs only for a closed
+    // framebuffer that is not scanned out (Task 8a review M8).
     if let Some(effects) = device.commit_fences.effects.take() {
-        effects.publish(host);
+        effects.publish();
         kms::dev().commit_fences.display_seq = crate::dri::kgpu::display_seq();
     }
     let device = kms::dev();
@@ -909,13 +877,15 @@ impl Commit {
             }
         }
         kms::note_vblank_transition(was_active);
+        if (presented_before.0 == 0) != (presented_primary().0 == 0) {
+            crate::dri::note_display_status();
+        }
 
         // Host effects: the scanout, the cursor and the color stage. A plane
         // waiting for an in-fence latches at the first vblank after it
         // signals (`retire_pending_commit`), so they wait with it.
         let flip = self.primary_in && now_active;
         let effects = HostEffects {
-            pid: ctx.pid,
             presented_before,
             cursor_before,
             cursor_request: self.cursor_request,
@@ -925,10 +895,10 @@ impl Commit {
             old_cursor_bo,
         };
         let fenced = self.in_fences_pending();
-        let deferred = if fenced { Some(effects) } else { effects.publish(ctx.host); None };
+        let deferred = if fenced { Some(effects) } else { effects.publish(); None };
         if flip {
-            // Frame statistics for the host's display (kernel_kms_*): a
-            // clock failure only skips the sample.
+            // Frame statistics for embedders: a clock failure only skips
+            // the sample.
             if let Ok((sec, nsec)) = ctx.host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_MONOTONIC) {
                 let now_us = (sec as u64).wrapping_mul(1_000_000) + (nsec as u64) / 1000;
                 crate::dri::record_kms_commit(kms::CRTC_ID, now_us);

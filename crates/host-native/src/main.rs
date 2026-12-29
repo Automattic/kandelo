@@ -571,8 +571,6 @@ fn link_kernel(
     // This host has no GPU, so nothing waits for a kick, and no display that must
     // know its master.
     linker.func_wrap("env", "host_kgpu_kick", || {})?;
-    linker.func_wrap("env", "host_kms_set_master", |_pid: i32, _file: i64, _lease: i64| {})?;
-    linker.func_wrap("env", "host_kms_drop_master", |_pid: i32, _file: i64, _lease: i64| -> i32 { 0 })?;
     linker.define_unknown_imports_as_traps(module)?;
     Ok(linker.instantiate(store, module)?)
 }

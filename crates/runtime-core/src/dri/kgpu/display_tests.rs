@@ -451,7 +451,7 @@ fn restart_replays_display_state() {
     assert!(d.ring().is_empty());
     let pid = d.f.pid;
     let proc = d.f.table.get_mut(pid).unwrap();
-    crate::dri::retire_vblank_over(&mut d.m, [proc], 100, 0);
+    crate::dri::retire_vblank_over([proc], 100, 0);
     assert!(!kms::flip_pending());
     assert_eq!(d.flip_events(), 1);
     d.f.table.kgpu_set_renderer(&d.f.host, true);
@@ -496,7 +496,7 @@ fn submit_parked_on_out_fence_completes_while_device_down() {
     d.f.table.kgpu_reset(1);
     let pid = d.f.pid;
     let proc = d.f.table.get_mut(pid).unwrap();
-    crate::dri::retire_vblank_over(&mut d.m, [proc], 100, 0);
+    crate::dri::retire_vblank_over([proc], 100, 0);
     assert!(out_fence.is_signaled());
     assert_eq!(submit_v2(&mut d.f, context, &entry).0, Err(Errno::EIO));
 }
@@ -577,14 +577,14 @@ fn a_vblank_of_its_own_counts_only_while_the_device_is_down() {
     let before = crate::dri::vblank_count();
     let pid = d.f.pid;
     let proc = d.f.table.get_mut(pid).unwrap();
-    assert_eq!(crate::dri::retire_vblank_over(&mut d.m, [proc], 100, 0), before);
+    assert_eq!(crate::dri::retire_vblank_over([proc], 100, 0), before);
     assert_eq!(crate::dri::vblank_count(), before, "not counted");
     assert!(kms::flip_pending(), "not completed before its record is applied");
     assert_eq!(d.flip_events(), 0);
     // Down: the timer is the clock.
     assert!(d.f.table.kgpu_reset(1) >= 0);
     let proc = d.f.table.get_mut(pid).unwrap();
-    assert_eq!(crate::dri::retire_vblank_over(&mut d.m, [proc], 116, 0), before + 1);
+    assert_eq!(crate::dri::retire_vblank_over([proc], 116, 0), before + 1);
     assert!(!kms::flip_pending());
     assert_eq!(d.flip_events(), 1);
 }
@@ -703,7 +703,7 @@ fn flip_pending_at_reset_completes_from_timer() {
     assert!(kms::flip_pending());
     let pid = d.f.pid;
     let proc = d.f.table.get_mut(pid).unwrap();
-    crate::dri::retire_vblank_over(&mut d.m, [proc], 100, 0);
+    crate::dri::retire_vblank_over([proc], 100, 0);
     assert!(!kms::flip_pending());
     assert_eq!(d.flip_events(), 1);
 }

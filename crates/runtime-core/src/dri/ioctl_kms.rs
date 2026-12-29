@@ -12,7 +12,7 @@ use crate::dri::atomic::{self, Commit, CommitContext, CommitKind, CursorRequest}
 use crate::dri::kms;
 use crate::process::{HostIO, Process};
 use crate::syscalls::{
-    apply_dri_release_effect, apply_dri_release_effects, current_tid_for_process, dri_state,
+    apply_dri_release_effects, current_tid_for_process, dri_state,
     dri_state_mut, probe_dri_process_pointer, write_dri_bytes,
     DriReleaseEffect,
 };
@@ -79,11 +79,9 @@ pub(crate) fn write_dri_properties(
 }
 
 /// Drop a removed framebuffer's BO reference. The host holds no record of
-/// a framebuffer, so this is the whole release.
-pub(crate) fn release_kms_fb(host: &mut dyn HostIO, pid: i32, bo_id: crate::dri::BoId) {
-    if crate::dri::with_registry(|r| r.decref(bo_id)) == Some(0) {
-        apply_dri_release_effect(pid, DriReleaseEffect::DestroyBo(bo_id), host);
-    }
+/// a framebuffer or a BO, so this is the whole release.
+pub(crate) fn release_kms_fb(bo_id: crate::dri::BoId) {
+    crate::dri::with_registry(|r| r.decref(bo_id));
 }
 
 /// Linux disables the CRTC that scans out a removed fb.
@@ -233,7 +231,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
                 }
                 kms.master_identity = Some(ofd_id);
             }
-            let changed = crate::dri::master::try_set_master(pid, ofd_id)?;
+            crate::dri::master::try_set_master(proc.pid, ofd_id)?;
             if let Ok(mut kms) = kms_state_mut(proc, ofd_idx) {
                 kms.holds_master = true;
                 kms.was_master = true;
@@ -241,25 +239,16 @@ pub(crate) fn handle_dri_card_ioctl_target(
                 // object gets a fresh one, whose magic map is empty.
                 kms.master_object = Some(ofd_id);
             }
-            if changed {
-                let grant = crate::dri::master::current().expect("admitted DRM master grant");
-                host.kms_set_master(pid, grant.ofd_id.0, grant.lease_id);
-            }
             Ok(())
         }
         DRM_IOCTL_DROP_MASTER => {
             kms_master_check_perm(proc, ofd_idx)?;
             let ofd_id = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?.ofd_id;
-            if let Some(grant) = crate::dri::master::drop_master(ofd_id) {
+            if crate::dri::master::drop_master(ofd_id).is_some() {
                 // The cursor plane is device state and stays as it is.
                 if let Ok(mut kms) = kms_state_mut(proc, ofd_idx) {
                     kms.holds_master = false;
                 }
-                apply_dri_release_effect(
-                    pid,
-                    DriReleaseEffect::DropMaster { file_id: grant.ofd_id.0, lease_id: grant.lease_id },
-                    host,
-                );
                 Ok(())
             } else {
                 Err(Errno::EINVAL)
@@ -450,9 +439,9 @@ pub(crate) fn handle_dri_card_ioctl_target(
             let cursor_effects = collect_cursor_framebuffer_release(fb_id)?;
             kms_state_mut(proc, ofd_idx)?.fbs.borrow_mut().remove(&fb_id);
             kms::unregister_framebuffer(fb_id);
-            apply_dri_release_effects(pid, cursor_effects, host);
+            apply_dri_release_effects(cursor_effects);
             disable_crtc_scanning(fb_id);
-            release_kms_fb(host, pid, fb.bo_id);
+            release_kms_fb(fb.bo_id);
             Ok(())
         }
         DRM_IOCTL_MODE_CLOSEFB => {
@@ -467,12 +456,12 @@ pub(crate) fn handle_dri_card_ioctl_target(
             // A cursor retains its own immutable descriptor and BO hold;
             // CLOSEFB must leave an active cursor available to GETPLANE.
             if kms::crtc_fb() != fb_id {
-                release_kms_fb(host, pid, fb.bo_id);
+                release_kms_fb(fb.bo_id);
                 return Ok(());
             }
             let closed = kms::ClosedScanout { pid, fb_id, fb };
             if let Some(previous) = kms::replace_closed_scanout(Some(closed)) {
-                release_kms_fb(host, previous.pid, previous.fb.bo_id);
+                release_kms_fb(previous.fb.bo_id);
             }
             Ok(())
         }

@@ -937,6 +937,7 @@ pub fn disable_crtc_scanning(fb_id: u32) {
     crate::dri::atomic::abandon_pending_commit();
     note_vblank_transition(was_active);
     crate::dri::atomic::note_dark();
+    crate::dri::note_display_status();
 }
 
 #[cfg(test)]

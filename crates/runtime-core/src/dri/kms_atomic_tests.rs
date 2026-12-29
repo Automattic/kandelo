@@ -157,7 +157,7 @@ impl Igt {
     /// One tick of the host's vblank pump, publishing any latched host
     /// effects to this test's host.
     fn vblank(&mut self) -> u64 {
-        crate::dri::retire_vblank_over(&mut self.host, [&mut self.proc], 100, 0)
+        crate::dri::retire_vblank_over([&mut self.proc], 100, 0)
     }
 
     /// A sync_file fd holding `timeline`'s fence at `seqno`, as
@@ -780,8 +780,14 @@ fn kms_atomic_blocking_commit_waits_for_its_flip_once() {
     igt.close();
 }
 
+/// Whether the host heard since the last look that the display changed.
+fn display_status_noted() -> bool {
+    crate::device_notice::take(usize::MAX).iter()
+        .any(|notice| notice.kind == wasm_posix_shared::device_notice_wire::KIND_DISPLAY_STATUS)
+}
+
 /// The CRTC turning off sends a requested event at once; ACTIVE off scans
-/// out nothing and stops the vblank counter.
+/// out nothing and stops the vblank counter. The host hears of each change.
 #[test]
 fn kms_atomic_disabling_the_crtc_completes_at_once_and_goes_dark() {
     let _locks = locks();
@@ -790,7 +796,9 @@ fn kms_atomic_disabling_the_crtc_completes_at_once_and_goes_dark() {
     let active = igt.crtc("ACTIVE");
     let req = igt.request(ATOMIC_NONBLOCK | ATOMIC_ALLOW_MODESET | PAGE_FLIP_EVENT,
         &[(kms::CRTC_ID, &[(active, 0)])], 7);
+    display_status_noted();
     assert_eq!(igt.raw(req), Ok(()));
+    assert!(display_status_noted(), "dark");
     assert!(!kms::crtc_active() && !kms::flip_pending());
     assert_eq!(crate::dri::atomic::presented_primary().0, 0, "dark");
     let event = read_drm_events(&mut igt.proc, &mut igt.host, igt.fd, 32).unwrap();
@@ -803,7 +811,9 @@ fn kms_atomic_disabling_the_crtc_completes_at_once_and_goes_dark() {
         obj_type: DRM_MODE_OBJECT_CONNECTOR, pad: 0 }).unwrap();
     assert_eq!(igt.value(kms::CRTC_ID, DRM_MODE_OBJECT_CRTC, "ACTIVE"), 1);
     assert_ne!(crate::dri::atomic::presented_primary().0, 0, "scanning out again");
+    assert!(display_status_noted(), "scanning out again");
     igt.close();
+    assert!(display_status_noted(), "no owner, and its framebuffer went");
 }
 
 /// D-12: the primary plane covers the whole CRTC unscaled, so scaling is

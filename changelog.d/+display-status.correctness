@@ -1,0 +1,1 @@
+**The display's numbers stay true.** The display pane shows how many frames a desktop has drawn and which program owns the display. Those numbers no longer stop while the GPU restarts or is down.
