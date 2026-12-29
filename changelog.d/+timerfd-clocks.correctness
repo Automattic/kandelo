@@ -1,0 +1,2 @@
+**`timerfd_create` refuses a clock that has no timers.** It accepted any number,
+and the timer then followed the wrong clock.
