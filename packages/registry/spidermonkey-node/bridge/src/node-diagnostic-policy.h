@@ -60,6 +60,10 @@ inline constexpr char kInvalidWeakSetValue[] = "Invalid value used in weak set";
 inline constexpr Format kClassConstructorCall{
     "Class constructor {0} cannot be invoked without 'new'", 1, ErrorKind::Type};
 inline constexpr char kAnonymousClassConstructorCall[] = "Class constructors cannot be invoked without 'new'";
+// V8 names all the flags given to RegExp, not the one it refuses. {0} is their
+// text.
+inline constexpr Format kInvalidRegExpFlags{
+    "Invalid flags supplied to RegExp constructor '{0}'", 1, ErrorKind::Syntax};
 // V8's text for a BigInt past its size limit, a RangeError.
 inline constexpr char kBigIntTooBig[] = "Maximum BigInt size exceeded";
 inline constexpr char kProxyDefinePropertyNonConfigurable[] =

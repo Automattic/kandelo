@@ -941,6 +941,15 @@ bool NodeOriginMessage(JSContext* cx, const js::ErrorObject& error,
       out = FormatDiagnostic({diagnostics::kAddPropertyNonExtensible, 1, diagnostics::ErrorKind::Type}, {&key});
       return true;
     }
+    // "Invalid flags supplied to RegExp constructor 'gg'" names all the flags,
+    // the engine's text only the first one refused.
+    if (report.errorNumber == JSMSG_BAD_REGEXP_FLAG && parameter &&
+        std::strcmp(parameter, "flags") == 0) {
+      std::string flags;
+      if (!v8::NodePropertyKeyDiagnostic(cx, id, flags)) return false;
+      out = FormatDiagnostic(diagnostics::kInvalidRegExpFlags, {&flags});
+      return true;
+    }
     // "Class constructor Server cannot be invoked without 'new'".
     if (callee && report.errorNumber == JSMSG_CANT_CALL_CLASS_CONSTRUCTOR) {
       // The name in the source, or the one from an assignment or a property;

@@ -1,0 +1,1 @@
+**An invalid regular expression reads in Kandelo's Node as it does in Node.** `/(/` said `unterminated parenthetical` and showed only the pattern; it now says `Invalid regular expression: /(/: Unterminated group` and marks the expression in its line of source. Refused flags are named as a whole: `Invalid flags supplied to RegExp constructor 'gg'`.

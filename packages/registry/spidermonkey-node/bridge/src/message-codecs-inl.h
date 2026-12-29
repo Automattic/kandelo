@@ -341,6 +341,8 @@ NativeCompileDiagnosticKind NativeDiagnosticKind(Frame& frame,JS::HandleObject r
       return Kind::UnrelatedSyntax;
     default:break;
   }
+  // V8 reports MalformedRegExp, which no retry as a module can change.
+  if(origin==Origin::RegularExpression)return Kind::UnrelatedSyntax;
   if(origin==Origin::SourceImportWithoutCall&&!(flags&2))return Kind::DefiniteModuleSyntax;
   if(origin==Origin::TokenMismatch){
     // Exact reviewed token-helper counterparts. New engine sites/diagnostics
