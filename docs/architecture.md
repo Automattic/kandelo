@@ -1597,15 +1597,15 @@ apply the same policy.
    that the caller's channel names a saved stack, publishes what the caller
    wrote to shared mappings, allocates the child PID from the global task-ID
    sequence, and copies process metadata and the fd/OFD tables. If a pthread
-   forks, the child keeps that thread's slot (`runtime_core::fork_start`). The child receives the calling task's blocked
+   forks, the child keeps that thread's variables (`runtime_core::fork_start`). The child receives the calling task's blocked
    signal mask, while inherited stateful descriptors retain references to their
    existing kernel-global backings.
 6. The effect `FORK` has the host copy the parent's linear memory, including
    continuation mappings, to a new `WebAssembly.Memory` and spawn a child worker.
-   `kernel_fork_launch` says where the saved stack is and where it begins. Kernel mmap metadata is
+   `kernel_fork_launch` says where the saved stack is. Kernel mmap metadata is
    inherited with the process state. The worker creates a fresh Wasm instance:
    mutable globals, tables, exception references, and Store-owned references
-   are not copied and are not evidence that replay state survived.
+   are not copied.
 7. The child checks the copied records, instantiates every required
    main/side activation, makes static roots, typed GC objects and exceptions
    again ([how references are saved](fork-instrumentation.md#how-references-are-saved)), then restores reference globals,
@@ -1614,8 +1614,6 @@ apply the same policy.
    Typed object allocation also installs the child's own weak constructor
    provenance, so a later nested fork encodes child-local objects rather than
    depending on identities retained from the original parent.
-   The host then calls `setupChannelBase(...)` (which reads the now-correct
-   `__tls_base`) and invokes the selected main or pthread resume root.
 8. The host asks the kernel's fork resume generator for a module that continues the saved stack and calls it. The module restores each saved frame, outermost first, and calls the next, down to a leaf that returns the fork's result, 0 in the child. Each frame then continues from the call where the parent was interrupted ([on-demand resume](fork-instrumentation.md#on-demand-resume)). Libc then refreshes the copied pthread TID from the kernel through `set_tid_address` before returning to user code.
    In the child, the leaf waits until the kernel lets it go on.
 9. The host reports that the child stands where its parent forked. The kernel
@@ -1625,7 +1623,7 @@ apply the same policy.
    for it as for any other. `wpk_fork_rewind_end` resets state; parent and child independently unmap their continuation chunks; fork returns 0 in child and the child PID in the parent.
 
 ABI 43 also lets libc call `kernel_fork(VFORK)`, which remains the same exact
-mode through unwind/replay and reaches `SYS_VFORK`, the kernel export, and the
+mode until it reaches `SYS_VFORK`, the kernel export, and the
 child Worker initialization record. After admission and kernel child creation,
 that mode branches away from ordinary step 6: the kernel lends the child a slot
 of the parent's memory, one at a time (`runtime_core::thread_slots`), and the host retains an exact alias
@@ -1668,8 +1666,9 @@ independent-memory path above.
 
 After vfork capture seals, its process Worker says in the system call how much
 scratch space the code that makes its references again needs. The kernel lends
-the child one control slot, and returns `EAGAIN` before it makes the child when
-that is more than the slot's 65,536-byte scratch page. The child reads the saved
+the child one control slot and a scratch page, and returns `EAGAIN` before it makes the child when
+that is more than the page's 65,536 bytes. The child's own mappings stay clear of
+everything that the parent keeps for its threads. The child reads the saved
 stack where its parent left it and writes nothing there.
 
 Step 6 is materially different from native virtual-memory fork. Native
@@ -2363,7 +2362,7 @@ rather than simulated Ctrl+C input. No guest ABI or syscall changed.
 5. The Worker runs `centralizedThreadWorkerMain`, calls `__wasm_thread_init` to set up TLS, and then the thread's start routine.
 6. When the Worker can run, or could not be started, the host says so with `kernel_clone_done`.
 
-Threads share memory with the parent (CLONE_VM) but have their own channel, fork-save scratch page, and TLS/control page.
+Threads share memory with the parent (CLONE_VM) but have their own channel and fork-save scratch page, and a block of their own with their thread-local variables.
 
 The kernel remembers which thread a waiting `clone` made. `kernel_clone_done`
 answers the caller only if it still waits for that thread: with the thread's id,
@@ -2653,28 +2652,27 @@ brk_base          Initial brk; brk(0) returns this address
 mmap_base         First automatic mmap address; normally equals brk_base
 ...               Guest-managed brk/mmap address space, with dynamic
                   host-reserved pthread slots interleaved as needed
-                  - slot page 0: TLS/control
-                  - slot page 1: fork-save/scratch
-                  - slot page 2: syscall channel primary page
-                  - slot page 3: syscall channel spill page
+                  - slot page 0: fork-save/scratch
+                  - slot page 1: syscall channel primary page
+                  - slot page 2: syscall channel spill page
+                  and, apart from the slots, each pthread's TLS block
 ...
 MAX_PAGES         End of memory (1GB default)
 ```
 
 The kernel decides this layout (`runtime_core::process_layout`). It reads what a program needs in one pass over its file: the size of the memory it imports, its `__heap_base`, how many threads it may have, and the size and alignment of its TLS. The control area begins on a page boundary, after the larger of the imported-memory minimum and `__heap_base`. `__heap_base` is therefore "first byte available to the kernel's layout" rather than the value that guest `brk(0)` returns. The host asks for the layout before it makes the memory (`kernel_exec_target_layout`), and learns four things: the pointer width, the memory's initial and maximum size, and the address of the main syscall channel. The kernel installs the layout itself when the program is committed. For a program that the host holds as bytes, `kernel_host_program_layout` does both. Memory groups place the control area with the same code.
 
-The Rust ABI declaration in `crates/shared/src/lib.rs` is the source of truth for this layout and is mirrored into `abi/snapshot.json` plus generated TypeScript constants. The main control area uses three Wasm pages: fork-save/scratch, syscall channel primary, and syscall channel spill. Each pthread slot is four Wasm pages addressed from the slot start: TLS/control, per-thread fork-save/scratch, syscall channel primary, and syscall channel spill. Pthread workers share the process `WebAssembly.Memory`; the kernel hands out a distinct slot with each new thread.
+The Rust ABI declaration in `crates/shared/src/lib.rs` is the source of truth for this layout and is mirrored into `abi/snapshot.json` plus generated TypeScript constants. The main control area uses three Wasm pages: fork-save/scratch, syscall channel primary, and syscall channel spill. Each pthread slot is the same three pages, addressed from the slot start. Pthread workers share the process `WebAssembly.Memory`; the kernel hands out a distinct slot with each new thread.
 
-The kernel keeps the slots of each process (`runtime_core::thread_slots`). It takes one when `clone` makes a thread, and `clone` fails with `EAGAIN` when the process has as many live threads as it may, or `ENOMEM` when its address space has no room. The host grows the memory over the slot and clears it, then gives the slot back once it has proof that the thread's Worker can no longer write there. A joined thread that still holds its slot does not count towards the limit. A `vfork` child runs in its parent's memory and gets a slot of the parent the same way; it does not count as a thread. Slot ids are never used twice, so a late return from an image that exec replaced cannot free a slot of the new one.
+The kernel keeps the slots of each process (`runtime_core::thread_slots`). It takes one when `clone` makes a thread, and `clone` fails with `EAGAIN` when the process has as many live threads as it may, or `ENOMEM` when its address space has no room. The kernel grows the memory over the slot and the TLS block and clears both. The host gives them back together once it has proof that the thread's Worker can no longer write there. A joined thread that still holds its slot does not count towards the limit. A `vfork` child runs in its parent's memory and gets a slot of the parent the same way, and a scratch page in place of the TLS block; it does not count as a thread. Slot ids are never used twice, so a late return from an image that exec replaced cannot free a slot of the new one.
 
-The kernel reads `__tls_size` and `__tls_align` from the executable.
-TLS that fits uses the first page. Larger or over-aligned TLS receives an
-aligned range after the four pages in the same reservation. The worker
-receives the explicit TLS address and length before `__wasm_init_tls` runs.
-The full reservation follows the thread's lifetime. Fork reserves the
-calling thread's range at the same address in the child and keeps its live
-TLS bytes. Separate TLS reservations for all pthreads are scheduled for the
-[next program ABI](abi-versioning.md#required-changes-for-the-next-program-abi).
+The kernel reads `__tls_size` and `__tls_align` from the executable, and
+reserves a block of whole pages for each pthread, aligned as the program needs
+it. The worker receives its address and length before `__wasm_init_tls` runs.
+The block follows the thread's lifetime. Fork reserves the calling thread's
+block at the same address in the child, with its live contents. In a memory
+group a thread's slot and block are one mapping, because the group changes a
+program's address space only while all its threads stand still.
 
 Processes may export `__wasm_posix_thread_slots` to declare their maximum concurrent pthread count. A value of `-1` uses the host default, `0` allows no pthreads, and a positive value sets the exact per-process limit. The kernel worker creation options expose `defaultThreadSlots` for the `-1`/missing-export case. The built-in default is 1024: an intentionally arbitrary high limit meant to avoid pthread availability problems for most programs now that slots are reserved on demand. Hosts can lower or raise it with `defaultThreadSlots` when they need a different resource policy. This limit is a resource-control guard, not a static memory reservation.
 
@@ -3284,11 +3282,11 @@ The dynamic slot rules follow that POSIX shape:
 - fork from the main thread copies memory and kernel process state but inherits no dynamic pthread slot reservations;
 - the kernel checks the caller's linked-frame anchor before it makes the
   child, and tells the host the address (`kernel_fork_launch`);
-- the child's address space keeps only the caller's copied pthread slot (`runtime_core::fork_start::reserve`);
-- the child worker uses the copied pthread fork-save buffer, and generated code resumes the saved frames from the thread's start routine to the fork call site;
-- all other parent pthread slots become ordinary copied memory bytes in the child and may be reused later by child `brk`, `mmap`, or new pthread slots.
+- the child's address space keeps only the caller's copied TLS block (`runtime_core::fork_start::reserve`);
+- the child worker uses the main thread's channel and fork-save page, and goes on in the saved pthread function;
+- the parent's pthread slots and all other TLS blocks become ordinary copied memory bytes in the child and may be reused later by child `brk`, `mmap`, or new pthread slots.
 
-Retaining the caller slot instead of migrating its TLS into the main control prefix keeps the resume simple: `wpk_fork_rewind_begin` restores the saved `__tls_base`, `__stack_pointer`, and other mutable globals exactly as the calling thread wrote them. The cost is one retained 256 KiB address-space reservation for fork-from-pthread children.
+Keeping the caller's block where it is keeps the child simple: `wpk_fork_rewind_begin` restores the saved `__tls_base`, `__stack_pointer`, and other mutable globals exactly as the calling thread wrote them. The cost is that block, usually one page, for fork-from-pthread children.
 
 ### Process byte-transfer preflight
 

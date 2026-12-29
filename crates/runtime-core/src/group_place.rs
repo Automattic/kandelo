@@ -54,6 +54,8 @@ pub(crate) struct Reserved {
 struct AddressSpace {
     memory: MemoryManager,
     channel: u64,
+    threads: u32,
+    tls: crate::thread_slots::TlsLayout,
 }
 
 impl AddressSpace {
@@ -73,13 +75,14 @@ impl AddressSpace {
             control_start: at(2),
             control_end: at(3),
         })?;
-        Ok(Self { memory, channel: layout.0[4] })
+        Ok(Self { memory, channel: layout.0[4], threads: layout.0[13] as u32, tls: layout.1 })
     }
 
     fn install(mut self, proc: &mut crate::process::Process) {
         self.memory.set_data_limit(proc.rlimits[2][0]);
         proc.memory = self.memory.into();
         proc.main_channel_addr = self.channel;
+        proc.thread_slots.configure(self.threads, self.tls);
     }
 }
 

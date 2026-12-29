@@ -850,7 +850,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
         forkMode: PROCESS_FORK_MODE_VFORK,
         forkMemoryOwnership: "borrowed",
         forkOwnerControlAddr: parentControl,
-        forkScratchAddr: slot.address,
+        forkScratchAddr: slot.scratch,
         forkScratchBytes: slot.scratchBytes,
       }, {
         starting: ({ image }) => {
@@ -859,7 +859,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
               `mode=1 parent=${parentPid} child=${pid} memory_identity=${image.memory === memory ? "same" : "distinct"
               } live_memory_delta=${after.memories - before.memories} alias_delta=${after.users - before.users
               } parent_channel=${parent.channelOffset} child_channel=${channelOffset} owner_control=${parentControl} `
-              + `scratch=${slot.address}`);
+              + `scratch=${slot.scratch}`);
           }
           forked.touched = true;
           lifecycle.traceVforkMechanism("child_may_access_memory", `parent=${parentPid} child=${pid}`);

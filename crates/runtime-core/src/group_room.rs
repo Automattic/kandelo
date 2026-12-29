@@ -17,7 +17,7 @@ use crate::process::{HostIO, ProcessState};
 use crate::process_table::ProcessTable;
 use crate::group_operation::{Kind, Request};
 use wasm_posix_shared::memory_group::ReceiptRecord;
-use wasm_posix_shared::process_memory::{PAGES_PER_THREAD_SLOT, WASM_PAGE_SIZE};
+use wasm_posix_shared::process_memory::WASM_PAGE_SIZE;
 use wasm_posix_shared::{Errno, Syscall, memgroup};
 
 impl ProcessTable {
@@ -97,15 +97,17 @@ impl ProcessTable {
         }
         let pages = |bytes: u64| bytes.div_ceil(WASM_PAGE_SIZE as u64);
         let is = |syscall: Syscall| request.syscall == syscall as u32;
-        let memory = &self.get(caller.pid).ok_or(Errno::ESRCH)?.memory;
+        let process = self.get(caller.pid).ok_or(Errno::ESRCH)?;
+        let memory = &process.memory;
+        let of_thread = || process.thread_slots.length_in_group().map(|bytes| pages(bytes as u64));
         let (processes, tasks, wanted) = match request.kind {
             Kind::Fork => {
                 let table = pages(u64::from(memory.group_virtual_maximum().ok_or(Errno::EOPNOTSUPP)?) * 4);
                 let copied = self.memory_groups_ref().storage(group)?.private_pages(caller)?;
                 // And what its thread has of its own.
-                (1, 1, copied + table + u64::from(PAGES_PER_THREAD_SLOT))
+                (1, 1, copied + table + of_thread()?)
             }
-            Kind::Clone => (0, 1, u64::from(PAGES_PER_THREAD_SLOT) + 1),
+            Kind::Clone => (0, 1, of_thread()? + 1),
             Kind::Mapping if is(Syscall::Mmap) => (0, 0, pages(request.args[1])),
             Kind::Mapping if is(Syscall::Mremap) => (0, 0, pages(request.args[2])),
             Kind::Mapping if is(Syscall::Brk) => (0, 0, pages(request.args[0].saturating_sub(memory.get_brk() as u64))),

@@ -7064,27 +7064,22 @@
     "thread_slot": {
       "pages": [
         {
-          "name": "tls_control",
-          "page_offset": 0,
-          "purpose": "per-pthread TLS/control page"
-        },
-        {
           "name": "fork_save_scratch",
-          "page_offset": 1,
+          "page_offset": 0,
           "purpose": "per-pthread fork-save/scratch page"
         },
         {
           "name": "syscall_channel_primary",
-          "page_offset": 2,
+          "page_offset": 1,
           "purpose": "per-pthread syscall channel primary page"
         },
         {
           "name": "syscall_channel_spill",
-          "page_offset": 3,
+          "page_offset": 2,
           "purpose": "per-pthread syscall channel spill page"
         }
       ],
-      "pages_per_slot": 4
+      "pages_per_slot": 3
     },
     "wasm_page_size": 65536
   },
@@ -11759,10 +11754,10 @@
     }
   ],
   "thread_slot_contract": {
-    "fork_launch_record_bytes": 24,
-    "group_launch_bytes": 176,
-    "launch_record_bytes": 96,
-    "record_bytes": 40
+    "fork_launch_record_bytes": 32,
+    "group_launch_bytes": 168,
+    "launch_record_bytes": 88,
+    "record_bytes": 32
   },
   "vfs_metadata": {
     "access_modes": [

@@ -1558,7 +1558,7 @@ fn finish_commit(
     // the outgoing one's address means nothing to it.
     proc.main_channel_addr = 0;
     proc.thread_slots = Default::default();
-    proc.thread_root = None;
+    proc.kept_variables = None;
     proc.libraries = Default::default();
     if let Some(layout) = target.layout {
         layout.install(proc);

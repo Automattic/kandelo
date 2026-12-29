@@ -69,7 +69,6 @@ import {
   PROCESS_MEMORY_THREAD_SLOT_CHANNEL_SPILL_PAGE,
   PROCESS_MEMORY_THREAD_SLOT_DECL_EXPORT,
   PROCESS_MEMORY_THREAD_SLOT_FORK_SAVE_PAGE,
-  PROCESS_MEMORY_THREAD_SLOT_TLS_PAGE,
   PROCESS_MEMORY_THREAD_SLOTS_NONE,
   PROCESS_MEMORY_THREAD_SLOTS_USE_HOST_DEFAULT,
   PROCESS_MEMORY_WASM_PAGE_SIZE,
@@ -640,8 +639,6 @@ describe("generated host ABI bindings", () => {
       .toBe(layout.main_control.pages.find((p: { name: string }) => p.name === "syscall_channel_spill").page_offset);
 
     expect(PROCESS_MEMORY_PAGES_PER_THREAD_SLOT).toBe(layout.thread_slot.pages_per_slot);
-    expect(PROCESS_MEMORY_THREAD_SLOT_TLS_PAGE)
-      .toBe(layout.thread_slot.pages.find((p: { name: string }) => p.name === "tls_control").page_offset);
     expect(PROCESS_MEMORY_THREAD_SLOT_FORK_SAVE_PAGE)
       .toBe(layout.thread_slot.pages.find((p: { name: string }) => p.name === "fork_save_scratch").page_offset);
     expect(PROCESS_MEMORY_THREAD_SLOT_CHANNEL_PRIMARY_PAGE)

@@ -1,20 +1,26 @@
 //! Kernel interpretation of the normal SDK grouped executable layout.
+use crate::thread_slots::TlsLayout;
 use wasm_posix_shared::Errno;
 #[derive(Clone, Copy)]
-pub(crate) struct Artifact { minimum: u32, maximum: u32, heap: u64, slots: Option<i32>, pub(crate) psync: bool }
+pub(crate) struct Artifact { minimum: u32, maximum: u32, heap: u64, slots: Option<i32>, tls: TlsLayout, pub(crate) psync: bool }
 impl Artifact {
     pub(crate) fn read(bytes: &[u8]) -> Result<Self, Errno> {
         let declared = wasm_artifact::grouped_memory::read_layout(bytes).map_err(|_| Errno::ENOEXEC)?;
+        let (length, alignment) = wasm_artifact::launch_facts::read_launch_facts(bytes)
+            .and_then(|facts| facts.tls)
+            .unwrap_or((PAGE, 1));
         Ok(Self { minimum: declared.initial_pages, maximum: declared.maximum_pages,
             heap: wasm_artifact::read_heap_base(bytes).unwrap_or(u64::from(wasm_posix_shared::process_memory::FALLBACK_BRK_BASE)),
             slots: wasm_artifact::read_thread_slot_declaration(bytes),
+            tls: TlsLayout::new(length, alignment).map_err(|_| Errno::ENOEXEC)?,
             psync: wasm_artifact::program_extensions::declares_psync(bytes) })
     }
 }
 const PAGE: u64 = 65536;
 
+/// What a host gets to know, and what the program's threads need.
 #[derive(Clone, Copy)]
-pub(crate) struct Layout(pub(crate) [u64; 14]);
+pub(crate) struct Layout(pub(crate) [u64; 14], pub(crate) TlsLayout);
 impl Layout {
     pub(crate) fn configured(artifact: Artifact, ceiling: u32, default_slots: u32) -> Result<Self, Errno> {
         use wasm_posix_shared::process_memory as M;
@@ -41,7 +47,7 @@ impl Layout {
             end + u64::from(M::THREAD_SLOT_CHANNEL_PRIMARY_PAGE),
             end,
             slots,
-        ]))
+        ], artifact.tls))
     }
 }
 

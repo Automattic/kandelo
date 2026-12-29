@@ -1,6 +1,6 @@
 import { vi } from "vitest";
 
-import { CH_TOTAL_SIZE } from "../src/generated/abi";
+import { CH_TOTAL_SIZE, THREAD_SLOT_LAUNCH_RECORD_BYTES } from "../src/generated/abi";
 import { modeledSlotChannel, playGuestsOf } from "./support/mock-channels";
 import {
   createKernelEntryGatedInstance,
@@ -51,9 +51,10 @@ export function threadExports(kernelMemory: WebAssembly.Memory, nextTid: (pid: n
   return {
     /** What `kernel_channel_request` does then (support/mock-channels.ts). */
     clone: vi.fn((pid: number, room: number | bigint) => {
-      const slot = ++lastSlot, address = BigInt(modeledSlotChannel(slot) - 2 * 65_536);
-      new BigUint64Array(kernelMemory.buffer, Number(room), 12).set([
-        BigInt(slot), address, 4n * 65_536n, address, 65_536n, BigInt(nextTid(pid)), 0n, 0n, 0n, 0n, 0n, 0n,
+      const slot = ++lastSlot, address = BigInt(modeledSlotChannel(slot) - 65_536);
+      new BigUint64Array(kernelMemory.buffer, Number(room), THREAD_SLOT_LAUNCH_RECORD_BYTES / 8).set([
+        // The slot has three pages, and the variables are behind it.
+        BigInt(slot), address, address + 3n * 65_536n, 65_536n, BigInt(nextTid(pid)), 0n, 0n, 0n, 0n, 0n, 0n,
       ]);
     }),
     kernel_give_back_thread_slot: vi.fn((_pid: number, _slot: number, _surely: number) => 0),

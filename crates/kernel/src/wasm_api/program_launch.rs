@@ -285,7 +285,7 @@ impl LaunchKernel for Launches {
         };
         // An exec by another thread gave the caller's process a memory of its
         // own, which has other slots.
-        let runs_there = table.get(order.caller_pid).is_some_and(|proc| proc.thread_slots.place(lent).is_some());
+        let runs_there = table.get(order.caller_pid).is_some_and(|proc| proc.thread_slots.slot(lent).is_some());
         if runs_there { order.caller_pid } else { 0 }
     }
 }
@@ -453,8 +453,8 @@ pub extern "C" fn kernel_fork_launch(program: u64, out_ptr: *mut u8, out_len: u3
     let Some(Asked::Fork { scratch, launch: Some(launch), .. }) = Launches.asked().get(&program) else {
         return -(Errno::ESRCH as i32);
     };
-    let slot = launch.slot.map_or(0, |slot| slot.address);
-    let fields: [u64; BYTES / 8] = [launch.continuation, slot as u64, (*scratch).into()];
+    let (slot, page) = launch.slot.map_or((0, 0), |slot| (slot.address, slot.block.used.address));
+    let fields: [u64; BYTES / 8] = [launch.continuation, slot as u64, page as u64, (*scratch).into()];
     let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, BYTES) };
     for (field, bytes) in fields.iter().zip(out.chunks_exact_mut(8)) {
         bytes.copy_from_slice(&field.to_le_bytes());

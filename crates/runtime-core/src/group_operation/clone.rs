@@ -32,7 +32,7 @@ impl ProcessTable {
         let descriptor = groups.publish_storage(admission)?;
         let proc = self.get_mut(child.pid).ok_or(Errno::ESRCH)?;
         let (address, _) = proc.memory.group_thread_control_interval(child)?;
-        let slot = proc.thread_slots.take_in_group(child, address);
+        let slot = proc.thread_slots.take_in_group(child, address)?;
         proc.get_thread_mut(child.tid).ok_or(Errno::ESRCH)?.slot = Some(slot.id);
         Ok((ThreadLaunch { start, slot }, descriptor))
     }

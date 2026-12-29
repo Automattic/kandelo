@@ -196,7 +196,7 @@ mod tests {
     use super::*;
     use crate::group_place::Gone;
     use crate::process::test_host::GuestMemoryHost;
-    use crate::thread_slots::give_back;
+    use crate::thread_slots::{SLOT_LENGTH, TlsLayout, give_back};
     use wasm_posix_shared::retirement::WORD_OFFSET;
 
     const CHANNEL: u64 = 0x1_0000;
@@ -211,7 +211,7 @@ mod tests {
         let pid = table.create_process().unwrap();
         let proc = table.get_mut(pid).unwrap();
         proc.pointer_width = 4;
-        proc.thread_slots.configure(threads, 100, 16).unwrap();
+        proc.thread_slots.configure(threads, TlsLayout::new(100, 16).unwrap());
         (table, GuestMemoryHost::new(CHANNEL, 0x3_0000), pid)
     }
 
@@ -306,10 +306,10 @@ mod tests {
         let second = create(&mut table, &mut host, pid, pid, CHANNEL).unwrap();
         assert_eq!(second.slot.address, first.slot.address);
         // Nothing of the first thread is left there.
-        let end = second.slot.address + second.slot.length;
-        let channel = second.slot.address + 0x2_0000;
-        assert_eq!(host.cleared, [(second.slot.address as u64, second.slot.length as u64)]);
-        assert_eq!(host.memory.len(), end - CHANNEL as usize);
+        let (slot, block) = (second.slot.address, second.slot.block.reserved);
+        let channel = slot + 0x1_0000;
+        assert_eq!(host.cleared, [(slot as u64, SLOT_LENGTH as u64), (block.address as u64, block.length as u64)]);
+        assert_eq!(host.memory.len(), (slot + SLOT_LENGTH).max(block.address + block.length) - CHANNEL as usize);
         assert_eq!(host.peek((channel + WORD_OFFSET) as u64, 8), (channel as u64).to_le_bytes());
         // A Worker may still write to this slot, and the caller reused its word.
         host.poke(PARENT_WORD, &9u32.to_le_bytes());

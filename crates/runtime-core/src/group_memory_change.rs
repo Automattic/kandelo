@@ -282,7 +282,7 @@ impl ProcessTable {
         Ok(description)
     }
 
-    /// Reserve only the exact unconstructed pthread's control slot. The
+    /// Reserve the unconstructed pthread's slot, with its TLS block behind it. The
     /// ordinary mapping transaction owns both MM snapshots and physical work.
     pub fn prepare_group_thread_control(&mut self, pid: u32, caller_tid: u32, thread_tid: u32,
         observed_pages: u32) -> Result<Description, Errno> {
@@ -297,10 +297,11 @@ impl ProcessTable {
         if proc.pending_group_memory_change.is_some() || crate::owned_resource::has_pending_mapping(proc) {
             return Err(Errno::EBUSY);
         }
+        let length = proc.thread_slots.length_in_group()?;
         proc.memory.observe_group_virtual_growth(observed_pages)?;
         let mut storage = crate::IoBox::try_new(None::<Pending>)?;
         let plan = proc.memory.prepare_memory_change(MemoryChange::ReserveHost {
-            len: wasm_posix_shared::process_memory::PAGES_PER_THREAD_SLOT as usize * 65536, owner: thread.record(),
+            len: length, owner: thread.record(),
         })?;
         let description = Description { token: plan.serial(), receipt, effect: plan.effect(), population_address: 0, population_length: 0, shared_object: 0, shared_length: 0, shared_offset: 0 };
         *storage = Some(Pending { description, plan, population: None, population_position: 0, population_eof: false, control_thread: Some(thread), device: None, retirement: None });
@@ -459,7 +460,9 @@ mod tests {
             maximum_pages: 64, maximum_processes: 4, maximum_tasks: 8,
         }).unwrap();
         let pid = table.create_process().unwrap();
-        let mm = &mut table.get_mut(pid).unwrap().memory;
+        let proc = table.get_mut(pid).unwrap();
+        proc.thread_slots.configure(4, crate::thread_slots::TlsLayout::new(100, 16).unwrap());
+        let mm = &mut proc.memory;
         mm.install_group_linear_layout(crate::memory::linear::InitialLayout { initial_pages: 4, maximum_pages: 64, brk_base: 3 * P, mmap_base: 4 * P, brk_limit: 64 * P, control_start: 0, control_end: 3 * P }).unwrap();
         table.join_memory_group_for_test(group, pid);
         let admission = table.prepare_process_memory_group(group, pid).unwrap();

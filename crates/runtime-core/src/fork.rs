@@ -3418,10 +3418,9 @@ mod tests {
         let written = serialize_fork_state(&proc, &mut buf).unwrap();
         let mut child = deserialize_fork_state(&buf[..written], 42).unwrap();
 
-        // POSIX fork resumes only the calling thread. Parent pthread slots
-        // are process-memory bytes in the child, not automatically-live host
-        // reservations. The host installs one exact caller-slot reservation
-        // separately for fork-from-pthread children.
+        // POSIX fork resumes only the calling thread. What the parent keeps
+        // for its threads is only copied memory in the child. The variables of
+        // a pthread that forked are kept separately (`fork_start::reserve`).
         assert!(child.memory.reserved_regions().is_empty());
         assert!(child.memory.can_grow_at(first, slot_len));
         assert!(child.memory.can_grow_at(second, slot_len));
@@ -3442,7 +3441,7 @@ mod tests {
     }
 
     #[test]
-    fn test_fork_from_pthread_retains_only_caller_slot() {
+    fn test_fork_from_pthread_can_keep_one_region() {
         use wasm_posix_shared::mmap::*;
 
         let mut proc = Process::new(1);
@@ -3460,8 +3459,7 @@ mod tests {
         let mut child = deserialize_fork_state(&buf[..written], 42).unwrap();
 
         // A fork does not inherit the parent's dynamic reservations.
-        // For fork-from-pthread, the host then retains only the caller slot
-        // (`fork_start::reserve`).
+        // `fork_start::reserve` then keeps what the child still uses.
         assert!(child.memory.reserved_regions().is_empty());
         assert_eq!(
             child.memory.reserve_host_region_at(caller, slot_len),

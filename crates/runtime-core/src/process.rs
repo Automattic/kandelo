@@ -1052,9 +1052,9 @@ pub struct Process {
     pub entropy_reads: crate::entropy_read::EntropyReads,
     /// The memory this image sets aside for its threads.
     pub thread_slots: crate::thread_slots::ThreadSlots,
-    /// The slot that the main thread goes on in, if a thread that was not the
-    /// main one made this process by `fork`.
-    pub thread_root: Option<crate::fork_start::ThreadRoot>,
+    /// Where the main thread's thread-local variables are, if a thread that was
+    /// not the main one made this process by `fork`. It is kept until exec.
+    pub kept_variables: Option<crate::thread_slots::Region>,
     /// What this process's threads asked to exec, while it is carried out.
     pub exec_requests: crate::exec_request::ExecRequests,
     /// Kernel-owned exact executable-object leases awaiting commit/cancel.
@@ -1464,7 +1464,7 @@ impl Process {
             libraries: Default::default(),
             entropy_reads: crate::entropy_read::EntropyReads::default(),
             thread_slots: crate::thread_slots::ThreadSlots::default(),
-            thread_root: None,
+            kept_variables: None,
             exec_requests: crate::exec_request::ExecRequests::default(),
             prepared_exec_targets: PreparedExecLedger::new(),
             exe: None,

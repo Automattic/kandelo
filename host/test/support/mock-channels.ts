@@ -98,7 +98,7 @@ export function mockChannels(
 }
 
 /** Where a thread has its channel whose slot is the `slot`th that `threadExports` gives. */
-export const modeledSlotChannel = (slot: number) => (60 + 4 * slot + 2) * 65_536;
+export const modeledSlotChannel = (slot: number) => (60 + 4 * slot + 1) * 65_536;
 
 interface Guest { memory: WebAssembly.Memory; ended?: number }
 let guest: (pid: number) => Guest = (pid) => { throw new Error(`the mock knows no program ${pid}`); };

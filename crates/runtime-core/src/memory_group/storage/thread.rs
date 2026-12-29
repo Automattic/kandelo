@@ -45,8 +45,9 @@ impl Storage {
         if !image.source_live || !image.exposed || image.stopping || image.pause.is_some() {
             return Err(Errno::EAGAIN);
         }
-        const PAGES: usize = wasm_posix_shared::process_memory::PAGES_PER_THREAD_SLOT as usize;
-        if address % PAGE != 0 || length != PAGES as u32 * PAGE { return Err(Errno::EINVAL); }
+        if address % PAGE != 0 || length % PAGE != 0 || length < crate::thread_slots::SLOT_LENGTH as u32 {
+            return Err(Errno::EINVAL);
+        }
         let table = image.allocation.ok_or(Errno::EIO)?.controls.address();
         let extent = memory.atomic_load(table)?;
         if extent > image.layout.maximum_pages { return Err(Errno::EIO); }
@@ -54,15 +55,15 @@ impl Storage {
             return Err(Errno::EFAULT);
         }
         let physical_pages = memory.current_pages()?;
-        let mut targets = [0u32; PAGES];
-        for (index, virtual_page) in (address / PAGE..address / PAGE + PAGES as u32).enumerate() {
+        let mut targets = IoBuffer::try_with_capacity((length / PAGE) as usize)?;
+        for virtual_page in address / PAGE..address / PAGE + length / PAGE {
             let pte = memory.atomic_load(table + layout::ROOT_HEADER_BYTES + virtual_page * 4)?;
             let frame = pte >> 16;
             if pte & 3 != 3 || frame == 0 || frame >= physical_pages { return Err(Errno::EFAULT); }
-            if !image.payload.contains(&frame) || targets[..index].contains(&frame) { return Err(Errno::EIO); }
-            targets[index] = frame;
+            if !image.payload.contains(&frame) || targets.contains(&frame) { return Err(Errno::EIO); }
+            targets.push(frame);
         }
-        for frame in targets { memory.fill(frame * PAGE, PAGE, 0)?; }
+        for &frame in targets.iter() { memory.fill(frame * PAGE, PAGE, 0)?; }
         Ok(())
     }
 
@@ -225,7 +226,7 @@ mod tests {
     fn initialization_refuses_live_image_barriers_and_wrong_slot_extents() {
         let (_groups, mut storage, mut memory, root) = controls();
         assert_eq!(storage.initialize_thread_control(&mut memory, root, ADDRESS + 1, LENGTH), Err(Errno::EINVAL));
-        assert_eq!(storage.initialize_thread_control(&mut memory, root, ADDRESS, LENGTH - PAGE), Err(Errno::EINVAL));
+        assert_eq!(storage.initialize_thread_control(&mut memory, root, ADDRESS, LENGTH - 2 * PAGE), Err(Errno::EINVAL));
         assert_eq!(storage.initialize_thread_control(&mut memory, root, ADDRESS + LENGTH, LENGTH), Err(Errno::EFAULT));
         storage.begin_image_pause(&mut memory, root).unwrap();
         assert_eq!(storage.initialize_thread_control(&mut memory, root, ADDRESS, LENGTH), Err(Errno::EAGAIN));
