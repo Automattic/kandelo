@@ -2669,7 +2669,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 198,
+      "required_host_adapter_version": 199,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2929,6 +2929,7 @@
       "kernel_session_publish_names",
       "kernel_session_snapshot",
       "kernel_set_current_tid",
+      "kernel_set_interrupt_timer",
       "kernel_settle",
       "kernel_signal_suppress_restart",
       "kernel_start",
@@ -2951,7 +2952,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 198,
+    "version": 199,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5358,6 +5359,11 @@
       "kind": "func",
       "name": "kernel_set_current_tid",
       "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_set_interrupt_timer",
+      "signature": "(i32,i64,i64,f64) -> (i32)"
     },
     {
       "kind": "func",

@@ -1091,6 +1091,7 @@ fn commit_exec_state_impl(
         proc.remove_posix_timer_notification(timer_id);
     }
     proc.posix_timers.clear();
+    proc.interrupt = Default::default();
     proc.fork_child = false;
     proc.vfork_child = false;
     proc.fork_exec_path = None;

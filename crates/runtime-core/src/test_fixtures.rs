@@ -310,15 +310,24 @@ pub(crate) struct ClockHost {
     /// How many times the clock was read, so a test can tell that a site
     /// consulted the host rather than skipping the timestamp.
     pub clock_reads: usize,
+    /// The memory of the one program that a test may have.
+    pub memory: Vec<u8>,
 }
 
 impl ClockHost {
     pub(crate) fn at(sec: i64, nsec: i64) -> Self {
-        ClockHost { monotonic: Ok((sec, nsec)), realtime: None, clock_reads: 0 }
+        ClockHost { monotonic: Ok((sec, nsec)), realtime: None, clock_reads: 0, memory: Vec::new() }
     }
 }
 
 impl crate::process::HostIO for ClockHost {
+    fn proc_validate_range(&mut self, _: i32, addr: u64, len: usize, _: wasm_posix_shared::ProcessMemoryAccess) -> i32 {
+        if addr + len as u64 <= self.memory.len() as u64 { 0 } else { -(Errno::EFAULT as i32) }
+    }
+    fn proc_write_bytes(&mut self, _: i32, addr: u64, src: &[u8]) -> i32 {
+        self.memory[addr as usize..][..src.len()].copy_from_slice(src);
+        0
+    }
     fn host_clock_gettime(&mut self, clock_id: u32) -> Result<(i64, i64), Errno> {
         self.clock_reads += 1;
         if clock_id == wasm_posix_shared::clock::CLOCK_REALTIME {

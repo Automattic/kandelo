@@ -27,7 +27,7 @@ function listenerControl(ptrWidth: 4 | 8) {
   const intentionallyTerminated = new WeakSet<object>(), ended = new WeakSet<object>();
   const events = programWorkerEvents<ReturnType<typeof makeGeneration>>({
     kernel: () => ({ sharedLibraries: { listen() {} }, connectForkResume: unexpected, rememberForkResumeModule: unexpected,
-      direct: { failIfHeldLock }, workerLeft }) as never,
+      direct: { failIfHeldLock }, workerLeft, setInterruptTimer: timerDispatches }) as never,
     current: pid => processes.get(pid),
     intentionallyTerminated,
     programs: {
@@ -35,7 +35,6 @@ function listenerControl(ptrWidth: 4 | 8) {
       async failed(pid, image, _cause, status) { finalizations(pid, status, image.worker); },
     },
     observations, traceVfork: unexpected,
-    handleVmInterruptTimer: (message, pid, image) => timerDispatches(pid, image, message),
     reportDiagnostic: diagnostics,
   });
   events.listen(original.worker, PID); events.listen(other.worker, OTHER);
@@ -124,18 +123,18 @@ for (const width of [4, 8] as const) {
           expect(r.timerDispatches).not.toHaveBeenCalled();
           expect(r.original.workerQuiescence.settled).toBe(false);expect(r.other.workerQuiescence.settled).toBe(false);
           r.original.worker.simulateMessage({...body,pid:PID});
-          expect(r.timerDispatches).toHaveBeenCalledExactlyOnceWith(PID,r.original,{...body,pid:PID});
+          expect(r.timerDispatches).toHaveBeenCalledExactlyOnceWith(PID,r.original.memory,{...body,pid:PID});
         });
       }
       it(`${type} authentic current realm payload remains accepted`,()=>{
         const r=listenerControl(width);r.original.worker.simulateMessage({...body,pid:PID});
-        expect(r.timerDispatches).toHaveBeenCalledExactlyOnceWith(PID,r.original,{...body,pid:PID});
+        expect(r.timerDispatches).toHaveBeenCalledExactlyOnceWith(PID,r.original.memory,{...body,pid:PID});
       });
       it(`${type} old Worker cannot act on the same-PID replacement`,()=>{
         const r=listenerControl(width),next=r.replace();r.original.worker.simulateMessage({...body,pid:PID});
         expect(r.finalizations).not.toHaveBeenCalled();expect(r.timerDispatches).not.toHaveBeenCalled();expect(r.diagnostics).not.toHaveBeenCalled();
         next.worker.simulateMessage({...body,pid:PID});
-        expect(r.timerDispatches).toHaveBeenCalledExactlyOnceWith(PID,next,{...body,pid:PID});
+        expect(r.timerDispatches).toHaveBeenCalledExactlyOnceWith(PID,next.memory,{...body,pid:PID});
       });
     }
     for (const kind of ["error","exit"] as const) {

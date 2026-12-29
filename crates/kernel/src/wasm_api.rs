@@ -13763,6 +13763,17 @@ pub extern "C" fn kernel_inject_datagram(
 // These exports allow the host to create and drive PTY pairs from outside
 // the kernel's syscall channel (e.g. for browser xterm.js integration).
 
+/// The program of `pid` wants the bytes at `timed_out` and `interrupt` in its
+/// memory set to 1 in `seconds`, or no more if that is not over 0
+/// (`process_timers::set_interrupt`). Returns 0 or a negated errno.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_set_interrupt_timer(pid: u32, timed_out: u64, interrupt: u64, seconds: f64) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let Some(proc) = (unsafe { &mut *PROCESS_TABLE.0.get() }).get_mut(pid) else { return -(Errno::ESRCH as i32) };
+    crate::process_timers::set_interrupt(proc, &mut WasmHostIO, [timed_out, interrupt], seconds)
+        .map_or_else(|error| -(error as i32), |()| 0)
+}
+
 /// Take the next output of the terminal that `pid` was started with. Returns how
 /// many bytes, 0 if there are none now, or `-ENOENT` if none will come any more
 /// (`pty::read_for_host`). A notice says when to read (`KIND_TERMINAL`).

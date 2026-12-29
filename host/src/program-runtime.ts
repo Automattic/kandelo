@@ -28,7 +28,6 @@ import { ProgramLauncher, type LaunchedImage } from "./program-launcher";
 import { programWorkerEvents } from "./program-worker-events";
 import { RootfsSnapshotGate } from "./rootfs-snapshot-gate";
 import { ThreadWorkers, type ThreadWorker } from "./thread-workers";
-import { VmInterruptTimerManager } from "./vm-interrupt-timer";
 import type { CentralizedThreadInitMessage, CentralizedWorkerInitMessage } from "./worker-protocol";
 import { prepareProcessWorkerAbsence } from "./worker-quiescence";
 
@@ -80,7 +79,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
   readonly creators = new ProcessMemoryCreatorGate();
   /** Keeps programs from starting while the filesystem is copied. */
   readonly snapshotGate = new RootfsSnapshotGate();
-  readonly timers = new VmInterruptTimerManager<Image>((pid) => this.images.get(pid));
   readonly observations: ProcessGenerationObservations;
   readonly lifecycle: ReturnType<typeof createProcessLifecycle<Image>>;
   readonly programs: ProgramDriver<Image>;
@@ -93,14 +91,13 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
 
   constructor(platform: ProgramPlatform<Image>) {
     this.#platform = platform;
-    const { images, intentionallyTerminated, timers } = this;
+    const { images, intentionallyTerminated } = this;
     const kernel = () => platform.kernel();
     const observations = this.observations = new ProcessGenerationObservations(
       (event) => platform.post({ type: "process_generation_event", event }));
     const lifecycle = this.lifecycle = createProcessLifecycle<Image>({
       post: (message) => platform.post(message),
       isVforkMechanismTraceEnabled: () => platform.tracing(),
-      vmInterruptTimers: timers,
     });
     const reportDiagnostic = (diagnostic: HostDiagnostic) => lifecycle.reportHostDiagnostic(diagnostic);
     this.programs = new ProgramDriver<Image>({
@@ -108,7 +105,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
       current: (pid) => images.get(pid),
       takeThreads: (pid) => this.threads.take(pid),
       onEnding: (pid, image, done) => {
-        timers.clear(pid, image);
         if (image.worker !== undefined && retireForkReplayWorker(image.worker, done)) {
           // Replay cancellation can wake guest glue before the queued Rust
           // retirement wake sets its marker. The exit already owns this exact
@@ -144,7 +140,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
       kernel,
       intentionallyTerminated,
       observations,
-      handleVmInterruptTimer: lifecycle.handleVmInterruptTimer,
       programs: this.programs,
       reportDiagnostic,
     };
@@ -169,7 +164,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
       grouped: () => platform.hasMemoryGroups() ? this.#groups : undefined,
       programs: this.programs,
       threads: this.threads,
-      timers,
       lifecycle,
       intentionallyTerminated,
       createWorker: (init) => platform.createWorker(init),
@@ -282,7 +276,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
     await Promise.all(threads.all().map(({ worker, termination }) =>
       termination ?? this.#endWorker(worker)));
     await Promise.all(this.#endingWorkers);
-    this.timers.clearAll();
     threads.clear();
     return retained === 0 && images.size === 0;
   }

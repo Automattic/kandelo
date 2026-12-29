@@ -43,7 +43,7 @@ export interface ProgramWorkerEventsHost<Info extends RunningImage> {
   /** Read on every use: a host creates the kernel after this record. */
   kernel(): Pick<
     CentralizedKernelWorker,
-    "sharedLibraries" | "connectForkResume" | "rememberForkResumeModule" | "direct" | "workerLeft"
+    "sharedLibraries" | "connectForkResume" | "rememberForkResumeModule" | "direct" | "setInterruptTimer" | "workerLeft"
   >;
   /** The image that runs as `pid` now. */
   current(pid: number): Info | undefined;
@@ -52,9 +52,6 @@ export interface ProgramWorkerEventsHost<Info extends RunningImage> {
   readonly programs: Pick<ProgramDriver<Info>, "failed" | "hasEnded">;
   readonly observations: ProcessGenerationObservations;
   traceVfork(event: string, fields: string): void;
-  handleVmInterruptTimer(
-    message: Extract<WorkerToHostMessage, { type: "vm_interrupt_timer" }>, pid: number, image: Info,
-  ): void;
   reportDiagnostic(diagnostic: HostDiagnostic): void;
   /** More about a program that failed, for the person who reads about it. */
   failureContext?(pid: number): string;
@@ -165,7 +162,7 @@ export function programWorkerEvents<Info extends RunningImage>(host: ProgramWork
       }
       if (host.intentionallyTerminated.has(worker)) return;
       if (message.type === "vm_interrupt_timer" && message.pid === pid) {
-        host.handleVmInterruptTimer(message, pid, image);
+        host.kernel().setInterruptTimer(pid, addressSpaceOf(image), message);
       } else if (message.type === "fork_resume_connect") {
         host.kernel().connectForkResume(message);
       } else if (message.type === "fork_resume_module" && message.pid === pid) {

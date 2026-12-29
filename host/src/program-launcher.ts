@@ -36,7 +36,6 @@ import { sharedProgramFacts } from "./program-facts";
 import type { ProgramRecord } from "./program-records";
 import type { ThreadWorkers } from "./thread-workers";
 import { hostProcessFailureExitStatus } from "./trap-signals";
-import type { VmInterruptTimerManager } from "./vm-interrupt-timer";
 import type { WorkerHandle } from "./worker-adapter";
 import type { CentralizedWorkerInitMessage } from "./worker-protocol";
 import { createProcessWorkerStartupPermit, createWorkerQuiescence, type WorkerQuiescence } from "./worker-quiescence";
@@ -87,7 +86,6 @@ export interface ProgramLauncherHost<Image extends LaunchedImage> {
   grouped(): GroupedSessionRuntime | undefined;
   readonly programs: ProgramDriver<Image>;
   readonly threads: ThreadWorkers<Image>;
-  readonly timers: VmInterruptTimerManager<Image>;
   readonly lifecycle: ReturnType<typeof createProcessLifecycle<Image>>;
   /** Workers the host ended, or told to leave. Their end is not a failure. */
   readonly intentionallyTerminated: WeakSet<object>;
@@ -638,8 +636,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
    * they are marked. Returns whether the main one was told.
    */
   #retireOldImage(pid: number, old: Image): boolean {
-    const host = this.#host, kernel = this.#kernel;
-    host.timers.clear(pid, old);
+    const kernel = this.#kernel;
     // An error of the discarded image must not end its replacement.
     this.#ignoreWorkersOf(pid, old);
     return kernel.replacedMainWasTold(pid, addressSpaceOf(old));
