@@ -65,9 +65,9 @@ export interface KernelConfig {
     /** Whether a group's memory has its full size from the start. */
     readonly provisionAtConstruction?: boolean;
   };
-  /** The Kandelo exchange: the most bytes in it, and whether the kernel may
-   * start the image's agent when one is needed. */
-  exchange?: { readonly byteLimit?: number; readonly activation?: "on-demand" | "off" };
+  /** The Kandelo exchange: whether the kernel may start the image's agent when
+   * one is needed. */
+  exchange?: { readonly activation?: "on-demand" | "off" };
   /** Who plays the sound: the host, or the kernel into nothing. */
   sound?: PcmTransportMode;
   /**
