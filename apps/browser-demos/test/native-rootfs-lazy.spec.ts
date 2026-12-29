@@ -91,7 +91,7 @@ for (const format of ["zip", "zst"]) {
   });
 }
 
-test("native lazy file rejects an oversized response after one reload without changing file metadata", async ({ page, baseURL }) => {
+test("native lazy file rejects an oversized response each time without changing file metadata", async ({ page, baseURL }) => {
   test.setTimeout(120_000);
   const url = new URL("/__native_lazy_oversized.bin", baseURL).href;
   const bytes = new Uint8Array([1, 2, 3]);
@@ -100,11 +100,13 @@ test("native lazy file rejects an oversized response after one reload without ch
   let fetches = 0;
   await page.route(url, route => { fetches++; return route.fulfill({ body: Buffer.from([1, 2, 3, 4]) }); });
   const result = await readNativeImage(page, baseURL!, await fs.saveImage(), "/data");
-  expect(result.reads.every(read => read.error !== undefined)).toBe(true);
-  // The first response may have come from a host cache, so the kernel
-  // resolves once more bypassing caches; the oversized source then fails for
-  // good, and the second read fetches nothing.
-  expect(fetches).toBe(2);
+  // Neither read gets any of the bytes, and both fail with ENODATA: the image
+  // says where the bytes are, and they did not come.
+  expect(result.reads).toEqual([{ error: expect.stringContaining("errno 61") }, result.reads[0]]);
+  // 1: the first read. 2: the same read past the host's caches, because one of
+  // them may have had an older file. 3: the second read, which opens the file
+  // anew and so tries the failed download again.
+  expect(fetches).toBe(3);
   expect(result.before).toEqual(result.after);
   expect(result.after?.size).toBe(3);
 });
