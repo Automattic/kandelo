@@ -29,9 +29,9 @@ const HOST_MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
  *
  * WHY: this is deliberately a narrow lifetime allowlist, not a list of every
  * kernel export. Each Rust implementation was reviewed to consume or copy its
- * borrowed bytes before returning. `kernel_handle_channel` and
- * `kernel_serve_call` scope their raw mailbox view to decoding/publishing and
- * clear the active task binding;
+ * borrowed bytes before returning. `kernel_handle_channel`
+ * scopes its raw mailbox view to decoding/publishing and clears the active task
+ * binding;
  * both executable-target prepare exports copy the path before returning. Executable admission, executable content
  * identity, and process metadata reads write only their record into the lease.
  * Adding a name requires the same lifetime review and a pointer-
@@ -53,7 +53,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_getrusage",
   "kernel_getsockopt",
   "kernel_handle_channel",
-  "kernel_serve_call",
   "kernel_channel_request",
   "kernel_rootfs_stat_lease",
   "kernel_host_program_layout",
@@ -193,7 +192,6 @@ export function kernelScratchRequiredPointerArguments(
     // pointer.
     case "kernel_take_device_notices":
     case "kernel_handle_channel":
-    case "kernel_serve_call":
     case "kernel_channel_request":
     case "kernel_rootfs_stat_lease":
     case "kernel_poll":
@@ -298,7 +296,6 @@ function isKernelScratchExportName(
     case "kernel_getrusage":
     case "kernel_getsockopt":
     case "kernel_handle_channel":
-    case "kernel_serve_call":
     case "kernel_channel_request":
     case "kernel_rootfs_stat_lease":
     case "kernel_inject_datagram":

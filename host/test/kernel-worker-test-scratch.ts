@@ -138,7 +138,6 @@ export function installKernelWorkerTestScratch(
       // one-time spread would silently ignore later fault injection.
       () => ({
         kernel_get_process_exec_generation: defaultExecGeneration,
-        kernel_hold_if_stopped: () => 0n,
         ...options.kernelExports,
       }),
       () => pointerWidth === 8 ? BigInt(pointer) : pointer,

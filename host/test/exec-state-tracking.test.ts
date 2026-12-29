@@ -497,7 +497,6 @@ function createWorker(overrides: Record<string, unknown>, prepare?: (exports: Re
         // the scratch fixture's neutral fresh-process generation; a test
         // that models exec supplies its own through kernelInstance.exports.
         "kernel_get_process_exec_generation",
-        "kernel_hold_if_stopped",
         ...Object.entries(exports)
           .filter(([, value]) => typeof value === "function")
           .map(([name]) => name),

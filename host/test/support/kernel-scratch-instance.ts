@@ -175,7 +175,6 @@ function signatures(
       parameters: [pointer, i32, i32],
       result: i32,
     },
-    kernel_serve_call: { parameters: [pointer, i32, i32, i32, i32], result: i32 },
     kernel_inject_datagram: {
       parameters: [
         i32, i32, i32, i32, i32, i32,
@@ -243,10 +242,6 @@ function signatures(
     },
     kernel_program_report: { parameters: [pointer, i32, pointer, i32], result: i32 },
     kernel_launch_exec: { parameters: [i32, i32, i32, i64, i64, i64, i32], result: i64 },
-    kernel_hold_if_stopped: {
-      parameters: [i32, i32],
-      result: i64,
-    },
     kernel_launch_fork: {
       parameters: [i32, i32, i32, i64, i64],
       result: i64,
@@ -419,7 +414,6 @@ export function createKernelScratchTestInstance(
     : new Set([
       "kernel_alloc_scratch",
       ...includedExports,
-      ...(includedExports.includes("kernel_handle_channel") ? ["kernel_serve_call"] : []),
       ...CHANNEL_EXPORTS,
     ]);
   const excluded = new Set(excludedExports);
@@ -494,23 +488,6 @@ export function createKernelScratchTestInstance(
       }
       const modelled = resolveExports();
       const implementation = modelled[name] ?? (channels.exports as Record<string, unknown>)[name];
-      // A fixture that models the parts of serving a call models the whole.
-      if (name === "kernel_serve_call" && implementation === undefined) {
-        const [pointer, capacity, pid, tid, options] = args;
-        const bound = Number(modelled.kernel_set_current_tid?.(pid, tid) ?? 0);
-        if (bound < 0) return bound;
-        modelled.kernel_handle_channel?.(pointer, capacity, pid);
-        const signal = Number(modelled.kernel_get_process_exit_signal?.(pid) ?? 0);
-        if (signal > 0) return SERVE_CALL.ended + signal;
-        const channel = new DataView(memory.buffer, Number(pointer));
-        if (channel.getUint32(CH_ERRNO, true) === KERNEL_WAIT_PARKED_ERRNO) {
-          channel.setBigInt64(CH_ARGS + CH_ARG_SIZE * SERVE_CALL.next_timeout_argument, -2n, true);
-          return 0;
-        }
-        if ((Number(options) & SERVE_CALL.signals) === 0) return 0;
-        const record = typeof pointer === "bigint" ? pointer + BigInt(CH_SIG_BASE) : Number(pointer) + CH_SIG_BASE;
-        return modelled.kernel_dequeue_signal?.(pid, tid, record, KERNEL_SCRATCH_SIGNAL_DELIVERY_BYTES) ?? 0;
-      }
       // Every channel syscall is reported to the kernel's syscall trace and
       // failure history, and every process removal forgets that history.
       // Fixtures that do not model the trace have nothing to record; a test
@@ -533,8 +510,6 @@ export function createKernelScratchTestInstance(
       }
       // A fixture that does not model an exit has only live processes.
       if (name === "kernel_get_process_exit_status" && implementation === undefined) return -1;
-      // No process of a fixture that does not model stopping is stopped.
-      if (name === "kernel_hold_if_stopped" && implementation === undefined) return 0n;
       if (typeof implementation !== "function") {
         throw new Error(`missing test implementation for ${name}`);
       }

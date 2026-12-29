@@ -33,7 +33,7 @@ use tasks::Start;
 use wasm_posix_shared::{platform_limits, process_memory};
 
 use wasm_posix_shared::{
-    Errno, ProcessMemoryAccess, WasmStat,
+    ChannelStatus, Errno, ProcessMemoryAccess, WasmStat,
     abi::{
         self,
         WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
@@ -514,9 +514,16 @@ fn link_kernel(
     // This host answers every call through `kernel_drain_wait_completions`.
     // This host ends no program that still runs.
     linker.func_wrap("env", "host_close_channel", |_: i32, _: u64| {})?;
-    linker.func_wrap("env", "host_publish_wait_completion", |_: i32, _: u64, _: i64, _: u32| -> i32 {
-        -(Errno::ENOSYS as i32)
-    })?;
+    linker.func_wrap(
+        "env",
+        "host_publish_wait_completion",
+        |caller: Caller<'_, KernelHost>, pid: u32, channel: u64, value: i64, errno: u32| -> i32 {
+            let Some(guest) = caller.data().guests.get(&pid) else {
+                return -(Errno::ESRCH as i32);
+            };
+            if publish(guest, channel, value, errno).is_ok() { 0 } else { -(Errno::EFAULT as i32) }
+        },
+    )?;
     linker.func_wrap(
         "env",
         "host_proc_copy_memory",
@@ -665,26 +672,13 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
 }
 
 /// Put a call's result, or its negated errno, in the guest's channel.
-fn answer(memory: &SharedMemory, channel: u64, returned: i32) -> Result<()> {
-    if returned < 0 {
-        write_answer(memory, channel, -1, returned.unsigned_abs(), None)
-    } else {
-        write_answer(memory, channel, i64::from(returned), 0, None)
-    }
-}
-
-fn write_answer(
-    memory: &SharedMemory,
-    channel: u64,
-    value: i64,
-    errno: u32,
-    data: Option<&[u8]>,
-) -> Result<()> {
-    if let Some(data) = data {
-        write(memory, channel + DATA_OFFSET as u64, data)?;
-    }
+/// Give the thread that waits at `channel` its answer.
+fn publish(memory: &SharedMemory, channel: u64, value: i64, errno: u32) -> Result<()> {
     write(memory, channel + RETURN_OFFSET as u64, &value.to_le_bytes())?;
-    write(memory, channel + ERRNO_OFFSET as u64, &errno.to_le_bytes())
+    write(memory, channel + ERRNO_OFFSET as u64, &errno.to_le_bytes())?;
+    atomic_status(memory, channel).store(ChannelStatus::Complete as u32, Ordering::Release);
+    memory.atomic_notify(channel, u32::MAX)?;
+    Ok(())
 }
 
 fn u32_at(bytes: &[u8], offset: usize) -> u32 {

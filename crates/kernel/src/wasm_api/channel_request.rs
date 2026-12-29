@@ -185,7 +185,7 @@ fn request(scratch: usize, pid: u32, tid: u32, channel: u64, generation: u64) ->
     }
     if is_stopped(pid) {
         crate::wait_park::keep_request(pid, tid, Request { channel, flags: 0, state: RequestState::New, group: None });
-        kernel_hold_if_stopped(pid, tid);
+        hold_if_stopped(pid, tid);
         return Ok(left::WAITS);
     }
     let _ = crate::wait_park::take_request(pid, tid);
@@ -309,7 +309,7 @@ fn launch(pid: u32, tid: u32, request: Request, nr: u32, raw: &[i64; 6]) -> Resu
 fn serve(scratch: usize, pid: u32, tid: u32, request: Request, nr: u32, header: &Header) -> Result<u32, Errno> {
     let Request { channel, flags, .. } = request;
     let is_record = flags & REQUEST_FLAG_OPAQUE_RECORD != 0;
-    // SAFETY: the host lends the whole channel for this call. `serve_call`
+    // SAFETY: the host lends the whole channel for this call. `guest_call::serve_call`
     // has it between the two uses here.
     let room = || unsafe { slice::from_raw_parts_mut(scratch as *mut u8, MIN_CHANNEL_SIZE) };
     room()[..DATA_OFFSET].copy_from_slice(header);
@@ -381,7 +381,7 @@ fn serve(scratch: usize, pid: u32, tid: u32, request: Request, nr: u32, header: 
     Ok(state | events | if certificate { left::STAT } else { 0 })
 }
 
-/// Give the thread the answer to a request that `kernel_serve_call` did not
+/// Give the thread the answer to a request that `guest_call::serve_call` did not
 /// serve, or whose call had to wait, with a caught signal if there is one.
 /// `no_restart`: the call is not made again after the signal's handler.
 fn finish(pid: u32, tid: u32, request: Request, value: i64, errno: u32, no_restart: bool) -> Result<u32, Errno> {
@@ -422,7 +422,7 @@ fn conclude(pid: u32, tid: u32, request: Request, answer: Answer) -> u32 {
     }
     if is_stopped(pid) {
         crate::wait_park::keep_request(pid, tid, Request { state: RequestState::Answered(answer), ..request });
-        kernel_hold_if_stopped(pid, tid);
+        hold_if_stopped(pid, tid);
         return left::WAITS;
     }
     note_thread_at(pid, tid, At::Program);
