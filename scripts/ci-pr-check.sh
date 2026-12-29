@@ -50,6 +50,14 @@ case "$check" in
                 *) files+=("../$file") ;;
             esac
         done < "$lists/source-only"
+        # Vitest runs each file whose path contains one of these, so
+        # test/zip.test.ts also asks for packages/registry/zip/test/zip.test.ts.
+        while IFS= read -r file; do
+            case "$file" in
+                host/*) files+=(--exclude "${file#host/}") ;;
+                *) files+=(--exclude "../$file") ;;
+            esac
+        done < "$lists/prepared-product"
         cd host
         # Some assemble a small Wasm module or make an archive. The development
         # shell has the tools; elsewhere, take the same ones from its lock file.
