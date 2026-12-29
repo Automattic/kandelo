@@ -70,6 +70,7 @@ use alloc::vec::Vec;
 use wasm_posix_shared::flags::{
     O_ACCMODE, O_CREAT, O_EXCL, O_NOFOLLOW, O_RDONLY, O_TRUNC, O_WRONLY,
 };
+use wasm_posix_shared::machine_request_wire::{CHANGED, REMOVED};
 use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use wasm_posix_shared::{Errno, WasmStat};
 
@@ -853,7 +854,9 @@ pub fn unlink(host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
     check_writable(path)?;
     with_parent(host, path, |host, dir, name| {
         remove(host, dir, name, 0)
-    })
+    })?;
+    crate::fs_changes::publish(REMOVED, path);
+    Ok(())
 }
 
 /// `rename(2)`. Both entries are presented in one host call so the host
@@ -872,7 +875,10 @@ pub fn rename(host: &mut dyn HostIO, old_path: &[u8], new_path: &[u8]) -> Result
             metadata::forget(&replaced);
         }
         Ok(())
-    })
+    })?;
+    crate::fs_changes::publish(REMOVED, old_path);
+    crate::fs_changes::publish(CHANGED, new_path);
+    Ok(())
 }
 
 /// `link(2)`. `flags` is always 0 here: the kernel resolves the existing path
