@@ -24,9 +24,6 @@ interface Descriptor {
   readonly root: number; readonly replica: number; readonly scratch: number;
   readonly maximumPhysicalPages: number; readonly maximumVirtualPages: number; readonly scratchBytes: number;
 }
-export class GroupMemoryStorageRefusal extends Error {
-  constructor(readonly errno: number, options?: ErrorOptions) { super(`Kernel group storage refused: errno ${errno}`, options); }
-}
 interface ImageTransport {
   readonly live: { value: boolean };
   source?: GroupProcessAddressSpace;
@@ -127,11 +124,10 @@ export class GroupMemoryTransport {
     const image = this.#images.get(this.#descriptor(handle).root)!;
     image.live.value = false; image.source?.detachHostAccess(); image.source = undefined;
   }
-  prepareChannelObservation(handle: PreparedGroupReplica, receipt: MemoryGroupTaskReceipt, address: number, entry: GroupMemoryEntry): NativeI32Observation {
+  prepareChannelObservation(handle: PreparedGroupReplica, receipt: MemoryGroupTaskReceipt, address: number, entry: GroupMemoryEntry): NativeI32Observation | undefined {
     const result = this.action(receipt, P.storage.actions.pinChannel, entry, 0n, address);
-    // A scheduled relisten can arrive after Rust revoked the exact source.
-    // No pin was issued; retain the refusal as a result, not a host fault.
-    if (result.status === -ERRNO.ESRCH) throw new GroupMemoryStorageRefusal(ERRNO.ESRCH);
+    // Rust may have revoked the source before this came. There is no pin then.
+    if (result.status === -ERRNO.ESRCH) return undefined;
     if (result.status !== 0) this.#fault(`Kernel channel observation refused: ${result.status}`);
     // The handle identifies the actual backing object; the exact task receipt
     // identifies whose Rust pin must survive until native settlement.

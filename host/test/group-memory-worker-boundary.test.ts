@@ -9,7 +9,6 @@ import { allocateKernelScratchRegion } from '../src/kernel-scratch';
 import { resolveBinary } from '../src/binary-resolver';
 import { NodeTimeProvider } from '../src/vfs/time';
 import { retryKernelEntryResult } from '../src/kernel-entry-retry';
-import { GroupMemoryStorageRefusal } from '../src/group-memory-transport';
 import type { GroupPlace } from '../src/group-place';
 import { fixtureGroupBudget, orderMemoryGroup } from './support/fixture-memory-group';
 import { groupedFixture } from './support/grouped-fixture';
@@ -48,16 +47,16 @@ async function harness() {
 async function started() {
   const h = await harness(), worker = h.worker as any;
   // No Worker comes, so nothing may listen to its channel.
-  worker.listenOnChannel = () => {};
+  worker.channelListeners.listen = () => {};
   const place = await h.reserve(), { handle, launch, space } = place.open();
   h.worker.registerGroupProgram(place);
-  delete worker.listenOnChannel;
+  delete worker.channelListeners.listen;
   const registration = worker.processes.get(h.pid);
   return { ...h, place, handle, launch, space, registration, channel: registration.channels[0], receipt: launch.expectation.receipt,
     /** What a program control does with a program whose Workers are gone. */
     async end(surely = true) {
       expect(h.worker.deactivateProcess(h.pid, space)).toBe(true);
-      await h.worker.settleRetiredChannelListeners(h.pid, space);
+      await h.worker.channelListeners.settle(h.pid, space);
       await place.release(surely);
     } };
 }
@@ -136,11 +135,10 @@ it('balances a late channel observation refused by Rust without failing the kern
     // Inject only the scalar refusal at the platform marshalling boundary.
     const before = inspectBacking(h);
     const refuse = vi.spyOn(h.registration.grouped.store, 'prepareChannelObservation')
-      .mockImplementationOnce(() => { throw new GroupMemoryStorageRefusal(ERRNO.ESRCH); });
-    expect(() => worker.listenOnChannel(h.channel)).not.toThrow();
+      .mockReturnValueOnce(undefined);
+    expect(() => worker.channelListeners.listen(h.channel)).not.toThrow();
     expect(refuse).toHaveBeenCalledOnce(); refuse.mockRestore();
-    expect(worker.pendingChannelListenerCounts.get(h.channel) ?? 0).toBe(0);
-    expect(worker.pendingChannelNativeObservations.size).toBe(0);
+    expect(worker.channelListeners.isWaiting(h.channel)).toBe(false);
     expect(inspectBacking(h)).toEqual(before);
   } finally { h.scratch.revoke(); }
 }, 30_000);

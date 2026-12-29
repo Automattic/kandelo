@@ -48,8 +48,8 @@ to sleep. Once it sleeps, every notify wakes it.
 ## Why Kandelo is affected
 
 The kernel Worker waits for each guest request with an unbounded
-`Atomics.waitAsync` on the channel status word (`listenOnChannel` in
-`host/src/kernel-worker.ts`). A guest makes a syscall by storing `PENDING`,
+`Atomics.waitAsync` on the channel status word (`ChannelListeners` in
+`host/src/channel-listeners.ts`). A guest makes a syscall by storing `PENDING`,
 calling `memory.atomic.notify`, and blocking until the kernel answers. If
 that notify is the one WebKit loses, the syscall hangs for as long as
 nothing else happens in the kernel Worker. On a machine whose only activity
@@ -72,7 +72,7 @@ immune.
 
 On WebKit browsers the kernel Worker runs a no-op timer while one of its
 channel listeners is armed (`host/src/wait-async-delivery-bound.ts`, used in
-`host/src/kernel-worker.ts`). Each time it fires, the Worker's event loop
+`host/src/channel-listeners.ts`). Each time it fires, the Worker's event loop
 takes a turn and delivers whatever was stranded. The Worker supervisor does
 the same while it waits for the kernel lock
 (`host/src/direct/direct-lock-observer.ts`).
@@ -253,8 +253,8 @@ Not filed, and no longer needed: WebKit fixed this independently (see
 Remove the workaround when released Safari versions that Kandelo supports
 no longer reproduce `repro.html`. Delete
 `host/src/wait-async-delivery-bound.ts`, its test, the
-`#waitAsyncDeliveryBound` field and its two call sites in
-`host/src/kernel-worker.ts`, its use in
+`#deliveryBound` field and its two call sites in
+`host/src/channel-listeners.ts`, its use in
 `host/src/direct/direct-lock-observer.ts`, and the two tests in
 `host/test/multi-worker.test.ts`. The timer also keeps the kernel Worker's
 event loop turning between syscalls, which are not messages, so check

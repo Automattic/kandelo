@@ -31,7 +31,7 @@ export async function decidingKernel(): Promise<ProgramDriverKernel> {
     beginKernelTeardown: vi.fn(async () => {}),
     deactivateProcess: vi.fn(() => true),
     unregisterProcess: vi.fn(() => true),
-    settleRetiredChannelListeners: vi.fn(async () => {}),
+    channelListeners: { settle: vi.fn(async () => {}) },
     retireChannels: vi.fn(async () => {}),
     direct: { release: vi.fn() } as unknown as DirectWorkers,
   };

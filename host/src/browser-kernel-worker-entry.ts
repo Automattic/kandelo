@@ -474,7 +474,7 @@ async function handleInit(msg: InitMessage) {
       services = network;
       // Give Worker messages a turn before handling the next syscall. An already
       // pending syscall can run in the scheduled relisten task itself.
-      kernel.relistenBatchSize = 1;
+      kernel.channelListeners.batch = 1;
       kernel.setNetworkListenObserver((pid, port) => { post({ type: "listen_tcp", pid, port }); });
     },
     openedMemories: (memories) => {

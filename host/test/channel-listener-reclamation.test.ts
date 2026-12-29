@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { groupMemoryObservationFixture } from './support/group-memory-layout';
 import { GroupProcessAddressSpace } from "../src/process-address-space";
 import { prepareProcessNativeObservationI32, type ProcessMemorySource } from "../src/process-memory-views";
+import type { ChannelListeners } from "../src/channel-listeners";
 import { CH_STATUS } from "../src/generated/abi";
 import {
   CentralizedKernelWorker,
@@ -17,7 +18,7 @@ type ChannelFixture = {
   i32View: Int32Array;
 };
 
-type ListenerHarness = CentralizedKernelWorker & {
+type ListenerHarness = Omit<CentralizedKernelWorker, "channelListeners"> & {
   processes: Map<
     number,
     {
@@ -26,15 +27,7 @@ type ListenerHarness = CentralizedKernelWorker & {
       channels: ChannelFixture[];
     }
   >;
-  retiredChannelListeners: Set<ChannelFixture>;
-  listenOnChannel(channel: ChannelFixture): void;
-  retireChannelListener(channel: ChannelFixture): void;
-  settleRetiredChannelListeners(
-    pid: number,
-    expectedMemory?: WebAssembly.Memory,
-    expectedChannelOffset?: number,
-    expectedSource?: ProcessMemorySource,
-  ): Promise<void>;
+  channelListeners: ChannelListeners<ChannelFixture>;
 };
 
 type WaitObservation = {
@@ -93,9 +86,6 @@ function createHarness(channels: ChannelFixture[]): ListenerHarness {
 
   const worker = Object.assign(createCentralizedKernelWorkerTestDouble(), {
     processes,
-    retiredChannelListeners: new Set<ChannelFixture>(),
-    relistenBatchSize: 64,
-    relistenCount: 0,
   }) as ListenerHarness;
   return worker;
 }
@@ -255,30 +245,30 @@ describe("retired syscall-channel listener reclamation", () => {
     const waits = observeWaits();
     const notify = vi.spyOn(Atomics, "notify");
 
-    worker.listenOnChannel(channel);
+    worker.channelListeners.listen(channel);
     expect(waits).toHaveLength(1);
     expect(waits[0]?.settled).toBe(false);
 
     // WHY: retirement and settlement are deliberately separate. Exec and
     // pthread teardown invalidate a channel before the old guest Worker has
     // stopped; notifying at that point could wake the guest on the same word.
-    worker.retireChannelListener(channel);
-    expect(worker.retiredChannelListeners.has(channel)).toBe(true);
+    worker.channelListeners.retire(channel);
+    expect(worker.channelListeners.isRetired(channel)).toBe(true);
     expect(notify).not.toHaveBeenCalled();
     expect(waits[0]?.settled).toBe(false);
 
-    const settlement = worker.settleRetiredChannelListeners(
+    const settlement = worker.channelListeners.settle(
       channel.pid,
       channel.memory,
       channel.channelOffset,
     );
     // The ownership token stays retired until the waitAsync reaction itself
     // observes that exact generation as stale.
-    expect(worker.retiredChannelListeners.has(channel)).toBe(true);
+    expect(worker.channelListeners.isRetired(channel)).toBe(true);
     await settlement;
     await waitForMicrotasks();
 
-    expect(worker.retiredChannelListeners.has(channel)).toBe(false);
+    expect(worker.channelListeners.isRetired(channel)).toBe(false);
     expect(waits[0]?.settled).toBe(true);
     expect(notify).toHaveBeenCalledTimes(1);
     expect(notify).toHaveBeenCalledWith(
@@ -286,7 +276,7 @@ describe("retired syscall-channel listener reclamation", () => {
       CH_STATUS / Int32Array.BYTES_PER_ELEMENT,
     );
 
-    worker.settleRetiredChannelListeners(
+    worker.channelListeners.settle(
       channel.pid,
       channel.memory,
       channel.channelOffset,
@@ -303,8 +293,8 @@ describe("retired syscall-channel listener reclamation", () => {
     const waits = observeWaits();
     const notify = vi.spyOn(Atomics, "notify");
 
-    worker.listenOnChannel(oldChannel);
-    worker.retireChannelListener(oldChannel);
+    worker.channelListeners.listen(oldChannel);
+    worker.channelListeners.retire(oldChannel);
 
     const newMemory = createMemory();
     const newChannel = createChannel(pid, newMemory, 2 * 65_536);
@@ -313,25 +303,25 @@ describe("retired syscall-channel listener reclamation", () => {
       memory: newMemory, source: newMemory,
       channels: [newChannel],
     });
-    worker.listenOnChannel(newChannel);
+    worker.channelListeners.listen(newChannel);
 
     expect(waits).toHaveLength(2);
-    worker.settleRetiredChannelListeners(pid, newMemory);
+    worker.channelListeners.settle(pid, newMemory);
     await waitForMicrotasks();
 
-    expect(worker.retiredChannelListeners.has(oldChannel)).toBe(true);
+    expect(worker.channelListeners.isRetired(oldChannel)).toBe(true);
     expect(waits[0]?.settled).toBe(false);
     expect(waits[1]?.settled).toBe(false);
     expect(notify).not.toHaveBeenCalled();
 
-    worker.settleRetiredChannelListeners(
+    worker.channelListeners.settle(
       pid,
       oldMemory,
       oldChannel.channelOffset,
     );
     await waitForMicrotasks();
 
-    expect(worker.retiredChannelListeners.has(oldChannel)).toBe(false);
+    expect(worker.channelListeners.isRetired(oldChannel)).toBe(false);
     expect(waits[0]?.settled).toBe(true);
     expect(waits[1]?.settled).toBe(false);
     expect(notify).toHaveBeenCalledTimes(1);
@@ -341,9 +331,9 @@ describe("retired syscall-channel listener reclamation", () => {
     // replacement or the discarded memory.
     expect(waits).toHaveLength(2);
 
-    worker.retireChannelListener(newChannel);
+    worker.channelListeners.retire(newChannel);
     worker.processes.delete(pid);
-    worker.settleRetiredChannelListeners(
+    worker.channelListeners.settle(
       pid,
       newMemory,
       newChannel.channelOffset,
@@ -362,12 +352,12 @@ describe("retired syscall-channel listener reclamation", () => {
     const waits = observeWaits();
 
     for (const channel of [main, firstThread, secondThread]) {
-      worker.listenOnChannel(channel);
-      worker.retireChannelListener(channel);
+      worker.channelListeners.listen(channel);
+      worker.channelListeners.retire(channel);
     }
     expect(waits).toHaveLength(3);
 
-    worker.settleRetiredChannelListeners(
+    worker.channelListeners.settle(
       pid,
       memory,
       firstThread.channelOffset,
@@ -375,13 +365,12 @@ describe("retired syscall-channel listener reclamation", () => {
     await waitForMicrotasks();
 
     expect(waits.map((wait) => wait.settled)).toEqual([false, true, false]);
-    expect(worker.retiredChannelListeners).toEqual(
-      new Set([main, secondThread]),
-    );
+    expect([main, firstThread, secondThread].filter((channel) => worker.channelListeners.isRetired(channel)))
+      .toEqual([main, secondThread]);
 
-    worker.settleRetiredChannelListeners(pid, memory);
+    worker.channelListeners.settle(pid, memory);
     await waitForMicrotasks();
     expect(waits.map((wait) => wait.settled)).toEqual([true, true, true]);
-    expect(worker.retiredChannelListeners.size).toBe(0);
+    expect([main, firstThread, secondThread].some((channel) => worker.channelListeners.isRetired(channel))).toBe(false);
   });
 });

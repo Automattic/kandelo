@@ -290,7 +290,6 @@ describe("exec host-state transition", () => {
     const kernelHandleChannel = vi.fn(() => 0);
     const worker = createWorker({
       processes: new Map([[7, { execGeneration: 0n, channels: [oldChannel], memory: oldMemory, source: oldMemory }]]),
-      relistenBatchSize: 64,
       kernelInstance: {
         exports: { kernel_handle_channel: kernelHandleChannel },
       },
@@ -303,7 +302,7 @@ describe("exec host-state transition", () => {
       value: waited,
     } as any);
     try {
-      worker.listenOnChannel(oldChannel);
+      worker.channelListeners.listen(oldChannel);
       worker.processes.set(7, { execGeneration: 0n, channels: [newChannel], memory: newMemory, source: newMemory });
       wake("ok");
       await waited;
@@ -315,7 +314,7 @@ describe("exec host-state transition", () => {
       // Even if the discarded mailbox becomes pending later, entering the
       // listener directly cannot dispatch it into the replacement process.
       Atomics.store(oldChannel.i32View, 0, 1);
-      worker.listenOnChannel(oldChannel);
+      worker.channelListeners.listen(oldChannel);
       expect(kernelHandleChannel).not.toHaveBeenCalled();
     } finally {
       waitAsync.mockRestore();

@@ -146,10 +146,8 @@ function makeHarness(
       channels: [channel],
       ptrWidth: pointerWidth,
     }]]),
-    relistenBatchSize: 64,
-    relistenCount: 0,
-    listenOnChannel: () => {},
   });
+  worker.channelListeners.listen = () => {};
   playGuestsOf(worker);
   worker.testAuthority.initializeKernelForTest({
     instance: gatedInstance,
@@ -229,7 +227,7 @@ describe("exit entry authority", () => {
     };
     harness.worker.processes.get(harness.channel.pid).channels.push(sibling, lateSibling);
     const relisten = vi.fn();
-    harness.worker.testAuthority.configureScratchBoundaryHooksForTest({ relistenChannel: relisten });
+    harness.worker.channelListeners.relisten = relisten;
     writeSyscall(sibling, ABI_SYSCALLS.Read, [99n]);
     writeSyscall(lateSibling, ABI_SYSCALLS.Read, [98n]);
     new DataView(lateSibling.memory.buffer, lateSibling.channelOffset)
