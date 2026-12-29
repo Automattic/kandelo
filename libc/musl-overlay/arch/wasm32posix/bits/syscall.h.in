@@ -44,9 +44,6 @@
 #define __NR_clock_gettime  40
 #define __NR_nanosleep      41
 #define __NR_isatty         42
-#define __NR_getenv         43
-#define __NR_setenv         44
-#define __NR_unsetenv       45
 #define __NR_mmap           46
 #define __NR_munmap         47
 #define __NR_brk            48

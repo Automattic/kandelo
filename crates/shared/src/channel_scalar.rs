@@ -473,12 +473,6 @@ pub const SYSCALLS: &[ChannelScalarSyscall] = &[
         result: ChannelResultKind::I32,
     },
     ChannelScalarSyscall {
-        syscall_number: Syscall::GetEnv as u32,
-        musl_name: "getenv",
-        arguments: PROCESS_SIZE_ARGUMENT_2,
-        result: ChannelResultKind::I32,
-    },
-    ChannelScalarSyscall {
         syscall_number: Syscall::Mmap as u32,
         musl_name: "mmap",
         arguments: MMAP_ARGUMENTS,

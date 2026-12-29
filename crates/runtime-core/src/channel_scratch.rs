@@ -1443,7 +1443,7 @@ mod tests {
 
     #[test]
     fn descriptor_cstr_bound_accepts_exact_capacity_and_rejects_capacity_plus_one() {
-        let capacity = platform_limits::PROCESS_METADATA_ENTRY_MAX_BYTES + 1;
+        let capacity = 65_537;
         let descriptor = SyscallArgDesc {
             arg_index: 0,
             direction: wasm_posix_shared::host_abi::SyscallArgDirection::In,

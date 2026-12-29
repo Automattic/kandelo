@@ -231,17 +231,6 @@
       {
         "arguments": [
           {
-            "index": 2,
-            "kind": "process-size"
-          }
-        ],
-        "musl_name": "getenv",
-        "number": 43,
-        "result": "i32"
-      },
-      {
-        "arguments": [
-          {
             "index": 0,
             "kind": "process-address"
           },
@@ -9936,61 +9925,6 @@
         }
       }
     ],
-    "43": [
-      {
-        "argIndex": 0,
-        "direction": "in",
-        "required": true,
-        "size": {
-          "maxBytes": 65537,
-          "tooLongErrno": 7,
-          "type": "cstring"
-        }
-      },
-      {
-        "argIndex": 1,
-        "direction": "out",
-        "required": true,
-        "size": {
-          "argIndex": 2,
-          "type": "arg"
-        }
-      }
-    ],
-    "44": [
-      {
-        "argIndex": 0,
-        "direction": "in",
-        "required": true,
-        "size": {
-          "maxBytes": 65537,
-          "tooLongErrno": 7,
-          "type": "cstring"
-        }
-      },
-      {
-        "argIndex": 1,
-        "direction": "in",
-        "required": true,
-        "size": {
-          "maxBytes": 65537,
-          "tooLongErrno": 7,
-          "type": "cstring"
-        }
-      }
-    ],
-    "45": [
-      {
-        "argIndex": 0,
-        "direction": "in",
-        "required": true,
-        "size": {
-          "maxBytes": 65537,
-          "tooLongErrno": 7,
-          "type": "cstring"
-        }
-      }
-    ],
     "51": [
       {
         "argIndex": 1,
@@ -10584,18 +10518,6 @@
     {
       "name": "Isatty",
       "number": 42
-    },
-    {
-      "name": "GetEnv",
-      "number": 43
-    },
-    {
-      "name": "SetEnv",
-      "number": 44
-    },
-    {
-      "name": "UnsetEnv",
-      "number": 45
     },
     {
       "name": "Mmap",

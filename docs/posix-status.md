@@ -692,9 +692,9 @@ recording, duplex, trigger control, and direct mapped playback remain explicit g
 
 | Function | Status | Notes |
 |----------|--------|-------|
-| `getenv()` | Full | Kernel-managed environment block. Returns value or ENOENT. ERANGE if buffer too small. |
-| `setenv()` / `unsetenv()` | Full | Kernel-managed. setenv supports overwrite flag. Rejects empty name or name containing '='. |
-| `environ` | Partial | Stored as Vec of KEY=VALUE entries in Process. No C-style char** environ pointer yet. |
+| `getenv()` | Full | musl's. |
+| `setenv()` / `unsetenv()` | Full | musl's, in the program's own memory. `/proc/<pid>/environ` shows the environment that the program started with. |
+| `environ` | Full | The kernel writes it with the program's arguments when the program starts. |
 
 ## Locale
 

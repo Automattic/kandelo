@@ -193,7 +193,6 @@ const TEST_PROGRAMS = [
   "kernel_scratch_browser_test.c",
   "socket_timeout_options_test.c",
   "unix_listener_exec_test.c",
-  "putenv_test.c",
   "getaddrinfo_test.c",
   "getaddrinfo_lookup.c",
   "process_native_layout_test.c",

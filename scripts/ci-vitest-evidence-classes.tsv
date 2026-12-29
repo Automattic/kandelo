@@ -125,6 +125,7 @@ host/test/embedded-modules.test.ts	source-only
 host/test/ends-at-each-step.test.ts	prepared-product
 host/test/enosys-report.test.ts	prepared-product
 host/test/environment-lifecycle.test.ts	prepared-product
+host/test/environment.test.ts	prepared-product
 host/test/epoll-pwait-sigmask.test.ts	prepared-product
 host/test/epoll-scaling.test.ts	prepared-product
 host/test/epoll-semantics.test.ts	prepared-product
@@ -464,7 +465,6 @@ host/test/pthread.test.ts	prepared-product
 host/test/pty-ownership.test.ts	prepared-product
 host/test/pty-readiness.test.ts	prepared-product
 host/test/published-listener.test.ts	prepared-product
-host/test/putenv.test.ts	prepared-product
 host/test/python-fork-resume.test.ts	prepared-product
 host/test/qt-gui-smoke.test.ts	prepared-product
 host/test/qt-qml-smoke.test.ts	prepared-product

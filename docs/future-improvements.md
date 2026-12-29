@@ -2037,8 +2037,6 @@ have it. ABI 57 needs every program linked again, so lift the limits then:
   as `kernel_exec_request_read` already does for a program's name
   (`entry()` and `piece()` in `exec_request.rs`). The host's scratch memory in
   the kernel holds one 64 KiB transfer.
-- Do the same for `getenv()`, `setenv()` and `unsetenv()`
-  (`channel_scratch.rs`).
 - Change the tests that expect the separate limits, in `exec_request/tests.rs`,
   `exec_request/resolve/tests.rs` and `spawn.rs`.
 

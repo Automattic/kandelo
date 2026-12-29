@@ -20,7 +20,7 @@ use wasm_posix_shared::kernel_scratch_wire::{
     PRCTL_NAME_BYTES, SOCKADDR_STORAGE_BYTES, SOCKET_OPTION_INPUT_MAX_BYTES, SOCKET_OPTION_MAX_BYTES,
 };
 use wasm_posix_shared::platform_limits::{
-    MAX_REPORTABLE_TRANSFER_BYTES, NAME_MAX_BYTES, NGROUPS_MAX, PROCESS_METADATA_ENTRY_MAX_BYTES,
+    MAX_REPORTABLE_TRANSFER_BYTES, NAME_MAX_BYTES, NGROUPS_MAX,
     XATTR_SIZE_MAX_BYTES,
 };
 use wasm_posix_shared::prctl::{PR_GET_NAME, PR_SET_NAME};
@@ -107,7 +107,6 @@ fn largest_result(nr: u32, index: usize) -> Option<usize> {
 fn largest_use(nr: u32, index: usize) -> Option<usize> {
     match (Syscall::from_u32(nr), nr, index) {
         (Some(Syscall::Readdir), _, 2) => Some(NAME_MAX_BYTES),
-        (Some(Syscall::GetEnv), _, 1) => Some(PROCESS_METADATA_ENTRY_MAX_BYTES),
         // May say less than it could: the program asks again.
         (Some(Syscall::Getdents64), _, 1) => Some(DATA_SIZE),
         (_, ext::SYS_GETXATTR | ext::SYS_LGETXATTR | ext::SYS_FGETXATTR, 2)
@@ -313,11 +312,6 @@ impl GuestRequest {
             }
             request.copies[copied] = Some(Copied { desc: *desc, address: at, offset, size: length });
             copied += 1;
-        }
-        if Syscall::from_u32(nr) == Some(Syscall::SetEnv)
-            && request.copies.iter().flatten().map(|copy| copy.size).sum::<usize>() > PROCESS_METADATA_ENTRY_MAX_BYTES + 1
-        {
-            return Err(Errno::E2BIG);
         }
         // The copies do not move any more.
         let start = request.data.as_ptr() as usize;
@@ -554,9 +548,6 @@ mod tests {
         host.poke(0x2000, b"name\0");
         let pair = read(&mut host, Syscall::Rename, [0x2000, 0x2000, 0, 0, 0, 0]).unwrap();
         assert_eq!((pair.args()[1] - pair.args()[0], pair.region().unwrap().end().unwrap()), (8, pair.args()[0] as usize + 16));
-        // Two strings that are one entry.
-        host.poke(0x2ffb, b"X\0");
-        assert_eq!(read(&mut host, Syscall::SetEnv, [0x2ffb, 0x3000, 1, 0, 0, 0]).unwrap().argument(1).unwrap(), b"\0");
     }
 
     #[test]
