@@ -179,8 +179,8 @@ export async function startComputer<Image extends LaunchedImage>(
     });
   }
   // The page has the bytes of the files that it offers.
-  kernel.setExchangeRangeRequester((source, offset, length) =>
-    post({ type: "exchange_range_request", source, offset, length }));
+  kernel.exchangeSources.requestRange = (source, offset, length) =>
+    post({ type: "exchange_range_request", source, offset, length });
 
   if (savedComputer !== undefined && (image === undefined || platform.disk === undefined)) {
     throw new Error("A saved computer needs an image or its own disk");

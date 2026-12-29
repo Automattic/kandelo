@@ -15,7 +15,7 @@ const EMPTY_PROGRAM = Uint8Array.of(
 export function orderTestProcess(worker: CentralizedKernelWorker, order: Partial<OwnerProgram> = {}): number {
   let pid: number | undefined;
   let refusal: unknown;
-  worker.runProgram("", EMPTY_PROGRAM, encodeOwnerProgram({ argv: ["program"], env: [], ...order }), (made) => { pid = made; })
+  worker.requests.runProgram("", EMPTY_PROGRAM, encodeOwnerProgram({ argv: ["program"], env: [], ...order }), (made) => { pid = made; })
     .catch((error) => { refusal = error; });
   if (pid === undefined) throw new Error("The kernel made no process", { cause: refusal });
   return pid;

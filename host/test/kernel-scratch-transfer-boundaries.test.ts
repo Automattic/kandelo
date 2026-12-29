@@ -327,7 +327,7 @@ describe("kernel scratch transfer capacity regressions", () => {
       harness.worker.testAuthority.configureScratchBoundaryHooksForTest({
       });
 
-      harness.worker.machineRequest(3, new Uint8Array(length).fill(0x31), () => {});
+      harness.worker.requests.pass(3, new Uint8Array(length).fill(0x31), () => {});
 
       expect(take.mock.calls.map((call) => call[1])).toEqual(
         length === CH_TOTAL_SIZE ? [CH_TOTAL_SIZE] : [CH_TOTAL_SIZE, 1],

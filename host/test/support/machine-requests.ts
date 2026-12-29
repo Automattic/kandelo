@@ -34,44 +34,44 @@ export function describeFile(mode: number, size: number): Uint8Array<ArrayBuffer
 }
 
 export async function readMachineFile(worker: CentralizedKernelWorker, path: string) {
-  return readFileAnswer(await worker.askMachine(MACHINE_REQUEST.readFile, path, [0, 1 << 20, 1]));
+  return readFileAnswer(await worker.requests.ask(MACHINE_REQUEST.readFile, path, [0, 1 << 20, 1]));
 }
 
 export async function listMachineDirectory(worker: CentralizedKernelWorker, path: string) {
-  return readListing(await worker.askMachine(MACHINE_REQUEST.listDirectory, path));
+  return readListing(await worker.requests.ask(MACHINE_REQUEST.listDirectory, path));
 }
 
 export async function writeMachineFile(worker: CentralizedKernelWorker, path: string, data: Uint8Array, mode = 0o644) {
-  await worker.askMachine(MACHINE_REQUEST.writeFile, path, [mode, data.byteLength], data);
+  await worker.requests.ask(MACHINE_REQUEST.writeFile, path, [mode, data.byteLength], data);
 }
 
 /** The size of the kernel's own memory in pages of 64 KiB. */
 export async function kernelMemoryPages(worker: CentralizedKernelWorker): Promise<number> {
-  return new AnswerReader(joinPieces(await worker.askMachine(MACHINE_REQUEST.kernelMemory, ""))).number() / 65_536;
+  return new AnswerReader(joinPieces(await worker.requests.ask(MACHINE_REQUEST.kernelMemory, ""))).number() / 65_536;
 }
 
 export async function forkCount(worker: CentralizedKernelWorker, pid: number): Promise<bigint> {
-  return BigInt(new AnswerReader(joinPieces(await worker.askMachine(MACHINE_REQUEST.forkCount, "", [pid]))).number());
+  return BigInt(new AnswerReader(joinPieces(await worker.requests.ask(MACHINE_REQUEST.forkCount, "", [pid]))).number());
 }
 
 /** Give a program standard input, and with `last` its end. Resolves once the
  * program's pipe has taken all of it. */
 export async function giveInput(worker: CentralizedKernelWorker, pid: number, data: Uint8Array, last = false) {
-  await worker.askMachine(MACHINE_REQUEST.giveInput, "", [pid, data.byteLength, last ? 1 : 0], data);
+  await worker.requests.ask(MACHINE_REQUEST.giveInput, "", [pid, data.byteLength, last ? 1 : 0], data);
 }
 
 export async function reportInput(worker: CentralizedKernelWorker, records: Uint8Array) {
-  await worker.askMachine(MACHINE_REQUEST.reportInput, "", [records.byteLength], records);
+  await worker.requests.ask(MACHINE_REQUEST.reportInput, "", [records.byteLength], records);
 }
 
 /** Report the first CRTC's display, in device pixels. */
 export async function reportDisplay(worker: CentralizedKernelWorker, width: number, height: number) {
-  await worker.askMachine(MACHINE_REQUEST.reportDisplay, "", [1, halves(width * 256, height * 256)]);
+  await worker.requests.ask(MACHINE_REQUEST.reportDisplay, "", [1, halves(width * 256, height * 256)]);
 }
 
 /** Resolves false if there is no such process. */
 export function signalProcess(worker: CentralizedKernelWorker, pid: number, signum: number): Promise<boolean> {
-  return worker.askMachine(MACHINE_REQUEST.signal, "", [pid, signum]).then(() => true, (error: unknown) => {
+  return worker.requests.ask(MACHINE_REQUEST.signal, "", [pid, signum]).then(() => true, (error: unknown) => {
     if (isGone(error)) return false;
     throw error;
   });

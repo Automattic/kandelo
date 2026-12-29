@@ -458,7 +458,7 @@ describe("clone and exit entry authority", () => {
         } catch (error) {
           callbackReentryError = error;
         }
-        harness.worker.endMachineRequest(9);
+        harness.worker.requests.end(9);
         expect(later).not.toHaveBeenCalled();
       });
       harness = makeHarness(
