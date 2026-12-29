@@ -3589,8 +3589,9 @@ changed directory stays, and so does one that holds an open or changed file or
 an executed program, that is open itself, or that a program watches. An image
 can therefore hold more files than the budget has room for, and a program like
 `find /` can visit them all. What one session changes must fit, and so must the
-largest directory. Two operations still read every directory at once: exporting
-the filesystem as an image, and adding one image to another.
+largest directory. An export of the filesystem as an image copies what memory
+does not hold from the image the computer started from, one file at a time. Only
+adding one image to another still reads every directory at once.
 
 The metadata of directories read so far, every guest change, and every file the
 guest creates are in the kernel's own memory. Unmodified file content stays in

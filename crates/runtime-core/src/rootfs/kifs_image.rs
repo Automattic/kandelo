@@ -158,7 +158,8 @@ impl ImageTree {
         !self.linked.contains_key(&number)
     }
 
-    fn inode(&mut self, number: u64, unproven_setid: &[u64]) -> Result<Inode, Errno> {
+    /// What reading its directory puts in the arena for inode `number`.
+    pub(super) fn inode(&mut self, number: u64, unproven_setid: &[u64]) -> Result<Inode, Errno> {
         let record = self.namespace.inode(number)?.ok_or(Errno::EIO)?;
         let kind = match record.mode & S_IFMT {
             S_IFDIR if record.size == 0 => InodeKind::Dir(DirectoryEntries::new()),
@@ -198,6 +199,41 @@ impl ImageTree {
             inode.demote_setid_unverified();
         }
         Ok(inode)
+    }
+
+    /// The names in directory `number` in order, each with its inode.
+    pub(super) fn each_name(
+        &mut self,
+        number: u64,
+        visit: impl FnMut(&[u8], u64) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        self.namespace.for_directory(number, None, visit)
+    }
+
+    /// Visit everything below the unread `directory` that is not in the arena.
+    /// A directory comes with its parent, and another file with 0, once for
+    /// each of its names.
+    pub(super) fn each_below(
+        &mut self,
+        directory: u64,
+        mut visit: impl FnMut(u64, u64) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        let (mut unread, mut children) = (IoBuffer::new(), IoBuffer::new());
+        unread.try_push(directory)?;
+        while let Some(directory) = unread.pop() {
+            children.clear();
+            self.each_name(directory, |_, child| children.try_push(child))?;
+            for &child in children.iter().filter(|child| !self.linked.contains_key(child)) {
+                let record = self.namespace.inode(child)?.ok_or(Errno::EIO)?;
+                if record.mode & S_IFMT == S_IFDIR {
+                    unread.try_push(child)?;
+                    visit(child, directory)?;
+                } else {
+                    visit(child, 0)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The names in directory `number`. `new` gets the inodes this puts in the

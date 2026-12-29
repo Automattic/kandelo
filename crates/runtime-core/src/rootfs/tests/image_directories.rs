@@ -191,16 +191,72 @@ fn a_fifo_deep_in_the_image_is_found_by_its_path() {
     assert_eq!(unread(), 2, "/x/other and /w");
 }
 
+fn read_everything() {
+    ROOTFS.with(RootfsState::read_every_directory).unwrap();
+}
+
 #[test]
 fn a_partly_read_tree_is_exported_whole() {
     let _guard = TestGuard::acquire();
     let image = two_directories();
     load(&image);
+    read_everything();
     let whole = exported(image_host(&image));
     load(&image);
-    lstat(b"/b/deep/alias").unwrap();
     assert_eq!(exported(image_host(&image)), whole);
-    assert_eq!(unread(), 0);
+    // `/b/deep` is read, and the other name of the file in it is not.
+    lstat(b"/b/deep/alias").unwrap();
+    let before = (in_memory(), unread());
+    assert_eq!(exported(image_host(&image)), whole);
+    assert_eq!((in_memory(), unread()), before, "an export reads no directory");
+}
+
+#[test]
+fn changes_beside_unread_directories_are_exported() {
+    let _guard = TestGuard::acquire();
+    let mut image = ImageBuilder::new();
+    image.archive(3, 8_000, b"used.zip", &[1; 32], b"");
+    image.archive(4, 8_000, b"unused.zip", &[2; 32], b"");
+    let mut directories = vec![];
+    for name in [b"a", b"b", b"c"] {
+        let directory = image.mkdir(ImageBuilder::ROOT, name, 0o755);
+        let below = image.mkdir(directory, b"below", 0o700);
+        image.file(below, b"file", 0o644, name);
+        image.symlink(below, b"link", b"file");
+        image.deferred(below, b"elsewhere", 0o644, 10, b"tool.wasm", &[2; 32]);
+        image.member(below, b"member", 0o755, 42, 3, b"bin/member", &[3; 32]);
+        directories.push((directory, below));
+    }
+    let gone = image.mkdir(ImageBuilder::ROOT, b"gone", 0o755);
+    image.member(gone, b"last", 0o755, 42, 4, b"bin/last", &[3; 32]);
+    let shared = image.file(directories[0].1, b"shared", 0o644, b"shared");
+    image.link(directories[1].1, b"shared", shared);
+    image.link(directories[2].1, b"shared", shared);
+    let image = image.finish();
+
+    let export = |look: fn()| {
+        load(&image);
+        ROOTFS.with(|state| state.export_timestamp_ms = Some(1_000));
+        look();
+        // `/a/below` goes elsewhere without a look at what is in it.
+        rename(b"/a/below", b"/c/moved").unwrap();
+        unlink(b"/b/below/shared").unwrap();
+        unlink(b"/gone/last").unwrap();
+        rmdir(b"/gone").unwrap();
+        write_file_at(b"/b/below/file", 0, b"changed", 0o644, true, &mut no_bytes()).unwrap();
+        release_handle(open(b"/a/new", O_CREAT | O_WRONLY, 0o600, 0, 0).unwrap());
+        exported(image_host(&image))
+    };
+    let whole = export(read_everything);
+    let partly = export(|| ());
+    assert_eq!(unread(), 2, "/c/moved and /c/below");
+    assert!(partly == whole);
+
+    load(&partly);
+    assert_eq!(lstat(b"/c/moved/shared").unwrap().st_nlink, 2);
+    assert_eq!(lstat(b"/b/below/shared").unwrap_err(), Errno::ENOENT);
+    assert_eq!(lstat(b"/gone").unwrap_err(), Errno::ENOENT);
+    ROOTFS.with(|state| assert!(state.archives.keys().eq([&3])));
 }
 
 #[test]
@@ -244,7 +300,7 @@ fn drop_unchanged() {
 }
 
 #[test]
-fn a_walk_visits_more_files_than_the_budget_has_room_for() {
+fn a_walk_and_an_export_visit_more_files_than_fit() {
     let _guard = TestGuard::acquire();
     let mut image = ImageBuilder::new();
     for directory in 0..64u8 {
@@ -253,7 +309,11 @@ fn a_walk_visits_more_files_than_the_budget_has_room_for() {
             image.file(directory, &[b'f', b'0' + file], 0o644, b"");
         }
     }
-    load(&image.finish());
+    let image = image.finish();
+    load(&image);
+    read_everything();
+    let from_memory = exported(image_host(&image));
+    load(&image);
     let used = metadata_budget_usage().0;
     let (_, limit) = metadata_budget_usage();
     set_metadata_budget_bytes(used + 1024 * 1024).unwrap();
@@ -263,10 +323,12 @@ fn a_walk_visits_more_files_than_the_budget_has_room_for() {
             lstat(&[b'/', b'd', b'0' + directory, b'/', b'f', b'0']).map(|_| ())
         })
     };
+    let whole = exported(image_host(&image));
     let twice = visit(make_room).and_then(|()| visit(make_room));
     let without = visit(|| {});
     set_metadata_budget_bytes(limit).unwrap();
     assert_eq!((twice, without), (Ok(()), Err(Errno::ENOMEM)));
+    assert!(whole == from_memory);
 }
 
 #[test]
