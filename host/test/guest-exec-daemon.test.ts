@@ -4,7 +4,7 @@
  * relays input, signals, terminal sizes and exit statuses to a shim.
  * guest-exec-daemon-shim.test.ts drives the real shim and a real machine.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -72,6 +72,8 @@ class FakeMachine implements GuestExecHost {
   readonly processes = new Map<number, FakeProcess>();
   /** Output written before the process is reported started. */
   earlyOutput: string | undefined;
+  /** The process does not start before this. */
+  starts: Promise<void> | undefined;
 
   constructor(readonly daemon: GuestExecDaemon, readonly programs: Record<string, Program>) {}
 
@@ -82,6 +84,7 @@ class FakeMachine implements GuestExecHost {
     const process = new FakeProcess(this, pid, path, argv, options);
     this.processes.set(pid, process);
     if (this.earlyOutput !== undefined) process.write("stdout", this.earlyOutput);
+    await this.starts;
     await options.onStarted?.(pid);
     setImmediate(() => void program(process));
     return { pid, exit: process.exit };
@@ -308,6 +311,24 @@ describe("guest exec daemon", () => {
     const process = [...machine.processes.values()][0]!;
     expect(await process.exit).toBe(137);
     expect(process.signals).toEqual([9]);
+  });
+
+  it.each(["a signal", "the end of its shim"])("tells a program that starts late of %s", async (what) => {
+    const { socketPath, machine } = await serve({ "/usr/bin/sleep": () => {}, "/usr/bin/true": (p) => p.end(0) });
+    const start = Promise.withResolvers<void>();
+    machine.starts = start.promise;
+    const job = run(socketPath, ["sleep"]);
+    await vi.waitFor(() => expect(machine.processes.size).toBe(1));
+    const process = [...machine.processes.values()][0]!;
+    if (what === "a signal") job.send(FrameKind.SIGNAL, encodeSignal(15));
+    else job.socket.destroy();
+    // The daemon served a shim that came after that.
+    machine.starts = undefined;
+    await run(socketPath, ["true"]).done;
+    expect(process.signals).toEqual([]);
+    start.resolve();
+    await vi.waitFor(() => expect(process.signals).toEqual([what === "a signal" ? 15 : 9]));
+    process.end(0);
   });
 
   it("gives a terminal shim a terminal, its input and its size", async () => {
