@@ -142,12 +142,6 @@ const {
 } = runtime;
 const { reportHostDiagnostic, respond, respondError } = runtime.lifecycle;
 
-// HTTP bridge port (transferred from main thread → service worker comms)
-let bridgePort: MessagePort | null = null;
-let bridgeTargetPort: number | null = null; // The specific HTTP port to route bridge requests to
-let nextBridgeActivityId = 1;
-const activeBridgeRequests = new Set<number>();
-
 function post(msg: KernelToMainMessage, transfer?: Transferable[]) {
   if ((msg.type === "stdout" || msg.type === "stderr") && ownedJobs.output(msg.pid, msg.type, msg.data)) return;
   if (msg.type === "exit") ownedJobs.exited(msg.pid, msg.status);
@@ -248,28 +242,6 @@ function terminatePoisonedKernelWorker(error: Error): void {
       (globalThis as unknown as { close(): void }).close();
     });
   }
-}
-
-function reportBridgePendingRequests(): void {
-  post({ type: "http_bridge_pending", count: activeBridgeRequests.size });
-}
-
-function beginBridgeRequest(): number {
-  const activityId = nextBridgeActivityId++;
-  activeBridgeRequests.add(activityId);
-  reportBridgePendingRequests();
-  return activityId;
-}
-
-function endBridgeRequest(activityId: number): void {
-  if (!activeBridgeRequests.delete(activityId)) return;
-  reportBridgePendingRequests();
-}
-
-function resetBridgePendingRequests(): void {
-  if (activeBridgeRequests.size === 0) return;
-  activeBridgeRequests.clear();
-  reportBridgePendingRequests();
 }
 
 function formatError(err: unknown): string {
@@ -527,10 +499,6 @@ async function handleInit(msg: InitMessage) {
       // CORS proxy in development and in production alike.
       const caCertPem = web.start(kernel.netGatewayModule());
       forwardFramebuffers(kernel);
-      if (platform.bridgePort) {
-        bridgePort = platform.bridgePort;
-        resetBridgePendingRequests();
-      }
       if (savedComputer !== undefined) {
         // The disk has everything now, so the image's owner may remove it.
         opfsImageReader?.close();
@@ -733,69 +701,6 @@ async function handleDestroy(
 
 // ── PTY ──
 
-// ── HTTP request bridge (runs inside kernel worker) ──
-//
-// Two callers:
-//   1. The service-worker MessagePort (bridgePort) — for browser pages whose
-//      fetch events are intercepted by a service worker.
-//   2. The main thread via the `http_request` message — for direct
-//      programmatic access without going through a service worker.
-//
-// Both end up calling kernelWorker.sendHttpRequest() with the same shape.
-
-async function handleHttpRequest(requestId: number, request: any) {
-  if (!kernelWorker.isKernelInitialized() || !bridgePort) return;
-  const portRef = bridgePort;
-  const activityId = beginBridgeRequest();
-  const url = request.url || "?";
-
-  try {
-    // Resolve the port to dispatch to. The SW bridge configures one
-    // bridgeTargetPort per page; if not set, fall back to the first
-    // registered listener (matches earlier behavior).
-    let port = bridgeTargetPort;
-    if (port == null) {
-      port = kernelWorker.firstTcpListenerPort();
-    }
-    if (port == null) {
-      console.warn(`[bridge] no listener target for req#${requestId} ${url}`);
-      portRef.postMessage({
-        type: "http-error",
-        requestId,
-        error: "No listener target available",
-      });
-      return;
-    }
-
-    console.debug(`[bridge] req#${requestId} ${request.method} ${url} -> port=${port}`);
-    const response = await kernelWorker.sendHttpRequest(
-      port,
-      {
-        method: request.method,
-        url,
-        headers: request.headers ?? {},
-        body: request.body ?? null,
-      },
-    );
-    portRef.postMessage({
-      type: "http-response",
-      requestId,
-      status: response.status,
-      headers: response.headers,
-      body: response.body,
-    });
-  } catch (e) {
-    console.warn(`[bridge] req#${requestId} ${url} failed:`, e);
-    portRef.postMessage({
-      type: "http-error",
-      requestId,
-      error: e instanceof Error ? e.message : String(e),
-    });
-  } finally {
-    endBridgeRequest(activityId);
-  }
-}
-
 // ── Message dispatch ──
 
 const sw = globalThis as unknown as {
@@ -860,33 +765,12 @@ sw.onmessage = (e: MessageEvent) => {
     case "fb_release_generation_ack":
       acknowledgeMainFramebufferRelease(msg.requestId);
       break;
-    default: {
+    default:
       if (serve(msg satisfies ServedRequest)) return;
-      // Browser tooling also sends a few messages outside the protocol, such
-      // as the bridge port.
-      const raw = e.data as any;
-      if (raw?.type === "set_bridge_port" && raw.bridgePort) {
-        bridgePort = raw.bridgePort;
-        resetBridgePendingRequests();
-        if (typeof raw.httpPort === "number") {
-          bridgeTargetPort = raw.httpPort;
-        }
-        // Wire up connection pump
-        if (bridgePort) {
-          bridgePort.onmessage = (event: MessageEvent) => {
-            const m = event.data;
-            if (m?.type === "http-request") {
-              handleHttpRequest(m.requestId, m);
-            }
-          };
-        }
-      } else {
-        reportHostDiagnostic({
-          pid: 0,
-          source: "worker protocol",
-          message: `[kernel-worker] unknown main-thread message type: ${String(raw?.type)}`,
-        }, "warn");
-      }
-    }
+      reportHostDiagnostic({
+        pid: 0,
+        source: "worker protocol",
+        message: `[kernel-worker] unknown main-thread message type: ${String((msg as { type?: unknown } | undefined)?.type)}`,
+      }, "warn");
   }
 };

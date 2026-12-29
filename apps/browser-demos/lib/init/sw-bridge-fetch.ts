@@ -5,11 +5,6 @@
  * fires whenever the SW intercepts an in-kernel app fetch. Each such
  * request gets forwarded to `kernel.fetchInKernel(port, ...)` and the
  * resulting response is sent back through the bridge.
- *
- * Replaces the older pattern that transferred the bridge's MessagePort to
- * the kernel worker via `kernel.sendBridgePort`. The new pattern keeps the
- * bridge entirely on the main thread; the kernel worker no longer needs a
- * special direct port.
  */
 import type { BrowserKernel } from "@host/browser-kernel-host";
 import { HttpBridgeHost, type HttpRequest } from "../http-bridge";
