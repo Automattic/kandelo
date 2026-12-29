@@ -1,0 +1,28 @@
+cmd/go: Finish compiles before dependents on Kandelo
+
+cmd/go starts a package's dependents as soon as its export data is
+written, and the rest of that compile then no longer counts toward -p.
+On Kandelo one running compile takes about 1 GB, since the compiler is a
+50 MB Wasm program that each process loads, and it runs long after its
+export data is ready. Overlapping compiles took a cold "go build" of a
+hello world past 3 GB even with -p 1; with -x, which turns this off, it
+stayed near 2 GB.
+
+Wait for each compile, as on Windows and Plan 9, so that -p bounds them.
+
+Drop this patch when a running compile takes much less memory.
+
+diff --git a/src/cmd/go/internal/work/gc.go b/src/cmd/go/internal/work/gc.go
+--- a/src/cmd/go/internal/work/gc.go
++++ b/src/cmd/go/internal/work/gc.go
+@@ -67,7 +67,9 @@
+ 	// TODO(matloob,thepudds): Give a more precise description of exactly what earlyExport controls.
+ 	// TODO(matloob): Support early export on Windows, and likely with -toolexec, -x, and possibly other flags.
+ 	hasObjectAction := slices.ContainsFunc(a.triggers, func(t *Action) bool { return t.Mode == "build" && t.Package == a.Package })
+-	goosSupported := runtime.GOOS != "windows" && runtime.GOOS != "plan9"
++	// Kandelo: a compile that outlives its export data no longer counts toward -p,
++	// and each takes about 1 GB there, so finish one before its dependents start.
++	goosSupported := runtime.GOOS != "windows" && runtime.GOOS != "plan9" && runtime.GOOS != "kandelo"
+ 	earlyExport := export != "" && hasObjectAction && goosSupported && !(cfg.BuildN || cfg.BuildX || len(cfg.BuildToolexec) > 0)
+ 	if export == "" {
+ 		export = objdir + "_go_.x"
