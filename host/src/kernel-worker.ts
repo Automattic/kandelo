@@ -4145,8 +4145,7 @@ export class CentralizedKernelWorker {
       this.#runOrDeferKernelEntry("network session", (entry) => {
         let status = 0;
         if (change !== undefined) {
-          const [name, ...args] = change;
-          status = (entry.instance.exports[name] as (...args: number[]) => number | undefined)(...args) ?? 0;
+          status = this.#changeSessionWithinKernelEntry(change, entry);
           this.#settleWithinKernelEntry(entry);
         }
         const names = (entry.instance.exports.kernel_session_publish_names as () => number)();
@@ -4155,6 +4154,19 @@ export class CentralizedKernelWorker {
         return undefined;
       });
     });
+  }
+
+  #changeSessionWithinKernelEntry(change: SessionChange, entry: KernelWorkerEntryContext): number {
+    const exports = entry.instance.exports;
+    if (change[0] === "host") return (exports.kernel_session_host as () => number)();
+    if (change[0] === "leave") {
+      (exports.kernel_session_leave as () => void)();
+      return 0;
+    }
+    const [what, link, maxPayload, maxTcpData] = change;
+    const connect = (what === "join" ? exports.kernel_session_join : exports.kernel_session_attach) as
+      (link: number, maxPayload: number, maxTcpData: number) => number;
+    return connect(link, maxPayload, maxTcpData);
   }
 
   #sessionSnapshotWithinKernelEntry(entry: KernelWorkerEntryContext): RemoteSessionSnapshot {

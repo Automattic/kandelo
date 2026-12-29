@@ -21,10 +21,10 @@ export interface RemoteSessionSnapshot {
   droppedBroadcasts: number;
 }
 
-/** A `kernel_session_*` export and its arguments. */
+/** What to ask of the kernel's session (`kernel_session_*`). */
 export type SessionChange =
-  | ["kernel_session_host"] | ["kernel_session_leave"]
-  | ["kernel_session_join" | "kernel_session_attach", link: number, maxPayload: number, maxTcpData: number];
+  | ["host"] | ["leave"]
+  | ["join" | "attach", link: number, maxPayload: number, maxTcpData: number];
 
 export interface SessionAnswer {
   /** What the change answered; errors are negative errnos. */
@@ -76,7 +76,7 @@ export class SessionLinks {
 
   /** Start a session with this machine as its host. Resolves with its address. */
   async host(): Promise<string> {
-    const { status, snapshot } = await this.#change(["kernel_session_host"]);
+    const { status, snapshot } = await this.#change(["host"]);
     if (status !== 0) throw new Error(ALREADY);
     return snapshot.address!;
   }
@@ -84,7 +84,7 @@ export class SessionLinks {
   /** Join a session over the link to its host. Resolves with the address. */
   async join(peer: RemoteSegmentPeer): Promise<string> {
     const link = this.#open(peer);
-    const { status } = await this.#change(["kernel_session_join", link, ...this.#limits(peer)]);
+    const { status } = await this.#change(["join", link, ...this.#limits(peer)]);
     if (status !== 0) {
       this.close(link, "the link was not used");
       throw new Error(status === -ERRNO.ENETUNREACH ? "the remote segment hello could not be admitted" : ALREADY);
@@ -99,14 +99,14 @@ export class SessionLinks {
   /** Let the machine at the other end of a link join. Resolves with its number. */
   async attach(peer: RemoteSegmentPeer): Promise<number> {
     const link = this.#open(peer);
-    const { status } = await this.#change(["kernel_session_attach", link, ...this.#limits(peer)]);
+    const { status } = await this.#change(["attach", link, ...this.#limits(peer)]);
     if (status >= 0) return status;
     this.close(link, "the link was not used");
     throw new Error(status === -ERRNO.EOPNOTSUPP
       ? "only a hosting computer can attach remote peers" : "the remote segment is full");
   }
 
-  async leave(): Promise<void> { await this.#change(["kernel_session_leave"]); }
+  async leave(): Promise<void> { await this.#change(["leave"]); }
 
   /** The address of a member that a name or a dotted address stands for. */
   async resolve(hostname: string): Promise<number> {
