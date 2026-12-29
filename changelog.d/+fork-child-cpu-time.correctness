@@ -1,0 +1,1 @@
+**A child no longer starts with CPU time that it has not used.** After `fork`, `getrusage` and the CPU-time clocks counted what Kandelo did to start the child, up to about 100 ms for the first child of a program.

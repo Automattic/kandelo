@@ -183,6 +183,9 @@ fn act(scratch: usize, pid: u32, tid: u32, request: Request, header: &Header) ->
         i64::from_le_bytes(header[at..at + ARG_SIZE].try_into().unwrap())
     });
     let note = || crate::syscall_trace::note(&mut WasmHostIO, pid, tid, nr, raw);
+    if request.flags & REQUEST_FLAG_DEFER_SIGNAL_DELIVERY == 0 {
+        note_program_call(pid, tid);
+    }
     match nr {
         ext::SYS_CLONE => {
             note();
@@ -252,7 +255,7 @@ fn launch(pid: u32, tid: u32, request: Request, nr: u32, raw: &[i64; 6]) -> Resu
 fn serve(scratch: usize, pid: u32, tid: u32, request: Request, nr: u32, header: &Header) -> Result<u32, Errno> {
     let Request { channel, flags, .. } = request;
     let is_record = flags & REQUEST_FLAG_OPAQUE_RECORD != 0;
-    // SAFETY: the host lends the whole channel for this call. `kernel_serve_call`
+    // SAFETY: the host lends the whole channel for this call. `serve_call`
     // has it between the two uses here.
     let room = || unsafe { slice::from_raw_parts_mut(scratch as *mut u8, MIN_CHANNEL_SIZE) };
     room()[..DATA_OFFSET].copy_from_slice(header);
@@ -278,7 +281,7 @@ fn serve(scratch: usize, pid: u32, tid: u32, request: Request, nr: u32, header: 
         | if is_record { serve_call::RECORD } else { 0 }
         | if signals { serve_call::SIGNALS } else { 0 }
         | if flags & CANCEL == CANCEL { serve_call::CANCEL_WAKES } else { 0 };
-    let caught = guest_call::kernel_serve_call(scratch, MIN_CHANNEL_SIZE as u32, pid, tid, options);
+    let caught = guest_call::serve_call(scratch, MIN_CHANNEL_SIZE as u32, pid, tid, options);
     if caught < 0 {
         return Err(Errno::from_u32(caught.unsigned_abs()).unwrap_or(Errno::EIO));
     }
