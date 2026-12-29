@@ -1482,6 +1482,26 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // Tools size worker pools by os.cpus().length. libuv counts processors in
+  // /proc/stat and reads their model from /proc/cpuinfo.
+  it("lists the machine's processors in os.cpus()", async () => {
+    const result = await runNode(
+      [
+        "const os = require('os');",
+        "const cpus = os.cpus();",
+        "console.log(JSON.stringify({ count: cpus.length, parallelism: os.availableParallelism(), last: cpus.at(-1) }));",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    const { count, parallelism, last } = JSON.parse(result.stdout.trim());
+    expect(count).toBeGreaterThan(0);
+    expect(count).toBe(parallelism);
+    expect(last).toMatchObject({ model: "unknown", speed: 0, times: { nice: 0, irq: 0 } });
+    // Node itself has run for a while.
+    expect(last.times.user + last.times.sys + last.times.idle).toBeGreaterThan(0);
+  }, DEFAULT_TEST_TIMEOUT);
+
   // When Node's definer declines, V8 still validates the definition against
   // the descriptor the interceptor reports, so a vm global cannot redefine a
   // non-configurable sandbox property; the expected values come from V8.
