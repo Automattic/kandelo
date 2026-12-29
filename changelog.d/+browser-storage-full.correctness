@@ -1,0 +1,3 @@
+**A full browser storage is reported as "no space left".** When there was no
+room for a file that a program needed from the network, or for an exported
+image, the error could be "invalid argument" or name no reason.

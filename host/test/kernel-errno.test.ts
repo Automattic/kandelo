@@ -13,9 +13,21 @@ describe("negErrno", () => {
     expect(negErrno(new Error(`${name}: backend failure`))).toBe(expected);
   });
 
-  it("preserves numeric backend and Node errno values", () => {
-    expect(negErrno({ code: -28 })).toBe(-28);
-    expect(negErrno({ code: 28 })).toBe(-28);
+  // The number in `code` is 22, 11, 8 and 7: EINVAL, EAGAIN, ENOEXEC and E2BIG.
+  it.each([
+    ["QuotaExceededError", -28],
+    ["InvalidStateError", -5],
+    ["NotFoundError", -2],
+    ["NoModificationAllowedError", -5],
+  ])("does not take the number of a DOMException for an errno: %s", (name, expected) => {
+    expect(negErrno(new DOMException("", name))).toBe(expected);
+  });
+
+  it("knows Firefox's error for a full device", () => {
+    expect(negErrno({ name: "NS_ERROR_FILE_NO_DEVICE_SPACE" })).toBe(-28);
+  });
+
+  it("preserves names and numeric Node errno values", () => {
     expect(negErrno({ code: "ENOSPC" })).toBe(-28);
     expect(negErrno({ errno: -2 })).toBe(-2);
   });
