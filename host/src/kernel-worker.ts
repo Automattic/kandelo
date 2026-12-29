@@ -357,9 +357,8 @@ interface ChannelInfo {
   replacedImageGeneration?: bigint;
 }
 
-/** One PENDING request, as it was captured. */
+/** A request that this host takes part in. */
 interface FrozenChannelRequest {
-  readonly requestFlags: number;
   readonly syscallNr: number;
 }
 
@@ -391,11 +390,6 @@ interface ProcessRegistration {
   borrowedAddressSpace: boolean;
   /** Pointer width: 4 for wasm32, 8 for wasm64. */
   ptrWidth: 4 | 8;
-  /**
-   * True when the host registered a compact/dynamic process layout with an
-   * explicit address-space ceiling. Legacy high-address thread channels lower
-   * max_addr as channels are added; dynamic pthread control slots must not.
-   */
   /**
    * The host is ending this process and woke a thread of it that slept in an
    * in-thread call. The thread makes the call again on its channel, where it
@@ -598,7 +592,6 @@ interface UdpBindingCleanupPlan {
  */
 interface ScratchBoundaryTestHooks {
   readonly guestTidForChannel?: (channel: ChannelInfo) => number;
-  readonly afterProcessMemorySnapshot?: (channel: ChannelInfo) => void;
   readonly isRegisteredChannel?: (channel: ChannelInfo) => boolean;
   readonly relistenChannel?: (channel: ChannelInfo) => void;
   readonly signalSent?: (targetPid: number, signum: number) => void;
@@ -660,18 +653,6 @@ interface KernelWorkerEntryContext {
    * exact channel/generation through a fresh ingress before touching Wasm.
    */
   readonly deferProtocolTransactionStart:
-    (operation: () => undefined) => undefined;
-  /**
-   * Reserve one transaction start that the ingress root appends only after
-   * every nested helper has returned and ordinary detached effects are known.
-   *
-   * WHY: a process-resume helper can run inside another syscall's wake drain,
-   * before that outer syscall registers its own mailbox publication. Keeping
-   * this finalizer lexical to the ingress makes the gate's "transaction start
-   * is final" invariant automatic without lending the callback any Wasm
-   * authority or reordering ordinary effects.
-   */
-  readonly deferFinalProtocolTransactionStart:
     (operation: () => undefined) => undefined;
   /**
    * Schedule an observer-only host effect in exact registration order. An
@@ -928,21 +909,6 @@ export class CentralizedKernelWorker {
   #terminalProcessTeardown = false;
   #pcmWakeObserverGeneration = 0;
   /**
-   * Host-side half of the Rust reservation state machine.
-   *
-   * WHY: kernel imports can reenter JavaScript while an export is running.
-   * Keep the complete begin/copy/commit interval exclusive even after Rust
-   * has parsed the bytes and released its own reservation lock.
-   */
-  /**
-   * Serialize the global Rust transfer reservation across host reentrancy.
-   *
-   * A trapped execute intentionally leaves this set. `handleSyscall` latches
-   * the whole instance fatal and asks the entry layer to terminate its
-   * dedicated Worker; process-local recovery cannot make a global Executing
-   * token safe.
-   */
-  /**
    * A fatal latch is stronger than throwing from one waitAsync continuation.
    *
    * WHY: promise and timer callbacks can turn a thrown exception into only an
@@ -979,22 +945,9 @@ export class CentralizedKernelWorker {
 
   #memoryGroupReplicas = new WeakMap<PreparedGroupReplica, GroupMemoryTransport>();
   #registeredMemoryGroupReplicas = new WeakSet<PreparedGroupReplica>();
-  /**
-   * Maps a pthread syscall mailbox to its kernel/libc thread id.
-   *
-   * Each pthread gets a distinct `channelOffset` range inside the process
-   * WebAssembly.Memory/SharedArrayBuffer. That offset identifies the host-side
-   * transport mailbox; it is enough for the host to find the pending syscall,
-   * but it is not the POSIX thread identity the Rust kernel exposes to musl.
-   * Before entering `kernel_handle_channel`, the host uses this map to bind the
-   * selected mailbox to the current TID so gettid, set_tid_address, per-thread
-   * signal masks, directed signals, and thread cleanup apply to the right
-   * pthread. A live non-leader TID may own exactly one mailbox;
-   * `attachThreadChannel` enforces that one-to-one transport mapping from a
-   * host-side, one-shot proof of the kernel's exact clone result.
-   */
   /** What this host allows a process. */
   processLimits: Readonly<ProcessMemoryLimits>;
+  /** The thread of each channel that is not its process's first, by "pid:address". */
   private channelTids = new Map<string, number>();
   /** Tracks the pid currently being serviced by kernel_handle_channel */
   private currentHandlePid = 0;
@@ -1038,7 +991,6 @@ export class CentralizedKernelWorker {
       `No kernel-validated TID for non-main channel ${channel.channelOffset} of process ${channel.pid}`,
     );
   }
-  /** Virtual-network listener registration key for each shared TCP port. */
   /** UDP virtual-network endpoint bindings: "pid:sockIdx" */
   private udpBindings = new Set<string>();
   /** Separate scratch buffer for TCP data pumping */
@@ -1051,13 +1003,7 @@ export class CentralizedKernelWorker {
   readonly #kgpuHost: KgpuHost | null;
   /** Node.js net module (loaded dynamically for browser compatibility) */
   private netModule: typeof import("net") | null = null;
-  /**
-   * Exact request identity detached before any host-owned park can occur.
-   *
-   * The guest mailbox flag is cleared as it is captured. Keeping the frozen
-   * value here lets unsnapshotted retries retain the first request's identity
-   * without rereading bytes that now belong to host/guest handshaking.
-   */
+  /** The `clone` requests that this host works on. The object is the request's identity. */
   private activeChannelRequests = new Map<
     ChannelInfo,
     FrozenChannelRequest
@@ -1327,9 +1273,6 @@ export class CentralizedKernelWorker {
         this.#scratchBoundaryTestHooks = Object.freeze({
           guestTidForChannel:
             options.guestTidForChannel ?? previous?.guestTidForChannel,
-          afterProcessMemorySnapshot:
-            options.afterProcessMemorySnapshot
-              ?? previous?.afterProcessMemorySnapshot,
           isRegisteredChannel:
             options.isRegisteredChannel ?? previous?.isRegisteredChannel,
           relistenChannel:
@@ -2009,20 +1952,16 @@ export class CentralizedKernelWorker {
    * The next settlement of a deferred `/` resource, or `null` when the kernel
    * has nothing under way. A host-side reader that got `EAGAIN` from an
    * exec-target read awaits this instead of polling a timer. The wait ends by itself: the kernel gives up on a silent
-   * source, and checking runs in bounded steps. `withinMs` ends it earlier,
-   * for a caller that has something else to look after.
+   * source, and checking runs in bounded steps.
    */
-  deferredFetchSettled(withinMs?: number): Promise<void> | null {
+  deferredFetchSettled(): Promise<void> | null {
     if (!this.#deferredPending) return null;
     return new Promise((resolve) => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
       const settle = () => {
         this.#deferredWaiters.delete(settle);
-        this.#cancelRegisteredTimeout(timer);
         resolve();
       };
       this.#deferredWaiters.add(settle);
-      if (withinMs !== undefined) timer = this.#registerTimeout(settle, withinMs);
     });
   }
 
@@ -4599,19 +4538,6 @@ export class CentralizedKernelWorker {
       return;
     }
 
-    // Control arm (a) of the in-thread kernel measurements: spin briefly for
-    // the next request before arming waitAsync, as FlexSC/SQPOLL-style
-    // pollers do. Diagnostic only (KANDELO_CHANNEL_SPIN_NS); off by default.
-    if (CHANNEL_SPIN_NS > 0 && !(channel.source instanceof GroupProcessAddressSpace)) {
-      const deadline = performance.now() + CHANNEL_SPIN_NS / 1e6;
-      while (performance.now() < deadline) {
-        if (this.loadChannelStatus(channel) === CH_PENDING) {
-          this.handleSyscall(channel);
-          return;
-        }
-      }
-    }
-
     // Wait for status to change from its current value.
     // After a syscall completes, the process resets status COMPLETE→IDLE,
     // then on its next syscall sets IDLE→PENDING. We need to handle all
@@ -4790,7 +4716,7 @@ export class CentralizedKernelWorker {
     if ((left & bits.timer) !== 0) this.#armKernelWaitTimer((exports.kernel_wait_next_timeout_ns as () => bigint)());
     if ((left & bits.clone) !== 0) {
       const view = processDataView(channel.source, channel.channelOffset);
-      this.activeChannelRequests.set(channel, { syscallNr: SYS_CLONE, requestFlags: 0 });
+      this.activeChannelRequests.set(channel, { syscallNr: SYS_CLONE });
       channel.handling = true;
       this.handleClone(channel, Array.from({ length: CH_ARGS_COUNT }, (_, index) =>
         Number(BigInt.asIntN(32, view.getBigInt64(CH_ARGS + index * CH_ARG_SIZE, true)))), entry);
@@ -4909,60 +4835,13 @@ export class CentralizedKernelWorker {
     );
   }
 
-  /**
-   * Run one worker ingress and append its nested lifecycle transaction last.
-   *
-   * A single process-group continuation may release more than one stopped
-   * process. Those releases form one detached transaction so no reentrant
-   * listener can observe only a prefix of the completed synchronous ingress.
-   */
+  /** Run one worker ingress. */
   #runKernelEntryOperation(
     scope: KernelVoidIngressScope,
     effects: KernelEntryEffectRegistrar,
     operation: (entry: KernelWorkerEntryContext) => undefined,
   ): undefined {
-    const finalTransactionStarts: Array<() => undefined> = [];
-    let acceptingFinalTransactionStarts = true;
-    const deferFinalProtocolTransactionStart = (
-      transactionStart: () => undefined,
-    ): undefined => {
-      if (!acceptingFinalTransactionStarts) {
-        throw new Error(
-          "final protocol transaction registration is no longer active",
-        );
-      }
-      if (typeof transactionStart !== "function") {
-        throw new Error(
-          "final protocol transaction start must be callable",
-        );
-      }
-      finalTransactionStarts.push(transactionStart);
-      return undefined;
-    };
-    const entry = this.#kernelEntryContext(
-      scope,
-      effects,
-      deferFinalProtocolTransactionStart,
-    );
-    try {
-      operation(entry);
-    } finally {
-      acceptingFinalTransactionStarts = false;
-    }
-    if (finalTransactionStarts.length === 0) return undefined;
-
-    Object.freeze(finalTransactionStarts);
-    effects.deferProtocolTransactionStart(() => {
-      for (let index = 0; index < finalTransactionStarts.length; index++) {
-        const result: unknown = finalTransactionStarts[index]!();
-        if (result !== undefined) {
-          throw new Error(
-            `final protocol transaction start ${index} returned a value`,
-          );
-        }
-      }
-      return undefined;
-    });
+    operation(this.#kernelEntryContext(scope, effects));
     return undefined;
   }
 
@@ -5036,8 +4915,6 @@ export class CentralizedKernelWorker {
   #kernelEntryContext(
     scope: KernelVoidIngressScope,
     effects: KernelEntryEffectRegistrar,
-    deferFinalProtocolTransactionStart:
-      (operation: () => undefined) => undefined,
   ): KernelWorkerEntryContext {
     if (!this.#kernelInstance) {
       throw new Error("Kernel is not initialized for kernel entry");
@@ -5051,7 +4928,6 @@ export class CentralizedKernelWorker {
       deferProtocolEffect: effects.deferProtocolEffect,
       deferProtocolTransactionStart:
         effects.deferProtocolTransactionStart,
-      deferFinalProtocolTransactionStart,
       deferObserverEffect: effects.deferObserverEffect,
     });
   }
@@ -5752,9 +5628,6 @@ export class CentralizedKernelWorker {
       });
     }, delayMs);
   }
-
-  /** `completion` is what the thread of `channel` gets next. Before the kernel
-   * settles anything it exchanges what that process shares with others. */
 
   #drainAndProcessWakeupEventsWithinKernelEntry(
     entry: KernelWorkerEntryContext,
@@ -6524,10 +6397,6 @@ export class CentralizedKernelWorker {
     channelOffset: number,
     entry: KernelWorkerEntryContext,
   ): void {
-    const channel = this.activeChannels.find(
-      (ch) => ch.pid === pid && ch.channelOffset === channelOffset,
-    );
-
     // Remove authoritative ThreadInfo, and let the kernel clear and wake the
     // CLONE_CHILD_CLEARTID word: a joiner is parked in the kernel's futex
     // queue, so only the kernel can wake it.
@@ -6536,10 +6405,6 @@ export class CentralizedKernelWorker {
     // program ended and was reaped. Its channel went the same way, and another
     // may have its place now.
     if (this.#notifyThreadExitWithinKernelEntry(pid, tid, entry, true) === undefined) return;
-    if (channel) {
-      // kernel_thread_exit consumed this TID's exact retry binding before it
-      // removed task authority. Host retirement must not release it twice.
-    }
     try {
       this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
     } finally {
@@ -6717,7 +6582,6 @@ export class CentralizedKernelWorker {
     return port;
   }
 
-  /** Kernel-owned sticky secure-execution state for one exact image. */
   // -------------------------------------------------------------------------
   // In-thread kernel (`direct-entry` kernels, the shipped default).
   //
@@ -7058,9 +6922,6 @@ export class CentralizedKernelWorker {
 
   #armDirectDoorbell(address: number): void {
     if (this.#directDoorbellArmed || address === 0 || this.#kernelMemory === null) return;
-    // Diagnostic only: measure direct syscalls without the doorbell drain.
-    if ((globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
-      ?.KANDELO_DIRECT_NO_DOORBELL === "1") return;
     // The doorbell is a static in low kernel memory, so a view of the current
     // buffer stays valid when the memory grows. The kernel reported its
     // address; a misaligned or out-of-range one is a broken kernel artifact.
@@ -8065,9 +7926,3 @@ export interface DirectKernelAttachment extends DirectKernelPreparation {
   /** The open files there that it can use itself (vfs/host-file-table.ts). */
   hostFiles?: SharedArrayBuffer;
 }
-
-/** Control-arm spin budget before arming waitAsync (0 = off). */
-const CHANNEL_SPIN_NS = Number(
-  (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
-    ?.KANDELO_CHANNEL_SPIN_NS ?? 0,
-);

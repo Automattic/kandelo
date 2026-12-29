@@ -1027,11 +1027,10 @@ in the networking section.
 `fcntl`, OFD locks and `flock` reach the Rust manager directly. A host keeps no
 locks and has no part in them, so every host has the same implementation.
 
-Host advisory-lock marshalling retains an owned 32-byte request snapshot:
-blocking retries must not observe later guest writes or memory growth. Only
-successful `F_GETLK`, `F_GETLK64` and `F_OFD_GETLK` calls copy a result back;
-setters consume input only. Signal termination and caught-signal dequeue
-precede result publication and retry scheduling.
+The kernel reads a lock request from the program once, when it is made, and
+keeps it while the call waits: a later write of the program, or growth of its
+memory, does not change it. Only a successful `F_GETLK`, `F_GETLK64` or
+`F_OFD_GETLK` writes a result back.
 
 One lease-bound scratch view writes the request and reads its result. The
 wrapper checks lease ownership on every access and refreshes its private
