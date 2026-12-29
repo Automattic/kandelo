@@ -5788,3 +5788,10 @@ reason_ptr, reason_len)`, whose reason is text for a person.
 `host_disk_load_image` are gone.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 185
+
+A record of `kernel_rootfs_set_foreign_mount_roots` has four more bytes after
+the handle: 0, or `ST_RDONLY` for a mount that programs cannot change.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

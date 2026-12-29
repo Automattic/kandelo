@@ -2461,12 +2461,13 @@ fn flush_rootfs_file_mappings(fd: i32) -> Result<(), Errno> {
 /// Mount the host's directories, before an image is loaded.
 ///
 /// `roots_ptr..roots_len` is a sequence of self-describing records, each an
-/// 8-byte little-endian `i64` directory handle followed by the mount point, a
-/// canonical absolute path, and a NUL. The kernel walks from these handles one
+/// 8-byte little-endian `i64` directory handle and a 4-byte `u32` that is 0 or
+/// `ST_RDONLY`, followed by the mount point, a canonical absolute path, and a
+/// NUL. The kernel walks from these handles one
 /// component at a time (`hostdir`) and serves nothing at or below the mount
 /// points itself. A host that serves `/` starts without an image. Returns the
-/// number of mounts, or `-EINVAL` for a mount point that is not canonical, is
-/// given twice, or that a scratch mount would hide.
+/// number of mounts, or `-EINVAL` for unknown flags or a mount point that is not
+/// canonical, is given twice, or that a scratch mount would hide.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_set_foreign_mount_roots(
     roots_ptr: *const u8,

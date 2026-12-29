@@ -4015,7 +4015,8 @@ pub mod abi {
     ///     (`KIND_RUN_PROGRAM`), and nine functions that did so are gone.
     /// 184: `kernel_start` opens the disk of a saved computer, too. It returns 1
     ///     then, and `host_disk_done` says how that ended, in words.
-    pub const HOST_ADAPTER_VERSION: u32 = 184;
+    /// 185: a mount can be read-only.
+    pub const HOST_ADAPTER_VERSION: u32 = 185;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

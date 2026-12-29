@@ -136,13 +136,59 @@ fn a_file_opened_for_reading_is_truncated_through_a_second_handle() {
     );
 }
 
+fn mount(mounts: &[(i64, u32, &str)]) {
+    let records: Vec<_> =
+        mounts.iter().map(|&(handle, flags, path)| crate::rootfs::mount_record_bytes(handle, flags, path)).collect();
+    crate::rootfs::set_foreign_mount_roots(&records.concat());
+}
+
+/// The directory is writable for the host itself, so the kernel must refuse.
+#[test]
+fn nothing_changes_a_read_only_mount() {
+    use wasm_posix_shared::statfs_flags::ST_RDONLY;
+    mount(&[(0, 0, "/"), (9, ST_RDONLY, "/fixed"), (10, 0, "/fixed/open")]);
+    // No host call is scripted: the kernel answers.
+    let host = &mut ScriptedHost::new(&[]);
+    let refused = Err(Errno::EROFS);
+    assert_eq!(mkdir(host, b"/fixed/new", 0o755, 0, 0), refused);
+    assert_eq!(rmdir(host, b"/fixed/old"), refused);
+    assert_eq!(unlink(host, b"/fixed/old"), refused);
+    assert_eq!(rename(host, b"/fixed/old", b"/fixed/new"), refused);
+    assert_eq!(link(host, b"/fixed/old", b"/fixed/new"), refused);
+    assert_eq!(symlink(host, b"old", b"/fixed/new"), refused);
+    assert_eq!(chmod(host, b"/fixed/old", 0o600), refused);
+    assert_eq!(chown(host, b"/fixed/old", 1, 1), refused);
+    assert_eq!(lchown(host, b"/fixed", 1, 1), refused);
+    assert_eq!(set_times(host, b"/fixed/old", (1, 0), (1, 0), 0), refused);
+    for (flags, missing) in [
+        (O_WRONLY, false),
+        (O_RDWR, false),
+        (O_RDONLY | O_TRUNC, false),
+        (O_RDWR | O_CREAT, false),
+        (O_RDONLY | O_CREAT, true),
+        (O_WRONLY | EXCLUSIVE, true),
+    ] {
+        assert_eq!(open_or_create(host, b"/fixed/old", flags, 0o644, missing).map(|_| ()), refused, "{flags:#o}");
+    }
+    assert_eq!(open_or_create(host, b"/fixed/old", O_RDONLY | EXCLUSIVE, 0o644, false), Err(Errno::EEXIST));
+
+    // A program may name a file it can create and only read it.
+    let host = &mut ScriptedHost::new(&[Ok(7)]);
+    assert_eq!(open_or_create(host, b"/fixed/old", O_RDONLY | O_CREAT, 0o644, false), Ok((7, false)));
+    assert_eq!(host.calls, [Call::Open(O_RDONLY)]);
+    // And one that has gone meanwhile is not made.
+    let host = &mut ScriptedHost::new(&[Err(Errno::ENOENT)]);
+    assert_eq!(open_or_create(host, b"/fixed/old", O_RDONLY | O_CREAT, 0o644, false), Err(Errno::ENOENT));
+
+    assert_eq!(check_writable(b"/fixed/open/file"), Ok(()));
+    assert_eq!(check_writable(b"/fixed-not"), Ok(()));
+    assert_eq!(check_writable(b"/fixed"), refused);
+    mount(&[(0, 0, "/")]);
+}
+
 #[test]
 fn two_mounts_are_two_file_systems() {
-    let mut roots = 0i64.to_le_bytes().to_vec();
-    roots.extend_from_slice(b"/\0");
-    roots.extend_from_slice(&9i64.to_le_bytes());
-    roots.extend_from_slice(b"/other\0");
-    crate::rootfs::set_foreign_mount_roots(&roots);
+    mount(&[(0, 0, "/"), (9, 0, "/other")]);
     // No host call is scripted: the kernel answers.
     let mut host = ScriptedHost::new(&[]);
     assert_eq!(rename(&mut host, b"/file", b"/other/file"), Err(Errno::EXDEV));
