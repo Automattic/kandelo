@@ -147,7 +147,11 @@ fn main() -> ExitCode {
             | "stamp-abi-contract"
             | "vfs"
             | "vfs-image"
-    ) {
+    )
+        // A `cargo install`ed xtask outlives its checkout: Homebrew builds in
+        // a directory it then deletes. No checkout, no baseline to check.
+        && repo_root().is_dir()
+    {
         if let Err(error) = supported_program_baseline::check(&repo_root()) {
             eprintln!("xtask: {error}");
             return ExitCode::from(1);
