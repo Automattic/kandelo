@@ -1,0 +1,1 @@
+**A crash in one program no longer ends the whole computer under Wasmtime.** When a program divides by zero or uses memory it does not have, the Wasmtime runner now ends that program by its signal, as the browser and Node.js do. Its parent hears of it from `wait`, and the others go on.

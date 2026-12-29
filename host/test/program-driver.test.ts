@@ -113,7 +113,6 @@ describe("exec", () => {
     const old = f.run(PID);
     const stopped = f.driver.replaced(PID, old, true);
     old.workerQuiescence!.settle();
-    old.execRetirement!.settle();
     await stopped;
     expect(f.log).toEqual([`end ${PID}`, `gone ${PID}`]);
     expect(f.driver.endingCount).toBe(0);
@@ -125,11 +124,10 @@ describe("exec", () => {
     expect(f.log.some((line) => /^(exit|detached)/.test(line))).toBe(false);
   });
 
-  it("does not take a Worker that only finished for one that left because of the exec", async () => {
+  it("waits for a Worker that has not said that it left, but not for ever", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const f = await programDriverFixture();
     const old = f.run(PID);
-    old.workerQuiescence!.settle();
     let stopped = false;
     void f.driver.replaced(PID, old, true).then(() => { stopped = true; });
     await vi.advanceTimersByTimeAsync(4900);
@@ -140,12 +138,12 @@ describe("exec", () => {
     expect(await f.driver.succeeded(PID, old)).toMatchObject({ exact: false });
   });
 
-  it("accepts a thread's own exit in place of the exec's", async () => {
+  it("counts a thread that had left before", async () => {
     const f = await programDriverFixture();
     const old = f.run(PID);
     const thread = testThread(101);
     f.threads.set(PID, [thread]);
-    for (const fence of [old.workerQuiescence!, old.execRetirement!, thread.workerQuiescence, thread.threadExit!]) fence.settle();
+    for (const fence of [old.workerQuiescence!, thread.workerQuiescence]) fence.settle();
     await f.driver.replaced(PID, old, true);
     f.run(PID);
     expect(await f.driver.succeeded(PID, old)).toMatchObject({ exact: true });
@@ -155,7 +153,6 @@ describe("exec", () => {
     const f = await programDriverFixture();
     const old = f.run(PID);
     old.workerQuiescence!.settle();
-    old.execRetirement!.settle();
     await f.driver.replaced(PID, old, true);
     await f.driver.exited(PID, 137, "signal", old);
     expect(f.log).toEqual([

@@ -62,7 +62,7 @@ test("base shell lazily fetches one SDK, compiles C/C++, and reports engine limi
         if (browserName === "webkit" && sample.name === "cpp-entropy" &&
             error instanceof Error && error.message.startsWith("terminal command exited with status 1:") &&
             diagnostics.some(line =>
-              line.includes("[process-worker] Kernel worker failed: Maximum call stack size exceeded") &&
+              /\[process-worker\] Process \d+ failed: Maximum call stack size exceeded/.test(line) &&
               line.includes('argv=["/usr/lib/llvm/bin/clang","-cc1"') &&
               line.includes('"/tmp/cpp-entropy.cpp"')) &&
             (await terminalText(page)).includes("clang++: error: unable to execute command: Segmentation fault")) {

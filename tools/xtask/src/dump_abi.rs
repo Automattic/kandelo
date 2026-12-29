@@ -3594,6 +3594,13 @@ pub(crate) fn render_ts_module() -> String {
     out.push_str("export const WASM_INDIRECT_CALL_TRAPS = ");
     out.push_str(&wasm_indirect_call_traps().to_string());
     out.push_str(" as const;\n");
+    out.push_str(&format!(
+        "/** What `kernel_worker_left` answers (abi::worker_left). */\n\
+         export const WORKER_LEFT = {{ expected: {}, didNotStart: {}, failed: {} }} as const;\n",
+        shared::abi::worker_left::EXPECTED,
+        shared::abi::worker_left::DID_NOT_START,
+        shared::abi::worker_left::FAILED,
+    ));
     out.push_str(
         "/** Host-observed process failures: the cause the host reports to\n \
          * kernel_mark_process_failed, and the signal the kernel decides it\n \
@@ -3786,10 +3793,7 @@ pub(crate) fn render_ts_module() -> String {
         out.push_str("/** The retirement word and its rewriter (wasm_posix_shared::retirement). */\n");
         for (name, value) in [
             ("RETIREMENT_WORD_OFFSET", r::WORD_OFFSET as i64),
-            ("RETIREMENT_REASON_OFFSET", r::REASON_OFFSET as i64),
             ("CH_REGION_SIZE", r::CHANNEL_REGION_SIZE as i64),
-            ("RETIREMENT_PROCESS_ENDED", r::PROCESS_ENDED.into()),
-            ("RETIREMENT_IMAGE_REPLACED", r::IMAGE_REPLACED.into()),
             ("RETIREMENT_CHECKS_VERSION", m::VERSION.into()),
             ("RETIREMENT_CHECKS_INITIAL_PAGES", m::INITIAL_PAGES as i64),
             ("RETIREMENT_CHECKS_MAX_PAGES", m::MAX_PAGES as i64),
@@ -8505,9 +8509,6 @@ fn host_adapter() -> Value {
         "retirement_word".into(),
         json!({
             "offset": shared::retirement::WORD_OFFSET,
-            "reason_offset": shared::retirement::REASON_OFFSET,
-            "process_ended": shared::retirement::PROCESS_ENDED,
-            "image_replaced": shared::retirement::IMAGE_REPLACED,
             "rewriter_version": shared::retirement::module::VERSION,
         }),
     );

@@ -38,9 +38,9 @@ describe.skipIf(!hasPthreadTrapBinaries)("pthread trap POSIX semantics", () => {
     });
 
     expect(stderr).toContain("pthread-trap-child: before trap");
-    expect(stderr).not.toContain("Thread worker failed");
+    expect(stderr).not.toMatch(/Thread \d+ of process/);
     expect(hostDiagnostics.map((entry) => entry.message).join("\n"))
-      .toContain("Thread worker failed");
+      .toMatch(/Thread \d+ of process \d+ failed/);
     expect(stderr).not.toContain("FAIL pthread_join returned");
     expect(exitCode).toBe(signalExitStatus(SIGILL));
   }, 15_000);

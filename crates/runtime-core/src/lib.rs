@@ -164,6 +164,7 @@ pub mod sleepq;
 #[cfg(feature = "direct-entry")]
 pub mod direct_sleep;
 pub mod xattr;
+pub mod worker_left;
 pub mod writeback_loss;
 pub mod zip;
 mod zip_stream;

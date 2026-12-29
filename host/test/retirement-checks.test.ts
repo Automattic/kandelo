@@ -12,7 +12,6 @@ import {
   CH_TOTAL_SIZE,
   RETIREMENT_IMPORT_CHANNEL,
   RETIREMENT_IMPORT_MODULE,
-  RETIREMENT_REASON_OFFSET,
   RETIREMENT_WORD_OFFSET,
 } from "../src/generated/abi";
 import {
@@ -81,13 +80,12 @@ function spinRetired(module: WebAssembly.Module): void {
 describe("retirement checks", () => {
   it("prepares a channel with its address after it", () => {
     expect(RETIREMENT_WORD_OFFSET).toBe(CH_TOTAL_SIZE);
-    expect(CH_REGION_SIZE).toBe(CH_TOTAL_SIZE + 12);
+    expect(CH_REGION_SIZE).toBe(CH_TOTAL_SIZE + 8);
     const memory = new WebAssembly.Memory({ initial: 4, maximum: 16, shared: true });
     new Uint8Array(memory.buffer).fill(0xff);
     prepareChannel(memory, CHANNEL);
     const view = new DataView(memory.buffer, CHANNEL);
     expect(view.getBigUint64(RETIREMENT_WORD_OFFSET, true)).toBe(BigInt(CHANNEL));
-    expect(view.getUint32(RETIREMENT_REASON_OFFSET, true)).toBe(0);
     expect(view.getUint32(0, true)).toBe(0);
     expect(view.getUint8(CH_REGION_SIZE)).toBe(0xff);
   });

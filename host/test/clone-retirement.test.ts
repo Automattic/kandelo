@@ -20,6 +20,7 @@ import type {
 import { MockWorkerAdapter } from "../src/worker-adapter";
 import {
   ABI_VERSION,
+  WORKER_LEFT,
 } from "../src/generated/abi";
 import { decidingKernel } from "./support/program-driver-fixture";
 import { kernelSyscallSubmitModules } from "./support/syscall-submit-module";
@@ -70,6 +71,8 @@ async function actualCloneRetirementControl(
     admitted = thread as ThreadWorker; originalAdmission(generation, thread);
   };
   const attachThreadChannel = vi.fn(), finalizeThreadExit = vi.fn();
+  // The rule is the kernel's (runtime_core::worker_left).
+  const workerLeft = vi.fn<CentralizedKernelWorker["workerLeft"]>(() => WORKER_LEFT.expected);
   const kernelWorker = Object.assign(await decidingKernel(), {
     wasmModules: new WasmModuleCache(),
     // No program in the fixture loads a library.
@@ -101,11 +104,12 @@ async function actualCloneRetirementControl(
     },
     retireThreadChannel,
     finalizeThreadExit,
+    workerLeft,
   } satisfies Pick<CentralizedKernelWorker,
     "wasmModules" | "sharedLibraries" | "isExecHandoffActive" | "isProcessExecutionActive" | "attachThreadChannel" | "giveBackThreadSlot" |
     "getWorkerRealtimeClock" | "syscallSubmitModules" | "forkResumeStatus" | "retirementChecksModule" |
     "directAttachment" | "failIfDirectWorkerHeldLock" | "releaseDirectThread" |
-    "workerMayStart" | "retireThreadChannel" | "finalizeThreadExit"
+    "workerMayStart" | "retireThreadChannel" | "finalizeThreadExit" | "workerLeft"
   >);
   const intentionallyTerminated = new WeakSet<object>();
   const diagnostics: HostDiagnostic[] = [];
@@ -150,7 +154,7 @@ async function actualCloneRetirementControl(
     },
   } as ThreadChannelAttachment);
   return { pending, launched, info, programModule, programBytes, slots, threads, observations, events, createWorker, retireThreadChannel,
-    attachThreadChannel, finalizeThreadExit, diagnostics, failed,
+    attachThreadChannel, finalizeThreadExit, workerLeft, diagnostics, failed,
     get admitted() { return admitted; },
     /** End the process. It has no main Worker here; only its thread counts. */
     async retire(exec = false): Promise<boolean> {
@@ -178,7 +182,6 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     expect(r.slots.size).toBe(0);
     expect(r.admitted.workerAbsence?.proven).toBe(true);
     expect(r.admitted.workerQuiescence.settled).toBe(false);
-    expect(r.admitted.execRetirement.settled).toBe(false);
     expect(r.threads.all()).toEqual([]);
     expect(r.retireThreadChannel).toHaveBeenCalledExactlyOnceWith(41, r.info.memory, CHANNEL);
     expect(r.admitted.worker.start()).toBe(false);
@@ -194,7 +197,6 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     expect(r.slots.size).toBe(0);
     expect(r.admitted.workerAbsence?.proven).toBe(true);
     expect(r.admitted.workerQuiescence.settled).toBe(false);
-    expect(r.admitted.execRetirement.settled).toBe(false);
     expect(r.admitted.worker.start()).toBe(false);
     expect(await r.retire(exec)).toBe(true);
     expect(r.events.at(-1)).toMatchObject({ threads: 1, acknowledgedThreads: 0, absentThreads: 1,
@@ -260,7 +262,6 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     r.createWorker.mock.results[0].value.simulateMessage({ type: "memory_quiescent", pid: 41, tid: 73 });
     expect(await retirement).toBe(true);
     await r.pending;
-    expect(r.admitted.execRetirement.settled).toBe(false);
     expect(r.events.at(-1)).toMatchObject({ acknowledgedThreads: 1, absentThreads: 0,
       threadFences: "acknowledged", leaseDisposition: "quiescent" });
   });
@@ -281,7 +282,6 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     } finally { vi.useRealTimers(); }
     expect(r.admitted.workerAbsence.proven).toBe(false);
     expect(r.admitted.workerQuiescence.settled).toBe(false);
-    expect(r.admitted.execRetirement.settled).toBe(false);
     expect(r.events.at(-1)).toMatchObject({ threads: 1, acknowledgedThreads: 0, absentThreads: 0,
       threadFences: "missing", leaseDisposition: host === "node" ? "quiescent" : "forced" });
   });
@@ -322,8 +322,10 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     const backing = r.createWorker.mock.results[0].value;
     backing.simulateMessage({ type: "thread_ready", pid: 41, tid: 73 });
     await r.pending;
+    r.workerLeft.mockReturnValue(WORKER_LEFT.failed);
     // Its Worker leaves without the message that proves it stopped.
     backing.simulateError(Error("the engine lost it"));
+    await vi.waitFor(() => expect(r.admitted.termination).toBeDefined());
     await r.admitted.termination;
     const lost = [41, r.info, "workerLost", 139, undefined, "signal"];
     // Node knows that the thread has ended. A browser does not, so there the
@@ -336,20 +338,20 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     // No engine words a crash like this. The program must end all the same.
     ["the host broke", "workerLost", 139, "Kandelo does not know this failure"],
     ["RuntimeError: divide by zero", "arithmeticTrap", 136, "divide by zero"],
-  ])(`${host} actual clone ends a program whose thread fails (${ptrWidth}): %s`, async (text, cause, status, note) => {
+  ] as const)(`${host} actual clone ends a program whose thread fails (${ptrWidth}): %s`, async (text, cause, status, note) => {
     const r = await actualCloneRetirementControl(host, ptrWidth, "started");
     await r.launched;
     const backing = r.createWorker.mock.results[0].value;
     backing.simulateMessage({ type: "thread_ready", pid: 41, tid: 73 });
     await r.pending;
-    backing.simulateMessage({ type: "error", pid: 41, tid: 73, message: text });
+    r.workerLeft.mockReturnValue(WORKER_LEFT.failed);
+    backing.simulateMessage({ type: "memory_quiescent", pid: 41, tid: 73, failure: { message: text, cause } });
+    await vi.waitFor(() => expect(r.failed).toHaveBeenCalled());
+    expect(r.workerLeft).toHaveBeenCalledExactlyOnceWith(41, r.info.memory, 73, cause, false);
     expect(r.diagnostics).toEqual([expect.objectContaining({
       pid: 41, status, source: "thread worker failure", message: expect.stringContaining(note),
     })]);
-    expect(r.finalizeThreadExit).toHaveBeenCalledExactlyOnceWith(41, 73, CHANNEL);
     expect(r.failed).toHaveBeenCalledExactlyOnceWith(41, r.info, cause, status, undefined, "signal");
-    // Its Worker may still prove that it stopped.
-    backing.simulateMessage({ type: "memory_quiescent", pid: 41, tid: 73 });
     await r.admitted.termination;
     expect(r.slots.size).toBe(0);
     await r.retire();
@@ -359,12 +361,15 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     const r = await actualCloneRetirementControl(host, ptrWidth, "started");
     await r.launched;
     const backing = r.createWorker.mock.results[0].value;
-    backing.simulateMessage({ type: "error", pid: 41, tid: 73, message: "no table export\n    at worker" });
+    r.workerLeft.mockReturnValue(WORKER_LEFT.didNotStart);
+    backing.simulateMessage({ type: "memory_quiescent", pid: 41, tid: 73,
+      failure: { message: "no table export\n    at worker", cause: "workerLost" } });
     await expect(r.pending).rejects.toThrow(/^no table export$/);
+    expect(r.workerLeft).toHaveBeenCalledExactlyOnceWith(41, r.info.memory, 73, "workerLost", true);
+    expect(r.finalizeThreadExit).toHaveBeenCalledExactlyOnceWith(41, 73, CHANNEL);
     // The program goes on without the thread it did not get.
     expect(r.failed).not.toHaveBeenCalled();
     expect(r.diagnostics).toEqual([expect.objectContaining({ pid: 41, status: undefined })]);
-    backing.simulateMessage({ type: "memory_quiescent", pid: 41, tid: 73 });
     await r.admitted.termination;
     expect(r.slots.size).toBe(0);
     await r.retire();

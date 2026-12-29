@@ -4734,16 +4734,16 @@ Process exit executes `unreachable` inside a disposable Wasm helper. A
 catchable host exception. Exec retirement pairs the Wasm trap with an exact
 private channel marker. A JS exception can enter libc++'s `noexcept`
 handler, which writes to the already-retired syscall channel and permanently
-parks the discarded Worker. Import adapters can replace a trap's JavaScript
-identity, so the Worker boundary recognizes the marker, skips guest cleanup
-that could issue more syscalls, and publishes `exec_retired` before its terminal
-`memory_quiescent` message. Committed normal exit also bypasses guest cleanup:
+parks the discarded Worker. A Worker whose thread trapped skips guest cleanup
+that could issue more syscalls, whatever the reason, and says in its terminal
+`memory_quiescent` message how the thread left. The kernel knows whether the
+thread had been told to leave (`runtime_core::worker_left`). Committed normal exit also bypasses guest cleanup:
 its deallocators cannot use a channel after Rust has recorded exit. The
 disposable realm releases the remaining state; pthread exit still releases host-side replication locks for
 the surviving process. These terminal paths are shared by Node/Bun and browser
 workers.
 Workers parked after Rust has recorded exit are woken too. A private exit
-retirement marker unwinds them without a second exit syscall or exit message,
+retirement marker unwinds them without a second exit syscall,
 preserving the recorded status and parent notification. This covers signal
 exits and blocked siblings after `exit_group`, which forced termination cannot
 reclaim on WebKit.

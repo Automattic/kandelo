@@ -14,7 +14,7 @@ if [ "$#" -ne 1 ]; then
 fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/kandelo-wasmtime-smoke.XXXXXX")"
-trap 'rm -rf -- "$work/compiled" "$work/shared" "$work/saved" "$work/older"; rm -- "$work/server-output" "$work/session" "$work/probe-outside" "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/blocked.wasm" "$work/spawn.wasm" "$work/fork.wasm" "$work/shared-files.wasm" "$work/wasi-calls.wasm" "$work/wasi-parent.wasm" "$work/rootfs.kandelo-disk" "$work/spawn.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
+trap 'rm -rf -- "$work/compiled" "$work/shared" "$work/saved" "$work/older"; rm -- "$work/server-output" "$work/session" "$work/probe-outside" "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/blocked.wasm" "$work/spawn.wasm" "$work/fork.wasm" "$work/shared-files.wasm" "$work/wasi-calls.wasm" "$work/wasi-parent.wasm" "$work/crash.wasm" "$work/rootfs.kandelo-disk" "$work/spawn.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
 kernel="$1"
 host_target="$(rustc -vV | sed -n 's/^host: //p')"
 # Puts the DRM headers in the sysroot, which a rebuilt libc does not have.
@@ -29,6 +29,8 @@ wasm32posix-cc -O2 crates/host-native/fork.c -o "$work/fork.wasm"
 scripts/run-wasm-fork-instrument.sh "$work/fork.wasm" -o "$work/fork.wasm"
 wasm32posix-cc -O2 host/test/fixtures/shared-files.c -o "$work/shared-files.wasm"
 scripts/run-wasm-fork-instrument.sh "$work/shared-files.wasm" -o "$work/shared-files.wasm"
+wasm32posix-cc -O2 host/test/fixtures/crash-each-way.c -o "$work/crash.wasm"
+scripts/run-wasm-fork-instrument.sh "$work/crash.wasm" -o "$work/crash.wasm"
 host/test/support/compile-wasi-fixture.sh host/test/fixtures/wasi-calls.c "$work/wasi-calls.wasm"
 wasm32posix-cc -O2 host/test/fixtures/wasi-parent.c -o "$work/wasi-parent.wasm"
 # The runner compiles the kernel for the first program below and keeps the
@@ -130,6 +132,16 @@ if [ "$(cat "$work/stdout")" != FORK_PASS ]; then
     exit 1
 fi
 echo "Wasmtime guest forked, vforked, and stopped a child and let it go on"
+"$runner" exec "$1" "$work/spawn.kandelo-disk" "$work/crash.wasm" -- crash > "$work/stdout" 2> "$work/stderr" || true
+for where in main thread; do
+    printf "$where, %s: signal %s\n" 'bad pointer' 11 'unaligned atomic' 11 'stack overflow' 11 'divide by zero' 8 \
+        'smallest integer / -1' 8 'NaN to integer' 8 trap 4
+done | if ! diff - "$work/stdout"; then
+    echo "Wasmtime did not end crashed guests by their signals" >&2
+    cat "$work/stderr" >&2
+    exit 1
+fi
+echo "Wasmtime guest crashed in every way, and only the program that did ended"
 "$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" --paste 'pasted text' -- clipboard-guest > "$work/stdout"
 if [ "$(cat "$work/stdout")" != 'pasted text' ]; then
     echo "Wasmtime guest did not receive the pasted text" >&2

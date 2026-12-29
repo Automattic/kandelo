@@ -161,7 +161,7 @@ describe("production vfork lifecycle", () => {
       expect(result.hostDiagnostics).toHaveLength(1);
       expect(result.hostDiagnostics[0]).toMatchObject({
         status: 132,
-        source: "worker-main error message",
+        source: "process worker failure",
       });
       expect(result.hostDiagnostics[0].message).toMatch(/unreachable/i);
     },

@@ -141,20 +141,20 @@ describe("fork replay Worker lifecycle observer", () => {
 
   it.each([
     {
-      label: "worker-main error message",
+      label: "worker-main failure",
       fire: (worker: ReturnType<typeof observed>["worker"]) =>
         worker.simulateMessage({
-          type: "error",
+          type: "memory_quiescent",
           pid: 41,
-          message: "instantiation failed",
+          failure: { message: "instantiation failed", cause: "workerLost" },
         }),
       diagnostic: /instantiation failed/,
     },
     {
-      label: "worker-main exit message",
+      label: "worker-main end",
       fire: (worker: ReturnType<typeof observed>["worker"]) =>
-        worker.simulateMessage({ type: "exit", pid: 41, status: 7 }),
-      diagnostic: /status=7/,
+        worker.simulateMessage({ type: "memory_quiescent", pid: 41 }),
+      diagnostic: /ended before replay readiness/,
     },
     {
       label: "Worker error event",
@@ -187,7 +187,7 @@ describe("fork replay Worker lifecycle observer", () => {
     await coordinator.waitUntilReady();
     coordinator.commit();
 
-    worker.simulateMessage({ type: "exit", pid: 41, status: 0 });
+    worker.simulateMessage({ type: "memory_quiescent", pid: 41 });
     worker.simulateExit(0);
 
     expect(coordinator.currentPhase).toBe("committed");

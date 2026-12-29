@@ -6,7 +6,6 @@ import {
   createWorkerQuiescence,
   isProcessWorkerStartupCanceled,
   createThreadWorkerReadiness,
-  eitherWorkerQuiescence,
   runWithProcessWorkerQuiescence,
 } from "../src/worker-quiescence";
 
@@ -70,7 +69,7 @@ describe("exact process Worker quiescence fences", () => {
 
     expect(events).toEqual([
       failure,
-      { type: "memory_quiescent", pid: 41 },
+      { type: "memory_quiescent", pid: 41, failure: { message: "Error: trap", cause: "workerLost" } },
       "close",
     ]);
   });
@@ -84,13 +83,6 @@ describe("exact process Worker quiescence fences", () => {
 
     await quiescence.promise;
     expect(quiescence.settled).toBe(true);
-  });
-
-  it("settles an either fence at once when one side already has", () => {
-    const settled = createWorkerQuiescence();
-    settled.settle();
-    expect(eitherWorkerQuiescence(createWorkerQuiescence(), settled).settled).toBe(true);
-    expect(eitherWorkerQuiescence(createWorkerQuiescence(), createWorkerQuiescence()).settled).toBe(false);
   });
 });
 

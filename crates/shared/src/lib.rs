@@ -2400,14 +2400,8 @@ pub mod retirement {
     /// Offset of the word from the channel's start. It is a 64-bit integer;
     /// a memory32 program reads its low half.
     pub const WORD_OFFSET: usize = MIN_CHANNEL_SIZE;
-    /// Offset of the reason (i32), 0 until the thread is retired.
-    pub const REASON_OFFSET: usize = WORD_OFFSET + 8;
     /// Bytes of a channel's region the host clears before a thread uses it.
-    pub const CHANNEL_REGION_SIZE: usize = REASON_OFFSET + 4;
-    /// The thread's process ended.
-    pub const PROCESS_ENDED: u32 = 1;
-    /// Exec replaced the image the thread runs.
-    pub const IMAGE_REPLACED: u32 = 2;
+    pub const CHANNEL_REGION_SIZE: usize = WORD_OFFSET + 8;
     /// How long a program's own `memory.atomic.wait` sleeps before it looks
     /// at the word again. It matches the bound on waits for system calls on
     /// JavaScriptCore, and only delays retirement, never decides it.
@@ -3269,6 +3263,17 @@ pub mod abi {
         NullOrSignatureMismatch = 2,
     }
 
+    /// What it means that a thread has left its program
+    /// (`kernel_worker_left`, `runtime_core::worker_left`).
+    pub mod worker_left {
+        /// Nothing: the thread or its process had ended before.
+        pub const EXPECTED: i32 = 0;
+        /// The thread never ran. The `clone` that made it fails.
+        pub const DID_NOT_START: i32 = 1;
+        /// The program failed, and its process ends.
+        pub const FAILED: i32 = 2;
+    }
+
     /// What the host observed when a process ended without the kernel seeing
     /// it exit: its Worker could not start, its engine trapped, or the host
     /// itself had to end it. The host reports the observation to
@@ -3767,7 +3772,9 @@ pub mod abi {
     /// 173: the kernel writes `klogctl()`'s buffer itself.
     /// 174: the kernel serves `pthread_cancel` (`serve_call::CANCEL_WAKES`).
     ///     `kernel_direct_cancel_task` is gone.
-    pub const HOST_ADAPTER_VERSION: u32 = 174;
+    /// 175: the kernel says what the end of a thread's Worker means
+    ///     (`kernel_worker_left`).
+    pub const HOST_ADAPTER_VERSION: u32 = 175;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -4064,6 +4071,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_wasi_module32_ptr"),
         HostAdapterKernelExport::required("kernel_wasm_reader_module32_len"),
         HostAdapterKernelExport::required("kernel_wasm_reader_module32_ptr"),
+        HostAdapterKernelExport::required("kernel_worker_left"),
     ];
 
     const fn host_adapter_export_count(

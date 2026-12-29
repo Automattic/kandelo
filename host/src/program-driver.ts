@@ -26,7 +26,6 @@ import {
 } from "./trap-signals";
 import {
   cancelProcessWorkerStartup,
-  eitherWorkerQuiescence,
   sealProcessWorkerAbsence,
   type ProcessWorkerRetirement,
 } from "./worker-quiescence";
@@ -286,7 +285,7 @@ export class ProgramDriver<Info extends ProgramImage> {
     if (image.space) {
       // Those of the threads keep pages in use as well.
       await this.#host.kernel().settleRetiredChannelListeners(pid, image.space);
-    } else if (image.workerAbsence?.proven || (image.workerQuiescence?.settled && image.execRetirement?.settled)) {
+    } else if (image.workerAbsence?.proven || image.workerQuiescence?.settled) {
       await this.#host.kernel().settleRetiredChannelListeners(pid, image.memory, image.channelOffset);
     }
   }
@@ -384,11 +383,10 @@ export class ProgramDriver<Info extends ProgramImage> {
     this.#endings.set(id, ending);
     this.#byImage.set(image, ending);
     this.#host.onEnding(pid, image, ending.done.then(() => {}));
-    const replaced = fact.a === REASON.replaced && fact.kind === FACT.ended;
     const workers: Partial<ProgramRecord>[] = [];
     const add = (task: number, worker: ProgramWorker, leaves: boolean): void => {
       workers.push({
-        kind: FACT.worker, program: id, task, a: this.#watchFence(id, task, worker, replaced, leaves),
+        kind: FACT.worker, program: id, task, a: this.#watchFence(id, task, worker, leaves),
       });
     };
     if (image.worker !== undefined) add(pid, image as Info & ProgramWorker, mainLeaves);
@@ -398,30 +396,15 @@ export class ProgramDriver<Info extends ProgramImage> {
   }
 
   /** What is known of the Worker's fence. Reports it when it comes later. */
-  #watchFence(
-    program: number,
-    task: number,
-    worker: ProgramWorker,
-    replaced: boolean,
-    leaves: boolean,
-  ): number {
+  #watchFence(program: number, task: number, worker: ProgramWorker, leaves: boolean): number {
     // From here on no Worker of the image may start any more. One that was
     // never constructed, or that the engine refused, cannot reach the memory
     // either.
     if (sealProcessWorkerAbsence(worker)) return FENCE.proven;
     if (!leaves) return FENCE.never;
-    let left = [worker.workerQuiescence];
-    // The Workers of a memory group's program leave when their group says so,
-    // and nothing else makes them.
-    if (replaced && !this.#endings.get(program)!.image.space) {
-      // It must also say that it left because of the exec, or because its
-      // thread had just exited: a Worker that crashed proves neither.
-      left = [worker.workerQuiescence, worker.threadExit === undefined
-        ? worker.execRetirement
-        : eitherWorkerQuiescence(worker.execRetirement, worker.threadExit)];
-    }
-    if (left.every(({ settled }) => settled)) return FENCE.proven;
-    void Promise.all(left.map(({ promise }) => promise)).then(() => {
+    const { settled, promise } = worker.workerQuiescence;
+    if (settled) return FENCE.proven;
+    void promise.then(() => {
       if (this.#endings.has(program)) {
         this.#report([{ kind: FACT.fence, program, task, a: FENCE.proven }]);
       }

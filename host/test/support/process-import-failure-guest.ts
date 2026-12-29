@@ -9,6 +9,7 @@ import { routeImportObject } from "../../src/process-imports";
 import { CH_RETURN, CH_SIG_SIGNUM, CH_SIG_SI_CODE, CH_SYSCALL } from "../../src/generated/abi";
 import { ProcessImportFailures } from "../../src/process-import-failure";
 import { centralizedWorkerMain } from "../../src/worker-main";
+import type { WorkerFailure } from "../../src/worker-failure";
 import { EXIT_RETIRE_SIGNAL_CODE, type WorkerToHostMessage } from "../../src/worker-protocol";
 import { plainProgramFacts } from "./program-facts";
 
@@ -73,8 +74,9 @@ export async function runWorkerImportGuest(exitMarker = false) {
     view.setBigInt64(channelOffset + CH_RETURN, 0n, true);
     return "not-equal";
   };
+  let failure: WorkerFailure | undefined;
   try {
-    await centralizedWorkerMain({
+    failure = await centralizedWorkerMain({
       postMessage(message: WorkerToHostMessage) {
         messages.push(message);
         if (exitMarker && message.type === "ready") {
@@ -88,7 +90,7 @@ export async function runWorkerImportGuest(exitMarker = false) {
   } finally {
     Atomics.wait = wait;
   }
-  return { messages, syscalls };
+  return { messages, failure, syscalls };
 }
 
 export function runExceptionReplayGuest(recipeId: number) {

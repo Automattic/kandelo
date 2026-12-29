@@ -200,10 +200,8 @@ import {
   CH_STATUS,
   CH_SYSCALL,
   CH_TOTAL_SIZE,
-  RETIREMENT_IMAGE_REPLACED,
-  RETIREMENT_PROCESS_ENDED,
-  RETIREMENT_REASON_OFFSET,
   RETIREMENT_WORD_OFFSET,
+  WORKER_LEFT,
   CHANNEL_REQUEST_FLAG_CANCELLATION_POINT,
   CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED,
   CHANNEL_REQUEST_FLAGS_KNOWN_MASK,
@@ -6167,6 +6165,33 @@ export class CentralizedKernelWorker {
   }
 
   /**
+   * What it means that the Worker of thread `tid` is done with the program that
+   * `pid` runs in `space`: one of `WORKER_LEFT`. `cause` is what stopped the
+   * thread, if it did not return. `cloneWaits` says that the `clone` that made
+   * it can still fail.
+   */
+  workerLeft(
+    pid: number, space: ProcessMemorySource, tid: number, cause?: HostProcessFailureCause, cloneWaits = false,
+  ): number {
+    // Before any kernel entry: the Worker may have died holding the kernel lock,
+    // and the entry would wait for ever.
+    if (this.#kernelFatalError !== null || this.failIfDirectWorkerHeldLock(pid, space, tid)) return WORKER_LEFT.expected;
+    if (this.#kernelEntryGate.shouldDeferVoidIngress) throw new KernelReentrantEntryError("the end of a Worker");
+    // Another image runs as `pid` now, or none.
+    if (this.processes.get(pid)?.source !== space) return WORKER_LEFT.expected;
+    let meaning: number = WORKER_LEFT.expected;
+    this.#runImmediateKernelEntry("the end of a Worker", (entry) => {
+      const left = entry.instance.exports.kernel_worker_left as (
+        pid: number, tid: number, cause: number, cloneWaits: number,
+      ) => number;
+      meaning = left(pid, tid, cause === undefined ? 0 : hostProcessFailureCode(cause), cloneWaits ? 1 : 0);
+      if (meaning < 0) throw new Error(`Kernel refused the end of thread ${tid} of process ${pid}: errno ${-meaning}`);
+      return undefined;
+    });
+    return meaning;
+  }
+
+  /**
    * End `pid` after its Worker could not be constructed or started, when the
    * launch has no handler of its own: Rust records the refused start (which
    * it reports as SIGKILL) in a new kernel root, then the host learns of the
@@ -8101,7 +8126,7 @@ export class CentralizedKernelWorker {
           continue;
         }
         if (status !== CH_PENDING) {
-          if (includeRunning || alreadyExited) this.#retireRunningChannel(channel, RETIREMENT_PROCESS_ENDED);
+          if (includeRunning || alreadyExited) this.#retireRunningChannel(channel);
           continue;
         }
         if (includeRunning) {
@@ -8241,7 +8266,7 @@ export class CentralizedKernelWorker {
         continue;
       }
       if (status !== CH_PENDING) {
-        this.#retireRunningChannel(channel, RETIREMENT_PROCESS_ENDED);
+        this.#retireRunningChannel(channel);
         continue;
       }
       try {
@@ -8350,7 +8375,7 @@ export class CentralizedKernelWorker {
         // would leave the thread waiting until its Worker is terminated.
         channel.replacedImageGeneration = registration.execGeneration;
         // It may also make none, so tell it to leave.
-        this.#retireRunningChannel(channel, RETIREMENT_IMAGE_REPLACED);
+        this.#retireRunningChannel(channel);
         continue;
       }
       if (!this.#answerReplacedImageRequestWithinKernelEntry(channel, registration.execGeneration, entry)) {
@@ -8474,7 +8499,7 @@ export class CentralizedKernelWorker {
    */
   #retireIdleChannelForTeardown(channel: ChannelInfo): void {
     if (channel.source instanceof GroupProcessAddressSpace) return;
-    this.#retireRunningChannel(channel, RETIREMENT_PROCESS_ENDED);
+    this.#retireRunningChannel(channel);
     const words = new Int32Array(channel.source.buffer, channel.channelOffset);
     const index = CH_STATUS / Int32Array.BYTES_PER_ELEMENT;
     if (Atomics.compareExchange(words, index, CH_IDLE, CHANNEL_STATUS_TEARDOWN) === CH_IDLE) {
@@ -8484,25 +8509,18 @@ export class CentralizedKernelWorker {
 
   /**
    * [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Clear the retirement
-   * word of a thread that is not waiting for a system call, after storing
-   * why: it runs guest code, and may never make another call. On
-   * JavaScriptCore the program's retirement checks (retirement-checks.ts)
-   * find the word clear and leave Wasm. Elsewhere nothing reads it and
-   * `terminate()` stops the thread.
+   * word of a thread that is not waiting for a system call: it runs guest
+   * code, and may never make another call. On JavaScriptCore the program's
+   * retirement checks (retirement-checks.ts) find the word clear and leave
+   * Wasm. Elsewhere nothing reads it and `terminate()` stops the thread.
    *
    * WHY not only `Teardown` in the status: a thread whose call just completed
    * stores `Idle` over it, and exec does not end the channel, whose next
-   * request the kernel still answers. The first reason stands: a thread that
-   * exec retired reports that even if the process is then killed.
+   * request the kernel still answers.
    */
-  #retireRunningChannel(
-    channel: ChannelInfo,
-    reason: typeof RETIREMENT_PROCESS_ENDED | typeof RETIREMENT_IMAGE_REPLACED,
-  ): void {
+  #retireRunningChannel(channel: ChannelInfo): void {
     if (channel.source instanceof GroupProcessAddressSpace) return;
     const { buffer } = channel.source;
-    const stored = new Int32Array(buffer, channel.channelOffset + RETIREMENT_REASON_OFFSET, 1);
-    if (Atomics.compareExchange(stored, 0, 0, reason) !== 0) return;
     Atomics.store(new BigInt64Array(buffer, channel.channelOffset + RETIREMENT_WORD_OFFSET, 1), 0, 0n);
   }
 

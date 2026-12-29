@@ -74,7 +74,7 @@ if (parentPort) {
     const { init: initData, grouped, stopped } = openWorkerInitialization(first);
     if (stopped) {
       await runWithProcessWorkerQuiescence(port, { pid: stopped.pid,
-        ...(stopped.tid === stopped.pid ? {} : { tid: stopped.tid }), memoryGroup: stopped }, async () => {}, () => {});
+        ...(stopped.tid === stopped.pid ? {} : { tid: stopped.tid }), memoryGroup: stopped }, async () => undefined, () => {});
       return;
     }
     const data = initData as { type: string };
@@ -85,7 +85,7 @@ if (parentPort) {
         { pid: init.pid, ...(grouped ? { memoryGroup: grouped.descriptor.receipt } : {}) },
         async () => {
           const releaseLifeLock = await holdLifeLock(init.direct?.lifeLock);
-          try { await centralizedWorkerMain(port, init, grouped); } finally { releaseLifeLock(); grouped?.detach(); storeNodeWorkerCode(init.isForkChild ? "fork-child" : "program"); }
+          try { return await centralizedWorkerMain(port, init, grouped); } finally { releaseLifeLock(); grouped?.detach(); storeNodeWorkerCode(init.isForkChild ? "fork-child" : "program"); }
         },
         (error) =>
           console.error(`[worker-entry] worker main error: ${error}`),
@@ -97,7 +97,7 @@ if (parentPort) {
         { pid: init.pid, tid: init.tid, ...(grouped ? { memoryGroup: grouped.descriptor.receipt } : {}) },
         async () => {
           const releaseLifeLock = await holdLifeLock(init.direct?.lifeLock);
-          try { await centralizedThreadWorkerMain(port, init, grouped); } finally { releaseLifeLock(); grouped?.detach(); }
+          try { return await centralizedThreadWorkerMain(port, init, grouped); } finally { releaseLifeLock(); grouped?.detach(); }
         },
         (error) =>
           console.error(`[worker-entry] thread worker main error: ${error}`),

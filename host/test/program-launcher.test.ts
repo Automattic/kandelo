@@ -194,7 +194,7 @@ describe("vfork", () => {
     const launch = h.vfork();
     await h.startAsked;
     h.quiesce(h.child!);
-    h.mock.simulateMessage({ type: "error", pid: CHILD, message: "no such frame" });
+    h.mock.simulateMessage({ type: "memory_quiescent", pid: CHILD, failure: { message: "no such frame", cause: "workerLost" } });
     expect(await launch).toBe(0);
     expect(h.runtime.images.get(PARENT)).toBe(h.parent);
   });

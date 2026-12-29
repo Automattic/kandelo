@@ -63,7 +63,6 @@ import {
 } from "./constants";
 import {
   ABI_SYSCALLS,
-  CHANNEL_STATUS_TEARDOWN,
   CH_ARG_SIZE,
   CH_ARGS,
   CH_DATA,
@@ -73,12 +72,7 @@ import {
   CH_RETURN,
   CH_SIG_SI_CODE,
   CH_SIG_SIGNUM,
-  CH_STATUS,
   CH_SYSCALL,
-  RETIREMENT_IMAGE_REPLACED,
-  RETIREMENT_PROCESS_ENDED,
-  RETIREMENT_REASON_OFFSET,
-  RETIREMENT_WORD_OFFSET,
   EXTENSION_REQUEST_KGPU_V2,
   EXTENSION_REQUEST_MEMGROUP_V1,
   EXTENSION_REQUEST_GROUPED_SIDE_MODULE_V1,
@@ -166,7 +160,6 @@ import {
   resumeOnDemand,
 } from "./fork-on-demand-resume";
 import { routeFunctionImport, routeImportObject } from "./process-imports";
-import { GroupProcessAddressSpace } from "./process-address-space";
 import { trapProcessWorker } from "./process-trap";
 import { addsRetirementChecks, compileGuestModule, useRetirementChecks } from "./retirement-checks";
 import { createHeapSafepointImport } from "./heap-safepoint";
@@ -255,7 +248,7 @@ import {
   type WasmGuestPointer,
 } from "./wasm-guest-pointer";
 import { assertWasiProgramCanRun, wasiProgram, type WasiProgram } from "./wasi";
-import { importFailureTrap, observeWasmIndirectCallTrap } from "./trap-signals";
+import { workerFailure, type WorkerFailure } from "./worker-failure";
 import { synchronizeReceivedSharedWasmMemory } from "./shared-wasm-memory-growth";
 import { noteProcessMemoryInstance } from "./wasm-instance-retention";
 import { instantiateOnProcessMemory, instantiateOnProcessMemoryAsync } from "./instance-memory-size";
@@ -277,96 +270,30 @@ const MAP_PRIVATE_ANONYMOUS = 0x22;
 const SIGKILL = 9;
 const EINTR_ERRNO = 4;
 
-/** @internal Exported so cross-engine exit-trap recognition is tested. */
-export function isWasmUnreachableTrap(error: unknown): boolean {
-  // WHY: WebKit describes the same Wasm `unreachable` trap as
-  // "Unreachable code should not be executed" while V8 uses lowercase
-  // "unreachable". The RuntimeError guard keeps an ordinary JavaScript Error
-  // containing that word from masquerading as a committed guest exit.
-  return error instanceof WebAssembly.RuntimeError
-    && /\bunreachable\b/i.test(error.message);
-}
-
-function isExecRetirementTrap(
-  error: unknown,
-  memory: ProcessMemorySource,
-  channelOffset: number,
-  exited = false,
-): boolean {
-  return error instanceof WebAssembly.RuntimeError
-    && (isExecRetirementMarker(processDataView(memory), channelOffset)
-      || (!exited && isWasmUnreachableTrap(error)
-        && retirementReason(memory, channelOffset) === RETIREMENT_IMAGE_REPLACED));
-}
-
-/** [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Why the host retired
- * this thread, or 0 (docs/in-thread-kernel.md, "Ending
- * Workers on JavaScriptCore"). A memory group stops its threads its own way. */
-function retirementReason(memory: ProcessMemorySource, channelOffset: number): number {
-  if (memory instanceof GroupProcessAddressSpace) return 0;
-  // The host stores the reason, then clears the word. The program's checks
-  // read the word with ordinary loads, so read it again in order.
-  const word = new BigInt64Array(memory.buffer, channelOffset + RETIREMENT_WORD_OFFSET, 1);
-  if (Atomics.load(word, 0) !== 0n) return 0;
-  return Atomics.load(new Int32Array(memory.buffer, channelOffset + RETIREMENT_REASON_OFFSET, 1), 0);
-}
-
-function processImportFailures(
-  memory: ProcessMemorySource,
-  channelOffset: number,
-  grouped: GroupedWorkerRuntime | undefined,
-  didExit: () => boolean,
-): ProcessImportFailures {
-  const stopped = (): boolean => grouped?.stopRequested === true;
-  return new ProcessImportFailures((error) => {
-    if (stopped()) return true;
-    try {
-      return (didExit() && isWasmUnreachableTrap(error))
-        || isExecRetirementTrap(error, memory, channelOffset)
-        || isTornDownChannelTrap(error, memory, channelOffset)
-        || isExitedWorkerRetirement(memory, channelOffset);
-    } catch (readError) {
-      // The group stop can land after the check above. The marker read then
-      // unwinds instead of reading the stopped address space, and the stop
-      // itself is the retirement.
-      if (stopped()) return true;
-      throw readError;
-    }
-  });
-}
-
-function isExitedWorkerRetirement(
-  memory: ProcessMemorySource,
-  channelOffset: number,
-): boolean {
+/**
+ * Whether the kernel answered this thread's request by telling it to leave: its
+ * process ended, or exec replaced its program. Nothing serves its next request.
+ */
+function toldToLeave(memory: ProcessMemorySource, channelOffset: number): boolean {
   const view = processDataView(memory);
+  const code = view.getUint32(channelOffset + CH_SIG_SI_CODE, true);
   return view.getUint32(channelOffset + CH_SIG_SIGNUM, true) === SIGKILL
-    && view.getUint32(channelOffset + CH_SIG_SI_CODE, true) === EXIT_RETIRE_SIGNAL_CODE;
+    && (code === EXIT_RETIRE_SIGNAL_CODE || code === EXEC_RETIRE_SIGNAL_CODE);
 }
 
 /**
- * Process teardown retired this Worker's idle channel while the program ran
- * (`Teardown`; host/src/kernel-worker.ts, `#retireIdleChannelForTeardown`):
- * its process had ended, typically while this thread slept in an in-thread
- * kernel call. The submit module (crates/syscall-submit) then leaves Wasm
- * with an `unreachable` trap. A program with retirement checks does the same
- * at its next check once the host retired it because its process ended
- * (host/src/retirement-checks.ts). That is the Worker's retirement, not a guest
- * failure: Rust already recorded the exit, and the wrapper's fence follows.
- *
- * `exited` says the thread's own exit call returned before it trapped. The
- * trap is then that exit's, whatever the reason says since, and the Worker
- * reports the exit.
+ * Take back what told this thread to leave. A vfork child's channel is in its
+ * parent's memory, where another thread may use it next.
  */
-function isTornDownChannelTrap(
-  error: unknown,
-  memory: ProcessMemorySource,
-  channelOffset: number,
-  exited = false,
-): boolean {
-  return isWasmUnreachableTrap(error)
-    && ((!exited && retirementReason(memory, channelOffset) === RETIREMENT_PROCESS_ENDED)
-      || processDataView(memory).getUint32(channelOffset + CH_STATUS, true) === CHANNEL_STATUS_TEARDOWN);
+function forgetToLeave(memory: ProcessMemorySource, channelOffset: number): void {
+  try {
+    if (!toldToLeave(memory, channelOffset)) return;
+    const view = processDataView(memory);
+    view.setUint32(channelOffset + CH_SIG_SIGNUM, 0, true);
+    view.setUint32(channelOffset + CH_SIG_SI_CODE, 0, true);
+  } catch {
+    // The pages of a stopped memory group cannot be read any more.
+  }
 }
 
 /**
@@ -388,31 +315,6 @@ export function isProcessTeardownInterrupt(
 ): boolean {
   return errno === EINTR_ERRNO
     && view.getUint32(channelOffset + CH_SIG_SIGNUM, true) === SIGKILL;
-}
-
-/** The process ended while the host prepared a library for a new thread. The
- * thread has not run, and no failure is to be reported. */
-class ProcessTeardownInterrupt extends Error {
-  constructor() { super("the process ended while a library was mapped"); }
-}
-
-function clearWorkerRetirementMarker(
-  memory: ProcessMemorySource,
-  channelOffset: number,
-): void {
-  const view = processDataView(memory);
-  view.setUint32(channelOffset + CH_SIG_SIGNUM, 0, true);
-  view.setUint32(channelOffset + CH_SIG_SI_CODE, 0, true);
-}
-
-/** @internal Exported so ABI-generated retirement-marker decoding is tested. */
-export function isExecRetirementMarker(
-  view: ProcessDataView,
-  channelOffset: number,
-): boolean {
-  return view.getUint32(channelOffset + CH_SIG_SIGNUM, true) === SIGKILL
-    && view.getUint32(channelOffset + CH_SIG_SI_CODE, true)
-      === EXEC_RETIRE_SIGNAL_CODE;
 }
 
 function markDeferredSignalDelivery(
@@ -910,13 +812,7 @@ function buildKernelImports(
     kernel_exit: (status: number): void => {
       const view = processDataView(memory);
       const base = channelOffset;
-      if (isExecRetirementMarker(view, base) || isExitedWorkerRetirement(memory, base)) {
-        // Rust already committed exec or exit. Unwind without another
-        // syscall, then let the entry wrapper publish memory_quiescent.
-        // Keep the marker until the Worker boundary: import adapters can
-        // re-trap and replace the JavaScript exception identity.
-        return trapProcessWorker();
-      }
+      if (toldToLeave(memory, base)) return trapProcessWorker();
       view.setInt32(base + CH_SYSCALL, ABI_SYSCALLS.Exit, true);
       view.setBigInt64(base + CH_ARGS, BigInt(status), true);
       // Teardown can wake a request before dispatch consumes its flags.
@@ -2123,7 +2019,7 @@ export function buildDlopenImports(
     clearDeferredSignalDelivery(view, base);
     channel.resetStatus();
 
-    if (isProcessTeardownInterrupt(view, base, err || -result)) throw new ProcessTeardownInterrupt();
+    if (isProcessTeardownInterrupt(view, base, err || -result)) throw new Error("the process ended while a library was mapped");
     if (err || result < 0) {
       throw new Error(
         `dlopen: mmap(${requested}) failed errno=${err || -result}`,
@@ -3990,15 +3886,11 @@ export async function centralizedWorkerMain(
   port: MessagePort,
   initData: CentralizedWorkerInitMessage,
   grouped?: GroupedWorkerRuntime,
-): Promise<void> {
-  let kernelExitStatus: number | null = null;
-  // In-thread kernel: kept here so the failure path below can
-  // tell a trap inside kernel code from a guest trap.
+): Promise<WorkerFailure | undefined> {
+  /** Whether the program made its exit call. */
+  let exited = false;
   let directKernelForFaults: DirectKernel | null = null;
-  const importFailures = processImportFailures(
-    grouped?.source ?? initData.memory, initData.channelOffset, grouped,
-    () => kernelExitStatus !== null,
-  );
+  const importFailures = new ProcessImportFailures(() => exited);
   try {
     connectLibraries(port, initData.libraries, false);
     const { memory: physicalMemory, programBytes, channelOffset, pid, startupPermit } = initData;
@@ -4030,8 +3922,8 @@ export async function centralizedWorkerMain(
       initData.argv || [],
       initData.env || [],
       initData.secureExec,
-      (status) => {
-        kernelExitStatus = status;
+      () => {
+        exited = true;
       },
       grouped?.wait32,
     );
@@ -4738,200 +4630,168 @@ export async function centralizedWorkerMain(
       port.postMessage({ type: "ready", pid } satisfies WorkerToHostMessage);
 
       // Run with wpk_fork_* instrumentation
-      let exitCode = 0;
-      try {
-        const start = instance.exports._start as () => void;
-        const resumeStart = instance.exports.wpk_fork_resume_start as
-          (() => void) | undefined;
-        if (typeof resumeStart !== "function") {
+      const start = instance.exports._start as () => void;
+      const resumeStart = instance.exports.wpk_fork_resume_start as
+        (() => void) | undefined;
+      if (typeof resumeStart !== "function") {
+        throw new Error(
+          `pid=${pid}: fork-capable program is missing wpk_fork_resume_start`,
+        );
+      }
+
+      // Choose entry: normal _start, or — for a fork-from-non-main-thread
+      // child — call the parent thread's thread function directly. _start
+      // is not in the thread's fork-path call chain, so rewinding through
+      // it would never reach the saved fork() call site. The thread
+      // function's instrumented body sees state==REWINDING on entry and
+      // replays the saved frames back to fork().
+      let lexicalEntry: () => void;
+      let replayEntry: () => void;
+      const replayRoot = initData.isForkChild
+        ? processContinuation.peekReplayRoot()
+        : null;
+      const sinkSignature = replayRoot && replayRoot.activationId === 0
+        ? facts.boundaries.find(([ordinal]) => ordinal === replayRoot.functionOrdinal)?.[1]
+        : undefined;
+      if (sinkSignature !== undefined && !resumesOnDemand) {
+        // The continuation is rooted at a fork boundary: the frames above
+        // the sink (including _start or the pthread entry) were never
+        // captured, and the sink cannot return. It stays the root for any
+        // later fork in this child before exec.
+        const resumeSink = instance.exports[WPK_FORK_RESUME_SINK_EXPORT] as
+          ((signature: number) => void) | undefined;
+        if (typeof resumeSink !== "function") {
           throw new Error(
-            `pid=${pid}: fork-capable program is missing wpk_fork_resume_start`,
+            `pid=${pid}: fork child rooted at a boundary is missing ${WPK_FORK_RESUME_SINK_EXPORT}`,
           );
         }
-
-        // Choose entry: normal _start, or — for a fork-from-non-main-thread
-        // child — call the parent thread's thread function directly. _start
-        // is not in the thread's fork-path call chain, so rewinding through
-        // it would never reach the saved fork() call site. The thread
-        // function's instrumented body sees state==REWINDING on entry and
-        // replays the saved frames back to fork().
-        let lexicalEntry: () => void;
-        let replayEntry: () => void;
-        const replayRoot = initData.isForkChild
-          ? processContinuation.peekReplayRoot()
-          : null;
-        const sinkSignature = replayRoot && replayRoot.activationId === 0
-          ? facts.boundaries.find(([ordinal]) => ordinal === replayRoot.functionOrdinal)?.[1]
-          : undefined;
-        if (sinkSignature !== undefined && !resumesOnDemand) {
-          // The continuation is rooted at a fork boundary: the frames above
-          // the sink (including _start or the pthread entry) were never
-          // captured, and the sink cannot return. It stays the root for any
-          // later fork in this child before exec.
-          const resumeSink = instance.exports[WPK_FORK_RESUME_SINK_EXPORT] as
-            ((signature: number) => void) | undefined;
-          if (typeof resumeSink !== "function") {
-            throw new Error(
-              `pid=${pid}: fork child rooted at a boundary is missing ${WPK_FORK_RESUME_SINK_EXPORT}`,
-            );
-          }
-          lexicalEntry = () => {
-            throw new Error(`pid=${pid}: fork child rooted at a boundary entered a lexical path`);
-          };
-          replayEntry = () => {
-            // The entry returns only if the sink itself returned: the frames
-            // above it were never captured, so there is nothing to return
-            // to. A trap in the child's own code propagates as an exception
-            // and ends the process by its signal like any other trap.
-            resumeSink(sinkSignature);
+        lexicalEntry = () => {
+          throw new Error(`pid=${pid}: fork child rooted at a boundary entered a lexical path`);
+        };
+        replayEntry = () => {
+          // The entry returns only if the sink itself returned: the frames
+          // above it were never captured, so there is nothing to return
+          // to. A trap in the child's own code propagates as an exception
+          // and ends the process by its signal like any other trap.
+          resumeSink(sinkSignature);
+          throw new Error(
+            `pid=${pid}: fork child returned through its sink frame ` +
+              `(function ordinal ${replayRoot!.functionOrdinal}); the frames ` +
+              "above it were never captured",
+          );
+        };
+      } else if (initData.isForkChild && initData.forkChildThreadFnPtr != null && !resumesOnDemand) {
+        const fnIdx = initData.forkChildThreadFnPtr;
+        const childArgPtr = initData.forkChildThreadArgPtr ?? 0;
+        const threadArg = ptrWidth === 8 ? BigInt(childArgPtr) : childArgPtr;
+        const resumeThread = instance.exports.wpk_fork_resume_thread as
+          | ((tableIndex: number, arg: number | bigint) => number | bigint)
+          | undefined;
+        if (typeof resumeThread !== "function") {
+          throw new Error(
+            "Fork-from-thread child: missing wpk_fork_resume_thread",
+          );
+        }
+        // A fork child never executes the lexical pthread entry. Keep the
+        // two closures structurally complete so the loop can select solely
+        // from coordinator phase below.
+        lexicalEntry = () => {
+          throw new Error(
+            "Fork-from-thread child entered lexical thread path",
+          );
+        };
+        replayEntry = () => {
+          resumeThread(fnIdx, threadArg);
+        };
+      } else if (resumesOnDemand) {
+        // A child forked from a pthread resumes the same way: its outermost
+        // saved frame is the thread's start function instead of the main
+        // entry, and its return ends the process as replay's does.
+        lexicalEntry = initData.isForkChild && initData.forkChildThreadFnPtr != null
+          ? () => {
+              throw new Error("Fork-from-thread child entered lexical thread path");
+            }
+          : start;
+        // The parent resumes here after each of its forks, so the
+        // compiled modules are kept for this program's life in the
+        // Worker. It starts with the modules the kernel worker collected
+        // for this program, and reports each it compiles so later
+        // launches, its fork children first, can skip generating. On a
+        // miss it asks the kernel's generator, which reads the retained
+        // program bytes: the kernel's shared image, not a copy.
+        resumePrograms.add(0, {
+          key: forkResumeProgramKey(mainTemplateId),
+          bytes: new Uint8Array(programBytes),
+          instance,
+        }, `pid=${pid}`);
+        const code = new ForkResumeCode(
+          forkResumeClient,
+          initData.forkResumeModules,
+          reportResumeModule(port, pid),
+        );
+        onDemandResumeCode = code;
+        replayEntry = () => {
+          resumeOnDemandInWorker({
+            label: `pid=${pid}: fork resume`,
+            code,
+            continuation: processContinuation,
+            programs: resumePrograms,
+            memory,
+            ptrWidth,
+            fork: () => kernelImports.kernel_fork(Number(forkMode)),
+          });
+          if (sinkSignature !== undefined) {
+            // A child rooted at a sink resumes from the sink's frame, whose
+            // callers were never captured: like replay's sink entry, it
+            // has nothing to return to.
             throw new Error(
               `pid=${pid}: fork child returned through its sink frame ` +
                 `(function ordinal ${replayRoot!.functionOrdinal}); the frames ` +
                 "above it were never captured",
             );
-          };
-        } else if (initData.isForkChild && initData.forkChildThreadFnPtr != null && !resumesOnDemand) {
-          const fnIdx = initData.forkChildThreadFnPtr;
-          const childArgPtr = initData.forkChildThreadArgPtr ?? 0;
-          const threadArg = ptrWidth === 8 ? BigInt(childArgPtr) : childArgPtr;
-          const resumeThread = instance.exports.wpk_fork_resume_thread as
-            | ((tableIndex: number, arg: number | bigint) => number | bigint)
-            | undefined;
-          if (typeof resumeThread !== "function") {
-            throw new Error(
-              "Fork-from-thread child: missing wpk_fork_resume_thread",
-            );
           }
-          // A fork child never executes the lexical pthread entry. Keep the
-          // two closures structurally complete so the loop can select solely
-          // from coordinator phase below.
-          lexicalEntry = () => {
-            throw new Error(
-              "Fork-from-thread child entered lexical thread path",
-            );
-          };
-          replayEntry = () => {
-            resumeThread(fnIdx, threadArg);
-          };
-        } else if (resumesOnDemand) {
-          // A child forked from a pthread resumes the same way: its outermost
-          // saved frame is the thread's start function instead of the main
-          // entry, and its return ends the process as replay's does.
-          lexicalEntry = initData.isForkChild && initData.forkChildThreadFnPtr != null
-            ? () => {
-                throw new Error("Fork-from-thread child entered lexical thread path");
-              }
-            : start;
-          // The parent resumes here after each of its forks, so the
-          // compiled modules are kept for this program's life in the
-          // Worker. It starts with the modules the kernel worker collected
-          // for this program, and reports each it compiles so later
-          // launches, its fork children first, can skip generating. On a
-          // miss it asks the kernel's generator, which reads the retained
-          // program bytes: the kernel's shared image, not a copy.
-          resumePrograms.add(0, {
-            key: forkResumeProgramKey(mainTemplateId),
-            bytes: new Uint8Array(programBytes),
-            instance,
-          }, `pid=${pid}`);
-          const code = new ForkResumeCode(
-            forkResumeClient,
-            initData.forkResumeModules,
-            reportResumeModule(port, pid),
-          );
-          onDemandResumeCode = code;
-          replayEntry = () => {
-            resumeOnDemandInWorker({
-              label: `pid=${pid}: fork resume`,
-              code,
-              continuation: processContinuation,
-              programs: resumePrograms,
-              memory,
-              ptrWidth,
-              fork: () => kernelImports.kernel_fork(Number(forkMode)),
-            });
-            if (sinkSignature !== undefined) {
-              // A child rooted at a sink resumes from the sink's frame, whose
-              // callers were never captured: like replay's sink entry, it
-              // has nothing to return to.
-              throw new Error(
-                `pid=${pid}: fork child returned through its sink frame ` +
-                  `(function ordinal ${replayRoot!.functionOrdinal}); the frames ` +
-                  "above it were never captured",
-              );
-            }
-          };
-        } else {
-          lexicalEntry = start;
-          replayEntry = resumeStart;
-        }
-
-        for (;;) {
-          let transportedForkUnwind = false;
-          try {
-            const phaseBeforeEntry = processContinuation.phaseName();
-            const entry =
-              phaseBeforeEntry === "idle" ? lexicalEntry : replayEntry;
-            entry();
-          } catch (e) {
-            if (isForkUnwindException(e, processForkUnwindTag)) {
-              transportedForkUnwind = true;
-            } else {
-              throw e;
-            }
-          }
-
-          const phase = processContinuation.phaseName();
-          if (transportedForkUnwind && phase !== "capture") {
-            throw new Error(
-              `pid=${pid}: private fork-unwind exception escaped while ` +
-                `process continuation is ${phase}`,
-            );
-          }
-          if (phase === "capture") {
-            completeCapturedFork();
-            continue;
-          }
-          if (phase !== "idle") {
-            throw new Error(
-              `pid=${pid}: process entry returned while continuation is ${phase}`,
-            );
-          }
-
-          // Normal return — program finished
-          if (kernelExitStatus === null) {
-            kernelImports.kernel_exit(0);
-            exitCode = kernelExitStatus ?? 0;
-          }
-          break;
-        }
-      } catch (e) {
-        // The old address space is already gone from the kernel. Do not run
-        // guest cleanup/deallocators that could publish another syscall.
-        if (isExitedWorkerRetirement(memory, channelOffset)
-          || isExecRetirementTrap(e, memory, channelOffset)
-          || isTornDownChannelTrap(e, memory, channelOffset)
-          || (kernelExitStatus !== null && isWasmUnreachableTrap(e))) throw e;
-        processTableReplication.abortActiveMutations();
-        releaseProcessForkArchiveReader();
-        if (processContinuation.phaseName() !== "idle") {
-          try {
-            processContinuation.abort();
-          } catch {
-            // Preserve the execution failure after aborting its transaction.
-          }
-        }
-        throw e;
+        };
+      } else {
+        lexicalEntry = start;
+        replayEntry = resumeStart;
       }
 
-      processContinuation.clear();
-      releaseProcessForkArchiveReader();
-      importedStateCapture?.clear();
-      port.postMessage({
-        type: "exit",
-        pid,
-        status: exitCode,
-      } satisfies WorkerToHostMessage);
+      for (;;) {
+        let transportedForkUnwind = false;
+        try {
+          const phaseBeforeEntry = processContinuation.phaseName();
+          const entry =
+            phaseBeforeEntry === "idle" ? lexicalEntry : replayEntry;
+          entry();
+        } catch (e) {
+          if (isForkUnwindException(e, processForkUnwindTag)) {
+            transportedForkUnwind = true;
+          } else {
+            throw e;
+          }
+        }
+
+        const phase = processContinuation.phaseName();
+        if (transportedForkUnwind && phase !== "capture") {
+          throw new Error(
+            `pid=${pid}: private fork-unwind exception escaped while ` +
+              `process continuation is ${phase}`,
+          );
+        }
+        if (phase === "capture") {
+          completeCapturedFork();
+          continue;
+        }
+        if (phase !== "idle") {
+          throw new Error(
+            `pid=${pid}: process entry returned while continuation is ${phase}`,
+          );
+        }
+
+        // Normal return — program finished
+        if (!exited) kernelImports.kernel_exit(0);
+        break;
+      }
     } else {
       // No fork instrumentation: fork cannot be represented safely because
       // the child cannot resume at the fork call site. Fail loudly if the
@@ -5032,111 +4892,15 @@ export async function centralizedWorkerMain(
 
       port.postMessage({ type: "ready", pid } satisfies WorkerToHostMessage);
 
-      let exitCode = 0;
-      try {
-        const start = instance.exports._start as (() => void) | undefined;
-        if (start) start();
-        if (kernelExitStatus !== null) {
-          exitCode = kernelExitStatus;
-        }
-      } catch (e) {
-        if (!importFailures.diagnostic && isWasmUnreachableTrap(e)) {
-          if (kernelExitStatus !== null) {
-            exitCode = kernelExitStatus;
-          } else {
-            throw e;
-          }
-        } else {
-          throw e;
-        }
-      }
-      if (kernelExitStatus === null) {
-        kernelImports.kernel_exit(exitCode);
-        exitCode = kernelExitStatus ?? exitCode;
-      }
-
-      port.postMessage({
-        type: "exit",
-        pid,
-        status: exitCode,
-      } satisfies WorkerToHostMessage);
+      const start = instance.exports._start as (() => void) | undefined;
+      if (start) start();
+      if (!exited) kernelImports.kernel_exit(0);
     }
-  } catch (err) {
-    // First, before any cleanup: a thread that trapped while holding the
-    // kernel lock died inside kernel code. Poisoning the lock makes every
-    // other entry, the kernel Worker's included, fail truthfully instead of
-    // waiting forever; the kernel Worker then fails the generation.
-    const kernelFault = directKernelForFaults?.poisonIfHeld() === true;
-    try {
-      if (kernelFault) {
-        port.postMessage({
-          type: "error",
-          pid: initData.pid,
-          message: `Kernel fault: a direct syscall trapped inside kernel code; the kernel lock is poisoned: ${
-            err instanceof Error ? `${err.message}\n${err.stack}` : String(err)
-          }`,
-        } satisfies WorkerToHostMessage);
-        return;
-      }
-      const failure = importFailures.diagnostic;
-      if (failure) {
-        err = failure.error;
-      } else {
-        if (grouped?.stopRequested) return;
-        if (isExitedWorkerRetirement(grouped?.source ?? initData.memory, initData.channelOffset)) {
-          // A deferred-signal JS import may throw EINTR before re-entering Wasm.
-          // Rust has already recorded exit: publish only the wrapper's fence.
-          clearWorkerRetirementMarker(grouped?.source ?? initData.memory, initData.channelOffset);
-          return;
-        }
-        const exited = kernelExitStatus !== null;
-        if (isTornDownChannelTrap(err, grouped?.source ?? initData.memory, initData.channelOffset, exited)) return;
-        if (isExecRetirementTrap(err, grouped?.source ?? initData.memory, initData.channelOffset, exited)) {
-          clearWorkerRetirementMarker(grouped?.source ?? initData.memory, initData.channelOffset);
-          port.postMessage({
-            type: "exec_retired",
-            pid: initData.pid,
-          } satisfies WorkerToHostMessage);
-          return;
-        }
-        if (kernelExitStatus !== null && isWasmUnreachableTrap(err)) {
-          // Rust already committed exit. Guest cleanup can no longer use its
-          // channel; the disposable realm releases its remaining local state.
-          port.postMessage({
-            type: "exit",
-            pid: initData.pid,
-            status: kernelExitStatus,
-          } satisfies WorkerToHostMessage);
-          return;
-        }
-      }
-      let errMsg: string;
-      if (err instanceof Error) {
-        errMsg = `${err.message}\n${err.stack}`;
-      } else if (
-        (WebAssembly as any).Exception &&
-        err instanceof (WebAssembly as any).Exception
-      ) {
-        // WebAssembly.Exception isn't an Error subclass in V8, so String(err)
-        // produces the useless "[object WebAssembly.Exception]". Surface
-        // anything we can read off it for build-time debugging.
-        const wex = err as { message?: string; stack?: string };
-        errMsg = `WebAssembly.Exception: ${wex.message ?? "<no message>"}\n${wex.stack ?? "<no stack>"}`;
-      } else {
-        errMsg = String(err);
-      }
-      port.postMessage({
-        type: "error",
-        pid: initData.pid,
-        message: `Kernel worker failed: ${errMsg}`,
-        importFailureTrap: failure && importFailureTrap(failure.error),
-        wasmIndirectCallTrap: failure ? undefined : observeWasmIndirectCallTrap(err),
-      } satisfies WorkerToHostMessage);
-    } catch (retirementError) {
-      // A sibling may request stop between the first RUN check and a marker
-      // read. Revoked grouped storage cannot be read for ordinary markers.
-      if (!grouped?.stopRequested) throw retirementError;
-    }
+  } catch (error) {
+    if (exited && !importFailures.diagnostic) return;
+    return workerFailure(`Process ${initData.pid} failed`, error, importFailures, directKernelForFaults);
+  } finally {
+    forgetToLeave(grouped?.source ?? initData.memory, initData.channelOffset);
   }
 }
 
@@ -5669,7 +5433,7 @@ export async function centralizedThreadWorkerMain(
   port: MessagePort,
   initData: CentralizedThreadInitMessage,
   grouped?: GroupedWorkerRuntime,
-): Promise<void> {
+): Promise<WorkerFailure | undefined> {
   connectLibraries(port, initData.libraries, true);
   const {
     memory: physicalMemory,
@@ -5699,7 +5463,8 @@ export async function centralizedThreadWorkerMain(
   let processDlopenLock: ProcessAtomicI32 | undefined;
   let processDlopenOwner: ProcessAtomicI32 | undefined;
   let pthreadForkLockHeld = false;
-  let kernelThreadExitStatus: number | null = null;
+  /** Whether the thread made its exit call. */
+  let exited = false;
   // In-thread kernel: this thread's own kernel instance, if it
   // runs direct syscalls (see the process Worker's `directKernelForFaults`).
   let threadDirectKernel: DirectKernel | null = null;
@@ -5712,19 +5477,13 @@ export async function centralizedThreadWorkerMain(
   // bookkeeping goes.
   let threadDlopenForExit: DlopenSupport | null = null;
   const releaseThreadTls = (): void => {
-    if (
-      isExecRetirementMarker(processDataView(memory), channelOffset)
-      || isExitedWorkerRetirement(memory, channelOffset)
-    ) {
-      return; // The kernel already retired the channel; the space goes with it.
-    }
+    // Nothing serves the channel then, and the memory goes anyway.
+    if (toldToLeave(memory, channelOffset)) return;
     for (const failure of threadDlopenForExit?.releaseThreadLocalStorage() ?? []) {
       console.warn(`pid=${pid} tid=${tid}: side-module TLS release failed: ${String(failure)}`);
     }
   };
-  const importFailures = processImportFailures(
-    memory, channelOffset, grouped, () => kernelThreadExitStatus !== null,
-  );
+  const importFailures = new ProcessImportFailures(() => exited);
   const acquirePthreadForkLock = (): boolean => {
     if (!processDlopenLock || !processDlopenOwner) {
       throw new Error(
@@ -5932,8 +5691,8 @@ export async function centralizedThreadWorkerMain(
       undefined,
       undefined,
       initData.secureExec,
-      (status) => {
-        kernelThreadExitStatus = status;
+      () => {
+        exited = true;
       },
       grouped?.wait32,
     );
@@ -6478,93 +6237,24 @@ export async function centralizedThreadWorkerMain(
     // caught above. Publishing a second exit on that now-removed channel
     // parks this Worker forever; after slot reuse its stale atomic waiter can
     // steal the next pthread's first notify.
-    if (kernelThreadExitStatus === null) {
+    if (!exited) {
       releaseThreadTls();
       sendThreadExit(memory, channelOffset, result ?? 0, grouped?.wait32);
     }
-
-    port.postMessage({
-      type: "thread_exit",
-      pid,
-      tid,
-    } satisfies WorkerToHostMessage);
-  } catch (err) {
-    // First, before any cleanup: a thread that trapped while holding the
-    // kernel lock died inside kernel code (see the process Worker).
-    if (threadDirectKernel?.poisonIfHeld() === true) {
-      port.postMessage({
-        type: "error",
-        pid,
-        message: `Kernel fault: a direct syscall on thread ${tid} trapped inside kernel code; the kernel lock is poisoned: ${
-          err instanceof Error ? `${err.message}\n${err.stack}` : String(err)
-        }`,
-      } satisfies WorkerToHostMessage);
-      return;
-    }
-    const failure = importFailures.diagnostic;
-    if ((failure ? failure.error : err) instanceof ProcessTeardownInterrupt) {
-      threadTableReplication?.abortActiveMutations();
-      releasePthreadForkLock();
-      return;
-    }
+  } catch (error) {
+    const failure = exited && !importFailures.diagnostic
+      ? undefined
+      : workerFailure(`Thread ${tid} of process ${pid} failed`, error, importFailures, threadDirectKernel);
+    // The process can outlive this thread. Let go of what others wait for, but
+    // free nothing: that needs the channel, which may serve nobody any more.
     try {
-      if (!failure) {
-        if (grouped?.stopRequested) {
-          return;
-        }
-        if (isExitedWorkerRetirement(memory, channelOffset)) {
-          clearWorkerRetirementMarker(memory, channelOffset);
-          return;
-        }
-        const exited = kernelThreadExitStatus !== null;
-        if (isTornDownChannelTrap(err, memory, channelOffset, exited)) {
-          threadTableReplication?.abortActiveMutations();
-          releasePthreadForkLock();
-          return;
-        }
-        if (isExecRetirementTrap(err, memory, channelOffset, exited)) {
-          clearWorkerRetirementMarker(memory, channelOffset);
-          port.postMessage({
-            type: "exec_retired",
-            pid,
-            tid,
-          } satisfies WorkerToHostMessage);
-          return;
-        }
-        if (kernelThreadExitStatus !== null && isWasmUnreachableTrap(err)) {
-          // The process can outlive this pthread. Release host-side replication
-          // locks, but do not run guest deallocators on its closed syscall channel.
-          threadTableReplication?.abortActiveMutations();
-          releasePthreadForkLock();
-          port.postMessage({
-            type: "thread_exit",
-            pid,
-            tid,
-          } satisfies WorkerToHostMessage);
-          return;
-        }
-      }
       threadTableReplication?.abortActiveMutations();
       releasePthreadForkLock();
-      try {
-        threadProcessContinuation?.clear();
-      } catch {
-        // Preserve the original worker failure after making transaction roots
-        // unreachable as far as the coordinator can.
-      }
-    } catch (retirementError) {
-      if (!grouped?.stopRequested && !failure) throw retirementError;
-      if (!failure) return;
+    } catch {
+      // The pages of a stopped memory group cannot be written any more.
     }
-    if (failure) err = failure.error;
-    const message =
-      err instanceof Error ? `${err.message}\n${err.stack ?? ""}` : String(err);
-    port.postMessage({
-      type: "error",
-      pid,
-      message: `Thread worker failed: ${message}`,
-      importFailureTrap: failure && importFailureTrap(failure.error),
-      wasmIndirectCallTrap: failure ? undefined : observeWasmIndirectCallTrap(err),
-    } satisfies WorkerToHostMessage);
+    return failure;
+  } finally {
+    forgetToLeave(memory, channelOffset);
   }
 }

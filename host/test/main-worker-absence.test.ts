@@ -66,7 +66,6 @@ for (const host of ["node", "browser"] as const) for (const width of [4, 8] as c
           expect(await r.pending).toBe(vfork ? "contained" : 11);
           expect(r.createWorker).toHaveBeenCalledOnce();
           expect(r.generation.workerQuiescence.settled).toBe(false);
-          expect(r.generation.execRetirement.settled).toBe(false);
           expect(DeferredWorkerHandle.sealNeverStarted(r.generation.worker)).toBe(true);
         } finally {await r.cleanup();}
       });
@@ -121,11 +120,10 @@ for (const host of ["node", "browser"] as const) for (const width of [4, 8] as c
 
 it("an unknown main handle never acquires absence from terminate or a timeout", async () => {
   const handle = new MockWorkerHandle();
-  const generation = {worker: handle, workerQuiescence: createWorkerQuiescence(), execRetirement: createWorkerQuiescence()};
+  const generation = {worker: handle, workerQuiescence: createWorkerQuiescence()};
   const absent = vi.fn(); prepareProcessWorkerAbsence(generation, absent);
   await handle.terminate();
   expect(sealProcessWorkerAbsence(generation)).toBe(false);
   expect(generation.workerQuiescence.settled).toBe(false);
-  expect(generation.execRetirement.settled).toBe(false);
   expect(absent).not.toHaveBeenCalled();
 });

@@ -1,6 +1,7 @@
 import type { MemoryGroupTaskReceipt } from "./memory-group-protocol";
 import { createWorkerAbsence, type WorkerAbsence } from "./deferred-worker-handle";
 import type { WorkerHandle } from "./worker-adapter";
+import type { WorkerFailure } from "./worker-failure";
 import type { InstancesDrainedMessage } from "./worker-supervisor-protocol";
 
 /**
@@ -51,6 +52,7 @@ export interface ProcessWorkerTerminalPort {
 
 /**
  * Run one process-worker activation through its only terminal ownership fence.
+ * It says, too, what stopped the thread if it did not return.
  *
  * WHY: Node, Bun, and browser entry modules must publish the fence after
  * worker-main returns on success, cooperative exit, exec retirement, or
@@ -63,13 +65,15 @@ export interface ProcessWorkerTerminalPort {
 export async function runWithProcessWorkerQuiescence(
   port: ProcessWorkerTerminalPort,
   identity: ProcessWorkerIdentity,
-  run: () => Promise<void>,
+  run: () => Promise<WorkerFailure | undefined>,
   reportError: (error: unknown) => void,
   drain?: () => Promise<void>,
 ): Promise<void> {
+  let failure: WorkerFailure | undefined;
   try {
-    await run();
+    failure = await run();
   } catch (error) {
+    failure = { message: String(error), cause: "workerLost" };
     try {
       reportError(error);
     } catch {
@@ -82,6 +86,7 @@ export async function runWithProcessWorkerQuiescence(
         pid: identity.pid,
         ...(identity.tid === undefined ? {} : { tid: identity.tid }),
         ...(identity.memoryGroup === undefined ? {} : { memoryGroup: identity.memoryGroup }),
+        ...(failure ? { failure } : {}),
       });
       // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] On
       // JavaScriptCore this Worker must not end while one of its instances
@@ -125,38 +130,10 @@ export function createWorkerQuiescence(): WorkerQuiescence {
   };
 }
 
-/**
- * A fence that settles when either of two fences does.
- *
- * Exec needs proof that each thread of the old image has left the guest. A
- * thread that exec stops posts exec_retired; a thread that exited by itself
- * just before the exec committed posted thread_exit instead and never takes
- * exec's path. Either proof, followed by memory_quiescent, retires it.
- */
-export function eitherWorkerQuiescence(
-  first: WorkerQuiescence,
-  second: WorkerQuiescence,
-): WorkerQuiescence {
-  const either = createWorkerQuiescence();
-  if (first.settled || second.settled) {
-    either.settle();
-  } else {
-    void Promise.race([first.promise, second.promise]).then(() => either.settle());
-  }
-  return either;
-}
-
-/** Main-realm absence is a different proof from either worker-main ACK. */
+/** Main-realm absence is a different proof from worker-main's fence. */
 export interface ProcessWorkerRetirement {
   readonly worker: WorkerHandle;
   readonly workerQuiescence: WorkerQuiescence;
-  readonly execRetirement: WorkerQuiescence;
-  /**
-   * A thread Worker's own exit. A thread that exited just before an exec
-   * committed never takes exec's path, so it never posts exec_retired;
-   * its thread_exit proves the same thing.
-   */
-  readonly threadExit?: WorkerQuiescence;
   workerAbsence?: WorkerAbsence;
 }
 

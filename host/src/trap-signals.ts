@@ -192,28 +192,26 @@ export function signalExitStatus(signum: number): number {
   return 128 + signum;
 }
 
-export type ImportFailureTrap = "unreachable" | "stack overflow";
-
 /**
- * How the program ends after `error` stopped one of its imports. The Worker
+ * What ends the program after `error` stopped one of its imports. The Worker
  * traps with `unreachable` then, so that the program cannot catch it. But an
  * import runs on the program's stack, and when that is full, it is the
  * program that ran out of stack, not the platform that failed.
  */
-export function importFailureTrap(error: unknown): ImportFailureTrap {
+export function importFailureCause(error: unknown): HostProcessFailureCause {
   // The message alone: a stack trace names functions, not the failure.
   const message = error instanceof Error ? error.message : error;
-  return classifyWasmCrashSignal(message)?.category === "stack" ? "stack overflow" : "unreachable";
+  return classifyWasmCrashSignal(message)?.category === "stack" ? "memoryFault" : "illegalInstruction";
 }
 
 /**
- * What to add to the diagnostic of a failure whose text matches no trap here,
+ * What to add to the diagnostic of a failure whose text matched no trap here,
  * or nothing. Engines change their wording, and browsers that no test runs
  * have wording of their own. The program ends either way; this line is how a
  * missing pattern gets noticed.
  */
-export function unknownFailureNote(reason: unknown): string {
-  if (classifyWasmCrashSignal(reason) !== null) return "";
+export function unknownFailureNote(cause: HostProcessFailureCause): string {
+  if (cause !== "workerLost") return "";
   return "\nKandelo does not know this failure, so the program ends with SIGSEGV."
     + " If this is an engine's text for a crash, host/src/trap-signals.ts lacks it.";
 }
@@ -227,9 +225,4 @@ export function classifiedFailureCauseOrFallback(
   fallback: HostProcessFailureCause = "workerLost",
 ): HostProcessFailureCause {
   return classifyWasmCrashSignal(reason)?.cause ?? fallback;
-}
-
-export function classifiedTrapExitStatus(reason: unknown): number | null {
-  const classification = classifyWasmCrashSignal(reason);
-  return classification ? signalExitStatus(classification.signum) : null;
 }

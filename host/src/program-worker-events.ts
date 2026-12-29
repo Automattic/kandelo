@@ -1,12 +1,12 @@
 /**
  * What a program's main Worker tells its host, and what the host makes of it.
  *
- * Both kernel worker entries listen the same way. A Worker says when it can
- * no longer reach the program's memory, that the program failed or exited,
- * and passes on a few requests. An engine reports the rest: an uncaught
- * error, or a Worker that is suddenly gone. Whatever ends the program is
- * reported to the kernel, which decides what follows; without that, a parent
- * waiting for it would wait forever.
+ * Both kernel worker entries listen the same way. A Worker says that it can
+ * no longer reach the program's memory, and what stopped the program if it did
+ * not return; it also passes on a few requests. An engine reports the rest: an
+ * uncaught error, or a Worker that is suddenly gone. The kernel says whether an
+ * end was a failure, and decides what follows; without that, a parent waiting
+ * for the program would wait forever.
  *
  * WHY JavaScript: only the engine that runs the Workers delivers their
  * events, and its wording for a trap is what tells traps apart
@@ -14,13 +14,14 @@
  * (`runtime_core::host_process_failure`).
  */
 import { formatHostErrorDiagnostic, type HostDiagnostic } from "./host-diagnostic";
+import { WORKER_LEFT } from "./generated/abi";
+import { retryKernelEntryResult } from "./kernel-entry-retry";
 import type { CentralizedKernelWorker } from "./kernel-worker";
 import type { ProcessGenerationObservations } from "./process-generation-observation";
-import { addressSpaceOf, signalFromExitStatus } from "./process-lifecycle";
+import { addressSpaceOf } from "./process-lifecycle";
 import type { ProgramDriver, ProgramImage, ProgramWorker } from "./program-driver";
 import {
   classifiedFailureCauseOrFallback,
-  classifiedTrapExitStatus,
   hostProcessFailureExitStatus,
   observeWasmIndirectCallTrap,
   unknownFailureNote,
@@ -29,6 +30,7 @@ import {
 } from "./trap-signals";
 import type { LibraryImage } from "./library-image";
 import type { WorkerHandle } from "./worker-adapter";
+import type { WorkerFailure } from "./worker-failure";
 import type { WorkerToHostMessage } from "./worker-protocol";
 
 type RunningImage = ProgramImage & ProgramWorker & {
@@ -41,7 +43,7 @@ export interface ProgramWorkerEventsHost<Info extends RunningImage> {
   /** Read on every use: a host creates the kernel after this record. */
   kernel(): Pick<
     CentralizedKernelWorker,
-    "sharedLibraries" | "connectForkResume" | "rememberForkResumeModule" | "failIfDirectWorkerHeldLock"
+    "sharedLibraries" | "connectForkResume" | "rememberForkResumeModule" | "failIfDirectWorkerHeldLock" | "workerLeft"
   >;
   /** The image that runs as `pid` now. */
   current(pid: number): Info | undefined;
@@ -73,7 +75,6 @@ export function programWorkerEvents<Info extends RunningImage>(host: ProgramWork
     pid: number,
     worker: WorkerHandle,
     cause: HostProcessFailureCause,
-    status: number,
     source: string,
     message: string,
     trap?: WasmIndirectCallTrap,
@@ -83,7 +84,7 @@ export function programWorkerEvents<Info extends RunningImage>(host: ProgramWork
     try {
       const context = host.failureContext?.(pid);
       host.reportDiagnostic({
-        pid, status, source, message: context === undefined ? message : `${message}\n${context}`,
+        pid, status: hostProcessFailureExitStatus(cause), source, message: context === undefined ? message : `${message}\n${context}`,
       });
     } catch {
       // A closed host port must not keep the kernel from learning of it.
@@ -92,7 +93,19 @@ export function programWorkerEvents<Info extends RunningImage>(host: ProgramWork
     // kernel lock would make that entry wait forever. Ask about this Worker
     // alone: the program's threads may still run, and hold the lock by right.
     if (host.kernel().failIfDirectWorkerHeldLock(pid, addressSpaceOf(image), pid)) return;
-    void host.programs.failed(pid, image, cause, status, trap);
+    void host.programs.failed(pid, image, cause, hostProcessFailureExitStatus(cause), trap);
+  }
+
+  /** The main thread is done with the program. The kernel says whether it had
+   * ended or failed. */
+  async function left(pid: number, worker: WorkerHandle, failure: WorkerFailure | undefined): Promise<void> {
+    const image = running(pid, worker);
+    if (image === undefined) return;
+    const meaning = await retryKernelEntryResult(() =>
+      host.kernel().workerLeft(pid, addressSpaceOf(image), pid, failure?.cause));
+    if (meaning !== WORKER_LEFT.failed) return;
+    const { cause = "workerLost", message = `Process ${pid} returned without an exit`, trap } = failure ?? {};
+    fail(pid, worker, cause, "process worker failure", `[process-worker] ${message}${unknownFailureNote(cause)}`, trap);
   }
 
   /**
@@ -106,7 +119,7 @@ export function programWorkerEvents<Info extends RunningImage>(host: ProgramWork
    * handled rather than as a kernel fault.
    */
   function failStart(pid: number, worker: WorkerHandle, source: string, error: unknown): true {
-    fail(pid, worker, "workerStartRefused", hostProcessFailureExitStatus("workerStartRefused"), source,
+    fail(pid, worker, "workerStartRefused", source,
       `[process-worker] pid=${pid}: Worker could not start: ${formatHostErrorDiagnostic(error)}`);
     return true;
   }
@@ -124,15 +137,17 @@ export function programWorkerEvents<Info extends RunningImage>(host: ProgramWork
         host.traceVfork("worker_crashed", `child=${pid}`);
       }
       const cause = classifiedFailureCauseOrFallback(error);
-      fail(pid, worker, cause, hostProcessFailureExitStatus(cause), "worker error",
-        `[process-worker] pid=${pid}: ${error?.message ?? String(error)}${unknownFailureNote(error)}`, observeWasmIndirectCallTrap(error));
+      fail(pid, worker, cause, "worker error",
+        `[process-worker] pid=${pid}: ${error?.message ?? String(error)}${unknownFailureNote(cause)}`, observeWasmIndirectCallTrap(error));
     });
 
-    // A Worker that ends normally posts `exit` first. In a browser nothing
+    // A Worker that ends normally posts its fence first. In a browser nothing
     // reports a Worker's end; its handle makes this event up after an error.
-    worker.on("exit", (code: number) =>
-      fail(pid, worker, "workerLost", hostProcessFailureExitStatus("workerLost"), "worker exit event",
-        `[process-worker] pid=${pid} crashed (worker exit code=${code}, no exit message from its program)`));
+    worker.on("exit", (code: number) => {
+      if (host.current(pid)?.workerQuiescence.settled) return;
+      fail(pid, worker, "workerLost", "worker exit event",
+        `[process-worker] pid=${pid} crashed (worker exit code=${code}, no last message from its program)`);
+    });
 
     worker.on("message", (raw: unknown) => {
       const image = host.current(pid);
@@ -145,27 +160,11 @@ export function programWorkerEvents<Info extends RunningImage>(host: ProgramWork
         if (image.borrows !== undefined) host.traceVfork("memory_quiescent", `child=${pid}`);
         host.observations.mainQuiescent(image);
         image.workerQuiescence.settle();
-        return;
-      }
-      if (message.type === "exec_retired" && message.pid === pid && message.tid === undefined) {
-        image.execRetirement.settle();
+        void left(pid, worker, message.failure);
         return;
       }
       if (host.intentionallyTerminated.has(worker)) return;
-      if (message.type === "error" && message.pid === pid) {
-        const reason = message.importFailureTrap ?? message.message;
-        // An error that is no known trap keeps -1: the program may never
-        // have started. The kernel still records a signal death.
-        fail(pid, worker, classifiedFailureCauseOrFallback(reason), classifiedTrapExitStatus(reason) ?? -1,
-          "worker-main error message", `[process-worker] ${message.message ?? "unknown error"}${unknownFailureNote(reason)}`,
-          message.wasmIndirectCallTrap);
-      } else if (message.type === "exit" && message.pid === pid) {
-        // Normally the kernel recorded this exit before. One that it does not
-        // know of is a lost Worker.
-        const status = message.status ?? 0;
-        void host.programs.failed(pid, image, "workerLost", status, undefined,
-          signalFromExitStatus(status) === null ? "exit" : "signal");
-      } else if (message.type === "vm_interrupt_timer" && message.pid === pid) {
+      if (message.type === "vm_interrupt_timer" && message.pid === pid) {
         host.handleVmInterruptTimer(message, pid, image);
       } else if (message.type === "fork_resume_connect") {
         host.kernel().connectForkResume(message);
