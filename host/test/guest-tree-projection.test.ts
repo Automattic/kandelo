@@ -1,12 +1,22 @@
-import { afterEach, describe, expect, it } from "vitest";
-import {
-  chmodSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync,
-} from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
-import { projectGuestTree, type GuestTreeReader } from "../src/vfs/guest-tree-projection";
+import type { GuestTreeReader } from "../src/vfs/guest-tree-projection";
 import type { VfsDirEntrySnapshot } from "../src/vfs/vfs";
+
+/** How much one native write takes; everything else is the real `node:fs`. */
+const native = vi.hoisted(() => ({ writes: Infinity }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const writeSync = (fd: number, bytes: Uint8Array, offset = 0) =>
+    actual.writeSync(fd, bytes, offset, Math.min(native.writes, bytes.byteLength - offset));
+  return { ...actual, writeSync };
+});
+const {
+  chmodSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync,
+} = await import("node:fs");
+const { projectGuestTree } = await import("../src/vfs/guest-tree-projection");
 
 type Node =
   | { kind: "dir"; mode: number; uid?: number; gid?: number; children: Record<string, Node> }
@@ -106,6 +116,19 @@ describe("projectGuestTree", () => {
     expect(Math.max(...guest.reads)).toBe(1024 * 1024);
     // Nothing is left beside the destination.
     expect(readdirSync(join(target, ".."))).toEqual(["usr-local"]);
+  });
+
+  it("copies a whole file when the system takes less than it is given", async () => {
+    const text = "0123456789".repeat(1000);
+    const guest = new FakeGuest(dir(0o755, { tree: dir(0o755, { file: file(0o644, text) }) }));
+    const target = join(parent(), "tree");
+    native.writes = 777;
+    try {
+      await projectGuestTree(guest, "/tree", target, OWNER);
+    } finally {
+      native.writes = Infinity;
+    }
+    expect(readFileSync(join(target, "file"), "utf8")).toBe(text);
   });
 
   it("refuses entries the mount would present differently, leaving nothing behind", async () => {
