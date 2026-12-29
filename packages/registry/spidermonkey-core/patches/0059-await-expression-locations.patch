@@ -1,0 +1,92 @@
+# Purpose: an embedding option, JS::PrefableCompileOptions::
+# setOperationPositions(true), that gives the instructions of an await the
+# source position of the await expression. js/public/CompileOptions.h adds the
+# option, off by default so SpiderMonkey's bytecode and source notes are
+# unchanged, and BytecodeEmitter::emitAwaitInInnermostScope honors it.
+#
+# The option means that an instruction keeps the position of its own
+# operation, not of what its operands evaluated last. Only await uses it so
+# far; patches 0027 to 0029 still place property reads and calls without it.
+#
+# Reason: a function suspended at an await is reported at the position of
+# its await instruction (patch 0035). That instruction kept the position of
+# whatever its operand evaluated last, so `await a.b()` named the call, where
+# V8 names the await. Node's snapshot test test-runner/test-output-describe-it
+# and people reading an async stack trace see the difference.
+#
+# Justification: only the emitter knows both positions. With the option on,
+# the change adds a source note, not an instruction. Embeddings that leave the
+# option off are unaffected. The Node compatibility test "places awaiting
+# callers at their await expression" covers it.
+#
+# Exit: drop when SpiderMonkey records the await's own position, or gains an
+# equivalent public option.
+--- a/js/public/CompileOptions.h
++++ b/js/public/CompileOptions.h
+@@ -133,6 +133,7 @@ class JS_PUBLIC_API PrefableCompileOptions {
+ #endif
+         sourcePhaseImports_(JS::Prefs::experimental_source_phase_imports()),
+         singletonLiterals_(true),
++        operationPositions_(false),
+         throwOnAsmJSValidationFailure_(false) {
+   }
+ 
+@@ -164,6 +165,16 @@ class JS_PUBLIC_API PrefableCompileOptions {
+     return *this;
+   }
+ 
++  // Whether an instruction keeps the source position of its own operation, such
++  // as a property read, a call or an await, instead of the position of what its
++  // operands evaluated last. This adds source notes and no instructions. An
++  // embedding whose stack traces must name the operation can turn this on.
++  bool operationPositions() const { return operationPositions_; }
++  PrefableCompileOptions& setOperationPositions(bool enabled) {
++    operationPositions_ = enabled;
++    return *this;
++  }
++
+   // Enable/disable support for parsing '//(#@) source(Mapping)?URL=' pragmas.
+   bool sourcePragmas() const { return sourcePragmas_; }
+   PrefableCompileOptions& setSourcePragmas(bool flag) {
+@@ -205,6 +216,7 @@ class JS_PUBLIC_API PrefableCompileOptions {
+ #  endif
+     PrintFields_(sourcePhaseImports_);
+     PrintFields_(singletonLiterals_);
++    PrintFields_(operationPositions_);
+ #  undef PrintFields_
+ 
+     switch (asmJSOption_) {
+@@ -243,6 +255,8 @@ class JS_PUBLIC_API PrefableCompileOptions {
+ 
+   bool singletonLiterals_ : 1;
+ 
++  bool operationPositions_ : 1;
++
+   // ==== asm.js options. ====
+   bool throwOnAsmJSValidationFailure_ : 1;
+ 
+@@ -438,6 +452,9 @@ class JS_PUBLIC_API TransitiveCompileOptions {
+   bool singletonLiterals() const {
+     return prefableOptions_.singletonLiterals();
+   }
++  bool operationPositions() const {
++    return prefableOptions_.operationPositions();
++  }
+   bool throwOnAsmJSValidationFailure() const {
+     return prefableOptions_.throwOnAsmJSValidationFailure();
+   }
+--- a/js/src/frontend/BytecodeEmitter.cpp
++++ b/js/src/frontend/BytecodeEmitter.cpp
+@@ -6664,6 +6664,12 @@ bool BytecodeEmitter::emitAwaitInInnermostScope(UnaryNode* awaitNode) {
+   if (!emitTree(awaitNode->kid())) {
+     return false;
+   }
++  // The operand may have moved the position; a caller suspended here is at
++  // its await expression.
++  if (compilationState.input.options.operationPositions() &&
++      !updateSourceCoordNotes(awaitNode->pn_pos.begin)) {
++    return false;
++  }
+   return emitAwaitInInnermostScope();
+ }
+ 

@@ -146,12 +146,11 @@ bool Position(JSContext* cx, JS::HandleObject frame, v8::NativeSourcePosition* p
   *position = MapNativeSourcePosition(record, line, value.oneOriginValue());
   return true;
 }
-// The start of the function running in the first frame visible to this
-// realm, the frame Position reports, or Nothing when that is unknown.
-bool EnclosingPosition(JSContext* cx, JS::HandleObject frame,
-                       mozilla::Maybe<v8::NativeSourcePosition>* result) {
+// The bridge's record of the function running in the first frame visible to
+// this realm, the frame Position reports, or null when that is unknown.
+v8::NativeSourceRecord* VisibleRecord(JSContext* cx, JS::HandleObject frame) {
   JS::RootedObject visible(cx, js::CheckedUnwrapDynamic(frame, cx, false));
-  if (!visible || !visible->is<js::SavedFrame>()) return true;
+  if (!visible || !visible->is<js::SavedFrame>()) return nullptr;
   const auto* security = JS_GetSecurityCallbacks(cx);
   if (security && security->subsumes) {
     auto* principals = JS::GetRealmPrincipals(JS::GetCurrentRealmOrNull(cx));
@@ -160,8 +159,12 @@ bool EnclosingPosition(JSContext* cx, JS::HandleObject frame,
     while (visible && visible->as<js::SavedFrame>().isSelfHosted(cx))
       visible = visible->as<js::SavedFrame>().getParent();
   }
-  if (!visible) return true;
-  auto* record = NativeFrameSourceRecord(visible->as<js::SavedFrame>());
+  return visible ? NativeFrameSourceRecord(visible->as<js::SavedFrame>()) : nullptr;
+}
+// Where that function starts, or Nothing when that is unknown.
+bool EnclosingPosition(JSContext* cx, JS::HandleObject frame,
+                       mozilla::Maybe<v8::NativeSourcePosition>* result) {
+  auto* record = VisibleRecord(cx, frame);
   if (!record) return true;
   if (!ReadNativeEnclosingPosition(cx, *record)) return false;
   *result = record->enclosingPosition;
@@ -459,17 +462,24 @@ JSString* FormatSite(JSContext* cx, JS::HandleObject frame, JS::HandleObject sit
       JS::GetSavedFrameFunctionDisplayName(cx, principals, frame, &name, kVisible) != JS::SavedFrameResult::Ok) {
     JS_ReportErrorASCII(cx, "Captured frame is not visible in this realm"); return nullptr;
   }
+  const auto* record = VisibleRecord(cx, frame);
+  if (!ReadNativeFunctionName(cx, record, &name)) return nullptr;
   js::JSStringBuilder text(cx);
   bool awaited;
   if (!IsAwaitedFrame(cx, frame, &awaited)) return nullptr;
   CallNames names(cx);
   if (!ReadCallNames(cx, site, names, true, true)) return nullptr;
+  // Eval code has no file, so V8 says what compiled it, unless a sourceURL
+  // comment names it.
+  const bool unnamedEval = record && record->evalOrigin && !record->source->hasDisplayURL();
   bool named = (name && name->length()) || names.type || names.constructing;
   if ((awaited && !text.append("async ")) ||
       (named && (!AppendCallName(cx, text, name, names) || !text.append(" ("))) ||
+      (unnamedEval && (!text.append(record->evalOrigin->data(), record->evalOrigin->size()) ||
+                       !text.append(", "))) ||
       // V8's AppendFileLocation names code from no file, such as a function
       // compiled without a filename, <anonymous>.
-      !(file->length() ? text.append(file) : text.append("<anonymous>")) ||
+      !(!unnamedEval && file->length() ? text.append(file) : text.append("<anonymous>")) ||
       // V8 leaves out a zero line, and a zero column after it.
       (line && (!text.append(':') || !js::NumberValueToStringBuilder(JS::Int32Value(line), text) ||
                 (column && (!text.append(':') ||
@@ -501,6 +511,13 @@ bool SiteFieldCall(JSContext* cx, unsigned argc, JS::Value* vp, SiteField field)
     } else {
       args.rval().setNull();
     }
+    return true;
+  }
+  const auto* record = VisibleRecord(cx, frame);
+  const bool eval = record && record->evalOrigin;
+  if (eval && (field == Filename || (field == ScriptName && !record->source->hasDisplayURL()))) {
+    // Eval code has no file. The engine names it after what compiled it.
+    args.rval().setUndefined();
     return true;
   }
   if (field == Filename) {
@@ -535,6 +552,7 @@ bool SiteFieldCall(JSContext* cx, unsigned argc, JS::Value* vp, SiteField field)
   if (result != JS::SavedFrameResult::Ok) {
     JS_ReportErrorASCII(cx, "Captured frame is not visible in this realm"); return false;
   }
+  if (field == FunctionName && !ReadNativeFunctionName(cx, record, &text)) return false;
   if (text) args.rval().setString(text); else args.rval().setNull();
   return true;
 }
@@ -555,11 +573,69 @@ bool SiteIsConstructor(JSContext* cx, unsigned argc, JS::Value* vp) {
   args.rval().set(JS::GetReservedSlot(&args.thisv().toObject(), SiteConstructing));
   return true;
 }
-bool MissingSite(JSContext* cx, unsigned argc, JS::Value* vp) {
+// Whether V8 calls the frame's code without an object: V8 names no type for it.
+bool ReceiverIsToplevel(JSContext* cx, JS::HandleValue receiver) {
+  if (receiver.isNullOrUndefined()) return true;
+  if (!receiver.isObject()) return false;
+  JSObject* object = js::CheckedUnwrapDynamic(&receiver.toObject(), cx, false);
+  return object && (JS_IsGlobalObject(object) || js::IsWindowProxy(object));
+}
+enum class SiteFact { ThisValue, Function, EvalOrigin, IsToplevel, IsEval, IsNative };
+bool SiteFactCall(JSContext* cx, unsigned argc, JS::Value* vp, SiteFact fact) {
   auto args = JS::CallArgsFromVp(argc, vp);
   JS::RootedObject frame(cx, Frame(cx, args.thisv()));
-  return frame && Missing(cx, "Requested structured CallSite field needs additional engine capture metadata");
+  if (!frame) return false;
+  JSObject* site = &args.thisv().toObject();
+  JS::RootedValue receiver(cx, JS::GetReservedSlot(site, SiteReceiver));
+  JS::RootedValue callee(cx, JS::GetReservedSlot(site, SiteCallee));
+  const bool constructing = JS::GetReservedSlot(site, SiteConstructing).toBoolean();
+  const auto* record = VisibleRecord(cx, frame);
+  args.rval().setUndefined();
+  switch (fact) {
+    case SiteFact::ThisValue:
+      // Strict code keeps its receiver private, and so does a frame that
+      // cannot tell. Sloppy code always runs on an object.
+      if (!record || record->strict || (constructing && receiver.isNullOrUndefined())) return true;
+      if (receiver.isNullOrUndefined()) {
+        JS::RootedObject global(cx, JS::CurrentGlobalOrNull(cx));
+        args.rval().setObject(*js::ToWindowProxyIfWindow(global));
+        return true;
+      }
+      if (JSObject* object = JS::ToObject(cx, receiver)) {
+        args.rval().setObject(*object);
+        return true;
+      }
+      return false;
+    case SiteFact::Function:
+      if (record && !record->strict && std::get<2>(record->key) && callee.isObject()) args.rval().set(callee);
+      return true;
+    case SiteFact::EvalOrigin:
+      if (record && record->evalOrigin) {
+        JSString* text = JS_NewUCStringCopyN(cx, record->evalOrigin->data(), record->evalOrigin->size());
+        if (!text) return false;
+        args.rval().setString(text);
+      }
+      return true;
+    case SiteFact::IsToplevel:
+      args.rval().setBoolean(!constructing && ReceiverIsToplevel(cx, receiver));
+      return true;
+    case SiteFact::IsEval:
+      args.rval().setBoolean(record && record->evalOrigin);
+      return true;
+    case SiteFact::IsNative:
+      // V8 means code of its own JavaScript extensions, which it no longer has.
+      args.rval().setBoolean(false);
+      return true;
+  }
+  MOZ_CRASH("unknown CallSite fact");
 }
+bool SiteThis(JSContext* cx, unsigned argc, JS::Value* vp) { return SiteFactCall(cx, argc, vp, SiteFact::ThisValue); }
+bool SiteFunction(JSContext* cx, unsigned argc, JS::Value* vp) { return SiteFactCall(cx, argc, vp, SiteFact::Function); }
+bool SiteEvalOrigin(JSContext* cx, unsigned argc, JS::Value* vp) { return SiteFactCall(cx, argc, vp, SiteFact::EvalOrigin); }
+bool SiteIsToplevel(JSContext* cx, unsigned argc, JS::Value* vp) { return SiteFactCall(cx, argc, vp, SiteFact::IsToplevel); }
+bool SiteIsEval(JSContext* cx, unsigned argc, JS::Value* vp) { return SiteFactCall(cx, argc, vp, SiteFact::IsEval); }
+bool SiteIsNative(JSContext* cx, unsigned argc, JS::Value* vp) { return SiteFactCall(cx, argc, vp, SiteFact::IsNative); }
+
 JSObject* Trace(JSContext* cx, JS::HandleObject state, JS::HandleObject capture) {
   JS::RootedObject array(cx, JS::NewArrayObject(cx, 0));
   if (!array) return nullptr;
@@ -903,51 +979,6 @@ bool NormalizeUndefinedBindingMessage(JSContext* cx, JS::HandleObject target,
   if (!message) return false;
   return JS_DefineProperty(cx, target, "message", message, 0);
 }
-int SourceHexDigit(char16_t c) {
-  if (c >= u'0' && c <= u'9') return c - u'0';
-  if (c >= u'a' && c <= u'f') return c - u'a' + 10;
-  if (c >= u'A' && c <= u'F') return c - u'A' + 10;
-  return -1;
-}
-
-// Inverse of js::QuoteString with a '"' quote (vm/Printer.cpp StringEscape):
-// printable ASCII passes through, js_EscapeMap characters use their letter,
-// and every other code unit is \xHH or \uHHHH.
-bool UnquoteSourceString(std::u16string_view quoted, std::u16string* out) {
-  if (quoted.size() < 2 || quoted.front() != u'"' || quoted.back() != u'"') return false;
-  const size_t end = quoted.size() - 1;
-  for (size_t i = 1; i < end; ++i) {
-    char16_t c = quoted[i];
-    if (c == u'"') return false;
-    if (c != u'\\') { out->push_back(c); continue; }
-    if (++i >= end) return false;
-    switch (quoted[i]) {
-      case u'b': out->push_back(u'\b'); break;
-      case u'f': out->push_back(u'\f'); break;
-      case u'n': out->push_back(u'\n'); break;
-      case u'r': out->push_back(u'\r'); break;
-      case u't': out->push_back(u'\t'); break;
-      case u'v': out->push_back(u'\v'); break;
-      case u'"': case u'\'': case u'\\': out->push_back(quoted[i]); break;
-      case u'x': case u'u': {
-        const size_t digits = quoted[i] == u'x' ? 2 : 4;
-        if (i + digits >= end) return false;
-        char16_t unit = 0;
-        for (size_t d = 1; d <= digits; ++d) {
-          int value = SourceHexDigit(quoted[i + d]);
-          if (value < 0) return false;
-          unit = char16_t(unit * 16 + value);
-        }
-        out->push_back(unit);
-        i += digits;
-        break;
-      }
-      default: return false;
-    }
-  }
-  return true;
-}
-
 // Recover a property key from its SpiderMonkey source form (ValueToSource,
 // as js::IdToPrintableUTF8 formats keys in messages) in the form V8 prints
 // keys: strings and indices bare, symbols as Symbol(<description>). Returns
@@ -1433,10 +1464,10 @@ JSObject* CreateErrorStackState(JSContext* cx) {
       JS_FN("getLineNumber", SiteLine, 0, 0), JS_FN("getColumnNumber", SiteColumn, 0, 0),
       JS_FN("getEnclosingLineNumber", SiteEnclosingLine, 0, 0),
       JS_FN("getEnclosingColumnNumber", SiteEnclosingColumn, 0, 0),
-      JS_FN("getThis", MissingSite, 0, 0), JS_FN("getFunction", MissingSite, 0, 0),
+      JS_FN("getThis", SiteThis, 0, 0), JS_FN("getFunction", SiteFunction, 0, 0),
       JS_FN("getTypeName", SiteTypeName, 0, 0), JS_FN("getMethodName", SiteMethodName, 0, 0),
-      JS_FN("getEvalOrigin", MissingSite, 0, 0), JS_FN("isToplevel", MissingSite, 0, 0),
-      JS_FN("isEval", MissingSite, 0, 0), JS_FN("isNative", MissingSite, 0, 0),
+      JS_FN("getEvalOrigin", SiteEvalOrigin, 0, 0), JS_FN("isToplevel", SiteIsToplevel, 0, 0),
+      JS_FN("isEval", SiteIsEval, 0, 0), JS_FN("isNative", SiteIsNative, 0, 0),
       JS_FN("isConstructor", SiteIsConstructor, 0, 0), JS_FN("isAsync", SiteIsAsync, 0, 0),
       JS_FN("isPromiseAll", SiteIsPromiseAll, 0, 0), JS_FN("getPromiseIndex", SitePromiseIndex, 0, 0),
       JS_FS_END};

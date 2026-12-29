@@ -3,6 +3,10 @@
 #include "js/CharacterEncoding.h"
 #include "util/Unicode.h"
 #include "vm/JSScript.h"
+#include <algorithm>
+#include <string>
+#include <string_view>
+#include <tuple>
 namespace kandelo::node {
 // Advance a position over source text, counting lines as JavaScript does.
 template <typename Number>
@@ -137,12 +141,137 @@ inline int32_t NativeSourceApiCoordinate(int64_t coordinate) {
   return static_cast<int32_t>(coordinate);
 }
 
+inline int SourceHexDigit(char16_t c) {
+  if (c >= u'0' && c <= u'9') return c - u'0';
+  if (c >= u'a' && c <= u'f') return c - u'a' + 10;
+  if (c >= u'A' && c <= u'F') return c - u'A' + 10;
+  return -1;
+}
+
+// Inverse of js::QuoteString with a '"' quote (vm/Printer.cpp StringEscape):
+// printable ASCII passes through, js_EscapeMap characters use their letter,
+// and every other code unit is \xHH or \uHHHH.
+inline bool UnquoteSourceString(std::u16string_view quoted, std::u16string* out) {
+  if (quoted.size() < 2 || quoted.front() != u'"' || quoted.back() != u'"') return false;
+  const size_t end = quoted.size() - 1;
+  for (size_t i = 1; i < end; ++i) {
+    char16_t c = quoted[i];
+    if (c == u'"') return false;
+    if (c != u'\\') { out->push_back(c); continue; }
+    if (++i >= end) return false;
+    switch (quoted[i]) {
+      case u'b': out->push_back(u'\b'); break;
+      case u'f': out->push_back(u'\f'); break;
+      case u'n': out->push_back(u'\n'); break;
+      case u'r': out->push_back(u'\r'); break;
+      case u't': out->push_back(u'\t'); break;
+      case u'v': out->push_back(u'\v'); break;
+      case u'"': case u'\'': case u'\\': out->push_back(quoted[i]); break;
+      case u'x': case u'u': {
+        const size_t digits = quoted[i] == u'x' ? 2 : 4;
+        if (i + digits >= end) return false;
+        char16_t unit = 0;
+        for (size_t d = 1; d <= digits; ++d) {
+          int value = SourceHexDigit(quoted[i + d]);
+          if (value < 0) return false;
+          unit = char16_t(unit * 16 + value);
+        }
+        out->push_back(unit);
+        i += digits;
+        break;
+      }
+      default: return false;
+    }
+  }
+  return true;
+}
+
+// V8's name for a function whose name the engine guessed from the code around
+// it. The engine names the place: "outer/object.method" for the target of an
+// assignment, with a "<" where the function is only passed along. V8 names the
+// target alone and leaves other functions unnamed. In the target it writes a
+// computed key as "<computed>", leaves out `this` and `prototype`, and starts
+// with the function around it where that looks like a constructor.
+inline std::u16string NativeGuessedFunctionName(std::u16string_view guess) {
+  std::u16string constructor, name;
+  auto add = [&name](std::u16string_view part) {
+    if (part == u"this" || part == u"prototype") return;
+    if (!name.empty()) name.push_back(u'.');
+    name.append(part);
+  };
+  size_t at = 0, partsInPlace = 0;
+  bool passedAlong = false;
+  while (at < guess.size()) {
+    const char16_t c = guess[at];
+    if (c == u'/') {
+      // An arrow function around it does not count, as it has no `this`.
+      if (!passedAlong) constructor = partsInPlace == 1 && name[0] >= u'A' && name[0] <= u'Z' ? name : u"";
+      name.clear();
+      partsInPlace = 0;
+      passedAlong = false;
+      ++at;
+    } else if (c == u'<') {
+      passedAlong = true;
+      ++at;
+    } else if (c == u'.') {
+      ++at;
+    } else if (c == u'[') {
+      // A key in brackets, which can hold brackets and quoted text itself.
+      size_t end = at, depth = 0;
+      do {
+        if (guess[end] == u'"') {
+          while (++end < guess.size() && guess[end] != u'"') end += guess[end] == u'\\';
+        } else if (guess[end] == u'[') {
+          ++depth;
+        } else if (guess[end] == u']') {
+          --depth;
+        }
+      } while (++end < guess.size() && depth);
+      std::u16string key;
+      if (end - at >= 2 && UnquoteSourceString(guess.substr(at + 1, end - at - 2), &key)) add(key);
+      else add(u"<computed>");
+      ++partsInPlace;
+      at = std::min(end, guess.size());
+    } else {
+      const size_t end = std::min(guess.find_first_of(u"/<.[", at), guess.size());
+      add(guess.substr(at, end - at));
+      ++partsInPlace;
+      at = end;
+    }
+  }
+  if (passedAlong) return {};
+  return constructor.empty() || name.empty() ? name : constructor + u"." + name;
+}
+
+// V8's name for the function of a frame, given the engine's, or null. Code
+// that eval compiled is named "eval" where nothing else names it.
+inline bool ReadNativeFunctionName(JSContext* cx, const v8::NativeSourceRecord* record,
+                                   JS::MutableHandleString name) {
+  if (!record) return true;
+  if (record->constructedFunction) {
+    name.set(nullptr);
+  } else if (record->guessedName && name) {
+    JSLinearString* linear = JS_EnsureLinearString(cx, name);
+    if (!linear) return false;
+    std::u16string text(JS::GetLinearStringLength(linear), u'\0');
+    JS::CopyLinearStringChars(text.data(), linear, text.size());
+    text = NativeGuessedFunctionName(text);
+    name.set(text.empty() ? nullptr : JS_NewUCStringCopyN(cx, text.data(), text.size()));
+    if (!text.empty() && !name) return false;
+  }
+  if ((!name || !JS_GetStringLength(name)) && record->evalOrigin) {
+    name.set(JS_NewStringCopyZ(cx, "eval"));
+    if (!name) return false;
+  }
+  return true;
+}
+
 // The caller-visible start of the record's function. A source whose text
 // the engine no longer holds leaves the position unknown.
 inline bool ReadNativeEnclosingPosition(JSContext* cx, v8::NativeSourceRecord& record) {
   if (record.enclosingPosition) return true;
   auto* source = record.source.get();
-  const auto offset = record.key.second;
+  const auto offset = std::get<1>(record.key);
   // An explicit constructor's member lies before its parameter list.
   const auto end = record.constructorParameters.valueOr(offset);
   uint32_t line = source->startLine();

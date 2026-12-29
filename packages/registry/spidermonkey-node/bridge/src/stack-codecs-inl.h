@@ -63,18 +63,22 @@ Local<StackFrame> StackTrace::GetFrame(Isolate* isolate,int index){
 Local<String> StackFrame::GetFunctionName(){
   auto& frame=*Frame::current;JS::RootedObject saved(frame.cx,SavedFrameObject(frame,*this));JS::RootedString name(frame.cx);
   CHECK(JS::GetSavedFrameFunctionDisplayName(frame.cx,nullptr,saved,&name)==JS::SavedFrameResult::Ok);
+  if(!kandelo::node::ReadNativeFunctionName(frame.cx,
+      kandelo::node::NativeFrameSourceRecord(saved->as<js::SavedFrame>()),&name))return {};
   if(!name)return String::Empty(&frame.state->isolate);JS::RootedValue value(frame.cx,JS::StringValue(name));return frame.Own<String>(value);
 }
+// Eval code has no file. The engine names it after the code that compiled it.
 Local<String> StackFrame::GetScriptName(){
   auto& frame=*Frame::current;JS::RootedObject saved(frame.cx,SavedFrameObject(frame,*this));
   auto* source=kandelo::node::NativeFrameSource(saved->as<js::SavedFrame>());
+  if(source&&IsEvalSource(source))return {};
   if(!source||!source->filename())return {};
   return String::NewFromUtf8(&frame.state->isolate,source->filename()).ToLocalChecked();
 }
 Local<String> StackFrame::GetScriptNameOrSourceURL(){
   auto& frame=*Frame::current;JS::RootedObject saved(frame.cx,SavedFrameObject(frame,*this));JS::RootedString name(frame.cx);
   auto* source=kandelo::node::NativeFrameSource(saved->as<js::SavedFrame>());
-  if(source&&!source->hasDisplayURL()&&!source->filename())return {};
+  if(source&&!source->hasDisplayURL()&&(IsEvalSource(source)||!source->filename()))return {};
   CHECK(JS::GetSavedFrameSource(frame.cx,nullptr,saved,&name)==JS::SavedFrameResult::Ok);CHECK(name);
   JS::RootedValue value(frame.cx,JS::StringValue(name));return frame.Own<String>(value);
 }
