@@ -573,11 +573,10 @@ only when that package is selected, so the attribution must be exact.
 
 ### When you also want `/bin/<program>` symlinks
 
-Create image-level aliases in the shell overlay
-(`populateSourceRootfsShellOverlay` in
-`images/vfs/scripts/source-rootfs-shell-overlay.ts`, which links
-`/usr/bin/vi` to Vim, guarded by the owning package so a partial image
-without it gets no dangling link), not inside the archive. Package-owned links that are part of a program's runtime may remain
+Create image-level aliases in the image's manifest, not inside the archive.
+`images/vfs/manifests/shell/shell.kandelo-manifest` links `/usr/bin/vi` to Vim
+and names the package that owns it (`package=vim-browser-bundle`), so a partial
+image without it gets no dangling link. Package-owned links that are part of a program's runtime may remain
 inside its archive; the deterministic ZIP helper preserves them and the
 registrar validates every member path and link target before adding anything
 to the VFS.
