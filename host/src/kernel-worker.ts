@@ -4336,6 +4336,25 @@ export class CentralizedKernelWorker {
   }
 
   /**
+   * Stop following the order of dispatches that the replication log of a
+   * replaying machine holds: every call the kernel held for its turn goes
+   * on, and the task the log named next is the first that diverged, unless
+   * another was. The kernel does this itself when the process of that task
+   * ended. It cannot tell that a task which computes never makes the call:
+   * the embedder decides that.
+   */
+  abandonReplicationOrder(): Promise<void> {
+    return new Promise((resolve) => {
+      this.#runOrDeferKernelEntry("replication order abandon", (entry) => {
+        (this.#kernelInstanceForEntry(entry).exports.kernel_replication_abandon as () => void)();
+        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+        resolve();
+        return undefined;
+      });
+    });
+  }
+
+  /**
    * Route the PTYs of a restored machine as the frozen host did, and go on
    * with the requests that the kernel kept. `onPtyOutput` receives the
    * output of each PTY with the pid the host created it for. Nobody waits

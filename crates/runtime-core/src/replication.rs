@@ -15,20 +15,38 @@
 //! fires, happen as often as the host's timers do, which no two hosts share.
 //! They go to the host in every mode.
 //!
-//! The log does not hold the order in which the kernel serves tasks, nor
-//! host events (input, timer expiry, network bytes). A task whose readings
-//! follow from those asks for a reading the log does not hold next. That is
-//! a divergence: the read fails with `EIO` and the host can ask which task
-//! diverged first.
+//! The log also holds the order of dispatches: each time the kernel runs a
+//! call of a task, and each time it runs that call again after the call
+//! waited (a retry). The order follows how the host runs its Workers, which
+//! no two hosts share, and the state of the kernel follows the order. A
+//! replay runs a call only when the log names it next ([`dispatch`]). The
+//! kernel keeps a call that is not next, as it keeps the call of a stopped
+//! process (`wait_park`), and lets it go on at its turn. A request that
+//! defers its signals is no dispatch here: it reads no freeze request, so a
+//! machine freeze could not end its wait for a turn.
+//!
+//! The count of retries is not always the same in a copy, because a host
+//! event (input, timer expiry, network bytes) is not in the log and decides
+//! whether a call waits. A task that needs fewer tries passes over its own
+//! recorded retries. A task that needs more makes them without a turn.
+//!
+//! A task whose readings follow from a host event asks for a reading the log
+//! does not hold next. That is a divergence: the read fails with `EIO` and
+//! the host can ask which task diverged first. The task that the log names
+//! next has also diverged when its process ended without the call
+//! ([`process_ended`]). The kernel then follows no order any more
+//! ([`Replication::abandon`]). It cannot tell that of a task that computes
+//! and never makes the call, nor of a thread that ended in a process that
+//! lives: the host decides to abandon that order ([`abandon`]).
 //!
 //! The host carries the log as opaque bytes. Their format belongs to this
 //! module: one entry is a kind byte, the pid and the tid as little-endian
 //! `u32`, then for a clock reading the clock id (`u32`), seconds and
 //! nanoseconds (`i64`), and for random bytes their count (`u32`) and the
-//! bytes.
+//! bytes. A dispatch and a retry have no more bytes.
 //!
 //! Every function here requires the caller to hold the kernel lock.
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use wasm_posix_shared::Errno;
@@ -45,6 +63,8 @@ pub const LOG_LIMIT: usize = 16 << 20;
 
 const CLOCK: u8 = 1;
 const RANDOM: u8 = 2;
+const DISPATCH: u8 = 3;
+const RETRY: u8 = 4;
 const HEADER_LEN: usize = 9;
 const CLOCK_LEN: usize = HEADER_LEN + 20;
 
@@ -53,10 +73,25 @@ enum Reading {
     Random(Vec<u8>),
 }
 
+enum Entry {
+    Reading(Reading),
+    Dispatch { retry: bool },
+}
+
 struct Replay {
     /// Fed bytes that do not yet make a whole entry.
     partial: Vec<u8>,
     readings: BTreeMap<(u32, u32), VecDeque<Reading>>,
+    /// The task of each recorded dispatch that is still to come, in order.
+    order: VecDeque<(u32, u32)>,
+    /// For each task of `order`, whether each of its dispatches is a retry.
+    retries: BTreeMap<(u32, u32), VecDeque<bool>>,
+    /// Tasks that asked for a turn and did not get it yet.
+    waiting: BTreeSet<(u32, u32)>,
+    /// Processes that ended while an order applied.
+    ended: BTreeSet<u32>,
+    /// Counts the dispatches taken from `order`.
+    turn: u32,
     diverged: Option<(u32, u32)>,
 }
 
@@ -86,31 +121,36 @@ fn i64_at(bytes: &[u8], at: usize) -> i64 {
 
 /// The first entry of `bytes` with its task and its length, or `None` when
 /// `bytes` ends inside it. `EINVAL` for a kind this kernel does not know.
-fn parse(bytes: &[u8]) -> Result<Option<((u32, u32), Reading, usize)>, Errno> {
+fn parse(bytes: &[u8]) -> Result<Option<((u32, u32), Entry, usize)>, Errno> {
     let Some(&kind) = bytes.first() else {
         return Ok(None);
     };
-    if kind != CLOCK && kind != RANDOM {
-        return Err(Errno::EINVAL);
-    }
-    let body_at = if kind == CLOCK { CLOCK_LEN } else { HEADER_LEN + 4 };
+    let body_at = match kind {
+        CLOCK => CLOCK_LEN,
+        RANDOM => HEADER_LEN + 4,
+        DISPATCH | RETRY => HEADER_LEN,
+        _ => return Err(Errno::EINVAL),
+    };
     if bytes.len() < body_at {
         return Ok(None);
     }
     let task = (u32_at(bytes, 1), u32_at(bytes, 5));
+    if kind == DISPATCH || kind == RETRY {
+        return Ok(Some((task, Entry::Dispatch { retry: kind == RETRY }, HEADER_LEN)));
+    }
     if kind == CLOCK {
         let reading = Reading::Clock {
             clock_id: u32_at(bytes, HEADER_LEN),
             sec: i64_at(bytes, HEADER_LEN + 4),
             nsec: i64_at(bytes, HEADER_LEN + 12),
         };
-        return Ok(Some((task, reading, CLOCK_LEN)));
+        return Ok(Some((task, Entry::Reading(reading), CLOCK_LEN)));
     }
     let end = body_at + u32_at(bytes, HEADER_LEN) as usize;
     if bytes.len() < end {
         return Ok(None);
     }
-    Ok(Some((task, Reading::Random(bytes[body_at..end].to_vec()), end)))
+    Ok(Some((task, Entry::Reading(Reading::Random(bytes[body_at..end].to_vec())), end)))
 }
 
 impl Replay {
@@ -125,6 +165,36 @@ impl Replay {
         self.diverged.get_or_insert(task);
         Err(Errno::EIO)
     }
+
+    /// Whether `task` may run its dispatch now. See [`Replication::dispatch`].
+    fn dispatch(&mut self, task: (u32, u32), retry: bool) -> bool {
+        // A process that makes a call lives: its pid named one that ended.
+        self.ended.remove(&task.0);
+        while let Some(&next) = self.order.front() {
+            let recorded = self.retries.get(&task).and_then(|retries| retries.front().copied());
+            if retry && recorded != Some(true) {
+                break;
+            }
+            if next != task {
+                self.waiting.insert(task);
+                return false;
+            }
+            self.order.pop_front();
+            self.retries.get_mut(&task).and_then(VecDeque::pop_front);
+            self.turn = self.turn.wrapping_add(1);
+            if recorded == Some(retry) {
+                break;
+            }
+        }
+        self.waiting.remove(&task);
+        true
+    }
+
+    /// Whether the process of the task the log names next ended: the task
+    /// cannot make the call.
+    fn next_ended(&self) -> bool {
+        self.order.front().is_some_and(|(pid, _)| self.ended.contains(pid))
+    }
 }
 
 impl Replication {
@@ -137,9 +207,16 @@ impl Replication {
         self.0 = match mode {
             MODE_OFF => State::Off,
             MODE_RECORD => State::Recording { log: VecDeque::new(), overflowed: false },
-            MODE_REPLAY => {
-                State::Replaying(Replay { partial: Vec::new(), readings: BTreeMap::new(), diverged: None })
-            }
+            MODE_REPLAY => State::Replaying(Replay {
+                partial: Vec::new(),
+                readings: BTreeMap::new(),
+                order: VecDeque::new(),
+                retries: BTreeMap::new(),
+                waiting: BTreeSet::new(),
+                ended: BTreeSet::new(),
+                turn: 0,
+                diverged: None,
+            }),
             _ => return Err(Errno::EINVAL),
         };
         Ok(())
@@ -182,8 +259,14 @@ impl Replication {
         };
         replay.partial.extend_from_slice(bytes);
         let mut parsed = 0;
-        while let Some((task, reading, len)) = parse(&replay.partial[parsed..])? {
-            replay.readings.entry(task).or_default().push_back(reading);
+        while let Some((task, entry, len)) = parse(&replay.partial[parsed..])? {
+            match entry {
+                Entry::Reading(reading) => replay.readings.entry(task).or_default().push_back(reading),
+                Entry::Dispatch { retry } => {
+                    replay.order.push_back(task);
+                    replay.retries.entry(task).or_default().push_back(retry);
+                }
+            }
             parsed += len;
         }
         replay.partial.drain(..parsed);
@@ -195,6 +278,86 @@ impl Replication {
         match &self.0 {
             State::Replaying(replay) => replay.diverged,
             _ => None,
+        }
+    }
+
+    /// Whether the kernel may now run a call of `task`, or run it again
+    /// after it waited (`retry`). A recording appends the dispatch to its
+    /// log. A replay answers true when the log names this dispatch next, and
+    /// false when another task is next: the caller asks again when the log
+    /// names `task`.
+    ///
+    /// A replay also answers true, and takes no dispatch from the log, for a
+    /// retry where the log holds a first dispatch of `task` next or none: the
+    /// call needed fewer tries in the recording machine. A first dispatch
+    /// passes over the recorded retries of `task`: the call before it needed
+    /// more tries there. After the last recorded dispatch, and after
+    /// [`Replication::abandon`], every answer is true.
+    pub fn dispatch(&mut self, task: (u32, u32), retry: bool) -> bool {
+        match &mut self.0 {
+            State::Off => true,
+            State::Recording { .. } => {
+                self.record(entry(if retry { RETRY } else { DISPATCH }, task, 0));
+                true
+            }
+            State::Replaying(replay) => replay.dispatch(task, retry),
+        }
+    }
+
+    /// Counts the dispatches a replay took from its log. 0 in another mode.
+    fn turn(&self) -> u32 {
+        match &self.0 {
+            State::Replaying(replay) => replay.turn,
+            _ => 0,
+        }
+    }
+
+    /// Stop following the recorded order: the task the log names next does
+    /// not come, and is the first that diverged unless another was.
+    pub fn abandon(&mut self) {
+        let State::Replaying(replay) = &mut self.0 else {
+            return;
+        };
+        let Some(&task) = replay.order.front() else {
+            return;
+        };
+        replay.diverged.get_or_insert(task);
+        replay.order.clear();
+        replay.retries.clear();
+        replay.turn = replay.turn.wrapping_add(1);
+    }
+
+    /// Process `pid` ended. Abandons the order when the log names one of its
+    /// tasks next.
+    pub fn process_ended(&mut self, pid: u32) {
+        let State::Replaying(replay) = &mut self.0 else {
+            return;
+        };
+        if replay.order.is_empty() {
+            return;
+        }
+        replay.ended.insert(pid);
+        if replay.next_ended() {
+            self.abandon();
+        }
+    }
+
+    /// The tasks whose calls go on now: the one the log names next, or every
+    /// task that waits for a turn once no order applies. Abandons the order
+    /// first when the process of the task the log names next ended.
+    fn released(&mut self) -> Vec<(u32, u32)> {
+        if matches!(&self.0, State::Replaying(replay) if replay.next_ended()) {
+            self.abandon();
+        }
+        let State::Replaying(replay) = &mut self.0 else {
+            return Vec::new();
+        };
+        match replay.order.front() {
+            Some(&task) => alloc::vec![task],
+            None => {
+                replay.ended.clear();
+                core::mem::take(&mut replay.waiting).into_iter().collect()
+            }
         }
     }
 
@@ -278,6 +441,47 @@ fn current_task() -> Option<(u32, u32)> {
     (pid != 0).then(|| crate::image_build_determinism::task_key(pid, crate::process_table::current_tid()))
 }
 
+/// Let the calls go on that `change` gave a turn: those the kernel Worker
+/// keeps (`Parks::turn_came`), and those that sleep in their own Worker.
+fn release(change: impl FnOnce(&mut Replication)) {
+    let released = with(|replication| {
+        let turn = replication.turn();
+        change(replication);
+        if replication.turn() == turn { Vec::new() } else { replication.released() }
+    });
+    if released.is_empty() {
+        return;
+    }
+    crate::wait_park::with(|parks| released.iter().for_each(|&(pid, tid)| parks.turn_came(pid, tid)));
+    #[cfg(feature = "direct-entry")]
+    crate::sleepq::wake_channel(crate::sleepq::WaitChannel::Turn);
+}
+
+/// Whether the machine neither records nor replays: no call asks
+/// [`dispatch`], which costs every call a lookup of its task.
+pub fn is_off() -> bool {
+    with(|replication| matches!(replication.0, State::Off))
+}
+
+/// See [`Replication::dispatch`], for the task `tid` of `pid`. A call that
+/// may not run waits until `Parks::turn_came` names its task.
+pub fn dispatch(pid: u32, tid: u32, retry: bool) -> bool {
+    let task = crate::image_build_determinism::task_key(pid, tid);
+    let mut runs = false;
+    release(|replication| runs = replication.dispatch(task, retry));
+    runs
+}
+
+/// See [`Replication::abandon`].
+pub fn abandon() {
+    release(Replication::abandon);
+}
+
+/// See [`Replication::process_ended`].
+pub fn process_ended(pid: u32) {
+    release(|replication| replication.process_ended(pid));
+}
+
 /// See [`Replication::clock`]. A read of the kernel's own goes to `read`.
 pub fn clock_for_current_task(
     clock_id: u32,
@@ -346,6 +550,10 @@ mod tests {
         assert_eq!(buf, [9, 9]);
         assert_eq!(off.drain(&mut buf), Err(Errno::EINVAL));
         assert_eq!(off.feed(&[CLOCK]), Err(Errno::EINVAL));
+        assert!(off.dispatch(FOO, false));
+        off.abandon();
+        off.process_ended(FOO.0);
+        assert_eq!(off.released(), []);
         assert_eq!(off.diverged(), None);
         assert_eq!(off.set(3), Err(Errno::EINVAL));
     }
@@ -396,10 +604,103 @@ mod tests {
     }
 
     #[test]
+    fn a_replay_serves_tasks_in_the_recorded_order() {
+        let mut recording = Replication::new();
+        recording.set(MODE_RECORD).unwrap();
+        for (task, retry) in [(FOO, false), (BAR, false), (BAR, true), (FOO, false)] {
+            assert!(recording.dispatch(task, retry));
+        }
+        let mut replay = replaying(&drained(&mut recording, 5), 5);
+
+        assert!(!replay.dispatch(BAR, false), "the log names another task next");
+        assert_eq!(replay.turn(), 0);
+        assert!(replay.dispatch(FOO, false));
+        assert_eq!(replay.released(), [BAR], "the task the log names next goes on");
+        assert!(!replay.dispatch(FOO, false), "the second dispatch of a task waits as well");
+        assert!(replay.dispatch(BAR, false));
+        assert_eq!(replay.released(), [BAR], "also for the retry of the call it waits in");
+        assert!(replay.dispatch(BAR, true));
+        assert!(replay.dispatch(FOO, false));
+        assert_eq!(replay.released(), []);
+        assert!(replay.dispatch(BAR, false), "no order applies after the last recorded dispatch");
+        assert_eq!(replay.diverged(), None);
+    }
+
+    #[test]
+    fn a_replay_allows_another_count_of_retries() {
+        let mut recording = Replication::new();
+        recording.set(MODE_RECORD).unwrap();
+        for (task, retry) in [(FOO, false), (FOO, true), (FOO, true), (BAR, false), (FOO, false), (BAR, false)] {
+            assert!(recording.dispatch(task, retry));
+        }
+        let mut replay = replaying(&drained(&mut recording, 64), 64);
+
+        assert!(replay.dispatch(FOO, false));
+        assert!(!replay.dispatch(FOO, false), "fewer tries: the recorded retries are passed over, another task is next");
+        assert_eq!(replay.turn(), 3);
+        assert!(replay.dispatch(BAR, false));
+        assert!(replay.dispatch(BAR, true), "more tries: a retry the log does not hold takes no turn");
+        assert_eq!(replay.turn(), 4);
+        assert!(replay.dispatch(FOO, true), "a retry does not take the turn of a first dispatch");
+        assert_eq!(replay.turn(), 4);
+        assert!(replay.dispatch(FOO, false));
+        assert!(replay.dispatch(BAR, false));
+    }
+
+    #[test]
+    fn an_abandoned_replay_follows_no_order() {
+        let mut recording = Replication::new();
+        recording.set(MODE_RECORD).unwrap();
+        assert!(recording.dispatch(FOO, false));
+        assert!(recording.dispatch(BAR, false));
+        recording.abandon();
+        let mut replay = replaying(&drained(&mut recording, 64), 64);
+
+        assert!(!replay.dispatch(BAR, false));
+        replay.abandon();
+        assert_eq!(replay.released(), [BAR], "a waiting task goes on");
+        assert_eq!(replay.diverged(), Some(FOO), "the task that did not come");
+        assert!(replay.dispatch(BAR, false));
+    }
+
+    #[test]
+    fn a_replay_abandons_the_order_when_the_process_of_its_next_task_ended() {
+        const BAZ: (u32, u32) = (9, 9);
+        let mut recording = Replication::new();
+        recording.set(MODE_RECORD).unwrap();
+        for task in [FOO, BAZ, FOO, BAZ, FOO] {
+            assert!(recording.dispatch(task, false));
+        }
+        let log = drained(&mut recording, 64);
+
+        let mut replay = replaying(&log, 64);
+        replay.process_ended(BAZ.0);
+        assert_eq!(replay.diverged(), None, "the log names another task next");
+        assert!(replay.dispatch(FOO, false));
+        assert_eq!(replay.released(), [], "no task waits");
+        assert_eq!(replay.diverged(), Some(BAZ), "it ended before the turn came");
+
+        let mut replay = replaying(&log, 64);
+        assert!(replay.dispatch(FOO, false));
+        assert!(!replay.dispatch(FOO, false));
+        replay.process_ended(BAZ.0);
+        assert_eq!(replay.diverged(), Some(BAZ), "it ended at its turn");
+        assert_eq!(replay.released(), [FOO]);
+
+        let mut replay = replaying(&log, 64);
+        replay.process_ended(BAZ.0);
+        assert!(replay.dispatch(FOO, false));
+        assert!(replay.dispatch(BAZ, false), "a process that makes a call lives: its pid was used again");
+        assert!(replay.dispatch(FOO, false));
+        assert_eq!(replay.released(), [BAZ]);
+        assert_eq!(replay.diverged(), None);
+    }
+
+    #[test]
     fn bytes_that_are_not_a_log_are_refused() {
         let mut replay = Replication::new();
         replay.set(MODE_REPLAY).unwrap();
-        assert_eq!(replay.feed(&[3, 0, 0]), Err(Errno::EINVAL));
+        assert_eq!(replay.feed(&[5, 0, 0]), Err(Errno::EINVAL));
     }
 
     #[test]

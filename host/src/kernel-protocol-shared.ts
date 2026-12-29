@@ -106,6 +106,13 @@ export interface ReplicationDivergenceRequestMessage {
   requestId: number;
 }
 
+/** Stop following the recorded order of dispatches of a replay
+ * (`abandonReplicationOrder`). */
+export interface AbandonReplicationOrderRequestMessage {
+  type: "abandon_replication_order";
+  requestId: number;
+}
+
 /** Start a machine from a `MachineCheckpoint` in place of a new one. `init`
  * answers once every restored thread has parked, or fails after
  * `timeoutMs`; the machine then stays frozen until `thaw`.
@@ -363,6 +370,7 @@ export type SharedToWorker =
   | CheckpointRequestMessage
   | DrainReplicationLogRequestMessage
   | ReplicationDivergenceRequestMessage
+  | AbandonReplicationOrderRequestMessage
   | HttpRequestMessage
   | KmsAttachStatsMessage;
 

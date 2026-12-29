@@ -748,6 +748,11 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "Host148 kernel_replication_diverged takes no arguments and returns a pid and a tid packed in one i64, or -1. No pointer or scratch authority crosses the call.",
   },
   {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.abandonReplicationOrder::kernel-export-direct-use::(this.#kernelInstanceForEntry(entry).exports.kernel_replication_abandon as () => void)()",
+    disposition: "kernel-control", count: 1,
+    why: "Host149 kernel_replication_abandon takes no arguments and returns nothing. No pointer or scratch authority crosses the call.",
+  },
+  {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.checkpointKernelMemory::kernel-export-direct-use::complete()",
     disposition: "kernel-control", count: 1,
     why: "Host147 kernel_freeze_complete takes no arguments and returns 1 when the freeze is armed and every task has parked, else 0. No pointer or scratch authority crosses the call.",

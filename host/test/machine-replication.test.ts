@@ -8,13 +8,16 @@ import { compileSdkFixture } from "./support/compile-sdk-fixture";
 // of one host and run again in another with its replication log, through
 // the normal SDK, libc glue, Node host and shipped kernel.
 let readings: ReturnType<typeof compileSdkFixture>;
+let order: ReturnType<typeof compileSdkFixture>;
 
 beforeAll(() => {
   readings = compileSdkFixture(new URL("./fixtures/machine-replication-readings.c", import.meta.url), [], { forkInstrument: true });
+  order = compileSdkFixture(new URL("./fixtures/machine-replication-order.c", import.meta.url), [], { forkInstrument: true });
 }, 600_000);
 
 afterAll(() => {
   readings?.cleanup();
+  order?.cleanup();
 });
 
 const line = new TextEncoder().encode("foo\n");
@@ -26,11 +29,11 @@ describe.each([
   ["on the channel alone", false],
 ])("a machine replication %s", (_label, directSyscalls) => {
   /**
-   * Run the readings program in a recording machine: its pid, a checkpoint
-   * of the machine frozen before the readings, what it printed after and
-   * the log of that time.
+   * Run `program` in a recording machine: its pid, a checkpoint of the
+   * machine frozen after "ready", what it printed after and the log of that
+   * time.
    */
-  async function record() {
+  async function record(program = readings) {
     let first = "";
     let exited!: (status: number) => void;
     const exit = new Promise<number>((resolve) => { exited = resolve; });
@@ -44,9 +47,9 @@ describe.each([
     let checkpoint: MachineCheckpoint;
     let log: Uint8Array;
     try {
-      const bytes = readFileSync(readings.programPath);
+      const bytes = readFileSync(program.programPath);
       void source.spawn(
-        bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), [readings.programPath],
+        bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), [program.programPath],
         { onStarted: (started) => { pid = started; } },
       ).catch(() => {});
       while (!first.includes("ready")) await new Promise((resolve) => setTimeout(resolve, 5));
@@ -62,18 +65,19 @@ describe.each([
       await source.destroy();
     }
     const recorded = first.slice("ready\n".length);
-    expect(recorded).toMatch(readingsFormat);
     await new Promise((resolve) => setTimeout(resolve, 1100));
     return { pid, checkpoint, log, recorded };
   }
 
   /**
    * Run the copy to its exit; returns its output, exit status, divergence
-   * and its own log, or why it has none.
+   * and its own log, or why it has none. With `abandon`, the copy stops
+   * following the order of its log before its program reads its input. With
+   * `freeze`, the copy is frozen and thawed before that.
    */
   async function restore(
     pid: number, checkpoint: MachineCheckpoint,
-    options: { replicationLog?: Uint8Array; replication?: "record" },
+    options: { replicationLog?: Uint8Array; replication?: "record"; abandon?: true; freeze?: true },
   ) {
     let output = "";
     let exited!: (status: number) => void;
@@ -87,6 +91,11 @@ describe.each([
     await target.init();
     try {
       await target.thaw();
+      if (options.freeze) {
+        await target.freeze(20_000);
+        await target.thaw();
+      }
+      if (options.abandon) await target.abandonReplicationOrder();
       target.appendStdinData(pid, line);
       const status = await exit;
       const divergence = await target.replicationDivergence();
@@ -99,6 +108,7 @@ describe.each([
 
   it("gives the tasks of a copy the clock readings and random bytes the machine recorded", async () => {
     const { pid, checkpoint, log, recorded } = await record();
+    expect(recorded).toMatch(readingsFormat);
 
     expect(await restore(pid, checkpoint, { replicationLog: log }))
       .toEqual({ output: recorded, status: 0, divergence: null, log: notRecording });
@@ -123,6 +133,50 @@ describe.each([
       .toEqual({ output: again.output, status: 0, divergence: null, log: notRecording });
   }, 120_000);
 
+  it("serves the tasks of a copy in the order the machine recorded", async () => {
+    const { pid, checkpoint, log, recorded } = await record(order);
+    expect(recorded).toMatch(/^(?=.*ab)(?=.*ba)[ab]{4000}\n$/);
+
+    for (let run = 0; run < 3; run++) {
+      expect(await restore(pid, checkpoint, { replicationLog: log }))
+        .toEqual({ output: recorded, status: 0, divergence: null, log: notRecording });
+    }
+  }, 120_000);
+
+  /** The log entry of a dispatch of the main thread of `pid`. */
+  function dispatchOf(pid: number): Uint8Array {
+    const entry = new Uint8Array(9);
+    const view = new DataView(entry.buffer);
+    view.setUint8(0, 3);
+    view.setUint32(1, pid, true);
+    view.setUint32(5, pid, true);
+    return entry;
+  }
+
+  it("stops following an order that its embedder abandons, and names the task that did not come", async () => {
+    const { pid, checkpoint } = await record(order);
+
+    expect(await restore(pid, checkpoint, { replicationLog: dispatchOf(999), abandon: true })).toEqual({
+      output: expect.stringMatching(/^[ab]{4000}\n$/), status: 0, divergence: { pid: 999, tid: 999 }, log: notRecording,
+    });
+  }, 120_000);
+
+  it("freezes a copy whose calls wait for the turn of a task that does not come", async () => {
+    const { pid, checkpoint } = await record(order);
+
+    expect(await restore(pid, checkpoint, { replicationLog: dispatchOf(999), freeze: true, abandon: true })).toEqual({
+      output: expect.stringMatching(/^[ab]{4000}\n$/), status: 0, divergence: { pid: 999, tid: 999 }, log: notRecording,
+    });
+  }, 120_000);
+
+  it("stops following an order whose next task ended with its process, and names that task", async () => {
+    const { pid, checkpoint, log, recorded } = await record(order);
+    const oneMoreDispatch = new Uint8Array([...log, ...dispatchOf(pid)]);
+
+    expect(await restore(pid, checkpoint, { replicationLog: oneMoreDispatch }))
+      .toEqual({ output: recorded, status: 0, divergence: { pid, tid: pid }, log: notRecording });
+  }, 120_000);
+
   it("refuses to drain the log of a machine that does not record, and to restore with bytes that are not a log", async () => {
     const source = new NodeKernelHost({ maxWorkers: 8, directSyscalls });
     await source.init();
@@ -136,7 +190,7 @@ describe.each([
     }
     const target = new NodeKernelHost({
       maxWorkers: 8, directSyscalls,
-      restore: { checkpoint, timeoutMs: 20_000, replicationLog: new Uint8Array([3]) },
+      restore: { checkpoint, timeoutMs: 20_000, replicationLog: new Uint8Array([5]) },
     });
     try {
       await expect(target.init()).rejects.toThrow("the replication log of the restore is not a log this kernel reads");

@@ -590,6 +590,20 @@ mod tests {
     }
 
     #[test]
+    fn a_call_runs_again_when_a_replay_names_its_task() {
+        let mut parks = Parks::new();
+        wait(&mut parks, 4, WakeSource::Pipe(7), None, blocked(0));
+        parks.turn_came(5, 5);
+        assert!(due(&mut parks, None, false).is_empty(), "the turn of another task");
+
+        parks.turn_came(4, 4);
+        assert!(parks.awaits_settle());
+        let (id, _, _, call) = due(&mut parks, None, false).pop().unwrap();
+        parks.keep_call(id, call);
+        assert!(due(&mut parks, None, false).is_empty(), "one turn is one run");
+    }
+
+    #[test]
     fn a_call_looks_once_more_when_its_time_is_up() {
         let mut parks = Parks::new();
         wait(&mut parks, 4, WakeSource::Pipe(7), Some(5 * MS), blocked(1));

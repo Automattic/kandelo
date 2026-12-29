@@ -2596,7 +2596,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 179,
+      "required_host_adapter_version": 180,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2916,7 +2916,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 179,
+    "version": 180,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5393,6 +5393,11 @@
       "kind": "func",
       "name": "kernel_remove_process",
       "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_replication_abandon",
+      "signature": "() -> ()"
     },
     {
       "kind": "func",

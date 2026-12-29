@@ -3873,7 +3873,9 @@ pub mod abi {
     ///     `serve_call::REQUEST` for a record that holds a checkpoint request.
     /// 179: replication log of clock readings and random bytes
     ///     (`kernel_replication_set`, `_drain`, `_feed` and `_diverged`).
-    pub const HOST_ADAPTER_VERSION: u32 = 179;
+    /// 180: the replication log holds the order of dispatches, and a replay
+    ///     follows it (`kernel_replication_abandon`).
+    pub const HOST_ADAPTER_VERSION: u32 = 180;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

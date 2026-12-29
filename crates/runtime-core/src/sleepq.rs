@@ -41,6 +41,8 @@ pub enum WaitChannel {
     /// Only the thread's own deadline, a signal or a lifecycle change
     /// (`direct_sleep`).
     Sleep,
+    /// A replay gave a turn (`replication`).
+    Turn,
 }
 
 struct Sleeper {

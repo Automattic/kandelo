@@ -5702,3 +5702,14 @@ The kernel exports `kernel_replication_set`, `_drain`, `_feed` and
 hosts require them. No program-surface section changes.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Order of dispatches and host adapter 180
+
+The replication log also holds the order in which the kernel runs the
+calls of its tasks, and a replay follows it. The kernel exports
+`kernel_replication_abandon`, which ends that order, and both hosts
+require it. A log of host adapter 179 holds no order, and a kernel of
+host adapter 180 replays it as before. No program-surface section
+changes.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

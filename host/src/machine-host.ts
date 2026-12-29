@@ -1032,6 +1032,16 @@ export abstract class MachineHost<Own extends { type: string }> {
     return this.ask({ type: "replication_divergence" });
   }
 
+  /**
+   * Stop following the order of dispatches in the `replicationLog` of a
+   * restored machine: every call held for its turn goes on, and
+   * `replicationDivergence` names the task the log named next. For a copy
+   * whose next task computes and never makes the call.
+   */
+  async abandonReplicationOrder(): Promise<void> {
+    await this.ask({ type: "abandon_replication_order" });
+  }
+
   /** End the freeze: every parked thread runs on. */
   async thaw(): Promise<void> {
     await this.ask({ type: "thaw" });

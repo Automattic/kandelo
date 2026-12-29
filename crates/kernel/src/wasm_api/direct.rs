@@ -2205,6 +2205,8 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         guest_io: false,
         first: true,
         woke: false,
+        dispatched: false,
+        turn: false,
         retry_token: 0,
         blocking: None,
         slept: false,
@@ -2318,6 +2320,11 @@ struct LockedStep<'a> {
     guest_io: bool,
     first: bool,
     woke: bool,
+    /// The call ran once here; another run is a retry in the replication log.
+    dispatched: bool,
+    /// The last sleep waited for the turn of this call in a replay
+    /// (`runtime_core::replication`), not for the call itself.
+    turn: bool,
     /// A blocked transfer is retained by the kernel and replayed with the
     /// retry token the first EAGAIN created, exactly as the host retries a
     /// parked channel request; the token is released at the terminal result.
@@ -2403,6 +2410,16 @@ fn locked_step(s: &mut LockedStep) {
         s.outcome = Outcome::Fallback;
         return;
     }
+    if s.woke && core::mem::take(&mut s.turn) {
+        // Nothing of the call ended the sleep: it asks for its turn again,
+        // on the channel when a freeze was armed meanwhile.
+        s.woke = false;
+        if eligible(t, nr, &s.args, s.retry_token).is_none() {
+            s.release_token();
+            s.outcome = Outcome::Fallback;
+            return;
+        }
+    }
     if s.woke && s.sleep.is_some() {
         s.woke = false;
         return sleep_step(s, None);
@@ -2459,6 +2476,13 @@ fn locked_step(s: &mut LockedStep) {
             }
         }
     }
+    // The threads of a memory group follow no recorded order.
+    if !t.grouped && !crate::replication::dispatch(pid, tid, s.dispatched) {
+        // A replay runs the call of another task first.
+        s.turn = true;
+        return sleep_on_channel(s, WaitChannel::Turn);
+    }
+    s.dispatched = true;
     if matches!(nr, SYS_NANOSLEEP | SYS_CLOCK_NANOSLEEP) {
         return start_sleep(s);
     }

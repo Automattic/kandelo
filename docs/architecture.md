@@ -1702,15 +1702,24 @@ ends each park request: the Worker of the thread stops and resumes nothing.
 A restored machine starts from the state of the frozen machine, and then
 reads the clock and the entropy source of its own host. Its tasks compute
 other values than the tasks of the frozen machine, when that machine runs
-on. The replication log (`crates/runtime-core/src/replication.rs`) holds
-those readings, so a copy can receive them again.
+on. The kernel of the copy also runs the calls of its tasks in the order
+in which its own host runs their Workers, and the state of the kernel
+follows that order. The replication log
+(`crates/runtime-core/src/replication.rs`) holds those readings and that
+order, so a copy can repeat them.
 
 1. A machine started with `replication: "record"` writes each clock reading
    and each run of random bytes that the kernel gives a task to a byte log
    in kernel memory, with the pid and the tid of that task. The two host
    imports `host_clock_gettime` and `host_getrandom` are the only source of
    those values, and the kernel records there. The monotonic reading in the
-   log is the one the task received, after the shift of a restore.
+   log is the one the task received, after the shift of a restore. The
+   machine also writes one entry for each dispatch: each time the kernel
+   runs a call of a task, and each time it runs that call again after the
+   call waited (a retry). The kernel writes the entry where it runs the
+   call: in `kernel_serve_call` and in the settle of kept calls for the
+   kernel Worker, and under the kernel lock for a thread that runs its call
+   in its own Worker.
 2. `drainReplicationLog()` moves the recorded bytes to the host. The host
    does not read them: their format belongs to the kernel. A drain of a
    frozen machine ends at the freeze, so the next drain holds what the
@@ -1718,7 +1727,15 @@ those readings, so a copy can receive them again.
 3. `restore` with a `replicationLog` puts the new kernel in replay and feeds
    it the log, after `kernel_freeze_restored` has read the clock of the new
    host. Each task then receives its own readings in their recorded order,
-   and the kernel does not ask the host.
+   and the kernel does not ask the host. The kernel runs a call only when
+   the log names its dispatch next. It keeps the call of a task that is not
+   next as it keeps the call of a stopped process: the request waits in
+   the kernel, and its completion with `FLAG_CONTINUED` makes the host
+   present it again at its turn. A thread that runs its call in its own
+   Worker sleeps in the kernel until its turn. When the log names the retry
+   of a kept call, the kernel runs that call again at once: the recording
+   machine ran it when something the call waited for changed there. The
+   hosts hold no order: they transport the completions as for any wait.
 
 A reading enters the log only when the kernel makes it for a task: while a
 call of that task is bound for dispatch. The kernel also reads the clock
@@ -1733,14 +1750,45 @@ diverged: another clock, random bytes where a clock reading is next, or a
 read past the end of the log. The read fails with `EIO`, and
 `replicationDivergence()` names the first task that diverged.
 
+A host event that the log does not hold, such as input, can decide that a
+call waits in one machine and not in the other. The count of retries is
+then not the same. A task that needs fewer tries passes over its recorded
+retries, and a task that needs more makes them without a turn. After the
+last recorded dispatch no order applies.
+
+The task that the log names next can fail to come. When its process has
+ended, the kernel abandons the order at once: every kept call goes on, no
+order applies from there, and that task is the first that diverged. The
+kernel cannot tell that a task which computes in its program never makes
+the call, nor that a thread ended in a process that lives. The copy then
+waits, and the embedder decides: `abandonReplicationOrder()` on either
+host abandons the order in the same way.
+
+A copy that follows an order can be frozen. The freeze ends the wait for
+a turn of each kept call with `EINTR`, as it ends a blocked call, and libc
+makes the call again after the thaw. A request that defers its signals
+reads no freeze request: the clock read inside `ppoll`, and the mappings
+that the Worker of a thread makes for a `fork` or after a thaw. A freeze
+could not end its wait for a turn, so such a request has no dispatch in
+the log and waits for no turn.
+
 Limits:
 
-- The log holds no order between tasks and no host event. Input, timer
-  expiry, network bytes and the order in which the kernel serves tasks
-  come from the host of the copy. A task whose reads follow from those
+- The log holds no host event. Input, timer expiry and network bytes come
+  from the host of the copy. A task whose reads follow from those
   diverges.
-- A blocked call that the host tries again reads the clock once for each
-  try, and the count of tries follows the timers of the host.
+- The log holds the dispatch of a call and of its retry, and no other
+  entry of the host into the kernel: the end of a futex wait, of a sleep
+  or of a wait for a child, the steps of a `fork`, a `clone` or an `exec`,
+  an alarm and a vblank tick happen where the host of the copy runs them.
+- The threads of a memory group follow no recorded order.
+- Two threads of one process race in the memory they share, and the log
+  holds no access to memory. Their calls can differ between the machine
+  and the copy, and the copy then leaves the order.
+- A call that waits reads the clock once for each time the kernel runs
+  it. A copy makes the recorded runs, and can make more.
+- One dispatch is 9 bytes of log. A busy machine reaches the limit below
+  in seconds, so its host must drain often.
 - The realtime read that decides the timeout of `mq_timedsend` and
   `mq_timedreceive` does not pass through the log.
 - A recording holds at most 16 MiB between two drains. A recording that

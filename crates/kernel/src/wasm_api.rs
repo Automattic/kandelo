@@ -14274,6 +14274,15 @@ pub extern "C" fn kernel_replication_diverged() -> i64 {
     }
 }
 
+/// Stop following the recorded order of dispatches of a replay: every held
+/// call goes on, and the task that the log named next is the first that
+/// diverged, unless another was.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_replication_abandon() {
+    let _gkl = GklGuard::acquire();
+    crate::replication::abandon();
+}
+
 /// Let the held threads of every process go on that was continued. What signals
 /// did meanwhile comes first, for all of its threads: one of them can end the
 /// process or stop it again.

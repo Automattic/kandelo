@@ -102,6 +102,7 @@ export function machineRequests<Program extends LaunchedImage>(
     thaw: () => kernel().thaw(),
     drain_replication_log: () => kernel().drainReplicationLog(),
     replication_divergence: () => kernel().replicationDivergence(),
+    abandon_replication_order: () => kernel().abandonReplicationOrder(),
   };
 
   return (message) => {

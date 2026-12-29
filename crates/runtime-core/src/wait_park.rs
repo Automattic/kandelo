@@ -85,13 +85,23 @@ pub struct PsyncResume {
     order: u64,
 }
 
-/// A thread that waits for its process to go on.
+/// What a held thread waits for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    /// Its stopped process goes on.
+    Stop,
+    /// The thaw of a machine freeze.
+    Freeze,
+    /// A replay names it next (`crate::replication`).
+    Turn,
+}
+
+/// A thread that waits to go on.
 struct Held {
     pid: u32,
     tid: u32,
     generation: u64,
-    /// Held by a machine freeze until the thaw, not by a stop.
-    frozen: bool,
+    hold: Hold,
 }
 
 /// Process `pid` was stopped or went on, as `si_code` and `si_status` of its
@@ -513,35 +523,68 @@ impl Parks {
     /// A process cannot be stopped anywhere else: a thread that computes
     /// comes here with its next call.
     pub fn hold(&mut self, pid: u32, tid: u32) -> u64 {
-        self.hold_as(pid, tid, false)
+        self.hold_as(pid, tid, Hold::Stop)
     }
 
     /// Keep thread `tid` of `pid`, whose stack is stored, from going on until
     /// [`Parks::thaw`]. Returns the generation of its wait.
     pub fn hold_frozen(&mut self, pid: u32, tid: u32) -> u64 {
-        self.hold_as(pid, tid, true)
+        self.hold_as(pid, tid, Hold::Freeze)
     }
 
-    fn hold_as(&mut self, pid: u32, tid: u32, frozen: bool) -> u64 {
-        if let Some(held) = self.held.iter().find(|held| held.pid == pid && held.tid == tid && held.frozen == frozen) {
+    /// Keep thread `tid` of `pid`, whose call a replay does not run yet, from
+    /// going on until [`Parks::turn_came`]. Returns the generation of its
+    /// wait, which ends with `FLAG_CONTINUED`: the thread makes the call
+    /// again.
+    pub fn hold_for_turn(&mut self, pid: u32, tid: u32) -> u64 {
+        self.hold_as(pid, tid, Hold::Turn)
+    }
+
+    fn hold_as(&mut self, pid: u32, tid: u32, hold: Hold) -> u64 {
+        if let Some(held) = self.held.iter().find(|held| held.pid == pid && held.tid == tid && held.hold == hold) {
             return held.generation;
         }
         let channel = self.queue.open_channel();
         self.queue.release_channel(channel);
-        self.held.push(Held { pid, tid, generation: channel.0, frozen });
+        self.held.push(Held { pid, tid, generation: channel.0, hold });
         channel.0
+    }
+
+    /// A replay names thread `tid` of `pid` next, or follows no order any
+    /// more. The call that [`Parks::hold_for_turn`] holds goes on, and the
+    /// next settle runs the call again that the thread waits in.
+    pub fn turn_came(&mut self, pid: u32, tid: u32) {
+        let (completions, freezable) = (&mut self.completions, &mut self.freezable);
+        self.held.retain(|&Held { pid: of, tid: thread, generation, hold }| {
+            let goes = of == pid && thread == tid && hold == Hold::Turn;
+            if goes {
+                freezable.remove(&generation);
+                let flags = wire::FLAG_CONTINUED;
+                completions.push_back(Completion { generation, pid, tid, value: 0, flags, remainder: None });
+            }
+            !goes
+        });
+        for sleeper in self.queue.iter().filter(|sleeper| sleeper.pid == pid && sleeper.tid == tid) {
+            match self.resume.get_mut(&sleeper.id) {
+                Some(Resume::Call(call)) => call.missed = true,
+                Some(Resume::Epoll(request)) => request.missed = true,
+                _ => continue,
+            }
+            self.calls_missed = true;
+        }
+        self.undrained = true;
     }
 
     /// The threads that a stop holds, with their processes.
     pub fn held(&self) -> Vec<(u32, u32)> {
-        self.held.iter().filter(|held| !held.frozen).map(|held| (held.pid, held.tid)).collect()
+        self.held.iter().filter(|held| held.hold == Hold::Stop).map(|held| (held.pid, held.tid)).collect()
     }
 
     /// Let every thread of `pid` go on that a stop holds.
     pub fn let_go(&mut self, pid: u32) {
         let completions = &mut self.completions;
-        self.held.retain(|&Held { pid: of, tid, generation, frozen }| {
-            let goes = of == pid && !frozen;
+        self.held.retain(|&Held { pid: of, tid, generation, hold }| {
+            let goes = of == pid && hold == Hold::Stop;
             if goes {
                 let flags = wire::FLAG_CONTINUED;
                 completions.push_back(Completion { generation, pid, tid, value: 0, flags, remainder: None });
@@ -553,7 +596,8 @@ impl Parks {
     /// The freeze is over: answer the park request of every thread it holds.
     pub fn thaw(&mut self) {
         let completions = &mut self.completions;
-        self.held.retain(|&Held { pid, tid, generation, frozen }| {
+        self.held.retain(|&Held { pid, tid, generation, hold }| {
+            let frozen = hold == Hold::Freeze;
             if frozen {
                 completions.push_back(Completion { generation, pid, tid, value: 0, flags: 0, remainder: None });
             }
@@ -573,7 +617,8 @@ impl Parks {
     ///
     /// A call that already moved data reports that and is complete. The
     /// caller of `posix_spawn` and a process-shared lock wait have no
-    /// restart, and stay parked.
+    /// restart, and stay parked. A call that waits for its turn
+    /// ([`Parks::hold_for_turn`]) did not begin, and ends the same way.
     pub fn interrupt_for_freeze(&mut self) -> Vec<(u32, u32)> {
         let ids: Vec<WaiterId> = self
             .queue
@@ -595,6 +640,17 @@ impl Parks {
             }
             self.finish_with(wakeup, value, FROZEN, None);
         }
+        let (completions, freezable) = (&mut self.completions, &mut self.freezable);
+        self.held.retain(|&Held { pid, tid, generation, hold }| {
+            let ends = hold == Hold::Turn && freezable.remove(&generation);
+            if ends {
+                let value = -(Errno::EINTR as i32);
+                completions.push_back(Completion { generation, pid, tid, value, flags: 0, remainder: None });
+                restart.push((pid, tid));
+            }
+            !ends
+        });
+        self.undrained |= !self.completions.is_empty();
         restart
     }
 
@@ -1460,7 +1516,13 @@ impl Parks {
             self.forget(wakeup);
         }
         self.completions.retain(|c| c.pid != pid || c.flags & (wire::FLAG_ENDED | wire::FLAG_LAUNCH) != 0);
-        self.held.retain(|held| held.pid != pid);
+        let freezable = &mut self.freezable;
+        self.held.retain(|held| {
+            if held.pid == pid {
+                freezable.remove(&held.generation);
+            }
+            held.pid != pid
+        });
         self.retire_direct(|park| park.pid == pid);
         self.released_retry_bindings.retain(|&(p, _, _)| p != pid);
         self.finished_epoll.retain(|&(p, _, _, _)| p != pid);
@@ -2149,6 +2211,43 @@ mod tests {
         assert_eq!((done.len(), done[0].tid, done[0].value, done[0].flags), (1, 3, -(Errno::EINTR as i32), 0));
         assert_eq!(parks.interrupt_for_freeze(), [], "a park is ended once");
         assert_eq!(parks.len(), 1);
+    }
+
+    #[test]
+    fn a_turn_lets_the_held_call_of_its_thread_go_on_and_no_other() {
+        let mut parks = Parks::new();
+        let stopped = parks.hold(1, 1);
+        let first = parks.hold_for_turn(1, 2);
+        parks.hold_for_turn(2, 2);
+        assert_eq!(parks.hold_for_turn(1, 2), first, "it waits once");
+        assert_eq!(parks.held(), [(1, 1)]);
+        parks.let_go(1);
+        parks.thaw();
+        let done = parks.take_completions();
+        assert_eq!((done.len(), done[0].generation), (1, stopped), "neither a continue nor a thaw is a turn");
+
+        parks.turn_came(1, 2);
+        let done = parks.take_completions();
+        assert_eq!((done.len(), done[0].generation, done[0].tid, done[0].flags), (1, first, 2, wire::FLAG_CONTINUED));
+        parks.turn_came(1, 2);
+        parks.retire_process(2);
+        parks.turn_came(2, 2);
+        assert_eq!(parks.take_completions(), [], "a call goes on once, and not that of a process that ended");
+    }
+
+    #[test]
+    fn a_freeze_ends_the_wait_for_a_turn_of_a_request_that_reads_its_request() {
+        let mut parks = Parks::new();
+        let reads = parks.hold_for_turn(1, 3);
+        parks.hold_for_turn(1, 4);
+        parks.accept_freeze(reads);
+        assert_eq!(parks.interrupt_for_freeze(), [(1, 3)]);
+        let done = parks.take_completions();
+        assert_eq!((done.len(), done[0].generation, done[0].value, done[0].flags), (1, reads, -(Errno::EINTR as i32), 0));
+        assert_eq!(parks.interrupt_for_freeze(), [], "a wait is ended once");
+        parks.turn_came(1, 3);
+        parks.turn_came(1, 4);
+        assert_eq!(parks.take_completions().len(), 1, "the other thread still waits for its turn");
     }
 
     #[test]

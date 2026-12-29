@@ -1818,6 +1818,7 @@ impl Process {
         self.state = ProcessState::Exited;
         // The image is gone; no parked thread of it may ever be completed.
         crate::wait_park::retire_process(self.pid);
+        crate::replication::process_ended(self.pid);
         self.memory.retire_psync();
         self.exit_status = status;
         self.exit_signal = 0;
@@ -1840,6 +1841,7 @@ impl Process {
         let signum = signum & 0x7f;
         self.state = ProcessState::Exited;
         crate::wait_park::retire_process(self.pid);
+        crate::replication::process_ended(self.pid);
         self.memory.retire_psync();
         self.exit_status = 0;
         self.exit_signal = signum;
