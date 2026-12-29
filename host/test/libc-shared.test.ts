@@ -32,10 +32,11 @@ describe("a library that needs libc functions the program lacks", () => {
   let machine: SharedLibraryMachine | undefined;
 
   beforeAll(() => {
-    const path = execFileSync("cargo", [
+    // The check in CI has built it alone (scripts/ci-pr-check.sh).
+    const built = process.env.KANDELO_TEST_LIBC_SHARED ?? resolveBinary(`programs/wasm32/${execFileSync("cargo", [
       "xtask", "build-deps", "--arch", "wasm32", "output-path", "libc-shared", "libc-shared.so",
-    ], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-    libc = new Uint8Array(readFileSync(resolveBinary(`programs/wasm32/${path}`)));
+    ], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()}`);
+    libc = new Uint8Array(readFileSync(built));
     files = {
       "/usr/bin/host": build("host", "host.c"),
       "/usr/bin/host-threads": build("host-threads", "host.c", "-DTHREADS"),

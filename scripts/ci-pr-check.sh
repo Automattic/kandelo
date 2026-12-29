@@ -120,6 +120,31 @@ case "$check" in
         scripts/dev-shell.sh --shell sdk-sandbox bash -c \
             'PATH="$PATH$1"; bash packages/registry/libc-shared/compile-objects.sh "$2"' _ "$tools" "$work"
         ;;
+    libc-shared-programs)
+        # Build libc.so by its recipe, link programs with the SDK, and run them
+        # with it on Node. The shell and the tools are those of the CI image:
+        # they have the SDK's linker and wasm-opt, but not the default shell's
+        # other compilers.
+        work="${RUNNER_TEMP:-$PWD/.scratch}/libc-shared-programs"
+        mkdir -p "$work"
+        nix build --inputs-from . --out-link "$work/tool" .#ci-base-native \
+            nixpkgs#python3 nixpkgs#perl nixpkgs#gitMinimal nixpkgs#jq nixpkgs#wabt
+        tools="$(printf ':%s' "$work"/tool*/bin)"
+        scripts/dev-shell.sh --shell ci-base-build bash -c '
+            set -euo pipefail
+            export PATH="$PWD/scripts/bin:$PWD/sdk/bin:$PATH$1"
+            export WASM_POSIX_BINARY_CACHE_ROOT="$2/packages" PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+            npm ci --no-audit --no-fund
+            npm --prefix host ci --no-audit --no-fund
+            WASM_POSIX_XTASK_BIN="$(bash scripts/prepare-xtask.sh)"
+            export WASM_POSIX_XTASK_BIN
+            bash scripts/build-musl.sh --ensure --core-only
+            for target in kernel fork-instrument; do "$WASM_POSIX_XTASK_BIN" bootstrap "$target"; done
+            built="$("$WASM_POSIX_XTASK_BIN" build-deps --arch wasm32 resolve libc-shared | tail -1)"
+            cd host
+            KANDELO_TEST_LIBC_SHARED="$built/libc-shared.so" KANDELO_TEST_SETUP=none \
+                npx vitest run test/libc-shared.test.ts' _ "$tools" "$work"
+        ;;
     sdk-sandbox-linux|sdk-sandbox-macos)
         # SDK tool delegation on each sandbox it uses (Landlock, sandbox-exec):
         # the supervisor's unit tests, whose sandbox and terminal code differs
