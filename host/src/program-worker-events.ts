@@ -43,7 +43,7 @@ export interface ProgramWorkerEventsHost<Info extends RunningImage> {
   /** Read on every use: a host creates the kernel after this record. */
   kernel(): Pick<
     CentralizedKernelWorker,
-    "sharedLibraries" | "connectForkResume" | "rememberForkResumeModule" | "failIfDirectWorkerHeldLock" | "workerLeft"
+    "sharedLibraries" | "connectForkResume" | "rememberForkResumeModule" | "direct" | "workerLeft"
   >;
   /** The image that runs as `pid` now. */
   current(pid: number): Info | undefined;
@@ -92,7 +92,7 @@ export function programWorkerEvents<Info extends RunningImage>(host: ProgramWork
     // Before any kernel entry for this process: a Worker that died holding the
     // kernel lock would make that entry wait forever. Ask about this Worker
     // alone: the program's threads may still run, and hold the lock by right.
-    if (host.kernel().failIfDirectWorkerHeldLock(pid, addressSpaceOf(image), pid)) return;
+    if (host.kernel().direct.failIfHeldLock(pid, addressSpaceOf(image), pid)) return;
     void host.programs.failed(pid, image, cause, hostProcessFailureExitStatus(cause), trap);
   }
 

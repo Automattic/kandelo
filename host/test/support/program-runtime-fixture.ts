@@ -1,6 +1,7 @@
 import { vi } from "vitest";
 import { PROCESS_FORK_MODE_FORK, PROCESS_FORK_MODE_VFORK, PROGRAM_CONTROL, WORKER_LEFT } from "../../src/generated/abi";
 import type { CentralizedKernelWorker } from "../../src/kernel-worker";
+import type { DirectWorkers } from "../../src/direct/direct-workers";
 import type { OwnerRequests } from "../../src/owner-requests";
 import type { PreparedProgram } from "../../src/exec-target";
 import type { ProcessLayout } from "../../src/process-layout";
@@ -123,13 +124,12 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     forkResumeStatus: () => new SharedArrayBuffer(4),
     forkResumeModules: () => undefined,
     retirementChecksModule: () => undefined,
-    failIfDirectWorkerHeldLock: () => false,
     // The rule is the kernel's (runtime_core::worker_left).
     workerLeft: () => answers.lives && answers.ended === undefined ? WORKER_LEFT.failed : WORKER_LEFT.expected,
     getWorkerRealtimeClock: () => undefined,
     createStatLeaseBinding: () => undefined,
     // Direct syscalls are off in these launches.
-    directAttachment: () => undefined,
+    direct: { attachment: () => undefined, failIfHeldLock: () => false, release() {} } as unknown as DirectWorkers,
   } satisfies Partial<CentralizedKernelWorker>);
   const runtime: ProgramRuntime = new ProgramRuntime({
     kernel: () => kernel as unknown as CentralizedKernelWorker,

@@ -3,6 +3,7 @@ import { vi } from "vitest";
 import { resolveBinary } from "../../src/binary-resolver";
 import { createWorkerAbsence, DeferredWorkerHandle } from "../../src/deferred-worker-handle";
 import { CentralizedKernelWorker } from "../../src/kernel-worker";
+import type { DirectWorkers } from "../../src/direct/direct-workers";
 import { NodePlatformIO } from "../../src/vfs/host-directories";
 import { ProcessGenerationObservations } from "../../src/process-generation-observation";
 import {
@@ -31,7 +32,7 @@ export async function decidingKernel(): Promise<ProgramDriverKernel> {
     deactivateProcess: vi.fn(() => true),
     unregisterProcess: vi.fn(() => true),
     settleRetiredChannelListeners: vi.fn(async () => {}),
-    releaseDirectGeneration: vi.fn(),
+    direct: { release: vi.fn() } as unknown as DirectWorkers,
     reapHostOwnedExitedProcess: vi.fn(() => "reaped" as const),
   };
 }

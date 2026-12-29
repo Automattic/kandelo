@@ -124,7 +124,7 @@ import { createNodeWorkerCodeCache, NODE_WORKER_CODE_BOOTSTRAP, type NodeWorkerC
 import { compiledWorkerEntryIsCurrent } from "./compiled-worker-entry";
 import { postSparePreparation, SPARE_WORKERS, SpareWorkerPool } from "./spare-worker-pool";
 import { avoidWasmCodeCollectorCrash } from "./v8-wasm-code-gc";
-import type { DirectKernelPreparation } from "./kernel-worker";
+import type { DirectKernelPreparation } from "./direct/direct-workers";
 
 // Wasm guest stacks consume the embedding worker's native stack when engines
 // recurse through Wasm frames. Keep the default high enough for stack-heavy

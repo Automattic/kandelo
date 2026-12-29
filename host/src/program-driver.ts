@@ -70,7 +70,7 @@ export type ProgramDriverKernel = Pick<
   | "deactivateProcess"
   | "unregisterProcess"
   | "settleRetiredChannelListeners"
-  | "releaseDirectGeneration"
+  | "direct"
   | "reapHostOwnedExitedProcess"
 >;
 
@@ -594,7 +594,7 @@ export class ProgramDriver<Info extends ProgramImage> {
     this.#try(pid, "process end", () => {
       // The image's Workers are gone: free their in-thread kernel
       // descriptors. An exec's old image never had a kernel detach do it.
-      this.#host.kernel().releaseDirectGeneration(pid, addressSpaceOf(image));
+      this.#host.kernel().direct.release(pid, addressSpaceOf(image));
       this.#host.observations.retired(image, {
         leaseDisposition: result.exact ? "quiescent" : "forced",
         postCommitFailed: ending.releaseFailed === true,

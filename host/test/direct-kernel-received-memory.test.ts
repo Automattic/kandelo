@@ -5,7 +5,7 @@
  */
 import { expect, it } from "vitest";
 import { prepareDirectKernel } from "../src/direct/direct-kernel-instance";
-import type { DirectKernelPreparation } from "../src/kernel-worker";
+import type { DirectKernelPreparation } from "../src/direct/direct-workers";
 
 it("asks for the size of a received kernel memory before it makes an instance on it", () => {
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });

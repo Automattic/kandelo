@@ -12,7 +12,7 @@
 // Language Contract).
 
 import type { WorkerAdapter, WorkerHandle } from "./worker-adapter";
-import type { DirectKernelPreparation } from "./kernel-worker";
+import type { DirectKernelPreparation } from "./direct/direct-workers";
 import type {
   KernelToSupervisorMessage,
   SupervisedWorkerDirect,

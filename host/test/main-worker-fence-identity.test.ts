@@ -21,13 +21,13 @@ function listenerControl(ptrWidth: 4 | 8) {
   const mainQuiescent = vi.spyOn(observations, "mainQuiescent");
   const unexpected = () => { throw Error("unexpected non-fence listener path"); };
   const finalizations = vi.fn(), diagnostics = vi.fn(), timerDispatches = vi.fn();
-  const failIfDirectWorkerHeldLock = vi.fn(() => false);
+  const failIfHeldLock = vi.fn(() => false);
   // The rule is the kernel's (runtime_core::worker_left).
   const workerLeft = vi.fn<CentralizedKernelWorker["workerLeft"]>(() => WORKER_LEFT.failed);
   const intentionallyTerminated = new WeakSet<object>(), ended = new WeakSet<object>();
   const events = programWorkerEvents<ReturnType<typeof makeGeneration>>({
     kernel: () => ({ sharedLibraries: { listen() {} }, connectForkResume: unexpected, rememberForkResumeModule: unexpected,
-      failIfDirectWorkerHeldLock, workerLeft }) as never,
+      direct: { failIfHeldLock }, workerLeft }) as never,
     current: pid => processes.get(pid),
     intentionallyTerminated,
     programs: {
@@ -39,7 +39,7 @@ function listenerControl(ptrWidth: 4 | 8) {
     reportDiagnostic: diagnostics,
   });
   events.listen(original.worker, PID); events.listen(other.worker, OTHER);
-  return { original, other, mainQuiescent, finalizations, failIfDirectWorkerHeldLock, workerLeft, diagnostics, timerDispatches, intentionallyTerminated, ended, events,
+  return { original, other, mainQuiescent, finalizations, failIfHeldLock, workerLeft, diagnostics, timerDispatches, intentionallyTerminated, ended, events,
     replace() { const next = makeGeneration(); processes.set(PID, next); observations.admit(PID, next); events.listen(next.worker, PID); return next; },
   };
 }
@@ -74,9 +74,9 @@ for (const width of [4, 8] as const) {
     });
     it("a Worker that died holding the kernel lock is not reported to the kernel", () => {
       const r = listenerControl(width);
-      r.failIfDirectWorkerHeldLock.mockReturnValue(true);
+      r.failIfHeldLock.mockReturnValue(true);
       r.original.worker.simulateError(new Error("unreachable"));
-      expect(r.failIfDirectWorkerHeldLock).toHaveBeenCalledExactlyOnceWith(PID, r.original.memory, PID);
+      expect(r.failIfHeldLock).toHaveBeenCalledExactlyOnceWith(PID, r.original.memory, PID);
       expect(r.finalizations).not.toHaveBeenCalled();
     });
     it("old Worker ACK cannot settle a replacement generation", () => {

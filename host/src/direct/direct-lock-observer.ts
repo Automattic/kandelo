@@ -6,7 +6,7 @@
 // lock-observer exports (crates/kernel/src/wasm_api/direct.rs) and waits on
 // the value they return.
 
-import type { DirectKernelPreparation } from "../kernel-worker";
+import type { DirectKernelPreparation } from "./direct-workers";
 import { noteKernelMemoryInstance } from "../wasm-instance-retention";
 import { WaitAsyncDeliveryBound } from "../wait-async-delivery-bound";
 import { instantiateOnKernelMemory } from "./direct-kernel-instance";
