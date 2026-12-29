@@ -74,7 +74,6 @@ pub struct Order {
     group: u32,
     /// The most pages and threads, each 0 for what the machine gives.
     limits: [u32; 2],
-    mappings_end: u64,
     pub streams: Streams,
     memory_group: Group,
     directory: crate::IoBuffer<u8>,
@@ -126,7 +125,6 @@ impl Order {
         let head = reader.take(wire::TEXTS_OFFSET)?;
         let half = |at: usize| u16::from_le_bytes(head[at..at + 2].try_into().unwrap());
         let word = |at: usize| u32::from_le_bytes(head[at..at + 4].try_into().unwrap());
-        let long = |at: usize| u64::from_le_bytes(head[at..at + 8].try_into().unwrap());
         let (rows, columns) = (half(wire::ROWS_OFFSET), half(wire::COLUMNS_OFFSET));
         let streams = match word(wire::STREAMS_OFFSET) {
             wire::STREAMS_PIPES if (rows, columns) == (0, 0) => Streams::Pipes,
@@ -156,7 +154,6 @@ impl Order {
             user: word(wire::USER_OFFSET),
             group: word(wire::GROUP_OFFSET),
             limits: [word(wire::MAXIMUM_PAGES_OFFSET), word(wire::THREADS_OFFSET)],
-            mappings_end: long(wire::MAPPINGS_END_OFFSET),
             streams,
             memory_group,
             directory: crate::IoBuffer::copy_from(directory)?,
@@ -206,10 +203,6 @@ impl Order {
                 .map_err(|error| (error, format!("it cannot start in the directory {}", shown(&self.directory))))?;
         }
         self.equipped = true;
-        if self.mappings_end != 0 {
-            let end = usize::try_from(self.mappings_end).map_err(|_| no_reason(Errno::EINVAL))?;
-            process.memory.set_max_addr(end);
-        }
         process.argv = core::mem::replace(&mut self.arguments, ProcessStrings::new());
         process.environ = core::mem::replace(&mut self.variables, ProcessStrings::new());
         if let Streams::Terminal { rows, columns } = self.streams {
@@ -435,7 +428,6 @@ mod tests {
         for word in [1000u32, 100, 512, 4] {
             bytes.extend(word.to_le_bytes());
         }
-        bytes.extend(0u64.to_le_bytes());
         bytes.extend(streams.to_le_bytes());
         bytes.extend(size.iter().flat_map(|half| half.to_le_bytes()));
         bytes.extend(group.0.to_le_bytes());

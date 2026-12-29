@@ -2668,7 +2668,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 201,
+      "required_host_adapter_version": 202,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2950,7 +2950,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 201,
+    "version": 202,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -6278,18 +6278,17 @@
     "removed": 2,
     "runProgram": {
       "fields": {
-        "arguments": 36,
-        "columns": 30,
+        "arguments": 28,
+        "columns": 22,
         "group": 4,
-        "mappingsEnd": 16,
         "maximumPages": 8,
-        "memoryGroup": 32,
-        "rows": 28,
-        "streams": 24,
-        "texts": 44,
+        "memoryGroup": 24,
+        "rows": 20,
+        "streams": 16,
+        "texts": 36,
         "threads": 12,
         "user": 0,
-        "variables": 40
+        "variables": 32
       },
       "firstImageHandle": 281474976710656,
       "memoryGroups": {
