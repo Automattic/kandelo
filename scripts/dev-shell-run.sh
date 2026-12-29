@@ -33,6 +33,8 @@ if [ "${1:-}" = --remove-after ]; then
             *"$folder"*) exit 0 ;;
         esac
     done <<<"$processes"
+    # A read-only folder, as some tests make, cannot be emptied.
+    find "$folder" -type d ! -perm -u+rwx -exec chmod u+rwx {} \;
     rm -rf -- "$folder"
     exit 0
 fi
@@ -54,4 +56,7 @@ if [[ "$folder" == */nix-shell.* && -d "$folder" && ! -L "$folder" && -O "$folde
     )
     exec {reading}<&-
 fi
+# Nix also leaves the folder of the script that started this shell. It is empty
+# by now, and named after this process: Nix became the shell, which became this.
+[ -z "$folder" ] || rmdir -- "${folder%/*}/nix-develop-$$-"* 2>/dev/null
 exec -- "$@"
