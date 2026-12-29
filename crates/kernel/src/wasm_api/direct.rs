@@ -2361,6 +2361,11 @@ fn locked_step(s: &mut LockedStep) {
         if !t.clock_runs.replace(true) {
             start_clock(pid, tid);
         }
+        // Making room reads the image, which only the kernel Worker does.
+        if crate::rootfs::needs_room() {
+            s.outcome = Outcome::Fallback;
+            return;
+        }
         match eligible(t, nr, &s.args, 0) {
             Some(guest_io) => {
                 s.guest_io = guest_io;

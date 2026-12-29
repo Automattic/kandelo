@@ -231,6 +231,57 @@ impl ImageTree {
         Ok(names)
     }
 
+    /// Forget the names in `directory`, if they and their files are as the
+    /// image has them.
+    fn drop_directory(&mut self, state: &mut RootfsState, directory: u32) -> Result<(), Errno> {
+        let inode = state.get(directory).ok_or(Errno::EIO)?;
+        let InodeKind::Dir(names) = &inode.kind else { return Ok(()) };
+        let used = inode.open_count != 0 || inode.map_pins != 0;
+        if used || crate::vfs_events::watches_directory(crate::vfs_events::identity(inode.stat())) {
+            return Ok(());
+        }
+        let entries = names.len() as u64;
+        match self.namespace.inode(inode.ino)? {
+            Some(record) if record.mode & S_IFMT == S_IFDIR && record.size == entries => {}
+            _ => return Ok(()),
+        }
+        let mut same = true;
+        let mut children = IoBuffer::new();
+        self.namespace.for_directory(inode.ino, None, |name, number| {
+            match names.get(name) {
+                Some(&index) => children.try_push((number, index)),
+                None => {
+                    same = false;
+                    Ok(())
+                }
+            }
+        })?;
+        for &(number, index) in children.iter() {
+            let child = state.get(index).ok_or(Errno::EIO)?;
+            // A file with several names stays, changed or not, and is found by
+            // its number when this directory is read again.
+            same = same
+                && child.ino == number
+                && child.in_var_log == inode.in_var_log
+                && (self.linked.contains_key(&number)
+                    || is_unchanged(child, &self.inode(number, &state.unproven_setid)?));
+            if !same {
+                return Ok(());
+            }
+        }
+        if !same {
+            return Ok(());
+        }
+        for &(number, index) in children.iter() {
+            if !self.linked.contains_key(&number) {
+                state.inodes[index as usize] = None;
+                state.free_inodes.push(index);
+            }
+        }
+        state.get_mut(directory).ok_or(Errno::EIO)?.kind = InodeKind::ImageDirectory { entries };
+        Ok(())
+    }
+
     fn add(
         &mut self,
         state: &mut RootfsState,
@@ -269,6 +320,106 @@ pub(super) fn read_directory(state: &mut RootfsState, directory: u32) -> Result<
     state.image_tree = Some(tree);
     state.get_mut(directory).ok_or(Errno::EIO)?.kind = InodeKind::Dir(names?);
     Ok(())
+}
+
+/// Forget the names in directories that memory holds as the image has them. The
+/// next look at such a directory reads it again. Files that something uses, and
+/// files with several names, stay.
+///
+/// The caller holds no inode index: this frees inodes.
+pub(super) fn drop_unchanged(state: &mut RootfsState) -> Result<(), Errno> {
+    // A directory comes before those in it.
+    let mut directories = IoBuffer::new();
+    directories.try_push(state.root.ok_or(Errno::EIO)?)?;
+    let mut next = 0;
+    while next < directories.len() {
+        if let Some(Inode { kind: InodeKind::Dir(names), .. }) = state.get(directories[next]) {
+            for &child in names.values() {
+                if matches!(state.get(child), Some(Inode { kind: InodeKind::Dir(names), .. }) if !names.is_empty()) {
+                    directories.try_push(child)?;
+                }
+            }
+        }
+        next += 1;
+    }
+    let mut tree = state.image_tree.take().ok_or(Errno::EIO)?;
+    // `/` stays: every path starts there.
+    let dropped = directories[1..]
+        .iter()
+        .rev()
+        .try_for_each(|&directory| tree.drop_directory(state, directory));
+    state.image_tree = Some(tree);
+    dropped
+}
+
+/// Whether this is what the image says, and nothing uses it. What `now` has
+/// besides comes back with the next read of its directory.
+fn is_unchanged(now: &Inode, image: &Inode) -> bool {
+    let Inode {
+        kind,
+        base_dense,
+        allocated_blocks,
+        in_var_log: _,
+        deferred_payload,
+        deferred_uri,
+        deferred_digest,
+        deferred_base,
+        mode,
+        uid,
+        gid,
+        nlink,
+        open_count,
+        map_pins,
+        group_read_leases,
+        content_gen,
+        exec_content_id,
+        ino,
+        atime_sec,
+        atime_nsec,
+        mtime_sec,
+        mtime_nsec,
+        ctime_sec,
+        ctime_nsec,
+    } = now;
+    let same_kind = match (kind, &image.kind) {
+        (InodeKind::Dir(names), InodeKind::Dir(_)) => names.is_empty(),
+        (InodeKind::ImageDirectory { .. }, InodeKind::ImageDirectory { .. }) => true,
+        (
+            InodeKind::BaseRegular { blob_id, size, source },
+            InodeKind::BaseRegular { blob_id: image_blob, size: image_size, source: image_source },
+        ) => (blob_id, size, source) == (image_blob, image_size, image_source),
+        (InodeKind::Symlink(target), InodeKind::Symlink(image_target)) => {
+            target[..] == image_target[..]
+        }
+        // The kernel finds a FIFO by its path; see `Fifos`.
+        (InodeKind::Special(kind), InodeKind::Special(image_kind)) => {
+            kind == image_kind && *kind != S_IFIFO
+        }
+        (
+            InodeKind::LazyMember { archive_id, source_path, size },
+            InodeKind::LazyMember {
+                archive_id: image_archive,
+                source_path: image_path,
+                size: image_size,
+            },
+        ) => {
+            (archive_id, size) == (image_archive, image_size) && source_path[..] == image_path[..]
+        }
+        _ => false,
+    };
+    same_kind
+        && (*open_count, *map_pins, *group_read_leases, *content_gen) == (0, 0, 0, 0)
+        // Programs compiled from this version of the file are found by it.
+        && exec_content_id.is_none()
+        && (*ino, *mode, *uid, *gid, *nlink)
+            == (image.ino, image.mode, image.uid, image.gid, image.nlink)
+        && (*atime_sec, *atime_nsec) == (image.atime_sec, image.atime_nsec)
+        && (*mtime_sec, *mtime_nsec) == (image.mtime_sec, image.mtime_nsec)
+        && (*ctime_sec, *ctime_nsec) == (image.ctime_sec, image.ctime_nsec)
+        && (*base_dense, *allocated_blocks) == (image.base_dense, image.allocated_blocks)
+        && (*deferred_base, deferred_digest) == (image.deferred_base, &image.deferred_digest)
+        && deferred_uri[..] == image.deferred_uri[..]
+        && deferred_payload[..] == image.deferred_payload[..]
 }
 
 /// Read the directories from `/` to the one numbered `directory`, and that one.

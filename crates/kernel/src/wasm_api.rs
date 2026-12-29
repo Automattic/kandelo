@@ -4349,6 +4349,15 @@ fn dispatch_request<const GUEST_IO: bool>(
     scratch_region: ChannelScratchRegion,
     retry_token: i64,
 ) -> ChannelDispatchOutcome {
+    // In a process Worker, `locked_step` left a call that needs room to the
+    // kernel Worker, unless it had begun.
+    #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+    let own_worker = direct::in_process_worker();
+    #[cfg(not(all(feature = "direct-entry", target_arch = "wasm32")))]
+    let own_worker = false;
+    if !own_worker {
+        crate::rootfs::make_room();
+    }
     // Every request consumes an explicit kernel-validated task binding
     // installed by kernel_set_current_tid. Missing or stale ambient state must
     // not silently become main-thread authority.
@@ -4368,11 +4377,7 @@ fn dispatch_request<const GUEST_IO: bool>(
         // What the caller stored to the shared memory of its processes comes
         // before whatever this call lets them know. Its own Worker does that
         // at the end of each call that it makes there.
-        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
-        let publishes = !direct::in_process_worker();
-        #[cfg(not(all(feature = "direct-entry", target_arch = "wasm32")))]
-        let publishes = true;
-        if publishes && retry_token == 0 {
+        if !own_worker && retry_token == 0 {
             shared_memory::publish_at_entry(pid)?;
         }
         fence_channel_storage(syscall_nr, args)

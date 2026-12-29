@@ -285,6 +285,13 @@ pub(crate) fn active() -> bool {
     cfg!(feature = "vfs-events") && ACTIVE.load(Ordering::Acquire)
 }
 
+/// Whether a watch reports the names that change in this directory.
+pub(crate) fn watches_directory(directory: FileId) -> bool {
+    active()
+        && WATCHES.lock().entries.iter()
+            .any(|watch| watch.directory.is_some() && watch.target == directory)
+}
+
 pub(crate) fn bind(device: &OpenFileDesc, target: FileId, directory: Option<WatchedDirectory>) -> Result<(), Errno> {
     let mut watches = WATCHES.lock();
     if watches.entries.iter().any(|watch| watch.owner == device.ofd_id) { return Err(Errno::EBUSY); }

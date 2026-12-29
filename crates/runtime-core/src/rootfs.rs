@@ -122,8 +122,8 @@ pub(crate) const ROOTFS_DEV: u64 = 0x7300_0000;
 /// created files).
 enum InodeKind {
     Dir(DirectoryEntries<'static>),
-    /// A directory of the `/` image whose names nothing has asked for. It has
-    /// at least one. See [`RootfsState::read_directory`].
+    /// A directory of the `/` image whose names are not in memory. It has at
+    /// least one. See [`RootfsState::read_directory`].
     ImageDirectory { entries: u64 },
     /// A base regular file: immutable content the overlay did not create.
     /// `size` is authoritative metadata from whichever loader placed the node,
@@ -470,8 +470,11 @@ struct RootfsState {
     /// Held because the image is the byte store for every `BaseSource::Image`
     /// file, for the life of the session — not just for the boot walk.
     image: Option<ImageGeometry>,
-    /// The names in the image, for the directories not read yet.
+    /// The names in the image, for the directories not in memory.
     image_tree: Option<Box<kifs_image::ImageTree>>,
+    /// Drop unchanged directories once the metadata budget has less than this
+    /// left. See [`make_room`].
+    low_room: usize,
     /// The mounted disk is a builder's: see [`image_build`].
     building: bool,
     /// Set-id files that a disk made of the image must not trust. The check of
@@ -599,6 +602,7 @@ impl RootfsState {
             export_timestamp_ms: None,
             image: None,
             image_tree: None,
+            low_room: usize::MAX,
             building: false,
             unproven_setid: crate::IoBuffer::new(),
             image_capacity_bytes: None,
@@ -684,17 +688,21 @@ impl RootfsState {
         if required != 0 && u32::try_from(required - 1).is_err() {
             return Err(Errno::ENOMEM);
         }
-        let inode_capacity = if required > self.inodes.capacity() {
-            required.max(self.inodes.capacity().checked_mul(2).ok_or(Errno::ENOMEM)?).max(4)
-        } else { self.inodes.capacity() };
-        let free_capacity = if required > self.free_inodes.capacity() {
-            required.max(self.free_inodes.capacity().checked_mul(2).ok_or(Errno::ENOMEM)?).max(4)
-        } else { self.free_inodes.capacity() };
+        self.note_room();
+        // Twice as many, or an eighth more where that does not fit.
+        let grown = |capacity: usize, part: usize| if required > capacity {
+            required.max(capacity.saturating_add(capacity / part)).max(4)
+        } else { capacity };
+        let grown = |part| (grown(self.inodes.capacity(), part), grown(self.free_inodes.capacity(), part));
+        let (mut inode_capacity, mut free_capacity) = grown(1);
         let charge = |inodes: usize, free: usize| inodes.checked_mul(INODE_METADATA_BYTES)
             .and_then(|bytes| free.checked_mul(FREE_INODE_METADATA_BYTES).and_then(|free| bytes.checked_add(free)))
             .ok_or(Errno::ENOMEM);
         let previous = self.arena_metadata.bytes();
-        self.arena_metadata.resize(charge(inode_capacity, free_capacity)?)?;
+        if self.arena_metadata.resize(charge(inode_capacity, free_capacity)?).is_err() {
+            (inode_capacity, free_capacity) = grown(8);
+            self.arena_metadata.resize(charge(inode_capacity, free_capacity)?)?;
+        }
         let temporary_bytes = charge(
             if inode_capacity > self.inodes.capacity() { self.inodes.capacity() } else { 0 },
             if free_capacity > self.free_inodes.capacity() { self.free_inodes.capacity() } else { 0 },
@@ -722,6 +730,14 @@ impl RootfsState {
         self.arena_metadata.resize(charge(self.inodes.capacity(), self.free_inodes.capacity())?)?;
         drop(temporary);
         result
+    }
+
+    /// Ask for [`make_room`] when the metadata budget runs low.
+    fn note_room(&mut self) {
+        let (used, limit) = ROOTFS_METADATA.usage();
+        let room = limit.saturating_sub(used);
+        if room > limit / 2 { self.low_room = usize::MAX; }
+        if room < self.low_room.min(limit / 4) { NEEDS_ROOM.store(true, Ordering::Relaxed); }
     }
 
     fn stamp_namespace_timestamps(&mut self, timestamps: &[(u32, NamespaceTimestamp)]) {
@@ -814,9 +830,9 @@ impl RootfsState {
         }.copied())
     }
 
-    /// Read a directory of the `/` image into memory, the first time something
-    /// looks in it. An image can have more files than memory has room for, and
-    /// a computer looks at few of them.
+    /// Read a directory of the `/` image into memory, when something looks in
+    /// it. An image can have more files than memory has room for, and a
+    /// computer looks at few of them. [`make_room`] drops it again.
     ///
     /// A failure changes nothing. An in-thread call may be refused here and
     /// run again on the kernel Worker, so a call reads the directories it
@@ -1646,6 +1662,7 @@ pub fn reset() {
     revoke_stat_routes();
     clear_fifo_registry();
     ROOTFS.with(|state| *state = RootfsState::new());
+    NEEDS_ROOM.store(false, Ordering::Relaxed);
     crate::page_cache::clear();
     // The host mounts its directories before it loads an image.
     #[cfg(test)]
@@ -1655,6 +1672,40 @@ pub fn reset() {
     // reset must drop it rather than let the next chunk serve a tree that is
     // no longer there.
     reset_image_export();
+}
+
+/// The metadata budget is low and the image has directories to read again.
+static NEEDS_ROOM: AtomicBool = AtomicBool::new(false);
+
+/// Whether the next call must [`make_room`] first.
+#[inline]
+pub fn needs_room() -> bool { NEEDS_ROOM.load(Ordering::Relaxed) }
+
+/// Drop the directories of the `/` image that nothing changed from memory, if
+/// the metadata budget is low, so a program can visit more files than fit.
+///
+/// Between two system calls only: a call keeps the inode indices it found.
+#[inline]
+pub fn make_room() {
+    if needs_room() { drop_unchanged_directories(); }
+}
+
+#[cold]
+#[inline(never)]
+fn drop_unchanged_directories() {
+    NEEDS_ROOM.store(false, Ordering::Relaxed);
+    ROOTFS.with(|state| {
+        if state.image_tree.is_some() {
+            // WHY no error: this is not what the caller asked for. Whatever is
+            // wrong is reported when something reads a directory.
+            let _ = kifs_image::drop_unchanged(state);
+        }
+        // This visits every file in memory. When most must stay, wait until an
+        // eighth of the budget, or half of what is left, is used again.
+        let (used, limit) = ROOTFS_METADATA.usage();
+        let room = limit.saturating_sub(used);
+        state.low_room = room - room.min(limit / 4) / 2;
+    });
 }
 
 pub fn set_metadata_budget_bytes(limit: usize) -> Result<(), Errno> {

@@ -3577,14 +3577,20 @@ at that cause; there is no host-side fallback.
 
 Loading makes only the root directory. The kernel reads any other directory
 from the image the first time something looks a name up in it, lists it or
-changes it, and keeps it in memory from then on. Until then `stat` of the
-directory needs only its parent. A directory that holds a FIFO is read at boot,
-because the kernel's FIFO table lists every FIFO. An image can therefore hold
-more files than the metadata budget below has room for, as long as one session
-does not use them all. Two operations read every directory: exporting the
-filesystem as an image, and adding one image to another. A program that visits
-the whole tree, like `find /`, reads them all too; where they do not fit, its
-calls fail with `ENOMEM`.
+changes it. Until then `stat` of the directory needs only its parent. A
+directory that holds a FIFO is read at boot, because the kernel's FIFO table
+lists every FIFO.
+
+Once three quarters of the metadata budget below are used, the kernel forgets
+the names in every directory that memory holds exactly as the image has it, and
+reads such a directory again when something looks in it. It does this before the
+next system call begins, because a call keeps the inode indices it found. A
+changed directory stays, and so does one that holds an open or changed file or
+an executed program, that is open itself, or that a program watches. An image
+can therefore hold more files than the budget has room for, and a program like
+`find /` can visit them all. What one session changes must fit, and so must the
+largest directory. Two operations still read every directory at once: exporting
+the filesystem as an image, and adding one image to another.
 
 The metadata of directories read so far, every guest change, and every file the
 guest creates are in the kernel's own memory. Unmodified file content stays in

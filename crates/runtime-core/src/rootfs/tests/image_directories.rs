@@ -236,3 +236,138 @@ fn download_sizes_are_known_for_files_nothing_looked_at() {
             .eq(limits)
     );
 }
+
+fn drop_unchanged() {
+    ROOTFS
+        .with(super::super::kifs_image::drop_unchanged)
+        .unwrap();
+}
+
+#[test]
+fn a_walk_visits_more_files_than_the_budget_has_room_for() {
+    let _guard = TestGuard::acquire();
+    let mut image = ImageBuilder::new();
+    for directory in 0..64u8 {
+        let directory = image.mkdir(ImageBuilder::ROOT, &[b'd', b'0' + directory], 0o755);
+        for file in 0..64u8 {
+            image.file(directory, &[b'f', b'0' + file], 0o644, b"");
+        }
+    }
+    load(&image.finish());
+    let used = metadata_budget_usage().0;
+    let (_, limit) = metadata_budget_usage();
+    set_metadata_budget_bytes(used + 1024 * 1024).unwrap();
+    let visit = |make_room: fn()| {
+        (0..64u8).try_for_each(|directory| {
+            make_room();
+            lstat(&[b'/', b'd', b'0' + directory, b'/', b'f', b'0']).map(|_| ())
+        })
+    };
+    let twice = visit(make_room).and_then(|()| visit(make_room));
+    let without = visit(|| {});
+    set_metadata_budget_bytes(limit).unwrap();
+    assert_eq!((twice, without), (Ok(()), Err(Errno::ENOMEM)));
+}
+
+#[test]
+fn a_directory_leaves_memory_only_while_it_is_as_the_image_has_it() {
+    let _guard = TestGuard::acquire();
+    let image = two_directories();
+    let visit = || {
+        lstat(b"/a/f0").unwrap();
+        lstat(b"/b/deep/alias").unwrap();
+    };
+    load(&image);
+    visit();
+    let described = [
+        &b"/a"[..],
+        b"/a/f3",
+        b"/a/shared",
+        b"/b/to-a",
+        b"/b/deep/alias",
+    ]
+    .map(describe);
+    assert_eq!(unread(), 0);
+    drop_unchanged();
+    // The file with two names stays.
+    assert_eq!((in_memory(), unread()), (5, 2));
+    assert_eq!(
+        [
+            &b"/a"[..],
+            b"/a/f3",
+            b"/a/shared",
+            b"/b/to-a",
+            b"/b/deep/alias"
+        ]
+        .map(describe),
+        described
+    );
+    assert_eq!(
+        lstat(b"/a/shared").unwrap().st_ino,
+        lstat(b"/b/deep/alias").unwrap().st_ino
+    );
+
+    let keeps = |change: &dyn Fn(), check: &dyn Fn()| {
+        load(&image);
+        visit();
+        change();
+        drop_unchanged();
+        assert_eq!(unread(), 1, "only /b leaves");
+        check();
+    };
+    keeps(&|| chmod(b"/a/f1", 0o600).unwrap(), &|| {
+        assert_eq!(lstat(b"/a/f1").unwrap().st_mode & 0o777, 0o600);
+    });
+    keeps(&|| unlink(b"/a/f1").unwrap(), &|| {
+        assert_eq!(lstat(b"/a/f1").unwrap_err(), Errno::ENOENT);
+    });
+    keeps(&|| rename(b"/a/f1", b"/a/g1").unwrap(), &|| {
+        assert_eq!(lstat(b"/a/f1").unwrap_err(), Errno::ENOENT);
+        assert_eq!(lstat(b"/a/g1").unwrap().st_size, 1);
+    });
+    // Another file by the same name.
+    keeps(&|| rename(b"/a/f1", b"/a/f2").unwrap(), &|| {
+        assert_eq!(lstat(b"/a/f2").unwrap().st_size, 1);
+        assert_eq!(lstat(b"/a/f1").unwrap_err(), Errno::ENOENT);
+    });
+    keeps(&|| mkdir(b"/a/new", 0o755, 0, 0).unwrap(), &|| {
+        assert_eq!(lstat(b"/a/new").unwrap().st_nlink, 2);
+    });
+    let handle = core::cell::Cell::new(0);
+    keeps(
+        &|| handle.set(open(b"/a/f1", O_RDONLY, 0, 0, 0).unwrap()),
+        &|| {
+            assert_eq!(
+                fstat(handle.get()).unwrap().st_ino,
+                lstat(b"/a/f1").unwrap().st_ino
+            );
+            release_handle(handle.get());
+            drop_unchanged();
+            assert_eq!(unread(), 2, "nothing uses /a any more");
+        },
+    );
+    keeps(&|| handle.set(retain_directory(b"/a").unwrap().0), &|| {
+        release_handle(handle.get());
+        drop_unchanged();
+        assert_eq!(unread(), 2);
+    });
+}
+
+#[test]
+fn a_changed_directory_keeps_its_attributes_when_its_names_leave() {
+    let _guard = TestGuard::acquire();
+    load(&two_directories());
+    lstat(b"/b/deep/alias").unwrap();
+    chmod(b"/b", 0o711).unwrap();
+    rename(b"/b", b"/moved").unwrap();
+    chmod(b"/a/shared", 0o600).unwrap();
+    drop_unchanged();
+    assert_eq!(
+        unread(),
+        2,
+        "/a and /moved, with a changed file of two names"
+    );
+    assert_eq!(lstat(b"/moved").unwrap().st_mode & 0o777, 0o711);
+    assert_eq!(lstat(b"/moved/deep/alias").unwrap().st_mode & 0o777, 0o600);
+    assert_eq!(lstat(b"/a/shared").unwrap().st_mode & 0o777, 0o600);
+}
