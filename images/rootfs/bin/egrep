@@ -1,0 +1,5 @@
+#!/bin/sh
+# GNU grep ignores the name it is started under, so a link to it would read
+# the pattern as a basic regular expression. GNU's own script warns that egrep
+# is obsolescent on every use; like Debian's, this one does not.
+exec /bin/grep -E "$@"

@@ -97,8 +97,6 @@ archive url=programs/ncurses/terminfo.zip base=/usr fmode_policy=preserve packag
 /usr/bin/mysql l 0777 target=/usr/bin/mariadb package=mariadb
 /bin/coreutils f 0755 artifact=programs/coreutils/coreutils.wasm lazy_url=kandelo-lazy:programs/coreutils/coreutils.wasm package=coreutils id=coreutils
 /bin/grep f 0755 artifact=programs/grep/grep.wasm lazy_url=kandelo-lazy:programs/grep/grep.wasm package=grep id=grep
-/bin/egrep l 0777 target=/bin/grep package=grep
-/bin/fgrep l 0777 target=/bin/grep package=grep
 /bin/sed f 0755 artifact=programs/sed/sed.wasm lazy_url=kandelo-lazy:programs/sed/sed.wasm package=sed id=sed
 /usr/bin/bc f 0755 artifact=programs/bc.wasm lazy_url=kandelo-lazy:programs/bc.wasm package=bc id=bc
 /usr/bin/file f 0755 artifact=programs/file/file.wasm lazy_url=kandelo-lazy:programs/file/file.wasm package=file id=file

@@ -144,8 +144,6 @@
 
 # grep
 /bin/grep f 0755 0 0 artifact=programs/wasm32/grep/grep.wasm package=grep lazy_url=binaries/programs/wasm32/grep/grep.wasm
-/bin/egrep l 0777 0 0 target=/bin/grep package=grep
-/bin/fgrep l 0777 0 0 target=/bin/grep package=grep
 
 # sed
 /bin/sed f 0755 0 0 artifact=programs/wasm32/sed/sed.wasm package=sed lazy_url=binaries/programs/wasm32/sed/sed.wasm
