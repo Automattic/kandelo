@@ -1,0 +1,1 @@
+**NetHack and other old programs build again.** They check whether `O_WRONLY` is defined to see if they have included `<fcntl.h>`. For a day, `<unistd.h>` and `<stdlib.h>` defined it too, so such a program did not include the header and had no `open()`.

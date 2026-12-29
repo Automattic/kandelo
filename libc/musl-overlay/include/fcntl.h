@@ -19,7 +19,14 @@ extern "C" {
 
 #include <bits/alltypes.h>
 
-#include <bits/open_flags.h>
+#include <bits/fcntl.h>
+
+#define O_RDONLY  00
+#define O_WRONLY  01
+#define O_RDWR    02
+
+/* POSIX.1-2024: close-on-fork */
+#define O_CLOFORK 040000000
 
 struct flock {
 	short l_type;
