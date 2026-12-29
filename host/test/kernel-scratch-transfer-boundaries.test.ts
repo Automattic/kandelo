@@ -185,7 +185,7 @@ function makeScratchHarness(
   });
   kernelExports = {
     kernel_handle_channel: handleChannel,
-    kernel_serve_call: handleGuestIo,
+    serve_call: handleGuestIo,
     kernel_dequeue_signal: () => 0,
     // PTY input drains kernel wakeup events; these fixtures queue none.
     kernel_settle: () => 0,

@@ -168,7 +168,6 @@ kernel_validate_task(pid, tid) → 0 | -errno
 kernel_set_current_tid(pid, tid) → 0 | -errno
 kernel_launch_fork(pid, caller_tid, mode, prefix_bytes, scratch_bytes) → wait_generation | -errno
 kernel_fork_launch(program, out_ptr, out_len) → 0 | -errno
-kernel_hold_if_stopped(pid, tid) → wait_generation | 0
 kernel_launch_spawn(pid, caller_tid, path_addr, path_len, blob_addr, blob_len, pid_out_addr) → wait_generation | -errno
 kernel_program_report(facts_ptr, facts_len, out_ptr, out_len) → effect_bytes | -errno
 kernel_remove_process(pid) → 0
@@ -194,7 +193,6 @@ kernel_alloc_scratch(size) → kernel_owned_pointer | 0
 kernel_channel_request(room, length, pid, tid, channel, generation) → what is left for the host | -errno
 kernel_channel_answer(pid, tid, channel, value, errno) → what is left for the host | -errno
 kernel_channel_retire(pid, tid, channel, reason)
-kernel_serve_call(scratch_ptr, capacity, pid, tid, options) → 0 | caught_signum | 256 + ending_signum | -errno (a whole request, as the program made it)
 kernel_set_max_addr(pid, addr) → 0
 kernel_set_wait_queue_enabled(enabled) → previous | -errno
 kernel_wait_retire_process(pid) → dropped_waits
@@ -286,9 +284,6 @@ whole call when it has to wait ([Blocking Syscalls and Retry](#blocking-syscalls
 The host copies nothing and keeps nothing of the request. Large
 buffers are not copied as a whole; a refused admission is `ENOMEM`, and no
 memory ceiling is raised.
-
-Two kinds of host still serve a request themselves with `kernel_serve_call`: the
-JavaScript hosts for programs of memory groups, and the Wasmtime host.
 
 `host_proc_read_bytes` / `host_proc_write_bytes` take a 64-bit guest address,
 so a wasm64 process's pointer above 4 GiB reaches the kernel intact. They are

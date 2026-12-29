@@ -5904,3 +5904,11 @@ that `exec` replaced until its threads are gone, and passes the generation of
 that program with each request.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 195
+
+`kernel_serve_call` and `kernel_hold_if_stopped` are gone. A host brings each
+request to the kernel with `kernel_channel_request` and must implement
+`host_publish_wait_completion`, with which the kernel answers.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

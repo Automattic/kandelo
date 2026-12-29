@@ -15,15 +15,15 @@ use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use wasm_posix_shared::abi::{
     HOST_ADAPTER_MANIFEST_MAGIC, HOST_ADAPTER_MANIFEST_SIZE, HOST_ADAPTER_VERSION,
-    HostAdapterManifest, HostProcessFailure, WasmIndirectCallTrap, extended_syscalls::SYS_CLONE, serve_call, worker_left, host_intercepted::{SYS_EXECVE, SYS_EXECVEAT, SYS_FORK, SYS_SPAWN, SYS_VFORK},
+    HostAdapterManifest, HostProcessFailure, WasmIndirectCallTrap, channel_request as left, worker_left,
 };
 use wasm_posix_shared::computer_start_wire as wire;
 use wasm_posix_shared::program_control::{Record, effect, fact};
 use wasm_posix_shared::{
-    ABI_VERSION, Errno, channel::*, flags, fork_contract, fork_launch_contract, pcm, process_layout_contract, process_memory,
+    ABI_VERSION, Errno, channel::MIN_CHANNEL_SIZE, fork_contract, fork_launch_contract, pcm, process_layout_contract, process_memory,
     program_start_contract,
     process_metadata_contract as metadata, thread_slot_contract, wait_completion_wire as wait,
-    settled, wasi,
+    wasi,
 };
 use wasmtime::{
     Config, Engine, ExternType, Instance, MemoryType, Module, OptLevel, SharedMemory, Store, Trap, WasmParams,
@@ -32,12 +32,11 @@ use wasmtime::{
 
 use crate::links::{self, Links, News, Session};
 use crate::programs::Programs;
-use crate::tasks::{Event, Held, Launch, Parked, Start, Tasks};
+use crate::tasks::{Event, Launch, Start, Tasks};
 use crate::user::{Action, Kernel, User};
 use crate::{
     deferred, disk, forks, GUEST_THREAD_STACK, GUEST_WASM_STACK, Guest, GuestExit, KernelHost, LIMIT, PROGRAM_HANDLE,
-    Startup, answer, check, i64_at, link_kernel, read, u32_at, u64_at,
-    wasm_memory, write, write_answer,
+    Startup, check, link_kernel, read, u32_at, u64_at, wasm_memory, write,
 };
 
 const LAYOUT_BYTES: u32 = process_layout_contract::RECORD_BYTES;
@@ -66,6 +65,8 @@ fn compile_kernel(engine: &Engine, wasm: &[u8]) -> Result<Module> {
 /// A program that runs, or whose threads have not all left it yet.
 struct Program {
     memory: Memory,
+    /// Which of the programs of its process it is, once it has its memory.
+    generation: u64,
     guest: Guest,
     /// It ran its last instruction, because its process ended or because it
     /// was replaced.
@@ -280,6 +281,7 @@ impl Machine {
                     memory,
                     forks,
                 },
+                generation: 0,
                 over: false,
                 next: None,
             },
@@ -357,8 +359,8 @@ impl Machine {
         write(&guest.memory, channel, &[0; MIN_CHANNEL_SIZE])?;
         // It has what its parent shares.
         self.store.data_mut().guests.insert(pid, guest.memory.clone());
-        self.take_memory(pid, channel, parent)?;
-        let program = Program { memory, guest, over: false, next: None };
+        let generation = self.take_memory(pid, channel, parent)?;
+        let program = Program { memory, generation, guest, over: false, next: None };
         Ok(Ok(Prepared { program, channel, start: Start::Forked(child) }))
     }
 
@@ -375,17 +377,18 @@ impl Machine {
     }
 
     /// Give process `pid` the memory of its program. A process that has ended
-    /// needs none, and the kernel drops the program next.
-    fn take_memory(&mut self, pid: u32, channel: u64, parent: u32) -> Result<()> {
+    /// needs none, and the kernel drops the program next. Returns which program
+    /// of the process it is.
+    fn take_memory(&mut self, pid: u32, channel: u64, parent: u32) -> Result<u64> {
         const LENGTH: u32 = program_start_contract::RECORD_BYTES;
         self.checked("kernel_program_take_memory", (pid, channel, 0u64, parent, self.scratch, LENGTH))?;
-        Ok(())
+        Ok(u64_at(&read(&self.memory, self.scratch.into(), LENGTH as usize)?, 0))
     }
 
     /// Run a program that the kernel has committed as process `pid`.
-    fn start(&mut self, pid: u32, Prepared { program, channel, start }: Prepared) -> Result<()> {
+    fn start(&mut self, pid: u32, Prepared { mut program, channel, start }: Prepared) -> Result<()> {
         if let Start::Main(_) = start {
-            self.take_memory(pid, channel, 0)?;
+            program.generation = self.take_memory(pid, channel, 0)?;
         }
         self.main_channels.insert(pid, channel);
         let host = self.store.data_mut();
@@ -582,7 +585,7 @@ impl Machine {
                 // They may have asked for more.
                 continue;
             }
-            self.answer_waits()?;
+            self.hear_of_waits()?;
             if self.saved {
                 disk::tend(&mut self.store, &self.kernel, self.scratch)?;
             }
@@ -612,7 +615,7 @@ impl Machine {
             let alarm = self.store.data().deferred.alarm();
             let timeout = alarm.map_or(timeout, |due| timeout.min(due));
             match self.tasks.events().recv_timeout(timeout) {
-                Ok(Event::Request(tid)) => self.serve_call(tid)?,
+                Ok(Event::Request(tid)) => self.request(tid)?,
                 Ok(Event::Ended(tid, result)) => self.thread_ended(tid, result)?,
                 Ok(Event::Link(news)) => self.link(news)?,
                 Err(RecvTimeoutError::Timeout) => {}
@@ -632,8 +635,8 @@ impl Machine {
         next.map_or(Ok(()), |next| self.memory_gone(&next.program))
     }
 
-    /// Answer the calls that the last kernel entry finished, for any thread.
-    fn answer_waits(&mut self) -> Result<()> {
+    /// Hear which waits the last kernel entry ended, for any thread.
+    fn hear_of_waits(&mut self) -> Result<()> {
         loop {
             let found = self.checked(
                 "kernel_drain_wait_completions",
@@ -642,160 +645,67 @@ impl Machine {
             if found == 0 {
                 return Ok(());
             }
-            let completion = read(&self.memory, self.scratch.into(), wait::RECORD_BYTES)?;
-            let flags = u32_at(&completion, wait::FLAGS_OFFSET);
-            ensure!(
-                flags & !(wait::FLAG_CONTINUED | wait::FLAG_ENDED | wait::FLAG_CANCELLED) == 0,
-                "unsupported wait completion"
-            );
-            let (pid, tid) =
-                (u32_at(&completion, wait::PID_OFFSET), u32_at(&completion, wait::TID_OFFSET));
+            let record = read(&self.memory, self.scratch.into(), wait::RECORD_BYTES)?;
+            let flags = u32_at(&record, wait::FLAGS_OFFSET);
             if flags & wait::FLAG_ENDED != 0 {
-                self.process_ended(pid)?;
-                continue;
-            }
-            let request = self.tasks.unpark(tid, u64_at(&completion, wait::GENERATION_OFFSET))?;
-            if flags & wait::FLAG_CONTINUED != 0 {
-                match request.held.context("a thread went on that was not held")? {
-                    Held::Request => self.serve_call(tid)?,
-                    Held::Answer => self.let_go_after_wait(pid, tid)?,
-                }
-                continue;
-            }
-            let returned = i32::from_le_bytes(completion[wait::VALUE_OFFSET..][..4].try_into()?);
-            let (memory, channel) = self.tasks.channel(tid)?;
-            answer(&memory, channel, returned)?;
-            self.let_go_after_wait(pid, tid)?;
-        }
-    }
-
-    /// Let the thread go on with what others wrote to shared memory meanwhile.
-    fn let_go_after_wait(&mut self, pid: u32, tid: u32) -> Result<()> {
-        let left: u32 = self.call("kernel_settle", pid)?;
-        ensure!(left & settled::NOT_SHARED == 0, "process {pid} lost what it shares");
-        self.let_go(pid, tid)
-    }
-
-    fn park(&mut self, tid: u32, generation: u64) -> Result<()> {
-        self.parked += 1;
-        self.tasks.park(tid, Parked { generation, held: None })
-    }
-
-    /// Whether the thread may not go on now, because its process is stopped.
-    fn hold(&mut self, pid: u32, tid: u32, at: Held) -> Result<bool> {
-        let generation = self.call::<_, i64>("kernel_hold_if_stopped", (pid, tid))? as u64;
-        if generation != 0 {
-            self.tasks.park(tid, Parked { generation, held: Some(at) })?;
-        }
-        Ok(generation != 0)
-    }
-
-    /// Let the thread see the answer that is in its channel.
-    fn let_go(&mut self, pid: u32, tid: u32) -> Result<()> {
-        if self.hold(pid, tid, Held::Answer)? {
-            return Ok(());
-        }
-        self.tasks.answer(tid)
-    }
-
-    fn serve_call(&mut self, tid: u32) -> Result<()> {
-        let pid = self.tasks.process(tid)?;
-        if self.programs[&pid].over {
-            return Ok(());
-        }
-        if self.hold(pid, tid, Held::Request)? {
-            return Ok(());
-        }
-        let (guest, channel) = self.tasks.channel(tid)?;
-        let mut request = vec![0; MIN_CHANNEL_SIZE];
-        request[SYSCALL_OFFSET..].copy_from_slice(&read(
-            &guest, channel + SYSCALL_OFFSET as u64, MIN_CHANNEL_SIZE - SYSCALL_OFFSET,
-        )?);
-        let number = u32_at(&request, SYSCALL_OFFSET);
-        if number == SYS_CLONE {
-            let returned = self.clone_thread(pid, tid, channel)?;
-            answer(&guest, channel, returned)?;
-        } else if [SYS_SPAWN, SYS_EXECVE, SYS_EXECVEAT, SYS_FORK, SYS_VFORK].contains(&number) {
-            let argument = |index: usize| u64_at(&request, ARGS_OFFSET + index * ARG_SIZE);
-            let wait: i64 = if number == SYS_SPAWN {
-                self.call(
-                    "kernel_launch_spawn",
-                    (pid, tid, argument(0), argument(1), argument(2), argument(3), argument(4)),
-                )?
-            } else if number == SYS_FORK || number == SYS_VFORK {
-                let vfork = number == SYS_VFORK;
-                let mode = if vfork { fork_contract::MODE_VFORK } else { fork_contract::MODE_FORK };
-                self.call("kernel_launch_fork", (pid, tid, mode, argument(0), argument(1)))?
+                self.process_ended(u32_at(&record, wait::PID_OFFSET))?;
+            } else if flags & wait::FLAG_LAUNCH != 0 {
+                self.launch()?;
             } else {
-                let at = number == SYS_EXECVEAT;
-                let list = usize::from(at);
-                let directory = if at { argument(0) as i32 } else { flags::AT_FDCWD };
-                let options = if at { argument(4) as u32 } else { 0 };
-                self.call(
-                    "kernel_launch_exec",
-                    (pid, tid, directory, argument(list), argument(list + 1), argument(list + 2), options),
-                )?
-            };
-            if wait >= 0 {
-                self.park(tid, wait as u64)?;
-                return self.launch();
+                // The kernel has answered, or wants to be asked again.
+                self.tasks.look_again(u32_at(&record, wait::TID_OFFSET));
             }
-            answer(&guest, channel, wait as i32)?;
-        } else if !self.ordinary_call(pid, tid, &guest, channel, &request)? {
+        }
+    }
+
+    /// There is a request in the channel of thread `tid`. The kernel reads it,
+    /// and answers there, now or later.
+    fn request(&mut self, tid: u32) -> Result<()> {
+        let pid = self.tasks.process(tid)?;
+        let program = &self.programs[&pid];
+        if program.over {
             return Ok(());
         }
-        // -1 while the process lives. One that ended may already be reaped.
-        if self.call::<_, i32>("kernel_get_process_exit_status", pid)? == -1 {
-            self.let_go(pid, tid)?;
+        let request = (self.scratch, MIN_CHANNEL_SIZE as u32, pid, tid, self.tasks.channel(tid)?, program.generation);
+        let mut left = self.checked("kernel_channel_request", request)? as u32;
+        if left & left::CLONE != 0 {
+            left = self.clone_thread(pid, tid)?;
+        }
+        if left & left::ANSWERED != 0 {
+            self.tasks.look_again(tid);
+        }
+        if left & left::PROGRAMS != 0 {
+            self.parked += 1;
+            return self.launch();
+        }
+        if left & left::WAITS != 0 {
+            self.parked += 1;
+            self.tasks.waits(tid);
+            let (user, kernel) = self.user();
+            user.act(kernel)?;
         }
         Ok(())
     }
 
-    /// Returns false if the kernel keeps the call until it can finish it.
-    fn ordinary_call(
-        &mut self, pid: u32, tid: u32, guest: &SharedMemory, channel: u64, request: &[u8],
-    ) -> Result<bool> {
-        let flags = u32_at(request, REQUEST_FLAGS_OFFSET);
-        let is_record = flags & REQUEST_FLAG_OPAQUE_RECORD != 0;
-        const CANCEL: u32 = REQUEST_FLAG_CANCELLATION_POINT | REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED;
-        write(&self.memory, self.scratch.into(), request)?;
-        let options = serve_call::SETTLE
-            | if is_record { serve_call::RECORD } else { 0 }
-            | if flags & CANCEL == CANCEL { serve_call::CANCEL_WAKES } else { 0 };
-        let served: i32 = self.call("kernel_serve_call", (self.scratch, MIN_CHANNEL_SIZE as u32, pid, tid, options))?;
-        ensure!(served >= 0, "serve guest syscall {}: {served}", u32_at(request, SYSCALL_OFFSET));
-        let result = read(&self.memory, self.scratch.into(), MIN_CHANNEL_SIZE)?;
-        let value = i64_at(&result, RETURN_OFFSET);
-        let errno = u32_at(&result, ERRNO_OFFSET);
-        if errno == wait::PARKED_ERRNO {
-            self.park(tid, value as u64)?;
-            let (user, kernel) = self.user();
-            user.act(kernel)?;
-            return Ok(false);
-        }
-        write_answer(guest, channel, value, errno, is_record.then_some(&result[DATA_OFFSET..]))?;
-        Ok(true)
-    }
-
-    fn clone_thread(&mut self, pid: u32, tid: u32, channel: u64) -> Result<i32> {
+    fn clone_thread(&mut self, pid: u32, caller: u32) -> Result<u32> {
         const LENGTH: u32 = thread_slot_contract::LAUNCH_RECORD_BYTES;
-        let returned =
-            self.call("kernel_thread_create", (pid, tid, channel, self.scratch, LENGTH))?;
-        if returned != 0 {
-            return Ok(returned);
-        }
-        let launch = Launch::decode(&read(&self.memory, self.scratch.into(), LENGTH as usize)?)?;
-        match self.tasks.start_thread(pid, &self.programs[&pid].guest, &launch) {
-            Ok(()) => {
-                Ok(launch.tid as i32)
+        let channel = self.tasks.channel(caller)?;
+        let made: i32 = self.call("kernel_thread_create", (pid, caller, channel, self.scratch, LENGTH))?;
+        let (value, errno) = if made == 0 {
+            let launch = Launch::decode(&read(&self.memory, self.scratch.into(), LENGTH as usize)?)?;
+            match self.tasks.start_thread(pid, &self.programs[&pid].guest, &launch) {
+                Ok(()) => (i64::from(launch.tid), 0),
+                Err(error) => {
+                    eprintln!("host-native: thread {} did not start: {error:#}", launch.tid);
+                    self.checked("kernel_thread_launch_failed", (pid, launch.tid))?;
+                    self.checked("kernel_give_back_thread_slot", (pid, launch.slot, 1))?;
+                    (-1, Errno::ENOMEM as u32)
+                }
             }
-            Err(error) => {
-                eprintln!("host-native: thread {} did not start: {error:#}", launch.tid);
-                self.checked("kernel_thread_launch_failed", (pid, launch.tid))?;
-                self.checked("kernel_give_back_thread_slot", (pid, launch.slot, 1))?;
-                Ok(-(Errno::ENOMEM as i32))
-            }
-        }
+        } else {
+            (-1, made.unsigned_abs())
+        };
+        Ok(self.checked("kernel_channel_answer", (pid, caller, channel, value, errno))? as u32)
     }
 
     /// A thread has left the guest.
@@ -826,9 +736,9 @@ impl Machine {
     /// the program if that was a failure.
     fn judge_end(&mut self, pid: u32, tid: u32, result: Result<()>) -> Result<()> {
         if result.is_ok() && tid != pid {
-            // The kernel clears the thread's word and wakes who joins it.
+            // The kernel knows of most when they ask to exit.
             let word: i64 = self.call("kernel_thread_exit", (pid, tid, 1))?;
-            ensure!(word >= 0, "thread {tid} exit returned {word}");
+            ensure!(word >= 0 || word == -(Errno::ESRCH as i64), "thread {tid} exit returned {word}");
             return Ok(());
         }
         let failure = result.as_ref().err().map(|error| failure_of(error));

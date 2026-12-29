@@ -174,7 +174,7 @@ function makeTransferHarness(
   );
   kernelExports = {
     kernel_handle_channel: () => 0,
-    kernel_serve_call: guestExecute,
+    serve_call: guestExecute,
     kernel_dequeue_signal: () => 0,
     kernel_settle: () => 0,
     kernel_get_process_exit_signal: () => 0,
@@ -184,7 +184,6 @@ function makeTransferHarness(
     // case replaces this export.
     kernel_is_fd_nonblock: () => 0,
     kernel_get_socket_timeout_ms: () => -1n,
-    kernel_hold_if_stopped: () => 0n,
     kernel_set_current_tid: () => 0,
     // The kernel records each syscall for its trace and history
     // (crates/runtime-core/src/syscall_trace.rs); these fixtures keep none.
@@ -620,7 +619,7 @@ describe("kernel transfer fatal latch", () => {
         expect(deferredBeforeTrap).not.toHaveBeenCalled();
         throw transferTrap;
       });
-      harness.kernelExports.kernel_serve_call = execute;
+      harness.kernelExports.serve_call = execute;
       const consoleError = vi.spyOn(console, "error").mockImplementation(
         () => {},
       );
@@ -657,7 +656,7 @@ describe("kernel transfer fatal latch", () => {
 });
 
 function setGuestResult(h: TransferHarness, result: bigint, errno = 0): void {
-  h.kernelExports.kernel_serve_call = vi.fn((pointer: number | bigint) => {
+  h.kernelExports.serve_call = vi.fn((pointer: number | bigint) => {
     const view = new DataView(h.kernelBytes.buffer, Number(pointer));
     view.setBigInt64(CH_RETURN, result, true);
     view.setUint32(CH_ERRNO, errno, true);

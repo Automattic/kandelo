@@ -13507,17 +13507,15 @@ fn is_stopped(pid: u32) -> bool {
 }
 
 /// Thread `tid` of `pid` has a request in its channel, or a result that it does
-/// not know of yet. Returns 0 if it may go on, and otherwise the generation of
-/// a wait that ends when its process goes on (`FLAG_CONTINUED`).
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_hold_if_stopped(pid: u32, tid: u32) -> i64 {
+/// not know of yet. If its process is stopped, begin a wait that ends when the
+/// process goes on (`FLAG_CONTINUED`).
+fn hold_if_stopped(pid: u32, tid: u32) {
     let table = unsafe { &*PROCESS_TABLE.0.get() };
     let live = table.get(pid).is_some_and(|proc| proc.is_live_explicit_tid(tid));
-    if !live || !is_stopped(pid) {
-        return 0;
+    if live && is_stopped(pid) {
+        note_thread_at(pid, tid, |_| crate::cpu_time::At::Waiting);
+        crate::wait_park::with(|parks| parks.hold(pid, tid));
     }
-    note_thread_at(pid, tid, |_| crate::cpu_time::At::Waiting);
-    crate::wait_park::with(|parks| parks.hold(pid, tid)) as i64
 }
 
 /// Let the held threads of every process go on that was continued. What signals

@@ -98,7 +98,7 @@ fn said(receipt: ReceiptRecord, left: Left) -> u32 {
         Left::Gone => 0,
         Left::Waits { stopped } => {
             if stopped {
-                kernel_hold_if_stopped(pid, tid);
+                hold_if_stopped(pid, tid);
             }
             left::WAITS | if table().next_group_call().is_some() { left::TIMER } else { 0 }
         }
