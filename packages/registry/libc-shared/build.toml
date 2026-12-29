@@ -4,6 +4,7 @@ commit = "UNPUBLISHED"
 revision = 1
 inputs = [
   "packages/registry/libc-shared/build-libc-shared.sh",
+  "packages/registry/libc-shared/compile-objects.sh",
   "scripts/package-build-roots.sh",
   "scripts/install-local-binary.sh",
 ]

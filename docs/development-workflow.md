@@ -84,6 +84,13 @@ when a pull request changes `crates/kandelo-cc`, the compiler plugin, or the
 toolchain that builds them. Those two checks use the flake's `sdk-sandbox`
 shell. The other checks run on Ubuntu.
 
+A change to `libc/`, or to what compiles it, is checked against `libc.so`: the
+check compiles its objects and compares the symbols they need with the list in
+`packages/registry/libc-shared/compile-objects.sh`, which the package build
+uses too. It builds no package and does not link. Run it with
+`bash scripts/ci-pr-check.sh libc-shared`; it needs Nix and the `libc/musl`
+submodule.
+
 The daily gate covers ABI validation with both musl sysroots, SDK compiler
 and linker tests, browser tests that need compiled artifacts, guest tests,
 and conformance. Keep the PR checks advisory while measuring turnaround and

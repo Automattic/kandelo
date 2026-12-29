@@ -95,6 +95,18 @@ case "$check" in
             done
         fi
         ;;
+    libc-shared)
+        # What libc.so needs from a program, by the recipe's own script. The
+        # sandbox check's shell has the compiler without the SDK's linker,
+        # which has no binary cache; the libc build needs these tools, too.
+        work="${RUNNER_TEMP:-$PWD/.scratch}/libc-shared"
+        mkdir -p "$work"
+        nix build --inputs-from . --out-link "$work/tool" \
+            nixpkgs#python3 nixpkgs#perl nixpkgs#nodejs_24 nixpkgs#gitMinimal
+        tools="$(printf ':%s' "$work"/tool*/bin)"
+        scripts/dev-shell.sh --shell sdk-sandbox bash -c \
+            'PATH="$PATH$1"; bash packages/registry/libc-shared/compile-objects.sh "$2"' _ "$tools" "$work"
+        ;;
     sdk-sandbox-linux|sdk-sandbox-macos)
         # SDK tool delegation on each sandbox it uses (Landlock, sandbox-exec):
         # the supervisor's unit tests, whose sandbox and terminal code differs
