@@ -1,0 +1,3 @@
+**Closing a computer saves its disk before it waits for sound to end.** Before,
+up to two seconds could pass first, and closing the browser in that time could
+lose the last changes. On Node, which plays no sound, there is no wait any more.
