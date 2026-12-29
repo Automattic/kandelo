@@ -741,9 +741,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel/driver.ts::KernelDriver.giveBackThreadSlot::kernel-export-direct-use::giveBack(pid, slot, surely ? 1 : 0)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel/driver.ts::KernelDriver.setInterruptTimer::kernel-export-direct-use::set(pid, BigInt(timedOutPtr), BigInt(vmInterruptPtr), seconds)",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel/driver.ts::KernelDriver.programState::kernel-export-direct-use::read(pid)",
   ),
   reviewedScalarKernelExportCall(

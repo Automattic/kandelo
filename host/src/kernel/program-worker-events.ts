@@ -45,7 +45,7 @@ export interface ProgramWorkerEventsHost<Info extends RunningImage> {
   /** Read on every use: a host creates the kernel after this record. */
   kernel(): Pick<
     KernelDriver,
-    "sharedLibraries" | "connectForkResume" | "rememberForkResumeModule" | "direct" | "setInterruptTimer" | "workerLeft"
+    "sharedLibraries" | "connectForkResume" | "rememberForkResumeModule" | "direct" | "workerLeft"
   >;
   /** The image that runs as `pid` now. */
   current(pid: number): Info | undefined;
@@ -167,9 +167,7 @@ export function programWorkerEvents<Info extends RunningImage>(host: ProgramWork
         return;
       }
       if (host.intentionallyTerminated.has(worker)) return;
-      if (message.type === "vm_interrupt_timer" && message.pid === pid) {
-        host.kernel().setInterruptTimer(pid, addressSpaceOf(image), message);
-      } else if (message.type === "fork_resume_connect") {
+      if (message.type === "fork_resume_connect") {
         host.kernel().connectForkResume(message);
       } else if (message.type === "fork_resume_module" && message.pid === pid) {
         host.kernel().rememberForkResumeModule(image.programModule, message);

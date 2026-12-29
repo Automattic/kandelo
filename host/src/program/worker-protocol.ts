@@ -254,7 +254,6 @@ export type WorkerToHostMessage =
   | ForkReplayReadyMessage
   | ThreadReadyMessage
   | WorkerMemoryQuiescentMessage
-  | VmInterruptTimerMessage
   | ForkResumeModuleMessage
   | LibraryCompiledMessage
   | LibraryRequestedMessage
@@ -290,14 +289,6 @@ export interface WorkerMemoryQuiescentMessage {
   memoryGroup?: MemoryGroupTaskReceipt;
   /** What stopped the thread, if it did not return. */
   failure?: WorkerFailure;
-}
-
-export interface VmInterruptTimerMessage {
-  type: "vm_interrupt_timer";
-  pid: number;
-  timedOutPtr: number;
-  vmInterruptPtr: number;
-  seconds: number;
 }
 
 /**

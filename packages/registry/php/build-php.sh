@@ -325,10 +325,9 @@ fi
 
 # WebAssembly cannot receive native async POSIX signals while a process worker
 # is executing a CPU-bound Wasm loop. PHP's VM already cooperatively checks
-# EG(vm_interrupt) on loop backedges; provide a wasm-posix timer hook that the
-# host runs from the kernel worker and uses to set EG(timed_out)+EG(vm_interrupt)
-# in shared process memory. This preserves PHP's general max_execution_time
-# behavior on wasm without special-casing the kernel for PHP.
+# EG(vm_interrupt) on loop backedges, so libc asks the kernel to set it and
+# EG(timed_out) when the time is up (`SYS_INTERRUPT_AFTER`). This preserves
+# PHP's general max_execution_time behavior on wasm.
 if [ -f Zend/zend_execute_API.c ] \
    && ! grep -q "wasm-vm-interrupt-timer patch applied" Zend/zend_execute_API.c; then
     python3 - <<'PY'
@@ -544,7 +543,7 @@ replace_once(
     "#elif defined(ZEND_MAX_EXECUTION_TIMERS)\n"
     "# if defined(__wasm32__) || defined(__wasm64__)\n"
     "\t/*\n"
-    "\t * Host-side timers set Zend's cooperative VM interrupt flags. They\n"
+    "\t * The kernel's timer sets Zend's cooperative VM interrupt flags. It\n"
     "\t * cannot asynchronously unwind an already-running Wasm function, so keep\n"
     "\t * absolute deadlines here and report the native hard-timeout diagnostic\n"
     "\t * if PHP first regains control after max_execution_time+hard_timeout.\n"

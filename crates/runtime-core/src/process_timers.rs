@@ -145,14 +145,13 @@ fn schedule_of(process: &mut Process, timer: Timer) -> Option<&mut Schedule> {
 /// Set the bytes at `flags` in the memory of `process` to 1 in `seconds`, once.
 /// The time replaces the one from before; none that is over 0 only stops that.
 /// The program's successor (`exec`) and a child (`fork`) do not have it.
-pub fn set_interrupt(process: &mut Process, host: &mut dyn HostIO, flags: [u64; 2], seconds: f64) -> Result<(), Errno> {
+pub fn set_interrupt(process: &mut Process, host: &mut dyn HostIO, flags: [u64; 2], seconds: i64) -> Result<(), Errno> {
     let valid = flags.iter().all(|&flag| {
         host.proc_validate_range(process.pid as i32, flag, 1, wasm_posix_shared::ProcessMemoryAccess::Write) == 0
     });
     process.interrupt.flags = flags;
-    // Too long a time saturates, and one that is no number is 0.
-    let value = if valid { (seconds * SECOND as f64) as i64 } else { 0 };
-    set(process, host, Timer::Interrupt, value.max(0), None, 0)?;
+    let value = if valid { seconds.max(0).saturating_mul(SECOND) } else { 0 };
+    set(process, host, Timer::Interrupt, value, None, 0)?;
     if valid { Ok(()) } else { Err(Errno::EFAULT) }
 }
 
@@ -587,9 +586,9 @@ mod tests {
         let set = |table: &mut ProcessTable, host: &mut ClockHost, seconds| {
             set_interrupt(table.get_mut(pid).unwrap(), host, [1, 3], seconds)
         };
-        set(&mut table, &mut host, 5.0).unwrap();
-        set(&mut table, &mut host, 0.5).unwrap();
-        assert_eq!(next_timeout_ns(&mut table, &mut host), Some(SECOND / 2), "the last time counts");
+        set(&mut table, &mut host, 5).unwrap();
+        set(&mut table, &mut host, 1).unwrap();
+        assert_eq!(next_timeout_ns(&mut table, &mut host), Some(SECOND), "the last time counts");
         expire(&mut table, &mut host);
         assert_eq!(host.memory, [0; 4]);
         at(&mut host, SECOND);
@@ -597,14 +596,14 @@ mod tests {
         assert_eq!(host.memory, [0, 1, 0, 1]);
         assert_eq!(next_timeout_ns(&mut table, &mut host), None);
 
-        for none in [0.0, -1.0, f64::NAN] {
-            set(&mut table, &mut host, 1.0).unwrap();
+        for none in [0, -1] {
+            set(&mut table, &mut host, 1).unwrap();
             set(&mut table, &mut host, none).unwrap();
             assert_eq!(next_timeout_ns(&mut table, &mut host), None, "{none}");
         }
-        set(&mut table, &mut host, f64::INFINITY).unwrap();
+        set(&mut table, &mut host, i64::MAX).unwrap();
         assert!(next_timeout_ns(&mut table, &mut host) > Some(SECOND), "as long as can be");
-        let outside = set_interrupt(table.get_mut(pid).unwrap(), &mut host, [1, 4], 1.0);
+        let outside = set_interrupt(table.get_mut(pid).unwrap(), &mut host, [1, 4], 1);
         assert_eq!(outside, Err(Errno::EFAULT));
         assert_eq!(next_timeout_ns(&mut table, &mut host), None, "nor does the old one go on");
     }

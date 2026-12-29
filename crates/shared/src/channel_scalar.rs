@@ -934,6 +934,12 @@ pub const SYSCALLS: &[ChannelScalarSyscall] = &[
         arguments: SIGNALFD_ARGUMENTS,
         result: ChannelResultKind::I32,
     },
+    ChannelScalarSyscall {
+        syscall_number: extended_syscalls::SYS_INTERRUPT_AFTER,
+        musl_name: "interrupt_after",
+        arguments: PROCESS_ADDRESS_ARGUMENTS_0_1,
+        result: ChannelResultKind::I32,
+    },
 ];
 
 /// Calls that a program makes the same way whatever is said here: only the

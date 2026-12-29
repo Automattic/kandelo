@@ -1,5 +1,4 @@
 __c_longjmp
 __channel_base
 __cpp_exception
-__wasm_posix_vm_interrupt_after
 memory

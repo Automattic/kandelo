@@ -6472,6 +6472,15 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
             }
         }
 
+        syscall_numbers::SYS_INTERRUPT_AFTER => {
+            // (timed_out, vm_interrupt, seconds)
+            let (_gkl, proc) = unsafe { get_process() };
+            let flags = [guest_address!(0), guest_address!(1)];
+            match crate::process_timers::set_interrupt(proc, &mut WasmHostIO, flags, args[2]) {
+                Ok(()) => 0,
+                Err(error) => -(error as i32),
+            }
+        }
         syscall_numbers::SYS_THREAD_CANCEL => {
             // SYS_THREAD_CANCEL: (target_tid). The program has set the
             // target's cancel flag already, which counts for all but a thread
@@ -13118,17 +13127,6 @@ pub extern "C" fn kernel_inject_datagram(
 // ── PTY host exports ──
 // These exports allow the host to create and drive PTY pairs from outside
 // the kernel's syscall channel (e.g. for browser xterm.js integration).
-
-/// The program of `pid` wants the bytes at `timed_out` and `interrupt` in its
-/// memory set to 1 in `seconds`, or no more if that is not over 0
-/// (`process_timers::set_interrupt`). Returns 0 or a negated errno.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_set_interrupt_timer(pid: u32, timed_out: u64, interrupt: u64, seconds: f64) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let Some(proc) = (unsafe { &mut *PROCESS_TABLE.0.get() }).get_mut(pid) else { return -(Errno::ESRCH as i32) };
-    crate::process_timers::set_interrupt(proc, &mut WasmHostIO, [timed_out, interrupt], seconds)
-        .map_or_else(|error| -(error as i32), |()| 0)
-}
 
 /// Take the next output of the terminal that `pid` was started with. Returns how
 /// many bytes, 0 if there are none now, or `-ENOENT` if none will come any more

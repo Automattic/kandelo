@@ -6133,6 +6133,10 @@ way to do each of these:
   `kernel_push_argv` and `kernel_execve`). The answer was always no: a forked
   child goes on from its saved stack, and `posix_spawn` starts its program
   itself. `kernel_exit`, `kernel_clone` and `kernel_fork` stay.
+- **A language runtime's time limit:** `__wasm_posix_vm_interrupt_after`, which
+  PHP calls, is a function of libc and makes system call 416. It was an import
+  that a host had to serve with a timer of its own, so it worked only in
+  JavaScript hosts.
 - **References and imported globals of a fork:** the constants of their old
   descriptions are gone. Hosts have not read them since adapter 168.
 - **A thread's variables:** each pthread has a block of its own for them. Before,
