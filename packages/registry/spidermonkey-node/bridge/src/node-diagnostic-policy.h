@@ -247,6 +247,16 @@ inline constexpr char kUnexpectedNewTarget[] = "new.target expression is not all
 inline constexpr char kYieldInParameter[] = "Yield expression not allowed in formal parameter";
 inline constexpr char kStrictWith[] = "Strict mode code may not include a with statement";
 inline constexpr char kStrictDelete[] = "Delete of an unqualified identifier in strict mode.";
+inline constexpr char kStrictOctalLiteral[] = "Octal literals are not allowed in strict mode.";
+inline constexpr char kStrictDecimalWithLeadingZero[] =
+    "Decimals with leading zeros are not allowed in strict mode.";
+inline constexpr char kStrictOctalEscape[] =
+    "Octal escape sequences are not allowed in strict mode.";
+inline constexpr char kStrict8Or9Escape[] = "\\8 and \\9 are not allowed in strict mode.";
+inline constexpr char kTemplateOctalLiteral[] =
+    "Octal escape sequences are not allowed in template strings.";
+inline constexpr char kTemplate8Or9Escape[] =
+    "\\8 and \\9 are not allowed in template strings.";
 inline constexpr char kStrictEvalArguments[] = "Unexpected eval or arguments in strict mode";
 inline constexpr char kOptionalChainingNoNew[] = "Invalid optional chain from new expression";
 inline constexpr char kOptionalChainingNoTemplate[] = "Invalid tagged template on optional chain";

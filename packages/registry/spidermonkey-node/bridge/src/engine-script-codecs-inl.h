@@ -230,9 +230,8 @@ bool NodeReportArgumentIs(const JSErrorReport& report, const char* argument) {
 // SpiderMonkey tokenizer error for the same source. V8 reads an unterminated
 // template, like a template expression, to the end of input. Errors whose
 // V8 wording depends on a fact the report does not carry keep the engine's
-// words: an octal escape (in a template, or in strict mode code), a legacy
-// octal literal (octal, or a decimal with a leading zero), an invalid
-// identifier escape, and a separator in a zero-prefixed number.
+// words: an invalid identifier escape, and a separator in a zero-prefixed
+// number.
 const char* NodeScannerMessage(const JSErrorReport& report) {
   switch (report.errorNumber) {
     case JSMSG_EOF_BEFORE_END_OF_LITERAL:
@@ -397,6 +396,75 @@ const char* NodeRegExpMessage(unsigned number) {
     default: return nullptr;
   }
 }
+// V8's words for a number or an escape that strict mode code or a template may
+// not have, and V8's extent for it. The engine has one error for an octal and a
+// decimal with a leading zero, one for strict mode code and a template, and it
+// stops at the digit that decides. The rest is in the report's own line. When
+// the engine reports at a later "use strict", that line does not have the
+// digits there, and the engine's words stay.
+const char* NodeOctalMessage(JSErrorReport* report) {
+  const unsigned number = report->errorNumber;
+  const bool eightOrNine = number == JSMSG_DEPRECATED_EIGHT_OR_NINE_ESCAPE;
+  if (number != JSMSG_DEPRECATED_OCTAL_LITERAL && number != JSMSG_DEPRECATED_OCTAL_ESCAPE &&
+      !eightOrNine) return nullptr;
+  if (!report->linebuf()) return nullptr;
+  const std::u16string_view line(report->linebuf(), report->linebufLength());
+  const size_t offset = report->tokenOffset();
+  const auto isDigit = [&](size_t at, char16_t last) {
+    return at < line.size() && line[at] >= u'0' && line[at] <= last;
+  };
+  auto& diagnostic = report->parserDiagnostic;
+  size_t start, end;
+  const char* message;
+  if (number == JSMSG_DEPRECATED_OCTAL_LITERAL) {
+    // The report is past the first digit after the zero.
+    if (offset < 2 || line.size() < offset || line[offset - 2] != u'0' ||
+        !isDigit(offset - 1, u'9') || diagnostic.tokenLine != report->lineno ||
+        diagnostic.tokenColumn + 2 != report->column.oneOriginValue()) return nullptr;
+    start = offset - 2;
+    end = offset;
+    while (isDigit(end, u'9')) ++end;
+    const bool decimal = line.substr(start, end - start).find_first_of(u"89") != line.npos;
+    if (decimal) {
+      if (end < line.size() && line[end] == u'.') while (isDigit(++end, u'9')) {}
+      if (end < line.size() && (line[end] | 0x20) == u'e') {
+        size_t exponent = end + 1;
+        if (exponent < line.size() && (line[exponent] == u'+' || line[exponent] == u'-')) ++exponent;
+        while (isDigit(exponent, u'9')) end = ++exponent;
+      }
+    }
+    message = decimal ? node_diagnostics::kStrictDecimalWithLeadingZero
+                      : node_diagnostics::kStrictOctalLiteral;
+  } else {
+    // A template is reported at the escape, a string past its first digit.
+    const bool inTemplate = !diagnostic.tokenLine;
+    if (!inTemplate && offset < 2) return nullptr;
+    const size_t escape = inTemplate ? offset : offset - 2;
+    if (escape + 1 >= line.size() || line[escape] != u'\\') return nullptr;
+    if (eightOrNine) {
+      if (line[escape + 1] != u'8' && line[escape + 1] != u'9') return nullptr;
+      start = escape;
+      end = start + 1;
+      message = inTemplate ? node_diagnostics::kTemplate8Or9Escape
+                           : node_diagnostics::kStrict8Or9Escape;
+    } else {
+      if (!isDigit(escape + 1, u'7')) return nullptr;
+      // V8's extent leaves out the last digit of the escape, of which the
+      // value is at most 255.
+      start = end = escape + 1;
+      for (int value = line[start] - u'0'; end < start + 2 && isDigit(end + 1, u'7'); ++end) {
+        value = value * 8 + (line[end + 1] - u'0');
+        if (value > 255) break;
+      }
+      message = inTemplate ? node_diagnostics::kTemplateOctalLiteral
+                           : node_diagnostics::kStrictOctalEscape;
+    }
+  }
+  diagnostic.tokenLine = diagnostic.tokenEndLine = report->lineno;
+  diagnostic.tokenColumn = uint32_t(report->column.oneOriginValue() + start - offset);
+  diagnostic.tokenEndColumn = uint32_t(diagnostic.tokenColumn + end - start);
+  return message;
+}
 // Restate a compiler error as V8 does, at the token V8 names: SpiderMonkey
 // reports a lookahead failure at the token before it, and a body closed early
 // at the token after the body. The diagnostic's own token extent gives V8's
@@ -439,6 +507,8 @@ bool FormatNodeCompileError(JSContext* cx, JSErrorReport* report) {
       }
       message = fill(node_diagnostics::UnexpectedTokenMessage(token, diagnostic.strict),
                      text.c_str());
+    } else if (const char* octal = NodeOctalMessage(report)) {
+      message = octal;
     } else if (const char* scanner = NodeScannerMessage(*report)) {
       message = scanner;
     } else if (const char* parser = NodeParserMessage(*report)) {
