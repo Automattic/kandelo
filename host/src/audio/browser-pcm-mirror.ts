@@ -2,7 +2,7 @@ import {
   PCM_CONTROL as C, PCM_CONTROL_BYTES, PcmStreamState, PcmTransportFlag as F,
   pcmControlWords, pcmDataBytes, readConsumerPosition, readProducerPosition,
   readDiscardPosition, readPcmConfig, writeConsumerPosition, writeSeqlockedU64,
-  signalPcmConsumerProgress, validatePcmTransport, type PcmTransportDescriptor,
+  validatePcmTransport, type PcmTransportDescriptor,
 } from "./pcm-transport";
 
 /**
@@ -27,7 +27,9 @@ export class BrowserPcmMirror {
   private consumerWake = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(original: PcmTransportDescriptor) {
+  /** `played` tells the kernel that the consumer's position moved. The kernel
+   * may have more to play then, and may call for `relay`. */
+  constructor(original: PcmTransportDescriptor, private readonly played: () => void) {
     validatePcmTransport(original);
     this.source = pcmControlWords(original);
     this.sourceRing = pcmDataBytes(original);
@@ -52,7 +54,8 @@ export class BrowserPcmMirror {
   }
 
   relay(): void {
-    const state = this.sync();
+    if (this.takeProgress()) this.played();
+    const state = this.publish();
     if (state !== PcmStreamState.Running && state !== PcmStreamState.Draining) {
       this.stopTimer();
     } else {
@@ -60,28 +63,33 @@ export class BrowserPcmMirror {
     }
   }
 
-  /** Copy both directions once; returns the device state the worklet now sees. */
-  private sync(): PcmStreamState {
+  /** Copy what the worklet did to the kernel's block. Returns whether it did something. */
+  private takeProgress(): boolean {
+    const s = this.source, t = this.target;
+    const wake = Atomics.load(t, C.wakeSeq);
+    const moved = wake !== this.consumerWake;
+    this.consumerWake = wake;
+    const config = readPcmConfig(s);
+    if (!moved || config.generation !== this.generation) return false;
+    // Cursor positions are monotonic across RESET/reopen. A discarded tail
+    // is protected by Rust's discard floor even if an old quantum finishes.
+    const consumed = readConsumerPosition(t);
+    if (consumed > readConsumerPosition(s)) writeConsumerPosition(s, consumed);
+    Atomics.store(s, C.underruns, Atomics.load(t, C.underruns));
+    const hostFlags = Atomics.load(t, C.flags);
+    if ((hostFlags & F.FatalError) !== 0) Atomics.or(s, C.flags, F.FatalError);
+    if (config.state === PcmStreamState.Running) {
+      Atomics.and(s, C.flags, ~F.UnderrunActive);
+      Atomics.or(s, C.flags, hostFlags & F.UnderrunActive);
+    }
+    return true;
+  }
+
+  /** Copy what the kernel did to the worklet's block. Returns the device state the worklet now sees. */
+  private publish(): PcmStreamState {
     const s = this.source, t = this.target;
     const config = readPcmConfig(s);
     const changed = config.generation !== this.generation;
-    const wake = Atomics.load(t, C.wakeSeq);
-    if (!changed && wake !== this.consumerWake) {
-      // Cursor positions are monotonic across RESET/reopen. A discarded tail
-      // is protected by Rust's discard floor even if an old quantum finishes.
-      const consumed = readConsumerPosition(t);
-      if (consumed > readConsumerPosition(s)) writeConsumerPosition(s, consumed);
-      Atomics.store(s, C.underruns, Atomics.load(t, C.underruns));
-      const hostFlags = Atomics.load(t, C.flags);
-      if ((hostFlags & F.FatalError) !== 0) Atomics.or(s, C.flags, F.FatalError);
-      if (config.state === PcmStreamState.Running) {
-        Atomics.and(s, C.flags, ~F.UnderrunActive);
-        Atomics.or(s, C.flags, hostFlags & F.UnderrunActive);
-      }
-      signalPcmConsumerProgress(s);
-    }
-    this.consumerWake = wake;
-
     const producer = readProducerPosition(s);
     const capacity = config.activeCapacityBytes;
     if (changed) Atomics.or(t, C.flags, F.Configuring);

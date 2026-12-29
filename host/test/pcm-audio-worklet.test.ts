@@ -440,7 +440,7 @@ describe("bounded browser PCM relay", () => {
     vi.useFakeTimers();
     const original = createPcmTransport();
     writeProducer(original, 8n);
-    const mirror = new BrowserPcmMirror(original);
+    const mirror = new BrowserPcmMirror(original, () => {});
     const target = pcmControlWords(mirror.transport);
     const producerSequence = Atomics.load(target, PCM_CONTROL.producerSeq);
     const discardSequence = Atomics.load(target, PCM_CONTROL.discardSeq);
@@ -461,7 +461,7 @@ describe("bounded browser PCM relay", () => {
   it("runs no timer while nothing plays and starts as soon as the kernel reports playback", () => {
     vi.useFakeTimers();
     const original = createPcmTransport({ state: PcmStreamState.Closed });
-    const mirror = new BrowserPcmMirror(original);
+    const mirror = new BrowserPcmMirror(original, () => {});
     const target = pcmControlWords(mirror.transport);
     const report = (state: PcmStreamState) => {
       storeU32(pcmControlWords(original), PCM_CONTROL.state, state);
@@ -501,10 +501,33 @@ describe("bounded browser PCM relay", () => {
     } finally { mirror.close(); vi.useRealTimers(); }
   });
 
+  it("copies what the kernel makes of the worklet's progress in the same relay", () => {
+    vi.useFakeTimers();
+    const original = createPcmTransport({ state: PcmStreamState.Draining });
+    writeProducer(original, 8n);
+    const source = pcmControlWords(original);
+    // Once the last of the sound has been played the kernel stops the device,
+    // and tells its host while it is told of the progress.
+    const mirror: BrowserPcmMirror = new BrowserPcmMirror(original, () => {
+      expect(readConsumerPosition(source)).toBe(8n);
+      storeU32(source, PCM_CONTROL.state, PcmStreamState.Closed);
+      mirror.relay();
+    });
+    const target = pcmControlWords(mirror.transport);
+    try {
+      expect(vi.getTimerCount()).toBe(1);
+      writeConsumerPosition(target, 8n);
+      signalPcmConsumerProgress(target);
+      vi.advanceTimersByTime(2);
+      expect(Atomics.load(target, PCM_CONTROL.state)).toBe(PcmStreamState.Closed);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { mirror.close(); vi.useRealTimers(); }
+  });
+
   it("returns worklet underruns and permanent sink failures to the kernel", () => {
     vi.useFakeTimers();
     const original = createPcmTransport();
-    const mirror = new BrowserPcmMirror(original);
+    const mirror = new BrowserPcmMirror(original, () => {});
     const source = pcmControlWords(original), target = pcmControlWords(mirror.transport);
     try {
       Atomics.store(target, PCM_CONTROL.underruns, 7);
@@ -528,7 +551,7 @@ describe("bounded browser PCM relay", () => {
     const original = createPcmTransport({ activeCapacityBytes: 32, fragmentBytes: 8, fragments: 4 });
     writeRing(original, 0n, stereoFrames(128, 255, 0, 192, 128, 128, 128, 128), 32);
     writeProducer(original, 32n);
-    const mirror = new BrowserPcmMirror(original);
+    const mirror = new BrowserPcmMirror(original, () => {});
     const source = pcmControlWords(original);
     const target = pcmControlWords(mirror.transport);
     const processor = new KandeloPcmProcessor(processorOptions(mirror.transport));

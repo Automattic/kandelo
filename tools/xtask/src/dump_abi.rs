@@ -5521,6 +5521,7 @@ fn machine_request_wire() -> Value {
         "watchExchange": wire::KIND_WATCH_EXCHANGE,
         "runProgram": wire::KIND_RUN_PROGRAM,
         "listDownloads": wire::KIND_LIST_DOWNLOADS,
+        "soundEnd": wire::KIND_SOUND_END,
     });
     json!({
         "kind": wire::KIND_OFFSET,

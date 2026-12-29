@@ -274,7 +274,6 @@ async function prepare({ lazyFiles, platform, savedComputer, supervisorPort }: I
       return nodeDiskDirectory(savedComputer!.name, storageCloseLedger);
     },
     filesReady: async (kernel) => {
-      kernel.pcmTransport();
       if (!fromRepository) return;
       // Freshness checking still starts only on the first lazy read, off-thread.
       // A volume's own names are resolved one by one, as they are read.
@@ -401,7 +400,6 @@ const computer: ComputerWorker<LaunchedImage, InitMessage, KernelToMainMessage> 
   // A program that is starting may wait for its file.
   cancel: () => repoLazyAssetResolver?.close(),
   async close() {
-    computer.kernel?.shutdownPcmTransport();
     await computer.kernel?.shutdownKgpu();
     await cleanupSessionDir();
   },

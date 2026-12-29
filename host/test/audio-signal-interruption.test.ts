@@ -6,6 +6,7 @@ import { pcmControlWords, readConsumerPosition, type PcmTransportDescriptor } fr
 import { NodePlatformIO } from "../src/vfs/host-directories";
 import type { CentralizedKernelWorker } from "../src/kernel-worker";
 import { runCentralizedProgram } from "./centralized-test-helper";
+import { soundEnds } from "./pcm-test-helpers";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const program = join(repoRoot, "examples/dsp_signal_test.wasm");
@@ -14,27 +15,23 @@ describe.skipIf(!existsSync(program))("/dev/dsp signal interruption", () => {
   it("delivers caught signals, applies narrow SA_RESTART, and preserves an interrupted close fd", async () => {
     let kernel: CentralizedKernelWorker | null = null;
     let transport: PcmTransportDescriptor | null = null;
-    try {
-      const result = await runCentralizedProgram({
-        programPath: program,
-        argv: ["dsp_signal_test"],
-        useDefaultRootfs: false,
-        timeout: 15_000,
-        io: new NodePlatformIO(),
-        onKernelReady: (readyKernel) => {
-          kernel = readyKernel;
-          transport = readyKernel.pcmTransport();
-        },
-      });
+    const result = await runCentralizedProgram({
+      programPath: program,
+      argv: ["dsp_signal_test"],
+      useDefaultRootfs: false,
+      timeout: 15_000,
+      io: new NodePlatformIO(),
+      onKernelReady: (readyKernel) => {
+        kernel = readyKernel;
+        transport = readyKernel.pcmTransport();
+      },
+    });
 
-      expect(result.exitCode, result.stderr).toBe(0);
-      expect(result.stderr).toBe("");
-      expect(result.stdout).toContain("PASS dsp signal interruption alarms=6");
-      expect(readConsumerPosition(pcmControlWords(transport!))).toBeGreaterThan(0n);
-      expect(kernel).not.toBeNull();
-      expect(await kernel!.waitForPcmDrain(1000)).toBe(true);
-    } finally {
-      kernel?.shutdownPcmTransport();
-    }
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toContain("PASS dsp signal interruption alarms=6");
+    expect(readConsumerPosition(pcmControlWords(transport!))).toBeGreaterThan(0n);
+    expect(kernel).not.toBeNull();
+    expect(await soundEnds(kernel!)).toBe(true);
   }, 20_000);
 });
