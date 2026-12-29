@@ -1,0 +1,8 @@
+**Unsaved computers need less memory, and copying files takes about half the time.**
+A computer that you have not saved read the names of all files in its image into
+memory first. Now it reads the image where it is, as a saved computer reads its
+disk, and keeps only what changes. After a file of 50 MB is written, the kernel
+needs 59 MB instead of 137. On 3,000 source files, `cp -r` takes 33 to 51 % less
+time, `rm -r` about two thirds less and `git add` a fifth less. The first `find`,
+`ls -lR`, `git status` and `git log` after the start take 2 to 20 milliseconds
+longer.

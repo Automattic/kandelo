@@ -851,6 +851,7 @@ const SYS_PSELECT6: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_PSELECT
 const SYS_MKDIR: u32 = Syscall::Mkdir as u32;
 const SYS_MKDIRAT: u32 = Syscall::Mkdirat as u32;
 const SYS_RMDIR: u32 = Syscall::Rmdir as u32;
+const SYS_COPY_FILE_RANGE: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_COPY_FILE_RANGE;
 const SYS_UNLINK: u32 = Syscall::Unlink as u32;
 const SYS_UNLINKAT: u32 = Syscall::Unlinkat as u32;
 const SYS_RENAME: u32 = Syscall::Rename as u32;
@@ -951,8 +952,9 @@ enum FdKind {
     /// A rootfs regular file. Its bytes and metadata are in kernel memory or
     /// in host storage behind the page cache (`crate::page_cache`). A read
     /// that misses the cache is refused and runs on the channel, where the
-    /// kernel Worker fills it (`reruns_on_channel`). A write may need storage
-    /// after it has changed the file, so writes take the channel.
+    /// kernel Worker fills it (`reruns_on_channel`). On a saved computer a
+    /// write may need storage after it has changed the file, so writes take the
+    /// channel there (`writes_here`).
     RootfsFile,
     /// A regular file in a host directory, by a handle this Worker's host
     /// side knows (`direct_entry::HOST_FILES_OF_PROGRAMS`). `closable` says
@@ -1133,7 +1135,10 @@ fn transfer_eligible(
             };
             (here && !(direction == Transfer::Receive && carries_rights(recv))).then_some(guest_io)
         }
-        FdKind::RootfsFile => (nr == SYS_READ && reads_here(ofd)).then_some(guest_io),
+        // A vector is one read or write of the file, so it can be made again.
+        FdKind::RootfsFile => (matches!(nr, SYS_READ | SYS_READV) && reads_here(ofd)
+            || matches!(nr, SYS_WRITE | SYS_WRITEV) && writes_here(ofd))
+        .then_some(guest_io),
         FdKind::HostFile { .. } => (matches!(nr, SYS_READ | SYS_READV)
             || (matches!(nr, SYS_WRITE | SYS_WRITEV) && !appends(ofd)))
         .then_some(guest_io),
@@ -1321,19 +1326,17 @@ fn register_readiness(t: &DirectThread, proc: &Process, nr: u32, args: &[i64; 6]
 /// Whether the last close of a descriptor of `kind` needs no host import,
 /// now or later, but one this Worker serves. True for a tmpfs file in kernel
 /// memory, a kernel pipe, an eventfd, a connected stream socket with no
-/// descriptors in flight in either direction, a rootfs file whose changes are
-/// all in kernel memory, and a file in a host directory that a program opened.
-/// On a KIFS root the last close of a file that has been unlinked by then
-/// reclaims its blocks.
+/// descriptors in flight in either direction, and a file in a host directory
+/// that a program opened. The last close of a rootfs file that has been
+/// unlinked by then gives up its blocks, whose list can be in storage.
 fn closes_here(kind: FdKind) -> bool {
     match kind {
         FdKind::KernelFile | FdKind::Pipe(_) | FdKind::EventFd(_) => true,
         // Closing one end can also discard what the other direction holds,
         // when the peer is already gone.
         FdKind::Stream(StreamPipes { recv, send }) => !carries_rights(recv) && !carries_rights(send),
-        FdKind::RootfsFile => !crate::rootfs::is_kifs_root(),
         FdKind::HostFile { closable } => closable,
-        FdKind::Listener(_) | FdKind::Other => false,
+        FdKind::RootfsFile | FdKind::Listener(_) | FdKind::Other => false,
     }
 }
 
@@ -1363,12 +1366,36 @@ fn appends(ofd: &crate::ofd::OpenFileDesc) -> bool {
     ofd.status_flags() & wasm_posix_shared::flags::O_APPEND != 0
 }
 
+/// Whether `copy_file_range` runs here: from one open file to another, both in
+/// kernel memory or behind the page cache, from where they stand. With offsets
+/// of its own it has pointers, which the kernel Worker reads.
+fn copies_here(proc: &Process, args: &[i64; 6]) -> bool {
+    let (Some(from), Some(to)) = (fd_ofd(proc, args[0] as i32), fd_ofd(proc, args[2] as i32)) else { return false };
+    let reads = match ofd_kind(proc, from) {
+        FdKind::KernelFile => true,
+        FdKind::RootfsFile => reads_here(from),
+        _ => false,
+    };
+    let writes = match ofd_kind(proc, to) {
+        FdKind::KernelFile => true,
+        FdKind::RootfsFile => writes_here(to),
+        _ => false,
+    };
+    args[1] == 0 && args[3] == 0 && !core::ptr::eq(from, to) && reads && writes
+        && crate::rootfs::keeps_changes_in_memory()
+}
+
+/// Whether writes to the rootfs file `ofd` run here.
+fn writes_here(ofd: &crate::ofd::OpenFileDesc) -> bool {
+    crate::rootfs::keeps_changes_in_memory() && reads_here(ofd)
+}
+
 /// Whether `ofd` is a tmpfs or rootfs directory, whose position is kernel
 /// state.
 fn kernel_directory(ofd: &crate::ofd::OpenFileDesc) -> bool {
     ofd.file_type == FileType::Directory
         && (crate::rootfs::is_rootfs_file_handle(ofd.host_handle)
-            || matches!(ofd.host_handle, crate::rootfs::ROOTFS_DIR_SENTINEL | crate::tmpfs::TMPFS_DIR_SENTINEL))
+            || ofd.host_handle == crate::tmpfs::TMPFS_DIR_SENTINEL)
 }
 
 /// Whether closing `fd` runs here. One that names nothing fails. One whose
@@ -1403,13 +1430,8 @@ fn fstat_here(proc: &Process, ofd: &crate::ofd::OpenFileDesc) -> bool {
     }
 }
 
-/// The `O_*` flags of an `open` or `openat`.
-fn open_flags(nr: u32, args: &[i64; 6]) -> u32 {
-    args[if nr == SYS_OPEN { 1 } else { 2 }] as u32
-}
-
 /// Whether `nr` changes the names or attributes of entries that it finds by
-/// path. Only entries of host directories are changed here
+/// path. Only some of these changes are made here
 /// (`syscalls::begin_entry_change`).
 fn changes_entries(nr: u32) -> bool {
     matches!(
@@ -1426,18 +1448,21 @@ fn changes_entries(nr: u32) -> bool {
 /// have created its file does not undo that.
 fn reruns_on_channel(nr: u32, args: &[i64; 6]) -> bool {
     match nr {
-        // On a KIFS root it creates only where that takes no storage.
-        SYS_OPEN | SYS_OPENAT => {
-            open_flags(nr, args) & wasm_posix_shared::flags::O_CREAT == 0 || crate::rootfs::is_kifs_root()
-        }
+        // An open creates or truncates only where that takes no storage, or
+        // fails before it changed anything.
+        SYS_OPEN | SYS_OPENAT => true,
         // The path is looked up before anything changes, and the change itself
         // takes no storage.
         _ if changes_entries(nr) => true,
+        // A write to a rootfs file runs here only when it takes no storage.
+        // A copy reads each part before it writes it, and moves the positions
+        // after that.
+        SYS_WRITE | SYS_WRITEV | SYS_PWRITE | SYS_COPY_FILE_RANGE => crate::rootfs::keeps_changes_in_memory(),
         // A lock reads the file's size (`SEEK_END`) before it changes the
         // lock table, and a directory's position moves only once its entries
         // are read. The working directory changes only once the new one was
         // found.
-        SYS_GETDENTS64 | SYS_GETCWD | SYS_CHDIR | SYS_READLINK | SYS_READLINKAT | SYS_REALPATH | SYS_READ | SYS_PREAD | SYS_STAT | SYS_LSTAT | SYS_STATX | SYS_FSTATAT | SYS_ACCESS | SYS_FACCESSAT | SYS_FACCESSAT2
+        SYS_GETDENTS64 | SYS_GETCWD | SYS_CHDIR | SYS_READLINK | SYS_READLINKAT | SYS_REALPATH | SYS_READ | SYS_READV | SYS_PREAD | SYS_STAT | SYS_LSTAT | SYS_STATX | SYS_FSTATAT | SYS_ACCESS | SYS_FACCESSAT | SYS_FACCESSAT2
         | SYS_FSTAT | SYS_LSEEK | SYS_LLSEEK | SYS_FCNTL => true,
         _ => false,
     }
@@ -1598,12 +1623,15 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
         .then_some(false),
         SYS_PREAD | SYS_PWRITE => match fd_kind(proc, args[0] as i32) {
             FdKind::KernelFile => Some(true),
-            FdKind::RootfsFile => (nr == SYS_PREAD && fd_ofd(proc, args[0] as i32).is_some_and(reads_here)).then_some(true),
+            FdKind::RootfsFile => fd_ofd(proc, args[0] as i32)
+                .is_some_and(if nr == SYS_PREAD { reads_here } else { writes_here })
+                .then_some(true),
             FdKind::HostFile { .. } => {
                 (nr == SYS_PREAD || fd_ofd(proc, args[0] as i32).is_some_and(|ofd| !appends(ofd))).then_some(true)
             }
             _ => None,
         },
+        SYS_COPY_FILE_RANGE => copies_here(proc, args).then_some(false),
         SYS_FCNTL if fcntl_lock_command(args[1] as u32) => lock_eligible(table, proc, args[0] as i32, grouped, || {
             let flock = read_flock(pid, proc.pointer_width, args[2])?;
             Some(AdvisoryLockCall::Fcntl { cmd: args[1] as u32, flock })
@@ -2141,11 +2169,11 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         // The arguments that will run are the record's, so eligibility is
         // judged by those, whatever the program wrote in the header.
         args = record_args(data);
-    } else if matches!(nr, SYS_OPEN | SYS_ACCESS | SYS_CHDIR) {
+    } else if matches!(nr, SYS_OPEN | SYS_ACCESS | SYS_CHDIR | SYS_UNLINK | SYS_MKDIR | SYS_RMDIR) {
         if !stage_path(t, &mut args, 0) {
             return fallback();
         }
-    } else if matches!(nr, SYS_OPENAT | SYS_FACCESSAT | SYS_FACCESSAT2) {
+    } else if matches!(nr, SYS_OPENAT | SYS_FACCESSAT | SYS_FACCESSAT2 | SYS_UNLINKAT | SYS_MKDIRAT) {
         if !stage_path(t, &mut args, 1) {
             return fallback();
         }
@@ -2167,7 +2195,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
     } else if !matches!(
         nr,
         SYS_GETPID | SYS_GETPPID | SYS_CLOSE | SYS_READ | SYS_WRITE | SYS_PREAD | SYS_PWRITE | SYS_LSEEK
-            | SYS_FUTEX | SYS_SCHED_YIELD | SYS_FCNTL | SYS_FLOCK | SYS_NANOSLEEP
+            | SYS_COPY_FILE_RANGE | SYS_FUTEX | SYS_SCHED_YIELD | SYS_FCNTL | SYS_FLOCK | SYS_NANOSLEEP
             | SYS_CLOCK_NANOSLEEP | SYS_READV | SYS_WRITEV | SYS_SEND | SYS_RECV | SYS_SENDTO | SYS_RECVFROM
             | SYS_SENDMSG | SYS_RECVMSG | SYS_EPOLL_PWAIT | SYS_EPOLL_CREATE | SYS_EPOLL_CREATE1 | SYS_SHUTDOWN
             | SYS_DUP | SYS_DUP2 | SYS_DUP3 | SYS_SET_TID_ADDRESS | SYS_GETTID | SYS_GETPGID | SYS_GETPGRP

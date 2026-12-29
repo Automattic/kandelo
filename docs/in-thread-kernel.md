@@ -104,13 +104,14 @@ with and always use the channel.
 |---|---|
 | `getpid`, `getppid`, `gettid`, `getpgid`, `getpgrp`, `getsid`, `getuid`, `geteuid`, `getgid`, `getegid`, `umask`, `uname`, `prctl`, `set_tid_address`, `dup`, `fchdir`, `pipe`, `pipe2`, `sched_yield` | always |
 | `clock_gettime` | `CLOCK_REALTIME` or `CLOCK_MONOTONIC`; CPU clocks are host-accounted |
-| `open`, `openat`, `stat`, `lstat`, `fstatat`, `statx`, `getcwd`, `chdir`, `readlink`, `readlinkat`, `realpath`, `access`, `faccessat`, `faccessat2` | always, but an open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it. So does an open of a device the host provides ([Devices](#devices)), of a file in a host directory to append to it ([Host directories](#host-directories)), and of `/proc/self/fd/N` or `/proc/self/exe` where the host holds the file. So does an open that may create or truncate a file of a KIFS root |
-| `mkdir`, `rmdir`, `unlink`, `rename`, `link`, `symlink`, `chmod`, `chown`, `lchown`, their `at` forms, and `utimensat` | the path, or both, name entries of host directories, and no named pipe or bound socket. The kernel Worker changes everything else |
+| `open`, `openat`, `stat`, `lstat`, `fstatat`, `statx`, `getcwd`, `chdir`, `readlink`, `readlinkat`, `realpath`, `access`, `faccessat`, `faccessat2` | always, but an open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it. So does an open of a device the host provides ([Devices](#devices)), of a file in a host directory to append to it ([Host directories](#host-directories)), and of `/proc/self/fd/N` or `/proc/self/exe` where the host holds the file. So does an open that may create or truncate a file on the disk of a saved computer |
+| `mkdir`, `rmdir`, `unlink`, `rename`, `link`, `symlink`, `chmod`, `chown`, `lchown`, their `at` forms, and `utimensat` | the path, or both, name entries of host directories, and no named pipe or bound socket. On a computer that is not saved, `mkdir`, `rmdir`, `unlink` and their `at` forms run here for the rootfs, too. The kernel Worker changes everything else |
 | `ftruncate`, `fchmod`, `fchown` | the descriptor is a file in a host directory |
-| `read`, `write`, `readv`, `writev` | the descriptor is a tmpfs file whose bytes are in kernel memory (not a host-backed exchange file or group storage), a kernel pipe, an eventfd, or a connected stream socket (next row), or a file in a host directory unless a write appends ([Host directories](#host-directories)); `read` also for a rootfs file (below), but not `readv`, which could fill one buffer before it meets a page that is not cached |
+| `read`, `write`, `readv`, `writev` | the descriptor is a tmpfs file whose bytes are in kernel memory (not a host-backed exchange file or group storage), a kernel pipe, an eventfd, or a connected stream socket (next row), or a file in a host directory unless a write appends ([Host directories](#host-directories)); `read` and `readv` also for a rootfs file (below), and `write` and `writev` for one of a computer that is not saved |
 | `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg` | the descriptor is a connected stream socket (`AF_UNIX` or TCP), the call has no address, and it neither passes descriptors nor could receive one ([Passing descriptors](#passing-descriptors)). Datagram sockets use the channel: a datagram's arrival pushes no wake record that names its reader. A TCP connection with a peer outside the machine has kernel pipes too, so receiving on it runs here. Sending uses the channel, because the kernel Worker then takes the bytes and hands them to the host in one entry |
-| `pread`, `pwrite` | the descriptor is such a tmpfs file, or a file in a host directory unless a write appends; `pread` also for a rootfs file |
-| `fstat`, `lseek` | the descriptor is such a tmpfs file, a file in a host directory, a rootfs file without a legacy persistent overlay, or a tmpfs or rootfs directory; `fstat` also on a pipe with no name, an eventfd or a stream socket |
+| `copy_file_range` | the computer is not saved, both descriptors are rootfs files or such tmpfs files, each with a description of its own, and the call has no offsets |
+| `pread`, `pwrite` | the descriptor is such a tmpfs file, or a file in a host directory unless a write appends; `pread` also for a rootfs file, and `pwrite` for one of a computer that is not saved |
+| `fstat`, `lseek` | the descriptor is such a tmpfs file, a file in a host directory, a rootfs file, or a tmpfs or rootfs directory; `fstat` also on a pipe with no name, an eventfd or a stream socket |
 | `getdents64` | the descriptor is a tmpfs or rootfs directory. Directories of `/proc`, `/dev` and `/sys`, and host directories, use the channel |
 | `poll`, `ppoll`, `select`, `pselect`, `epoll_pwait` (musl's `epoll_wait` too) | the call has no signal mask and every descriptor it watches is kernel state ([Waiting for readiness](#waiting-for-readiness)). If one needs the host, the whole call uses the channel. |
 | `accept`, `accept4` | the descriptor is a listening stream socket. A connection from outside the machine is accepted here too; the kernel Worker queued it |
@@ -118,7 +119,7 @@ with and always use the channel.
 | `epoll_create`, `epoll_create1`, `epoll_ctl` | always to create a set or remove a registration; to add or change one, when the target is kernel state as for `poll`. The kernel Worker must start watching any other for a thread it has parked on the set |
 | `setsockopt`, `getsockopt`, `getsockname`, `getpeername` | the descriptor is a socket with no host connection |
 | `shutdown` | the descriptor is a stream socket that `close` would run here for |
-| `close` | the descriptor is such a tmpfs file, a kernel pipe, an eventfd, a connected stream socket with no passed descriptors queued in either direction, a rootfs file without a legacy persistent overlay, or a tmpfs or rootfs directory. So does one that names nothing, and one of a description that another descriptor of the process still names. The last close of an unlinked file or directory on a KIFS root frees its blocks, so it uses the channel |
+| `close` | the descriptor is such a tmpfs file, a kernel pipe, an eventfd, a connected stream socket with no passed descriptors queued in either direction, a rootfs file, or a tmpfs or rootfs directory. So does one that names nothing, and one of a description that another descriptor of the process still names. The last close of an unlinked file or directory frees its blocks, whose list can be in host storage, so it uses the channel |
 | `dup2`, `dup3` | closing what the new descriptor names now would run here |
 | `mmap`, `munmap`, `mprotect`, `brk` | the process is in no memory group and has no `MAP_SHARED` mapping, and the call stays within the memory the process already has: a private anonymous `mmap` without `MAP_FIXED` whose address lies inside it, a `munmap` of such mappings only, a `brk` query or a break inside it, an `mprotect` that keeps read and write access. The Worker clears a new mapping after it releases the kernel lock. Growing the memory uses the channel, since the kernel Worker keeps views of it. So do the buffers `fork` maps for its own use, which hold signals back |
 | `futex` | `FUTEX_WAIT`, `FUTEX_WAKE`, `FUTEX_REQUEUE`, `FUTEX_CMP_REQUEUE`, `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET`; wake-op, and a requeue whose second address the channel's host would reject, use the channel |
@@ -171,7 +172,7 @@ more for larger ones, on either path.
 ### Files behind the page cache
 
 The bytes and metadata of a rootfs file may be in host storage: the boot
-image, or the KIFS v3 volume of a saved computer. Only the kernel Worker has
+image, or the disk of a saved computer. Only the kernel Worker has
 its handles. The kernel keeps recently read 64 KiB pages of that storage in
 its own memory (`crates/runtime-core/src/page_cache.rs`), which every Worker's
 instance shares, and a call runs in the process Worker when they hold all it
@@ -181,17 +182,18 @@ A call that needs another page is refused when it asks for storage
 (`refuse_worker_only_import`). The entry then returns `DIRECT_FALLBACK`, and
 the kernel Worker runs the call from the start and caches the page. So only
 calls that change nothing before they read storage are tried here; the table
-sends the others to the channel at once. The kernel lock is held throughout,
+sends the others to the channel at once. A computer that is not saved keeps its
+changes in kernel memory, and a refused edit there changes nothing, so its
+writes and removals are tried here too. The kernel lock is held throughout,
 so no page is dropped under a call. A read of several pages needs them all: a
 file read never returns short because part of it was not cached.
 
 | File | `read` and `pread` |
 |---|---|
 | Unchanged file of the boot image | here, when cached |
-| File on a KIFS v3 volume, with or without a journal, unsynced changes included | here, when cached |
-| Image file changed or created since boot | here; its bytes are in kernel memory |
+| File on a saved computer's disk, unsynced changes included | here, when cached |
+| File changed or created on a computer that is not saved | here; what changed is in kernel memory |
 | File or archive member still to be downloaded | channel, until the kernel holds all of it |
-| Any file under a legacy persistent overlay | channel |
 | File on a host-backed mount | channel |
 
 - The cache takes at most 32 MiB for the whole machine, a quarter of the
@@ -524,9 +526,10 @@ result, or withdraws the park itself on a pending signal or cancellation
 (`EINTR`). A lock request releases the descriptor its park pinned
 (`kernel_blocking_retry_release`) when it ends, as a completion does through
 the kernel Worker. If another thread closed the descriptor meanwhile, that
-release is the last close, which for a host-backed file needs the host. So a
-lock request parks here only on a descriptor whose `close` runs here; on any
-other, a blocking request first asks, under the same kernel lock, whether
+release is the last close, which for a host-backed file needs the host, and for
+a deleted file of the root filesystem can need a page of the image or disk. So a
+lock request parks here only on another kind of descriptor whose `close` runs
+here; on these, a blocking request first asks, under the same kernel lock, whether
 it would wait (`advisory_lock_would_wait`, the conflict test `set_lock`
 uses). If not it cannot park and runs here; if so it takes the channel,
 where it would wait anyway. A park with a deadline rings the doorbell, so the kernel Worker

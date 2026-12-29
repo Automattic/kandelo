@@ -1,0 +1,3 @@
+**Programs that go through many files run faster on saved computers.** The kernel
+remembers the names and files that were used last, up to 32,768 of each.
+Measured in an early version, `find`, `git status`, `git log` and `cp -r` took 9 to 27 % less processor time on 3,000 files.

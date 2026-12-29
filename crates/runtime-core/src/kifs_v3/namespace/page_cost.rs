@@ -7,20 +7,15 @@ use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 type Image = Cursor<Vec<u8>>;
 
 #[test]
-fn cached_path_walk_keeps_one_leaf_entry_and_sees_namespace_updates() {
+fn a_path_walk_sees_every_edit() {
     let time = Timestamp { seconds: 4, nanoseconds: 0 };
     let mut fs = KifsNamespace::format(Image::default(), super::super::DEFAULT_VOLUME_BLOCKS, [3; 32], time).unwrap();
-    fs.enable_lookup_cache();
+    fs.enable_group_commit();
     let directory = fs.create(ROOT_INODE, b"work", InodeRecord::new(S_IFDIR | 0o750, 0, 0, time), None).unwrap();
     let file = fs.create(directory, b"file", InodeRecord::new(S_IFREG | 0o640, 14, 25, time), None).unwrap();
     let original = b"/work/file";
     assert_eq!(fs.lookup_path(b"/work").unwrap().0, directory);
     assert_eq!(fs.lookup_path(original).unwrap().0, file);
-    let revision = fs.volume.revision;
-    let slot = fs.lookup_cache.slot(0, original).unwrap();
-    assert!(fs.lookup_cache.get(slot, revision, 0, original).is_none());
-    let slot = fs.lookup_cache.slot(directory, b"file").unwrap();
-    assert_eq!(fs.lookup_cache.get(slot, revision, directory, b"file").unwrap().0, file);
 
     fs.update_inode(file, |record| { record.uid = 43; Ok(()) }).unwrap();
     assert_eq!(fs.lookup_path(original).unwrap().1.uid, 43);

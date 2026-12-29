@@ -1,26 +1,25 @@
-//! In-kernel overlay for the image-backed root filesystem `/`.
+//! The root filesystem `/`.
 //!
 //! The kernel, not the host, is the filesystem authority for `/`: the portable
-//! Rust kernel core owns the tree, its metadata and every mutation, so Node and
-//! browser hosts see one implementation. Where `tmpfs.rs` owns the empty
-//! scratch mounts, this module owns the rootfs tree — which is **not** empty,
-//! so it is an *overlay*:
+//! Rust kernel core owns the names, their metadata and every mutation, so Node
+//! and browser hosts see one implementation. `tmpfs.rs` owns the scratch mounts,
+//! which start empty.
 //!
-//! - an **immutable base layer** — dirs, symlinks, and regular-file *metadata*
-//!   owned in Rust, built at boot by the kernel parsing the VFS image itself
-//!   ([`load_image`], reached through `kernel_start`). An ordinary
-//!   base file's bytes are read on demand from that image (the host serves
-//!   positioned reads of it through `host_image_read`); a deferred file's bytes
-//!   are resolved by the host from the URI the image recorded and kept and
-//!   checked by the kernel (`crate::resolved`). Base bytes are never mutated.
-//! - a **mutable overlay layer** — Rust-owned, identical to the tmpfs model:
-//!   files created under `/`, and base files copied-on-write on first write.
-//! - **whiteouts** hiding deleted base entries.
+//! `/` is one KIFS v3 volume (`crate::kifs_v3`), read in pages as programs need
+//! them. An image is such a volume too. The computer decides where changes go:
 //!
-//! [`export_tree_read`] remains a metadata-only diagnostic dump of the tree.
-//! The store is **dormant by default**
-//! (`set_enabled`, default off): the host enables it at boot after the image
-//! has loaded.
+//! - One that is not saved reads its image through `host_image_read` and keeps
+//!   every change in memory ([`mount_image_in_memory`]). In that sense `/` is an
+//!   overlay over the image, and comments call it one.
+//! - A saved one has a disk and a journal ([`mount_kifs_v3_journaled`]).
+//! - A builder has a disk of its own, which becomes an image ([`image_build`]).
+//!
+//! The bytes of a deferred file are not in the volume. The host resolves them
+//! from the URI the image recorded, and the kernel keeps and checks them
+//! (`crate::resolved`).
+//!
+//! The store is **dormant by default** (`set_enabled`, default off): the host
+//! enables it at boot after `/` is mounted.
 //!
 //! # Handle encoding
 //! Disjoint negative-handle bands, 1e9 wide, below the tmpfs bands:
@@ -40,7 +39,6 @@ use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use crate::block_source::BlockSource;
 use crate::kifs_v3::deferred::AssembledDescriptor;
 use crate::kifs_v3::redo_journal::MountStorage;
-use crate::directory_entries::{DirectoryEntries, PreparedDirectoryName};
 use crate::metadata_budget::{MetadataReservation, ROOTFS_METADATA};
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::WasmStat;
@@ -49,14 +47,10 @@ use wasm_posix_shared::mode::{S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSO
 
 mod image_build;
 mod image_check;
-mod kifs_image;
 mod kifs_install;
-mod kifs_import;
 mod kifs_mount;
 mod metadata_export;
 mod mounted;
-mod ram_mount;
-
 // Open-file creation flags we honor here (mirrors syscalls.rs / tmpfs.rs).
 const O_ACCMODE: u32 = 0o3;
 const O_RDONLY: u32 = 0o0;
@@ -77,73 +71,31 @@ fn own_metadata(bytes: &[u8]) -> Result<OwnedMetadata, Errno> {
 }
 
 /// Directory entry type codes as reported through getdents64 `d_type`.
-const DT_FIFO: u32 = 1;
 const DT_DIR: u32 = 4;
-const DT_REG: u32 = 8;
-const DT_LNK: u32 = 10;
-const DT_SOCK: u32 = 12;
-
-/// Dirent `d_type` for an inode.
-fn dirent_type(inode: &Inode) -> u8 {
-    match inode.kind {
-        InodeKind::Dir(_) => DT_DIR as u8,
-        InodeKind::Symlink(_) => DT_LNK as u8,
-        InodeKind::BaseRegular { .. }
-        | InodeKind::Regular(_)
-        | InodeKind::VolumeRegular
-        | InodeKind::LazyMember { .. } => {
-            DT_REG as u8
-        }
-        InodeKind::Special(type_bits) => {
-            if type_bits & S_IFMT == S_IFSOCK {
-                DT_SOCK as u8
-            } else {
-                DT_FIFO as u8
-            }
-        }
-    }
-}
 
 /// Disjoint negative-handle bands, below the tmpfs bands (see `tmpfs.rs`).
 pub const ROOTFS_FILE_HANDLE_BASE: i64 = 4_000_000_000;
 pub const ROOTFS_DIR_HANDLE_BASE: i64 = 5_000_000_000;
 use crate::tmpfs::HANDLE_BAND_WIDTH;
 
-/// Sentinel host handle marking an open rootfs *directory* descriptor. Distinct
-/// from procfs (-150), devfs (-160), and tmpfs (-170) directory sentinels.
+/// The directory iterator (`dir_host_handle`) of an open rootfs directory, which
+/// the kernel lists itself. Distinct from the procfs (-150), devfs (-160), and
+/// tmpfs (-170) directory sentinels.
 pub const ROOTFS_DIR_SENTINEL: i64 = -180;
 
 /// `st_dev` for the rootfs overlay (one filesystem identity). Distinct from the
 /// per-scratch-mount tmpfs devs (`0x7400_0000`+).
 pub(crate) const ROOTFS_DEV: u64 = 0x7300_0000;
 
-/// An inode in the rootfs overlay: base (immutable) kinds placed by a loader,
-/// plus the mutable overlay kinds (`Regular(Vec<u8>)` for copied-on-write or
-/// created files).
+/// What is behind an open file or directory.
 enum InodeKind {
-    Dir(DirectoryEntries<'static>),
-    /// A base regular file: immutable content the overlay did not create.
-    /// `size` is authoritative metadata from whichever loader placed the node,
-    /// and `source` says where the bytes come from — see [`BaseSource`].
-    BaseRegular {
-        blob_id: u64,
-        size: u64,
-        source: BaseSource,
-    },
-    /// A Rust-owned mutable regular file: either created under `/` at runtime or
-    /// a base file copied-on-write on first write. Bytes live in kernel memory.
-    Regular(Vec<u8>),
-    VolumeRegular,
-    /// Symbolic link holding its target path bytes.
-    Symlink(OwnedMetadata),
-    /// A metadata-only special file (AF_UNIX socket or FIFO). The `S_IF*` type
-    /// bits are stored; the communication endpoint lives in the socket registry
-    /// or fifo table, keyed by path — mirrors the tmpfs `Special` node.
-    Special(u32),
-    /// A lazy-archive member: metadata (`size`, mode, etc.) is authoritative
-    /// from the loader like `BaseRegular`, but the bytes live in a
-    /// not-yet-fetched archive (`archive_id`) at `source_path` within it. The
-    /// first read fetches and decodes the archive ([`ensure_archive_member`]).
+    Dir,
+    /// The volume has the contents.
+    Regular,
+    /// The contents are at `deferred_uri`, and `size` bytes long.
+    Deferred { size: u64 },
+    /// The contents are the member `source_path` of an archive, and `size`
+    /// bytes long.
     LazyMember {
         archive_id: u32,
         source_path: OwnedMetadata,
@@ -151,87 +103,25 @@ enum InodeKind {
     },
 }
 
-/// Where a [`InodeKind::BaseRegular`] file's bytes come from.
-///
-/// The `/` image is the kernel's own artifact: the kernel mounts it and walks
-/// it at boot ([`load_image`]), so for an ordinary file in
-/// that image the kernel can also *read* it, through the same KIFS cursor, and
-/// needs no host byte store at all. That is the whole point of `Image`: a base
-/// file's bytes stop being something the host resolves by path on the kernel's
-/// behalf and become something the kernel addresses in the artifact it already
-/// parsed.
-///
-/// `Host` is what remains: bytes the image genuinely does not carry. Today that
-/// is a URL-backed lazy file — the image records only its real size, and the
-/// host owns the transport that fetches it — plus a base file placed by
-/// [`insert_base_file`] with host-held bytes. (The RTFS manifest loader that
-/// once placed whole host-walked trees this way was removed on 2026-10-02.)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BaseSource {
-    /// The bytes are in the `/` image, at KIFS inode `blob_id`. Served by the
-    /// kernel's own KIFS reader; no host byte-store call.
-    Image,
-    /// The bytes are outside the image: fetched through the host by the
-    /// deferred URI the image recorded (`ByteReq::Deferred`).
-    Host,
-}
-
+/// An inode of the mounted volume that something is open on. The volume has
+/// everything else about it.
 struct Inode {
     kind: InodeKind,
-    base_dense: bool,
-    allocated_blocks: u64,
-    /// This inode has had a name under `/var/log`: it was opened, linked or
-    /// renamed in through one. Only the `/var/log` byte cap reads it, to keep
+    /// This inode may have a name under `/var/log`: since it was opened, it was
+    /// opened, linked or renamed in through one, or it had several names then.
+    /// Only the `/var/log` byte cap reads it, to keep
     /// growing writes elsewhere from paying for a walk of that directory (see
     /// [`RootfsState::var_log_admit`]). It is a hint, never proof: it is not
-    /// persisted, it is never cleared when the file leaves the directory, and
-    /// the walk it gates still decides membership.
+    /// cleared when the file leaves the directory, and the walk it gates still
+    /// decides membership.
     in_var_log: bool,
-    /// The opaque deferred description the loaded image carried for this file,
-    /// or empty when it carried none.
-    ///
-    /// This is RETAINED rather than reconstructed, because the kernel cannot
-    /// reconstruct it: for a URL-backed base file the fetch descriptor (URL,
-    /// transport, digest) lives entirely in the payload, and the only other
-    /// thing identifying such a file is its inode number in the image it came
-    /// from — which an export renumbers. Carrying the bytes through is what
-    /// lets an exported image say where a deferred file's content is without
-    /// the kernel ever parsing what it says. See [`crate::sdef`].
-    ///
-    /// It lives on the inode rather than in a side table keyed by index so it
-    /// dies with the inode; a freed index cannot hand a stale payload to
-    /// whatever is allocated there next.
-    deferred_payload: OwnedMetadata,
-    /// Where this file's bytes are, as an address the kernel relays to whoever
-    /// fetches, and what they must hash to. Both retained verbatim from the
-    /// image that described the file, for the same reason the payload is: this
-    /// inode number does not survive an export's renumbering, so if the address
-    /// is not kept beside the file, an exported image loses the only thing that
-    /// says where its bytes are.
-    ///
+    /// Where the bytes of a deferred file are, and what they must hash to.
     /// Empty / [`crate::sdef::DIGEST_NONE`] when the image declared none.
     deferred_uri: OwnedMetadata,
     deferred_digest: [u8; crate::sdef::DIGEST_LEN],
-    /// This file's bytes are NOT in the image, whether or not the image said
-    /// where they come from.
-    ///
-    /// `deferred_payload` cannot answer this. A deferred file may have no fetch
-    /// description, and its empty payload then looks like that of a base file
-    /// the host WALKED, whose bytes are an ordinary host file and which was
-    /// never deferred.
-    ///
-    /// Those two must not be confused, because the export treats them
-    /// oppositely: a walked base file is a stub with nothing to re-emit, and a
-    /// deferred file re-emitted as a stub silently becomes a zero-length
-    /// ordinary file, which is the loss this flag exists to prevent.
-    deferred_base: bool,
-    /// Permission bits only (no `S_IFMT`).
-    mode: u32,
-    uid: u32,
-    gid: u32,
     /// Number of directory entries (hard links) referencing this inode.
     nlink: u32,
-    /// Live open descriptions (for handle validity / future unlink-while-open).
+    /// Live open descriptions (for handle validity / unlink-while-open).
     open_count: u32,
     /// Shared-mapping references (see [`pin_mapping`]). Like `open_count`, they
     /// keep an unlinked inode alive, but they are counted apart from it on
@@ -241,161 +131,31 @@ struct Inode {
     group_read_leases: u32,
     /// Bumped by every content mutation (see [`content_generation`]).
     content_gen: u64,
-    exec_content_id: Option<core::num::NonZeroU64>,
     ino: u64,
-    atime_sec: i64,
-    atime_nsec: u32,
-    mtime_sec: i64,
-    mtime_nsec: u32,
-    ctime_sec: i64,
-    ctime_nsec: u32,
 }
 
 impl Inode {
-    fn has_verified_deferred_bytes(&self) -> bool {
-        matches!(self.kind, InodeKind::BaseRegular { source: BaseSource::Host, .. })
-            && self.deferred_digest != crate::sdef::DIGEST_NONE
-    }
-
-    fn new(kind: InodeKind, mode: u32, uid: u32, gid: u32, nlink: u32, ino: u64) -> Self {
-        let (sec, nsec) = now();
+    fn new(kind: InodeKind, nlink: u32, ino: u64) -> Self {
         Inode {
             kind,
-            base_dense: true,
-            allocated_blocks: 0,
             in_var_log: false,
-            deferred_payload: OwnedMetadata::empty(&ROOTFS_METADATA),
             deferred_uri: OwnedMetadata::empty(&ROOTFS_METADATA),
             deferred_digest: crate::sdef::DIGEST_NONE,
-            deferred_base: false,
-            mode,
-            uid,
-            gid,
             nlink,
             open_count: 0,
             map_pins: 0,
             group_read_leases: 0,
             content_gen: 0,
-            exec_content_id: None,
             ino,
-            atime_sec: sec,
-            atime_nsec: nsec,
-            mtime_sec: sec,
-            mtime_nsec: nsec,
-            ctime_sec: sec,
-            ctime_nsec: nsec,
         }
     }
 
-    /// `st_size`: bytes for a file, entry count for a directory.
-    fn apparent_size(&self) -> u64 {
-        match &self.kind {
-            InodeKind::Dir(entries) => entries.len() as u64,
-            InodeKind::BaseRegular { size, .. } => *size,
-            InodeKind::Regular(data) => data.len() as u64,
-            InodeKind::VolumeRegular => 0,
-            InodeKind::Symlink(target) => target.len() as u64,
-            InodeKind::Special(_) => 0,
-            InodeKind::LazyMember { size, .. } => *size,
-        }
-    }
-
-    fn stat(&self) -> WasmStat {
-        let type_bits = match self.kind {
-            InodeKind::Dir(_) => S_IFDIR,
-            InodeKind::BaseRegular { .. }
-            | InodeKind::Regular(_)
-            | InodeKind::VolumeRegular
-            | InodeKind::LazyMember { .. } => {
-                S_IFREG
-            }
-            InodeKind::Symlink(_) => S_IFLNK,
-            InodeKind::Special(type_bits) => type_bits,
-        };
-        let size = self.apparent_size();
-        use crate::file_metadata::{REGULAR_IO_SIZE, STREAM_IO_SIZE, filesystem_blocks, memory_blocks};
-        let blocks = match &self.kind {
-            InodeKind::Regular(data) => memory_blocks(data.len() as u64),
-            InodeKind::BaseRegular { source: BaseSource::Image, .. }
-            | InodeKind::VolumeRegular => filesystem_blocks(
-                self.allocated_blocks,
-                crate::kifs_v3::BLOCK_BYTES as u64,
-            ),
-            InodeKind::BaseRegular { source: BaseSource::Host, .. }
-            | InodeKind::LazyMember { .. } => wasm_posix_shared::STAT_BLOCKS_UNKNOWN,
-            // Directory and link contents live in namespace metadata.
-            InodeKind::Dir(_) | InodeKind::Symlink(_) | InodeKind::Special(_) => 0,
-        };
-        WasmStat {
-            st_dev: ROOTFS_DEV,
-            st_ino: self.ino,
-            st_mode: type_bits | (self.mode & 0o7777),
-            st_nlink: self.nlink,
-            st_uid: self.uid,
-            st_gid: self.gid,
-            st_size: size,
-            st_atime_sec: self.atime_sec,
-            st_atime_nsec: self.atime_nsec,
-            st_mtime_sec: self.mtime_sec,
-            st_mtime_nsec: self.mtime_nsec,
-            st_ctime_sec: self.ctime_sec,
-            st_ctime_nsec: self.ctime_nsec,
-            _pad: 0,
-            // Image and tmpfs special nodes record only their type bits,
-            // not a device number, so there is none to report.
-            st_rdev: 0,
-            st_blksize: if type_bits == S_IFREG { REGULAR_IO_SIZE } else { STREAM_IO_SIZE },
-            st_blocks: blocks,
-        }
+    fn has_verified_deferred_bytes(&self) -> bool {
+        matches!(self.kind, InodeKind::Deferred { .. }) && self.deferred_digest != crate::sdef::DIGEST_NONE
     }
 
     fn is_dir(&self) -> bool {
-        matches!(self.kind, InodeKind::Dir(_))
-    }
-
-    /// Stamp mtime and ctime (a content mutation: write, truncate), and advance
-    /// the content generation.
-    fn touch_modified(&mut self) {
-        self.content_gen = self.content_gen.wrapping_add(1);
-        self.exec_content_id = None;
-        let (sec, nsec) = now();
-        self.mtime_sec = sec;
-        self.mtime_nsec = nsec;
-        self.ctime_sec = sec;
-        self.ctime_nsec = nsec;
-    }
-
-    /// Clear set-user-ID, and set-group-ID on a group-executable file, on a
-    /// content-modifying operation — the POSIX "a successful write clears
-    /// set-user-ID" rule, matching the host path and tmpfs.
-    /// Drop set-user-ID and set-group-ID because these bytes arrived without a
-    /// digest to check them against.
-    ///
-    /// The rule: *the setuid bit is not honoured on unverified bytes.* A
-    /// deferred setuid-root binary fetched over a URL with its
-    /// LENGTH as the only check is bytes of the right size from wherever the
-    /// host got them — a substituting host, a poisoned cache, a network
-    /// position — executing as root inside the guest.
-    ///
-    /// Demoted rather than refused, which is what "not honoured" says. The file
-    /// still runs; it runs as the calling user. Refusing would make an image
-    /// that predates digests unbootable, and the truthful statement is not
-    /// "these bytes are wrong" — it is "nothing here can tell you they are
-    /// right, so they do not get to be root."
-    fn demote_setid_unverified(&mut self) {
-        const S_ISUID: u32 = 0o4000;
-        const S_ISGID: u32 = 0o2000;
-        self.mode &= !(S_ISUID | S_ISGID);
-    }
-
-    fn clear_setid_on_modify(&mut self) {
-        const S_ISUID: u32 = 0o4000;
-        const S_ISGID: u32 = 0o2000;
-        const S_IXGRP: u32 = 0o0010;
-        self.mode &= !S_ISUID;
-        if self.mode & S_IXGRP != 0 {
-            self.mode &= !S_ISGID;
-        }
+        matches!(self.kind, InodeKind::Dir)
     }
 }
 
@@ -430,18 +190,14 @@ struct RootfsState {
     /// writes did any cap work at all.
     #[cfg(test)]
     var_log_sizings: core::cell::Cell<u32>,
-    /// Root ("/") inode index, created on first use.
-    root: Option<u32>,
     dir_iters: Vec<Option<DirIter>>,
     free_dir_iters: Vec<u32>,
-    /// Inode numbers for overlay-created inodes; base inos come from the
-    /// loader. Starts high to avoid colliding with typical manifest inos.
-    next_ino: u64,
-    /// Lazy-archive registry, populated by the loader from the image's archive
-    /// declarations: `archive_id -> ArchiveEntry`. Consumed by the
-    /// byte-serving path ([`ensure_archive_member`]); cleared by `reset()` like
-    /// the rest of the store, so a failed load never leaves stale entries.
+    /// The archives that a builder's image will name.
     archives: BTreeMap<u32, ArchiveEntry>,
+    /// Members of archives, decoded for programs to read
+    /// ([`ensure_archive_member`]), within [`Self::decoded_member_limit`]. The
+    /// packed archives stay in the resolver's scratch store.
+    decoded_members: BTreeMap<(u32, Vec<u8>), DecodedArchiveMember>,
     /// Set by [`set_export_timestamp`]; overrides every emitted inode's times.
     export_timestamp_ms: Option<u64>,
     /// The capacity a builder asked the next exported image to have, if any.
@@ -456,19 +212,12 @@ struct RootfsState {
     /// are the builder's statements about its own artifact — but the section
     /// has to be in the container, and the container is the kernel's to write.
     image_metadata: Option<OwnedMetadata>,
-    /// Where the `/` VFS image's KIFS filesystem lives inside the container,
-    /// and the superblock geometry [`load_image`] already validated. `None`
-    /// until an image is loaded, and cleared by `reset()` with the rest of the
-    /// store, so a failed load never leaves a geometry pointing at a tree that
-    /// is not there.
-    ///
-    /// Held because the image is the byte store for every `BaseSource::Image`
-    /// file, for the life of the session — not just for the boot walk.
+    /// The image that [`check_image`] checked last, until something is mounted.
     image: Option<ImageGeometry>,
     /// The mounted disk is a builder's: see [`image_build`].
     building: bool,
     /// Set-id files that a disk made of the image must not trust. The check of
-    /// the image found them; a loaded tree has their mode changed already.
+    /// the image found them.
     unproven_setid: crate::IoBuffer<u64>,
     verified_reads: crate::verified_read_cache::VerifiedReadCache,
     archive_verified_reads: crate::verified_read_cache::VerifiedReadCache,
@@ -487,19 +236,11 @@ struct RootfsState {
 struct ImageGeometry {
     /// Length of the whole image, as the host declared it at load.
     image_len: u64,
-    /// This load of the image, in the page cache.
-    pages: crate::page_cache::Source,
     root: crate::kifs_v3::KifsVolumeRoot,
 }
 
-/// Registry entry for one lazy archive: manifest-authoritative `size`, plus
-/// the members decoded from it.
-///
-/// `size` comes from the image's archive declaration and is always present.
-/// `members` caches inflated members for the byte-serving path
-/// ([`ensure_archive_member`]), within the limit all archives share
-/// ([`RootfsState::decoded_member_limit`]). The packed archive itself is
-/// never copied here: the resolver's scratch store holds it.
+/// What a builder says about one lazy archive. A mounted volume has this
+/// itself.
 struct ArchiveEntry {
     /// The archive's own fetch description, retained from the image that
     /// declared it so an export can re-emit it. Empty when the image carried
@@ -513,7 +254,6 @@ struct ArchiveEntry {
     uri: OwnedMetadata,
     digest: [u8; crate::sdef::DIGEST_LEN],
     size: u64,
-    members: BTreeMap<Vec<u8>, DecodedArchiveMember>,
     _metadata: MetadataReservation<'static>,
 }
 
@@ -565,7 +305,7 @@ impl ArchiveEntry {
         let metadata = ROOTFS_METADATA.reserve(4096)?;
         let uri = own_metadata(uri)?;
         let payload = own_metadata(payload)?;
-        Ok(Self { payload, uri, digest, size, members: BTreeMap::new(), _metadata: metadata })
+        Ok(Self { payload, uri, digest, size, _metadata: metadata })
     }
 }
 
@@ -584,11 +324,10 @@ impl RootfsState {
             var_log_walks: core::cell::Cell::new(0),
             #[cfg(test)]
             var_log_sizings: core::cell::Cell::new(0),
-            root: None,
             dir_iters: Vec::new(),
             free_dir_iters: Vec::new(),
-            next_ino: 1,
             archives: BTreeMap::new(),
+            decoded_members: BTreeMap::new(),
             export_timestamp_ms: None,
             image: None,
             building: false,
@@ -626,11 +365,9 @@ impl RootfsState {
     /// `size` bytes fits the limit. False if it cannot fit.
     fn make_decoded_member_room(&mut self, size: usize) -> bool {
         let Some(allowed) = self.decoded_member_limit().checked_sub(size) else { return false };
-        let count = self.archives.values().map(|archive| archive.members.len()).sum();
         let mut members = Vec::new();
-        if members.try_reserve_exact(count).is_err() { return false; }
-        members.extend(self.archives.values().flat_map(|archive| archive.members.values())
-            .map(|member| (member.last_used, member.bytes.len())));
+        if members.try_reserve_exact(self.decoded_members.len()).is_err() { return false; }
+        members.extend(self.decoded_members.values().map(|member| (member.last_used, member.bytes.len())));
         members.sort_unstable();
         let mut held: usize = members.iter().map(|(_, length)| length).sum();
         let mut dropped = None;
@@ -640,34 +377,17 @@ impl RootfsState {
             dropped = Some(last_used);
         }
         if let Some(dropped) = dropped {
-            for archive in self.archives.values_mut() {
-                archive.members.retain(|_, member| member.last_used > dropped);
-            }
+            self.decoded_members.retain(|_, member| member.last_used > dropped);
         }
         true
     }
 
     /// The cached decoding of an archive member, marked as just read.
     fn decoded_member(&mut self, archive_id: u32, path: &[u8]) -> Option<DecodedArchiveMember> {
-        let member = self.archives.get_mut(&archive_id)?.members.get_mut(path)?;
+        let member = self.decoded_members.get_mut(&(archive_id, path.to_vec()))?;
         self.decoded_member_clock += 1;
         member.last_used = self.decoded_member_clock;
         Some(member.clone())
-    }
-
-    fn bump_next_ino(&mut self, seen: u64) {
-        if seen >= self.next_ino {
-            self.next_ino = seen + 1;
-        }
-    }
-
-    /// Allocate a fresh inode number for an overlay-created file (base inos come
-    /// from the loaded image or manifest; `bump_next_ino` keeps this ahead of
-    /// them).
-    fn alloc_ino(&mut self) -> u64 {
-        let ino = self.next_ino;
-        self.next_ino += 1;
-        ino
     }
 
     fn reserve_inode_slots(&mut self, additional: usize) -> Result<(), Errno> {
@@ -716,34 +436,6 @@ impl RootfsState {
         result
     }
 
-    fn stamp_namespace_timestamps(&mut self, timestamps: &[(u32, NamespaceTimestamp)]) {
-        let (sec, nsec) = now();
-        for &(index, stamp) in timestamps {
-            if let Some(inode) = self.get_mut(index) {
-                if matches!(stamp, NamespaceTimestamp::Modified) {
-                    inode.mtime_sec = sec;
-                    inode.mtime_nsec = nsec;
-                }
-                inode.ctime_sec = sec;
-                inode.ctime_nsec = nsec;
-            }
-        }
-    }
-
-    fn link_unpublished_inode(&mut self, parent: u32, name: &[u8], child: u32) -> Result<(), Errno> {
-        let result = match self.get_mut(parent).map(|inode| &mut inode.kind) {
-            Some(InodeKind::Dir(entries)) => entries.try_insert(name, child).map(|_| ()),
-            _ => Err(Errno::ENOTDIR),
-        };
-        if result.is_ok() {
-            self.stamp_namespace_timestamps(&[(parent, NamespaceTimestamp::Modified)]);
-        } else {
-            self.inodes[child as usize] = None;
-            self.free_inodes.push(child);
-        }
-        result
-    }
-
     fn insert_inode(&mut self, inode: Inode) -> Result<u32, Errno> {
         self.reserve_inode_slots(1)?;
         Ok(self.insert_prepared_inode(inode))
@@ -764,20 +456,18 @@ impl RootfsState {
     }
 
     fn release_unreferenced_inode(&mut self, index: u32) -> Result<(), Errno> {
-        mounted::release_inode(self, index)
+        kifs_mount::release_unreferenced_inode(self, index)
     }
 
-    fn invalidate_verified_uri(&mut self, uri: &[u8]) {
+    fn invalidate_verified_reads(&mut self) {
         // The bytes are refused (`ByteReq::DiscardDeferred` follows, and the
         // resolver forgets them). Rejection is rare, so everything cached of any
-        // file goes: the archives of a mounted disk are not in `self.archives`.
+        // file goes.
         self.verified_reads.clear();
         self.archive_verified_reads.clear();
         self.archive_readers.clear();
         self.archive_directories.clear();
-        for archive in self.archives.values_mut().filter(|archive| archive.uri == uri) {
-            archive.members.clear();
-        }
+        self.decoded_members.clear();
     }
 
     fn get(&self, idx: u32) -> Option<&Inode> {
@@ -790,90 +480,6 @@ impl RootfsState {
             .and_then(|slot| slot.as_mut())
     }
 
-    /// Walk `components` from the root, returning the target inode index. Every
-    /// intermediate component must be an existing directory.
-    fn walk(&self, mut cur: u32, components: &[&[u8]]) -> Result<u32, Errno> {
-        for comp in components {
-            let inode = self.get(cur).ok_or(Errno::ENOENT)?;
-            match &inode.kind {
-                InodeKind::Dir(entries) => {
-                    cur = *entries.get(*comp).ok_or(Errno::ENOENT)?;
-                }
-                _ => return Err(Errno::ENOTDIR),
-            }
-        }
-        Ok(cur)
-    }
-
-    /// Resolve a path to (parent_dir_idx, final_component, target_if_present).
-    /// The root itself is returned as `(root, None, Some(root))`. Mirrors the
-    /// tmpfs resolver.
-    fn resolve<'a>(
-        &mut self,
-        rel: &'a [&'a [u8]],
-    ) -> Result<(u32, Option<&'a [u8]>, Option<u32>), Errno> {
-        let root = self.mount_root()?;
-        if rel.is_empty() {
-            return Ok((root, None, Some(root)));
-        }
-        let (parent_comps, last) = rel.split_at(rel.len() - 1);
-        let parent = self.walk(root, parent_comps)?;
-        let last = last[0];
-        let parent_inode = self.get(parent).ok_or(Errno::ENOENT)?;
-        let target = match &parent_inode.kind {
-            InodeKind::Dir(entries) => entries.get(last).copied(),
-            _ => return Err(Errno::ENOTDIR),
-        };
-        Ok((parent, Some(last), target))
-    }
-
-    /// Free an inode if it has no remaining names and no open descriptions
-    /// (POSIX unlink-while-open). Base and overlay inodes alike: a base file's
-    /// bytes live in the host, so dropping the inode just forgets the mapping.
-    fn maybe_free(&mut self, idx: u32) {
-        let drop_it = self
-            .get(idx)
-            .map(|inode| inode.nlink == 0 && inode.open_count == 0 && inode.map_pins == 0)
-            .unwrap_or(false);
-        if drop_it {
-            if let Some(key) = self.get(idx).map(|inode| inode.ino) {
-                self.verified_reads.invalidate(key);
-                crate::psync::retire_file(ROOTFS_DEV, key, 0);
-            }
-            self.inodes[idx as usize] = None;
-            self.free_inodes.push(idx);
-        }
-    }
-
-    /// Recompute a directory's link count from scratch: 2 (self + `.`) plus one
-    /// per child subdirectory (each child dir's `..`). Robust against any move,
-    /// replace, or removal.
-    fn recompute_dir_nlink(&mut self, dir_idx: u32) {
-        let child_dirs = match self.get(dir_idx) {
-            Some(inode) => match &inode.kind {
-                InodeKind::Dir(entries) => entries
-                    .values()
-                    .filter(|&&child| self.get(child).is_some_and(|i| i.is_dir()))
-                    .count(),
-                _ => return,
-            },
-            None => return,
-        };
-        if let Some(inode) = self.get_mut(dir_idx) {
-            inode.nlink = 2 + child_dirs as u32;
-        }
-    }
-}
-
-/// Walk to a rootfs inode index for a metadata update. The final component is
-/// not followed (the kernel already resolved symlinks per the syscall's FOLLOW
-/// policy before calling), so lchown-style callers land on the link itself.
-fn walk_to_inode(path: &[u8]) -> Result<u32, Errno> {
-    let comps = split_components(path);
-    ROOTFS.with(|state| {
-        let root = state.mount_root()?;
-        state.walk(root, &comps)
-    })
 }
 
 struct RootfsGlobal {
@@ -933,43 +539,11 @@ struct InodeMetadata {
 }
 
 impl InodeMetadata {
-    fn from_inode(inode: &Inode) -> Self {
-        Self {
-            mode: inode.mode,
-            uid: inode.uid,
-            gid: inode.gid,
-            atime_sec: inode.atime_sec,
-            atime_nsec: inode.atime_nsec,
-            mtime_sec: inode.mtime_sec,
-            mtime_nsec: inode.mtime_nsec,
-            ctime_sec: inode.ctime_sec,
-            ctime_nsec: inode.ctime_nsec,
-        }
-    }
-
-    fn apply(self, inode: &mut Inode) {
-        inode.mode = self.mode;
-        inode.uid = self.uid;
-        inode.gid = self.gid;
-        inode.atime_sec = self.atime_sec;
-        inode.atime_nsec = self.atime_nsec;
-        inode.mtime_sec = self.mtime_sec;
-        inode.mtime_nsec = self.mtime_nsec;
-        inode.ctime_sec = self.ctime_sec;
-        inode.ctime_nsec = self.ctime_nsec;
-    }
-
     fn touch_changed(&mut self) {
         let (sec, nsec) = now();
         self.ctime_sec = sec;
         self.ctime_nsec = nsec;
     }
-}
-
-#[derive(Clone, Copy)]
-enum NamespaceTimestamp {
-    Modified,
-    Changed,
 }
 
 pub fn image_length() -> Option<u64> {
@@ -1023,10 +597,9 @@ pub fn sync_persistence() -> Result<(), Errno> {
     mounted::sync()
 }
 
-/// Write back what a mounted KIFS volume keeps in memory for a while. An older
-/// journal has each change when the change returns.
+/// Write back what a mounted disk keeps in memory for a while.
 pub fn write_back_volume() -> Result<(), Errno> {
-    if mounted::has_positioned_namespace() { mounted::sync() } else { Ok(()) }
+    mounted::sync()
 }
 
 /// Registry of *foreign* mount prefixes: the canonical mount points of every
@@ -1420,39 +993,41 @@ fn path_under_foreign(path: &[u8]) -> bool {
     })
 }
 
-/// Whether a KIFS volume is mounted at `/`.
-pub fn is_kifs_root() -> bool {
-    ROOTFS.with(|state| state.kifs.is_some())
+/// Whether changes to `/` stay in kernel memory. One that needs a page of the
+/// image that is not cached fails before it changed anything.
+pub fn keeps_changes_in_memory() -> bool {
+    ROOTFS.with(|state| state.mounted().mount.is_in_memory())
+}
+
+/// Called before the kernel needs memory for something large in one piece. Its
+/// memory never shrinks, so it should grow only when too little is free.
+pub(crate) fn gather_free_memory() {
+    ROOTFS.with(|state| {
+        if let Some(mount) = &mut state.kifs {
+            mount.namespace.gather_free_memory();
+        }
+    });
 }
 
 /// Whether an open rootfs file's bytes are in kernel memory or read through
 /// the page cache, with no other effect if the cache lacks some.
 ///
 /// Not a deferred file or archive member: reading one can start a download,
-/// and a failed read drops what was cached of it. Once the kernel holds its
-/// whole contents it is an ordinary in-memory file.
+/// and a failed read drops what was cached of it.
 #[cfg(feature = "direct-entry")]
 pub fn reads_through_page_cache(handle: i64) -> bool {
     let Ok(index) = file_handle_to_inode(handle) else { return false };
-    ROOTFS.with(|state| {
-        state.get(index).is_some_and(|inode| match &inode.kind {
-            InodeKind::Regular(_) | InodeKind::VolumeRegular => true,
-            InodeKind::BaseRegular { source: BaseSource::Image, .. } => {
-                inode.deferred_digest == crate::sdef::DIGEST_NONE
-            }
-            _ => false,
-        })
-    })
+    ROOTFS.with(|state| state.get(index).is_some_and(|inode| matches!(inode.kind, InodeKind::Regular)))
 }
 
 /// Whether closing any descriptor of an open rootfs file now needs no host
-/// storage. The last close of an unlinked file on a KIFS volume reclaims its
-/// blocks, and a failure there is kept for `fsync` to report.
+/// storage. The last close of an unlinked file reclaims its blocks, whose list
+/// can be in storage.
 #[cfg(feature = "direct-entry")]
 pub fn closes_without_storage(handle: i64) -> bool {
     let Ok(index) = file_handle_to_inode(handle) else { return false };
     ROOTFS.with(|state| {
-        state.kifs.is_none() || state.get(index).is_some_and(|inode| inode.nlink != 0)
+        state.get(index).is_some_and(|inode| inode.nlink != 0)
     })
 }
 
@@ -1584,14 +1159,7 @@ fn iter_to_dir_handle(idx: u32) -> i64 {
     -(ROOTFS_DIR_HANDLE_BASE + idx as i64)
 }
 
-// ---------------------------------------------------------------------------
-// Base-tree builder (populated at boot by the image loader; used directly by
-// unit tests). Parents must be inserted before their children (every loader
-// walks parent-first). Each insert refuses to clobber an existing entry.
-// ---------------------------------------------------------------------------
-
-/// Clear the whole overlay (drops every inode and open stream). Used before
-/// repopulating from a fresh image or manifest and by tests for isolation.
+/// Unmount `/` and forget every open file, directory stream and cached byte.
 pub fn reset() {
     STAT_CERTIFICATION_SUPPORTED.store(false, Ordering::Release);
     crate::syscalls::reset_stat_results();
@@ -1603,10 +1171,6 @@ pub fn reset() {
     #[cfg(test)]
     FOREIGN_MOUNTS.with(|slot| slot.clear());
     ROOTFS_NOSUID.store(false, Ordering::SeqCst);
-    // An in-progress image export addresses the store it was built from, so a
-    // reset must drop it rather than let the next chunk serve a tree that is
-    // no longer there.
-    reset_image_export();
 }
 
 pub fn set_metadata_budget_bytes(limit: usize) -> Result<(), Errno> {
@@ -1629,101 +1193,6 @@ pub fn io_budget_usage() -> (usize, usize) {
     (used + writeback_used, limit + writeback_limit)
 }
 
-type NamespaceEntries<'a> = crate::directory_entries::DirectoryBookmark<'a>;
-
-struct NamespaceCursor<'a> {
-    state: &'a RootfsState,
-    entries: Option<crate::directory_entries::DirectoryIter<'a>>,
-    ancestors: crate::io_buffer::IoBuffer<(NamespaceEntries<'a>, usize)>,
-    prefix_len: usize,
-    path: crate::io_buffer::IoBuffer<u8>,
-    directories: usize,
-}
-
-impl<'a> NamespaceCursor<'a> {
-    fn new(state: &'a RootfsState) -> Result<Self, Errno> {
-        Self::new_in(state, &crate::io_buffer::IO_MEMORY)
-    }
-
-    fn new_in(state: &'a RootfsState, budget: &'static crate::metadata_budget::MetadataBudget) -> Result<Self, Errno> {
-        let entries = match state.root {
-            Some(root) => match &state.get(root).ok_or(Errno::EIO)?.kind {
-                InodeKind::Dir(entries) => Some(entries.iter()),
-                _ => return Err(Errno::EIO),
-            },
-            None => None,
-        };
-        Ok(Self {
-            state, entries, ancestors: crate::io_buffer::IoBuffer::new_in(budget), prefix_len: 0,
-            path: crate::io_buffer::IoBuffer::new_in(budget), directories: 1,
-        })
-    }
-
-    fn next(&mut self) -> Result<Option<(u32, &[u8], &Inode)>, Errno> {
-        loop {
-            let Some(entries) = self.entries.as_mut() else { return Ok(None) };
-            if let Some((name, &index)) = entries.peek_next() {
-                let inode = self.state.get(index).ok_or(Errno::EIO)?;
-                if matches!(inode.kind, InodeKind::Dir(_)) {
-                    if self.directories >= self.state.inodes.len() {
-                        return Err(Errno::EIO);
-                    }
-                    let length = self.ancestors.len().checked_add(1).ok_or(Errno::ENOMEM)?;
-                    if length > self.ancestors.capacity() {
-                        let capacity = length.max(self.ancestors.capacity().saturating_mul(2));
-                        self.ancestors.reserve_with(capacity, |ancestors| {
-                            ancestors.try_reserve_exact(capacity).map_err(|_| Errno::ENOMEM)
-                        })?;
-                    }
-                }
-                let length = self.prefix_len.checked_add(name.len())
-                    .and_then(|length| length.checked_add(1)).ok_or(Errno::ENOMEM)?;
-                if length > self.path.capacity() {
-                    let capacity = length.max(self.path.capacity().saturating_mul(2));
-                    self.path.reserve_with(capacity, |path| {
-                        path.try_reserve_exact(capacity).map_err(|_| Errno::ENOMEM)
-                    })?;
-                }
-                self.path.truncate(self.prefix_len);
-                self.path.push(b'/');
-                self.path.extend_from_slice(name);
-                entries.next();
-                if let InodeKind::Dir(children) = &inode.kind {
-                    self.directories += 1;
-                    let parent = core::mem::replace(entries, children.iter());
-                    self.ancestors.push((parent.bookmark(), self.prefix_len));
-                    self.prefix_len = self.path.len();
-                }
-                return Ok(Some((index, &self.path, inode)));
-            }
-            match self.ancestors.pop() {
-                Some((entries, prefix_len)) => {
-                    self.entries = Some(entries.resume());
-                    self.prefix_len = prefix_len;
-                }
-                None => self.entries = None,
-            }
-        }
-    }
-}
-
-fn for_each_fifo_path(
-    mut visit: impl FnMut(u32, &[u8], WasmStat) -> Result<(), Errno>,
-) -> Result<(), Errno> {
-    ROOTFS.with(|state| {
-        if !state.inodes.iter().flatten().any(|inode| matches!(inode.kind, InodeKind::Special(S_IFIFO))) {
-            return Ok(());
-        }
-        let mut cursor = NamespaceCursor::new(state)?;
-        while let Some((index, path, inode)) = cursor.next()? {
-            if matches!(inode.kind, InodeKind::Special(S_IFIFO)) {
-                visit(index, path, inode.stat())?;
-            }
-        }
-        Ok(())
-    })
-}
-
 fn clear_fifo_registry() {
     let registry = unsafe { crate::fifo::global_fifo_table() };
     let pipes = unsafe { crate::pipe::global_pipe_table() };
@@ -1737,231 +1206,9 @@ fn clear_fifo_registry() {
     });
 }
 
-struct RestoredFifo {
-    index: Option<usize>,
-    aliases: u32,
-    metadata: WasmStat,
-    newly_created: bool,
-}
-
-impl crate::prepared_map::MapMemory for RestoredFifo {
-    fn heap_bytes(&self) -> Result<usize, Errno> { Ok(0) }
-}
-
-fn rootfs_fifo_path_visible(path: &[u8], metadata: WasmStat) -> Result<bool, Errno> {
-    if crate::tmpfs::claims_path(path) { return Ok(false); }
-    let Some(index) = unsafe { crate::fifo::global_fifo_table() }.lookup(path) else { return Ok(true) };
-    let prior = unsafe { crate::pipe::global_pipe_table() }.get(index)
-        .and_then(crate::pipe::PipeBuffer::fifo_metadata).ok_or(Errno::EIO)?;
-    Ok(prior.st_dev == metadata.st_dev && prior.st_ino == metadata.st_ino)
-}
-
-struct PreparedFifoRegistry {
-    records: crate::prepared_map::PreparedMap<u32, RestoredFifo>,
-    staged: crate::io_buffer::IoBuffer<(usize, crate::pipe::PipeBuffer)>,
-    names: crate::fifo::FifoTable,
-}
-
-impl PreparedFifoRegistry {
-    fn prepare(
-        mut walk: impl FnMut(&mut dyn FnMut(u32, &[u8], WasmStat) -> Result<(), Errno>) -> Result<(), Errno>,
-    ) -> Result<Self, Errno> {
-        use crate::io_buffer::{IoBuffer, IO_MEMORY};
-        use crate::prepared_map::{PreparedEntry, PreparedMap};
-        let mut records: PreparedMap<u32, RestoredFifo> = PreparedMap::new();
-        walk(&mut |inode, path, metadata| {
-            if !rootfs_fifo_path_visible(path, metadata)? { return Ok(()); }
-            let existing = unsafe { crate::fifo::global_fifo_table() }.lookup(path);
-            if !records.contains_key(&inode) {
-                let reservation = PreparedEntry::<u32, RestoredFifo>::reserve_in(&IO_MEMORY, 0)?;
-                let value = RestoredFifo { index: existing, aliases: 0, metadata, newly_created: false };
-                records.insert_prepared(PreparedEntry::new_reserved_in(&IO_MEMORY, inode, value, reservation)?);
-            }
-            let record = records.get_mut(&inode).ok_or(Errno::EIO)?;
-            if let Some(index) = existing {
-                if record.index.is_some_and(|prior| prior != index) { return Err(Errno::EIO); }
-                record.index = Some(index);
-            } else {
-                record.aliases = record.aliases.checked_add(1).ok_or(Errno::EMLINK)?;
-            }
-            Ok(())
-        })?;
-        let count = records.values().filter(|record| record.index.is_none()).count();
-        for record in records.values() {
-            if let Some(index) = record.index {
-                let pipe = unsafe { crate::pipe::global_pipe_table() }.get(index).ok_or(Errno::EIO)?;
-                pipe.fifo_name_count().checked_add(record.aliases).ok_or(Errno::EMLINK)?;
-            }
-        }
-        let indices = unsafe { crate::pipe::global_pipe_table() }.prepare_slots(count)?;
-        let mut staged = IoBuffer::new();
-        staged.reserve_with(count, |values| {
-            values.try_reserve_exact(count).map_err(|_| Errno::ENOMEM)
-        })?;
-        records.for_each_mut(|record| {
-            if record.index.is_none() {
-                let index = indices[staged.len()];
-                let mut pipe = crate::pipe::PipeBuffer::new_fifo(crate::pipe::DEFAULT_PIPE_CAPACITY, record.metadata);
-                for _ in 1..record.aliases { pipe.add_fifo_name(); }
-                pipe.update_fifo_metadata(record.metadata);
-                staged.push((index, pipe));
-                record.index = Some(index);
-                record.newly_created = true;
-            }
-        });
-        let mut names = crate::fifo::FifoTable::new();
-        walk(&mut |inode, path, metadata| {
-            if !rootfs_fifo_path_visible(path, metadata)? { return Ok(()); }
-            if unsafe { crate::fifo::global_fifo_table() }.lookup(path).is_none() {
-                let index = records.get(&inode).and_then(|record| record.index).ok_or(Errno::EIO)?;
-                let prepared = names.prepare_registration(path, index)?;
-                assert!(names.publish_registration(prepared));
-            }
-            Ok(())
-        })?;
-        Ok(Self { records, staged, names })
-    }
-
-    fn publish(self) {
-        for record in self.records.values() {
-            let index = record.index.expect("prepared FIFO index missing");
-            if !record.newly_created {
-                let pipe = unsafe { crate::pipe::global_pipe_table() }.get_mut(index)
-                    .expect("prepared FIFO backing missing");
-                for _ in 0..record.aliases { pipe.add_fifo_name(); }
-                pipe.update_fifo_metadata(record.metadata);
-            }
-        }
-        for (index, pipe) in self.staged {
-            unsafe { crate::pipe::global_pipe_table() }.publish_prepared(index, pipe);
-        }
-        self.names.publish_into(unsafe { crate::fifo::global_fifo_table() });
-    }
-}
-
-fn restore_fifo_registry() -> Result<(), Errno> {
-    let prepared = PreparedFifoRegistry::prepare(|visit| for_each_fifo_path(visit))?;
-    prepared.publish();
-    Ok(())
-}
-
-/// Split an absolute path into (parent components, final component). Returns
-/// `None` for the root itself.
-fn parent_and_last(path: &[u8]) -> Option<(Vec<&[u8]>, &[u8])> {
-    let comps = split_components(path);
-    if comps.is_empty() {
-        return None;
-    }
-    let last = comps[comps.len() - 1];
-    let parent = comps[..comps.len() - 1].to_vec();
-    Some((parent, last))
-}
-
-fn link_into_parent(
-    state: &mut RootfsState,
-    parent_comps: &[&[u8]],
-    last: &[u8],
-    child: u32,
-) -> Result<(), Errno> {
-    let root = state.mount_root()?;
-    let parent = state.walk(root, parent_comps)?;
-    match state.get_mut(parent).map(|i| &mut i.kind) {
-        Some(InodeKind::Dir(entries)) => {
-            if entries.contains_key(last) {
-                return Err(Errno::EEXIST);
-            }
-            entries.try_insert(last, child)?;
-            Ok(())
-        }
-        Some(_) => Err(Errno::ENOTDIR),
-        None => Err(Errno::ENOENT),
-    }
-}
-
-/// Insert a base directory. For `/` this sets the root's metadata (creating the
-/// root if needed) rather than adding a child.
-pub fn insert_base_dir(
-    path: &[u8],
-    mode: u32,
-    uid: u32,
-    gid: u32,
-    ino: u64,
-) -> Result<(), Errno> {
-    ROOTFS.with(|state| {
-        state.bump_next_ino(ino);
-        let Some((parent_comps, last)) = parent_and_last(path) else {
-            // Root: create-or-update its metadata.
-            let root = state.mount_root()?;
-            if let Some(inode) = state.get_mut(root) {
-                inode.mode = mode & 0o7777;
-                inode.uid = uid;
-                inode.gid = gid;
-                inode.ino = ino;
-            }
-            return Ok(());
-        };
-        let child = state.insert_inode(Inode::new(
-            InodeKind::Dir(DirectoryEntries::new()),
-            mode & 0o7777,
-            uid,
-            gid,
-            2,
-            ino,
-        ))?;
-        let comps: Vec<&[u8]> = parent_comps.iter().map(|c| &**c).collect();
-        match link_into_parent(state, &comps, last, child) {
-            Ok(()) => {
-                // Bump the parent's link count for the new subdirectory's `..`.
-                let root = state.mount_root()?;
-                if let Ok(parent) = state.walk(root, &comps) {
-                    if let Some(p) = state.get_mut(parent) {
-                        p.nlink += 1;
-                    }
-                }
-                Ok(())
-            }
-            Err(e) => {
-                // Roll back the orphaned inode.
-                state.inodes[child as usize] = None;
-                state.free_inodes.push(child);
-                Err(e)
-            }
-        }
-    })
-}
-
-/// Insert a base regular file whose bytes are served from the host byte store
-/// (`blob_id`, `size` authoritative from the manifest).
-pub fn insert_base_file(
-    path: &[u8],
-    blob_id: u64,
-    size: u64,
-    mode: u32,
-    uid: u32,
-    gid: u32,
-    ino: u64,
-) -> Result<(), Errno> {
-    insert_base_file_from(path, blob_id, size, mode, uid, gid, ino, BaseSource::Host)
-}
-
-/// Attach the deferred description `path`'s bytes came with, so an export can
-/// re-emit it under whatever inode number it assigns.
-///
-/// Separate from [`insert_base_file`] because only SOME base files have one: a
-/// URL-backed lazy file does, a base tree the host walked does not. Calling it
-/// with an empty payload is a no-op rather than an error, so a loader need not
-/// branch on whether the image declared a section.
-pub fn mark_deferred_base(path: &[u8]) -> Result<(), Errno> {
-    let comps = split_components(path);
-    ROOTFS.with(|state| {
-        let root = state.mount_root()?;
-        let idx = state.walk(root, &comps)?;
-        let inode = state.get_mut(idx).ok_or(Errno::ENOENT)?;
-        inode.deferred_base = true;
-        Ok(())
-    })
-}
-
+/// Attach the deferred description `path`'s bytes came with. An empty payload
+/// is a no-op rather than an error, so a builder need not branch on whether
+/// there is one.
 pub fn set_deferred_payload(path: &[u8], payload: &[u8]) -> Result<(), Errno> {
     if payload.is_empty() {
         return Ok(());
@@ -1969,17 +1216,7 @@ pub fn set_deferred_payload(path: &[u8], payload: &[u8]) -> Result<(), Errno> {
     if payload.len() > crate::sdef::MAX_PAYLOAD_LEN as usize {
         return Err(Errno::EINVAL);
     }
-    if ROOTFS.with(|state| state.building) {
-        return image_build::describe(path, None, Some(payload));
-    }
-    let comps = split_components(path);
-    ROOTFS.with(|state| {
-        let root = state.mount_root()?;
-        let idx = state.walk(root, &comps)?;
-        let inode = state.get_mut(idx).ok_or(Errno::ENOENT)?;
-        inode.deferred_payload = own_metadata(payload)?;
-        Ok(())
-    })
+    image_build::describe(path, None, Some(payload))
 }
 
 /// Attach the address and expected digest `path`'s bytes came with.
@@ -1993,24 +1230,7 @@ pub fn set_deferred_source(path: &[u8], uri: &[u8], digest: &[u8]) -> Result<(),
         return Err(Errno::EINVAL);
     }
     let digest = crate::sdef::digest_from(digest)?;
-    if ROOTFS.with(|state| state.building) {
-        return image_build::describe(path, Some((uri, digest)), None);
-    }
-    let comps = split_components(path);
-    ROOTFS.with(|state| {
-        let root = state.mount_root()?;
-        let idx = state.walk(root, &comps)?;
-        let inode = state.inodes.get_mut(idx as usize).and_then(Option::as_mut).ok_or(Errno::ENOENT)?;
-        inode.deferred_uri = own_metadata(uri)?;
-        if inode.deferred_digest != digest {
-            inode.exec_content_id = None;
-            if let Some(kifs) = &mut state.kifs {
-                kifs.retire_exec_content_id(inode.ino);
-            }
-        }
-        inode.deferred_digest = digest;
-        Ok(())
-    })
+    image_build::describe(path, Some((uri, digest)), None)
 }
 
 /// Where `path`'s deferred bytes are and what they must hash to, as the image
@@ -2020,149 +1240,13 @@ pub fn set_deferred_source(path: &[u8], uri: &[u8], digest: &[u8]) -> Result<(),
 pub fn deferred_source(
     path: &[u8],
 ) -> Result<(Vec<u8>, [u8; crate::sdef::DIGEST_LEN]), Errno> {
-    if mounted::has_positioned_namespace() {
-        let file = image_build::look(path)?.2;
-        let none = (Vec::new(), crate::sdef::DIGEST_NONE);
-        return Ok(file.map_or(none, |file| (file.uri().to_vec(), file.digest)));
-    }
-    let comps = split_components(path);
-    ROOTFS.with(|state| {
-        let root = state.mount_root()?;
-        let idx = state.walk(root, &comps)?;
-        let inode = state.get(idx).ok_or(Errno::ENOENT)?;
-        Ok((inode.deferred_uri.to_vec(), inode.deferred_digest))
-    })
+    let file = image_build::look(path)?.2;
+    let none = (Vec::new(), crate::sdef::DIGEST_NONE);
+    Ok(file.map_or(none, |file| (file.uri().to_vec(), file.digest)))
 }
 
-/// Insert a base regular file whose bytes are served by the kernel from the `/`
-/// image itself, at KIFS inode `ino`. The image-authoritative counterpart to
-/// [`insert_base_file`]: same node, no host byte store behind it.
-#[allow(clippy::too_many_arguments)]
-pub fn insert_image_file(
-    path: &[u8],
-    size: u64,
-    mode: u32,
-    uid: u32,
-    gid: u32,
-    ino: u64,
-) -> Result<(), Errno> {
-    insert_base_file_from(path, ino, size, mode, uid, gid, ino, BaseSource::Image)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn insert_base_file_from(
-    path: &[u8],
-    blob_id: u64,
-    size: u64,
-    mode: u32,
-    uid: u32,
-    gid: u32,
-    ino: u64,
-    source: BaseSource,
-) -> Result<(), Errno> {
-    ROOTFS.with(|state| {
-        state.bump_next_ino(ino);
-        let (parent_comps, last) = parent_and_last(path).ok_or(Errno::EINVAL)?;
-        let child = state.insert_inode(Inode::new(
-            InodeKind::BaseRegular {
-                blob_id,
-                size,
-                source,
-            },
-            mode & 0o7777,
-            uid,
-            gid,
-            1,
-            ino,
-        ))?;
-        let comps: Vec<&[u8]> = parent_comps.iter().map(|c| &**c).collect();
-        if let Err(e) = link_into_parent(state, &comps, last, child) {
-            state.inodes[child as usize] = None;
-            state.free_inodes.push(child);
-            return Err(e);
-        }
-        Ok(())
-    })
-}
-
-/// Insert a base symlink holding `target` bytes.
-pub fn insert_base_symlink(
-    path: &[u8],
-    target: &[u8],
-    mode: u32,
-    uid: u32,
-    gid: u32,
-    ino: u64,
-) -> Result<(), Errno> {
-    insert_base_symlink_owned(path, own_metadata(target)?, mode, uid, gid, ino)
-}
-
-fn insert_base_symlink_owned(
-    path: &[u8],
-    target: OwnedMetadata,
-    mode: u32,
-    uid: u32,
-    gid: u32,
-    ino: u64,
-) -> Result<(), Errno> {
-    ROOTFS.with(|state| {
-        state.bump_next_ino(ino);
-        let (parent_comps, last) = parent_and_last(path).ok_or(Errno::EINVAL)?;
-        let child = state.insert_inode(Inode::new(
-            InodeKind::Symlink(target),
-            mode & 0o7777,
-            uid,
-            gid,
-            1,
-            ino,
-        ))?;
-        let comps: Vec<&[u8]> = parent_comps.iter().map(|c| &**c).collect();
-        if let Err(e) = link_into_parent(state, &comps, last, child) {
-            state.inodes[child as usize] = None;
-            state.free_inodes.push(child);
-            return Err(e);
-        }
-        Ok(())
-    })
-}
-
-pub fn insert_base_special(
-    path: &[u8],
-    mode: u32,
-    uid: u32,
-    gid: u32,
-    ino: u64,
-    type_bits: u32,
-) -> Result<(), Errno> {
-    if type_bits != S_IFIFO && type_bits != S_IFSOCK {
-        return Err(Errno::EINVAL);
-    }
-    ROOTFS.with(|state| {
-        state.bump_next_ino(ino);
-        let (parent_comps, last) = parent_and_last(path).ok_or(Errno::EINVAL)?;
-        let child = state.insert_inode(Inode::new(
-            InodeKind::Special(type_bits),
-            mode & 0o7777,
-            uid,
-            gid,
-            1,
-            ino,
-        ))?;
-        if let Err(error) = link_into_parent(state, &parent_comps, last, child) {
-            state.inodes[child as usize] = None;
-            state.free_inodes.push(child);
-            return Err(error);
-        }
-        Ok(())
-    })
-}
-
-/// Insert a lazy-archive placeholder file: `size` is authoritative metadata
-/// from the loader (like [`insert_base_file`]'s `size`), while the bytes live
-/// at `source_path` within archive `archive_id`, not yet fetched. Placed
-/// exactly like a base file; its bytes are fetched on first read. An `ino` of
-/// 0 takes the next free number, which a builder must use: only the tree knows
-/// the numbers its base image already has.
+/// Insert a file whose bytes are elsewhere: at `uri`, or at `source_path` in
+/// the archive `archive_id`. They are fetched when a program first reads them.
 #[allow(clippy::too_many_arguments)]
 pub fn insert_lazy_file(
     path: &[u8],
@@ -2172,7 +1256,6 @@ pub fn insert_lazy_file(
     mode: u32,
     uid: u32,
     gid: u32,
-    ino: u64,
     uri: &[u8],
     digest: &[u8],
     payload: &[u8],
@@ -2198,48 +1281,10 @@ pub fn insert_lazy_file(
         return Err(Errno::EINVAL);
     }
     let digest = crate::sdef::digest_from(digest)?;
-    if mounted::has_positioned_namespace() {
-        // A disk numbers its files itself.
-        if ino != 0 {
-            return Err(Errno::EINVAL);
-        }
-        let file = AssembledDescriptor {
-            reference: archive_id.into(), path: source_path, uri, payload, digest,
-        };
-        return image_build::insert_deferred(path, mode, uid, gid, size, &file);
-    }
-    let owned_path = own_metadata(source_path)?;
-    let owned_payload = own_metadata(payload)?;
-    let owned_uri = own_metadata(uri)?;
-    ROOTFS.with(|state| {
-        let ino = if ino == 0 { state.next_ino } else { ino };
-        state.bump_next_ino(ino);
-        let (parent_comps, last) = parent_and_last(path).ok_or(Errno::EINVAL)?;
-        let child = state.insert_inode(Inode::new(
-            InodeKind::LazyMember {
-                archive_id,
-                source_path: owned_path,
-                size,
-            },
-            mode & 0o7777,
-            uid,
-            gid,
-            1,
-            ino,
-        ))?;
-        if let Some(inode) = state.get_mut(child) {
-            inode.deferred_payload = owned_payload;
-            inode.deferred_uri = owned_uri;
-            inode.deferred_digest = digest;
-        }
-        let comps: Vec<&[u8]> = parent_comps.iter().map(|c| &**c).collect();
-        if let Err(e) = link_into_parent(state, &comps, last, child) {
-            state.inodes[child as usize] = None;
-            state.free_inodes.push(child);
-            return Err(e);
-        }
-        Ok(())
-    })
+    let file = AssembledDescriptor {
+        reference: archive_id.into(), path: source_path, uri, payload, digest,
+    };
+    image_build::insert_deferred(path, mode, uid, gid, size, &file)
 }
 
 /// What a builder needs to know about whether `path`'s bytes are in the image.
@@ -2247,68 +1292,18 @@ pub fn insert_lazy_file(
 /// `(deferred, ino, size, archive_id)`. `deferred` is false for an ordinary
 /// file, in which case the other fields still describe it — a caller asking
 /// "is this resident?" gets its answer without a second call.
-///
-/// **The fields are the ones something reads, not the ones the old TypeScript
-/// registry happened to expose.** Measured across the four recipes that call
-/// `getLazyEntry`/`isPathDeferred`: two use the result only as a boolean, one
-/// reads `size`, one reads inode identity. `url` is not here because nothing
-/// reads it through this path — it lives in the deferred payload, opaque, and
-/// building an accessor for it would be a floor nobody stands on.
 pub fn lazy_info(path: &[u8]) -> Result<(bool, u64, u64, u32), Errno> {
-    if mounted::has_positioned_namespace() {
-        let (inode, size, file) = image_build::look(path)?;
-        return Ok((file.is_some(), inode, size, file.map_or(0, |file| file.archive)));
-    }
-    let comps = split_components(path);
-    ROOTFS.with(|state| {
-        let root = state.mount_root()?;
-        let idx = state.walk(root, &comps)?;
-        let inode = state.get(idx).ok_or(Errno::ENOENT)?;
-        Ok(match &inode.kind {
-            InodeKind::LazyMember {
-                archive_id, size, ..
-            } => (true, inode.ino, *size, *archive_id),
-            // A base file whose bytes the host fetches: deferred, with no
-            // archive behind it.
-            InodeKind::BaseRegular {
-                size,
-                source: BaseSource::Host,
-                ..
-            } => (true, inode.ino, *size, 0),
-            InodeKind::BaseRegular { size, .. } => {
-                (false, inode.ino, *size, 0)
-            }
-            InodeKind::Regular(data) => (false, inode.ino, data.len() as u64, 0),
-            InodeKind::VolumeRegular => {
-                (false, inode.ino, 0, 0)
-            }
-            _ => (false, inode.ino, 0, 0),
-        })
-    })
+    let (inode, size, file) = image_build::look(path)?;
+    Ok((file.is_some(), inode, size, file.map_or(0, |file| file.archive)))
 }
 
 /// The `(archive_id, source_path)` of a lazy-file placeholder at `path`: which
 /// archive the byte-serving path fetches and which member within it it
 /// extracts. Exposed as an accessor for the loader's own tests.
 pub fn lazy_member_source(path: &[u8]) -> Result<(u32, Vec<u8>), Errno> {
-    if mounted::has_positioned_namespace() {
-        let file = image_build::look(path)?.2.filter(|file| file.archive != 0);
-        let file = file.ok_or(Errno::EINVAL)?;
-        return Ok((file.archive, file.source_path().to_vec()));
-    }
-    let comps = split_components(path);
-    ROOTFS.with(|state| {
-        let root = state.mount_root()?;
-        let idx = state.walk(root, &comps)?;
-        match &state.get(idx).ok_or(Errno::ENOENT)?.kind {
-            InodeKind::LazyMember {
-                archive_id,
-                source_path,
-                ..
-            } => Ok((*archive_id, source_path.to_vec())),
-            _ => Err(Errno::EINVAL),
-        }
-    })
+    let file = image_build::look(path)?.2.filter(|file| file.archive != 0);
+    let file = file.ok_or(Errno::EINVAL)?;
+    Ok((file.archive, file.source_path().to_vec()))
 }
 
 /// Declare a lazy archive's total byte length, so the kernel can bound the
@@ -2431,7 +1426,7 @@ fn ensure_directory(path: &[u8]) -> Result<(), Errno> {
 }
 
 // ---------------------------------------------------------------------------
-// Image-authoritative base-tree load: the kernel parses its own `/` image.
+// The `/` image: the kernel checks and reads it itself.
 // ---------------------------------------------------------------------------
 
 /// A [`crate::block_source::BlockSource`] backed by the host's raw image window.
@@ -2439,28 +1434,20 @@ fn ensure_directory(path: &[u8]) -> Result<(), Errno> {
 /// `BlockSource::read_exact_at` takes `&self` because a resident `[u8]` image
 /// needs no mutation to serve a block; a host-backed source needs `&mut` on the
 /// byte-source closure, so the closure lives behind a `RefCell`. The kernel is
-/// single-threaded through this path (the whole tree build runs inside one
-/// `kernel_start` call), so a borrow conflict is a bug rather than
-/// contention, and `try_borrow_mut` reports it as `EIO` instead of panicking.
-///
-/// File content is read through the page cache (`crate::page_cache`), which
-/// also lets a process Worker's kernel instance read it. The boot walk is not:
-/// it reads each metadata block once.
+/// single-threaded through this path (the whole check runs inside one host
+/// call), so a borrow conflict is a bug rather than contention, and
+/// `try_borrow_mut` reports it as `EIO` instead of panicking.
 struct HostImageSource<F> {
     byte_source: core::cell::RefCell<F>,
     len: u64,
-    /// The loaded image's name in the page cache, for reads of file content.
-    /// `None` while loading, which walks all metadata once.
-    pages: Option<crate::page_cache::Source>,
 }
 
 impl<F> HostImageSource<F>
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
-    /// The loaded image, through the page cache.
-    fn of(image: ImageGeometry, byte_source: F) -> Self {
-        Self { byte_source: core::cell::RefCell::new(byte_source), len: image.image_len, pages: Some(image.pages) }
+    fn new(len: u64, byte_source: F) -> Self {
+        Self { byte_source: core::cell::RefCell::new(byte_source), len }
     }
 
     /// Read from the host's image window, whose extent the caller checked.
@@ -2510,76 +1497,39 @@ where
         if end > self.len {
             return Err(Errno::EINVAL);
         }
-        match self.pages {
-            Some(pages) => crate::page_cache::read(pages, self.len, offset, dst, |at, bytes| self.read_host(at, bytes)),
-            None => self.read_host(offset, dst),
-        }
+        self.read_host(offset, dst)
     }
-}
-
-/// Read from inode `ino` of the loaded `/` image. The host's whole part is
-/// `ByteReq::Image`: a positioned window onto one file it already holds.
-///
-/// `EIO` when no image is loaded: only loading one makes a
-/// `BaseSource::Image` node, so this is a kernel bug, not a host or image
-/// condition.
-fn read_image_bytes<F>(
-    ino: u64,
-    offset: u64,
-    dst: &mut [u8],
-    byte_source: &mut F,
-) -> Result<usize, Errno>
-where
-    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-{
-    let image = ROOTFS.with(|state| state.image).ok_or(Errno::EIO)?;
-    kifs_image::read_file(&HostImageSource::of(image, byte_source), image.root, ino, offset, dst)
-}
-
-fn with_image_file_allocations<F, Output>(
-    image: ImageGeometry,
-    ino: u64,
-    range: core::ops::Range<u64>,
-    byte_source: &mut F,
-    query: impl FnOnce(&mut dyn FnMut() -> Result<Option<u32>, Errno>) -> Result<Output, Errno>,
-) -> Result<Output, Errno>
-where
-    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-{
-    let source = HostImageSource::of(image, byte_source);
-    kifs_image::with_file_allocations(&source, image.root, ino, range, query)
-}
-
-/// Write the tree as a KIFS v3 volume that is an exact copy, and compare them.
-pub fn stage_kifs_v3<S: crate::positioned_storage::PositionedStorage>(
-    target: S,
-    capacity_blocks: u64,
-    identity: [u8; 32],
-    byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-) -> Result<crate::kifs_v3::KifsNamespace<S>, Errno> {
-    kifs_import::stage(target, capacity_blocks, identity, &Default::default(), byte_source)
 }
 
 pub use image_build::{build_from_image, build_image, open_image};
 
-/// Save the tree as an image: a KIFS v3 volume without an identity of its own.
+/// Save the files as an image: a KIFS v3 volume without an identity of its own.
 /// The builders publish this. A running computer passes `resolve` to give the
 /// copy addresses that work elsewhere, room to work in, and its own origin.
 /// Without it, the copy keeps the addresses and the size that the computer has.
-/// Nothing may change the tree meanwhile. Returns the size the image declares.
+/// Nothing may change the files meanwhile. Returns the size the image declares.
 ///
 /// Every block is checked as it is copied, and a failed write or flush fails
-/// the export. A running computer's copy is not read again: it replaces
-/// nothing, and programs wait meanwhile. An image that the builders write from
-/// a tree in memory is compared with that tree.
+/// the export. A builder's image is read back too. A running computer's copy is
+/// not: it replaces nothing, and programs wait meanwhile.
 pub fn export_volume(
     target: impl crate::positioned_storage::PositionedStorage,
     resolve: Option<&ExportLazyUrlResolver>,
-    byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<u64, Errno> {
     let _no_fill = crate::page_cache::suspend_fill();
     reclaim_io_read_caches();
-    let portable = resolve
+    if ROOTFS.with(|state| state.building) {
+        let capacity = built_usage()?.capacity_blocks;
+        let time = ROOTFS.with(|state| state.export_timestamp_ms).map(|ms| {
+            Ok(crate::kifs_v3::Timestamp {
+                seconds: i64::try_from(ms / 1000).map_err(|_| Errno::EOVERFLOW)?,
+                nanoseconds: (ms % 1000) as u32 * 1_000_000,
+            })
+        });
+        image_build::export(target, capacity, time.transpose()?)?;
+        return Ok(capacity * crate::kifs_v3::BLOCK_BYTES as u64);
+    }
+    let metadata = resolve
         .map(|_| {
             crate::IoBuffer::formatted(format_args!(
                 r#"{{"version":1,"kernelAbi":{},"createdBy":"Kandelo live export"}}"#,
@@ -2587,69 +1537,25 @@ pub fn export_volume(
             ))
         })
         .transpose()?;
-    let mut byte_source = byte_source;
-    let edits = export_edits(resolve, portable.as_deref())?;
-    let (mounted, building) = ROOTFS.with(|state| (state.kifs.is_some(), state.building));
-    if building {
-        let capacity = export_usage(&edits, &mut byte_source)?.capacity_blocks;
-        image_build::export(target, capacity, edits.time)?;
-        return Ok(capacity * crate::kifs_v3::BLOCK_BYTES as u64);
-    }
-    if mounted {
-        return ROOTFS.with(|state| {
-            let mount = state.kifs.as_mut().ok_or(Errno::EIO)?;
-            let portable = resolve.zip(portable.as_deref()).map(|(resolve, metadata)| {
-                crate::kifs_v3::Portable { free_blocks: PORTABLE_IMAGE_HEADROOM_BLOCKS, resolve, metadata }
-            });
-            let copy = crate::kifs_v3::Copy { portable, ..Default::default() };
-            let image = mount.copy_as_image(target, copy)?;
-            Ok(image.usage().capacity_blocks * crate::kifs_v3::BLOCK_BYTES as u64)
+    ROOTFS.with(|state| {
+        let portable = resolve.zip(metadata.as_deref()).map(|(resolve, metadata)| {
+            crate::kifs_v3::Portable { free_blocks: PORTABLE_IMAGE_HEADROOM_BLOCKS, resolve, metadata }
         });
-    }
-    let capacity = export_usage(&edits, &mut byte_source)?.capacity_blocks;
-    let identity = crate::image_reader::IMAGE_IDENTITY;
-    if resolve.is_some() {
-        kifs_import::write(target, capacity, identity, &edits, &mut byte_source)?;
-    } else {
-        kifs_import::stage(target, capacity, identity, &edits, byte_source)?;
-    }
-    Ok(capacity * crate::kifs_v3::BLOCK_BYTES as u64)
+        let copy = crate::kifs_v3::Copy { portable, ..Default::default() };
+        let image = state.mounted().mount.copy_as_image(target, copy)?;
+        Ok(image.usage().capacity_blocks * crate::kifs_v3::BLOCK_BYTES as u64)
+    })
 }
 
-/// What the image will hold, and the size it will declare. That is the size
-/// asked for. A tree that does not fit gets the size it needs and little more.
-fn export_usage(
-    edits: &kifs_import::Edits<'_>,
-    byte_source: &mut impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-) -> Result<crate::kifs_v3::Usage, Errno> {
-    let built = ROOTFS.with(|state| state.building.then(|| state.built_usage()));
-    let mut usage = match built {
-        Some(usage) => usage?,
-        None => kifs_import::usage(edits, byte_source)?,
-    };
+/// What a builder's image will hold, and the size it will declare. That is the
+/// size asked for. Files that do not fit get the size they need and little more.
+fn built_usage() -> Result<crate::kifs_v3::Usage, Errno> {
+    let mut usage = ROOTFS.with(|state| state.built_usage())?;
     let needed = usage.allocated_blocks();
-    usage.capacity_blocks = if edits.resolve.is_some() {
-        needed + PORTABLE_IMAGE_HEADROOM_BLOCKS
-    } else {
-        let asked = ROOTFS.with(|state| state.image_capacity_bytes).unwrap_or(0);
-        let asked = asked.div_ceil(crate::kifs_v3::BLOCK_BYTES as u64);
-        if asked >= needed { asked } else { needed + 64 }
-    };
+    let asked = ROOTFS.with(|state| state.image_capacity_bytes).unwrap_or(0);
+    let asked = asked.div_ceil(crate::kifs_v3::BLOCK_BYTES as u64);
+    usage.capacity_blocks = if asked >= needed { asked } else { needed + 64 };
     Ok(usage)
-}
-
-fn export_edits<'a>(
-    resolve: Option<&'a ExportLazyUrlResolver>,
-    metadata: Option<&'a [u8]>,
-) -> Result<kifs_import::Edits<'a>, Errno> {
-    let time = ROOTFS.with(|state| state.export_timestamp_ms);
-    let time = time.map(|ms| {
-        Ok(crate::kifs_v3::Timestamp {
-            seconds: i64::try_from(ms / 1000).map_err(|_| Errno::EOVERFLOW)?,
-            nanoseconds: (ms % 1000) as u32 * 1_000_000,
-        })
-    });
-    Ok(kifs_import::Edits { time: time.transpose()?, resolve, metadata, drop_unused_archives: true })
 }
 
 /// Make a new computer's disk of the checked `/` image. `volume` is empty, or
@@ -2738,6 +1644,20 @@ pub fn mount_kifs_v3(
     install_mounted_kifs(kifs_mount::MountedKifs::open(cached(storage), identity)?)
 }
 
+/// Mount the checked `image` as `/`. Nobody writes to it: changes stay in
+/// memory and end with the computer.
+pub fn mount_image_in_memory(
+    image: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+) -> Result<(), Errno> {
+    let unproven = ROOTFS.with(|state| core::mem::take(&mut state.unproven_setid));
+    let mut mounted = kifs_mount::MountedKifs::open_in_memory(cached(image), crate::image_reader::IMAGE_IDENTITY)?;
+    for &inode in unproven.iter() {
+        mounted.demote_setid(inode)?;
+    }
+    install_mounted_kifs(mounted)?;
+    ensure_kernel_mount_points()
+}
+
 /// Mount a KIFS volume and its separately owned journal.
 /// The caller holds the exclusive lease to both handles. Initialization is
 /// explicit so a missing journal is an error on reopen.
@@ -2781,13 +1701,10 @@ pub fn rotate_kifs_v3_journal(
 
 fn install_mounted_kifs(mounted: kifs_mount::MountedKifs) -> Result<(), Errno> {
     reset();
-    ROOTFS.with(|state| {
-        state.kifs = Some(mounted);
-        STAT_CERTIFICATION_SUPPORTED.store(
-            state.mounted_filesystem().supports_stat_certification(),
-            Ordering::Release,
-        );
-    });
+    // Where every change stays in memory, looking a name up again costs less
+    // than keeping its result.
+    STAT_CERTIFICATION_SUPPORTED.store(!mounted.is_in_memory(), Ordering::Release);
+    ROOTFS.with(|state| state.kifs = Some(mounted));
     mount_exchange_for_image();
     // 2026-12-03: A saved generation can bypass the image loader on
     // reopen. Restore the authored /run directory permissions into the fresh
@@ -2797,23 +1714,15 @@ fn install_mounted_kifs(mounted: kifs_mount::MountedKifs) -> Result<(), Errno> {
     result
 }
 
-fn load_image_volume<F>(image_len: u64, byte_source: F) -> Result<usize, Errno>
-where
-    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-{
-    let source = HostImageSource { byte_source: core::cell::RefCell::new(byte_source), len: image_len, pages: None };
-    kifs_image::load(&source, crate::page_cache::Source::new())
-}
-
-/// Check the `/` image that a new saved computer starts from, as
-/// [`load_image`] does, without loading its tree: [`install_image`] makes the
-/// disk of it, and the disk has the tree.
+/// Check a `/` image, and forget what was mounted. Then a computer mounts it
+/// ([`mount_image_in_memory`]) or makes its disk of it ([`install_image`]).
+/// Returns the number of names in it.
 pub fn check_image<F>(image_len: u64, byte_source: F) -> Result<usize, Errno>
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
     reset();
-    let source = HostImageSource { byte_source: core::cell::RefCell::new(byte_source), len: image_len, pages: None };
+    let source = HostImageSource::new(image_len, byte_source);
     let image = image_check::check(&source, |found| {
         if let image_check::Found::Metadata(bytes) = found {
             // The log names the kernel the image was built for.
@@ -2824,43 +1733,12 @@ where
     });
     let image = image.inspect_err(|_| reset())?;
     let entries = image.entries;
-    kifs_image::adopt(image_len, crate::page_cache::Source::new(), image);
+    ROOTFS.with(|state| {
+        state.image_capacity_bytes = Some(image.capacity_bytes);
+        state.image = Some(ImageGeometry { image_len, root: image.root });
+        state.unproven_setid = image.unproven_setid;
+    });
     Ok(entries)
-}
-
-/// Replace the base layer by reading the `/` image, a KIFS v3 volume, through
-/// [`ByteReq::Image`]. The host does not resolve names; it is a positioned
-/// byte window over one image it already holds.
-///
-/// `image_len` is the length of the whole image. Returns the number of entries
-/// inserted. A malformed image is refused with `EINVAL` or `EIO`, one in a
-/// format before v3 with `EOPNOTSUPP`, and one built for another kernel with
-/// `EPROTO`. The store is empty then: a partial tree is never left behind.
-pub fn load_image<F>(image_len: u64, byte_source: F) -> Result<usize, Errno>
-where
-    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-{
-    let result = load_image_for_composition(image_len, byte_source).and_then(|count| {
-        ensure_kernel_mount_points()?;
-        Ok(count)
-    });
-    if result.is_err() { reset(); }
-    result
-}
-
-pub fn load_image_for_composition<F>(image_len: u64, byte_source: F) -> Result<usize, Errno>
-where
-    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-{
-    reset();
-    let result = load_image_volume(image_len, byte_source).and_then(|count| {
-        restore_fifo_registry()?;
-        Ok(count)
-    });
-    if result.is_err() {
-        reset();
-    }
-    result
 }
 
 // ---------------------------------------------------------------------------
@@ -2870,29 +1748,23 @@ where
 /// lstat a canonical rootfs path. The final component is not followed (the
 /// caller resolved symlinks per the syscall's FOLLOW policy already).
 pub fn lstat(path: &[u8]) -> Result<WasmStat, Errno> {
-    ROOTFS.with(|state| state.mounted_filesystem().lstat(path))
+    ROOTFS.with(|state| state.mounted().lstat(path))
 }
 
-/// Where a path walk stands in the root filesystem: the directory it
-/// reached. Valid only for the path walk that produced it, which holds the
-/// kernel lock throughout, so no rename or removal can intervene.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RootfsCursor {
-    Memory(u32),
-    Kifs(u64),
-}
+pub struct RootfsCursor(u64);
 
 /// lstat a canonical rootfs path, and return where the walk stands. When
 /// `parent` is the cursor for the path's parent, this is one directory
 /// lookup instead of a walk from the root.
 pub fn lstat_from(path: &[u8], parent: Option<RootfsCursor>) -> Result<(WasmStat, RootfsCursor), Errno> {
-    ROOTFS.with(|state| state.mounted_filesystem().lstat_from(path, parent))
+    ROOTFS.with(|state| state.mounted().lstat_from(path, parent))
 }
 
 /// readlink a rootfs symlink.
 pub fn readlink(path: &[u8], buf: &mut [u8]) -> Result<usize, Errno> {
     let comps = split_components(path);
-    ROOTFS.with(|state| state.mounted_filesystem().readlink(&comps, buf))
+    ROOTFS.with(|state| state.mounted().readlink(&comps, buf))
 }
 
 /// Whether a canonical rootfs path names an existing directory.
@@ -2904,13 +1776,27 @@ pub fn is_dir(path: &[u8]) -> bool {
 
 /// Open (optionally creating/truncating) a rootfs regular file. Returns the
 /// encoded host handle; `open_count` is incremented here and released via
-/// [`release_handle`]. Copy-on-write of a base file's *bytes* is deferred to the
-/// first [`write`]; `O_TRUNC` needs no base bytes (it discards them), so it
-/// converts a base file to an empty overlay file directly. Directories go
-/// through [`opendir`].
+/// [`release_handle`]. `O_TRUNC` of a deferred file needs none of its bytes.
+/// Directories go through [`opendir`].
 pub fn open(path: &[u8], flags: u32, mode: u32, uid: u32, gid: u32) -> Result<i64, Errno> {
+    open_from(path, None, flags, mode, uid, gid)
+}
+
+/// [`open`]. `parent` is the directory of `path`, when a walk under the same
+/// kernel lock found it, and that the file does not exist.
+pub(crate) fn open_from(
+    path: &[u8], parent: Option<u64>, flags: u32, mode: u32, uid: u32, gid: u32,
+) -> Result<i64, Errno> {
     let path_entry = if flags & (O_CREAT | O_TRUNC) != 0 { crate::vfs_events::Entry::capture(path, lstat) } else { None };
-    let result = open_mutation(path, flags, mode, uid, gid)?;
+    let name = path.rsplit(|&byte| byte == b'/').next().unwrap_or(b"");
+    let result = match parent {
+        Some(parent) if flags & (O_CREAT | O_DIRECTORY) == O_CREAT && !name.is_empty() => {
+            let handle = ROOTFS.with(|state| kifs_mount::create_file(state, parent, name, flags, mode, uid, gid))?;
+            mark_var_log(path, handle);
+            handle
+        }
+        _ => open_mutation(path, flags, mode, uid, gid)?,
+    };
     if let Some(entry) = path_entry {
         let changed = flags & O_TRUNC != 0 && flags & O_ACCMODE != O_RDONLY;
         let identity = file_handle_to_inode(result).ok().and_then(|index| ROOTFS.with(|state| {
@@ -2922,8 +1808,21 @@ pub fn open(path: &[u8], flags: u32, mode: u32, uid: u32, gid: u32) -> Result<i6
     Ok(result)
 }
 
+/// [`open`] of the file at `path`, which a walk under the same kernel lock found
+/// to be `inode`. It neither makes nor truncates the file.
+pub(crate) fn open_inode(path: &[u8], inode: u64, flags: u32) -> Result<i64, Errno> {
+    let handle = ROOTFS.with(|state| kifs_mount::open_inode(state, inode, flags))?;
+    mark_var_log(path, handle);
+    Ok(handle)
+}
+
 fn open_mutation(path: &[u8], flags: u32, mode: u32, uid: u32, gid: u32) -> Result<i64, Errno> {
     let handle = open_unmarked(path, flags, mode, uid, gid)?;
+    mark_var_log(path, handle);
+    Ok(handle)
+}
+
+fn mark_var_log(path: &[u8], handle: i64) {
     if path_is_under_var_log(path) {
         if let Ok(index) = file_handle_to_inode(handle) {
             ROOTFS.with(|state| {
@@ -2931,7 +1830,6 @@ fn open_mutation(path: &[u8], flags: u32, mode: u32, uid: u32, gid: u32) -> Resu
             });
         }
     }
-    Ok(handle)
 }
 
 fn open_unmarked(path: &[u8], flags: u32, mode: u32, uid: u32, gid: u32) -> Result<i64, Errno> {
@@ -2966,13 +1864,8 @@ pub enum ByteReq {
     DiscardDeferred { uri: Vec<u8> },
     /// A positioned read of the VFS image's own container bytes at `offset`.
     ///
-    /// This is how the kernel parses its own `/` image ([`load_image`]) instead
-    /// of being handed a host-walked manifest. It is a distinct variant rather
-    /// than a reserved `blob_id` sentinel on purpose: `blob_id` means "the
-    /// file's inode number" everywhere else, and making one opaque id mean two
-    /// things would widen what every reader of it must understand while looking
-    /// like no change. There is exactly one image per kernel, so the variant
-    /// carries no id at all.
+    /// The kernel checks its own `/` image with these ([`check_image`]). There is
+    /// exactly one image per kernel, so the variant carries no id.
     Image { offset: u64 },
 }
 
@@ -3010,7 +1903,7 @@ where
 
 impl RootfsState {
     fn archive_read_plan(&mut self, id: u32) -> Result<VerifiedFileRead, Errno> {
-        let (size, digest, uri) = self.mounted_filesystem().archive(id)?;
+        let (size, digest, uri) = self.mounted().archive(id)?;
         Ok(VerifiedFileRead { key: u64::from(id), size, digest,
             source: VerifiedSource::Deferred(uri), archive_source: true })
     }
@@ -3141,7 +2034,7 @@ where
     let length = usize::try_from(size).map_err(|_| Errno::ENOMEM)?;
     let mut data = Vec::new();
     if data.try_reserve_exact(length).is_err() {
-        ROOTFS.with(|state| state.archives.values_mut().for_each(|archive| archive.members.clear()));
+        ROOTFS.with(|state| state.decoded_members.clear());
         data.try_reserve_exact(length).map_err(|_| Errno::ENOMEM)?;
     }
     data.resize(length, 0);
@@ -3190,149 +2083,9 @@ where
         let member = DecodedArchiveMember {
             bytes: Arc::new(bytes), identity, last_used: state.decoded_member_clock,
         };
-        let archive = state.archives.get_mut(&archive_id).ok_or(Errno::ENOENT)?;
-        archive.members.insert(source_path.to_vec(), member.clone());
+        state.decoded_members.insert((archive_id, source_path.to_vec()), member.clone());
         Ok(Some(member))
     })
-}
-
-/// Materialize a base file's or lazy-archive member's bytes into a Rust-owned
-/// overlay buffer (copy-on-write) if it has not been materialized yet. The
-/// `byte_source` call (host byte read, or archive fetch + decode) runs
-/// outside the store lock. A no-op for an already-overlay (`Regular`) file.
-fn ensure_materialized<F>(idx: u32, byte_source: &mut F) -> Result<(), Errno>
-where
-    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-{
-    enum Base {
-        None,
-        BaseRegular(u64),
-        ImageRegular(u64, u64),
-        LazyMember(u32, Vec<u8>, u64),
-    }
-    // Read under the same lock as the kind, so the address and digest cannot
-    // belong to a different inode than the bytes about to be fetched for it.
-    let (uri, expected) = ROOTFS
-        .with(|state| {
-            state
-                .get(idx)
-                .map(|inode| (inode.deferred_uri.to_vec(), inode.deferred_digest))
-        })
-        .unwrap_or_default();
-    let base = ROOTFS.with(|state| match state.get(idx) {
-        Some(inode) => match &inode.kind {
-            InodeKind::BaseRegular {
-                blob_id,
-                size,
-                source,
-            } => match source {
-                BaseSource::Image => Ok(Base::ImageRegular(*blob_id, *size)),
-                BaseSource::Host => Ok(Base::BaseRegular(*size)),
-            },
-            InodeKind::Regular(_) | InodeKind::VolumeRegular => Ok(Base::None),
-            InodeKind::Dir(_) => Err(Errno::EISDIR),
-            InodeKind::Symlink(_) => Err(Errno::EINVAL),
-            InodeKind::Special(_) => Err(Errno::EINVAL),
-            InodeKind::LazyMember {
-                archive_id,
-                source_path,
-                size,
-            } => Ok(Base::LazyMember(*archive_id, source_path.to_vec(), *size)),
-        },
-        None => Err(Errno::EBADF),
-    })?;
-    match base {
-        Base::None => Ok(()),
-        Base::BaseRegular(size) => {
-            let mut data = Vec::new();
-            grow_file_bytes(&mut data, usize::try_from(size).map_err(|_| Errno::ENOMEM)?, Errno::ENOMEM)?;
-            let mut filled = 0usize;
-            while filled < data.len() {
-                let n = fetch_at(byte_source, &uri, size, filled as u64, &mut data[filled..])?;
-                if n == 0 {
-                    break; // short read: trust the manifest size but never spin
-                }
-                filled += n;
-            }
-            data.truncate(filled);
-            // The bytes a standalone deferred file's URI served. Checked here,
-            // before they become this inode's contents, for the same reason the
-            // archive's are: accepting them stores them, and a stored wrong
-            // answer is indistinguishable from a right one afterwards.
-            if filled as u64 != size || !arrival_matches(&uri, size, &expected) {
-                return Err(refuse_arrival(uri, size, byte_source));
-            }
-            ROOTFS.with(|state| {
-                if let Some(inode) = state.get_mut(idx) {
-                    // Re-check: only convert if still a base file (no
-                    // reentrancy in the single-threaded kernel, but keep the
-                    // store the source of truth).
-                    if matches!(inode.kind, InodeKind::BaseRegular { .. }) {
-                        inode.kind = InodeKind::Regular(data);
-                    }
-                }
-            });
-            Ok(())
-        }
-        Base::ImageRegular(ino, size) => {
-            let mut data = Vec::new();
-            grow_file_bytes(&mut data, usize::try_from(size).map_err(|_| Errno::ENOMEM)?, Errno::ENOMEM)?;
-            let mut filled = 0usize;
-            while filled < data.len() {
-                let n = read_image_bytes(ino, filled as u64, &mut data[filled..], byte_source)?;
-                if n == 0 {
-                    break; // short read: trust the image's size but never spin
-                }
-                filled += n;
-            }
-            data.truncate(filled);
-            ROOTFS.with(|state| {
-                if let Some(inode) = state.get_mut(idx) {
-                    if matches!(inode.kind, InodeKind::BaseRegular { .. }) {
-                        inode.kind = InodeKind::Regular(data);
-                    }
-                }
-            });
-            Ok(())
-        }
-        Base::LazyMember(archive_id, source_path, size) => {
-            // The archive's digest was checked as it arrived, and decoding a
-            // verified archive is deterministic, so the member is not hashed
-            // again: that would be a whole-member SHA-256 inside this read.
-            let data = match take_archive_member(archive_id, &source_path) {
-                Some(data) if data.len() as u64 == size => data,
-                Some(_) => return Err(Errno::EIO),
-                None => {
-                    // Wait for the archive before allocating for its member.
-                    read_streamed_archive_member(archive_id, &source_path, size, 0, &mut [], byte_source, None)?;
-                    decode_archive_member(archive_id, &source_path, size, byte_source)?.0
-                }
-            };
-            ROOTFS.with(|state| {
-                if let Some(inode) = state.get_mut(idx) {
-                    // Re-check: only convert if still a lazy member.
-                    if matches!(inode.kind, InodeKind::LazyMember { .. }) {
-                        inode.kind = InodeKind::Regular(data);
-                    }
-                }
-            });
-            Ok(())
-        }
-    }
-}
-
-/// Move a decoded member, if cached, out of its archive's member cache, to
-/// become an inode's own bytes.
-///
-/// WHY a move and not a copy: once the inode holds the bytes, the cached
-/// copy serves nothing the inode does not, so keeping both doubled the
-/// kernel memory a materialized member costs (two 34.6 MB copies for a
-/// grouped static ScummVM image, since retired). A member still shared
-/// elsewhere (never the case in the single-threaded kernel, but not assumed)
-/// is decoded again instead.
-fn take_archive_member(archive_id: u32, source_path: &[u8]) -> Option<Vec<u8>> {
-    let member = ROOTFS.with(|state| state.archives.get_mut(&archive_id)?.members.remove(source_path))?;
-    Arc::try_unwrap(member.bytes).ok()
 }
 
 /// The most regular-file content (apparent size) that may sit under `/var/log`.
@@ -3365,10 +2118,12 @@ impl RootfsState {
 
     /// Current size of `idx`, for a cap check that has passed
     /// [`Self::var_log_governs`].
-    fn var_log_file_size(&self, idx: u32) -> Result<u64, Errno> {
+    fn var_log_file_size(&mut self, idx: u32) -> Result<u64, Errno> {
         #[cfg(test)]
         self.var_log_sizings.set(self.var_log_sizings.get() + 1);
-        Ok(self.get(idx).ok_or(Errno::EBADF)?.apparent_size())
+        let number = self.get(idx).ok_or(Errno::EBADF)?.ino;
+        let size = self.kifs.as_mut().ok_or(Errno::EIO)?.size(number)?;
+        u64::try_from(size).map_err(|_| Errno::EIO)
     }
 
     fn var_log_byte_limit(&self) -> u64 {
@@ -3387,49 +2142,23 @@ impl RootfsState {
     /// errs toward the cap. A file renamed out of the directory stops counting
     /// (it is no longer a log); one renamed in is counted from then on, and is
     /// not itself refused.
-    fn var_log_usage(&self, target: u32) -> Result<Option<(u64, bool)>, Errno> {
+    fn var_log_usage(&mut self, target: u64) -> Result<Option<(u64, bool)>, Errno> {
         #[cfg(test)]
         self.var_log_walks.set(self.var_log_walks.get() + 1);
-        let Some(root) = self.root else { return Ok(None) };
-        let Ok(dir) = self.walk(root, &[b"var", b"log"]) else { return Ok(None) };
-        if !self.get(dir).is_some_and(Inode::is_dir) {
-            return Ok(None);
-        }
-        let mut stack: Vec<u32> = Vec::new();
-        stack.try_reserve(8).map_err(|_| Errno::ENOMEM)?;
-        stack.push(dir);
-        let (mut used, mut member, mut directories) = (0u64, false, 0usize);
-        while let Some(index) = stack.pop() {
-            let inode = self.get(index).ok_or(Errno::EIO)?;
-            match &inode.kind {
-                InodeKind::Dir(entries) => {
-                    // A directory has one name, so the walk is a tree; the
-                    // bound only keeps a corrupt namespace from spinning here.
-                    directories += 1;
-                    if directories > self.inodes.len() {
-                        return Err(Errno::EIO);
-                    }
-                    stack.try_reserve(entries.len()).map_err(|_| Errno::ENOMEM)?;
-                    stack.extend(entries.values().copied());
-                }
-                InodeKind::Regular(_)
-                | InodeKind::BaseRegular { .. }
-                | InodeKind::VolumeRegular
-                | InodeKind::LazyMember { .. } => {
-                    used = used.saturating_add(inode.apparent_size());
-                    member |= index == target;
-                }
-                InodeKind::Symlink(_) | InodeKind::Special(_) => {}
-            }
-        }
-        Ok(Some((used, member)))
+        let mount = self.kifs.as_mut().ok_or(Errno::EIO)?;
+        let (mut used, mut member) = (0u64, false);
+        let found = mount.visit_files_below(&[b"var", b"log"], |inode, record| {
+            used = used.saturating_add(record.size);
+            member |= inode == target;
+        })?;
+        Ok(found.then_some((used, member)))
     }
 
     /// How far file `target`, now `old_size` bytes, may grow toward `end`
     /// under the `/var/log` cap. Returns `end` when the cap does not apply
     /// (an overwrite, or a file outside `/var/log`), a smaller end when only
     /// part of the growth fits, and `ENOSPC` when none of it does.
-    fn var_log_admit(&self, target: u32, old_size: u64, end: u64, offset: u64) -> Result<u64, Errno> {
+    fn var_log_admit(&mut self, target: u32, old_size: u64, end: u64, offset: u64) -> Result<u64, Errno> {
         if end <= old_size {
             return Ok(end);
         }
@@ -3438,7 +2167,8 @@ impl RootfsState {
         if !self.var_log_governs(target) {
             return Ok(end);
         }
-        let Some((used, true)) = self.var_log_usage(target)? else { return Ok(end) };
+        let number = self.get(target).ok_or(Errno::EBADF)?.ino;
+        let Some((used, true)) = self.var_log_usage(number)? else { return Ok(end) };
         let allowed_end = old_size.saturating_add(self.var_log_byte_limit().saturating_sub(used));
         if offset >= allowed_end {
             return Err(Errno::ENOSPC);
@@ -3469,30 +2199,18 @@ fn mark_var_log_names(path: &[u8]) {
         _ => return,
     }
     ROOTFS.with(|state| {
-        let Some(root) = state.root else { return };
-        let Ok(start) = state.walk(root, &components) else { return };
-        let mut stack: Vec<u32> = Vec::new();
-        // Best effort, like the push inside the walk below: an abort here
-        // would make a marking failure fatal, which is exactly what the
-        // contract in this function says it must not be.
-        if stack.try_reserve(1).is_err() {
+        // Only an open file needs the mark: `open` asks for the others.
+        if !state.inodes.iter().flatten().any(|inode| !inode.is_dir()) {
             return;
         }
-        stack.push(start);
-        while let Some(index) = stack.pop() {
-            let Some(inode) = state.get_mut(index) else { continue };
-            if let InodeKind::Dir(entries) = &inode.kind {
-                // Best effort under allocation failure: a file left unmarked is
-                // simply not capped, which is how it stood before the move.
-                if stack.try_reserve(entries.len()).is_err() {
-                    return;
-                }
-                let children: Vec<u32> = entries.values().copied().collect();
-                stack.extend(children);
-            } else {
+        let RootfsState { kifs: Some(mount), inodes, .. } = state else { return };
+        // Best effort: a file left unmarked is not capped until it is opened
+        // again.
+        let _ = mount.visit_files_below(&components, |number, _| {
+            for inode in inodes.iter_mut().flatten().filter(|inode| inode.ino == number) {
                 inode.in_var_log = true;
             }
-        }
+        });
     });
 }
 
@@ -3514,8 +2232,7 @@ fn var_log_clamp_write<'a>(idx: u32, offset: u64, buf: &'a [u8]) -> Result<&'a [
     })
 }
 
-/// Write `buf` at `offset`, copying a base file into the overlay first, then
-/// growing (zero-filling any gap) as needed.
+/// Write `buf` at `offset`, growing the file (zero-filling any gap) as needed.
 pub fn write<F>(handle: i64, offset: i64, buf: &[u8], byte_source: F) -> Result<usize, Errno>
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
@@ -3525,7 +2242,7 @@ where
     Ok(result)
 }
 
-fn write_mutation<F>(handle: i64, offset: i64, buf: &[u8], byte_source: F) -> Result<usize, Errno>
+fn write_mutation<F>(handle: i64, offset: i64, buf: &[u8], mut byte_source: F) -> Result<usize, Errno>
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
@@ -3534,7 +2251,31 @@ where
     if offset < 0 {
         return Err(Errno::EINVAL);
     }
-    mounted::write(idx, offset, buf, byte_source)
+    let buf = var_log_clamp_write(idx, offset as u64, buf)?;
+    if !buf.is_empty() {
+        fetch_own_contents(idx, &mut byte_source)?;
+    }
+    mounted::write(idx, offset, buf)
+}
+
+/// Before a part of a deferred file changes on a computer that keeps changes in
+/// memory, fetch the whole file. From then on it is an ordinary file. A saved
+/// disk refuses such a change (`EROFS`): the fetched bytes would have to go
+/// through its journal.
+fn fetch_own_contents<F>(index: u32, byte_source: &mut F) -> Result<(), Errno>
+where
+    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+{
+    if !keeps_changes_in_memory() {
+        return Ok(());
+    }
+    let Some(plan) = verified_file_read(index)? else { return Ok(()) };
+    let mut bytes = Vec::new();
+    grow_file_bytes(&mut bytes, usize::try_from(plan.size).map_err(|_| Errno::ENOMEM)?, Errno::ENOMEM)?;
+    if read_verified_plan(&plan, 0, &mut bytes, byte_source)? != bytes.len() {
+        return Err(Errno::EIO);
+    }
+    ROOTFS.with(|state| state.own_contents(index, &bytes))
 }
 
 /// Grow a regular file's bytes to `new_len`, zero-filling, or report `err`
@@ -3555,10 +2296,8 @@ fn grow_file_bytes(data: &mut Vec<u8>, new_len: usize, err: Errno) -> Result<(),
 }
 
 /// Truncate an open rootfs regular file to `length`, zero-filling any growth.
-/// Truncating to 0 needs no base bytes (a `LazyMember` truncated to 0 needs no
-/// archive fetch either); a non-zero truncate copies the base file or lazy-
-/// archive member into the overlay first. The caller enforces access mode and
-/// RLIMIT_FSIZE.
+/// Truncating a deferred file to 0 needs none of its bytes. The caller enforces
+/// access mode and RLIMIT_FSIZE.
 pub fn truncate_handle<F>(handle: i64, length: i64, byte_source: F) -> Result<(), Errno>
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
@@ -3577,17 +2316,33 @@ where
     Ok(())
 }
 
-fn truncate_handle_inner<F>(handle: i64, length: i64, byte_source: F) -> Result<(), Errno>
+fn truncate_handle_inner<F>(handle: i64, length: i64, mut byte_source: F) -> Result<(), Errno>
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
     let idx = file_handle_to_inode(handle)?;
     reject_group_read_lease_write(idx)?;
-    mounted::truncate(idx, length, byte_source)
+    if let Ok(new_size) = u64::try_from(length) {
+        // Growing a file under `/var/log` spends the same cap a write does,
+        // but a truncate has no short form: all of it fits or none of it.
+        ROOTFS.with(|state| {
+            if !state.var_log_governs(idx) {
+                return Ok(());
+            }
+            let old_size = state.var_log_file_size(idx)?;
+            match state.var_log_admit(idx, old_size, new_size, old_size)? {
+                admitted if admitted < new_size => Err(Errno::ENOSPC),
+                _ => Ok(()),
+            }
+        })?;
+    }
+    if length > 0 {
+        fetch_own_contents(idx, &mut byte_source)?;
+    }
+    mounted::truncate(idx, length)
 }
 
 enum VerifiedSource {
-    Image(u64),
     Deferred(Vec<u8>),
     Archive(u32, Vec<u8>),
 }
@@ -3606,28 +2361,20 @@ impl RootfsState {
     }
 }
 
-fn positioned_reads_enabled() -> bool {
-    mounted::has_positioned_namespace()
-}
-
+/// Where the bytes of an open file are, unless the volume has them.
 fn verified_file_read(index: u32) -> Result<Option<VerifiedFileRead>, Errno> {
     ROOTFS.with(|state| {
         let inode = state.get(index).ok_or(Errno::EBADF)?;
-        let source = match &inode.kind {
-            InodeKind::BaseRegular { blob_id, source: BaseSource::Image, .. } => {
-                VerifiedSource::Image(*blob_id)
+        let (size, source) = match &inode.kind {
+            InodeKind::Deferred { size } => (*size, VerifiedSource::Deferred(inode.deferred_uri.to_vec())),
+            InodeKind::LazyMember { archive_id, source_path, size } => {
+                (*size, VerifiedSource::Archive(*archive_id, source_path.to_vec()))
             }
-            InodeKind::BaseRegular { source: BaseSource::Host, .. } => {
-                VerifiedSource::Deferred(inode.deferred_uri.to_vec())
-            }
-            InodeKind::LazyMember { archive_id, source_path, .. } => {
-                VerifiedSource::Archive(*archive_id, source_path.to_vec())
-            }
-            _ => return Ok(None),
+            InodeKind::Dir | InodeKind::Regular => return Ok(None),
         };
         Ok(Some(VerifiedFileRead {
             key: inode.ino,
-            size: inode.stat().st_size,
+            size,
             digest: inode.deferred_digest,
             source,
             archive_source: false,
@@ -3659,9 +2406,6 @@ where
         let position = offset.checked_add(done as u64).ok_or(Errno::EOVERFLOW)?;
         let destination = &mut target[done..];
         let count = match &plan.source {
-            VerifiedSource::Image(inode) => {
-                read_image_bytes(*inode, position, destination, &mut *byte_source)?
-            }
             VerifiedSource::Deferred(uri) => {
                 fetch_at(&mut *byte_source, uri, plan.size, position, destination)?
             }
@@ -3684,10 +2428,9 @@ fn download_of(plan: &VerifiedFileRead) -> Option<Vec<u8>> {
         VerifiedSource::Archive(id, _) => ROOTFS.with(|state| {
             match state.archive_read_plan(*id).ok()?.source {
                 VerifiedSource::Deferred(uri) => Some(uri),
-                _ => None,
+                VerifiedSource::Archive(..) => None,
             }
         }),
-        VerifiedSource::Image(_) => None,
     }
 }
 
@@ -3733,7 +2476,7 @@ where
         });
     }
     if let Some(uri) = download_of(plan) {
-        ROOTFS.with(|state| state.invalidate_verified_uri(&uri));
+        ROOTFS.with(|state| state.invalidate_verified_reads());
         let _ = byte_source(ByteReq::DiscardDeferred { uri }, &mut []);
     }
 }
@@ -3742,6 +2485,9 @@ fn reclaim_io_read_caches() {
     ROOTFS.with(|state| {
         state.verified_reads.clear();
         state.archive_verified_reads.clear();
+        if let Some(mount) = &mut state.kifs {
+            mount.namespace.forget_records();
+        }
     });
     crate::page_cache::clear();
 }
@@ -3789,35 +2535,18 @@ where
         let reloaded = crate::resolved::reloaded(uri);
         invalidate_verified_read(plan, byte_source);
         if !reloaded {
-            // See `refuse_arrival`: wait for the resolution that bypasses
-            // host caches.
+            // WHY: a host cache can still hold an earlier build of the
+            // resource under the same URI (a deployment that serves unversioned
+            // URIs with a long cache lifetime does this). A result that may
+            // have come from such a cache is resolved again bypassing host
+            // caches (`crate::resolved::forget`), and the reader waits for that
+            // resolution (`EAGAIN`) instead of failing. A refused result that
+            // already bypassed them is the source's own answer: `EIO`.
             read_verified_source(plan, 0, &mut [0; 1], byte_source)?;
         }
         return Err(Errno::EIO);
     }
     Ok(())
-}
-
-/// Refuse the bytes `uri` delivered: drop them everywhere they were kept and
-/// tell the resolver, then return the error for the reader.
-///
-/// WHY: a host cache can still hold an earlier build of the resource under
-/// the same URI (a deployment that serves unversioned URIs with a long cache
-/// lifetime does this). A result that may have come from such a cache is
-/// resolved again bypassing host caches (`crate::resolved::forget`), and the
-/// reader waits for that resolution (`EAGAIN`) instead of failing. A refused
-/// result that already bypassed them is the source's own answer: `EIO`.
-fn refuse_arrival<F>(uri: Vec<u8>, size: u64, byte_source: &mut F) -> Errno
-where
-    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-{
-    let reloaded = crate::resolved::reloaded(&uri);
-    ROOTFS.with(|state| state.invalidate_verified_uri(&uri));
-    let _ = byte_source(ByteReq::DiscardDeferred { uri: uri.clone() }, &mut []);
-    if reloaded {
-        return Errno::EIO;
-    }
-    fetch_at(byte_source, &uri, size, 0, &mut [0; 1]).err().unwrap_or(Errno::EIO)
 }
 
 fn read_verified_file<F>(
@@ -3937,59 +2666,29 @@ where
     if offset < 0 {
         return Err(Errno::EINVAL);
     }
-    if (stream_archives || positioned_reads_enabled()) && declares_digest(idx) {
-        if let Some(count) = read_verified_file(idx, offset as u64, buf, &mut byte_source)? {
-            return Ok(count);
-        }
+    if declares_digest(idx)
+        && let Some(count) = read_verified_file(idx, offset as u64, buf, &mut byte_source)?
+    {
+        return Ok(count);
     }
-    if declares_digest(idx) {
-        ensure_materialized(idx, &mut byte_source)?;
-    }
-    // An overlay (Regular) file is copied under the lock; a base file yields
-    // its (blob_id, size), and a lazy member its (archive_id, source_path,
-    // size), so the host/archive byte fetch runs after the lock is released.
+    // Host byte fetches run after the lock is released.
     enum Plan {
         Done(usize),
         /// A standalone deferred file: the URI its image recorded, and its
-        /// real size. No blob id, because the id was only ever a name the host
-        /// had to translate back into this.
+        /// real size.
         Deferred(Vec<u8>, u64),
-        Image(u64, u64),
         Lazy(u32, Vec<u8>, u64),
     }
     let plan = ROOTFS.with(|state| {
         let inode = state.get(idx).ok_or(Errno::EBADF)?;
         let number = inode.ino;
         match &inode.kind {
-            InodeKind::Regular(data) => {
-                let Ok(start) = usize::try_from(offset) else {
-                    return Ok(Plan::Done(0));
-                };
-                if start >= data.len() {
-                    return Ok(Plan::Done(0));
-                }
-                let n = core::cmp::min(buf.len(), data.len() - start);
-                buf[..n].copy_from_slice(&data[start..start + n]);
-                Ok(Plan::Done(n))
+            InodeKind::Regular => state.mounted().read_file(number, offset as u64, buf).map(Plan::Done),
+            InodeKind::Deferred { size } => Ok(Plan::Deferred(inode.deferred_uri.to_vec(), *size)),
+            InodeKind::LazyMember { archive_id, source_path, size } => {
+                Ok(Plan::Lazy(*archive_id, source_path.to_vec(), *size))
             }
-            InodeKind::VolumeRegular => state.mounted_filesystem()
-                .read_positioned_file(number, offset as u64, buf).map(Plan::Done),
-            InodeKind::BaseRegular {
-                blob_id,
-                size,
-                source,
-            } => match source {
-                BaseSource::Image => Ok(Plan::Image(*blob_id, *size)),
-                BaseSource::Host => Ok(Plan::Deferred(inode.deferred_uri.to_vec(), *size)),
-            },
-            InodeKind::Dir(_) => Err(Errno::EISDIR),
-            InodeKind::Symlink(_) => Err(Errno::EINVAL),
-            InodeKind::Special(_) => Err(Errno::EINVAL),
-            InodeKind::LazyMember {
-                archive_id,
-                source_path,
-                size,
-            } => Ok(Plan::Lazy(*archive_id, source_path.to_vec(), *size)),
+            InodeKind::Dir => Err(Errno::EISDIR),
         }
     })?;
     match plan {
@@ -4002,20 +2701,13 @@ where
             let n = core::cmp::min(buf.len() as u64, size - start) as usize;
             fetch_at(&mut byte_source, &uri, size, start, &mut buf[..n])
         }
-        Plan::Image(ino, size) => {
-            let start = offset as u64;
-            if start >= size {
-                return Ok(0);
-            }
-            let n = core::cmp::min(buf.len() as u64, size - start) as usize;
-            read_image_bytes(ino, start, &mut buf[..n], &mut byte_source)
-        }
         Plan::Lazy(archive_id, source_path, size) => {
             let start = offset as u64;
             if start >= size {
                 return Ok(0);
             }
-            let member = if stream_archives || positioned_reads_enabled() {
+            // A saved computer's memory has better uses than whole programs.
+            let member = if stream_archives || !keeps_changes_in_memory() {
                 ROOTFS.with(|state| state.decoded_member(archive_id, &source_path))
             } else {
                 ensure_archive_member(archive_id, &source_path, size, &mut byte_source)?
@@ -4046,7 +2738,7 @@ where
 
 /// Make `[offset, offset + len)` of an open rootfs file readable without
 /// waiting: fetch a URL-backed file's window, decode a lazy-archive member, or
-/// materialize a file whose image declared a digest. An `EAGAIN` from the byte
+/// check a file whose image declared a digest. An `EAGAIN` from the byte
 /// source (the bytes are still in flight) is returned as-is, so the caller's
 /// syscall parks and retries through the ordinary blocking path.
 ///
@@ -4054,8 +2746,7 @@ where
 /// committed the interval, from a context that cannot park. Fetching first,
 /// while the syscall can still be retried, is what keeps a mapping of a lazy
 /// file from being populated with zeros where the bytes had not arrived yet.
-/// An image file or an overlay copy is already readable and costs nothing
-/// here.
+/// A file whose bytes are in the volume costs nothing here.
 pub fn prefetch_range<F>(
     handle: i64,
     offset: i64,
@@ -4069,17 +2760,13 @@ where
     if offset < 0 {
         return Err(Errno::EINVAL);
     }
-    if declares_digest(idx) {
-        if positioned_reads_enabled() {
-            if let Some(plan) = verified_file_read(idx)? {
-                if offset as u64 >= plan.size || len == 0 { return Ok(()); }
-                // Read one byte of the window, which waits for any download
-                // and accepts it, so populating the mapping later cannot park.
-                read_verified_plan(&plan, offset as u64, &mut [0; 1], &mut byte_source)?;
-                return Ok(());
-            }
+    if declares_digest(idx) && let Some(plan) = verified_file_read(idx)? {
+        if (offset as u64) < plan.size && len != 0 {
+            // Read one byte of the window, which waits for any download
+            // and accepts it, so populating the mapping later cannot park.
+            read_verified_plan(&plan, offset as u64, &mut [0; 1], &mut byte_source)?;
         }
-        return ensure_materialized(idx, &mut byte_source);
+        return Ok(());
     }
     enum Plan {
         Ready,
@@ -4089,11 +2776,7 @@ where
     let plan = ROOTFS.with(|state| {
         let inode = state.get(idx).ok_or(Errno::EBADF)?;
         Ok::<Plan, Errno>(match &inode.kind {
-            InodeKind::BaseRegular {
-                size,
-                source: BaseSource::Host,
-                ..
-            } => Plan::Deferred(inode.deferred_uri.to_vec(), *size),
+            InodeKind::Deferred { size } => Plan::Deferred(inode.deferred_uri.to_vec(), *size),
             InodeKind::LazyMember {
                 archive_id,
                 source_path,
@@ -4105,7 +2788,7 @@ where
     match plan {
         Plan::Ready => Ok(()),
         Plan::Lazy(archive_id, source_path, size) => {
-            if positioned_reads_enabled() {
+            if !keeps_changes_in_memory() {
                 return read_streamed_archive_member(archive_id, &source_path, size, 0, &mut [], &mut byte_source, None).map(|_| ());
             }
             ensure_archive_member(archive_id, &source_path, size, &mut byte_source).map(|_| ())
@@ -4129,25 +2812,14 @@ where
 }
 
 /// Whether the image declared a digest for `idx`'s bytes.
-///
-/// Deliberately ONLY that. It began life also asking whether the bytes were
-/// still unmaterialized, which reads like a second necessary half and is not
-/// one: [`ensure_materialized`] already answers "this is an overlay file, there
-/// is nothing to fetch" and returns without re-fetching or re-hashing. Asking
-/// it here too was a second author for one judgement, and deleting the second
-/// half changes no observable behaviour, because the function it was
-/// second-guessing has already made the same call.
 fn declares_digest(idx: u32) -> bool {
-    ROOTFS.with(|state| match state.get(idx) {
-        Some(inode) => inode.deferred_digest != crate::sdef::DIGEST_NONE,
-        None => false,
-    })
+    ROOTFS.with(|state| state.get(idx).is_some_and(|inode| inode.deferred_digest != crate::sdef::DIGEST_NONE))
 }
 
 /// Current size of an open rootfs file (for `SEEK_END`).
 pub fn size(handle: i64) -> Result<i64, Errno> {
     let idx = file_handle_to_inode(handle)?;
-    ROOTFS.with(|state| state.mounted_filesystem().size(idx))
+    ROOTFS.with(|state| state.mounted().size(idx))
 }
 
 /// POSIX `SYMLOOP_MAX`: the maximum number of symlink hops the host-facing read
@@ -4173,7 +2845,7 @@ pub fn resolve_read_symlinks(path: &[u8]) -> Result<Vec<u8>, Errno> {
     let mut comps: Vec<Vec<u8>> = split_components(path).iter().map(|c| c.to_vec()).collect();
     for _ in 0..SYMLOOP_MAX {
         let refs: Vec<&[u8]> = comps.iter().map(|component| component.as_slice()).collect();
-        let link_target = ROOTFS.with(|state| state.mounted_filesystem().symlink_target(&refs))?;
+        let link_target = ROOTFS.with(|state| state.mounted().symlink_target(&refs))?;
         let Some(target) = link_target else {
             // First non-symlink target: rebuild its canonical absolute path.
             let mut out = Vec::new();
@@ -4213,9 +2885,8 @@ pub fn resolve_read_symlinks(path: &[u8]) -> Result<Vec<u8>, Errno> {
 ///
 /// Host-facing convenience: the kernel owns `/`, so when the host needs a file's
 /// current bytes (for example to read a config file a guest may have changed)
-/// it reads them through the overlay with this. Copy-on-written bytes come
-/// straight from the overlay; an unmodified base file's bytes come from
-/// `byte_source` exactly as a guest read would fetch them.
+/// it reads them with this. A deferred file's bytes come from `byte_source`
+/// exactly as a guest read would fetch them.
 ///
 /// A symlinked path is followed within the overlay ([`resolve_read_symlinks`],
 /// bounded by [`SYMLOOP_MAX`]) so a host-initiated read of `/bin/sh` →
@@ -4243,8 +2914,8 @@ where
 /// absent. When `truncate` is set the file is first emptied and its mode set to
 /// `mode` ("replace this whole file", as `machine_request` does);
 /// otherwise an existing file's mode is preserved and the bytes land at
-/// `offset` (chunked continuation). An unmodified base file is copied into the
-/// overlay first (via `byte_source`) so a partial write keeps the untouched bytes.
+/// `offset` (chunked continuation). A deferred file is fetched first (via
+/// `byte_source`) so a partial write keeps the untouched bytes.
 ///
 /// Host-facing convenience so host-side `/` writes land in the authoritative
 /// overlay and are visible to live guests.
@@ -4322,7 +2993,7 @@ pub fn prepare_directory(path: &[u8], mode: u32, uid: u32, gid: u32) -> Result<(
 /// fstat an open rootfs file handle.
 pub fn fstat(handle: i64) -> Result<WasmStat, Errno> {
     let idx = file_handle_to_inode(handle)?;
-    ROOTFS.with(|state| state.mounted_filesystem().fstat(idx))
+    ROOTFS.with(|state| state.mounted().fstat(idx))
 }
 
 /// Add an owning reference (fork/dup inheriting a rootfs fd). Returns whether the
@@ -4378,7 +3049,7 @@ pub(crate) fn acquire_group_read_lease(handle: i64) -> Result<(), Errno> {
         // the final lease retires. Existing mappings cannot be frozen this
         // way, so refuse admission rather than detach their live bytes.
         // This does not enable writable persistent shared mappings.
-        if !matches!(inode.kind, InodeKind::BaseRegular { .. } | InodeKind::Regular(_) | InodeKind::LazyMember { .. } | InodeKind::VolumeRegular)
+        if inode.is_dir()
             || inode.group_read_leases == 0 && inode.map_pins != 1 {
             return Err(Errno::EOPNOTSUPP);
         }
@@ -4443,21 +3114,8 @@ pub fn content_generation(handle: i64) -> Result<u64, Errno> {
 pub(crate) fn exec_content_id(handle: i64) -> Option<core::num::NonZeroU64> {
     let index = file_handle_to_inode(handle).ok()?;
     ROOTFS.with(|state| {
-        let inode = state.inodes.get_mut(index as usize)?.as_mut()?;
-        if let Some(kifs) = &mut state.kifs {
-            return kifs.exec_content_id(inode);
-        }
-        // A verified standalone lazy file keeps its version when it becomes
-        // resident. A length-only deferred read cannot attest stable bytes.
-        if !matches!(inode.kind, InodeKind::Regular(_) | InodeKind::VolumeRegular |
-            InodeKind::BaseRegular { source: BaseSource::Image, .. }) && !inode.has_verified_deferred_bytes()
-        {
-            return None;
-        }
-        if inode.exec_content_id.is_none() {
-            inode.exec_content_id = crate::exec_target::allocate_exec_content_id();
-        }
-        inode.exec_content_id
+        let inode = state.inodes.get(index as usize)?.as_ref()?;
+        state.kifs.as_mut()?.exec_content_id(inode)
     })
 }
 
@@ -4481,12 +3139,18 @@ pub fn handle_is_live(handle: i64) -> bool {
 /// A directory OFD holds one inode pin per owning process. Iteration uses
 /// the OFD's own shared cookie, independently of the legacy opendir stream.
 pub(crate) fn open_directory_handle(path: &crate::ofd::OfdPath) -> Result<i64, Errno> {
-    mounted::open_directory_handle(path)
+    mounted::open_directory_handle(path, None)
+}
+
+/// [`open_directory_handle`] of `path`, which a walk under the same kernel lock
+/// found to be `inode`.
+pub(crate) fn open_directory_inode(path: &crate::ofd::OfdPath, inode: u64) -> Result<i64, Errno> {
+    mounted::open_directory_handle(path, Some(inode))
 }
 
 pub(crate) fn directory_handle_path(handle: i64) -> Result<crate::ofd::OfdPath, Errno> {
     let index = file_handle_to_inode(handle)?;
-    ROOTFS.with(|state| state.mounted_filesystem().directory_handle_path(index))
+    ROOTFS.with(|state| state.mounted().directory_handle_path(index))
 }
 
 /// `getdents64` of an open directory. `resume` belongs to its open description.
@@ -4498,7 +3162,7 @@ pub(crate) fn getdents_for_handle(
     resume: &mut crate::ofd::DirectoryResume,
 ) -> Result<(usize, i64, bool), Errno> {
     let index = file_handle_to_inode(handle)?;
-    ROOTFS.with(|state| state.mounted_filesystem().getdents_for_handle(index, buf, offset, mount_entries, resume))
+    ROOTFS.with(|state| state.mounted().getdents_for_handle(index, buf, offset, mount_entries, resume))
 }
 
 pub(crate) fn owns_inode_description(handle: i64, directory: bool) -> bool {
@@ -4506,43 +3170,13 @@ pub(crate) fn owns_inode_description(handle: i64, directory: bool) -> bool {
     ROOTFS.with(|state| state.get(index).is_some_and(|inode| inode.open_count != 0 && inode.is_dir() == directory))
 }
 
-/// Pin the directory inode until its last open description reference is dropped.
-pub(crate) fn retain_directory(path: &[u8]) -> Result<(i64, WasmStat), Errno> {
-    let index = walk_to_inode(path)?;
-    ROOTFS.with(|state| {
-        let inode = state.get_mut(index).ok_or(Errno::ENOENT)?;
-        if !matches!(inode.kind, InodeKind::Dir(_)) {
-            return Err(Errno::ENOTDIR);
-        }
-        inode.open_count = inode.open_count.checked_add(1).ok_or(Errno::EOVERFLOW)?;
-        Ok((inode_to_file_handle(index), inode.stat()))
-    })
-}
-
 // Directory descriptions retain the dev/inode observed when opened. Validate
 // that identity even if the pathname was renamed and replaced before binding.
-pub(crate) fn watch_directory(
-    path: &[u8],
-    handle: i64,
-    id: crate::lock::FileId,
-) -> Result<crate::vfs_events::WatchedDirectory, Errno> {
-    use crate::vfs_events::WatchedDirectory;
-    if is_rootfs_file_handle(handle) {
-        let stat = fstat(handle)?;
-        return (stat.st_mode & S_IFMT == S_IFDIR && crate::vfs_events::identity(stat) == id)
-            .then_some(WatchedDirectory::Positioned)
-            .ok_or(Errno::ENOENT);
-    }
-    let at_path = walk_to_inode(path).ok();
-    ROOTFS.with(|state| {
-        let matches = |inode: &Inode| matches!(inode.kind, InodeKind::Dir(_)) &&
-            crate::vfs_events::identity(inode.stat()) == id;
-        if let Some(index) = at_path.filter(|&i| state.get(i).is_some_and(matches)) {
-            return Ok(WatchedDirectory::Resident(index));
-        }
-        state.inodes.iter().position(|slot| slot.as_ref().is_some_and(matches))
-            .map(|index| WatchedDirectory::Resident(index as u32)).ok_or(Errno::ENOENT)
-    })
+pub(crate) fn watch_directory(handle: i64, id: crate::lock::FileId) -> Result<crate::vfs_events::WatchedDirectory, Errno> {
+    let stat = fstat(handle)?;
+    (stat.st_mode & S_IFMT == S_IFDIR && crate::vfs_events::identity(stat) == id)
+        .then_some(crate::vfs_events::WatchedDirectory::Positioned)
+        .ok_or(Errno::ENOENT)
 }
 
 fn publish_handle_change(handle: i64) {
@@ -4551,9 +3185,9 @@ fn publish_handle_change(handle: i64) {
     ROOTFS.with(|state| {
         let Some(inode) = state.get(index) else { return; };
         let target = rootfs_file_id(inode.ino);
-        let mut mount = state.mounted_filesystem();
-        crate::vfs_events::changed(target, |dir_id, directory, names, emit| {
-            mount.watched_aliases(index, dir_id, directory, names, emit);
+        let mut root = state.mounted();
+        crate::vfs_events::changed(target, |dir_id, _, names, emit| {
+            root.watched_aliases(index, dir_id, names, emit);
         });
     });
 }
@@ -4566,7 +3200,7 @@ fn rootfs_file_id(ino: u64) -> crate::lock::FileId {
 pub fn opendir(path: &[u8]) -> Result<i64, Errno> {
     let comps = split_components(path);
     ROOTFS.with(|state| {
-        let idx = mounted::pin_directory(state, &comps)?;
+        let idx = kifs_mount::pin_directory(state, &comps)?;
         let iter = DirIter {
             directory: idx,
             last_name: None,
@@ -4588,20 +3222,6 @@ pub fn opendir(path: &[u8]) -> Result<i64, Errno> {
 pub fn readdir(handle: i64, name_buf: &mut [u8]) -> Result<Option<(u64, u32, usize)>, Errno> {
     let iter_idx = dir_handle_to_iter(handle)?;
     ROOTFS.with(|state| mounted::read_directory_entry(state, iter_idx, name_buf))
-}
-
-/// getdents64 for a rootfs directory. `extra` entries `(name, d_type, ino)` are
-/// emitted before the tree's own children (deduplicated by name) so the caller
-/// can inject synthetic mount points into the root listing. The directory is
-/// traversed without copying all its names for each buffer-sized page.
-pub fn getdents64(
-    path: &[u8],
-    buf: &mut [u8],
-    offset: i64,
-    extra: &[(&[u8], u8, u64)],
-) -> Result<(usize, i64, bool), Errno> {
-    let comps = split_components(path);
-    ROOTFS.with(|state| state.mounted_filesystem().getdents(&comps, buf, offset, extra))
 }
 
 /// Close a rootfs directory stream.
@@ -4682,7 +3302,7 @@ pub fn rename(old: &[u8], new: &[u8]) -> Result<(), Errno> {
     if old_comps.is_empty() || new_comps.is_empty() {
         return Err(Errno::EBUSY); // cannot rename the root
     }
-    if let Some(ino) = mounted::rename(old, new, &old_comps, &new_comps)? {
+    if let Some(ino) = mounted::rename(old, new)? {
         if let Some(entry) = old_entry { entry.committed_as(None, false); }
         if let Some(entry) = new_entry { entry.committed_as(Some(rootfs_file_id(ino)), false); }
     }
@@ -4869,178 +3489,6 @@ pub fn statfs(path: &[u8]) -> Result<WasmStatfs, Errno> {
     mounted::statfs()
 }
 
-// ---------------------------------------------------------------------------
-// Tree export (RXPT): serialize the overlay-owned `/` tree's METADATA. This is
-// a metadata-only view of the authoritative overlay state; its caller is the
-// host test suite (`host/test/rootfs-image-load.test.ts`, through
-// `kernel_rootfs_export_tree`). The image a builder or the host's
-// `handleExportRootfsImage` saves comes from `export_volume`.
-//
-// Wire format (little-endian) — a reader must mirror it:
-//   header: magic u32 = "RXPT" | version u32 = 1 | entry_count u32
-//   entry:  kind u8 | mode u32 (0o7777 perm bits) | uid u32 | gid u32
-//           mtime_sec u64 | mtime_nsec u32 | size u64
-//           path_len u32 | path[path_len]   (absolute, "/" first)
-//           target_len u32 | target[target_len]   (symlink target; else empty)
-// Entries are emitted pre-order (parent before child) in the directory's
-// BTreeMap order, so the layout is deterministic across chunked reads.
-//
-// File *bytes* are intentionally absent: a reader that needs copy-on-written
-// bytes reads them through `kernel_rootfs_read_file`, and base-file/lazy bytes
-// stay where the base image keeps them (so a not-yet-materialized lazy file is
-// never force-fetched just to describe the tree).
-// ---------------------------------------------------------------------------
-
-pub const EXPORT_MAGIC: u32 = 0x5450_5852; // "RXPT" little-endian
-pub const EXPORT_VERSION: u32 = 1;
-/// A directory node.
-pub const EXPORT_KIND_DIR: u8 = 1;
-/// A base regular file (bytes live in the frozen base image; unchanged).
-pub const EXPORT_KIND_BASE_REGULAR: u8 = 2;
-/// A copy-on-written or runtime-created regular file (bytes owned by the
-/// overlay; the host reads them via `kernel_rootfs_read_file`).
-pub const EXPORT_KIND_COW_REGULAR: u8 = 3;
-/// A symbolic link (target bytes follow in the record's `target` field).
-pub const EXPORT_KIND_SYMLINK: u8 = 4;
-/// A metadata-only special node (socket/FIFO). Not representable in a `/`
-/// image; the host records it as skipped rather than fabricating bytes.
-pub const EXPORT_KIND_SPECIAL: u8 = 5;
-/// A lazy-archive member not yet materialized (bytes stay in the base image's
-/// lazy archive; the host preserves the linkage rather than fetching).
-pub const EXPORT_KIND_LAZY_MEMBER: u8 = 6;
-
-#[cfg(test)]
-fn export_emit(out: &mut Vec<u8>, inode: &Inode, abs_path: &[u8]) {
-    let (kind, target): (u8, &[u8]) = match &inode.kind {
-        InodeKind::Dir(_) => (EXPORT_KIND_DIR, b""),
-        InodeKind::BaseRegular { .. } => (EXPORT_KIND_BASE_REGULAR, b""),
-        InodeKind::Regular(_) | InodeKind::VolumeRegular => (EXPORT_KIND_COW_REGULAR, b""),
-        InodeKind::Symlink(t) => (EXPORT_KIND_SYMLINK, t.as_slice()),
-        InodeKind::Special(_) => (EXPORT_KIND_SPECIAL, b""),
-        InodeKind::LazyMember { .. } => (EXPORT_KIND_LAZY_MEMBER, b""),
-    };
-    let size = inode.stat().st_size;
-    out.push(kind);
-    out.extend_from_slice(&(inode.mode & 0o7777).to_le_bytes());
-    out.extend_from_slice(&inode.uid.to_le_bytes());
-    out.extend_from_slice(&inode.gid.to_le_bytes());
-    out.extend_from_slice(&inode.mtime_sec.to_le_bytes());
-    out.extend_from_slice(&inode.mtime_nsec.to_le_bytes());
-    out.extend_from_slice(&size.to_le_bytes());
-    out.extend_from_slice(&(abs_path.len() as u32).to_le_bytes());
-    out.extend_from_slice(abs_path);
-    out.extend_from_slice(&(target.len() as u32).to_le_bytes());
-    out.extend_from_slice(target);
-}
-
-#[cfg(test)]
-fn export_walk(state: &RootfsState, idx: u32, abs_path: &[u8], out: &mut Vec<u8>, count: &mut u32) {
-    let Some(inode) = state.get(idx) else {
-        return;
-    };
-    export_emit(out, inode, abs_path);
-    *count += 1;
-    if let InodeKind::Dir(entries) = &inode.kind {
-        for (name, &child) in entries.iter() {
-            let mut child_path = Vec::with_capacity(abs_path.len() + 1 + name.len());
-            if abs_path == b"/" {
-                child_path.push(b'/');
-            } else {
-                child_path.extend_from_slice(abs_path);
-                child_path.push(b'/');
-            }
-            child_path.extend_from_slice(name);
-            export_walk(state, child, &child_path, out, count);
-        }
-    }
-}
-
-/// Serialize the entire overlay-owned `/` tree into an RXPT metadata buffer (see
-/// the format doc above). Only inodes the overlay actually owns are present:
-/// foreign mounts and tmpfs scratch keep their bytes in their own subsystems and
-/// are never inserted here, so a raw pre-order walk already excludes them while
-/// preserving mount-point directories (e.g. an empty `/dev`) exactly as the base
-/// image carried them.
-#[cfg(test)]
-pub fn export_tree() -> Vec<u8> {
-    ROOTFS.with(|state| {
-        let mut out = Vec::new();
-        out.extend_from_slice(&EXPORT_MAGIC.to_le_bytes());
-        out.extend_from_slice(&EXPORT_VERSION.to_le_bytes());
-        let count_pos = out.len();
-        out.extend_from_slice(&0u32.to_le_bytes()); // entry_count placeholder
-        let mut count = 0u32;
-        if let Some(root) = state.root {
-            export_walk(state, root, b"/", &mut out, &mut count);
-        }
-        out[count_pos..count_pos + 4].copy_from_slice(&count.to_le_bytes());
-        out
-    })
-}
-
-/// Stream summary for [`export_tree_read`]. Each chunk uses admitted traversal
-/// scratch rather than retaining the serialized namespace. Export runs only
-/// against a quiescent overlay (the host closes the snapshot gate), so the
-/// tree cannot change between chunks. EOF, reset and cancellation clear it.
-struct ExportCache {
-    locked: AtomicBool,
-    buf: UnsafeCell<Option<metadata_export::TreeSummary>>,
-}
-
-impl ExportCache {
-    const fn new() -> Self {
-        ExportCache {
-            locked: AtomicBool::new(false),
-            buf: UnsafeCell::new(None),
-        }
-    }
-
-    fn with<R>(&'static self, f: impl FnOnce(&mut Option<metadata_export::TreeSummary>) -> R) -> R {
-        while self
-            .locked
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            spin_loop();
-        }
-        let _unlock = UnlockOnDrop(&self.locked);
-        // SAFETY: same invariant as RootfsGlobal — the spinlock is the sole gate
-        // and no reference escapes the closure.
-        let slot = unsafe { &mut *self.buf.get() };
-        f(slot)
-    }
-}
-
-// SAFETY: identical invariant to RootfsGlobal / ForeignMounts.
-unsafe impl Sync for ExportCache {}
-
-static EXPORT_CACHE: ExportCache = ExportCache::new();
-
-/// Copy up to `out.len()` bytes of the overlay tree export at byte `offset` into
-/// `out`, returning the number of bytes copied (0 at end of the buffer). The
-/// `offset == 0` call starts the quiescent stream; later calls serialize their
-/// range from the same tree without retaining a namespace-sized buffer.
-pub fn export_tree_read(offset: i64, out: &mut [u8]) -> Result<usize, Errno> {
-    if offset < 0 {
-        return Err(Errno::EINVAL);
-    }
-    let offset = usize::try_from(offset).unwrap_or(usize::MAX);
-    EXPORT_CACHE.with(|cache| {
-        if offset == 0 {
-            *cache = None;
-        } else if cache.is_none() {
-            return Ok(0);
-        }
-        if cache.as_ref().is_some_and(|summary| offset >= summary.length) {
-            *cache = None;
-            return Ok(0);
-        }
-        let (summary, count) = metadata_export::read_tree(offset, out, *cache)?;
-        *cache = Some(summary);
-        Ok(count)
-    })
-}
-
 fn own_export_metadata(bytes: &[u8]) -> Result<OwnedMetadata, Errno> {
     OwnedMetadata::copy_from(&crate::io_buffer::IO_MEMORY, bytes)
 }
@@ -5159,81 +3607,26 @@ pub struct LazyEntryView {
     pub digest: [u8; crate::sdef::DIGEST_LEN],
 }
 
-#[cfg(test)]
-fn lazy_walk(state: &RootfsState, idx: u32, abs_path: &[u8], out: &mut Vec<LazyEntryView>) {
-    let Some(inode) = state.get(idx) else {
-        return;
-    };
-    match &inode.kind {
-        InodeKind::LazyMember {
-            archive_id,
-            source_path,
-            size,
-        } => out.push(LazyEntryView {
-            path: abs_path.to_vec(),
-            ino: inode.ino,
-            size: *size,
-            archive_id: *archive_id,
-            source_path: source_path.to_vec(),
-            payload: inode.deferred_payload.to_vec(),
-            uri: inode.deferred_uri.to_vec(),
-            digest: inode.deferred_digest,
-        }),
-        // A URL-backed lazy file is a BASE file whose bytes the host fetches:
-        // `Host`-sourced, with a real size and a fetch description. A base file
-        // with no description is an ordinary host-walked file and not deferred
-        // at all, which is why the payload -- not the source -- decides.
-        InodeKind::BaseRegular { size, source, .. }
-            if matches!(source, BaseSource::Host)
-                && (inode.deferred_base || !inode.deferred_payload.is_empty()) =>
-        {
-            out.push(LazyEntryView {
-                path: abs_path.to_vec(),
-                ino: inode.ino,
-                size: *size,
-                archive_id: 0,
-                source_path: Vec::new(),
-                payload: inode.deferred_payload.to_vec(),
-                uri: inode.deferred_uri.to_vec(),
-                digest: inode.deferred_digest,
-            })
-        }
-        InodeKind::Dir(entries) => {
-            for (name, &child) in entries.iter() {
-                let mut child_path = Vec::with_capacity(abs_path.len() + 1 + name.len());
-                if abs_path == b"/" {
-                    child_path.push(b'/');
-                } else {
-                    child_path.extend_from_slice(abs_path);
-                    child_path.push(b'/');
-                }
-                child_path.extend_from_slice(name);
-                lazy_walk(state, child, &child_path, out);
-            }
-        }
-        _ => {}
-    }
-}
-
 /// Every deferred file in the tree, in path order, with its identity.
-///
-/// # Why this exists rather than a digest
-///
-/// The builders' invariant is not "did anything change" but "did anything
-/// change OTHER than these", because a build step legitimately supersedes some
-/// lazy files -- the mandoc archive replacing a `man` applet, a lazy binary
-/// made eager. A digest answers the first question and cannot express the
-/// second, and a failure that says only "something moved" sends whoever meets
-/// it to read the whole build.
 #[cfg(test)]
 pub fn lazy_entries() -> Vec<LazyEntryView> {
+    let mut entries = Vec::new();
     ROOTFS.with(|state| {
-        let mut out = Vec::new();
-        if let Some(root) = state.root {
-            lazy_walk(state, root, b"/", &mut out);
-        }
-        out
-    })
+        image_build::visit_deferred(state.mounted().mount, |path, ino, file| {
+            entries.push(LazyEntryView {
+                path: path.to_vec(),
+                ino,
+                size: file.size,
+                archive_id: file.archive,
+                source_path: file.source_path().to_vec(),
+                payload: file.payload.to_vec(),
+                uri: file.uri().to_vec(),
+                digest: file.digest,
+            });
+            Ok(())
+        })
+    }).unwrap();
+    entries
 }
 
 pub fn serialize_lazy_entries(output: Option<&mut [u8]>) -> Result<usize, Errno> {
@@ -5242,37 +3635,19 @@ pub fn serialize_lazy_entries(output: Option<&mut [u8]>) -> Result<usize, Errno>
 
 /// The deduplicated transport cohort of the loaded filesystem, without
 /// fetching bodies, rewriting identities, or interpreting opaque descriptors.
-/// Each limit is the largest declared resource size for that URI; native
-/// materialization still checks each individual file/archive and its digest.
+/// Each limit is the largest declared resource size for that URI; a read still
+/// checks each individual file/archive and its digest.
 pub fn lazy_resource_limits() -> Result<crate::IoBuffer<(crate::IoBuffer<u8>, u64)>, Errno> {
-    ROOTFS.with(|state| {
-        let mut resources = crate::IoBuffer::new();
-        for inode in state.inodes.iter().flatten() {
-            if !inode.deferred_uri.is_empty() {
-                resources.try_push((inode.deferred_uri.as_ref(), inode.stat().st_size))?;
-            }
+    let mut resources = ROOTFS.with(|state| state.mounted().mount.namespace.addresses())?;
+    resources.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    let mut output: crate::IoBuffer<(crate::IoBuffer<u8>, u64)> = crate::IoBuffer::new();
+    for (uri, size) in resources {
+        match output.last_mut() {
+            Some((last, largest)) if *last == uri => *largest = size.max(*largest),
+            _ => output.try_push((uri, size))?,
         }
-        for archive in state.archives.values() {
-            if !archive.uri.is_empty() {
-                resources.try_push((archive.uri.as_slice(), archive.size))?;
-            }
-        }
-        resources.sort_unstable_by(|left, right| left.0.cmp(right.0));
-        let mut unique = 0;
-        for read in 0..resources.len() {
-            let (uri, size) = resources[read];
-            if unique > 0 && resources[unique - 1].0 == uri {
-                resources[unique - 1].1 = resources[unique - 1].1.max(size);
-            } else {
-                resources[unique] = (uri, size);
-                unique += 1;
-            }
-        }
-        resources.truncate(unique);
-        let mut output = crate::IoBuffer::try_with_capacity(unique)?;
-        for (uri, size) in resources { output.push((crate::IoBuffer::copy_from(uri)?, size)); }
-        Ok(output)
-    })
+    }
+    Ok(output)
 }
 
 /// Every declared archive, as `(archive_id, fetch description)`.
@@ -5364,10 +3739,9 @@ pub fn set_archive_source(archive_id: u32, uri: &[u8], digest: &[u8]) -> Result<
             return Ok(());
         }
         let next_uri = own_metadata(uri)?;
-        let old_uri = entry.uri.to_vec();
         // The raw bytes and decoded members were proved against the previous
         // descriptor. Discard them before publishing the new descriptor.
-        state.invalidate_verified_uri(&old_uri);
+        state.invalidate_verified_reads();
         let entry = state.archives.get_mut(&archive_id).ok_or(Errno::ENOENT)?;
         entry.uri = next_uri;
         entry.digest = digest;
@@ -5395,8 +3769,8 @@ pub fn set_archive_payload(archive_id: u32, payload: &[u8]) -> Result<(), Errno>
 
 /// The image metadata this filesystem currently carries, if any.
 ///
-/// Set by [`set_image_metadata`] or restored by [`load_image`] from what the
-/// image declared. Opaque bytes: the kernel stores and emits them without
+/// Set by [`set_image_metadata`], or by [`check_image`], [`build_from_image`]
+/// and [`open_image`] from what the image declared. Opaque bytes: the kernel stores and emits them without
 /// reading them, so this hands back exactly what it was given.
 pub fn copy_image_metadata(output: Option<&mut [u8]>) -> Result<usize, Errno> {
     ROOTFS.with(|state| {
@@ -5415,7 +3789,7 @@ pub fn image_capacity_bytes() -> Option<u64> {
 }
 
 pub fn mounted_format_version() -> Option<u32> {
-    ROOTFS.with(|state| state.mounted_filesystem().format_version())
+    ROOTFS.with(|state| state.kifs.is_some().then_some(crate::kifs_v3::VERSION))
 }
 
 /// Set the metadata the next exported image will carry, as opaque bytes. They
@@ -5443,10 +3817,9 @@ pub fn set_image_options(capacity_bytes: u64, timestamp_ms: Option<u64>, metadat
 /// for. The free space is what a running computer can still write.
 pub fn check_export_headroom(
     headroom: &crate::image_policy::Headroom,
-    mut byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<crate::image_policy::PolicyOutcome, Errno> {
     use crate::kifs_v3::{BLOCK_BYTES, Usage, Key, InodeRecord, Timestamp};
-    let usage = export_usage(&export_edits(None, None)?, &mut byte_source)?;
+    let usage = built_usage()?;
     let free_bytes = (usage.capacity_blocks - usage.allocated_blocks()) * BLOCK_BYTES as u64;
     // A volume has no table of inodes to run out of. Each file takes its own
     // records from the same space, so count how many of the largest fit.
@@ -5466,17 +3839,9 @@ pub fn check_export_headroom(
 }
 
 /// The capacity the image this tree would export will declare.
-pub fn export_capacity_bytes(
-    mut byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-) -> Result<u64, Errno> {
-    let usage = export_usage(&export_edits(None, None)?, &mut byte_source)?;
+pub fn export_capacity_bytes() -> Result<u64, Errno> {
+    let usage = built_usage()?;
     Ok(usage.capacity_blocks * crate::kifs_v3::BLOCK_BYTES as u64)
-}
-
-/// Discard any in-progress export. Called by [`reset`] so a fresh store never
-/// serves a chunk of the previous store's image.
-pub fn reset_image_export() {
-    EXPORT_CACHE.with(|slot| *slot = None);
 }
 
 #[cfg(test)]
@@ -5521,9 +3886,8 @@ pub(crate) mod tests {
     #[test]
     fn refused_resident_materialization_preserves_borrowed_file_and_kernel_usability() {
         let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
         let size = i64::MAX as u64;
-        insert_base_file(b"/huge", 0, size, 0o640, 7, 11, 2).unwrap();
+        insert_deferred_file(b"/huge", size, 0o640, 7, 11).unwrap();
         let before = lstat(b"/huge").unwrap();
         assert_eq!(write_file_at(b"/huge", 0, &[31], 0o600, false, |_request, _output| {
             panic!("resident admission must precede fetching file bytes");
@@ -5665,10 +4029,9 @@ pub(crate) mod tests {
     #[test]
     fn grouped_read_lease_admits_lazy_members_without_bypassing_transport_errors() {
         let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
         declare_archive(4, 20).unwrap();
         set_archive_source(4, b"archive-fixture", b"").unwrap();
-        insert_lazy_file(b"/lazy-read-lease", 4, b"member", 5, 0o644, 0, 0, 2, b"", b"", b"").unwrap();
+        insert_lazy_file(b"/lazy-read-lease", 4, b"member", 5, 0o644, 0, 0, b"", b"", b"").unwrap();
         let handle = open(b"/lazy-read-lease", O_RDONLY, 0, 0, 0).unwrap();
         pin_mapping(handle).unwrap();
         acquire_group_read_lease(handle).unwrap();
@@ -5686,8 +4049,7 @@ pub(crate) mod tests {
     fn grouped_read_lease_freezes_a_saved_disks_file_until_the_last_mapping_retires() {
         let _guard = TestGuard::acquire();
         let image = tiny_image();
-        load_image(image.len() as u64, image_host(image)).unwrap();
-        mount_loaded_image(image);
+        mount_saved(image);
         let writer = open(b"/hello.txt", O_RDWR, 0, 0, 0).unwrap();
         assert_eq!(write(writer, 6, b"KIFS", no_bytes()), Ok(4));
         let reader = open(b"/hello.txt", O_RDONLY, 0, 0, 0).unwrap();
@@ -5737,18 +4099,12 @@ pub(crate) mod tests {
     #[test]
     fn metadata_quota_tracks_retained_fields_and_atomic_replacement() {
         let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_file(b"/held", 1, 0, 0o600, 0, 0, 2).unwrap();
-        set_deferred_payload(b"/held", b"old payload").unwrap();
-        set_deferred_source(b"/held", b"https://old.invalid/file", &crate::sdef::DIGEST_NONE).unwrap();
         declare_archive(1, 64).unwrap();
         set_archive_payload(1, b"old archive").unwrap();
         set_archive_source(1, b"https://old.invalid/archive", &crate::sdef::DIGEST_NONE).unwrap();
         set_image_metadata(b"old").unwrap();
         let before = metadata_budget_usage().0;
         set_metadata_budget_bytes(before).unwrap();
-        assert_eq!(set_deferred_payload(b"/held", b"new payload"), Err(Errno::ENOMEM));
-        assert_eq!(set_deferred_source(b"/held", b"https://new.invalid", &crate::sdef::DIGEST_NONE), Err(Errno::ENOMEM));
         assert_eq!(set_archive_payload(1, b"new archive"), Err(Errno::ENOMEM));
         assert_eq!(set_archive_source(1, b"https://new.invalid", &crate::sdef::DIGEST_NONE), Err(Errno::ENOMEM));
         assert_eq!(declare_archive(2, 64), Err(Errno::ENOMEM));
@@ -5758,19 +4114,6 @@ pub(crate) mod tests {
         assert_eq!(copy_image_metadata(Some(&mut metadata)), Ok(3));
         assert_eq!(&metadata, b"old");
         assert_eq!(metadata_budget_usage().0, before);
-        let handle = open(b"/held", O_RDONLY, 0, 0, 0).unwrap();
-        let fields = ROOTFS.with(|state| {
-            let root = state.root.unwrap();
-            let inode = state.get(state.walk(root, &[b"held"]).unwrap()).unwrap();
-            assert_eq!(inode.deferred_payload.as_slice(), b"old payload");
-            assert_eq!(inode.deferred_uri.as_slice(), b"https://old.invalid/file");
-            2 * (inode.deferred_payload.capacity() + inode.deferred_uri.capacity())
-        });
-        unlink(b"/held").unwrap();
-        let unlinked = metadata_budget_usage().0;
-        assert_eq!(before - unlinked, crate::directory_entries::DIRENT_MODEL_BYTES + 2 * b"held".len());
-        assert!(release_handle(handle));
-        assert_eq!(unlinked - metadata_budget_usage().0, fields);
         reset();
         assert_eq!(metadata_budget_usage().0, 0);
     }
@@ -5785,7 +4128,6 @@ pub(crate) mod tests {
     #[test]
     fn metadata_quota_charges_retained_arena_capacity_after_partial_reservation_failure() {
         let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
         test_fill_inode_capacity();
         let before = metadata_budget_usage().0;
         let old_capacity = ROOTFS.with(|state| state.inodes.capacity());
@@ -5803,24 +4145,6 @@ pub(crate) mod tests {
         test_create_inode_kind(0, b"/retried").unwrap();
         reset();
         assert_eq!(metadata_budget_usage().0, 0);
-    }
-
-    #[test]
-    fn root_inode_allocation_failure_is_typed_and_retryable() {
-        let _guard = TestGuard::acquire();
-        for stage in [InodeReservationFailure::Arena, InodeReservationFailure::Reclamation] {
-            reset();
-            ROOTFS.with(|state| state.fail_inode_reservation = Some(stage));
-            assert_eq!(lstat(b"/").err(), Some(Errno::ENOMEM));
-            ROOTFS.with(|state| {
-                assert!(state.root.is_none());
-                assert!(state.inodes.is_empty());
-                assert!(state.free_inodes.is_empty());
-                assert_eq!(state.next_ino, 1);
-                state.fail_inode_reservation = None;
-            });
-            assert_eq!(lstat(b"/").unwrap().st_ino, 1);
-        }
     }
 
     #[test]
@@ -5866,7 +4190,6 @@ pub(crate) mod tests {
     #[test]
     fn reset_removes_unreachable_rootfs_fifo_aliases_but_preserves_open_endpoints() {
         let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
         let index = test_registered_fifo(b"/lost-fifo", ROOTFS_DEV);
         let pipe = unsafe { crate::pipe::global_pipe_table() }.get_mut(index).unwrap();
         pipe.prepare_fifo_io().unwrap();
@@ -5899,16 +4222,13 @@ pub(crate) mod tests {
     #[test]
     fn reset_does_not_remove_a_foreign_fifo_shadowing_a_rootfs_name() {
         let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_special(b"/shadowed-fifo", 0o600, 0, 0, 2, S_IFIFO).unwrap();
-        link(b"/shadowed-fifo", b"/visible-fifo").unwrap();
+        mknod_special(b"/visible-fifo", 0o600, 0, 0, S_IFIFO).unwrap();
         let index = test_registered_fifo(b"/shadowed-fifo", ROOTFS_DEV + 1);
         let foreign = unsafe { crate::pipe::global_pipe_table() }.get_mut(index).unwrap();
         foreign.prepare_fifo_io().unwrap();
         foreign.add_reference(crate::pipe::InFlightPipeRefKind::ReadWrite);
         assert_eq!(foreign.write(b"foreign"), 7);
-        restore_fifo_registry().unwrap();
-        let visible = unsafe { crate::fifo::global_fifo_table() }.lookup(b"/visible-fifo").unwrap();
+        let visible = test_registered_fifo(b"/visible-fifo", ROOTFS_DEV);
         assert_ne!(visible, index);
         let root = unsafe { crate::pipe::global_pipe_table() }.get_mut(visible).unwrap();
         root.prepare_fifo_io().unwrap();
@@ -5936,7 +4256,6 @@ pub(crate) mod tests {
     #[test]
     fn reset_reclaims_closed_orphan_fifos_without_claiming_a_reused_foreign_slot() {
         let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
         let index = test_registered_fifo(b"/reused-fifo", ROOTFS_DEV);
         reset();
         assert_eq!(unsafe { crate::fifo::global_fifo_table() }.lookup(b"/reused-fifo"), None);
@@ -5950,215 +4269,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn namespace_path_admission_refusal_preserves_the_pending_entry_for_retry() {
-        use crate::metadata_budget::MetadataBudget;
-        static BUDGET: MetadataBudget = MetadataBudget::new(0);
-        let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_dir(b"/d", 0o755, 0, 0, 2).unwrap();
-        let long_path = alloc::format!("/d/{}", "a".repeat(200));
-        insert_base_file(long_path.as_bytes(), 0, 0, 0o644, 0, 0, 3).unwrap();
-        insert_base_file(b"/d/z", 0, 0, 0o644, 0, 0, 4).unwrap();
-        ROOTFS.with(|state| {
-            let mut cursor = NamespaceCursor::new_in(state, &BUDGET).unwrap();
-            assert!(matches!(cursor.next(), Err(Errno::ENOMEM)));
-            assert_eq!(BUDGET.usage().0, 0);
-            BUDGET.set_limit(65536).unwrap();
-            assert_eq!(cursor.next().unwrap().unwrap().1, b"/d");
-            let used = BUDGET.usage().0;
-            BUDGET.set_limit(used).unwrap();
-            assert!(matches!(cursor.next(), Err(Errno::ENOMEM)));
-            assert_eq!(BUDGET.usage().0, used);
-            assert_eq!(&*cursor.path, b"/d");
-            BUDGET.set_limit(65536).unwrap();
-            assert_eq!(cursor.next().unwrap().unwrap().1, long_path.as_bytes());
-            assert_eq!(cursor.next().unwrap().unwrap().1, b"/d/z");
-            assert!(cursor.next().unwrap().is_none());
-            drop(cursor);
-            assert_eq!(BUDGET.usage().0, 0);
-        });
-    }
-
-    #[test]
-    fn namespace_path_refusal_after_ancestor_growth_retries_the_same_descent() {
-        use crate::metadata_budget::MetadataBudget;
-        static BUDGET: MetadataBudget = MetadataBudget::new(65536);
-        let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_dir(b"/d", 0o755, 0, 0, 2).unwrap();
-        let long_path = alloc::format!("/d/{}", "a".repeat(200));
-        insert_base_dir(long_path.as_bytes(), 0o755, 0, 0, 3).unwrap();
-        ROOTFS.with(|state| {
-            let mut cursor = NamespaceCursor::new_in(state, &BUDGET).unwrap();
-            assert_eq!(cursor.next().unwrap().unwrap().1, b"/d");
-            let used = BUDGET.usage().0;
-            let ancestor_charge = 2 * core::mem::size_of::<(NamespaceEntries<'_>, usize)>();
-            BUDGET.set_limit(used + 2 * ancestor_charge).unwrap();
-            assert!(matches!(cursor.next(), Err(Errno::ENOMEM)));
-            assert_eq!(cursor.ancestors.capacity(), 2);
-            assert_eq!(cursor.ancestors.len(), 1);
-            assert_eq!(cursor.directories, 2);
-            assert_eq!(&*cursor.path, b"/d");
-            assert_eq!(BUDGET.usage().0, used + ancestor_charge);
-            BUDGET.set_limit(65536).unwrap();
-            assert_eq!(cursor.next().unwrap().unwrap().1, long_path.as_bytes());
-            assert!(cursor.next().unwrap().is_none());
-            drop(cursor);
-            assert_eq!(BUDGET.usage().0, 0);
-        });
-    }
-
-    #[test]
-    fn namespace_ancestor_admission_refusal_preserves_depth_and_releases_credit() {
-        use crate::metadata_budget::MetadataBudget;
-        static BUDGET: MetadataBudget = MetadataBudget::new(65536);
-        let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_dir(b"/d", 0o755, 0, 0, 2).unwrap();
-        insert_base_dir(b"/d/d", 0o755, 0, 0, 3).unwrap();
-        ROOTFS.with(|state| {
-            let mut cursor = NamespaceCursor::new_in(state, &BUDGET).unwrap();
-            assert_eq!(cursor.next().unwrap().unwrap().1, b"/d");
-            let used = BUDGET.usage().0;
-            BUDGET.set_limit(used).unwrap();
-            assert!(matches!(cursor.next(), Err(Errno::ENOMEM)));
-            assert_eq!(BUDGET.usage().0, used);
-            assert_eq!(cursor.ancestors.len(), 1);
-            assert_eq!(cursor.directories, 2);
-            BUDGET.set_limit(65536).unwrap();
-            assert_eq!(cursor.next().unwrap().unwrap().1, b"/d/d");
-            assert!(cursor.next().unwrap().is_none());
-            let expected = 2 * (cursor.path.capacity()
-                + cursor.ancestors.capacity() * core::mem::size_of::<(NamespaceEntries<'_>, usize)>());
-            assert_eq!(BUDGET.usage().0, expected);
-            drop(cursor);
-            assert_eq!(BUDGET.usage().0, 0);
-        });
-    }
-
-    #[test]
-    fn fifo_registry_restore_refusal_publishes_no_prefix_and_can_retry_all_aliases() {
-        let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_special(b"/fifo", 0o640, 7, 8, 2, S_IFIFO).unwrap();
-        link(b"/fifo", b"/alias").unwrap();
-        insert_base_special(b"/other", 0o600, 7, 8, 3, S_IFIFO).unwrap();
-        let pipes = unsafe { crate::pipe::global_pipe_table() };
-        drop(pipes.prepare_slots(2).unwrap());
-        let baseline = crate::io_buffer::IO_MEMORY.usage().0;
-        let active = pipes.count_active();
-        for allocations in 0..5 {
-            crate::prepared_map::fail_after_allocations(allocations);
-            assert_eq!(restore_fifo_registry(), Err(Errno::ENOMEM));
-            assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
-            assert_eq!(unsafe { crate::pipe::global_pipe_table() }.count_active(), active);
-            let names = unsafe { crate::fifo::global_fifo_table() };
-            assert_eq!(names.lookup(b"/fifo"), None);
-            assert_eq!(names.lookup(b"/alias"), None);
-            assert_eq!(names.lookup(b"/other"), None);
-            assert_eq!(lstat(b"/fifo").unwrap().st_nlink, 2);
-        }
-        restore_fifo_registry().unwrap();
-        let names = unsafe { crate::fifo::global_fifo_table() };
-        let original = names.lookup(b"/fifo").unwrap();
-        assert_eq!(names.lookup(b"/alias"), Some(original));
-        assert_ne!(names.lookup(b"/other"), Some(original));
-        assert_eq!(unsafe { crate::pipe::global_pipe_table() }.get(original).unwrap().fifo_name_count(), 2);
-        assert_eq!(names.remove(b"/alias"), Some(original));
-        unsafe { crate::pipe::global_pipe_table() }.remove_fifo_name(original);
-        let retained = crate::io_buffer::IO_MEMORY.usage().0;
-        crate::prepared_map::fail_after_allocations(2);
-        assert_eq!(restore_fifo_registry(), Err(Errno::ENOMEM));
-        assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, retained);
-        assert_eq!(unsafe { crate::fifo::global_fifo_table() }.lookup(b"/alias"), None);
-        assert_eq!(unsafe { crate::pipe::global_pipe_table() }.get(original).unwrap().fifo_name_count(), 1);
-        restore_fifo_registry().unwrap();
-        assert_eq!(unsafe { crate::fifo::global_fifo_table() }.lookup(b"/alias"), Some(original));
-        assert_eq!(unsafe { crate::pipe::global_pipe_table() }.get(original).unwrap().fifo_name_count(), 2);
-        clear_fifo_registry();
-        assert_eq!(unsafe { crate::pipe::global_pipe_table() }.count_active(), active);
-        assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
-    }
-
-    #[test]
-    fn fifo_namespace_walk_retains_only_depth_scratch_and_shares_restored_aliases() {
-        let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        let suffix = "n".repeat(200);
-        for index in 0..512 {
-            let directory = alloc::format!("/d{index:04}-{suffix}");
-            insert_base_dir(directory.as_bytes(), 0o755, 0, 0, 2 + index * 2).unwrap();
-            let file = alloc::format!("{directory}/file");
-            insert_host_file(file.as_bytes(), 0, 0, 0o644, 0, 0, 3 + index * 2).unwrap();
-        }
-        let mut path = alloc::format!("/d0000-{suffix}").into_bytes();
-        for depth in 0..40 {
-            path.extend_from_slice(b"/deep");
-            insert_base_dir(&path, 0o700, 0, 0, 2000 + depth).unwrap();
-        }
-        path.extend_from_slice(b"/fifo");
-        insert_base_special(&path, 0o640, 7, 8, 3000, S_IFIFO).unwrap();
-        link(&path, b"/z-alias").unwrap();
-        symlink(&path, b"/link-not-followed", 0, 0).unwrap();
-        ROOTFS.with(|state| {
-            let mut cursor = NamespaceCursor::new(state).unwrap();
-            let mut count = 0;
-            let mut fifos = 0;
-            let mut scratch_peak = 0;
-            while let Some((_, _, inode)) = cursor.next().unwrap() {
-                count += 1;
-                if matches!(inode.kind, InodeKind::Special(S_IFIFO)) { fifos += 1; }
-                scratch_peak = scratch_peak.max(cursor.path.capacity()
-                    + cursor.ancestors.capacity() * core::mem::size_of::<(NamespaceEntries<'_>, usize)>());
-            }
-            assert_eq!(count, 1067);
-            assert_eq!(fifos, 2);
-            assert!(scratch_peak <= 16 * 1024, "namespace traversal scratch: {scratch_peak}");
-        });
-        for error in [Errno::EAGAIN, Errno::ENOMEM, Errno::EIO, Errno::ENOSPC] {
-            let mut visited = 0;
-            assert_eq!(for_each_fifo_path(|_, _, metadata| {
-                visited += 1;
-                assert_eq!((metadata.st_uid, metadata.st_gid, metadata.st_nlink), (7, 8, 2));
-                Err(error)
-            }), Err(error));
-            assert_eq!(visited, 1);
-        }
-        restore_fifo_registry().unwrap();
-        let registry = unsafe { crate::fifo::global_fifo_table() };
-        let original = registry.lookup(&path).unwrap();
-        assert_eq!(registry.lookup(b"/z-alias"), Some(original));
-        assert_eq!(registry.lookup(b"/link-not-followed"), None);
-        let pipe = unsafe { crate::pipe::global_pipe_table() }.get(original).unwrap();
-        assert_eq!(pipe.fifo_name_count(), 2);
-        assert_eq!(pipe.fifo_metadata().unwrap().st_nlink, 2);
-    }
-
-    #[test]
-    fn fifo_namespace_walk_rejects_cycles_and_reset_can_discard_them() {
-        let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        ROOTFS.with(|state| {
-            let root = state.root.unwrap();
-            let InodeKind::Dir(entries) = &mut state.get_mut(root).unwrap().kind else { panic!() };
-            entries.try_insert(b"cycle", root).unwrap();
-            let mut cursor = NamespaceCursor::new(state).unwrap();
-            assert!(matches!(cursor.next(), Err(Errno::EIO)));
-        });
-        reset();
-        ROOTFS.with(|state| assert!(state.inodes.is_empty()));
-    }
-
-    #[test]
     fn lazy_resource_limits_deduplicate_files_and_archives_without_fetching() {
         let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_file(b"/first", 7, 4, 0o755, 0, 0, 2).unwrap();
-        insert_base_file(b"/second", 8, 4, 0o755, 0, 0, 3).unwrap();
+        insert_deferred_file(b"/first", 4, 0o755, 0, 0).unwrap();
+        insert_deferred_file(b"/second", 4, 0o755, 0, 0).unwrap();
         set_deferred_source(b"/first", b"binaries/programs/tool.wasm", b"").unwrap();
         set_deferred_source(b"/second", b"binaries/programs/tool.wasm", b"").unwrap();
         declare_archive(9, 20).unwrap();
         set_archive_source(9, b"archives/data.zip", b"").unwrap();
+        ROOTFS.with(|state| state.describe_image()).unwrap();
         let baseline = crate::io_buffer::IO_MEMORY.usage().0;
         {
             let _limit = crate::io_buffer::test_budget(baseline);
@@ -6179,14 +4298,7 @@ pub(crate) mod tests {
         assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
     }
 
-    /// Insert a host-backed base file AND record the address this test host
-    /// serves it at, mirroring what `load_image` does from a deferred record:
-    /// the file goes in, then its source is attached.
-    ///
-    /// Before URIs the address was implicit — the blob id WAS the address, as
-    /// far as a host holding a table was concerned. It is explicit now, which
-    /// is why a fixture has to state it: a deferred file nobody gave an address
-    /// cannot be fetched, and that is the truth rather than an inconvenience.
+    /// Insert a file whose bytes this test host serves at [`blob_uri`].
     #[allow(clippy::too_many_arguments)]
     fn insert_host_file(
         path: &[u8],
@@ -6195,10 +4307,30 @@ pub(crate) mod tests {
         mode: u32,
         uid: u32,
         gid: u32,
-        ino: u64,
     ) -> Result<(), Errno> {
-        insert_base_file(path, blob_id, size, mode, uid, gid, ino)?;
-        set_deferred_source(path, &blob_uri(blob_id), b"")
+        insert_lazy_file(path, 0, b"", size, mode, uid, gid, &blob_uri(blob_id), b"", b"")
+    }
+
+    /// A file whose bytes are elsewhere, at an address not known yet.
+    pub(crate) fn insert_deferred_file(path: &[u8], size: u64, mode: u32, uid: u32, gid: u32) -> Result<(), Errno> {
+        insert_lazy_file(path, 0, b"", size, mode, uid, gid, b"", b"", b"")
+    }
+
+    /// Mount the image as `/` of a computer that keeps changes in memory.
+    pub(crate) fn load_image<F>(image_len: u64, byte_source: F) -> Result<usize, Errno>
+    where
+        F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+    {
+        let source = core::cell::RefCell::new(byte_source);
+        let mount = || {
+            let entries = check_image(image_len, |request, bytes| source.borrow_mut()(request, bytes))?;
+            let mut image = alloc::vec![0; image_len as usize];
+            HostImageSource::new(image_len, |request, bytes: &mut [u8]| source.borrow_mut()(request, bytes))
+                .read_exact_at(0, &mut image)?;
+            mount_image_in_memory(Box::new(SharedJournalStorage(Arc::new(Mutex::new(image)))))?;
+            Ok(entries)
+        };
+        mount().inspect_err(|_| reset())
     }
 
     /// The address this test host serves a blob at.
@@ -6292,50 +4424,50 @@ pub(crate) mod tests {
         (source, calls)
     }
 
+    /// `getdents64` of a directory that is opened for it.
+    fn getdents64(path: &[u8], buf: &mut [u8], offset: i64, extra: &[(&[u8], u8, u64)]) -> Result<(usize, i64, bool), Errno> {
+        let handle = open_directory_handle(&crate::ofd::OfdPath::copy_from(path).unwrap())?;
+        let mut resume = crate::ofd::DirectoryResume::new();
+        let result = getdents_for_handle(handle, buf, offset, extra, &mut resume);
+        release_handle(handle);
+        result
+    }
+
     fn build_sample_tree() {
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_dir(b"/usr", 0o755, 0, 0, 2).unwrap();
-        insert_base_dir(b"/usr/bin", 0o755, 0, 0, 3).unwrap();
-        insert_host_file(b"/usr/bin/hello", 42, 11, 0o755, 0, 0, 4).unwrap();
-        insert_base_symlink(b"/usr/bin/hi", b"hello", 0o777, 0, 0, 5).unwrap();
-        insert_host_file(b"/etc-issue-blob-empty", 43, 0, 0o644, 0, 0, 6).unwrap();
+        mkdir(b"/usr", 0o755, 0, 0).unwrap();
+        mkdir(b"/usr/bin", 0o755, 0, 0).unwrap();
+        insert_host_file(b"/usr/bin/hello", 42, 11, 0o755, 0, 0).unwrap();
+        symlink(b"hello", b"/usr/bin/hi", 0, 0).unwrap();
+        insert_host_file(b"/etc-issue-blob-empty", 43, 0, 0o644, 0, 0).unwrap();
     }
 
     /// The real tiny.zip fixture (see `zip.rs` tests for member facts): a
     /// DEFLATE member `bin/big.txt` (4096 bytes, all `b'a'`) and a STORE
     /// member `etc/small.txt` (`b"hello\n"`).
+    const DT_REG: u32 = 8;
     const TINY_ZIP: &[u8] = include_bytes!("testdata/tiny.zip");
 
-    /// Register archive `archive_id`'s manifest-authoritative `size` directly
-    /// in the registry. Test-only: production registers archives from the
-    /// image's own records in `load_image`.
+    /// Put an archive on the mounted volume, as a builder does.
     fn insert_archive_entry(archive_id: u32, size: u64) {
         ROOTFS.with(|state| {
             state.archives.insert(
                 archive_id,
                 ArchiveEntry::new(size, &archive_uri(archive_id), crate::sdef::DIGEST_NONE, b"").unwrap(),
             );
+            state.describe_image().unwrap();
         });
+    }
+
+    fn replace_archive_source(archive_id: u32, uri: &[u8], digest: &[u8]) -> Result<(), Errno> {
+        set_archive_source(archive_id, uri, digest)?;
+        ROOTFS.with(|state| state.describe_image())
     }
 
     /// `/lazy/f` is a `LazyMember` pointing at `bin/big.txt` (size 4096) in
     /// archive 7, whose manifest-recorded size is `TINY_ZIP.len()`.
     fn build_lazy_tree() {
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_dir(b"/lazy", 0o755, 0, 0, 2).unwrap();
-        insert_lazy_file(
-            b"/lazy/f",
-            7,
-            b"bin/big.txt",
-            4096,
-            0o644,
-            0,
-            0,
-            3,
-            b"",
-            b"",
-            b"",
-        )
+        mkdir(b"/lazy", 0o755, 0, 0).unwrap();
+        insert_lazy_file(b"/lazy/f", 7, b"bin/big.txt", 4096, 0o644, 0, 0, b"", b"", b"")
         .unwrap();
         insert_archive_entry(7, TINY_ZIP.len() as u64);
     }
@@ -6354,10 +4486,10 @@ pub(crate) mod tests {
         // Replace the descriptor after a length-only read warmed the cache.
         // The portable key must be earned from a fresh authenticated fetch.
         let expected = crate::sdef::digest_of(TINY_ZIP);
-        set_archive_source(7, &archive_uri(7), &[1; 32]).unwrap();
+        replace_archive_source(7, &archive_uri(7), &[1; 32]).unwrap();
         assert_eq!(read_for_exec(handle, 0, &mut decoded, &mut source, Some(&mut identity)), Err(Errno::EIO));
         assert!(identity.is_none());
-        set_archive_source(7, &archive_uri(7), &expected).unwrap();
+        replace_archive_source(7, &archive_uri(7), &expected).unwrap();
         assert_eq!(read_for_exec(handle, 0, &mut decoded, &mut source, Some(&mut identity)), Ok(4096));
         let buffered_key = identity.unwrap().cache_key();
         assert_ne!(buffered_key, crate::sdef::digest_of(&decoded));
@@ -6478,8 +4610,7 @@ pub(crate) mod tests {
     #[test]
     fn registering_a_foreign_prefix_creates_its_parent_directories() {
         let _g = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_dir(b"/usr", 0o755, 0, 0, 2).unwrap();
+        mkdir(b"/usr", 0o755, 0, 0).unwrap();
 
         // `/usr/local` and `/usr/local/lib` are missing from the image; the
         // mount point `/usr/local/lib/kandelo` itself belongs to the foreign
@@ -6500,7 +4631,6 @@ pub(crate) mod tests {
     #[test]
     fn foreign_mount_parents_are_idempotent_and_top_level_is_a_no_op() {
         let _g = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
 
         // A mount directly under `/` has no ancestor to synthesise.
         assert_eq!(set_foreign_prefixes(b"/dev\0"), 1);
@@ -6515,10 +4645,9 @@ pub(crate) mod tests {
     #[test]
     fn foreign_mount_parents_follow_a_symlinked_component() {
         let _g = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_dir(b"/opt", 0o755, 0, 0, 2).unwrap();
-        insert_base_dir(b"/opt/local", 0o755, 0, 0, 3).unwrap();
-        insert_base_symlink(b"/usr", b"/opt", 0o777, 0, 0, 4).unwrap();
+        mkdir(b"/opt", 0o755, 0, 0).unwrap();
+        mkdir(b"/opt/local", 0o755, 0, 0).unwrap();
+        symlink(b"/opt", b"/usr", 0, 0).unwrap();
 
         assert_eq!(set_foreign_prefixes(b"/usr/local/lib/kandelo\0"), 1);
 
@@ -6531,8 +4660,7 @@ pub(crate) mod tests {
     #[test]
     fn foreign_mount_parents_stop_at_a_non_directory_rather_than_hide_it() {
         let _g = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_host_file(b"/usr", 0, 0, 0o644, 0, 0, 2).unwrap();
+        insert_host_file(b"/usr", 0, 0, 0o644, 0, 0).unwrap();
 
         assert_eq!(set_foreign_prefixes(b"/usr/local/lib/kandelo\0"), 1);
 
@@ -6674,8 +4802,7 @@ pub(crate) mod tests {
     #[test]
     fn write_clears_setuid_bit() {
         let _g = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_host_file(b"/suid", 7, 3, 0o4755, 0, 0, 2).unwrap();
+        insert_host_file(b"/suid", 7, 3, 0o4755, 0, 0).unwrap();
         let (mut blob, _) = make_byte_source(alloc::vec![(7u64, b"abc".to_vec())], alloc::vec::Vec::new());
         assert_eq!(lstat(b"/suid").unwrap().st_mode & 0o7777, 0o4755);
         let h = open(b"/suid", 2, 0, 0, 0).unwrap();
@@ -6715,7 +4842,7 @@ pub(crate) mod tests {
     fn composition_load_preserves_the_image_namespace_without_runtime_mount_points() {
         let _guard = TestGuard::acquire();
         let image = ImageBuilder::new().finish();
-        load_image_for_composition(image.len() as u64, image_host(&image)).unwrap();
+        begin_image_from(&image);
         assert_eq!(lstat(b"/run").err(), Some(Errno::ENOENT));
         load_image(image.len() as u64, image_host(&image)).unwrap();
         // Without the exchange agent the image asks for no exchange mount.
@@ -6767,7 +4894,7 @@ pub(crate) mod tests {
             fn drop(&mut self) { crate::tmpfs::set_enabled(self.0); }
         }
         let image = image_with_exchange_agent(&[]);
-        load_image_for_composition(image.len() as u64, image_host(&image)).unwrap();
+        begin_image_from(&image);
         mkdir(b"/run", 0o755, 0, 0).unwrap();
         mkdir(b"/run/image-layout", 0o710, 1234, 5678).unwrap();
         mkdir(b"/run/image-layout/nested", 0o700, 1234, 5678).unwrap();
@@ -6821,7 +4948,7 @@ pub(crate) mod tests {
         }
 
         let image = image_with_exchange_agent(&[]);
-        load_image_for_composition(image.len() as u64, image_host(&image)).unwrap();
+        begin_image_from(&image);
         mkdir(b"/run", 0o755, 0, 0).unwrap();
         let directory = b"/run/kifs-runtime-layout";
         let file = b"/run/kifs-runtime-layout/stale.pid";
@@ -6829,9 +4956,7 @@ pub(crate) mod tests {
         write_file_at(file, 0, b"123", 0o600, true, &mut no_bytes()).unwrap();
         let volume = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
         let identity = [21; 32];
-        stage_kifs_v3(
-            volume.clone(), crate::kifs_v3::DEFAULT_VOLUME_BLOCKS, identity, no_bytes(),
-        ).unwrap();
+        copy_to_disk(&volume, crate::kifs_v3::DEFAULT_VOLUME_BLOCKS, identity);
         let checkpoint = volume.0.lock().clone();
 
         let _restore = RestoreTmpfs(crate::tmpfs::set_enabled(true));
@@ -6932,8 +5057,7 @@ pub(crate) mod tests {
     #[test]
     fn setid_clears_only_on_real_modification_and_respects_group_exec() {
         let _g = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_file(b"/suid", 7, 3, 0o6755, 0, 0, 2).unwrap();
+        insert_deferred_file(b"/suid", 3, 0o6755, 0, 0).unwrap();
         // Declared WITH a digest, so materializing it verifies and the set-ID
         // bits survive the fetch. Without one they are demoted on arrival (the
         // test above), which would mask the modification behaviour this test is
@@ -6990,8 +5114,7 @@ pub(crate) mod tests {
     #[test]
     fn a_retry_after_eagain_serves_the_handle_not_the_replacement() {
         let _g = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_host_file(b"/f", 21, 8, 0o644, 0, 0, 2).unwrap();
+        insert_host_file(b"/f", 21, 8, 0o644, 0, 0).unwrap();
 
         // EAGAIN on the first call, the real bytes on every call after it.
         let calls = alloc::rc::Rc::new(core::cell::Cell::new(0usize));
@@ -7199,7 +5322,7 @@ pub(crate) mod tests {
         assert_eq!(lstat(b"/usr/bin/hello").unwrap_err(), Errno::ENOENT);
         assert_eq!(lstat(b"/opt/hello").unwrap().st_size, 11);
         // Replace an existing regular destination atomically.
-        insert_host_file(b"/opt/other", 44, 3, 0o644, 0, 0, 20).unwrap();
+        insert_host_file(b"/opt/other", 44, 3, 0o644, 0, 0).unwrap();
         rename(b"/opt/hello", b"/opt/other").unwrap();
         assert_eq!(lstat(b"/opt/other").unwrap().st_size, 11);
         // Directory-into-own-subtree is EINVAL.
@@ -7262,7 +5385,7 @@ pub(crate) mod tests {
     fn rename_replacing_one_hard_link_preserves_other_links() {
         let _guard = TestGuard::acquire();
         build_sample_tree();
-        insert_host_file(b"/replace", 44, 3, 0o644, 0, 0, 20).unwrap();
+        insert_host_file(b"/replace", 44, 3, 0o644, 0, 0).unwrap();
         link(b"/replace", b"/survivor").unwrap();
         let replaced_ino = lstat(b"/survivor").unwrap().st_ino;
         rename(b"/usr/bin/hello", b"/replace").unwrap();
@@ -7274,11 +5397,12 @@ pub(crate) mod tests {
     #[test]
     fn a_declared_capacity_raises_the_ceiling_without_shipping_free_blocks() {
         let _guard = TestGuard::acquire();
+        begin_image();
         build_small_overlay();
         const DECLARED: u64 = 16 * 1024 * 1024;
         set_image_capacity(DECLARED).expect("declare capacity");
-        assert_eq!(export_capacity_bytes(&mut no_bytes()), Ok(DECLARED));
-        let image = exported(no_bytes());
+        assert_eq!(export_capacity_bytes(), Ok(DECLARED));
+        let image = exported();
         assert!((image.len() as u64) < DECLARED / 4, "{} bytes", image.len());
         assert_eq!(ImageReader::open(&image).unwrap().capacity_bytes(), Ok(DECLARED));
     }
@@ -7286,10 +5410,11 @@ pub(crate) mod tests {
     #[test]
     fn a_normalized_export_stamps_one_instant_on_every_inode_including_the_root() {
         let _guard = TestGuard::acquire();
+        begin_image();
         build_small_overlay();
         // Two builds of the same tree must not differ by the minute they ran in.
         set_export_timestamp(Some(946_684_800_000)).expect("normalise"); // 2000-01-01T00:00:00Z
-        let image = exported(no_bytes());
+        let image = exported();
         load_image(image.len() as u64, image_host(&image)).unwrap();
         for path in [&b"/"[..], b"/etc", b"/etc/passwd"] {
             let stat = lstat(path).unwrap();
@@ -7298,41 +5423,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_a_file_with_a_fetch_description_enumerates_as_deferred() {
-        let _g = TestGuard::acquire();
-        build_sample_tree();
-        // Two base files that differ in ONE thing. Both are `Host`-sourced
-        // regular files with a real size, which is why the source cannot be
-        // what decides: a tree the host walked is full of them and none of its
-        // files is deferred.
-        //
-        // What makes a file deferred is that something says where its bytes
-        // come from. `/walked.bin` has no such description and its bytes are an
-        // ordinary host file; `/fetched.bin` has one and its bytes are a
-        // promise. Enumerating the first would tell a builder its tree is full
-        // of lazy files it never registered.
-        insert_host_file(b"/walked.bin", 77, 4096, 0o644, 0, 0, 90).unwrap();
-        insert_host_file(b"/fetched.bin", 78, 8192, 0o644, 0, 0, 91).unwrap();
-        set_deferred_payload(b"/fetched.bin", br#"{"url":"https://x/f.bin"}"#).unwrap();
-
-        let entries = lazy_entries();
-        let paths: alloc::vec::Vec<&[u8]> =
-            entries.iter().map(|e| e.path.as_slice()).collect();
-        assert_eq!(paths, alloc::vec![b"/fetched.bin".as_slice()]);
-        assert_eq!(entries[0].size, 8192, "its REAL length, not a stub's");
-        assert_eq!(entries[0].archive_id, 0, "fetched standalone");
-    }
-
-    #[test]
     fn chmod_keeps_the_bits_it_owns_and_takes_no_others() {
         let _g = TestGuard::acquire();
         build_small_overlay();
-        // A file's type comes from its kind, so a mode that arrives with type
-        // bits must be narrowed. `lstat` masks the mode by itself, so this
-        // looks at what the inode holds.
+        // A mode that arrives with type bits must be narrowed.
         let mode = || {
-            let index = walk_to_inode(b"/etc/passwd").unwrap();
-            ROOTFS.with(|state| state.get(index).unwrap().mode)
+            let mode = lstat(b"/etc/passwd").unwrap().st_mode;
+            assert_eq!(mode & S_IFMT, S_IFREG);
+            mode & !S_IFMT
         };
         chmod(b"/etc/passwd", S_IFDIR | 0o700).unwrap();
         assert_eq!(mode(), 0o700);
@@ -7471,7 +5569,7 @@ pub(crate) mod tests {
         KifsNamespace::format(storage.clone(), DEFAULT_VOLUME_BLOCKS, [7; 32], kifs_mount::now_timestamp()).unwrap();
         mount_kifs_v3(Box::new(storage), [7; 32]).unwrap();
         set_foreign_prefixes(b"/mnt/host");
-        assert!(is_kifs_root());
+        assert!(!keeps_changes_in_memory());
 
         let handle = open(b"/file", O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
         // A host mount elsewhere does not matter to an open rootfs file.
@@ -7730,24 +5828,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn verified_deferred_file_version_survives_materialization_and_retires_on_digest_change() {
+    fn a_deferred_file_has_a_content_identity_only_with_a_digest() {
         let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_file(b"/program", 7, 3, 0o755, 0, 0, 2).unwrap();
-        let uri = blob_uri(7);
-        let handle = open(b"/program", O_RDONLY, 0, 0, 0).unwrap();
+        insert_deferred_file(b"/unknown", 3, 0o755, 0, 0).unwrap();
+        let handle = open(b"/unknown", O_RDONLY, 0, 0, 0).unwrap();
         assert_eq!(exec_content_id(handle), None);
-        set_deferred_source(b"/program", &uri, &crate::sdef::digest_of(b"bad")).unwrap();
-        let old = exec_content_id(handle).unwrap();
-        set_deferred_source(b"/program", &uri, &crate::sdef::digest_of(b"abc")).unwrap();
-        let verified = exec_content_id(handle).unwrap();
-        assert_ne!(verified, old);
+        assert!(release_handle(handle));
 
+        insert_deferred_file(b"/program", 3, 0o755, 0, 0).unwrap();
+        set_deferred_source(b"/program", &blob_uri(7), &crate::sdef::digest_of(b"abc")).unwrap();
+        let handle = open(b"/program", O_RDWR, 0, 0, 0).unwrap();
+        let verified = exec_content_id(handle).unwrap();
         let (mut source, _) = make_byte_source(alloc::vec![(7, b"abc".to_vec())], Vec::new());
         let mut bytes = [0; 3];
         assert_eq!(read(handle, 0, &mut bytes, &mut source), Ok(3));
         assert_eq!(&bytes, b"abc");
         assert_eq!(exec_content_id(handle), Some(verified));
+        assert_eq!(write(handle, 0, b"x", &mut source), Ok(1));
+        assert_ne!(exec_content_id(handle).unwrap(), verified);
         assert!(release_handle(handle));
     }
 
@@ -7796,6 +5894,30 @@ pub(crate) mod tests {
     fn kifs_resolved_removal_preserves_parent_search_sticky_ownership_and_open_inode() {
         check_resolved_removal(true);
         check_resolved_removal(false);
+    }
+
+    /// No path reaches the directory, but its descriptor does.
+    #[test]
+    fn a_removed_directory_can_be_opened_again_and_entered_by_descriptor() {
+        use crate::process::{Process, test_host::NoopHost};
+        use crate::syscalls::{sys_fchdir, sys_fstat, sys_open, sys_openat, sys_rmdir};
+        use wasm_posix_shared::flags::O_DIRECTORY;
+
+        let _guard = TestGuard::acquire();
+        mount_namespace_test_root(true);
+        mkdir(b"/work", 0o755, 0, 0).unwrap();
+        let mut proc = Process::new(12);
+        let mut host = NoopHost;
+        let fd = sys_open(&mut proc, &mut host, b"/work", O_RDONLY | O_DIRECTORY, 0).unwrap();
+        sys_rmdir(&mut proc, &mut host, b"/work").unwrap();
+        let link = alloc::format!("/proc/self/fd/{fd}");
+        let again = sys_open(&mut proc, &mut host, link.as_bytes(), O_RDONLY | O_DIRECTORY, 0).unwrap();
+        assert_eq!(sys_fstat(&proc, &mut host, again).unwrap().st_ino, sys_fstat(&proc, &mut host, fd).unwrap().st_ino);
+        sys_fchdir(&mut proc, again).unwrap();
+        // Nothing is in it, also after something else has its old name.
+        mkdir(b"/work", 0o755, 0, 0).unwrap();
+        mkdir(b"/work/new", 0o755, 0, 0).unwrap();
+        assert_eq!(sys_openat(&mut proc, &mut host, again, b"new", O_RDONLY, 0), Err(Errno::ENOENT));
     }
 
     fn check_resolved_removal(standalone: bool) {
@@ -7966,38 +6088,6 @@ pub(crate) mod tests {
         ROOTFS.with(|state| assert!(state.kifs.as_mut().unwrap().namespace.inode(inode).unwrap().is_none()));
     }
 
-    #[test]
-    fn kifs_v3_trial_compares_self_consistent_candidates_with_the_source() {
-        use crate::kifs_v3::{DEFAULT_VOLUME_BLOCKS, Key};
-        let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        let file = create(b"/file");
-        write(file, 0, b"good", no_bytes()).unwrap();
-        let ino = fstat(file).unwrap().st_ino;
-        release_handle(file);
-        let scratch = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut volume = stage_kifs_v3(scratch, DEFAULT_VOLUME_BLOCKS, [3; 32], no_bytes())
-            .unwrap().into_volume();
-        // Both modifications produce structurally valid, authenticated trees.
-        // The trial must also prove agreement with the saved computer.
-        let extra = Key::Attribute { inode: ino, kind: 123, chunk: 0 };
-        volume.transaction(|tx| tx.put_metadata(extra, b"unexpected")).unwrap();
-        let storage = volume.into_storage();
-        let reopen = || crate::kifs_v3::KifsVolume::open(storage.clone(), [3; 32]).unwrap();
-        assert!(matches!(kifs_import::trial_mount(reopen(), DEFAULT_VOLUME_BLOCKS, &Default::default(), &mut no_bytes()), Err(Errno::EIO)));
-        let mut volume = reopen();
-        volume.transaction(|tx| {
-            tx.remove(extra)?;
-            tx.put_block(ino, 0, &[7; crate::kifs_v3::BLOCK_BYTES])
-        }).unwrap();
-        assert!(matches!(kifs_import::trial_mount(reopen(), DEFAULT_VOLUME_BLOCKS, &Default::default(), &mut no_bytes()), Err(Errno::EIO)));
-        let handle = open(b"/file", O_RDONLY, 0, 0, 0).unwrap();
-        let mut bytes = [0; 4];
-        assert_eq!(read(handle, 0, &mut bytes, no_bytes()), Ok(4));
-        assert_eq!(&bytes, b"good");
-        release_handle(handle);
-    }
-
     // ---- /var/log: durable, and bounded on the journal-backed root ----------
 
     fn var_log_write(handle: i64, offset: i64, bytes: &[u8]) -> Result<usize, Errno> {
@@ -8006,10 +6096,9 @@ pub(crate) mod tests {
 
     /// An in-memory root with `/var/log` present, as the shipped manifest has it.
     fn memory_root_with_var_log() {
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_dir(b"/var", 0o755, 0, 0, 2).unwrap();
-        insert_base_dir(b"/var/log", 0o755, 0, 0, 3).unwrap();
-        insert_base_dir(b"/home", 0o755, 0, 0, 4).unwrap();
+        mkdir(b"/var", 0o755, 0, 0).unwrap();
+        mkdir(b"/var/log", 0o755, 0, 0).unwrap();
+        mkdir(b"/home", 0o755, 0, 0).unwrap();
     }
 
     fn create(path: &[u8]) -> i64 {
@@ -8153,6 +6242,10 @@ pub(crate) mod tests {
         assert_eq!(var_log_write(moved, 0, &[2; 60]), Ok(50));
         assert_eq!(var_log_write(moved, 50, b"x"), Err(Errno::ENOSPC));
         assert_eq!(var_log_write(linked, 50, b"x"), Err(Errno::ENOSPC));
+        // Opened again through its other name, the file still counts.
+        assert!(release_handle(linked));
+        let linked = open(b"/home/linked", O_RDWR, 0, 0, 0).unwrap();
+        assert_eq!(var_log_write(linked, 50, b"x"), Err(Errno::ENOSPC));
         // A whole directory moved in marks the files beneath it.
         mkdir(b"/home/tree", 0o755, 0, 0).unwrap();
         let inner = create(b"/home/tree/inner");
@@ -8192,10 +6285,9 @@ pub(crate) mod tests {
     #[test]
     fn a_non_directory_var_log_is_not_capped_or_an_error() {
         let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_dir(b"/var", 0o755, 0, 0, 2).unwrap();
+        mkdir(b"/var", 0o755, 0, 0).unwrap();
         // `/var/log` shipped as a plain file: nothing to bound beneath it.
-        insert_base_file(b"/var/log", 0, 0, 0o644, 0, 0, 3).unwrap();
+        insert_deferred_file(b"/var/log", 0, 0o644, 0, 0).unwrap();
         set_var_log_byte_limit(1);
         let other = create(b"/var/other");
         assert_eq!(var_log_write(other, 0, &[1; 64]), Ok(64));
@@ -8217,12 +6309,17 @@ pub(crate) mod tests {
                 }
             }
         });
+        for index in 0..600 {
+            mkdir(alloc::format!("/remembered-{index}").as_bytes(), 0o755, 0, 0).unwrap();
+        }
+        let names = || ROOTFS.with(|state| state.mounted().mount.namespace.remembered());
+        assert!(names() >= 256);
         let used = crate::io_buffer::IO_MEMORY.usage().0;
         let _limit = crate::io_buffer::test_budget(used);
         assert_eq!(io_budget_usage(), (used, used + crate::io_buffer::WRITEBACK_BYTES));
         assert_eq!(set_io_budget_bytes(crate::io_buffer::WRITEBACK_BYTES), Err(Errno::EINVAL));
         assert_eq!(set_io_budget_bytes(crate::io_buffer::WRITEBACK_BYTES + used - 1), Err(Errno::ENOMEM));
-        let plan = VerifiedFileRead { key: 11, size: 1, digest, source: VerifiedSource::Image(1), archive_source: false };
+        let plan = VerifiedFileRead { key: 11, size: 1, digest, source: VerifiedSource::Deferred(Vec::new()), archive_source: false };
         let bytes = allocate_verified_chunk(&plan, 4096).unwrap();
         assert_eq!(bytes.len(), 4096);
         ROOTFS.with(|state| {
@@ -8231,6 +6328,7 @@ pub(crate) mod tests {
                 assert!(state.archive_verified_reads.copy_at(key, digest, 4096, 0, &mut [0]).is_none());
             }
         });
+        assert_eq!(names(), 0);
         assert!(crate::io_buffer::IO_MEMORY.usage().0 <= used);
     }
 
@@ -8241,8 +6339,7 @@ pub(crate) mod tests {
         let mut image = ImageBuilder::new();
         image.deferred(ImageBuilder::ROOT, b"verified", 0o600, data.len() as u64, &blob_uri(42), &crate::sdef::digest_of(&data));
         let image = image.finish();
-        load_image(image.len() as u64, &mut image_host(&image)).unwrap();
-        mount_loaded_image(&image);
+        mount_saved(&image);
         let before = statfs(b"/").unwrap();
         let handle = open(b"/verified", O_RDONLY, 0, 0, 0).unwrap();
         let (mut source, _) = make_byte_source(alloc::vec![(42, data)], Vec::new());
@@ -8261,8 +6358,7 @@ pub(crate) mod tests {
         let mut image = ImageBuilder::new();
         image.deferred(ImageBuilder::ROOT, b"verified", 0o600, size as u64, &uri, &expected);
         let image = image.finish();
-        load_image(image.len() as u64, &mut image_host(&image)).unwrap();
-        mount_loaded_image(&image);
+        mount_saved(&image);
         let before = statfs(b"/").unwrap().f_bfree;
         let changed = core::cell::Cell::new(false);
         let calls = core::cell::Cell::new(0usize);
@@ -8300,7 +6396,7 @@ pub(crate) mod tests {
         assert_eq!(calls.get(), 9);
         // A new transfer of different bytes does not match the declaration:
         // refused, and discarded.
-        ROOTFS.with(|state| state.invalidate_verified_uri(&uri));
+        ROOTFS.with(|state| state.invalidate_verified_reads());
         let _ = crate::resolved::forget(&uri, 0);
         changed.set(true);
         let mut byte = [0xaa];
@@ -8325,8 +6421,7 @@ pub(crate) mod tests {
         let mut image = ImageBuilder::new();
         image.deferred(ImageBuilder::ROOT, b"verified", 0o600, size as u64, &uri, &expected);
         let image = image.finish();
-        load_image(image.len() as u64, &mut image_host(&image)).unwrap();
-        mount_loaded_image(&image);
+        mount_saved(&image);
         let before = statfs(b"/").unwrap().f_bfree;
         let changed = core::cell::Cell::new(false);
         let calls = core::cell::Cell::new(0usize);
@@ -8355,15 +6450,10 @@ pub(crate) mod tests {
     fn kifs_v3_reads_archive_members_from_the_mounted_descriptor() {
         let _guard = TestGuard::acquire();
         build_lazy_tree();
-        set_archive_source(7, &archive_uri(7), &crate::sdef::digest_of(TINY_ZIP)).unwrap();
+        replace_archive_source(7, &archive_uri(7), &crate::sdef::digest_of(TINY_ZIP)).unwrap();
         let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
         let identity = [17; 32];
-        stage_kifs_v3(
-            storage.clone(),
-            crate::kifs_v3::DEFAULT_VOLUME_BLOCKS,
-            identity,
-            no_bytes(),
-        ).unwrap();
+        copy_to_disk(&storage, crate::kifs_v3::DEFAULT_VOLUME_BLOCKS, identity);
         mount_kifs_v3(Box::new(storage), identity).unwrap();
 
         let (mut source, calls) = make_byte_source(Vec::new(), vec![(7, TINY_ZIP.to_vec())]);
@@ -8389,7 +6479,7 @@ pub(crate) mod tests {
         load_image(image.len() as u64, &mut image_host(&image)).unwrap();
         let (mut source, _) = make_byte_source(Vec::new(), vec![(7, TINY_ZIP.to_vec())]);
         assert!(ensure_archive_member(7, b"bin/big.txt", member.len() as u64, &mut source).unwrap().is_some());
-        mount_loaded_image(&image);
+        mount_saved(&image);
         let before = statfs(b"/").unwrap().f_bfree;
         let handle = open(b"/member", O_RDONLY, 0, 0, 0).unwrap();
         let mut bytes = [0; 32];
@@ -8430,8 +6520,7 @@ pub(crate) mod tests {
             image.member(ImageBuilder::ROOT, name, 0o600, size as u64, archive, b"large", &file_digest);
         }
         let image = image.finish();
-        load_image(image.len() as u64, &mut image_host(&image)).unwrap();
-        mount_loaded_image(&image);
+        mount_saved(&image);
         let before = statfs(b"/").unwrap();
         // The host hashed each archive as it arrived.
         for archive in [7, 8] {
@@ -8457,9 +6546,7 @@ pub(crate) mod tests {
         assert_eq!(statfs(b"/").unwrap().f_bfree, before.f_bfree);
         ROOTFS.with(|state| {
             assert_eq!(state.archive_readers.len(), 2);
-            for archive in state.archives.values() {
-                assert!(archive.members.is_empty());
-            }
+            assert!(state.decoded_members.is_empty());
         });
     }
 
@@ -8491,8 +6578,7 @@ pub(crate) mod tests {
             image.member(ImageBuilder::ROOT, name, 0o600, member.len() as u64, 7, b"bin/big.txt", &expected);
         }
         let image = image.finish();
-        load_image(image.len() as u64, &mut image_host(&image)).unwrap();
-        mount_loaded_image(&image);
+        mount_saved(&image);
         let ready = core::cell::Cell::new(true);
         let discards = core::cell::Cell::new(0);
         let mut transport = |request: ByteReq, bytes: &mut [u8]| match request {
@@ -8513,7 +6599,7 @@ pub(crate) mod tests {
         ROOTFS.with(|state| assert!(!state.archive_readers.is_empty()));
         // Discarding the archive's bytes drops its decoders, directory,
         // cached chunks and arrival record with them.
-        ROOTFS.with(|state| state.invalidate_verified_uri(&archive_uri(7)));
+        ROOTFS.with(|state| state.invalidate_verified_reads());
         let _ = crate::resolved::forget(&archive_uri(7), 0);
         ROOTFS.with(|state| {
             assert!(state.archive_readers.is_empty());
@@ -8542,8 +6628,7 @@ pub(crate) mod tests {
             image.deferred(ImageBuilder::ROOT, name, 0o600, size as u64, &uri, &crate::sdef::digest_of(&vec![byte; size]));
         }
         let image = image.finish();
-        load_image(image.len() as u64, &mut image_host(&image)).unwrap();
-        mount_loaded_image(&image);
+        mount_saved(&image);
         let ready = core::cell::Cell::new(true);
         let mut source = |request: ByteReq, bytes: &mut [u8]| match request {
             ByteReq::Deferred { uri, offset, .. } if ready.get() => {
@@ -8610,9 +6695,8 @@ pub(crate) mod tests {
     fn open_o_trunc_on_a_lazy_member_truncates_it_like_any_other_file() {
         let _g = TestGuard::acquire();
         // A lazy member `/g` of archive 7, 999 bytes, placed directly.
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
         declare_archive(7, 1234).unwrap();
-        insert_lazy_file(b"/g", 7, b"bin/g", 999, 0o644, 0, 0, 2, b"", b"", b"").unwrap();
+        insert_lazy_file(b"/g", 7, b"bin/g", 999, 0o644, 0, 0, b"", b"", b"").unwrap();
 
         // This once asserted `ENOSYS`, on the grounds that
         // truncating would "silently convert it into an empty writable file
@@ -8648,8 +6732,7 @@ pub(crate) mod tests {
     #[test]
     fn special_socket_and_fifo_nodes() {
         let _g = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_dir(b"/run", 0o755, 0, 0, 2).unwrap();
+        mkdir(b"/run", 0o755, 0, 0).unwrap();
         mknod_special(b"/run/s.sock", 0o755, 7, 8, S_IFSOCK).unwrap();
         mknod_special(b"/run/f.fifo", 0o644, 0, 0, wasm_posix_shared::mode::S_IFIFO).unwrap();
 
@@ -8709,11 +6792,10 @@ pub(crate) mod tests {
     #[test]
     fn opendir_readdir_pages_a_wide_directory() {
         let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_dir(b"/wide", 0o755, 0, 0, 2).unwrap();
+        mkdir(b"/wide", 0o755, 0, 0).unwrap();
         for entry in 0..1024 {
             let path = alloc::format!("/wide/file-{entry:04}");
-            insert_host_file(path.as_bytes(), entry, 0, 0o644, 0, 0, entry + 3).unwrap();
+            insert_host_file(path.as_bytes(), entry, 0, 0o644, 0, 0).unwrap();
         }
 
         let handle = opendir(b"/wide").unwrap();
@@ -8734,18 +6816,16 @@ pub(crate) mod tests {
     #[test]
     fn opendir_keeps_an_unlinked_directory_alive_until_close() {
         let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_dir(b"/empty", 0o755, 0, 0, 2).unwrap();
-        let inode_idx = ROOTFS.with(|state| {
-            state.walk(state.root.unwrap(), &[b"empty".as_slice()]).unwrap()
-        });
+        mkdir(b"/empty", 0o755, 0, 0).unwrap();
+        let inode = lstat(b"/empty").unwrap().st_ino;
+        let held = || ROOTFS.with(|state| state.kifs.as_mut().unwrap().namespace.inode(inode).unwrap().is_some());
         let handle = opendir(b"/empty").unwrap();
         rmdir(b"/empty").unwrap();
         assert_eq!(lstat(b"/empty").unwrap_err(), Errno::ENOENT);
-        assert!(ROOTFS.with(|state| state.get(inode_idx).is_some()));
+        assert!(held());
         assert_eq!(readdir(handle, &mut [0u8; 32]).unwrap(), None);
         closedir(handle).unwrap();
-        assert!(!ROOTFS.with(|state| state.get(inode_idx).is_some()));
+        assert!(!held());
     }
 
     #[test]
@@ -8772,9 +6852,8 @@ pub(crate) mod tests {
         // A root with a real `bin` dir but no `dev`/`proc` (those are synthetic
         // kernel mounts, injected via `extra`), plus a name that collides with an
         // injected virtual to exercise dedup.
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_dir(b"/bin", 0o755, 0, 0, 2).unwrap();
-        insert_base_dir(b"/dev", 0o755, 0, 0, 3).unwrap(); // already present
+        mkdir(b"/bin", 0o755, 0, 0).unwrap();
+        mkdir(b"/dev", 0o755, 0, 0).unwrap(); // already present
         let extra: &[(&[u8], u8, u64)] = &[(b"dev", 4, 2), (b"proc", 4, 2)];
         let mut buf = [0u8; 512];
         let (written, _c, _d) = getdents64(b"/", &mut buf, 0, extra).unwrap();
@@ -8791,46 +6870,34 @@ pub(crate) mod tests {
     #[test]
     fn getdents64_removing_returned_entries_does_not_skip_survivors() {
         let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_dir(b"/removing", 0o755, 0, 0, 2).unwrap();
+        mkdir(b"/removing", 0o755, 0, 0).unwrap();
         for entry in 0..128 {
-            let path = alloc::format!("/removing/file-{entry:04}");
-            insert_host_file(path.as_bytes(), entry, 0, 0o644, 0, 0, entry + 3).unwrap();
+            release_handle(create(alloc::format!("/removing/file-{entry:04}").as_bytes()));
         }
-        let mut cookie = 0;
-        let mut removed = Vec::new();
+        let mut directory = OpenDirectory::open(b"/removing");
+        let mut removed = 0;
         loop {
-            let mut buffer = [0; 80];
-            let (length, next, done) = getdents64(b"/removing", &mut buffer, cookie, &[]).unwrap();
-            let mut position = 0;
-            while position < length {
-                let record = &buffer[position..length];
-                let size = u16::from_le_bytes(record[16..18].try_into().unwrap()) as usize;
-                let name = &record[19..size];
-                let name = &name[..name.iter().position(|&byte| byte == 0).unwrap()];
+            let entries = directory.next(80);
+            if entries.is_empty() { break; }
+            for (name, _) in entries {
                 if name != b"." && name != b".." {
-                    let mut path = b"/removing/".to_vec();
-                    path.extend_from_slice(name);
-                    unlink(&path).unwrap();
-                    removed.push(name.to_vec());
+                    unlink(&[b"/removing/", &name[..]].concat()).unwrap();
+                    removed += 1;
                 }
-                position += size;
             }
-            cookie = next;
-            if done { break; }
         }
-        assert_eq!(removed.len(), 128, "every unchanged survivor must be returned");
+        release_handle(directory.handle);
+        assert_eq!(removed, 128, "every unchanged survivor must be returned");
         rmdir(b"/removing").unwrap();
     }
 
     #[test]
     fn getdents64_pages_a_wide_directory_without_losing_cookies() {
         let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_dir(b"/wide", 0o755, 0, 0, 2).unwrap();
+        mkdir(b"/wide", 0o755, 0, 0).unwrap();
         for entry in 0..1024 {
             let path = alloc::format!("/wide/file-{entry:04}");
-            insert_host_file(path.as_bytes(), entry, 0, 0o644, 0, 0, entry + 3).unwrap();
+            insert_host_file(path.as_bytes(), entry, 0, 0o644, 0, 0).unwrap();
         }
 
         let mut short = [0u8; 16];
@@ -8918,7 +6985,6 @@ pub(crate) mod tests {
     #[test]
     fn kifs_getdents64_resumes_where_it_stopped_instead_of_rewalking() {
         let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
         mkdir(b"/wide", 0o755, 0, 0).unwrap();
         let entries = 1024;
         for entry in 0..entries {
@@ -8927,7 +6993,7 @@ pub(crate) mod tests {
         }
         let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
         let identity = [23; 32];
-        stage_kifs_v3(storage.clone(), crate::kifs_v3::DEFAULT_VOLUME_BLOCKS, identity, no_bytes()).unwrap();
+        copy_to_disk(&storage, crate::kifs_v3::DEFAULT_VOLUME_BLOCKS, identity);
         mount_kifs_v3(Box::new(storage), identity).unwrap();
 
         // Two or three entries per call: hundreds of calls over one directory.
@@ -9005,13 +7071,12 @@ pub(crate) mod tests {
     }
 
     fn mount_kifs_directory(entries: usize) {
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
         mkdir(b"/wide", 0o755, 0, 0).unwrap();
         for entry in 0..entries {
             release_handle(create(alloc::format!("/wide/{entry:05}").as_bytes()));
         }
         let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        stage_kifs_v3(storage.clone(), crate::kifs_v3::DEFAULT_VOLUME_BLOCKS, [23; 32], no_bytes()).unwrap();
+        copy_to_disk(&storage, crate::kifs_v3::DEFAULT_VOLUME_BLOCKS, [23; 32]);
         mount_kifs_v3(Box::new(storage), [23; 32]).unwrap();
     }
 
@@ -9093,9 +7158,8 @@ pub(crate) mod tests {
     #[test]
     fn getdents64_virtual_cookies_survive_real_root_mutation() {
         let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_file(b"/alpha", 0, 0, 0o644, 0, 0, 2).unwrap();
-        insert_base_file(b"/dev", 0, 0, 0o644, 0, 0, 3).unwrap();
+        insert_deferred_file(b"/alpha", 0, 0o644, 0, 0).unwrap();
+        insert_deferred_file(b"/dev", 0, 0o644, 0, 0).unwrap();
         let extra: &[(&[u8], u8, u64)] = &[
             (b"dev", DT_DIR as u8, 50),
             (b"proc", DT_DIR as u8, 51),
@@ -9125,7 +7189,7 @@ pub(crate) mod tests {
         assert_eq!(records[5].2, 3, "real entry wins over a synthetic mount name");
         let resume = records[2].1;
         unlink(b"/alpha").unwrap();
-        insert_base_file(b"/new", 0, 0, 0o644, 0, 0, 4).unwrap();
+        insert_deferred_file(b"/new", 0, 0o644, 0, 0).unwrap();
         let (length, _, _) = getdents64(b"/", &mut buffer, resume, extra).unwrap();
         assert!(length >= 24);
         assert_eq!(&buffer[19..23], b"tmp\0");
@@ -9134,10 +7198,9 @@ pub(crate) mod tests {
     #[test]
     fn getdents64_matches_shared_formatter_for_real_entries() {
         let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_file(b"/alpha", 0, 0, 0o644, 0, 0, 2).unwrap();
-        insert_base_file(b"/dev", 0, 0, 0o644, 0, 0, 3).unwrap();
-        insert_base_file(b"/omega", 0, 0, 0o644, 0, 0, 4).unwrap();
+        insert_deferred_file(b"/alpha", 0, 0o644, 0, 0).unwrap();
+        insert_deferred_file(b"/dev", 0, 0o644, 0, 0).unwrap();
+        insert_deferred_file(b"/omega", 0, 0o644, 0, 0).unwrap();
         let entries = alloc::vec![
             (b"alpha".to_vec(), DT_REG as u8, 2),
             (b"dev".to_vec(), DT_REG as u8, 3),
@@ -9176,11 +7239,10 @@ pub(crate) mod tests {
     #[test]
     fn duplicate_insert_is_eexist_and_missing_parent_enoent() {
         let _g = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_dir(b"/a", 0o755, 0, 0, 2).unwrap();
-        assert_eq!(insert_base_dir(b"/a", 0o755, 0, 0, 9).unwrap_err(), Errno::EEXIST);
+        mkdir(b"/a", 0o755, 0, 0).unwrap();
+        assert_eq!(mkdir(b"/a", 0o755, 0, 0).unwrap_err(), Errno::EEXIST);
         assert_eq!(
-            insert_base_file(b"/missing/child", 1, 1, 0o644, 0, 0, 9).unwrap_err(),
+            insert_deferred_file(b"/missing/child", 1, 0o644, 0, 0).unwrap_err(),
             Errno::ENOENT
         );
     }
@@ -9263,7 +7325,7 @@ pub(crate) mod tests {
         let image = tiny_image();
         for saved in [false, true] {
             load_image(image.len() as u64, image_host(image)).unwrap();
-            if saved { mount_loaded_image(image); }
+            if saved { mount_saved(image); }
             assert_eq!(mkdir_parents_checked(b"/etc/ssl/certs/ca", 0o750, 22, 33), Ok(3));
             symlink(b"/etc/ssl/certs", b"/cert-alias", 0, 0).unwrap();
             assert_eq!(mkdir_parents_checked(b"/cert-alias/nested/file", 0o750, 22, 33), Ok(1));
@@ -9296,7 +7358,6 @@ pub(crate) mod tests {
     #[test]
     fn write_file_at_needs_its_parents_and_mkdir_parents_supplies_them() {
         let _g = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
         let (mut blob, _) = make_byte_source(alloc::vec![], alloc::vec::Vec::new());
 
         // The gap, stated as a fact rather than as reasoning.
@@ -9335,97 +7396,17 @@ pub(crate) mod tests {
         );
     }
 
-    /// Minimal RXPT record: (kind, mode, uid, gid, mtime_sec, size, path, target).
-    #[allow(clippy::type_complexity)]
-    fn parse_export(buf: &[u8]) -> Vec<(u8, u32, u32, u32, u64, u64, Vec<u8>, Vec<u8>)> {
-        let mut pos = 0usize;
-        let rd_u32 = |b: &[u8], p: &mut usize| {
-            let v = u32::from_le_bytes(b[*p..*p + 4].try_into().unwrap());
-            *p += 4;
-            v
-        };
-        let rd_u64 = |b: &[u8], p: &mut usize| {
-            let v = u64::from_le_bytes(b[*p..*p + 8].try_into().unwrap());
-            *p += 8;
-            v
-        };
-        assert_eq!(rd_u32(buf, &mut pos), EXPORT_MAGIC);
-        assert_eq!(rd_u32(buf, &mut pos), EXPORT_VERSION);
-        let count = rd_u32(buf, &mut pos);
-        let mut out = Vec::new();
-        for _ in 0..count {
-            let kind = buf[pos];
-            pos += 1;
-            let mode = rd_u32(buf, &mut pos);
-            let uid = rd_u32(buf, &mut pos);
-            let gid = rd_u32(buf, &mut pos);
-            let mtime_sec = rd_u64(buf, &mut pos);
-            let _mtime_nsec = rd_u32(buf, &mut pos);
-            let size = rd_u64(buf, &mut pos);
-            let path_len = rd_u32(buf, &mut pos) as usize;
-            let path = buf[pos..pos + path_len].to_vec();
-            pos += path_len;
-            let target_len = rd_u32(buf, &mut pos) as usize;
-            let target = buf[pos..pos + target_len].to_vec();
-            pos += target_len;
-            out.push((kind, mode, uid, gid, mtime_sec, size, path, target));
-        }
-        assert_eq!(pos, buf.len(), "export buffer had trailing bytes");
-        out
-    }
-
-    #[test]
-    fn export_tree_serializes_overlay_tree_preorder() {
-        let _g = TestGuard::acquire();
-        build_sample_tree();
-        // Copy-on-write `/usr/bin/hello` so it reports as a COW file, not base.
-        let (mut blob, _) =
-            make_byte_source(alloc::vec![(42u64, b"hello world".to_vec())], alloc::vec::Vec::new());
-        write_file_at(b"/usr/bin/hello", 0, b"NEW", 0o600, true, &mut blob).unwrap();
-
-        let buf = export_tree();
-        let records = parse_export(&buf);
-        let paths: Vec<&[u8]> = records.iter().map(|r| r.6.as_slice()).collect();
-        assert_eq!(
-            paths,
-            alloc::vec![
-                &b"/"[..],
-                &b"/etc-issue-blob-empty"[..],
-                &b"/usr"[..],
-                &b"/usr/bin"[..],
-                &b"/usr/bin/hello"[..],
-                &b"/usr/bin/hi"[..],
-            ]
-        );
-        // Kinds: root+usr+bin dirs, one base file, the COW file, the symlink.
-        assert_eq!(records[0].0, EXPORT_KIND_DIR); // /
-        assert_eq!(records[1].0, EXPORT_KIND_BASE_REGULAR); // /etc-issue-blob-empty
-        assert_eq!(records[2].0, EXPORT_KIND_DIR); // /usr
-        assert_eq!(records[3].0, EXPORT_KIND_DIR); // /usr/bin
-        assert_eq!(records[4].0, EXPORT_KIND_COW_REGULAR); // /usr/bin/hello (COW)
-        assert_eq!(records[5].0, EXPORT_KIND_SYMLINK); // /usr/bin/hi
-        // COW file carries the overlay-authoritative mode (0o600) and size (3).
-        assert_eq!(records[4].1, 0o600);
-        assert_eq!(records[4].5, 3);
-        // Symlink carries its target bytes.
-        assert_eq!(records[5].7, b"hello");
-        // mtime preserved (TestGuard pins now to 1000s).
-        assert_eq!(records[0].4, 1000);
-    }
-
     #[test]
     fn lazy_metadata_enumeration_borrows_a_wide_cohort_and_preserves_wire_bytes() {
         let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_dir(b"/nested", 0o755, 0, 0, 2).unwrap();
+        mkdir(b"/nested", 0o755, 0, 0).unwrap();
         declare_archive(7, 999).unwrap();
         set_archive_source(7, b"https://x/archive.zip", &[9; 32]).unwrap();
         set_archive_payload(7, b"archive-description").unwrap();
-        insert_lazy_file(b"/nested/member", 7, b"inside", 17, 0o640, 4, 5, 3, b"", &[8; 32], b"member-description").unwrap();
+        insert_lazy_file(b"/nested/member", 7, b"inside", 17, 0o640, 4, 5, b"", &[8; 32], b"member-description").unwrap();
         for index in 0..1000 {
             let path = alloc::format!("/deferred-{index:04}-{}", "n".repeat(180));
-            insert_lazy_file(path.as_bytes(), 0, b"", 23, 0o600, 4, 5,
-                100 + index, b"https://x/file", &[7; 32], &[6; 64]).unwrap();
+            insert_lazy_file(path.as_bytes(), 0, b"", 23, 0o600, 4, 5, b"https://x/file", &[7; 32], &[6; 64]).unwrap();
         }
         fn bytes(output: &mut Vec<u8>, value: &[u8]) {
             output.extend_from_slice(&(value.len() as u32).to_le_bytes());
@@ -9496,85 +7477,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn metadata_export_streams_a_wide_tree_without_retaining_the_encoded_namespace() {
-        let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        mkdir(b"/wide", 0o755, 0, 0).unwrap();
-        for index in 0..1000 {
-            let path = alloc::format!("/wide/{index:04}-{}", "n".repeat(200));
-            write_file_at(path.as_bytes(), 0, b"", 0o640, true, no_bytes()).unwrap();
-        }
-        let expected = export_tree();
-        assert!(expected.len() > 64 * 1024);
-        let before = io_budget_usage().0;
-        let _budget = crate::io_buffer::test_budget(before + 64 * 1024);
-        let mut actual = Vec::new();
-        let mut chunk = [0; 8192];
-        loop {
-            let count = export_tree_read(actual.len() as i64, &mut chunk).unwrap();
-            assert_eq!(io_budget_usage().0, before);
-            if count == 0 { break; }
-            actual.extend_from_slice(&chunk[..count]);
-            assert!(actual.len() <= expected.len());
-        }
-        assert_eq!(actual, expected);
-        assert!(EXPORT_CACHE.with(|slot| slot.is_none()));
-        assert!(core::mem::size_of::<metadata_export::TreeSummary>() <= 3 * core::mem::size_of::<usize>());
-    }
-
-    #[test]
-    fn metadata_export_refusal_preserves_output_and_releases_stream_authority() {
-        let _guard = TestGuard::acquire();
-        build_sample_tree();
-        let before = io_budget_usage().0;
-        let mut output = [0xCC; 17];
-        {
-            let _budget = crate::io_buffer::test_budget(before);
-            assert_eq!(export_tree_read(0, &mut output), Err(Errno::ENOMEM));
-            assert_eq!(output, [0xCC; 17]);
-            assert!(EXPORT_CACHE.with(|slot| slot.is_none()));
-            assert_eq!(io_budget_usage().0, before);
-        }
-        assert_eq!(export_tree_read(0, &mut output), Ok(output.len()));
-        reset_image_export();
-        output.fill(0xCC);
-        assert_eq!(export_tree_read(1, &mut output), Ok(0));
-        assert_eq!(output, [0xCC; 17]);
-        assert_eq!(export_tree_read(0, &mut output), Ok(output.len()));
-        assert_eq!(export_tree_read((1i64 << 32) + 17, &mut output), Ok(0));
-        assert!(EXPORT_CACHE.with(|slot| slot.is_none()));
-    }
-
-    #[test]
-    fn export_tree_read_chunks_match_whole_buffer() {
-        let _g = TestGuard::acquire();
-        build_sample_tree();
-        let whole = export_tree();
-        // Read the same bytes back in tiny chunks through the cached reader.
-        let mut reassembled = Vec::new();
-        let mut offset = 0i64;
-        loop {
-            let mut chunk = [0u8; 7];
-            let n = export_tree_read(offset, &mut chunk).unwrap();
-            if n == 0 {
-                break;
-            }
-            reassembled.extend_from_slice(&chunk[..n]);
-            offset += n as i64;
-        }
-        assert_eq!(reassembled, whole);
-    }
-
-    #[test]
     fn read_file_at_follows_final_symlink() {
         // /bin/dash is a real base file; /bin/sh -> dash (relative). A
         // host-facing read of the symlink must serve dash's bytes, not ELOOP.
         // This is the popen("/bin/sh") exec-materialize path (gap G7).
         let _g = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_dir(b"/bin", 0o755, 0, 0, 2).unwrap();
-        insert_host_file(b"/bin/dash", 50, 5, 0o755, 0, 0, 3).unwrap();
-        insert_base_symlink(b"/bin/sh", b"dash", 0o777, 0, 0, 4).unwrap();
+        mkdir(b"/bin", 0o755, 0, 0).unwrap();
+        insert_host_file(b"/bin/dash", 50, 5, 0o755, 0, 0).unwrap();
+        symlink(b"dash", b"/bin/sh", 0, 0).unwrap();
         let (mut blob, _) = make_byte_source(alloc::vec![(50u64, b"DASH!".to_vec())], alloc::vec::Vec::new());
         let mut buf = [0u8; 32];
         let n = read_file_at(b"/bin/sh", 0, &mut buf, &mut blob).unwrap();
@@ -9586,10 +7496,9 @@ pub(crate) mod tests {
         // /a -> /b (absolute) -> c (relative to /) -> file. Every hop must be
         // followed to the terminal regular file.
         let _g = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_host_file(b"/c", 60, 3, 0o644, 0, 0, 2).unwrap();
-        insert_base_symlink(b"/b", b"c", 0o777, 0, 0, 3).unwrap();
-        insert_base_symlink(b"/a", b"/b", 0o777, 0, 0, 4).unwrap();
+        insert_host_file(b"/c", 60, 3, 0o644, 0, 0).unwrap();
+        symlink(b"c", b"/b", 0, 0).unwrap();
+        symlink(b"/b", b"/a", 0, 0).unwrap();
         let (mut blob, _) = make_byte_source(alloc::vec![(60u64, b"XYZ".to_vec())], alloc::vec::Vec::new());
         let mut buf = [0u8; 32];
         let n = read_file_at(b"/a", 0, &mut buf, &mut blob).unwrap();
@@ -9609,8 +7518,7 @@ pub(crate) mod tests {
         // conflated them would make a broken alias invisible to `ls -l`, which
         // is exactly the state a user needs to see in order to fix it.
         let _g = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_symlink(b"/dangling", b"/nonexistent", 0o777, 0, 0, 2).unwrap();
+        symlink(b"/nonexistent", b"/dangling", 0, 0).unwrap();
 
         let st = lstat(b"/dangling").expect("the link itself exists");
         assert_eq!(st.st_mode & S_IFMT, S_IFLNK);
@@ -9633,9 +7541,8 @@ pub(crate) mod tests {
         // deleting an alias would silently delete the file it aliases -- and
         // nothing in the kernel asserted which way it goes.
         let _g = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_host_file(b"/target.txt", 70, 5, 0o644, 0, 0, 2).unwrap();
-        insert_base_symlink(b"/link.txt", b"target.txt", 0o777, 0, 0, 3).unwrap();
+        insert_host_file(b"/target.txt", 70, 5, 0o644, 0, 0).unwrap();
+        symlink(b"target.txt", b"/link.txt", 0, 0).unwrap();
 
         unlink(b"/link.txt").expect("unlink the alias");
         assert!(lstat(b"/link.txt").is_err(), "the alias is gone");
@@ -9648,7 +7555,7 @@ pub(crate) mod tests {
         // THE OTHER DIRECTION, which is what makes this about the link rather
         // than about unlink working at all: removing the TARGET leaves the
         // alias in place as a link, now dangling.
-        insert_base_symlink(b"/link2.txt", b"target.txt", 0o777, 0, 0, 4).unwrap();
+        symlink(b"target.txt", b"/link2.txt", 0, 0).unwrap();
         unlink(b"/target.txt").expect("unlink the target");
         assert_eq!(
             lstat(b"/link2.txt").expect("the alias survives").st_mode & S_IFMT,
@@ -9661,8 +7568,7 @@ pub(crate) mod tests {
         // /loop -> loop resolves forever; the bounded resolver returns ELOOP
         // rather than spinning.
         let _g = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_symlink(b"/loop", b"loop", 0o777, 0, 0, 2).unwrap();
+        symlink(b"loop", b"/loop", 0, 0).unwrap();
         let (mut blob, _) = make_byte_source(alloc::vec::Vec::new(), alloc::vec::Vec::new());
         let mut buf = [0u8; 32];
         assert_eq!(
@@ -9715,6 +7621,7 @@ pub(crate) mod tests {
             if let Some(entry) = state.archives.get_mut(&archive_id) {
                 entry.digest = digest;
             }
+            state.describe_image().unwrap();
         });
     }
 
@@ -9745,8 +7652,7 @@ pub(crate) mod tests {
         // decoder. A cached bad archive would make one bad fetch permanent
         // and serve every later member of it out of the same bytes.
         ROOTFS.with(|state| {
-            let entry = state.archives.get(&7).expect("still declared");
-            assert!(entry.members.is_empty(), "no member of the failing archive was cached");
+            assert!(state.decoded_members.is_empty(), "no member of the failing archive was cached");
             assert!(state.archive_directories.is_empty(), "nor its parsed directory");
             assert!(state.archive_readers.is_empty(), "nor a decoder over it");
         });
@@ -9773,10 +7679,8 @@ pub(crate) mod tests {
         // file has. Once it is materialized and the guest writes to it, the
         // contents are deliberately something else — re-checking them would
         // turn every write to a verified file into an EIO on the next read.
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
         let real: &[u8] = b"the bytes the image described";
-        insert_host_file(b"/fetched.bin", 9, real.len() as u64, 0o644, 0, 0, 9).unwrap();
-        mark_deferred_base(b"/fetched.bin").unwrap();
+        insert_host_file(b"/fetched.bin", 9, real.len() as u64, 0o644, 0, 0).unwrap();
         set_deferred_source(
             b"/fetched.bin",
             &blob_uri(9),
@@ -9816,9 +7720,7 @@ pub(crate) mod tests {
     #[test]
     fn a_short_deferred_file_cannot_become_a_truncated_overlay() {
         let _g = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_host_file(b"/short", 9, 4, 0o644, 0, 0, 9).unwrap();
-        mark_deferred_base(b"/short").unwrap();
+        insert_host_file(b"/short", 9, 4, 0o644, 0, 0).unwrap();
         let uri = blob_uri(9);
         set_deferred_source(b"/short", &uri, &crate::sdef::DIGEST_NONE).unwrap();
         let before = lstat(b"/short").unwrap();
@@ -9858,10 +7760,8 @@ pub(crate) mod tests {
         let _g = TestGuard::acquire();
         // The other kind of deferred file: no archive, one URI, and a digest
         // over the bytes that URI serves.
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
         let real: &[u8] = b"the bytes the image described";
-        insert_host_file(b"/fetched.bin", 9, real.len() as u64, 0o644, 0, 0, 9).unwrap();
-        mark_deferred_base(b"/fetched.bin").unwrap();
+        insert_host_file(b"/fetched.bin", 9, real.len() as u64, 0o644, 0, 0).unwrap();
         set_deferred_source(
             b"/fetched.bin",
             &blob_uri(9),
@@ -9910,35 +7810,10 @@ pub(crate) mod tests {
     #[test]
     fn lazy_member_second_different_member_reuses_archive_fetch() {
         let _g = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_dir(b"/lazy", 0o755, 0, 0, 2).unwrap();
-        insert_lazy_file(
-            b"/lazy/big",
-            7,
-            b"bin/big.txt",
-            4096,
-            0o644,
-            0,
-            0,
-            3,
-            b"",
-            b"",
-            b"",
-        )
+        mkdir(b"/lazy", 0o755, 0, 0).unwrap();
+        insert_lazy_file(b"/lazy/big", 7, b"bin/big.txt", 4096, 0o644, 0, 0, b"", b"", b"")
         .unwrap();
-        insert_lazy_file(
-            b"/lazy/small",
-            7,
-            b"etc/small.txt",
-            6,
-            0o644,
-            0,
-            0,
-            4,
-            b"",
-            b"",
-            b"",
-        )
+        insert_lazy_file(b"/lazy/small", 7, b"etc/small.txt", 6, 0o644, 0, 0, b"", b"", b"")
         .unwrap();
         insert_archive_entry(7, TINY_ZIP.len() as u64);
         let (mut fetch, calls) =
@@ -9990,8 +7865,7 @@ pub(crate) mod tests {
     #[test]
     fn lazy_member_missing_source_path_is_enoent() {
         let _g = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_lazy_file(b"/g", 7, b"bin/nope", 10, 0o644, 0, 0, 2, b"", b"", b"").unwrap();
+        insert_lazy_file(b"/g", 7, b"bin/nope", 10, 0o644, 0, 0, b"", b"", b"").unwrap();
         insert_archive_entry(7, TINY_ZIP.len() as u64);
         let (mut fetch, _calls) =
             make_byte_source(alloc::vec::Vec::new(), alloc::vec![(7u32, TINY_ZIP.to_vec())]);
@@ -10005,31 +7879,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn lazy_member_missing_archive_registration_is_enoent() {
+    fn a_member_of_an_archive_that_is_not_there_is_eio() {
         let _g = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_lazy_file(
-            b"/g",
-            42,
-            b"bin/big.txt",
-            4096,
-            0o644,
-            0,
-            0,
-            2,
-            b"",
-            b"",
-            b"",
-        )
+        insert_lazy_file(b"/g", 42, b"bin/big.txt", 4096, 0o644, 0, 0, b"", b"", b"")
         .unwrap();
-        // No insert_archive_entry(42, ..): archive_id 42 is not registered.
+        // No insert_archive_entry(42, ..). The check of an image refuses this.
         let (mut fetch, _calls) =
             make_byte_source(alloc::vec::Vec::new(), alloc::vec![(7u32, TINY_ZIP.to_vec())]);
         let h = open(b"/g", O_RDONLY, 0, 0, 0).unwrap();
         let mut buf = [0u8; 16];
         assert_eq!(
             read(h, 0, &mut buf, &mut fetch).unwrap_err(),
-            Errno::ENOENT
+            Errno::EIO
         );
         release_handle(h);
     }
@@ -10044,25 +7905,26 @@ pub(crate) mod tests {
         assert_eq!(read_file_at(b"/lazy/f", 2048, &mut output, &mut fetch), Ok(8));
         assert_eq!(&output, b"aaaaaaaa");
         ROOTFS.with(|state| {
-            let archive = state.archives.get(&7).unwrap();
-            assert!(archive.members.is_empty());
+            assert!(state.decoded_members.is_empty());
         });
     }
 
     fn cached_members(archive_id: u32) -> Vec<Vec<u8>> {
-        ROOTFS.with(|state| state.archives[&archive_id].members.keys().cloned().collect())
+        ROOTFS.with(|state| {
+            let of_archive = |(id, path): &(u32, Vec<u8>)| (*id == archive_id).then(|| path.clone());
+            state.decoded_members.keys().filter_map(of_archive).collect()
+        })
     }
 
     #[test]
     fn decoded_members_leave_least_recently_read_first() {
         let _g = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
         for (path, archive, member, size) in [
             (b"/big", 7, b"bin/big.txt".as_slice(), 4096),
             (b"/one", 7, b"etc/small.txt", 6),
             (b"/two", 8, b"etc/small.txt", 6),
         ] {
-            insert_lazy_file(path, archive, member, size, 0o644, 0, 0, 2, b"", b"", b"").unwrap();
+            insert_lazy_file(path, archive, member, size, 0o644, 0, 0, b"", b"", b"").unwrap();
         }
         insert_archive_entry(7, TINY_ZIP.len() as u64);
         insert_archive_entry(8, TINY_ZIP.len() as u64);
@@ -10135,11 +7997,11 @@ pub(crate) mod tests {
         assert_eq!(&output, b"aaaaaaaa");
 
         // Exercise the cached archive chunk independently of the inflated member.
-        ROOTFS.with(|state| state.archives.get_mut(&7).unwrap().members.clear());
+        ROOTFS.with(|state| state.decoded_members.clear());
         output.fill(0);
         assert_eq!(read_file_at(b"/lazy/f", 2048, &mut output, &mut unavailable), Ok(8));
         assert_eq!(&output, b"aaaaaaaa");
-        ROOTFS.with(|state| assert!(state.archives.get(&7).unwrap().members.is_empty()));
+        ROOTFS.with(|state| assert!(state.decoded_members.is_empty()));
     }
 
     #[test]
@@ -10186,7 +8048,7 @@ pub(crate) mod tests {
         // would corrupt.
         let _g = TestGuard::acquire();
         build_lazy_tree();
-        insert_host_file(b"/lazy/plain", 90, 5, 0o644, 0, 0, 4).unwrap();
+        insert_host_file(b"/lazy/plain", 90, 5, 0o644, 0, 0).unwrap();
 
         let (mut fetch, _calls) = make_byte_source(
             alloc::vec![(90u64, b"PLAIN".to_vec())],
@@ -10239,6 +8101,7 @@ pub(crate) mod tests {
     // -----------------------------------------------------------------------
 
     mod image_build;
+    mod in_memory;
     mod kifs_image;
     mod kifs_install;
 
@@ -10294,31 +8157,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn image_load_traversal_refusal_resets_partial_tree_and_retries() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_image().to_vec();
-        let mut source = image_host(&image);
-        let mut blocker = None;
-        let mut triggered = false;
-        let result = load_image(image.len() as u64, |request, destination| {
-            if !triggered && ROOTFS.with(|state| state.mount_root().is_ok()) {
-                let available = ROOTFS_METADATA.usage().1 * 2 - ROOTFS_METADATA.temporary_usage();
-                blocker = Some(ROOTFS_METADATA.reserve_temporary(available)?);
-                triggered = true;
-            }
-            source(request, destination)
-        });
-        assert!(triggered);
-        assert_eq!(result, Err(Errno::ENOMEM));
-        assert_eq!(metadata_budget_usage().0, 0);
-        drop(blocker);
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-        load_image(image.len() as u64, &mut source).unwrap();
-        assert!(lstat(b"/hello.txt").is_ok());
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-    }
-
-    #[test]
     fn load_image_keeps_hardlinks_across_wide_and_deep_directories() {
         let _guard = TestGuard::acquire();
         let mut image = ImageBuilder::new();
@@ -10355,7 +8193,7 @@ pub(crate) mod tests {
             assert_eq!(read_file_at(path.as_bytes(), 0, &mut bytes, &mut source), Ok(7));
             assert_eq!(&bytes, b"payload");
         }
-        let copy = exported(&mut source);
+        let copy = exported();
         let fs = ImageReader::open(&copy).unwrap();
         let shared = fs.resolve(b"/shared", false).unwrap();
         assert_eq!(fs.resolve(&deepest, false), Ok(shared));
@@ -10382,7 +8220,7 @@ pub(crate) mod tests {
                 assert_eq!(result, Err(error));
                 ROOTFS.with(|state| {
                     assert!(state.image.is_none());
-                    assert!(state.root.is_none());
+                    assert!(state.kifs.is_none());
                     assert!(state.inodes.is_empty());
                 });
             }
@@ -10481,7 +8319,6 @@ pub(crate) mod tests {
     fn reset_gives_a_second_build_a_clean_slate() {
         let _guard = TestGuard::acquire();
         fn build() -> alloc::vec::Vec<(u64, u32, u32, u32)> {
-            insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
             mkdir(b"/a", 0o755, 1, 2).unwrap();
             mkdir(b"/a/b", 0o700, 3, 4).unwrap();
             symlink(b"../x", b"/a/link", 5, 6).unwrap();
@@ -10508,7 +8345,7 @@ pub(crate) mod tests {
     fn reset_drops_the_image_geometry_with_the_tree() {
         let _guard = TestGuard::acquire();
         let image = tiny_image().to_vec();
-        load_image(image.len() as u64, image_host(&image)).expect("load image");
+        check_image(image.len() as u64, image_host(&image)).expect("check image");
         ROOTFS.with(|state| assert!(state.image.is_some()));
         reset();
         ROOTFS.with(|state| assert!(state.image.is_none()));
@@ -10577,12 +8414,38 @@ pub(crate) mod tests {
         |_, _| Err(Errno::ENOSYS)
     }
 
-    /// The tree as an image.
-    pub(super) fn exported(byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>) -> Vec<u8> {
+    /// The files as an image.
+    pub(super) fn exported() -> Vec<u8> {
         let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        export_volume(storage.clone(), None, byte_source).unwrap();
+        export_volume(storage.clone(), None).unwrap();
         let bytes = storage.0.lock().clone();
         bytes
+    }
+
+    /// Build an image, on a disk in memory.
+    pub(super) fn begin_image() {
+        let disk = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+        super::image_build::build_image(Box::new(disk), 0o755, 0, 0).unwrap();
+    }
+
+    /// Build an image with the files of another.
+    pub(super) fn begin_image_from(base: &[u8]) -> usize {
+        let disk = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+        let base = SharedJournalStorage(Arc::new(Mutex::new(base.to_vec())));
+        super::image_build::build_from_image(Box::new(disk), Box::new(base)).unwrap()
+    }
+
+    /// Look into an image, as a builder does.
+    pub(super) fn look_into(image: &[u8]) -> Result<usize, Errno> {
+        open_image(Box::new(SharedJournalStorage(Arc::new(Mutex::new(image.to_vec())))))
+    }
+
+    /// Copy the files that are mounted to the empty `disk` of the computer
+    /// `identity`.
+    pub(super) fn copy_to_disk(disk: &SharedJournalStorage, capacity_blocks: u64, identity: [u8; 32]) {
+        export_volume(disk.clone(), None).unwrap();
+        let mut volume = crate::kifs_v3::KifsVolume::open(disk.clone(), crate::image_reader::IMAGE_IDENTITY).unwrap();
+        super::kifs_install::adopt_as(&mut volume, identity, capacity_blocks, &[]).unwrap();
     }
 
     /// An empty redo journal for the volume in `checkpoint`.
@@ -10595,30 +8458,53 @@ pub(crate) mod tests {
     /// Run with an empty saved disk at `/`.
     pub(crate) fn with_saved_disk(run: impl FnOnce()) {
         let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
         let storage = || SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
         let (volume, journal) = (storage(), storage());
-        stage_kifs_v3(volume.clone(), crate::kifs_v3::DEFAULT_VOLUME_BLOCKS, [7; 32], no_bytes()).unwrap();
+        copy_to_disk(&volume, crate::kifs_v3::DEFAULT_VOLUME_BLOCKS, [7; 32]);
         mount_kifs_v3_journaled(Box::new(volume), Box::new(journal), [7; 32], true).unwrap();
         run();
     }
 
-    /// Make a saved computer's disk of the loaded image and mount it.
-    fn mount_loaded_image(image: &[u8]) {
+    /// Make a saved computer's disk of the image and mount it.
+    fn mount_saved(image: &[u8]) {
         let storage = || SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
         let (volume, journal) = (storage(), storage());
+        check_image(image.len() as u64, image_host(image)).unwrap();
         install_image(volume.clone(), journal.clone(), [1; 32], image_host(image)).unwrap();
         mount_kifs_v3_journaled(Box::new(volume), Box::new(journal), [1; 32], false).unwrap();
     }
 
-    /// A computer keeps edits in memory until they are 4 MiB of journal or
-    /// 8 MiB of tail. One with less memory writes them into its disk earlier,
+    /// Edits wait in memory until something writes them into the disk, and only
+    /// another edit does. On a kernel with little memory they must leave room
+    /// for calls that make none, such as a listing.
+    #[test]
+    fn waiting_edits_leave_memory_for_other_calls() {
+        with_saved_disk(|| {
+            // What a kernel of 128 MiB may use, beside what other tests left.
+            let before = crate::io_buffer::IO_MEMORY.usage().0;
+            let limit = before + 14_680_064;
+            let _limit = crate::io_buffer::test_budget(limit);
+            let bytes = vec![7; 60_000];
+            for index in 0..300 {
+                assert_eq!(write_file_at(b"/filled", index * 60_000, &bytes, 0o644, false, no_bytes()), Ok(60_000));
+                let used = crate::io_buffer::IO_MEMORY.usage().0 - before;
+                assert!(used <= limit / 4 * 3, "{used} bytes are in use after write {index}");
+                let handle = opendir(b"/").unwrap();
+                let mut name = [0; 255];
+                while readdir(handle, &mut name).unwrap().is_some() {}
+                closedir(handle).unwrap();
+            }
+        });
+    }
+
+    /// A computer keeps edits in memory until they are 4 MiB of journal or, with
+    /// enough memory, 8 MiB of tail. One with less memory writes them into its disk earlier,
     /// and opens the disk of one that had more.
     #[test]
     fn a_disk_takes_more_than_the_memory_for_edits_holds() {
         let _guard = TestGuard::acquire();
         let image = tiny_image().to_vec();
-        load_image(image.len() as u64, image_host(&image)).unwrap();
+        check_image(image.len() as u64, image_host(&image)).unwrap();
         let storage = || SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
         let (volume, journal) = (storage(), storage());
         install_image(volume.clone(), journal.clone(), [1; 32], image_host(&image)).unwrap();
@@ -10724,11 +8610,10 @@ pub(crate) mod tests {
         // again. A loader that amended what it was handed would make the tree
         // and the artifact disagree, and the disagreement would surface later,
         // somewhere else, as a wrong file rather than as a failed load.
-        insert_base_dir(b"/", 0o755, 0, 0, 1).expect("root");
         mkdir(b"/usr", 0o755, 0, 0).expect("mkdir /usr");
         write_file_at(b"/usr/thing", 0, b"ordinary bytes", 0o644, true, no_bytes())
             .expect("a file, so the image is not empty");
-        let image = exported(&mut no_bytes());
+        let image = exported();
         let pristine = image.clone();
 
         reset();
@@ -10745,6 +8630,7 @@ pub(crate) mod tests {
     #[test]
     fn a_load_refuses_an_image_whose_cohorts_do_not_authenticate() {
         let _guard = TestGuard::acquire();
+        begin_image();
         // THE BOOT-TIME BOUNDARY, tested where it now lives.
         //
         // This check ran only in the image module's `sm_load_image`, so a
@@ -10777,15 +8663,12 @@ pub(crate) mod tests {
         })
         .expect("encode");
 
-        insert_base_dir(b"/", 0o755, 0, 0, 1).expect("root");
         mkdir(b"/opt", 0o755, 0, 0).expect("mkdir /opt");
         declare_archive(3, 8_000_000).expect("declare archive");
         set_archive_payload(3, &payload).expect("seal it short of its count");
-        insert_lazy_file(
-            b"/opt/tools", 3, b"opt/tools", 4_242, 0o755, 0, 0, 100, b"", b"", b"",
-        )
+        insert_lazy_file(b"/opt/tools", 3, b"opt/tools", 4_242, 0o755, 0, 0, b"", b"", b"")
         .expect("archive member");
-        let tampered = exported(&mut no_bytes());
+        let tampered = exported();
 
         assert_eq!(
             load_image(tampered.len() as u64, image_host(&tampered)).unwrap_err(),
@@ -10801,7 +8684,7 @@ pub(crate) mod tests {
         // cohort rather than about anything else this image happens to carry.
         // The same tree, the same archive, the same descriptor -- sealed to a
         // cohort of ONE, which is complete -- must load.
-        reset();
+        begin_image();
         let mut whole = alloc::vec![(b"tools".to_vec(), crate::seal::sha256(descriptor))];
         let one = crate::seal::sha256(
             &crate::seal::cohort_identity(b"shell", &mut whole).expect("identity"),
@@ -10817,15 +8700,12 @@ pub(crate) mod tests {
             }),
         })
         .expect("encode");
-        insert_base_dir(b"/", 0o755, 0, 0, 1).expect("root");
         mkdir(b"/opt", 0o755, 0, 0).expect("mkdir /opt");
         declare_archive(3, 8_000_000).expect("declare archive");
         set_archive_payload(3, &sealed).expect("seal it whole");
-        insert_lazy_file(
-            b"/opt/tools", 3, b"opt/tools", 4_242, 0o755, 0, 0, 100, b"", b"", b"",
-        )
+        insert_lazy_file(b"/opt/tools", 3, b"opt/tools", 4_242, 0o755, 0, 0, b"", b"", b"")
         .expect("archive member");
-        let honest = exported(&mut no_bytes());
+        let honest = exported();
         assert!(
             load_image(honest.len() as u64, image_host(&honest)).is_ok(),
             "a complete cohort loads, so the refusal above is the cohort's",
@@ -10835,29 +8715,17 @@ pub(crate) mod tests {
     #[test]
     fn an_image_the_kernel_exported_is_one_the_kernel_can_load() {
         let _guard = TestGuard::acquire();
+        begin_image();
         // The round trip that makes the kernel the image's only author: an
         // exported image must load back with nothing lost. Several separate
         // holes each broke it -- the archive member exported as an empty file,
         // the URL-backed file lost its description, the section could not name
         // an archive, the loader refused a body-described image -- and any one
         // still open breaks this.
-        insert_base_dir(b"/", 0o755, 0, 0, 1).expect("root");
         mkdir(b"/usr", 0o755, 0, 0).expect("mkdir /usr");
         declare_archive(3, 8_000_000).expect("declare archive");
         set_archive_payload(3, &unsealed_payload(b"sha256:abc")).expect("describe it");
-        insert_lazy_file(
-            b"/usr/php",
-            3,
-            b"usr/bin/php",
-            4_242,
-            0o755,
-            0,
-            0,
-            100,
-            b"",
-            b"",
-            b"",
-        )
+        insert_lazy_file(b"/usr/php", 3, b"usr/bin/php", 4_242, 0o755, 0, 0, b"", b"", b"")
         .expect("archive member");
         write_file_at(b"/etc-ish", 0, b"ordinary bytes", 0o644, true, no_bytes())
             .expect("an ordinary file, so the tree is not all deferred");
@@ -10865,9 +8733,10 @@ pub(crate) mod tests {
         // Through the call a builder actually makes, not a container this test
         // assembles: if the kernel emits the container, a test that assembles
         // its own is checking a path nothing ships.
-        let image = exported(&mut no_bytes());
+        let image = exported();
 
         let count = load_image(image.len() as u64, image_host(&image)).expect("load it back");
+        assert_eq!(look_into(&image), Ok(count));
         assert_eq!(count, 4, "root, /usr, /usr/php, /etc-ish");
 
         // The lazy member survived the whole round trip: real size, linkage,
@@ -10898,7 +8767,7 @@ pub(crate) mod tests {
         let _guard = TestGuard::acquire();
         let url: &[u8] = b"https://example.invalid/big.bin";
         let image = image_with_deferred_files(url, 45_000);
-        let count = load_image(image.len() as u64, image_host(&image)).expect("load image");
+        let count = look_into(&image).expect("look into it");
         assert_eq!(count, 3, "root + two deferred files");
 
         // Both kinds of deferred file get their REAL size from the body, not
@@ -10947,7 +8816,7 @@ pub(crate) mod tests {
         let image = image_with_deferred_files(url, 45_000);
         load_image(image.len() as u64, image_host(&image)).expect("load image");
 
-        let image = exported(no_bytes());
+        let image = exported();
         let fs = ImageReader::open(&image).unwrap();
         let [archive] = fs.archives() else { panic!("one archive") };
         assert_eq!((archive.id, archive.size, &archive.uri[..]), (3, 8_000_000, ARCHIVE_URI));
@@ -10957,7 +8826,7 @@ pub(crate) mod tests {
         let member = file(b"/php");
         assert_eq!((member.size, member.archive, member.digest), (4_242, 3, MEMBER_DIGEST));
         assert!(member.uri.is_empty(), "a member is addressed by its archive");
-        load_image(image.len() as u64, image_host(&image)).unwrap();
+        look_into(&image).unwrap();
         assert_eq!(archive_source(3), Some((ARCHIVE_URI.to_vec(), ARCHIVE_DIGEST)));
     }
 
@@ -10990,7 +8859,7 @@ pub(crate) mod tests {
         crate::kmsg::reset_test_ring();
         crate::kmsg::with_ring(|ring| ring.set_clock_baseline(1_000_000_000));
         let image = image_declaring(Some(wasm_posix_shared::ABI_VERSION));
-        let entries = load_image(image.len() as u64, image_host(&image)).expect("load");
+        let entries = check_image(image.len() as u64, image_host(&image)).expect("check");
         let mut host = crate::test_fixtures::ClockHost::at(3, 500_000_000);
         record_root_image_loaded(&mut host, entries);
 
@@ -11025,7 +8894,7 @@ pub(crate) mod tests {
         crate::kmsg::reset_test_ring();
         crate::kmsg::with_ring(|ring| ring.set_clock_baseline(500_000_000));
         let image = image_declaring(Some(wasm_posix_shared::ABI_VERSION));
-        let entries = load_image(image.len() as u64, image_host(&image)).expect("load");
+        let entries = check_image(image.len() as u64, image_host(&image)).expect("check");
         let mut host = crate::test_fixtures::ClockHost::at(1, 0);
         record_root_image_loaded(&mut host, entries);
         assert_eq!(
@@ -11045,7 +8914,7 @@ pub(crate) mod tests {
         // kernel's number for it.
         crate::kmsg::reset_test_ring();
         let silent = image_declaring(None);
-        let entries = load_image(silent.len() as u64, image_host(&silent)).expect("load");
+        let entries = check_image(silent.len() as u64, image_host(&silent)).expect("load");
         record_root_image_loaded(&mut host, entries);
         assert!(kernel_log()[1].2.ends_with("declares no kernel ABI"), "{:?}", kernel_log());
     }
@@ -11055,7 +8924,7 @@ pub(crate) mod tests {
         let _guard = TestGuard::acquire();
         crate::kmsg::reset_test_ring();
         let image = image_declaring(None);
-        let entries = load_image(image.len() as u64, image_host(&image)).expect("load");
+        let entries = check_image(image.len() as u64, image_host(&image)).expect("load");
         // No clock, no records: neither is stamped with a guess.
         let mut broken = crate::test_fixtures::ClockHost { monotonic: Err(Errno::EIO), realtime: None, clock_reads: 0 };
         record_root_image_loaded(&mut broken, entries);
@@ -11095,22 +8964,21 @@ pub(crate) mod tests {
         let mut body = b"KIFS\x02\0\0\0".to_vec();
         body.resize(8192, 0);
         assert!(load_image(body.len() as u64, image_host(&body)).is_err());
-        assert!(ROOTFS.with(|state| state.root.is_none()));
+        assert!(ROOTFS.with(|state| state.kifs.is_none()));
     }
 
     #[test]
     fn registering_a_half_specified_linkage_is_refused_at_the_call() {
         let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).expect("root");
 
         // An archive with no member to extract from it.
         assert_eq!(
-            insert_lazy_file(b"/a", 4, b"", 10, 0o644, 0, 0, 2, b"", b"", b""),
+            insert_lazy_file(b"/a", 4, b"", 10, 0o644, 0, 0, b"", b"", b""),
             Err(Errno::EINVAL),
         );
         // A member with no archive to extract it from.
         assert_eq!(
-            insert_lazy_file(b"/b", 0, b"members/x", 10, 0o644, 0, 0, 3, b"", b"", b""),
+            insert_lazy_file(b"/b", 0, b"members/x", 10, 0o644, 0, 0, b"", b"", b""),
             Err(Errno::EINVAL),
         );
 
@@ -11122,43 +8990,18 @@ pub(crate) mod tests {
 
         // And both whole forms are accepted, so the refusals above are the
         // half-specification and not something else about these calls.
-        insert_lazy_file(
-            b"/member",
-            4,
-            b"members/x",
-            10,
-            0o644,
-            0,
-            0,
-            4,
-            b"",
-            b"",
-            b"",
-        )
+        insert_lazy_file(b"/member", 4, b"members/x", 10, 0o644, 0, 0, b"", b"", b"")
         .expect("an archive member");
-        insert_lazy_file(
-            b"/solo",
-            0,
-            b"",
-            10,
-            0o644,
-            0,
-            0,
-            5,
-            b"",
-            b"",
-            b"https://example.invalid/x",
-        )
+        insert_lazy_file(b"/solo", 0, b"", 10, 0o644, 0, 0, b"", b"", b"https://example.invalid/x")
         .expect("a standalone fetch");
     }
 
     #[test]
     fn registering_an_oversized_fetch_description_is_refused() {
         let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).expect("root");
         let too_long = alloc::vec![b'x'; crate::sdef::MAX_PAYLOAD_LEN as usize + 1];
         assert_eq!(
-            insert_lazy_file(b"/a", 0, b"", 10, 0o644, 0, 0, 2, b"", b"", &too_long),
+            insert_lazy_file(b"/a", 0, b"", 10, 0o644, 0, 0, b"", b"", &too_long),
             Err(Errno::EINVAL),
         );
         assert!(lstat(b"/a").is_err(), "and nothing was created");
@@ -11167,17 +9010,17 @@ pub(crate) mod tests {
     #[test]
     fn exporting_a_member_of_an_archive_with_no_known_length_fails_loudly() {
         let _guard = TestGuard::acquire();
+        begin_image();
         // `insert_lazy_file` places a member; nothing here declares how long
         // archive 3 is. The export must refuse rather than leave it out.
-        insert_base_dir(b"/", 0o755, 0, 0, 1).expect("root");
-        insert_lazy_file(b"/big", 3, b"members/big.bin", 99_999, 0o644, 0, 0, 2, b"", b"", b"")
+        insert_lazy_file(b"/big", 3, b"members/big.bin", 99_999, 0o644, 0, 0, b"", b"", b"")
             .expect("the member itself is well-formed");
         let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        assert_eq!(export_volume(storage, None, no_bytes()), Err(Errno::EIO));
+        assert_eq!(export_volume(storage, None), Err(Errno::EIO));
 
         // Declaring the length makes the same tree exportable.
         declare_archive(3, 8_000_000).expect("declare");
-        let image = exported(no_bytes());
+        let image = exported();
         assert_eq!(ImageReader::open(&image).unwrap().archives()[0].size, 8_000_000);
     }
 
@@ -11256,26 +9099,14 @@ pub(crate) mod tests {
     #[test]
     fn a_deferred_file_with_no_description_exports_as_deferred() {
         let _guard = TestGuard::acquire();
+        begin_image();
         // Not as an empty file: the image says how big it is, and that its
         // bytes are elsewhere.
-        insert_base_dir(b"/", 0o755, 0, 0, 1).expect("root");
-        insert_host_file(b"/php", 77, 4_242, 0o755, 0, 0, 2).expect("base file");
-        mark_deferred_base(b"/php").expect("deferred, description unknown");
-        let image = exported(no_bytes());
+        insert_host_file(b"/php", 77, 4_242, 0o755, 0, 0).expect("base file");
+        let image = exported();
         let fs = ImageReader::open(&image).unwrap();
         let [file] = fs.deferred_files() else { panic!("one deferred file") };
         assert_eq!((file.size, file.archive, file.payload.len()), (4_242, 0, 0));
-    }
-
-    #[test]
-    fn a_host_file_with_no_description_is_not_exported() {
-        let _guard = TestGuard::acquire();
-        // Its bytes are ordinary host files, and nothing could fetch them for
-        // another computer.
-        insert_base_dir(b"/", 0o755, 0, 0, 1).expect("root");
-        insert_host_file(b"/walked.bin", 77, 4096, 0o644, 0, 0, 2).expect("base file");
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        assert_eq!(export_volume(storage, None, no_bytes()), Err(Errno::ENOTSUP));
     }
 
     #[test]
@@ -11283,7 +9114,7 @@ pub(crate) mod tests {
         let _guard = TestGuard::acquire();
         build_small_overlay();
 
-        let bytes = exported(&mut no_bytes());
+        let bytes = exported();
         let fs = ImageReader::open(&bytes).unwrap();
 
         // Directory structure and metadata.
@@ -11330,7 +9161,7 @@ pub(crate) mod tests {
         utimensat(b"/stamped", 12, 125_000_001, -2, 500_000_000, 1_700_000_123, 456_000_000)
             .expect("set signed timestamps");
 
-        let image = exported(no_bytes());
+        let image = exported();
         load_image(image.len() as u64, image_host(&image)).unwrap();
         let stat = lstat(b"/stamped").unwrap();
         assert_eq!((stat.st_atime_sec, stat.st_atime_nsec), (12, 125_000_001));
@@ -11346,7 +9177,7 @@ pub(crate) mod tests {
         write_file_at(b"/su", 0, b"#!/bin/sh\n", 0o4755, true, no_bytes()).expect("write");
         chown(b"/su", 0, 0, false).expect("chown");
 
-        let bytes = exported(&mut no_bytes());
+        let bytes = exported();
         let fs = ImageReader::open(&bytes).unwrap();
         let ino = fs.resolve(b"/su", true).expect("resolve");
         assert_eq!(fs.stat(ino).unwrap().mode & 0o7777, 0o4755);
@@ -11358,7 +9189,7 @@ pub(crate) mod tests {
         write_file_at(b"/a", 0, b"shared", 0o644, true, no_bytes()).expect("write");
         link(b"/a", b"/b").expect("link");
 
-        let bytes = exported(&mut no_bytes());
+        let bytes = exported();
         let fs = ImageReader::open(&bytes).unwrap();
         let a = fs.resolve(b"/a", true).expect("/a");
         let b = fs.resolve(b"/b", true).expect("/b");
@@ -11376,7 +9207,7 @@ pub(crate) mod tests {
         mknod_special(b"/sock", 0o755, 0, 0, S_IFSOCK).expect("special");
         mknod_special(b"/fifo", 0o640, 7, 8, S_IFIFO).expect("fifo");
 
-        let bytes = exported(&mut no_bytes());
+        let bytes = exported();
         let fs = ImageReader::open(&bytes).unwrap();
         assert!(fs.resolve(b"/keep", true).is_ok());
         assert_eq!(fs.stat(fs.resolve(b"/sock", false).unwrap()).unwrap().mode, S_IFSOCK | 0o755);
@@ -11384,7 +9215,7 @@ pub(crate) mod tests {
         assert_eq!(fifo.mode, S_IFIFO | 0o640);
         assert_eq!((fifo.uid, fifo.gid), (7, 8));
 
-        let container = exported(&mut no_bytes());
+        let container = exported();
         reset();
         load_image(container.len() as u64, image_host(&container)).unwrap();
         assert_eq!(lstat(b"/sock").unwrap().st_mode & S_IFMT, S_IFSOCK);
@@ -11397,8 +9228,8 @@ pub(crate) mod tests {
         // image could not be compared to anything, including itself.
         let _guard = TestGuard::acquire();
         build_small_overlay();
-        let first = exported(&mut no_bytes());
-        let second = exported(&mut no_bytes());
+        let first = exported();
+        let second = exported();
         assert_eq!(first, second);
     }
 
@@ -11408,14 +9239,14 @@ pub(crate) mod tests {
         // must reflect runtime state, not the image the session booted from.
         let _guard = TestGuard::acquire();
         build_small_overlay();
-        let before = exported(&mut no_bytes());
+        let before = exported();
 
         unlink(b"/etc/passwd").expect("unlink");
         write_file_at(b"/etc/group", 0, b"root:x:0:\n", 0o640, true, no_bytes())
             .expect("write group");
         chmod(b"/opt", 0o751).expect("chmod");
 
-        let after = exported(&mut no_bytes());
+        let after = exported();
         assert_ne!(before, after, "a mutated tree must export differently");
 
         let fs = ImageReader::open(&after).unwrap();
@@ -11435,7 +9266,7 @@ pub(crate) mod tests {
         let image = tiny_image().to_vec();
         load_image(image.len() as u64, image_host(&image)).expect("load image");
 
-        let exported = exported(&mut image_host(&image));
+        let exported = exported();
         let fs = ImageReader::open(&exported).unwrap();
 
         // Same tree as the source image, read back out of the EXPORTED one.
@@ -11471,7 +9302,7 @@ pub(crate) mod tests {
     fn export_reclaims_warmed_clean_read_caches_without_losing_live_contents() {
         let _guard = TestGuard::acquire();
         build_small_overlay();
-        let expected = exported(&mut no_bytes());
+        let expected = exported();
         let baseline = crate::io_buffer::IO_MEMORY.usage().0;
         let length = 512 * 1024;
         let digest: [u8; 32] = Sha256::digest(vec![7; length]).into();
@@ -11488,7 +9319,7 @@ pub(crate) mod tests {
         let retained = crate::io_buffer::IO_MEMORY.usage().0;
         assert!(retained > baseline + 4 * 1024 * 1024);
         let _limit = crate::io_buffer::test_budget(retained);
-        assert_eq!(exported(&mut no_bytes()), expected);
+        assert_eq!(exported(), expected);
         assert!(crate::io_buffer::IO_MEMORY.usage().0 <= retained - 4 * 1024 * 1024);
     }
 
@@ -11512,7 +9343,7 @@ pub(crate) fn stat_stamp(inode: u64) -> Option<StatStamp> {
     if !is_enabled() { return None; }
     let route = STAT_ROUTE.load(Ordering::Acquire);
     if route == u64::MAX { return None; }
-    ROOTFS.with(|state| state.mounted_filesystem().stat_stamp(route, inode))
+    ROOTFS.with(|state| state.mounted().stat_stamp(route, inode))
 }
 
 pub(crate) fn write_stat_lease_buckets(
@@ -11520,5 +9351,5 @@ pub(crate) fn write_stat_lease_buckets(
 ) -> Option<usize> {
     let route = STAT_ROUTE.load(Ordering::Acquire);
     if route == u64::MAX || route != expected.route || !is_enabled() { return None; }
-    ROOTFS.with(|state| state.mounted_filesystem().write_stat_lease_buckets(inode, expected, out))
+    ROOTFS.with(|state| state.mounted().write_stat_lease_buckets(inode, expected, out))
 }

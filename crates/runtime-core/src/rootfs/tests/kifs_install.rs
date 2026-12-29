@@ -9,21 +9,24 @@ use crate::positioned_storage::PositionedStorage;
 const COMPUTER: [u8; 32] = [9; 32];
 
 /// Check an image and make a disk of it, the way a kernel does.
-fn install(image: &[u8]) -> Result<(SharedJournalStorage, SharedJournalStorage), Errno> {
+pub(super) fn install(image: &[u8]) -> Result<(SharedJournalStorage, SharedJournalStorage), Errno> {
     let (volume, journal) = (memory(), memory());
     check_image(image.len() as u64, image_host(image))?;
     install_image(volume.clone(), journal.clone(), COMPUTER, image_host(image))?;
     Ok((volume, journal))
 }
 
-fn mount(volume: &SharedJournalStorage, journal: &SharedJournalStorage) -> Result<(), Errno> {
+pub(super) fn mount(volume: &SharedJournalStorage, journal: &SharedJournalStorage) -> Result<(), Errno> {
     mount_kifs_v3_journaled(Box::new(volume.clone()), Box::new(journal.clone()), COMPUTER, false)
 }
 
 #[test]
 fn an_installed_image_is_a_disk_with_the_same_files() {
     let _guard = TestGuard::acquire();
-    let image = stage(image_host(&build_every_kind_of_entry()));
+    let image = {
+        build_every_kind_of_entry();
+        stage()
+    };
     load(&image).unwrap();
     let paths = [&b"/"[..], b"/dir", b"/dir/dense", b"/link", b"/dir/fifo", b"/php", b"/big.bin"];
     let before = paths.map(describe);
@@ -53,7 +56,10 @@ fn an_installed_image_is_a_disk_with_the_same_files() {
 #[test]
 fn a_disk_saves_as_an_image() {
     let _guard = TestGuard::acquire();
-    let image = stage(image_host(&build_every_kind_of_entry()));
+    let image = {
+        build_every_kind_of_entry();
+        stage()
+    };
     let (volume, journal) = install(&image).unwrap();
     mount(&volume, &journal).unwrap();
     write_file_at(b"/dir/dense", 0, b"changed", 0o600, true, &mut no_bytes()).unwrap();
@@ -64,7 +70,7 @@ fn a_disk_saves_as_an_image() {
     let before = paths.map(describe);
 
     let copy = memory();
-    let size = export_volume(copy.clone(), None, no_bytes()).unwrap();
+    let size = export_volume(copy.clone(), None).unwrap();
     assert_eq!(size, DEFAULT_VOLUME_BLOCKS * BLOCK_BYTES as u64);
     release_handle(deleted);
     let copy = copy.0.lock().clone();
@@ -76,10 +82,11 @@ fn a_disk_saves_as_an_image() {
 #[test]
 fn an_installed_image_keeps_a_larger_size_of_its_own() {
     let _guard = TestGuard::acquire();
-    let base = build_every_kind_of_entry();
+    build_every_kind_of_entry();
     let storage = memory();
     let blocks = DEFAULT_VOLUME_BLOCKS + 7;
-    stage_kifs_v3(storage.clone(), blocks, [0; 32], image_host(&base)).unwrap();
+    set_image_capacity(blocks * BLOCK_BYTES as u64).unwrap();
+    export_volume(storage.clone(), None).unwrap();
     let image = storage.0.lock().clone();
     let (volume, journal) = install(&image).unwrap();
     mount(&volume, &journal).unwrap();
@@ -123,16 +130,16 @@ impl PositionedStorage for Counted {
 const RECORDS_ONLY: u64 = 64 * BLOCK_BYTES as u64;
 
 fn image_with_a_large_file() -> Vec<u8> {
-    let base = build_every_kind_of_entry();
+    build_every_kind_of_entry();
     write_file_at(b"/large", 0, &vec![5; 400 * BLOCK_BYTES], 0o600, true, &mut no_bytes()).unwrap();
-    stage(image_host(&base))
+    stage()
 }
 
 #[test]
 fn installing_does_not_read_what_is_in_the_files() {
     let _guard = TestGuard::acquire();
     let image = image_with_a_large_file();
-    load(&image).unwrap();
+    check_image(image.len() as u64, image_host(&image)).unwrap();
     let volume = Counted::new(SharedJournalStorage(Arc::new(Mutex::new(image))));
     install_image(volume.clone(), memory(), COMPUTER, no_bytes()).unwrap();
     let read = *volume.read.lock();
@@ -148,7 +155,7 @@ fn a_live_export_does_not_read_its_copy_again() {
     let as_is = |uri: &[u8]| crate::IoBuffer::copy_from(uri);
     let export = || {
         let copy = Counted::new(memory());
-        export_volume(copy.clone(), Some(&as_is), image_host(&image)).unwrap();
+        export_volume(copy.clone(), Some(&as_is)).unwrap();
         let read = *copy.read.lock();
         assert!(read < RECORDS_ONLY, "the export read {read} bytes of its copy");
         let copy = copy.storage.0.lock().clone();
@@ -167,7 +174,10 @@ fn a_live_export_does_not_read_its_copy_again() {
 #[test]
 fn a_damaged_block_is_found_when_it_is_read() {
     let _guard = TestGuard::acquire();
-    let image = stage(image_host(&build_every_kind_of_entry()));
+    let image = {
+        build_every_kind_of_entry();
+        stage()
+    };
     let mut damaged = image.clone();
     let content = (0..=255u8).collect::<Vec<_>>();
     let at = image.windows(content.len()).position(|bytes| bytes == content).unwrap();
@@ -183,7 +193,7 @@ fn a_damaged_block_is_found_when_it_is_read() {
         write_file_at(b"/dir/dense", 1, b"x", 0o600, false, &mut no_bytes()).err(),
         Some(Errno::EIO),
     );
-    assert_eq!(export_volume(memory(), None, no_bytes()).err(), Some(Errno::EIO));
+    assert_eq!(export_volume(memory(), None).err(), Some(Errno::EIO));
 }
 
 /// One change to a file.
@@ -285,7 +295,7 @@ fn check_growth(image: &[u8], changes: &[Change], journaled: bool) {
 
     // The copy has whatever the block had, and the next computer grows it.
     let copy = memory();
-    export_volume(copy.clone(), None, no_bytes()).unwrap();
+    export_volume(copy.clone(), None).unwrap();
     let copy = copy.0.lock().clone();
     let (volume, journal) = install(&copy).unwrap();
     mount(&volume, &journal).unwrap();
@@ -334,7 +344,7 @@ fn a_disk_does_not_grant_setuid_to_bytes_its_image_cannot_name() {
     let base = url_backed_image(b"https://example.invalid/big.bin", 777);
     load(&base).unwrap();
     chmod(b"/big.bin", 0o6755).unwrap();
-    let image = stage(image_host(&base));
+    let image = stage();
     let (volume, journal) = install(&image).unwrap();
     mount(&volume, &journal).unwrap();
     assert_eq!(lstat(b"/big.bin").unwrap().st_mode & 0o7777, 0o755);
@@ -344,8 +354,11 @@ fn a_disk_does_not_grant_setuid_to_bytes_its_image_cannot_name() {
 #[test]
 fn a_volume_that_already_holds_the_image_becomes_the_disk() {
     let _guard = TestGuard::acquire();
-    let image = stage(image_host(&build_every_kind_of_entry()));
-    load(&image).unwrap();
+    let image = {
+        build_every_kind_of_entry();
+        stage()
+    };
+    check_image(image.len() as u64, image_host(&image)).unwrap();
     let (volume, journal) = (SharedJournalStorage(Arc::new(Mutex::new(image.clone()))), memory());
     install_image(volume.clone(), journal.clone(), COMPUTER, no_bytes()).unwrap();
     assert!(volume.0.lock()[2 * BLOCK_BYTES..] == image[2 * BLOCK_BYTES..]);
@@ -354,12 +367,12 @@ fn a_volume_that_already_holds_the_image_becomes_the_disk() {
 }
 
 #[test]
-fn the_volume_must_be_the_loaded_image() {
+fn the_volume_must_be_the_checked_image() {
     let _guard = TestGuard::acquire();
-    let base = build_every_kind_of_entry();
-    let other = stage(image_host(&base));
+    build_every_kind_of_entry();
+    let other = stage();
     let image = Hostile::new().build();
-    load(&image).unwrap();
+    check_image(image.len() as u64, image_host(&image)).unwrap();
     let volume = SharedJournalStorage(Arc::new(Mutex::new(other)));
     assert_eq!(install_image(volume, memory(), COMPUTER, no_bytes()), Err(Errno::EIO));
 }
@@ -412,7 +425,7 @@ fn an_interrupted_install_never_mounts_as_a_different_disk() {
             storage: storage.clone(),
             left: left.clone(),
         };
-        load(image).unwrap();
+        check_image(image.len() as u64, image_host(image)).unwrap();
         let result =
             install_image(interrupt(&volume), interrupt(&journal), COMPUTER, image_host(image));
         if result.is_ok() {
@@ -450,7 +463,10 @@ fn a_file_with_a_hole_at_its_end_installs() {
 #[test]
 fn a_host_can_give_a_directory_an_owner_and_a_mode() {
     let _guard = TestGuard::acquire();
-    let (volume, journal) = install(&stage(image_host(&build_every_kind_of_entry()))).unwrap();
+    let (volume, journal) = install(&{
+        build_every_kind_of_entry();
+        stage()
+    }).unwrap();
     mount(&volume, &journal).unwrap();
     let directory = |path: &[u8]| {
         let stat = lstat(path).unwrap();
@@ -474,7 +490,7 @@ fn a_host_can_give_a_directory_an_owner_and_a_mode() {
 }
 
 /// A new computer has its image checked, and then a disk with the files in it.
-/// The list of them never comes into memory.
+/// An unsaved one reads the image. The list of files never comes into memory.
 #[test]
 fn a_new_computer_starts_without_a_list_of_its_files() {
     let _guard = TestGuard::acquire();
@@ -482,13 +498,17 @@ fn a_new_computer_starts_without_a_list_of_its_files() {
         let name = alloc::format!("/file-with-a-long-name-{number}");
         write_file_at(name.as_bytes(), 0, b"", 0o644, true, no_bytes()).unwrap();
     }
-    let image = stage(no_bytes());
-    assert!(metadata_budget_usage().0 > 1 << 20, "a loaded tree takes memory for each file");
+    let image = stage();
     let (volume, journal) = install(&image).unwrap();
     assert!(metadata_budget_usage().0 < 4096, "{:?}", metadata_budget_usage());
     mount(&volume, &journal).unwrap();
-    assert!(metadata_budget_usage().0 < 16 * 1024, "{:?}", metadata_budget_usage());
-    assert!(lstat(b"/file-with-a-long-name-2999").is_ok());
+    let started = || {
+        assert!(metadata_budget_usage().0 < 16 * 1024, "{:?}", metadata_budget_usage());
+        assert!(lstat(b"/file-with-a-long-name-2999").is_ok());
+    };
+    started();
+    load_image(image.len() as u64, image_host(&image)).unwrap();
+    started();
 }
 
 /// Emptying a file whose bytes are elsewhere needs none of them, so it is a
@@ -496,7 +516,10 @@ fn a_new_computer_starts_without_a_list_of_its_files() {
 #[test]
 fn a_disk_can_replace_what_is_in_a_deferred_file() {
     let _guard = TestGuard::acquire();
-    let (volume, journal) = install(&stage(image_host(&build_every_kind_of_entry()))).unwrap();
+    let (volume, journal) = install(&{
+        build_every_kind_of_entry();
+        stage()
+    }).unwrap();
     mount(&volume, &journal).unwrap();
     assert!(lazy_info(b"/big.bin").unwrap().0);
     let before = lstat(b"/big.bin").unwrap();

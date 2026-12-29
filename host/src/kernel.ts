@@ -469,9 +469,8 @@ export class WasmPosixKernel {
   #groupMemoryWoken: ((resource: bigint, token: bigint) => void) | undefined;
   #groupMemoryDropped: ((resource: bigint, bytes: number) => void) | undefined;
   /**
-   * Raw VFS image byte window. The Rust kernel parses the `/` image itself — it
-   * mounts the image's own filesystem, walks it, and reads its deferred-file
-   * section — so the host never builds or encodes a tree. The host resolves no
+   * Raw VFS image byte window. The Rust kernel mounts the `/` image itself, so
+   * the host never builds or encodes a tree. The host resolves no
    * names here: there is exactly one image, so the provider takes only an
    * offset. Until set, `host_image_read` reports ENOSYS, so
    * `kernel_start` fails rather than reading anything.

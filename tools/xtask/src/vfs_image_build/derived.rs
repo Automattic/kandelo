@@ -1,6 +1,6 @@
 //! Metadata and output limits shared by products assembled from the package shell.
 
-use super::image_file::{digest, no_source};
+use super::image_file::digest;
 use runtime_core::{image_policy::Headroom, rootfs};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
@@ -171,7 +171,7 @@ pub(super) fn check_headroom() -> Result<(), String> {
         minimum_free_bytes: MIN_FREE_BYTES,
         minimum_free_inodes: MIN_FREE_INODES,
     };
-    let outcome = rootfs::check_export_headroom(&bounds, no_source)
+    let outcome = rootfs::check_export_headroom(&bounds)
         .map_err(|error| format!("inspect derived image headroom: {error:?}"))?;
     if !outcome.met {
         return Err(format!(

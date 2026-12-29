@@ -1,5 +1,6 @@
 //! Slotted pages and typed keys for the authenticated filesystem tree.
 use crate::path::validate_dirent_name;
+use core::cmp::Ordering;
 use wasm_posix_shared::Errno;
 
 pub(crate) const PAGE_BYTES: usize = 1024;
@@ -20,6 +21,35 @@ pub enum NamespaceKey<'a> {
     Block { inode: u64, block: u64 },
     Attribute { inode: u64, kind: u32, chunk: u32 },
     Archive { id: u32, chunk: u32 },
+}
+
+/// Like `a.cmp(b)`, eight bytes at a time. WebAssembly has no instruction that
+/// compares memory, and keys have the same first bytes more often than not.
+#[optimize(speed)]
+#[inline]
+pub(crate) fn compare(mut a: &[u8], mut b: &[u8]) -> Ordering {
+    while let (Some((first, rest)), Some((other, others))) = (a.split_first_chunk(), b.split_first_chunk()) {
+        let (first, other) = (u64::from_be_bytes(*first), u64::from_be_bytes(*other));
+        if first != other {
+            return first.cmp(&other);
+        }
+        (a, b) = (rest, others);
+    }
+    a.iter().cmp(b)
+}
+
+/// A hash of `bytes`, eight at a time, for a cache.
+#[inline]
+pub(crate) fn hash(mut bytes: &[u8]) -> u64 {
+    let mut hash = bytes.len() as u64;
+    let mut add = |word: u64| hash = (hash ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29);
+    while let Some((word, rest)) = bytes.split_first_chunk() {
+        add(u64::from_le_bytes(*word));
+        bytes = rest;
+    }
+    // Without a copy to a word of its own, which would be a call out of Wasm.
+    add(bytes.iter().rev().fold(0, |word, &byte| word << 8 | u64::from(byte)));
+    hash ^ hash >> 32
 }
 
 #[derive(Clone, Copy)]
@@ -65,6 +95,21 @@ impl EncodedKey {
             bytes,
             len: 9 + suffix.len(),
         })
+    }
+
+    /// Use the key of a name that was not checked. Most names are short, and
+    /// clearing room for the longest one takes longer than a search.
+    #[inline]
+    pub(crate) fn with_name<R>(parent: u64, name: &[u8], run: impl FnOnce(&[u8]) -> Result<R, Errno>) -> Result<R, Errno> {
+        const SHORT: usize = 64;
+        let Some(length) = Some(9 + name.len()).filter(|&length| length <= SHORT) else {
+            return run(Self::new(NamespaceKey::Dirent { parent, name })?.bytes());
+        };
+        let mut bytes = [0; SHORT];
+        bytes[0] = 2;
+        bytes[1..9].copy_from_slice(&parent.to_be_bytes());
+        bytes[9..length].copy_from_slice(name);
+        run(&bytes[..length])
     }
 
     pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
@@ -223,8 +268,10 @@ impl PageBuilder {
 }
 
 pub(crate) struct Page<'a> {
-    bytes: &'a [u8],
-    end: usize,
+    /// The header and the records.
+    records: &'a [u8],
+    /// Where each record begins. The first one comes last.
+    slots: &'a [u8],
     pub(crate) count: usize,
 }
 
@@ -240,7 +287,36 @@ impl<'a> Page<'a> {
         if end < PAGE_HEADER_BYTES || end > slots || (level != 0 && count == 0) {
             return Err(Errno::EIO);
         }
-        Ok(Self { bytes, end, count })
+        Ok(Self { records: &bytes[..end], slots: &bytes[slots..], count })
+    }
+
+    /// A page without the free space between its records and its slots, or one
+    /// that is whole and has no `slots` apart.
+    pub(crate) fn open_parts(records: &'a [u8], slots: &'a [u8], level: u8) -> Result<Self, Errno> {
+        if records.len() == PAGE_BYTES {
+            return Self::open(records, level);
+        }
+        let Some(&[found, 0, count0, count1, end0, end1, 0, 0]) = records.first_chunk() else {
+            return Err(Errno::EIO);
+        };
+        let count = u16::from_le_bytes([count0, count1]) as usize;
+        if found != level
+            || u16::from_le_bytes([end0, end1]) as usize != records.len()
+            || slots.len() != 2 * count
+            || (level != 0 && count == 0)
+        {
+            return Err(Errno::EIO);
+        }
+        Ok(Self { records, slots, count })
+    }
+
+    /// Write the whole page to `bytes`.
+    pub(crate) fn copy_to(&self, bytes: &mut [u8]) {
+        let (records, rest) = bytes.split_at_mut(self.records.len());
+        let (free, slots) = rest.split_at_mut(rest.len() - self.slots.len());
+        records.copy_from_slice(self.records);
+        free.fill(0);
+        slots.copy_from_slice(self.slots);
     }
 
     pub(crate) fn verify_records(&self, reference: PageRef, level: u8) -> Result<(), Errno> {
@@ -259,19 +335,16 @@ impl<'a> Page<'a> {
             next_offset = offset + 4 + key.len() + value.len();
             previous_key = Some(key);
         }
-        if next_offset != self.end {
+        if next_offset != self.records.len() {
             return Err(Errno::EIO);
         }
         Ok(())
     }
 
+    #[inline(always)]
     fn offset(&self, slot: usize) -> usize {
-        let slot = PAGE_BYTES - (slot + 1) * 2;
-        u16::from_le_bytes(self.bytes[slot..slot + 2].try_into().unwrap()) as usize
-    }
-
-    pub(crate) fn bytes(&self) -> &[u8] {
-        self.bytes
+        let slot = self.slots.len() - (slot + 1) * 2;
+        u16::from_le_bytes(self.slots[slot..slot + 2].try_into().unwrap()) as usize
     }
 
     /// Location of the value of a record already validated by `record`.
@@ -284,7 +357,7 @@ impl<'a> Page<'a> {
             return Err(Errno::EIO);
         }
         let offset = self.offset(slot);
-        let record = self.bytes.get(offset..self.end).ok_or(Errno::EIO)?;
+        let record = self.records.get(offset..).ok_or(Errno::EIO)?;
         let header = record.get(..4).ok_or(Errno::EIO)?;
         let key_length = u16::from_le_bytes(header[..2].try_into().unwrap()) as usize;
         let value_length = u16::from_le_bytes(header[2..].try_into().unwrap()) as usize;
@@ -300,16 +373,40 @@ impl<'a> Page<'a> {
         Ok((&record[4..key_end], value))
     }
 
-    pub(crate) fn lower_bound(&self, key: &[u8]) -> Result<usize, Errno> {
+    #[inline(always)]
+    fn key(&self, slot: usize) -> Result<&'a [u8], Errno> {
+        let start = self.offset(slot);
+        let length = self.records.get(start..start + 2).ok_or(Errno::EIO)?;
+        let length = u16::from_le_bytes(length.try_into().unwrap()) as usize;
+        self.records.get(start + 4..start + 4 + length).ok_or(Errno::EIO)
+    }
+
+    /// The first record at or after `key`, and whether it has that key.
+    #[optimize(speed)]
+    pub(crate) fn search(&self, key: &[u8]) -> Result<(usize, bool), Errno> {
         let (mut low, mut high) = (0, self.count);
         while low < high {
             let mid = low + (high - low) / 2;
-            if self.record(mid)?.0 < key {
-                low = mid + 1;
-            } else {
-                high = mid;
+            match compare(self.key(mid)?, key) {
+                Ordering::Less => low = mid + 1,
+                Ordering::Equal => return Ok((mid, true)),
+                Ordering::Greater => high = mid,
             }
         }
-        Ok(low)
+        Ok((low, false))
+    }
+
+    /// [`Self::search`], beginning with the record at `slot`. Programs often ask
+    /// for keys in order.
+    #[inline]
+    pub(crate) fn search_from(&self, slot: usize, key: &[u8]) -> Result<(usize, bool), Errno> {
+        if slot < self.count && self.key(slot)? == key {
+            return Ok((slot, true));
+        }
+        self.search(key)
+    }
+
+    pub(crate) fn lower_bound(&self, key: &[u8]) -> Result<usize, Errno> {
+        self.search(key).map(|(slot, _)| slot)
     }
 }

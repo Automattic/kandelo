@@ -900,7 +900,7 @@ fn write_image(
     rootfs::set_image_options(capacity, timestamp, metadata)
         .map_err(|e| format!("set image options: {e:?}"))?;
     let image = ImageFile::create(output)?;
-    let declared = rootfs::export_volume(image.storage(), None, no_source)
+    let declared = rootfs::export_volume(image.storage(), None)
         .map_err(|e| format!("export image: {e:?}"))?;
     Ok((image, declared))
 }
@@ -919,7 +919,6 @@ fn insert_standalone(
         b"",
         size,
         entry.mode,
-        0,
         0,
         0,
         url.as_bytes(),
@@ -1697,7 +1696,6 @@ mod tests {
         ] {
             fs::write(work.path().join("tool.wasm"), bytes).unwrap();
             rootfs::reset();
-            rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
             apply_entries(&entries, work.path(), work.path(), None).unwrap();
             let (deferred, _, size, archive) = rootfs::lazy_info(b"/bin/tool").unwrap();
             let (uri, digest) = rootfs::deferred_source(b"/bin/tool").unwrap();

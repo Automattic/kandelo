@@ -627,6 +627,7 @@ host/test/unfetched-file-read.test.ts	prepared-product
 host/test/unix-dgram-cross-process.test.ts	prepared-product
 host/test/unix-listener-exec.test.ts	prepared-product
 host/test/unprototyped-calls.test.ts	prepared-product
+host/test/unsaved-computer-memory.test.ts	prepared-product
 host/test/utf8proc-smoke.test.ts	prepared-product
 host/test/v8-wasm-code-gc.test.ts	source-only
 host/test/var-log-image-contract.test.ts	prepared-product

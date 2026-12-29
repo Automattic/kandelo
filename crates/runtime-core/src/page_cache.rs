@@ -14,7 +14,8 @@
 //! KIFS verifies each block against its reference after reading it, from here
 //! or from storage.
 
-use crate::positioned_storage::PositionedStorage;
+use crate::positioned_storage::{LookAtPage, PositionedStorage};
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use spin::Mutex;
@@ -25,7 +26,7 @@ pub(crate) const PAGE_BYTES: usize = 64 * 1024;
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 /// The I/O limit of a kernel with the default memory maximum. A smaller one
 /// means a host with little memory to spare (`CONSTRAINED_MEMORY_PROFILE`).
-const FULL_IO_LIMIT: usize =
+pub(crate) const FULL_IO_LIMIT: usize =
     wasm_posix_shared::platform_limits::MAX_KERNEL_IO_BUDGET_BYTES - crate::io_buffer::WRITEBACK_BYTES;
 
 static CACHE: Mutex<PageCache> = Mutex::new(PageCache::new());
@@ -174,10 +175,18 @@ struct Frame {
     /// Read since the clock hand last passed.
     recent: bool,
     bytes: Vec<u8>,
+    /// The checksums of the index pages in it that were checked, or 0.
+    checked: Option<Box<[u32; INDEX_PAGES]>>,
 }
+
+const INDEX_BYTES: usize = crate::filesystem_tree::PAGE_BYTES;
+const INDEX_PAGES: usize = PAGE_BYTES / INDEX_BYTES;
+const HINTS: usize = 64;
 
 struct PageCache {
     frames: Vec<Frame>,
+    /// Which frame a page was in last, by the end of the page's number.
+    hints: [u16; HINTS],
     /// The buffer the next page is read into. A page replaces another only
     /// once its read succeeded, so a failed read, or one refused because this
     /// Worker cannot reach storage, costs no cached page.
@@ -187,15 +196,47 @@ struct PageCache {
 
 impl PageCache {
     const fn new() -> Self {
-        Self { frames: Vec::new(), spare: None, hand: 0 }
+        Self { frames: Vec::new(), hints: [0; HINTS], spare: None, hand: 0 }
     }
 
     fn buffers(&self) -> usize {
         self.frames.len() + usize::from(self.spare.is_some())
     }
 
-    fn position(&self, source: Source, page: u64) -> Option<usize> {
-        self.frames.iter().position(|frame| frame.page == page && frame.source == source)
+    #[inline(always)]
+    fn position(&mut self, source: Source, page: u64) -> Option<usize> {
+        let is = |frame: &Frame| frame.page == page && frame.source == source;
+        let hint = &mut self.hints[page as usize % HINTS];
+        if self.frames.get(usize::from(*hint)).is_some_and(is) {
+            return Some(usize::from(*hint));
+        }
+        let index = self.frames.iter().position(is)?;
+        *hint = index as u16;
+        Some(index)
+    }
+
+    /// [`PositionedStorage::look_at_page`] of a page of this source.
+    #[optimize(speed)]
+    fn look_at_page(&mut self, source: Source, offset: u64, check: u32, look: &mut LookAtPage<'_>) -> bool {
+        let (page, within) = locate(offset);
+        let Some(index) = self.position(source, page) else { return false };
+        let frame = &mut self.frames[index];
+        let Some(bytes) = frame.bytes[..frame.length].get(within..within + INDEX_BYTES) else { return false };
+        if !frame.recent {
+            frame.recent = true;
+        }
+        let place = within / INDEX_BYTES;
+        let known = check != 0 && frame.checked.as_ref().is_some_and(|checked| checked[place] == check);
+        if look(bytes, &[], known) && !known {
+            // Without memory for it, the page is checked again next time.
+            if frame.checked.is_none() {
+                frame.checked = Box::try_new([0; INDEX_PAGES]).ok();
+            }
+            if let Some(checked) = &mut frame.checked {
+                checked[place] = check;
+            }
+        }
+        true
     }
 
     /// Copy `target.len()` bytes at `within` a page, if all are cached.
@@ -207,7 +248,9 @@ impl PageCache {
             return false;
         }
         target.copy_from_slice(&frame.bytes[within..end]);
-        frame.recent = true;
+        if !frame.recent {
+            frame.recent = true;
+        }
         true
     }
 
@@ -224,7 +267,7 @@ impl PageCache {
     /// Publish a page just read into `bytes`, replacing another at the limit.
     fn install(&mut self, source: Source, page: u64, length: usize, bytes: Vec<u8>, limit: usize) {
         self.remove(source, page);
-        let frame = Frame { source, page, length, recent: false, bytes };
+        let frame = Frame { source, page, length, recent: false, bytes, checked: None };
         // One buffer of the limit is the spare.
         if self.frames.len() + 1 < limit && self.frames.try_reserve(1).is_ok() {
             self.frames.push(frame);
@@ -267,7 +310,11 @@ impl PageCache {
             let Some(index) = self.position(source, page) else { continue };
             let end = within + range.len();
             if end <= self.frames[index].length {
-                self.frames[index].bytes[within..end].copy_from_slice(&input[range]);
+                let frame = &mut self.frames[index];
+                frame.bytes[within..end].copy_from_slice(&input[range]);
+                if let Some(checked) = &mut frame.checked {
+                    checked[within / INDEX_BYTES..end.div_ceil(INDEX_BYTES)].fill(0);
+                }
             } else {
                 self.remove(source, page);
             }
@@ -415,6 +462,10 @@ impl<S: PositionedStorage> PositionedStorage for CachedStorage<S> {
         self.length = None;
         CACHE.lock().drop_from(self.source, len);
         self.storage.truncate(len)
+    }
+
+    fn look_at_page(&mut self, offset: u64, check: u32, look: &mut LookAtPage<'_>) -> bool {
+        CACHE.lock().look_at_page(self.source, offset, check, look)
     }
 }
 

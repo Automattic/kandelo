@@ -287,7 +287,6 @@ mod tests {
         .map(|line| parse_entry(line, "fixture".into()).unwrap().unwrap())
         .collect();
         rootfs::reset();
-        rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
         apply_entries(&entries, work.path(), work.path(), None).unwrap();
         rootfs::link(b"/bin/eager", b"/bin/hardlink").unwrap();
         let content = EagerContent::measure().unwrap();

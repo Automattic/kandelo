@@ -32,7 +32,7 @@ use std::path::Path;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::vfs_image_build::image_file::{ImageFile, no_source, work_disk};
+use crate::vfs_image_build::image_file::{ImageFile, work_disk};
 use runtime_core::block_source::BlockSource;
 use runtime_core::{image_reader::{ImageReader, file_type}, kifs_v3::ROOT_INODE};
 use wasm_posix_shared::Errno;
@@ -316,7 +316,7 @@ fn roundtrip(path: &Path, out: Option<&Path>) -> Result<(), String> {
     println!("  loaded {entries} entries");
 
     let exported = ImageFile::create(out.unwrap_or(Path::new(".")))?;
-    runtime_core::rootfs::export_volume(exported.storage(), None, no_source)
+    runtime_core::rootfs::export_volume(exported.storage(), None)
         .map_err(|e| format!("export failed: {e:?}"))?;
     println!("  exported {} bytes", exported.length()?);
 
@@ -697,14 +697,14 @@ mod tests {
     fn build(hello_mode: u32, hello_body: &[u8]) -> Vec<u8> {
         let _image_state = crate::vfs_image_build::lock_image_state_for_test();
         let none = |_: rootfs::ByteReq, _: &mut [u8]| Err(Errno::EIO);
-        rootfs::reset();
+        rootfs::build_image(ImageFile::from_bytes(b"").storage(), 0o755, 0, 0).unwrap();
         rootfs::write_file_at(b"/hello.txt", 0, hello_body, hello_mode, true, &mut { none }).unwrap();
         rootfs::mkdir(b"/dir", 0o755, 0, 0).unwrap();
         rootfs::symlink(b"../hello.txt", b"/dir/link", 0, 0).unwrap();
         rootfs::set_image_capacity(CEILING).unwrap();
         rootfs::set_export_timestamp(Some(0)).unwrap();
         let image = ImageFile::from_bytes(b"");
-        rootfs::export_volume(image.storage(), None, none).unwrap();
+        rootfs::export_volume(image.storage(), None).unwrap();
         rootfs::reset();
         image.bytes()
     }

@@ -33,7 +33,6 @@ mod crc32c;
 pub mod descriptor_backing;
 pub mod exchange;
 pub mod devfs;
-mod directory_entries;
 mod metadata_budget;
 mod inline_list;
 mod io_buffer;

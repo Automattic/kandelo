@@ -978,6 +978,7 @@ struct ListedName<'a> {
 /// two were added or removed since.
 const HISTORY_BYTES: usize = 64 * 1024;
 const HISTORY_HEADER: usize = 10;
+const HISTORY_FIRST_BYTES: usize = 1024;
 
 impl DirectoryResume {
     pub(crate) const fn new() -> Self {
@@ -1047,7 +1048,11 @@ impl DirectoryResume {
         if self.history.len() + size > HISTORY_BYTES {
             self.thin_out();
         }
-        if self.history.len() + size <= HISTORY_BYTES && self.history.try_reserve(size).is_ok() {
+        // Most directories fit into this, and get their memory once.
+        let room = if self.history.is_empty() { size.max(HISTORY_FIRST_BYTES) } else { size };
+        if self.history.len() + size <= HISTORY_BYTES
+            && self.history.try_reserve(room).or_else(|_| self.history.try_reserve(size)).is_ok()
+        {
             self.history.extend_from_slice(&cookie.to_le_bytes());
             self.history.extend_from_slice(&[u8::from(starts_run), name.len() as u8]);
             self.history.extend_from_slice(name);
@@ -1360,7 +1365,6 @@ impl OpenFileDesc {
             || self.host_handle == crate::devfs::DEVFS_DIR_HANDLE
             || self.host_handle == crate::sysfs::SYSFS_DIR_HANDLE
             || self.host_handle == crate::tmpfs::TMPFS_DIR_SENTINEL
-            || self.host_handle == crate::rootfs::ROOTFS_DIR_SENTINEL
         {
             self.host_handle
         } else {
@@ -2377,18 +2381,19 @@ mod tests {
 
     #[test]
     fn transferred_kernel_directories_keep_their_sentinel_and_cookie() {
-        for sentinel in [
-            crate::devfs::DEVFS_DIR_HANDLE,
-            crate::procfs::PROCFS_DIR_HANDLE,
-            crate::sysfs::SYSFS_DIR_HANDLE,
-            crate::tmpfs::TMPFS_DIR_SENTINEL,
-            crate::rootfs::ROOTFS_DIR_SENTINEL,
+        let own = |handle| (handle, handle);
+        for (handle, sentinel) in [
+            own(crate::devfs::DEVFS_DIR_HANDLE),
+            own(crate::procfs::PROCFS_DIR_HANDLE),
+            own(crate::sysfs::SYSFS_DIR_HANDLE),
+            own(crate::tmpfs::TMPFS_DIR_SENTINEL),
+            (-crate::rootfs::ROOTFS_FILE_HANDLE_BASE, crate::rootfs::ROOTFS_DIR_SENTINEL),
         ] {
             let mut source = OfdTable::new();
             let source_idx = source.create(
                 FileType::Directory,
                 O_RDONLY,
-                sentinel,
+                handle,
                 b"/virtual".to_vec(),
             );
             let ofd_id = source.get(source_idx).unwrap().ofd_id;
@@ -2398,7 +2403,7 @@ mod tests {
                 None,
                 FileType::Directory,
                 O_RDONLY,
-                sentinel,
+                handle,
                 5,
                 SharedOfdState::new(O_RDONLY, 5, 0),
                 b"/virtual".to_vec(),

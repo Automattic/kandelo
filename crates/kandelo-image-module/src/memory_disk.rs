@@ -38,7 +38,7 @@ pub(super) fn save() -> Result<u64, Errno> {
     release_saved();
     super::seal_export_archives()?;
     let mut image = MemoryDisk::default();
-    runtime_core::rootfs::export_volume(&mut image, None, super::no_source)?;
+    runtime_core::rootfs::export_volume(&mut image, None)?;
     let length = image.length;
     *saved() = Some(image);
     Ok(length)

@@ -17,7 +17,6 @@ impl NamespaceGuard {
             crate::tmpfs::set_enabled(true),
         );
         crate::rootfs::reset();
-        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
         guard
     }
 }

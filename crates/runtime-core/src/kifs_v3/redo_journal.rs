@@ -11,8 +11,9 @@ use crate::positioned_storage::PositionedStorage;
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK, S_IFMT};
 
+mod kept;
 mod live;
-pub(crate) use live::{MountStorage, open_checkpoint};
+pub(crate) use live::{MountStorage, open_checkpoint, open_in_memory};
 
 // Revision 1 (`KIFSWAL\x01`) belonged to the retired SHA-256 volumes, which
 // are refused before their journal is opened.
@@ -24,6 +25,13 @@ const JOURNAL_LIMIT: u64 = 4 * 1024 * 1024;
 const FRAME_LIMIT: usize = 256 * 1024;
 const SCAN_READ_AHEAD: usize = 64 * 1024;
 const BATCH_LIMIT: usize = 3 * 1024 * 1024;
+
+/// How much waits in memory before it is written. It is charged twice its size,
+/// so a small kernel keeps an eighth of what may be used. One edit can be larger
+/// than this, up to [`BATCH_LIMIT`], and does not wait then.
+fn batch_limit() -> usize {
+    (crate::io_buffer::IO_MEMORY.usage().1 / 16).clamp(FRAME_LIMIT, BATCH_LIMIT)
+}
 const FRAME_HEADER: usize = 16;
 const DIGEST_BYTES: usize = 32;
 const RECORD_HEADER: usize = 20;
@@ -275,10 +283,21 @@ impl<S: PositionedStorage> RedoJournal<S> {
         if matches!(result, Err(Errno::EAGAIN)) && !self.pending.is_empty() {
             if let Some(apply) = apply {
                 self.sync()?;
-                return self.stage_after(mutation, apply);
+                let result = self.stage_after(mutation, apply);
+                self.send_large_batch();
+                return result;
             }
         }
+        self.send_large_batch();
         result
+    }
+
+    /// The edits are accepted, and stay here when the write fails, for the next
+    /// one to try again.
+    fn send_large_batch(&mut self) {
+        if self.pending.len() > FRAME_LIMIT && self.pending.len() > batch_limit() {
+            let _ = self.sync();
+        }
     }
 
     pub(crate) fn stage_live_write(
@@ -562,7 +581,10 @@ impl<S: PositionedStorage> RedoJournal<S> {
     }
 
     fn reserve_batch(&mut self, bytes: usize) -> Result<(), Errno> {
-        if bytes > BATCH_LIMIT || self.committed.end + bytes as u64 > JOURNAL_LIMIT {
+        if bytes > BATCH_LIMIT
+            || self.committed.end + bytes as u64 > JOURNAL_LIMIT
+            || (bytes > FRAME_LIMIT && !self.pending.is_empty() && bytes > batch_limit())
+        {
             return Err(Errno::EAGAIN);
         }
         if bytes > self.pending.capacity() {

@@ -2,14 +2,25 @@
 //! still go to positioned storage during the write. Publication materializes
 //! the edits into ordinary v3 pages before either root replica is updated.
 use super::*;
-// The key and value share one admitted allocation. Removed keys carry no value.
+use crate::filesystem_tree::compare;
+use alloc::vec::Vec;
+// The key and value share one allocation, which is not charged to the I/O
+// budget: there are at most MAX_KEYS of them, and each file that is made needs
+// several. Removed keys carry no value.
 struct Point {
-    bytes: IoBuffer<u8>,
+    bytes: Vec<u8>,
     key_len: usize,
     present: bool,
 }
 
 impl Point {
+    fn new(key: &[u8], value: Option<&[u8]>) -> Result<Self, Errno> {
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(key.len() + value.map_or(0, <[u8]>::len)).map_err(|_| Errno::ENOMEM)?;
+        bytes.extend_from_slice(key);
+        bytes.extend_from_slice(value.unwrap_or_default());
+        Ok(Self { bytes, key_len: key.len(), present: value.is_some() })
+    }
     fn key(&self) -> &[u8] {
         &self.bytes[..self.key_len]
     }
@@ -39,26 +50,16 @@ impl ChangeMap {
     }
     pub(super) fn get(&self, key: &[u8]) -> Option<Option<&[u8]>> {
         self.0
-            .binary_search_by(|p| p.key().cmp(key))
+            .binary_search_by(|p| compare(p.key(), key))
             .ok()
             .map(|i| self.0[i].value())
     }
     fn store(&mut self, key: &[u8], value: Option<&[u8]>) -> Result<(), Errno> {
-        let mut bytes = IoBuffer::try_with_capacity(key.len() + value.map_or(0, <[u8]>::len))?;
-        bytes.extend_from_slice(key);
-        if let Some(v) = value {
-            bytes.extend_from_slice(v);
-        }
-        let point = Point {
-            bytes,
-            key_len: key.len(),
-            present: value.is_some(),
-        };
-        self.store_owned(point)
+        self.store_owned(Point::new(key, value)?)
     }
 
     fn store_owned(&mut self, point: Point) -> Result<(), Errno> {
-        match self.0.binary_search_by(|p| p.key().cmp(point.key())) {
+        match self.0.binary_search_by(|p| compare(p.key(), point.key())) {
             Ok(i) => self.0[i] = point,
             Err(i) => {
                 self.0.try_reserve(1)?;
@@ -71,7 +72,7 @@ impl ChangeMap {
         // After reservation no insertion can fail partway through the syscall.
         self.0.try_reserve(newer.len())?;
         for point in newer.0 {
-            match self.0.binary_search_by(|p| p.key().cmp(point.key())) {
+            match self.0.binary_search_by(|p| compare(p.key(), point.key())) {
                 Ok(i) => self.0[i] = point,
                 Err(i) => self.0.insert(i, point),
             }
@@ -85,13 +86,19 @@ impl ChangeMap {
     pub(super) fn blocks_mut(&mut self) -> impl Iterator<Item = &mut [u8]> {
         self.0.iter_mut().filter(|point| point.is_block()).map(|point| &mut point.bytes[point.key_len..])
     }
+    /// Whether a name in the directory `parent` is among the edits.
+    pub(super) fn has_names_of(&self, parent: u64) -> bool {
+        let (prefix, end) = (key_prefix(2, parent), prefix_end(2, parent));
+        !self.is_empty() && !self.range(Bounds { after: Some(&prefix), end: Some(&end) }).is_empty()
+    }
+
     fn range(&self, bounds: Bounds<'_>) -> &[Point] {
         let lo = bounds
             .after
-            .map_or(0, |key| self.0.partition_point(|p| p.key() <= key));
+            .map_or(0, |key| self.0.partition_point(|p| compare(p.key(), key).is_le()));
         let hi = bounds
             .end
-            .map_or(self.len(), |key| self.0.partition_point(|p| p.key() < key));
+            .map_or(self.len(), |key| self.0.partition_point(|p| compare(p.key(), key).is_lt()));
         &self.0[lo..hi]
     }
 }
@@ -123,12 +130,21 @@ const MAX_KEYS: usize = 2048;
 #[derive(Default)]
 pub(super) struct Epoch {
     pub enabled: bool,
+    /// The tail is never written to a file.
+    pub in_memory: bool,
     pub points: ChangeMap,
     pub base_usage: Option<Usage>,
 }
 
 impl Epoch {
+    pub(super) fn operations_limit(&self) -> u16 {
+        if self.in_memory { 256 } else { 64 }
+    }
+
     pub(super) fn publication_limit(&self) -> u64 {
+        if self.in_memory {
+            return u64::MAX;
+        }
         if !self.enabled {
             return 256;
         }
@@ -247,7 +263,7 @@ impl<S: PositionedStorage> Transaction<'_, S> {
         blocks: &[Edit<'_>],
     ) -> Result<(), Errno> {
         if let Some(edit) = inode {
-            self.stage_point(edit.key, edit.value, &mut [0; MAX_VALUE_BYTES])?;
+            self.stage_point(edit, &mut [0; MAX_VALUE_BYTES])?;
         }
         for block in blocks {
             let value = block.value.ok_or(Errno::EIO)?;
@@ -269,6 +285,8 @@ impl<S: PositionedStorage> Transaction<'_, S> {
             }
             if let Some(end) = edit.end {
                 let mut keys = IoBuffer::new();
+                let mut pending = IoBuffer::new();
+                let end_of_tree = self.tree.end;
                 let fits = self.tree.visit(
                     self.next.root,
                     self.next.level,
@@ -277,16 +295,14 @@ impl<S: PositionedStorage> Transaction<'_, S> {
                         after: Some(edit.key),
                         end: Some(end),
                     },
-                    &mut |_, _, key, value| {
+                    &mut |_, leaf, key, value| {
                         if keys.len() + 1 >= room {
                             return Ok(false);
                         }
-                        let point = Point {
-                            bytes: IoBuffer::copy_from(key)?,
-                            key_len: key.len(),
-                            present: false,
-                        };
-                        keys.try_push((point, value.len()))?;
+                        if key[0] == 3 && leaf == end_of_tree {
+                            pending.try_push(PageRef::decode(value, leaf)?)?;
+                        }
+                        keys.try_push((Point::new(key, None)?, value.len()))?;
                         Ok(true)
                     },
                 )?;
@@ -299,7 +315,10 @@ impl<S: PositionedStorage> Transaction<'_, S> {
                 // record. A truncation may instead start at a real block key.
                 let is_prefix = edit.key.len() == 9 && matches!(edit.key[0], 3 | 4 | 5);
                 if !is_prefix {
-                    self.stage_point(edit.key, None, &mut old)?;
+                    self.stage_point(Edit::point(edit.key, None), &mut old)?;
+                }
+                for &block in pending.iter() {
+                    self.tree.retire(block, BLOCK_BYTES);
                 }
                 for (point, value_len) in keys {
                     let key = point.key();
@@ -307,7 +326,7 @@ impl<S: PositionedStorage> Transaction<'_, S> {
                     self.tree.edits.store_owned(point)?;
                 }
             } else {
-                self.stage_point(edit.key, edit.value, &mut old)?;
+                self.stage_point(*edit, &mut old)?;
             }
         }
         Ok(())
@@ -331,14 +350,15 @@ impl<S: PositionedStorage> Transaction<'_, S> {
 
     fn stage_point(
         &mut self,
-        key: &[u8],
-        value: Option<&[u8]>,
+        Edit { key, value, is_new, .. }: Edit<'_>,
         old: &mut [u8],
     ) -> Result<(), Errno> {
         let is_block = key[0] == 3;
         // 2026-11-27: Coalescing needs the old record for space accounting.
         // Reuse cached metadata and keep block references on the data path.
-        let length = if is_block {
+        let length = if is_new {
+            None
+        } else if is_block {
             self.tree.lookup(self.next, key, old)?.map(|(length, _)| length)
         } else {
             self.tree.lookup_record(self.next, key, old)?
@@ -346,6 +366,14 @@ impl<S: PositionedStorage> Transaction<'_, S> {
         let existing = length.map(|n| &old[..n]);
         if existing == value {
             return Ok(());
+        }
+        // A reference that only a pending edit has never gets into the tree.
+        if is_block
+            && !is_new
+            && let Some(Some(pending)) = self.tree.pending_record(key)
+        {
+            let block = PageRef::decode(pending, self.tree.end)?;
+            self.tree.retire(block, BLOCK_BYTES);
         }
         if let Some(previous) = existing {
             self.next
@@ -355,6 +383,9 @@ impl<S: PositionedStorage> Transaction<'_, S> {
         if let Some(new) = value {
             self.next.usage.metadata_bytes += record_bytes(key, new.len());
             self.next.usage.data_blocks += u64::from(is_block);
+        }
+        if let Some(cache) = &mut self.tree.records {
+            cache.edit(key, value);
         }
         self.tree.edits.store(key, value)
     }
@@ -372,7 +403,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
             let mut tree = self.tree();
             tree.base_edits = None;
             tree.records = None;
-            tree.try_append_window = true;
+            tree.try_append_window = tree.retired.is_none();
             let mut tx = Transaction {
                 stat_changes: Default::default(),
                 next: root,
@@ -387,16 +418,21 @@ impl<S: PositionedStorage> KifsVolume<S> {
             }
             let mut next = tx.next;
             next.end = tx.tree.end;
+            let retired = tx.tree.retired.take();
             if next.usage != self.live.usage {
                 return Err(Errno::EIO);
             }
-            self.publish(next)
+            self.publish(next)?;
+            for &(number, length) in retired.iter().flat_map(|retired| retired.iter()) {
+                self.storage.discard(offset(number)?, length);
+            }
+            Ok(())
         })();
         if result.is_err() {
             self.epoch.points = points;
+            self.drop_after_end();
         } else {
             self.epoch.base_usage = None;
-            self.records.clear();
         }
         result
     }

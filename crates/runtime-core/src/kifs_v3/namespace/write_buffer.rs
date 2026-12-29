@@ -185,13 +185,6 @@ impl WriteBuffer {
             .or_else(|| self.find_range(inode).ok().map(|index| self.ranges[index].record))
     }
 
-    pub(super) fn has_reserved_block(&self, inode: u64, number: u64) -> bool {
-        self.find_range(inode).ok().is_some_and(|index| {
-            let range = &self.ranges[index];
-            range.new_block && range.location().1 == number
-        })
-    }
-
     pub(super) fn read(&self, inode: u64, offset: u64, output: &mut [u8]) {
         if let Some(block) = self.dirty.as_ref().filter(|block| block.inode == inode) {
             copy_changed(block.start + block.changed.start as u64, &block.bytes[block.changed.clone()], offset, output);

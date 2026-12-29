@@ -700,7 +700,6 @@ pub unsafe extern "C" fn sm_write_file_chunk(
 #[unsafe(no_mangle)]
 pub extern "C" fn sm_export_image_cancel() {
     memory_disk::release_saved();
-    rootfs::reset_image_export();
 }
 
 /// Field order of the [`sm_lstat`] record. Eight `u64`s, little-endian:
@@ -1420,7 +1419,6 @@ pub unsafe extern "C" fn sm_register_lazy_file(
         mode,
         uid,
         gid,
-        0,
         // A STANDALONE file is addressed by its own URI and covered by its own
         // digest. An archive MEMBER is addressed by its archive, and the
         // format refuses a second address on it, so both are withheld here and
@@ -1490,11 +1488,11 @@ pub unsafe extern "C" fn sm_check_headroom(
         minimum_free_bytes,
         minimum_free_inodes,
     };
-    let outcome = match rootfs::check_export_headroom(&headroom, no_source) {
+    let outcome = match rootfs::check_export_headroom(&headroom) {
         Ok(outcome) => outcome,
         Err(e) => return err(e),
     };
-    let capacity = match rootfs::export_capacity_bytes(no_source) {
+    let capacity = match rootfs::export_capacity_bytes() {
         Ok(bytes) => bytes,
         Err(e) => return err(e),
     };
@@ -1756,7 +1754,7 @@ mod tests {
     #[test]
     fn a_full_rewrite_of_a_deferred_file_needs_none_of_its_bytes() {
         assert_eq!(sm_reset(0o755, 0, 0), 0);
-        rootfs::insert_lazy_file(b"/base.bin", 0, b"", 16, 0o644, 0, 0, 0, b"test:blob/7", b"", b"").expect("lazy file");
+        rootfs::insert_lazy_file(b"/base.bin", 0, b"", 16, 0o644, 0, 0, b"test:blob/7", b"", b"").expect("lazy file");
 
         let rc = with_two(b"/base.bin", b"overwrite", |pp, pl, cp, cl| unsafe {
             sm_write_file(pp, pl, 0o600, cp, cl)
@@ -1951,7 +1949,7 @@ mod tests {
     #[test]
     fn reading_a_deferred_file_fails_loudly_rather_than_returning_zeroes() {
         assert_eq!(sm_reset(0o755, 0, 0), 0);
-        rootfs::insert_lazy_file(b"/base.bin", 0, b"", 16, 0o644, 0, 0, 0, b"test:blob/7", b"", b"").expect("lazy file");
+        rootfs::insert_lazy_file(b"/base.bin", 0, b"", 16, 0o644, 0, 0, b"test:blob/7", b"", b"").expect("lazy file");
         let buf = sm_alloc(16);
         let rc = with_path(b"/base.bin", |p, l| unsafe { sm_read_file(p, l, 0, buf, 16) });
         assert!(
@@ -3613,7 +3611,7 @@ mod tests {
         // stand up the artifact a tampered image actually is, and what is
         // under test here is the LOAD.
         let mut image = MemoryDisk::default();
-        rootfs::export_volume(&mut image, None, no_source).expect("write the tampered image");
+        rootfs::export_volume(&mut image, None).expect("write the tampered image");
         let image = image.into_bytes();
 
         image

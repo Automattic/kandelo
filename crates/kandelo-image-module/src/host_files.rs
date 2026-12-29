@@ -133,7 +133,7 @@ pub(super) fn take_work_file() -> Option<Box<dyn PositionedStorage + Send>> {
 pub extern "C" fn sm_export_image_to(file: u32) -> i64 {
     let export = || {
         super::seal_export_archives()?;
-        runtime_core::rootfs::export_volume(HostFile(file), None, super::no_source)?;
+        runtime_core::rootfs::export_volume(HostFile(file), None)?;
         position(HostFile(file).len()?)
     };
     export().unwrap_or_else(|error| i64::from(super::err(error)))

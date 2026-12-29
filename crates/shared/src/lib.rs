@@ -477,7 +477,8 @@ pub mod direct_entry {
 
     /// The syscall numbers the direct entry may run, before any per-call
     /// check.
-    pub const SYSCALLS: [u32; 102] = [
+    pub const SYSCALLS: [u32; 103] = [
+        crate::abi::extended_syscalls::SYS_COPY_FILE_RANGE,
         Syscall::Getpid as u32,
         Syscall::Getppid as u32,
         // Returns at once on either path; see docs/in-thread-kernel.md.
@@ -3954,7 +3955,9 @@ pub mod abi {
     ///     (`crate::libraries`, `extension_requests::LIBRARIES`).
     /// 181: the kernel takes a program's request from its channel and answers it
     ///     there (`kernel_channel_request`), and logs calls itself.
-    pub const HOST_ADAPTER_VERSION: u32 = 181;
+    /// 182: the kernel has no list of an image's files in memory
+    ///     (`kernel_rootfs_export_tree` is gone).
+    pub const HOST_ADAPTER_VERSION: u32 = 182;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

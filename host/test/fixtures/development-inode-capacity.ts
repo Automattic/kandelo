@@ -16,10 +16,11 @@ export async function developmentInodeCapacityImage(bash: Uint8Array, coreutils:
 
 export const developmentInodeCapacityScript = String.raw`
 set -eu
-# A KIFS v3 volume has no limit on the number of files, and reports that as 0.
-# Only their size counts.
+# A KIFS v3 volume has no fixed number of files. Free are as many as its free
+# space holds, and used are the inode numbers given out.
 read -r filesystem files used free percent mount < <(/bin/df -Pi / | /bin/tail -n 1)
-test "$files" -eq 0
+test "$files" -eq $((used + free))
+test "$free" -gt 1000000
 if test "$1" = create; then
     for ((bucket=0; bucket<60; bucket++)); do
         /bin/mkdir "/bucket-$bucket"
@@ -27,11 +28,15 @@ if test "$1" = create; then
             : > "/bucket-$bucket/entry-$entry"
         done
     done
+    read -r filesystem files more less percent mount < <(/bin/df -Pi / | /bin/tail -n 1)
+    test "$more" -eq $((used + 6060))
+    test "$less" -le $((free - 6060))
     /bin/rm /bucket-0/entry-0
     printf 'persistent file\n' > /bucket-0/replacement
     /bin/ln /bucket-0/replacement /bucket-0/alias
     /bin/sync
 else
+    test "$used" -ge 6061
     test ! -e /bucket-0/entry-0
     test -e /bucket-59/entry-99
     test "$(< /bucket-0/alias)" = 'persistent file'

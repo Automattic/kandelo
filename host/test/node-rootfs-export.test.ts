@@ -469,7 +469,7 @@ describe("NodeKernelHost rootfs export contract", () => {
   );
 
   it.skipIf(!haveKernel)(
-    "exports a faithful image from the in-kernel overlay tree",
+    "exports a faithful image of the files a program changed",
     async () => {
       const kernel = new Uint8Array(readFileSync(kernelPath!));
 

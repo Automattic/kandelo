@@ -172,13 +172,11 @@ unsafe extern "C" {
     // 1 if the wait has begun: `kernel_group_memory_woken` follows, never
     // before this returns. 0 if the word is not `expected`.
     fn host_group_memory_wait(resource: u64, address: u32, expected: u32, ms: u32, token: u64) -> i32;
-    // Positioned read of the VFS image's own container bytes, so the kernel can
-    // parse the image it booted from instead of consuming a tree the host
-    // walked for it (`rootfs::load_image`). There is exactly one image per
-    // kernel, so no id is carried; only `offset` splits into 32-bit words for
-    // the JS boundary. Every host supplies this import; a host with no image
-    // source installed answers `-ENOSYS`, which is what keeps the image path
-    // dormant until it is wired.
+    // Positioned read of the VFS image that the kernel booted from
+    // (`rootfs::mount_image_in_memory`). There is exactly one image per kernel,
+    // so no id is carried; only `offset` splits into 32-bit words for the JS
+    // boundary. Every host supplies this import; a host with no image source
+    // installed answers `-ENOSYS`.
     fn host_image_read(buf_ptr: *mut u8, buf_len: u32, offset_lo: u32, offset_hi: u32) -> i32;
     // The files of a saved computer, by name relative to it
     // (`runtime_core::saved_computer`). The host answers the first five later,
@@ -2136,7 +2134,13 @@ pub extern "C" fn kernel_start(record_len: u32, record_ptr: *mut u8, capacity: u
     let started = if STARTED.swap(true, core::sync::atomic::Ordering::Relaxed) {
         Err(crate::computer_start::Refusal::second_start())
     } else {
-        crate::computer_start::start(&bytes[..record_len as usize], table, &mut WasmHostIO, wake_for_memory_group_settle)
+        crate::computer_start::start(
+            &bytes[..record_len as usize],
+            table,
+            &mut WasmHostIO,
+            &|length| alloc::boxed::Box::new(HostImage(length)),
+            wake_for_memory_group_settle,
+        )
     };
     let Err(refusal) = started else { return 0 };
     let text = refusal.reason.as_bytes();
@@ -2206,9 +2210,29 @@ pub extern "C" fn kernel_rootfs_io_used_bytes() -> u32 {
 pub extern "C" fn kernel_rootfs_io_limit_bytes() -> u32 {
     crate::rootfs::io_budget_usage().1 as u32
 }
+
+/// The image that the host was configured with.
+struct HostImage(u64);
+
+impl crate::positioned_storage::PositionedStorage for HostImage {
+    fn len(&mut self) -> Result<u64, Errno> { Ok(self.0) }
+    fn read_exact_at(&mut self, offset: u64, mut bytes: &mut [u8]) -> Result<(), Errno> {
+        let mut at = offset;
+        while !bytes.is_empty() {
+            let count = WasmHostIO.image_read(bytes, at)?;
+            if count == 0 || count > bytes.len() { return Err(Errno::EIO); }
+            at += count as u64;
+            bytes = &mut bytes[count..];
+        }
+        Ok(())
+    }
+    fn write_all_at(&mut self, _: u64, _: &[u8]) -> Result<(), Errno> { Err(Errno::EROFS) }
+    fn flush(&mut self) -> Result<(), Errno> { Ok(()) }
+    fn truncate(&mut self, _: u64) -> Result<(), Errno> { Err(Errno::EROFS) }
+}
+
 /// Check the image that `host_disk_load_image` asked for. The new computer's
-/// disk is made of it next, so its tree is not loaded. Returns how many files
-/// it has, or a negative errno.
+/// disk is made of it next. Returns how many files it has, or a negative errno.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_disk_check_image(image_len_lo: u32, image_len_hi: u32) -> i32 {
     let length = (u64::from(image_len_hi) << 32) | u64::from(image_len_lo);
@@ -2663,46 +2687,6 @@ pub extern "C" fn kernel_rootfs_lazy_resource_limits(
     read_inspection_chunk(&INSPECTION_URLS, offset, out)
 }
 
-/// Copy up to `buf_len` bytes of the overlay tree export (RXPT metadata buffer,
-/// see `rootfs::export_tree`) at byte `offset` into kernel memory
-/// `buf_ptr..buf_len`. Returns bytes copied (>=0, 0 at end of buffer) or a
-/// negative errno. A metadata-only view of the authoritative overlay tree; its
-/// caller is the host test suite (the image a host saves comes from
-/// `kernel_rootfs_export_image`). The caller reads the buffer in scratch-region-sized chunks; the kernel
-/// starts a quiescent stream on the `offset == 0` chunk and serializes each
-/// range with admitted traversal scratch, without caching the whole namespace.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_export_tree(
-    offset_lo: u32,
-    offset_hi: i32,
-    buf_ptr: usize,
-    buf_len: usize,
-) -> i32 {
-    // The exported tree carries stores already made through a mapping. Only
-    // the first chunk serializes the tree, so only it needs the fence.
-    if offset_lo == 0 && offset_hi == 0 {
-        if let Err(error) = fence_all_mapped_files() {
-            return -(error as i32);
-        }
-    }
-    if buf_len > i32::MAX as usize {
-        return -(Errno::EOVERFLOW as i32);
-    }
-    if buf_len != 0 && (buf_ptr == 0 || buf_ptr.checked_add(buf_len).is_none()) {
-        return -(Errno::EFAULT as i32);
-    }
-    let buf: &mut [u8] = if buf_len == 0 {
-        &mut []
-    } else {
-        unsafe { core::slice::from_raw_parts_mut(buf_ptr as *mut u8, buf_len) }
-    };
-    let offset = ((offset_hi as i64) << 32) | i64::from(offset_lo);
-    match crate::rootfs::export_tree_read(offset, buf) {
-        Ok(read) => read as i32,
-        Err(error) => -(error as i32),
-    }
-}
-
 /// Write the published `/` as a KIFS v3 volume that another computer can start
 /// from. `handle` is an open, empty file. When this returns 0 the volume is written and
 /// flushed, and both superblocks were read back. File blocks were checked as
@@ -2712,8 +2696,7 @@ pub extern "C" fn kernel_rootfs_export_tree(
 /// and stores made through a shared mapping are part of the copy. Otherwise
 /// the copy starts elsewhere: a file whose bytes are not here gets an address
 /// that works there, which the host supplies. Programs may stay alive, and
-/// stores that no program published yet are left out. A tree that was not in a
-/// KIFS v3 volume before is compared with the new one when `portable` is 0.
+/// stores that no program published yet are left out.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_export_image(handle: u32, portable: u32) -> i32 {
     fn resolve(uri: &[u8]) -> Result<crate::IoBuffer<u8>, Errno> {
@@ -2726,19 +2709,10 @@ pub extern "C" fn kernel_rootfs_export_image(handle: u32, portable: u32) -> i32 
         if url.is_empty() { return Err(Errno::EINVAL); }
         Ok(url)
     }
-    let mut host = WasmHostIO;
-    let source = |request, bytes: &mut [u8]| match request {
-        crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, bytes, offset, size),
-        crate::rootfs::ByteReq::DiscardDeferred { uri } => {
-            host.discard_deferred(&uri);
-            Ok(0)
-        }
-        crate::rootfs::ByteReq::Image { offset } => host.image_read(bytes, offset),
-    };
     let result = if portable != 0 {
-        crate::rootfs::export_volume(HostFile(handle), Some(&resolve), source)
+        crate::rootfs::export_volume(HostFile(handle), Some(&resolve))
     } else {
-        fence_all_mapped_files().and_then(|()| crate::rootfs::export_volume(HostFile(handle), None, source))
+        fence_all_mapped_files().and_then(|()| crate::rootfs::export_volume(HostFile(handle), None))
     };
     match result {
         Ok(_) => 0,
