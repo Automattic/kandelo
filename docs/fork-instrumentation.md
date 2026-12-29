@@ -2497,7 +2497,9 @@ kernel's one generator (`forkResumeGeneratorMaxPages` in
 `host/src/runtime-memory-profile.ts`). The 64 MiB base is provisional and
 covers generating for function bodies up to about 300 KB; a larger body
 makes the generator trap, and the requesting Worker reports the trap with
-the generator's memory use.
+the generator's memory use. The generator works on one frame at a time and
+keeps only the code of the others, so many frames of a large function, as
+in a fork deep inside an interpreter, need little more than one.
 
 The capability bit stays outside `WPK_FORK_CAP_KNOWN_MASK`, whose value is
 part of the program digest. Package installation and the hosts accept it

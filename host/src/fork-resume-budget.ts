@@ -28,7 +28,8 @@ export const FORK_RESUME_GENERATOR_BASE_BYTES = 64 * 1024 * 1024;
  * with the largest function body on the stack, measured at 100 to 190 bytes
  * per body byte (peaks of 8.8 MB for bash and 31.5 MB for an 11 MB CPython
  * build over every site), so 64 MiB covers bodies up to about 300 KB, the
- * largest in rustc. A larger body makes the generator trap, and the host
+ * largest in rustc. Each frame on the stack adds only a few bytes per byte of
+ * its generated code. A larger body makes the generator trap, and the host
  * reports the trap with its memory use. The program's own size does not
  * count: the generator reads it through `fr_read` instead of holding it.
  *
