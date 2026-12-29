@@ -5562,7 +5562,6 @@ fn machine_request_wire() -> Value {
                 "group": run_program::GROUP_OFFSET,
                 "maximumPages": run_program::MAXIMUM_PAGES_OFFSET,
                 "threads": run_program::THREADS_OFFSET,
-                "mappingsEnd": run_program::MAPPINGS_END_OFFSET,
                 "streams": run_program::STREAMS_OFFSET,
                 "rows": run_program::ROWS_OFFSET,
                 "columns": run_program::COLUMNS_OFFSET,

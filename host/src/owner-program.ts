@@ -17,7 +17,6 @@ export interface OwnerProgram {
   readonly gid?: number;
   /** Most pages of memory. Without it the program gets what the machine gives. */
   readonly maxPages?: number;
-  readonly maxAddr?: number;
   /** Descriptors 0 to 2 are a terminal of this size, or of the usual one. */
   readonly terminal?: { readonly rows?: number; readonly columns?: number };
   readonly memoryGroup?: MemoryGroupLaunch;
@@ -35,7 +34,6 @@ export function encodeOwnerProgram(program: OwnerProgram): Uint8Array<ArrayBuffe
   word(fields.user, program.uid ?? 0);
   word(fields.group, program.gid ?? 0);
   word(fields.maximumPages, program.maxPages ?? 0);
-  view.setBigUint64(fields.mappingsEnd, BigInt(program.maxAddr ?? 0), true);
   word(fields.streams, terminal ? WIRE.streams.terminal : WIRE.streams.pipes);
   if (terminal?.rows != null && terminal.columns != null) {
     view.setUint16(fields.rows, terminal.rows, true);
