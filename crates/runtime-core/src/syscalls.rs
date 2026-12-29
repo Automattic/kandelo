@@ -21015,6 +21015,13 @@ pub fn sys_timerfd_create(proc: &mut Process, clock_id: u32, flags: u32) -> Resu
     if flags & !valid_flags != 0 {
         return Err(Errno::EINVAL);
     }
+    // As for `timer_create`: no timer waits for processor time to pass.
+    {
+        use wasm_posix_shared::clock::{CLOCK_BOOTTIME, CLOCK_MONOTONIC, CLOCK_REALTIME};
+        if !matches!(clock_id, CLOCK_REALTIME | CLOCK_MONOTONIC | CLOCK_BOOTTIME) {
+            return Err(Errno::EINVAL);
+        }
+    }
 
     let state = TimerFdState {
         clock_id,
@@ -52526,6 +52533,18 @@ impl HostIO for NetMock {
         let mut proc = Process::new(1);
         let result = sys_timerfd_create(&mut proc, 0, 0xDEAD);
         assert_eq!(result, Err(Errno::EINVAL));
+    }
+
+    #[test]
+    fn test_timerfd_create_refuses_clocks_without_timers() {
+        use wasm_posix_shared::clock::*;
+        let mut proc = Process::new(1);
+        for clock in [CLOCK_REALTIME, CLOCK_MONOTONIC, CLOCK_BOOTTIME] {
+            assert!(sys_timerfd_create(&mut proc, clock, 0).is_ok(), "{clock}");
+        }
+        for clock in [CLOCK_PROCESS_CPUTIME_ID, CLOCK_THREAD_CPUTIME_ID, CLOCK_REALTIME_COARSE, 12345] {
+            assert_eq!(sys_timerfd_create(&mut proc, clock, 0), Err(Errno::EINVAL), "{clock}");
+        }
     }
 
     #[test]
