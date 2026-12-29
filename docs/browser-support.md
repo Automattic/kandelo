@@ -751,8 +751,7 @@ shows it with a `bitmaprenderer` context and acknowledges it. At most one
 frame is unacknowledged; later ones are skipped, not queued. Why a relay
 and not the page canvas transferred into the GPU worker: such a canvas
 dies with its worker, and the display must survive a GPU-worker restart.
-The kernel worker has no presenter of its own, and the old GL stack's
-requests answer `ENODEV`
+The kernel worker has no presenter of its own
 ([architecture](architecture.md#the-presenter-and-the-display-sink)).
 
 The GPU worker starts at the first kick, so a computer that never draws
@@ -4946,10 +4945,7 @@ before its mitigation), and the WebKit cases of
 **Workaround.** On JavaScriptCore each syscall wait is bounded at 100 ms.
 After a timeout the waiter calls the host's heap safepoint, which allocates a
 small `ArrayBuffer` and keeps waiting on the same request. The waiter is the
-host's syscall submit module for current wasm32 and wasm64 programs (its
-bounded exports import the safepoint), and the program's own glue for
-programs linked before `kandelo.syscall-submit.v1` (the
-`kernel.kernel_heap_safepoint` import, ABI 52). Under this hypothesis the allocation gives the VM an allocation
+host's syscall submit module, whose bounded exports import the safepoint. Under this hypothesis the allocation gives the VM an allocation
 slow path at which it finishes the handed-off collection and releases its
 helpers, so a blocked process is expected to hold a collection for at most
 one interval instead of indefinitely. The kernel's answer, and the

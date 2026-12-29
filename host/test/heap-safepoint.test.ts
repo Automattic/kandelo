@@ -6,8 +6,7 @@
  * heap access, so a blocked system call waits in bounded steps and calls a
  * heap safepoint after each timeout. A program's waits run in the syscall
  * submit module, whose bounded exports the host selects only on
- * JavaScriptCore; programs built before the submit module call
- * kernel.kernel_heap_safepoint themselves.
+ * JavaScriptCore.
  * Under Node the fixture gets the unbounded export; under Bun its blocking
  * syscalls pass through several 100 ms safepoints. Both must return the
  * kernel's result unchanged. See docs/browser-support.md, "JavaScriptCore
@@ -15,7 +14,6 @@
  */
 import { describe, expect, it } from "vitest";
 import { fileURLToPath } from "node:url";
-import { HEAP_SAFEPOINT_PROCESS_IMPORT } from "../src/generated/abi";
 import {
   HEAP_SAFEPOINT_INTERVAL_NS,
   HEAP_SAFEPOINT_SLOT,
@@ -24,7 +22,6 @@ import {
   engineHoldsHeapAccessWhileWaiting,
 } from "../src/program/heap-safepoint";
 import { keptReachable } from "../src/program/keep-reachable";
-import { buildKernelImportsForTest } from "../src/program/main";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 const USER_AGENTS = {
@@ -72,23 +69,6 @@ describe("process heap safepoints", () => {
 
     const v8 = createHeapSafepointImport(USER_AGENTS.chrome);
     expect(v8()).toBe(HEAP_SAFEPOINT_UNBOUNDED);
-  });
-
-  it("is supplied with the ABI-declared name to every process image", () => {
-    const imports = buildKernelImportsForTest(
-      new WebAssembly.Memory({ initial: 1 }),
-      0,
-      4,
-    );
-    expect(HEAP_SAFEPOINT_PROCESS_IMPORT).toEqual({
-      module: "kernel",
-      name: "kernel_heap_safepoint",
-      params: [],
-      results: ["i64"],
-    });
-    const safepoint = imports[HEAP_SAFEPOINT_PROCESS_IMPORT.name];
-    expect(typeof safepoint).toBe("function");
-    expect(typeof (safepoint as () => unknown)()).toBe("bigint");
   });
 
   it(

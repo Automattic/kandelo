@@ -1794,12 +1794,10 @@ fn take_bo_holds(entries: &[Entry]) -> Result<Vec<BoId>, Errno> {
 /// State the device shares with code that has no process table in hand:
 /// whether this has a kgpu display (ruling G1), the BO changes the
 /// DRM ioctls and the BO registry note for the device's next entry, and
-/// which processes have had the old-stack GL refusal or the ordinary dumb
-/// buffer refusal reported.
+/// which processes have had the ordinary dumb buffer refusal reported.
 struct Shared {
     display: bool,
     bo_events: Vec<BoEvent>,
-    gl_refused: Vec<u32>,
     dumb_refused: Vec<u32>,
     /// The last display sequence assigned (Task 8a), and the records
     /// noted with it and not yet queued.
@@ -1822,7 +1820,6 @@ unsafe impl Sync for SharedGlobal {}
 static SHARED: SharedGlobal = SharedGlobal(core::cell::UnsafeCell::new(Shared {
     display: false,
     bo_events: Vec::new(),
-    gl_refused: Vec::new(),
     dumb_refused: Vec::new(),
     display_seq: 0,
     display_events: [None; DisplayPlane::COUNT],
@@ -1834,7 +1831,6 @@ std::thread_local! {
     static TEST_SHARED: core::cell::RefCell<Shared> = const { core::cell::RefCell::new(Shared {
         display: false,
         bo_events: Vec::new(),
-        gl_refused: Vec::new(),
         dumb_refused: Vec::new(),
         display_seq: 0,
         display_events: [None; DisplayPlane::COUNT],
@@ -1984,18 +1980,6 @@ pub(crate) fn reserve_bo_events(live: usize) -> Result<(), Errno> {
 }
 
 
-/// Record that process `pid` was refused an old-stack GL request
-/// (`dri::old_gl`): `true` the first time, so it is reported once.
-pub(crate) fn note_old_gl_refused(pid: u32) -> bool {
-    with_shared(|shared| {
-        if shared.gl_refused.contains(&pid) {
-            return false;
-        }
-        shared.gl_refused.push(pid);
-        true
-    })
-}
-
 /// The answer to a dumb buffer asked of a process outside a memory group
 /// on a kgpu display computer (slice 7 Task 3, Gate 7 ruling): `EOPNOTSUPP`,
 /// with one named diagnostic per process that says how to start the
@@ -2065,7 +2049,6 @@ impl DisplayGuard {
         with_shared(|shared| {
             shared.display = true;
             shared.bo_events.clear();
-            shared.gl_refused.clear();
             shared.dumb_refused.clear();
             shared.display_seq = 0;
             shared.display_events = [None; DisplayPlane::COUNT];
@@ -2081,7 +2064,6 @@ impl Drop for DisplayGuard {
         with_shared(|shared| {
             shared.display = false;
             shared.bo_events.clear();
-            shared.gl_refused.clear();
             shared.dumb_refused.clear();
             shared.display_seq = 0;
             shared.display_events = [None; DisplayPlane::COUNT];
@@ -2574,9 +2556,8 @@ pub(crate) fn note_process_retired(pid: u32) {
             pids.push(pid);
         }
     });
-    // A later image of the pid gets its own refusal diagnostics.
+    // A later image of the pid gets its own refusal diagnostic.
     with_shared(|shared| {
-        shared.gl_refused.retain(|&p| p != pid);
         shared.dumb_refused.retain(|&p| p != pid);
     });
 }

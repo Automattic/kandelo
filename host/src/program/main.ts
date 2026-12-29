@@ -146,7 +146,6 @@ import {
 import { routeFunctionImport, routeImportObject } from "./process-imports";
 import { trapProcessWorker } from "./process-trap";
 import { addsRetirementChecks, compileGuestModule, useRetirementChecks } from "./retirement-checks";
-import { createHeapSafepointImport } from "./heap-safepoint";
 import { createStackCaptureImport, type NameStack } from "./wasm-stack-capture";
 import { makeStatLeaseImport, type StatLeaseBinding } from "./stat-lease";
 import { realtimeClockReader, type RealtimeClockBinding } from "../vfs/time";
@@ -705,13 +704,6 @@ function buildKernelImports(
 
     // Sticky kernel-owned state captured for this exact process image.
     kernel_get_secure_exec: (): number => secureExec ? 1 : 0,
-
-    // [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] Called by the
-    // channel wait of a program linked before kandelo.syscall-submit, after
-    // a bounded wait times out; lets a JavaScriptCore VM
-    // finish a collection begun before the thread blocked (suspected cause;
-    // see docs/browser-support.md).
-    kernel_heap_safepoint: createHeapSafepointImport(),
 
     // Fork/exec state — not a fork child.
     kernel_is_fork_child: (): number => 0,
@@ -3366,7 +3358,7 @@ export async function centralizedWorkerMain(
     const directKernel = attachDirectKernel(initData.direct, grouped?.directMemory ?? memory, ptrWidth,
       guestMappings(memory, channelOffset, grouped?.wait32));
     if (directKernel) directKernelForFaults = directKernel;
-    // The program's `kandelo.syscall-submit.v1`/`.v2` import: the kernel's submit
+    // The program's `kandelo.syscall-submit.v2` import: the kernel's submit
     // module on this memory, trying the direct kernel first when there is
     // one (host/src/program/syscall-submit.ts).
     const submitOptions = {

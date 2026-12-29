@@ -1159,7 +1159,6 @@ pub struct Process {
     /// Caught-handler bookkeeping for the process leader. Pthreads keep the
     /// same fields in their PerThreadSignalState.
     pub caught_handler_depth: u32,
-    pub returned_handler_depths: Vec<u32>,
     /// Path to exec after fork (set by posix_spawn before forking).
     pub fork_exec_path: Option<crate::IoBuffer<u8>>,
     /// Argv for exec after fork.
@@ -1506,7 +1505,6 @@ impl Process {
             vfork_child: false,
             mask_waits: Vec::new(),
             caught_handler_depth: 0,
-            returned_handler_depths: Vec::new(),
             fork_exec_path: None,
             fork_exec_argv: None,
             fork_fd_actions: crate::IoBuffer::new(),
@@ -2552,15 +2550,6 @@ impl Process {
         }
     }
 
-    fn returned_handler_depths_for_mut(&mut self, tid: u32) -> Option<&mut Vec<u32>> {
-        if self.is_main_thread(tid) {
-            Some(&mut self.returned_handler_depths)
-        } else {
-            self.get_thread_mut(tid)
-                .map(|thread| &mut thread.signals.returned_handler_depths)
-        }
-    }
-
     /// Enter a mask-swapping wait, distinguishing a host retry or libc
     /// restart from a new wait nested inside a caught handler.
     pub fn enter_signal_mask_wait_for(
@@ -2699,21 +2688,8 @@ impl Process {
         Some((depth, frame))
     }
 
-    /// Record one normal or nonlocal rt_sigreturn boundary from an image
-    /// whose libc restores the mask itself (`kandelo.syscall-submit.v1`).
-    pub fn return_from_caught_handler_for(&mut self, tid: u32) -> bool {
-        let Some((depth, _)) = self.leave_caught_handler_for(tid) else {
-            return false;
-        };
-        if let Some(returned) = self.returned_handler_depths_for_mut(tid) {
-            returned.push(depth);
-        }
-        true
-    }
-
-    /// End the innermost caught handler of an image that imports
-    /// `kandelo.syscall-submit.v2`. Returns whether the client should submit
-    /// the interrupted call again.
+    /// End the innermost caught handler. Returns whether the client should
+    /// submit the interrupted call again.
     ///
     /// A normal return restores the mask recorded at delivery. If the
     /// handler interrupted a mask-swapping wait (ppoll, pselect, sigsuspend,
@@ -2758,43 +2734,11 @@ impl Process {
         restart
     }
 
-    /// A following sigprocmask is libc's normal-return restoration, not a
-    /// siglongjmp abandonment.
-    pub fn acknowledge_caught_handler_mask_restore_for(&mut self, tid: u32) {
-        if let Some(returned) = self.returned_handler_depths_for_mut(tid) {
-            returned.pop();
-        }
-    }
-
-    /// Retire one exact mask-wait context. A context paired with an
-    /// unacknowledged rt_sigreturn belongs to siglongjmp and is discarded
-    /// without exposing an intermediate mask; the jump buffer supplies the
-    /// final mask. Normal and host cancellations restore the saved mask.
+    /// Retire one exact mask-wait context and restore the mask it saved.
     pub fn cancel_signal_mask_wait_for(&mut self, tid: u32) -> bool {
         use crate::signal::SignalMaskWaitState;
 
         let current_depth = self.caught_handler_depth_for(tid);
-        let returned_depth = self
-            .returned_handler_depths_for_mut(tid)
-            .and_then(|returned| returned.last().copied());
-        if let Some(depth) = returned_depth {
-            if let Some(returned) = self.returned_handler_depths_for_mut(tid) {
-                returned.pop();
-            }
-            let abandoned = self.mask_waits_for_mut(tid).and_then(|waits| {
-                waits
-                    .last()
-                    .filter(|wait| {
-                        wait.state
-                            == SignalMaskWaitState::Interrupted {
-                                handler_depth: depth,
-                            }
-                    })?;
-                waits.pop()
-            });
-            return abandoned.is_some();
-        }
-
         let saved = self.mask_waits_for_mut(tid).and_then(|waits| {
             let top = waits.last()?;
             let eligible = match top.state {
@@ -3221,7 +3165,7 @@ mod tests {
 
     #[test]
     fn temporary_wait_mask_forms_handler_mask_and_cancel_restores_once() {
-        use crate::signal::{SignalMaskWaitKind, sig_bit};
+        use crate::signal::{HandlerEnding, SignalMaskWaitKind, sig_bit};
         use crate::syscalls::cancel_host_owned_wait_for_tid;
         use wasm_posix_shared::signal::{SIGALRM, SIGTERM, SIGUSR1, SIGUSR2};
 
@@ -3244,13 +3188,13 @@ mod tests {
             assert_eq!(proc.blocked_for(tid), handler_mask);
             assert_eq!(proc.mask_wait_depth_for(tid), 1);
 
-            // Normal handler return preserves the replacement mask while the
-            // interrupted wait decides whether it will be resubmitted.
-            assert!(proc.return_from_caught_handler_for(tid));
-            proc.set_blocked_for(tid, restore_mask);
-            proc.acknowledge_caught_handler_mask_restore_for(tid);
-            assert_eq!(proc.blocked_for(tid), temporary);
+            // The handler returned and the wait does not run again: it is over.
+            assert!(!proc.end_caught_handler_for(tid, HandlerEnding::Returned(None)));
+            assert_eq!(proc.blocked_for(tid), original);
+            assert_eq!(proc.mask_wait_depth_for(tid), 0);
 
+            // A host that gives a wait up restores the mask once, too.
+            proc.enter_signal_mask_wait_for(tid, SignalMaskWaitKind::Ppoll, temporary);
             assert!(cancel_host_owned_wait_for_tid(&mut proc, tid));
             assert_eq!(proc.blocked_for(tid), original);
             assert_eq!(proc.mask_wait_depth_for(tid), 0);
@@ -3277,8 +3221,8 @@ mod tests {
             original | action_mask | sig_bit(SIGALRM),
         );
         assert_eq!(proc.mask_wait_depth_for(proc.pid), 0);
-        assert!(proc.return_from_caught_handler_for(proc.pid));
-        proc.acknowledge_caught_handler_mask_restore_for(proc.pid);
+        assert!(!proc.end_caught_handler_for(proc.pid, crate::signal::HandlerEnding::Returned(None)));
+        assert_eq!(proc.caught_handler_depth_for(proc.pid), 0);
     }
 
     #[test]
@@ -3302,8 +3246,7 @@ mod tests {
         assert_eq!(restore_mask, original);
         assert_eq!(proc.mask_wait_depth_for(tid), 0);
         assert_eq!(proc.blocked_for(tid), action_mask | sig_bit(SIGCHLD));
-        assert!(proc.return_from_caught_handler_for(tid));
-        proc.acknowledge_caught_handler_mask_restore_for(tid);
+        assert!(!proc.end_caught_handler_for(tid, crate::signal::HandlerEnding::Returned(None)));
 
         // The next wait starts a fresh context instead of reusing the old.
         proc.set_blocked_for(tid, restore_mask);
@@ -3314,7 +3257,7 @@ mod tests {
 
     #[test]
     fn nested_mask_waits_restore_lifo_and_nonlocal_unwind_discards_each_frame() {
-        use crate::signal::{SignalMaskWaitKind, sig_bit};
+        use crate::signal::{HandlerEnding, HandlerFrame, SignalMaskWaitKind, sig_bit};
         use wasm_posix_shared::signal::{SIGALRM, SIGTERM, SIGUSR1, SIGUSR2};
 
         let mut proc = Process::new(743);
@@ -3342,9 +3285,12 @@ mod tests {
         assert_eq!(proc.blocked_for(tid), outer_handler);
         assert_eq!(proc.mask_wait_depth_for(tid), 1);
 
-        assert!(proc.return_from_caught_handler_for(tid));
-        proc.set_blocked_for(tid, outer_handler);
-        proc.acknowledge_caught_handler_mask_restore_for(tid);
+        proc.push_handler_frame_for(tid, HandlerFrame { depth: 1, restore_mask: outer_handler, restart: true });
+        let ppoll = crate::syscall_restart::InterruptedCall {
+            nr: wasm_posix_shared::abi::extended_syscalls::SYS_PPOLL, a1: 0, a2: 0, a4_nonzero: false,
+        };
+        assert!(proc.end_caught_handler_for(tid, HandlerEnding::Returned(Some(ppoll))));
+        assert_eq!(proc.blocked_for(tid), outer_handler);
         proc.enter_signal_mask_wait_for(tid, SignalMaskWaitKind::Ppoll, outer);
         assert_eq!(proc.mask_wait_depth_for(tid), 1);
         assert!(proc.finish_signal_mask_wait_for(tid, SignalMaskWaitKind::Ppoll));
@@ -3355,11 +3301,9 @@ mod tests {
         proc.enter_signal_mask_wait_for(tid, SignalMaskWaitKind::Sigsuspend, inner);
         proc.install_caught_handler_mask_for(tid, 0, SIGUSR1);
         assert_eq!(proc.mask_wait_depth_for(tid), 2);
-        assert!(proc.return_from_caught_handler_for(tid));
-        assert!(proc.cancel_signal_mask_wait_for(tid));
+        assert!(!proc.end_caught_handler_for(tid, HandlerEnding::Abandoned));
         assert_eq!(proc.mask_wait_depth_for(tid), 1);
-        assert!(proc.return_from_caught_handler_for(tid));
-        assert!(proc.cancel_signal_mask_wait_for(tid));
+        assert!(!proc.end_caught_handler_for(tid, HandlerEnding::Abandoned));
         assert_eq!(proc.mask_wait_depth_for(tid), 0);
         assert!(!proc.cancel_signal_mask_wait_for(tid));
     }

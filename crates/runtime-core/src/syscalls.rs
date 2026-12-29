@@ -1077,12 +1077,6 @@ fn commit_exec_state_impl(
     }
     proc.signals.reset_dispositions_for_exec();
 
-    // Kernel-backed process-shared primitives outlive the process address
-    // space, but this image's waits on them do not: drop its condition and
-    // barrier waiter entries. Mutexes its threads hold stay held, as
-    // PTHREAD_MUTEX_STALLED requires (crate::pshared).
-    unsafe { crate::pshared::global_pshared_table() }.cleanup_process(proc.pid);
-
     // Reset state owned by the discarded address space or its threads. Open
     // descriptions and their backing tables, terminal queues, CWD, IDs,
     // rlimits, locks, and alarm/ITIMER_REAL state remain in place.
@@ -1094,7 +1088,6 @@ fn commit_exec_state_impl(
     proc.clear_threads();
     proc.mask_waits.clear();
     proc.caught_handler_depth = 0;
-    proc.returned_handler_depths.clear();
     proc.main_thread_signals.handler_frames.clear();
     proc.main_thread_signals.alt_stack = Default::default();
     proc.main_thread_signals.stack_fault = None;
@@ -5498,9 +5491,6 @@ pub fn cleanup_exiting_thread_with_state(
         let now = crate::wait_park::now_ns(host).unwrap_or(i64::MIN);
         crate::psync::retire_thread(proc, tid, now);
     }
-    // Its process-shared condition and barrier waits end with it; mutexes it
-    // holds stay held (PTHREAD_MUTEX_STALLED, crate::pshared).
-    unsafe { crate::pshared::global_pshared_table() }.cleanup_task(tid);
     crate::cpu_time::fold_thread(proc, host, tid);
     let thread = proc.remove_thread(tid).ok_or(Errno::ESRCH)?;
     release_result?;
@@ -19048,13 +19038,6 @@ pub(crate) fn sys_ioctl_local(
         let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
         if ofd.file_type == FileType::CharDevice {
             let dev = VirtualDevice::from_host_handle(ofd.host_handle);
-            // The old GL stack's requests are refused on either node,
-            // before any permission or argument check (`dri::old_gl`).
-            if matches!(dev, Some(VirtualDevice::DriRenderD128 | VirtualDevice::DriCard0))
-                && crate::dri::old_gl::is_old_gl_request(request)
-            {
-                return Err(crate::dri::old_gl::refuse_old_gl(host, proc.pid));
-            }
             if dev == Some(VirtualDevice::DriRenderD128) {
                 drm_ioctl_permit(proc, ofd_idx, request, true)?;
                 return handle_dri_ioctl(proc, host, fd, ofd_idx, request, buf);
@@ -38073,53 +38056,6 @@ pub(crate) mod tests {
         assert_eq!(proc.main_thread_signals.consume_one(32), Some((77, -1)));
         assert!(!proc.main_thread_signals.is_pending(10));
         assert_eq!(proc.signals.consume_one(SIGTERM), Default::default());
-    }
-
-    #[test]
-    fn exec_removes_discarded_pshared_participation() {
-        use crate::pshared::{MUTEX_TYPE_NORMAL, Owner, PTHREAD_BARRIER_SERIAL_THREAD};
-
-        const EXEC_PID: u32 = 0x6eec_0001;
-        const PEER_A: u32 = 0x6eec_0002;
-        const PEER_B: u32 = 0x6eec_0003;
-        let main = |pid| Owner { pid, tid: pid };
-
-        let (owned_mutex, cond_mutex, cond, barrier) = {
-            let table = unsafe { crate::pshared::global_pshared_table() };
-            let owned_mutex = table.mutex_init(MUTEX_TYPE_NORMAL).unwrap();
-            let cond_mutex = table.mutex_init(MUTEX_TYPE_NORMAL).unwrap();
-            let cond = table.cond_init().unwrap();
-            let barrier = table.barrier_init(2).unwrap();
-
-            table.mutex_lock(owned_mutex, main(EXEC_PID)).unwrap();
-            table.mutex_lock(cond_mutex, main(EXEC_PID)).unwrap();
-            table.cond_wait_begin(cond, cond_mutex, main(EXEC_PID)).unwrap();
-            assert_eq!(table.barrier_wait(barrier, main(EXEC_PID)), Err(Errno::EAGAIN));
-            (owned_mutex, cond_mutex, cond, barrier)
-        };
-
-        let mut proc = Process::new(EXEC_PID);
-        let mut host = MockHostIO::new();
-        commit_exec_state(&mut proc, &mut host, EXEC_PID).unwrap();
-
-        let table = unsafe { crate::pshared::global_pshared_table() };
-        // The discarded image's waits are gone...
-        assert_eq!(table.cond_signal(cond), Ok(0));
-        assert_eq!(table.barrier_wait(barrier, main(PEER_A)), Err(Errno::EAGAIN));
-        assert_eq!(
-            table.barrier_wait(barrier, main(PEER_B)),
-            Ok(PTHREAD_BARRIER_SERIAL_THREAD)
-        );
-        assert_eq!(table.barrier_wait(barrier, main(PEER_A)), Ok(0));
-        // ...but a mutex its thread held stays held (PTHREAD_MUTEX_STALLED):
-        // the thread survives exec and may still unlock it.
-        assert_eq!(table.mutex_trylock(owned_mutex, main(PEER_A)), Err(Errno::EBUSY));
-        table.mutex_unlock(owned_mutex, main(EXEC_PID)).unwrap();
-
-        table.mutex_destroy(owned_mutex).unwrap();
-        table.mutex_destroy(cond_mutex).unwrap();
-        table.cond_destroy(cond).unwrap();
-        table.barrier_destroy(barrier).unwrap();
     }
 
     #[test]
@@ -66974,11 +66910,6 @@ impl HostIO for RelSymlinkMock {
     // this module's MockHostIO.
     mod dri_sync_tests {
         include!("dri/sync_tests.rs");
-    }
-
-    // The old GL stack's requests after the Rust GPU switch.
-    mod old_gl_tests {
-        include!("dri/old_gl_tests.rs");
     }
 
     mod exchange_devices {

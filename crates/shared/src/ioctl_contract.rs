@@ -299,20 +299,6 @@ pub const IOCTL_REQUEST_FAMILIES: &[IoctlRequestFamily] = &[
 /// covers only its outer `struct ifconf`; see the comment above the
 /// `SIOCGIF*` constants for the buffer it nests.
 pub const IOCTL_REQUEST_CONTRACTS: &[IoctlRequestContract] = &[
-    // Kandelo GLES requests use small private request numbers.
-    pointer!(crate::gl::GLIO_INIT, InOut, 16),
-    no_arg!(crate::gl::GLIO_TERMINATE),
-    pointer!(crate::gl::GLIO_CREATE_CONTEXT, InOut, 16),
-    no_arg!(crate::gl::GLIO_DESTROY_CONTEXT),
-    pointer!(crate::gl::GLIO_CREATE_SURFACE, InOut, 36),
-    no_arg!(crate::gl::GLIO_DESTROY_SURFACE),
-    pointer!(crate::gl::GLIO_MAKE_CURRENT, In, 12),
-    pointer!(crate::gl::GLIO_SUBMIT, In, 8),
-    no_arg!(crate::gl::GLIO_PRESENT),
-    // Registered caller width selects native addresses, never the kernel's width.
-    pointer!(crate::gl::GLIO_QUERY, In, 24, 40),
-    pointer!(crate::gl::GLIO_UPDATE_SURFACE, In, 32),
-    pointer!(crate::gl::GLIO_SUBMIT_QUERY, InOut, 48, 64),
     pointer!(crate::fbdev::FBIOGET_VSCREENINFO, Out, 160),
     pointer!(crate::fbdev::FBIOPUT_VSCREENINFO, In, 160),
     pointer!(crate::fbdev::FBIOGET_FSCREENINFO, Out, 80),
@@ -438,12 +424,6 @@ pub const IOCTL_REQUEST_CONTRACTS: &[IoctlRequestContract] = &[
     // the host stages a zero-length buffer and the kernel handler rejects
     // every GPU-tier allocation.
     pointer!(crate::dri::DRM_IOCTL_WPK_CREATE_GPU_BO, InOut, 16),
-    // bo_handle / gl_target / ctx_id in, gl_texture_id out. Without an
-    // entry here the host stages a zero-length buffer and the kernel
-    // handler rejects every call with EINVAL, so GPU compositing can
-    // never succeed from a real guest.
-    pointer!(crate::dri::DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE, InOut, 16),
-    pointer!(crate::dri_sync::DRM_IOCTL_WPK_EXPORT_FENCE, InOut, 16),
     pointer!(crate::dri::DRM_IOCTL_MODE_GETENCODER, InOut, 20),
     pointer!(crate::dri::DRM_IOCTL_WAIT_VBLANK_WASM64, InOut, wasm64 24),
     pointer!(crate::dri::DRM_IOCTL_MODE_PAGE_FLIP, In, 24),
@@ -465,7 +445,6 @@ pub const IOCTL_REQUEST_CONTRACTS: &[IoctlRequestContract] = &[
     pointer!(crate::dri::DRM_IOCTL_MODE_OBJ_GETPROPERTIES, InOut, 32),
     pointer!(crate::dri_sync::DRM_IOCTL_SYNCOBJ_WAIT_V1, InOut, 32),
     pointer!(crate::dri_sync::DRM_IOCTL_SYNCOBJ_TRANSFER, InOut, 32),
-    pointer!(crate::dri::DRM_IOCTL_WPK_IMPORT_IMAGE, InOut, 32),
     // Linux encodes pointer-sized fields into DRM_IOCTL_VERSION itself.
     pointer!(crate::dri::DRM_IOCTL_VERSION, InOut, wasm32 36),
     pointer!(crate::dri::DRM_IOCTL_MODE_CURSOR2, In, 36),
@@ -474,17 +453,11 @@ pub const IOCTL_REQUEST_CONTRACTS: &[IoctlRequestContract] = &[
     pointer!(crate::dri_sync::SYNC_IOC_MERGE, InOut, 48),
     pointer!(crate::dri::DRM_IOCTL_MODE_SETPLANE, In, 48),
     pointer!(crate::dri_sync::DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, InOut, 48),
-    // EGL image export: ctx/target/name/level in; bo handle, extent,
-    // internal format and sibling identity out (WpkDrmExportImage).
-    pointer!(crate::dri::DRM_IOCTL_WPK_EXPORT_IMAGE, InOut, 48),
     pointer!(crate::dri_sync::SYNC_IOC_FILE_INFO, InOut, 56),
     pointer!(crate::dri::DRM_IOCTL_MODE_ATOMIC, InOut, 56),
     pointer!(crate::dri::DRM_IOCTL_VERSION_WASM64, InOut, wasm64 64),
     pointer!(crate::dri::DRM_IOCTL_MODE_GETRESOURCES, InOut, 64),
     pointer!(crate::dri::DRM_IOCTL_MODE_GETPROPERTY, InOut, 64),
-    // ctx / extent / format / per-plane handles, pitches and offsets / hints
-    // in, the image's source token out (WpkDrmImportPlanarImage).
-    pointer!(crate::dri::DRM_IOCTL_WPK_IMPORT_PLANAR_IMAGE, InOut, 72),
     pointer!(crate::dri::DRM_IOCTL_MODE_GETCONNECTOR, InOut, 80),
     pointer!(crate::dri::DRM_IOCTL_MODE_GETCRTC, InOut, 104),
     pointer!(crate::dri::DRM_IOCTL_MODE_SETCRTC, In, 104),
@@ -571,9 +544,7 @@ mod tests {
             }
         }
         // Kandelo's private requests, contract or not.
-        let wpk = [DRM_IOCTL_WPK_CREATE_GPU_BO, DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE,
-            DRM_IOCTL_WPK_IMPORT_IMAGE, DRM_IOCTL_WPK_EXPORT_IMAGE, DRM_IOCTL_WPK_CHECK_BO_FORMAT,
-            DRM_IOCTL_WPK_EXPORT_FENCE];
+        let wpk = [DRM_IOCTL_WPK_CREATE_GPU_BO, DRM_IOCTL_WPK_CHECK_BO_FORMAT];
         for (i, &a) in wpk.iter().enumerate() {
             assert!(drm().any(|r| r == a), "{a:#x} has no marshalling contract");
             for &b in &wpk[i + 1..] {
@@ -600,41 +571,17 @@ mod tests {
         assert_eq!(wasm64.size_for_pointer_width(8), Some(64));
     }
 
-    #[test]
-    fn surface_creation_returns_identity_without_changing_update_wire() {
-        let create = request_contract(crate::gl::GLIO_CREATE_SURFACE).unwrap();
-        let update = request_contract(crate::gl::GLIO_UPDATE_SURFACE).unwrap();
-        assert_eq!(create.direction, IoctlDirection::InOut);
-        assert_eq!(create.size_for_pointer_width(4),Some(36));
-        assert_eq!(create.size_for_pointer_width(8),Some(36));
-        assert_eq!(update.direction, IoctlDirection::In);
-        assert_eq!(update.size_for_pointer_width(4),Some(32));
-    }
-
-    #[test]
-    fn gl_query_selects_each_native_pointer_layout() {
-        let query = request_contract(crate::gl::GLIO_QUERY).unwrap();
-        assert_eq!(query.size_for_pointer_width(4), Some(24));
-        assert_eq!(query.size_for_pointer_width(8), Some(40));
-        let compound=request_contract(crate::gl::GLIO_SUBMIT_QUERY).unwrap();
-        assert_eq!(compound.direction,IoctlDirection::InOut);
-        assert_eq!(compound.size_for_pointer_width(4),Some(48));
-        assert_eq!(compound.size_for_pointer_width(8),Some(64));
-    }
-
     /// An ioctl handled in syscalls.rs but absent from this table is
-    /// rejected as EINVAL before the handler runs. That silently demoted
-    /// wlcompositor to its CPU path: the wallpaper texture bind was the
-    /// first unregistered WPK request a real program issued.
+    /// rejected as EINVAL before the handler runs.
     #[test]
     fn wpk_gpu_bo_requests_are_registered() {
         let create = request_contract(crate::dri::DRM_IOCTL_WPK_CREATE_GPU_BO).unwrap();
         assert_eq!(create.arg_kind, IoctlArgKind::Pointer);
         assert_eq!(create.size_for_pointer_width(4), Some(16));
 
-        let bind = request_contract(crate::dri::DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE).unwrap();
-        assert_eq!(bind.arg_kind, IoctlArgKind::Pointer);
-        assert_eq!(bind.size_for_pointer_width(4), Some(16));
+        let check = request_contract(crate::dri::DRM_IOCTL_WPK_CHECK_BO_FORMAT).unwrap();
+        assert_eq!(check.arg_kind, IoctlArgKind::Pointer);
+        assert_eq!(check.size_for_pointer_width(4), Some(8));
     }
 
     /// Builds the same encoding the musl `_IOC` macros produce.
@@ -663,17 +610,6 @@ mod tests {
     /// a Rust test that hands `sys_ioctl` a pre-filled buffer still passes.
     #[test]
     fn every_drm_ioctl_the_guest_issues_resolves_to_a_contract() {
-        let bind = request_contract(crate::dri::DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE)
-            .expect("BIND_FOREIGN_TEXTURE must have a marshalling contract");
-        assert_eq!(bind.arg_kind, IoctlArgKind::Pointer);
-        assert_eq!(bind.direction, IoctlDirection::InOut);
-        // bo_handle / gl_target / ctx_id in, gl_texture_id out.
-        let want = core::mem::size_of::<crate::dri::WpkDrmBindForeignTexture>();
-        assert_eq!(bind.size_for_pointer_width(4), Some(want as u32));
-        assert_eq!(bind.size_for_pointer_width(8), Some(want as u32));
-
-        // The sibling prime-import ioctl, so a regression that drops the
-        // whole DRM block is caught too.
         assert!(request_contract(crate::dri::DRM_IOCTL_PRIME_FD_TO_HANDLE).is_some());
 
         // The KMS object, property, cursor and authentication requests a

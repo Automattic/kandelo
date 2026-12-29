@@ -1,8 +1,7 @@
 //! Deliver a filled-in syscall channel request to the kernel.
 //!
-//! A program implements `kandelo.syscall-submit.v1` or `.v2` by importing one
-//! function, `submit(channel, flags, reserved) -> i32`; the versions differ
-//! only in how the program ends a signal handler (docs/program-extensions.md).
+//! A program implements `kandelo.syscall-submit.v2` by importing one function,
+//! `submit(channel, flags, reserved) -> i32` (docs/program-extensions.md).
 //! The program writes its request
 //! into its channel exactly as before (number, arguments, request flags and
 //! any record) and calls `submit`; when `submit` returns 0, the channel holds
@@ -67,7 +66,7 @@ mod wasm {
     #[link(wasm_import_module = "kandelo_syscall_submit_host")]
     unsafe extern "C" {
         /// [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] The host's
-        /// `kernel_heap_safepoint`: allocate from JavaScript so a garbage
+        /// The heap safepoint: allocate from JavaScript so a garbage
         /// collection this Worker's VM began can finish, and return the next
         /// wait bound in nanoseconds, or a negative value when none is needed.
         /// See `libc/glue/channel_syscall.c` and docs/browser-support.md,

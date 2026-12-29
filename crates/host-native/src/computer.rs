@@ -176,7 +176,7 @@ impl Computer {
         start(&mut store, &kernel, &memory, scratch, &kernel_file, image.len() as u64, &startup)?;
         drop(kernel_file);
         // The kernel's syscall submit module supplies the guest's
-        // `kandelo.syscall-submit.v1` or `.v2` import (run_guest). Compiled for
+        // `kandelo.syscall-submit.v2` import (run_guest). Compiled for
         // the guest engine, which runs it on the guest's memory.
         let submit_module =
             carried_module(&mut store, &kernel, &memory, &engine, "kernel_syscall_submit_module32")?;

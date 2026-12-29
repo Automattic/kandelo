@@ -83,10 +83,6 @@ pub enum WakeSource {
     ProcessStopped { pid: u32 },
     /// A stopped process was continued.
     ProcessContinued { pid: u32 },
-    /// A kernel process-shared pthread object changed (`crate::pshared`):
-    /// a mutex was released, a condition signaled, a barrier round
-    /// completed. `id` is the object's table ID.
-    PShared { id: u32 },
     /// A GPU context retired work up to `seqno`, or (with `u64::MAX`) can
     /// never retire more: it was lost or destroyed. A waiter on a sequence
     /// number at or below `seqno` is re-decided (`crate::dri::kgpu`).

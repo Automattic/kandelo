@@ -152,7 +152,7 @@ const I32 = 0x7f, I64 = 0x7e;
 function program(): WebAssembly.Module {
   const name = (text: string) => [text.length, ...new TextEncoder().encode(text)];
   const type = [1, 0x60, 3, I32, I32, I32, 1, I32];
-  const imported = [1, ...name(G.SYSCALL_SUBMIT2_MODULE), ...name(G.SYSCALL_SUBMIT2_IMPORT), 0, 0];
+  const imported = [1, ...name(G.SYSCALL_SUBMIT_MODULE), ...name(G.SYSCALL_SUBMIT_IMPORT), 0, 0];
   return new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0,
     1, type.length, ...type, 2, imported.length, ...imported]));
 }
@@ -178,7 +178,7 @@ describe("the grouped in-thread submit", () => {
         },
       },
     });
-    const submit = imports[G.SYSCALL_SUBMIT2_MODULE]![G.SYSCALL_SUBMIT2_IMPORT] as (c: number, f: number, r: number) => number;
+    const submit = imports[G.SYSCALL_SUBMIT_MODULE]![G.SYSCALL_SUBMIT_IMPORT] as (c: number, f: number, r: number) => number;
     const poll = wasmFunction([I32, I32], [], (root: number, replica: number) => {
       expect([root, replica]).toEqual([f.guest.root, f.guest.replica]);
       events.push("poll");

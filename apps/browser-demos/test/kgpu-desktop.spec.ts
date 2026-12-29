@@ -10,7 +10,7 @@
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { setInternalsOpen } from "./support/dock";
-import { gotoComputer, waitForComputerBootInput } from "./support/kandelo-computer";
+import { gotoComputer } from "./support/kandelo-computer";
 import { configureNewComputer, currentComputerMetadata } from "./support/computer-library";
 import { kmsGeometry, kmsSurface, modePixels, modePixelToClient, sinkCanvas } from "./support/kms-geometry";
 import { typePhysicalText } from "./support/physical-typing";
@@ -22,7 +22,6 @@ import { armReplayCapture, markReplayCapture } from "./support/kgpu-replay-captu
 const controls = (page: Page) => page.locator(".kdemo-surface-controls").filter({ hasText: "flips" }).first();
 const presents = async (page: Page) => Number(await kmsSurface(page).getAttribute("data-kms-present-count") ?? 0);
 const owner = async (page: Page) => Number(await kmsSurface(page).getAttribute("data-kms-owner-pid") ?? 0);
-const OLD_STACK_REFUSAL = /old-stack GL is not served/;
 
 function differing(a: number[], b: number[]): number {
   let count = 0;
@@ -45,19 +44,6 @@ function watch(page: Page): { errors: string[]; console: string[] } {
   });
   return { errors, console };
 }
-async function syslog(page: Page): Promise<string> {
-  // A click on the display captures the pointer; release it the way a
-  // user does before using the page's controls.
-  if (await page.evaluate(() => document.pointerLockElement !== null)) await page.keyboard.press("Escape");
-  await waitForComputerBootInput(page);
-  await setInternalsOpen(page, true);
-  const text = (await page.locator(".ksys-line").allInnerTexts()).join("\n");
-  await setInternalsOpen(page, false);
-  const graphics = page.getByLabel("Computer views").getByRole("button", { name: "Graphics", exact: true });
-  if (await graphics.isEnabled() && await graphics.getAttribute("aria-current") !== "true") await graphics.click();
-  return text;
-}
-
 /** The desktop is up on the display computer: the presenter is kgpu (J12:
  * it was the kernel worker's webgl2-gl), the compositor masters the
  * display, frames arrive, and the sink shows a picture. */
@@ -119,7 +105,6 @@ test("cage has a kgpu display: Foot draws, takes keys, and the switch retires th
     return differing(before, await modePixels(page, canvas, 0, 0, Math.min(400, g.mode.width), Math.min(120, g.mode.height)));
   }, { timeout: 120_000, intervals: [2_000] }).toBeGreaterThan(50);
   await markReplayCapture(page, "cage-foot");
-  expect((await syslog(page)) + seen.console.join("\n")).not.toMatch(OLD_STACK_REFUSAL);
   await switchToShellRetiresGpuWorker(page, browserName);
   expect(seen.errors).toEqual([]);
 });
@@ -161,7 +146,6 @@ test("sway has a kgpu display: two Foots tile, and a click aimed through the geo
   await page.mouse.click(at.x, at.y);
   await expect.poll(leftTitleFocused, { timeout: 30_000 }).toBe(true);
   await markReplayCapture(page, "sway-two-foots");
-  expect((await syslog(page)) + seen.console.join("\n")).not.toMatch(OLD_STACK_REFUSAL);
   await switchToShellRetiresGpuWorker(page, browserName);
   expect(seen.errors).toEqual([]);
 });
@@ -479,19 +463,15 @@ test("tiled_sdl_client_resizes: ScummVM inside Sway commits its new size when a 
   expect(seen.errors).toEqual([]);
 });
 
-test("sfwbar_makes_no_gl_call: Sway with SFWBar paints with no old-stack GL refusal", async ({ page }) => {
-  // Slice 7 J6 and Task 0 correction 9 (the Task 2 review I4 deferral):
-  // SFWBar uses GTK's wl_shm path, no GtkGLArea or GDK_GL, so on a kgpu
-  // display computer it never reaches GL. A GL call from it would be the
-  // old stack's (it does not link kandelo-gl), which the kernel refuses
-  // with the line below.
+test("sway_with_sfwbar_paints: Sway with SFWBar keeps presenting", async ({ page }) => {
+  // SFWBar uses GTK's wl_shm path, with no GtkGLArea or GDK_GL;
+  // host/test/kgpu-desktop.test.ts checks that it imports no GPU interface.
   test.setTimeout(600_000);
   const seen = watch(page);
   await gotoComputer(page, "sway-sfwbar");
   await presentsOnKgpu(page);
   const presented = await presents(page);
   await page.waitForTimeout(60_000);
-  expect((await syslog(page)) + seen.console.join("\n")).not.toMatch(OLD_STACK_REFUSAL);
   // The panel painted: the desktop kept presenting and is not one color.
   const g = await kmsGeometry(page);
   expect(await presents(page)).toBeGreaterThan(presented);

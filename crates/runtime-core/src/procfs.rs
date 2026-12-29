@@ -85,7 +85,7 @@ pub enum ProcfsEntry {
     KandeloSharedMappingFailures, // /proc/kandelo/shared_mapping_failures
     // Memory groups, keyed by the kernel's group id (`crate::memgroup`).
     KandeloMemgroupsDir,          // /proc/kandelo/memgroups
-    KandeloMemgroupsComputer,      // /proc/kandelo/memgroups/machine
+    KandeloMemgroupsComputer,      // /proc/kandelo/memgroups/computer
     KandeloMemgroupDir(u32),      // /proc/kandelo/memgroups/<id>
     KandeloMemgroupStatus(u32),   // /proc/kandelo/memgroups/<id>/status
     KandeloMemgroupProcs(u32),    // /proc/kandelo/memgroups/<id>/procs
@@ -279,7 +279,7 @@ pub fn match_procfs(path: &[u8], current_pid: u32) -> Option<ProcfsEntry> {
     if rest == b"kandelo/memgroups" || rest == b"kandelo/memgroups/" {
         return Some(ProcfsEntry::KandeloMemgroupsDir);
     }
-    if rest == b"kandelo/memgroups/machine" {
+    if rest == b"kandelo/memgroups/computer" {
         return Some(ProcfsEntry::KandeloMemgroupsComputer);
     }
     if let Some(under) = rest.strip_prefix(b"kandelo/memgroups/") {
@@ -2471,7 +2471,7 @@ mod tests {
     fn memory_group_paths_resolve_by_group_id() {
         assert_eq!(match_procfs(b"/proc/kandelo/memgroups", 1), Some(ProcfsEntry::KandeloMemgroupsDir));
         assert_eq!(match_procfs(b"/proc/kandelo/memgroups/", 1), Some(ProcfsEntry::KandeloMemgroupsDir));
-        assert_eq!(match_procfs(b"/proc/kandelo/memgroups/machine", 1), Some(ProcfsEntry::KandeloMemgroupsComputer));
+        assert_eq!(match_procfs(b"/proc/kandelo/memgroups/computer", 1), Some(ProcfsEntry::KandeloMemgroupsComputer));
         assert_eq!(match_procfs(b"/proc/kandelo/memgroups/3", 1), Some(ProcfsEntry::KandeloMemgroupDir(3)));
         assert_eq!(match_procfs(b"/proc/kandelo/memgroups/3/", 1), Some(ProcfsEntry::KandeloMemgroupDir(3)));
         assert_eq!(match_procfs(b"/proc/kandelo/memgroups/3/status", 1), Some(ProcfsEntry::KandeloMemgroupStatus(3)));

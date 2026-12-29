@@ -1678,25 +1678,6 @@ pub(crate) fn render_ts_module() -> String {
         ));
     }
 
-    // The opt-in image receipts are program-visible even in one unpublished
-    // ABI epoch. Project the shared source for checked host reply lengths.
-    for (name, value) in [
-        ("GL_QUERY_REPLY_MAGIC", shared::gl::QUERY_REPLY_MAGIC),
-        (
-            "GL_IMAGE_MUTATION_LEGACY_REPLY_BYTES",
-            shared::gl::IMAGE_MUTATION_LEGACY_REPLY_BYTES,
-        ),
-        (
-            "GL_IMAGE_ATTACHMENT_CONTAINER_REPLY_BYTES",
-            shared::gl::IMAGE_ATTACHMENT_CONTAINER_REPLY_BYTES,
-        ),
-        (
-            "GL_IMAGE_DELETION_CONTAINERS_REPLY_BYTES",
-            shared::gl::IMAGE_DELETION_CONTAINERS_REPLY_BYTES,
-        ),
-    ] {
-        out.push_str(&format!("export const {name} = {value} as const;\n"));
-    }
     out.push('\n');
 
     // Not an ABI value: the one fixed instant image builders use when a fixed
@@ -2809,14 +2790,6 @@ pub(crate) fn render_ts_module() -> String {
         process_fork_import.name,
         render_ts_program_artifact_types(process_fork_import.params),
         render_ts_program_artifact_types(process_fork_import.results),
-    ));
-    let heap_safepoint_import = shared::abi::HEAP_SAFEPOINT_PROCESS_IMPORT;
-    out.push_str(&format!(
-        "export const HEAP_SAFEPOINT_PROCESS_IMPORT = {{ module: {:?}, name: {:?}, params: {}, results: {} }} as const;\n",
-        heap_safepoint_import.module,
-        heap_safepoint_import.name,
-        render_ts_program_artifact_types(heap_safepoint_import.params),
-        render_ts_program_artifact_types(heap_safepoint_import.results),
     ));
     out.push_str(
         "/** The `env` imports the host supplies to user programs (besides the fork runtime's). */\n",
@@ -4651,7 +4624,9 @@ enum Surface {
     /// a `Program` section would change the frozen digest and refuse every
     /// existing program. It is checked like any section and classified like
     /// `Program` (a change needs an `ABI_VERSION` bump), but never hashed.
-    /// See docs/abi-versioning.md, "Frozen baseline records".
+    /// See docs/abi-versioning.md, "Frozen baseline records". Program ABI 57 has
+    /// none yet: a change to its baseline adds the first.
+    #[allow(dead_code)]
     FrozenBaselineRecord,
 }
 
@@ -4695,7 +4670,7 @@ impl Sections {
 }
 
 fn declared_snapshot_sections() -> Sections {
-    use Surface::{FrozenBaselineRecord, KernelHost, Program};
+    use Surface::{KernelHost, Program};
     let mut root: JsonMap = BTreeMap::new();
     // The ABI epoch is hashed into every digest separately; it is not a section.
     root.insert("abi_version".into(), json!(shared::ABI_VERSION));
@@ -4707,7 +4682,6 @@ fn declared_snapshot_sections() -> Sections {
     };
 
     s.add(Program, "platform_limits", platform_limits());
-    s.add(FrozenBaselineRecord, "program_legacy_requests", program_legacy_requests());
     // Argument kinds of the host's process-metadata export.
     s.add(KernelHost, "process_metadata_contract", process_metadata_contract());
     s.add(KernelHost, "process_layout_contract", json!({
@@ -4733,28 +4707,6 @@ fn declared_snapshot_sections() -> Sections {
     }));
     s.add(Program, "vfs_metadata", vfs_metadata());
     s.add(Program, "spawn_contract", spawn_contract());
-    s.add(Program, "gl_inline_client_draw", gl_inline_client_draw());
-    s.add(Program, "gl_compressed_upload", gl_compressed_upload());
-    s.add(Program, "gl_server_wait", json!({
-        "opcode": shared::gl::QOP_SERVER_WAIT,
-        "byte_order": "little-endian", "request_bytes": 8,
-        "request_fields": ["source_fd","source_fence_token"],
-        "destination": "ioctl-open-file-description",
-        "source": "capture-and-pin-original-source-ofd-once-before-admission",
-        "reply_bytes": 16, "reply_fields": ["status","source_fence_token","zero","magic"],
-        "reply_magic": shared::gl::QUERY_REPLY_MAGIC,
-        "admission": "retain-exact-source-fence-and-destination-operation-ticket",
-        "completion": "native-same-context-wait-or-foreign-source-signaled",
-        "result_cancel": "accepted-server-command-survives-result-cancellation",
-        "sync_file_form": {
-            "request": "source_fd-is-a-sync_file-and-source_fence_token-is-zero",
-            "reply_token": 0,
-            "kernel_answers": "ordered-when-nothing-pending-client-signal-unless-one-pending-host-fence",
-            "host_request": ["session_zero", "export_id"],
-        },
-        "dispositions": {"ordered": shared::gl::SERVER_WAIT_ORDERED,
-            "client_signal": shared::gl::SERVER_WAIT_CLIENT_SIGNAL},
-    }));
     s.add(Program, "dri_owned_resource", json!({
         "request": shared::dri_owned::REQUEST,
         "version": shared::dri_owned::VERSION,
@@ -4787,10 +4739,6 @@ fn declared_snapshot_sections() -> Sections {
         "remaining_ms": "complete-zero-pending-minus-one-infinite-or-positive-ceil-minimum-one",
         "cancel_poll": "creator-tid-only-pending-poll-terminal-eintr-no-mutation-replay",
         "mmap_bo_source": "offset-zero-or-exact-encoded-boid-origin",
-        "mmap_constructor": {"admission":"stage-allocator-before-native-bind","pending_outer_result":0,
-            "finish_export":"kernel_owned_mapping_finish","finish_args":["pid:u32","tid:u32","token:u32","transaction:u64","errno:u32"],
-            "finish_return":"zero-accepted-seal-negative-protocol-error","precommit_errors":[0,shared::Errno::ENOMEM as u32,shared::Errno::EIO as u32],
-            "receipt":"read-last-actual-native-bind-result-after-finish","publication":"zero-prime-before-entry-release-no-replay"},
         "fork_storage":"same-token-child-scope-independent-pins-and-copied-completed-receipts-seeded-counter-pending-child-eintr",
         "namespace_custody":"logical-caps-across-processes-only-temporary-work-retains-storage-not-name",
         "recovery": "copied-once-only-receipt-never-replay-unknown-effects"
@@ -4807,310 +4755,7 @@ fn declared_snapshot_sections() -> Sections {
         "fragments":"retain-original-id-on-split-shrink-new-admission-gets-new-id",
         "retirement":"all-original-surviving-fragments-only-already-gone-no-op-replacement-untouched",
         "receipt":"existing-once-only-read-last-ack-no-operation-replay",
-        "constructor":"existing-optional-kernel_owned_mapping_finish-signature-unchanged",
         "legacy_mmap_action_4":"unchanged"
-    }));
-    s.add(Program, "gl_export_fence", json!({
-        "ioctl": shared::dri_sync::DRM_IOCTL_WPK_EXPORT_FENCE,
-        "ioctl_bytes": core::mem::size_of::<shared::dri_sync::WpkDrmExportFence>(),
-        "ioctl_fields": ["token", "flags", "fd", "pad"],
-        "opcode": shared::gl::QOP_EXPORT_FENCE,
-        "issuer": "kernel-only",
-        "request_bytes": 8, "request_fields": ["fence_token", "export_id"],
-        "reply_bytes": 16, "reply_fields": ["status", "fence_token", "disposition", "magic"],
-        "reply_magic": shared::gl::QUERY_REPLY_MAGIC,
-        "dispositions": {"ordered": shared::gl::EXPORT_FENCE_ORDERED,
-            "retained": shared::gl::EXPORT_FENCE_RETAINED},
-        // Frozen ABI-56 record: the host fence requests' wire values. The
-        // kernel answers this request ENODEV since the Rust GPU switch,
-        // which removed the host fence source and its export.
-        "host_requests": {"record_bytes": 8, "fields": ["export_id", "request"],
-            "poll": 1, "release": 2},
-    }));
-    s.add(Program, "gl_shader_program_creation", json!({
-        "opcode": shared::gl::QOP_CREATE_SHADER_PROGRAM,
-        "request_bytes": 12, "request_fields": ["object_kind", "shader_type_or_zero", "reserved_name"],
-        "object_kinds": {"shader": 4, "program": 5},
-        "reply_bytes": 12, "reply_fields": ["status", "accepted_name_or_zero", "magic"],
-        "reply_magic": shared::gl::QUERY_REPLY_MAGIC,
-        "requires_current_context": true,
-        "query_dependencies": "ordinary-query-replay",
-    }));
-    s.add(Program, "gl_program_mutation", json!({
-        "opcode": shared::gl::QOP_PROGRAM_MUTATION,
-        "request_prefix": "u32 command_opcode",
-        "commands": {
-            "attach_shader": [shared::gl::OP_ATTACH_SHADER, 12],
-            "detach_shader": [shared::gl::OP_DETACH_SHADER, 12],
-            "delete_shader": [shared::gl::OP_DELETE_SHADER, 8],
-            "delete_program": [shared::gl::OP_DELETE_PROGRAM, 8],
-            "link_program": [shared::gl::OP_LINK_PROGRAM, 8],
-            "use_program": [shared::gl::OP_USE_PROGRAM, 8],
-        },
-        "reply_bytes": 12, "reply_fields": ["status", "accepted_boolean", "magic"],
-        "reply_magic": shared::gl::QUERY_REPLY_MAGIC,
-        "requires_current_context": true,
-        "query_dependencies": "ordinary-query-replay",
-    }));
-    s.add(Program, "gl_program_capture", json!({
-        "opcode": shared::gl::QOP_PROGRAM_CAPTURE,
-        "commands": {"acquire": [1, 8], "select": [2, 12], "release": [3, 8]},
-        "request_fields": ["action", "name_or_handle", "select_handle_only"],
-        "reply_bytes": 16,
-        "reply_fields": ["status", "linked_or_accepted", "handle_or_zero", "magic"],
-        "reply_magic": shared::gl::QUERY_REPLY_MAGIC,
-        "requires_current_context": true,
-        "query_dependencies": "ordinary-query-replay",
-        "lifetime": "acquiring-context-cache-with-independent-accepted-execution-custody",
-    }));
-    s.add(Program, "gl_program_journal", json!({
-        "opcode": shared::gl::QOP_PROGRAM_JOURNAL,
-        "actions": {"reserve":[1,12],"register":[2,12],"publish":[3,"12+32*count"],
-            "release":[4,16],"disable":[5,8],"read_last":[6,4],"snapshot":[7,8]},
-        "mutator_prefix": ["action","nonzero_transaction"],
-        "reserve_fields":["action","transaction","capacity"],
-        "register_fields":["action","transaction","own_context_capture_handle"],
-        "release_fields":["action","transaction","journal","generation"],
-        "snapshot_fields":["action","journal"],
-        "publish_fields": ["action","transaction","count","entries"],
-        "entry_fields": ["journal","slot","ticket_lo","ticket_hi","sequence_lo","sequence_hi","name","generation"],
-        "maximum_entries":256,"maximum_capacity":256,"maximum_input_bytes":8204,
-        "reply_bytes":48,"reply_fields":["status","transaction","action","journal","value",
-            "sequence_lo","sequence_hi","published_lo","published_hi","executed_lo","executed_hi","magic"],
-        "reply_magic": shared::gl::QUERY_REPLY_MAGIC,
-        "status":{"accepted":0,"rejected":1,"indeterminate":2},
-        "selector_opcode":shared::gl::OP_USE_PROGRAM_JOURNAL,"selector_payload_bytes":16,
-        "selector_fields":["journal","slot","ticket_lo","ticket_hi"],
-        "counters":"nonzero-u53-little-endian-split-u32",
-        "handles":"monotonic-per-object-group-no-reuse-after-disable",
-        "generation_tokens":"nonzero-u32; never-wrap-or-reuse-within-journal",
-        "transactions":"next-nonzero-u32-per-outer-context; exhausted-or-indeterminate-rejects-new-entry",
-        "snapshot_flags":{"ready":1,"closed":2,"poisoned":4},
-        "authority":"own-current-tid-outer; live-same-pid-share-group-metadata; own-context-selector",
-        "recovery":"read-last-without-mutator-replay; status2-retains-uncertain-custody",
-        "preflight":"whole-publication-batch-before-any-intent",
-        "admission":"logical-metadata-only; synchronous-submit-executes-selectors; public-retirement-discards-unsubmitted-cells",
-        "query_dependencies":"metadata-only-no-buffer-sync",
-        "reads":"available-after-reset; no-native-replay-error-drain-or-upload-interruption",
-    }));
-    s.add(Program, "gl_program_uniform_signature", json!({
-        "opcode":shared::gl::QOP_PROGRAM_JOURNAL,"action":8,"request_bytes":16,
-        "request_fields":["action","own_journal","generation_token_or_installed_root_zero","signed_location"],
-        "reply_bytes":48,"reply_fields":["status","zero","action","journal","generation","location",
-            "type","remaining_array_elements","flags","zero","zero","magic"],
-        "reply_magic":shared::gl::QUERY_REPLY_MAGIC,
-        "status":{"available":0,"unavailable":1},
-        "flags":{"array":1,"native_location_present":2,"native_location_null":4},
-        "invalid_location":"available-with-zero-type-elements-and-flags",
-        "unavailable":"zero-type-elements-and-flags; ordinary-validation-required",
-        "unresolved_native_location":"neither-present-nor-null; positive-count-needs-ordinary-validation",
-        "authority":"own-current-context-tid-and-journal; immutable-owned-generation-only",
-        "effects":"read-only; no-selection-error-drain-upload-interruption-or-mutation-receipt-change",
-        "query_dependencies":"metadata-only-no-buffer-sync",
-    }));
-    s.add(Program, "gl_program_uniform_guest_signature", json!({
-        "opcode":shared::gl::QOP_PROGRAM_JOURNAL,"action":9,"request_bytes":16,
-        "request_fields":["action","own_journal","generation_token_or_installed_root_zero","signed_location"],
-        "reply_bytes":48,"reply_fields":["status","zero","action","journal","generation","location",
-            "native_type","remaining_array_elements","flags","guest_type","zero","magic"],
-        "reply_magic":shared::gl::QUERY_REPLY_MAGIC,
-        "status":{"available":0,"unavailable":1},
-        "flags":{"array":1,"native_location_present":2,"native_location_null":4},
-        "invalid_location":"available-with-zero-types-elements-and-flags",
-        "unavailable":"zero-types-elements-and-flags; ordinary-validation-required",
-        "unresolved_native_location":"neither-present-nor-null; positive-count-needs-ordinary-validation",
-        "authority":"own-current-context-tid-and-journal; immutable-owned-generation-only",
-        "effects":"read-only; no-selection-error-drain-upload-interruption-or-mutation-receipt-change",
-        "query_dependencies":"metadata-only-no-buffer-sync",
-        "legacy":"action8-unchanged; reserved-word9-stays-zero",
-    }));
-    s.add(Program, "gl_program_buffer_snapshots", json!({
-        "query":shared::gl::QOP_PROGRAM_JOURNAL,"prepare_action":10,
-        "prepare_request_bytes":16,"prepare_request_fields":["action","transaction","own_journal","capacity"],
-        "prepare_reply_bytes":48,"prepare_reply":"existing-sealed-journal-receipt; value-is-capacity",
-        "capacity":32,"maximum_definition_bytes":32768,
-        "definition_opcode":shared::gl::OP_BUFFER_DATA_SNAPSHOT,
-        "definition_header_bytes":24,
-        "definition_fields":["own_journal","cell","next_token","target","byte_length","usage"],
-        "definition_tail":"absent-for-zero-initialized-allocation; otherwise-exact-byte-length",
-        "authority":"own-current-context-tid-and-journal; no-lifecycle-barrier-or-peer-execution",
-        "generation":"strict-next-nonzero-u32-per-cell; no-wrap; consume-before-original-api-validation",
-        "recovery":"prepare-read-last-without-mutator-replay; partial-bank-retained-until-exact-retirement",
-        "definition":"independent-original-BufferData-validation; ordinary-storage-and-private-copy",
-        "ownership":"canonical-object-identity-and-byte-span; synchronous-borrow; ordered-cell-reuse",
-        "legacy":"all-existing-journal-actions-and-BufferData-records-unchanged",
-    }));
-    s.add(Program, "gl_program_buffer_attribute_capture", json!({
-        "query":shared::gl::QOP_PROGRAM_JOURNAL,"action":11,"request_bytes":24,
-        "request_fields":["action","transaction","own_journal","cell","next_token","attribute_index"],
-        "reply_bytes":48,"reply":"sealed-journal-receipt; value-is-copied-store-size-or-zero-unavailable",
-        "authority":"own-current-context-tid-journal-and-logical-attribute; no-public-name-resolution",
-        "maximum_bytes":32768,"maximum_attributes":16,
-        "effects":"cold-native-copy; source-buffer-and-layout-unchanged; strict-next-cell-token",
-        "recovery":"read-last-same-completed-copy; never-recapture-after-copyout-loss",
-        "unavailable":"completed-zero; no-new-guest-API-error; no-draw-authority",
-        "lifecycle_barrier":"forbidden",
-    }));
-    s.add(Program, "gl_buffer_snapshot_draw", json!({
-        "opcode":shared::gl::OP_DRAW_BUFFER_SNAPSHOTS,"header_bytes":20,"attribute_bytes":32,
-        "header_fields":["own_journal","mode","first","positive_count","attribute_count"],
-        "attribute_fields":["index","cell","token","size","type","normalized","stride","offset"],
-        "maximum_attributes":16,"maximum_cells":32,
-        "shape":"sorted-unique-attributes; GLES-native-layout; exact-whole-record-before-effects",
-        "authority":"own-context-live-journal; exact-canonical-object-token-and-byte-span-for-every-enabled-row",
-        "execution":"same-stack-borrow; native-pointer-substitution-and-exact-restoration; public-VAO-unchanged",
-        "validation":"original-program-framebuffer-and-shader-emulations; in-range-retained-storage-proof",
-        "lifetime":"journal-execution-lease; shared-original-logical-reset-identity",
-    }));
-    s.add(Program, "gl_program_framebuffer_snapshots", json!({
-        "query":shared::gl::QOP_PROGRAM_JOURNAL,"capture_action":12,"request_bytes":24,
-        "request_fields":["action","transaction","own_journal","cell","next_token","expected_framebuffer_name"],
-        "reply_bytes":48,"reply":"sealed-journal-mutation-receipt; value-one-complete-zero-unavailable",
-        "capacity":16,"maximum_input_units":16,
-        "authority":"own-current-context-tid-journal; expected-name-must-match-actual-selected-container",
-        "capture":"complete-positive-single-2D-color-attachment; exact-native-target-storage-and-sampling-handle-custody",
-        "ownership":"private-container; target-respecification-orphans-storage; input-replacement-preserves-native-identity-and-metadata; no-fake-EGLImage-export",
-        "feedback":"all-bound-ordinary-2D-input-identities-distinct-from-target; imported-cube-external-uncertainty-unavailable",
-        "draw_opcode":shared::gl::OP_DRAW_FRAMEBUFFER_SNAPSHOTS,"draw_header_bytes":28,"draw_attribute_bytes":32,
-        "draw_header_fields":["own_journal","mode","first","positive_count","attribute_count","target_cell","target_token"],
-        "draw":"original-buffer-snapshot-shape-and-authority; retained-target-and-input-substitution; exact-selector-restoration",
-        "clear_opcode":shared::gl::OP_CLEAR_FRAMEBUFFER_SNAPSHOT,"clear_bytes":16,
-        "clear_fields":["own_journal","target_cell","target_token","valid_clear_mask"],
-        "clear":"same-owned-target-authority; original-scissor-mask-and-write-accounting; no-program-or-vertex-dependency",
-        "accounting":"private-retained-attachment-level-and-native-write-destination; original-logical-reset-identity",
-        "recovery":"read-last-same-completed-capture; no-mutator-replay; failed-candidates-retained-until-cleanup",
-        "lifecycle_barrier":"forbidden; no-peer-encoder-execution",
-    }));
-    s.add(Program, "gl_owned_draw_cpu_preparation", json!({
-        "query":shared::gl::QOP_PROGRAM_JOURNAL,"action":13,"request_bytes":32,
-        "request_fields":["action","transaction","own_journal","ready_cell","next_token","family","target_cell_or_uintmax","target_token_or_zero"],
-        "family":{"owned_buffer":0,"inline_client":1},"capacity":16,
-        "reply_bytes":48,"reply":"sealed-journal-receipt; value-one-complete-zero-unavailable",
-        "authority":"own-current-context-tid-journal; exact-executable-input-identities-and-context-emulation-shape",
-        "lifecycle_barrier":"forbidden; no-peer-encoder-execution",
-        "refusal":"completed-zero-without-new-guest-API-error; original-observed-draw-remains-available",
-        "generation":"strict-next-nonzero-u32-per-cell; consume-before-cold-reservation; proven-nonentry-does-not-consume",
-        "readiness":"bounded-cold-CPU-receivers-and-native-variants; live-shared-uniform-mirror-only-for-used-authority",
-        "sampling":"at-most-two-ordinary2D-sampler-elements; current-sampler-depth-and-halfLOD-traits-select-cold-variants; other-valid-GL-observed",
-        "buffer_opcode":shared::gl::OP_DRAW_PREPARED_SNAPSHOTS,"buffer_header_bytes":36,
-        "buffer_fields":["own_journal","mode","first","positive_count","attribute_count","ready_cell","ready_token","target_cell_or_uintmax","target_token_or_zero"],
-        "buffer_attributes":"unchanged32-byte-buffer-snapshot-rows; exact-canonical-identity-and-span",
-        "inline_opcode":shared::gl::OP_DRAW_PREPARED_INLINE,"inline_header_bytes":28,
-        "inline_fields":["own_journal","ready_cell","ready_token","mode","first","positive_count","attribute_count"],
-        "compact_inline_opcode":shared::gl::OP_DRAW_PREPARED_INLINE_COMPACT,"compact_inline_header_bytes":16,
-        "compact_inline_fields":["mode3bits-rowcount5bits-cell5bits-count16bits-top3zero","full_signed_first","full_journal_u32","full_token_u32"],
-        "inline_attributes":"unchanged20-byte-client-rows-and-exact-packed-bytes; bounded-positive-count65535-for-compact; full-first-range-preserved",
-        "ownership":"same-stack-borrow; cold-independent-stream-only-for-inline-family; exact-native-restoration-and-original-logical-reset-authority",
-        "legacy":"all-existing-journal-actions-and-observed-draw-layouts-and-effects-remain-exact",
-    }));
-    s.add(Program, "gl_uniform_cpu_preparation", json!({
-        "query":shared::gl::QOP_PROGRAM_JOURNAL,"action":14,"request_bytes":12,
-        "request_fields":["action","transaction","own_journal"],
-        "reply_bytes":48,"reply":"sealed-journal-receipt; value16384-components-or-zero-unavailable",
-        "authority":"own-current-context-tid-journal; lifecycle-barrier-forbidden",
-        "storage":"private-fixed-Float32-and-Int32-inline-payload-banks; WebGL2-source-offset-length",
-        "ownership":"synchronous-borrow; no-retained-guest-memory; no-per-setter-view-allocation",
-        "metadata":"signature-reflection-cold-reserves-mutable-executable-uniform-and-sampler-write-cells",
-        "refusal":"completed-zero-without-new-guest-API-error; original-observed-setter-remains-available",
-        "recovery":"read-last-without-mutator-replay; context-retirement-releases-private-banks",
-        "legacy":"all-existing-query-shapes-and-setter-records-remain-unchanged",
-    }));
-    s.add(Program, "gl_error_drain_receipt", json!({
-        "query":shared::gl::QOP_GET_ERROR,
-        "request_mode":shared::gl::error_drain_receipt::REQUEST,
-        "request_bytes":shared::gl::error_drain_receipt::REQUEST_BYTES,
-        "request_fields":["client_error_mask","mode","transaction"],
-        "reply_bytes":shared::gl::error_drain_receipt::REPLY_BYTES,
-        "reply_fields":["status","transaction","count","retained","errors[8]","magic"],
-        "reply_magic":shared::gl::QUERY_REPLY_MAGIC,
-        "read_query":shared::gl::QOP_ERROR_DRAIN_RECEIPT,
-        "read_request_bytes":4,"read_request_field":"transaction",
-        "status":{"accepted":0,"not_entered":1,"indeterminate":2},
-        "transaction":"successor-wrapping-u32; one-outstanding-call-per-context",
-        "custody":"reserve-before-transfer; seal-before-copyout; retain-latest-result",
-        "recovery":"read-only-no-native-error-drain-replay-or-upload-interruption",
-        "authority":"own-current-context-and-tid; read-query-no-buffer-dependencies",
-        "legacy":"empty/4-byte pop and existing8-byte drain unchanged",
-    }));
-    s.add(Program, "gl_transport_error_observation", json!({
-        "opcode":shared::gl::OP_TRANSPORT_ERROR_OBSERVED,
-        "payload_bytes":0,
-        "returned_error":0x0502,
-        "effect":"consume-only-earlier-coalesced-invalid-operation-at-record-position",
-        "oracle":"no-exact-flag-proof; ordinary-error-observed-audit-unchanged",
-        "native_effects":false,
-    }));
-    s.add(Program, "gl_program_journal_barrier", json!({
-        "opcode":shared::gl::QOP_PROGRAM_JOURNAL_BARRIER,
-        "journal_protocol":"gl_program_journal",
-        "actions":[3,6,7],
-        "maximum_input_bytes":8204,"reply_bytes":48,
-        "authority":"creator-pid; live-public-object-context; mapped-native-resource-owner; no-current-binding-required",
-        "forbidden":"reserve; register; release; disable; native-selection; submit-prefix-without-own-current-tid",
-        "receipt_ledger":"same-outer-context-transaction-and-read-last-as-ordinary-journal",
-        "metadata_targets":"live-same-pid-share-group-journal-handles",
-        "dependencies":"metadata-only-no-buffer-sync; compound-prefix-keeps-ordinary-authority-and-dependencies",
-        "loss":"publication-refused-after-reset; read-only-recovery-does-not-revive-context",
-    }));
-    s.add(Program, "gl_context_reset_scope", json!({
-        "opcode": shared::gl::QOP_CONTEXT_RESET_SCOPE,
-        "request_bytes": 0, "reply_bytes": 12,
-        "reply_fields": ["status", "scope", "magic"],
-        "reply_magic": shared::gl::QUERY_REPLY_MAGIC,
-        "scope": {"healthy": 0, "logical_context_reset": 1, "physical_renderer_loss": 2},
-        "available_after_reset": true,
-        "execution": "read-only-no-replay-no-native-error-drain",
-    }));
-    s.add(Program, "gl_object_capture", json!({
-        "opcode": shared::gl::QOP_OBJECT_CAPTURE,
-        "queries": {"shader_log":shared::gl::QOP_GET_SHADER_INFO_LOG,
-            "program_log":shared::gl::QOP_GET_PROGRAM_INFO_LOG,
-            "shader_source":shared::gl::QOP_GET_SHADER_SOURCE,
-            "active_attribute":shared::gl::QOP_GET_ACTIVE_ATTRIB,
-            "active_uniform":shared::gl::QOP_GET_ACTIVE_UNIFORM_INFO,
-            "attached_shaders":shared::gl::QOP_GET_ATTACHED_SHADERS},
-        "value": "original-unit-count,[active-size,active-type],requested-prefix",
-        "units": "bytes-except-attached-shaders-u32",
-        "byte_order": "little-endian",
-        "begin_bytes": 24, "begin_fields": ["action","token","query","object","index","limit_units"],
-        "chunk_bytes": 16, "chunk_fields": ["action","token","offset_bytes","count_bytes"],
-        "release_bytes": 8, "release_fields": ["action","token"],
-        "actions": {"begin":1,"chunk":2,"release":3},
-        "reply": "status,token,count,chunk-bytes,magic",
-        "reply_fixed_bytes": 16, "max_chunk_bytes": 65520,
-        "reply_magic": shared::gl::QUERY_REPLY_MAGIC,
-        "tokens": "monotonic-per-context-no-query-replay",
-        "snapshot": "original-metadata-and-truncated-payload-one-query",
-        "copyout": "after-complete-transfer-and-release-ack"
-    }));
-    s.add(Program, "gl_readback_capture", json!({
-        "opcode": shared::gl::QOP_READBACK_CAPTURE,
-        "byte_order": "little-endian",
-        "begin_bytes": 36, "begin_fields": ["action","token","total","x","y","width","height","format","type"],
-        "chunk_bytes": 16, "chunk_fields": ["action","token","offset","count"],
-        "release_bytes": 8, "release_fields": ["action","token"],
-        "actions": {"begin":1,"chunk":2,"release":3},
-        "reply": "status,token,count,chunk-bytes,magic",
-        "reply_fixed_bytes": 16, "max_chunk_bytes": 65520,
-        "reply_magic": shared::gl::QUERY_REPLY_MAGIC,
-        "tokens": "monotonic-per-context-no-capture-replay",
-        "native_capture": "one-original-read",
-        "copyout": "after-complete-transfer-and-release-ack"
-    }));
-    s.add(
-        Program,
-        "gl_image_container_receipts",
-        gl_image_container_receipts(),
-    );
-    s.add(Program, "gl_submit_query", json!({
-        "request": shared::gl::GLIO_SUBMIT_QUERY,
-        "phase_submit": shared::gl::SUBMIT_QUERY_PHASE_SUBMIT,
-        "phase_query": shared::gl::SUBMIT_QUERY_PHASE_QUERY,
-        "reply_magic": shared::gl::SUBMIT_QUERY_REPLY_MAGIC,
-        "nonempty_prefix": true,
-        "negative_phase_rc": "errno",
-        "outer_success": "phase-receipt-only",
-        "retry": "none",
     }));
 
     s.add(Program, "channel_header", channel_header());
@@ -5121,7 +4766,7 @@ fn declared_snapshot_sections() -> Sections {
     s.add(KernelHost, "host_channel_scalar_contract", channel_scalar_contract(shared::channel_scalar::HOST_SYSCALLS));
 
     s.add(Program, "marshalled_structs", marshalled_structs());
-    let mut stat_wire = wasm_stat_layout(true);
+    let mut stat_wire = wasm_stat_layout();
     stat_wire["unknown_blksize"] = json!(shared::STAT_BLKSIZE_UNKNOWN);
     stat_wire["unknown_blocks"] = json!(shared::STAT_BLOCKS_UNKNOWN.to_string());
     s.add(KernelHost, "wasm_stat_wire", stat_wire);
@@ -5168,27 +4813,6 @@ pub(crate) fn source_program_contract_digest() -> Result<[u8; 32], String> {
     )
 }
 
-/// The ABI-56 process-shared pthread requests (`shared::legacy_pshared`).
-fn program_legacy_requests() -> Value {
-    let requests: Vec<Value> = shared::legacy_pshared::REQUESTS
-        .iter()
-        .map(|request| {
-            json!({
-                "number": request.number,
-                "name": request.name,
-                "args": request.args,
-                "result": request.result,
-            })
-        })
-        .collect();
-    json!({
-        "baseline_abi_version": 56,
-        "issuer": "libc/musl-overlay/src/thread/wasm32posix (PTHREAD_PROCESS_SHARED mutex, condition and barrier)",
-        "transport": "ordinary syscall channel; arguments are 32-bit object ids or counts",
-        "requests": requests,
-    })
-}
-
 fn build_snapshot(kernel_wasm: &std::path::Path) -> Result<JsonMap, String> {
     let mut s = declared_snapshot_sections();
     let wasm =
@@ -5199,90 +4823,6 @@ fn build_snapshot(kernel_wasm: &std::path::Path) -> Result<JsonMap, String> {
     s.add(Surface::KernelHost, "kernel_imports", kernel_imports(&wasm)?);
 
     Ok(s.finish())
-}
-
-fn gl_compressed_upload() -> Value {
-    use shared::gl;
-    json!({
-        "query": gl::QOP_COMPRESSED_UPLOAD,
-        "byte_order": "little-endian",
-        "begin_bytes": gl::compressed_upload::BEGIN_BYTES,
-        "begin_words": ["action=1", "token", "original_opcode", "target", "level_i32", "format",
-            "xoffset_i32", "yoffset_i32", "width_i32", "height_i32", "border_i32", "image_size_i32", "source_present_bool"],
-        "continuation_header_bytes": gl::compressed_upload::HEADER_BYTES,
-        "continuation_words": ["action", "token", "offset_or_zero"],
-        "actions": {"begin": 1, "chunk": 2, "commit": 3, "abort": 4},
-        "max_staged_bytes": gl::compressed_upload::MAX_BYTES,
-        "max_request_bytes": gl::MAX_QUERY_IN_LEN,
-        "reply_words": ["status", "echoed_token_or_zero", "completion_magic"],
-        "reply_magic": gl::QUERY_REPLY_MAGIC,
-        "begin_acceptance": "custody-only-not-native-storage-validation",
-        "commit": "complete-original-native-operation-once-no-bands",
-        "authority": "same-context-shadow-object-view-revision-and-selected-unit",
-        "unknown_commit": "no-replay-abort-drops-staging-only",
-        "failure_payload": "zero",
-    })
-}
-
-fn gl_image_container_receipts() -> Value {
-    use shared::gl;
-    // Bind the existing ABI-56 table and exact reply agreement, not the
-    // current maximum negotiated table. Additive GLIO_INIT versions must not
-    // invalidate these unchanged, already-built programs.
-    json!({
-        "op_version": gl::BASELINE_OP_VERSION,
-        "byte_order": "little-endian",
-        "word_type": "u32",
-        "reply_magic": gl::QUERY_REPLY_MAGIC,
-        "success_status": 0,
-        "rejected_status": 1,
-        "accepted_payload": 1,
-        "failure_payload": "all-zero",
-        "legacy": {
-            "reply_bytes": gl::IMAGE_MUTATION_LEGACY_REPLY_BYTES,
-            "words": ["status", "accepted", "completion_magic"],
-            "unchanged": true,
-        },
-        "attachment": {
-            "query": gl::QOP_IMAGE_ATTACHMENT,
-            "container_reply_bytes": gl::IMAGE_ATTACHMENT_CONTAINER_REPLY_BYTES,
-            "words": ["status", "accepted", "container_name", "completion_magic"],
-            "success_container": "nonzero-context-local-logical-name",
-        },
-        "deletion": {
-            "query": gl::QOP_IMAGE_OBJECT_DELETE,
-            "containers_reply_bytes": gl::IMAGE_DELETION_CONTAINERS_REPLY_BYTES,
-            "words": ["status", "accepted", "draw_name", "read_name", "completion_magic"],
-            "default_container_name": 0,
-            "equal_draw_read_names": true,
-            "detachment_scope": "matching-object-in-invoking-context-selected-containers",
-        },
-        "identity_capture": "after-queued-prefix-before-query-effects",
-        "publication": "validated-complete-success-only",
-        "unknown_completion": "retain-input-ownership-no-replay",
-    })
-}
-
-fn gl_inline_client_draw() -> Value {
-    use shared::gl::{BASELINE_OP_VERSION, OP_DRAW_CLIENT_ARRAYS, inline_client_draw as wire};
-    // The payload is read by the host, but emitted by already-built programs.
-    // An unchanged unpublished epoch must not admit a different record digest.
-    json!({
-        "op_version": BASELINE_OP_VERSION,
-        "opcode": OP_DRAW_CLIENT_ARRAYS,
-        "byte_order": "little-endian",
-        "header_bytes": wire::HEADER_BYTES,
-        "header_fields": {"mode_u32": 0, "first_i32": 4, "count_i32": 8, "attribute_count_u32": 12},
-        "attribute_bytes": wire::ATTRIBUTE_BYTES,
-        "attribute_fields": {"index_u32": 0, "components_u32": 4, "type_u32": 8, "normalized_u32": 12, "packed_bytes_u32": 16},
-        "max_payload_bytes": wire::MAX_BYTES,
-        "max_attributes": wire::MAX_ATTRIBUTES,
-        "minimum_count": 1,
-        "attribute_order": "strictly-increasing-index",
-        "data_layout": "count-packed-elements-at-original-vertex-indices",
-        "component_types": [0x1400, 0x1401, 0x1402, 0x1403, 0x1406, 0x140c],
-        "public_buffer_names": false,
-    })
 }
 
 fn platform_limits() -> Value {
@@ -5786,21 +5326,6 @@ fn io_multiplexing() -> Value {
     json!({
         "poll_events": poll_events,
         "epoll_events": epoll_events,
-        // What a host said about a connection until host adapter 143. Programs
-        // never saw it, but the digest of ABI 56 has it: drop it with ABI 57.
-        "net_readiness": {
-            "facts": [
-                { "name": "RECV_READY", "value": 1 },
-                { "name": "RECV_EOF", "value": 2 },
-                { "name": "SEND_READY", "value": 4 },
-                { "name": "SEND_CLOSED", "value": 8 },
-                { "name": "HANGUP", "value": 16 },
-                { "name": "ERROR", "value": 32 },
-                { "name": "UNOBSERVABLE", "value": 64 },
-            ],
-            "errno_shift": 16,
-            "flag_mask": 65535,
-        },
         "select": {
             "fd_setsize": shared::select::FD_SETSIZE,
             "fd_set_bytes": shared::select::FD_SET_BYTES,
@@ -7422,7 +6947,7 @@ fn channel_signal_area() -> Value {
     Value::Object(m.into_iter().collect())
 }
 
-fn wasm_stat_layout(full: bool) -> Value {
+fn wasm_stat_layout() -> Value {
     use shared::WasmStat;
     macro_rules! fields {
         ($($field:ident),+ $(,)?) => {
@@ -7430,23 +6955,17 @@ fn wasm_stat_layout(full: bool) -> Value {
         };
     }
 
-    let mut fields = fields![
+    let fields = fields![
         st_dev, st_ino, st_mode, st_nlink, st_uid, st_gid, st_size,
         st_atime_sec, st_atime_nsec, st_mtime_sec, st_mtime_nsec,
-        st_ctime_sec, st_ctime_nsec, _pad, st_rdev,
-    ].to_vec();
-    let size = if full {
-        fields.extend(fields![st_blksize, st_blocks]);
-        size_of::<WasmStat>()
-    } else {
-        offset_of!(WasmStat, st_rdev) + size_of::<u64>()
-    };
-    build_struct_layout(size, fields)
+        st_ctime_sec, st_ctime_nsec, _pad, st_rdev, st_blksize, st_blocks,
+    ];
+    build_struct_layout(size_of::<WasmStat>(), fields.to_vec())
 }
 
 fn marshalled_structs() -> Value {
     use shared::dri::{
-        WpkDrmBindForeignTexture, WpkDrmExportImage, WpkDrmImportImage, WpkDrmEventVblank, WpkDrmGemClose, WpkDrmGetCap,
+        WpkDrmEventVblank, WpkDrmGemClose, WpkDrmGetCap,
         WpkDrmGpuBoCreate, WpkDrmModeCardRes, WpkDrmModeCreateDumb, WpkDrmModeCrtcPageFlip,
         WpkDrmModeDestroyDumb, WpkDrmModeFbCmd2, WpkDrmModeGetConnector, WpkDrmModeGetCrtc,
         WpkDrmModeGetEncoder, WpkDrmModeMapDumb, WpkDrmModeModeinfo, WpkDrmPrimeHandle,
@@ -7454,7 +6973,6 @@ fn marshalled_structs() -> Value {
         WpkDrmModeFbCmd, WpkDrmModeSetPlane,
     };
     use shared::fbdev::{FbBitfield, FbFixScreenInfo, FbVarScreenInfo};
-    use shared::gl::{GlContextAttrs, GlInitInfo, GlMakeCurrent, GlQueryInfo, GlQueryInfo64, GlSubmitInfo, GlSubmitQueryResult, GlSubmitQueryInfo, GlSubmitQueryInfo64, GlSurfaceAttrs, GlSurfaceFrontCopyInfo};
     use shared::oss::{AudioBufInfo, CountInfo};
     use shared::pcm::PcmSharedControl;
     use shared::{
@@ -7525,10 +7043,6 @@ fn marshalled_structs() -> Value {
             ],
         ),
     );
-    // ABI 56 digested the old kernel-host prefix as a program struct.
-    // Keep deriving those original fields from their real offsets. The
-    // complete kernel-host record evolves separately under host_adapter.
-    structs.insert("WasmStat".into(), wasm_stat_layout(false));
     structs.insert(
         "WasmDirent".into(),
         struct_layout!(WasmDirent {
@@ -7674,66 +7188,6 @@ fn marshalled_structs() -> Value {
         }),
     );
     structs.insert(
-        "GlInitInfo".into(),
-        struct_layout!(GlInitInfo { op_version, role, display_fd, display_id }),
-    );
-    structs.insert(
-        "GlSubmitInfo".into(),
-        struct_layout!(GlSubmitInfo { offset, length }),
-    );
-    structs.insert("GlSubmitQueryResult".into(), struct_layout!(GlSubmitQueryResult {
-        completed_phase, submit_rc, query_rc, result_magic
-    }));
-    structs.insert("GlSubmitQueryInfo".into(), struct_layout!(GlSubmitQueryInfo { submit, query, result }));
-    structs.insert("GlSubmitQueryInfo64".into(), struct_layout!(GlSubmitQueryInfo64 { submit, query, result }));
-    structs.insert(
-        "GlMakeCurrent".into(),
-        struct_layout!(GlMakeCurrent { context_id, draw_surface_id, read_surface_id }),
-    );
-    structs.insert(
-        "GlContextAttrs".into(),
-        struct_layout!(GlContextAttrs {
-            client_version,
-            share_context_id,
-            flags,
-            context_id
-        }),
-    );
-    structs.insert(
-        "GlSurfaceAttrs".into(),
-        struct_layout!(GlSurfaceAttrs {
-            kind,
-            width,
-            height,
-            config_id,
-            reserved
-        }),
-    );
-    structs.insert(
-        "GlSurfaceFrontCopyInfo".into(),
-        struct_layout!(GlSurfaceFrontCopyInfo {
-            kind, width, height, config_id, target_reserved, copy_target_bo, format, pitch
-        }),
-    );
-    structs.insert(
-        "GlQueryInfo".into(),
-        struct_layout!(GlQueryInfo {
-            op,
-            in_buf_ptr,
-            in_buf_len,
-            out_buf_ptr,
-            out_buf_len,
-            reserved
-        }),
-    );
-    structs.insert(
-        "GlQueryInfo64".into(),
-        struct_layout!(GlQueryInfo64 {
-            op, padding0, in_buf_ptr, in_buf_len, padding1,
-            out_buf_ptr, out_buf_len, reserved
-        }),
-    );
-    structs.insert(
         "WpkDrmModeCreateDumb".into(),
         struct_layout!(WpkDrmModeCreateDumb {
             height,
@@ -7790,24 +7244,6 @@ fn marshalled_structs() -> Value {
             height,
             format,
             usage
-        }),
-    );
-    structs.insert(
-        "WpkDrmImportImage".into(),
-        struct_layout!(WpkDrmImportImage { bo_handle, ctx_id, width, height, format, pitch, offset, source }),
-    );
-    structs.insert(
-        "WpkDrmExportImage".into(),
-        struct_layout!(WpkDrmExportImage { ctx_id, target, name, level, bo_handle, width, height,
-            internal_format, source, revision, reserved }),
-    );
-    structs.insert(
-        "WpkDrmBindForeignTexture".into(),
-        struct_layout!(WpkDrmBindForeignTexture {
-            bo_handle,
-            gl_target,
-            ctx_id,
-            gl_texture_id
         }),
     );
     structs.insert(
@@ -9530,22 +8966,10 @@ fn program_artifact() -> Value {
     fork.insert("required_exports".into(), Value::Array(exports));
     fork.insert("required_imports".into(), Value::Array(imports));
 
-    let heap_safepoint = shared::abi::HEAP_SAFEPOINT_PROCESS_IMPORT;
-    let mut heap_safepoint_import: JsonMap = BTreeMap::new();
-    heap_safepoint_import.insert("kind".into(), json!("func"));
-    heap_safepoint_import.insert("module".into(), json!(heap_safepoint.module));
-    heap_safepoint_import.insert("name".into(), json!(heap_safepoint.name));
-    heap_safepoint_import.insert("params".into(), value_types(heap_safepoint.params));
-    heap_safepoint_import.insert("results".into(), value_types(heap_safepoint.results));
-
     let mut artifact: JsonMap = BTreeMap::new();
     artifact.insert(
         "fork_instrumentation".into(),
         Value::Object(fork.into_iter().collect()),
-    );
-    artifact.insert(
-        "heap_safepoint_import".into(),
-        Value::Object(heap_safepoint_import.into_iter().collect()),
     );
     Value::Object(artifact.into_iter().collect())
 }
@@ -10133,33 +9557,11 @@ fn additive_top_level_section(section: &str) -> bool {
         // additive: those are classified by
         // `classify_removal_only_array_by_module_name`, under which an
         // added import is breaking.
-        // A new query on an unused GL17 opcode/action cannot alter old requests.
-        // Existing receipt fields remain exact-match and therefore breaking
-        // if changed; only adding this section is compatible.
         // The unused e7 endpoint leaves all existing fd/ioctl semantics exact.
         // Its one-time metadata introduction is additive; established field
         // changes still use the ordinary exact-match breaking classifier.
         "dri_owned_resource"
-            // Its first appearance records requests ABI-56 programs already
-            // issue; it describes, rather than changes, their behavior.
-            | "program_legacy_requests"
             | "dri_owned_exact_mappings"
-            | "gl_context_reset_scope"
-            | "gl_shader_program_creation"
-            | "gl_program_mutation"
-            | "gl_program_capture"
-            | "gl_program_journal"
-            | "gl_program_journal_barrier"
-            | "gl_transport_error_observation"
-            | "gl_error_drain_receipt"
-            | "gl_program_uniform_signature"
-            | "gl_program_uniform_guest_signature"
-            | "gl_program_buffer_snapshots"
-            | "gl_program_buffer_attribute_capture"
-            | "gl_program_framebuffer_snapshots"
-            | "gl_owned_draw_cpu_preparation"
-            | "gl_uniform_cpu_preparation"
-            | "gl_buffer_snapshot_draw"
             | "clipboard_device_abi"
             | "host_adapter"
             | "io_multiplexing"
@@ -10495,109 +9897,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn compressed_upload_serializes_one_native_commit_and_signed_metadata() {
-        let value = gl_compressed_upload();
-        assert_eq!(value["query"], json!(shared::gl::QOP_COMPRESSED_UPLOAD));
-        assert_eq!(value["begin_bytes"], json!(52));
-        assert_eq!(value["max_staged_bytes"], json!(16 * 1024 * 1024));
-        assert_eq!(value["begin_words"][11], json!("image_size_i32"));
-        assert_eq!(value["begin_acceptance"], json!("custody-only-not-native-storage-validation"));
-        assert_eq!(value["commit"], json!("complete-original-native-operation-once-no-bands"));
-        assert_eq!(value["unknown_commit"], json!("no-replay-abort-drops-staging-only"));
-    }
 
-    #[test]
-    fn image_container_receipts_serialize_shared_values_and_generated_constants() {
-        let receipt = gl_image_container_receipts();
-        assert_eq!(receipt["legacy"]["reply_bytes"], json!(12));
-        assert_eq!(
-            receipt["attachment"]["query"],
-            json!(shared::gl::QOP_IMAGE_ATTACHMENT)
-        );
-        assert_eq!(receipt["attachment"]["container_reply_bytes"], json!(16));
-        assert_eq!(
-            receipt["deletion"]["query"],
-            json!(shared::gl::QOP_IMAGE_OBJECT_DELETE)
-        );
-        assert_eq!(receipt["deletion"]["containers_reply_bytes"], json!(20));
-        assert_eq!(receipt["reply_magic"], json!(shared::gl::QUERY_REPLY_MAGIC));
-        let root: JsonMap = receipt
-            .as_object()
-            .unwrap()
-            .iter()
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect();
-        let serialized = render_deterministic(&root);
-        assert_eq!(serde_json::from_str::<Value>(&serialized).unwrap(), receipt);
-        let rendered = render_ts_module();
-        for (name, value) in [
-            ("GL_QUERY_REPLY_MAGIC", shared::gl::QUERY_REPLY_MAGIC),
-            (
-                "GL_IMAGE_MUTATION_LEGACY_REPLY_BYTES",
-                shared::gl::IMAGE_MUTATION_LEGACY_REPLY_BYTES,
-            ),
-            (
-                "GL_IMAGE_ATTACHMENT_CONTAINER_REPLY_BYTES",
-                shared::gl::IMAGE_ATTACHMENT_CONTAINER_REPLY_BYTES,
-            ),
-            (
-                "GL_IMAGE_DELETION_CONTAINERS_REPLY_BYTES",
-                shared::gl::IMAGE_DELETION_CONTAINERS_REPLY_BYTES,
-            ),
-        ] {
-            assert!(rendered.contains(&format!("export const {name} = {value} as const;")));
-        }
-    }
 
-    #[test]
-    fn image_container_receipts_change_program_digest_without_changing_epoch() {
-        let snapshot = |include_receipt| {
-            let mut root = JsonMap::new();
-            root.insert("abi_version".into(), json!(shared::ABI_VERSION));
-            let mut sections = Sections {
-                root,
-                program: Vec::new(),
-                kernel_host: Vec::new(),
-                frozen_baseline_record: Vec::new(),
-            };
-            if include_receipt {
-                sections.add(
-                    Surface::Program,
-                    "gl_image_container_receipts",
-                    gl_image_container_receipts(),
-                );
-            }
-            Value::Object(sections.finish().into_iter().collect())
-        };
-        let old = snapshot(false);
-        let new = snapshot(true);
-        let digest = |value: &Value| {
-            crate::local_abi_identity::program_contract_digest(value, shared::ABI_VERSION).unwrap()
-        };
-        assert_eq!(old["abi_version"], new["abi_version"]);
-        assert_ne!(digest(&old), digest(&new));
-        assert!(
-            new[SURFACES_KEY]["program"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("gl_image_container_receipts"))
-        );
-        for path in [
-            "/gl_image_container_receipts/attachment/container_reply_bytes",
-            "/gl_image_container_receipts/deletion/containers_reply_bytes",
-            "/gl_image_container_receipts/reply_magic",
-            "/gl_image_container_receipts/identity_capture",
-        ] {
-            let mut changed = new.clone();
-            *changed.pointer_mut(path).unwrap() = json!("changed-wire-contract");
-            assert_ne!(
-                digest(&new),
-                digest(&changed),
-                "unbound receipt field {path}"
-            );
-        }
-    }
 
     #[test]
     fn syscall_log_names_match_existing_trace_spelling() {
@@ -10847,19 +10148,6 @@ mod tests {
                 "select": {
                     "fd_setsize": 1024,
                     "fd_set_bytes": 128,
-                },
-                "net_readiness": {
-                    "facts": [
-                        { "name": "RECV_READY", "value": 1 },
-                        { "name": "RECV_EOF", "value": 2 },
-                        { "name": "SEND_READY", "value": 4 },
-                        { "name": "SEND_CLOSED", "value": 8 },
-                        { "name": "HANGUP", "value": 16 },
-                        { "name": "ERROR", "value": 32 },
-                        { "name": "UNOBSERVABLE", "value": 64 },
-                    ],
-                    "flag_mask": 65535,
-                    "errno_shift": 16,
                 },
             }),
         );
@@ -11288,16 +10576,6 @@ mod tests {
             })
         );
         assert_eq!(fork["process_modes"], json!({"fork": 0, "vfork": 1}));
-        assert_eq!(
-            artifact["heap_safepoint_import"],
-            json!({
-                "kind": "func",
-                "module": "kernel",
-                "name": "kernel_heap_safepoint",
-                "params": [],
-                "results": ["i64"]
-            })
-        );
         let descriptor = &fork["linked_frame_descriptor"];
         assert_eq!(
             descriptor["section"],
@@ -11673,226 +10951,17 @@ mod tests {
         assert!(!classify_compat_change(&new,&changed).unwrap().breaking.is_empty());
     }
 
-    #[test]
-    fn reset_scope_query_is_additive_but_existing_receipt_cannot_change() {
-        let old = base_snapshot();
-        let mut new = old.clone();
-        new["gl_context_reset_scope"] = json!({"opcode": 0x37,
-            "request_bytes": 0, "reply_bytes": 12,
-            "scope": {"healthy": 0, "logical_context_reset": 1, "physical_renderer_loss": 2}});
-        let report = classify_compat_change(&old, &new).unwrap();
-        assert!(report.breaking.is_empty(), "{report:?}");
-        assert_eq!(report.additive, vec!["added top-level section \"gl_context_reset_scope\""]);
-        let established = new.clone();
-        for field in ["opcode", "request_bytes", "reply_bytes"] {
-            let mut changed = established.clone(); changed["gl_context_reset_scope"][field] = json!(99);
-            assert!(!classify_compat_change(&established, &changed).unwrap().breaking.is_empty());
-        }
-        new["gl_context_reset_scope"]["scope"]["logical_context_reset"] = json!(2);
-        assert!(!classify_compat_change(&established, &new).unwrap().breaking.is_empty());
-    }
 
-    #[test]
-    fn shader_program_creation_is_additive_but_existing_receipt_cannot_change() {
-        let old = base_snapshot();
-        let mut new = old.clone();
-        new["gl_shader_program_creation"] = json!({"opcode": 0x38,
-            "request_bytes": 12, "request_fields": ["object_kind", "shader_type_or_zero", "reserved_name"],
-            "object_kinds": {"shader": 4, "program": 5},
-            "reply_bytes": 12, "reply_fields": ["status", "accepted_name_or_zero", "magic"],
-            "reply_magic": 0x47514c33u32, "requires_current_context": true,
-            "query_dependencies": "ordinary-query-replay"});
-        let report = classify_compat_change(&old, &new).unwrap();
-        assert!(report.breaking.is_empty(), "{report:?}");
-        assert_eq!(report.additive, vec!["added top-level section \"gl_shader_program_creation\""]);
-        for field in new["gl_shader_program_creation"].as_object().unwrap().keys() {
-            let mut changed = new.clone();
-            changed["gl_shader_program_creation"][field] = json!("different");
-            assert!(!classify_compat_change(&new, &changed).unwrap().breaking.is_empty(), "{field}");
-            changed["gl_shader_program_creation"].as_object_mut().unwrap().remove(field);
-            assert!(!classify_compat_change(&new, &changed).unwrap().breaking.is_empty(), "{field}");
-        }
-        assert!(!classify_compat_change(&new, &old).unwrap().breaking.is_empty());
-    }
 
-    #[test]
-    fn program_mutation_is_additive_but_existing_receipt_cannot_change() {
-        let old = base_snapshot();
-        let mut new = old.clone();
-        new["gl_program_mutation"] = json!({"opcode": 0x39,
-            "request_prefix": "u32 command_opcode", "commands": {"use_program": [0x307, 8]},
-            "reply_bytes": 12, "reply_fields": ["status", "accepted_boolean", "magic"],
-            "reply_magic": 0x47514c33u32, "requires_current_context": true,
-            "query_dependencies": "ordinary-query-replay"});
-        let report = classify_compat_change(&old, &new).unwrap();
-        assert!(report.breaking.is_empty(), "{report:?}");
-        assert_eq!(report.additive, vec!["added top-level section \"gl_program_mutation\""]);
-        for field in new["gl_program_mutation"].as_object().unwrap().keys() {
-            let mut changed = new.clone();
-            changed["gl_program_mutation"][field] = json!("different");
-            assert!(!classify_compat_change(&new, &changed).unwrap().breaking.is_empty(), "{field}");
-            changed["gl_program_mutation"].as_object_mut().unwrap().remove(field);
-            assert!(!classify_compat_change(&new, &changed).unwrap().breaking.is_empty(), "{field}");
-        }
-        assert!(!classify_compat_change(&new, &old).unwrap().breaking.is_empty());
-    }
 
-    #[test]
-    fn program_capture_is_additive_but_existing_receipt_cannot_change() {
-        let old = base_snapshot();
-        let mut new = old.clone();
-        new["gl_program_capture"] = json!({"opcode": 0x3a,
-            "commands": {"acquire": [1,8],"select": [2,12],"release": [3,8]},
-            "request_fields": ["action","name_or_handle","select_handle_only"],
-            "reply_bytes": 16,"reply_fields": ["status","linked_or_accepted","handle_or_zero","magic"],
-            "reply_magic": 0x47514c33u32,"requires_current_context": true,
-            "query_dependencies": "ordinary-query-replay",
-            "lifetime": "acquiring-context-cache-with-independent-accepted-execution-custody"});
-        let report = classify_compat_change(&old,&new).unwrap();
-        assert!(report.breaking.is_empty(),"{report:?}");
-        assert_eq!(report.additive,vec!["added top-level section \"gl_program_capture\""]);
-        for field in new["gl_program_capture"].as_object().unwrap().keys() {
-            let mut changed = new.clone();
-            changed["gl_program_capture"][field] = json!("different");
-            assert!(!classify_compat_change(&new,&changed).unwrap().breaking.is_empty(),"{field}");
-            changed["gl_program_capture"].as_object_mut().unwrap().remove(field);
-            assert!(!classify_compat_change(&new,&changed).unwrap().breaking.is_empty(),"{field}");
-        }
-        assert!(!classify_compat_change(&new,&old).unwrap().breaking.is_empty());
-    }
 
-    #[test]
-    fn program_journal_is_additive_but_existing_fields_cannot_change() {
-        let old=base_snapshot();let mut new=old.clone();
-        new["gl_program_journal"]=json!({"opcode":0x3b,"reply_bytes":48,
-            "selector_opcode":0x30c,"selector_payload_bytes":16,"maximum_entries":256,
-            "recovery":"no-mutator-replay","authority":"own-current-tid"});
-        let report=classify_compat_change(&old,&new).unwrap();
-        assert!(report.breaking.is_empty(),"{report:?}");
-        assert_eq!(report.additive,vec!["added top-level section \"gl_program_journal\""]);
-        for field in new["gl_program_journal"].as_object().unwrap().keys() {
-            let mut changed=new.clone();changed["gl_program_journal"][field]=json!("different");
-            assert!(!classify_compat_change(&new,&changed).unwrap().breaking.is_empty(),"{field}");
-            changed["gl_program_journal"].as_object_mut().unwrap().remove(field);
-            assert!(!classify_compat_change(&new,&changed).unwrap().breaking.is_empty(),"{field}");
-        }
-        assert!(!classify_compat_change(&new,&old).unwrap().breaking.is_empty());
-    }
 
-    #[test]
-    fn program_journal_barrier_is_additive_without_relaxing_ordinary_authority() {
-        let old=base_snapshot();let mut new=old.clone();
-        new["gl_program_journal_barrier"]=json!({"opcode":0x3c,"actions":[3,6,7],"reply_bytes":48,
-            "authority":"owned-live-public-context","native_selection":false});
-        let report=classify_compat_change(&old,&new).unwrap();assert!(report.breaking.is_empty(),"{report:?}");
-        assert_eq!(report.additive,vec!["added top-level section \"gl_program_journal_barrier\""]);
-        for field in new["gl_program_journal_barrier"].as_object().unwrap().keys() {
-            let mut changed=new.clone();changed["gl_program_journal_barrier"][field]=json!("different");
-            assert!(!classify_compat_change(&new,&changed).unwrap().breaking.is_empty(),"{field}");
-            changed["gl_program_journal_barrier"].as_object_mut().unwrap().remove(field);
-            assert!(!classify_compat_change(&new,&changed).unwrap().breaking.is_empty(),"{field}");
-        }
-        assert!(!classify_compat_change(&new,&old).unwrap().breaking.is_empty());
-    }
 
-    #[test]
-    fn transport_error_observation_is_additive_but_existing_semantics_are_exact() {
-        let old=base_snapshot();let mut new=old.clone();
-        new["gl_transport_error_observation"]=json!({"opcode":0x20,"payload_bytes":0,
-            "returned_error":0x502,"effect":"ordered-single-flag-observation"});
-        assert!(classify_compat_change(&old,&new).unwrap().breaking.is_empty());
-        for field in new["gl_transport_error_observation"].as_object().unwrap().keys() {
-            let mut changed=new.clone();changed["gl_transport_error_observation"][field]=json!("different");
-            assert!(!classify_compat_change(&new,&changed).unwrap().breaking.is_empty(),"{field}");
-            changed["gl_transport_error_observation"].as_object_mut().unwrap().remove(field);
-            assert!(!classify_compat_change(&new,&changed).unwrap().breaking.is_empty(),"{field}");
-        }
-        assert!(!classify_compat_change(&new,&old).unwrap().breaking.is_empty());
-    }
 
-    #[test]
-    fn error_drain_receipt_is_additive_but_existing_fields_are_exact() {
-        let old=base_snapshot();let mut new=old.clone();
-        new["gl_error_drain_receipt"]=json!({"query":1,"request_mode":0x47524350u32,
-            "request_bytes":12,"reply_bytes":52,"read_query":0x3d,
-            "custody":"seal-before-copyout"});
-        assert!(classify_compat_change(&old,&new).unwrap().breaking.is_empty());
-        for field in new["gl_error_drain_receipt"].as_object().unwrap().keys() {
-            let mut changed=new.clone();changed["gl_error_drain_receipt"][field]=json!("different");
-            assert!(!classify_compat_change(&new,&changed).unwrap().breaking.is_empty(),"{field}");
-            changed["gl_error_drain_receipt"].as_object_mut().unwrap().remove(field);
-            assert!(!classify_compat_change(&new,&changed).unwrap().breaking.is_empty(),"{field}");
-        }
-        assert!(!classify_compat_change(&new,&old).unwrap().breaking.is_empty());
-    }
 
-    #[test]
-    fn uniform_signature_is_additive_but_existing_generation_authority_is_exact() {
-        let old=base_snapshot();let mut new=old.clone();
-        new["gl_program_uniform_signature"]=json!({"opcode":0x3b,"action":8,
-            "request_bytes":16,"reply_bytes":48,"authority":"own-immutable-generation",
-            "effects":"read-only; no-error-drain-or-mutation-receipt-change"});
-        assert!(classify_compat_change(&old,&new).unwrap().breaking.is_empty());
-        for field in new["gl_program_uniform_signature"].as_object().unwrap().keys() {
-            let mut changed=new.clone();changed["gl_program_uniform_signature"][field]=json!("different");
-            assert!(!classify_compat_change(&new,&changed).unwrap().breaking.is_empty(),"{field}");
-            changed["gl_program_uniform_signature"].as_object_mut().unwrap().remove(field);
-            assert!(!classify_compat_change(&new,&changed).unwrap().breaking.is_empty(),"{field}");
-        }
-        assert!(!classify_compat_change(&new,&old).unwrap().breaking.is_empty());
-    }
 
-    #[test]
-    fn guest_uniform_signature_is_additive_and_does_not_relax_the_legacy_action() {
-        let mut old=base_snapshot();
-        old["gl_program_uniform_signature"]=json!({"action":8,"reserved_word9":0});
-        let mut new=old.clone();
-        new["gl_program_uniform_guest_signature"]=json!({"opcode":0x3b,"action":9,
-            "request_bytes":16,"reply_bytes":48,"guest_type_word":9,
-            "authority":"own-immutable-generation","effects":"read-only","legacy":"action8-unchanged"});
-        assert!(classify_compat_change(&old,&new).unwrap().breaking.is_empty());
-        for field in new["gl_program_uniform_guest_signature"].as_object().unwrap().keys() {
-            let mut changed=new.clone();changed["gl_program_uniform_guest_signature"][field]=json!("different");
-            assert!(!classify_compat_change(&new,&changed).unwrap().breaking.is_empty(),"{field}");
-            changed["gl_program_uniform_guest_signature"].as_object_mut().unwrap().remove(field);
-            assert!(!classify_compat_change(&new,&changed).unwrap().breaking.is_empty(),"{field}");
-        }
-        let mut changed=new.clone();changed["gl_program_uniform_signature"]["reserved_word9"]=json!(1);
-        assert!(!classify_compat_change(&new,&changed).unwrap().breaking.is_empty());
-        assert!(!classify_compat_change(&new,&old).unwrap().breaking.is_empty());
-    }
 
-    #[test]
-    fn buffer_snapshot_wire_is_additive_and_existing_fields_are_exact() {
-        let old=base_snapshot();let mut new=old.clone();
-        new["gl_program_buffer_snapshots"]=json!({"query":0x3b,"prepare_action":10,
-            "definition_opcode":0x107,"capacity":32,"maximum_definition_bytes":32768,
-            "authority":"own-current-context","recovery":"read-last-no-replay"});
-        assert!(classify_compat_change(&old,&new).unwrap().breaking.is_empty());
-        for field in new["gl_program_buffer_snapshots"].as_object().unwrap().keys() {
-            let mut changed=new.clone();changed["gl_program_buffer_snapshots"][field]=json!("different");
-            assert!(!classify_compat_change(&new,&changed).unwrap().breaking.is_empty(),"{field}");
-            changed["gl_program_buffer_snapshots"].as_object_mut().unwrap().remove(field);
-            assert!(!classify_compat_change(&new,&changed).unwrap().breaking.is_empty(),"{field}");
-        }
-        assert!(!classify_compat_change(&new,&old).unwrap().breaking.is_empty());
-    }
 
-    #[test]
-    fn buffer_capture_and_draw_are_additive_but_existing_contracts_stay_exact() {
-        for section in ["gl_program_buffer_attribute_capture","gl_buffer_snapshot_draw","gl_program_framebuffer_snapshots","gl_uniform_cpu_preparation","gl_owned_draw_cpu_preparation"] {
-            let old=base_snapshot();let mut new=old.clone();
-            new[section]=json!({"authority":"own-context-exact-generations","layout":"bounded","recovery":"no-replay"});
-            assert!(classify_compat_change(&old,&new).unwrap().breaking.is_empty());
-            for field in new[section].as_object().unwrap().keys() {
-                let mut changed=new.clone();changed[section][field]=json!("different");
-                assert!(!classify_compat_change(&new,&changed).unwrap().breaking.is_empty(),"{section}.{field}");
-                changed[section].as_object_mut().unwrap().remove(field);
-                assert!(!classify_compat_change(&new,&changed).unwrap().breaking.is_empty(),"{section}.{field}");
-            }
-            assert!(!classify_compat_change(&new,&old).unwrap().breaking.is_empty());
-        }
-    }
 
     #[test]
     fn additive_syscall_export_and_struct_are_compatible() {
@@ -12023,27 +11092,14 @@ mod tests {
         assert!(!report.breaking.is_empty(), "{report:?}");
     }
 
-    /// The legacy request range stays available to earlier ABI-56 programs.
+    /// Changing a frozen baseline record is a program-surface break (it needs
+    /// an ABI_VERSION bump), although the program digest never covers it.
     #[test]
-    fn legacy_pshared_request_numbers_remain_frozen() {
-        let numbers: Vec<u32> =
-            shared::legacy_pshared::REQUESTS.iter().map(|r| r.number).collect();
-        assert_eq!(numbers, (400..=414).collect::<Vec<u32>>());
-    }
-
-    /// Recording a frozen baseline record is additive; changing one later is
-    /// a program-surface break (it needs an ABI_VERSION bump), although the
-    /// program digest never covers it.
-    #[test]
-    fn frozen_baseline_records_add_compatibly_and_change_only_with_abi_version() {
-        let old = with_surfaces(base_snapshot());
-        let mut recorded = old.clone();
+    fn frozen_baseline_records_change_only_with_abi_version() {
+        let mut recorded = with_surfaces(base_snapshot());
         recorded["program_legacy_requests"] =
             json!({"requests": [{"number": 400, "name": "SYS_PSHARED_MUTEX_INIT"}]});
         recorded[SURFACES_KEY][FROZEN_BASELINE_RECORD_KEY] = json!(["program_legacy_requests"]);
-        let report = classify_compat_change(&old, &recorded).unwrap();
-        assert!(report.breaking.is_empty(), "{report:?}");
-        compat_verdict(&old, &recorded, &report).unwrap();
 
         let mut changed = recorded.clone();
         changed["program_legacy_requests"]["requests"][0]["number"] = json!(430);

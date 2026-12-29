@@ -396,7 +396,6 @@ host/test/node-v8-engine-diagnostics.test.ts	prepared-product
 host/test/node-worker-adapter.test.ts	source-only
 host/test/non-pty-stdio.test.ts	prepared-product
 host/test/offline-listener-isolation.test.ts	prepared-product
-host/test/old-gl-refusal.test.ts	prepared-product
 host/test/opcache-prewarm.test.ts	prepared-product
 host/test/open-flags-headers.test.ts	prepared-product
 host/test/opfs-file-reference.test.ts	source-only

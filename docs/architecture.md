@@ -1209,8 +1209,7 @@ kernel refuses one that does not, and says why.
 
 Step 4 is a bounded wait on JavaScriptCore, a workaround for a suspected
 engine behavior (not a confirmed WebKit defect). When it times out with the
-request still pending, the waiter calls the host's heap safepoint
-(`kernel.kernel_heap_safepoint` for the glue), which allocates from JavaScript so the
+request still pending, the waiter calls the host's heap safepoint, which allocates from JavaScript so the
 worker's VM can finish a garbage collection that is suspected to have been
 handed to the blocked thread, and waits again on the same request. The host
 answers V8 and SpiderMonkey with an unbounded wait, so there the step is a
@@ -6196,13 +6195,7 @@ served by the Rust GPU driver through kgpu
 ([Kernel GPU execution](#kernel-gpu-execution-kgpu)): the SDK sysroot's
 `libEGL.a` and `libGLESv2.a` are that driver, a kernel-owned GPU worker
 runs its command streams, and the same worker presents the KMS display.
-This section covers the DRM and KMS device itself. The old GL stack's
-requests (`GLIO_*`, `WPK_BIND_FOREIGN_TEXTURE`, `WPK_IMPORT_IMAGE`,
-`WPK_EXPORT_IMAGE`, `WPK_IMPORT_PLANAR_IMAGE` and `WPK_EXPORT_FENCE`)
-stay in the frozen ABI-56 record, so the program digest did not move.
-The kernel answers each with `ENODEV` and one kernel log line per process
-(`dri::old_gl`), because the Rust GPU switch removed everything that
-served them.
+This section covers the DRM and KMS device itself.
 
 Kernel BO references, not the host mapping inventory, own DRI pixel
 backing. Unmapped PRIME imports and selected cursors retain storage after
@@ -6690,8 +6683,7 @@ which sway makes a new renderer (ruling J5); a context create made while the
 device restarts waits for the new executor, within the kernel's bound
 ("Loss, status and restart"). SFWBar draws through GTK's `wl_shm` path. Its
 installed binary, plain and grouped, imports no kgpu interface: GTK links
-the driver, but SFWBar makes no GL call, and while it runs in the browser no
-old-stack refusal line appears. SDL2 clients started from sway are sway's children in
+the driver, but SFWBar makes no GL call. SDL2 clients started from sway are sway's children in
 its memory group and draw through kandelo-gl: Freeciv asks for a fixed
 640x480 window, so sway floats it, and ScummVM's resizable window is tiled
 and redrawn at each new tile size. A client takes sway's configure only when
@@ -6703,8 +6695,7 @@ gates the GLES2 renderer, swaybar, workspaces, tiling, swaynag's exit button
 and that restart; `apps/browser-demos/test/kgpu-desktop.spec.ts` gates the
 display computer (the presenter, aims through the published KMS geometry,
 recovery after a GPU reset, Freeciv floating in sway and taking an aimed
-click, ScummVM redrawn at a halved tile, no old-stack refusal while SFWBar
-runs, and the GPU worker's retirement at a switch), and
+click, ScummVM redrawn at a halved tile, SFWBar's panel, and the GPU worker's retirement at a switch), and
 `host/test/kgpu-desktop.test.ts` the GLES2 path on Node and SFWBar's import
 list.
 
@@ -7889,14 +7880,8 @@ choice; since the Rust GPU switch every computer is a display computer.
   `InternalBrowserOptions.displayPort` or `InternalNodeOptions.displayPort`,
   which carries the presenter's frames
   ([The presenter and the display sink](#the-presenter-and-the-display-sink)).
-- **Old-stack GL is refused.** Every request of the old GL stack answers
-  `ENODEV` and writes `old-stack GL request refused: the Rust GPU switch
-  removed it; relink against the SDK's libEGL/libGLESv2 (pid <p>)` to the
-  kernel log once per process (`dri::old_gl`). `CREATE_GPU_BO` on a
-  computer with no kgpu display answers `ENODEV` too.
-  `frozen_old_stack_program_fails_cleanly`
-  (`host/test/old-gl-refusal.test.ts`) runs a program built before the
-  switch, ordinary and grouped, and pins the answer and the log line.
+- **No GPU buffers without a display.** `CREATE_GPU_BO` on a computer with no
+  kgpu display answers `ENODEV`.
 - **Formats and tier.** `DRM_IOCTL_WPK_CREATE_GPU_BO` makes a
   `BoTier::Kgpu` BO of `ARGB8888` or `ABGR8888` (RGBA8 storage) or
   `XRGB8888` or `XBGR8888` (RGB8, so sampling reads alpha 1); any other
@@ -10840,14 +10825,6 @@ worker presents the KMS display
 holds no GL context and draws nothing. The driver serves only processes in the memory group that has the GPU, so
 KMS and GL launches run in that group and framebuffer launches stay
 ordinary.
-
-The old GL stack is gone. The Rust GPU switch deleted the browser host's
-WebGL bridge, the kernel's synchronous GL imports, the C `libEGL` and
-`libGLESv2`, and the kernel worker's presenters. Their ioctl formats stay in
-the frozen ABI-56 record, so the program digest did not move, and the kernel
-answers each old request with `ENODEV` and one kernel log line per process.
-A program built against the old libraries fails cleanly, and the line names
-the fix: relink against the SDK.
 
 The user-space libraries are sysroot libraries, not kernel build outputs:
 `scripts/build-musl.sh` installs the headers and, through

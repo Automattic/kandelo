@@ -1854,7 +1854,6 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
     child.vfork_child = false;
     child.mask_waits.clear();
     child.caught_handler_depth = 0;
-    child.returned_handler_depths.clear();
     child.fork_exec_path = fork_exec_path;
     child.fork_exec_argv = fork_exec_argv;
     child.fork_fd_actions = fork_fd_actions;
@@ -2326,7 +2325,6 @@ pub fn deserialize_exec_state(buf: &[u8], pid: u32) -> Result<Process, Errno> {
     process.vfork_child = false;
     process.mask_waits.clear();
     process.caught_handler_depth = 0;
-    process.returned_handler_depths.clear();
     process.fork_exec_path = None;
     process.fork_exec_argv = None;
     process.fork_fd_actions.clear();

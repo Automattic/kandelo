@@ -43,11 +43,9 @@ blocked workers".
 On JSC each syscall wait is bounded at 100 ms. After a timeout the waiter
 calls the host's heap safepoint (`host/src/program/heap-safepoint.ts`), which
 allocates a small `ArrayBuffer`, giving the VM an allocation slow path, and
-keeps waiting on the same request. For current wasm32 and wasm64 programs
-the waiter is the syscall submit module (`crates/syscall-submit`): the host
-picks its bounded exports on JSC, and they import the safepoint. Programs
-linked before `kandelo.syscall-submit.v1` wait in their own glue and call the
-process import `kernel.kernel_heap_safepoint` (ABI 52). The syscall's result, blocking and errno
+keeps waiting on the same request. The waiter is the syscall submit module
+(`crates/syscall-submit`): the host picks its bounded exports on JSC, and they
+import the safepoint. The syscall's result, blocking and errno
 semantics do not change. V8 and SpiderMonkey get a negative bound on the
 first timeout and wait without a timeout from then on.
 
@@ -76,12 +74,10 @@ development server, which the browser suites use, kept it. `keepReachable`
 (`host/src/program/keep-reachable.ts`) now holds the allocation;
 `host/test/keep-reachable.test.ts` checks a bundle.
 
-Cost: one wakeup per blocked thread per 100 ms on JSC; a new required
-process import, so an ABI bump (51) and a rebuild of every program; the
+Cost: one wakeup per blocked thread per 100 ms on JSC; the
 waits are more complex, and the submit module has bounded and unbounded
-variants of each export. The import's declaration in
-`crates/shared/src/lib.rs` (`HEAP_SAFEPOINT_PROCESS_IMPORT`) is a further
-site; it is described by the ABI version comment there but carries no tag.
+variants of each export. Until program ABI 57 programs also imported the
+safepoint themselves (`kernel.kernel_heap_safepoint`, ABI 52).
 
 ## Evidence
 

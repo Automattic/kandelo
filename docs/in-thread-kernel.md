@@ -722,8 +722,8 @@ memory grew from 10.1 to 12.3 MiB.
 ## Host side
 
 The host uses the direct path when the kernel has the `direct-entry` exports
-and the program imports `kandelo.syscall-submit.v1` or `.v2`; every program
-linked with the current SDK imports version 2. `directSyscalls: false` on
+and the program imports `kandelo.syscall-submit.v2`, as every program linked
+with the SDK does. `directSyscalls: false` on
 `NodeComputerInternals` or `BrowserComputerInternals` (`KernelConfig.directSyscalls`) turns it
 off, and so does `KANDELO_DIRECT_SYSCALLS=0` on Node: each Worker then links the
 submit module's channel export (`DirectKernelAttachment.syscalls` is false).

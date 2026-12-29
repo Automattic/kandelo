@@ -809,14 +809,8 @@ fn run_guest(guest: &Guest, channel: u64, start: Start) -> Result<()> {
     for name in ["kernel_get_secure_exec", "kernel_is_fork_child"] {
         linker.func_wrap("kernel", name, || -> i32 { 0 })?;
     }
-    // The syscall glue bounds each channel wait and calls this after a
-    // timeout so a JavaScriptCore VM can finish a collection; Wasmtime needs
-    // no safepoint, so a negative answer makes every later wait unbounded
-    // (libc/glue/channel_syscall.c). Undefined, it trapped any syscall that
-    // waited 100 ms, which a loaded build machine reaches.
-    linker.func_wrap("kernel", "kernel_heap_safepoint", || -> i64 { -1 })?;
     use wasm_posix_shared::program_extensions::{
-        clock_v1, stat_cache_v1, syscall_submit_v1, syscall_submit_v2,
+        clock_v1, stat_cache_v1, syscall_submit_v2,
     };
     // The kernel's submit module on the guest's memory. This runner has no
     // in-thread kernel, and Wasmtime needs no heap safepoints, so the guest
@@ -843,12 +837,6 @@ fn run_guest(guest: &Guest, channel: u64, start: Start) -> Result<()> {
         .instantiate(&mut store, submit_module)?
         .get_func(&mut store, syscall_submit::export(false, false))
         .context("syscall submit module lacks its channel export")?;
-    linker.define(
-        &mut store,
-        syscall_submit_v1::MODULE,
-        syscall_submit_v1::IMPORT,
-        submit,
-    )?;
     linker.define(
         &mut store,
         syscall_submit_v2::MODULE,

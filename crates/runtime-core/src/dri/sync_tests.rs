@@ -228,7 +228,7 @@ fn syncobj_ioctls_have_marshalling_contracts() {
         DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT_V1, DRM_IOCTL_SYNCOBJ_QUERY, DRM_IOCTL_SYNCOBJ_TRANSFER,
         DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL, DRM_IOCTL_SYNCOBJ_EVENTFD, SYNC_IOC_MERGE,
         SYNC_IOC_FILE_INFO, SYNC_IOC_SET_DEADLINE, DMA_BUF_IOCTL_EXPORT_SYNC_FILE,
-        DMA_BUF_IOCTL_IMPORT_SYNC_FILE, DRM_IOCTL_WPK_EXPORT_FENCE] {
+        DMA_BUF_IOCTL_IMPORT_SYNC_FILE] {
         let contract = wasm_posix_shared::ioctl_contract::request_contract(request)
             .unwrap_or_else(|| panic!("{request:#x} has no contract"));
         let encoded = (request >> 16) & 0x3fff;

@@ -374,7 +374,7 @@ mod tests {
 
         // A field moved in a struct programs marshal.
         let mut layout = snapshot.clone();
-        let field = &mut layout["marshalled_structs"]["WasmStat"]["fields"]
+        let field = &mut layout["marshalled_structs"]["WasmTimespec"]["fields"]
             .as_array_mut()
             .unwrap()[0];
         let offset = field["offset"].as_u64().unwrap();

@@ -74,7 +74,7 @@ int main(void)
 	printf("set-exec %d\n", __kandelo_memgroup_v1(&set_exec, sizeof set_exec, MEMGROUP_OP_SET_EXEC));
 
 	char path[96];
-	show("/proc/kandelo/memgroups/machine");
+	show("/proc/kandelo/memgroups/computer");
 	snprintf(path, sizeof path, "/proc/kandelo/memgroups/%u/status", id);
 	show(path);
 	snprintf(path, sizeof path, "/proc/kandelo/memgroups/%u/procs", id);
@@ -100,6 +100,6 @@ int main(void)
 	printf("open-after-close %d\n", __kandelo_memgroup_v1(&open_request, sizeof open_request, MEMGROUP_OP_OPEN));
 	snprintf(path, sizeof path, "/proc/kandelo/memgroups/%u/status", id);
 	show(path);
-	show("/proc/kandelo/memgroups/machine");
+	show("/proc/kandelo/memgroups/computer");
 	return 0;
 }

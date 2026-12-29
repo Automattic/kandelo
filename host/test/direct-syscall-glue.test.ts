@@ -4,8 +4,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ABI_SYSCALLS } from "../src/generated/abi";
 import {
-  SYSCALL_SUBMIT2_IMPORT,
-  SYSCALL_SUBMIT2_MODULE,
+  SYSCALL_SUBMIT_IMPORT,
   SYSCALL_SUBMIT_MODULE,
 } from "../src/generated/program-extensions";
 import type { DirectSyscallCount } from "../src/owner/process-answers";
@@ -110,11 +109,10 @@ afterAll(() => {
 describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
   it("leaves the transport to the host: the program imports submit, not the kernel entry", () => {
     const imports = WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(direct.programPath)));
-    expect(imports.filter(entry => entry.module === SYSCALL_SUBMIT2_MODULE))
-      .toEqual([{ module: SYSCALL_SUBMIT2_MODULE, name: SYSCALL_SUBMIT2_IMPORT, kind: "function" }]);
-    expect(imports.filter(entry => entry.module === SYSCALL_SUBMIT_MODULE)).toEqual([]);
+    expect(imports.filter(entry => entry.module === SYSCALL_SUBMIT_MODULE))
+      .toEqual([{ module: SYSCALL_SUBMIT_MODULE, name: SYSCALL_SUBMIT_IMPORT, kind: "function" }]);
     expect(imports.filter(entry => entry.module === "kernel"
-      && (entry.name === "kernel_direct_syscall" || entry.name === "kernel_heap_safepoint"))).toEqual([]);
+      && entry.name === "kernel_direct_syscall")).toEqual([]);
   });
 
   it("runs eligible syscalls in the process Worker", async () => {

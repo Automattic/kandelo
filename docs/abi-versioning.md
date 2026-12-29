@@ -798,9 +798,7 @@ there would have changed the program digest and refused every existing program.
   describes;
 - **checked:** `dump-abi --check` regenerates it from its source and
   fails on drift. Its producer also verifies the record against the code
-  that uses it. `program_legacy_requests` comes from
-  `shared::legacy_pshared`, which the kernel's dispatch arms use. The frozen cohort exercises
-  older binaries against those request numbers;
+  that uses it;
 - **not hashed:** `local_abi_identity` leaves it out of the program
   digest, so recording it keeps every existing program valid;
 - **frozen:** its first appearance is additive. Any later change to it
@@ -808,16 +806,10 @@ there would have changed the program digest and refused every existing program.
   bump. Its meaning can only change with a new baseline.
 
 At the next program baseline, a frozen record either joins the digested
-surface (for example, `program_legacy_requests` folded into `syscalls`)
-or is removed with the behavior it describes. Do not use this surface
+surface or is removed with the behavior it describes, as those requests were
+with ABI 57. No section is on this surface now. Do not use this surface
 for new interfaces. New interfaces belong in the digested surface under
 a new baseline, or in a [program extension](program-extensions.md).
-
-Recording a request's numbers and argument meanings does not freeze its
-semantics. Requests 400–414 may move toward POSIX behavior for ABI-56
-programs, as the maintainer decided in
-`docs/plans/2026-11-15-process-shared-synchronization-design.md`. Such a
-change is documented where it lands and in `docs/posix-status.md`.
 
 ### Host adapter version 9
 
@@ -3584,9 +3576,6 @@ captures:
   see [Frozen baseline records](#frozen-baseline-records)). See
   [Which changes force a program
   rebuild](#which-changes-force-a-program-rebuild).
-- `program_legacy_requests` — the process-shared pthread requests 400–414
-  that ABI-56 programs issue, with their arguments and result
-  conventions. It is a frozen baseline record.
 - `platform_limits` — the advertised `ARG_MAX`, `PATH_MAX`, and `IOV_MAX`
   values plus defensive process-startup argv/environment count caps generated
   into the TypeScript host and public musl headers.
@@ -6113,9 +6102,18 @@ way to do each of these:
   are the imports with which the host loaded libraries itself
   (`env.__wasm_dlopen` and its relatives). Every shared library lists its
   functions only in its symbol index (`--kandelo-table-bound-dynsym`).
+- **System calls:** `kandelo.syscall-submit.v2`. Version 1 and its way to end a
+  signal handler are gone, with the import `kernel.kernel_heap_safepoint`. The
+  channel field `SIG_OLD_MASK` keeps its place and has no reader.
 - **Stack capture:** `kandelo.stack.v2`, which knows inlined functions.
 - **Resuming on demand:** `kandelo.continuation-resume.v3` and version 7 of the
   resume map. `kandelo.resume-map.v1`, which declared that version, is gone.
+- **Process-shared locks:** `kandelo.psync.v1`. Requests 400 to 414 are gone.
+- **The old GL stack:** its requests (`GLIO_*`, `WPK_BIND_FOREIGN_TEXTURE`,
+  `WPK_IMPORT_IMAGE`, `WPK_IMPORT_PLANAR_IMAGE`, `WPK_EXPORT_IMAGE` and
+  `WPK_EXPORT_FENCE`) are unknown requests now. Since adapter 50 the kernel had
+  refused them all.
+- **`/proc/kandelo/memgroups/machine`** is `/proc/kandelo/memgroups/computer`.
 - **References and imported globals of a fork:** the constants of their old
   descriptions are gone. Hosts have not read them since adapter 168.
 

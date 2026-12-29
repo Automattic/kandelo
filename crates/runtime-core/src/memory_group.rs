@@ -505,7 +505,7 @@ impl MemoryGroups {
         })
     }
 
-    /// `/proc/kandelo/memgroups/machine`.
+    /// `/proc/kandelo/memgroups/computer`.
     pub fn render_computer(&self) -> Result<crate::IoBuffer<u8>, Errno> {
         let computer = self.computer();
         let mut out = crate::IoBuffer::try_with_capacity(160)?;
