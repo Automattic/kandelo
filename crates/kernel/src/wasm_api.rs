@@ -4437,17 +4437,33 @@ fn checked_process_size_bits(raw: u64, pointer_bits: u32) -> Result<u64, Errno> 
     channel_scalar::process_size_for_pointer_bits(raw, pointer_bits).ok_or(Errno::EINVAL)
 }
 
+/// A `size_t` as the caller means it. `None` if the kernel cannot represent it,
+/// which has 32-bit addresses also for a program with 64-bit ones.
+fn channel_process_size(syscall_number: u32, args: &[i64; 6], index: usize) -> Result<Option<usize>, Errno> {
+    // WHY: getBigInt64/setBigInt64 transports the physical 64 bits through a
+    // signed i64. Reinterpret before the width check so a valid wasm64 size_t
+    // with bit 63 set is not mistaken for a negative length.
+    let raw = channel_scalar::process_size_argument(syscall_number, args, index);
+    let value = checked_process_size_bits(raw, u32::from(current_caller_pointer_width()?) * 8)?;
+    Ok(usize::try_from(value).ok())
+}
+
 fn checked_channel_process_size(
     syscall_number: u32,
     args: &[i64; 6],
     index: usize,
 ) -> Result<usize, Errno> {
-    // WHY: getBigInt64/setBigInt64 transports the physical 64 bits through a
-    // signed i64. Reinterpret before the width check so a valid wasm64 size_t
-    // with bit 63 set is not mistaken for a negative length.
-    let raw = channel_scalar::process_size_argument(syscall_number, args, index);
-    let value = checked_process_size_bits(raw, usize::BITS)?;
-    usize::try_from(value).map_err(|_| Errno::EINVAL)
+    channel_process_size(syscall_number, args, index)?.ok_or(Errno::EINVAL)
+}
+
+/// The length of a range of the caller's memory. No program has as much as the
+/// kernel cannot represent, so a part of such a range is not there: `ENOMEM`.
+fn checked_channel_memory_length(
+    syscall_number: u32,
+    args: &[i64; 6],
+    index: usize,
+) -> Result<usize, Errno> {
+    channel_process_size(syscall_number, args, index)?.ok_or(Errno::ENOMEM)
 }
 
 fn reportable_channel_transfer_count(requested: usize) -> usize {
@@ -4642,6 +4658,14 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         ($index:literal) => {
             match checked_channel_process_size(nr, args, $index) {
                 Ok(size) => size,
+                Err(error) => return -(error as i32),
+            }
+        };
+    }
+    macro_rules! memory_length {
+        ($index:literal) => {
+            match checked_channel_memory_length(nr, args, $index) {
+                Ok(length) => length,
                 Err(error) => return -(error as i32),
             }
         };
@@ -5088,8 +5112,8 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
 
         // Memory
         47 => mapping_calls::munmap(process_address!(0), process_size!(1)), // SYS_MUNMAP
-        49 => mapping_calls::mprotect(process_address!(0), process_size!(1), a3 as u32), // SYS_MPROTECT
-        128 => kernel_madvise(process_address!(0), process_size!(1), a3 as u32), // SYS_MADVISE
+        49 => mapping_calls::mprotect(process_address!(0), memory_length!(1), a3 as u32), // SYS_MPROTECT
+        128 => kernel_madvise(process_address!(0), memory_length!(1), a3 as u32), // SYS_MADVISE
 
         // Environment — musl: name/value are null-terminated strings
         42 => kernel_isatty(a1), // SYS_ISATTY
@@ -6238,33 +6262,11 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
             }
         }
 
-        // mlock/munlock: no-op in Wasm (all memory is "locked")
-        // Return ENOMEM for addresses beyond Wasm memory bounds
-        279 | 280 => {
-            // mlock, mlock2: (addr, len, ...)
-            let addr = process_address!(0);
-            let len = process_size!(1);
-            if addr
-                .checked_add(len)
-                .map_or(true, |end| end > 1_073_741_824)
-            {
-                -(Errno::ENOMEM as i32)
-            } else {
-                0
-            }
-        }
-        281 => {
-            // munlock: (addr, len)
-            let addr = process_address!(0);
-            let len = process_size!(1);
-            if addr
-                .checked_add(len)
-                .map_or(true, |end| end > 1_073_741_824)
-            {
-                -(Errno::ENOMEM as i32)
-            } else {
-                0
-            }
+        // mlock, munlock, mlock2: (addr, len, ...)
+        279..=281 => {
+            let (addr, len) = (process_address!(0), memory_length!(1));
+            let (_gkl, proc) = unsafe { get_process() };
+            syscalls::sys_mlock(proc, addr, len).map_or_else(|error| -(error as i32), |()| 0)
         }
         282 | 283 => 0, // mlockall, munlockall: success
         // SYS_GETPRIORITY
@@ -6575,7 +6577,7 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
                 Err(error) => -(error as i32),
             }
         }
-        278 => mapping_calls::msync(process_address!(0), process_size!(1), a3 as u32), // SYS_MSYNC
+        278 => mapping_calls::msync(process_address!(0), memory_length!(1), a3 as u32), // SYS_MSYNC
 
         // -- Process stubs --
         // personality(2) is Linux-only and absent from POSIX. Kandelo has no
