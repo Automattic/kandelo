@@ -14,11 +14,6 @@ describe("spawn host parity", () => {
     const start = readFileSync(join(repoRoot, "host", "src", "start-computer.ts"), "utf8");
     expect(start).toMatch(/programs\.openMemories\(\{[\s\S]*?forkCopy: config\.forkCopy,[\s\S]*?\}\);/);
     for (const entry of [nodeEntry, browserEntry]) expect(readFileSync(entry, "utf8"), entry).toContain("await startComputer(msg, runtime, {");
-    for (const host of ["node-kernel-host.ts", "browser-kernel-host.ts"]) {
-      expect(
-        readFileSync(join(repoRoot, "host", "src", host), "utf8"),
-        host,
-      ).toContain("forkCopy: options.forkCopy,");
-    }
+    expect(readFileSync(join(repoRoot, "host", "src", "machine-host.ts"), "utf8")).toContain("forkCopy: options.forkCopy,");
   });
 });

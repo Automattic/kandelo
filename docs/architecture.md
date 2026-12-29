@@ -4574,11 +4574,12 @@ their own (`kernel-protocol-shared.ts`) with an export each.
 
 `NodeKernelHost` and `BrowserKernel` have a common base, `MachineHost`
 (`machine-host.ts`). A request that both hosts serve belongs there. The two
-classes themselves only start and end the kernel Worker, and
-handle what one platform alone has, such as framebuffers and audio in a browser
-or native ports on Node.js. The kernel Worker's side is alike: `machineRequests`
-(`machine-requests.ts`) has a table of the requests that both hosts serve, and
-each Worker entry handles only its own.
+classes themselves only make and end the Workers, and handle what one platform
+alone has, such as framebuffers and audio in a browser or native ports on
+Node.js. The kernel Worker's side is alike: `machineRequests`
+(`machine-requests.ts`) has a table of the requests that both hosts serve,
+`startComputer` and `endComputer` do what both do at the start and the end, and
+each Worker entry does only its own.
 
 ### A program for the machine's owner
 

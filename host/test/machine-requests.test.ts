@@ -50,7 +50,7 @@ describe("the requests that both hosts serve alike", () => {
 
   it("leaves what it does not know to the host", () => {
     const { serve } = worker({});
-    for (const type of ["init", "destroy", "set_bridge_port", "toString", "constructor"]) expect(serve({ type })).toBe(false);
+    for (const type of ["init", "audio_snapshot", "toString", "constructor"]) expect(serve({ type })).toBe(false);
   });
 });
 

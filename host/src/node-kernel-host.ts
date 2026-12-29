@@ -2,8 +2,6 @@ import { formatErrorSummary } from "./host-diagnostic";
 import { startLinuxWorkerService } from "./linux/worker-service";
 export type { ProcessGenerationEvent } from "./process-generation-observation";
 export type { SpawnOptions } from "./machine-host";
-import { DEFAULT_KERNEL_MAX_PAGES } from "./constants";
-import { exchangeByteLimit } from "./exchange-controller";
 import { MachineHost, type MachineHostOptions } from "./machine-host";
 import { HostFileTable } from "./vfs/host-file-table";
 /**
@@ -35,10 +33,8 @@ import {
 } from "node:worker_threads";
 import { BinaryNotFoundError, resolveBinary } from "./binary-resolver";
 import { maybeDecompressImage } from "./vfs/vfs-image-transport";
-import { NoValidOverlayGenerationError, OlderComputerError } from "./vfs/saved-computer";
 import { resolveImageOwnedLazyAsset } from "./vfs/vfs-asset-group-reference";
 import type {
-  HostDiagnostic,
   MainToKernelMessage,
   KernelToMainMessage,
 } from "./node-kernel-protocol";
@@ -57,7 +53,6 @@ import {
   WASM_PAGE_SIZE,
 } from "./constants";
 import { projectGuestTree } from "./vfs/guest-tree-projection";
-import { awaitGracefulKernelRealmDestroyOutcome, PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS } from "./kernel-realm-destroy";
 import type { NodeSessionSeedTree } from "./vfs/session-seed";
 import { DESKTOP_MEMORY_PROFILE, selectKernelMaxPages, selectVfsFileReadBytes } from "./runtime-memory-profile";
 import {
@@ -361,20 +356,7 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
     this.worker.on("error", (err) => {
       const error = err instanceof Error ? err : new Error(String(err));
       this.failKernelHost(error);
-      const diagnostic: HostDiagnostic = {
-        pid: 0,
-        source: "kernel worker",
-        message: `[NodeKernelHost] kernel worker error: ${error.message}`,
-      };
-      // A worker-level error cannot send a typed message itself. Preserve the
-      // same callback contract and a visible default without treating the
-      // failure as guest stderr.
-      console.error(diagnostic.message);
-      try {
-        this.options.onHostDiagnostic?.(diagnostic);
-      } catch (callbackError) {
-        console.error("[NodeKernelHost] onHostDiagnostic callback failed:", callbackError);
-      }
+      this.reportWorkerFailure(`kernel worker error: ${error.message}`);
     });
     // The supervisor fails with the machine: without it no process Worker
     // can start or be watched.
@@ -383,8 +365,7 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
       const error = new Error(`Worker supervisor ${reason}`);
       this.failKernelHost(error);
       console.error(`[NodeKernelHost] ${error.message}`);
-      this.kernelWorkerExitExpected = true;
-      void this.terminateWorker().catch(() => {});
+      this.endFailedWorkers();
     };
     supervisor.on("error", (err) => supervisorFailed(`error: ${err instanceof Error ? err.message : String(err)}`));
     supervisor.on("exit", (code) => supervisorFailed(`exited unexpectedly (code ${code})`));
@@ -405,91 +386,27 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
         `Kernel worker exited unexpectedly (code ${code})`,
       );
       this.failKernelHost(error);
-      const diagnostic: HostDiagnostic = {
-        pid: 0,
-        source: "kernel worker",
-        message: `[NodeKernelHost] ${error.message}`,
-      };
-      console.error(diagnostic.message);
-      try {
-        this.options.onHostDiagnostic?.(diagnostic);
-      } catch (callbackError) {
-        console.error(
-          "[NodeKernelHost] onHostDiagnostic callback failed:",
-          callbackError,
-        );
-      }
+      this.reportWorkerFailure(error.message);
     });
 
-    // Send init and wait for ready. A typed init_error is required here
-    // because an async handler rejection does not reliably terminate a worker.
     try {
-      await new Promise<void>((resolve, reject) => {
-        let settled = false;
-        const cleanup = () => {
-          this.worker.removeListener("message", readyHandler);
-          this.worker.removeListener("error", errorHandler);
-          this.worker.removeListener("exit", exitHandler);
-        };
-        const settle = (fn: () => void) => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          fn();
-        };
-        const readyHandler = (msg: KernelToMainMessage) => {
-          if (msg.type === "ready") {
-            if (this.kernelFatalError !== null) {
-              settle(() => reject(this.kernelFatalError!));
-            } else {
-              settle(resolve);
-            }
-          } else if (msg.type === "init_error") {
-            settle(() =>
-              reject(msg.recovery === "no-valid-overlay-generation"
-                ? new NoValidOverlayGenerationError()
-                : msg.recovery === "older-computer" ? new OlderComputerError()
-                : new Error(`Kernel worker init failed: ${msg.error}`))
-            );
-          } else if (msg.type === "kernel_fatal") {
-            settle(() =>
-              reject(
-                this.kernelFatalError
-                  ?? new Error(`Kernel worker failed: ${msg.error}`),
-              )
-            );
-          }
-        };
-        const errorHandler = (err: Error) => {
-          settle(() => reject(err));
-        };
-        const exitHandler = (code: number) => {
-          settle(() =>
-            reject(
-              this.kernelFatalError
-                ?? new Error(`kernel worker exited before ready (code ${code})`),
-            )
-          );
-        };
-        this.worker.on("message", readyHandler);
-        this.worker.once("error", errorHandler);
-        this.worker.once("exit", exitHandler);
-
+      await this.startKernel(() => {
         const maxPages = this.options.maxPages ?? NODE_MAX_PAGES;
-        const maxProcessMemoryBytes =
-          this.options.maxProcessMemoryBytes
-          ?? (this.options.maxWorkers ?? DEFAULT_MAX_WORKERS) * maxPages * WASM_PAGE_SIZE;
-        this.maxVfsFileReadBytes = selectVfsFileReadBytes(this.options.maxVfsFileReadBytes, this.options.kernelMaxPages);
         const { options } = this;
+        const profile = options.kernelMaxPages === undefined ? DESKTOP_MEMORY_PROFILE
+          : { ...DESKTOP_MEMORY_PROFILE, kernelMaxPages: selectKernelMaxPages(options.kernelMaxPages) };
+        this.maxVfsFileReadBytes = selectVfsFileReadBytes(options.maxVfsFileReadBytes, options.kernelMaxPages);
         const savedComputer = options.experimentalResizablePersistencePath;
         if (options.requireExistingRootfsPersistence && savedComputer === undefined) {
           throw new Error("requireExistingRootfsPersistence requires a path");
         }
         const building = options.imageBuildDeterminism !== undefined;
         const initMsg: MainToKernelMessage = {
-          type: "init",
-          observeProcessGenerations: typeof options.onProcessGenerationEvent === "function",
-          remoteNetwork: options.remoteNetwork,
+          ...this.startMessage(profile, {
+            maxMemoryPages: maxPages,
+            maxProcessMemoryBytes: options.maxProcessMemoryBytes
+              ?? (options.maxWorkers ?? DEFAULT_MAX_WORKERS) * maxPages * WASM_PAGE_SIZE,
+          }),
           kernelWasmBytes: wasmBytes,
           supervisorPort: supervisorChannel.port1,
           rootfsNosuid: options.rootfsNosuid,
@@ -500,22 +417,6 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
           },
           savedComputer: savedComputer === undefined ? undefined
             : { name: savedComputer, mustExist: options.requireExistingRootfsPersistence },
-          config: {
-            memoryGroups: {
-              totalBytes: options.memoryGroups?.totalBytes ?? DESKTOP_MEMORY_PROFILE.memoryGroupTotalBytes,
-              maximumGroups: options.memoryGroups?.maximumGroups ?? DESKTOP_MEMORY_PROFILE.memoryGroupMaximumGroups,
-            },
-            maxMemoryPages: maxPages,
-            rootfsMetadataBytes: options.rootfsMetadataBytes,
-            kernelMaxPages: options.kernelMaxPages === undefined ? undefined : selectKernelMaxPages(options.kernelMaxPages),
-            maxProcessMemoryBytes,
-            forkCopy: options.forkCopy,
-            directSyscalls: options.directSyscalls,
-            defaultThreadSlots: options.defaultThreadSlots,
-            exchange: {
-              byteLimit: exchangeByteLimit(DEFAULT_KERNEL_MAX_PAGES), activation: options.exchange?.activation,
-            },
-          },
           platform: {
             image: rootfsImage ?? undefined,
             imageFile: options.rootfsImageFile,
@@ -549,7 +450,6 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
         }
         this.worker.postMessage(initMsg, transfer);
       });
-      this.initialized = true;
       const linux = this.options.linux;
       if (linux) {
         const worker = spawnHostWorkerThread("node-linux-worker-entry");
@@ -622,29 +522,10 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
   }
 
   /** Write a quiescent snapshot to a new staging path without buffering its bytes in JS. */
-  async exportRootfsImageToFile(path: string): Promise<ImageIntegrity> {
-    const result = await this.#exportRootfsFile(path);
-    if (!isImageIntegrity(result)) {
-      throw new Error("kernel worker returned invalid rootfs image integrity");
-    }
-    return result;
-  }
+  exportRootfsImageToFile(path: string): Promise<ImageIntegrity> { return this.exportTo(path); }
 
   /** Save a portable VFS image of the live root filesystem to a new path. */
-  async exportBootableImage(path: string): Promise<{ length: number }> {
-    return await this.#exportRootfsFile(path, true) as { length: number };
-  }
-
-  async #exportRootfsFile(path: string, portable?: true): Promise<unknown> {
-    if (!this.initialized) {
-      throw new Error("rootfs export requires an initialized kernel");
-    }
-    return await this.ask({
-      type: "export_rootfs_image_to_file",
-      path,
-      ...(portable ? { portable } : {}),
-    });
-  }
+  exportBootableImage(path: string): Promise<{ length: number }> { return this.exportPortableTo(path); }
 
   /** Destroy the kernel and release all resources */
   async destroy(): Promise<void> {
@@ -658,15 +539,8 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
     let gracefulDetachFailure: string | undefined;
     this.kernelWorkerExitExpected = true;
     if (this.initialized && this.kernelFatalError === null) {
-      const outcome = await awaitGracefulKernelRealmDestroyOutcome(
-        () => this.ask({ type: "destroy" }),
-        this.options.experimentalResizablePersistencePath !== undefined
-          ? PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS : DESTROY_REQUEST_TIMEOUT_MS,
-      );
-      gracefulDetachFailure = outcome.failure;
-      if (outcome.result !== null) {
-        this.persistenceShutdownFailure = outcome.result.persistenceSyncFailure ?? null;
-      }
+      ({ failure: gracefulDetachFailure } = await this.endGracefully(
+        this.options.experimentalResizablePersistencePath !== undefined, DESTROY_REQUEST_TIMEOUT_MS));
     }
     // WHY: the Worker supervisor owns every process/pthread worker for the
     // kernel worker. Once those Workers have been terminated or contained,
@@ -692,6 +566,11 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
   ): void {
     if (this.kernelFatalError !== null) throw this.kernelFatalError;
     this.worker.postMessage(msg, transfer);
+  }
+
+  protected endFailedWorkers(): void {
+    this.kernelWorkerExitExpected = true;
+    void this.terminateWorker().catch(() => {});
   }
 
   private terminateWorker(): Promise<number> {
@@ -726,21 +605,8 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
         break;
       }
       case "ready":
-      case "init_error":
-        // The temporary init listener resolves readiness. The permanent
-        // listener also receives init terminal messages, so account for them
-        // explicitly rather than relying on implicit fall-through.
+        this.kernelStarted();
         break;
-      case "kernel_fatal": {
-        const error = new Error(`Kernel worker failed: ${msg.error}`);
-        this.failKernelHost(error);
-        // WHY: after a trapped kernel export, Rust may retain an active global
-        // transfer borrow. No later request or process completion is safe to
-        // observe, so stop the poisoned worker after rejecting every waiter.
-        this.kernelWorkerExitExpected = true;
-        void this.terminateWorker().catch(() => {});
-        break;
-      }
       case "exit": {
         this.takeExit(msg.pid, msg.status);
         break;

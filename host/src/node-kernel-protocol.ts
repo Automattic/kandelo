@@ -1,6 +1,4 @@
 import type {
-  InitErrorMessage,
-  KernelFatalMessage,
   PtyOutputMessage,
   SharedToOwner,
   SharedToWorker,
@@ -82,17 +80,9 @@ export interface NodePlatform {
   machineUsage?: "host" | MachineUsage;
 }
 
-export interface ExportRootfsImageToFileMessage {
-  type: "export_rootfs_image_to_file";
-  requestId: number;
-  path: string;
-  portable?: true;
-}
-
 export type MainToKernelMessage =
   | SharedToWorker
-  | InitMessage
-  | ExportRootfsImageToFileMessage;
+  | InitMessage;
 
 // ── Kernel Worker → Main Thread ──
 
@@ -109,8 +99,6 @@ export interface ExitMessage {
 export type KernelToMainMessage =
   | SharedToOwner
   | ReadyMessage
-  | InitErrorMessage
-  | KernelFatalMessage
   | ExitMessage
   | StdoutMessage
   | StderrMessage

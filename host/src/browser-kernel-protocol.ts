@@ -1,6 +1,4 @@
 import type {
-  InitErrorMessage,
-  KernelFatalMessage,
   PtyOutputMessage,
   SharedToOwner,
   SharedToWorker,
@@ -10,7 +8,6 @@ import type {
 import type { StartMessage } from "./start-computer";
 import type { ImageIntegrity } from "./vfs/image-integrity";
 import type { OpfsFileReference } from "./vfs/opfs-file-reference";
-import type { StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
 
 /**
  * Message protocol for main thread ↔ kernel worker communication.
@@ -84,25 +81,10 @@ export interface FbReleaseGenerationAckMessage {
   requestId: number;
 }
 
-export interface ExportRootfsImageToFileMessage {
-  type: "export_rootfs_image_to_file";
-  requestId: number;
-  file: OpfsFileReference;
-  reportProgress?: boolean;
-  portable?: true;
-}
-
-export interface RootfsImageExportProgressMessage {
-  type: "rootfs_image_export_progress";
-  requestId: number;
-  progress: StagedRootfsImageProgress;
-}
-
 export type MainToKernelMessage =
   | SharedToWorker
   | InitMessage
   | SetProcessLimitsMessage
-  | ExportRootfsImageToFileMessage
   | { type: "pcm_output_failed" }
   | { type: "audio_snapshot"; requestId: number }
   | FbReleaseGenerationAckMessage;
@@ -198,8 +180,6 @@ export type KernelToMainMessage =
   | SharedToOwner
   | ReadyMessage
   | { type: "audio_activity" }
-  | InitErrorMessage
-  | KernelFatalMessage
   | ExitMessage
   | StdoutMessage
   | StderrMessage
@@ -210,4 +190,4 @@ export type KernelToMainMessage =
   | FbWriteMessage
   | FbReleaseGenerationMessage
   | FbForgetGenerationMessage
-  | RootfsImageExportProgressMessage;
+;

@@ -135,8 +135,7 @@ All carry the registry tag:
   `leave_unasked`.
 - `crates/runtime-core/src/program_control/mod.rs` — `COOPERATIVE_EXIT_MS`, the
   wait for woken programs at shutdown.
-- `host/src/browser-kernel-worker-entry.ts` and
-  `host/src/node-kernel-worker-entry.ts` — `performDestroy`, which starts it.
+- `host/src/end-computer.ts` — `endPrograms`, which starts it.
 
 Note the musl glue change means every program binary must be **relinked** to pick
 up the new `kernel_exit`-on-SIGKILL behavior; CI rebuilds them from source.

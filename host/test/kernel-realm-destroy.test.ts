@@ -2,10 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { ProcessMemoryCreatorGate } from "../src/process-memory-creator-gate";
 import {
-  awaitGracefulKernelRealmDestroy,
   awaitGracefulKernelRealmDestroyOutcome,
   closeKernelRealmStorage,
-  closeKernelRealmStorageAsync,
   kernelRealmDestroyResult,
   PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS,
   readKernelRealmDestroyResult,
@@ -24,7 +22,7 @@ describe("kernel realm destroy result", () => {
     const lockClose = vi.fn();
     const ready = vi.fn();
     let cleanup: Promise<void> | undefined;
-    const retire = () => cleanup ??= closeKernelRealmStorageAsync([
+    const retire = () => cleanup ??= closeKernelRealmStorage([
       async () => { await deferredClose; if (closeFails) throw closeFailure; },
       journalClose,
       indexClose,
@@ -61,7 +59,7 @@ describe("kernel realm destroy result", () => {
     const failure = new Error("journal close failed");
     const indexClose = vi.fn();
     const lockClose = vi.fn();
-    const closing = closeKernelRealmStorageAsync([
+    const closing = closeKernelRealmStorage([
       () => { throw failure; },
       indexClose,
     ]).then(lockClose);
@@ -75,7 +73,7 @@ describe("kernel realm destroy result", () => {
     const journalError = new Error("journal close EIO");
     const indexError = new Error("index close EIO");
     const outcome = await awaitGracefulKernelRealmDestroyOutcome(async () => {
-      closeKernelRealmStorage([
+      await closeKernelRealmStorage([
         () => { events.push("journal"); throw journalError; },
         () => { events.push("index"); throw indexError; },
         () => { events.push("base"); },
@@ -87,11 +85,11 @@ describe("kernel realm destroy result", () => {
     expect(outcome.failure).toContain("journal close EIO; index close EIO");
   });
 
-  it("retains exact close failures and permits a successful empty storage cleanup", () => {
-    expect(() => closeKernelRealmStorage([])).not.toThrow();
+  it("retains exact close failures and permits a successful empty storage cleanup", async () => {
+    await closeKernelRealmStorage([]);
     const failure = new Error("OPFS close failed");
     try {
-      closeKernelRealmStorage([() => { throw failure; }]);
+      await closeKernelRealmStorage([() => { throw failure; }]);
       expect.unreachable("failed storage close must not return success");
     } catch (error) {
       expect(error).toBeInstanceOf(AggregateError);
@@ -140,7 +138,7 @@ describe("kernel realm destroy result", () => {
   it("reports persistence sync failure rather than acknowledging a clean shutdown", async () => {
     const result = kernelRealmDestroyResult(true, "rootfs persistence shutdown sync failed: EIO");
     expect(readKernelRealmDestroyResult(result)).toEqual(result);
-    expect(await awaitGracefulKernelRealmDestroy(() => Promise.resolve(result), 1000))
+    expect((await awaitGracefulKernelRealmDestroyOutcome(() => Promise.resolve(result), 1000)).failure)
       .toContain("shutdown sync failed");
   });
 
