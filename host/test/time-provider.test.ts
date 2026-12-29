@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { NodePlatformIO } from "../src/vfs/host-directories";
 import { BrowserTimeProvider, NodeTimeProvider, realtimeClockReader } from "../src/vfs/time";
 
 afterEach(() => {
@@ -9,21 +8,6 @@ afterEach(() => {
 function asNanoseconds(value: { sec: number; nsec: number }): bigint {
   return BigInt(value.sec) * 1_000_000_000n + BigInt(value.nsec);
 }
-
-describe.each([
-  ["NodeTimeProvider", () => new NodeTimeProvider()],
-  ["BrowserTimeProvider", () => new BrowserTimeProvider()],
-  ["NodePlatformIO", () => new NodePlatformIO()],
-] as const)("%s CLOCK_BOOTTIME", (_name, createProvider) => {
-  it("uses the same nondecreasing domain as CLOCK_MONOTONIC", () => {
-    const provider = createProvider();
-    const monotonic = asNanoseconds(provider.clockGettime(1));
-    const boottime = asNanoseconds(provider.clockGettime(7));
-
-    expect(boottime).toBeGreaterThanOrEqual(monotonic);
-    expect(boottime - monotonic).toBeLessThan(100_000_000n);
-  });
-});
 
 describe.each([
   ["NodeTimeProvider", () => new NodeTimeProvider()],

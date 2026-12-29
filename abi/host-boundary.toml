@@ -46,6 +46,14 @@ host_monotonic_ns = { signature = "() -> (f64)", why = "Reads the monotonic cloc
 host_getrandom = { signature = "(i32,i32) -> (i32)", why = "Fills a buffer with secure random bytes." }
 
 [[group]]
+name = "The machine's memory and load"
+needs = "Only the platform knows what the machine under Kandelo has and does."
+without = "Fails with ENOSYS. The kernel then reports the memory that programs may have together, and works out the load from their CPU time."
+
+[group.imports]
+host_machine_usage = { signature = "(i32) -> (i32)", why = "Writes total and free memory and three load averages." }
+
+[[group]]
 name = "Later work"
 needs = "Only the host can enter the kernel again later: on its task queue or after a time."
 without = "Every host must have these. Deferred files and the checks of a saved computer's storage depend on them."

@@ -282,6 +282,9 @@ unsafe extern "C" {
     /// no such clock. It takes no pointers, which would cost a JavaScript host
     /// far more than reading the clock.
     fn host_monotonic_ns() -> f64;
+    /// Writes the machine's memory in bytes, its free memory, and the load
+    /// averages over 1, 5 and 15 minutes. -ENOSYS if the host cannot say.
+    fn host_machine_usage(figures: *mut f64) -> i32;
     fn host_ftruncate(handle: i64, length: i64) -> i32;
     fn host_fsync(handle: i64) -> i32;
     fn host_fchmod(handle: i64, mode: u32) -> i32;
@@ -981,6 +984,12 @@ impl HostIO for WasmHostIO {
                 return Ok(reading);
             }
         }
+        // The host's monotonic clock counts from when the machine under Kandelo
+        // booted, or from no moment at all.
+        if clock_id == wasm_posix_shared::clock::CLOCK_BOOTTIME {
+            let up = crate::kmsg::machine_uptime_nsec(self).ok_or(Errno::EIO)? as i64;
+            return Ok((up / 1_000_000_000, up % 1_000_000_000));
+        }
         let mut sec: i64 = 0;
         let mut nsec: i64 = 0;
         let result =
@@ -992,6 +1001,23 @@ impl HostIO for WasmHostIO {
     fn host_monotonic_ns(&mut self) -> Result<i64, Errno> {
         let now = unsafe { host_monotonic_ns() };
         if now >= 0.0 { Ok(now as i64) } else { Err(Errno::EIO) }
+    }
+
+    fn host_machine_usage(&mut self) -> Result<Option<syscalls::MachineUsage>, Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
+        let mut figures = [0f64; 5];
+        if unsafe { host_machine_usage(figures.as_mut_ptr()) } != 0 {
+            return Ok(None);
+        }
+        // A conversion to an integer keeps to its range, and NaN is 0.
+        let [total, free, loads @ ..] = figures;
+        let total_ram = total as u64;
+        Ok(Some(syscalls::MachineUsage {
+            total_ram,
+            free_ram: (free as u64).min(total_ram),
+            loads: loads.map(|load| (load * 65536.0) as u32),
+        }))
     }
 
     fn host_ftruncate(&mut self, handle: i64, length: i64) -> Result<(), Errno> {
@@ -2555,29 +2581,6 @@ pub extern "C" fn kernel_set_rootfs_nosuid(nosuid: i32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_set_cpu_count(count: u32) -> u32 {
     syscalls::set_online_cpus(count)
-}
-
-/// Report the host machine's memory and load, which `sysinfo` returns:
-/// `total_ram` and `free_ram` in bytes, and the 1-, 5- and 15-minute load
-/// averages in Linux's fixed point (the load times 65536). The host calls
-/// this at boot and again just before the kernel services each `sysinfo`,
-/// so programs read current figures. A free figure above the total is
-/// clamped to it. Returns 0. Without the call, `sysinfo` fails with ENOSYS
-/// rather than report figures nobody measured.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_set_machine_usage(
-    total_ram: u64,
-    free_ram: u64,
-    load_1: u32,
-    load_5: u32,
-    load_15: u32,
-) -> i32 {
-    syscalls::set_machine_usage(syscalls::MachineUsage {
-        total_ram,
-        free_ram,
-        loads: [load_1, load_5, load_15],
-    });
-    0
 }
 
 /// Mount the host's directories, before an image is loaded.
@@ -6514,11 +6517,7 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
                 return -(Errno::EFAULT as i32);
             }
             let mut host = WasmHostIO;
-            let uptime_seconds = crate::kmsg::machine_uptime_nsec(&mut host).unwrap_or(0) / 1_000_000_000;
-            let table = unsafe { &*PROCESS_TABLE.0.get() };
-            // Linux counts tasks: each process's main thread and its others.
-            let tasks = table.iter().map(|process| 1 + process.threads.len()).sum();
-            let info = match syscalls::sys_sysinfo(uptime_seconds, tasks) {
+            let info = match syscalls::sys_sysinfo(&mut host) {
                 Ok(info) => info,
                 Err(error) => return -(error as i32),
             };
@@ -12622,13 +12621,9 @@ const SIGEV_THREAD_ID: u32 = 4;
 /// TIMER_ABSTIME flag for timer_settime.
 const TIMER_ABSTIME: i32 = 1;
 
-fn timer_clock_to_host_clock(clock_id: u32) -> Option<u32> {
+fn is_timer_clock(clock_id: u32) -> bool {
     use wasm_posix_shared::clock::*;
-    match clock_id {
-        CLOCK_REALTIME | CLOCK_MONOTONIC => Some(clock_id),
-        CLOCK_BOOTTIME => Some(CLOCK_MONOTONIC),
-        _ => None,
-    }
+    matches!(clock_id, CLOCK_REALTIME | CLOCK_MONOTONIC | CLOCK_BOOTTIME)
 }
 
 #[cfg(test)]
@@ -12637,17 +12632,10 @@ mod posix_timer_tests {
     use wasm_posix_shared::clock::*;
 
     #[test]
-    fn boottime_timers_use_monotonic_host_clock() {
-        assert_eq!(
-            timer_clock_to_host_clock(CLOCK_BOOTTIME),
-            Some(CLOCK_MONOTONIC)
-        );
-    }
-
-    #[test]
     fn timer_create_rejects_unsupported_clock_ids() {
-        assert_eq!(timer_clock_to_host_clock(CLOCK_THREAD_CPUTIME_ID), None);
-        assert_eq!(timer_clock_to_host_clock(99), None);
+        assert!(is_timer_clock(CLOCK_BOOTTIME));
+        assert!(!is_timer_clock(CLOCK_THREAD_CPUTIME_ID));
+        assert!(!is_timer_clock(99));
     }
 }
 
@@ -12667,10 +12655,9 @@ pub fn kernel_timer_create(
 
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
 
-    let host_clock_id = match timer_clock_to_host_clock(clock_id) {
-        Some(id) => id,
-        None => return -(Errno::EINVAL as i32),
-    };
+    if !is_timer_clock(clock_id) {
+        return -(Errno::EINVAL as i32);
+    }
 
     // Parse sigevent (default: SIGEV_SIGNAL with SIGALRM)
     let (sigev_signo, sigev_value_bits, sigev_notify, sigev_tid) = if sevp_ptr.is_null() {
@@ -12697,7 +12684,7 @@ pub fn kernel_timer_create(
     }
 
     let timer_id = match proc.alloc_posix_timer(PosixTimerState {
-        clock_id: host_clock_id,
+        clock_id,
         sigev_signo,
         sigev_value_bits,
         sigev_notify,

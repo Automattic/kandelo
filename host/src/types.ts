@@ -77,11 +77,10 @@ export interface KernelConfig {
    */
   cpuCount?: number;
   /**
-   * The host machine's memory and load as of now, which `sysinfo` returns
-   * and musl's `sysconf(_SC_PHYS_PAGES)` reads. Called at boot and before
-   * each `sysinfo`. Absent, `sysinfo` fails with ENOSYS rather than report
-   * figures nobody measured; image builders leave it absent, since what
-   * they report must not depend on the building machine.
+   * The host machine's memory and load as of now, for `sysinfo` and `/proc`.
+   * Absent, the kernel reports the memory that programs may have together and
+   * works out the load from their CPU time. Image builders leave it absent:
+   * what they report must not depend on the building machine.
    */
   machineUsage?: () => MachineUsage | undefined;
 }

@@ -719,8 +719,19 @@ fn monotonic_nsec<H: HostIO + ?Sized>(host: &mut H) -> Option<u64> {
 /// machine's uptime, so it agrees with `dmesg`. `None` when the host cannot
 /// read the clock.
 pub fn machine_uptime_nsec<H: HostIO + ?Sized>(host: &mut H) -> Option<u64> {
-    let raw = monotonic_nsec(host)?;
-    Some(with_ring(|ring| ring.rebase(raw)))
+    monotonic_nsec(host).map(uptime_at)
+}
+
+/// When the machine booted, on the host's `CLOCK_MONOTONIC`.
+pub fn booted_at<H: HostIO + ?Sized>(host: &mut H) -> Option<u64> {
+    let now = monotonic_nsec(host)?;
+    Some(now - uptime_at(now))
+}
+
+/// How long the machine had been up at `raw_nsec` on the host's
+/// `CLOCK_MONOTONIC`.
+pub fn uptime_at(raw_nsec: u64) -> u64 {
+    with_ring(|ring| ring.rebase(raw_nsec))
 }
 
 fn format_event(args: core::fmt::Arguments<'_>) -> EventText {

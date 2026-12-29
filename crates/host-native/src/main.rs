@@ -542,6 +542,7 @@ fn link_kernel(
         },
     )?;
     // This host does not prove that no thread of a process runs.
+    linker.func_wrap("env", "host_machine_usage", |_figures: u32| -> i32 { -38 })?;
     linker.func_wrap("env", "host_proc_quiescent_epoch", |_pid: u32| -> i64 { -1 })?;
     for (name, read_guest) in [
         ("host_proc_read_bytes", true),

@@ -5590,3 +5590,13 @@ The program reader (`wr_*`, version 5) no longer reports a program's libraries
 and run path.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 172
+
+The kernel asks the host for the memory and load of the machine under Kandelo
+when a program reads them: `host_machine_usage(figures)` writes five `f64`:
+total and free bytes of memory, and the load averages over 1, 5 and 15 minutes.
+It answers `-ENOSYS` if the host cannot say. `kernel_set_machine_usage`, which
+the host had to call before each `sysinfo`, is gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

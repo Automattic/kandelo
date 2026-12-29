@@ -81,6 +81,11 @@ impl ProgramControl {
     }
 
     /// Take in one report and answer with what the host does now, in order.
+    /// See [`memory::Memories::pages`].
+    pub fn memory_pages(&self) -> Option<(u64, u64)> {
+        self.memories.pages()
+    }
+
     /// A report that is refused changes nothing.
     pub fn report(
         &mut self, kernel: &mut dyn LaunchKernel, facts: &[Record], out: &mut Vec<Record>,

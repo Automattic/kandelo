@@ -2602,7 +2602,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 171,
+      "required_host_adapter_version": 172,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2684,7 +2684,6 @@
       "kernel_rootfs_stat_lease",
       "kernel_rootfs_supports_stat_lease",
       "kernel_set_cpu_count",
-      "kernel_set_machine_usage",
       "kernel_set_max_addr",
       "kernel_settle_wakeup_events",
       "kernel_signal_dequeue_has_work"
@@ -2931,7 +2930,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 171,
+    "version": 172,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5636,11 +5635,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_set_machine_usage",
-      "signature": "(i64,i64,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_set_main_channel_addr",
       "signature": "(i32,i64) -> (i32)"
     },
@@ -6210,6 +6204,12 @@
       "module": "env",
       "name": "host_lstat_components",
       "signature": "(i64,i32,i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_machine_usage",
+      "signature": "(i32) -> (i32)"
     },
     {
       "kind": "func",

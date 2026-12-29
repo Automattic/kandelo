@@ -13,7 +13,7 @@
 use alloc::collections::BTreeSet;
 use core::cell::UnsafeCell;
 
-use wasm_posix_shared::clock::{CLOCK_MONOTONIC, CLOCK_REALTIME};
+use wasm_posix_shared::clock::{CLOCK_BOOTTIME, CLOCK_MONOTONIC, CLOCK_REALTIME};
 use wasm_posix_shared::Errno;
 
 use crate::lock::AdvisoryLockManager;
@@ -304,10 +304,12 @@ pub fn set_posix(
     interval_ns: i64,
 ) -> Result<(i64, i64), Errno> {
     let old = remaining_posix(process, host, id)?;
-    let absolute = absolute.then(|| match posix(process, id) {
-        Ok((_, timer)) if timer.clock_id == CLOCK_REALTIME => Clock::Realtime,
-        _ => Clock::Monotonic,
-    });
+    let clock_id = posix(process, id)?.1.clock_id;
+    let mut value_ns = value_ns;
+    if absolute && clock_id == CLOCK_BOOTTIME && value_ns != 0 {
+        value_ns = value_ns.saturating_add(crate::kmsg::booted_at(host).ok_or(Errno::EIO)? as i64);
+    }
+    let absolute = absolute.then_some(if clock_id == CLOCK_REALTIME { Clock::Realtime } else { Clock::Monotonic });
     set(process, host, Timer::Posix(id as u32), value_ns, absolute, interval_ns)?;
     Ok(old)
 }
