@@ -123,7 +123,7 @@ fn fork(order: &Order, mode: Mode, launch: &mut Option<ForkLaunch>) -> Result<(u
 fn lent_slot_is_back(order: &Order, launch: &ForkLaunch) {
     if let Some(slot) = launch.slot {
         let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-        fork_start::returned(table, order.caller_pid, slot);
+        fork_start::returned(table, order.caller_pid, slot, Some(launch.child));
     }
 }
 

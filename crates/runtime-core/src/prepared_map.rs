@@ -51,8 +51,8 @@ struct Node<Key, Value> {
 
 pub(crate) struct PreparedEntry<Key, Value>(Box<Node<Key, Value>>);
 
-impl<Value> PreparedEntry<u64, Value> {
-    pub(crate) fn replace_key(&mut self, key: u64) { self.0.key = key; }
+impl<Key: Copy, Value> PreparedEntry<Key, Value> {
+    pub(crate) fn replace_key(&mut self, key: Key) { self.0.key = key; }
 }
 
 #[cfg(test)]

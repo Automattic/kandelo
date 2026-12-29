@@ -573,7 +573,7 @@ impl ProcessTable {
             // The host gives its pages back once its Workers are gone.
             let mut memory = crate::memory::MemoryManager::new();
             memory.set_data_limit(proc.rlimits[2][0]);
-            proc.memory = memory;
+            proc.memory = memory.into();
             self.note_group_completion_exec_retirement(pid, generation);
         }
         self.take_group_place(pid);

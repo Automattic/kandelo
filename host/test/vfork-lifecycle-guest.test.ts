@@ -12,6 +12,7 @@ const externalSignalProgram = resolveBinary(
   "programs/vfork-external-signal.wasm",
 );
 const futexProgram = resolveBinary("programs/vfork-futex.wasm");
+const mappingsProgram = resolveBinary("programs/vfork-mappings.wasm");
 const stateProgram = resolveBinary("programs/vfork-posix-state.wasm");
 const execChild = resolveBinary("programs/exec-child.wasm");
 
@@ -142,6 +143,24 @@ describe("production vfork lifecycle", () => {
       programPath: futexProgram, argv: ["vfork-futex"], useDefaultRootfs: false, timeout: 15_000,
     });
     expect(result.stdout).toBe("PASS\n");
+    expect(result.exitCode, result.stderr).toBe(0);
+  });
+
+  it("gives the child and the parent's other threads different places in their one memory", { timeout: 60_000 }, async () => {
+    const result = await runCentralizedProgram({
+      programPath: mappingsProgram, argv: ["vfork-mappings"], useDefaultRootfs: false, timeout: 50_000,
+    });
+    expect(result.stdout, result.stderr).toBe("PASS\n");
+    expect(result.exitCode, result.stderr).toBe(0);
+  });
+
+  it("leaves the memory to the child when a thread of the parent runs another program", { timeout: 60_000 }, async () => {
+    const path = "/bin/vfork-mappings";
+    const result = await runCentralizedProgram({
+      programPath: mappingsProgram, argv: ["vfork-mappings", path], execPrograms: new Map([[path, mappingsProgram]]),
+      useDefaultRootfs: false, timeout: 50_000,
+    });
+    expect(result.stdout, result.stderr).toBe("PASS\n");
     expect(result.exitCode, result.stderr).toBe(0);
   });
 

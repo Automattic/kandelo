@@ -1837,7 +1837,7 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
     child.dir_streams.clear();
     child.signals = signals;
     child.main_thread_signals = PerThreadSignalState::new();
-    child.memory = memory;
+    child.memory = memory.into();
     child.terminal = terminal;
     child.environ = environ;
     child.argv = argv;
@@ -1873,7 +1873,7 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
     // installs retained CPU DRI mappings from its live parent after parsing;
     // serialized bytes alone cannot mint those backing references.
     child.fb_binding = None;
-    child.dri_bindings.clear();
+    child.memory.dri_bindings.clear();
     child.fork_count = 0;
     // A child's CPU time starts at zero (POSIX fork: tms_* and ru_* reset).
     child.cpu = crate::cpu_time::ProcessCpu::default();
@@ -2313,7 +2313,7 @@ pub fn deserialize_exec_state(buf: &[u8], pid: u32) -> Result<Process, Errno> {
     process.dir_streams.clear();
     process.signals = signals;
     process.main_thread_signals = main_thread_signals;
-    process.memory = memory;
+    process.memory = memory.into();
     process.terminal = terminal;
     process.environ = environ;
     process.argv = argv;
@@ -2342,7 +2342,7 @@ pub fn deserialize_exec_state(buf: &[u8], pid: u32) -> Result<Process, Errno> {
     process.fork_pipe_replay = IoBuffer::new();
     process.has_exec = false;
     process.fb_binding = None;
-    process.dri_bindings.clear();
+    process.memory.dri_bindings.clear();
     process.fork_count = 0;
     process.cpu = crate::cpu_time::ProcessCpu::default();
     crate::process_table::bump_inherited_dri_bos(&process);
@@ -2472,7 +2472,7 @@ mod tests {
         assert_eq!(child.terminal.foreground_pgid, 313);
         // The host fork transaction records child attachments only after the
         // corresponding shmat and byte materialization have both succeeded.
-        assert!(child.shm_mappings.is_empty());
+        assert!(child.memory.shm_mappings.is_empty());
     }
 
     #[test]
@@ -2936,7 +2936,7 @@ mod tests {
         assert_eq!(restored.signals.pending, 0);
         assert_eq!(restored.main_thread_signals.pending, 0);
         assert_eq!(restored.terminal.foreground_pgid, 919);
-        assert!(restored.shm_mappings.is_empty());
+        assert!(restored.memory.shm_mappings.is_empty());
     }
 
     #[test]

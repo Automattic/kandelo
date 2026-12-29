@@ -171,7 +171,7 @@ impl ProcessTable {
         // Only exact kernel-owned direct backings may survive as aliases.
         // Device and legacy descriptor effects still need their own owner.
         if proc.fb_binding.is_some() || !crate::syscalls::group_dri_bindings_supported(proc, receipt.group)
-            || !proc.shm_mappings.is_empty() || proc.memory.has_unsupported_group_shared_mapping(receipt.group) {
+            || !proc.memory.shm_mappings.is_empty() || proc.memory.has_unsupported_group_shared_mapping(receipt.group) {
             return Err(Errno::EOPNOTSUPP);
         }
         proc.memory.observe_group_virtual_growth(observed_pages)?;
@@ -209,7 +209,7 @@ impl ProcessTable {
         // Device and legacy shared-memory cleanup is not implied by a plan.
         // Direct anonymous objects already participate in exact image custody.
         if proc.fb_binding.is_some() || !crate::syscalls::group_dri_bindings_supported(proc, receipt.group)
-            || !proc.shm_mappings.is_empty() || proc.memory.has_unsupported_group_shared_mapping(receipt.group) {
+            || !proc.memory.shm_mappings.is_empty() || proc.memory.has_unsupported_group_shared_mapping(receipt.group) {
             return Err(Errno::EOPNOTSUPP);
         }
         let operation = intent(syscall, args)?;
@@ -493,7 +493,7 @@ mod tests {
         assert_eq!(table.validate_legacy_mapping_backend(pid), Err(Errno::EOPNOTSUPP));
         let after = table.memory_groups().snapshot(group).unwrap();
         assert_eq!((after.tasks, after.images, after.backings), (before.tasks, before.images, before.backings));
-        assert!(table.get(pid).unwrap().shm_mappings.is_empty());
+        assert!(table.get(pid).unwrap().memory.shm_mappings.is_empty());
         assert_eq!(table.validate_legacy_mapping_backend(ordinary), Ok(()));
     }
 
@@ -920,7 +920,7 @@ mod tests {
         let old = prepare(&mut table, pid);
         let mut successor = MemoryManager::new();
         let newer = successor.prepare_memory_change(MemoryChange::Map { hint: 0, len: P, prot: 1, flags: ANON }).unwrap();
-        table.get_mut(pid).unwrap().memory = successor;
+        table.get_mut(pid).unwrap().memory = successor.into();
         table.get_mut(pid).unwrap().exec_generation += 1;
         table.cancel_group_memory_change(pid, pid, old.token).unwrap();
         table.get(pid).unwrap().memory.validate_memory_change(&newer).unwrap();

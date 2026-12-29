@@ -15,7 +15,7 @@ use wasm_posix_shared::lock_type::*;
 use wasm_posix_shared::mode::{
     S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_ISGID, S_ISUID,
 };
-use wasm_posix_shared::rlimit::{RLIMIT_AS, RLIMIT_FSIZE, RLIM_INFINITY};
+use wasm_posix_shared::rlimit::{RLIMIT_AS, RLIMIT_DATA, RLIMIT_FSIZE, RLIM_INFINITY};
 use wasm_posix_shared::seek::*;
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::{
@@ -915,9 +915,20 @@ fn dri_fd_has_bo_handle(dri: &crate::ofd::DriFdState, bo_id: crate::dri::BoId) -
     dri.gem.borrow().handles.values().any(|&candidate| candidate == bo_id)
 }
 
+/// The host lets go of the memory that `proc` works in ([`Process::leave_shared_memory`]).
+/// Returns whether another process works on there.
+pub fn give_up_shared_memory(proc: &mut Process, host: &mut dyn HostIO) -> bool {
+    let shared = proc.memory.borrower().is_some();
+    if shared {
+        release_process_fb_binding(proc, host);
+        proc.leave_shared_memory();
+    }
+    shared
+}
+
 fn release_process_dri_mappings(proc: &mut Process, host: &mut dyn HostIO) {
     let pid = proc.pid as i32;
-    let effects = collect_dri_mapping_releases(core::mem::take(&mut proc.dri_bindings));
+    let effects = collect_dri_mapping_releases(core::mem::take(&mut proc.memory.dri_bindings));
     apply_dri_release_effects(pid, effects, host);
 }
 
@@ -929,6 +940,9 @@ fn release_process_fb_binding(proc: &mut Process, host: &mut dyn HostIO) {
     if proc.fb_binding.is_some() {
         host.unbind_framebuffer(proc.pid as i32);
         proc.fb_binding = None;
+        if proc.memory_pid() == proc.pid {
+            proc.memory.displayed = None;
+        }
         if !proc_has_fb0_fd(proc) {
             maybe_release_fb0(proc.pid);
         }
@@ -940,6 +954,7 @@ pub fn release_exec_image_state(proc: &mut Process, host: &mut dyn HostIO) {
     proc.entropy_reads.clear();
     // A non-CLOEXEC fb fd survives exec, so it keeps device ownership.
     release_process_fb_binding(proc, host);
+    proc.leave_shared_memory();
     // Device state belongs to surviving open descriptions, not the discarded
     // Wasm image. A final PCM CLOEXEC close leaves its tail to the audio clock.
     release_process_dri_mappings(proc, host);
@@ -1075,7 +1090,7 @@ fn commit_exec_state_impl(
     // Reset state owned by the discarded address space or its threads. Open
     // descriptions and their backing tables, terminal queues, CWD, IDs,
     // rlimits, locks, and alarm/ITIMER_REAL state remain in place.
-    proc.memory = crate::memory::MemoryManager::new();
+    proc.memory = crate::memory::ProcessMemory::new();
     proc.state = lifecycle_state;
     proc.exit_status = 0;
     proc.exit_signal = 0;
@@ -11696,6 +11711,7 @@ fn cleanup_process_for_exit(
     // the framebuffer mapping here rather than at reap, so the fd walk below
     // releases /dev/fb0 ownership instead of leaving it with the zombie.
     release_process_fb_binding(proc, host);
+    proc.leave_shared_memory();
     release_process_dri_mappings(proc, host);
 
     // Snapshot the sparse table because sys_close mutates it. RLIMIT_NOFILE
@@ -12217,7 +12233,7 @@ const MADV_SOFT_OFFLINE: u32 = 101;
 /// framebuffer, or a GL command buffer. Their bytes belong to the device
 /// binding, not to ordinary anonymous or file memory.
 fn range_has_device_mapping(proc: &Process, addr: usize, len: usize) -> bool {
-    proc.dri_bindings.iter().any(|binding| {
+    proc.memory.dri_bindings.iter().any(|binding| {
         ranges_overlap(addr, len, binding.addr, binding.len)
     }) || proc.fb_binding.is_some_and(|binding| {
         ranges_overlap(addr, len, binding.addr, binding.len)
@@ -12381,7 +12397,7 @@ pub fn sys_mremap(
     // of the mapping outside the segment.
     if aligned_new > aligned_old
         && unsafe { crate::memory::global_shared_mapping_table() }
-            .sysv_overlaps(proc.pid, old_addr as u64, old_end as u64)
+            .sysv_overlaps(proc.memory_pid(), old_addr as u64, old_end as u64)
     {
         return Err(Errno::EOPNOTSUPP);
     }
@@ -12447,10 +12463,10 @@ pub fn sys_mremap(
         // Replace whatever was mapped at the destination, as MAP_FIXED does:
         // the same device retirement and kernel shared-mapping cleanup.
         let cleanup = unsafe { crate::memory::global_shared_mapping_table() }
-            .stage_cleanup_mappings(proc.pid, new_addr as u64, aligned_new as u64)?;
+            .stage_cleanup_mappings(proc.memory_pid(), new_addr as u64, aligned_new as u64)?;
         let sysv_edit = unsafe { crate::memory::global_shared_mapping_table() }
             .prepare_sysv_fixed_remap(
-                proc.pid,
+                proc.memory_pid(),
                 old_addr as u64..old_end as u64,
                 new_addr as u64..(new_addr + aligned_new) as u64,
                 &mut SysvVmIo(host),
@@ -12490,7 +12506,7 @@ pub fn sys_mremap(
     if fixed && proc.shm_mapping_at(moved).is_none() {
         let mappings = unsafe { crate::memory::global_shared_mapping_table() };
         if mappings.rebase_moved_sysv_attachment(
-            proc.pid, old_addr as u64, (moved + aligned_new) as u64, moved as u64,
+            proc.memory_pid(), old_addr as u64, (moved + aligned_new) as u64, moved as u64,
         ) {
             proc.rebase_shm_mapping(old_addr, moved);
         }
@@ -12612,9 +12628,9 @@ pub fn sys_mmap(
     let (cleanup, sysv_edit) = if flags & wasm_posix_shared::mmap::MAP_FIXED != 0 && addr != 0 && len != 0 {
         let aligned = len.checked_add(0xFFFF).ok_or(Errno::ENOMEM)? & !0xFFFF;
         let table = unsafe { crate::memory::global_shared_mapping_table() };
-        let cleanup = table.stage_cleanup_mappings(proc.pid, addr as u64, aligned as u64)?;
+        let cleanup = table.stage_cleanup_mappings(proc.memory_pid(), addr as u64, aligned as u64)?;
         let sysv_edit = if addr & 0xFFFF == 0 {
-            table.prepare_sysv_unmap(proc.pid, addr as u64, aligned as u64, &mut SysvVmIo(host))?
+            table.prepare_sysv_unmap(proc.memory_pid(), addr as u64, aligned as u64, &mut SysvVmIo(host))?
         } else {
             None
         };
@@ -12774,6 +12790,7 @@ fn mmap_region_for_ofd(
                 return Err(error);
             }
             allocation.commit(proc, host);
+            proc.memory.displayed = Some((addr_out, len));
             proc.fb_binding = Some(crate::process::FbBinding {
                 addr: addr_out,
                 len,
@@ -13134,7 +13151,7 @@ impl DeviceMapAllocation {
             for mapping in proc.memory.mappings() { previous.push(mapping.clone()); }
             (Some(previous), Some(retirement))
         } else {
-            proc.dri_bindings.try_reserve(additional_bindings)?;
+            proc.memory.dri_bindings.try_reserve(additional_bindings)?;
             (None, None)
         };
         if proc.memory.group_virtual_extent().is_some() {
@@ -13244,6 +13261,12 @@ impl DeviceUnmapPlan {
             || spans.windows(2).any(|pair| pair[0].1 > pair[1].0) {
             return Err(Errno::EINVAL);
         }
+        if let Some((addr, len)) = proc.memory.displayed {
+            // Only the process that shows it can take it from the display.
+            if proc.memory_pid() != proc.pid && spans.iter().any(|&(start, end)| ranges_overlap(start, end - start, addr, len)) {
+                return Err(Errno::EAGAIN);
+            }
+        }
         let mut fragments = crate::IoBuffer::new();
         let mut split_holds = Vec::new();
         // Count actual survivors before admission. In particular removing the
@@ -13251,7 +13274,7 @@ impl DeviceUnmapPlan {
         // geometric upper bound would make release itself fail at its quota.
         let mut bound = 0usize;
         let mut split_count = 0usize;
-        for binding in &proc.dri_bindings {
+        for binding in &proc.memory.dri_bindings {
             let binding_end = binding.addr.checked_add(binding.len).ok_or(Errno::EINVAL)?;
             let mut count = 0usize;
             let mut cursor = binding.addr;
@@ -13267,7 +13290,7 @@ impl DeviceUnmapPlan {
         let capacity = bound.checked_add(additional_bindings).ok_or(Errno::ENOMEM)?;
         fragments.try_reserve_exact(capacity).map_err(|_| Errno::ENOMEM)?;
         split_holds.try_reserve_exact(split_count).map_err(|_| Errno::ENOMEM)?;
-        for binding in &proc.dri_bindings {
+        for binding in &proc.memory.dri_bindings {
             let binding_end = binding.addr.checked_add(binding.len).ok_or(Errno::EINVAL)?;
             let before = fragments.len();
             let mut cursor = binding.addr;
@@ -13321,7 +13344,7 @@ impl DeviceUnmapPlan {
             }
         }
         let pid = proc.pid as i32;
-        for binding in &proc.dri_bindings {
+        for binding in &proc.memory.dri_bindings {
             let mut removed = 0usize;
             for &(addr, end) in self.ranges.as_slice() {
                 let removed_start = addr.max(binding.addr);
@@ -13335,7 +13358,7 @@ impl DeviceUnmapPlan {
                 }
             }
         }
-        proc.dri_bindings = core::mem::take(&mut self.fragments);
+        proc.memory.dri_bindings = core::mem::take(&mut self.fragments);
         self.split_holds.clear();
     }
 }
@@ -13383,9 +13406,9 @@ pub fn sys_munmap(
 
     proc.memory.prepare_munmap(addr, aligned_len)?;
     let cleanup = unsafe { crate::memory::global_shared_mapping_table() }
-        .stage_cleanup_mappings(proc.pid, addr as u64, aligned_len as u64)?;
+        .stage_cleanup_mappings(proc.memory_pid(), addr as u64, aligned_len as u64)?;
     let sysv_edit = unsafe { crate::memory::global_shared_mapping_table() }
-        .prepare_sysv_unmap(proc.pid, addr as u64, aligned_len as u64, &mut SysvVmIo(host))?;
+        .prepare_sysv_unmap(proc.memory_pid(), addr as u64, aligned_len as u64, &mut SysvVmIo(host))?;
     DeviceUnmapPlan::prepare(proc, addr, aligned_len)?.commit(proc, host);
 
     // Linux munmap succeeds (returns 0) even if no mappings overlap the range,
@@ -13435,7 +13458,7 @@ fn attach_sysv_segment(
     } else {
         proc.record_shm_mapping(mapped, shmid, size).and_then(|()| {
             unsafe { crate::memory::global_shared_mapping_table() }
-                .track_sysv_mapping(proc.pid, mapped as u64, shmid, size, read_only, &mut SysvVmIo(host))
+                .track_sysv_mapping(proc.memory_pid(), mapped as u64, shmid, size, read_only, &mut SysvVmIo(host))
                 .inspect_err(|_| {
                     proc.remove_shm_mapping(mapped);
                 })
@@ -13450,7 +13473,7 @@ fn attach_sysv_segment(
 
 pub fn sys_shmdt(proc: &mut Process, host: &mut dyn HostIO, addr: usize) -> Result<(), Errno> {
     let table = unsafe { crate::memory::global_shared_mapping_table() };
-    let edit = table.prepare_sysv_detach(proc.pid, addr as u64, &mut SysvVmIo(host))?;
+    let edit = table.prepare_sysv_detach(proc.memory_pid(), addr as u64, &mut SysvVmIo(host))?;
     proc.memory.unmap_sysv_fragments(&edit)?;
     commit_sysv_unmap(proc, Some(edit));
     Ok(())
@@ -13460,7 +13483,7 @@ fn commit_sysv_unmap(proc: &mut Process, edit: Option<crate::memory::SysvUnmap>)
     if let Some(edit) = edit {
         let ipc = unsafe { crate::ipc::global_ipc_table() };
         let mappings = unsafe { crate::memory::global_shared_mapping_table() };
-        mappings.commit_sysv_unmap(proc.pid, edit, |attachment, shmid| {
+        mappings.commit_sysv_unmap(proc.memory_pid(), edit, |attachment, shmid| {
             let record = proc.remove_shm_mapping(attachment as usize)
                 .expect("live SysV mirror has an attachment record");
             assert_eq!(record.shmid, shmid);
@@ -13504,6 +13527,8 @@ pub fn sys_brk(proc: &mut Process, host: &mut dyn HostIO, addr: usize) -> usize 
     if addr == 0 {
         return before;
     }
+    // The limit is the caller's, also in a memory that it shares.
+    proc.memory.set_data_limit(proc.rlimits[RLIMIT_DATA as usize][0]);
     let after = proc.memory.set_brk(addr);
     if after > before && host.proc_grow_memory(proc.pid as i32, after as u64).is_err() {
         return proc.memory.set_brk(before);
@@ -26847,11 +26872,11 @@ pub(crate) mod tests {
             crate::dri::bo::reset_registry();
             let bo = crate::dri::with_registry(|r| r.try_alloc(4, 4, 32).unwrap().id);
             let mut proc = Process::new(1);
-            proc.dri_bindings.try_push(crate::process::DriBoBinding { addr: 0x20000, len: 0x10000, bo_id: bo, bo_offset: 0 }).unwrap();
+            proc.memory.dri_bindings.try_push(crate::process::DriBoBinding { addr: 0x20000, len: 0x10000, bo_id: bo, bo_offset: 0 }).unwrap();
             let mut host = MockHostIO::new();
             host.dri_cleanup_status = -(Errno::EIO as i32);
             DeviceUnmapPlan::prepare(&proc, 0x20000, 0x10000).unwrap().commit(&mut proc, &mut host);
-            assert!(proc.dri_bindings.is_empty());
+            assert!(proc.memory.dri_bindings.is_empty());
             assert!(crate::dri::with_registry(|r| r.get(bo).is_none()), "the mapping held the last reference");
             assert!(host.dri_cleanup_calls.is_empty());
         }
@@ -37040,7 +37065,7 @@ pub(crate) mod tests {
         // This owned record can retain file identity; copying its bits is not
         // authority to duplicate those owners. Admit an explicit clone instead.
         proc.memory.set_mappings(crate::IoBuffer::try_adopt(vec![original.clone()]).unwrap());
-        proc.dri_bindings.try_push(crate::process::DriBoBinding {
+        proc.memory.dri_bindings.try_push(crate::process::DriBoBinding {
             addr: base + page, len: page, bo_id: 7, bo_offset: 0,
         }).unwrap();
         proc.fb_binding = Some(crate::process::FbBinding {
@@ -37050,12 +37075,12 @@ pub(crate) mod tests {
             let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
             assert_eq!(sys_munmap(&mut proc, &mut host, base + page, page), Err(Errno::ENOMEM));
             assert_eq!(proc.memory.mappings(), &[original]);
-            assert_eq!(proc.dri_bindings.len(), 1);
+            assert_eq!(proc.memory.dri_bindings.len(), 1);
             assert!(proc.fb_binding.is_some());
         }
         sys_munmap(&mut proc, &mut host, base + page, page).unwrap();
         assert_eq!(proc.memory.mappings().len(), 2);
-        assert!(proc.dri_bindings.is_empty());
+        assert!(proc.memory.dri_bindings.is_empty());
         assert!(proc.fb_binding.is_none());
     }
 
@@ -37346,7 +37371,7 @@ pub(crate) mod tests {
 
         commit_exec_state(&mut proc, &mut host, pid).unwrap();
 
-        assert!(proc.shm_mappings.is_empty());
+        assert!(proc.memory.shm_mappings.is_empty());
     }
 
     #[test]
@@ -61498,14 +61523,14 @@ impl HostIO for RelSymlinkMock {
             bo.refcount = u32::MAX;
             bo.id
         });
-        proc.dri_bindings.try_push(crate::process::DriBoBinding {
+        proc.memory.dri_bindings.try_push(crate::process::DriBoBinding {
             bo_id, addr: address, len: 3 * page, bo_offset: 0,
         }).unwrap();
         assert_eq!(sys_munmap(&mut proc, &mut host, address + page, page), Err(Errno::EOVERFLOW));
-        assert_eq!(proc.dri_bindings.len(), 1);
-        assert_eq!(proc.dri_bindings[0].addr, address);
-        assert_eq!(proc.dri_bindings[0].len, 3 * page);
-        assert_eq!(proc.dri_bindings[0].bo_offset, 0);
+        assert_eq!(proc.memory.dri_bindings.len(), 1);
+        assert_eq!(proc.memory.dri_bindings[0].addr, address);
+        assert_eq!(proc.memory.dri_bindings[0].len, 3 * page);
+        assert_eq!(proc.memory.dri_bindings[0].bo_offset, 0);
         crate::dri::with_registry(|registry| {
             assert_eq!(registry.get(bo_id).unwrap().refcount, u32::MAX);
         });
@@ -61536,7 +61561,7 @@ impl HostIO for RelSymlinkMock {
         )
         .unwrap_err();
         assert_eq!(err, Errno::EINVAL);
-        assert!(proc.dri_bindings.is_empty());
+        assert!(proc.memory.dri_bindings.is_empty());
     }
 
     #[test]
@@ -61564,7 +61589,7 @@ impl HostIO for RelSymlinkMock {
         )
         .unwrap_err();
         assert_eq!(err, Errno::EINVAL);
-        assert!(proc.dri_bindings.is_empty());
+        assert!(proc.memory.dri_bindings.is_empty());
     }
 
     #[test]
@@ -61593,7 +61618,7 @@ impl HostIO for RelSymlinkMock {
         )
         .unwrap_err();
         assert_eq!(err, Errno::EACCES);
-        assert!(proc.dri_bindings.is_empty());
+        assert!(proc.memory.dri_bindings.is_empty());
     }
 
     #[test]
@@ -61633,7 +61658,7 @@ impl HostIO for RelSymlinkMock {
         )
         .unwrap_err();
         assert_eq!(err, Errno::EINVAL);
-        assert!(proc.dri_bindings.is_empty());
+        assert!(proc.memory.dri_bindings.is_empty());
     }
 
 
@@ -67611,7 +67636,7 @@ impl HostIO for RelSymlinkMock {
                 assert_eq!(sys_mmap(&mut proc, &mut host, 0, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, offset as i64),
                     Err(Errno::EOPNOTSUPP));
             }
-            assert!(proc.dri_bindings.is_empty());
+            assert!(proc.memory.dri_bindings.is_empty());
             assert_eq!(proc.memory.mappings().len(), before);
             assert_eq!(dumb_refusals_logged(9), 1, "one diagnostic per process");
         }

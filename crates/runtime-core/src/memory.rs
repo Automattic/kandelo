@@ -1,6 +1,8 @@
 extern crate alloc;
 pub(crate) mod change;
 pub(crate) mod linear;
+mod lent;
+pub use lent::ProcessMemory;
 use alloc::collections::BTreeMap;
 #[cfg(test)]
 use alloc::collections::BTreeSet;
@@ -258,6 +260,14 @@ pub struct MemoryManager {
     data_limit: u64,
     /// Program break at process start, used to compute data segment growth.
     initial_brk: usize,
+    /// SysV shared-memory attachments by the address that `shmat` returned.
+    pub shm_mappings: IoBuffer<crate::process::ShmMapping>,
+    /// Active mmaps of DRI buffer objects. Each entry pairs a wasm
+    /// memory region with the bo currently bound there so `sys_munmap`
+    /// can drop the mapping's BO reference.
+    pub dri_bindings: IoBuffer<crate::process::DriBoBinding>,
+    /// Where `/dev/fb0` is mapped (`Process::fb_binding`): address and length.
+    pub(crate) displayed: Option<(usize, usize)>,
     /// Whether this process image has made an `mprotect` request Kandelo
     /// reported as successful without enforcing it (one that removes read or
     /// write access). Only the first is logged. A new image (exec) and a fork
@@ -314,6 +324,9 @@ impl MemoryManager {
             brk_limit: Self::DEFAULT_MAX_ADDR,
             data_limit: u64::MAX,
             initial_brk: Self::INITIAL_BRK,
+            shm_mappings: IoBuffer::new(),
+            dri_bindings: IoBuffer::new(),
+            displayed: None,
             unenforced_protection_seen: false,
         }
     }
@@ -624,11 +637,6 @@ impl MemoryManager {
     /// executes a program; every other process has one of its own.
     pub fn address_space_id(&self) -> u64 {
         self.address_space_id
-    }
-
-    pub(crate) fn inherit_address_space_identity(&mut self, parent: &Self) {
-        self.address_space_id = parent.address_space_id;
-        self.psync_lifetime = parent.psync_lifetime.clone();
     }
 
     pub(crate) fn retain_psync_address_space(&mut self) -> Result<(), Errno> {
@@ -3945,6 +3953,20 @@ impl SharedMappingTable {
             sysv: PreparedMap::new(),
             sysv_versions: PreparedMap::new(),
             fence_handles: PreparedMap::new(),
+        }
+    }
+
+    /// The memory of process `from` is that of `to` now, which has no records.
+    pub(crate) fn hand_over(&mut self, from: u32, to: u32) {
+        if let Some(mut mappings) = self.mappings.remove_entry(&from) {
+            // What the kernel wrote is on record under the old number.
+            mappings.value_mut().for_each_mut(|mapping| mapping.clean = None);
+            mappings.replace_key(to);
+            assert!(self.mappings.insert_prepared(mappings).is_none(), "{to} works in the memory of {from}");
+        }
+        if let Some(mut attached) = self.sysv.remove_entry(&from) {
+            attached.replace_key(to);
+            assert!(self.sysv.insert_prepared(attached).is_none(), "{to} works in the memory of {from}");
         }
     }
 
@@ -7926,6 +7948,28 @@ mod shared_mapping_tests {
         io.poke(1, 7, b"w");
         table.sync_file_at_completion(2, &mut io).unwrap();
         assert_eq!(io.peek(2, 4096 + 7, 1), b"w");
+    }
+
+    /// Process 1 lent its memory to 3 and became another program.
+    #[test]
+    fn a_memory_that_changes_hands_keeps_what_it_shares() {
+        let mut io = MockIo::new().with_process(1, 64).with_process(2, 64);
+        let mut table = SharedMappingTable::new();
+        table.track_anonymous_mapping(1, 16, 8, true, &mut io).unwrap();
+        table.inherit_process_mappings(1, 2, &mut io).unwrap();
+        let lent = io.procs[&1].clone();
+        io.procs.insert(3, lent);
+        table.hand_over(1, 3);
+        assert!(table.maps(3) && !table.maps(1));
+
+        io.poke(1, 16, b"new program");
+        io.poke(3, 16, b"X");
+        for pid in [1, 3, 2] { table.sync_anonymous_from_process(pid, false, &mut io).unwrap(); }
+        assert_eq!((io.peek(2, 16, 1), io.peek(1, 16, 11)), (b"X".to_vec(), b"new program".to_vec()));
+        // The number is free for what the new program shares.
+        table.track_anonymous_mapping(1, 32, 8, true, &mut io).unwrap();
+        table.release_all_for_process(1, false, &mut io);
+        assert!(table.maps(3) && !table.maps(1));
     }
 
     // -- lazy completions: who is compared, and when ----------------------

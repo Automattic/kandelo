@@ -538,16 +538,16 @@ mod tests {
 
     #[test]
     fn private_entries_follow_the_address_space_borrowed_by_vfork() {
-        let mut parent = crate::memory::MemoryManager::new();
-        let mut child = crate::memory::MemoryManager::new();
-        parent.retain_psync_address_space().unwrap();
-        child.inherit_address_space_identity(&parent);
+        let mut parent = crate::memory::ProcessMemory::new();
+        parent.prepare_loan(2).unwrap();
+        let mut child = parent.lend(3);
+        // The child can be the first to make a private object.
+        child.retain_psync_address_space().unwrap();
         let key = parent.psync_mapping_key(4096);
         assert_eq!(child.psync_mapping_key(4096), key);
         register(key);
-        let old_image = core::mem::replace(&mut child, crate::memory::MemoryManager::new());
+        assert_eq!(child.leave_to_other(3), None);
         assert_ne!(child.psync_mapping_key(4096), key);
-        drop(old_image);
         assert!(live(key));
         parent.retire_psync();
         assert!(!live(key));

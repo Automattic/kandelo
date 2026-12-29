@@ -22,8 +22,17 @@ fn table() -> &'static mut SharedMappingTable {
     unsafe { crate::memory::global_shared_mapping_table() }
 }
 
+/// The process whose memory `pid` works in (`Process::memory_pid`). Everything
+/// here is kept for that one: what a `vfork` child maps is its parent's, and
+/// stays when the child ends. If the parent goes first, it is the child's.
+pub(super) fn memory_pid(pid: u32) -> u32 {
+    // SAFETY: the kernel is serialized, and callers hold no process.
+    unsafe { &*PROCESS_TABLE.0.get() }.get(pid).map_or(pid, |proc| proc.memory_pid())
+}
+
 /// Whether process `pid` has anything that this keeps.
 pub(super) fn shares(pid: u32) -> bool {
+    let pid = memory_pid(pid);
     let table = table();
     table.maps(pid) || table.sysv_mapping_count_for(pid) != 0
 }
@@ -32,6 +41,7 @@ pub(super) fn shares(pid: u32) -> bool {
 /// fence publishes a file's mappings before a call touches its content, and
 /// completions deliver the stores of others.
 pub(super) fn publish_at_entry(pid: u32) -> Result<(), Errno> {
+    let pid = memory_pid(pid);
     if !shares(pid) {
         return Ok(());
     }
@@ -47,6 +57,7 @@ pub(super) fn publish_at_entry(pid: u32) -> Result<(), Errno> {
 /// other mapper of its files is pulled, and what is stale in its own memory is
 /// refreshed ([`SharedMappingTable::sync_file_at_completion`]).
 pub(super) fn exchange_at_completion(pid: u32) -> Result<(), Errno> {
+    let pid = memory_pid(pid);
     if !shares(pid) {
         return Ok(());
     }
@@ -62,6 +73,7 @@ pub(super) fn exchange_at_completion(pid: u32) -> Result<(), Errno> {
 /// The process's own Worker finished a call, and all it shares is anonymous.
 #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
 pub(super) fn exchange_in_thread(pid: u32) -> Result<(), Errno> {
+    let pid = memory_pid(pid);
     let table = table();
     if !table.maps(pid) {
         return Ok(());
@@ -73,6 +85,7 @@ pub(super) fn exchange_in_thread(pid: u32) -> Result<(), Errno> {
 /// Everything that the process stored goes to what it shares, and to its files:
 /// it is about to fork, to become another program, or to be gone.
 pub(super) fn publish_all(pid: u32) -> Result<(), Errno> {
+    let pid = memory_pid(pid);
     if !shares(pid) {
         return Ok(());
     }
@@ -99,7 +112,10 @@ pub(super) fn forget_replaced(pid: u32) {
 /// The process has ended, or its memory is about to go. A file that refuses its
 /// last stores keeps the dirty pages, as with any writeback.
 pub(super) fn give_up(pid: u32) {
-    if !shares(pid) {
+    // A `vfork` child and its parent can each go first. The other has it all.
+    let left = unsafe { &mut *PROCESS_TABLE.0.get() }.get_mut(pid)
+        .is_some_and(|proc| syscalls::give_up_shared_memory(proc, &mut WasmHostIO));
+    if left || !shares(pid) {
         return;
     }
     let _ = publish_all(pid);
@@ -148,13 +164,17 @@ impl crate::memory::SysvAttachmentOps for WasmSysvAttachmentOps {
 /// Give a forked child its parent's shared mappings, atomically: SysV
 /// attachments (the kernel's attachment records and the byte mirror together),
 /// anonymous regions and files (a backing reference each). The host has made
-/// the child's memory, a copy of its parent's or that memory itself, and does
-/// not let the child run yet.
+/// the child's memory, a copy of its parent's, and does not let the child run
+/// yet. A `vfork` child works in its parent's memory and gets nothing.
 ///
-/// The attachment records (`nattch`, `Process::shm_mappings`) and the byte
+/// The attachment records (`nattch`, `MemoryManager::shm_mappings`) and the byte
 /// mirror must commit or roll back together; see
 /// [`crate::memory::SharedMappingTable::inherit_sysv_attachments`].
 pub(super) fn inherit(parent_pid: u32, child_pid: u32) -> i32 {
+    if memory_pid(child_pid) != child_pid {
+        return 0;
+    }
+    let parent_pid = memory_pid(parent_pid);
     let _gkl = GklGuard::acquire();
     let table = table();
     let mut io = WasmSharedMappingIo::for_table(table);
