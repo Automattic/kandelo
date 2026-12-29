@@ -33,6 +33,12 @@ Local<StackTrace> NativeSavedStack(Frame& frame,JS::HandleObject input,int count
 }
 Local<StackTrace> StackTrace::CurrentStackTrace(Isolate* isolate,int count,StackTraceOptions options){
   auto& frame=Current(isolate);CHECK_GE(count,0);CHECK_EQ(int(options)&~int(kDetailed|kExposeFramesAcrossSecurityOrigins),0);
+  // Weak callbacks run while the collector finalizes, and a fatal error
+  // there (a Node-API finalizer that calls into JavaScript) makes Node print
+  // the current stack on its way to abort(). Nothing can be allocated while
+  // the heap is busy, so no trace exists to return; Node reads the empty
+  // handle as "no JavaScript stack" and still aborts.
+  if(JS::RuntimeHeapIsBusy())return {};
   JS::RootedObject stack(frame.cx);
   if(count&&!JS::CaptureCurrentStack(frame.cx,&stack,JS::StackCapture(JS::MaxFrames(uint32_t(count)))))return {};
   return NativeSavedStack(frame,stack,count);
