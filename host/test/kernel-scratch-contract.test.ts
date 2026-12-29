@@ -709,6 +709,18 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.kgpuStatus::kernel-export-direct-use::read()",
   ),
   reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#displayStatusWithinKernelEntry::kernel-export-direct-use::commitCount(crtcId)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#displayStatusWithinKernelEntry::kernel-export-direct-use::lastFrameUs(crtcId)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#displayStatusWithinKernelEntry::kernel-export-direct-use::ownerPid(crtcId)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#displayStatusWithinKernelEntry::kernel-export-direct-use::scanning(crtcId)",
+  ),
+  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#drainDeviceNoticesWithinKernelEntry::kernel-export-direct-use::readBacking()",
   ),
   // kernel_settle is (i32)->i32: it takes the PID whose call was answered, or
@@ -859,18 +871,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // kernel_exchange_source_answered is ()->().
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::<module>::kernel-export-direct-use::(entry.instance.exports.kernel_exchange_source_answered as () => void)()",
-  ),
-  // Figures of a display for its statistics, by the display's number:
-  // kernel_kms_commit_count and kernel_kms_last_frame_us are (i32)->i64,
-  // kernel_kms_crtc_scanning is (i32)->i32.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#afterDisplayVblank::kernel-export-direct-use::commitCount?.(crtcId)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#afterDisplayVblank::kernel-export-direct-use::lastFrameUs?.(crtcId)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#afterDisplayVblank::kernel-export-direct-use::scanning?.(crtcId)",
   ),
   // The network session. kernel_session_host is ()->i32, kernel_session_leave
   // ()->(), kernel_session_join and kernel_session_attach are

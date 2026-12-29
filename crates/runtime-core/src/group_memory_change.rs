@@ -386,13 +386,7 @@ impl ProcessTable {
 
     /// Cleanup remains possible after stop/thread exit/exec. A stale owner
     /// drops only its staging and never restores an old image's metadata.
-    #[cfg(test)]
-    pub(crate) fn cancel_group_memory_change(&mut self, pid: u32, tid: u32, token: u64) -> Result<(), Errno> {
-        self.cancel_group_memory_change_with_io(pid, tid, token, &mut crate::process::test_host::NoopHost)
-    }
-
-    pub fn cancel_group_memory_change_with_io(&mut self, pid: u32, tid: u32, token: u64,
-        host: &mut dyn crate::process::HostIO) -> Result<(), Errno> {
+    pub fn cancel_group_memory_change(&mut self, pid: u32, tid: u32, token: u64) -> Result<(), Errno> {
         let proc = self.get_mut(pid).ok_or(Errno::ESRCH)?;
         let pending = proc.pending_group_memory_change.as_deref().and_then(Option::as_ref).ok_or(Errno::ESRCH)?;
         if pending.description.token != token || pending.description.receipt.tid != tid {
@@ -404,14 +398,14 @@ impl ProcessTable {
             // Exec may already have installed a different MemoryManager. Its
             // pending serial, if any, belongs to that successor exclusively.
             if let Some(device) = pending.device {
-                if let Some(effect) = device.retire() { crate::syscalls::apply_dri_release_effect(pid as i32, effect, host); }
+                if let Some(effect) = device.retire() { crate::syscalls::apply_dri_release_effect(effect); }
             }
             return Ok(());
         }
         match proc.memory.cancel_memory_change(pending.plan) {
             Ok(()) => {
                 if let Some(device) = pending.device {
-                    if let Some(effect) = device.retire() { crate::syscalls::apply_dri_release_effect(pid as i32, effect, host); }
+                    if let Some(effect) = device.retire() { crate::syscalls::apply_dri_release_effect(effect); }
                 }
                 Ok(())
             },

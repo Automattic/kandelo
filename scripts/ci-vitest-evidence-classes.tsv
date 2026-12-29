@@ -106,13 +106,11 @@ host/test/dlopen-host-imports.test.ts	prepared-product
 host/test/dlopen-loader-v2.test.ts	prepared-product
 host/test/dlopen-no-fork-main-e2e.test.ts	prepared-product
 host/test/download-again.test.ts	prepared-product
-host/test/dri-cleanup-status.test.ts	source-only
 host/test/dri-dumb-roundtrip.test.ts	prepared-product
 host/test/dri-import-lifetime.test.ts	prepared-product
 host/test/dri-kms-cursor.test.ts	prepared-product
 host/test/dri-kms-modes.test.ts	prepared-product
 host/test/dri-kms-pageflip.test.ts	prepared-product
-host/test/dri-kms-registry.test.ts	source-only
 host/test/dri-libdrm-kms.test.ts	prepared-product
 host/test/dri-mapping-fork.test.ts	prepared-product
 host/test/dri-modeset.test.ts	prepared-product

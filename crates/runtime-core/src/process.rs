@@ -469,17 +469,6 @@ pub trait HostIO {
     /// input, the clipboard or the console) or of a file it holds, and a
     /// change of names or attributes outside host directories.
     fn hand_to_kernel_worker(&mut self) -> Result<(), Errno> { Ok(()) }
-    #[allow(unused_variables)]
-    fn kms_set_master(&mut self, pid: i32, file_id: u64, lease_id: u64) {}
-
-    /// Retire the host's copy of a DRM master grant. A grant the host has
-    /// already replaced with a newer lease is retired too, so that answer is
-    /// `shared::dri_cleanup_status::COMPLETE`; anything else stops the
-    /// kernel. The default matches `kms_set_master`, which records nothing.
-    #[allow(unused_variables)]
-    fn kms_drop_master(&mut self, pid: i32, file_id: u64, lease_id: u64) -> i32 {
-        wasm_posix_shared::dri_cleanup_status::COMPLETE
-    }
 
     /// Copy `src` from kernel-owned memory into the wasm process at `pid`'s
     /// linear memory at guest address `addr`. Returns 0 on success, negative
@@ -2909,8 +2898,6 @@ pub mod test_host {
     pub struct NoopHost;
 
     impl HostIO for NoopHost {
-        // NoopHost holds no device state, so releasing one completes.
-        fn kms_drop_master(&mut self, _pid: i32, _file_id: u64, _lease_id: u64) -> i32 { 0 }
         fn host_close(&mut self, _h: i64) -> Result<(), Errno> {
             Ok(())
         }

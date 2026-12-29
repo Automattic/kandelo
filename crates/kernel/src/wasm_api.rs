@@ -359,8 +359,6 @@ unsafe extern "C" {
     );
     fn host_unbind_framebuffer(pid: i32);
     fn host_fb_write(pid: i32, offset: usize, src: *const u8, len: usize);
-    fn host_kms_set_master(pid: i32, file_id: u64, lease_id: u64);
-    fn host_kms_drop_master(pid: i32, file_id: u64, lease_id: u64) -> i32;
     fn host_proc_write_bytes(pid: i32, addr: u64, src_ptr: *const u8, len: u32) -> i32;
     /// Print a line for whoever develops this machine.
     fn host_debug_log(text: *const u8, length: u32);
@@ -1259,14 +1257,6 @@ impl HostIO for WasmHostIO {
 
     fn hand_to_kernel_worker(&mut self) -> Result<(), Errno> {
         direct::leave_to_kernel_worker()
-    }
-
-    fn kms_set_master(&mut self, pid: i32, file_id: u64, lease_id: u64) {
-        unsafe { host_kms_set_master(pid, file_id, lease_id) }
-    }
-
-    fn kms_drop_master(&mut self, pid: i32, file_id: u64, lease_id: u64) -> i32 {
-        unsafe { host_kms_drop_master(pid, file_id, lease_id) }
     }
 
     fn proc_write_bytes(&mut self, pid: i32, addr: u64, src: &[u8]) -> i32 {
@@ -14144,19 +14134,23 @@ pub extern "C" fn kernel_take_device_notices(out_ptr: *mut u8, out_len: u32) -> 
     notices.len() as i32
 }
 
-/// Number of successful page-flip commits on the given crtc.
-///
-/// Useful for the host-side stats UI ("how many frames has the
-/// compositor produced since boot"). Today only `crtc_id == 1` is
-/// tracked; any other value returns 0.
+/// Number of successful page-flip commits on the given crtc since boot.
+/// Any crtc but 1 returns 0. A `KIND_DISPLAY_STATUS` notice says when this
+/// or one of the three values below changed.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_kms_commit_count(crtc_id: u32) -> u64 {
     crate::dri::kms_commit_count(crtc_id)
 }
 
+/// The process that owns the display of `crtc_id` as DRM master, or 0. A
+/// process that ended owns nothing, also while a child still has its file.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_kms_owner_pid(crtc_id: u32) -> u32 {
+    crate::dri::master::current().filter(|_| crtc_id == crate::dri::kms::CRTC_ID).map_or(0, |master| master.pid)
+}
+
 /// Whether `crtc_id` scans out a framebuffer now (lit, with a primary
-/// plane): 1 or 0. A kgpu display machine's host has no presenter state
-/// to tell it (Rust GPU slice 5 Task 8a), so its stats read this.
+/// plane): 1 or 0.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_kms_crtc_scanning(crtc_id: u32) -> u32 {
     u32::from(crtc_id == crate::dri::kms::CRTC_ID && crate::dri::atomic::presented_primary().0 != 0)
@@ -14164,8 +14158,7 @@ pub extern "C" fn kernel_kms_crtc_scanning(crtc_id: u32) -> u32 {
 
 /// Microseconds between the two most recent successful page-flip
 /// commits on the given crtc. Returns 0 if fewer than two flips have
-/// landed. Lets the host expose a real wasm-side frame rate without
-/// having to sample its own clock.
+/// landed.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_kms_last_frame_us(crtc_id: u32) -> u64 {
     crate::dri::kms_last_frame_us(crtc_id)

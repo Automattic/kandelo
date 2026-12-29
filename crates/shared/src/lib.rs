@@ -756,6 +756,10 @@ pub mod device_notice_wire {
     /// there will be none any more. The host reads (`kernel_pty_master_read`) until
     /// nothing is left, and hears of what comes next.
     pub const KIND_TERMINAL: u32 = 10;
+    /// What an embedder shows of the display of CRTC `id` changed. The host
+    /// reads it again (`kernel_kms_commit_count`, `kernel_kms_last_frame_us`,
+    /// `kernel_kms_owner_pid` and `kernel_kms_crtc_scanning`).
+    pub const KIND_DISPLAY_STATUS: u32 = 11;
 
     /// What an embedder shows of the GPU device.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1157,22 +1161,6 @@ pub mod kgpu_host {
         /// No memory group has the GPU. The next one that does starts a worker.
         Parked = 4,
     }
-}
-
-/// Checked outcome of one DRI cleanup effect the kernel asks the host to
-/// apply (`host_kms_drop_master`).
-///
-/// The kernel has already retired the object and will reuse the identity
-/// it named, so the host must finish in the same call: retire the grant.
-/// The host holds nothing of a buffer object, so a BO release reaches no
-/// host. Production DRI
-/// cleanup runs synchronously in the kernel worker, so the host answers
-/// [`COMPLETE`] or reports a fatal host fault (it throws out of the import
-/// with the precise reason, which stops the kernel instance). A host that
-/// returns any other value has broken this contract and the kernel stops
-/// itself (`syscalls::apply_dri_release_effect`).
-pub mod dri_cleanup_status {
-    pub const COMPLETE: i32 = 0;
 }
 
 /// What happened at the host's keyboard and pointer, in the order it happened.
@@ -4040,7 +4028,10 @@ pub mod abi {
     ///     address.
     /// 204: the lock word of the area in which a Worker attaches to the kernel
     ///     holds that Worker's owner id.
-    pub const HOST_ADAPTER_VERSION: u32 = 204;
+    /// 205: the kernel says who owns the display and when what a host shows of
+    ///     it changed (`host_kms_set_master` and `host_kms_drop_master` are
+    ///     gone).
+    pub const HOST_ADAPTER_VERSION: u32 = 205;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

@@ -38,8 +38,7 @@ import { evdevRecords } from "../src/input/host-input";
 const root = resolve(import.meta.dirname, '../..');
 const SIGTERM = 15;
 const EV_SYN = 0, EV_KEY = 1, SYN_REPORT = 0, KEY_ESC = 1;
-/** The kernel's stats slots, written at each vblank (kernel-worker.ts
- * `#afterDisplayVblank`): KMS commits and whether the CRTC scans out. */
+/** The kernel's stats slots: KMS commits and whether the CRTC scans out. */
 const COMMITS = 5, SCANNING = 9;
 
 /** The raylib examples the image carries here: one with no data and

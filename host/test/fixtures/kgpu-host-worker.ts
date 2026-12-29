@@ -424,6 +424,8 @@ async function execute() {
     // keeps the device down after the fourth (three resets in 60 s
     // restart, ruling G6). Every pending flip must still complete, from
     // the kernel worker's timer vblanks.
+    const stats = new Int32Array(new SharedArrayBuffer(64));
+    kernel.attachKmsStats(1, stats.buffer as SharedArrayBuffer);
     const p = await launch(String(workerData.flips ?? 240));
     for (const deadline = Date.now() + 60_000; lines(p.pid, 'flip').length < 3;) {
       if (fatal || p.done() || Date.now() > deadline) throw Error(`no flips: ${JSON.stringify(debug())}`);
@@ -439,7 +441,9 @@ async function execute() {
       if (reset < 4) await sleep(150);
     }
     result.flipsWhenDown = lines(p.pid, 'flip').length;
+    result.commitsWhenDown = Atomics.load(stats, 5);
     result.code = await within(p.exited, 60_000, 'exit with the device down');
+    result.stats = Array.from(stats);
     result.stdout = p.out();
   } else throw Error('unknown scenario ' + scenario);
   result.imagesAfter = await images();

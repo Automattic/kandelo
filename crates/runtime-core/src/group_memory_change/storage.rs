@@ -55,7 +55,7 @@ impl ProcessTable {
             let (store, admission) = self.memory_groups().storage_owner(receipt)?;
             store.cancel_mapping_if_present(&mut HostMemory { resource: store.resource(), host }, admission, token)?;
             if logical.is_some() {
-                if driver == 0 { self.cancel_group_memory_change_with_io(pid, tid, token, host)?; }
+                if driver == 0 { self.cancel_group_memory_change(pid, tid, token)?; }
                 else { self.finish_group_owned_mapping(pid, tid, driver, transaction, argument, host)?; }
             }
             return Ok(0);
@@ -366,6 +366,6 @@ impl ProcessTable {
             admission,
             token,
         )?;
-        self.cancel_group_memory_change_with_io(pid, tid, token, host)
+        self.cancel_group_memory_change(pid, tid, token)
     }
 }

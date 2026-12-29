@@ -255,15 +255,15 @@ pub struct ProcessRemovalState {
 pub trait ProcessRemovalIo {
     fn close_directory(&mut self, handle: i64);
     fn close_file(&mut self, handle: i64);
-    fn release_dri_effect(&mut self, pid: u32, effect: crate::syscalls::DriReleaseEffect);
+    fn release_dri_effect(&mut self, effect: crate::syscalls::DriReleaseEffect);
     fn unbind_framebuffer(&mut self, pid: u32);
 }
 
 impl<Host: crate::process::HostIO + ?Sized> ProcessRemovalIo for Host {
     fn close_directory(&mut self, handle: i64) { let _ = self.host_close(handle); }
     fn close_file(&mut self, handle: i64) { let _ = self.host_close(handle); }
-    fn release_dri_effect(&mut self, pid: u32, effect: crate::syscalls::DriReleaseEffect) {
-        crate::syscalls::apply_dri_release_effect(pid as i32, effect, self);
+    fn release_dri_effect(&mut self, effect: crate::syscalls::DriReleaseEffect) {
+        crate::syscalls::apply_dri_release_effect(effect);
     }
     fn unbind_framebuffer(&mut self, pid: u32) { crate::process::HostIO::unbind_framebuffer(self, pid as i32); }
 }
@@ -278,7 +278,7 @@ impl ProcessRemovalResources {
     fn finish(mut self, pid: u32, had_framebuffer_binding: bool, locks: &mut AdvisoryLockManager, io: &mut (impl ProcessRemovalIo + ?Sized)) {
         for (index, ofd) in self.ofds.iter_mut() {
             crate::syscalls::visit_dri_release_effects(pid as i32, index, ofd.dri_state.take(),
-                |effect| io.release_dri_effect(pid, effect));
+                |effect| io.release_dri_effect(effect));
         }
         for (_, ofd) in self.ofds.iter() {
             if ofd.dir_host_handle >= 0 { io.close_directory(ofd.dir_host_handle); }
@@ -315,13 +315,14 @@ impl ProcessRemovalResources {
             if let Some(handle) = released.secondary_host_close { io.close_file(handle); }
             // The deferred receiver already owns ordered PRIME/DRI retirement;
             // a second numeric BO decref here would consume a successor hold.
-            for effect in released.dri_effects { io.release_dri_effect(pid, effect); }
+            for effect in released.dri_effects { io.release_dri_effect(effect); }
         }
         if lock_state_changed { crate::wakeup::push_advisory_lock(); }
         if had_framebuffer_binding { io.unbind_framebuffer(pid); }
         crate::framebuffer::release_owner(pid);
         crate::syscalls::maybe_release_mice(pid);
         crate::clipboard::release(pid);
+        crate::dri::master::process_ended(pid);
     }
 }
 
@@ -337,7 +338,7 @@ struct CollectedRemovalIo {
 impl ProcessRemovalIo for CollectedRemovalIo {
     fn close_directory(&mut self, handle: i64) { self.directories.push(handle); }
     fn close_file(&mut self, handle: i64) { self.files.push(handle); }
-    fn release_dri_effect(&mut self, _pid: u32, effect: crate::syscalls::DriReleaseEffect) { self.dri_effects.push(effect); }
+    fn release_dri_effect(&mut self, effect: crate::syscalls::DriReleaseEffect) { self.dri_effects.push(effect); }
     fn unbind_framebuffer(&mut self, _pid: u32) {}
 }
 
@@ -1206,7 +1207,7 @@ impl ProcessTable {
             dri_effects.extend(crate::syscalls::collect_dri_release_effects(pid as i32, idx, state));
         }
 
-        for effect in dri_effects { io.release_dri_effect(pid, effect); }
+        for effect in dri_effects { io.release_dri_effect(effect); }
 
         // Keep the global pipe-table borrow in a strict lexical scope. Closing
         // a final read end can drop queued SCM_RIGHTS entries, whose Drop impl
@@ -6800,7 +6801,7 @@ mod tests {
         impl ProcessRemovalIo for RemovalLog {
             fn close_directory(&mut self, handle: i64) { self.record(RemovalEvent::Directory(handle)); }
             fn close_file(&mut self, handle: i64) { self.record(RemovalEvent::File(handle)); }
-            fn release_dri_effect(&mut self, _pid: u32, effect: crate::syscalls::DriReleaseEffect) {
+            fn release_dri_effect(&mut self, effect: crate::syscalls::DriReleaseEffect) {
                 match effect { crate::syscalls::DriReleaseEffect::DestroyBo(bo_id) => self.record(RemovalEvent::Bo(bo_id)),
                     _ => panic!("unexpected DRI effect") }
             }
@@ -6857,7 +6858,7 @@ mod tests {
             fn close_directory(&mut self, _handle: i64) {}
             fn close_file(&mut self, _handle: i64) {}
             fn unbind_framebuffer(&mut self, _pid: u32) {}
-            fn release_dri_effect(&mut self, _pid: u32, effect: crate::syscalls::DriReleaseEffect) {
+            fn release_dri_effect(&mut self, effect: crate::syscalls::DriReleaseEffect) {
                 match effect { crate::syscalls::DriReleaseEffect::DestroyBo(bo_id) => assert!(self.destroyed.replace(bo_id).is_none()),
                     _ => panic!("unexpected DRI effect") }
             }

@@ -2278,7 +2278,7 @@ impl ProcessTable {
         let now_us = u64::try_from(now).unwrap_or(0) / 1000;
         for (applied, age_us) in vblanks {
             let (sec, usec) = crate::dri::vblank_time_elapsed(now_us, u32::try_from(age_us).unwrap_or(u32::MAX));
-            crate::dri::retire_kgpu_vblank(host, Some(applied), sec, usec, |visit| self.for_each_process_mut(visit));
+            crate::dri::retire_kgpu_vblank(Some(applied), sec, usec, |visit| self.for_each_process_mut(visit));
         }
         // A retirement may have dropped a BO's last reference, and a latch
         // may have noted display records.
@@ -2357,7 +2357,7 @@ impl ProcessTable {
         }
         if self.kgpu_parts().0.vblank_is_due(now_ns) {
             let (sec, usec) = crate::dri::vblank_time_elapsed(now_ns / 1000, 0);
-            crate::dri::retire_kgpu_vblank(host, None, sec, usec, |visit| self.for_each_process_mut(visit));
+            crate::dri::retire_kgpu_vblank(None, sec, usec, |visit| self.for_each_process_mut(visit));
             // The commit it completed may have noted records.
             self.kgpu_apply_bo_events();
             if crate::dri::take_vblank_wake() {

@@ -1692,13 +1692,6 @@ pub(crate) fn render_ts_module() -> String {
     ] {
         out.push_str(&format!("export const {name} = {value} as const;\n"));
     }
-    // The only answer the host_kms_drop_master cleanup
-    // import may return; a host fault throws instead
-    // (wasm_posix_shared::dri_cleanup_status).
-    out.push_str(&format!(
-        "export const DRI_CLEANUP_COMPLETE = {} as const;\n",
-        shared::dri_cleanup_status::COMPLETE
-    ));
     out.push('\n');
 
     // Not an ABI value: the one fixed instant image builders use when a fixed
@@ -4727,7 +4720,6 @@ fn declared_snapshot_sections() -> Sections {
     s.add(KernelHost, "kgpu_host_contract", kgpu_host_contract());
     s.add(KernelHost, "host_input_wire", host_input_wire());
     s.add(KernelHost, "wait_completion_wire", wait_completion_wire());
-    s.add(KernelHost, "dri_cleanup_status", dri_cleanup_status());
     s.add(Program, "io_multiplexing", io_multiplexing());
     s.add(KernelHost, "select_bitmap_channel", json!({
         "max_nfds": shared::select::MAX_NFDS,
@@ -5227,19 +5219,6 @@ fn gl_compressed_upload() -> Value {
     })
 }
 
-fn dri_cleanup_status() -> Value {
-    use shared::dri_cleanup_status as status;
-    json!({
-        "imports": [
-            "host_kms_drop_master",
-        ],
-        "complete": status::COMPLETE,
-        "host_fault": "host-throws-from-the-import-and-the-kernel-instance-stops",
-        "any_other_value": "contract-violation-kernel-traps",
-        "delivery": "synchronous-in-kernel-worker-no-retry-kernel-identity-never-reused",
-    })
-}
-
 fn gl_image_container_receipts() -> Value {
     use shared::gl;
     // Bind the existing ABI-56 table and exact reply agreement, not the
@@ -5444,6 +5423,7 @@ fn device_notice_wire() -> Value {
             "machineRequest": wire::KIND_MACHINE_REQUEST,
             "displaySize": wire::KIND_DISPLAY_SIZE,
             "terminal": wire::KIND_TERMINAL,
+            "displayStatus": wire::KIND_DISPLAY_STATUS,
         },
         "gpuWorker": { "stop": wire::GPU_WORKER_STOP, "start": wire::GPU_WORKER_START },
         "gpuState": {

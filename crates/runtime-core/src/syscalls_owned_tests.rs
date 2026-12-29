@@ -182,7 +182,7 @@ fn owned_resource_bo_proof_survives_external_gem_close_and_ordinary_map_is_refus
     // map it into (`dri::kgpu::refuse_ordinary_dumb`), with no host bind.
     assert_eq!(call(&mut proc, &mut host, map).result, -(Errno::EOPNOTSUPP as i32));
     assert!(proc.memory.dri_bindings.is_empty());
-    release_process_dri_mappings(&mut proc, &mut host);
+    release_process_dri_mappings(&mut proc);
     assert_eq!(
         release(&mut proc, &mut host, captured.source_token, 1, true).result,
         0
@@ -1350,7 +1350,7 @@ fn grouped_cpu_cancel_after_descriptor_close_destroys_the_last_native_storage_on
     let plan = table.prepare_group_memory_change_with_io(pid, pid, Syscall::Mmap as u32, args, 4, &mut host).unwrap();
     sys_close(table.get_mut(pid).unwrap(), &mut host, fd).unwrap();
     assert!(bo_live(bo), "the pending mapping holds the bo");
-    table.cancel_group_memory_change_with_io(pid, pid, plan.token, &mut host).unwrap();
+    table.cancel_group_memory_change(pid, pid, plan.token).unwrap();
     assert!(!bo_live(bo));
     sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
     assert!(!bo_live(bo));
@@ -1365,7 +1365,7 @@ fn grouped_cpu_exit_during_unpublished_mapping_releases_pending_native_custody()
     sys_close(table.get_mut(pid).unwrap(), &mut host, fd).unwrap();
     sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
     assert!(!bo_live(bo));
-    table.cancel_group_memory_change_with_io(pid, pid, plan.token, &mut host).unwrap();
+    table.cancel_group_memory_change(pid, pid, plan.token).unwrap();
     assert!(!bo_live(bo));
 }
 
@@ -1380,7 +1380,7 @@ fn grouped_cpu_prefix_maps_encode_the_full_descriptor_object_without_population(
     assert_eq!((plan.population_length, plan.shared_length), (0, 3 * 65536));
     let mut bytes = [0; wasm_posix_shared::group_memory_change::DESCRIPTION_BYTES];
     plan.record().encode(&mut bytes).unwrap();
-    table.cancel_group_memory_change_with_io(pid, pid, plan.token, &mut host).unwrap();
+    table.cancel_group_memory_change(pid, pid, plan.token).unwrap();
     sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
 }
 

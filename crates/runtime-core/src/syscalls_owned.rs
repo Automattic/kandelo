@@ -116,10 +116,8 @@ pub(crate) fn owned_resource_retain_kind(proc: &mut Process, kind: Kind) -> Resu
     }
     Ok(())
 }
-fn release_bo(host: &mut dyn HostIO, pid: i32, bo: u32) {
-    if crate::dri::with_registry(|r| r.decref(bo)) == Some(0) {
-        apply_dri_release_effect(pid, DriReleaseEffect::DestroyBo(bo), host);
-    }
+fn release_bo(bo: u32) {
+    crate::dri::with_registry(|r| r.decref(bo));
 }
 pub(crate) fn owned_resource_release_kind(
     proc: &mut Process,
@@ -143,10 +141,10 @@ pub(crate) fn owned_resource_release_kind(
                 }
             };
             if removed {
-                release_bo(host, proc.pid as i32, bo);
+                release_bo(bo);
             }
         }
-        release_bo(host, proc.pid as i32, bo);
+        release_bo(bo);
     }
     release_ofd_reference_impl(proc, Some(locks), host, target.index)
 }
@@ -491,7 +489,7 @@ pub(crate) fn owned_resource_dispatch(
     })();
     if capture_bo && !child_minted {
         if let Some(bo) = child_bo_hold {
-            release_bo(host, proc.pid as i32, bo);
+            release_bo(bo);
         }
         release_ofd_reference_impl(proc, Some(locks), host, target.index)?;
     }
@@ -946,7 +944,7 @@ pub(crate) fn drain_owned_resources(
     locks: &mut AdvisoryLockManager,
     host: &mut dyn HostIO,
 ) {
-    if let Some(effect) = rollback_owned_mapping_plans(proc) { apply_dri_release_effect(proc.pid as i32, effect, host); }
+    if let Some(effect) = rollback_owned_mapping_plans(proc) { apply_dri_release_effect(effect); }
     let state = core::mem::take(&mut proc.owned_resources);
     // Image destruction discards C bookkeeping, not the namespace inherited
     // by a fork child. Drop storage pins; ordinary last OFD close owns GEM
