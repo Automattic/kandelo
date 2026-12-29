@@ -222,7 +222,7 @@ describe("kernel process registration entry authority", () => {
     const { worker, processes } = takingMemory(() => { during.push(processes.get(75)); return answer; });
     worker.registerProcess(75, processMemory(), [65_536]);
     const original = processes.get(75);
-    original.channels = [];
+    original.replaced = { mainTold: true };
     answer = -3;
     const replacement = processMemory();
     const replace = () => worker.registerProcess(75, replacement, [65_536], { preserveProcessState: true });

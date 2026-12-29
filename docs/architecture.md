@@ -2053,10 +2053,11 @@ itself.
    a syscall at commit is completed at once with `EINTR` and the private exec
    retirement marker, so its Worker unwinds without `SYS_EXIT`. A thread
    running guest code at commit ends at its next syscall. The host keeps
-   watching that thread's channel and tells the kernel of any request on it
-   (`kernel_channel_retire`). A request from an image that exec replaced gets
-   the same marker and never runs against the new image. The same Rust answer covers the threads blocked at commit, including
-   one waiting in a host import such as `kernel_clone`: the import unwinds its
+   serving that thread's channel until its Worker is gone, and says with each
+   request from which image it comes. A request from an image that exec
+   replaced gets the same marker and never runs against the new image. The
+   same Rust answer covers the threads blocked at commit, including one
+   waiting in a host import such as `kernel_clone`: the import unwinds its
    Worker on the marker instead of returning to guest code. A thread
    that makes no further syscall, such as one in a long compute loop, is
    terminated when the host's five-second retirement limit expires.
