@@ -6102,6 +6102,16 @@ way to do each of these:
   are the imports with which the host loaded libraries itself
   (`env.__wasm_dlopen` and its relatives). Every shared library lists its
   functions only in its symbol index (`--kandelo-table-bound-dynsym`).
+- **Opening a library:** one request, MAP or MAP_VERSION, does all of it but the
+  library's constructors, which libc runs. The ADVANCE request and its flag
+  DEFER_CONSTRUCTORS are gone, and so is the word in the program's memory that
+  named the owner of a library that was half open (`DLOPEN_OWNER_OFFSET_*`). A
+  library that has constructors and no row for them in its symbol index is
+  refused.
+- **The kernel's list of libraries** (request 608): a library is added or taken
+  away with one request, and never changes. A Worker reads only what is newer
+  than what it knows. Names, needed libraries and bindings are not in it: every
+  Worker takes them from libc's record.
 - **System calls:** `kandelo.syscall-submit.v2`. Version 1 and its way to end a
   signal handler are gone, with the import `kernel.kernel_heap_safepoint`. The
   channel field `SIG_OLD_MASK` keeps its place and has no reader.

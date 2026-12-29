@@ -25,7 +25,6 @@ import {
   WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
   WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
   WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
-  WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I64,
   WPK_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_GLOBAL_BINDINGS,
   WPK_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_TABLE_BINDINGS,
   WPK_FORK_MODULE_STATE_RECORD_KIND_MUTABLE_GLOBAL,
@@ -196,8 +195,6 @@ export class ForkModuleImports {
   /** The module and number of each Global and Table that is a module's own. */
   #owners = new WeakMap<object, readonly [activationId: number, owner: number]>();
   #saved: Saved | null = null;
-  /** The mutable globals that the module of a child imports which is being instantiated, by `nameKey`. */
-  #reading: { readonly activationId: number; readonly globals: ReadonlyMap<string, readonly ForkImport[]> } | null = null;
 
   constructor(private readonly label: string) {}
 
@@ -220,7 +217,6 @@ export class ForkModuleImports {
   /** Every module exists. The records may go. */
   closeSaved(): void {
     this.#saved = null;
-    this.#reading = null;
   }
 
   /** The imports to give a module, and what to do once it exists. */
@@ -251,7 +247,6 @@ export class ForkModuleImports {
         },
       }),
       complete: (instance) => {
-        this.#reading = null;
         this.#loaded.set(activationId, { module, instance, numbers });
       },
     };
@@ -260,19 +255,13 @@ export class ForkModuleImports {
   /** The imports of a child's module that its host does not make, by `nameKey`. */
   #given(activationId: number, module: WebAssembly.Module): ReadonlyMap<string, unknown> {
     const given = new Map<string, unknown>();
-    const globals = new Map<string, ForkImport[]>();
     for (const entry of readForkImports(module)) {
       const name = nameKey(entry.module, entry.name);
       const source = this.#saved!.sources.get(key(entry.table, activationId, entry.owner));
       if (source !== undefined) {
         given.set(name, this.#find(activationId, entry, source.from, source.value));
-      } else if (!entry.table && entry.mutable) {
-        const same = globals.get(name);
-        if (same === undefined) globals.set(name, [entry]);
-        else same.push(entry);
       }
     }
-    this.#reading = { activationId, globals };
     return given;
   }
 
@@ -307,28 +296,6 @@ export class ForkModuleImports {
       throw new Error(`${this.label}: a fork did not save global ${module}.${name} of module ${activationId}`);
     }
     return view;
-  }
-
-  /**
-   * The value that a mutable integer global had in the parent, for a host that
-   * makes the global again while the module's imports are read. Undefined if
-   * the module does not import it, or this is not a child.
-   */
-  savedValue(moduleName: string, name: string): number | bigint | undefined {
-    if (this.#saved === null || this.#reading === null) return undefined;
-    const { activationId, globals } = this.#reading;
-    let saved: number | bigint | undefined;
-    for (const entry of globals.get(nameKey(moduleName, name)) ?? []) {
-      const view = this.#savedGlobal(activationId, entry);
-      const value = entry.type === WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I64
-        ? view.getBigUint64(WPK_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE, true)
-        : view.getUint32(WPK_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE, true);
-      if (saved !== undefined && saved !== value) {
-        throw new Error(`${this.label}: imports of ${moduleName}.${name} have conflicting saved values`);
-      }
-      saved = value;
-    }
-    return saved;
   }
 
   remove(activationId: number): void {

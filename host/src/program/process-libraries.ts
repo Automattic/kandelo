@@ -3,25 +3,29 @@
  * which the kernel keeps (`crates/runtime-core/src/libraries.rs`): this Worker
  * tells the kernel what it changed, and reads what others changed.
  *
- * WHY TypeScript: it turns the objects of the JavaScript linker into the
- * kernel's records and back, and only this realm can find a library's compiled
- * image. It goes as the linker's own state moves to Rust.
+ * WHY TypeScript: it turns the places of the Worker's instances (`dylink.ts`)
+ * into the kernel's records and back, and only this realm can find a library's
+ * compiled image.
  */
 import { processDataView, readProcessBytes, writeProcessBytes, type ProcessMemorySource } from "./process-memory-views";
-import type { DylinkForkLibraryState, DylinkForkState, DylinkForkTransactionState } from "./dylink";
+import type { KnownLibrary, LibraryChanges, LibraryPlace } from "./dylink";
 import {
   EXTENSION_REQUEST_LIBRARIES,
-  LIBRARIES_CHUNK_BYTES, LIBRARIES_CHANGE as CHANGE, LIBRARIES_HEADER as HEADER, LIBRARIES_KIND as KIND,
-  LIBRARIES_LIBRARY as LIBRARY, LIBRARIES_OP as OP, LIBRARIES_OPENING as OPENING,
+  LIBRARIES_ANSWER as ANSWER, LIBRARIES_CHANGE as CHANGE, LIBRARIES_CHUNK_BYTES, LIBRARIES_HEADER as HEADER,
+  LIBRARIES_LIBRARY as LIBRARY, LIBRARIES_OP as OP,
 } from "../generated/abi";
 import { digestOfModuleBytes, isImageOfEveryThread, libraryImageByTemplateId } from "./library-image";
 
 const ENOSPC = 28;
-/** In the kernel's order, from 1. */
-const STAGES = ["bootstrap", "relocations", "constructors"] as const;
-const encoder = new TextEncoder();
-const decoder = new TextDecoder("utf-8", { fatal: true });
-const padded = (bytes: number): number => Math.ceil(bytes / 8) * 8;
+/** The name begins with a zero byte, so no file has it. */
+const NAME_PREFIX = "\0kandelo.loader/";
+/** Such names in a text. */
+export const LIBRARY_NAMES = /\0kandelo\.loader\/\d+\/\d+/g;
+
+/** What the host calls a library: the address of libc's record of it, and libc's
+ * number in there, because another library's record can come to that address. */
+export const libraryName = (record: number, generation: number): string => `${NAME_PREFIX}${record}/${generation}`;
+export const recordOfLibrary = (name: string): number => Number(name.slice(NAME_PREFIX.length).split("/")[0]);
 
 export interface TableChange {
   readonly activationId: number;
@@ -35,7 +39,8 @@ export interface TableChange {
   }[];
 }
 
-export interface LibraryList extends DylinkForkState {
+/** What a Worker lacks. */
+export interface LibraryList extends LibraryChanges {
   /** Counts every change of the list or the table. Zero before the first. */
   readonly generation: number;
   /** Where the whole table was saved, or 0, and in which generation. */
@@ -43,13 +48,6 @@ export interface LibraryList extends DylinkForkState {
   readonly savedTableGeneration: number;
   /** What was changed after that, in order. */
   readonly tableChanges: readonly (TableChange & { readonly generation: number })[];
-}
-
-/** What a Worker has to know of a list it has just told. */
-export interface PublishedLibraries {
-  readonly generation: number;
-  /** The program changed the table by itself before. */
-  readonly tableChanged: boolean;
 }
 
 export interface ProcessLibrariesOptions {
@@ -64,42 +62,14 @@ export interface ProcessLibrariesOptions {
   readonly published: { read(): number; write(generation: number): void };
 }
 
+/** A library's bytes in the process's memory, for Workers without its image. */
 interface Stored { readonly address: number; readonly bytes: number }
 
-/** A record while it is written. */
-class RecordWriter {
-  readonly bytes: Uint8Array<ArrayBuffer>;
-  readonly view: DataView;
-  constructor(kind: number, fixed: number, more: readonly Uint8Array[]) {
-    this.bytes = new Uint8Array(more.reduce((length, part) => length + part.length, fixed));
-    this.view = new DataView(this.bytes.buffer);
-    this.u32(0, this.bytes.length);
-    this.u32(4, kind);
-    for (const part of more) {
-      this.bytes.set(part, fixed);
-      fixed += part.length;
-    }
-  }
-  u32(at: number, value: number): void { this.view.setUint32(at, value, true); }
-  u64(at: number, value: number): void { this.view.setBigUint64(at, BigInt(value), true); }
-}
-
-function joined(parts: readonly Uint8Array[], length: number): Uint8Array<ArrayBuffer> {
-  const bytes = new Uint8Array(length);
-  let at = 0;
-  for (const part of parts) {
-    bytes.set(part, at);
-    at += part.length;
-  }
-  return bytes;
-}
-
-const digestText = (digest: Uint8Array): string => digest.join();
-
 export class ProcessLibraries {
-  /** Where other Workers find bytes that they may have no image of, by digest,
-   * as of a generation. */
-  #stored: { generation: number; readonly bytes: ReadonlyMap<string, Stored> } = { generation: 0, bytes: new Map() };
+  /** The generation that this Worker has read or told. */
+  #known = 0;
+  /** By the library's number, if they are stored. */
+  readonly #stored = new Map<number, Stored>();
 
   constructor(private readonly options: ProcessLibrariesOptions) {}
 
@@ -109,57 +79,18 @@ export class ProcessLibraries {
     return this.options.published.read();
   }
 
-  /** The list, with the table changes later than generation `after`. */
+  /** All libraries' numbers, and what is newer than generation `after`. */
   read(after = 0): LibraryList {
-    const { view, bytes } = this.#copy(after);
+    const bytes = this.#copy(after), view = new DataView(bytes.buffer);
     const u32 = (at: number): number => view.getUint32(at, true);
     const u64 = (at: number): number => Number(view.getBigUint64(at, true));
-    const libraries: DylinkForkLibraryState[] = [];
-    const transactions: DylinkForkTransactionState[] = [];
     let at: number = HEADER.BYTES;
-    const text = (from: number, length: number): string => decoder.decode(bytes.slice(from, from + length));
-    for (let count = u32(HEADER.RECORDS); count > 0; count--, at += u32(at)) {
-      if (u32(at + 4) === KIND.OPENING) {
-        transactions.push(this.#withBytes({
-          token: u32(at + OPENING.TOKEN),
-          name: text(at + OPENING.BYTES, u32(at + OPENING.NAME_BYTES)),
-          globalVisibility: (u32(at + OPENING.FLAGS) & LIBRARY.FLAG_GLOBAL) !== 0,
-        }, bytes.slice(at + OPENING.IMAGE, at + OPENING.IMAGE + 32), u64(at + OPENING.STORED), u64(at + OPENING.STORED_BYTES)));
-        continue;
-      }
-      const nameBytes = u32(at + LIBRARY.NAME_BYTES), providerBytes = u32(at + LIBRARY.PROVIDERS_BYTES);
-      const names = at + LIBRARY.BYTES, mappings = names + padded(nameBytes + providerBytes);
-      const providers: string[] = [];
-      for (let from = names + nameBytes; from < names + nameBytes + providerBytes; from += 4 + u32(from)) {
-        providers.push(text(from + 4, u32(from)));
-      }
-      const flags = u32(at + LIBRARY.FLAGS), opening = u32(at + LIBRARY.OPENING);
-      const or = (value: number): number | undefined => value || undefined;
-      libraries.push(this.#withBytes({
-        name: text(names, nameBytes),
-        memoryBase: u64(at + LIBRARY.MEMORY),
-        tableBase: u64(at + LIBRARY.TABLE),
-        tlsBase: or(u64(at + LIBRARY.TLS)),
-        activationId: or(u32(at + LIBRARY.ACTIVATION)),
-        globalVisibility: (flags & LIBRARY.FLAG_GLOBAL) !== 0,
-        committedGlobalRoot: (flags & LIBRARY.FLAG_GLOBAL_ROOT) !== 0 || undefined,
-        providerDependencies: providers,
-        allocations: Array.from({ length: u32(at + LIBRARY.MAPPINGS) }, (_, index) => {
-          const [address, size, mappingAddress, mappingSize] = [0, 8, 16, 24].map((field) => u64(mappings + index * 32 + field));
-          return { address: address!, size: size!, mappingAddress: mappingAddress!, mappingSize: mappingSize! };
-        }),
-        handle: or(u32(at + LIBRARY.HANDLE)),
-        refCount: or(u32(at + LIBRARY.REFERENCES)),
-        initialization: opening === 0 ? undefined : {
-          transactionToken: opening,
-          stage: STAGES[u32(at + LIBRARY.STAGE) - 1]!,
-          tableIndex: u64(at + LIBRARY.ENTRY),
-        },
-      }, bytes.slice(at + LIBRARY.IMAGE, at + LIBRARY.IMAGE + 32), u64(at + LIBRARY.STORED), u64(at + LIBRARY.STORED_BYTES)));
-    }
+    const next = (length: number): number => (at += length) - length;
+    const numbers = new Set(Array.from({ length: u32(HEADER.NUMBERS) }, () => u64(next(8))));
+    for (const number of this.#stored.keys()) if (!numbers.has(number)) this.#stored.delete(number);
+    const libraries = Array.from({ length: u32(HEADER.LIBRARIES) }, () => this.#library(view, next(LIBRARY.BYTES)));
     const tableChanges = Array.from({ length: u32(HEADER.CHANGES) }, () => {
-      const change = at;
-      at += u32(at);
+      const change = next(u32(at + CHANGE.LENGTH));
       return {
         generation: u64(change + CHANGE.GENERATION),
         activationId: u32(change + CHANGE.ACTIVATION),
@@ -176,115 +107,107 @@ export class ProcessLibraries {
         }),
       };
     });
+    this.#known = u64(HEADER.GENERATION);
     return {
-      generation: u64(HEADER.GENERATION),
-      nextHandle: u64(HEADER.NEXT_HANDLE),
+      generation: this.#known,
       savedTable: u64(HEADER.TABLE),
       savedTableGeneration: u64(HEADER.TABLE_GENERATION),
-      libraries, transactions, tableChanges,
+      numbers, libraries, tableChanges,
     };
   }
 
-  /** Make `state` the process's list. The caller holds its lock. */
-  sync(state: DylinkForkState): PublishedLibraries {
-    if (this.#stored.generation !== this.generation()) this.#copy(Number.MAX_SAFE_INTEGER);
-    const before = this.#stored.bytes;
-    const kept = new Map<string, Stored>();
+  /** Add a library that this Worker made from `bytes`, and return its number. */
+  add(library: LibraryPlace, bytes: Readonly<Uint8Array>): number {
+    const record = new Uint8Array(LIBRARY.BYTES), view = new DataView(record.buffer);
+    // Another Worker may have no image of it. WHY one copy for each library, also
+    // of one that is stored already: a second one of the same bytes is rare.
+    const stored = isImageOfEveryThread(bytes) ? undefined
+      : { address: this.options.allocate(bytes.length), bytes: bytes.length };
+    if (stored) writeProcessBytes(this.options.memory, stored.address, bytes as Uint8Array);
+    for (const [at, value] of [
+      [LIBRARY.RECORD, recordOfLibrary(library.name)], [LIBRARY.RECORD_GENERATION, library.recordGeneration],
+      [LIBRARY.MEMORY, library.memoryBase], [LIBRARY.TABLE, library.tableBase], [LIBRARY.TLS, library.tlsBase ?? 0],
+      [LIBRARY.MAPPING, library.mapping?.address ?? 0], [LIBRARY.MAPPING_BYTES, library.mapping?.bytes ?? 0],
+      [LIBRARY.STORED, stored?.address ?? 0], [LIBRARY.STORED_BYTES, stored?.bytes ?? 0],
+    ] as const) view.setBigUint64(at, BigInt(value), true);
+    record.set(digestOfModuleBytes(bytes), LIBRARY.IMAGE);
     try {
-      return this.#tell(state, before, kept);
+      this.#change(OP.ADD, record);
     } catch (error) {
-      // Unless the kernel has it, the process keeps its old list, and nobody
-      // else knows of what was stored for the new one.
-      if (this.#stored.bytes !== kept) {
-        for (const [key, { address, bytes }] of kept) if (!before.has(key)) this.options.deallocate(address, bytes);
-      }
+      if (stored) this.options.deallocate(stored.address, stored.bytes);
       throw error;
     }
+    if (stored) this.#stored.set(this.#known, stored);
+    return this.#known;
   }
 
-  #tell(state: DylinkForkState, before: ReadonlyMap<string, Stored>, kept: Map<string, Stored>): PublishedLibraries {
-    const store = (moduleBytes: Readonly<Uint8Array>): { digest: Uint8Array; address: number; bytes: number } => {
-      const digest = digestOfModuleBytes(moduleBytes);
-      if (isImageOfEveryThread(moduleBytes)) return { digest, address: 0, bytes: 0 };
-      const key = digestText(digest);
-      let stored = kept.get(key) ?? before.get(key);
-      if (stored === undefined) {
-        const address = this.options.allocate(moduleBytes.length);
-        writeProcessBytes(this.options.memory, address, moduleBytes as Uint8Array);
-        stored = { address, bytes: moduleBytes.length };
-      }
-      kept.set(key, stored);
-      return { digest, ...stored };
-    };
-    let batch: Uint8Array[] = [], length = 0, told = 0;
-    for (const record of [
-      ...state.libraries.map((library) => libraryRecord(library, store(library.moduleBytes))),
-      ...(state.transactions ?? []).map((opening) => openingRecord(opening, store(opening.moduleBytes))),
-    ]) {
-      if (length + record.length > LIBRARIES_CHUNK_BYTES) {
-        this.#send(OP.PUT, joined(batch, length), 0, told);
-        told += batch.length;
-        [batch, length] = [[], 0];
-      }
-      batch.push(record);
-      length += record.length;
-    }
-    // Nearly always all of it is in this one request. The answer needs 16 bytes.
-    this.#send(OP.COMMIT, joined(batch, Math.max(length, 16)), state.nextHandle, told);
-    this.#publish();
-    const answer = processDataView(this.options.memory, this.options.buffer, 16);
-    const [generation, changed] = [0, 8].map((at) => Number(answer.getBigUint64(at, true)));
-    this.#stored = { generation: generation!, bytes: kept };
-    for (const [key, { address, bytes }] of before) if (!kept.has(key)) this.options.deallocate(address, bytes);
-    return { generation: generation!, tableChanged: changed !== 0 };
+  /** Take a library away that this Worker has taken away. */
+  remove(number: number): void {
+    this.#change(OP.REMOVE, undefined, number);
+    const stored = this.#stored.get(number);
+    this.#stored.delete(number);
+    if (stored) this.options.deallocate(stored.address, stored.bytes);
   }
+
+  /** Whether the program changed the table by itself, as of the last change of
+   * the list that this Worker told. */
+  tableChanged = false;
 
   /** Add a change of the table. False when there are too many: then save the
    * whole table. */
   addTableChange(change: TableChange): boolean {
-    const runs = new Uint8Array(change.runs.length * CHANGE.RUN_BYTES);
-    const view = new DataView(runs.buffer);
+    const record = new Uint8Array(CHANGE.BYTES + change.runs.length * CHANGE.RUN_BYTES);
+    if (record.length > LIBRARIES_CHUNK_BYTES) return false;
+    const view = new DataView(record.buffer);
+    view.setUint32(CHANGE.LENGTH, record.length, true);
+    view.setUint32(CHANGE.ACTIVATION, change.activationId, true);
+    view.setUint32(CHANGE.OWNER, change.ownerId, true);
+    view.setBigUint64(CHANGE.START, BigInt(change.start), true);
+    view.setBigUint64(CHANGE.TABLE_LENGTH, BigInt(change.tableLength), true);
     change.runs.forEach((run, index) => {
-      const at = index * CHANGE.RUN_BYTES;
+      const at = CHANGE.BYTES + index * CHANGE.RUN_BYTES;
       view.setBigUint64(at, BigInt(run.length), true);
       view.setUint32(at + 8, run.function?.activationId ?? 0, true);
       view.setUint32(at + 12, run.function ? run.function.ordinal + 1 : 0, true);
     });
-    const record = new RecordWriter(KIND.CHANGE, CHANGE.BYTES, [runs]);
-    record.u32(CHANGE.ACTIVATION, change.activationId);
-    record.u32(CHANGE.OWNER, change.ownerId);
-    record.u64(CHANGE.START, change.start);
-    record.u64(CHANGE.TABLE_LENGTH, change.tableLength);
-    if (record.bytes.length > LIBRARIES_CHUNK_BYTES) return false;
-    const errno = this.#ask(OP.CHANGE, record.bytes);
+    const errno = this.#ask(OP.CHANGE, record, 0);
     if (errno === ENOSPC) return false;
     if (errno !== 0) throw this.#failure(OP.CHANGE, errno);
-    this.#publish(CHANGE.GENERATION);
+    this.#publish(this.#answer(CHANGE.GENERATION));
     return true;
   }
 
   /** The whole table was saved at `address`. Returns where it was before, or 0. */
   tableSaved(address: number): number {
-    this.#send(OP.SAVE, new Uint8Array(16), address);
-    this.#publish();
-    return Number(processDataView(this.options.memory, this.options.buffer, 16).getBigUint64(8, true));
+    this.#change(OP.SAVE, undefined, address);
+    return this.#answer(ANSWER.TABLE);
   }
 
-  #learnStored(view: DataView, bytes: Uint8Array): void {
-    const stored = new Map<string, Stored>();
-    let at: number = HEADER.BYTES;
-    for (let count = view.getUint32(HEADER.RECORDS, true); count > 0; count--, at += view.getUint32(at, true)) {
-      const fields = view.getUint32(at + 4, true) === KIND.OPENING ? OPENING : LIBRARY;
-      const address = Number(view.getBigUint64(at + fields.STORED, true));
-      if (address === 0) continue;
-      stored.set(digestText(bytes.subarray(at + fields.IMAGE, at + fields.IMAGE + 32)), {
-        address, bytes: Number(view.getBigUint64(at + fields.STORED_BYTES, true)),
-      });
-    }
-    this.#stored = { generation: Number(view.getBigUint64(HEADER.GENERATION, true)), bytes: stored };
+  #library(view: DataView, at: number): KnownLibrary {
+    const field = (offset: number): number => Number(view.getBigUint64(at + offset, true));
+    const number = field(LIBRARY.NUMBER), recordGeneration = field(LIBRARY.RECORD_GENERATION);
+    const mapping = field(LIBRARY.MAPPING), stored = field(LIBRARY.STORED), storedBytes = field(LIBRARY.STORED_BYTES);
+    const digest = new Uint8Array(view.buffer.slice(at + LIBRARY.IMAGE, at + LIBRARY.IMAGE + 32) as ArrayBuffer);
+    const { memory } = this.options;
+    if (stored) this.#stored.set(number, { address: stored, bytes: storedBytes });
+    return {
+      number, recordGeneration,
+      name: libraryName(field(LIBRARY.RECORD), recordGeneration),
+      memoryBase: field(LIBRARY.MEMORY),
+      tableBase: field(LIBRARY.TABLE),
+      tlsBase: field(LIBRARY.TLS) || undefined,
+      mapping: mapping ? { address: mapping, bytes: field(LIBRARY.MAPPING_BYTES) } : undefined,
+      // Looked up when it is needed: this Worker may have an instance already.
+      get moduleBytes(): Uint8Array {
+        const image = libraryImageByTemplateId(digest);
+        if (image) return new Uint8Array(image.bytes);
+        if (stored === 0) throw new Error("this Worker holds no image for a library of its process");
+        return readProcessBytes(memory, stored, storedBytes).slice();
+      },
+    };
   }
 
-  #copy(after: number): { view: DataView; bytes: Uint8Array<ArrayBuffer> } {
+  #copy(after: number): Uint8Array<ArrayBuffer> {
     const parts: Uint8Array[] = [];
     let length = 0;
     for (;;) {
@@ -294,29 +217,37 @@ export class ProcessLibraries {
       length += result;
       if (result < LIBRARIES_CHUNK_BYTES) break;
     }
-    const bytes = joined(parts, length), view = new DataView(bytes.buffer);
-    this.#learnStored(view, bytes);
-    return { view, bytes };
+    const bytes = new Uint8Array(length);
+    let at = 0;
+    for (const part of parts) {
+      bytes.set(part, at);
+      at += part.length;
+    }
+    return bytes;
+  }
+
+  #change(op: number, record = new Uint8Array(ANSWER.BYTES), argument = 0): void {
+    if (this.#known !== this.generation()) throw new Error("a thread has to catch up before it changes the libraries");
+    const errno = this.#ask(op, record, argument);
+    if (errno !== 0) throw this.#failure(op, errno);
+    this.tableChanged = this.#answer(ANSWER.TABLE_CHANGED) !== 0;
+    this.#publish(this.#answer(ANSWER.GENERATION));
   }
 
   /** The program's code may see the new generation only now that the list is
    * whole. */
-  #publish(at = 0): void {
-    const generation = Number(processDataView(this.options.memory, this.options.buffer, at + 8).getBigUint64(at, true));
-    // A change of the table by this Worker moves no library's bytes.
-    if (this.#stored.generation === this.generation()) this.#stored.generation = generation;
+  #publish(generation: number): void {
+    this.#known = generation;
     this.options.published.write(generation);
   }
 
-  #send(op: number, record: Uint8Array, argument = 0, after = 0): void {
-    const errno = this.#ask(op, record, argument, after);
-    if (errno !== 0) throw this.#failure(op, errno);
+  #answer(at: number): number {
+    return Number(processDataView(this.options.memory, this.options.buffer, at + 8).getBigUint64(at, true));
   }
 
-  #ask(op: number, record: Uint8Array, argument = 0, after = 0): number {
-    if (record.length > LIBRARIES_CHUNK_BYTES) throw new RangeError("a library has too many names or mappings");
+  #ask(op: number, record: Uint8Array, argument: number): number {
     writeProcessBytes(this.options.memory, this.options.buffer, record);
-    return this.#request(op, record.length, argument, after).errno;
+    return this.#request(op, record.length, argument).errno;
   }
 
   #request(op: number, size: number, argument = 0, after = 0): { result: number; errno: number } {
@@ -326,74 +257,6 @@ export class ProcessLibraries {
   #failure(op: number, errno: number): Error {
     return new Error(`the kernel refused request ${op} for the process's libraries (errno ${errno})`);
   }
-
-  /** A library's bytes are looked up when they are needed: most Workers already
-   * have an instance of it. */
-  #withBytes<State>(state: State, digest: Uint8Array<ArrayBuffer>, stored: number, storedBytes: number): State & {
-    readonly digest: Uint8Array; readonly moduleBytes: Uint8Array;
-  } {
-    const { memory } = this.options;
-    return Object.defineProperty({ ...state, digest }, "moduleBytes", {
-      enumerable: true,
-      get(): Uint8Array {
-        const image = libraryImageByTemplateId(digest);
-        if (image) return new Uint8Array(image.bytes);
-        if (stored === 0) throw new Error("this Worker holds no image for a library of its process");
-        return readProcessBytes(memory, stored, storedBytes).slice();
-      },
-    }) as State & { digest: Uint8Array; moduleBytes: Uint8Array };
-  }
-}
-
-type StoredBytes = Readonly<{ digest: Uint8Array; address: number; bytes: number }>;
-
-function libraryRecord(state: DylinkForkLibraryState, stored: StoredBytes): Uint8Array<ArrayBuffer> {
-  const name = encoder.encode(state.name);
-  const providers = Uint8Array.from((state.providerDependencies ?? []).flatMap((provider) => {
-    const bytes = encoder.encode(provider);
-    return [...new Uint8Array(Uint32Array.of(bytes.length).buffer), ...bytes];
-  }));
-  const names = new Uint8Array(padded(name.length + providers.length));
-  names.set(name);
-  names.set(providers, name.length);
-  const allocations = state.allocations ?? [];
-  const mappings = new BigUint64Array(allocations.flatMap((allocation) =>
-    [allocation.address, allocation.size, allocation.mappingAddress, allocation.mappingSize].map(BigInt)));
-  const record = new RecordWriter(KIND.LIBRARY, LIBRARY.BYTES, [names, new Uint8Array(mappings.buffer)]);
-  record.u32(LIBRARY.NAME_BYTES, name.length);
-  record.u32(LIBRARY.PROVIDERS_BYTES, providers.length);
-  record.u32(LIBRARY.MAPPINGS, allocations.length);
-  record.u32(LIBRARY.FLAGS, (state.globalVisibility ? LIBRARY.FLAG_GLOBAL : 0)
-    | (state.committedGlobalRoot ? LIBRARY.FLAG_GLOBAL_ROOT : 0));
-  record.u32(LIBRARY.ACTIVATION, state.activationId ?? 0);
-  record.u32(LIBRARY.HANDLE, state.handle ?? 0);
-  record.u32(LIBRARY.REFERENCES, state.refCount ?? 0);
-  if (state.initialization) {
-    record.u32(LIBRARY.OPENING, state.initialization.transactionToken);
-    record.u32(LIBRARY.STAGE, STAGES.indexOf(state.initialization.stage) + 1);
-    record.u64(LIBRARY.ENTRY, state.initialization.tableIndex);
-  }
-  record.u64(LIBRARY.MEMORY, state.memoryBase);
-  record.u64(LIBRARY.TABLE, state.tableBase);
-  record.u64(LIBRARY.TLS, state.tlsBase ?? 0);
-  record.u64(LIBRARY.STORED, stored.address);
-  record.u64(LIBRARY.STORED_BYTES, stored.bytes);
-  record.bytes.set(stored.digest, LIBRARY.IMAGE);
-  return record.bytes;
-}
-
-function openingRecord(state: DylinkForkTransactionState, stored: StoredBytes): Uint8Array<ArrayBuffer> {
-  const name = encoder.encode(state.name);
-  const names = new Uint8Array(padded(name.length));
-  names.set(name);
-  const record = new RecordWriter(KIND.OPENING, OPENING.BYTES, [names]);
-  record.u32(OPENING.NAME_BYTES, name.length);
-  record.u32(OPENING.TOKEN, state.token);
-  record.u32(OPENING.FLAGS, state.globalVisibility ? LIBRARY.FLAG_GLOBAL : 0);
-  record.u64(OPENING.STORED, stored.address);
-  record.u64(OPENING.STORED_BYTES, stored.bytes);
-  record.bytes.set(stored.digest, OPENING.IMAGE);
-  return record.bytes;
 }
 
 /**

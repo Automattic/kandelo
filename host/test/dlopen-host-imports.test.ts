@@ -20,7 +20,7 @@ import type { GroupedSideModuleBinding } from "../src/program/dylink";
 import { GroupProcessAddressSpace } from "../src/program/process-address-space";
 import { processDataView, readProcessBytes, writeProcessBytes } from "../src/program/process-memory-views";
 import {
-  LOADER_ADVANCE, LOADER_IMPORT, LOADER_INSPECT, LOADER_MAP, LOADER_MODULE, LOADER_REASON, LOADER_RETIRE,
+  LOADER_IMPORT, LOADER_INSPECT, LOADER_MAP, LOADER_MODULE, LOADER_REASON, LOADER_RETIRE,
 } from "../src/generated/program-extensions";
 import { libraryListAnswers } from "./support/library-list";
 import { readLibraryFile } from "./support/wasm-reader";
@@ -47,8 +47,8 @@ function groupedImports(
   // Pages 0 and 1 hold the channel, the root, and the caller's bytes. Archive
   // blocks land in the two remaining mapped pages. A real kernel answers this
   // wait; the fixture completes mmap, munmap and the list of libraries.
-  const answerList = libraryListAnswers(source);
   let nextMapping = 2 * page;
+  const answerList = libraryListAnswers(source);
   const syscalls: number[] = [];
   const wait = vi.fn((address: number, expected: number) => {
     if (!completeKernelMmap) throw new Error("Unexpected grouped loader IPC");
@@ -138,13 +138,11 @@ describe("grouped loader metadata", () => {
     expect(call(LOADER_INSPECT, [ordinary, bytes.length, page + 4096, 256])).toBe(28);
     expect(compile).toHaveBeenCalledTimes(1);
     compile.mockRestore();
-    const token = call(LOADER_MAP, [ordinary, bytes.length, record, 0]);
-    expect(token).toBeGreaterThan(0);
-    expect(call(LOADER_ADVANCE, [token, 0, 0, 0])).toBe(0);
+    expect(call(LOADER_MAP, [ordinary, bytes.length, record, 0])).toBe(0);
     expect(resolveVariant).toHaveBeenCalledExactlyOnceWith(path, bytes);
-    expect(support.readForkState().libraries).toHaveLength(1);
+    expect(support.libraries.read().numbers.size).toBe(1);
     expect(call(LOADER_RETIRE, [record, 0, 0, 0])).toBe(0);
-    expect(support.readForkState().libraries).toHaveLength(0);
+    expect(support.libraries.read().numbers.size).toBe(0);
 
     // Any library loads through its installed variant (no name list); one
     // without a variant is refused before anything is mapped.
@@ -152,12 +150,10 @@ describe("grouped loader metadata", () => {
     view.setUint32(record + 16, 2, true);
     view.setUint32(record + 20, missing.length, true);
     const syscallCount = syscalls.length;
-    const rejected = call(LOADER_MAP, [ordinary, bytes.length, record, 0]);
-    expect(rejected > 0 ? call(LOADER_ADVANCE, [rejected, 0, 0, 0]) : rejected).toBeLessThan(0);
+    expect(call(LOADER_MAP, [ordinary, bytes.length, record, 0])).toBe(-22);
     expect(resolveVariant).toHaveBeenCalledTimes(2);
     expect(resolveVariant).toHaveBeenLastCalledWith(missing, bytes);
-    // Only the list is told, which is as before.
-    expect(syscalls.slice(syscallCount)).toEqual([EXTENSION_REQUEST_LIBRARIES]);
+    expect(syscalls).toHaveLength(syscallCount);
     const length = call(LOADER_REASON, [page + 4096, 256, 0, 0]);
     expect(new TextDecoder().decode(readProcessBytes(source, page + 4096, length))).toBe(`${missing}: no grouped variant`);
   });
@@ -223,7 +219,6 @@ describe("the loader in a vfork child", () => {
       new Uint8Array(memory.buffer, archiveControlAddr - 32, 32),
     );
 
-    expect(support.libraries.generation()).toBe(0);
     expect(() => support.acquireArchiveReader()).toThrow(
       "cannot acquire the dynamic-loader archive reader",
     );

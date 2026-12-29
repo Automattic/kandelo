@@ -517,7 +517,7 @@ const ownershipSeeds: OwnershipSeed[] = [
     why: "The browser receives fixed-size display pixels, independent of guest Wasm memory.",
   },
   {
-    declaration: "host/src/program/dylink.ts::LoadSharedLibraryOptions.memory",
+    declaration: "host/src/program/dylink.ts::LibraryOptions.memory",
     target: "value",
     owner: "process-memory",
     form: "memory",
@@ -2146,7 +2146,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "The positioned image composer checks exactly six byte-transport imports, owns its private nonshared module memory, and lends bounded windows to a token-bound target. It cannot access a running kernel instance; Rust owns format construction and verification.",
   },
   {
-    key: "host/src/program/dylink.ts::instantiateSharedLibrarySteps.link::wasm-instance-authority::new WebAssembly.Instance(created, instanceImports)",
+    key: "host/src/program/dylink.ts::loadLibrary.link::wasm-instance-authority::new WebAssembly.Instance(created, activation ? activation.wrapImports(imports) : imports)",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "Instantiates a user process's dynamically linked shared library with that activation's wrapped process imports. The optional synchronous wrapper binds stack capture to the owning module; the instantiation never receives kernel memory.",

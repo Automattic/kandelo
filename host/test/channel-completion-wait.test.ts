@@ -266,7 +266,7 @@ it("routes generated channel waits through explicit seams and retains independen
         explicitCallers.push(enclosingName(node));
       }
       if (node.expression.getText(source) === "Atomics.wait") nativeLockWords.push(node.arguments[0].getText(source));
-      if (["loaderOwner.wait", "archiveLock.wait", "processDlopenOwner.wait", "processDlopenLock.wait"].includes(node.expression.getText(source))) {
+      if (["archiveLock.wait", "processDlopenLock.wait"].includes(node.expression.getText(source))) {
         translatedLockWords.push(node.expression.getText(source));
       }
     }
@@ -276,11 +276,10 @@ it("routes generated channel waits through explicit seams and retains independen
   expect(callers).toEqual([]);
   expect(explicitCallers.sort()).toEqual([
     "continuationMmap", "continuationMunmap", "sendForkSyscall", "kernel_exit", "kernel_clone", "kernel_fork",
-    "invokeChannelSyscall", "allocateMemory", "deallocateMemory", "sendThreadExit",
+    "invokeChannelSyscall", "sendThreadExit",
   ].sort());
   expect(translatedLockWords.sort()).toEqual([
-    "loaderOwner.wait", "loaderOwner.wait", "loaderOwner.wait", "archiveLock.wait", "archiveLock.wait",
-    "processDlopenOwner.wait", "processDlopenLock.wait",
+    "archiveLock.wait", "archiveLock.wait", "processDlopenLock.wait",
   ].sort());
   // Not a word of the program: a library that this Worker compiled is on its way.
   expect(nativeLockWords).toEqual(["new Int32Array(received)"]);

@@ -3,7 +3,7 @@ import type { DlopenSupport } from "../src/program/main";
 import {
   __testCreateProcessTableReplicationOwner,
 } from "../src/program/main";
-import type { LibraryList, ProcessLibraries, TableChange } from "../src/program/process-libraries";
+import { libraryName, type LibraryList, type ProcessLibraries, type TableChange } from "../src/program/process-libraries";
 import { libraryListFixture } from "./support/library-list";
 import type { ForkActivationRegistry } from "../src/program/fork-activation-registry";
 
@@ -18,14 +18,15 @@ interface TestTableReplicationOwner {
   reconcileNow(): number;
 }
 
+/** What the loader calls when a library came or went. */
+let changeObserver = (): void => {};
+
 function dlopenFixture(libraries: ProcessLibraries): DlopenSupport {
   let writerDepth = 0;
   let readerDepth = 0;
   let writerObserver = () => {};
   return {
-    imports: {},
-    readForkState: () => libraries.read(),
-    replayDlopens: () => {},
+    catchUp: () => {},
     resetForkChildLock: () => {},
     libraries,
     acquireArchiveWriter: () => {
@@ -48,18 +49,10 @@ function dlopenFixture(libraries: ProcessLibraries): DlopenSupport {
         writerDepth--;
       }
     },
-    withArchiveReader: <T>(operation: () => T): T => {
-      readerDepth++;
-      try {
-        return operation();
-      } finally {
-        readerDepth--;
-      }
-    },
     writerOwned: () => writerDepth > 0,
     setWriterAcquireObserver: (observer) => { writerObserver = observer; },
     setOperationAbortObserver: () => {},
-    setCommitObserver: () => {},
+    setChangeObserver: (observer) => { changeObserver = observer; },
   };
 }
 
@@ -121,6 +114,33 @@ describe("process table replication publication", () => {
     owner.commit(0, 1, 0, 1);
     expect(checkpoints).toBe(2);
     expect(libraries.read().tableChanges).toEqual([]);
+  });
+
+  it("saves the table for a new library only if the program changed it", () => {
+    const libraries = libraryListFixture().worker();
+    let saved = 0;
+    const owner = __testCreateProcessTableReplicationOwner({
+      generationAddress: 64,
+      registry: {
+        captureFuncrefTablePatch: patch, captureTableState: () => ++saved * 512,
+      } as unknown as ForkActivationRegistry,
+      dlopen: dlopenFixture(libraries),
+      releaseTableState: () => {},
+      materializeModules: () => {},
+      restoreSnapshots: true,
+      label: "loader",
+    }) as TestTableReplicationOwner;
+    const open = (generation: number) => {
+      const name = libraryName(4096, generation);
+      libraries.add({ name, recordGeneration: generation, memoryBase: 0, tableBase: 1 }, new Uint8Array(8));
+      changeObserver();
+    };
+    open(1);
+    expect(saved).toBe(0);
+    owner.beginMutation();
+    owner.commit(0, 1, 0, 1);
+    open(2);
+    expect([saved, libraries.read().savedTable]).toEqual([1, 512]);
   });
 
   it("skips only the fork child's copied baseline and applies later patches", () => {

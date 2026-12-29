@@ -1,19 +1,22 @@
 /**
- * Tests for WebAssembly dynamic linking support (dylink.0 parsing + loading).
+ * The instances of a process's shared libraries in one Worker (`dylink.ts`):
+ * how a new one gets its place, how another thread or a fork child takes it
+ * over, and what is left when one fails. libc's half, which chooses what an
+ * import is bound to, runs in the programs of `dlopen-e2e.test.ts` and others;
+ * here `support/loader-process.ts` stands in for it.
  */
-
 import { describe, it, expect, vi } from "vitest";
 import {
   createCppExceptionTag,
   createLongjmpTag,
-  loadSharedLibrary,
-  loadSharedLibrarySync,
-  DynamicLinker,
-  SIDE_MODULE_FORK_EXPORTS,
+  WorkerLibraries,
+  type CatchUpOptions,
   type DylinkForkActivationOwner,
   type DylinkForkActivationRequest,
-  type LoadSharedLibraryOptions,
+  type LibraryOptions,
+  type LoadedLibrary,
 } from "../src/program/dylink.ts";
+import { loaderProcess } from "./support/loader-process";
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -28,10 +31,10 @@ import {
   WPK_FORK_CAP_SIDE_ENTRY as FORK_CAP_SIDE_ENTRY,
   WPK_FORK_CAPABILITIES_SECTION as FORK_CAPABILITIES_SECTION,
   WPK_FORK_CAPABILITIES_VERSION as FORK_CAPABILITIES_VERSION,
+  WPK_FORK_REQUIRED_EXPORTS,
 } from "../src/generated/abi";
 import { ForkAnyrefTransitTable } from "../src/program/fork-anyref-transit";
 import { DECLARATION_IMPORTS } from "../src/program/program-extensions";
-import { registerDecodedWasmModuleReflection } from "../src/program/wasm-module-reflection";
 import { continuationLibraryImports } from "../src/program/continuation-library";
 import {
   CONTINUATION_LIBRARY_MODULE,
@@ -67,8 +70,8 @@ function hasCompiler(compiler = "wasm32posix-cc"): boolean {
  * Build a shared Wasm library from C source, with a Wasm export for each symbol.
  *
  * WHY it runs the linker itself: the SDK's libraries name their symbols only in
- * the index that libc reads, and these tests call the host's own loader, which
- * looks them up among the exports.
+ * the index that libc reads. Without libc, these tests look them up among the
+ * exports.
  */
 function buildSharedLib(
   source: string,
@@ -262,14 +265,10 @@ interface TestForkActivationOwner {
  * The real worker binds state arenas and typed codecs. These fixtures never
  * execute a continuation, so inert functions are sufficient; tables and the
  * private exception tag still use their exact WebAssembly types. The owner
- * serves both fork-table forms: ABI-56 `env` tables and the
- * `kandelo.fork-tables.v1` namespace that current instrumentation imports,
- * and the frame storage each on-demand activation imports from
+ * serves the `kandelo.fork-tables.v1` namespace and the frame storage each on-demand activation imports from
  * `kandelo.fork-resume.v1`.
  */
-function createTestForkActivationOwner(
-  firstActivationId = 1,
-): TestForkActivationOwner {
+function createTestForkActivationOwner(): TestForkActivationOwner {
   const prepares: DylinkForkActivationRequest[] = [];
   const registered: Array<{
     activationId: number;
@@ -285,7 +284,6 @@ function createTestForkActivationOwner(
   const emptyProgram = new WebAssembly.Instance(
     new WebAssembly.Module(Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0)),
   );
-  let nextActivationId = firstActivationId;
 
   const owner: DylinkForkActivationOwner = {
     role: LIBRARY_ROLES.forking,
@@ -300,7 +298,7 @@ function createTestForkActivationOwner(
     },
     activationExtensions: [FORK_RESUME_MODULE, CONTINUATION_LIBRARY_MODULE],
     prepare(request) {
-      const activationId = request.replayActivationId ?? nextActivationId++;
+      const { activationId } = request;
       prepares.push(request);
       if (active.has(activationId)) {
         throw new Error(`duplicate test activation id ${activationId}`);
@@ -359,7 +357,7 @@ function createTestForkActivationOwner(
           // As for a program without continuations.
           ...continuationLibraryImports(emptyProgram, activationId),
         },
-        savedMutableGlobalImport: () => undefined,
+        restoresTable: false,
         wrapImports(imports) {
           wrappedImports.push(imports);
           return imports;
@@ -388,165 +386,19 @@ function createTestForkActivationOwner(
   };
 }
 
-describe.skipIf(typeof WebAssembly.Tag !== "function")("longjmp tag identity", () => {
-  const cases = [
-    { ptrWidth: 4 as const, wasmType: "i32", value: 37 },
-    { ptrWidth: 8 as const, wasmType: "i64", value: 37n },
-  ];
-
-  it.each(cases)(
-    "shares one process-owned $wasmType tag with a side module",
-    ({ ptrWidth, wasmType, value }) => {
-      const wasmBytes = buildDylinkWat(`
-        (module
-          (import "env" "memory" (memory 1 100 shared))
-          (tag $longjmp (import "env" "__c_longjmp") (param ${wasmType}))
-          (func (export "throw_longjmp") (param $value ${wasmType})
-            local.get $value
-            throw $longjmp))
-      `, `longjmp-${wasmType}`, undefined, 0, 0, ["--enable-exceptions"]);
-      const options = createSideForkLoadOptions();
-      const longjmpTag = createLongjmpTag(ptrWidth)!;
-      options.ptrWidth = ptrWidth;
-      options.longjmpTag = longjmpTag;
-      // A same-named main export is not authoritative for this reserved tag.
-      options.globalSymbols.set("__c_longjmp", () => 0);
-
-      const lib = loadSharedLibrarySync(`liblongjmp-${wasmType}.so`, wasmBytes, options);
-      const throwLongjmp = lib.exports.throw_longjmp as (arg: number | bigint) => void;
-      let caught: unknown;
-      try {
-        throwLongjmp(value);
-      } catch (error) {
-        caught = error;
-      }
-
-      const WasmException = (WebAssembly as typeof WebAssembly & {
-        Exception: new (...args: unknown[]) => Error;
-      }).Exception;
-      expect(caught).toBeInstanceOf(WasmException);
-      const exception = caught as Error & {
-        is: (tag: WebAssembly.Tag) => boolean;
-        getArg: (tag: WebAssembly.Tag, index: number) => unknown;
-      };
-      expect(exception.is(longjmpTag)).toBe(true);
-      expect(exception.getArg(longjmpTag, 0)).toBe(value);
-    },
-  );
-
-  it.each(cases)(
-    "creates one pointer-width-aware $wasmType fallback for standalone linkers",
-    ({ ptrWidth, wasmType, value }) => {
-      const wasmBytes = buildDylinkWat(`
-        (module
-          (import "env" "memory" (memory 1 100 shared))
-          (tag $longjmp (import "env" "__c_longjmp") (param ${wasmType}))
-          (func (export "throw_longjmp") (param $value ${wasmType})
-            local.get $value
-            throw $longjmp))
-      `, `fallback-longjmp-${wasmType}`, undefined, 0, 0, ["--enable-exceptions"]);
-      const options = createSideForkLoadOptions();
-      options.ptrWidth = ptrWidth;
-
-      const first = loadSharedLibrarySync(`libfallback-${wasmType}-one.so`, wasmBytes, options);
-      const fallbackTag = options.longjmpTag!;
-      expect(fallbackTag).toBeInstanceOf(WebAssembly.Tag);
-      const second = loadSharedLibrarySync(`libfallback-${wasmType}-two.so`, wasmBytes, options);
-      expect(options.longjmpTag).toBe(fallbackTag);
-
-      for (const lib of [first, second]) {
-        let caught: unknown;
-        try {
-          (lib.exports.throw_longjmp as (arg: number | bigint) => void)(value);
-        } catch (error) {
-          caught = error;
-        }
-        const exception = caught as {
-          is: (tag: WebAssembly.Tag) => boolean;
-          getArg: (tag: WebAssembly.Tag, index: number) => unknown;
-        };
-        expect(exception.is(fallbackTag)).toBe(true);
-        expect(exception.getArg(fallbackTag, 0)).toBe(value);
-      }
-    },
-  );
-
-  it("rejects a lookalike tag before side-module instantiation", () => {
-    const wasmBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (tag $longjmp (import "env" "__c_longjmp") (param i32)))
-    `, "invalid-longjmp-tag", undefined, 0, 0, ["--enable-exceptions"]);
-    const options = createSideForkLoadOptions();
-    options.longjmpTag = {} as WebAssembly.Tag;
-
-    expect(() => loadSharedLibrarySync("libinvalid-longjmp.so", wasmBytes, options))
-      .toThrow(/__c_longjmp must be an actual WebAssembly\.Tag/);
-  });
+/** Options of a program that can fork, as `buildDlopenImports` makes them. */
+const withOwner = (owner: DylinkForkActivationOwner): Partial<LibraryOptions> => ({
+  forkActivationOwner: owner, programExtensionImports: owner.programExtensionImports,
 });
 
-describe.skipIf(typeof WebAssembly.Tag !== "function")("C++ exception tag identity", () => {
-  const cases = [
-    { ptrWidth: 4 as const, wasmType: "i32", value: 42 },
-    { ptrWidth: 8 as const, wasmType: "i64", value: 42n },
-  ];
+const call = (library: LoadedLibrary, name: string, ...args: (number | bigint)[]): unknown =>
+  (library.instance.exports[name] as (...args: (number | bigint)[]) => unknown)(...args);
 
-  it.each(cases)(
-    "shares one process-owned $wasmType tag across throwing and catching side modules",
-    ({ ptrWidth, wasmType, value }) => {
-      const throwerBytes = buildDylinkWat(`
-        (module
-          (import "env" "memory" (memory 1 100 shared))
-          (tag $cpp (import "env" "__cpp_exception") (param ${wasmType}))
-          (func (export "throw_cpp") (param $value ${wasmType})
-            local.get $value
-            throw $cpp))
-      `, `cpp-thrower-${wasmType}`, undefined, 0, 0, ["--enable-exceptions"]);
-      const catcherBytes = buildDylinkWat(`
-        (module
-          (import "env" "memory" (memory 1 100 shared))
-          (import "env" "throw_cpp" (func $throw_cpp (param ${wasmType})))
-          (tag $cpp (import "env" "__cpp_exception") (param ${wasmType}))
-          (func (export "catch_cpp") (param $value ${wasmType}) (result ${wasmType})
-            (try (result ${wasmType})
-              (do
-                local.get $value
-                call $throw_cpp
-                unreachable)
-              (catch $cpp))))
-      `, `cpp-catcher-${wasmType}`, undefined, 0, 0, ["--enable-exceptions"]);
-      const options = createSideForkLoadOptions();
-      options.ptrWidth = ptrWidth;
-      options.cppExceptionTag = createCppExceptionTag(ptrWidth)!;
+const COPIED: CatchUpOptions = { memoryOwnership: "copied", threadLocalStorage: "inherit" };
+const BORROWED: CatchUpOptions = { memoryOwnership: "borrowed", threadLocalStorage: "inherit" };
+const THREAD: CatchUpOptions = { threadLocalStorage: "fresh" };
 
-      loadSharedLibrarySync(`libcpp-thrower-${wasmType}.so`, throwerBytes, options);
-      const processTag = options.cppExceptionTag;
-      const catcher = loadSharedLibrarySync(
-        `libcpp-catcher-${wasmType}.so`,
-        catcherBytes,
-        options,
-      );
-
-      expect(options.cppExceptionTag).toBe(processTag);
-      expect((catcher.exports.catch_cpp as Function)(value)).toBe(value);
-    },
-  );
-
-  it("rejects a lookalike process C++ tag before instantiation", () => {
-    const wasmBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (tag $cpp (import "env" "__cpp_exception") (param i32)))
-    `, "invalid-cpp-tag", undefined, 0, 0, ["--enable-exceptions"]);
-    const options = createSideForkLoadOptions();
-    options.cppExceptionTag = {} as WebAssembly.Tag;
-
-    expect(() => loadSharedLibrarySync("libinvalid-cpp-tag.so", wasmBytes, options))
-      .toThrow(/__cpp_exception must be an actual WebAssembly\.Tag/);
-  });
-});
-
-describe.skipIf(!hasCompiler())("dylink.0 parser", () => {
+describe.skipIf(!hasCompiler())("the reader's facts of a library", () => {
   it("parses a simple shared library", () => {
     const wasmBytes = buildSharedLib(
       `int add(int a, int b) { return a + b; }`,
@@ -554,7 +406,7 @@ describe.skipIf(!hasCompiler())("dylink.0 parser", () => {
     );
     const { metadata } = readLibrary(wasmBytes);
     expect(metadata.memorySize).toBe(0); // No static data
-    expect(metadata.tableSize).toBe(0); // No function has a slot without the SDK's symbol index
+    expect(metadata.tableSize).toBe(0);  // No function pointers
     expect(metadata.neededDynlibs).toEqual([]);
   });
 
@@ -599,3102 +451,503 @@ describe.skipIf(!hasCompiler())("dylink.0 parser", () => {
   });
 });
 
-describe.skipIf(!hasCompiler())("shared library loading", () => {
-  function createLoadOptions(): LoadSharedLibraryOptions {
-    const memory = new WebAssembly.Memory({ initial: 1, maximum: 100, shared: true });
-    const table = new WebAssembly.Table({ initial: 1, element: "anyfunc" });
-    const stackPointer = new WebAssembly.Global(
-      { value: "i32", mutable: true },
-      65536, // Stack at end of first page
-    );
-    return {
-      memory,
-      table,
-      stackPointer,
-      heapPointer: { value: 1024 }, // Start heap at 1KB
-      globalSymbols: new Map(),
-      got: new Map(),
-      readLibrary,
-      loadedLibraries: new Map(),
-    };
-  }
-
-  it("loads a simple shared library and calls exported functions", async () => {
-    const wasmBytes = buildSharedLib(
-      `
-      int add(int a, int b) { return a + b; }
-      int multiply(int a, int b) { return a * b; }
-      `,
-      "math",
-    );
-
-    const options = createLoadOptions();
-    const lib = await loadSharedLibrary("libmath.so", wasmBytes, options);
-
-    expect(lib.name).toBe("libmath.so");
-    expect(lib.exports.add).toBeTypeOf("function");
-    expect(lib.exports.multiply).toBeTypeOf("function");
-
-    const add = lib.exports.add as Function;
-    const multiply = lib.exports.multiply as Function;
-    expect(add(3, 4)).toBe(7);
-    expect(multiply(5, 6)).toBe(30);
-  });
-
-  it("loads a library with mutable static data", async () => {
-    const wasmBytes = buildSharedLib(
-      `
-      static int counter = 10;
-      int get_counter(void) { return counter; }
-      void inc_counter(void) { counter++; }
-      `,
-      "counter",
-    );
-
-    const options = createLoadOptions();
-    const lib = await loadSharedLibrary("libcounter.so", wasmBytes, options);
-
-    const get = lib.exports.get_counter as Function;
-    const inc = lib.exports.inc_counter as Function;
-
-    expect(get()).toBe(10);
-    inc();
-    expect(get()).toBe(11);
-    inc();
-    inc();
-    expect(get()).toBe(13);
-  });
-
-  it("deduplicates already-loaded libraries", async () => {
-    const wasmBytes = buildSharedLib(
-      `int foo(void) { return 42; }`,
-      "dedup",
-    );
-
-    const options = createLoadOptions();
-    const lib1 = await loadSharedLibrary("libdedup.so", wasmBytes, options);
-    const lib2 = await loadSharedLibrary("libdedup.so", wasmBytes, options);
-
-    expect(lib1).toBe(lib2); // Same object reference
-  });
-
-  it("allocates separate memory regions for multiple libraries", async () => {
-    const lib1Bytes = buildSharedLib(
-      `static int data1[256] = {1}; int get1(void) { return data1[0]; }`,
-      "region1",
-    );
-    const lib2Bytes = buildSharedLib(
-      `static int data2[256] = {2}; int get2(void) { return data2[0]; }`,
-      "region2",
-    );
-
-    const options = createLoadOptions();
-    const lib1 = await loadSharedLibrary("lib1.so", lib1Bytes, options);
-    const lib2 = await loadSharedLibrary("lib2.so", lib2Bytes, options);
-
-    // Memory regions should not overlap
-    const end1 = lib1.memoryBase + lib1.metadata.memorySize;
-    expect(lib2.memoryBase).toBeGreaterThanOrEqual(end1);
-
-    // Both should work independently
-    expect((lib1.exports.get1 as Function)()).toBe(1);
-    expect((lib2.exports.get2 as Function)()).toBe(2);
-  });
-
-  it("handles function pointers (indirect calls through the table)", async () => {
-    // An externally visible function-pointer array forces table entries.
-    // It must not be `static`: clang 23 folds a constant two-entry static
-    // array into a `select` between direct calls, which leaves the module
-    // with no table for this test to check. A global array can be changed
-    // from outside this translation unit, so its slots stay in the table.
-    const wasmBytes = buildSharedLib(
-      `
-      typedef int (*op_fn)(int, int);
-      static int add(int a, int b) { return a + b; }
-      static int sub(int a, int b) { return a - b; }
-      op_fn ops[] = {add, sub};
-      int apply(int which, int a, int b) { return ops[which](a, b); }
-      `,
-      "funcptr",
-    );
-
-    const { metadata } = readLibrary(wasmBytes);
-    expect(metadata.tableSize).toBeGreaterThan(0); // Function pointer array needs table slots
-
-    const options = createLoadOptions();
-    const lib = await loadSharedLibrary("libfuncptr.so", wasmBytes, options);
-
-    const apply = lib.exports.apply as Function;
-    expect(apply(0, 10, 3)).toBe(13); // add
-    expect(apply(1, 10, 3)).toBe(7);  // sub
-  });
-
-  describe("a function that another library defines", () => {
-    /** `libuser.so`, whose `ask` adds what `answer` and a host function
-     * return, and the names of the imports that went through JavaScript. */
-    const load = (answer: string, importModule: string, bound: boolean) => {
-      const provider = buildDylinkWat(`(module (func (export "answer") ${answer}))`, "direct-import-provider");
-      const user = buildDylinkWat(`(module
-        (import "${importModule}" "answer" (func $answer (result i32)))
-        (import "env" "host_service" (func $host (result i32)))
-        (func (export "ask") (result i32) (i32.add (call $answer) (call $host))))`,
-        "direct-import-user",
-      );
-      const host = () => 100;
-      const routed: string[] = [];
-      const options: LoadSharedLibraryOptions = {
-        memory: new WebAssembly.Memory({ initial: 4, maximum: 100, shared: true }),
-        table: new WebAssembly.Table({ initial: 1, element: "anyfunc" }),
-        stackPointer: new WebAssembly.Global({ value: "i32", mutable: true }, 65536),
-        heapPointer: { value: 65536 * 2 },
-        globalSymbols: new Map<string, Function | WebAssembly.Global>([["host_service", host]]),
-        got: new Map(),
-        readLibrary,
-        loadedLibraries: new Map(),
-        routeFunctionImport: (imported, implementation) => {
-          routed.push(imported.name);
-          return (...args: unknown[]) => implementation(...args);
-        },
-      };
-      const { exports } = loadSharedLibrarySync("libprovider.so", provider, options);
-      // What libc chose, as programs of loader versions 2 and 3 pass it.
-      const functions = new Map([["env", new Map<string, Function>([["host_service", host]])]]);
-      functions.set(importModule, (functions.get(importModule) ?? new Map()).set("answer", exports.answer as Function));
-      const library = loadSharedLibrarySync("libuser.so", user, bound ? {
-        ...options,
-        guestModuleBindings: () => ({ functions, localFunctions: new Map(), globals: new Map(), providers: new Set() }),
-      } : options);
-      return { result: (library.instance.exports.ask as () => number)(), routed };
-    };
-
-    it.each([
-      ["the host resolved", "env", false],
-      ["libc resolved", "env", true],
-      ["libc resolved in a provided module", "napi", true],
-    ] as const)("is called without a JavaScript wrapper when %s it", (_how, importModule, bound) => {
-      // Only a host function can throw a JavaScript error that needs handling.
-      expect(load("(result i32) i32.const 42", importModule, bound)).toEqual({ result: 142, routed: ["host_service"] });
-    });
-
-    it.each([false, true])("may have another type than the library expects (bound by libc: %s)", (bound) => {
-      const { result, routed } = load("nop", "env", bound);
-      expect(result).toBe(100);
-      expect(routed).toContain("answer");
-    });
-  });
-
-  it("keeps nothing it only linked a library with", async () => {
-    // LLVM's libraries import and export hundreds of thousands of names. Each
-    // thread of a program links its own instances and keeps what the loader
-    // keeps.
-    v8.setFlagsFromString("--expose-gc");
-    const collect = runInNewContext("gc") as () => void;
+describe("a new library", () => {
+  it("gets cleared memory and slots of its own, and is relocated once", () => {
+    // Its start fills memory, and its relocations add an address.
     const bytes = buildDylinkWat(`(module
-      (import "env" "weak" (func $weak (result i32)))
-      (import "env" "own" (func $own (result i32)))
+      (import "env" "memory" (memory 1 100 shared))
+      (import "env" "__memory_base" (global $memory i32))
+      (import "env" "__table_base" (global $table i32))
       (import "env" "__indirect_function_table" (table 1 funcref))
-      (import "env" "__table_base" (global $table_base i32))
-      (func $defined (export "own") (result i32) i32.const 7)
-      (elem (global.get $table_base) func $defined)
-      (func (export "ask") (result i32) (call $own))
-      (func (export "ask_weak") (result i32) (call $weak)))`, "linked-once", undefined, 1);
-    const options: LoadSharedLibraryOptions = {
-      memory: new WebAssembly.Memory({ initial: 4, maximum: 100, shared: true }),
-      table: new WebAssembly.Table({ initial: 1, element: "anyfunc" }),
-      stackPointer: new WebAssembly.Global({ value: "i32", mutable: true }, 65536),
-      heapPointer: { value: 65536 * 2 },
-      globalSymbols: new Map(),
-      got: new Map(),
-      loadedLibraries: new Map(),
-      readLibrary,
-    };
-    let bindings: WeakRef<object> | undefined;
-    const library = loadSharedLibrarySync("libonce.so", bytes, {
-      ...options,
-      guestModuleBindings: () => {
-        const made = {
-          functions: new Map([["env", new Map<string, Function>([["weak", () => 5]])]]),
-          localFunctions: new Map([["env", new Map([["own", { address: 0, exportName: "own" }]])]]),
-          globals: new Map(),
-          providers: new Set<string>(),
-        };
-        bindings = new WeakRef(made);
-        return made;
+      (func $start (export "__wasm_init_memory")
+        global.get $memory global.get $memory i32.load i32.const 7 i32.add i32.store)
+      (start $start)
+      (func (export "__wasm_apply_data_relocs")
+        global.get $memory global.get $memory i32.load i32.const 100 i32.add i32.store)
+      (func (export "read") (result i32) global.get $memory i32.load)
+      (func $two (result i32) i32.const 2)
+      (elem (global.get $table) $two $two))`, "placed", undefined, 2, 16);
+    const process = loaderProcess();
+    new Uint8Array(process.memory.buffer, 1024).fill(0xee);
+    const { libraries, options, load } = process.thread();
+    const [one, other] = [load("one.so", bytes), load("other.so", bytes)];
+    expect([call(one, "read"), call(other, "read")]).toEqual([107, 107]);
+    expect([one.tableBase, other.tableBase, libraries.reserveTable()]).toEqual([1, 3, 5]);
+    expect(other.memoryBase).toBeGreaterThanOrEqual(one.memoryBase + 16);
+    expect((options.table.get(4) as () => number)()).toBe(2);
+    expect(() => load("one.so", bytes)).toThrow("it is loaded already");
+  });
+
+  it("reads the addresses that libc chose, and its own", () => {
+    const bytes = buildDylinkWat(`(module
+      (import "env" "memory" (memory 1 100 shared))
+      (import "GOT.mem" "data" (global $data (mut i32)))
+      (import "GOT.mem" "data" (global $again (mut i32)))
+      (import "GOT.mem" "own" (global $own (mut i32)))
+      (import "GOT.func" "f" (global $f (mut i32)))
+      (import "GOT.mem" "__dso_handle" (global $dso (mut i32)))
+      (func (export "addresses") (result i32 i32 i32 i32 i32)
+        i32.const 5000 global.set $data
+        global.get $data global.get $again global.get $own global.get $f global.get $dso))`,
+    "addresses", undefined, 1, 32);
+    const { load } = loaderProcess().thread({
+      bindings: () => ({
+        functions: new Map(), localFunctions: new Map(), providers: new Set(),
+        globals: new Map([
+          ["mem:data", { address: 4096, relative: false }], ["mem:own", { address: 8, relative: true }],
+          ["func:f", { address: 0, relative: true }],
+        ]),
+      }),
+    });
+    const library = load("addresses.so", bytes);
+    // Two imports of one symbol share its cell.
+    expect(call(library, "addresses")).toEqual([5000, 5000, library.memoryBase + 8, library.tableBase, library.memoryBase]);
+    const { load: unbound } = loaderProcess().thread();
+    expect(() => unbound("addresses.so", bytes)).toThrow("missing planned GOT.mem binding for data");
+  });
+
+  it("leaves nothing but a gap in the table when it fails", () => {
+    const trap = (name: string, relocations: string) => buildDylinkWat(`(module
+      (import "env" "memory" (memory 1 100 shared))
+      (import "env" "__table_base" (global $table i32))
+      (import "env" "__indirect_function_table" (table 1 funcref))
+      (func $f) (elem (global.get $table) $f $f)
+      (func (export "__wasm_apply_data_relocs") ${relocations}))`, name, undefined, 2, 16);
+    const process = loaderProcess();
+    const mutations: [number, number][] = [];
+    const { libraries, options, load } = process.thread({ onTableMutation: (_, first, count) => mutations.push([first, count]) });
+    expect(() => load("failed.so", trap("trapping", "unreachable"))).toThrow(WebAssembly.RuntimeError);
+    expect(process.mapped.size).toBe(0);
+    expect(libraries.get("failed.so")).toBeUndefined();
+    expect([1, 2].map((slot) => options.table.get(slot))).toEqual([null, null]);
+    expect(mutations.at(-1)).toEqual([1, 2]);
+    // The next one goes behind the gap, in every thread.
+    const library = load("fine.so", trap("not-trapping", ""));
+    expect([library.tableBase, libraries.reserveTable()]).toEqual([3, 5]);
+    const other = process.thread();
+    other.libraries.catchUp(process.list(library), THREAD);
+    expect(other.libraries.get("fine.so")).toMatchObject({ tableBase: 3, memoryBase: library.memoryBase });
+    expect(other.libraries.reserveTable()).toBe(5);
+  });
+
+  it("has the program's stack guard and tags", () => {
+    const bytes = buildDylinkWat(`(module
+      (import "env" "__stack_limit" (global $limit (mut i32)))
+      (import "env" "__stack_base" (global $base (mut i32)))
+      (import "env" "__stack_check_suspend" (global $suspend (mut i32)))
+      (import "env" "__kandelo_stack_overflow" (func $overflow (param i32)))
+      (func (export "probe")
+        global.get $limit global.get $base i32.add call $overflow
+        i32.const 1 global.set $suspend))`, "shared-stack-guard");
+    const global = (value: number) => new WebAssembly.Global({ value: "i32", mutable: true }, value);
+    const [limit, base, suspend] = [global(32), global(128), global(0)];
+    const faults: number[] = [];
+    const { load } = loaderProcess().thread({ programExports: {
+      __stack_limit: limit, __stack_base: base, __stack_check_suspend: suspend,
+      __kandelo_stack_overflow: (pointer: number) => { faults.push(pointer); },
+    } });
+    const side = load("libshared-stack-guard.so", bytes);
+    limit.value = 64;
+    call(side, "probe");
+    expect([faults, suspend.value]).toEqual([[192], 1]);
+  });
+
+  it.runIf(typeof WebAssembly.Tag === "function").each([[4, "i32", 37], [8, "i64", 37n]] as const)(
+    "throws the process's longjmp and C++ exceptions (%i-byte pointers)", (ptrWidth, type, value) => {
+      const bytes = buildDylinkWat(`(module
+        (tag $longjmp (import "env" "__c_longjmp") (param ${type}))
+        (tag $cpp (import "env" "__cpp_exception") (param ${type}))
+        (func (export "jump") (param ${type}) local.get 0 throw $longjmp)
+        (func (export "raise") (param ${type}) local.get 0 throw $cpp))`,
+      `tags-${type}`, undefined, 0, 0, ["--enable-exceptions"]);
+      const tags = { longjmpTag: createLongjmpTag(ptrWidth), cppExceptionTag: createCppExceptionTag(ptrWidth) };
+      const { load } = loaderProcess().thread({ ptrWidth, ...tags });
+      const library = load("tags.so", bytes);
+      for (const [name, tag] of [["jump", tags.longjmpTag], ["raise", tags.cppExceptionTag]] as const) {
+        let caught: { is(tag?: WebAssembly.Tag): boolean; getArg(tag: WebAssembly.Tag | undefined, index: number): unknown } | undefined;
+        try { call(library, name, value); } catch (error) { caught = error as never; }
+        expect([caught!.is(tag), caught!.getArg(tag, 0)]).toEqual([true, value]);
+      }
+      const lookalike = loaderProcess().thread({ ptrWidth, ...tags, longjmpTag: {} as WebAssembly.Tag });
+      expect(() => lookalike.load("tags.so", bytes)).toThrow("must be an actual WebAssembly.Tag");
+    });
+});
+
+describe("a function that another library defines", () => {
+  /** `libuser.so`, whose `ask` adds what `answer` and a host function
+   * return, and the names of the imports that went through JavaScript. */
+  const load = (answer: string, importModule: string) => {
+    const provider = buildDylinkWat(`(module (func (export "answer") ${answer}))`, "direct-import-provider");
+    const user = buildDylinkWat(`(module
+      (import "${importModule}" "answer" (func $answer (result i32)))
+      (import "env" "host_service" (func $host (result i32)))
+      (func (export "ask") (result i32) (i32.add (call $answer) (call $host))))`,
+      "direct-import-user",
+    );
+    const routed: string[] = [];
+    const thread = loaderProcess().thread({
+      routeFunctionImport: (imported, implementation) => {
+        routed.push(imported.name);
+        return (...args: unknown[]) => implementation(...args);
       },
-    });
-    // A WeakRef holds its target until the job that made it ends.
-    await new Promise((resolve) => setTimeout(resolve));
-    collect();
-    expect(bindings!.deref()).toBeUndefined();
-    const { ask, ask_weak } = library.instance.exports as Record<string, () => number>;
-    expect([ask!(), ask_weak!()]).toEqual([7, 5]);
-    // libc has its own index of the library's symbols.
-    expect(library.exports).toEqual({});
-  });
-
-  it("resolves cross-library symbols through globalSymbols", async () => {
-    // First library provides a function
-    const providerBytes = buildSharedLib(
-      `int provided_value(void) { return 42; }`,
-      "provider",
-    );
-
-    // Second library imports and uses it via extern declaration.
-    const consumerBytes = buildSharedLib(
-      `
-      extern int provided_value(void);
-      int doubled_value(void) { return provided_value() * 2; }
-      `,
-      "consumer",
-    );
-
-    const options = createLoadOptions();
-
-    // Load provider first — its exports get registered in globalSymbols
-    const provider = await loadSharedLibrary("libprovider.so", providerBytes, options);
-    expect((provider.exports.provided_value as Function)()).toBe(42);
-
-    // Load consumer — should resolve provided_value from globalSymbols
-    const consumer = await loadSharedLibrary("libconsumer.so", consumerBytes, options);
-    expect((consumer.exports.doubled_value as Function)()).toBe(84);
-  });
-});
-
-function hasMemory64Runtime(): boolean {
-  try {
-    new WebAssembly.Memory({
-      initial: 1n,
-      maximum: 2n,
-      shared: true,
-      address: "i64",
-    } as unknown as WebAssembly.MemoryDescriptor);
-    new WebAssembly.Table({
-      initial: 1n,
-      element: "anyfunc",
-      address: "i64",
-    } as unknown as WebAssembly.TableDescriptor);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-describe.skipIf(!hasCompiler("wasm64posix-cc") || !hasMemory64Runtime())(
-  "memory64 shared library loading",
-  () => {
-    function createLoadOptions(): LoadSharedLibraryOptions {
-      const memory = new WebAssembly.Memory({
-        initial: 1n,
-        maximum: 100n,
-        shared: true,
-        address: "i64",
-      } as unknown as WebAssembly.MemoryDescriptor);
-      const table = new WebAssembly.Table({
-        initial: 1n,
-        element: "anyfunc",
-        address: "i64",
-      } as unknown as WebAssembly.TableDescriptor);
-      return {
-        memory,
-        table,
-        stackPointer: new WebAssembly.Global(
-          { value: "i64", mutable: true },
-          65536n,
-        ),
-        // Force the standalone-linker fallback across a memory64 page boundary.
-        heapPointer: { value: 65535 },
-        globalSymbols: new Map(),
-        got: new Map(),
-        readLibrary,
-        loadedLibraries: new Map(),
-        ptrWidth: 8,
-      };
-    }
-
-    it("uses i64 bases, GOT entries, table indices, and memory growth", () => {
-      const providerBytes = buildSharedLib(
-        `
-        long external_data = 41;
-        long external_function(long value) { return value + 1; }
-        `,
-        "memory64-provider",
-        "wasm64posix-cc",
-      );
-      const consumerBytes = buildSharedLib(
-        `
-        extern long external_data;
-        extern long external_function(long value);
-
-        static long increment(long value) { return value + 1; }
-        static long double_value(long value) { return value * 2; }
-        typedef long (*operation)(long);
-        static operation operations[] = { increment, double_value };
-
-        long read_external(void) { return external_data; }
-        long call_external(void) { return external_function(external_data); }
-        operation external_pointer(void) { return external_function; }
-        long call_local_pointer(unsigned index, long value) {
-          return operations[index & 1](value);
-        }
-        `,
-        "memory64-consumer",
-        "wasm64posix-cc",
-      );
-
-      const options = createLoadOptions();
-      const linker = new DynamicLinker(options);
-      const providerHandle = linker.dlopenSync("libmemory64-provider.so", providerBytes);
-      expect(providerHandle, linker.dlerror() ?? "provider failed without dlerror").toBeGreaterThan(0);
-      const consumerHandle = linker.dlopenSync("libmemory64-consumer.so", consumerBytes);
-      expect(consumerHandle, linker.dlerror() ?? "consumer failed without dlerror").toBeGreaterThan(0);
-
-      const consumer = options.loadedLibraries.get("libmemory64-consumer.so");
-      expect(consumer).toBeDefined();
-      expect((consumer!.exports.read_external as Function)()).toBe(41n);
-      expect((consumer!.exports.call_external as Function)()).toBe(42n);
-      expect((consumer!.exports.call_local_pointer as Function)(0, 10n)).toBe(11n);
-      expect((consumer!.exports.call_local_pointer as Function)(1, 10n)).toBe(20n);
-      expect((consumer!.exports.external_pointer as Function)()).toBeTypeOf("bigint");
-
-      const symbol = linker.dlsym(consumerHandle, "call_external");
-      expect(symbol).toBeTypeOf("number");
-      expect(symbol).toBeGreaterThan(0);
-      expect(options.memory.buffer.byteLength).toBeGreaterThan(65536);
-      expect((options.table as unknown as { length: bigint }).length).toBeGreaterThan(1n);
-    });
-  },
-);
-
-describe.skipIf(!hasCompiler())("synchronous loading (loadSharedLibrarySync)", () => {
-  function createLoadOptions(): LoadSharedLibraryOptions {
-    const memory = new WebAssembly.Memory({ initial: 1, maximum: 100, shared: true });
-    const table = new WebAssembly.Table({ initial: 1, element: "anyfunc" });
-    const stackPointer = new WebAssembly.Global(
-      { value: "i32", mutable: true },
-      65536,
-    );
-    return {
-      memory,
-      table,
-      stackPointer,
-      heapPointer: { value: 1024 },
-      globalSymbols: new Map(),
-      got: new Map(),
-      readLibrary,
-      loadedLibraries: new Map(),
-    };
-  }
-
-  it("loads and calls a shared library synchronously", () => {
-    const wasmBytes = buildSharedLib(
-      `int square(int x) { return x * x; }`,
-      "sync-test",
-    );
-
-    const options = createLoadOptions();
-    const lib = loadSharedLibrarySync("libsync.so", wasmBytes, options);
-
-    const square = lib.exports.square as Function;
-    expect(square(7)).toBe(49);
-  });
-
-});
-
-/**
- * Loader options whose extension imports come from the assigned activation
- * owner, as `buildDlopenImports` composes them for a process Worker.
- */
-function createSideForkLoadOptions(): LoadSharedLibraryOptions {
-  return {
-    get programExtensionImports() {
-      return this.forkActivationOwner?.programExtensionImports;
-    },
-    memory: new WebAssembly.Memory({ initial: 1, maximum: 100, shared: true }),
-    table: new WebAssembly.Table({ initial: 1, element: "anyfunc" }),
-    stackPointer: new WebAssembly.Global({ value: "i32", mutable: true }, 65536),
-    heapPointer: { value: 1024 },
-    globalSymbols: new Map(),
-    got: new Map(),
-    readLibrary,
-    loadedLibraries: new Map(),
+    }, { host_service: () => 100 });
+    thread.load("libprovider.so", provider);
+    const library = thread.load("libuser.so", user);
+    expect(library.dependencies).toEqual(new Set(["libprovider.so"]));
+    return { result: call(library, "ask"), routed };
   };
-}
 
-describe("DynamicLinker deterministic replay events", () => {
-  it("loads dependencies without handles and replays exact open/close state", () => {
-    const dependencyBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (func (export "dependency_value") (result i32) i32.const 5))
-    `, "replay-event-dependency");
-    const consumerBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "env" "dependency_value" (func $dependency_value (result i32)))
-        (func (export "consumer_value") (result i32) call $dependency_value))
-    `, "replay-event-consumer", undefined, 0, 0, [], [], null, [
-      "libevent-dependency.so",
-    ]);
-    const options = createSideForkLoadOptions();
-    options.resolveLibrarySync = (name) =>
-      name === "libevent-dependency.so" ? dependencyBytes : null;
-    const linker = new DynamicLinker(options);
-
-    const consumer = linker.loadModuleSync(
-      "libevent-consumer.so",
-      consumerBytes,
-    );
-    expect(Array.from(options.loadedLibraries.keys())).toEqual([
-      "libevent-dependency.so",
-      "libevent-consumer.so",
-    ]);
-    const dependency = options.loadedLibraries.get("libevent-dependency.so")!;
-    expect(dependency.moduleBytes).toEqual(dependencyBytes);
-    expect(dependency.moduleBytes).not.toBe(dependencyBytes);
-    expect(consumer.moduleBytes).toEqual(consumerBytes);
-    expect(linker.forkState()).toMatchObject({
-      nextHandle: 2,
-      libraries: [
-        { name: "libevent-dependency.so" },
-        { name: "libevent-consumer.so" },
-      ],
-    });
-    expect(linker.forkLibraryState("libevent-dependency.so")).not.toHaveProperty("handle");
-    expect(linker.forkLibraryState("libevent-consumer.so")).not.toHaveProperty("handle");
-    expect((consumer.exports.consumer_value as () => number)()).toBe(5);
-    expect(linker.dlsym(2, "consumer_value")).toBeNull();
-    expect(linker.dlerror()).toContain("invalid handle");
-
-    expect(() => linker.replayOpen("libevent-consumer.so", 3))
-      .toThrow(/does not match next handle 2/);
-    expect(linker.replayOpen("libevent-consumer.so", 2)).toBe(2);
-    expect(linker.replayOpen("libevent-consumer.so", 2)).toBe(2);
-    expect(linker.forkLibraryState("libevent-consumer.so")).toMatchObject({
-      handle: 2,
-      refCount: 2,
-    });
-    expect(linker.forkState().nextHandle).toBe(3);
-    expect(() => linker.replayOpen("libevent-dependency.so", 2))
-      .toThrow(/does not match next handle 3/);
-    expect(linker.replayOpen("libevent-dependency.so", 3)).toBe(3);
-
-    linker.replayClose(2);
-    expect(linker.forkLibraryState("libevent-consumer.so")).toMatchObject({
-      handle: 2,
-      refCount: 1,
-    });
-    expect(options.loadedLibraries.has("libevent-consumer.so")).toBe(true);
-    linker.replayClose(2);
-    expect(options.loadedLibraries.has("libevent-consumer.so")).toBe(false);
-    expect(options.loadedLibraries.has("libevent-dependency.so")).toBe(true);
-    expect(() => linker.replayClose(2)).toThrow(/invalid dlopen handle 2/);
-
-    expect(linker.forkState()).toMatchObject({
-      nextHandle: 4,
-      libraries: [
-        {
-          name: "libevent-dependency.so",
-          handle: 3,
-          refCount: 1,
-        },
-      ],
-    });
+  it.each(["env", "napi"])("is called without a JavaScript wrapper (import module %s)", (importModule) => {
+    // Only a host function can throw a JavaScript error that needs handling.
+    expect(load("(result i32) i32.const 42", importModule)).toEqual({ result: 142, routed: ["host_service"] });
   });
 
-  it("retains NEEDED providers until both dependency and handle owners release", () => {
-    const dependencyBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (func (export "dependency_value") (result i32) i32.const 5))
-    `, "dependency-retain-provider");
-    const consumerBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "env" "dependency_value" (func $dependency_value (result i32)))
-        (func (export "consumer_value") (result i32) call $dependency_value))
-    `, "dependency-retain-consumer", undefined, 0, 0, [], [], null, [
-      "libretain-provider.so",
-    ]);
-    const options = createSideForkLoadOptions();
-    options.resolveLibrarySync = (name) =>
-      name === "libretain-provider.so" ? dependencyBytes : null;
-    const linker = new DynamicLinker(options);
-
-    const consumerHandle = linker.dlopenSync("libretain-consumer.so", consumerBytes);
-    const providerHandle = linker.dlopenSync("libretain-provider.so", dependencyBytes);
-    expect(consumerHandle).toBe(2);
-    expect(providerHandle).toBe(3);
-
-    expect(linker.dlclose(providerHandle)).toBe(0);
-    expect(options.loadedLibraries.has("libretain-provider.so")).toBe(true);
-    expect(linker.forkLibraryState("libretain-provider.so")).not.toHaveProperty("handle");
-    expect(linker.dlclose(consumerHandle)).toBe(0);
-    expect(options.loadedLibraries.size).toBe(0);
-    expect(linker.forkState()).toMatchObject({
-      nextHandle: 4,
-      libraries: [],
-    });
-  });
-
-  it("retains a side-module provider captured by a direct relocation", () => {
-    const providerBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (func (export "runtime_provider") (result i32) i32.const 41))
-    `, "runtime-provider-retain-provider");
-    const consumerBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "env" "runtime_provider"
-          (func $runtime_provider (result i32)))
-        (func (export "runtime_consumer") (result i32)
-          call $runtime_provider
-          i32.const 1
-          i32.add))
-    `, "runtime-provider-retain-consumer");
-    const options = createSideForkLoadOptions();
-    const linker = new DynamicLinker(options);
-    const providerHandle = linker.dlopenSync(
-      "libruntime-provider.so",
-      providerBytes,
-    );
-    const consumerHandle = linker.dlopenSync(
-      "libruntime-consumer.so",
-      consumerBytes,
-    );
-    expect(
-      linker.forkLibraryState("libruntime-consumer.so")
-        ?.providerDependencies,
-    ).toEqual(["libruntime-provider.so"]);
-
-    expect(linker.dlclose(providerHandle)).toBe(0);
-    expect(options.loadedLibraries.has("libruntime-provider.so")).toBe(true);
-    const consumer = linker.dlsym(consumerHandle, "runtime_consumer");
-    expect((options.table.get(consumer!) as () => number)()).toBe(42);
-
-    expect(linker.dlclose(consumerHandle)).toBe(0);
-    expect(options.loadedLibraries.size).toBe(0);
-  });
-
-  it("keeps RTLD_LOCAL exports private and archives their later promotion", () => {
-    const wasmBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (func (export "local_then_global") (result i32) i32.const 37))
-    `, "staged-local-visibility");
-    const options = createSideForkLoadOptions();
-    const linker = new DynamicLinker(options);
-
-    const localHandle = linker.dlopenSync(
-      "liblocal-visibility.so",
-      wasmBytes,
-      undefined,
-      false,
-    );
-    const explicit = linker.dlsym(localHandle, "local_then_global");
-    expect(explicit).not.toBeNull();
-    expect(linker.dlsym(0, "local_then_global")).toBeNull();
-    expect(linker.forkState().libraries[0]).toMatchObject({
-      globalVisibility: false,
-    });
-    expect(linker.forkState().libraries[0]).not.toHaveProperty(
-      "committedGlobalRoot",
-    );
-
-    const promotedHandle = linker.dlopenSync(
-      "liblocal-visibility.so",
-      wasmBytes,
-      undefined,
-      true,
-    );
-    expect(promotedHandle).toBe(localHandle);
-    expect(linker.dlsym(0, "local_then_global")).toBe(explicit);
-    expect(linker.forkState().libraries[0]).toMatchObject({
-      globalVisibility: true,
-      committedGlobalRoot: true,
-    });
-  });
-
-  it("binds an RTLD_LOCAL root through its private NEEDED scope", () => {
-    const dependency = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (func (export "dependency_value") (result i32) i32.const 29))
-    `, "staged-local-needed-dependency");
-    const root = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "env" "dependency_value" (func $dependency_value (result i32)))
-        (func (export "root_value") (result i32)
-          call $dependency_value
-          i32.const 8
-          i32.add))
-    `, "staged-local-needed-root", undefined, 0, 0, [], [], null, [
-      "libscope-dep.so",
-    ]);
-    const options = createSideForkLoadOptions();
-    options.resolveLibrarySync = (name) =>
-      name === "libscope-dep.so" ? dependency : null;
-    const linker = new DynamicLinker(options);
-
-    const localHandle = linker.dlopenSync(
-      "libscope-root.so",
-      root,
-      undefined,
-      false,
-    );
-    const rootIndex = linker.dlsym(localHandle, "root_value");
-    expect(rootIndex).not.toBeNull();
-    expect((options.table.get(rootIndex!) as () => number)()).toBe(37);
-    expect(
-      options.loadedLibraries.get("libscope-dep.so")?.globalVisibility,
-    ).toBe(false);
-    expect(linker.dlsym(0, "root_value")).toBeNull();
-    expect(linker.dlsym(0, "dependency_value")).toBeNull();
-
-    expect(linker.dlopenSync(
-      "libscope-root.so",
-      root,
-      undefined,
-      true,
-    )).toBe(localHandle);
-    expect(
-      options.loadedLibraries.get("libscope-dep.so")?.globalVisibility,
-    ).toBe(true);
-    expect(linker.dlsym(0, "root_value")).toBe(rootIndex);
-    expect(linker.dlsym(0, "dependency_value")).not.toBeNull();
-  });
-
-  it("restores compact handle/refcount state with closed-handle gaps", () => {
-    const firstBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (func (export "first_value") (result i32) i32.const 1))
-    `, "fork-handle-first");
-    const secondBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (func (export "second_value") (result i32) i32.const 2))
-    `, "fork-handle-second");
-    const parentOptions = createSideForkLoadOptions();
-    const parent = new DynamicLinker(parentOptions);
-
-    expect(parent.dlopenSync("libfirst.so", firstBytes)).toBe(2);
-    expect(parent.dlopenSync("libsecond.so", secondBytes)).toBe(3);
-    expect(parent.dlopenSync("libsecond.so", secondBytes)).toBe(3);
-    expect(parent.dlclose(2)).toBe(0);
-    const archived = parent.forkState();
-    expect(archived).toMatchObject({
-      nextHandle: 4,
-      libraries: [{
-        name: "libsecond.so",
-        handle: 3,
-        refCount: 2,
-      }],
-    });
-
-    const childOptions = createSideForkLoadOptions();
-    const child = new DynamicLinker(childOptions);
-    for (const library of archived.libraries) {
-      child.loadModuleSync(
-        library.name,
-        new Uint8Array(library.moduleBytes),
-        {
-          memoryBase: library.memoryBase,
-          tableBase: library.tableBase,
-          activationId: library.activationId,
-          tlsBase: library.tlsBase,
-          globalVisibility: library.globalVisibility,
-          committedGlobalRoot: library.committedGlobalRoot,
-        },
-      );
-    }
-    child.restoreForkHandleState(archived);
-    expect(child.forkState()).toEqual(archived);
-
-    // The duplicate open keeps the inherited handle and reference count.
-    expect(child.dlopenSync("libsecond.so", secondBytes)).toBe(3);
-    expect(child.forkLibraryState("libsecond.so")).toMatchObject({
-      handle: 3,
-      refCount: 3,
-    });
-    // The next new module must not reuse the parent's closed handle 2.
-    expect(child.dlopenSync("libfirst.so", firstBytes)).toBe(4);
-  });
-
-  it("reconciles dlopen function recipes to fresh Worker-local table entries", () => {
-    const sideBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "env" "__indirect_function_table" (table 1 funcref))
-        (import "env" "__table_base" (global $table_base i32))
-        (func $side_value (export "side_value") (result i32) i32.const 73)
-        (elem (global.get $table_base) func $side_value))
-    `, "fork-table-replica", undefined, 1);
-    const parentOptions = createSideForkLoadOptions();
-    const parentMutations: Array<[number, number]> = [];
-    parentOptions.onTableMutation = (_table, firstIndex, length) => {
-      parentMutations.push([firstIndex, length]);
-    };
-    const parent = new DynamicLinker(parentOptions);
-    expect(parent.dlopenSync("libtable-replica.so", sideBytes)).toBe(2);
-    const archived = parent.forkState();
-    const parentLibrary = archived.libraries[0]!;
-    const parentFunction = parentOptions.table.get(parentLibrary.tableBase);
-    expect(typeof parentFunction).toBe("function");
-    expect((parentFunction as () => number)()).toBe(73);
-    expect(parentMutations).toContainEqual([
-      parentOptions.table.length - 1,
-      1,
-    ]);
-
-    const replicaOptions = createSideForkLoadOptions();
-    const replicaMutations: Array<[number, number]> = [];
-    replicaOptions.onTableMutation = (_table, firstIndex, length) => {
-      replicaMutations.push([firstIndex, length]);
-    };
-    const replica = new DynamicLinker(replicaOptions);
-    replica.reconcileForkModules(archived);
-    const freshFunction = replicaOptions.table.get(parentLibrary.tableBase);
-    expect(typeof freshFunction).toBe("function");
-    expect(freshFunction).not.toBe(parentFunction);
-    expect((freshFunction as () => number)()).toBe(73);
-    expect(replicaMutations).toContainEqual([
-      replicaOptions.table.length - 1,
-      1,
-    ]);
-
-    const length = replicaOptions.table.length;
-    replica.reconcileForkModules(archived);
-    expect(replicaOptions.table.length).toBe(length);
-    expect(replicaOptions.table.get(parentLibrary.tableBase)).toBe(freshFunction);
-
-    const parentOwnedEntries = [
-      ...parentOptions.loadedLibraries.get("libtable-replica.so")!
-        .ownedTableRanges.flatMap(({ first, count }) =>
-          Array.from({ length: count }, (_, index) => first + index)),
-    ];
-    const replicaOwnedEntries = [
-      ...replicaOptions.loadedLibraries.get("libtable-replica.so")!
-        .ownedTableRanges.flatMap(({ first, count }) =>
-          Array.from({ length: count }, (_, index) => first + index)),
-    ];
-    expect(parent.dlclose(2)).toBe(0);
-    for (const index of parentOwnedEntries) {
-      expect(parentOptions.table.get(index)).toBeNull();
-    }
-    expect(parentOptions.globalSymbols.has("side_value")).toBe(false);
-    expect(parent.dlsym(0, "side_value")).toBeNull();
-    const closed = parent.forkState();
-    expect(closed.libraries).toEqual([]);
-
-    replica.reconcileForkModules(closed);
-    expect(replicaOptions.loadedLibraries.size).toBe(0);
-    for (const index of replicaOwnedEntries) {
-      expect(replicaOptions.table.get(index)).toBeNull();
-    }
-  });
-
-  it("rejects non-pristine or inconsistent compact handle snapshots", () => {
-    const wasmBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (func (export "value") (result i32) i32.const 1))
-    `, "fork-handle-validation");
-    const options = createSideForkLoadOptions();
-    const linker = new DynamicLinker(options);
-    const live = linker.loadModuleSync("libvalidation.so", wasmBytes);
-    const baseState = {
-      nextHandle: 4,
-      libraries: [{
-        name: live.name,
-        moduleBytes: live.moduleBytes,
-        memoryBase: live.memoryBase,
-        tableBase: live.tableBase,
-        globalVisibility: live.globalVisibility,
-        handle: 3,
-        refCount: 1,
-      }],
-    };
-
-    expect(() => linker.restoreForkHandleState({
-      ...baseState,
-      libraries: [
-        ...baseState.libraries,
-        { ...baseState.libraries[0]!, handle: 2 },
-      ],
-    })).toThrow(/exact live module closure/);
-    expect(() => linker.restoreForkHandleState({
-      ...baseState,
-      libraries: [{ ...baseState.libraries[0]!, handle: 4 }],
-    })).toThrow(/fork handle 4 is invalid/);
-    linker.restoreForkHandleState(baseState);
-    expect(() => linker.restoreForkHandleState(baseState))
-      .toThrow(/requires a pristine child handle index/);
-  });
-
-  it("rejects replay of the same module-load record twice", () => {
-    const wasmBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (func (export "value") (result i32) i32.const 1))
-    `, "duplicate-replay-load");
-    const options = createSideForkLoadOptions();
-    const linker = new DynamicLinker(options);
-    const loaded = linker.loadModuleSync("libduplicate-replay.so", wasmBytes, {
-      memoryBase: 0,
-      tableBase: 1,
-    });
-    expect(loaded.name).toBe("libduplicate-replay.so");
-
-    expect(() => linker.loadModuleSync("libduplicate-replay.so", wasmBytes, {
-      memoryBase: 0,
-      tableBase: 1,
-    })).toThrow(/archive entries must be unique/);
+  it("may have another type than the library expects", () => {
+    const { result, routed } = load("nop", "env");
+    expect(result).toBe(100);
+    expect(routed).toContain("answer");
   });
 });
 
-describe("side-module fork contract", () => {
-  it("keeps raw side modules legal when the process has no fork activation owner", () => {
-    const wasmBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (func (export "raw_value") (result i32) i32.const 17))
-    `, "raw-side-without-fork-owner");
-    const options = createSideForkLoadOptions();
-
-    const loaded = loadSharedLibrarySync(
-      "libraw-nonfork.so",
-      wasmBytes,
-      options,
-    );
-
-    expect((loaded.exports.raw_value as () => number)()).toBe(17);
-    expect(loaded.activationId).toBeUndefined();
+it("keeps nothing it only linked a library with", async () => {
+  // LLVM's libraries import and export hundreds of thousands of names. Each
+  // thread of a program links its own instances and keeps what the loader
+  // keeps.
+  v8.setFlagsFromString("--expose-gc");
+  const collect = runInNewContext("gc") as () => void;
+  const bytes = buildDylinkWat(`(module
+    (import "env" "weak" (func $weak (result i32)))
+    (import "env" "own" (func $own (result i32)))
+    (import "env" "__indirect_function_table" (table 1 funcref))
+    (import "env" "__table_base" (global $table_base i32))
+    (func $defined (export "own") (result i32) i32.const 7)
+    (elem (global.get $table_base) func $defined)
+    (func (export "ask") (result i32) (call $own))
+    (func (export "ask_weak") (result i32) (call $weak)))`, "linked-once", undefined, 1);
+  let bindings: WeakRef<object> | undefined;
+  const { load } = loaderProcess().thread({
+    bindings: () => {
+      const made = {
+        functions: new Map([["env", new Map<string, Function>([["weak", () => 5]])]]),
+        localFunctions: new Map([["env", new Map([["own", { address: 0, exportName: "own" }]])]]),
+        globals: new Map(),
+        providers: new Set<string>(),
+      };
+      bindings = new WeakRef(made);
+      return made;
+    },
   });
+  const library = load("libonce.so", bytes);
+  // A WeakRef holds its target until the job that made it ends.
+  await new Promise((resolve) => setTimeout(resolve));
+  collect();
+  expect(bindings!.deref()).toBeUndefined();
+  expect([call(library, "ask"), call(library, "ask_weak")]).toEqual([7, 5]);
+});
 
-  it("rejects a raw side module before instantiation in a fork-capable process", () => {
-    const wasmBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (func (export "raw_value") (result i32) i32.const 17))
-    `, "raw-side-with-fork-owner");
-    const testOwner = createTestForkActivationOwner();
-    const options = createSideForkLoadOptions();
-    options.forkActivationOwner = testOwner.owner;
+describe("a library that the process has", () => {
+  const plain = (name: string, value: number, tableSize = 1) => buildDylinkWat(`(module
+    (import "env" "memory" (memory 1 100 shared))
+    (import "env" "__memory_base" (global $memory i32))
+    (import "env" "__table_base" (global $table i32))
+    (import "env" "__indirect_function_table" (table 1 funcref))
+    (func (export "__wasm_apply_data_relocs") global.get $memory i32.const ${value} i32.store)
+    (func (export "read") (result i32) global.get $memory i32.load)
+    (func $value (result i32) i32.const ${value})
+    (elem (global.get $table) ${"$value ".repeat(tableSize)}))`, name, undefined, tableSize, 16);
 
-    expect(() => loadSharedLibrarySync(
-      "libraw-fork-process.so",
-      wasmBytes,
-      options,
-    )).toThrow(/requires complete ABI 43 side-boundary instrumentation/);
-    expect(testOwner.prepares).toEqual([]);
-    expect(options.loadedLibraries.size).toBe(0);
-  });
-
-  it("accepts a complete side-boundary artifact without an env.fork import", () => {
-    const wasmBytes = buildInstrumentedDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "env" "host_value" (func $host_value (result i32)))
-        (func (export "side_value") (result i32)
-          call $host_value
-          i32.const 1
-          i32.add))
-    `, "side-boundary-without-fork-import");
-    const module = new WebAssembly.Module(
-      wasmBytes as unknown as BufferSource,
-    );
-    expect(WebAssembly.Module.imports(module).some(
-      (entry) =>
-        entry.module === "env"
-        && entry.name === "fork"
-        && entry.kind === "function",
-    )).toBe(false);
-
-    const testOwner = createTestForkActivationOwner(21);
-    const options = createSideForkLoadOptions();
-    options.globalSymbols.set("host_value", () => 16);
-    options.forkActivationOwner = testOwner.owner;
-
-    const loaded = loadSharedLibrarySync(
-      "libside-boundary.so",
-      wasmBytes,
-      options,
-    );
-
-    expect(loaded.activationId).toBe(21);
-    expect((loaded.exports.side_value as () => number)()).toBe(17);
-    expect(testOwner.registered).toEqual([
-      { activationId: 21, instance: loaded.instance },
-    ]);
-  });
-
-  // A program that can dlopen but has no fork entry owns activations without
-  // fork (`NonForking` in crates/wasm-artifact/src/loading.rs): side modules load whether or not they
-  // are fork-instrumented, and none may import env.fork.
-  it("loads a raw side module in a process without fork", () => {
-    const wasmBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (func (export "raw_value") (result i32) i32.const 17))
-    `, "raw-side-without-fork");
-    const testOwner = createTestForkActivationOwner();
-    const options = createSideForkLoadOptions();
-    options.forkActivationOwner = { ...testOwner.owner, role: LIBRARY_ROLES.nonForking };
-
-    const loaded = loadSharedLibrarySync("libraw-no-fork.so", wasmBytes, options);
-    expect((loaded.exports.raw_value as () => number)()).toBe(17);
-    expect(loaded.activationId).toBeUndefined();
-    expect(testOwner.prepares).toEqual([]);
-  });
-
-  it("loads a fork-instrumented side module in a process without fork", () => {
-    const wasmBytes = buildInstrumentedDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "env" "host_value" (func $host_value (result i32)))
-        (func (export "side_value") (result i32)
-          call $host_value
-          i32.const 1
-          i32.add))
-    `, "side-boundary-without-fork-process");
-    const testOwner = createTestForkActivationOwner(22);
-    const options = createSideForkLoadOptions();
-    options.globalSymbols.set("host_value", () => 16);
-    options.forkActivationOwner = { ...testOwner.owner, role: LIBRARY_ROLES.nonForking };
-
-    const loaded = loadSharedLibrarySync("libside-no-fork.so", wasmBytes, options);
-    expect(loaded.activationId).toBe(22);
-    expect((loaded.exports.side_value as () => number)()).toBe(17);
-  });
-
-  it("takes env.fork from the program's stand-in in a process without fork", () => {
-    const wasmBytes = buildInstrumentedDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "env" "fork" (func $fork (result i32)))
-        (func (export "side_fork") (result i32) call $fork))
-    `, "side-fork-without-fork-process");
-    const testOwner = createTestForkActivationOwner();
-    const options = createSideForkLoadOptions();
-    options.forkActivationOwner = { ...testOwner.owner, role: LIBRARY_ROLES.nonForking };
-    options.globalSymbols.set(LOADER_FORK_STAND_IN, () => -1);
-    const loaded = loadSharedLibrarySync("libfork-no-fork.so", wasmBytes, options);
-    expect((loaded.exports.side_fork as () => number)()).toBe(-1);
-  });
-
-  it("validates ABI 43 reconstruction metadata before side-module instantiation", () => {
-    // Export every reserved function name so the loader takes the complete
-    // ABI-43 path. Deliberately give the stubs the wrong signatures and omit
-    // reconstruction descriptors/imports: none of this module may execute.
-    const reservedStubs = SIDE_MODULE_FORK_EXPORTS
-      .map((name) => `(func (export "${name}"))`)
-      .join("\n");
-    const wasmBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        ${reservedStubs})
-    `, "side-fork-invalid-reconstruction-contract", 0);
-    const options = createSideForkLoadOptions();
-    let prepareCalls = 0;
-    options.forkActivationOwner = {
-      role: LIBRARY_ROLES.forking,
-      prepare() {
-        prepareCalls++;
-        throw new Error("must not prepare an invalid artifact");
-      },
-    };
-
-    expect(() => loadSharedLibrarySync("libinvalidfork.so", wasmBytes, options))
-      .toThrow(
-        /invalid ABI 43 fork reconstruction contract: .*exception_codec.*imported_globals/,
-      );
-    expect(prepareCalls).toBe(0);
-    expect(options.loadedLibraries.has("libinvalidfork.so")).toBe(false);
-  });
-
-  it("keeps the main program's contract with its libraries", () => {
-    const load = (wat: string, name: string, libraryContract: LoadSharedLibraryOptions["libraryContract"]) =>
-      loadSharedLibrarySync(`${name}.so`, buildDylinkWat(wat, name), { ...createSideForkLoadOptions(), libraryContract });
-    const contract = { all: null, names: ["daemon"], because: "which forks." };
-    const plain = '(module (import "env" "memory" (memory 1 100 shared)) (func (export "f")))';
-    const imports = '(module (import "env" "memory" (memory 1 100 shared)) (import "env" "daemon" (func)))';
-    const pointer = '(module (import "env" "memory" (memory 1 100 shared)) (import "GOT.func" "daemon" (global (mut i32))))';
-    expect(() => load(plain, "contract-plain", contract)).not.toThrow();
-    for (const [wat, name] of [[imports, "contract-imports"], [pointer, "contract-pointer"]] as const) {
-      expect(() => load(wat, name, contract))
-        .toThrow(`${name}.so: refused by the main program's fork contract: it imports daemon, which forks.`);
+  it("is taken over by another thread at the same place, without writing to it", () => {
+    const process = loaderProcess(), [one, other] = [process.thread(), process.thread()];
+    const [a, b] = [one.load("a.so", plain("known-a", 1)), one.load("b.so", plain("known-b", 2, 3))];
+    // The program goes on meanwhile.
+    new DataView(process.memory.buffer).setInt32(a.memoryBase, 55, true);
+    const mapped = process.mapped.size;
+    other.libraries.catchUp(process.list(a, b), THREAD);
+    expect(process.mapped.size).toBe(mapped);
+    expect(call(other.libraries.get("a.so")!, "read")).toBe(55);
+    for (let slot = 1; slot < 5; slot++) {
+      const [ours, theirs] = [one, other].map(({ options }) => options.table.get(slot) as () => number);
+      expect(theirs).not.toBe(ours);
+      expect(theirs!()).toBe(ours!());
     }
-    expect(() => load(plain, "contract-all", { ...contract, all: "refused all." })).toThrow("contract-all.so: refused all.");
+    // Nothing is made anew when nothing is.
+    const known = other.libraries.get("a.so");
+    other.libraries.catchUp({ ...process.list(a, b), libraries: [] }, THREAD);
+    other.libraries.catchUp(process.list(a, b), THREAD);
+    expect(other.libraries.get("a.so")).toBe(known);
   });
 
-  it("rejects an uninstrumented side module that imports fork", () => {
-    const wasmBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "env" "fork" (func $fork (result i32)))
-        (func (export "side_fork") (result i32) call $fork))
-    `, "side-fork-uninstrumented");
-    const options = createSideForkLoadOptions();
-
-    expect(() => loadSharedLibrarySync("libbadfork.so", wasmBytes, options))
-      .toThrow(/requires complete side-module instrumentation/);
+  it("goes from every thread, and another may come with its name", () => {
+    const process = loaderProcess(), [one, other] = [process.thread(), process.thread()];
+    const [a, b] = [one.load("a.so", plain("goes-a", 1)), one.load("b.so", plain("goes-b", 2, 3))];
+    other.libraries.catchUp(process.list(a, b), THREAD);
+    const before = other.libraries.get("b.so")!;
+    one.libraries.remove(b);
+    expect([...process.mapped.keys()]).toEqual([a.mapping!.address]);
+    const again = one.load("b.so", plain("goes-again", 3));
+    other.libraries.catchUp(process.list(a, again), THREAD);
+    const now = other.libraries.get("b.so")!;
+    expect(now).not.toBe(before);
+    expect([now.number, now.tableBase]).toEqual([again.number, 5]);
+    expect([2, 3, 4].map((slot) => other.options.table.get(slot))).toEqual([null, null, null]);
+    expect((other.options.table.get(5) as () => number)()).toBe(3);
+    other.libraries.catchUp({ numbers: new Set(), libraries: [] }, THREAD);
+    expect(other.libraries.get("a.so")).toBeUndefined();
+    // Its memory is the process's, and was unmapped by the thread that closed it.
+    expect(process.unmapped).toEqual([b.mapping!.address]);
+    expect(() => other.libraries.catchUp({ numbers: new Set([99]), libraries: [] }, THREAD)).toThrow("other libraries than its process");
   });
 
-  it("binds a side module's activation-safety claim to the current ABI", () => {
-    const reservedStubs = SIDE_MODULE_FORK_EXPORTS
-      .map((name) => `(func (export "${name}"))`)
-      .join("\n");
-    const sideWat = `
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        ${reservedStubs})
-    `;
-    const options = createSideForkLoadOptions();
-    let prepareCalls = 0;
-    options.forkActivationOwner = {
-      role: LIBRARY_ROLES.forking,
-      prepare() {
-        prepareCalls++;
-        throw new Error("must not prepare an ABI-mismatched artifact");
-      },
-    };
-    const stale = buildDylinkWat(
-      sideWat,
-      "side-fork-stale-abi",
-      0,
-      0,
-      0,
-      [],
-      [],
-      ABI_VERSION - 1,
-    );
-    expect(() => loadSharedLibrarySync("libstale.so", stale, options))
-      .toThrow(
-        new RegExp(`declares ABI ${ABI_VERSION - 1}, but the host requires ABI ${ABI_VERSION}`),
-      );
-
-    const missing = buildDylinkWat(
-      sideWat,
-      "side-fork-missing-abi",
-      0,
-      0,
-      0,
-      [],
-      [],
-      null,
-    );
-    expect(() => loadSharedLibrarySync("libmissing.so", missing, options))
-      .toThrow(/missing __abi_version/);
-    expect(prepareCalls).toBe(0);
+  it("stays where it is when a thread fails to take it over", () => {
+    const process = loaderProcess(), one = process.thread();
+    const library = one.load("a.so", plain("stays", 1));
+    const other = process.thread({ bindings: () => { throw new Error("no binding"); } });
+    expect(() => other.libraries.catchUp(process.list(library), THREAD)).toThrow("no binding");
+    const late = process.thread({ onImportFailure: undefined });
+    late.libraries.reserveTable(9);
+    expect(() => late.libraries.catchUp(process.list(library), THREAD)).toThrow("more than the library's place 1");
+    expect(process.unmapped).toEqual([]);
   });
 
-  it("requires a process activation owner for a valid ABI-43 side module", () => {
-    const wasmBytes = buildInstrumentedDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "env" "fork" (func $fork (result i32)))
-        (func (export "side_fork") (result i32) call $fork))
-    `, "side-fork-owner-required");
-    const options = createSideForkLoadOptions();
-    options.forkActivationOwnerUnavailableReason =
-      "main activation registry is unavailable; rebuild or relaunch the process";
+  it("is needed while another library binds something of it", () => {
+    const { libraries, load } = loaderProcess().thread();
+    load("provider.so", buildDylinkWat('(module (func (export "f")))', "needed-provider"));
+    const user = load("user.so", buildDylinkWat('(module (import "env" "f" (func)))', "needed-user"));
+    expect([libraries.isNeeded("provider.so"), libraries.isNeeded("user.so")]).toEqual([true, false]);
+    libraries.remove(user);
+    expect(libraries.isNeeded("provider.so")).toBe(false);
+  });
+});
 
-    expect(() => loadSharedLibrarySync("libowner-required.so", wasmBytes, options))
-      .toThrow(/main activation registry is unavailable/);
+describe("a library in a vfork child, on its parent's memory", () => {
+  const takeOver = (name: string, wat: string) => {
+    const bytes = buildDylinkWat(wat, name, undefined, 0, 4);
+    const process = loaderProcess(), address = 4096;
+    new DataView(process.memory.buffer).setInt32(address, 77, true);
+    const library = { name, number: 1, recordGeneration: 1, memoryBase: address, tableBase: 1, moduleBytes: bytes };
+    const { libraries } = process.thread();
+    const caught = (() => {
+      try { libraries.catchUp({ numbers: new Set([1]), libraries: [library] }, BORROWED); return ""; } catch (error) { return String(error); }
+    })();
+    expect(new DataView(process.memory.buffer).getInt32(address, true)).toBe(77);
+    return { library: libraries.get(name), caught };
+  };
+  const memory = '(import "env" "memory" (memory 1 100 shared)) (import "env" "__memory_base" (global $base i32))';
+
+  it("writes nothing there", () => {
+    const { library } = takeOver("borrowed-no-writes", `(module ${memory}
+      (func $write (param i32) global.get $base local.get 0 i32.store)
+      (func $start (export "__wasm_init_memory") i32.const 91 call $write)
+      (start $start)
+      (func (export "__wasm_apply_data_relocs") i32.const 92 call $write)
+      (func (export "read") (result i32) global.get $base i32.load))`);
+    expect(call(library!, "read")).toBe(77);
   });
 
-  it("registers multiple linked side activations without module-static fork roots", () => {
-    const providerBytes = buildInstrumentedDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "env" "fork" (func $fork (result i32)))
-        (export "raw_fork_import" (func $fork))
-        (func (export "provider_value") (result i32) i32.const 7))
-    `, "side-fork-provider");
-    const consumerBytes = buildInstrumentedDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "env" "fork" (func $fork (result i32)))
-        (import "env" "provider_value" (func $provider_value (result i32)))
-        (func (export "nested_value") (result i32)
-          call $provider_value
-          i32.const 1
-          i32.add)
-        (func (export "consumer_fork") (result i32) call $fork))
-    `, "side-fork-consumer");
-    const testOwner = createTestForkActivationOwner();
-    const options = createSideForkLoadOptions();
-    options.forkActivationOwner = testOwner.owner;
+  it("is refused if it would", () => {
+    expect(takeOver("borrowed-active-data", `(module ${memory} (data (i32.const 4096) "\\01\\00\\00\\00"))`).caught)
+      .toContain("borrowed replay requires passive data segments");
+    expect(takeOver("borrowed-unknown-start", `(module ${memory}
+      (func $start global.get $base i32.const 93 i32.store) (start $start))`).caught)
+      .toContain("cannot suppress unrecognized start function");
+  });
+});
 
-    const provider = loadSharedLibrarySync(
-      "libfork-provider.so",
-      providerBytes,
-      options,
-    );
-    const consumer = loadSharedLibrarySync(
-      "libfork-consumer.so",
-      consumerBytes,
-      options,
-    );
+describe("thread-local variables", () => {
+  /** Like wasm-ld's: the start puts the loading thread's block at 8. */
+  const library = (name: string, ptr: "i32" | "i64", at = 8) => buildDylinkWat(`(module
+    (import "env" "memory" (memory ${ptr === "i64" ? "i64 " : ""}1 100 shared))
+    (import "env" "__memory_base" (global $memory ${ptr}))
+    (global $base (export "__tls_base") (mut ${ptr}) (${ptr}.const 0))
+    (global (export "__tls_size") ${ptr} (${ptr}.const 4))
+    (global (export "__tls_align") ${ptr} (${ptr}.const 4))
+    (func $init (export "__wasm_init_tls") (param ${ptr})
+      local.get 0 global.set $base local.get 0 i32.const 42 i32.store)
+    (func $start
+      global.get $memory i32.load i32.eqz
+      if
+        global.get $memory i32.const 2 i32.store
+        global.get $memory ${ptr}.const ${at} ${ptr}.add call $init
+      end)
+    (start $start)
+    (func (export "get") (result i32) global.get $base i32.load)
+    (func (export "set") (param i32) global.get $base local.get 0 i32.store))`,
+  name, undefined, 0, 16, ptr === "i64" ? ["--enable-memory64"] : []);
 
-    expect(provider.activationId).toBe(1);
-    expect(consumer.activationId).toBe(2);
-    expect(testOwner.registered).toEqual([
-      { activationId: 1, instance: provider.instance },
-      { activationId: 2, instance: consumer.instance },
-    ]);
-    expect((consumer.exports.nested_value as () => number)()).toBe(8);
-    // Engines expose a Wasm wrapper when an imported JS function is
-    // re-exported, so behavior—not JS object identity—proves the exact owner
-    // callback reached the module.
-    expect((provider.instance.exports.raw_fork_import as () => number)()).toBe(-12);
-    expect("forkBufAddr" in provider).toBe(false);
-    expect("forkContinuation" in provider).toBe(false);
-    expect(typeof provider.activationId).toBe("number");
+  it.each([["i32", 4], ["i64", 8]] as const)("are each thread's own, and copied by fork (%s)", (ptr, ptrWidth) => {
+    const process = loaderProcess({ ptrWidth }), one = process.thread(), other = process.thread();
+    const loaded = one.load("tls.so", library(`tls-${ptr}`, ptr));
+    expect(loaded.tlsBase).toBe(loaded.memoryBase + 8);
+    call(loaded, "set", 99);
+    other.libraries.catchUp(process.list(loaded), THREAD);
+    const theirs = other.libraries.get("tls.so")!;
+    expect([call(theirs, "get"), theirs.tlsBase]).toEqual([42, loaded.tlsBase]);
+    call(theirs, "set", 7);
+    expect([call(loaded, "get"), call(theirs, "get")]).toEqual([99, 7]);
+
+    // A child of the other thread: `fork` restores its `__tls_base`.
+    const child = process.copy(), thread = child.thread();
+    thread.libraries.catchUp(process.list(loaded), COPIED);
+    const copied = thread.libraries.get("tls.so")!;
+    expect(call(copied, "get")).toBe(99);
+    const global = (library: LoadedLibrary) => library.instance.exports.__tls_base as WebAssembly.Global;
+    global(copied).value = global(theirs).value;
+    thread.libraries.adoptForkingThreadBlocks();
+    expect(call(copied, "get")).toBe(7);
+
+    // Each unmaps its block when it ends, or when the library goes.
+    const block = Number(global(theirs).value);
+    expect(other.libraries.releaseThreadBlocks()).toEqual([]);
+    expect([process.unmapped, process.mapped.has(block)]).toEqual([[block], false]);
+    thread.libraries.remove(copied);
+    expect(child.unmapped).toEqual([block, loaded.mapping!.address]);
+  });
+
+  it("must be in the library's memory", () => {
+    const { load } = loaderProcess().thread();
+    expect(() => load("outside.so", library("tls-outside", "i32", 16))).toThrow("is not in its memory");
+    const globals = (names: string) => `(module (import "env" "memory" (memory 1 100 shared)) ${names})`;
+    expect(() => load("incomplete.so", buildDylinkWat(
+      globals('(global (export "__tls_size") i32 (i32.const 4)) (global (export "__tls_align") i32 (i32.const 4))'),
+      "tls-incomplete", undefined, 0, 16))).toThrow("must export __tls_base");
+  });
+});
+
+describe("a program that can fork", () => {
+  const instrumented = (name: string, body: string, memorySize = 0) => buildInstrumentedDylinkWat(
+    `(module (import "env" "memory" (memory 1 100 shared)) ${body})`, name, [], memorySize);
+  const sideFork = '(import "env" "fork" (func $fork (result i32))) (func (export "side_fork") (result i32) call $fork)';
+
+  it("registers its libraries under libc's numbers, and releases each once", () => {
+    const owner = createTestForkActivationOwner(), process = loaderProcess();
+    const { libraries, load } = process.thread(withOwner(owner.owner), { host_value: () => 16 });
+    const one = load("one.so", instrumented("registered-one", sideFork));
+    const other = load("other.so", instrumented("registered-other", `
+      (import "env" "host_value" (func $host (result i32)))
+      (import "env" "side_fork" (func $side_fork (result i32)))
+      (func (export "sum") (result i32) call $host call $side_fork i32.add)`));
+    expect(owner.registered).toEqual([one, other].map(({ recordGeneration, instance }) => ({ activationId: recordGeneration, instance })));
+    expect(owner.prepares.map(({ known }) => known)).toEqual([false, false]);
+    expect([call(one, "side_fork"), call(other, "sum")]).toEqual([-12, 4]);
+    const second = createTestForkActivationOwner();
+    process.thread(withOwner(second.owner)).libraries.catchUp(process.list(one), THREAD);
+    expect(second.prepares.map(({ activationId, known }) => [activationId, known])).toEqual([[one.recordGeneration, true]]);
+    libraries.remove(other);
+    libraries.remove(one);
+    expect(owner.unregistered).toEqual([other.recordGeneration, one.recordGeneration]);
+    expect(owner.active.size).toBe(0);
+  });
+
+  it("releases a library that fails after it was registered", () => {
+    const owner = createTestForkActivationOwner(), process = loaderProcess();
+    const { load } = process.thread(withOwner(owner.owner));
+    expect(() => load("failed.so", instrumented("registered-failed",
+      '(func $start (export "trap") unreachable) (start $start)', 16))).toThrow(WebAssembly.RuntimeError);
+    expect(owner.registered).toHaveLength(1);
+    expect([owner.unregistered, process.mapped.size]).toEqual([[1], 0]);
   });
 
   it("wraps the final lazy imports before instantiation without collapsing duplicates", () => {
-    const wasmBytes = buildInstrumentedDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "env" "__indirect_function_table" (table 1 funcref))
-        (import "env" "shared_counter" (global $first_counter (mut i32)))
-        (import "env" "shared_counter" (global $second_counter (mut i32)))
-        (import "env" "fork" (func $fork (result i32)))
-        (func (export "counter_sum") (result i32)
-          global.get $first_counter
-          global.get $second_counter
-          i32.add)
-        (func (export "side_fork") (result i32) call $fork))
-    `, "side-fork-lazy-import-capture");
-    const testOwner = createTestForkActivationOwner(31);
-    const options = createSideForkLoadOptions();
-    const sharedCounter = new WebAssembly.Global(
-      { value: "i32", mutable: true },
-      6,
-    );
-    options.globalSymbols.set("shared_counter", sharedCounter);
-    const observedGlobals: unknown[] = [];
-    const observedTables: unknown[] = [];
-    options.forkActivationOwner = {
-      role: LIBRARY_ROLES.forking,
-      programExtensionImports: testOwner.owner.programExtensionImports,
-      activationExtensions: testOwner.owner.activationExtensions,
+    const owner = createTestForkActivationOwner(), table: unknown[] = [];
+    const observed: string[] = [];
+    const wrapping: DylinkForkActivationOwner = {
+      ...owner.owner,
       prepare(request) {
-        const prepared = testOwner.owner.prepare(request);
+        const prepared = owner.owner.prepare(request);
         return {
           ...prepared,
-          wrapImports(imports) {
-            const baseImports = prepared.wrapImports(imports);
-            return new Proxy(baseImports as object, {
-              get(target, moduleName, receiver) {
-                const namespace = Reflect.get(target, moduleName, receiver);
-                if (moduleName !== "env" || typeof namespace !== "object") {
-                  return namespace;
-                }
-                return new Proxy(namespace as object, {
-                  get(namespaceTarget, importName, namespaceReceiver) {
-                    const value = Reflect.get(
-                      namespaceTarget,
-                      importName,
-                      namespaceReceiver,
-                    );
-                    if (importName === "shared_counter") {
-                      observedGlobals.push(value);
-                    } else if (importName === "__indirect_function_table") {
-                      observedTables.push(value);
-                    }
-                    return value;
-                  },
-                });
-              },
-            }) as WebAssembly.Imports;
-          },
+          wrapImports: (imports) => new Proxy(prepared.wrapImports(imports), {
+            get: (target, module: string) => typeof target[module] !== "object" ? target[module]
+              : new Proxy(target[module], {
+                get(namespace, name: string) {
+                  const value = namespace[name];
+                  if (module === "GOT.mem") observed.push(name);
+                  if (name === "__indirect_function_table") table.push(value);
+                  return value;
+                },
+              }),
+          }),
         };
       },
     };
-
-    const loaded = loadSharedLibrarySync(
-      "libfork-lazy-import-capture.so",
-      wasmBytes,
-      options,
-    );
-
-    expect(observedGlobals).toEqual([sharedCounter, sharedCounter]);
-    expect(observedTables).toEqual([options.table]);
-    expect(testOwner.wrappedImports).toHaveLength(1);
-    expect(testOwner.registered).toEqual([
-      { activationId: 31, instance: loaded.instance },
-    ]);
-    expect((loaded.exports.counter_sum as () => number)()).toBe(12);
+    const { load, options } = loaderProcess().thread({
+      ...withOwner(wrapping),
+      bindings: () => ({
+        functions: new Map(), localFunctions: new Map(), providers: new Set(),
+        globals: new Map([["mem:counter", { address: 6, relative: false }]]),
+      }),
+    });
+    const library = load("lazy.so", instrumented("lazy-imports", `
+      (import "env" "fork" (func $fork (result i32)))
+      (import "env" "__indirect_function_table" (table 1 funcref))
+      (import "GOT.mem" "counter" (global $first (mut i32)))
+      (import "GOT.mem" "counter" (global $second (mut i32)))
+      (func (export "sum") (result i32) global.get $first global.get $second i32.add)
+      (func (export "side_fork") (result i32) call $fork)`));
+    expect([observed, table]).toEqual([["counter", "counter"], [options.table]]);
+    expect(call(library, "sum")).toBe(12);
   });
 
-  it("reuses the saved GOT.func index during replay without growing the table", () => {
-    const callbackModule = new WebAssembly.Module(buildDylinkWat(`
-      (module
-        (func (export "callback") (result i32) i32.const 73))
-    `, "saved-got-callback"));
-    const callback = new WebAssembly.Instance(callbackModule).exports.callback as Function;
-    const wasmBytes = buildInstrumentedDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "GOT.func" "main_callback" (global (mut i32))))
-    `, "side-fork-saved-got-function");
-    const testOwner = createTestForkActivationOwner(61);
-    const options = createSideForkLoadOptions();
-    options.table.grow(1);
-    options.globalSymbols.set("main_callback", callback);
-    options.forkActivationOwner = {
-      role: LIBRARY_ROLES.forking,
-      programExtensionImports: testOwner.owner.programExtensionImports,
-      activationExtensions: testOwner.owner.activationExtensions,
-      prepare(request) {
-        const prepared = testOwner.owner.prepare(request);
-        return {
-          ...prepared,
-          savedMutableGlobalImport(moduleName, importName) {
-            expect([moduleName, importName]).toEqual([
-              "GOT.func",
-              "main_callback",
-            ]);
-            return 1;
-          },
-        };
-      },
+  it("does not look in the program for a function of the fork runtime", () => {
+    const owner = createTestForkActivationOwner();
+    const incomplete: DylinkForkActivationOwner = {
+      ...owner.owner, prepare: (request) => ({ ...owner.owner.prepare(request), env: {} }),
     };
-    const baselineLength = options.table.length;
-
-    loadSharedLibrarySync(
-      "libfork-saved-got-function.so",
-      wasmBytes,
-      options,
-      {
-        memoryBase: 0,
-        tableBase: baselineLength,
-        activationId: 61,
-      },
-    );
-
-    expect(options.table.length).toBe(baselineLength);
-    expect(options.got.get("main_callback")?.value).toBe(1);
+    const { load } = loaderProcess().thread(withOwner(incomplete), { fork: () => 1 });
+    expect(() => load("fork.so", instrumented("runtime-incomplete", sideFork))).toThrow();
+    expect(owner.unregistered).toEqual([1]);
   });
 
-  it("resolves GOT.func again when a live-process replica has no saved state", () => {
-    // A pthread replica shares the live process: it has no fork snapshot and
-    // reproduces the publisher's cell by re-running the loader's resolution.
-    const callbackModule = new WebAssembly.Module(buildDylinkWat(`
-      (module
-        (func (export "callback") (result i32) i32.const 73))
-    `, "resolved-got-callback"));
-    const callback = new WebAssembly.Instance(callbackModule).exports.callback as Function;
-    const wasmBytes = buildInstrumentedDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "GOT.func" "main_callback" (global (mut i32))))
-    `, "side-replica-resolved-got-function");
-    const testOwner = createTestForkActivationOwner(63);
-    const options = createSideForkLoadOptions();
-    options.table.grow(1);
-    options.table.set(1, callback);
-    options.globalSymbols.set("main_callback", callback);
-    options.forkActivationOwner = {
-      role: LIBRARY_ROLES.forking,
-      programExtensionImports: testOwner.owner.programExtensionImports,
-      activationExtensions: testOwner.owner.activationExtensions,
-      prepare(request) {
-        return {
-          ...testOwner.owner.prepare(request),
-          replayImportState: "resolved",
-          savedMutableGlobalImport: () => {
-            throw new Error("a live-process replica has no saved import state");
-          },
-        };
-      },
-    };
+  const raw = (name: string) => buildDylinkWat('(module (func (export "value") (result i32) i32.const 17))', name);
 
-    loadSharedLibrarySync(
-      "libreplica-resolved-got-function.so",
-      wasmBytes,
-      options,
-      { memoryBase: 0, tableBase: options.table.length, activationId: 63 },
-    );
-
-    expect(options.got.get("main_callback")?.value).toBe(1);
+  it("refuses a library without instrumentation", () => {
+    const owner = createTestForkActivationOwner();
+    const { load } = loaderProcess().thread(withOwner(owner.owner));
+    expect(() => load("raw.so", raw("raw-in-forking"))).toThrow("requires complete ABI 43 side-boundary instrumentation");
+    expect(owner.prepares).toEqual([]);
   });
 
-  it("resolves a self GOT.func cell for a live-process replica", () => {
-    const wasmBytes = buildInstrumentedDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "GOT.func" "side_callback" (global $pointer (mut i32)))
-        (func (export "side_callback") (result i32) i32.const 73)
-        (func (export "__read_self") (result i32) global.get $pointer))
-    `, "side-live-replica-self-got-function");
-    const testOwner = createTestForkActivationOwner(65);
-    const options = createSideForkLoadOptions();
-    options.table.grow(2);
-    const index = options.table.length;
-    options.forkActivationOwner = {
-      role: LIBRARY_ROLES.forking,
-      programExtensionImports: testOwner.owner.programExtensionImports,
-      activationExtensions: testOwner.owner.activationExtensions,
-      prepare(request) {
-        return {
-          ...testOwner.owner.prepare(request),
-          replayImportState: "resolved",
-          savedMutableGlobalImport: () => {
-            throw new Error("a live-process replica has no saved import state");
-          },
-        };
-      },
-    };
-
-    const loaded = loadSharedLibrarySync(
-      "lib-live-replica-self-got-function.so",
-      wasmBytes,
-      options,
-      { memoryBase: 0, tableBase: index, activationId: 65 },
-      false,
-    );
-
-    expect((loaded.exports.__read_self as CallableFunction)()).toBe(index);
-    expect(options.table.get(index)).toBe(loaded.exports.side_callback);
-    expect(options.globalSymbols.has("side_callback")).toBe(false);
-  });
-
-  it("resolves an unresolved shared GOT.func cell for a live-process replica", () => {
-    const callbackModule = new WebAssembly.Module(buildDylinkWat(`
-      (module (func (export "callback") (result i32) i32.const 73))
-    `, "live-replica-shared-got-callback"));
-    const callback = new WebAssembly.Instance(callbackModule).exports.callback as Function;
-    const wasmBytes = buildInstrumentedDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "GOT.func" "main_callback" (global $pointer (mut i32)))
-        (func (export "__read_shared") (result i32) global.get $pointer))
-    `, "side-live-replica-unresolved-shared-got-function");
-    const testOwner = createTestForkActivationOwner(66);
-    const options = createSideForkLoadOptions();
-    options.table.grow(1);
-    options.table.set(1, callback);
-    options.globalSymbols.set("main_callback", callback);
-    options.got.set("main_callback", new WebAssembly.Global({ value: "i32", mutable: true }, 0));
-    options.forkActivationOwner = {
-      role: LIBRARY_ROLES.forking,
-      programExtensionImports: testOwner.owner.programExtensionImports,
-      activationExtensions: testOwner.owner.activationExtensions,
-      prepare(request) {
-        return { ...testOwner.owner.prepare(request), replayImportState: "resolved" };
-      },
-    };
-
-    const loaded = loadSharedLibrarySync(
-      "lib-live-replica-unresolved-shared-got-function.so",
-      wasmBytes,
-      options,
-      { memoryBase: 0, tableBase: options.table.length, activationId: 66 },
-    );
-
-    expect((loaded.exports.__read_shared as CallableFunction)()).toBe(1);
-    expect(options.got.get("main_callback")?.value).toBe(1);
-    expect(options.table.length).toBe(2);
-  });
-
-  it("forgets, never unmaps, adopted memory when a replay fails", () => {
-    // The adopted region is the process's live mapping (or a fork child's
-    // copy of it). Unmapping it on a failed rebuild let the next mmap hand
-    // the same addresses out zero-filled under the library still using them.
-    const wasmBytes = buildInstrumentedDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "GOT.func" "main_callback" (global (mut i32))))
-    `, "side-failed-replay-adopted-memory", [], 16);
-    const testOwner = createTestForkActivationOwner(64);
-    const options = createSideForkLoadOptions();
-    options.globalSymbols.set("main_callback", () => 0);
-    options.forkActivationOwner = {
-      role: LIBRARY_ROLES.forking,
-      programExtensionImports: testOwner.owner.programExtensionImports,
-      activationExtensions: testOwner.owner.activationExtensions,
-      prepare(request) {
-        return {
-          ...testOwner.owner.prepare(request),
-          savedMutableGlobalImport: () => undefined,
-        };
-      },
-    };
-    const allocation = {
-      address: 0x3000,
-      size: 16,
-      mappingAddress: 0x3000,
-      mappingSize: 16,
-    };
-    const forgotten: unknown[] = [];
-    const unmapped: unknown[] = [];
-    options.adoptMemoryAllocation = () => {};
-    options.forgetMemoryAllocation = (forgottenAllocation) => {
-      forgotten.push(forgottenAllocation);
-    };
-    options.deallocateMemory = (address, size) => {
-      unmapped.push({ address, size });
-    };
-
-    expect(() => loadSharedLibrarySync(
-      "libfailed-replay-adopted-memory.so",
-      wasmBytes,
-      options,
-      {
-        memoryBase: allocation.address,
-        tableBase: options.table.length,
-        activationId: 64,
-        allocations: [allocation],
-      },
-    )).toThrow(/has no saved GOT\.func\.main_callback/);
-    expect(forgotten).toEqual([allocation]);
-    expect(unmapped).toEqual([]);
-  });
-
-  it("reconstructs a pre-export table gap from a saved self GOT.func index", () => {
-    const wasmBytes = buildInstrumentedDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "GOT.func" "side_callback" (global (mut i32)))
-        (func (export "side_callback") (result i32) i32.const 73))
-    `, "side-fork-saved-self-got-function");
-    const testOwner = createTestForkActivationOwner(62);
-    const options = createSideForkLoadOptions();
-    options.forkActivationOwner = {
-      role: LIBRARY_ROLES.forking,
-      programExtensionImports: testOwner.owner.programExtensionImports,
-      activationExtensions: testOwner.owner.activationExtensions,
-      prepare(request) {
-        const prepared = testOwner.owner.prepare(request);
-        return {
-          ...prepared,
-          savedMutableGlobalImport: () => 3,
-        };
-      },
-    };
-
-    const loaded = loadSharedLibrarySync(
-      "libfork-saved-self-got-function.so",
-      wasmBytes,
-      options,
-      {
-        memoryBase: 0,
-        tableBase: options.table.length,
-        activationId: 62,
-      },
-    );
-
-    expect(options.table.length).toBe(4);
-    expect(options.table.get(1)).toBeNull();
-    expect(options.table.get(2)).toBeNull();
-    expect(options.table.get(3)).toBe(loaded.exports.side_callback);
-  });
-
-  it("rejects a replayed self GOT.func index that disagrees with its table slot", () => {
-    const wasmBytes = buildInstrumentedDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "GOT.func" "side_callback" (global (mut i32)))
-        (func (export "side_callback") (result i32) i32.const 73))
-    `, "side-fork-conflicting-self-got-function");
-    const testOwner = createTestForkActivationOwner(62);
-    const options = createSideForkLoadOptions();
-    options.table.grow(1);
-    options.forkActivationOwner = {
-      role: LIBRARY_ROLES.forking,
-      programExtensionImports: testOwner.owner.programExtensionImports,
-      activationExtensions: testOwner.owner.activationExtensions,
-      prepare(request) {
-        const prepared = testOwner.owner.prepare(request);
-        return {
-          ...prepared,
-          savedMutableGlobalImport: () => 0,
-        };
-      },
-    };
-
-    expect(() => loadSharedLibrarySync(
-      "libfork-conflicting-self-got-function.so",
-      wasmBytes,
-      options,
-      {
-        memoryBase: 0,
-        tableBase: options.table.length,
-        activationId: 62,
-      },
-    )).toThrow(/saved GOT\.func\.side_callback.*replayed table index/);
-  });
-
-  it("replays dependency-first with the parent's exact activation ids", () => {
-    const dependencyBytes = buildInstrumentedDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "env" "fork" (func $fork (result i32)))
-        (func (export "dependency_value") (result i32) i32.const 19)
-        (func (export "dependency_fork") (result i32) call $fork))
-    `, "side-fork-needed-dependency");
-    const consumerBytes = buildInstrumentedDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "env" "fork" (func $fork (result i32)))
-        (import "env" "dependency_value" (func $dependency_value (result i32)))
-        (func (export "needed_value") (result i32) call $dependency_value)
-        (func (export "needed_fork") (result i32) call $fork))
-    `, "side-fork-needed-consumer", ["libfork-dependency.so"]);
-    const parentOwner = createTestForkActivationOwner(41);
-    const parent = createSideForkLoadOptions();
-    parent.forkActivationOwner = parentOwner.owner;
-    parent.resolveLibrarySync = (name) =>
-      name === "libfork-dependency.so" ? dependencyBytes : null;
-
-    const parentConsumer = loadSharedLibrarySync(
-      "libfork-consumer.so",
-      consumerBytes,
-      parent,
-    );
-    const parentDependency = parent.loadedLibraries.get("libfork-dependency.so")!;
-    expect(Array.from(parent.loadedLibraries)).toEqual([
-      ["libfork-dependency.so", parentDependency],
-      ["libfork-consumer.so", parentConsumer],
-    ]);
-    expect(parentDependency.activationId).toBe(41);
-    expect(parentConsumer.activationId).toBe(42);
-
-    const childOwner = createTestForkActivationOwner(100);
-    const child = createSideForkLoadOptions();
-    child.forkActivationOwner = childOwner.owner;
-    expect(() => loadSharedLibrarySync(
-      "libfork-consumer.so",
-      consumerBytes,
-      child,
-      {
-        memoryBase: parentConsumer.memoryBase,
-        tableBase: parentConsumer.tableBase,
-        activationId: parentConsumer.activationId,
-      },
-    )).toThrow(/archive entries must be replayed in dependency order/);
-    expect(childOwner.prepares).toHaveLength(0);
-
-    const childDependency = loadSharedLibrarySync(
-      "libfork-dependency.so",
-      dependencyBytes,
-      child,
-      {
-        memoryBase: parentDependency.memoryBase,
-        tableBase: parentDependency.tableBase,
-        activationId: parentDependency.activationId,
-      },
-    );
-    const childConsumer = loadSharedLibrarySync(
-      "libfork-consumer.so",
-      consumerBytes,
-      child,
-      {
-        memoryBase: parentConsumer.memoryBase,
-        tableBase: parentConsumer.tableBase,
-        activationId: parentConsumer.activationId,
-      },
-    );
-
-    expect(childDependency.activationId).toBe(41);
-    expect(childConsumer.activationId).toBe(42);
-    expect(childOwner.prepares.map((request) => request.replayActivationId))
-      .toEqual([41, 42]);
-    expect((childConsumer.exports.needed_value as () => number)()).toBe(19);
-  });
-
-  it("unregisters exactly once when post-instantiation startup rolls back", () => {
-    const wasmBytes = buildInstrumentedDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "env" "fork" (func $fork (result i32)))
-        (func (export "__wasm_call_ctors") unreachable)
-        (func (export "side_fork") (result i32) call $fork))
-    `, "side-fork-rollback");
-    const testOwner = createTestForkActivationOwner(9);
-    const options = createSideForkLoadOptions();
-    options.forkActivationOwner = testOwner.owner;
-
-    expect(() => loadSharedLibrarySync("libfork-rollback.so", wasmBytes, options))
-      .toThrow();
-    expect(testOwner.registered).toHaveLength(1);
-    expect(testOwner.unregistered).toEqual([9]);
-    expect(testOwner.active.size).toBe(0);
-    expect(options.loadedLibraries.size).toBe(0);
-  });
-
-  it("does not fall back to process symbols for owner-controlled fork imports", () => {
-    const wasmBytes = buildInstrumentedDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "env" "fork" (func $fork (result i32)))
-        (func (export "side_fork") (result i32) call $fork))
-    `, "side-fork-owner-import");
-    const testOwner = createTestForkActivationOwner(15);
-    const options = createSideForkLoadOptions();
-    options.globalSymbols.set("fork", () => 123);
-    options.forkActivationOwner = {
-      role: LIBRARY_ROLES.forking,
-      programExtensionImports: testOwner.owner.programExtensionImports,
-      activationExtensions: testOwner.owner.activationExtensions,
-      prepare(request) {
-        const prepared = testOwner.owner.prepare(request);
-        const { fork: _fork, ...envWithoutFork } = prepared.env;
-        return { ...prepared, env: envWithoutFork };
-      },
-    };
-
-    expect(() => loadSharedLibrarySync("libfork-owner-import.so", wasmBytes, options))
-      .toThrow(/function import requires a callable/);
-    expect(testOwner.unregistered).toEqual([15]);
-    expect(testOwner.active.size).toBe(0);
-  });
-
-  it("keeps a shared activation until the final dlclose reference", () => {
-    const wasmBytes = buildInstrumentedDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "env" "fork" (func $fork (result i32)))
-        (func (export "side_fork") (result i32) call $fork))
-    `, "side-fork-refcount");
-    const testOwner = createTestForkActivationOwner(27);
-    const options = createSideForkLoadOptions();
-    options.forkActivationOwner = testOwner.owner;
-    const linker = new DynamicLinker(options);
-
-    const firstHandle = linker.dlopenSync("libfork-refcount.so", wasmBytes);
-    const secondHandle = linker.dlopenSync("libfork-refcount.so", wasmBytes);
-    expect(firstHandle).toBeGreaterThan(0);
-    expect(secondHandle).toBe(firstHandle);
-    expect(testOwner.prepares).toHaveLength(1);
-
-    expect(linker.dlclose(firstHandle)).toBe(0);
-    expect(testOwner.unregistered).toEqual([]);
-    expect(options.loadedLibraries.has("libfork-refcount.so")).toBe(true);
-
-    expect(linker.dlclose(secondHandle)).toBe(0);
-    expect(testOwner.unregistered).toEqual([27]);
-    expect(testOwner.active.size).toBe(0);
-    expect(options.loadedLibraries.has("libfork-refcount.so")).toBe(false);
-  });
-});
-
-describe("dylink symbol interposition", () => {
-  it("shares the executable's stack guard globals and overflow trampoline", () => {
-    const bytes = buildDylinkWat(`
-      (module
-        (import "env" "__stack_limit" (global $limit (mut i32)))
-        (import "env" "__stack_base" (global $base (mut i32)))
-        (import "env" "__stack_check_suspend" (global $suspend (mut i32)))
-        (import "env" "__kandelo_stack_overflow" (func $overflow (param i32)))
-        (func (export "probe")
-          global.get $limit
-          global.get $base
-          i32.add
-          call $overflow
-          i32.const 1
-          global.set $suspend))
-    `, "shared-stack-guard");
-    const options = createSideForkLoadOptions();
-    const limit = new WebAssembly.Global({ value: "i32", mutable: true }, 32);
-    const base = new WebAssembly.Global({ value: "i32", mutable: true }, 128);
-    const suspend = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
-    const faults: number[] = [];
-    options.stackGuardExports = {
-      __stack_limit: limit,
-      __stack_base: base,
-      __stack_check_suspend: suspend,
-      __kandelo_stack_overflow: (pointer: number) => { faults.push(pointer); },
-    };
-    const side = loadSharedLibrarySync("libshared-stack-guard.so", bytes, options);
-
-    limit.value = 64;
-    (side.exports.probe as () => void)();
-    expect(faults).toEqual([192]);
-    expect(suspend.value).toBe(1);
-  });
-
-  it("preserves first-definition GOT bindings for duplicate function and data exports", () => {
-    const firstBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (func (export "duplicate_function") (result i32) i32.const 1)
-        (global (export "duplicate_data") i32 (i32.const 12)))
-    `, "first-duplicate-exports", undefined, 0, 16);
-    const secondBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (func (export "duplicate_function") (result i32) i32.const 2)
-        (global (export "duplicate_data") i32 (i32.const 28)))
-    `, "second-duplicate-exports", undefined, 0, 16);
-    const options = createSideForkLoadOptions();
-    const functionGot = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
-    const dataGot = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
-    options.got.set("duplicate_function", functionGot);
-    options.got.set("duplicate_data", dataGot);
-
-    const first = loadSharedLibrarySync("libfirst.so", firstBytes, options);
-    const firstFunctionBinding = options.globalSymbols.get("duplicate_function");
-    const firstDataBinding = options.globalSymbols.get("duplicate_data");
-    const firstFunctionGot = functionGot.value;
-    const firstDataGot = dataGot.value;
-    const tableLengthAfterFirst = options.table.length;
-
-    const second = loadSharedLibrarySync("libsecond.so", secondBytes, options);
-
-    expect(options.globalSymbols.get("duplicate_function")).toBe(firstFunctionBinding);
-    expect(options.globalSymbols.get("duplicate_data")).toBe(firstDataBinding);
-    expect(functionGot.value).toBe(firstFunctionGot);
-    expect(dataGot.value).toBe(firstDataGot);
-    expect((first.exports.duplicate_function as () => number)()).toBe(1);
-    expect((second.exports.duplicate_function as () => number)()).toBe(2);
-    expect((second.exports.duplicate_data as WebAssembly.Global).value)
-      .not.toBe((first.exports.duplicate_data as WebAssembly.Global).value);
-    expect(options.table.length).toBe(tableLengthAfterFirst + 1);
-    expect(options.table.get(options.table.length - 1))
-      .toBe(second.exports.duplicate_function);
-  });
-});
-
-describe("dylink replay layout and rollback", () => {
-  it("takes back every linker change of a load that fails", () => {
-    const options = createSideForkLoadOptions();
-    const kept = () => 7;
-    const late = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
-    options.globalSymbols.set("kept", kept);
-    options.got.set("late", late);
-    const failing = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "GOT.func" "own" (global (mut i32)))
-        (func (export "late") (result i32) i32.const 1)
-        (func (export "own") (result i32) i32.const 2)
-        (func (export "kept") (result i32) i32.const 3)
-        (func (export "__wasm_apply_data_relocs") unreachable))
-    `, "failing-load-linker-state");
-    expect(() => loadSharedLibrarySync("libfailing-load.so", failing, options))
-      .toThrow(WebAssembly.RuntimeError);
-    expect([...options.globalSymbols]).toEqual([["kept", kept]]);
-    expect([...options.globalSymbolOwners!]).toEqual([["kept", undefined]]);
-    expect([...options.got]).toEqual([["late", late]]);
-    expect(late.value).toBe(0);
-    expect([...options.gotKinds!]).toEqual([]);
-    expect(options.loadedLibraries.size).toBe(0);
-  });
-
-  it("clears a closed library's adjacent table slots as one range", () => {
-    const mutations: [number, number][] = [];
-    const options = createSideForkLoadOptions();
-    const linker = new DynamicLinker(options);
-    const handle = linker.dlopenSync("libadjacent.so", buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (func (export "first") (result i32) i32.const 1)
-        (func (export "second") (result i32) i32.const 2))
-    `, "adjacent-table-slots", undefined, 2));
-    expect(handle).toBeGreaterThan(0);
-    options.onTableMutation = (_table, first, count) => { mutations.push([first, count]); };
-    expect(linker.dlclose(handle)).toBe(0);
-    expect(mutations).toEqual([[1, 4]]);
-    for (let index = 1; index < 5; index++) expect(options.table.get(index)).toBeNull();
-  });
-
-  it("rebuilds borrowed instances without running start or data relocations", () => {
-    const wasmBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "env" "__memory_base" (global $memory_base i32))
-        (func $write (param $value i32)
-          global.get $memory_base
-          local.get $value
-          i32.store)
-        (func $start (export "__wasm_init_memory")
-          i32.const 91
-          call $write)
-        (start $start)
-        (func (export "__wasm_apply_data_relocs")
-          i32.const 92
-          call $write)
-        (func (export "read_value") (result i32)
-          global.get $memory_base
-          i32.load))
-    `, "borrowed-no-loader-writes", undefined, 0, 4);
-    const options = createSideForkLoadOptions();
-    const memoryBase = 4_096;
-    new DataView(options.memory.buffer).setInt32(memoryBase, 77, true);
-
-    const library = loadSharedLibrarySync(
-      "libborrowed-no-loader-writes.so",
-      wasmBytes,
-      options,
-      {
-        memoryBase,
-        tableBase: options.table.length,
-        memoryOwnership: "borrowed",
-      },
-    );
-
-    expect((library.exports.read_value as () => number)()).toBe(77);
-    expect(new DataView(options.memory.buffer).getInt32(memoryBase, true))
-      .toBe(77);
-  });
-
-  it("rejects active data before borrowed instantiation can write", () => {
-    const wasmBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (data (i32.const 4096) "\\01\\00\\00\\00"))
-    `, "borrowed-active-data", undefined, 0, 4);
-    const options = createSideForkLoadOptions();
-    const memoryBase = 4_096;
-    new DataView(options.memory.buffer).setInt32(memoryBase, 77, true);
-
-    expect(() => loadSharedLibrarySync(
-      "libborrowed-active-data.so",
-      wasmBytes,
-      options,
-      {
-        memoryBase,
-        tableBase: options.table.length,
-        memoryOwnership: "borrowed",
-      },
-    )).toThrow(/borrowed replay requires passive data segments/);
-    expect(new DataView(options.memory.buffer).getInt32(memoryBase, true))
-      .toBe(77);
-  });
-
-  it("rejects an unrecognized start instead of silently skipping it", () => {
-    const wasmBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "env" "__memory_base" (global $memory_base i32))
-        (func $start
-          global.get $memory_base
-          i32.const 93
-          i32.store)
-        (start $start))
-    `, "borrowed-unknown-start", undefined, 0, 4);
-    const options = createSideForkLoadOptions();
-    const memoryBase = 4_096;
-    new DataView(options.memory.buffer).setInt32(memoryBase, 77, true);
-
-    expect(() => loadSharedLibrarySync(
-      "libborrowed-unknown-start.so",
-      wasmBytes,
-      options,
-      {
-        memoryBase,
-        tableBase: options.table.length,
-        memoryOwnership: "borrowed",
-      },
-    )).toThrow(/cannot suppress unrecognized start function/);
-    expect(new DataView(options.memory.buffer).getInt32(memoryBase, true))
-      .toBe(77);
-  });
-
-  it("rejects in-flight loader transactions at the borrowed boundary", () => {
-    const linker = new DynamicLinker(createSideForkLoadOptions());
-    expect(() => linker.reconcileForkModules({
-      nextHandle: 2,
-      libraries: [],
-      transactions: [{
-        token: 1,
-        name: "libpending.so",
-        moduleBytes: new Uint8Array(),
-        globalVisibility: false,
-      }],
-    }, {
-      memoryOwnership: "borrowed",
-    })).toThrow(/cannot restore an in-flight dlopen transaction/);
-  });
-
-  it("does not apply data relocations twice to copied child memory", () => {
-    const wasmBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (func (export "__wasm_apply_data_relocs")
-          i32.const 32
-          i32.const 32
-          i32.load
-          i32.const 1
-          i32.add
-          i32.store))
-    `, "replay-does-not-relocate-twice");
-    const parent = createSideForkLoadOptions();
-    const loaded = loadSharedLibrarySync(
-      "librelocate-once.so",
-      wasmBytes,
-      parent,
-    );
-    expect(new DataView(parent.memory.buffer).getInt32(32, true)).toBe(1);
-
-    const child = createSideForkLoadOptions();
-    new Uint8Array(child.memory.buffer).set(
-      new Uint8Array(parent.memory.buffer),
-    );
-    loadSharedLibrarySync("librelocate-once.so", wasmBytes, child, {
-      memoryBase: loaded.memoryBase,
-      tableBase: loaded.tableBase,
+  it("is not needed for one, nor is instrumentation in a program without fork", () => {
+    expect(call(loaderProcess().thread().load("raw.so", raw("raw-alone")), "value")).toBe(17);
+    const owner = createTestForkActivationOwner();
+    const { load } = loaderProcess().thread({
+      ...withOwner({ ...owner.owner, role: LIBRARY_ROLES.nonForking }),
+      programExports: { [LOADER_FORK_STAND_IN]: () => -1 },
     });
-    expect(new DataView(child.memory.buffer).getInt32(32, true)).toBe(1);
+    expect(call(load("raw.so", raw("raw-without-fork")), "value")).toBe(17);
+    // The program's stand-in for fork fails.
+    expect(call(load("fork.so", instrumented("fork-without-fork", sideFork)), "side_fork")).toBe(-1);
+    const { load: ownerless } = loaderProcess().thread({ forkActivationOwnerUnavailableReason: "the registry is unavailable" });
+    expect(() => ownerless("fork.so", instrumented("fork-ownerless", sideFork))).toThrow("the registry is unavailable");
   });
 
-  it("restores copied live TLS without re-running side-module TLS initialization", () => {
-    const tlsSide = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "env" "__memory_base" (global $memory_base i32))
-        (global $tls_base (export "__tls_base") (mut i32) (i32.const 0))
-        (global (export "__tls_size") i32 (i32.const 4))
-        (global (export "__tls_align") i32 (i32.const 4))
-        (global (export "__wasm_lpad_context") i32 (i32.const 8))
-        (func $init_tls (export "__wasm_init_tls") (param $base i32)
-          local.get $base
-          global.set $tls_base
-          local.get $base
-          i32.const 42
-          i32.store)
-        (func $start
-          global.get $memory_base
-          i32.load
-          i32.eqz
-          if
-            global.get $memory_base
-            i32.const 2
-            i32.store
-            global.get $memory_base
-            i32.const 8
-            i32.add
-            call $init_tls
-          end)
-        (start $start)
-        (func (export "get_tls") (result i32)
-          global.get $tls_base
-          i32.load)
-        (func (export "set_tls") (param $value i32)
-          global.get $tls_base
-          local.get $value
-          i32.store))
-    `, "replay-live-tls", undefined, 0, 16, [], ["__wasm_lpad_context"]);
-    const parent = createSideForkLoadOptions();
-    const loaded = loadSharedLibrarySync("libtls.so", tlsSide, parent);
-    expect(loaded.tlsBase).toBe(1032);
-    expect((loaded.exports.__wasm_lpad_context as WebAssembly.Global).value)
-      .toBe(loaded.tlsBase! + 8);
-    expect((loaded.exports.__tls_size as WebAssembly.Global).value).toBe(4);
-    expect((loaded.exports.__tls_align as WebAssembly.Global).value).toBe(4);
-    expect((loaded.exports.get_tls as Function)()).toBe(42);
-    (loaded.exports.set_tls as Function)(99);
-
-    const child = createSideForkLoadOptions();
-    new Uint8Array(child.memory.buffer).set(new Uint8Array(parent.memory.buffer));
-    const replayed = loadSharedLibrarySync("libtls.so", tlsSide, child, {
-      memoryBase: loaded.memoryBase,
-      tableBase: loaded.tableBase,
-      tlsBase: loaded.tlsBase,
-    });
-
-    expect(replayed.tlsBase).toBe(loaded.tlsBase);
-    expect((replayed.exports.__wasm_lpad_context as WebAssembly.Global).value)
-      .toBe(replayed.tlsBase! + 8);
-    expect((replayed.exports.get_tls as Function)()).toBe(99);
-
-    const ambiguous = createSideForkLoadOptions();
-    new Uint8Array(ambiguous.memory.buffer).set(new Uint8Array(parent.memory.buffer));
-    expect(() => loadSharedLibrarySync("libtls.so", tlsSide, ambiguous, {
-      memoryBase: loaded.memoryBase,
-      tableBase: loaded.tableBase,
-      tlsBase: 0,
-    })).toThrow(/missing a valid side-module TLS base/);
+  it("refuses broken instrumentation before it prepares anything", () => {
+    const stubs = WPK_FORK_REQUIRED_EXPORTS.map(({ name }) => `(func (export "${name}"))`).join("\n");
+    const owner = createTestForkActivationOwner();
+    const { load } = loaderProcess().thread(withOwner(owner.owner));
+    const broken = (name: string, abi: number | null = ABI_VERSION) =>
+      buildDylinkWat(`(module ${stubs})`, name, 0, 0, 0, [], [], abi);
+    expect(() => load("broken.so", broken("broken-contract")))
+      .toThrow(/invalid ABI 43 fork reconstruction contract: .*exception_codec.*imported_globals/);
+    expect(() => load("stale.so", broken("broken-stale", ABI_VERSION - 1)))
+      .toThrow(`declares ABI ${ABI_VERSION - 1}, but the host requires ABI ${ABI_VERSION}`);
+    expect(() => load("unmarked.so", broken("broken-unmarked", null))).toThrow("missing __abi_version");
+    expect(owner.prepares).toEqual([]);
   });
 
-  it("restores an i64 TLS-base global for the 64-bit pointer contract", () => {
-    const tlsSide = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory i64 1 100 shared))
-        (import "env" "__memory_base" (global $memory_base i64))
-        (global $tls_base (export "__tls_base") (mut i64) (i64.const 0))
-        (global (export "__tls_size") i64 (i64.const 4))
-        (global (export "__tls_align") i64 (i64.const 4))
-        (func $init_tls (param $base i64)
-          local.get $base
-          global.set $tls_base
-          local.get $base
-          i32.const 17
-          i32.store)
-        (func $start
-          global.get $memory_base
-          i32.load
-          i32.eqz
-          if
-            global.get $memory_base
-            i32.const 2
-            i32.store
-            global.get $memory_base
-            i64.const 8
-            i64.add
-            call $init_tls
-          end)
-        (start $start)
-        (func (export "get_tls") (result i32)
-          global.get $tls_base
-          i32.load)
-        (func (export "set_tls") (param $value i32)
-          global.get $tls_base
-          local.get $value
-          i32.store))
-    `, "replay-live-tls-i64", undefined, 0, 16, ["--enable-memory64"]);
-    const memory64Options = (): LoadSharedLibraryOptions => ({
-      memory: new WebAssembly.Memory({
-        initial: 1n,
-        maximum: 100n,
-        shared: true,
-        address: "i64",
-      } as unknown as WebAssembly.MemoryDescriptor),
-      table: new WebAssembly.Table({
-        initial: 1n,
-        element: "anyfunc",
-        address: "i64",
-      } as unknown as WebAssembly.TableDescriptor),
-      stackPointer: new WebAssembly.Global({ value: "i64", mutable: true }, 65536n),
-      heapPointer: { value: 1024 },
-      globalSymbols: new Map(),
-      got: new Map(),
-      readLibrary,
-      loadedLibraries: new Map(),
-      ptrWidth: 8,
-    });
-    const parent = memory64Options();
-    const loaded = loadSharedLibrarySync("libtls64.so", tlsSide, parent);
-    (loaded.exports.set_tls as Function)(71);
-
-    const child = memory64Options();
-    new Uint8Array(child.memory.buffer).set(new Uint8Array(parent.memory.buffer));
-    const replayed = loadSharedLibrarySync("libtls64.so", tlsSide, child, {
-      memoryBase: loaded.memoryBase,
-      tableBase: loaded.tableBase,
-      tlsBase: loaded.tlsBase,
-    });
-
-    expect(replayed.tlsBase).toBe(loaded.tlsBase);
-    expect((replayed.exports.__tls_base as WebAssembly.Global).value)
-      .toBe(BigInt(loaded.tlsBase!));
-    expect((replayed.exports.get_tls as Function)()).toBe(71);
-  });
-
-  it("rejects incomplete, immutable, and out-of-reservation TLS state", () => {
-    const missingBase = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (global (export "__tls_size") i32 (i32.const 4))
-        (global (export "__tls_align") i32 (i32.const 4)))
-    `, "tls-missing-base", undefined, 0, 16);
-    expect(() => loadSharedLibrarySync(
-      "libtls-missing-base.so",
-      missingBase,
-      createSideForkLoadOptions(),
-    )).toThrow(/must export mutable __tls_base/);
-
-    const immutableBase = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (global (export "__tls_base") i32 (i32.const 1032))
-        (global (export "__tls_size") i32 (i32.const 4))
-        (global (export "__tls_align") i32 (i32.const 4)))
-    `, "tls-immutable-base", undefined, 0, 16);
-    expect(() => loadSharedLibrarySync(
-      "libtls-immutable-base.so",
-      immutableBase,
-      createSideForkLoadOptions(),
-    )).toThrow(/must be mutable/);
-
-    const live = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "env" "__memory_base" (global $memory_base i32))
-        (global $tls_base (export "__tls_base") (mut i32) (i32.const 0))
-        (global (export "__tls_size") i32 (i32.const 4))
-        (global (export "__tls_align") i32 (i32.const 4))
-        (func $start
-          global.get $memory_base
-          i32.const 8
-          i32.add
-          global.set $tls_base)
-        (start $start))
-    `, "tls-outside-reservation", undefined, 0, 16);
-    const parent = createSideForkLoadOptions();
-    const loaded = loadSharedLibrarySync("libtls-outside.so", live, parent);
-    const child = createSideForkLoadOptions();
-    new Uint8Array(child.memory.buffer).set(new Uint8Array(parent.memory.buffer));
-    expect(() => loadSharedLibrarySync("libtls-outside.so", live, child, {
-      memoryBase: loaded.memoryBase,
-      tableBase: loaded.tableBase,
-      tlsBase: loaded.memoryBase + 16,
-    })).toThrow(/escapes module reservation/);
-  });
-
-  it("pads replay to the exact parent table base and rejects overshoot", () => {
-    const wasmBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (func (export "value") (result i32) i32.const 9))
-    `, "replay-table-base");
-    const parent = createSideForkLoadOptions();
-    parent.table.grow(4);
-    const parentLib = loadSharedLibrarySync("liblayout.so", wasmBytes, parent);
-    expect(parentLib.tableBase).toBe(5);
-
-    const child = createSideForkLoadOptions();
-    const childLib = loadSharedLibrarySync("liblayout.so", wasmBytes, child, {
-      memoryBase: parentLib.memoryBase,
-      tableBase: parentLib.tableBase,
-    });
-    expect(childLib.tableBase).toBe(parentLib.tableBase);
-    expect(child.table.length).toBe(parent.table.length);
-
-    const overshot = createSideForkLoadOptions();
-    overshot.table.grow(parentLib.tableBase);
-    expect(() => loadSharedLibrarySync("liblayout.so", wasmBytes, overshot, {
-      memoryBase: parentLib.memoryBase,
-      tableBase: parentLib.tableBase,
-    })).toThrow(/past parent base/);
-  });
-
-  it("clears failed-load table entries and records the surviving gap", () => {
-    const options = createSideForkLoadOptions();
-    const deallocated: Array<{ addr: number; size: number }> = [];
-    options.allocateMemory = () => 0x2000;
-    options.deallocateMemory = (addr, size) => deallocated.push({ addr, size });
-    const invalid = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (import "env" "missing" (func $missing))
-        (func (export "never") call $missing))
-    `, "failed-table-growth", undefined, 2, 16);
-    expect(() => loadSharedLibrarySync("libfailed.so", invalid, options)).toThrow();
-    expect(options.table.length).toBe(3);
-    expect(options.table.get(1)).toBeNull();
-    expect(options.table.get(2)).toBeNull();
-    expect(options.loadedLibraries.size).toBe(0);
-    expect(deallocated).toEqual([{ addr: 0x2000, size: 16 }]);
-
-    const valid = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1 100 shared))
-        (func (export "survivor") (result i32) i32.const 1))
-    `, "surviving-after-failure");
-    const survivor = loadSharedLibrarySync("libsurvivor.so", valid, options);
-    expect(survivor.tableBase).toBe(3);
-
-    const child = createSideForkLoadOptions();
-    const replayed = loadSharedLibrarySync("libsurvivor.so", valid, child, {
-      memoryBase: survivor.memoryBase,
-      tableBase: survivor.tableBase,
-    });
-    expect(replayed.tableBase).toBe(3);
-    expect(child.table.length).toBe(options.table.length);
-  });
-});
-
-describe.skipIf(!hasCompiler())("DynamicLinker", () => {
-  function createLinker(): DynamicLinker {
-    const memory = new WebAssembly.Memory({ initial: 1, maximum: 100, shared: true });
-    const table = new WebAssembly.Table({ initial: 1, element: "anyfunc" });
-    const stackPointer = new WebAssembly.Global(
-      { value: "i32", mutable: true },
-      65536,
-    );
-    return new DynamicLinker({
-      memory,
-      table,
-      stackPointer,
-      heapPointer: { value: 1024 },
-      globalSymbols: new Map(),
-      got: new Map(),
-      readLibrary,
-      loadedLibraries: new Map(),
-    });
-  }
-
-  it("dlopen + dlsym + dlclose lifecycle", () => {
-    const linker = createLinker();
-    const wasmBytes = buildSharedLib(
-      `int triple(int x) { return x * 3; }`,
-      "dl-lifecycle",
-    );
-
-    // dlopen
-    const handle = linker.dlopenSync("libtriple.so", wasmBytes);
-    expect(handle).toBeGreaterThan(0);
-    expect(linker.dlerror()).toBeNull();
-
-    // dlsym returns a table index for functions
-    const tripleIdx = linker.dlsym(handle, "triple");
-    expect(tripleIdx).not.toBeNull();
-    expect(typeof tripleIdx).toBe("number");
-
-    // dlclose
-    expect(linker.dlclose(handle)).toBe(0);
-  });
-
-  it("lets libc drive initialization without a host-to-Wasm callback", () => {
-    const memory = new WebAssembly.Memory({ initial: 1 });
-    const table = new WebAssembly.Table({ initial: 1, element: "anyfunc" });
-    const stackPointer = new WebAssembly.Global(
-      { value: "i32", mutable: true },
-      65536,
-    );
-    const linker = new DynamicLinker({
-      memory,
-      table,
-      stackPointer,
-      heapPointer: { value: 1024 },
-      globalSymbols: new Map(),
-      got: new Map(),
-      readLibrary,
-      loadedLibraries: new Map(),
-    });
-    const wasmBytes = buildDylinkWat(`
-      (module
-        (global $state (mut i32) (i32.const 0))
-        (func (export "__wasm_apply_data_relocs")
-          global.get $state
-          i32.const 1
-          i32.add
-          global.set $state)
-        (func (export "__wasm_call_ctors")
-          global.get $state
-          i32.const 10
-          i32.add
-          global.set $state)
-        (func (export "initialization_state") (result i32)
-          global.get $state))
-    `, "process-driven-initialization");
-
-    const token = linker.beginDlopenSync(
-      "libprocess-driven-initialization.so",
-      wasmBytes,
-      false,
-    );
-    expect(token).toBeGreaterThan(0);
-
-    const relocations = linker.nextDlopenInitialization(token);
-    expect(relocations).toBeGreaterThan(0);
-    expect(linker.forkState()).toMatchObject({
-      libraries: [{ globalVisibility: false }],
-      transactions: [{ token, globalVisibility: false }],
-    });
-    const relocationEntry = table.get(relocations);
-    expect(typeof relocationEntry).toBe("function");
-    (relocationEntry as () => void)();
-
-    const constructors = linker.nextDlopenInitialization(token);
-    expect(constructors).toBe(relocations);
-    const constructorEntry = table.get(constructors);
-    expect(typeof constructorEntry).toBe("function");
-    (constructorEntry as () => void)();
-
-    expect(linker.nextDlopenInitialization(token)).toBe(0);
-    expect(table.get(relocations)).toBeNull();
-    const handle = linker.commitDlopenSync(token);
-    expect(handle).toBeGreaterThan(0);
-    const stateIndex = linker.dlsym(handle, "initialization_state");
-    expect(stateIndex).not.toBeNull();
-    expect((table.get(stateIndex!) as () => number)()).toBe(11);
-    expect(linker.dlsym(0, "initialization_state")).toBeNull();
-  });
-
-  it("reconstructs an issued initialization entry in a fresh instance", () => {
-    const wasmBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1))
-        (func (export "__wasm_apply_data_relocs")
-          i32.const 32
-          i32.const 32
-          i32.load
-          i32.const 1
-          i32.add
-          i32.store)
-        (func (export "__wasm_call_ctors")
-          i32.const 32
-          i32.const 32
-          i32.load
-          i32.const 10
-          i32.add
-          i32.store)
-        (func (export "initialization_state") (result i32)
-          i32.const 32
-          i32.load))
-    `, "fresh-process-driven-initialization");
-    const parentMemory = new WebAssembly.Memory({ initial: 1 });
-    const parentTable = new WebAssembly.Table({ initial: 1, element: "anyfunc" });
-    const parent = new DynamicLinker({
-      memory: parentMemory,
-      table: parentTable,
-      stackPointer: new WebAssembly.Global(
-        { value: "i32", mutable: true },
-        65536,
-      ),
-      heapPointer: { value: 1024 },
-      globalSymbols: new Map(),
-      got: new Map(),
-      readLibrary,
-      loadedLibraries: new Map(),
-    });
-    const token = parent.beginDlopenSync(
-      "libfresh-process-driven.so",
-      wasmBytes,
-      false,
-    );
-    const relocations = parent.nextDlopenInitialization(token);
-    (parentTable.get(relocations) as () => void)();
-    const constructors = parent.nextDlopenInitialization(token);
-    expect(constructors).toBe(relocations);
-    const archived = parent.forkState();
-    expect(archived.transactions).toHaveLength(1);
-    expect(archived.transactions![0]).toMatchObject({
-      globalVisibility: false,
-    });
-    expect(archived.libraries[0]!.initialization).toMatchObject({
-      transactionToken: token,
-      stage: "constructors",
-      tableIndex: constructors,
-    });
-
-    const childMemory = new WebAssembly.Memory({ initial: 1 });
-    new Uint8Array(childMemory.buffer).set(
-      new Uint8Array(parentMemory.buffer),
-    );
-    const childTable = new WebAssembly.Table({ initial: 1, element: "anyfunc" });
-    const child = new DynamicLinker({
-      memory: childMemory,
-      table: childTable,
-      stackPointer: new WebAssembly.Global(
-        { value: "i32", mutable: true },
-        65536,
-      ),
-      heapPointer: { value: 1024 },
-      globalSymbols: new Map(),
-      got: new Map(),
-      readLibrary,
-      loadedLibraries: new Map(),
-    });
-    child.reconcileForkModules(archived);
-    child.reconcileForkHandleState(archived);
-
-    const childConstructor = childTable.get(constructors);
-    expect(typeof childConstructor).toBe("function");
-    (childConstructor as () => void)();
-    expect(child.nextDlopenInitialization(token)).toBe(0);
-    const handle = child.commitDlopenSync(token);
-    expect(handle).toBe(2);
-    const stateIndex = child.dlsym(handle, "initialization_state");
-    expect(stateIndex).not.toBeNull();
-    expect((childTable.get(stateIndex!) as () => number)()).toBe(11);
-    expect(child.dlsym(0, "initialization_state")).toBeNull();
-  });
-
-  it("archives constructor dlsym ownership across a fresh staged replay", () => {
-    const providerBytes = buildDylinkWat(`
-      (module
-        (func (export "runtime_provider") (result i32) i32.const 61))
-    `, "fresh-constructor-provider");
-    const consumerBytes = buildDylinkWat(`
-      (module
-        (import "env" "lookup_provider"
-          (func $lookup_provider (result i32)))
-        (func (export "__wasm_call_ctors")
-          call $lookup_provider
-          drop)
-        (func (export "consumer_value") (result i32) i32.const 17))
-    `, "fresh-constructor-provider-consumer");
-    const parentOptions = createSideForkLoadOptions();
-    let parent!: DynamicLinker;
-    let providerHandle = 0;
-    parentOptions.globalSymbols.set("lookup_provider", () => {
-      return parent.dlsym(providerHandle, "runtime_provider") ?? 0;
-    });
-    parent = new DynamicLinker(parentOptions);
-    providerHandle = parent.dlopenSync(
-      "libconstructor-provider.so",
-      providerBytes,
-    );
-    const token = parent.beginDlopenSync(
-      "libconstructor-consumer.so",
-      consumerBytes,
-    );
-    const constructor = parent.nextDlopenInitialization(token);
-    (parentOptions.table.get(constructor) as () => void)();
-    const archived = parent.forkState();
-    expect(
-      archived.libraries.find(
-        (library) => library.name === "libconstructor-consumer.so",
-      )?.providerDependencies,
-    ).toEqual(["libconstructor-provider.so"]);
-
-    const childOptions = createSideForkLoadOptions();
-    childOptions.globalSymbols.set("lookup_provider", () => 0);
-    const child = new DynamicLinker(childOptions);
-    child.reconcileForkModules(archived);
-    child.reconcileForkHandleState(archived);
-    expect(child.nextDlopenInitialization(token)).toBe(0);
-    const consumerHandle = child.commitDlopenSync(token);
-    expect(consumerHandle).toBe(3);
-
-    expect(child.dlclose(providerHandle)).toBe(0);
-    expect(
-      childOptions.loadedLibraries.has("libconstructor-provider.so"),
-    ).toBe(true);
-    expect(child.dlclose(consumerHandle)).toBe(0);
-    expect(Array.from(childOptions.loadedLibraries.keys())).toEqual([]);
-  });
-
-  it("reconciles staged initializer generations without repeating guest calls", () => {
-    const wasmBytes = buildDylinkWat(`
-      (module
-        (import "env" "memory" (memory 1))
-        (func (export "__wasm_apply_data_relocs")
-          i32.const 32
-          i32.const 32
-          i32.load
-          i32.const 1
-          i32.add
-          i32.store)
-        (func (export "__wasm_call_ctors")
-          i32.const 32
-          i32.const 32
-          i32.load
-          i32.const 10
-          i32.add
-          i32.store)
-        (func (export "initialization_state") (result i32)
-          i32.const 32
-          i32.load))
-    `, "replicated-process-driven-initialization");
-    const memory = new WebAssembly.Memory({ initial: 1 });
-    const parentTable = new WebAssembly.Table({ initial: 1, element: "anyfunc" });
-    const replicaTable = new WebAssembly.Table({ initial: 1, element: "anyfunc" });
-    const makeLinker = (table: WebAssembly.Table): DynamicLinker =>
-      new DynamicLinker({
-        memory,
-        table,
-        stackPointer: new WebAssembly.Global(
-          { value: "i32", mutable: true },
-          65536,
-        ),
-        heapPointer: { value: 1024 },
-        globalSymbols: new Map(),
-        got: new Map(),
-        readLibrary,
-        loadedLibraries: new Map(),
-      });
-    const parent = makeLinker(parentTable);
-    const replica = makeLinker(replicaTable);
-
-    const token = parent.beginDlopenSync("libreplicated-stages.so", wasmBytes);
-    const relocations = parent.nextDlopenInitialization(token);
-    const relocationState = parent.forkState();
-    replica.reconcileForkModules(relocationState);
-    replica.reconcileForkHandleState(relocationState);
-    expect(typeof replicaTable.get(relocations)).toBe("function");
-
-    (parentTable.get(relocations) as () => void)();
-    const constructors = parent.nextDlopenInitialization(token);
-    expect(constructors).toBe(relocations);
-    const constructorState = parent.forkState();
-    replica.reconcileForkModules(constructorState);
-    replica.reconcileForkHandleState(constructorState);
-    expect(typeof replicaTable.get(constructors)).toBe("function");
-    // Only the source Worker called the relocation entry.
-    expect(new DataView(memory.buffer).getInt32(32, true)).toBe(1);
-
-    (parentTable.get(constructors) as () => void)();
-    expect(parent.nextDlopenInitialization(token)).toBe(0);
-    expect(parent.commitDlopenSync(token)).toBe(2);
-    const committedState = parent.forkState();
-    replica.reconcileForkModules(committedState);
-    replica.reconcileForkHandleState(committedState);
-    expect(replicaTable.get(constructors)).toBeNull();
-    expect(new DataView(memory.buffer).getInt32(32, true)).toBe(11);
-    const stateIndex = replica.dlsym(2, "initialization_state");
-    expect(stateIndex).not.toBeNull();
-    expect((replicaTable.get(stateIndex!) as () => number)()).toBe(11);
-  });
-
-  it("retires a replicated staged initializer after authoritative rollback", () => {
-    const wasmBytes = buildDylinkWat(`
-      (module
-        (func (export "__wasm_call_ctors"))
-      )
-    `, "replicated-process-driven-rollback");
-    const makeLinker = (): {
-      readonly linker: DynamicLinker;
-      readonly table: WebAssembly.Table;
-    } => {
-      const table = new WebAssembly.Table({ initial: 1, element: "anyfunc" });
-      return {
-        table,
-        linker: new DynamicLinker({
-          memory: new WebAssembly.Memory({ initial: 1 }),
-          table,
-          stackPointer: new WebAssembly.Global(
-            { value: "i32", mutable: true },
-            65536,
-          ),
-          heapPointer: { value: 1024 },
-          globalSymbols: new Map(),
-          got: new Map(),
-          readLibrary,
-          loadedLibraries: new Map(),
-        }),
-      };
-    };
-    const parent = makeLinker();
-    const replica = makeLinker();
-    const token = parent.linker.beginDlopenSync(
-      "libreplicated-rollback.so",
-      wasmBytes,
-    );
-    const constructors = parent.linker.nextDlopenInitialization(token);
-    const issuedState = parent.linker.forkState();
-    replica.linker.reconcileForkModules(issuedState);
-    replica.linker.reconcileForkHandleState(issuedState);
-    expect(typeof replica.table.get(constructors)).toBe("function");
-
-    parent.linker.abortDlopenTransaction(token, new Error("constructor failed"));
-    const rolledBackState = parent.linker.forkState();
-    replica.linker.reconcileForkModules(rolledBackState);
-    replica.linker.reconcileForkHandleState(rolledBackState);
-    expect(replica.table.get(constructors)).toBeNull();
-    expect(rolledBackState.libraries).toHaveLength(0);
-  });
-
-  it("rolls back completed NEEDED objects when the staged root fails", () => {
-    const dependencyBytes = buildDylinkWat(`
-      (module
-        (func (export "__wasm_call_ctors"))
-        (func (export "dependency_value") (result i32) i32.const 7)
-      )
-    `, "staged-needed-rollback-dependency");
-    const rootBytes = buildDylinkWat(`
-      (module
-        (import "env" "missing_root_symbol" (func))
-      )
-    `, "staged-needed-rollback-root", undefined, 0, 0, [], [], null, [
-      "libstaged-needed-dependency.so",
-    ]);
-    const options = createSideForkLoadOptions();
-    options.resolveLibrarySync = (name) =>
-      name === "libstaged-needed-dependency.so" ? dependencyBytes : null;
-    const linker = new DynamicLinker(options);
-    const token = linker.beginDlopenSync("libstaged-needed-root.so", rootBytes);
-    const dependencyConstructor = linker.nextDlopenInitialization(token);
-    expect(dependencyConstructor).toBeGreaterThan(0);
-    (options.table.get(dependencyConstructor) as () => void)();
-
-    expect(linker.nextDlopenInitialization(token)).toBe(-1);
-    expect(options.loadedLibraries.size).toBe(0);
-    expect(linker.forkState()).toMatchObject({
-      nextHandle: 2,
-      libraries: [],
-    });
-    expect(options.table.get(dependencyConstructor)).toBeNull();
-  });
-
-  it("preserves an independently committed constructor-nested load", () => {
-    const nestedBytes = buildDylinkWat(`
-      (module
-        (func (export "nested_value") (result i32) i32.const 19)
-      )
-    `, "staged-independent-nested");
-    const outerBytes = buildDylinkWat(`
-      (module
-        (import "env" "nested_open" (func $nested_open))
-        (func (export "__wasm_call_ctors")
-          call $nested_open
-          unreachable)
-      )
-    `, "staged-failing-outer-independent");
-    const options = createSideForkLoadOptions();
-    let linker!: DynamicLinker;
-    let nestedHandle = 0;
-    options.globalSymbols.set("nested_open", () => {
-      const token = linker.beginDlopenSync(
-        "libindependent-nested.so",
-        nestedBytes,
-      );
-      const result = linker.advanceDlopenSync(token);
-      expect(result.entry).toBe(0);
-      nestedHandle = result.handle;
-    });
-    linker = new DynamicLinker(options);
-
-    const outerToken = linker.beginDlopenSync(
-      "libfailing-outer-independent.so",
-      outerBytes,
-    );
-    const constructor = linker.nextDlopenInitialization(outerToken);
-    let failure: unknown;
-    try {
-      (options.table.get(constructor) as () => void)();
-    } catch (error) {
-      failure = error;
+  it("keeps the main program's contract with its libraries", () => {
+    const contract = { all: null, names: ["daemon"], because: "which forks." };
+    const load = (wat: string, name: string, libraryContract: LibraryOptions["libraryContract"]) =>
+      loaderProcess().thread({ libraryContract }, { daemon: () => {} }).load(`${name}.so`, buildDylinkWat(wat, name));
+    expect(() => load('(module (func (export "f")))', "contract-plain", contract)).not.toThrow();
+    for (const [wat, name] of [
+      ['(module (import "env" "daemon" (func)))', "contract-imports"],
+      ['(module (import "GOT.func" "daemon" (global (mut i32))))', "contract-pointer"],
+    ] as const) {
+      expect(() => load(wat, name, contract))
+        .toThrow(`${name}.so: refused by the main program's fork contract: it imports daemon, which forks.`);
     }
-    expect(failure).toBeInstanceOf(WebAssembly.RuntimeError);
-    linker.abortDlopenTransaction(outerToken, failure);
-
-    expect(nestedHandle).toBe(2);
-    expect(Array.from(options.loadedLibraries.keys())).toEqual([
-      "libindependent-nested.so",
-    ]);
-    const nestedValue = linker.dlsym(nestedHandle, "nested_value");
-    expect(nestedValue).not.toBeNull();
-    expect((options.table.get(nestedValue!) as () => number)()).toBe(19);
-  });
-
-  it("preserves an independently committed nested GLOBAL promotion", () => {
-    const localBytes = buildDylinkWat(`
-      (module
-        (func (export "promoted_value") (result i32) i32.const 31)
-      )
-    `, "staged-independent-promotion");
-    const outerBytes = buildDylinkWat(`
-      (module
-        (import "env" "nested_promote" (func $nested_promote))
-        (func (export "__wasm_call_ctors")
-          call $nested_promote
-          unreachable)
-      )
-    `, "staged-failing-outer-promotion");
-    const options = createSideForkLoadOptions();
-    let linker!: DynamicLinker;
-    let promotedHandle = 0;
-    options.globalSymbols.set("nested_promote", () => {
-      const token = linker.beginDlopenSync(
-        "libpromoted-local.so",
-        localBytes,
-        true,
-      );
-      const result = linker.advanceDlopenSync(token);
-      expect(result.entry).toBe(0);
-      promotedHandle = result.handle;
-    });
-    linker = new DynamicLinker(options);
-    const localHandle = linker.dlopenSync(
-      "libpromoted-local.so",
-      localBytes,
-      undefined,
-      false,
-    );
-    expect(localHandle).toBeGreaterThan(0);
-    expect(linker.dlsym(0, "promoted_value")).toBeNull();
-
-    const outerToken = linker.beginDlopenSync(
-      "libfailing-outer-promotion.so",
-      outerBytes,
-    );
-    const constructor = linker.nextDlopenInitialization(outerToken);
-    let failure: unknown;
-    try {
-      (options.table.get(constructor) as () => void)();
-    } catch (error) {
-      failure = error;
-    }
-    expect(failure).toBeInstanceOf(WebAssembly.RuntimeError);
-    linker.abortDlopenTransaction(outerToken, failure);
-
-    expect(promotedHandle).toBe(localHandle);
-    const promoted = options.loadedLibraries.get("libpromoted-local.so")!;
-    expect(promoted.globalVisibility).toBe(true);
-    expect(promoted.committedGlobalRoot).toBe(true);
-    expect(linker.forkLibraryState("libpromoted-local.so")).toMatchObject({
-      globalVisibility: true,
-      committedGlobalRoot: true,
-      handle: localHandle,
-      refCount: 2,
-    });
-    const value = linker.dlsym(0, "promoted_value");
-    expect(value).not.toBeNull();
-    expect((options.table.get(value!) as () => number)()).toBe(31);
-  });
-
-  it("cascades rollback into a constructor-nested load bound to the outer", () => {
-    const nestedBytes = buildDylinkWat(`
-      (module
-        (import "env" "outer_value" (func $outer_value (result i32)))
-        (func (export "nested_value") (result i32) call $outer_value)
-      )
-    `, "staged-dependent-nested");
-    const outerBytes = buildDylinkWat(`
-      (module
-        (import "env" "nested_open" (func $nested_open))
-        (func (export "outer_value") (result i32) i32.const 23)
-        (func (export "__wasm_call_ctors")
-          call $nested_open
-          unreachable)
-      )
-    `, "staged-failing-outer-dependent");
-    const options = createSideForkLoadOptions();
-    let linker!: DynamicLinker;
-    let nestedHandle = 0;
-    options.globalSymbols.set("nested_open", () => {
-      const token = linker.beginDlopenSync(
-        "libdependent-nested.so",
-        nestedBytes,
-      );
-      const result = linker.advanceDlopenSync(token);
-      expect(result.entry).toBe(0);
-      nestedHandle = result.handle;
-    });
-    linker = new DynamicLinker(options);
-
-    const outerToken = linker.beginDlopenSync(
-      "libfailing-outer-dependent.so",
-      outerBytes,
-    );
-    const constructor = linker.nextDlopenInitialization(outerToken);
-    let failure: unknown;
-    try {
-      (options.table.get(constructor) as () => void)();
-    } catch (error) {
-      failure = error;
-    }
-    expect(failure).toBeInstanceOf(WebAssembly.RuntimeError);
-    linker.abortDlopenTransaction(outerToken, failure);
-
-    expect(nestedHandle).toBe(2);
-    expect(options.loadedLibraries.size).toBe(0);
-    expect(linker.dlsym(nestedHandle, "nested_value")).toBeNull();
-    expect(linker.dlerror()).toBe("invalid handle");
-  });
-
-  it("reserves a stable handle for the main program symbol scope", () => {
-    const memory = new WebAssembly.Memory({ initial: 1, maximum: 100, shared: true });
-    const table = new WebAssembly.Table({ initial: 1, element: "anyfunc" });
-    const stackPointer = new WebAssembly.Global(
-      { value: "i32", mutable: true },
-      65536,
-    );
-    const mainData = new WebAssembly.Global({ value: "i32", mutable: false }, 0x2340);
-    const linker = new DynamicLinker({
-      memory,
-      table,
-      stackPointer,
-      heapPointer: { value: 1024 },
-      globalSymbols: new Map([["main_data", mainData]]),
-      got: new Map(),
-      readLibrary,
-      loadedLibraries: new Map(),
-    });
-
-    const handle = linker.dlopenMain();
-    expect(handle).toBeGreaterThan(0);
-    expect(linker.dlopenMain()).toBe(handle);
-    expect(linker.dlsym(handle, "main_data")).toBe(0x2340);
-    expect(linker.dlsym(0, "main_data")).toBe(0x2340);
-    expect(linker.dlclose(handle)).toBe(0);
-    expect(linker.dlerror()).toBeNull();
-  });
-
-  it("uses the supplied allocator for side-module memory", () => {
-    const memory = new WebAssembly.Memory({ initial: 1, maximum: 100, shared: true });
-    const table = new WebAssembly.Table({ initial: 1, element: "anyfunc" });
-    const stackPointer = new WebAssembly.Global(
-      { value: "i32", mutable: true },
-      65536,
-    );
-    let allocSize = 0;
-    let allocAlign = 0;
-    const linker = new DynamicLinker({
-      memory,
-      table,
-      stackPointer,
-      allocateMemory: (size, align) => {
-        allocSize = size;
-        allocAlign = align;
-        return 0x2000;
-      },
-      globalSymbols: new Map(),
-      got: new Map(),
-      readLibrary,
-      loadedLibraries: new Map(),
-    });
-    const wasmBytes = buildSharedLib(
-      `
-      int value = 7;
-      int get_value(void) { return value; }
-      `,
-      "dl-allocator",
-    );
-
-    const handle = linker.dlopenSync("liballoc.so", wasmBytes);
-    expect(handle).toBeGreaterThan(0);
-    expect(allocSize).toBeGreaterThan(0);
-    expect(allocAlign).toBeGreaterThan(0);
-  });
-
-  it("adopts copied mmap ownership and releases it on child dlclose", () => {
-    const wasmBytes = buildSharedLib(
-      `
-      int value = 7;
-      int get_value(void) { return value; }
-      `,
-      "dl-fork-allocation-owner",
-    );
-    const parentMemory = new WebAssembly.Memory({
-      initial: 2,
-      maximum: 100,
-      shared: true,
-    });
-    const parentTable = new WebAssembly.Table({ initial: 1, element: "anyfunc" });
-    const parentAllocations = new Map<
-      number,
-      { mappingAddress: number; mappingSize: number }
-    >();
-    const parent = new DynamicLinker({
-      memory: parentMemory,
-      table: parentTable,
-      stackPointer: new WebAssembly.Global(
-        { value: "i32", mutable: true },
-        65536,
-      ),
-      allocateMemory: (size) => {
-        const address = 0x3000;
-        parentAllocations.set(address, {
-          mappingAddress: 0x2ff0,
-          mappingSize: size + 31,
-        });
-        return address;
-      },
-      describeMemoryAllocation: (address) => parentAllocations.get(address)!,
-      deallocateMemory: () => {},
-      globalSymbols: new Map(),
-      got: new Map(),
-      readLibrary,
-      loadedLibraries: new Map(),
-    });
-    const handle = parent.dlopenSync("libfork-allocation.so", wasmBytes);
-    expect(handle).toBeGreaterThan(0);
-    const forkState = parent.forkState();
-    expect(forkState.libraries[0]?.allocations).toEqual([{
-      address: 0x3000,
-      size: expect.any(Number),
-      mappingAddress: 0x2ff0,
-      mappingSize: expect.any(Number),
-    }]);
-
-    const childMemory = new WebAssembly.Memory({
-      initial: 2,
-      maximum: 100,
-      shared: true,
-    });
-    new Uint8Array(childMemory.buffer).set(
-      new Uint8Array(parentMemory.buffer),
-    );
-    const adopted = new Map<
-      number,
-      { mappingAddress: number; mappingSize: number }
-    >();
-    const released: Array<{
-      address: number;
-      mappingAddress: number;
-      mappingSize: number;
-    }> = [];
-    const child = new DynamicLinker({
-      memory: childMemory,
-      table: new WebAssembly.Table({ initial: 1, element: "anyfunc" }),
-      stackPointer: new WebAssembly.Global(
-        { value: "i32", mutable: true },
-        65536,
-      ),
-      adoptMemoryAllocation: (allocation) => {
-        adopted.set(allocation.address, {
-          mappingAddress: allocation.mappingAddress,
-          mappingSize: allocation.mappingSize,
-        });
-      },
-      deallocateMemory: (address) => {
-        const mapping = adopted.get(address);
-        if (!mapping) throw new Error("missing adopted mmap owner");
-        released.push({ address, ...mapping });
-        adopted.delete(address);
-      },
-      globalSymbols: new Map(),
-      got: new Map(),
-      readLibrary,
-      loadedLibraries: new Map(),
-    });
-    child.reconcileForkModules(forkState);
-    child.reconcileForkHandleState(forkState);
-    expect(adopted.get(0x3000)).toEqual({
-      mappingAddress: 0x2ff0,
-      mappingSize: forkState.libraries[0]!.allocations![0]!.mappingSize,
-    });
-    expect(child.dlclose(handle)).toBe(0);
-    expect(released).toEqual([{
-      address: 0x3000,
-      mappingAddress: 0x2ff0,
-      mappingSize: forkState.libraries[0]!.allocations![0]!.mappingSize,
-    }]);
-    expect(adopted.size).toBe(0);
-  });
-
-  it("dlerror reports failures", () => {
-    const linker = createLinker();
-
-    // Invalid Wasm bytes
-    const handle = linker.dlopenSync("bad.so", new Uint8Array([1, 2, 3]));
-    expect(handle).toBe(0);
-    expect(linker.dlerror()).not.toBeNull();
-
-    // dlerror clears after read
-    expect(linker.dlerror()).toBeNull();
-  });
-
-  it("dlsym for non-existent symbol returns null", () => {
-    const linker = createLinker();
-    const wasmBytes = buildSharedLib(
-      `int foo(void) { return 1; }`,
-      "dl-nosym",
-    );
-
-    const handle = linker.dlopenSync("libfoo.so", wasmBytes);
-    expect(handle).toBeGreaterThan(0);
-
-    expect(linker.dlsym(handle, "nonexistent")).toBeNull();
-    expect(linker.dlerror()).toContain("not found");
-  });
-
-  it("deduplicates handles for the same library", () => {
-    const linker = createLinker();
-    const wasmBytes = buildSharedLib(
-      `int bar(void) { return 2; }`,
-      "dl-dedup",
-    );
-
-    const h1 = linker.dlopenSync("libbar.so", wasmBytes);
-    const h2 = linker.dlopenSync("libbar.so", wasmBytes);
-    expect(h1).toBe(h2);
-  });
-});
-
-function hasWat2Wasm(): boolean {
-  try {
-    execFileSync("wat2wasm", ["--version"], { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// A minimal dylink.0 section (MEM_INFO: mem/table size + align all 0), which
-// marks a module as a side module. wat2wasm emits custom sections last, but the
-// loader requires dylink.0 first, so it is injected as raw bytes below rather
-// than declared in the WAT.
-const DYLINK_SECTION = new Uint8Array([
-  0x00, 0x0f,                                            // custom section, size 15
-  0x08, 0x64, 0x79, 0x6c, 0x69, 0x6e, 0x6b, 0x2e, 0x30, // name "dylink.0"
-  0x01, 0x04, 0x00, 0x00, 0x00, 0x00,                   // MEM_INFO subsection
-]);
-
-/**
- * Assemble a hand-written side module. Using WAT (rather than a compiled C/C++
- * fixture) lets these tests reproduce the exact import shapes a real C++ side
- * module produces — a self-defined symbol that is *also* an env import, and an
- * env.__cpp_exception tag — which no self-contained C fixture can emit.
- */
-function assembleSideModule(wat: string, name: string): Uint8Array {
-  const dir = join(tmpdir(), "wasm-dylink-test");
-  mkdirSync(dir, { recursive: true });
-  const watPath = join(dir, `${name}.wat`);
-  const wasmPath = join(dir, `${name}.wasm`);
-  writeFileSync(watPath, wat);
-  execFileSync("wat2wasm", ["--enable-exceptions", watPath, "-o", wasmPath],
-    { stdio: "pipe" });
-  const raw = new Uint8Array(readFileSync(wasmPath));
-  const out = new Uint8Array(8 + DYLINK_SECTION.length + (raw.length - 8));
-  out.set(raw.subarray(0, 8), 0);                          // magic + version
-  out.set(DYLINK_SECTION, 8);                              // dylink.0 first
-  out.set(raw.subarray(8), 8 + DYLINK_SECTION.length);
-  return out;
-}
-
-describe.skipIf(!hasWat2Wasm())("weak self-import handling", () => {
-  function createLoadOptions(): LoadSharedLibraryOptions {
-    return {
-      memory: new WebAssembly.Memory({ initial: 1, maximum: 100, shared: true }),
-      table: new WebAssembly.Table({ initial: 1, element: "anyfunc" }),
-      stackPointer: new WebAssembly.Global({ value: "i32", mutable: true }, 65536),
-      heapPointer: { value: 1024 },
-      globalSymbols: new Map(),
-      got: new Map(),
-      readLibrary,
-      loadedLibraries: new Map(),
-    };
-  }
-
-  it("routes an unresolved env import to the module's own export", () => {
-    // `self_fn` is both imported from env and exported: the shape wasm-ld emits
-    // for an interposable weak C++ symbol the module also defines.
-    const lib = loadSharedLibrarySync("self-import.so", assembleSideModule(`
-      (module
-        (import "env" "self_fn" (func $self_fn (result i32)))
-        (func (export "self_fn") (result i32) (i32.const 42))
-        (func (export "call_self") (result i32) (call $self_fn)))
-    `, "self-import"), createLoadOptions());
-    expect((lib.exports.call_self as Function)()).toBe(42);
-  });
-
-  it("rejects a genuinely absent env import during instantiation", () => {
-    // Only an import that the side module itself exports gets a trampoline.
-    // A real ABI gap must remain an eager load failure rather than hiding on
-    // an unexecuted path behind a delayed stub.
-    expect(() => loadSharedLibrarySync(
-      "missing-import.so",
-      assembleSideModule(`
-        (module
-          (import "env" "missing_fn" (func $missing (result i32)))
-          (func (export "call_missing") (result i32) (call $missing)))
-      `, "missing-import"),
-      createLoadOptions(),
-    )).toThrow();
-  });
-
-  it("does not mistake an imported-function re-export for a definition", () => {
-    // A same-name export can point straight back at the imported function.
-    // Treating that shape as a definition would recurse forever through the
-    // host trampoline instead of rejecting the unresolved import at dlopen.
-    expect(() => loadSharedLibrarySync(
-      "reexported-import.so",
-      assembleSideModule(`
-        (module
-          (import "env" "reexported_fn" (func $reexported (result i32)))
-          (export "reexported_fn" (func $reexported))
-          (func (export "call_reexported") (result i32) (call $reexported)))
-      `, "reexported-import"),
-      createLoadOptions(),
-    )).toThrow();
-  });
-
-  it("provides the __cpp_exception tag to -fwasm-exceptions modules", () => {
-    // C++ side modules import this i32-payload tag. Exercise an actual
-    // throw/catch so both the supplied signature and engine behavior are
-    // covered, not merely WebAssembly.Instance's value-type check.
-    const lib = loadSharedLibrarySync("tag.so", assembleSideModule(`
-      (module
-        (import "env" "__cpp_exception" (tag $exc (param i32)))
-        (func (export "throw_and_catch") (result i32)
-          (try (result i32)
-            (do
-              (throw $exc (i32.const 42)))
-            (catch $exc))))
-    `, "tag"), createLoadOptions());
-    expect((lib.exports.throw_and_catch as Function)()).toBe(42);
+    expect(() => load("(module)", "contract-all", { ...contract, all: "refused all." })).toThrow("contract-all.so: refused all.");
   });
 });
 
@@ -3704,25 +957,25 @@ describe.skipIf(!hasWat2Wasm())("weak self-import handling", () => {
 // a grow there stands for the other thread's grow on any engine.
 describe("side modules loaded while another thread grows the memory", () => {
   const PAGES = 4;
-  async function load(wasmBytes: Uint8Array, overlaps: number, extra: Partial<LoadSharedLibraryOptions> = {}) {
+  async function load(wasmBytes: Uint8Array, overlaps: number, extra: Partial<LibraryOptions> = {}) {
     vi.stubGlobal("navigator", { userAgent: "AppleWebKit/605.1.15 Version/27.3 Safari/605.1.15" });
     vi.resetModules();
     try {
-      const loader = await import("../src/program/dylink.ts");
-      const options = createSideForkLoadOptions();
-      options.memory = new WebAssembly.Memory({ initial: 1, maximum: PAGES, shared: true });
-      Object.assign(options, extra);
-      const memory = options.memory;
+      const { WorkerLibraries } = await import("../src/program/dylink.ts");
+      const memory = new WebAssembly.Memory({ initial: 1, maximum: PAGES, shared: true });
       let resolved = 0;
-      const symbols = new Map<string, WebAssembly.ExportValue>([["tick", () => 5]]);
-      const get = symbols.get.bind(symbols);
-      symbols.get = (name) => {
+      const functions = new Map<string, Function>([["tick", () => 5]]);
+      const get = functions.get.bind(functions);
+      functions.get = (name) => {
         if (name === "tick" && resolved++ < overlaps) memory.grow(1);
         return get(name);
       };
-      options.globalSymbols = symbols as LoadSharedLibraryOptions["globalSymbols"];
-      const library = loader.loadSharedLibrarySync("libraced.so", wasmBytes, options);
-      return { library, options, resolved, pages: memory.buffer.byteLength / 65536 };
+      const { options } = loaderProcess({ memory }).thread({
+        bindings: () => ({ functions: new Map([["env", functions]]), localFunctions: new Map(), globals: new Map(), providers: new Set() }),
+        ...extra,
+      });
+      const { library } = new WorkerLibraries(options).load({ name: "libraced.so", recordGeneration: 41 }, wasmBytes);
+      return { library, exports: library.instance.exports as Record<string, () => number>, options, resolved, pages: memory.buffer.byteLength / 65536 };
     } finally {
       vi.unstubAllGlobals();
       vi.resetModules();
@@ -3754,15 +1007,12 @@ describe("side modules loaded while another thread grows the memory", () => {
     for (const overlaps of [0, 1, PAGES - 1]) {
       it(`runs ${name} once, in the kept instance, after ${overlaps} overlapping grows`, async () => {
         const bytes = startModule(`raced-${start.length}-${overlaps}`, start, `(export "private_value")`);
-        const { library, options, resolved, pages } = await load(bytes, overlaps);
+        const { library, exports, options, resolved, pages } = await load(bytes, overlaps);
         expect(resolved).toBeGreaterThan(overlaps);
         expect(pages).toBe(1 + overlaps);
         expect(new DataView(options.memory.buffer).getInt32(library.memoryBase, true)).toBe(1);
-        expect((library.exports.private_value as () => number)()).toBe(1);
-        expect(options.table.get(library.tableBase)).toBe(library.exports.private_value);
-        expect(Object.keys(library.exports).sort()).toEqual(
-          name.startsWith("wasm-ld") ? ["__wasm_init_memory", "private_value"] : ["private_value"],
-        );
+        expect(exports.private_value!()).toBe(1);
+        expect(options.table.get(library.tableBase)).toBe(exports.private_value);
       });
     }
   }
@@ -3770,7 +1020,6 @@ describe("side modules loaded while another thread grows the memory", () => {
   it("defers the start of a module that exports nothing", async () => {
     const { library, options } = await load(startModule("raced-no-exports", "$start"), 1);
     expect(new DataView(options.memory.buffer).getInt32(library.memoryBase, true)).toBe(1);
-    expect(Object.keys(library.exports)).toEqual([]);
   });
 
   it("still fails when the start function traps", async () => {
@@ -3790,11 +1039,11 @@ describe("side modules loaded while another thread grows the memory", () => {
       int next(void) { return ++counter + tick(); }
       int thread_value(void) { return ++per_thread; }
     `, "raced-compiled-side");
-    const { library, resolved, pages } = await load(bytes, PAGES - 1);
+    const { exports, resolved, pages } = await load(bytes, PAGES - 1);
     expect(resolved).toBeGreaterThan(PAGES - 1);
     expect(pages).toBe(PAGES);
-    expect((library.exports.next as () => number)()).toBe(47);
-    expect((library.exports.thread_value as () => number)()).toBe(8);
+    expect(exports.next!()).toBe(47);
+    expect(exports.thread_value!()).toBe(8);
   });
 
   it("wraps a fork-instrumented module's imports again for each instance", async () => {
@@ -3806,11 +1055,11 @@ describe("side modules loaded while another thread grows the memory", () => {
         (func (export "ticked") (result i32) call $tick)
         (func (export "side_fork") (result i32) call $fork))
     `, "raced-instrumented-side");
-    const testOwner = createTestForkActivationOwner(41);
-    const { library, pages } = await load(bytes, 2, { forkActivationOwner: testOwner.owner });
+    const testOwner = createTestForkActivationOwner();
+    const { library, exports, pages } = await load(bytes, 2, withOwner(testOwner.owner));
     expect(pages).toBe(3);
     expect(testOwner.wrappedImports).toHaveLength(3);
     expect(testOwner.registered.map(({ instance }) => instance)).toEqual([library.instance]);
-    expect((library.exports.ticked as () => number)()).toBe(5);
+    expect(exports.ticked!()).toBe(5);
   });
 });

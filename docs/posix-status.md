@@ -1130,10 +1130,10 @@ These PHP needs are well-handled by the current kernel:
   wasm32 and wasm64 processes. The wasm64 path uses memory64 pointer globals,
   GOT entries, and table64 indices without narrowing them to JavaScript
   numbers at the Wasm boundary. `DT_NEEDED`, `RTLD_LOCAL`/`RTLD_GLOBAL`,
-  dependency/provider lifetimes, nested loader transactions, pthread
-  `dlopen`/`dlsym`, and fork after dynamic loading use a process archive plus a
-  fresh local linker replica in each Worker. No host import calls back into
-  Wasm: constructors and relocation helpers run as calls that libc makes.
+  dependency lifetimes, constructors that open libraries, pthread
+  `dlopen`/`dlsym`, and fork after dynamic loading work. The kernel has the
+  process's list of libraries, and each Worker its own instances. Libc runs
+  constructors as ordinary calls.
   Instrumentation turns a native start section into an explicit bootstrap.
   A fork-instrumented main program built with the default
   `--side-modules=traced-entries` makes `dlopen` fail, with a `dlerror()`

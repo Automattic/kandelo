@@ -1,5 +1,6 @@
 import {
-  LIBRARIES_CHANGE as CHANGE, LIBRARIES_CHUNK_BYTES, LIBRARIES_HEADER as HEADER, LIBRARIES_OP as OP,
+  LIBRARIES_ANSWER as ANSWER, LIBRARIES_CHANGE as CHANGE, LIBRARIES_CHUNK_BYTES, LIBRARIES_HEADER as HEADER,
+  LIBRARIES_LIBRARY as LIBRARY, LIBRARIES_OP as OP,
 } from "../../src/generated/abi";
 import { ProcessLibraries } from "../../src/program/process-libraries";
 import { readProcessBytes, writeProcessBytes, type ProcessMemorySource } from "../../src/program/process-memory-views";
@@ -12,46 +13,47 @@ const MAX_CHANGES = 256;
  * negative error number.
  */
 export function libraryListAnswers(memory: ProcessMemorySource) {
-  let generation = 0n, nextHandle = 2n, table = 0n, tableGeneration = 0n;
-  let records: Uint8Array[] = [], changes: Uint8Array[] = [], told: Uint8Array[] = [];
+  let generation = 0, table = 0, tableGeneration = 0;
+  let libraries: Uint8Array[] = [], changes: Uint8Array[] = [];
+  const field = (record: Uint8Array, at: number): number => Number(new DataView(record.buffer).getBigUint64(at, true));
+  const long = (...values: number[]): Uint8Array => new Uint8Array(BigUint64Array.from(values, BigInt).buffer);
   return (buffer: number, size: number, op: number, argument: number, after: number): number => {
     const record = readProcessBytes(memory, buffer, size).slice();
-    const written = record.slice(), view = new DataView(written.buffer);
     if (op === OP.READ) {
-      const later = changes.filter((change) => new DataView(change.buffer).getBigUint64(CHANGE.GENERATION, true) > BigInt(after));
-      const header = new DataView(new ArrayBuffer(HEADER.BYTES));
-      header.setBigUint64(HEADER.GENERATION, generation, true);
-      header.setBigUint64(HEADER.NEXT_HANDLE, nextHandle, true);
-      header.setBigUint64(HEADER.TABLE, table, true);
-      header.setBigUint64(HEADER.TABLE_GENERATION, tableGeneration, true);
-      header.setUint32(HEADER.RECORDS, records.length, true);
-      header.setUint32(HEADER.CHANGES, later.length, true);
-      const all = Buffer.concat([new Uint8Array(header.buffer), ...records, ...later]).subarray(argument, argument + size);
-      writeProcessBytes(memory, buffer, new Uint8Array(all));
-      return all.length;
+      const newer = libraries.filter((library) => field(library, LIBRARY.NUMBER) > after);
+      const later = changes.filter((change) => field(change, CHANGE.GENERATION) > after);
+      const header = new Uint8Array(HEADER.BYTES), counts = new DataView(header.buffer);
+      header.set(long(generation, table, tableGeneration));
+      counts.setUint32(HEADER.NUMBERS, libraries.length, true);
+      counts.setUint32(HEADER.LIBRARIES, newer.length, true);
+      counts.setUint32(HEADER.CHANGES, later.length, true);
+      const all = Buffer.concat([header, long(...libraries.map((library) => field(library, LIBRARY.NUMBER))), ...newer, ...later]);
+      const part = new Uint8Array(all.subarray(argument, argument + size));
+      writeProcessBytes(memory, buffer, part);
+      return part.length;
     }
-    if (op === OP.PUT || op === OP.COMMIT) {
-      if (after === 0) told = [];
-      if (after !== told.length) return -22;
-      for (let at = 0, length: number; at < size && (length = view.getUint32(at, true)) !== 0; at += length) {
-        told.push(record.slice(at, at + length));
-      }
-    }
-    if (op === OP.PUT) return 0;
-    if (op === OP.COMMIT) {
-      [records, nextHandle] = [told, BigInt(argument)];
-      view.setBigUint64(0, ++generation, true);
-      view.setBigUint64(8, table !== 0n || changes.length > 0 ? 1n : 0n, true);
+    const before = table;
+    if (op === OP.ADD) {
+      record.set(long(++generation), LIBRARY.NUMBER);
+      libraries.push(record);
+    } else if (op === OP.REMOVE) {
+      const others = libraries.filter((library) => field(library, LIBRARY.NUMBER) !== argument);
+      if (others.length === libraries.length) return -22;
+      [libraries, generation] = [others, generation + 1];
     } else if (op === OP.CHANGE) {
       if (changes.length === MAX_CHANGES) return -28;
-      view.setBigUint64(CHANGE.GENERATION, ++generation, true);
-      changes.push(written);
+      record.set(long(++generation), CHANGE.GENERATION);
+      changes.push(record);
+      writeProcessBytes(memory, buffer, record);
+      return 0;
     } else if (op === OP.SAVE) {
-      view.setBigUint64(0, tableGeneration = ++generation, true);
-      view.setBigUint64(8, table, true);
-      [table, changes] = [BigInt(argument), []];
+      [table, changes, tableGeneration] = [argument, [], ++generation];
     } else return -22;
-    writeProcessBytes(memory, buffer, written);
+    const answer = new Uint8Array(ANSWER.BYTES);
+    answer.set(long(generation), ANSWER.GENERATION);
+    answer.set(long(before), ANSWER.TABLE);
+    answer.set(long(table !== 0 || changes.length > 0 ? 1 : 0), ANSWER.TABLE_CHANGED);
+    writeProcessBytes(memory, buffer, answer);
     return 0;
   };
 }

@@ -198,19 +198,25 @@ pub mod memgroup_v1 {
 ///   program, so libc asks for the version before it reads the file. A host
 ///   may hold no module for any version; the caller then reads the file and
 ///   uses INSPECT and MAP.
-/// - With `DEFER_CONSTRUCTORS`, ADVANCE finishes without the module's
-///   constructors, which the caller runs as ordinary guest code. So every
-///   library of a program can be bound before any library code runs, and a
-///   constructor may start threads and fork.
+/// - MAP and MAP_VERSION open a library in one request: they fill its memory and
+///   relocate it. Its constructors, which its index names (`CONSTRUCTORS`), are
+///   the caller's to run, as ordinary guest code. So every library of a program
+///   can be bound before any library code runs, and a constructor may start
+///   threads, fork and open libraries.
 pub mod loader_v3 {
     pub const MODULE: &str = "kandelo.loader.v3";
     pub const IMPORT: &str = "__kandelo_map_module_v3";
     pub const INSPECT: u32 = 1;
+    /// `[bytes, length, record, table high water]`: map the library in `bytes`.
+    /// Returns zero and writes its table base into field 1 and its memory base
+    /// into field 2, or a negative number when the host refuses it. Either way
+    /// it writes the end of the function table into field 3, and the caller
+    /// gives the highest it has seen with the next request: a refused library
+    /// leaves a gap, which every thread's table must have.
     pub const MAP: u32 = 2;
-    pub const ADVANCE: u32 = 3;
     pub const RETIRE: u32 = 4;
     /// `[buffer, capacity, 0, 0]`: copy the reason the host refused this
-    /// Worker's last MAP or ADVANCE into `buffer` (NUL-terminated,
+    /// Worker's last MAP into `buffer` (NUL-terminated,
     /// truncated to `capacity`) and clear it. Returns the copied length,
     /// or zero when no refusal is pending.
     pub const REASON: u32 = 5;
@@ -310,7 +316,7 @@ pub mod loader_v3 {
     /// module of `version`. Returns its byte count and fills the buffer when
     /// it fits, or `-ENOENT` when the host holds no such module.
     pub const INSPECT_VERSION: u32 = 7;
-    /// `[version, 0, record, table high water]`: MAP the module of `version`.
+    /// `[version, 0, record, table high water]`: MAP for the module of `version`.
     pub const MAP_VERSION: u32 = 8;
     /// `[version, path, path length, 0]`: the bytes last inspected are the
     /// content `version` names of the file at the absolute `path`, so the
@@ -319,11 +325,8 @@ pub mod loader_v3 {
     /// claim against the file and ignores a wrong one.
     pub const NAME_VERSION: u32 = 9;
 
-    /// ADVANCE's field 1: the caller runs the module's constructors itself.
-    /// They have a row in its symbol index (`CONSTRUCTORS`). The mapping then
-    /// finishes before any code of the module runs.
-    pub const DEFER_CONSTRUCTORS: u32 = 1;
-    /// The index row of a module's constructors.
+    /// The index row of a module's constructors. The reader of Wasm files refuses
+    /// a library that has some and no row for them.
     pub const CONSTRUCTORS: &str = "__wasm_call_ctors";
 
     /// Where libc looks for a library by name after `LD_LIBRARY_PATH` and
@@ -334,14 +337,12 @@ pub mod loader_v3 {
     pub const WIRE: &[(&str, u32)] = &[
         ("INSPECT", INSPECT),
         ("MAP", MAP),
-        ("ADVANCE", ADVANCE),
         ("RETIRE", RETIRE),
         ("REASON", REASON),
         ("TLS_BASE", TLS_BASE),
         ("INSPECT_VERSION", INSPECT_VERSION),
         ("MAP_VERSION", MAP_VERSION),
         ("NAME_VERSION", NAME_VERSION),
-        ("DEFER_CONSTRUCTORS", DEFER_CONSTRUCTORS),
         ("MAX_IMPORTS", MAX_IMPORTS),
         ("MAX_LIBRARY_BYTES", MAX_LIBRARY_BYTES),
         ("BIND_DIRECT", BIND_DIRECT),

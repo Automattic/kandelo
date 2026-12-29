@@ -12076,8 +12076,8 @@ fn channel_kgpu(arg: *mut u8, size: i32, op: i32) -> i32 {
 /// One request about the process's list of shared libraries
 /// (`runtime_core::libraries`).
 fn channel_libraries(buffer: *mut u8, size: i32, op: i32, argument: u64, after: u64) -> i32 {
-    use wasm_posix_shared::libraries::{CHUNK_BYTES, op as ops};
-    let Some(size) = usize::try_from(size).ok().filter(|size| (8..=CHUNK_BYTES).contains(size)) else {
+    use wasm_posix_shared::libraries::{CHUNK_BYTES, answer, op as ops};
+    let Some(size) = usize::try_from(size).ok().filter(|size| (answer::BYTES..=CHUNK_BYTES).contains(size)) else {
         return -(Errno::EINVAL as i32);
     };
     // SAFETY: the descriptor validator proved `size` staged bytes at `buffer`
@@ -12085,23 +12085,29 @@ fn channel_libraries(buffer: *mut u8, size: i32, op: i32, argument: u64, after: 
     let buffer = unsafe { slice::from_raw_parts_mut(buffer, size) };
     let (_gkl, proc) = unsafe { get_process() };
     let libraries = &mut proc.libraries;
-    let result = match op as u32 {
-        ops::READ => usize::try_from(argument).map_err(|_| Errno::EINVAL).map(|from| libraries.read(from, after, buffer)),
-        ops::PUT => libraries.put(after, buffer).map(|()| 0),
-        ops::COMMIT if size >= 16 => libraries.commit(after, buffer, argument).map(|generation| {
-            buffer[..8].copy_from_slice(&generation.to_le_bytes());
-            buffer[8..16].copy_from_slice(&u64::from(libraries.table_changed()).to_le_bytes());
-            0
-        }),
-        ops::CHANGE => libraries.change(buffer).map(|_| 0),
-        ops::SAVE if size >= 16 => libraries.save(argument).map(|(generation, before)| {
-            buffer[..8].copy_from_slice(&generation.to_le_bytes());
-            buffer[8..16].copy_from_slice(&before.to_le_bytes());
-            0
-        }),
+    let changed = match op as u32 {
+        ops::READ => {
+            return usize::try_from(argument).map_or(-(Errno::EINVAL as i32), |from| libraries.read(from, after, buffer) as i32);
+        }
+        ops::CHANGE => return libraries.change(buffer).map_or_else(|error| -(error as i32), |_| 0),
+        ops::ADD => libraries.add(buffer).map(|generation| (generation, 0)),
+        ops::REMOVE => libraries.remove(argument).map(|generation| (generation, 0)),
+        ops::SAVE => libraries.save(argument),
         _ => Err(Errno::EINVAL),
     };
-    result.map_or_else(|error| -(error as i32), |bytes| bytes as i32)
+    match changed {
+        Err(error) => -(error as i32),
+        Ok((generation, table)) => {
+            for (at, value) in [
+                (answer::GENERATION, generation),
+                (answer::TABLE, table),
+                (answer::TABLE_CHANGED, libraries.table_changed().into()),
+            ] {
+                buffer[at..at + 8].copy_from_slice(&value.to_le_bytes());
+            }
+            0
+        }
+    }
 }
 
 /// One `kandelo.memgroup.v1` op from the calling process

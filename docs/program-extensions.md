@@ -697,8 +697,7 @@ result is an i32. Four pointer-width words form each request.
 | Action | Request words | Result |
 | --- | --- | --- |
 | Inspect (1) | Module bytes, byte count, response buffer, capacity | Encoded byte count or negative error |
-| Map (2) | Module bytes, byte count, guest mapping record, table high-water mark | Staged mapping token or negative error |
-| Advance (3) | Token and three output words; the second is a flag on entry | Positive table slot to call, zero when finished, or negative error |
+| Map (2) | Module bytes, byte count, guest mapping record, table high-water mark | Zero, with the table base, the memory base and the end of the function table in the last three words; or negative error, with the last one |
 | Retire (4) | Guest mapping record and three reserved words | Zero on retirement or negative error |
 | Reason (5) | Buffer, capacity, two reserved words | Copied length, or zero when no refusal is pending |
 | TLS base (6) | Guest mapping record and three words; the second receives the base | Zero, or `-ENOENT` when the calling thread has no block for the module |
@@ -720,18 +719,21 @@ Versions 1 and 2, and the host's own `dlopen` before them
 symbol index in one transfer. Libc selects providers and builds a binding
 vector before calling Map. The stable record contains addresses for
 the binding and dependency vectors, their counts and the nonzero
-mapping generation. Libc calls initializer slots from Wasm. Advance
-returns the memory and table bases and tracks the table high-water
-mark across Workers. Retire releases the process-selected mapping
+mapping generation. Map does all that the module needs before its
+constructors can run: it places the module, fills its memory and
+relocates it. If any of that fails, the module is gone again; only a gap in
+the function table stays, which is why libc gives the highest end it has seen
+with each request. Libc runs the constructors as ordinary code, after Map,
+so they can start threads, fork and open other libraries. It finds them by
+their row in the symbol index (`__wasm_call_ctors`). The host refuses a
+module that has constructors and no such row. Retire releases the process-selected mapping
 after libc has applied its lifetime rules and called finalizers.
 
 **Reasons.** Reason copies the host's account of why it refused this Worker's
-last Inspect, Map or Advance (a module the engine can't compile, a grouped
-process's missing variant, a variant naming other bytes, a link on the
-variant's path) into the buffer, and clears it. The text is truncated at a UTF-8
-boundary to capacity minus one and
-always NUL-terminated; the result counts the bytes before the NUL. The
-host clears a pending reason at the next Inspect or Map, so a reason never outlives
+last Inspect or Map (a module the engine can't compile, a grouped process's
+missing variant, a variant naming other bytes, a link on the variant's path)
+into the buffer, and clears it. The text is truncated at a UTF-8 boundary to
+capacity minus one and
 always NUL-terminated; the result counts the bytes before the NUL. The
 host clears a pending reason at the next Inspect or Map, so a reason never outlives
 the refusal it explains. Libc's `dlerror` uses it when it is nonempty and
