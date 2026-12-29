@@ -114,7 +114,7 @@ For normal source-checkout use, the SDK locates `libc/glue/` and the selected
 architecture's `sysroot/` or `sysroot64/` in this order:
 
 1. `$WASM_POSIX_GLUE_DIR` / `$WASM_POSIX_SYSROOT` env vars (explicit overrides)
-2. Walk up from the working directory looking for `libc/glue/abi_constants.h` — anchors to the project root the user is building from
+2. Walk up from the working directory looking for `libc/glue/channel_syscall.c` — anchors to the project root the user is building from
 3. Fall back to the SDK's sibling-repository directory (the `..` of the npm-linked package)
 
 The cwd-walk-up step matters when the SDK is `npm link`-ed: the global `wasm32posix-cc` symlink points at whichever worktree last ran `npm link`, but libc/glue/sysroot must come from the worktree the user is actively building in (otherwise programs link against a different `ABI_VERSION` than the kernel they will run on). If you keep multiple worktrees, you do not need to re-`npm link` when switching between them — the SDK resolves libc/glue/sysroot from your shell's cwd.

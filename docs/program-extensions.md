@@ -11,8 +11,9 @@ none of these interfaces. This mechanism does not relax base ABI admission.
 `abi/program-extensions.json`, Rust standard-library wire
 constants/import declaration, and combined SDK linker allowance. `--check`
 verifies those generated files; `xtask dump-abi --check` includes this check.
-The host's constants, `host/src/generated/program-extensions.ts`, are not
-committed: the host's builds and tests generate them (`xtask host-bindings`).
+The C headers and the host's constants,
+`host/src/generated/program-extensions.ts`, are not committed: builds and
+tests generate them (`xtask bindings`).
 Keep the module version's signature, wire fields and meanings immutable.
 An incompatible interface requires a new module version; regenerating the
 manifest does not make an incompatible change to an existing version valid.

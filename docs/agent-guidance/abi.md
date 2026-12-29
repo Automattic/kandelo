@@ -48,10 +48,13 @@ Treat these as ABI surface:
   user programs.
 - `wasm-fork-instrument`'s `wpk_fork_*` exports, save-buffer layout, frame
   format, and fork replay assumptions.
-- TypeScript ABI constants in `host/src/generated/abi.ts`. Git ignores this
-  file and `program-extensions.ts` beside it: they are generated from Rust.
-  The host's build, test and Vite configs regenerate them when a source
-  changes, as does every `xtask local-build`. To do it by hand, run
+- TypeScript ABI constants in `host/src/generated/abi.ts`, and the C headers
+  that hold ABI constants, such as `libc/glue/abi_constants.h` and
+  `bits/kandelo_*.h`. Git ignores them and `program-extensions.ts`: they are
+  generated from Rust. The libc build and the host's build, test and Vite
+  configs regenerate them when a source changes, as does every
+  `xtask local-build`. A new one belongs in `render_headers` and
+  `.gitignore`, never in a commit. To generate them by hand, run
   `node host/scripts/ensure-bindings.mjs`. Review the change in
   `abi/snapshot.json` and `abi/program-extensions.json`.
 - VFS image metadata that binds images carrying Wasm programs to a kernel ABI.

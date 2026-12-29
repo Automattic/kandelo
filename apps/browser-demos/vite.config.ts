@@ -4,7 +4,7 @@ import { crossOriginIsolationHeaders, forceFreshDevWorkerResponses } from "./vit
 import { fileURLToPath } from "url";
 import { createRequire } from "node:module";
 import path from "path";
-import { ensureHostBindings } from "../../host/scripts/ensure-bindings.mjs";
+import { ensureBindings } from "../../host/scripts/ensure-bindings.mjs";
 import fs from "fs";
 import { execSync } from "child_process";
 import {
@@ -64,7 +64,7 @@ import {
   loadVfsProductDeploymentMap,
 } from "../../scripts/vfs-product-deployment.ts";
 
-ensureHostBindings();
+ensureBindings();
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../..");

@@ -684,7 +684,7 @@ pub(crate) fn ensure_package_sysroot(
 /// Fail loud if a sysroot is missing — or holds stale copies of — the generated
 /// Kandelo ABI headers (`include/bits/kandelo_*.h`).
 ///
-/// `dump-abi` regenerates these headers into `libc/musl-overlay/include/bits/`
+/// `bindings` generates these headers into `libc/musl-overlay/include/bits/`
 /// as the authoritative ABI surface, and `build-musl.sh` /
 /// `install-overlay-headers.sh` copy them into the sysroot. If a package build
 /// ever runs against a sysroot that lacks them (e.g. a half-installed or stale
@@ -2890,8 +2890,8 @@ fn run_aggregate(args: LocalBuildRunArgsV1) -> Result<(), String> {
     // Sealed package builds run tools from the root node_modules but never
     // install them; provision the locked tree here, before any node runs.
     crate::root_js_deps::ensure_root_js_dependencies(&repo)?;
-    report_phase("Generating the host constants, VFS product catalog and program index", || {
-        crate::host_bindings::generate(&repo)?;
+    report_phase("Generating the C headers, host constants, VFS product catalog and program index", || {
+        crate::bindings::generate(&repo)?;
         generate_vfs_product_catalog(&repo)?;
         generate_program_package_index(&repo)
     })?;
