@@ -2661,7 +2661,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 205,
+      "required_host_adapter_version": 206,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2948,7 +2948,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 205,
+    "version": 206,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -6245,6 +6245,7 @@
       "retryDownloads": 4,
       "runProgram": 33,
       "signal": 12,
+      "soundEnd": 35,
       "syscallCounts": 14,
       "traceSyscalls": 15,
       "type": 17,

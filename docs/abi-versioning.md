@@ -6029,3 +6029,12 @@ It keeps no DRM master of its own: `host_kms_set_master`, `host_kms_drop_master`
 and `dri_cleanup_status` are gone.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 206
+
+A machine request, `KIND_SOUND_END`, waits until all sound has been played. A
+host that plays the sound calls `kernel_pcm_reconcile` itself after it moved the
+consumer's position; nothing watches `wake_seq` of the kernel's control block
+for it anymore.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

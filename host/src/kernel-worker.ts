@@ -190,12 +190,7 @@ import {
 } from "./process-memory";
 import { type ForkResumeModuleMessage, type VmInterruptTimerMessage } from "./worker-protocol";
 import {
-  PCM_CONTROL,
   PCM_CONTROL_BYTES,
-  PcmTransportMode,
-  pcmControlWords,
-  readEffectiveConsumerPosition,
-  readProducerPosition,
   validatePcmTransport,
   type PcmStreamState,
   type PcmTransportDescriptor,
@@ -666,7 +661,6 @@ export class CentralizedKernelWorker {
   /** Capacity travels with the allocator-owned pointer. */
   #scratchRegion: KernelScratchRegion | null = null;
   #pcmTransportDescriptor: PcmTransportDescriptor | null = null;
-  #pcmWakeObserverGeneration = 0;
   /**
    * A fatal latch is stronger than throwing from one waitAsync continuation.
    *
@@ -3720,77 +3714,56 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * The versioned shared ring with the computer's sound. If the host plays it
-   * (`KernelConfig.sound`), this Worker observes the AudioWorklet's cursor.
-   * Otherwise the kernel plays it to nowhere, in real time.
+   * The versioned shared ring with the computer's sound. A host that plays it
+   * (`KernelConfig.sound`) moves the consumer's position and calls
+   * {@link soundPlayed}. Otherwise the kernel plays it to nowhere, in real time.
    */
   pcmTransport(): PcmTransportDescriptor {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     if (this.#pcmTransportDescriptor) return this.#pcmTransportDescriptor;
-    if (
-      !this.#initialized ||
-      this.#kernelInstance === null ||
-      this.#kernelMemory === null
-    ) {
+    if (!this.#initialized || this.#kernelMemory === null) {
       throw new Error("kernel is not initialized for its sound");
     }
-
+    const memory = this.#kernelMemory;
     let descriptor: PcmTransportDescriptor | null = null;
     this.#runImmediateKernelEntry("PCM transport", (entry) => {
       const exports = this.#kernelInstanceForEntry(entry).exports;
       const ptrFn = exports.kernel_pcm_transport_ptr as () => number | bigint;
       const lenFn = exports.kernel_pcm_transport_len as () => number;
-      const controlOffset = checkedKernelExportPointer(
-        ptrFn(),
-        this.#kernelPointerWidth,
-        "PCM transport pointer",
-      );
-      const totalBytes = lenFn();
-      if (
-        !Number.isSafeInteger(totalBytes) ||
-        totalBytes <= PCM_CONTROL_BYTES
-      ) {
-        throw new KernelScratchError(
-          `kernel returned invalid PCM transport length ${totalBytes}`,
-          EIO,
-        );
-      }
       const range = checkedMemoryRange(
-        this.#kernelMemory!,
-        controlOffset,
-        totalBytes,
+        memory,
+        checkedKernelExportPointer(ptrFn(), this.#kernelPointerWidth, "PCM transport pointer"),
+        lenFn(),
         this.#kernelPointerWidth,
         "PCM transport",
       );
       // WHY: SharedArrayBuffer cannot lend a bounded subrange. The trusted
       // machine-level audio driver receives the backing plus checked offsets;
       // its protocol exposes only this validated control-and-ring window.
-      const buffer = this.#kernelMemory!.buffer as ArrayBufferLike;
-      if (!(buffer instanceof SharedArrayBuffer)) {
-        throw new KernelScratchError(
-          "PCM transport is not backed by shared kernel memory",
-          EIO,
-        );
-      }
-
       const candidate = Object.freeze({
-        buffer,
+        buffer: memory.buffer as unknown as SharedArrayBuffer,
         controlOffset: range.pointer,
         controlBytes: PCM_CONTROL_BYTES,
         dataOffset: range.pointer + PCM_CONTROL_BYTES,
         dataBytes: range.length - PCM_CONTROL_BYTES,
-      }) as PcmTransportDescriptor;
+      });
       validatePcmTransport(candidate);
       descriptor = candidate;
       return undefined;
     });
-
-    if (descriptor === null) {
-      throw new Error("kernel did not lend its PCM transport");
-    }
     this.#pcmTransportDescriptor = descriptor;
-    if (this.config.sound === PcmTransportMode.SharedClock) this.startPcmWakeObserver(descriptor);
-    return descriptor;
+    return descriptor!;
+  }
+
+  /** The host played some of the sound, or marked that it cannot: whoever
+   * waited for room or for the end goes on. */
+  soundPlayed(): void {
+    this.#runOrDeferKernelEntry("sound played", (entry) => {
+      const reconcile = this.#kernelInstanceForEntry(entry).exports.kernel_pcm_reconcile as () => number;
+      reconcile();
+      this.#settleWithinKernelEntry(entry);
+      return undefined;
+    });
   }
 
   #audioStateListener: ((state: PcmStreamState) => void) | null = null;
@@ -3799,138 +3772,6 @@ export class CentralizedKernelWorker {
    *  until a program opens it. */
   onAudioState(listener: (state: PcmStreamState) => void): void {
     this.#audioStateListener = listener;
-  }
-
-  /** Stop host-side observation before terminating a kernel worker. */
-  shutdownPcmTransport(): void {
-    this.#pcmWakeObserverGeneration++;
-    const descriptor = this.#pcmTransportDescriptor;
-    this.#pcmTransportDescriptor = null;
-    if (descriptor) {
-      const words = pcmControlWords(descriptor);
-      // Pair the notification with a sequence change so an observer racing
-      // between its lifecycle check and waitAsync cannot miss shutdown.
-      Atomics.add(words, PCM_CONTROL.wakeSeq, 1);
-      Atomics.notify(words, PCM_CONTROL.wakeSeq);
-    }
-  }
-
-  /**
-   * Give the physical audio clock a bounded chance to consume an orphaned
-   * close tail before machine teardown. A suspended browser context times out
-   * truthfully; ordinary descriptor close/SYNC remains unbounded in the guest.
-   */
-  async waitForPcmDrain(timeoutMs: number): Promise<boolean> {
-    const descriptor = this.#pcmTransportDescriptor;
-    if (!descriptor) return true;
-    const words = pcmControlWords(descriptor);
-    const deadline = performance.now() + Math.max(0, timeoutMs);
-    let observed = Atomics.load(words, PCM_CONTROL.wakeSeq);
-    while (true) {
-      // Reconcile before testing the cursor or arming a wait. In particular,
-      // the final AudioWorklet quantum may already have published its cursor
-      // and one-shot notification before this continuation gets to run.
-      this.#reconcilePcmTransport(
-        "PCM teardown-drain reconciliation",
-        descriptor,
-      );
-
-      if (
-        readProducerPosition(words) <= readEffectiveConsumerPosition(words)
-      ) {
-        return true;
-      }
-      const remaining = deadline - performance.now();
-      if (remaining <= 0) return false;
-
-      const current = Atomics.load(words, PCM_CONTROL.wakeSeq);
-      if (current !== observed) {
-        observed = current;
-        continue;
-      }
-
-      // waitAsync compares and arms atomically. A sequence change after the
-      // load therefore either returns "not-equal" or wakes this waiter.
-      const wait = Atomics.waitAsync(
-        words,
-        PCM_CONTROL.wakeSeq,
-        observed,
-        remaining,
-      );
-      if (wait.async) await wait.value;
-      observed = Atomics.load(words, PCM_CONTROL.wakeSeq);
-    }
-  }
-
-  private startPcmWakeObserver(descriptor: PcmTransportDescriptor): void {
-    const observerGeneration = ++this.#pcmWakeObserverGeneration;
-    const words = pcmControlWords(descriptor);
-    void (async () => {
-      let observed = Atomics.load(words, PCM_CONTROL.wakeSeq);
-      while (
-        observerGeneration === this.#pcmWakeObserverGeneration &&
-        descriptor === this.#pcmTransportDescriptor
-      ) {
-        // Reconcile first: the sequence may already reflect a final quantum
-        // whose notification ran before this observer continuation.
-        this.#reconcilePcmTransport(
-          "PCM consumer-wake reconciliation",
-          descriptor,
-        );
-
-        if (
-          observerGeneration !== this.#pcmWakeObserverGeneration ||
-          descriptor !== this.#pcmTransportDescriptor
-        ) {
-          return;
-        }
-
-        const current = Atomics.load(words, PCM_CONTROL.wakeSeq);
-        if (current !== observed) {
-          observed = current;
-          continue;
-        }
-
-        const wait = Atomics.waitAsync(words, PCM_CONTROL.wakeSeq, observed);
-        if (wait.async) await wait.value;
-        observed = Atomics.load(words, PCM_CONTROL.wakeSeq);
-      }
-    })().catch((error) => {
-      console.error("[kernel-worker] PCM wake observer failed", error);
-    });
-  }
-
-  /**
-   * Reconcile a host-published consumer cursor under the same serialized entry
-   * that drains its resulting writer wakeups.
-   *
-   * WHY: browser AudioWorklet progress arrives through an async host observer.
-   * The cursor lives in shared memory, but Rust's open-file-description and
-   * wake queues remain kernel-owned. Treating reconciliation as a bare export
-   * would let it interleave with scratch transfer or fork entry and split those
-   * two authoritative views.
-   */
-  #reconcilePcmTransport(
-    label: string,
-    descriptor: PcmTransportDescriptor,
-  ): void {
-    this.#runOrDeferKernelEntry(
-      label,
-      (entry) => {
-        if (descriptor !== this.#pcmTransportDescriptor) return undefined;
-        const reconcile = this.#kernelInstanceForEntry(entry).exports
-          .kernel_pcm_reconcile as () => number;
-        const result = reconcile();
-        if (result !== 0 && result !== 1) {
-          throw new Error(
-            `kernel returned invalid PCM reconciliation result ${result}`,
-          );
-        }
-        this.#settleWithinKernelEntry(entry);
-        return undefined;
-      },
-      descriptor,
-    );
   }
 
   getWorkerRealtimeClock(): PlatformIO["workerRealtimeClock"] {

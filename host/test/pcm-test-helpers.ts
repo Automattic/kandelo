@@ -13,15 +13,9 @@ import {
   writeConsumerPosition,
   writeSeqlockedU64,
   type PcmTransportDescriptor,
-  PcmTransportMode,
 } from "../src/audio/pcm-transport";
-import { createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
-import {
-  createKernelEntryGatedInstance,
-  KernelEntryGate,
-} from "../src/kernel-entry-gate";
-import { allocateKernelScratchRegion } from "../src/kernel-scratch";
-import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
+import type { CentralizedKernelWorker } from "../src/kernel-worker";
+import { MACHINE_REQUEST } from "../src/machine-request";
 
 export interface PcmTransportTestOptions {
   activeCapacityBytes?: number;
@@ -73,92 +67,6 @@ export function createPcmTransport(
   storeU32(words, PCM_CONTROL.generation, options.generation ?? 1);
   storeU32(words, PCM_CONTROL.flags, options.flags ?? 0);
   return descriptor;
-}
-
-const PCM_TEST_CONTROL_OFFSET = 4096;
-const PCM_TEST_SCRATCH_OFFSET = 2 * 65_536;
-const PCM_TEST_SCRATCH_CAPACITY = 65_536;
-
-/**
- * Build a genuine gated Wasm generation around the PCM test transport.
- *
- * WHY: the integration worker deliberately seals its entry surface and keeps
- * the kernel/gate as JavaScript private fields. PCM tests must exercise that
- * production authority boundary instead of manufacturing an unbranded object
- * with replaceable pseudo-kernel methods.
- */
-export function createPcmKernelWorker(options: {
-  transport?: PcmTransportTestOptions;
-  observeConsumerWake?: boolean;
-  beforeClaim?: (descriptor: PcmTransportDescriptor) => void;
-  reconcile?: (descriptor: PcmTransportDescriptor) => number;
-} = {}): {
-  readonly worker: ReturnType<typeof createCentralizedKernelWorkerTestDouble>;
-  readonly descriptor: PcmTransportDescriptor;
-  readonly gate: KernelEntryGate;
-} {
-  const memory = new WebAssembly.Memory({
-    initial: 3,
-    maximum: 3,
-    shared: true,
-  });
-  const buffer = memory.buffer as SharedArrayBuffer;
-  const template = createPcmTransport(options.transport);
-  const totalBytes = PCM_CONTROL_BYTES + PCM_PHYSICAL_CAPACITY_BYTES;
-  new Uint8Array(buffer, PCM_TEST_CONTROL_OFFSET, totalBytes).set(
-    new Uint8Array(template.buffer),
-  );
-  const transport: PcmTransportDescriptor = {
-    buffer,
-    controlOffset: PCM_TEST_CONTROL_OFFSET,
-    controlBytes: PCM_CONTROL_BYTES,
-    dataOffset: PCM_TEST_CONTROL_OFFSET + PCM_CONTROL_BYTES,
-    dataBytes: PCM_PHYSICAL_CAPACITY_BYTES,
-  };
-  options.beforeClaim?.(transport);
-
-  const implementations: Record<string, unknown> = {
-    kernel_settle: () => 0,
-    kernel_pcm_transport_ptr: () => PCM_TEST_CONTROL_OFFSET,
-    kernel_pcm_transport_len: () => totalBytes,
-    kernel_pcm_reconcile: () => options.reconcile?.(transport) ?? 0,
-  };
-  const gate = new KernelEntryGate();
-  const rawInstance = createKernelScratchTestInstance(
-    4,
-    memory,
-    () => implementations,
-    () => PCM_TEST_SCRATCH_OFFSET,
-    4,
-    [
-      "kernel_settle",
-      "kernel_pcm_reconcile",
-      "kernel_pcm_transport_len",
-      "kernel_pcm_transport_ptr",
-    ],
-  );
-  const instance = createKernelEntryGatedInstance(rawInstance, gate);
-  const scratch = allocateKernelScratchRegion(
-    memory,
-    instance.exports.kernel_alloc_scratch as (capacity: number) => number,
-    PCM_TEST_SCRATCH_CAPACITY,
-    4,
-    "PCM worker test scratch",
-    instance,
-  );
-  const worker = createCentralizedKernelWorkerTestDouble({
-    config: {
-      sound: options.observeConsumerWake ? PcmTransportMode.SharedClock : PcmTransportMode.Silent,
-    },
-  });
-  worker.testAuthority.initializeKernelForTest({
-    instance,
-    gate,
-    mainScratch: scratch,
-    tcpScratch: scratch,
-  });
-  const descriptor = worker.pcmTransport();
-  return { worker, descriptor, gate };
 }
 
 export function writeProducer(
@@ -242,4 +150,9 @@ export function recordDevicePcm(
       return new Uint8Array(Buffer.concat(chunks));
     },
   };
+}
+
+/** Whether all sound has been played within a second. */
+export function soundEnds(kernel: CentralizedKernelWorker): Promise<boolean> {
+  return kernel.requests.ask(MACHINE_REQUEST.soundEnd, "", [1000]).then(() => true, () => false);
 }

@@ -249,9 +249,6 @@ export function writeConsumerPosition(words: Int32Array, value: bigint): void {
 
 export function signalPcmConsumerProgress(words: Int32Array): void {
   Atomics.add(words, PCM_CONTROL.wakeSeq, 1);
-  // The persistent kernel observer and a bounded teardown drain may both be
-  // waiting on the same one-shot cursor transition. Wake every waiter: the
-  // sequence check below each wait decides which work remains relevant.
   Atomics.notify(words, PCM_CONTROL.wakeSeq);
 }
 
