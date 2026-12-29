@@ -42,6 +42,7 @@ CHECK_NAMES = {
     "host-boundary": "Check that each thing the kernel needs from its host has a reason",
     "image-size": "Check what the file list of an image costs",
     "libc-shared": "Check what libc.so needs from a program",
+    "libc-shared-programs": "Run programs with libc.so",
     "package-inputs": "Validate package TOML",
     "proxy-unit": "Run CORS proxy unit tests",
     "rust": "Check or test affected Rust crates",
@@ -96,6 +97,14 @@ LIBC_SHARED_PATHS = {
     "host/scripts/ensure-bindings.mjs", "scripts/prepare-xtask.sh",
     "scripts/ci-pr-check.sh", "scripts/dev-shell.sh", "scripts/dev-shell-run.sh",
     ".github/workflows/targeted-pr-checks.yml",
+}
+# What also decides whether programs work with libc.so: the rest of its recipe,
+# the linker, and the test. The host and the kernel are left out, because they
+# change far more often and the full suites run this test, too.
+LIBC_SHARED_PROGRAMS_PREFIXES = ("sdk/lld/", "sdk/bin/", "host/test/fixtures/libc-shared/")
+LIBC_SHARED_PROGRAMS_PATHS = {
+    "host/test/libc-shared.test.ts", "host/test/support/shared-library-machine.ts",
+    "scripts/run-wasm-fork-instrument.sh",
 }
 # What writes an image: the disk format, the file tree that is written, and the
 # image builder. No package is needed, so a change to the format shows here and
@@ -196,7 +205,9 @@ def select(paths):
         if path.startswith(SDK_SANDBOX_PREFIXES) or path in SDK_SANDBOX_PATHS:
             selected.update({("sdk-sandbox-linux", ""), ("sdk-sandbox-macos", "")})
         if path.startswith(LIBC_SHARED_PREFIXES) or path in LIBC_SHARED_PATHS:
-            selected.add(("libc-shared", ""))
+            selected.update({("libc-shared", ""), ("libc-shared-programs", "")})
+        if path.startswith(LIBC_SHARED_PROGRAMS_PREFIXES) or path in LIBC_SHARED_PROGRAMS_PATHS:
+            selected.add(("libc-shared-programs", ""))
         if path in TEST_CLASSES_PATHS or path.endswith((".test.ts", ".test.mjs")):
             selected.add(("test-classes", ""))
         if path.startswith("apps/spacefast-cors-proxy/"):

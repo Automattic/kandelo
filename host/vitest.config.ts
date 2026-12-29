@@ -57,7 +57,10 @@ export default defineConfig({
       "../scripts/check-pages-vfs-product-registry.test.mjs",
       "../scripts/vfs-product-catalog.test.mjs",
     ],
-    globalSetup: ["test/global-setup.ts", "test/shared-memory-tool-setup.ts"],
+    // A check of one file that builds its own programs needs neither
+    // (scripts/ci-pr-check.sh libc-shared-programs).
+    globalSetup: process.env.KANDELO_TEST_SETUP === "none"
+      ? [] : ["test/global-setup.ts", "test/shared-memory-tool-setup.ts"],
     // The default reporter counts a file that never loaded as a failed file,
     // and reports a zero-test run as a pass. The suite-health line keeps
     // "did not run" apart from "ran and failed", so a green or "nothing new
