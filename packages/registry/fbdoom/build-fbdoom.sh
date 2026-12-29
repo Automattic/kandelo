@@ -173,7 +173,7 @@ echo "==> Cross-compiling fbdoom (wasm32, NOSDL=1)..."
 #
 # LIBS="-lm" — wasm32posix-cc auto-injects channel_syscall.c plus the
 # musl libc.a; passing -lc explicitly (the upstream Makefile default)
-# would cause duplicate-symbol errors for fork / _Fork / __syscall_cp.
+# would cause a duplicate-symbol error for __syscall_cp.
 # We keep -lm because the SDK doesn't auto-link libm.
 make CC=wasm32posix-cc \
      LD=wasm32posix-cc \

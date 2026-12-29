@@ -24,6 +24,7 @@ const concurrentForkBinary = tryResolveBinary(
   "programs/fork-from-concurrent-threads.wasm",
 );
 const hasConcurrentFork = !!concurrentForkBinary;
+const busyThreadsBinary = tryResolveBinary("programs/fork-while-threads-run.wasm");
 const cloneAndForkBinary = tryResolveBinary("programs/clone-and-fork.wasm");
 
 describe("fork-from-non-main-thread", () => {
@@ -78,6 +79,12 @@ describe("fork-from-non-main-thread", () => {
     },
     70_000,
   );
+
+  it.skipIf(!busyThreadsBinary)("a child can use libc whatever the parent's other threads did", async () => {
+    const result = await runCentralizedProgram({ programPath: busyThreadsBinary!, argv: ["fork-while-threads-run"], timeout: 60_000, useDefaultRootfs: false });
+    expect(result.stdout).toBe("PASS\n");
+    expect(result.exitCode, result.stderr).toBe(0);
+  }, 70_000);
 
   it.skipIf(!cloneAndForkBinary)("a program with clone() can fork, too", async () => {
     const result = await runCentralizedProgram({ programPath: cloneAndForkBinary!, argv: ["clone-and-fork"], timeout: 15_000, useDefaultRootfs: false });

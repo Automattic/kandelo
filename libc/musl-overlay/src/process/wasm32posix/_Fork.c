@@ -1,5 +1,5 @@
 /*
- * What clone() does in both processes after it made a new one.
+ * What _Fork() and clone() do in both processes after they made a new one.
  *
  * musl has this in one object with _Fork(), which Kandelo's glue
  * (libc/glue/channel_syscall.c) defines, so a program that called clone() and

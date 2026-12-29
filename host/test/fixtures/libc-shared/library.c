@@ -15,13 +15,21 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <wordexp.h>
-/* Runs a child with vfork(), and one on a terminal with forkpty(). */
+/* Runs a child with fork(), one with vfork(), and one on a terminal with
+ * forkpty(). */
 static int check_forks(void)
 {
     void *volatile kept[] = {(void *)daemon, (void *)wordexp, (void *)_Fork};
     if (!kept[0] || !kept[1] || !kept[2]) return 1;
     int status, terminal;
-    pid_t child = vfork();
+    pid_t child = fork();
+    if (!child) {
+        void *volatile memory = malloc(1);
+        free(memory);
+        _exit(memory ? 4 : 1);
+    }
+    if (child < 0 || waitpid(child, &status, 0) != child || WEXITSTATUS(status) != 4) return 4;
+    child = vfork();
     if (!child) _exit(5);
     if (child < 0 || waitpid(child, &status, 0) != child || WEXITSTATUS(status) != 5) return 2;
     child = forkpty(&terminal, 0, 0, 0);

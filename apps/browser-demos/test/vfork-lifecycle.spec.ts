@@ -34,6 +34,7 @@ const lifecycleProgramPath = buildProgramsFixture("programs/wasm32/vfork-lifecyc
 const threadProgramPath = buildProgramsFixture("programs/wasm32/vfork-from-thread.wasm");
 const futexProgramPath = buildProgramsFixture("programs/wasm32/vfork-futex.wasm");
 const mappingsProgramPath = buildProgramsFixture("programs/wasm32/vfork-mappings.wasm");
+const busyThreadsProgramPath = buildProgramsFixture("programs/wasm32/fork-while-threads-run.wasm");
 const fatalProgramPath = buildProgramsFixture("programs/wasm32/vfork-fatal-lifecycle.wasm");
 const externalSignalProgramPath = buildProgramsFixture("programs/wasm32/vfork-external-signal.wasm");
 const stateProgramPath = buildProgramsFixture("programs/wasm32/vfork-posix-state.wasm");
@@ -273,6 +274,7 @@ test.beforeAll(() => requireBuiltFixtures([
   threadProgramPath,
   futexProgramPath,
   mappingsProgramPath,
+  busyThreadsProgramPath,
   fatalProgramPath,
   externalSignalProgramPath,
   stateProgramPath,
@@ -579,6 +581,12 @@ test("a vfork child keeps the browser memory when a thread of the parent runs an
   const result = await runBrowserVforkFixture(
     page, baseURL!, mappingsProgramPath, mappingsProgramPath, undefined, ["vfork-mappings", "/bin/vfork-exec-child"],
   );
+  expect(result).toMatchObject({ exitCode: 0, stdout: "PASS\n", stderr: "", diagnostics: [] });
+});
+
+test("a child of fork and one of vfork can use libc whatever their parent's other threads did", async ({ page, baseURL }) => {
+  test.setTimeout(180_000);
+  const result = await runBrowserVforkFixture(page, baseURL!, busyThreadsProgramPath);
   expect(result).toMatchObject({ exitCode: 0, stdout: "PASS\n", stderr: "", diagnostics: [] });
 });
 

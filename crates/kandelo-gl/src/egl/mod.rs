@@ -524,14 +524,10 @@ impl Driver {
     /// its current-context record is the only one to clear, and GL calls
     /// then find no current context.
     ///
-    /// The inherited state is always leaked, never freed. Kandelo's
-    /// `fork` runs the atfork handlers without musl's malloc-lock handling
-    /// (`libc/musl-overlay/src/process/wasm32posix/fork.c`), so `free` in
-    /// the child can deadlock on an allocator lock another parent thread
-    /// held at the fork, as in a multithreaded fork-then-exec. Another
-    /// thread may also have held the driver lock midway through changing
-    /// this state. The leak is the parent's state at the fork, once per
-    /// fork, and an exec or exit reclaims it.
+    /// The inherited state is always leaked, never freed: another thread of
+    /// the parent may have held the driver lock midway through changing it.
+    /// The leak is the parent's state at the fork, once per fork, and an exec
+    /// or exit reclaims it.
     pub(crate) fn reset_after_fork(&mut self) {
         // `Driver::new` allocates nothing. The child's libgbm still holds
         // the parent's window leases: its first EGL or GL entry releases
