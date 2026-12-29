@@ -980,7 +980,7 @@ const auditAllowances: AuditAllowance[] = [
     "host/src/kernel-entry-gate.ts::KernelEntryGate.runOrDeferVoidIngress::kernel-buffer-escape::this.#queue.push({ label, operation, dedupeKey })",
     "host/src/kernel-entry-gate.ts::KernelEntryGate.runOrDeferVoidIngress::kernel-buffer-escape::this.#queuedKeys.add(dedupeKey)",
     "host/src/kernel-entry-gate.ts::KernelEntryGate.runOrDeferVoidIngress::kernel-buffer-escape::this.#queuedKeys.has(dedupeKey)",
-    "host/src/host-adapter-manifest.ts::requiredManifestExportValue::kernel-pointer-export-bypass::value()",
+    "host/src/host-adapter-manifest.ts::place::kernel-pointer-export-bypass::value()",
     "host/src/kernel-entry-gate.ts::validatedKernelEntryCallable::kernel-pointer-export-bypass::return { call: instance.exports[name] as Function, argumentCount: raw.length };",
   ]),
   ...reviewed("scratch-core", "kernel-scratch.ts is the checked access to kernel memory. It proves each range against the allocation and the memory's current size before it makes a view, and refuses a view whose lease has ended.", [
@@ -2209,12 +2209,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "This is the sole allocator invocation; the returned pointer remains private and is validated with its requested capacity.",
   },
   {
-    key: "host/src/host-adapter-manifest.ts::readKernelHostAdapterManifest::kernel-view::new DataView( buffer, pointer, HOST_ADAPTER_MANIFEST_SIZE, )",
-    disposition: "kernel-read",
-    why: "The fixed-size manifest view is created only after a lossless pointer conversion and complete current-buffer range proof, read synchronously, and never returned.",
-  },
-  {
-    key: "host/src/host-adapter-manifest.ts::readKernelEmbeddedModuleBytes::kernel-view::new Uint8Array(buffer, pointer, length)",
+    key: "host/src/host-adapter-manifest.ts::copyOf::kernel-view::new Uint8Array(memory.buffer, pointer, length)",
     disposition: "kernel-read",
     why: "The view over a module the kernel embeds (the syscall submit module or the fork resume generator) is created only after the kernel/Memory pair is authenticated, both scalars convert losslessly and the range is proven against the current buffer. It is copied immediately with the captured slice and never returned; the caller compiles only the private copy.",
   },
