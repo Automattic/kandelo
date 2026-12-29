@@ -50,9 +50,10 @@ export function machineRequests<Program extends LaunchedImage>(
     shared_port: (message) => ports.take(message),
     kms_attach_stats: ({ crtcId, stats }) => kernel().attachKmsStats(crtcId, stats),
     machine_request_end: ({ requestId }) => kernel().endMachineRequest(requestId),
-    exchange_range({ source, offset, requested, bytes, errno }) {
+    exchange_range({ source, offset, requested, bytes, errno, released }) {
       if (!ready()) return;
-      if (bytes !== undefined) kernel().exchangeFulfillRange(source, offset, requested, bytes);
+      if (released) kernel().exchangeForgetSource(source);
+      else if (bytes !== undefined) kernel().exchangeFulfillRange(source, offset, requested, bytes);
       else kernel().exchangeFailRange(source, errno);
     },
   };
@@ -77,7 +78,6 @@ export function machineRequests<Program extends LaunchedImage>(
       });
     },
 
-    exchange_request: ({ request }) => kernel().exchangeRequest(request),
 
     http_request: ({ port, request, timeoutMs, maxResponseBytes, hostname }) =>
       kernel().sendHttpRequest(port, request, { timeoutMs, maxResponseBytes, hostname }),

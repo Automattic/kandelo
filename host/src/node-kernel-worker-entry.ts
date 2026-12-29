@@ -473,15 +473,9 @@ async function handleInit(msg: InitMessage) {
     });
   }
 
-  // Kandelo exchange: range requests for offered sources and the kernel's
-  // notifications go to the main thread, which owns the sources and leases.
-  kernelWorker.setExchangeHandlers({
-    requestRange: (source, offset, length) => {
-      post({ type: "exchange_range_request", source, offset, length });
-    },
-    onNotifications: (notifications) => {
-      post({ type: "exchange_notifications", notifications });
-    },
+  // Kandelo exchange: the main thread has the bytes of the files it offered.
+  kernelWorker.setExchangeRangeRequester((source, offset, length) => {
+    post({ type: "exchange_range_request", source, offset, length });
   });
   if (msg.config.exchangeActivation !== undefined) {
     kernelWorker.setExchangeActivation(msg.config.exchangeActivation);

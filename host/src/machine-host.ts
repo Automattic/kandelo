@@ -175,7 +175,9 @@ export abstract class MachineHost<Own extends { type: string }> {
   readonly #unclaimedExits = new Map<number, { status: number; sequence: number }>();
   readonly #lazyDownloadListeners = new Set<(event: LazyDownloadEvent) => void>();
   /** By their requests, whose answers go on until nobody listens. */
-  readonly #vfsWatches = new Map<number, { prefix: string; listeners: Set<(event: VfsChangeEvent) => void> }>();
+  readonly #following = new Map<number, { what: string; listener: (pieces: Uint8Array[]) => void }>();
+  /** By the watched directory. */
+  readonly #vfsWatches = new Map<string, { listeners: Set<(event: VfsChangeEvent) => void>; stop: () => void }>();
   readonly #syscallListeners = new Set<(event: SyscallTraceEvent) => void>();
   #syscallPollTimer: ReturnType<typeof setInterval> | null = null;
   readonly #destroyProgress = createDestroyProgressFanout();
@@ -192,7 +194,8 @@ export abstract class MachineHost<Own extends { type: string }> {
    * publishes. The same interface on Node.js and in the browser.
    */
   readonly exchange: ExchangeController = new ExchangeController({
-    request: (request) => this.ask({ type: "exchange_request", request }),
+    ask: (kind, name, values, body) => this.#askKernel("exchange request", kind, name, values, body),
+    follow: (kind, listener) => this.#follow("watching the exchange", kind, "", listener),
     sendRange: (message, transfer) => this.sendToWorker(message, transfer),
   });
 
@@ -242,9 +245,6 @@ export abstract class MachineHost<Own extends { type: string }> {
       case "exchange_range_request":
         this.exchange.handleRangeRequest(shared.source, shared.offset, shared.length);
         return true;
-      case "exchange_notifications":
-        this.exchange.handleNotifications(shared.notifications);
-        return true;
       case "response": {
         const pending = this.pendingRequests.get(shared.requestId);
         this.pendingRequests.delete(shared.requestId);
@@ -257,12 +257,12 @@ export abstract class MachineHost<Own extends { type: string }> {
       }
       case "machine_answer": {
         const { requestId, pieces, end } = shared;
-        const watch = this.#vfsWatches.get(requestId);
-        if (watch !== undefined) {
-          for (const change of readChanges(pieces)) tell(watch.listeners, change);
+        const following = this.#following.get(requestId);
+        if (following !== undefined) {
+          following.listener(pieces);
           if (end === undefined) return true;
-          this.#vfsWatches.delete(requestId);
-          console.error(`[${this.hostName}] watching ${watch.prefix} failed (errno ${end})`);
+          this.#following.delete(requestId);
+          console.error(`[${this.hostName}] ${following.what} failed (errno ${end})`);
           return true;
         }
         const pending = this.pendingRequests.get(requestId);
@@ -390,6 +390,7 @@ export abstract class MachineHost<Own extends { type: string }> {
   protected forgetListeners(): void {
     this.#lazyDownloadListeners.clear();
     this.#destroyProgress.clear();
+    this.#following.clear();
     this.#vfsWatches.clear();
   }
 
@@ -543,20 +544,32 @@ export abstract class MachineHost<Own extends { type: string }> {
    */
   subscribeVfsChanges(prefix: string, cb: (event: VfsChangeEvent) => void): () => void {
     assertVfsWatchPrefix(prefix);
-    let [requestId, watch] = [...this.#vfsWatches].find(([, { prefix: known }]) => known === prefix) ?? [];
-    if (requestId === undefined || watch === undefined) {
+    let watch = this.#vfsWatches.get(prefix);
+    if (watch === undefined) {
       if (this.#vfsWatches.size >= MAX_VFS_WATCH_PREFIXES) throw new Error("Filesystem watch capacity reached (16 prefixes)");
-      requestId = this.nextRequestId++;
-      watch = { prefix, listeners: new Set() };
-      this.#vfsWatches.set(requestId, watch);
-      this.sendToWorker({ type: "machine_request", requestId, record: encodeMachineRequest(MACHINE_REQUEST.watch, prefix) });
+      const listeners = new Set<(event: VfsChangeEvent) => void>();
+      const stop = this.#follow(`watching ${prefix}`, MACHINE_REQUEST.watch, prefix, (pieces) => {
+        for (const change of readChanges(pieces)) tell(listeners, change);
+      });
+      watch = { listeners, stop };
+      this.#vfsWatches.set(prefix, watch);
     }
-    const { listeners } = watch;
-    const id = requestId;
+    const { listeners, stop } = watch;
     listeners.add(cb);
     return () => {
-      if (!listeners.delete(cb) || listeners.size > 0 || !this.#vfsWatches.delete(id)) return;
-      this.sendToWorker({ type: "machine_request_end", requestId: id });
+      if (!listeners.delete(cb) || listeners.size > 0) return;
+      this.#vfsWatches.delete(prefix);
+      stop();
+    };
+  }
+
+  /** Give `listener` each part of an answer that goes on, until the function this returns is called. */
+  #follow(what: string, kind: number, name: string, listener: (pieces: Uint8Array[]) => void): () => void {
+    const requestId = this.nextRequestId++;
+    this.sendToWorker({ type: "machine_request", requestId, record: encodeMachineRequest(kind, name) });
+    this.#following.set(requestId, { what, listener });
+    return () => {
+      if (this.#following.delete(requestId)) this.sendToWorker({ type: "machine_request_end", requestId });
     };
   }
 

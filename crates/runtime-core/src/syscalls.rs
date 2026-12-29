@@ -65658,6 +65658,7 @@ impl HostIO for RelSymlinkMock {
             let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
             use crate::exchange::batches::{self, Notification};
             use crate::exchange::streams;
+            use wasm_posix_shared::device_notice_wire::KIND_MACHINE_REQUEST;
             let mut proc = Process::new(9);
             set_test_credentials(&mut proc, 1000, 1000, 1000, 1000, &[EXCHANGE_GID]);
             let mut host = MockHostIO::new();
@@ -65671,30 +65672,34 @@ impl HostIO for RelSymlinkMock {
             let broken = join(&dir, b"broken");
             let st = sys_stat(&mut proc, &mut host, &feed).unwrap();
             assert_eq!((st.st_mode, st.st_size), (S_IFIFO | 0o440, 0));
-            assert!(batches::take_notifications().contains(&Notification::StreamDemand { source: 31, free: 65536 }));
 
             // The host is the writer, so opening for read does not block, and
             // an empty read waits for the host.
             let fd = sys_open(&mut proc, &mut host, &feed, O_RDONLY | O_NONBLOCK, 0).unwrap();
             assert_eq!(sys_lseek(&mut proc, &mut host, fd, 0, SEEK_SET), Err(Errno::ESPIPE));
             assert_eq!(read_text(&mut proc, &mut host, fd), Err(Errno::EAGAIN));
-            assert_eq!(streams::push_input(31, b"hello "), Ok(6));
+            assert_eq!(streams::feed(1, 31, b"hello "), Ok(6));
             assert_eq!(read_text(&mut proc, &mut host, fd).unwrap(), b"hello ");
-            assert!(batches::take_notifications().contains(&Notification::StreamDemand { source: 31, free: 65536 }));
             // Backpressure: the host writes only what fits.
             let big = alloc::vec![b'x'; 70_000];
-            assert_eq!(streams::push_input(31, &big), Ok(65536));
-            assert_eq!(streams::push_input(31, b"more"), Ok(0));
+            assert_eq!(streams::feed(1, 31, &big), Ok(65536));
+            assert_eq!(streams::feed(1, 31, b"more"), Ok(0));
+            streams::collect();
+            crate::device_notice::take(8);
             let mut drain = alloc::vec![0u8; 65536];
             assert_eq!(sys_read(&mut proc, &mut host, fd, &mut drain), Ok(65536));
+            // The request that had more goes on when there is room.
+            streams::collect();
+            let goes_on = |request| crate::device_notice::DeviceNotice { kind: KIND_MACHINE_REQUEST, id: request, status: 0 };
+            assert_eq!(crate::device_notice::take(8), [goes_on(1)]);
             // A clean end is end-of-file.
             streams::end_input(31, false).unwrap();
-            assert_eq!(streams::push_input(31, b"late"), Err(Errno::EPIPE));
+            assert_eq!(streams::feed(1, 31, b"late"), Err(Errno::EPIPE));
             assert_eq!(read_text(&mut proc, &mut host, fd).unwrap(), b"");
 
             // A failed host stream is EIO after what was buffered: never EOF.
             let bad = sys_open(&mut proc, &mut host, &broken, O_RDONLY | O_NONBLOCK, 0).unwrap();
-            streams::push_input(32, b"part").unwrap();
+            streams::feed(1, 32, b"part").unwrap();
             streams::end_input(32, true).unwrap();
             assert_eq!(read_text(&mut proc, &mut host, bad).unwrap(), b"part");
             assert_eq!(read_text(&mut proc, &mut host, bad), Err(Errno::EIO));
@@ -65714,7 +65719,7 @@ impl HostIO for RelSymlinkMock {
             sys_unlink(&mut proc, &mut host, &broken).unwrap();
             sys_rmdir(&mut proc, &mut host, &dir).unwrap();
             assert!(batches::take_notifications().contains(&Notification::SourceReleased { source: 32 }));
-            assert_eq!(streams::push_input(31, b"x"), Err(Errno::ENOENT));
+            assert_eq!(streams::feed(1, 31, b"x"), Err(Errno::ENOENT));
             sys_close(&mut proc, &mut host, events).unwrap();
         }
 
@@ -65733,10 +65738,15 @@ impl HostIO for RelSymlinkMock {
             batches::commit(&batch).unwrap();
             let short = join(&batches::batch_path(&batch), b"short");
             // Bytes flow only while a reader exists: that is the backpressure.
-            assert_eq!(streams::push_input(51, b"early"), Ok(0));
+            assert_eq!(streams::feed(1, 51, b"early"), Ok(0));
+            streams::collect();
+            assert_eq!(streams::feed(1, 51, b"early"), Ok(0));
+            crate::device_notice::take(8);
             // A first reader takes everything; then the stream ends.
             let first = sys_open(&mut proc, &mut host, &short, O_RDONLY | O_NONBLOCK, 0).unwrap();
-            assert_eq!(streams::push_input(51, b"all of it"), Ok(9));
+            streams::collect();
+            assert_eq!(crate::device_notice::take(8).len(), 1, "the request learns of the reader");
+            assert_eq!(streams::feed(1, 51, b"all of it"), Ok(9));
             assert_eq!(read_text(&mut proc, &mut host, first).unwrap(), b"all of it");
             sys_close(&mut proc, &mut host, first).unwrap();
             streams::end_input(51, false).unwrap();
@@ -65776,7 +65786,8 @@ impl HostIO for RelSymlinkMock {
             let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
             use crate::exchange::batches::{self, Notification};
             use crate::exchange::outputs;
-            use crate::exchange::streams::{self, OutputRead};
+            use crate::exchange::streams;
+            use wasm_posix_shared::device_notice_wire::KIND_MACHINE_REQUEST;
             use crate::xattr::{sys_setxattr, XattrTarget};
             let mut proc = Process::new(11);
             set_test_credentials(&mut proc, 1000, 1000, 1000, 1000, &[EXCHANGE_GID]);
@@ -65800,13 +65811,15 @@ impl HostIO for RelSymlinkMock {
             // No reader until the host starts: a non-blocking writer's open is ENXIO.
             assert_eq!(sys_open(&mut proc, &mut host, published, O_WRONLY | O_NONBLOCK, 0), Err(Errno::ENXIO));
             let mut buf = [0u8; 16];
-            assert_eq!(streams::read_output(&output, &mut buf), Err(Errno::EINVAL), "not started");
-            streams::start_output(&output).unwrap();
-            assert_eq!(streams::read_output(&output, &mut buf), Ok(OutputRead::Wait), "no writer yet");
+            assert_eq!(streams::read_output(5, &output, &mut buf), Err(Errno::EAGAIN), "no writer yet");
+            streams::collect();
+            crate::device_notice::take(8);
             let writer = sys_open(&mut proc, &mut host, published, O_WRONLY | O_NONBLOCK, 0).unwrap();
             assert_eq!(sys_write(&mut proc, &mut host, writer, b"frame"), Ok(5));
-            assert!(batches::take_notifications().contains(&Notification::StreamReadable { output }));
-            assert_eq!(streams::read_output(&output, &mut buf), Ok(OutputRead::Bytes(5)));
+            streams::collect();
+            let goes_on = crate::device_notice::DeviceNotice { kind: KIND_MACHINE_REQUEST, id: 5, status: 0 };
+            assert_eq!(crate::device_notice::take(8), [goes_on]);
+            assert_eq!(streams::read_output(5, &output, &mut buf), Ok(5));
             assert_eq!(&buf[..5], b"frame");
 
             // The end is declared before closing, once, and seals the stream.
@@ -65815,9 +65828,9 @@ impl HostIO for RelSymlinkMock {
             sys_setxattr(&mut proc, &mut host, XattrTarget::Fd(writer), b"user.kandelo.end", b"complete", 0).unwrap();
             assert_eq!(sys_setxattr(&mut proc, &mut host, at, b"user.kandelo.end", b"aborted no", 0), Err(Errno::EPERM));
             assert_eq!(sys_write(&mut proc, &mut host, writer, b"more"), Err(Errno::EPERM));
-            assert_eq!(streams::read_output(&output, &mut buf), Ok(OutputRead::Wait), "the writer is open");
+            assert_eq!(streams::read_output(5, &output, &mut buf), Err(Errno::EAGAIN), "the writer is open");
             sys_close(&mut proc, &mut host, writer).unwrap();
-            assert_eq!(streams::read_output(&output, &mut buf), Ok(OutputRead::End));
+            assert_eq!(streams::read_output(5, &output, &mut buf), Ok(0));
             assert_eq!(outputs::end_state(&output), Ok(Some(b"complete".to_vec())));
             outputs::release_output(&output).unwrap();
             assert!(sys_lstat(&mut proc, &mut host, published).is_err());
@@ -65874,7 +65887,7 @@ impl HostIO for RelSymlinkMock {
             let Some(Notification::OutputPublished { output, .. }) = batches::take_notifications().last().cloned() else {
                 panic!("no publication");
             };
-            streams::start_output(&output).unwrap();
+            assert_eq!(streams::read_output(5, &output, &mut [0]), Err(Errno::EAGAIN));
             let writer = sys_open(&mut proc, &mut host, published, O_WRONLY | O_NONBLOCK, 0).unwrap();
             outputs::release_output(&output).unwrap();
             assert_eq!(sys_write(&mut proc, &mut host, writer, b"x"), Err(Errno::EPIPE));

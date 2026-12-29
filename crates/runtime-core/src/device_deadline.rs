@@ -10,12 +10,13 @@ use crate::wait_queue::MonotonicNs;
 pub fn next(table: &mut ProcessTable) -> Option<MonotonicNs> {
     let gpu = table.kgpu_deadline().map(|ns| MonotonicNs::try_from(ns).unwrap_or(MonotonicNs::MAX));
     let group = table.next_group_call();
-    [crate::clipboard::next_deadline(), crate::audio::next_deadline(), gpu, group, crate::session::next_deadline()].into_iter().flatten().min()
+    [crate::clipboard::next_deadline(), crate::audio::next_deadline(), gpu, group, crate::session::next_deadline(), crate::exchange::activation::next_deadline()].into_iter().flatten().min()
 }
 
 pub fn expire(table: &mut ProcessTable, host: &mut dyn HostIO, now: MonotonicNs) {
     crate::clipboard::expire(now);
     crate::audio::play_silently(now);
     crate::session::expire(host, now);
+    crate::exchange::activation::expire(now);
     table.kgpu_expire(host, u64::try_from(now).unwrap_or(0));
 }

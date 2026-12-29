@@ -1,6 +1,7 @@
 /**
- * Kandelo exchange, host side: the byte layouts shared with the kernel and
- * the cache that serves exchange input bytes to it.
+ * Kandelo exchange, host side: what the page writes and reads of the kernel's
+ * records (`wasm_posix_shared::machine_request_wire::exchange`), and the cache
+ * that serves the bytes of offered files to the kernel.
  *
  * The kernel reads an input's bytes on demand through
  * `host_exchange_source_read`, which must answer synchronously. A cache miss
@@ -8,11 +9,14 @@
  * thread on both hosts) for the range; when the bytes arrive the worker
  * caches them and wakes the blocked syscall, which reads again and hits.
  *
- * Layouts mirror `crates/runtime-core/src/exchange/wire.rs`. All integers are
- * little-endian; optional strings carry a u16 length with 0xFFFF for absent.
+ * WHY the cache is not in the kernel: it holds up to 1 MiB for each file that
+ * is read, and the kernel's memory never shrinks.
  */
+import { ERRNO, MACHINE_REQUEST_WIRE } from "./generated/abi";
+import { AnswerReader, joinPieces, RecordWriter } from "./machine-request";
 
-export const EXCHANGE_ID_BYTES = 16;
+const WIRE = MACHINE_REQUEST_WIRE.exchange;
+const { EAGAIN, EIO } = ERRNO;
 
 export type ExchangeActivation = "on-demand" | "off";
 
@@ -22,231 +26,139 @@ export interface ExchangeConsumerState {
   activation: ExchangeActivation;
   lastFailure?: { exitStatus?: number; signal?: number; errno?: number };
 }
-const ABSENT = 0xffff;
-const EAGAIN = 11;
-const EIO = 5;
 
-/** One input entry as the kernel stages it. */
-export interface ExchangeEntryRecord {
-  readonly batch: Uint8Array;
-  readonly kind: "file" | "directory" | "stream";
-  readonly source: bigint;
-  readonly size: bigint;
-  /** Path components inside the batch, outermost first. */
-  readonly path: readonly Uint8Array[];
-  readonly mtimeMs: number;
-  readonly index?: number;
-  readonly mimeType?: Uint8Array;
-  readonly originUrl?: Uint8Array;
-  readonly originalName?: Uint8Array;
+/** One entry of an offer. */
+export interface ExchangeOfferEntry {
+  kind: keyof typeof WIRE.entries;
+  /** The page's own number for its bytes; 0 for a directory. */
+  source: bigint;
+  /** 0 unless it is a file. */
+  size: number;
+  /** Outermost directory first. */
+  path: readonly string[];
+  mtimeMs: number;
+  index: number;
+  mimeType?: string;
+  originUrl?: string;
 }
 
-function pushOptional(parts: number[], bytes: Uint8Array | undefined): void {
-  if (bytes === undefined) {
-    parts.push(ABSENT & 0xff, ABSENT >> 8);
-    return;
+/** The entries as the body of an offer. Throws a `RangeError` for a number that does not fit. */
+export function encodeOffer(entries: readonly ExchangeOfferEntry[]): Uint8Array<ArrayBuffer> {
+  const body = new RecordWriter();
+  for (const entry of entries) {
+    const record = new RecordWriter();
+    record.byte(WIRE.entries[entry.kind]);
+    record.number(entry.source);
+    record.number(entry.size);
+    record.number(Math.floor(entry.mtimeMs));
+    record.word(entry.index);
+    record.word(entry.path.length);
+    for (const part of entry.path) record.text(part);
+    record.text(entry.mimeType ?? "");
+    record.text(entry.originUrl ?? "");
+    record.text("");
+    body.blob(record.finish());
   }
-  if (bytes.byteLength >= ABSENT) throw new RangeError("exchange metadata too long");
-  parts.push(bytes.byteLength & 0xff, bytes.byteLength >> 8, ...bytes);
+  return body.finish();
 }
 
-/** Encode an entry record for `kernel_exchange_add_entry`. */
-export function encodeEntryRecord(entry: ExchangeEntryRecord): Uint8Array {
-  if (entry.batch.byteLength !== EXCHANGE_ID_BYTES) throw new RangeError("batch id must be 16 bytes");
-  const head = new Uint8Array(16 + 1 + 3 + 8 + 8 + 8 + 4 + 4);
-  const view = new DataView(head.buffer);
-  head.set(entry.batch, 0);
-  head[16] = entry.kind === "file" ? 1 : entry.kind === "directory" ? 2 : 3;
-  view.setBigUint64(20, entry.source, true);
-  view.setBigUint64(28, entry.size, true);
-  const seconds = Math.floor(entry.mtimeMs / 1000);
-  view.setBigInt64(36, BigInt(seconds), true);
-  view.setUint32(44, Math.max(0, Math.floor((entry.mtimeMs - seconds * 1000) * 1_000_000)), true);
-  view.setUint32(48, entry.index ?? 0xffffffff, true);
-  const tail: number[] = [entry.path.length & 0xff, entry.path.length >> 8];
-  for (const component of entry.path) {
-    if (component.byteLength >= ABSENT) throw new RangeError("path component too long");
-    tail.push(component.byteLength & 0xff, component.byteLength >> 8, ...component);
-  }
-  pushOptional(tail, entry.mimeType);
-  pushOptional(tail, entry.originUrl);
-  pushOptional(tail, entry.originalName);
-  const out = new Uint8Array(head.byteLength + tail.length);
-  out.set(head, 0);
-  out.set(tail, head.byteLength);
-  return out;
+export interface ExchangeOffered {
+  /** Programs see it already. */
+  committed: boolean;
+  batch: string;
+  entries: string[];
 }
 
-export type ExchangeSettleOutcome = "removed" | "discarded" | "cancelled";
+export function readOffered(pieces: readonly Uint8Array[]): ExchangeOffered {
+  const reader = new AnswerReader(joinPieces(pieces));
+  const committed = reader.byte() === 1;
+  const batch = reader.text();
+  const entries: string[] = [];
+  while (!reader.done) entries.push(reader.text());
+  return { committed, batch, entries };
+}
 
-/** What the kernel reports, decoded. */
-export type ExchangeNotification =
-  | { kind: "committed"; batch: Uint8Array }
-  | { kind: "settled"; batch: Uint8Array; outcome: ExchangeSettleOutcome; status: Uint8Array }
-  | { kind: "status"; batch: Uint8Array; status: Uint8Array }
+export type ExchangeSettleOutcome = keyof typeof WIRE.settled;
+
+/** What the kernel reports. Batches and outputs have their numbers as text. */
+export type ExchangeEvent =
+  | { kind: "committed"; batch: string }
+  | { kind: "settled"; batch: string; outcome: ExchangeSettleOutcome; status: string }
+  | { kind: "status"; batch: string; status: string }
   | { kind: "source-released"; source: bigint }
-  | { kind: "stream-demand"; source: bigint; free: number }
   | {
     kind: "output-published";
-    output: Uint8Array;
+    output: string;
     /** A FIFO the host reads once; its `size` is 0. */
     stream: boolean;
-    size: bigint;
-    name: Uint8Array;
-    mimeType?: Uint8Array;
-    derivedFrom: Uint8Array[];
+    size: number;
+    name: string;
+    mimeType: string;
+    derivedFrom: string[];
   }
-  | { kind: "output-withdrawn"; output: Uint8Array }
-  | { kind: "stream-readable"; output: Uint8Array }
-  | { kind: "consumer"; present: boolean }
-  | { kind: "activation-check" }
-  | { kind: "consumer-state"; consumer: ExchangeConsumerState }
-  | { kind: "activation-timer"; delayMs: number };
+  | { kind: "output-withdrawn"; output: string }
+  | { kind: "consumer"; consumer: ExchangeConsumerState };
 
-class Reader {
-  position = 0;
-  constructor(readonly bytes: Uint8Array) {}
-  take(count: number): Uint8Array {
-    const end = this.position + count;
-    if (end > this.bytes.byteLength) throw new RangeError("truncated exchange record");
-    const slice = this.bytes.slice(this.position, end);
-    this.position = end;
-    return slice;
-  }
-  u8(): number {
-    return this.take(1)[0]!;
-  }
-  u16(): number {
-    const b = this.take(2);
-    return b[0]! | (b[1]! << 8);
-  }
-  u32(): number {
-    return new DataView(this.take(4).buffer).getUint32(0, true);
-  }
-  u64(): bigint {
-    return new DataView(this.take(8).buffer).getBigUint64(0, true);
-  }
-  string(): Uint8Array {
-    return this.take(this.u16());
-  }
-  optional(): Uint8Array | undefined {
-    const length = this.u16();
-    return length === ABSENT ? undefined : this.take(length);
-  }
+function nameOf<Name extends string>(names: Readonly<Record<Name, number>>, value: number): Name {
+  const name = (Object.keys(names) as Name[]).find((candidate) => names[candidate] === value);
+  if (name === undefined) throw new RangeError(`unknown value in an exchange record: ${value}`);
+  return name;
 }
 
-const OUTCOMES: Record<number, ExchangeSettleOutcome> = { 1: "removed", 2: "discarded", 3: "cancelled" };
-const CONSUMER_STATES: Record<number, ExchangeConsumerState["state"]> = {
-  1: "unavailable",
-  2: "idle",
-  3: "starting",
-  4: "ready",
-};
+function readConsumerRecord(reader: AnswerReader): ExchangeConsumerState {
+  const state = nameOf(WIRE.consumers, reader.byte());
+  const activation = reader.byte() === 1 ? "on-demand" : "off";
+  const failure = reader.byte();
+  const value = reader.word() | 0;
+  if (failure === 0) return { state, activation };
+  const name = nameOf(WIRE.failures, failure);
+  return { state, activation, lastFailure: name === "exit" ? { exitStatus: value } : { [name]: value } };
+}
 
-/** Decode a buffer of notification records. Malformed input throws. */
-export function decodeNotifications(bytes: Uint8Array): ExchangeNotification[] {
-  const out: ExchangeNotification[] = [];
-  let position = 0;
-  while (position < bytes.byteLength) {
-    if (position + 3 > bytes.byteLength) throw new RangeError("truncated exchange record header");
-    const length = bytes[position]! | (bytes[position + 1]! << 8);
-    if (length < 3 || position + length > bytes.byteLength) throw new RangeError("bad exchange record length");
-    const reader = new Reader(bytes.slice(position + 3, position + length));
-    const kind = bytes[position + 2]!;
+export function readConsumer(pieces: readonly Uint8Array[]): ExchangeConsumerState {
+  return readConsumerRecord(new AnswerReader(joinPieces(pieces)));
+}
+
+/** The events in a part of an answer that goes on. */
+export function readExchangeEvents(pieces: readonly Uint8Array[]): ExchangeEvent[] {
+  const reader = new AnswerReader(joinPieces(pieces));
+  const events: ExchangeEvent[] = [];
+  while (!reader.done) {
+    const kind = nameOf(WIRE.events, reader.byte());
     switch (kind) {
-      case 1:
-        out.push({ kind: "committed", batch: reader.take(16) });
+      case "committed":
+        events.push({ kind, batch: reader.text() });
         break;
-      case 2: {
-        const batch = reader.take(16);
-        const outcome = OUTCOMES[reader.u8()];
-        if (outcome === undefined) throw new RangeError("bad exchange outcome");
-        out.push({ kind: "settled", batch, outcome, status: reader.string() });
+      case "settled":
+        events.push({
+          kind, batch: reader.text(), outcome: nameOf(WIRE.settled, reader.byte()), status: reader.text(),
+        });
         break;
-      }
-      case 3:
-        out.push({ kind: "status", batch: reader.take(16), status: reader.string() });
+      case "status":
+        events.push({ kind, batch: reader.text(), status: reader.text() });
         break;
-      case 4:
-        out.push({ kind: "source-released", source: reader.u64() });
+      case "sourceReleased":
+        events.push({ kind: "source-released", source: BigInt(reader.number()) });
         break;
-      case 5: {
-        const output = reader.take(16);
-        const outputKind = reader.u8();
-        if (outputKind !== 1 && outputKind !== 2) throw new RangeError("bad exchange output kind");
-        const stream = outputKind === 2;
-        const size = reader.u64();
-        const name = reader.string();
-        const mimeType = reader.optional();
-        const count = reader.u16();
-        const derivedFrom: Uint8Array[] = [];
-        for (let i = 0; i < count; i++) derivedFrom.push(reader.take(16));
-        out.push({ kind: "output-published", output, stream, size, name, ...(mimeType ? { mimeType } : {}), derivedFrom });
+      case "outputPublished": {
+        const output = reader.text();
+        const stream = reader.byte() === 1;
+        const size = reader.number();
+        const name = reader.text();
+        const mimeType = reader.text();
+        const derivedFrom = Array.from({ length: reader.word() }, () => reader.text());
+        events.push({ kind: "output-published", output, stream, size, name, mimeType, derivedFrom });
         break;
       }
-      case 6:
-        out.push({ kind: "output-withdrawn", output: reader.take(16) });
+      case "outputWithdrawn":
+        events.push({ kind: "output-withdrawn", output: reader.text() });
         break;
-      case 7:
-        out.push({ kind: "consumer", present: reader.u8() === 1 });
+      case "consumer":
+        events.push({ kind, consumer: readConsumerRecord(reader) });
         break;
-      case 8: {
-        const source = reader.u64();
-        out.push({ kind: "stream-demand", source, free: reader.u32() });
-        break;
-      }
-      case 9:
-        out.push({ kind: "stream-readable", output: reader.take(16) });
-        break;
-      case 10:
-        out.push({ kind: "activation-check" });
-        break;
-      case 11: {
-        const state = CONSUMER_STATES[reader.u8()];
-        const activation = reader.u8() === 1 ? "on-demand" : "off";
-        const failureKind = reader.u8();
-        const value = new DataView(reader.take(4).buffer).getInt32(0, true);
-        if (state === undefined || failureKind > 3) throw new RangeError("bad exchange consumer state");
-        const lastFailure = failureKind === 1 ? { exitStatus: value }
-          : failureKind === 2 ? { signal: value }
-          : failureKind === 3 ? { errno: value }
-          : undefined;
-        out.push({ kind: "consumer-state", consumer: { state, activation, ...(lastFailure ? { lastFailure } : {}) } });
-        break;
-      }
-      case 12:
-        out.push({ kind: "activation-timer", delayMs: reader.u32() });
-        break;
-      default:
-        throw new RangeError(`unknown exchange record kind ${kind}`);
     }
-    if (reader.position !== reader.bytes.byteLength) throw new RangeError("trailing bytes in exchange record");
-    position += length;
   }
-  return out;
-}
-
-const HEX = "0123456789abcdef";
-
-/** Canonical text form of an exchange ID. */
-export function formatExchangeId(id: Uint8Array): string {
-  let text = "";
-  for (let i = 0; i < id.byteLength; i++) {
-    if (i === 4 || i === 6 || i === 8 || i === 10) text += "-";
-    text += HEX[id[i]! >> 4]! + HEX[id[i]! & 0xf]!;
-  }
-  return text;
-}
-
-/** Parse the canonical text form; throws on anything else. */
-export function parseExchangeId(text: string): Uint8Array {
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(text)) {
-    throw new RangeError(`not an exchange id: ${text}`);
-  }
-  const hex = text.replaceAll("-", "");
-  const out = new Uint8Array(16);
-  for (let i = 0; i < 16; i++) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  return out;
+  return events;
 }
 
 /** Asks the side that offered `source` for `length` bytes at `offset`. */
@@ -309,7 +221,7 @@ export class ExchangeSourceCache {
   }
 
   /** The source could not answer: later reads fail with `errno` (EIO if unset). */
-  fail(source: bigint, errno = EIO): void {
+  fail(source: bigint, errno: number = EIO): void {
     this.#inFlight.delete(source);
     this.#windows.delete(source);
     this.#failed.set(source, errno);
@@ -324,45 +236,6 @@ export class ExchangeSourceCache {
 
 }
 
-// ---- Worker protocol, shared by the Node.js and browser hosts -----------
-
-/** One entry of an offer as the main thread sends it to the kernel worker. */
-export interface ExchangeOfferEntry {
-  kind: "file" | "directory" | "stream";
-  /** Host source id; 0 for directories. Streams have size 0. */
-  source: bigint;
-  size: bigint;
-  path: string[];
-  mtimeMs: number;
-  index?: number;
-  mimeType?: string;
-  originUrl?: string;
-  originalName?: string;
-}
-
-/** A request from the main thread to the kernel worker's exchange. */
-export type ExchangeWorkerRequest =
-  | { op: "set_listener"; present: boolean }
-  | { op: "consumer" }
-  | { op: "consumer_state" }
-  | { op: "offer"; label: string; entries: ExchangeOfferEntry[] }
-  | { op: "cancel"; batch: Uint8Array }
-  | { op: "read_output"; output: Uint8Array; offset: number; length: number }
-  | { op: "release_output"; output: Uint8Array }
-  | { op: "stream_push"; source: bigint; bytes: Uint8Array }
-  | { op: "stream_end"; source: bigint; failed: boolean }
-  | { op: "stream_start"; output: Uint8Array }
-  | { op: "stream_read"; output: Uint8Array; length: number }
-  | { op: "output_end"; output: Uint8Array }
-  | { op: "interest"; delta: 1 | -1 };
-
-/** Main → kernel worker: a request, answered with the generic response. */
-export interface ExchangeRequestMessage {
-  type: "exchange_request";
-  requestId: number;
-  request: ExchangeWorkerRequest;
-}
-
 /** Main → kernel worker: the bytes (or failure) for a range request. */
 export interface ExchangeRangeMessage {
   type: "exchange_range";
@@ -371,6 +244,8 @@ export interface ExchangeRangeMessage {
   requested: number;
   bytes?: Uint8Array;
   errno?: number;
+  /** Instead of an answer: the kernel reads this source no more. */
+  released?: true;
 }
 
 /** Kernel worker → main: read `length` bytes of `source` at `offset`. */
@@ -379,74 +254,4 @@ export interface ExchangeRangeRequestMessage {
   source: bigint;
   offset: bigint;
   length: number;
-}
-
-/** Kernel worker → main: what the kernel reported. */
-export interface ExchangeNotificationsMessage {
-  type: "exchange_notifications";
-  notifications: ExchangeNotification[];
-}
-
-/** Run one exchange request against the kernel worker (CentralizedKernelWorker.exchangeRequest). */
-export async function runExchangeRequest(
-  worker: {
-    exchangeSetListener(present: boolean): Promise<void>;
-    exchangeConsumerPresent(): Promise<boolean>;
-    exchangeConsumerState(): Promise<ExchangeConsumerState | null>;
-    exchangeOffer(offer: { label: string; entries: readonly Omit<ExchangeEntryRecord, "batch">[] }): Promise<unknown>;
-    exchangeCancel(batch: Uint8Array): Promise<number>;
-    exchangeReadOutput(output: Uint8Array, offset: number, length: number): Promise<Uint8Array | number>;
-    exchangeReleaseOutput(output: Uint8Array): Promise<number>;
-    exchangeStreamPush(source: bigint, bytes: Uint8Array): Promise<number>;
-    exchangeStreamEnd(source: bigint, failed: boolean): Promise<number>;
-    exchangeStreamStart(output: Uint8Array): Promise<number>;
-    exchangeStreamRead(output: Uint8Array, length: number): Promise<Uint8Array | number>;
-    exchangeOutputEnd(output: Uint8Array): Promise<Uint8Array | number>;
-    adjustExchangeInterest(delta: 1 | -1): void;
-  },
-  request: ExchangeWorkerRequest,
-): Promise<unknown> {
-  const encoder = new TextEncoder();
-  switch (request.op) {
-    case "set_listener":
-      return worker.exchangeSetListener(request.present);
-    case "consumer":
-      return worker.exchangeConsumerPresent();
-    case "consumer_state":
-      return worker.exchangeConsumerState();
-    case "offer":
-      return worker.exchangeOffer({
-        label: request.label,
-        entries: request.entries.map((entry) => ({
-          kind: entry.kind,
-          source: entry.source,
-          size: entry.size,
-          path: entry.path.map((component) => encoder.encode(component)),
-          mtimeMs: entry.mtimeMs,
-          ...(entry.index !== undefined ? { index: entry.index } : {}),
-          ...(entry.mimeType !== undefined ? { mimeType: encoder.encode(entry.mimeType) } : {}),
-          ...(entry.originUrl !== undefined ? { originUrl: encoder.encode(entry.originUrl) } : {}),
-          ...(entry.originalName !== undefined ? { originalName: encoder.encode(entry.originalName) } : {}),
-        })),
-      });
-    case "cancel":
-      return worker.exchangeCancel(request.batch);
-    case "read_output":
-      return worker.exchangeReadOutput(request.output, request.offset, request.length);
-    case "release_output":
-      return worker.exchangeReleaseOutput(request.output);
-    case "stream_push":
-      return worker.exchangeStreamPush(request.source, request.bytes);
-    case "stream_end":
-      return worker.exchangeStreamEnd(request.source, request.failed);
-    case "stream_start":
-      return worker.exchangeStreamStart(request.output);
-    case "stream_read":
-      return worker.exchangeStreamRead(request.output, request.length);
-    case "output_end":
-      return worker.exchangeOutputEnd(request.output);
-    case "interest":
-      worker.adjustExchangeInterest(request.delta);
-      return undefined;
-  }
 }

@@ -6,6 +6,7 @@ pub mod activation;
 pub mod batches;
 pub mod device;
 pub mod ids;
+pub mod offers;
 pub mod outputs;
 pub mod policy;
 pub mod streams;
@@ -63,6 +64,26 @@ pub fn is_mounted() -> bool {
     MOUNTED.load(Ordering::SeqCst)
 }
 
+/// Whether the kernel has something to do: decide about the agent, let the
+/// other end of a stream go on, or tell the owner of the machine.
+static DUE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// It is done when the kernel next settles, for which this asks if the call is
+/// not in the kernel's own Worker.
+pub fn mark_due() {
+    if !DUE.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        crate::wakeup::push_device_notice();
+    }
+}
+
+pub fn is_due() -> bool {
+    DUE.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn take_due() -> bool {
+    is_due() && DUE.swap(false, core::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether a character-device host handle names an exchange description.
 pub fn is_exchange_handle(handle: i64) -> bool {
     ExchangeDevice::from_host_handle(handle).is_some()
@@ -85,7 +106,6 @@ pub fn release_handle(handle: i64) -> bool {
         Released::Nothing => false,
         Released::Consumer => {
             batches::on_consumer_close();
-            batches::push_notification(batches::Notification::Consumer { present: false });
             activation::on_consumer_close();
             true
         }
@@ -142,7 +162,6 @@ pub fn open_session(uid: u32, gid: u32) -> Result<ExchangeDevice, Errno> {
 /// the consumer, and batches waiting for one are committed and announced.
 pub fn open_events(uid: u32, gid: u32) -> Result<ExchangeDevice, Errno> {
     let events = device::open_events(uid, gid)?;
-    batches::push_notification(batches::Notification::Consumer { present: true });
     batches::on_consumer_open();
     activation::on_consumer_open();
     Ok(events)

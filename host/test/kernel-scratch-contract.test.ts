@@ -750,9 +750,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // Kandelo exchange control calls: scalars in, a scalar status out; every
   // pointer-bearing exchange export goes through KernelScratchLease.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#drainAndProcessWakeupEventsWithinKernelEntry::kernel-export-direct-use::takePending?.()",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#initExchange::kernel-export-direct-use::init(nonce[0]!, nonce[1]!)",
   ),
   reviewedScalarKernelExportCall(

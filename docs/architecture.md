@@ -4597,7 +4597,9 @@ These requests are in this form: to read, change and watch files, to list the
 processes, look at one and send it a signal, and for the trace and the counts of
 system calls, to give a program standard input, to type into its terminal and
 to resize that, for events at the keyboard and the pointer, for the size of the
-display, and for text to and from the clipboard. The other requests still are messages of their own (`kernel-protocol-shared.ts`) with an export each.
+display, for text to and from the clipboard, and for files into and out of the
+machine ("Kandelo exchange" below). The other requests still are messages of
+their own (`kernel-protocol-shared.ts`) with an export each.
 
 `NodeKernelHost` and `BrowserKernel` have a common base, `MachineHost`
 (`machine-host.ts`). A request that both hosts serve belongs there. The two
@@ -5703,7 +5705,7 @@ to do with. It is independent of drag and drop; the design is
  host.exchange.offer(items)       NodeKernelHost / BrowserKernel (same API)
         │  Blobs stay on the main thread; the kernel holds source numbers
         ▼
- kernel_exchange_begin / _add_entry / _commit   one kernel entry, scratch lease
+ one request (`KIND_OFFER_FILES`)   all of the batch or nothing
         │
         ▼
  inbox/<batch-id>/…  ◄── consumer holding `events` reads `batch <id>`
@@ -5748,9 +5750,10 @@ to do with. It is independent of drag and drop; the design is
   (`crates/runtime-core/src/exchange/streams.rs`): `st_size` 0, `lseek`
   ESPIPE, read once. The host holds its writer from the moment the batch
   appears, so opening it never blocks, and no guest may open it for
-  writing (EPERM, root included). The host writes only what the 64 KiB
-  FIFO has room for and is told of more room as readers drain it, which is
-  the backpressure. The end of the host stream is end-of-file; a host
+  writing (EPERM, root included). Each chunk is a request
+  (`KIND_FEED_STREAM`), which waits until the 64 KiB FIFO had room for all of
+  it. The page sends the next one after the answer, which is the
+  backpressure. The end of the host stream is end-of-file; a host
   stream error makes reads fail with EIO once the buffered bytes are read,
   so a truncated input never looks complete. When no name and no reader
   remain, the host cancels its stream.
@@ -5769,12 +5772,22 @@ to do with. It is independent of drag and drop; the design is
 - **Streamed outputs.** A FIFO published from a session is read by the host
   once, as it is written. Its writer opens it only after publishing; the
   open blocks until the host starts reading (`O_NONBLOCK`: ENXIO), as for
-  any FIFO without a reader. Before closing, the writer declares how it
+  any FIFO without a reader. A request to read it (`KIND_READ_OUTPUT`) waits
+  until the writer has written something. Before closing, the writer declares how it
   ended by setting `user.kandelo.end` once, to `complete` or
   `aborted <reason>`; later writes fail with EPERM. The host's stream closes
   only for `complete`; `aborted` and no declaration at all are errors, so a
   crashed writer never looks finished. If the host's lease ends first,
   writers get EPIPE and SIGPIPE.
+- **Requests.** What the page asks of the exchange are records that Rust reads
+  ("Requests of the machine's owner" above). One of them is answered for as
+  long as the page wants (`KIND_WATCH_EXCHANGE`): it tells what happens to
+  batches, sources and outputs, and who takes files. The page has it only while
+  it has an offer, an output listener or somebody who follows the consumer.
+  Without it the kernel keeps no events. The bytes of an offered `Blob` come in
+  another way, because the kernel needs them in the middle of a program's read:
+  the kernel Worker caches up to 1 MiB of each file that is being read
+  (`ExchangeSourceCache`).
 - **The host interface** (`host/src/exchange-controller.ts`) is the same on
   Node and in the browser. `offer()` resolves once the batch is visible to
   the guest, or rejects with a reason (`consumer-timeout` after 30 s by
@@ -5803,12 +5816,11 @@ to do with. It is independent of drag and drop; the design is
   with no supplementary groups, cwd `/`, its own session, stdio on
   `/dev/null`, environment `PATH` and `KANDELO_EXCHANGE`. The host launches
   it through the same exec-target and Worker path as a `posix_spawn` child.
-  The kernel asks for that by queueing an activation-check notification; the
-  host answers by calling `kernel_exchange_activate` with the time, which
-  returns the pid to launch. The agent is `starting` until it opens `events`
+  The kernel decides when it settles after a call, and tells the host as for
+  other launches (`FLAG_LAUNCH`). The agent is `starting` until it opens `events`
   and `ready` after. Exiting first, or an exec failure, is a failure: the
-  kernel backs off 250 ms, doubling to 5 s, and resets once a consumer has
-  been ready for 2 s. Init reaps the agent and reports how it ended. With no
+  kernel waits 250 ms, doubling to 5 s, on its own timer, and starts over once a
+  consumer has been ready for 2 s. Init reaps the agent and reports how it ended. With no
   executable at the path and no consumer, an offer fails at once as
   `unavailable`. The embedder option `exchange: { activation: "off" }`
   (default `"on-demand"`) stops the kernel from ever starting it; batches

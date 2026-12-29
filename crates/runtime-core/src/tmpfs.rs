@@ -562,7 +562,7 @@ impl TmpfsState {
                 self.released_sources.push(*source);
                 // The host may still hold the source's bytes; tell it there
                 // is something to drain, whatever freed the file.
-                crate::wakeup::push_exchange_pending();
+                crate::exchange::mark_due();
             }
             if let Some(Some(Inode { kind: InodeKind::Regular(data), st_dev, group_storage, .. })) = self.inodes.get(idx as usize) {
                 let (st_dev, freed) = (*st_dev, group_storage.as_ref().filter(|g| g.committed).map_or(data.len(), |g| g.length as u64));

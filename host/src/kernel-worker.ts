@@ -142,17 +142,9 @@ import {
 } from "./vfs/deferred-fetch";
 import type { ResolvedStore } from "./vfs/resolved-store";
 import {
-  decodeNotifications,
-  encodeEntryRecord,
-  EXCHANGE_ID_BYTES,
   ExchangeSourceCache,
-  runExchangeRequest,
   type ExchangeActivation,
-  type ExchangeConsumerState,
-  type ExchangeEntryRecord,
-  type ExchangeNotification,
   type ExchangeRangeRequester,
-  type ExchangeWorkerRequest,
 } from "./exchange-host";
 import { type KernelExecContentIdentity, WasmModuleCache } from "./wasm-module-cache";
 import { RetirementChecksService } from "./retirement-checks-service";
@@ -8882,13 +8874,6 @@ export class CentralizedKernelWorker {
     channel?: ChannelInfo,
     completion?: PreparedChannelCompletion,
   ): void {
-    // Kandelo exchange: only while the host has exchange activity, so idle
-    // machines add no export call per syscall.
-    if (this.#exchangeActive()) {
-      const takePending = this.#kernelInstanceForEntry(entry).exports
-        .kernel_exchange_take_pending as (() => number) | undefined;
-      if (takePending?.() === 1) this.#drainExchangeNotificationsWithinKernelEntry(entry);
-    }
     const instance = this.#kernelInstanceForEntry(entry);
     if (!hasValidatedKernelEntryExport(instance, "kernel_drain_wakeup_events")) return;
     const exports = instance.exports;
@@ -10720,28 +10705,12 @@ export class CentralizedKernelWorker {
     this.#exchangeRangeRequester?.(source, offset, length);
   });
   #exchangeRangeRequester: ExchangeRangeRequester | null = null;
-  #exchangeNotificationListener: ((notifications: ExchangeNotification[]) => void) | null = null;
-  /** Reasons the host wants notifications: listener, offers, leases, watchers. */
-  #exchangeInterest = 0;
   #exchangeByteLimit: number | null = null;
   #exchangeActivation: ExchangeActivation = "on-demand";
-  /** The kernel's last consumer report. */
-  #exchangeConsumerState: ExchangeConsumerState | null = null;
 
-  #exchangeActive(): boolean {
-    return this.#exchangeInterest > 0;
-  }
-
-  /**
-   * Route exchange traffic: range requests go to the side that offered the
-   * source, decoded notifications to the host's exchange state.
-   */
-  setExchangeHandlers(handlers: {
-    requestRange: ExchangeRangeRequester;
-    onNotifications: (notifications: ExchangeNotification[]) => void;
-  }): void {
-    this.#exchangeRangeRequester = handlers.requestRange;
-    this.#exchangeNotificationListener = handlers.onNotifications;
+  /** Who offered the files, and so has their bytes. */
+  setExchangeRangeRequester(requestRange: ExchangeRangeRequester): void {
+    this.#exchangeRangeRequester = requestRange;
   }
 
   /** The embedder's `exchange.activation`, applied at boot. */
@@ -10752,11 +10721,6 @@ export class CentralizedKernelWorker {
   /** The quota for `work/` and `outbox/`, applied at boot. */
   setExchangeByteLimit(bytes: number): void {
     this.#exchangeByteLimit = bytes;
-  }
-
-  /** Count (+1) or uncount (-1) a reason to receive exchange notifications. */
-  adjustExchangeInterest(delta: 1 | -1): void {
-    this.#exchangeInterest = Math.max(0, this.#exchangeInterest + delta);
   }
 
   #initExchange(instance: WebAssembly.Instance): void {
@@ -10804,300 +10768,9 @@ export class CentralizedKernelWorker {
     });
   }
 
-  /**
-   * Run one exchange request from the main thread. Both worker entries call
-   * this public ingress rather than handing the worker to a helper.
-   */
-  exchangeRequest(request: ExchangeWorkerRequest): Promise<unknown> {
-    return runExchangeRequest(this, request);
-  }
-
-  /** Tell the kernel whether a host output listener exists. */
-  exchangeSetListener(present: boolean): Promise<void> {
-    return new Promise((resolve) => {
-      this.#runOrDeferKernelEntry("exchange listener", (entry) => {
-        // Required exports: kernel instantiation already proved they exist.
-        const setListener = entry.instance.exports.kernel_exchange_set_listener as (present: number) => number;
-        setListener(present ? 1 : 0);
-        resolve();
-        return undefined;
-      });
-    });
-  }
-
-  /**
-   * The kernel's consumer state, current as of this call: the kernel decides
-   * about activation first, so the answer reflects the agent path now.
-   */
-  exchangeConsumerState(): Promise<ExchangeConsumerState | null> {
-    return new Promise((resolve) => {
-      this.#runOrDeferKernelEntry("exchange consumer state", (entry) => {
-        this.#activateExchangeAgentWithinKernelEntry(entry);
-        this.#drainExchangeNotificationsWithinKernelEntry(entry);
-        resolve(this.#exchangeConsumerState);
-        return undefined;
-      });
-    });
-  }
-
-  /** Whether a consumer holds `events`. */
-  exchangeConsumerPresent(): Promise<boolean> {
-    return new Promise((resolve) => {
-      this.#runOrDeferKernelEntry("exchange consumer", (entry) => {
-        const consumerPresent = entry.instance.exports.kernel_exchange_consumer_present as () => number;
-        resolve(consumerPresent() === 1);
-        return undefined;
-      });
-    });
-  }
-
-  /**
-   * Stage a batch and commit it, in one kernel entry. Resolves with the IDs
-   * and whether the batch is visible now or waits for a consumer; on any
-   * failure the partly staged batch is cancelled.
-   */
-  exchangeOffer(offer: {
-    label: string;
-    entries: readonly Omit<ExchangeEntryRecord, "batch">[];
-  }): Promise<
-    | { ok: true; batch: Uint8Array; entries: Uint8Array[]; committed: boolean }
-    | { ok: false; errno: number; stage: "begin" | "entry" | "commit"; index?: number }
-  > {
-    const label = new TextEncoder().encode(offer.label);
-    // Encode every record before entering the kernel: a throw inside a
-    // kernel entry fails the whole machine, while a malformed offer (an
-    // oversized name, a non-finite time) is just a refused offer (EINVAL).
-    // The batch ID is patched into each record's first 16 bytes later.
-    let records: Uint8Array[];
-    try {
-      if (label.byteLength > 64) throw new RangeError("exchange source label too long");
-      records = offer.entries.map((entry) => {
-        if (!Number.isFinite(entry.mtimeMs)) throw new RangeError("exchange mtime is not finite");
-        return encodeEntryRecord({ ...entry, batch: new Uint8Array(EXCHANGE_ID_BYTES) });
-      });
-    } catch {
-      return Promise.resolve({ ok: false as const, errno: EINVAL, stage: "entry" as const });
-    }
-    return new Promise((resolve) => {
-      this.#runOrDeferKernelEntry("exchange offer", (entry) => {
-        const scratch = this.#requireMainScratchRegion();
-        const now = Date.now();
-        const nowLo = now >>> 0;
-        const nowHi = Math.floor(now / 0x1_0000_0000);
-        const result = scratch.withLease((lease) => {
-          const idOffset = 0;
-          const dataOffset = EXCHANGE_ID_BYTES * 2;
-          lease.copyFrom(label, dataOffset);
-          const begun = this.#invokeEntryScratchExport(entry, lease, "kernel_exchange_begin", [
-            lease.exportPointer(dataOffset, label.byteLength), label.byteLength,
-            lease.exportPointer(idOffset, EXCHANGE_ID_BYTES), EXCHANGE_ID_BYTES, nowLo, nowHi,
-          ]);
-          if (begun !== 0) return { ok: false as const, errno: -begun, stage: "begin" as const };
-          const batch = lease.copyOut(idOffset, EXCHANGE_ID_BYTES);
-          const ids: Uint8Array[] = [];
-          let failure: { ok: false; errno: number; stage: "entry" | "commit"; index?: number } | null = null;
-          for (let index = 0; index < records.length; index++) {
-            const record = records[index]!;
-            record.set(batch, 0);
-            if (dataOffset + record.byteLength > scratch.capacity) {
-              failure = { ok: false, errno: 7, stage: "entry", index }; // E2BIG
-              break;
-            }
-            lease.copyFrom(record, dataOffset);
-            const added = this.#invokeEntryScratchExport(entry, lease, "kernel_exchange_add_entry", [
-              lease.exportPointer(dataOffset, record.byteLength), record.byteLength,
-              lease.exportPointer(EXCHANGE_ID_BYTES, EXCHANGE_ID_BYTES), EXCHANGE_ID_BYTES, nowLo, nowHi,
-            ]);
-            if (added !== 0) {
-              failure = { ok: false, errno: -added, stage: "entry", index };
-              break;
-            }
-            ids.push(lease.copyOut(EXCHANGE_ID_BYTES, EXCHANGE_ID_BYTES));
-          }
-          if (failure === null) {
-            lease.copyFrom(batch, 0);
-            const committed = this.#invokeEntryScratchExport(entry, lease, "kernel_exchange_commit", [
-              lease.exportPointer(0, EXCHANGE_ID_BYTES), EXCHANGE_ID_BYTES,
-            ]);
-            if (committed >= 0) {
-              return { ok: true as const, batch, entries: ids, committed: committed === 0 };
-            }
-            failure = { ok: false, errno: -committed, stage: "commit" };
-          }
-          // Nothing of a failed offer stays staged.
-          lease.copyFrom(batch, 0);
-          this.#invokeEntryScratchExport(entry, lease, "kernel_exchange_cancel", [
-            lease.exportPointer(0, EXCHANGE_ID_BYTES), EXCHANGE_ID_BYTES,
-          ]);
-          return failure;
-        });
-        if (result.ok) {
-          // A consumer parked on `events` must see the new line.
-          this.#drainExchangeNotificationsWithinKernelEntry(entry);
-        }
-        resolve(result);
-        return undefined;
-      });
-    });
-  }
-
-  /** Cancel a batch at any stage; resolves with 0 or a negative errno. */
-  exchangeCancel(batch: Uint8Array): Promise<number> {
-    const id = batch.slice();
-    return new Promise((resolve) => {
-      this.#runOrDeferKernelEntry("exchange cancel", (entry) => {
-        const result = this.#requireMainScratchRegion().withLease((lease) => {
-          lease.copyFrom(id, 0);
-          return this.#invokeEntryScratchExport(entry, lease, "kernel_exchange_cancel", [
-            lease.exportPointer(0, EXCHANGE_ID_BYTES), EXCHANGE_ID_BYTES,
-          ]);
-        });
-        this.#drainExchangeNotificationsWithinKernelEntry(entry);
-        resolve(result);
-        return undefined;
-      });
-    });
-  }
-
-  /** Read up to `length` bytes of a published output; a negative errno on failure. */
-  exchangeReadOutput(output: Uint8Array, offset: number, length: number): Promise<Uint8Array | number> {
-    const id = output.slice();
-    return new Promise((resolve) => {
-      this.#runOrDeferKernelEntry("exchange output read", (entry) => {
-        const scratch = this.#requireMainScratchRegion();
-        const capacity = Math.min(length, scratch.capacity - EXCHANGE_ID_BYTES);
-        const result = scratch.withLease((lease) => {
-          lease.copyFrom(id, 0);
-          const count = this.#invokeEntryScratchExport(entry, lease, "kernel_exchange_read_output", [
-            lease.exportPointer(0, EXCHANGE_ID_BYTES), EXCHANGE_ID_BYTES, offset >>> 0, Math.floor(offset / 0x1_0000_0000),
-            lease.exportPointer(EXCHANGE_ID_BYTES, capacity), capacity,
-          ]);
-          return count < 0 ? count : lease.copyOut(EXCHANGE_ID_BYTES, count);
-        });
-        resolve(result);
-        return undefined;
-      });
-    });
-  }
-
-  /** End the host's lease on an output; resolves with 0 or a negative errno. */
-  exchangeReleaseOutput(output: Uint8Array): Promise<number> {
-    const id = output.slice();
-    return new Promise((resolve) => {
-      this.#runOrDeferKernelEntry("exchange output release", (entry) => {
-        const result = this.#requireMainScratchRegion().withLease((lease) => {
-          lease.copyFrom(id, 0);
-          return this.#invokeEntryScratchExport(entry, lease, "kernel_exchange_release_output", [
-            lease.exportPointer(0, EXCHANGE_ID_BYTES), EXCHANGE_ID_BYTES,
-          ]);
-        });
-        // A stream's writers parked on a full FIFO now get EPIPE.
-        resolve(result);
-        return undefined;
-      });
-    });
-  }
-
-  /**
-   * Write host bytes into an input stream's FIFO; resolves with how many fit
-   * (possibly 0) or a negative errno. Readers parked on it are woken.
-   */
-  exchangeStreamPush(source: bigint, bytes: Uint8Array): Promise<number> {
-    const data = bytes.slice();
-    return new Promise((resolve) => {
-      this.#runOrDeferKernelEntry("exchange stream push", (entry) => {
-        const scratch = this.#requireMainScratchRegion();
-        const length = Math.min(data.byteLength, scratch.capacity);
-        const result = scratch.withLease((lease) => {
-          lease.copyFrom(data.subarray(0, length), 0);
-          return this.#invokeEntryScratchExport(entry, lease, "kernel_exchange_stream_push", [
-            lease.exportPointer(0, length), length,
-            Number(source & 0xffff_ffffn), Number(source >> 32n),
-          ]);
-        });
-        this.#drainExchangeIfPendingWithinKernelEntry(entry);
-        resolve(result);
-        return undefined;
-      });
-    });
-  }
-
-  /** The host stream behind an input ended, cleanly or not. */
-  exchangeStreamEnd(source: bigint, failed: boolean): Promise<number> {
-    return new Promise((resolve) => {
-      this.#runOrDeferKernelEntry("exchange stream end", (entry) => {
-        // Required export: kernel instantiation already proved it exists.
-        const end = entry.instance.exports.kernel_exchange_stream_end as
-          (sourceLo: number, sourceHi: number, failed: number) => number;
-        const result = end(Number(source & 0xffff_ffffn), Number(source >> 32n), failed ? 1 : 0);
-        this.#drainExchangeIfPendingWithinKernelEntry(entry);
-        resolve(result);
-        return undefined;
-      });
-    });
-  }
-
-  /** Become a streamed output's reader; a writer waiting in open proceeds. */
-  exchangeStreamStart(output: Uint8Array): Promise<number> {
-    const id = output.slice();
-    return new Promise((resolve) => {
-      this.#runOrDeferKernelEntry("exchange stream start", (entry) => {
-        const result = this.#requireMainScratchRegion().withLease((lease) => {
-          lease.copyFrom(id, 0);
-          return this.#invokeEntryScratchExport(entry, lease, "kernel_exchange_stream_start", [
-            lease.exportPointer(0, EXCHANGE_ID_BYTES), EXCHANGE_ID_BYTES,
-          ]);
-        });
-        resolve(result);
-        return undefined;
-      });
-    });
-  }
-
-  /**
-   * Read a streamed output: bytes, an empty array at its end, or a negative
-   * errno (`-EAGAIN` while a writer may still write). Writers parked on a
-   * full FIFO are woken.
-   */
-  exchangeStreamRead(output: Uint8Array, length: number): Promise<Uint8Array | number> {
-    const id = output.slice();
-    return new Promise((resolve) => {
-      this.#runOrDeferKernelEntry("exchange stream read", (entry) => {
-        const scratch = this.#requireMainScratchRegion();
-        const capacity = Math.max(1, Math.min(length, scratch.capacity - EXCHANGE_ID_BYTES));
-        const result = scratch.withLease((lease) => {
-          lease.copyFrom(id, 0);
-          const count = this.#invokeEntryScratchExport(entry, lease, "kernel_exchange_stream_read", [
-            lease.exportPointer(0, EXCHANGE_ID_BYTES), EXCHANGE_ID_BYTES,
-            lease.exportPointer(EXCHANGE_ID_BYTES, capacity), capacity,
-          ]);
-          return count < 0 ? count : lease.copyOut(EXCHANGE_ID_BYTES, count);
-        });
-        resolve(result);
-        return undefined;
-      });
-    });
-  }
-
-  /** A streamed output's `user.kandelo.end`, or a negative errno (`-ENODATA`: none). */
-  exchangeOutputEnd(output: Uint8Array): Promise<Uint8Array | number> {
-    const id = output.slice();
-    return new Promise((resolve) => {
-      this.#runOrDeferKernelEntry("exchange output end", (entry) => {
-        const scratch = this.#requireMainScratchRegion();
-        const capacity = Math.min(1024, scratch.capacity - EXCHANGE_ID_BYTES);
-        const result = scratch.withLease((lease) => {
-          lease.copyFrom(id, 0);
-          const count = this.#invokeEntryScratchExport(entry, lease, "kernel_exchange_output_end", [
-            lease.exportPointer(0, EXCHANGE_ID_BYTES), EXCHANGE_ID_BYTES,
-            lease.exportPointer(EXCHANGE_ID_BYTES, capacity), capacity,
-          ]);
-          return count < 0 ? count : lease.copyOut(EXCHANGE_ID_BYTES, count);
-        });
-        resolve(result);
-        return undefined;
-      });
-    });
+  /** The kernel reads `source` no more. */
+  exchangeForgetSource(source: bigint): void {
+    this.#exchangeSources.release(source);
   }
 
   #kernelWaitSettleScheduled = false;
@@ -11125,71 +10798,6 @@ export class CentralizedKernelWorker {
         return undefined;
       });
     });
-  }
-
-  #drainExchangeIfPendingWithinKernelEntry(entry: KernelWorkerEntryContext): void {
-    const takePending = entry.instance.exports.kernel_exchange_take_pending as () => number;
-    if (takePending() === 1) this.#drainExchangeNotificationsWithinKernelEntry(entry);
-  }
-
-  #drainExchangeNotificationsWithinKernelEntry(entry: KernelWorkerEntryContext): void {
-    const scratch = this.#requireMainScratchRegion();
-    const notifications: ExchangeNotification[] = [];
-    // Activation can queue more notifications (its state, a backoff timer);
-    // each round decides at most once, so this ends.
-    for (let round = 0; round < 8; round++) {
-      const start = notifications.length;
-      for (;;) {
-        const bytes = scratch.withLease((lease) => {
-          const written = this.#invokeEntryScratchExport(entry, lease, "kernel_exchange_drain_notifications", [
-            lease.exportPointer(0, scratch.capacity), scratch.capacity,
-          ]);
-          return written > 0 ? lease.copyOut(0, written) : null;
-        });
-        if (bytes === null) break;
-        notifications.push(...decodeNotifications(bytes));
-      }
-      if (!notifications.slice(start).some((n) => n.kind === "activation-check")) break;
-      this.#activateExchangeAgentWithinKernelEntry(entry);
-    }
-    const forwarded: ExchangeNotification[] = [];
-    for (const notification of notifications) {
-      switch (notification.kind) {
-        case "source-released":
-          this.#exchangeSources.release(notification.source);
-          forwarded.push(notification);
-          break;
-        case "activation-check":
-          break;
-        case "activation-timer":
-          setTimeout(() => {
-            this.#runOrDeferKernelEntry("exchange activation backoff", (timerEntry) => {
-              this.#activateExchangeAgentWithinKernelEntry(timerEntry);
-              this.#drainExchangeIfPendingWithinKernelEntry(timerEntry);
-              return undefined;
-            });
-          }, notification.delayMs);
-          break;
-        case "consumer-state":
-          this.#exchangeConsumerState = notification.consumer;
-          forwarded.push(notification);
-          break;
-        default:
-          forwarded.push(notification);
-      }
-    }
-    if (forwarded.length > 0) this.#exchangeNotificationListener?.(forwarded);
-  }
-
-  /**
-   * Ask the kernel to decide about activation now. It launches the agent as
-   * it does a posix_spawn child, with init as the parent.
-   */
-  #activateExchangeAgentWithinKernelEntry(entry: KernelWorkerEntryContext): void {
-    const activate = entry.instance.exports.kernel_exchange_activate as
-      (nowLo: number, nowHi: number) => number;
-    const now = Date.now();
-    if (activate(now >>> 0, Math.floor(now / 0x1_0000_0000)) > 0) this.#askAboutProgramsAfterKernelEntry(entry);
   }
 
   /**

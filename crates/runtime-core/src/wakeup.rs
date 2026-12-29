@@ -42,12 +42,7 @@ struct WakeupBuffer {
     events: UnsafeCell<Vec<WakeupEvent>>,
     next_accept_idx: UnsafeCell<u32>,
     #[cfg(not(test))]
-    exchange_pending: UnsafeCell<bool>,
-    #[cfg(not(test))]
     maybe_stopped: UnsafeCell<bool>,
-    /// Set with `exchange_pending`; see [`take_unannounced_reports`].
-    #[cfg(feature = "direct-entry")]
-    exchange_unannounced: UnsafeCell<bool>,
 }
 
 unsafe impl Sync for WakeupBuffer {}
@@ -57,11 +52,7 @@ static WAKEUP_BUFFER: WakeupBuffer = WakeupBuffer {
     events: UnsafeCell::new(Vec::new()),
     next_accept_idx: UnsafeCell::new(1),
     #[cfg(not(test))]
-    exchange_pending: UnsafeCell::new(false),
-    #[cfg(not(test))]
     maybe_stopped: UnsafeCell::new(false),
-    #[cfg(feature = "direct-entry")]
-    exchange_unannounced: UnsafeCell::new(false),
 };
 
 // Kernel Wasm execution is serialized, but native unit tests run in parallel.
@@ -86,54 +77,6 @@ pub fn push_pty_readiness() {
 #[cfg(test)]
 pub fn take_pty_readiness_changed() -> bool {
     TEST_PTY_READINESS_CHANGED.with(|changed| changed.replace(false))
-}
-
-#[cfg(test)]
-std::thread_local! {
-    static TEST_EXCHANGE_PENDING: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
-}
-
-/// Kandelo exchange has notifications for the host. Coalesced like the PTY
-/// flag: the host takes it only while it has exchange activity, so idle
-/// machines pay nothing per syscall.
-pub fn push_exchange_pending() {
-    #[cfg(test)]
-    TEST_EXCHANGE_PENDING.with(|pending| pending.set(true));
-    #[cfg(not(test))]
-    unsafe {
-        *WAKEUP_BUFFER.exchange_pending.get() = true;
-        #[cfg(feature = "direct-entry")]
-        {
-            *WAKEUP_BUFFER.exchange_unannounced.get() = true;
-        }
-    }
-}
-
-/// Whether this direct call must ring the kernel Worker for exchange
-/// notifications, which are no wake record. The Worker otherwise looks for them
-/// only when it is entered for another reason, which may never happen.
-///
-/// They are announced once, because a host without exchange activity leaves
-/// them pending.
-#[cfg(all(feature = "direct-entry", not(test)))]
-#[inline]
-pub fn take_unannounced_reports() -> bool {
-    // Every direct call asks, so the usual answer costs one load.
-    let exchange = WAKEUP_BUFFER.exchange_unannounced.get();
-    if unsafe { *exchange } {
-        unsafe { *exchange = false };
-        return true;
-    }
-    false
-}
-
-pub fn take_exchange_pending() -> bool {
-    #[cfg(test)]
-    return TEST_EXCHANGE_PENDING.with(|pending| pending.replace(false));
-    #[cfg(not(test))]
-    unsafe {
-        core::mem::replace(&mut *WAKEUP_BUFFER.exchange_pending.get(), false)
-    }
 }
 
 #[cfg(test)]
@@ -211,7 +154,7 @@ pub fn push(idx: u32, wake_type: u8) {
         crate::epoll::notify(source, events);
     }
     // Kandelo exchange streams are FIFOs whose other end is the host; a
-    // change to one is an exchange notification too. One relaxed load when
+    // change to one can let its request go on. One relaxed load when
     // no stream exists.
     crate::exchange::streams::on_wake(idx, wake_type);
     // So may a change of any other pipe whose far end is outside the machine.

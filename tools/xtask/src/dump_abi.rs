@@ -5669,7 +5669,7 @@ fn host_request_wire() -> Value {
 }
 
 fn machine_request_wire() -> Value {
-    use shared::machine_request_wire as wire;
+    use shared::machine_request_wire::{self as wire, exchange};
     json!({
         "kind": wire::KIND_OFFSET,
         "nameLength": wire::NAME_LENGTH_OFFSET,
@@ -5706,6 +5706,50 @@ fn machine_request_wire() -> Value {
             "reportDisplay": wire::KIND_REPORT_DISPLAY,
             "offerText": wire::KIND_OFFER_TEXT,
             "nextSelection": wire::KIND_NEXT_SELECTION,
+            "offerFiles": wire::KIND_OFFER_FILES,
+            "cancelOffer": wire::KIND_CANCEL_OFFER,
+            "acceptOutputs": wire::KIND_ACCEPT_OUTPUTS,
+            "readOutput": wire::KIND_READ_OUTPUT,
+            "outputEnd": wire::KIND_OUTPUT_END,
+            "releaseOutput": wire::KIND_RELEASE_OUTPUT,
+            "feedStream": wire::KIND_FEED_STREAM,
+            "consumer": wire::KIND_CONSUMER,
+            "watchExchange": wire::KIND_WATCH_EXCHANGE,
+        },
+        "exchange": {
+            "entries": {
+                "file": exchange::ENTRY_FILE,
+                "directory": exchange::ENTRY_DIRECTORY,
+                "stream": exchange::ENTRY_STREAM,
+            },
+            "goesOn": exchange::GOES_ON,
+            "ends": exchange::ENDS,
+            "fails": exchange::FAILS,
+            "events": {
+                "committed": exchange::EVENT_COMMITTED,
+                "settled": exchange::EVENT_SETTLED,
+                "status": exchange::EVENT_STATUS,
+                "sourceReleased": exchange::EVENT_SOURCE_RELEASED,
+                "outputPublished": exchange::EVENT_OUTPUT_PUBLISHED,
+                "outputWithdrawn": exchange::EVENT_OUTPUT_WITHDRAWN,
+                "consumer": exchange::EVENT_CONSUMER,
+            },
+            "settled": {
+                "removed": exchange::SETTLED_REMOVED,
+                "discarded": exchange::SETTLED_DISCARDED,
+                "cancelled": exchange::SETTLED_CANCELLED,
+            },
+            "consumers": {
+                "unavailable": exchange::CONSUMER_UNAVAILABLE,
+                "idle": exchange::CONSUMER_IDLE,
+                "starting": exchange::CONSUMER_STARTING,
+                "ready": exchange::CONSUMER_READY,
+            },
+            "failures": {
+                "exit": exchange::FAILURE_EXIT,
+                "signal": exchange::FAILURE_SIGNAL,
+                "errno": exchange::FAILURE_ERRNO,
+            },
         },
         "changed": wire::CHANGED,
         "removed": wire::REMOVED,
