@@ -212,14 +212,12 @@ function makeTransferHarness(
       execGeneration: 0n, channels: [channel],
       ptrWidth: pointerWidth,
     }]]),
-    relistenBatchSize: 64,
-    relistenCount: 0,
-    // Avoid installing a waitAsync listener in these synchronous protocol
-    // tests. Completion still publishes the genuine process mailbox.
-    listenOnChannel: () => {},
     pendingSelectRetries: new Map(),
     ptyOutputCallbacks: new Map(),
   });
+  // Avoid installing a waitAsync listener in these synchronous protocol
+  // tests. Completion still publishes the genuine process mailbox.
+  worker.channelListeners.listen = () => {};
   playGuestsOf(worker);
   worker.testAuthority.initializeKernelForTest({
     instance: scratchInstance,
@@ -649,7 +647,7 @@ describe("kernel transfer fatal latch", () => {
         .toBe(CHANNEL_STATUS_PENDING);
 
       harness.worker.handleSyscall(harness.channel);
-      harness.worker.listenOnChannel(harness.channel);
+      harness.worker.channelListeners.listen(harness.channel);
 
       expect(execute).toHaveBeenCalledOnce();
       expect(deferredBeforeTrap).not.toHaveBeenCalled();

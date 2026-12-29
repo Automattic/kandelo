@@ -535,7 +535,7 @@ describe("CentralizedKernelWorker Process Management", () => {
 
       // The host settles a process's listeners once its Worker has stopped.
       kw.unregisterProcess(pid);
-      await kw.settleRetiredChannelListeners(pid);
+      await kw.channelListeners.settle(pid);
       await realSleep(600);
       set.mockClear();
       await realSleep(1200);

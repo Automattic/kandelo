@@ -206,7 +206,8 @@ const PROTOCOL_EFFECT_ROOT_METHODS = new Set([
   ...ROOT_INGRESS_METHODS.keys(),
   "failKernelInstance",
   "publishPreparedChannelCompletion",
-  "relistenChannel",
+  "listen",
+  "relisten",
 ]);
 const FOUNDATIONAL_ENTRY_METHODS = new Set([
   ...ROOT_INGRESS_METHODS.keys(),

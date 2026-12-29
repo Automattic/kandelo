@@ -167,8 +167,8 @@ describe("network cleanup entry authority", () => {
           }],
         ]),
         udpBindings: new Set(["41:7", "42:9"]),
-        listenOnChannel: () => {},
       });
+      harness.worker.channelListeners.listen = () => {};
 
       harness.worker.unregisterProcess(41);
       for (let index = 0; index < 4; index++) await Promise.resolve();

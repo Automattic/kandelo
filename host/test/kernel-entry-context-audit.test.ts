@@ -1075,10 +1075,10 @@ describe("kernel entry-context static audit", () => {
           _label: string,
           _operation: (entry: KernelWorkerEntryContext) => void,
         ): void {}
-        private relistenChannel(): void {}
+        private relisten(): void {}
         #publish(completion: MaterializedCompletion): void {
           this.published = completion.value;
-          this.relistenChannel();
+          this.relisten();
         }
         #publishAlias(completion: MaterializedCompletion): void {
           this.#publish(completion);

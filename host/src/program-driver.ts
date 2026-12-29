@@ -13,6 +13,7 @@
  * objects that only the JavaScript hosts can reach (Implementation Language
  * Contract).
  */
+import type { ProcessMemorySource } from "./process-memory-views";
 import { formatHostErrorDiagnostic, type HostDiagnostic } from "./host-diagnostic";
 import { PROGRAM_CONTROL } from "./generated/abi";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
@@ -69,10 +70,9 @@ export type ProgramDriverKernel = Pick<
   | "beginKernelTeardown"
   | "deactivateProcess"
   | "unregisterProcess"
-  | "settleRetiredChannelListeners"
   | "retireChannels"
   | "direct"
->;
+> & { readonly channelListeners: { settle(pid: number, space?: ProcessMemorySource): Promise<void> } };
 
 /** What differs between the hosts, and the records their launches keep. */
 export interface ProgramDriverHost<Info extends ProgramImage> {
@@ -557,7 +557,7 @@ export class ProgramDriver<Info extends ProgramImage> {
       // then.
       ending.superseded ??= !await this.enterKernel(() =>
         keepProcess ? kernel.deactivateProcess(pid, space) : kernel.unregisterProcess(pid, space));
-      await kernel.settleRetiredChannelListeners(pid, space);
+      await kernel.channelListeners.settle(pid, space);
       a = ending.superseded ? DETACHED.superseded : DETACHED.done;
     } catch (error) {
       ending.detachError = error;

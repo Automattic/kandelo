@@ -18,7 +18,7 @@ import { decodeThreadLaunch, type KernelThreadLaunch } from './thread-slots';
 import { decodeProcessLayout, type ProcessLayout, type ProcessMemoryLimits } from './process-layout';
 import { retryKernelEntryResult } from './kernel-entry-retry';
 import { GroupProcessAddressSpace, type NativeI32Observation } from "./process-address-space";
-import { processDataView, readProcessBytes, checkProcessWriteRange, prepareProcessNativeObservationI32, type ProcessMemorySource } from "./process-memory-views";
+import { processDataView, readProcessBytes, checkProcessWriteRange, type ProcessMemorySource } from "./process-memory-views";
 import { MemoryGroupProtocolFault, type MemoryGroupTaskReceipt } from "./memory-group-protocol";
 import { PROGRAM_CONTROL, PROGRAM_START } from "./generated/abi";
 import {
@@ -26,7 +26,7 @@ import {
   type HostProcessFailureCause,
   type WasmIndirectCallTrap,
 } from "./trap-signals";
-import { GroupMemoryTransport, GroupMemoryStorageRefusal, type GroupReplicaLaunch,
+import { GroupMemoryTransport, type GroupReplicaLaunch,
   type PreparedGroupReplica } from "./group-memory-transport";
 import type { GroupPlace } from "./group-place";
 import { hostFilePositionToSafeNumber } from "./file-offset";
@@ -137,8 +137,7 @@ import {
 import { SocketStreams } from "./networking/socket-streams";
 import { EmbedderConnections } from "./networking/host-tcp-service";
 import type { SegmentPort } from "./networking/remote-segment-port";
-import { WaitAsyncDeliveryBound } from "./wait-async-delivery-bound";
-import { workerEventLoopTurns } from "./worker-event-loop-turns";
+import { ChannelListeners, channelStatus } from "./channel-listeners";
 import {
   ABI_KERNEL_EXPORT,
   ABI_SYSCALL_NAMES,
@@ -206,20 +205,6 @@ import type { KernelConfig, PlatformIO, UdpDatagram } from "./types";
 
 const KERNEL_ENTRY_I32_BYTES = 4;
 
-function kernelEntryEffectFailure(
-  message: string,
-  cause: unknown,
-): Error {
-  const error = new Error(message);
-  Object.defineProperty(error, "cause", {
-    configurable: true,
-    enumerable: false,
-    writable: true,
-    value: cause,
-  });
-  return error;
-}
-
 /** @internal Exact process-generation guard for async worker-entry continuations. */
 export function isCurrentProcessGeneration<T extends { memory: WebAssembly.Memory }>(
   registry: ReadonlyMap<number, T>,
@@ -234,7 +219,6 @@ export function isCurrentProcessGeneration<T extends { memory: WebAssembly.Memor
 }
 
 /** Channel status values */
-const CH_PENDING = CHANNEL_STATUS_PENDING;
 
 /** Errno values */
 const ESRCH = 3;
@@ -293,8 +277,6 @@ interface ChannelInfo {
   readonly source: ProcessMemorySource;
   memory: WebAssembly.Memory;
   channelOffset: number;
-  /** Legacy native-only view; virtual channels never expose a physical view. */
-  i32View?: Int32Array;
   /** Its thread as the kernel names it, if its program is in a memory group. */
   readonly receipt?: MemoryGroupTaskReceipt;
 }
@@ -439,7 +421,6 @@ interface UdpBindingCleanupPlan {
  */
 interface ScratchBoundaryTestHooks {
   readonly isRegisteredChannel?: (channel: ChannelInfo) => boolean;
-  readonly relistenChannel?: (channel: ChannelInfo) => void;
 }
 
 interface CentralizedKernelWorkerTestAuthority {
@@ -629,30 +610,6 @@ export class CentralizedKernelWorker {
   /** What the image must be. The kernel checks it before it loads the image. */
   #rootfsImageIntegrity: ImageIntegrity | null = null;
   /**
-   * [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] Every channel
-   * listener is an unbounded `Atomics.waitAsync`, and WebKit can strand its
-   * result in an idle worker until an unrelated event runs there; this timer
-   * is that event.
-   *
-   * It runs while a channel listener is armed. That also covers the direct
-   * syscall doorbell: only a thread that runs guest or kernel code rings it,
-   * and such a thread's channel is idle, so its listener is armed. The PCM
-   * wake observer needs no bound: in a browser its notify comes from this
-   * same Worker (`BrowserPcmMirror`).
-   */
-  readonly #waitAsyncDeliveryBound = new WaitAsyncDeliveryBound({
-    setTimeout: (callback, delayMs) => this.#registerTimeout(callback, delayMs),
-    clearTimeout: (timer) => {
-      this.#cancelRegisteredTimeout(timer as ReturnType<typeof setTimeout>);
-    },
-  }, {
-    hasWaiters: () => this.pendingChannelListenerCounts.size > 0,
-    // [RUNTIME-WORKAROUND: WEBKIT-WORKER-OVERDUE-TIMER-STALL] The timer kept
-    // this Worker's event loop turning; syscalls are no messages, so nothing
-    // else has counted them as activity.
-    onQuiet: () => { workerEventLoopTurns().noteActivity(); },
-  });
-  /**
    * A positioned reader over the `/` image, in container coordinates. The
    * worker entry backs it with memory or a positioned storage handle.
    *
@@ -673,18 +630,25 @@ export class CentralizedKernelWorker {
   #rootfsTransportDispose: (() => void) | undefined;
   #scratchBoundaryTestHooks: ScratchBoundaryTestHooks | null = null;
   private processes = new Map<number, ProcessRegistration>();
-  /**
-   * Exact channel generations detached from dispatch but whose engine-owned
-   * Atomics.waitAsync listener may still need to be woken after its guest
-   * Worker has stopped.
-   */
-  private retiredChannelListeners = new Set<ChannelInfo>();
-  private pendingChannelListenerCounts = new Map<ChannelInfo, number>();
-  private pendingChannelNativeObservations = new Map<ChannelInfo, Set<NativeI32Observation>>();
-  private retiredChannelSettlements = new Map<
-    ChannelInfo,
-    { promise: Promise<void>; resolve: () => void; notified: boolean }
-  >();
+  /** Waits for the requests in the channels of all programs. */
+  readonly channelListeners = new ChannelListeners<ChannelInfo>({
+    failed: () => this.#kernelFatalError !== null,
+    fail: (error) => this.#failKernelInstance(error),
+    isOpen: (channel) => this.isRegisteredChannel(channel),
+    serve: (channel) => this.handleSyscall(channel),
+    observe: (channel, then) => this.#observeGroupChannel(channel, then),
+  });
+
+  #observeGroupChannel(channel: ChannelInfo, then: (observation?: NativeI32Observation) => void): void {
+    this.#runOrDeferKernelEntry("retain exact native channel target in Rust", (entry) => {
+      const grouped = this.isRegisteredChannel(channel) ? this.processes.get(channel.pid)!.grouped : undefined;
+      const observation = grouped?.store.prepareChannelObservation(
+        grouped.handle, channel.receipt!, channel.channelOffset + CH_STATUS, entry);
+      entry.deferProtocolEffect(() => { then(observation); return undefined; });
+      return undefined;
+    });
+  }
+
   /**
    * The one compiler for program and thread modules on this host. Spawn and
    * exec use it here; the host entry uses it for top-level launches and
@@ -1029,8 +993,6 @@ export class CentralizedKernelWorker {
         this.#scratchBoundaryTestHooks = Object.freeze({
           isRegisteredChannel:
             options.isRegisteredChannel ?? previous?.isRegisteredChannel,
-          relistenChannel:
-            options.relistenChannel ?? previous?.relistenChannel,
         });
       },
       armDirectDoorbellForTest: (address: number): void => this.direct.listenAt(address),
@@ -1109,10 +1071,6 @@ export class CentralizedKernelWorker {
                   memory,
                   source: memory,
                   channelOffset,
-                  i32View: new Int32Array(
-                    memoryBuffer,
-                    channelOffset,
-                  ),
                 } satisfies ChannelInfo);
             }
             const exposedChannels: ChannelInfo[] = [];
@@ -1214,7 +1172,7 @@ export class CentralizedKernelWorker {
     this.#kernelFatalError = error;
     // [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] A failed
     // instance dispatches nothing, so no listener needs bounded delivery.
-    this.#waitAsyncDeliveryBound.stop();
+    this.channelListeners.stop();
     for (const { timer, reject } of this.#httpRequests.values()) {
       this.#cancelRegisteredTimeout(timer);
       reject(error);
@@ -1231,22 +1189,15 @@ export class CentralizedKernelWorker {
     // WHY: this method is reachable from an export catch while the exact
     // void-ingress scope is still unwinding. The fatal latch is synchronous,
     // but the host observer must run only after every entry token is revoked.
-    this.#scheduleMicrotaskListenerRoot(
-      "kernel fatal observer",
-      () => {
-        try {
-          this.callbacks.onKernelFatal?.(error);
-        } catch (callbackError) {
-          // The latch already prevents further dispatch. Keep an entry-layer
-          // reporting failure visible without reopening the poisoned instance.
-          console.error(
-            "[kernel-worker] onKernelFatal callback failed:",
-            callbackError,
-          );
-        }
-      },
-      true,
-    );
+    queueMicrotask(() => {
+      try {
+        this.callbacks.onKernelFatal?.(error);
+      } catch (callbackError) {
+        // The latch already prevents further dispatch. Keep an entry-layer
+        // reporting failure visible without reopening the poisoned instance.
+        console.error("[kernel-worker] onKernelFatal callback failed:", callbackError);
+      }
+    });
   }
 
   /**
@@ -2278,7 +2229,6 @@ export class CentralizedKernelWorker {
       memory,
       source,
       channelOffset,
-      i32View: grouped ? undefined : new Int32Array(memory.buffer, channelOffset),
       receipt: grouped?.receipt,
     };
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
@@ -2334,15 +2284,15 @@ export class CentralizedKernelWorker {
         // callbacks and listeners can therefore observe either the old
         // registration or the complete new one, never a partial mixture.
         this.processes.set(pid, registration);
-        this.listenOnChannel(channel);
+        this.channelListeners.listen(channel);
         return undefined;
       });
       entry.deferObserverEffect(() => {
         // WHY: target discovery is weak retirement telemetry, not part of
         // process registration. Invoke the host only after the exact
         // registration is committed and all kernel authority is revoked.
-        for (const target of [memory, memory.buffer, registration, channel, channel.i32View]) {
-          if (target) this.observeProcessMemoryTarget(memory, target);
+        for (const target of [memory, memory.buffer, registration, channel]) {
+          this.observeProcessMemoryTarget(memory, target);
         }
         return undefined;
       });
@@ -2981,7 +2931,7 @@ export class CentralizedKernelWorker {
     entry: KernelWorkerEntryContext,
   ): void {
     if (channel.receipt) this.#retireChannelWithinKernelEntry(channel, CHANNEL_REQUEST.retire.channel_closed, entry);
-    this.retireChannelListener(channel);
+    this.channelListeners.retire(channel);
   }
 
   private retireAsyncChannelsForProcess(
@@ -2991,100 +2941,6 @@ export class CentralizedKernelWorker {
     for (const channel of this.processes.get(pid)?.channels ?? []) {
       this.retireExactChannelAsyncState(channel, entry);
     }
-  }
-
-  /** Detach one exact listener generation without waking its guest Worker. */
-  private retireChannelListener(channel: ChannelInfo): void {
-    (this.retiredChannelListeners ??= new Set()).add(channel);
-  }
-
-  /**
-   * Release waitAsync listeners after the corresponding guest Worker stopped.
-   *
-   * `Atomics.waitAsync` has no cancellation API. Engines retain its unresolved
-   * Promise in a global waiter registry, and the Promise reaction closes over
-   * `channel`, pinning the process's entire Shared WebAssembly.Memory even
-   * after every ordinary host map has released it. Notify only after Worker
-   * termination: while a guest is live, it can also be waiting on CH_STATUS.
-   *
-   * The exact retired token remains until every pending listener callback has
-   * run and acknowledged the stale generation. Pool owners can await the
-   * returned Promise before reusing the backing or pthread slot.
-   */
-  settleRetiredChannelListeners(
-    pid: number,
-    space?: ProcessMemorySource,
-    expectedChannelOffset?: number,
-  ): Promise<void> {
-    const retired = this.retiredChannelListeners;
-    if (!retired || retired.size === 0) return Promise.resolve();
-    const settlements: Promise<void>[] = [];
-    const selected = Array.from(retired).filter(channel => channel.pid === pid
-      && (!space || channel.source === space)
-      && (expectedChannelOffset === undefined || channel.channelOffset === expectedChannelOffset));
-    for (const channel of selected) {
-      const state = this.retiredListenerSettlement(channel);
-      settlements.push(state.promise);
-      if ((this.pendingChannelListenerCounts?.get(channel) ?? 0) === 0) {
-        this.acknowledgeRetiredChannelListener(channel);
-        continue;
-      }
-      if (state.notified) continue;
-      state.notified = true;
-      try {
-        const observations = this.pendingChannelNativeObservations.get(channel);
-        if (!observations?.size) throw new MemoryGroupProtocolFault('Pending channel listener lost its native observation');
-        for (const observation of observations) observation.wake();
-      } catch (cause) {
-        state.notified = false;
-        // A failed wake cannot prove engine settlement or release its backing.
-        throw cause;
-      }
-    }
-    return Promise.all(settlements).then(() => {});
-  }
-
-  private retiredListenerSettlement(channel: ChannelInfo): {
-    promise: Promise<void>;
-    resolve: () => void;
-    notified: boolean;
-  } {
-    const settlements = this.retiredChannelSettlements ??= new Map();
-    const existing = settlements.get(channel);
-    if (existing) return existing;
-    let resolve!: () => void;
-    const promise = new Promise<void>((done) => {
-      resolve = done;
-    });
-    const state = { promise, resolve, notified: false };
-    settlements.set(channel, state);
-    return state;
-  }
-
-  private acknowledgeRetiredChannelListener(channel: ChannelInfo): void {
-    if ((this.pendingChannelListenerCounts?.get(channel) ?? 0) !== 0
-        || (this.pendingChannelNativeObservations.get(channel)?.size ?? 0) !== 0) return;
-    (this.retiredChannelListeners ??= new Set()).delete(channel);
-    const state = this.retiredChannelSettlements?.get(channel);
-    if (!state) return;
-    this.retiredChannelSettlements.delete(channel);
-    state.resolve();
-  }
-
-  private beginChannelListenerWait(channel: ChannelInfo): void {
-    const counts = this.pendingChannelListenerCounts ??= new Map();
-    counts.set(channel, (counts.get(channel) ?? 0) + 1);
-    // [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] Every channel
-    // wait starts here.
-    this.#waitAsyncDeliveryBound.waiterArmed();
-  }
-
-  private finishChannelListenerWait(channel: ChannelInfo): boolean {
-    const counts = this.pendingChannelListenerCounts ??= new Map();
-    const remaining = (counts.get(channel) ?? 1) - 1;
-    if (remaining > 0) counts.set(channel, remaining);
-    else counts.delete(channel);
-    return remaining <= 0;
   }
 
   private observeProcessMemoryTarget(
@@ -3108,7 +2964,7 @@ export class CentralizedKernelWorker {
     const testHook = this.#scratchBoundaryTestHooks?.isRegisteredChannel;
     if (testHook) return testHook(channel);
     const registration = this.processes.get(channel.pid);
-    return !(this.retiredChannelListeners?.has(channel) ?? false)
+    return !this.channelListeners.isRetired(channel)
       && registration !== undefined
       && registration.memory === channel.memory
       && registration.source === channel.source
@@ -3185,28 +3041,6 @@ export class CentralizedKernelWorker {
     );
   }
 
-  #runScheduledListenerRoot(
-    label: string,
-    operation: () => void,
-    runAfterFatal = false,
-  ): void {
-    if (this.#kernelFatalError !== null && !runAfterFatal) return;
-    try {
-      const result: unknown = operation();
-      if (result !== undefined) {
-        throw kernelEntryEffectFailure(
-          `${label} returned a value`,
-          result,
-        );
-      }
-    } catch (cause) {
-      this.#failKernelInstance(kernelEntryEffectFailure(
-        `${label} failed`,
-        cause,
-      ));
-    }
-  }
-
   /** Delays past an engine timer's limit; see long-timeout.ts. */
   readonly #longTimeouts = new LongTimeouts<ReturnType<typeof setTimeout>>({
     schedule: (operation, delayMs) =>
@@ -3232,223 +3066,6 @@ export class CentralizedKernelWorker {
   ): void {
     if (timer === undefined) return;
     this.#longTimeouts.cancel(timer as ReturnType<typeof setTimeout>);
-  }
-
-  #scheduleImmediateListenerRoot(
-    label: string,
-    operation: () => void,
-  ): void {
-    try {
-      setImmediate(() => this.#runScheduledListenerRoot(label, operation));
-    } catch (cause) {
-      this.#failKernelInstance(kernelEntryEffectFailure(
-        `${label} scheduling failed`,
-        cause,
-      ));
-    }
-  }
-
-  #scheduleMicrotaskListenerRoot(
-    label: string,
-    operation: () => void,
-    runAfterFatal = false,
-  ): void {
-    try {
-      queueMicrotask(() => this.#runScheduledListenerRoot(
-            label,
-            operation,
-            runAfterFatal,
-          ));
-    } catch (cause) {
-      if (runAfterFatal) {
-        // Scheduling the best-effort fatal observer cannot replace the
-        // generation error that has already been latched.
-        try {
-          console.error("[kernel-worker] kernel fatal observer scheduling failed", cause);
-        } catch {
-          /* reporting remains best-effort after the fatal latch */
-        }
-        return;
-      }
-      this.#failKernelInstance(kernelEntryEffectFailure(
-        `${label} scheduling failed`,
-        cause,
-      ));
-    }
-  }
-
-  #continueWaitAsyncListenerRoot(
-    promise: Promise<unknown>,
-    label: string,
-    operation: () => void,
-    onSettled?: () => void,
-  ): void {
-    let settled = false;
-    const settle = (): boolean => {
-      if (settled) return true;
-      settled = true;
-      try {
-        onSettled?.();
-        return true;
-      } catch (cause) {
-        this.#failKernelInstance(kernelEntryEffectFailure(
-          `${label} settlement failed`,
-          cause,
-        ));
-        return false;
-      }
-    };
-    try {
-      promise.then(
-          () => {
-            if (settle()) this.#runScheduledListenerRoot(label, operation);
-          },
-          (cause: unknown) => {
-            settle();
-            this.#failKernelInstance(kernelEntryEffectFailure(
-              `${label} wait failed`,
-              cause,
-            ));
-          },
-      );
-    } catch (cause) {
-      settle();
-      this.#failKernelInstance(kernelEntryEffectFailure(
-        `${label} continuation registration failed`,
-        cause,
-      ));
-    }
-  }
-
-  /** Refresh the exact mailbox word on both address-space backends. */
-  private loadChannelStatus(channel: ChannelInfo): number {
-    if (channel.source instanceof GroupProcessAddressSpace) {
-      return channel.source.atomicLoadI32(channel.channelOffset + CH_STATUS);
-    }
-    // Preserve the ordinary view for remaining native channel consumers.
-    channel.i32View = new Int32Array(channel.source.buffer, channel.channelOffset);
-    return Atomics.load(channel.i32View, CH_STATUS / Int32Array.BYTES_PER_ELEMENT);
-  }
-
-  /**
-   * Listen for a syscall on a channel using Atomics.waitAsync.
-   * When the process sets status to PENDING, we handle the syscall.
-   */
-  private listenOnChannel(channel: ChannelInfo, inRelistenTask = false): void {
-    if (this.#kernelFatalError !== null) return;
-    // A waitAsync continuation from the discarded exec image may run after a
-    // replacement registration with the same pid has been installed.
-    if (!this.isRegisteredChannel(channel)) return;
-    // WHY: completion's relisten can race the prior wait's resolved reaction.
-    // Only that exact channel's one pending listener owns the next recheck;
-    // its settlement decrements BEFORE re-entry. A second native waiter can
-    // steal notify(count=1) from the guest and strand a COMPLETE exit request.
-    if ((this.pendingChannelListenerCounts?.get(channel) ?? 0) !== 0) return;
-
-    const currentStatus = this.loadChannelStatus(channel);
-
-    if (currentStatus === CH_PENDING) {
-      // Browser waitAsync reactions can chain with other microtasks. Give
-      // worker messages and timers a turn before dispatch. A scheduled
-      // relisten already took that turn and checked the registration above.
-      if (this.relistenBatchSize <= 1 && !inRelistenTask) {
-        this.#scheduleImmediateListenerRoot(
-          `scheduled syscall dispatch pid=${channel.pid}`,
-          () => {
-            if (this.isRegisteredChannel(channel)) {
-              this.handleSyscall(channel);
-            }
-          },
-        );
-      } else {
-        this.handleSyscall(channel);
-      }
-      return;
-    }
-
-    // Wait for status to change from its current value.
-    // After a syscall completes, the process resets status COMPLETE→IDLE,
-    // then on its next syscall sets IDLE→PENDING. We need to handle all
-    // transitions, not just IDLE→PENDING.
-    this.#prepareChannelObservation(channel, observation => {
-      this.#armChannelObservation(channel, observation, currentStatus); return undefined;
-    });
-  }
-
-  #prepareChannelObservation(channel: ChannelInfo,
-    ready: (observation: NativeI32Observation) => undefined): void {
-    this.beginChannelListenerWait(channel);
-    const source = channel.source;
-    if (!(source instanceof GroupProcessAddressSpace)) {
-      ready(prepareProcessNativeObservationI32(source, channel.channelOffset + CH_STATUS)); return;
-    }
-    this.#runOrDeferKernelEntry('retain exact native channel target in Rust', entry => {
-      const registration = this.processes.get(channel.pid), grouped = registration?.grouped;
-      if (!grouped || registration.source !== source || !this.isRegisteredChannel(channel)) {
-        entry.deferProtocolEffect(() => {
-          if (this.finishChannelListenerWait(channel) && this.retiredChannelListeners?.has(channel)) {
-            this.acknowledgeRetiredChannelListener(channel);
-          }
-        });
-        return undefined;
-      }
-      let observation: NativeI32Observation;
-      try {
-        observation = grouped.store.prepareChannelObservation(grouped.handle, channel.receipt!, channel.channelOffset + CH_STATUS, entry);
-      } catch (error) {
-        if (!(error instanceof GroupMemoryStorageRefusal) || error.errno !== ESRCH) throw error;
-        entry.deferProtocolEffect(() => {
-          if (this.finishChannelListenerWait(channel) && this.retiredChannelListeners?.has(channel)) {
-            this.acknowledgeRetiredChannelListener(channel);
-          }
-        });
-        return undefined;
-      }
-      entry.deferProtocolEffect(() => ready(observation));
-      return undefined;
-    });
-  }
-
-  #armChannelObservation(channel: ChannelInfo, observation: NativeI32Observation, currentStatus: number): void {
-    const observations = this.pendingChannelNativeObservations.get(channel) ?? new Set<NativeI32Observation>();
-    this.pendingChannelNativeObservations.set(channel, observations); observations.add(observation);
-    let waitResult;
-    try { waitResult = observation.arm(currentStatus); }
-    catch (cause) {
-      this.#failKernelInstance(kernelEntryEffectFailure(`channel observer arming pid=${channel.pid} failed`, cause));
-      return;
-    }
-
-    if (waitResult.async) {
-      let retiredWhenSettled = false;
-      this.#continueWaitAsyncListenerRoot(
-        waitResult.value,
-        `channel wait continuation pid=${channel.pid}`,
-        () => {
-          if (retiredWhenSettled) return;
-          // Check that this exact registration generation is still current.
-          if (!this.isRegisteredChannel(channel)) return;
-          // Status changed — re-enter to check new value
-          this.listenOnChannel(channel);
-        },
-        () => {
-          if (!observation.settled) throw new MemoryGroupProtocolFault('Native channel wait has not actually settled');
-          observations.delete(observation);
-          if (!observations.size) this.pendingChannelNativeObservations.delete(channel);
-          const finalListener = this.finishChannelListenerWait(channel);
-          retiredWhenSettled =
-            this.retiredChannelListeners?.has(channel) === true;
-          if (retiredWhenSettled && finalListener) this.acknowledgeRetiredChannelListener(channel);
-        },
-      );
-    } else {
-      observations.delete(observation);
-      if (!observations.size) this.pendingChannelNativeObservations.delete(channel);
-      this.finishChannelListenerWait(channel);
-      // Synchronous result — status already changed from what we expected
-      // Re-check on next tick to avoid stack overflow from tight loops
-      this.relistenChannel(channel);
-    }
   }
 
   toKernelPtr(value: number | bigint): KernelPointer {
@@ -3520,7 +3137,7 @@ export class CentralizedKernelWorker {
     if ((left & bits.thread_ended) !== 0) this.#removeChannelWithinKernelEntry(pid, channel.channelOffset, entry);
     if ((left & bits.events) !== 0) this.#settleWithinKernelEntry(entry);
     if ((left & bits.timer) !== 0) this.#armKernelWaitTimer((exports.kernel_wait_next_timeout_ns as () => bigint)());
-    if ((left & bits.answered) !== 0) entry.deferProtocolEffect(() => { this.relistenChannel(channel); });
+    if ((left & bits.answered) !== 0) entry.deferProtocolEffect(() => { this.channelListeners.relisten(channel); });
     // One that waits needs no listener: that would wake this Worker with each
     // answer. A record of the kernel says when to look again.
   }
@@ -3535,7 +3152,7 @@ export class CentralizedKernelWorker {
       (pid: number, tid: number, channel: bigint, generation: bigint, reason: number) => number;
     const { told, listen } = CHANNEL_REQUEST.retired;
     const left = retire(channel.pid, channel.tid, BigInt(channel.channelOffset), generation, reason);
-    if ((left & listen) !== 0) entry.deferProtocolEffect(() => { this.relistenChannel(channel); });
+    if ((left & listen) !== 0) entry.deferProtocolEffect(() => { this.channelListeners.relisten(channel); });
     return (left & told) !== 0;
   }
 
@@ -3644,7 +3261,6 @@ export class CentralizedKernelWorker {
     channel: ChannelInfo,
     label: string,
     operation: (entry: KernelWorkerEntryContext) => undefined,
-    dedupeKey: object = channel,
   ): void {
     this.#runOrDeferKernelEntry(
       `${label} pid=${channel.pid}`,
@@ -3655,12 +3271,12 @@ export class CentralizedKernelWorker {
         ) {
           return;
         }
-        if (this.loadChannelStatus(channel) !== CH_PENDING) {
+        if (channelStatus(channel) !== CHANNEL_STATUS_PENDING) {
           // The request has its answer already. Nobody else may be listening
           // for the next one. After exit there is none, and a listener would
           // take the first wake of a thread that gets the channel next.
           if (processDataView(channel.source, channel.channelOffset).getUint32(CH_SYSCALL, true) !== SYS_EXIT) {
-            entry.deferProtocolEffect(() => { this.relistenChannel(channel); });
+            entry.deferProtocolEffect(() => { this.channelListeners.relisten(channel); });
           }
           return;
         }
@@ -3669,7 +3285,7 @@ export class CentralizedKernelWorker {
         }
         operation(entry);
       },
-      dedupeKey,
+      channel,
     );
   }
 
@@ -3803,48 +3419,6 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Schedule re-listen on a channel.
-   *
-   * Uses queueMicrotask for speed (near-zero delay between syscalls).
-   * Every Nth call (relistenBatchSize), yields via setImmediate so timer
-   * callbacks (setTimeout/setInterval) can fire — prevents event loop
-   * starvation while keeping throughput close to Node.js native setImmediate.
-   *
-   * The dedicated browser worker sets relistenBatchSize=1 so every relisten
-   * is deferred through its MessageChannel-backed setImmediate queue. This
-   * lets worker messages and timers interleave with multi-process syscall
-   * traffic. Node.js retains the larger native-setImmediate batch.
-   */
-  private relistenCount = 0;
-  /** How many syscalls to process via microtask before yielding to the event
-   *  loop via setImmediate. Default 64 is tuned for Node.js. The dedicated
-   *  browser worker sets this to 1 so worker messages keep progressing. */
-  relistenBatchSize = 64;
-
-  private relistenChannel(channel: ChannelInfo): void {
-    const testHook = this.#scratchBoundaryTestHooks?.relistenChannel;
-    if (testHook) {
-      testHook(channel);
-      return;
-    }
-    if (this.#kernelFatalError !== null || !this.isRegisteredChannel(channel)) return;
-    this.relistenCount++;
-    const useImmediate = this.relistenCount >= this.relistenBatchSize;
-    if (useImmediate) {
-      this.relistenCount = 0;
-      this.#scheduleImmediateListenerRoot(
-        `channel relisten pid=${channel.pid}`,
-        () => this.listenOnChannel(channel, true),
-      );
-    } else {
-      this.#scheduleMicrotaskListenerRoot(
-        `channel relisten pid=${channel.pid}`,
-        () => this.listenOnChannel(channel),
-      );
-    }
-  }
-
-  /**
    * Publish every result the kernel decided for a parked channel, then keep
    * the one host timer that re-enters the kernel at its next park deadline.
    *
@@ -3901,7 +3475,7 @@ export class CentralizedKernelWorker {
       // has served yet, or a `clone` that waited.
       const channel = this.processes.get(pid)?.channels.find((candidate) => candidate.tid === tid);
       if (channel && this.isRegisteredChannel(channel)) {
-        entry.deferProtocolEffect(() => { this.relistenChannel(channel); });
+        entry.deferProtocolEffect(() => { this.channelListeners.relisten(channel); });
       }
     }
 
@@ -4040,21 +3614,20 @@ export class CentralizedKernelWorker {
     const { pid, tid, memory, space: source, slot: { channelOffset }, place } = thread;
     const channel: ChannelInfo = {
       pid, tid, memory, source, channelOffset,
-      i32View: place ? undefined : new Int32Array(memory.buffer, channelOffset),
       receipt: place?.expectation.receipt,
     };
     this.processes.get(pid)!.channels.push(channel);
     this.#noteGuestMayRun(source);
     entry.deferObserverEffect(() => {
       // Weak observation can run any code of the host.
-      for (const target of [channel, channel.i32View]) if (target) this.observeProcessMemoryTarget(memory, target);
+      this.observeProcessMemoryTarget(memory, channel);
       return undefined;
     });
-    entry.deferProtocolEffect(() => { this.listenOnChannel(channel); return undefined; });
+    entry.deferProtocolEffect(() => { this.channelListeners.listen(channel); return undefined; });
     entry.deferProtocolTransactionStart(() => {
       const start = this.callbacks.onClone ?? (() => Promise.reject(new Error("this host starts no threads")));
       start(thread).catch((cause: unknown) => {
-        this.#failKernelInstance(kernelEntryEffectFailure(`starting thread ${tid} of pid=${pid}`, cause));
+        this.#failKernelInstance(new Error(`starting thread ${tid} of pid=${pid}`, { cause }));
       });
       return undefined;
     });
@@ -4195,7 +3768,7 @@ export class CentralizedKernelWorker {
    * `host_proc_quiescent_epoch`: the mutation epoch of `pid`'s memory if no
    * guest code of the process can be running, else -1.
    *
-   * Every thread channel of the process must sit at `CH_PENDING`: a thread
+   * Every thread channel of the process must sit at `CHANNEL_STATUS_PENDING`: a thread
    * stores it (sequentially consistent, after all its other stores) right
    * before it blocks, and only this worker's completion moves it on, so a
    * parked thread runs nothing but the glue's wait loop, which stores only
@@ -4216,7 +3789,7 @@ export class CentralizedKernelWorker {
     // image's execution/lifecycle barrier is integrated.
     if (registration.source instanceof GroupProcessAddressSpace) return -1n;
     for (const channel of registration.channels) {
-      if (this.loadChannelStatus(channel) !== CH_PENDING) return -1n;
+      if (channelStatus(channel) !== CHANNEL_STATUS_PENDING) return -1n;
     }
     for (const other of this.processes.values()) {
       if (other !== registration && other.memory === registration.memory) {
@@ -4248,7 +3821,7 @@ export class CentralizedKernelWorker {
       }
       return undefined;
     }));
-    await this.settleRetiredChannelListeners(pid, space, channelOffset);
+    await this.channelListeners.settle(pid, space, channelOffset);
   }
 
   /** Nothing of the host runs in thread slot `slot` of `pid` any more. `surely`

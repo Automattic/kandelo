@@ -198,7 +198,7 @@ function writeChannelSyscall(
   args: readonly number[],
 ): void {
   Atomics.store(
-    channel.i32View,
+    new Int32Array(channel.memory.buffer, channel.channelOffset),
     CH_STATUS / Int32Array.BYTES_PER_ELEMENT,
     CHANNEL_STATUS_PENDING,
   );
