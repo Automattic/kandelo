@@ -62,7 +62,15 @@ struct NativeMemoryServices {
   static void Major(JSContext* cx,JSGCStatus status,JS::GCReason reason,void* raw){
     auto* isolate=static_cast<Isolate*>(raw);auto& data=Data(isolate);CHECK(data.cx==cx);
     Notify(isolate,status==JSGC_BEGIN,kGCTypeMarkSweepCompact,Flags(data,reason));
-    if(status==JSGC_END){SyncNativeExternalPressure(*data.state);OnNativeMemoryGC(*data.state);}
+    if(status==JSGC_END){
+      // Growth is measured from what a full collection left. Set that first,
+      // so the reconciliation below cannot ask for another collection. One of
+      // a few zones need not have reached the owners of external memory.
+      if(cx->runtime()->gc.isFullGc())
+        data.state->externalLowSinceGc=size_t(std::min(
+            data.state->nativeExternalCredits.load(),uint64_t(SIZE_MAX)));
+      SyncNativeExternalPressure(*data.state);OnNativeMemoryGC(*data.state);
+    }
   }
   static void Minor(JSContext* cx,bool begin,void* raw){
     auto* isolate=static_cast<Isolate*>(raw);auto& data=Data(isolate);CHECK(data.cx==cx);
