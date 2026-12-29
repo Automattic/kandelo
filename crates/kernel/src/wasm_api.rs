@@ -14905,7 +14905,9 @@ fn settle_wakeup_sources() {
     // A direct sleeper's park with a deadline (in-thread kernel) also needs
     // the host's park timer re-armed, which the completion settle does.
     let direct_deadlines = crate::wait_park::with(|parks| parks.take_direct_deadlines_changed());
-    if settle_parks() || direct_deadlines {
+    // So does a call that changes the memory of a group.
+    let group_calls = unsafe { &mut *PROCESS_TABLE.0.get() }.group_call_is_sooner();
+    if settle_parks() || direct_deadlines || group_calls {
         crate::wakeup::push(0, wasm_posix_shared::wakeup_event_wire::TYPE_WAIT_COMPLETE);
     }
     // A notice asks for this very step. The host need not come back for it if
@@ -15045,6 +15047,7 @@ pub extern "C" fn kernel_wait_next_timeout_ns() -> i64 {
     let signal = crate::process_timers::next_timeout_ns(table, &mut host);
     // Nothing timed: answer without the clock read (a host call).
     let device = crate::device_deadline::next(table);
+    table.tell_next_group_call();
     let (park, device) = if device.is_some() || crate::wait_park::with(|parks| parks.has_deadline()) {
         let now = match crate::wait_park::now_ns(&mut host) {
             Ok(now) => now,

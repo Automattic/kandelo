@@ -274,6 +274,22 @@ impl ProcessTable {
         }).min()
     }
 
+    /// The host learns now when a waiting call has to be looked at next, and
+    /// comes back by then.
+    pub fn tell_next_group_call(&mut self) {
+        let next = self.next_group_call();
+        self.group_operations().told = next;
+    }
+
+    /// Whether a waiting call has to be looked at before the host comes back.
+    /// Any kernel entry can lead to that. The host must hear of it: the call may
+    /// hold all threads of its program still, and then none of them makes a call
+    /// that would bring the host back.
+    pub fn group_call_is_sooner(&mut self) -> bool {
+        let Some(next) = self.next_group_call() else { return false };
+        self.group_operations().told.is_none_or(|told| next < told)
+    }
+
     /// Go on with every waiting call for which it is time at `now`, and answer
     /// those that are over.
     pub fn settle_group_calls(&mut self, now: MonotonicNs, forks: &mut dyn Forks, host: &mut dyn HostIO) {

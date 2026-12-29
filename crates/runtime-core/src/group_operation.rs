@@ -94,11 +94,14 @@ impl MapMemory for Operation {
 }
 pub(crate) struct Operations {
     entries: PreparedMap<Key, Operation>,
+    /// When the host looks at the calls that wait, as it was last told.
+    told: Option<crate::wait_queue::MonotonicNs>,
 }
 impl Operations {
     pub(crate) const fn new() -> Self {
         Self {
             entries: PreparedMap::new(),
+            told: None,
         }
     }
 }
