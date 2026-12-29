@@ -300,6 +300,12 @@ pub const EXTENSION_REQUEST_DESCRIPTORS: &[SyscallArgDescriptor] = &[
         crate::extension_requests::MEMGROUP_V1,
         [desc!(0, InOut, arg!(1), required)]
     ),
+    entry!(
+        // (buffer, size, op, argument, after), of at most
+        // `libraries::CHUNK_BYTES`, which the kernel checks.
+        crate::extension_requests::LIBRARIES,
+        [desc!(0, InOut, arg!(1), required)]
+    ),
 ];
 
 /// The descriptor entry for a channel request: a base syscall first, then an

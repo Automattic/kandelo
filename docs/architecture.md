@@ -1870,16 +1870,25 @@ may start at zero until those exports are published. This is distinct from a
 fork snapshot: saved import values and table positions must match exactly, and
 an inconsistent saved function pointer remains an error.
 
-The dlopen replay list and its atomic pthread-fork lock live in a transient,
-host-private control record. The same host build writes and reads that record
-during one process lifetime; guest code and persisted artifacts never
-interpret it. Changing that record's size is therefore not a guest ABI change,
-while the public ABI snapshot/classifier remains authoritative.
+The kernel keeps the list of the shared libraries that a process has loaded, with
+their places in its memory and function table, and what the program changed in
+that table since (`crates/runtime-core/src/libraries.rs`). It is state of the
+process like its mappings: fork copies it in the same step, and exec and exit
+drop it. Parent and child share the list until one of them changes it. A
+program's Workers read and change it with a request on their own channel
+(`extension_requests::LIBRARIES`, `host/src/process-libraries.ts`). The bytes of a
+library are not in it: it names them by their SHA-256, and says where they are in
+the process's memory if some Worker may have no compiled image of them.
+
+Three words in a host-private control record in the program's memory belong to
+it: the lock that a thread holds while it reads or changes the list, the owner of
+a load that waits for the program, and the generation of the list. The program's
+own code compares that generation before it calls through the function table.
 
 Pthread workers have separate Wasm instances, tables, and exception tags, so
 no JavaScript reference is structured-cloned from the process worker. Each
-pthread owns a local dynamic-linker replica. Under the process archive lock it
-compares a shared generation, instantiates missing side modules at their exact
+pthread owns a local dynamic-linker replica. Under that lock it compares the
+generation, instantiates missing side modules at their exact
 bases, registers fresh function/exception catalogs, and applies the typed table
 journal. The same mechanism supports `dlopen`/`dlsym` from a pthread and fork
 from a pthread after dynamic loading, both tested on both backends
@@ -2644,8 +2653,7 @@ running programs keep the old one.
 - The kernel worker checks each report by reading the file itself. A process
   chooses what it reports, and other users' programs will run the result.
 - A process, its threads and its fork children hold the same libraries. The
-  fork archive in process memory then names such a library instead of
-  carrying its bytes.
+  kernel's list of them then needs no bytes in the process's memory.
 - A module stays while a process holds it, and for 30 seconds after, within
   128 MiB of Wasm bytes.
 - Memory groups run translated code, so a library has a second module for them

@@ -1575,8 +1575,8 @@ protocol.
 
 The main fork trampoline is captured before side exports enter the symbol
 table, so a later extension cannot interpose the coordinator's `fork` target.
-Failed loads may leave non-shrinkable null table gaps. Successful archive
-events retain exact parent memory/table bases, handle values,
+Failed loads may leave non-shrinkable null table gaps. The kernel's list of the
+process's libraries ([architecture](architecture.md)) has the exact parent memory/table bases, handle values,
 `RTLD_LOCAL`/`RTLD_GLOBAL` visibility, dependency/provider edges, and nested
 transaction rollback state. A fresh child recreates modules in dependency
 order, pads to and validates their exact bases, registers their function and
@@ -1614,14 +1614,14 @@ same addresses out zero-filled under the library still using them.
 
 Pthread workers have distinct Wasm instances, tables, tags, and Stores; no
 JavaScript reference is copied between them. Each pthread therefore owns a
-local dynamic-linker replica driven by the process archive's generation
-journal. A host-private loader-owner lease serializes staged initialization
-across workers, while a shorter archive lock publishes complete records.
+local dynamic-linker replica driven by the generation of the kernel's list. A
+host-private loader-owner lease serializes staged initialization
+across workers, while a shorter lock is held to change the list.
 Unchanged generations take a fast path. This supports `dlopen`/`dlsym` from a
 pthread and `fork()` after dynamic loading; the fork child recreates the
 calling thread's local replica and process module/table state.
 
-For TLS-bearing side modules, each archive entry also preserves the live
+For TLS-bearing side modules, each entry of the list also has the live
 positive `__tls_base`. Replay restores only that mutable global using the
 process pointer type. It does not call `__wasm_init_tls`: the child memory copy
 already contains live TLS, and reinitialization would overwrite C++ landing-pad
@@ -2945,11 +2945,11 @@ state. The list of changed pages is Rust (`crates/process-runtime`). It has room
 for 288 tables that are changed or shared, and 296 runs of changed pages; beyond
 that it joins the two nearest runs of a table, which saves some unchanged pages
 too. A generation-published table journal brings pthread replicas to the
-same state before indirect/table-reference use. The dynamic-link archive first
-recreates side modules at their exact memory/table bases and registers their
+same state before indirect/table-reference use. The kernel's list of libraries
+first recreates side modules at their exact memory/table bases and registers their
 function catalogs; table-state replay then resolves entries against those
-fresh functions. Publication writes records before the generation fence, so a
-reader can never treat a partially initialized recipe as current.
+fresh functions. The generation in the program's memory is written after the list
+has changed, so a reader never sees a new number and an old list.
 
 ## Catch-handler resume
 

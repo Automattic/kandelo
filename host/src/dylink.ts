@@ -36,7 +36,7 @@ import {
   requireForkUnwindTag,
 } from "./fork-unwind-transport";
 import {
-  libraryFacts, libraryImageOf, ownedModuleBytes, registerLibraryImageReflection, releaseLibraryFacts,
+  digestOfModuleBytes, libraryFacts, libraryImageOf, ownedModuleBytes, registerLibraryImageReflection, releaseLibraryFacts,
 } from "./library-image";
 import {
   libraryRefusal, registerLibraryReflection, withoutStart,
@@ -498,11 +498,14 @@ export interface DylinkForkActivationOwner {
   prepare(request: DylinkForkActivationRequest): PreparedDylinkForkActivation;
 }
 
-/** Compact live linker state persisted by the process fork archive. */
+/** A library in the kernel's list (`process-libraries.ts`), which this file
+ * calls the archive. */
 export interface DylinkForkLibraryState {
   readonly name: string;
   /** Loader-owned immutable-by-contract artifact snapshot. */
   readonly moduleBytes: Readonly<Uint8Array>;
+  /** Their SHA-256, in a state that the kernel gave. */
+  readonly digest?: Readonly<Uint8Array>;
   readonly memoryBase: number;
   readonly tableBase: number;
   readonly activationId?: number;
@@ -540,6 +543,7 @@ export interface DylinkForkTransactionState {
   readonly token: number;
   readonly name: string;
   readonly moduleBytes: Readonly<Uint8Array>;
+  readonly digest?: Readonly<Uint8Array>;
   readonly globalVisibility: boolean;
 }
 
@@ -2821,6 +2825,10 @@ export function loadSharedLibrarySync(
   );
 }
 
+/** A state without a digest is of this Worker's own linker. */
+const sameDigest = (known: Readonly<Uint8Array> | undefined, digest: Uint8Array): boolean =>
+  known === undefined || known.every((byte, index) => byte === digest[index]);
+
 /**
  * Manages dynamic linking state for a single process. Provides the dlopen/dlsym/
  * dlclose API that maps to C runtime calls.
@@ -3128,13 +3136,6 @@ export class DynamicLinker {
       }
     }
 
-    const bytesEqual = (
-      left: Readonly<Uint8Array>,
-      right: Readonly<Uint8Array>,
-    ): boolean =>
-      left.length === right.length
-      && (left.buffer === right.buffer && left.byteOffset === right.byteOffset
-        || left.every((byte, index) => byte === right[index]));
     const clearIssuedMarker = (
       transaction: PendingDlopenTransaction,
     ): void => {
@@ -3285,7 +3286,7 @@ export class DynamicLinker {
       if (
         transaction.name !== archivedTransaction.name
         || transaction.globalVisibility !== archivedTransaction.globalVisibility
-        || !bytesEqual(transaction.moduleBytes, archivedTransaction.moduleBytes)
+        || !sameDigest(archivedTransaction.digest, digestOfModuleBytes(transaction.moduleBytes))
       ) {
         throw new Error(
           `staged dlopen transaction ${transaction.token} changed identity`,
@@ -3632,11 +3633,7 @@ export class DynamicLinker {
             !== (archived.initialization !== undefined)
         )
       )
-      || live.moduleBytes.length !== archived.moduleBytes.length
-      || (live.moduleBytes.buffer !== archived.moduleBytes.buffer
-        && !live.moduleBytes.every(
-          (byte, index) => byte === archived.moduleBytes[index],
-        ))
+      || !sameDigest(archived.digest, digestOfModuleBytes(live.moduleBytes))
     ) {
       throw new Error(
         `${archived.name}: dynamic-linker replay instance does not match its fork state`,

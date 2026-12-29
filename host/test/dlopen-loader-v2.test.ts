@@ -16,14 +16,17 @@ import {
   LOADER2_MODULE, LOADER2_REASON, LOADER3_IMPORT, LOADER3_INSPECT_VERSION, LOADER3_MAP_VERSION, LOADER3_MODULE,
   LOADER3_NAME_VERSION,
 } from "../src/generated/program-extensions";
+import { libraryListAnswers } from "./support/library-list";
 import { readLibraryFile } from "./support/wasm-reader";
 
 setLibraryReader(readLibraryFile);
 
-// The guest-mapping path allocates its fork archive with mmap requests on
-// the Worker's channel. Stand in for the kernel: a bump allocator above the
-// fixture's fixed addresses, answered when the host waits.
-const kernel = vi.hoisted(() => ({ next: 0 }));
+// The guest-mapping path sends requests on the Worker's channel. Stand in for
+// the kernel: a bump allocator above the fixture's fixed addresses and a list of
+// libraries, answered when the host waits.
+const kernel = vi.hoisted(() => ({
+  next: 0, libraries: (..._args: [number, number, number, number, number]): number => -38,
+}));
 vi.mock("../src/channel-completion-wait", async (importOriginal) => {
   const original = await importOriginal<typeof import("../src/channel-completion-wait")>();
   const abi = await import("../src/generated/abi");
@@ -38,9 +41,12 @@ vi.mock("../src/channel-completion-wait", async (importOriginal) => {
         const length = Number(view.getBigInt64(base + abi.CH_ARGS + abi.CH_ARG_SIZE, true));
         result = kernel.next;
         kernel.next = (kernel.next + length + 15) & ~15;
-        if (kernel.next > words.buffer.byteLength) throw new Error("fixture memory exhausted");
+        if (kernel.next > CHANNEL - PAGE) throw new Error("fixture memory exhausted");
       } else if (syscall === abi.ABI_SYSCALLS.Munmap) {
         result = 0;
+      } else if (syscall === abi.EXTENSION_REQUEST_LIBRARIES) {
+        const argument = (index: number) => Number(view.getBigInt64(base + abi.CH_ARGS + index * abi.CH_ARG_SIZE, true));
+        result = kernel.libraries(argument(0), argument(1), argument(2), argument(3), argument(4));
       }
       view.setBigInt64(base + abi.CH_RETURN, BigInt(result), true);
       view.setUint32(base + abi.CH_ERRNO, result < 0 ? -result : 0, true);
@@ -55,6 +61,8 @@ const name = (text: string) => [text.length, ...bytes(text)];
 const section = (id: number, content: number[]) => [id, content.length, ...content];
 const custom = (sectionName: string, content: number[]) => section(0, [...name(sectionName), ...content]);
 const HEADER = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+
+const MEMORY_PAGES = 7;
 
 /** An empty `KDS1` index, as wasm-ld writes for a library with no rows. */
 const EMPTY_INDEX = [...bytes("KDS1"), 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -71,7 +79,7 @@ const SIDE_MODULE = Uint8Array.from([
   ...section(1, [2, 0x60, 0, 1, 0x7f, 0x60, 0, 0]),
   ...section(2, [
     3,
-    ...name("env"), ...name("memory"), 0x02, 0x03, 1, 4,
+    ...name("env"), ...name("memory"), 0x02, 0x03, 1, MEMORY_PAGES,
     ...name("env"), ...name("host_value"), 0x00, 0,
     ...name("napi"), ...name("napi_value"), 0x00, 0,
   ]),
@@ -95,7 +103,7 @@ const SLOT_FUNCTIONS = Uint8Array.from([
 ]);
 
 const PAGE = 65536;
-const CHANNEL = 4096;
+const CHANNEL = 5 * PAGE;
 const RECORD = 8192;
 const BINDINGS = 8320;
 const NAMES = 8448;
@@ -112,7 +120,8 @@ const LOADERS = {
 
 function loaderFixture(programLoaderVersion: LoaderVersion | undefined) {
   kernel.next = 2 * PAGE;
-  const memory = new WebAssembly.Memory({ initial: 4, maximum: 4, shared: true });
+  const memory = new WebAssembly.Memory({ initial: MEMORY_PAGES, maximum: MEMORY_PAGES, shared: true });
+  kernel.libraries = libraryListAnswers(memory);
   const table = new WebAssembly.Table({ initial: 4, element: "anyfunc" });
   const slots = new WebAssembly.Instance(new WebAssembly.Module(SLOT_FUNCTIONS)).exports;
   table.set(1, slots.a as WebAssembly.ExportValue as never);

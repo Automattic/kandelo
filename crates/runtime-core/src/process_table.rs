@@ -1866,6 +1866,7 @@ impl ProcessTable {
         child.memory.inherit_group_linear_memory(
             &self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.memory,
         )?;
+        child.libraries = self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.libraries.of_child();
         // POSIX fork leaves one thread in the child, and that thread inherits
         // the mask of the task that called fork rather than the process
         // leader's mask.
@@ -3477,6 +3478,32 @@ mod wait_tests {
         assert_eq!(child.memory.layout_metadata().max_addr, 3000 * 65536);
         assert!(child.thread_slots.take(&mut child.memory, Thread, 1).is_ok());
         assert_eq!(child.thread_slots.take(&mut child.memory, Thread, 2), Err(Errno::EAGAIN));
+    }
+
+    #[test]
+    fn a_child_has_the_libraries_of_its_parent_and_a_spawned_program_none() {
+        use crate::libraries::tests::{library, read, tell};
+        use crate::process::test_host::NoopHost;
+        use crate::spawn::SpawnAttrs;
+        use wasm_posix_shared::fork_contract::Mode;
+        let mut table = ProcessTable::new();
+        let parent = table.create_process().unwrap();
+        let list = |table: &ProcessTable, pid| read(&table.get(pid).unwrap().libraries, 0, 512);
+        tell(&mut table.get_mut(parent).unwrap().libraries, &[library("a.so", 1), library("b.so", 2)]);
+        let before = list(&table, parent);
+        for mode in [Mode::Fork, Mode::Vfork] {
+            let child = table.fork_process_for_caller_with_mode(parent, parent, mode).unwrap();
+            assert_eq!(list(&table, child), before);
+            // The child closes one, and ends.
+            tell(&mut table.get_mut(child).unwrap().libraries, &[library("a.so", 1)]);
+            assert_eq!(list(&table, parent), before);
+            assert!(table.get_mut(child).unwrap().record_normal_exit(0));
+            assert_eq!(table.get(child).unwrap().libraries.generation(), 0);
+        }
+        let child = table
+            .spawn_child_for_caller(parent, parent, &[b"program"], &[], &[], &SpawnAttrs::empty(), &mut NoopHost)
+            .unwrap();
+        assert_eq!(table.get(child).unwrap().libraries.generation(), 0);
     }
 
     #[test]
