@@ -893,6 +893,28 @@ const auditAllowances: AuditAllowance[] = [
   ...reviewed("scratch-core", "Looks up who made the region, in the WeakMap of this module, and gives out neither its address nor its bytes.", [
     "host/src/kernel-scratch.ts::validateKernelScratchRegionOwnership::scratch-address-contract::region",
   ]),
+  ...reviewed("rust-lent", "LentMemory is all that the imports have of the kernel's memory: it checks each range that the kernel names, and only copies.", [
+    "host/src/lent-memory.ts::LentMemory.constructor::kernel-memory-store::this.#memory = memory",
+    "host/src/lent-memory.ts::LentMemory.read::kernel-view::new Uint8Array(this.#memory.buffer)",
+    "host/src/lent-memory.ts::LentMemory.write::kernel-view::new Uint8Array(this.#memory.buffer)",
+    "host/src/lent-memory.ts::LentMemory.write::kernel-write::new Uint8Array(this.#memory.buffer).set(bytes, range.pointer)",
+  ]),
+  {
+    key: "host/src/process-memory-imports.ts::processMemoryImports::kernel-memory-escape::new WebAssembly.Instance(module, { env: { kernel: kernelMemory, process: memory } })",
+    disposition: "rust-lent",
+    why: "Only the fixed structurally audited read-only comparator borrows the two existing Memories, after both whole ranges were proved. No start, store, defined memory, external callback, cached Instance or escaping export is admitted.",
+  },
+  {
+    key: "host/src/process-memory-imports.ts::processMemoryImports::wasm-instance-authority::new WebAssembly.Instance(module, { env: { kernel: kernelMemory, process: memory } })",
+    disposition: "rust-lent",
+    authorityOwner: "kernel",
+    why: "This exact native Instance has read authority over the Rust-lent kernel snapshot and validated process span. It imports both existing memories, exports only comparison, writes nothing, and remains local to this synchronous borrow; native reclamation is measured separately.",
+  },
+  ...reviewed("kernel-control", "Only a kernel that a test made with the secret of the module has this one frozen function. No package entry point gives it out.", [
+    "host/src/kernel.ts::WasmPosixKernel.constructor::kernel-memory-return::this.#buildImportObject(memory)",
+    "host/src/kernel.ts::WasmPosixKernel.constructor::kernel-memory-escape::Object.freeze({ buildImportObject: (memory: WebAssembly.Memory) => this.#buildImportObject(memory), } satisfies WasmPosixKernelTestAuthority)",
+    'host/src/kernel.ts::WasmPosixKernel.constructor::kernel-memory-escape::Object.defineProperty(this, "testAuthority", { configurable: false, enumerable: false, writable: false, value: Object.freeze({ buildImportObject: (memory: WebAssembly.Memory) => this.#buildImportObject(memory), } satisfies WasmPosixKernelTestAuthority), })',
+  ]),
   ...reviewed("scratch-core", "Goes only to the function that proves who made the region, and the result of that is what is used.", [
     "host/src/owner-requests.ts::OwnerRequests.#goOn::scratch-address-contract::scratch",
   ]),
@@ -1897,17 +1919,6 @@ const auditAllowances: AuditAllowance[] = [
     why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
   },
   {
-    key: "host/src/kernel.ts::WasmPosixKernel.#compareProcessSnapshot::kernel-memory-escape::new WebAssembly.Instance(module, { env: { kernel: memory, process: processMemory }, })",
-    disposition: "rust-lent",
-    why: "Only the fixed structurally audited read-only comparator borrows the two existing Memories after whole-range and exact-generation proof. No start, store, defined memory, external callback, cached Instance or escaping export is admitted.",
-  },
-  {
-    key: "host/src/kernel.ts::WasmPosixKernel.#compareProcessSnapshot::wasm-instance-authority::new WebAssembly.Instance(module, { env: { kernel: memory, process: processMemory }, })",
-    disposition: "rust-lent",
-    authorityOwner: "kernel",
-    why: "This exact native Instance has read authority over the Rust-lent kernel snapshot and validated process span. It imports both existing memories, exports only comparison, writes nothing, and remains local to this synchronous borrow; native reclamation is measured separately.",
-  },
-  {
     key: "host/src/kernel.ts::WasmPosixKernel.#createKernelMemory::kernel-memory-return::return memory;",
     disposition: "kernel-control",
     why: "The private factory returns its newly constructed kernel Memory after recording scalar actual-constructor metadata; it exposes no new public authority.",
@@ -2304,16 +2315,6 @@ const auditAllowances: AuditAllowance[] = [
     why: "The dedicated memory is returned only as env.memory inside the private kernel import object consumed by the reviewed instantiation path or module-secret test companion.",
   },
   {
-    key: "host/src/kernel.ts::WasmPosixKernel.#createTestAuthority::kernel-memory-return::this.#buildImportObject(memory)",
-    disposition: "kernel-control",
-    why: "The module-secret test companion exposes this import builder only as a frozen named method; supported package entry points expose neither the companion nor a kernel Memory.",
-  },
-  {
-    key: "host/src/kernel.ts::WasmPosixKernel.#createTestAuthority.defineMethod::kernel-memory-escape::Object.defineProperty(authority, name, { configurable: false, enumerable: true, writable: false, value, })",
-    disposition: "kernel-control",
-    why: "This module-secret test-only boundary installs exact frozen method closures rather than a target-bearing proxy; authority and raw memory remain absent from every supported package export.",
-  },
-  {
     key: 'host/src/kernel.ts::WasmPosixKernel.#requireApiScratch::scratch-region-factory-call::allocateKernelScratchRegion( this.#memory, allocator, WasmPosixKernel.API_SCRATCH_SIZE, this.#kernelPtrWidth, "kernel public API scratch", this.#instance!, )',
     disposition: "scratch-core",
     why: "The public-wrapper scratch region binds the private Memory, exact gated instance, pointer width, and explicit 65,536-byte allocation before any temporary API transfer.",
@@ -2323,177 +2324,10 @@ const auditAllowances: AuditAllowance[] = [
     disposition: "scratch-core",
     why: "The lazily created kgpu region allocates through the current entry's scope, binds the persistent gated generation, private Memory and the explicit outbox capacity, and is used only through synchronous checked leases for kernel_kgpu_drain and kernel_kgpu_complete.",
   },
-  {
-    key: "host/src/kernel.ts::WasmPosixKernel.#getMemoryBuffer::kernel-view-return::return new Uint8Array(this.#memory.buffer);",
-    disposition: "kernel-read",
-    why: "This true-private current-buffer view is returned only to the separately audited checked read and Rust-lent write helpers and never crosses a callback or promise.",
-  },
-  {
-    key: "host/src/kernel.ts::WasmPosixKernel.#getMemoryBuffer::kernel-view::new Uint8Array(this.#memory.buffer)",
-    disposition: "kernel-read",
-    why: "The private constructor reacquires the current backing buffer for one synchronous checked helper; no cached view survives memory growth.",
-  },
-  {
-    key: "host/src/kernel.ts::WasmPosixKernel.#rustLentKernelDestination::kernel-memory-escape::rustLentKernelDestinationRecords.set(destination, { owner: this, generation: this.#memoryGeneration, memory: this.#memory, pointer: range.pointer, capacity: range.length, label, consumed: false, })",
-    disposition: "rust-lent",
-    why: "This module-private WeakMap authenticates one normalized pointer and explicit capacity to the exact kernel Memory generation; the public frozen token exposes no pointer or Memory and is single-use.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#createTestAuthority::kernel-destination-factory-call::this.#rustLentKernelDestination( pointer, capacity, "test kernel destination", )',
-    disposition: "rust-lent",
-    why: "The module-secret test companion passes its exact pointer and capacity formals directly into the authenticated destination factory.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#createTestAuthority::kernel-destination-factory-call::this.#rustLentKernelDestination( statPointer, WASM_STAT_SIZE, "test host_fstat destination", )',
-    disposition: "rust-lent",
-    why: "The module-secret fstat companion binds its exact pointer formal to the generated fixed stat capacity before backend work.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#createTestAuthority::kernel-destination-factory-call::this.#rustLentKernelDestination( direntPointer, WASM_DIRENT_SIZE, "test host_readdir dirent destination", )',
-    disposition: "rust-lent",
-    why: "The module-secret readdir companion binds its exact dirent pointer formal to the generated fixed record capacity before backend work.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#createTestAuthority::kernel-destination-factory-call::this.#rustLentKernelDestination( namePointer, nameLength, "test host_readdir name destination", )',
-    disposition: "rust-lent",
-    why: "The module-secret readdir companion binds its exact name pointer and capacity formals before backend work.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( bufPtr, bufLen, "host_read destination", )',
-    disposition: "rust-lent",
-    why: "The host_read Wasm import binds the untouched Rust pointer and capacity formals before invoking any producer.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( bufPtr, bufLen, "host_pread destination", )',
-    disposition: "rust-lent",
-    why: "The host_pread Wasm import binds the untouched Rust pointer and capacity formals before invoking any positioned producer.",
-  },
-  {
-    key: "host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(ptr, len, 'host_group_memory_read destination')",
-    disposition: "rust-lent",
-    why: "The raw foreign-memory read import accepts only the untouched Rust slice pointer/capacity, capped at one 64 KiB page. It reads into independent bytes and copies the complete bounded result through the authenticated destination before returning; the resource adapter retains no kernel view.",
-  },
-
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(ptr, len, "host_disk_read destination")',
-    disposition: "rust-lent",
-    why: "The disk file read import binds its Rust-owned pointer and exact capacity before copying positioned storage bytes into kernel memory.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( statPtr, WASM_STAT_SIZE, "host_fstat destination", )',
-    disposition: "rust-lent",
-    why: "The host_fstat import binds its exact pointer formal to the generated fixed stat capacity before the backend consumes the handle.",
-  },
-  {
-    // The path-based stat imports are gone: the kernel resolves the path and
-    // asks for one component relative to a directory handle.
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( statPtr, WASM_STAT_SIZE, "host_fstatat destination", )',
-    disposition: "rust-lent",
-    why: "The host_fstatat import binds its exact pointer formal to the generated fixed stat capacity before any directory-handle or name resolution runs.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( statsPtr, statsLen, "host_lstat_components stats destination", )',
-    disposition: "rust-lent",
-    why: "The host_lstat_components import binds its exact pointer and byte-length formals before any directory-handle or name resolution runs; the host writes only whole stat records that fit.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( outcomePtr, HOST_COMPONENT_WALK_OUTCOME_SIZE, "host_lstat_components outcome destination", )',
-    disposition: "rust-lent",
-    why: "The host_lstat_components import binds its exact outcome pointer formal to the fixed 16-byte outcome capacity before any directory-handle or name resolution runs.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( statfsPtr, WASM_STATFS_SIZE, "host_fstatfs destination", )',
-    disposition: "rust-lent",
-    why: "The exact-handle host_fstatfs import binds its pointer formal to the generated fixed filesystem-stat capacity before retained-route policy lookup.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( valuePtr, 8, "host_fpathconf destination", )',
-    disposition: "rust-lent",
-    why: "The host_fpathconf import binds its exact pointer formal to the fixed eight-byte result capacity before backend work.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( bufPtr, bufLen, "host_readlinkat destination", )',
-    disposition: "rust-lent",
-    why: "The host_readlinkat import binds the untouched Rust pointer and capacity formals before resolving the link, exactly as the path-relative form it replaced.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( bufPtr, bufLen, "host_image_read destination", )',
-    disposition: "rust-lent",
-    why: "The host_image_read import binds the untouched Rust pointer and capacity formals before the VFS image provider is consulted; the read is bounded by that capacity and never by the image length.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( bufPtr, bufLen, "host_exchange_source_read destination", )',
-    disposition: "rust-lent",
-    why: "The host_exchange_source_read import binds the untouched Rust pointer and capacity formals before the exchange source cache copies at most that capacity of offered bytes.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(bufPtr, bufLen, "host_resolved_store_read destination")',
-    disposition: "rust-lent",
-    why: "The host_resolved_store_read Wasm import binds the untouched Rust pointer and capacity formals before staging at most that capacity of store bytes outside kernel memory and publishing them once.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(outPtr, outLen, "host_resolve_export_lazy_url destination")',
-    disposition: "rust-lent",
-    why: "Portable export binds the Rust-owned URL destination before resolving the address and copies only a bounded encoded result.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( direntPtr, WASM_DIRENT_SIZE, "host_readdir dirent destination", )',
-    disposition: "rust-lent",
-    why: "The host_readdir import authenticates its dirent pointer against the generated fixed record capacity before advancing the iterator.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( namePtr, nameLen, "host_readdir name destination", )',
-    disposition: "rust-lent",
-    why: "The host_readdir import authenticates its untouched name pointer and capacity formals before advancing the iterator.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( secPtr, 8, "host_clock_gettime seconds destination", )',
-    disposition: "rust-lent",
-    why: "The clock import binds the seconds pointer formal to its fixed eight-byte result before consulting the clock backend.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( nsecPtr, 8, "host_clock_gettime nanoseconds destination", )',
-    disposition: "rust-lent",
-    why: "The clock import binds the nanoseconds pointer formal to its fixed eight-byte result before consulting the clock backend.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( figuresPtr, 40, "host_machine_usage destination")',
-    disposition: "rust-lent",
-    why: "The machine usage import binds the pointer formal to its fixed five f64 figures.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( bufPtr, bufLen, "host_getrandom destination", )',
-    disposition: "rust-lent",
-    why: "The random import authenticates the untouched Rust pointer and capacity before the entropy producer runs.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( bufPtr, bufLen, "host_net_recv destination", )',
-    disposition: "rust-lent",
-    why: "The network receive import authenticates the untouched Rust pointer and capacity before the network producer runs.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( resultPtr, resultLen, "host_getaddrinfo destination", )',
-    disposition: "rust-lent",
-    why: "The address lookup import authenticates the untouched result pointer and capacity before the resolver runs.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( dst_ptr, len, "host_proc_read_bytes destination", )',
-    disposition: "rust-lent",
-    why: "The process-copy import authenticates its untouched kernel destination pointer and capacity before resolving or reading process memory.",
-  },
 
 
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( bufPtr, 8, "host_network_interface destination", )',
-    disposition: "rust-lent",
-    why: "The host_network_interface import binds its pointer formal to a fixed eight-byte capacity, and the single write that follows is an eight-byte buffer assembled from the host-owned address and netmask, each checked to be exactly four bytes.",
-  },
 
-  {
-    key: "host/src/kernel.ts::WasmPosixKernel.#writeKernelBytes::kernel-write::this.#getMemoryBuffer().set(exactBytes, range.pointer)",
-    disposition: "rust-lent",
-    why: "The raw sink runs only after lossless pointer conversion, explicit Rust-lent capacity/current-memory proof, and a producer-length check; it publishes once synchronously.",
-  },
+
   {
     key: "host/src/kernel.ts::WasmPosixKernel.constructor::kernel-memory-return::() => this.#memory",
     disposition: "kernel-control",
@@ -2508,11 +2342,6 @@ const auditAllowances: AuditAllowance[] = [
     key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-memory-escape::WebAssembly.instantiate(module, importObject)",
     disposition: "kernel-control",
     why: "The engine receives the dedicated memory only through the private env.memory import object and returns one raw instance that is wrapped before publication.",
-  },
-  {
-    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-memory-escape::this.#testEngine.instantiate(module, importObject)",
-    disposition: "kernel-control",
-    why: "The module-secret deterministic test engine receives the same private import object; this branch is unreachable from a production wrapper and its result is still gated before assignment.",
   },
   {
     key: "host/src/kernel.ts::WasmPosixKernel.init::scratch-address-contract::createKernelEntryGatedInstance( rawInstance, this.#kernelEntryGate, )",
@@ -2609,9 +2438,6 @@ describe("kernel scratch static contract", () => {
       ownershipSeeds,
       allowances: auditAllowances,
       kernelExportNames: [...abiKernelExportNames],
-      kernelDestinationFactoryDeclarations: [
-        "host/src/kernel.ts::WasmPosixKernel.#rustLentKernelDestination",
-      ],
       auditWasmAuthorityOrigins: true,
     });
     if (process.env.KANDELO_DEBUG_SCRATCH_AUDIT === "keys") {

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { initWithEngine } from "./support/kernel-engine";
 import {
   createWasmPosixKernelTestHarness,
   WasmPosixKernel,
@@ -25,19 +26,10 @@ function memoryImportModule(pointerWidth: 4 | 8): Uint8Array<ArrayBuffer> {
   ]);
 }
 
-type TestEngine = {
-  compile: (bytes: BufferSource) => Promise<WebAssembly.Module>;
-  instantiate: (
-    module: WebAssembly.Module,
-    imports: WebAssembly.Imports,
-  ) => Promise<WebAssembly.Instance>;
-};
-
-function kernel(engine: TestEngine): WasmPosixKernel {
+function kernel(): WasmPosixKernel {
   return createWasmPosixKernelTestHarness({
     config: {
     },
-    engine,
     initialized: false,
   });
 }
@@ -69,7 +61,6 @@ function installSuccessfulEngine(
   return {
     compile,
     instantiate,
-    engine: { compile, instantiate },
     memory: () => {
       if (!activeMemory) throw new Error("kernel memory was not instantiated");
       return activeMemory;
@@ -87,8 +78,8 @@ describe("WasmPosixKernel initialization lifetime", () => {
     async (pointerWidth) => {
       const engine = installSuccessfulEngine(pointerWidth, {},
         () => pointerWidth === 8 ? 4_096n : 4_096);
-      const instance = kernel(engine.engine);
-      await instance.init(memoryImportModule(pointerWidth));
+      const instance = kernel();
+      await initWithEngine(instance, memoryImportModule(pointerWidth), engine);
       const pages = instance.getMemoryPageCount();
       expect(pages).not.toBeNull();
       expect(Object.getOwnPropertyNames(instance)).not.toContain("memory");
@@ -130,9 +121,9 @@ describe("WasmPosixKernel initialization lifetime", () => {
         [],
       );
     });
-    const instance = kernel({ compile, instantiate });
+    const instance = kernel(), engine = { compile, instantiate };
 
-    const first = instance.init(memoryImportModule(4));
+    const first = initWithEngine(instance, memoryImportModule(4), engine);
     await expect(
       instance.init(memoryImportModule(4)),
     ).rejects.toThrow(/already in progress/i);
@@ -166,16 +157,16 @@ describe("WasmPosixKernel initialization lifetime", () => {
         [],
       );
     });
-    const instance = kernel({ compile, instantiate });
+    const instance = kernel(), engine = { compile, instantiate };
 
     await expect(
-      instance.init(memoryImportModule(8)),
+      initWithEngine(instance, memoryImportModule(8), engine),
     ).rejects.toBe(failure);
     expect(instance.getMemoryPageCount()).toBeNull();
     expect(instance.getKernelPtrWidth()).toBe(4);
 
     await expect(
-      instance.init(memoryImportModule(8)),
+      initWithEngine(instance, memoryImportModule(8), engine),
     ).resolves.toBeUndefined();
     expect(instance.getMemoryPageCount()).toBe(
       activeMemory!.buffer.byteLength / 65_536,

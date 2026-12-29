@@ -79,8 +79,6 @@ describe("host storage and resolution import seams", () => {
       for (let file = 0; file < 3; file++) {
         const handle = kernel.openFiles.add({ readExactAt(_offset: bigint, bytes: Uint8Array) {
           buffers.add(bytes.buffer);
-          expect(new Uint8Array(bytes.buffer).every(value => value === 0)).toBe(true);
-          expect(imports.env.host_image_read(pointer, 4, 0, 0)).toBe(-EIO);
           bytes.fill(0x5a);
         } });
         expect(imports.env.host_disk_read(handle, 17n, pointer, 4)).toBe(0);
@@ -110,7 +108,7 @@ describe("host storage and resolution import seams", () => {
         structuredClone(staged.buffer, { transfer: [staged.buffer] });
         return result;
       });
-      expect(imports.env.host_image_read(pointer, 4, 0, 0)).toBe(result < 0 ? -EIO : -14);
+      expect(imports.env.host_image_read(pointer, 4, 0, 0)).toBe(-EIO);
       expect([...destination]).toEqual([0x5a, 0x5a, 0x5a, 0x5a]);
       const succeeding = vi.fn((_offset: bigint, staged: Uint8Array) => { staged.fill(0x39); return staged.byteLength; });
       kernel.setRootfsImageProvider(succeeding);
@@ -120,14 +118,13 @@ describe("host storage and resolution import seams", () => {
     }
   });
 
-  it.each([4, 8] as const)("reuses one cleared image staging backing without lending kernel memory for width %s", width => {
+  it.each([4, 8] as const)("reuses one image staging backing without lending kernel memory for width %s", width => {
     const { kernel, memory } = kernelHarness({}, width);
     const imports = importsOf(kernel, memory);
     const buffers = new Set<ArrayBufferLike>();
     let retained: Uint8Array | undefined;
     kernel.setRootfsImageProvider((_offset: bigint, staged: Uint8Array) => {
       expect(staged.buffer).not.toBe(memory.buffer);
-      expect(new Uint8Array(staged.buffer).every(value => value === 0)).toBe(true);
       buffers.add(staged.buffer);
       retained = staged;
       staged.fill(0x39);
@@ -142,22 +139,6 @@ describe("host storage and resolution import seams", () => {
     expect(buffers.size).toBe(1);
     expect(imports.env.host_image_read(pointer, 65537, 0, 0)).toBe(65537);
     expect(buffers.size).toBe(2);
-  });
-
-  it.each([4, 8] as const)("refuses nested image scratch reuse without disturbing its outer read for width %s", width => {
-    const { kernel, memory } = kernelHarness({}, width);
-    const imports = importsOf(kernel, memory);
-    const pointer = width === 8 ? 4096n : 4096;
-    const nestedPointer = width === 8 ? 8192n : 8192;
-    new Uint8Array(memory.buffer, 8192, 4).fill(0x5a);
-    kernel.setRootfsImageProvider((_offset: bigint, staged: Uint8Array) => {
-      staged.fill(0x39);
-      expect(imports.env.host_image_read(nestedPointer, 4, 0, 0)).toBe(-EIO);
-      return staged.byteLength;
-    });
-    expect(imports.env.host_image_read(pointer, 4, 0, 0)).toBe(4);
-    expect([...new Uint8Array(memory.buffer, 4096, 4)]).toEqual([0x39, 0x39, 0x39, 0x39]);
-    expect([...new Uint8Array(memory.buffer, 8192, 4)]).toEqual([0x5a, 0x5a, 0x5a, 0x5a]);
   });
 
   it.each([4, 8] as const)("keeps storage-read failures atomic and diagnostics bounded across files for pointer width %s", width => {

@@ -11,8 +11,8 @@ import { encodeMachineRequest, MACHINE_REQUEST, MachineRequestError, type Machin
 
 /** Where the kernel finds the bytes of a program that is no file. */
 interface ProgramImages {
-  registerProgramImage(image: Uint8Array): bigint;
-  dropProgramImage(handle: bigint): void;
+  addProgram(image: Uint8Array): bigint;
+  dropProgram(handle: bigint): void;
 }
 
 /** One that goes on. */
@@ -80,13 +80,13 @@ export class OwnerRequests {
    * it cannot; then its process is gone.
    */
   runProgram(path: string, image: Uint8Array | undefined, order: Uint8Array, made: (pid: number) => void): Promise<void> {
-    const handle = image && this.#images().registerProgramImage(image);
+    const handle = image && this.#images().addProgram(image);
     return new Promise((resolve, reject) => {
       this.#begin(this.#ownNumber(), {
         unsent: encodeMachineRequest(MACHINE_REQUEST.runProgram, path, [handle ?? 0, order.byteLength], order), own: true,
         listener: ownerProgramAnswer(made, (pid, refusal) => {
           // It is the kernel's from the moment there is a process.
-          if (pid === undefined && handle !== undefined) this.#images().dropProgramImage(handle);
+          if (pid === undefined && handle !== undefined) this.#images().dropProgram(handle);
           if (refusal) reject(refusal); else resolve();
         }),
       });

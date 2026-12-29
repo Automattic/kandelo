@@ -203,7 +203,7 @@ describe("Rust-owned host import ranges", () => {
   it("reports stable readonly nosuid storage for an anonymous program image", () => {
     const delegated = vi.fn();
     const { kernel, memory } = fullKernelHarness({ fstatfs: delegated });
-    const handle = kernel.registerProgramImage(Uint8Array.of(0, 97, 115, 109));
+    const handle = kernel.hostFiles.addProgram(Uint8Array.of(0, 97, 115, 109));
     const imports = kernel.testAuthority.buildImportObject(memory) as {
       env: Record<string, (...args: any[]) => any>;
     };
@@ -216,7 +216,7 @@ describe("Rust-owned host import ranges", () => {
     expect(imports.env.host_fstatfs(handle, memory.buffer.byteLength - 1)).toBe(-14);
     expect(delegated).not.toHaveBeenCalled();
     expect(imports.env.host_close(handle)).toBe(0);
-    expect(kernel.heldProgramImageCount).toBe(0);
+    expect(kernel.hostFiles.programCount).toBe(0);
   });
 
   it("rejects a truncated kernel source instead of invoking the backend", () => {

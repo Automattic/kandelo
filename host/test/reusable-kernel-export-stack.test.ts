@@ -1,3 +1,4 @@
+import { initWithEngine } from "./support/kernel-engine";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
@@ -21,16 +22,14 @@ async function reusableKernel(): Promise<ReusableKernelExports> {
     config: {
     },
     io: new NodeTimeProvider(),
-    engine: {
-      compile: (bytes) => WebAssembly.compile(bytes),
-      instantiate: async (module, imports) => {
-        const instance = await WebAssembly.instantiate(module, imports);
-        capture.instance = instance;
-        return instance;
-      },
+  });
+  await initWithEngine(kernel, readFileSync(resolveBinary("kernel.wasm")), {
+    instantiate: async (module, imports) => {
+      const instance = await WebAssembly.instantiate(module, imports);
+      capture.instance = instance;
+      return instance;
     },
   });
-  await kernel.init(readFileSync(resolveBinary("kernel.wasm")));
   // WHY: the module-secret harness engine owns this raw instance only inside
   // the test. Production still installs and exposes only its gated facade, but
   // this regression must call the real returning export directly to observe

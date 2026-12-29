@@ -1,3 +1,4 @@
+import { initWithEngine } from "./support/kernel-engine";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { resolveBinary } from "../src/binary-resolver";
@@ -33,17 +34,15 @@ describe("kernel shared-mapping lazy boundaries", () => {
         getProcessQuiescentEpoch: () => epoch,
         onProcessMemoryChanged: () => { memoryChanges++; if (epoch >= 0n) epoch++; },
       },
-      engine: {
-        compile: bytes => WebAssembly.compile(bytes),
-        instantiate: async (module, imports) => {
-          const env = imports.env as Record<string, any>;
-          const compare = env.host_proc_compare_bytes;
-          env.host_proc_compare_bytes = (...args: any[]) => { compares++; return compare(...args); };
-          return WebAssembly.instantiate(module, imports);
-        },
+    });
+    await initWithEngine(kernel, readFileSync(resolveBinary("kernel.wasm")), {
+      instantiate: async (module, imports) => {
+        const env = imports.env as Record<string, any>;
+        const compare = env.host_proc_compare_bytes;
+        env.host_proc_compare_bytes = (...args: any[]) => { compares++; return compare(...args); };
+        return WebAssembly.instantiate(module, imports);
       },
     });
-    await kernel.init(readFileSync(resolveBinary("kernel.wasm")));
     const access = getWasmPosixKernelRuntimeAccess(kernel);
     const exports = access.instance()!.exports as Record<string, Function>;
     const verifies = typeof exports.kernel_shared_mapping_proofs_verified === "function";

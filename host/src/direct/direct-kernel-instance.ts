@@ -15,6 +15,7 @@
 // the syscall entry. The kernel reaches this process's memory only through
 // the bridge module below, which is bound to this one pid.
 
+import type { directoryImports, LentKernelMemory } from "../directory-imports";
 import type { DirectKernelAttachment, DirectKernelPreparation } from "./direct-workers";
 import type { HostMountRoot } from "../vfs/host-lookups";
 import { DIRECT_DONE, DIRECT_FALLBACK } from "../generated/abi";
@@ -240,40 +241,17 @@ function copyKernelBytes(memory: WebAssembly.Memory, address: number, bytes: num
 const isNode = typeof process !== "undefined" && !!process.versions?.node;
 
 /** The kernel imports that find and change names in host directories and use files there. */
-export interface HostLookupImports {
+export interface HostLookupImports extends ReturnType<typeof directoryImports<number>> {
   host_openat(dir: bigint, name: number, nameLength: number, flags: number, mode: number): bigint;
   host_close(handle: bigint): number;
-  host_fstatat(dir: bigint, name: number, nameLength: number, flags: number, stat: number): number;
-  host_lstat_components(
-    dir: bigint, names: number, namesLength: number, stats: number, statsLength: number, outcome: number): number;
-  host_readlinkat(dir: bigint, name: number, nameLength: number, target: number, targetLength: number): number;
   host_pread(handle: bigint, buffer: number, length: number, offsetLow: number, offsetHigh: number): number;
   host_pwrite(handle: bigint, buffer: number, length: number, offsetLow: number, offsetHigh: number): number;
   host_fstat(handle: bigint, stat: number): number;
-  host_mkdirat(dir: bigint, name: number, nameLength: number, mode: number): number;
-  host_unlinkat(dir: bigint, name: number, nameLength: number, flags: number): number;
-  host_renameat(
-    oldDir: bigint, oldName: number, oldLength: number, newDir: bigint, newName: number, newLength: number): number;
-  host_linkat(
-    oldDir: bigint, oldName: number, oldLength: number, newDir: bigint, newName: number, newLength: number,
-    flags: number): number;
-  host_symlinkat(target: number, targetLength: number, dir: bigint, name: number, nameLength: number): number;
-  host_fchmodat(dir: bigint, name: number, nameLength: number, mode: number): number;
   host_fchmod(handle: bigint, mode: number): number;
-  host_utimensat(
-    dir: bigint, name: number, nameLength: number, atimeSec: bigint, atimeNsec: bigint, mtimeSec: bigint,
-    mtimeNsec: bigint, flags: number): number;
   host_ftruncate(handle: bigint, length: bigint): number;
 }
-/** The kernel memory a host import was lent, one checked range at a time. */
-export interface LentKernelMemory {
-  /** A copy of the range, or undefined if the memory does not hold it. */
-  read(pointer: number, length: number): Uint8Array | undefined;
-  /** Copy `bytes` to `pointer`, or return false and write nothing. */
-  write(pointer: number, bytes: Uint8Array): boolean;
-}
 type HostLookupImportsFactory = (
-  kernel: LentKernelMemory, roots: readonly HostMountRoot[], openFiles?: SharedArrayBuffer) => HostLookupImports;
+  kernel: LentKernelMemory<number>, roots: readonly HostMountRoot[], openFiles?: SharedArrayBuffer) => HostLookupImports;
 let hostLookupImports: HostLookupImportsFactory | null = null;
 
 /**
