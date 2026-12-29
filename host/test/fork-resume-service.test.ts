@@ -4,7 +4,8 @@
  * process Worker reaches it, through a channel handed over at its first
  * use. Covers generating a module (in the window and, longer, fetched),
  * the generator asking for a program it does not hold, the generator
- * starting work ahead (`prepare`), a program it refuses, a host with no
+ * starting work ahead (`prepare`), the generator cutting a stack at a large
+ * function's frame, a program it refuses, a host with no
  * generator Worker, and a generator Worker that dies. Also covers the
  * generator's memory as a machine runs ever more programs that fork.
  */
@@ -15,6 +16,7 @@ import { createNodeForkResumeServiceWorker } from "../src/kernel/node/fork-resum
 import {
   FORK_RESUME_HEADER_BYTES,
   FORK_RESUME_RESPONSE_BYTES,
+  forkResumePart,
   ForkResumeServiceClient,
   ForkResumeServiceHost,
   type ForkResumeClientProgram,
@@ -36,6 +38,8 @@ let retirementChecks: WebAssembly.Module;
 let program: ForkResumeClientProgram;
 /** One whose `main` forks in a loop. */
 let looping: ForkResumeClientProgram;
+/** One with a large function on its stacks. */
+let large: ForkResumeClientProgram;
 const cleanups: (() => void)[] = [];
 
 /** Build a C source under the repository as an on-demand program. */
@@ -56,7 +60,8 @@ beforeAll(async () => {
   retirementChecks = await kernelRetirementChecksModule();
   program = onDemandProgram("p01", "programs/p_01_fork_main_thread.c");
   looping = onDemandProgram("churn", "host/test/fixtures/fork-churn.c");
-}, 2 * BUILD_TIMEOUT_MS + 30_000);
+  large = onDemandProgram("large", "host/test/fixtures/fork-large-frames.c");
+}, 3 * BUILD_TIMEOUT_MS + 30_000);
 
 afterAll(() => cleanups.forEach((cleanup) => cleanup()));
 
@@ -124,6 +129,40 @@ describe("fork resume generator Worker", () => {
       service.terminate();
     }
   });
+
+  it("cuts a stack at a large function's frame, and makes the parts ahead", () => {
+    const { service } = host();
+    try {
+      const program = large;
+      const asking = client(service);
+      const twice = (ordinal: number) => ({
+        programs: [program],
+        sites: [0, 1].map(() => ({ program: 0, ordinal, call: 0 })),
+      });
+      // `large` is the only function whose frames are cut. The C library's
+      // functions that return nothing can't call themselves here.
+      const cut: number[] = [];
+      for (let ordinal = 0; ; ordinal += 1) {
+        try {
+          const answer = asking.generate(twice(ordinal), "test");
+          if (!Array.isArray(answer)) continue;
+          expect(answer).toEqual([0, 1]);
+          cut.push(ordinal);
+        } catch (error) {
+          if (/no on-demand activation has ordinal/.test(String(error))) break;
+          expect(String(error)).toMatch(/does not return what frame 0 called/);
+        }
+      }
+      expect(cut).toHaveLength(1);
+      const stack = twice(cut[0]!);
+      asking.prepare(stack, "test");
+      expect(asking.generate(stack, "test")).toEqual([0, 1]);
+      const part = forkResumePart(stack.programs, stack.sites, 1, undefined);
+      expect(WebAssembly.validate(asking.generate(part, "test") as Uint8Array<ArrayBuffer>)).toBe(true);
+    } finally {
+      service.terminate();
+    }
+  }, BUILD_TIMEOUT_MS);
 
   // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
   it("adds retirement checks only for a Worker that supplies their imports", () => {

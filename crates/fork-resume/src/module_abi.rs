@@ -13,7 +13,7 @@
 //! The kernel builds and embeds this module (`crates/kernel/build/
 //! fork_resume.rs`); the names and limits are
 //! `wasm_posix_program_abi::abi::WPK_FORK_RESUME_MODULE_*`. Interface
-//! version 8, all integers little-endian. It imports:
+//! version 9, all integers little-endian. It imports:
 //!
 //! - `env.memory`: its private memory.
 //! - `env.fr_read(program, offset, length, destination) -> i32`: copy
@@ -40,6 +40,11 @@
 //! - `fr_sites(count) -> pointer`: room for `count` sites, each the stack
 //!   program u32 (an index into `fr_stack`'s list), the activation ordinal
 //!   u32 and the call ordinal u32, outermost frame first; 0 on failure.
+//! - `fr_split(count) -> i32`: where to cut the stack of the sites written
+//!   there into parts to generate apart, so that the code of a large function
+//!   is made once for all stacks. On success the number of parts, with the
+//!   place of each one's first site as a u32 at `fr_output`, the first zero;
+//!   negative on failure. A part's own stack is never cut.
 //! - `fr_generate(count) -> i32`: generate the resume module for the sites
 //!   written there. The module numbers the programs as the stack list
 //!   does, by first appearance on the stack and not by load order, so it
@@ -67,7 +72,7 @@ mod module {
         alloc::{GlobalAlloc, Layout},
         cell::UnsafeCell,
     };
-    use fork_resume::{Program, Sections, Site, Source, generate, generate_sites};
+    use fork_resume::{Program, Sections, Site, Source, generate, generate_sites, split};
     use wasm_posix_program_abi::abi;
 
     const VERSION: u32 = abi::WPK_FORK_RESUME_MODULE_VERSION;
@@ -232,22 +237,35 @@ mod module {
         room(SITES.get(), count, SITE)
     }
 
+    /// What to do with the stack.
+    #[derive(Clone, Copy)]
+    enum Work {
+        Split,
+        Generate,
+        GenerateSites,
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn fr_split(count: usize) -> i32 {
+        run(count, Work::Split)
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn fr_generate(count: usize) -> i32 {
-        run(count, false)
+        run(count, Work::Generate)
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn fr_generate_sites(count: usize) -> i32 {
-        run(count, true)
+        run(count, Work::GenerateSites)
     }
 
-    fn run(count: usize, linked: bool) -> i32 {
+    fn run(count: usize, work: Work) -> i32 {
         let loaded = PROGRAMS.get();
         let stack = STACK.get();
         let raw = SITES.get();
         if count == 0 || raw.len() != count * SITE {
-            return fail(format!("fr_generate({count}) does not match fr_sites"));
+            return fail(format!("{count} sites do not match fr_sites"));
         }
         let word = |bytes: &[u8], at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
         let order: Vec<u32> = (0..stack.len() / STACK_PROGRAM)
@@ -285,10 +303,22 @@ mod module {
             };
             programs.push((program, host));
         }
-        let generated = match (linked, programs.as_slice()) {
-            (false, _) => generate(&programs, &sites),
-            (true, &[(program, source)]) => generate_sites(program, source, &sites),
-            (true, _) => return fail(String::from("continuation sites belong to one program")),
+        let generated = match (work, programs.as_slice()) {
+            (Work::Split, _) => {
+                let starts = match split(&programs, &sites) {
+                    Ok(starts) => starts,
+                    Err(error) => return fail(format!("{error:#}")),
+                };
+                let output = OUTPUT.get();
+                output.clear();
+                output.extend(starts.iter().flat_map(|&start| (start as u32).to_le_bytes()));
+                return starts.len() as i32;
+            }
+            (Work::Generate, _) => generate(&programs, &sites),
+            (Work::GenerateSites, &[(program, source)]) => generate_sites(program, source, &sites),
+            (Work::GenerateSites, _) => {
+                return fail(String::from("continuation sites belong to one program"));
+            }
         };
         let generated = match generated {
             Ok(generated) => generated,

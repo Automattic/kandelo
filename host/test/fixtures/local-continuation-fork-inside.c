@@ -3,7 +3,9 @@
  * sees the continuation's own stack (a shadow-stack local and a deeper
  * frame) survive the fork and later suspensions. A frame outside the
  * continuation holds more operands than its wasm locals keep, so saving it
- * moves the stack pointer while the fork passes from one stack to the other. */
+ * moves the stack pointer while the fork passes from one stack to the other.
+ * With LARGE, the functions inside are so large that Kandelo generates the
+ * code that resumes their frames apart from that of the frames around them. */
 #include "continuation.h"
 
 #include <stdint.h>
@@ -23,11 +25,23 @@ static void require(int condition)
         abort();
 }
 
+#ifdef LARGE
+static volatile unsigned mixed;
+#define STEP mixed = mixed * 2654435761u + 12345;
+#define STEPS_8 STEP STEP STEP STEP STEP STEP STEP STEP
+#define STEPS_64 STEPS_8 STEPS_8 STEPS_8 STEPS_8 STEPS_8 STEPS_8 STEPS_8 STEPS_8
+#define STEPS_512 STEPS_64 STEPS_64 STEPS_64 STEPS_64 STEPS_64 STEPS_64 STEPS_64 STEPS_64
+#define GROW() do { STEPS_512 STEPS_512 STEPS_512 STEPS_512 } while (0)
+#else
+#define GROW() do { } while (0)
+#endif
+
 __attribute__((noinline)) static pid_t fork_deeper(int depth)
 {
     volatile int on_stack = depth;
     pid_t child = depth ? fork_deeper(depth - 1) : fork();
     require(on_stack == depth);
+    GROW();
     return child;
 }
 
@@ -43,6 +57,7 @@ __attribute__((noinline)) static void body(void *argument)
     steps++;
     kandelo_continuation_suspend();
     require(on_stack == *(int *)argument);
+    GROW();
     steps++;
     kandelo_continuation_suspend();
     steps++;

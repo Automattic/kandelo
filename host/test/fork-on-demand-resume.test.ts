@@ -68,6 +68,11 @@ const cases: readonly Case[] = [
     contains: ["PRE_DEEP_FORK", "DEEP_CHILD: ok", "DEEP_PARENT: child=", "PASS: P-10"],
   },
   {
+    name: "frames of a large function resume in code of their own",
+    source: new URL("./fixtures/fork-large-frames.c", import.meta.url),
+    contains: ["GRANDCHILD: ok", "CHILD: ok", "PARENT: ok"],
+  },
+  {
     name: "P-06 fork from a pthread",
     source: "p_06_fork_from_thread.c",
     contains: ["THREAD_STARTED", "PRE_FORK_THREAD", "CHILD_THREAD: ok", "PARENT_THREAD: child=", "PASS: P-06"],
@@ -141,7 +146,7 @@ const modes = [
 // A wasm64 program carries 64-bit pointers through the frame accessors, the
 // node links and the generated cursors; these cases cover each of those.
 const wasm64Cases = cases.filter(({ name }) =>
-  /^(P-01|P-07|P-10|P-06|P-08) /.test(name) || name.startsWith("fork sinks"));
+  /^(P-01|P-07|P-10|P-06|P-08|frames of a large function) /.test(name) || name.startsWith("fork sinks"));
 
 const runs = [
   ...modes.map((mode) => ({ ...mode, arch: "wasm32" as const, cases })),

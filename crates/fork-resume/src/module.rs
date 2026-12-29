@@ -57,6 +57,10 @@ pub struct Generated {
 /// A site whose call goes to more than one next frame tests the depth with
 /// up to this many comparisons, then switches to a `br_table`.
 const MAX_COMPARISONS: usize = 16;
+/// The function body, in bytes, from which [`split`] generates its frames apart.
+const LARGE_BODY: usize = 16 << 10;
+/// The most frames of large functions that [`split`] cuts out of a stack.
+const MAX_LARGE: usize = 32;
 
 /// Where a frame's in-flight call goes.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -573,6 +577,48 @@ pub fn generate_sites<S: Source + ?Sized>(
     let distinct: BTreeSet<Site> = sites.iter().copied().collect();
     ensure!(distinct.len() == sites.len(), "a continuation site appears twice");
     assemble(&[(program, source)], sites, true)
+}
+
+/// Where to cut a saved stack into parts that are generated apart: the place
+/// in `sites` of each part's first frame, the first being zero.
+///
+/// A frame of a large function is a part of its own. A continuation depends
+/// only on its site, except for the call to the next frame, which a part makes
+/// through its leaf. So a large function's code, once compiled, serves every
+/// stack its site appears on, and every process of the program.
+///
+/// WHY: an interpreter's loop is one large function on most of the program's
+/// stacks, each time between other frames. V8 optimizes each copy anew.
+/// CPython's `_PyEval_EvalFrameDefault` took it 0.7 seconds and 500 MB a
+/// copy, and one `meson setup` made 20 copies of its few sites.
+///
+/// Each part takes an instance, so a stack with more than [`MAX_LARGE`] large
+/// frames, a deep recursion, is generated whole. A part is never cut again.
+pub fn split<S: Source + ?Sized>(programs: &[(&Program, &S)], sites: &[Site]) -> Result<Vec<usize>> {
+    let mut large = Vec::with_capacity(sites.len());
+    for site in sites {
+        let &(program, _) = programs
+            .get(site.program as usize)
+            .with_context(|| format!("resume site names program {}", site.program))?;
+        large.push(program.body_length(site.ordinal)? >= LARGE_BODY);
+    }
+    let mut starts = vec![0];
+    if large.iter().filter(|&&large| large).count() > MAX_LARGE {
+        return Ok(starts);
+    }
+    for place in 1..sites.len() {
+        if !large[place - 1] && !large[place] {
+            continue;
+        }
+        // A dispatcher's frame calls the frame below it by its function, so
+        // they stay together.
+        let caller = sites[place - 1];
+        let (program, source) = programs[caller.program as usize];
+        if !program.enters_continuation(source, caller)? {
+            starts.push(place);
+        }
+    }
+    Ok(starts)
 }
 
 /// Encoded instructions whose calls of program functions are left out: the

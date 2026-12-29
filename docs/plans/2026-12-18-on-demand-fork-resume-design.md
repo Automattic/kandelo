@@ -195,6 +195,8 @@ loop copy }`. Each loop on the path that the remainder can restart gets one
 full copy, so a continuation is at most the function's size times the loop
 depth; the spike's shared copy (one copy of the outermost restarted loop,
 deeper heads reached through a selector) is a later size optimization.
+Frames of large functions are modules of their own, which other stacks of the
+program share (`fork_resume::split`).
 Remainders that cannot be reached are pruned. Every other call goes to the
 program's own functions through imports resolved from
 `__wpk_fork_resume_functions`.

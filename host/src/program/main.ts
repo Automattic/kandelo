@@ -137,6 +137,7 @@ import {
   ForkResumeCode,
   ForkResumePrograms,
   type ForkResumeSavedFrame,
+  type ForkResumeShapeCode,
   forkResumeLargestPayload,
   forkResumeProgramKey,
   prepareOnDemandResume,
@@ -441,13 +442,13 @@ function stackNamer(
   return (stack) => client.namedStack({ ...stack, key }, program);
 }
 
-/** Give a resume module this Worker compiled to the kernel worker's cache. */
+/** Give the kernel worker's cache what this Worker resumed a stack shape with. */
 function reportResumeModule(
   port: MessagePort,
   pid: number,
-): (shape: string, module: WebAssembly.Module) => void {
-  return (shape, module) => {
-    port.postMessage({ type: "fork_resume_module", pid, shape, module } satisfies WorkerToHostMessage);
+): (shape: string, code: ForkResumeShapeCode) => void {
+  return (shape, code) => {
+    port.postMessage({ type: "fork_resume_module", pid, shape, code } satisfies WorkerToHostMessage);
   };
 }
 

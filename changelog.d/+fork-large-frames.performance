@@ -1,0 +1,1 @@
+**Programs with one large main loop, such as Python, spend less time and memory after `fork`.** Kandelo reuses the code it generates to continue such a loop, where each new call stack used to get a copy of its own that the JavaScript engine optimized again.

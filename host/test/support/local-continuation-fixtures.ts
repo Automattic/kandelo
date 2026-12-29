@@ -68,6 +68,12 @@ export const CONTINUATION_CASES: readonly ContinuationCase[] = [
     stdout: "child steps 4\nparent steps 4\n",
   },
   {
+    name: "a fork inside a running continuation whose functions are large",
+    source: fixture("local-continuation-fork-inside.c"),
+    cflags: ["-DLARGE"],
+    stdout: "child steps 4\nparent steps 4\n",
+  },
+  {
     name: "a fork inside a nested continuation; both processes suspend and finish both",
     source: fixture("local-continuation-fork-nested.c"),
     stdout: "child inner 3 outer 2\nparent inner 3 outer 2\n",
