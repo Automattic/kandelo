@@ -1,4 +1,6 @@
 import { ForkRecordList } from "./support/fork-record-list";
+import type { DecodedWasmImportDescriptor } from "../src/constants";
+import { registerDecodedWasmModuleReflection } from "../src/wasm-module-reflection";
 import { execFileSync } from "node:child_process";
 import {
   mkdtempSync,
@@ -22,6 +24,8 @@ import {
   ForkModuleStateRecordKind,
 } from "../src/fork-module-state";
 import {
+  RETIREMENT_IMPORT_CHANNEL,
+  RETIREMENT_IMPORT_MODULE,
   WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE,
   WPK_FORK_IMPORTED_GLOBALS_FLAG_MUTABLE,
   WPK_FORK_IMPORTED_GLOBALS_MAGIC,
@@ -255,6 +259,24 @@ function integerGlobal(typeCode: number, value: number | bigint): Uint8Array {
   }
   return payload;
 }
+
+it("takes a library to which this Worker added its checks", () => {
+  const module = compileModule(
+    `(module
+      (import "env" "base" (global i32))
+      (import "${RETIREMENT_IMPORT_MODULE}" "${RETIREMENT_IMPORT_CHANNEL}" (global i32)))`,
+    importedGlobalsSection([]),
+  );
+  // Its facts are those of the library as it was built.
+  const [base] = WebAssembly.Module.imports(module) as DecodedWasmImportDescriptor[];
+  registerDecodedWasmModuleReflection(module, () => ({ imports: [base!], exports: [] }));
+  const capture = new ForkImportedGlobalCapture("a library with checks");
+  const prepared = capture.prepareActivation(1, module, {
+    env: { base: 7 },
+    [RETIREMENT_IMPORT_MODULE]: { [RETIREMENT_IMPORT_CHANNEL]: 8 },
+  });
+  prepared.complete(new WebAssembly.Instance(module, prepared.imports as WebAssembly.Imports));
+});
 
 describe("fork imported-global provider planning", () => {
   it("recovers one saved mutable base-import scalar for duplicate aliases", () => {
