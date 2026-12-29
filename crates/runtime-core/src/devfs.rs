@@ -206,6 +206,7 @@ pub fn devfs_open_dir(
 ) -> Result<i32, Errno> {
     use crate::ofd::FileType;
 
+    crate::syscalls::refuse_writable_directory(oflags)?;
     let creation_flags = 0o100 | 0o200 | 0o1000; // O_CREAT | O_EXCL | O_TRUNC
     let status_flags = oflags & !creation_flags;
     let fd_flags = if oflags & 0o2000000 != 0 { 1 } else { 0 }; // O_CLOEXEC -> FD_CLOEXEC

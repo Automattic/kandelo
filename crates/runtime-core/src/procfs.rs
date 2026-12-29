@@ -1036,7 +1036,7 @@ pub fn procfs_open(
 
     // Procfs is read-only
     if oflags & (O_WRONLY | O_RDWR) != 0 {
-        return Err(Errno::EACCES);
+        return Err(if entry.is_dir() { Errno::EISDIR } else { Errno::EACCES });
     }
 
     let creation_flags =

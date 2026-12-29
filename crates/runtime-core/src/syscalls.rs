@@ -3238,11 +3238,25 @@ fn open_access_mask(oflags: u32, st: &WasmStat) -> u32 {
     amode
 }
 
-/// The checks `open(2)` makes of a file that exists: `O_CREAT` cannot name a
-/// directory, and the caller needs the access its flags ask for.
-fn check_open_existing(proc: &Process, st: &WasmStat, oflags: u32) -> Result<(), Errno> {
-    if oflags & O_CREAT != 0 && st.st_mode & S_IFMT == S_IFDIR {
+/// A directory opens for reading only. `O_DIRECTORY` doesn't change that:
+/// programs ask for Linux's `O_TMPFILE`, which includes it, and make their
+/// temporary file another way when the open fails.
+pub(crate) fn refuse_writable_directory(oflags: u32) -> Result<(), Errno> {
+    if oflags & O_PATH == 0 && oflags & O_ACCMODE != O_RDONLY {
         return Err(Errno::EISDIR);
+    }
+    Ok(())
+}
+
+/// The checks `open(2)` makes of a file that exists: neither `O_CREAT` nor
+/// write access can name a directory, and the caller needs the access its
+/// flags ask for.
+fn check_open_existing(proc: &Process, st: &WasmStat, oflags: u32) -> Result<(), Errno> {
+    if st.st_mode & S_IFMT == S_IFDIR {
+        if oflags & O_CREAT != 0 {
+            return Err(Errno::EISDIR);
+        }
+        refuse_writable_directory(oflags)?;
     }
     check_access(proc, st, open_access_mask(oflags, st))
 }
@@ -24839,6 +24853,38 @@ pub(crate) mod tests {
             );
             let child_fd = sys_open(&mut user, &mut host, child, O_RDONLY, 0).unwrap();
             sys_close(&mut user, &mut host, child_fd).unwrap();
+        }
+    }
+
+    /// Programs ask for Linux's `O_TMPFILE`, which contains `O_DIRECTORY`, and
+    /// fall back when the open fails. A descriptor that can't be written
+    /// lost GNU make's output (`make -j2 --output-sync`).
+    #[test]
+    fn a_directory_never_opens_for_writing() {
+        const O_TMPFILE: u32 = 0o20000000 | O_DIRECTORY;
+        let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
+        let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
+        crate::rootfs::reset();
+        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        for dir in [b"/dir".as_slice(), b"/tmp/dir"] {
+            sys_mkdir(&mut proc, &mut host, dir, 0o777).unwrap();
+        }
+        // Without a rootfs or tmpfs over it, a path is on the host.
+        for on_host in [false, true] {
+            crate::rootfs::set_enabled(!on_host);
+            crate::tmpfs::set_enabled(!on_host);
+            let dirs: &[&[u8]] = if on_host { &[b"/tmp"] } else { &[b"/dir", b"/tmp/dir", b"/dev", b"/proc", b"/sys"] };
+            for dir in dirs {
+                for flags in [O_RDWR, O_WRONLY, O_RDWR | O_DIRECTORY, O_RDWR | O_TMPFILE | O_EXCL] {
+                    let what = (core::str::from_utf8(dir), flags);
+                    assert_eq!(sys_open(&mut proc, &mut host, dir, flags, 0o600), Err(Errno::EISDIR), "{what:?}");
+                    assert_eq!(sys_openat(&mut proc, &mut host, AT_FDCWD, dir, flags, 0o600), Err(Errno::EISDIR), "{what:?}");
+                }
+                let fd = sys_open(&mut proc, &mut host, dir, O_RDONLY | O_DIRECTORY, 0).unwrap();
+                sys_close(&mut proc, &mut host, fd).unwrap();
+            }
         }
     }
 
