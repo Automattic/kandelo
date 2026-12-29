@@ -1,0 +1,1 @@
+**A computer that has played its last sound rests again.** When a program ended while its last sound was still to be heard, Kandelo went on looking after the sound device hundreds of times per second, even in silence. It now stops when the sound has been played.
