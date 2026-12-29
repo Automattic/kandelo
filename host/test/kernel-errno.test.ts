@@ -29,6 +29,7 @@ describe("negErrno", () => {
 
   it("preserves names and numeric Node errno values", () => {
     expect(negErrno({ code: "ENOSPC" })).toBe(-28);
+    expect(negErrno({ code: "EDQUOT" })).toBe(-28);
     expect(negErrno({ errno: -2 })).toBe(-2);
   });
 

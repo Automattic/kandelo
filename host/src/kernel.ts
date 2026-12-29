@@ -280,12 +280,6 @@ function bufferSourceToArrayBuffer(source: BufferSource): ArrayBuffer {
   return Uint8Array.from(view).buffer;
 }
 
-/** {@link negErrno} for a file of a saved computer: no quota left is no space left. */
-export function storageErrno(error: unknown): number {
-  const quota = typeof error === "object" && error !== null && "code" in error && error.code === "EDQUOT";
-  return quota ? -28 : negErrno(error);
-}
-
 /** Size of the WasmStat struct in bytes (repr(C) layout). */
 const WASM_STAT_SIZE = STRUCT_SIZE_WASM_STAT;
 
@@ -2514,7 +2508,7 @@ export class WasmPosixKernel {
   }
 
   #persistentWriteErrno(operation: string, error: unknown): number {
-    const status = storageErrno(error);
+    const status = negErrno(error);
     if (status === -28 && !this.#reportedStorageSpaceFailure) {
       this.#reportedStorageSpaceFailure = true;
       const message = `Host storage refused a filesystem ${operation} because its available space or quota was exhausted.`;
@@ -3230,8 +3224,8 @@ export class WasmPosixKernel {
     try {
       this.#files.ftruncate(Number(handle), Number(length));
       return 0;
-    } catch {
-      return -1;
+    } catch (error) {
+      return negErrno(error);
     }
   }
 
@@ -3239,8 +3233,8 @@ export class WasmPosixKernel {
     try {
       this.#files.fsync(Number(handle));
       return 0;
-    } catch {
-      return -1;
+    } catch (error) {
+      return negErrno(error);
     }
   }
 

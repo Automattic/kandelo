@@ -1,0 +1,1 @@
+**A failed `fsync` or `ftruncate` on a file of a host folder now says why.** Both failed with `EPERM` for every reason. A full disk is `ENOSPC` now, and so is a quota that is used up, which was `EIO` for other calls. Kandelo has no `EDQUOT`.
