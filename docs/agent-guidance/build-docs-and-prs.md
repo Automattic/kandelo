@@ -150,8 +150,9 @@ that is hours of work, most of it unrelated to the change. Build the
 smallest set that supports the claim you need to make:
 
 - **One package and its dependencies:** `./run.sh build <target>` for the
-  named targets (`./run.sh list`), or `cargo xtask bootstrap <pkg>` in the dev
-  shell for any registry package. Both build what is missing and reuse the
+  named targets (`./run.sh list`), or `cargo xtask bootstrap <pkg>...` in the dev
+  shell for any registry package. Name all that must be there together: each run
+  publishes only what it selected. Both build what is missing and reuse the
   shared cache for the rest. Prefer them to `cargo xtask build-deps resolve
   <pkg>`, which skips the engine's preparation: in a fresh worktree an
   image-building package such as `rootfs` then fails on a missing
