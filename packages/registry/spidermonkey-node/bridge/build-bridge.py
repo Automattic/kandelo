@@ -89,6 +89,7 @@ def build(args):
         'property-descriptor-codecs-inl.h', 'property-interceptor-native-api.h', 'property-interceptor-codecs-inl.h',
         'trace-codecs-inl.h', 'trace-utf8-native.cpp', 'trace-utf8-native.h',
         'trace-unicode-native-api.h', 'buffer-memory.cpp', 'buffer-memory.h',
+        'json-parse-codecs-inl.h', 'json-syntax-error-inl.h',
     ]
     inputs = []
     for name in names:

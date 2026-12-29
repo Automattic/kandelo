@@ -1190,6 +1190,7 @@ bool Invoke(JSContext* cx,unsigned argc,JS::Value* vp) {
 #include "kandelo-node/stack-codecs-inl.h"
 #include "kandelo-node/inspection-codecs-inl.h"
 #include "kandelo-node/template-codecs-inl.h"
+#include "kandelo-node/json-parse-codecs-inl.h"
 #include "kandelo-node/context-codecs-inl.h"
 #include "kandelo-node/engine-codegen-codecs-inl.h"
 #include "kandelo-node/promise-codecs-inl.h"

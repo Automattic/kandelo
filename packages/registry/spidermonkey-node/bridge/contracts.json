@@ -65,7 +65,7 @@
       "why": "Supply real saved-frame provenance, source positions, pending exceptions and native inspection of proxies/collections to Node's original error and inspection code. Preserve error ownership and avoid running user getters where the native interface requires inspection without effects.",
       "protectingContracts": ["native diagnostic ownership and source-coordinate controls", "CLI and CJS/ESM failures", "VM18 error cases", "normal REPL and Fetch response inspection"],
       "testLimit": "Named JavaScript stack/error paths are qualified separately from general inspection APIs. Wasm CallSite/message/stack position branches remain source-identified work for the agreed later guest-Wasm iteration.",
-      "files": ["engine-source-registry-inl.h", "error-stack.cpp", "error-stack.h", "native-source-location.h", "message-codecs-inl.h", "stack-codecs-inl.h", "inspection-codecs-inl.h"]
+      "files": ["engine-source-registry-inl.h", "error-stack.cpp", "error-stack.h", "native-source-location.h", "message-codecs-inl.h", "stack-codecs-inl.h", "inspection-codecs-inl.h", "json-parse-codecs-inl.h", "json-syntax-error-inl.h"]
     },
     {
       "id": "portable-wire-and-shared-values",
