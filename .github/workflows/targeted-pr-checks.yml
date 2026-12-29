@@ -39,7 +39,7 @@ jobs:
     # tested on macOS as well as Linux.
     runs-on: ${{ matrix.runner }}
     # These checks fetch LLVM and Rust through Nix on a cold runner.
-    timeout-minutes: ${{ (startsWith(matrix.check, 'sdk-sandbox-') || startsWith(matrix.check, 'libc-shared')) && 40 || 20 }}
+    timeout-minutes: ${{ (startsWith(matrix.check, 'sdk-sandbox-') || startsWith(matrix.check, 'libc-shared')) && 40 || matrix.check == 'source-tests' && 30 || 20 }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
@@ -49,7 +49,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup-nix
-        if: matrix.check == 'workflow' || matrix.check == 'changelog' || startsWith(matrix.check, 'libc-shared') || startsWith(matrix.check, 'sdk-sandbox-')
+        if: matrix.check == 'workflow' || matrix.check == 'changelog' || matrix.check == 'source-tests' || startsWith(matrix.check, 'libc-shared') || startsWith(matrix.check, 'sdk-sandbox-')
       - uses: ./.github/actions/fetch-submodules
         if: startsWith(matrix.check, 'libc-shared')
         with:
@@ -63,7 +63,7 @@ jobs:
           key: linker-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.nix', 'flake.lock', 'sdk/lld/*.patch') }}
           restore-keys: linker-${{ runner.os }}-${{ runner.arch }}-
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: contains(fromJSON('["docs", "host", "browser-unit", "sdk", "proxy-unit", "test-classes"]'), matrix.check)
+        if: contains(fromJSON('["docs", "host", "browser-unit", "sdk", "proxy-unit", "source-tests", "test-classes"]'), matrix.check)
         with:
           node-version: "24"
       - name: Run selected check

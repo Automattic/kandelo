@@ -67,7 +67,7 @@ host/test/common-symbols.test.ts	prepared-product
 host/test/compiled-worker-entry.test.ts	prepared-product
 host/test/compiler-builtins-guest.test.ts	prepared-product
 host/test/compiler-inputs.test.ts	prepared-product
-host/test/composer-file.test.ts	source-only
+host/test/composer-file.test.ts	prepared-product
 host/test/concurrent-launch.test.ts	prepared-product
 host/test/connected-names-kernel.test.ts	prepared-product
 host/test/continuation-library.test.ts	prepared-product
@@ -81,7 +81,7 @@ host/test/cxx-terminate.test.ts	prepared-product
 host/test/dbus-smoke.test.ts	prepared-product
 host/test/deferred-fetch.test.ts	source-only
 host/test/deferred-worker-start.test.ts	source-only
-host/test/demo-login-image.test.ts	source-only
+host/test/demo-login-image.test.ts	prepared-product
 host/test/destroy-progress-fanout.test.ts	source-only
 host/test/destroy-progress-protocol.test.ts	source-only
 host/test/destroy-progress-subscription.test.ts	prepared-product
@@ -100,8 +100,8 @@ host/test/direct-syscall-glue.test.ts	prepared-product
 host/test/directory-mutation.test.ts	prepared-product
 host/test/disk-machine.test.ts	source-only
 host/test/dlopen-e2e.test.ts	prepared-product
-host/test/dlopen-host-imports.test.ts	source-only
-host/test/dlopen-loader-v2.test.ts	source-only
+host/test/dlopen-host-imports.test.ts	prepared-product
+host/test/dlopen-loader-v2.test.ts	prepared-product
 host/test/dlopen-no-fork-main-e2e.test.ts	prepared-product
 host/test/download-again.test.ts	prepared-product
 host/test/dri-cleanup-status.test.ts	source-only
@@ -115,7 +115,7 @@ host/test/dri-libdrm-kms.test.ts	prepared-product
 host/test/dri-mapping-fork.test.ts	prepared-product
 host/test/dri-modeset.test.ts	prepared-product
 host/test/dylink-fork-archive.test.ts	source-only
-host/test/dylink.test.ts	source-only
+host/test/dylink.test.ts	prepared-product
 host/test/egress-link.test.ts	prepared-product
 host/test/enosys-report.test.ts	prepared-product
 host/test/environment-lifecycle.test.ts	prepared-product
@@ -144,8 +144,8 @@ host/test/filesystem-layout.test.ts	prepared-product
 host/test/filesystem-memory.test.ts	source-only
 host/test/fontstack-smoke.test.ts	prepared-product
 host/test/foot-smoke.test.ts	prepared-product
-host/test/fork-abort-unwind.test.ts	source-only
-host/test/fork-activation-registry.test.ts	source-only
+host/test/fork-abort-unwind.test.ts	prepared-product
+host/test/fork-activation-registry.test.ts	prepared-product
 host/test/fork-anyref-transit.test.ts	source-only
 host/test/fork-artifact-gc-types.test.ts	source-only
 host/test/fork-churn-guest.test.ts	prepared-product
@@ -160,11 +160,11 @@ host/test/fork-instrument-coverage.test.ts	prepared-product
 host/test/fork-memory-clone-guest.test.ts	prepared-product
 host/test/fork-module-imports.test.ts	source-only
 host/test/fork-module-state.test.ts	source-only
-host/test/fork-native-file-pipeline.test.ts	source-only
+host/test/fork-native-file-pipeline.test.ts	prepared-product
 host/test/fork-native-process.test.ts	prepared-product
 host/test/fork-on-demand-resume.test.ts	prepared-product
 host/test/fork-on-demand-side-module.test.ts	prepared-product
-host/test/fork-references.test.ts	source-only
+host/test/fork-references.test.ts	prepared-product
 host/test/fork-replay-events.test.ts	source-only
 host/test/fork-replay-gate.test.ts	source-only
 host/test/fork-resume-catalog.test.ts	source-only
@@ -422,7 +422,7 @@ host/test/php-test-lazy-assets.test.ts	prepared-product
 host/test/php-test-runtime.test.ts	prepared-product
 host/test/pipe-stop-continue.test.ts	prepared-product
 host/test/pixman-smoke.test.ts	prepared-product
-host/test/plain-catch-payload-lifetime.test.ts	source-only
+host/test/plain-catch-payload-lifetime.test.ts	prepared-product
 host/test/platform/native-metadata.test.ts	source-only
 host/test/playwright-audio-output.test.ts	source-only
 host/test/playwright-audio-policy.test.ts	source-only
@@ -637,7 +637,7 @@ host/test/vfs-image-helpers.test.ts	prepared-product
 host/test/vfs-image-lazy-references.test.ts	prepared-product
 host/test/vfs-image-transport.test.ts	prepared-product
 host/test/vfs-prepared-listing.test.ts	prepared-product
-host/test/vfs/image-helpers.test.ts	source-only
+host/test/vfs/image-helpers.test.ts	prepared-product
 host/test/vim-input-repaint.test.ts	prepared-product
 host/test/virtual-network-e2e.test.ts	prepared-product
 host/test/vite-startup-output.test.ts	source-only
@@ -693,6 +693,7 @@ host/test/worker-event-loop-turns.test.ts	source-only
 host/test/worker-kernel-import-contract.test.ts	source-only
 host/test/worker-quiescence.test.ts	source-only
 host/test/worker-realtime-clock.test.ts	source-only
+host/test/worker-stack-depth.test.ts	prepared-product
 host/test/worker-supervisor-dead-holder.test.ts	prepared-product
 host/test/worker-supervisor-lifecycle.test.ts	source-only
 host/test/wpkdraw-smoke.test.ts	prepared-product

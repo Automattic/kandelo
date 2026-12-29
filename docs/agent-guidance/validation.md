@@ -254,8 +254,18 @@ vitest` group runs this check before any test, and
 `tests/package-system/vitest-evidence-classes.test.ts` runs it inside a plain
 `npx vitest run`. Pull requests run it too: the targeted `test-classes` check
 is selected whenever a test file, the registry, the check or
-`host/vitest.config.ts` changes, because the Vitest suites themselves are not
-part of per-PR CI.
+`host/vitest.config.ts` changes, because most Vitest files are not part of
+per-PR CI.
+
+Pull requests run the `source-only` files (`source-tests`), whatever they change
+outside the documentation. Many of these tests read the source as text, or keep
+lists of places in it that somebody has reviewed. A change that only moves lines
+breaks them, and a search for callers does not find them. Run them before you
+push; they need no kernel, package or image:
+
+```bash
+scripts/dev-shell.sh bash scripts/ci-pr-check.sh source-tests
+```
 
 The optional group reproduces CI's deterministic suite partitions. Vitest
 accepts `1/2`, `2/2`, or `resource-isolated`; libc accepts

@@ -57,8 +57,8 @@ export default defineConfig({
       "../scripts/check-pages-vfs-product-registry.test.mjs",
       "../scripts/vfs-product-catalog.test.mjs",
     ],
-    // A check of one file that builds its own programs needs neither
-    // (scripts/ci-pr-check.sh libc-shared-programs).
+    // Tests that need no build, or build their own programs, need neither
+    // (source-tests and libc-shared-programs in scripts/ci-pr-check.sh).
     globalSetup: process.env.KANDELO_TEST_SETUP === "none"
       ? [] : ["test/global-setup.ts", "test/shared-memory-tool-setup.ts"],
     // The default reporter counts a file that never loaded as a failed file,

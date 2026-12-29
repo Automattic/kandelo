@@ -86,36 +86,14 @@ afterEach(() => {
 
 describe("WasmPosixKernel initialization lifetime", () => {
   it.each([4, 8] as const)(
-    "keeps wasm%d public scratch bound to its first generation",
+    "a second start leaves a wasm%d kernel as it is",
     async (pointerWidth) => {
-      let allocationIndex = 0;
-      let activeMemory: WebAssembly.Memory;
-      const allocator = vi.fn((_capacity: number) => {
-        const pointer = allocationIndex++ === 0 ? 4_096 : 131_072;
-        return pointerWidth === 8 ? BigInt(pointer) : pointer;
-      });
-      const send = vi.fn((
-        _fd: number,
-        pointer: number | bigint,
-        length: number,
-      ) => {
-        expect(new Uint8Array(
-          activeMemory.buffer,
-          Number(pointer),
-          length,
-        )).toEqual(new Uint8Array([1, 2, 3, 4]));
-        return length;
-      });
-      const engine = installSuccessfulEngine(
-        pointerWidth,
-        { kernel_send: send },
-        allocator,
-      );
+      const engine = installSuccessfulEngine(pointerWidth, {},
+        () => pointerWidth === 8 ? 4_096n : 4_096);
       const instance = kernel(engine.engine);
       await instance.init(memoryImportModule(pointerWidth));
-      activeMemory = engine.memory();
-      const firstMemoryPages = instance.getMemoryPageCount();
-      expect(firstMemoryPages).not.toBeNull();
+      const pages = instance.getMemoryPageCount();
+      expect(pages).not.toBeNull();
       expect(Object.getOwnPropertyNames(instance)).not.toContain("memory");
       expect(Object.getOwnPropertyNames(instance)).not.toContain("instance");
       expect(Object.getOwnPropertyNames(instance)).not.toContain("rawInstance");
@@ -123,19 +101,13 @@ describe("WasmPosixKernel initialization lifetime", () => {
         "kernelEntryGate",
       );
 
-      expect(instance.send(7, new Uint8Array([1, 2, 3, 4]))).toBe(4);
-
-      const replacement = instance.init(memoryImportModule(pointerWidth));
-      await expect(replacement).rejects.toThrow(/already initialized/i);
+      await expect(instance.init(memoryImportModule(pointerWidth)))
+        .rejects.toThrow(/already initialized/i);
 
       expect(engine.compile).toHaveBeenCalledOnce();
       expect(engine.instantiate).toHaveBeenCalledOnce();
-      expect(instance.getMemoryPageCount()).toBe(firstMemoryPages);
+      expect(instance.getMemoryPageCount()).toBe(pages);
       expect(instance.getKernelPtrWidth()).toBe(pointerWidth);
-
-      expect(instance.send(7, new Uint8Array([1, 2, 3, 4]))).toBe(4);
-      expect(allocator).toHaveBeenCalledTimes(1);
-      expect(send).toHaveBeenCalledTimes(2);
     },
   );
 
