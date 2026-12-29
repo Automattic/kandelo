@@ -48,7 +48,7 @@ describe("installed host package", () => {
     // copied are: Vitest's configuration sees to that before any test. Give the
     // build what it compares them with, so that it need not build xtask here.
     cpSync(join(repoRoot, "host", ".bindings-stamp"), join(isolatedHost, ".bindings-stamp"));
-    for (const sources of ["crates", "tools"]) {
+    for (const sources of ["crates", "libc", "tools"]) {
       symlinkSync(join(repoRoot, sources), join(isolatedRepo, sources), "dir");
     }
     symlinkSync(
