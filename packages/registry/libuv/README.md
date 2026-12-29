@@ -17,8 +17,7 @@ grouped process reports `N kB`; the function writes `N * 1024`, including a
 zombie's real `0 kB`. `EAGAIN` and `EIO` from the status file stay `UV_EAGAIN`
 and `UV_EIO` and do not write. A missing, truncated, or malformed line is
 `UV_EIO`. A null pointer is `UV_EINVAL`. Peak RSS stays on `uv_getrusage`,
-which still returns `UV_ENOSYS` without writing. Total and free physical
-memory stay unknown. This source change is not a qualified runtime result.
+which still returns `UV_ENOSYS` without writing.
 
 Revision 9 includes musl's `sys/sysinfo.h` in the portable CPU/load source
 partition. The unchanged upstream load-average fallback needs its structure
@@ -88,19 +87,19 @@ joint startup batch build and runtime validation. `uv_get_constrained_memory`
 uses the complete upstream resource-limit helper and the guest's actual
 `RLIMIT_AS` and `RLIMIT_DATA`; changes to those limits are queried on each call.
 Those allocation constraints do not measure physical free or resident memory.
-The guest currently exposes no genuine physical-memory capacity/free service,
-so `uv_get_total_memory` and `uv_get_free_memory` return libuv's documented
-unknown value, zero. `uv_get_available_memory` follows the free-memory result.
+`uv_get_total_memory` and `uv_get_free_memory` report what `sysinfo` says: the
+computer's memory where the host knows it, and in a browser the memory that the
+machine's programs may have together. `uv_get_available_memory` is the free
+memory.
 Revision 6's `uv_resident_set_memory` returned `UV_ENOSYS` without changing its
 output. Revision 10 is the current reader. A null output pointer returns
 `UV_EINVAL`. Node's RSS and `memoryUsage` functions still take the error path
 when the status line cannot supply a byte count, rather than receive a
 fabricated measurement.
-`uv_getrusage` forwards process queries to the guest kernel, which currently
-returns `UV_ENOSYS` without writing the output. `uv_getrusage_thread` returns
-`UV_ENOSYS` because Kandelo lacks a thread accounting selector. Both functions
-return `UV_EINVAL` for a null output pointer. Mapped ranges and file-cache pages
-do not provide CPU time or residency measurements.
+`uv_getrusage` and `uv_getrusage_thread` report the CPU time that the guest
+kernel estimates for the process and for the calling thread. Every other field
+is 0, because the kernel does not measure it. Both functions return `UV_EINVAL`
+for a null output pointer.
 See the [libuv memory contract](https://github.com/libuv/libuv/blob/v1.52.1/docs/src/misc.rst)
 and the startup batch's source/runtime evidence distinction.
 
@@ -135,9 +134,6 @@ That batch also implements `uv_uptime` through the guest's `CLOCK_BOOTTIME`,
 propagating clock errors and retaining subsecond precision. The platform's
 documented monotonic-equivalent boot-clock boundary still applies: this source
 addition does not establish suspend accounting or a qualified guest boot epoch.
-Neither addition has been built or runtime-qualified. CPU information and load
-averages remain outstanding implementation work; the kernel's current constant
-`sysinfo` records must not be treated as measured data.
 
 The self-judging test/backend-controls.c uses real guest clocks, descriptors,
 threads and files. Executable-path controls compare real procfs bytes, test
@@ -192,9 +188,7 @@ The CPU reader finds one processor per `cpuN` line of `/proc/stat` and its
 model in `/proc/cpuinfo`, which says "unknown" because the host reports none;
 the speed is 0. The load reader
 uses `/proc/loadavg` and preserves the upstream leave-output-unchanged behavior
-when no measurement can be obtained. The simulated `sysinfo` fallback is not a
-measurement source. An unchanged, initially zero Node load-average buffer does
-not prove a measured idle machine. The kernel divides the machine's CPU time
+when no measurement can be obtained. The kernel divides the machine's CPU time
 evenly among its processors, because the host does not say which one ran a
 thread. This defines real queries and their failure paths; it does
 not qualify statistics, startup, or module conformance.

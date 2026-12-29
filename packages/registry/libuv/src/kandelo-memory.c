@@ -4,8 +4,9 @@
  * and this function returns success 0. The literal "unavailable" still
  * returns UV_ENOSYS without writing. The linear reservation is not
  * residency. Grouped memory reports N kB. Peak RSS stays on uv_getrusage
- * and is not read here. Total and free physical memory remain unknown;
- * kernel rusage/sysinfo placeholders are not measurements.
+ * and is not read here. Total and free memory are sysinfo's: the
+ * computer's where the host knows it, and otherwise the memory that the
+ * machine's programs may have together.
  */
 #include "uv.h"
 #include "internal.h"
@@ -14,6 +15,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/sysinfo.h>
 
 static int parse_vm_rss(const char* value, size_t* rss) {
   unsigned long long kib = 0;
@@ -111,12 +113,20 @@ int uv_resident_set_memory(size_t* rss) {
 }
 
 uint64_t uv_get_free_memory(void) {
-  /* libuv defines zero as unknown, not as a measured empty machine. */
-  return 0;
+  struct sysinfo info;
+
+  /* libuv defines zero as unknown. */
+  if (sysinfo(&info) != 0)
+    return 0;
+  return (uint64_t) info.freeram * info.mem_unit;
 }
 
 uint64_t uv_get_total_memory(void) {
-  return 0;  /* Physical capacity is unknown. */
+  struct sysinfo info;
+
+  if (sysinfo(&info) != 0)
+    return 0;
+  return (uint64_t) info.totalram * info.mem_unit;
 }
 
 uint64_t uv_get_constrained_memory(void) {
@@ -125,6 +135,5 @@ uint64_t uv_get_constrained_memory(void) {
 }
 
 uint64_t uv_get_available_memory(void) {
-  /* Available physical memory cannot be inferred from virtual limits. */
   return uv_get_free_memory();
 }

@@ -1578,6 +1578,24 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     expect(last.times.user + last.times.sys + last.times.idle).toBeGreaterThan(0);
   }, DEFAULT_TEST_TIMEOUT);
 
+  it("reports the machine's memory in the os module", async () => {
+    const result = await runNode(
+      [
+        "const os = require('os');",
+        "const [, kib] = /MemTotal:\\s+(\\d+) kB/.exec(require('fs').readFileSync('/proc/meminfo', 'utf8'));",
+        "console.log(JSON.stringify({ total: os.totalmem(), free: os.freemem(), available: process.availableMemory(), kib: Number(kib) }));",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    const { total, free, available, kib } = JSON.parse(result.stdout.trim());
+    expect(Math.floor(total / 1024)).toBe(kib);
+    for (const bytes of [free, available]) {
+      expect(bytes).toBeGreaterThan(0);
+      expect(bytes).toBeLessThanOrEqual(total);
+    }
+  }, DEFAULT_TEST_TIMEOUT);
+
   // V8 ends the process only when its own heap is full. A buffer that does not
   // fit throws, after the garbage has been collected.
   it("throws a RangeError for a buffer that does not fit in memory", async () => {

@@ -12,6 +12,7 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <sys/resource.h>
+#include <sys/sysinfo.h>
 
 #define CHECK(condition) do { if (!(condition)) { \
   fprintf(stderr, "FAIL line=%d condition=%s\n", __LINE__, #condition); \
@@ -467,19 +468,24 @@ int main(int argc, char** argv) {
     CHECK(uv_resident_set_memory(&resident) == 0);
     CHECK(resident == (size_t) kib * 1024);
   }
-  CHECK(uv_get_free_memory() == 0 && uv_get_total_memory() == 0);
-  CHECK(uv_get_available_memory() == uv_get_free_memory());
+  struct sysinfo machine;
+  CHECK(sysinfo(&machine) == 0 && machine.totalram > 0);
+  CHECK(uv_get_total_memory() == (uint64_t) machine.totalram * machine.mem_unit);
+  CHECK(uv_get_free_memory() > 0 && uv_get_free_memory() <= uv_get_total_memory());
+  CHECK(uv_get_available_memory() > 0 && uv_get_available_memory() <= uv_get_total_memory());
   uv_rusage_t usage;
-  unsigned char original_usage[sizeof(usage)];
-  memset(&usage, 0xa5, sizeof(usage));
-  memcpy(original_usage, &usage, sizeof(usage));
   CHECK(uv_getrusage(NULL) == UV_EINVAL);
-  CHECK(uv_getrusage(&usage) == UV_ENOSYS);
-  CHECK(memcmp(&usage, original_usage, sizeof(usage)) == 0);
   CHECK(uv_getrusage_thread(NULL) == UV_EINVAL);
-  CHECK(uv_getrusage_thread(&usage) == UV_ENOSYS);
-  CHECK(memcmp(&usage, original_usage, sizeof(usage)) == 0);
-  passed("physical-memory-unknown-and-rss-follows-proc-status");
+  /* The kernel keeps CPU time only, and reports the rest as zero. This
+   * program has run long enough to have used some. */
+  memset(&usage, 0xa5, sizeof(usage));
+  CHECK(uv_getrusage(&usage) == 0 && usage.ru_maxrss == 0 && usage.ru_nivcsw == 0);
+  CHECK(usage.ru_utime.tv_sec > 0 || usage.ru_utime.tv_usec > 0);
+  CHECK(usage.ru_utime.tv_usec >= 0 && usage.ru_utime.tv_usec < 1000000);
+  memset(&usage, 0xa5, sizeof(usage));
+  CHECK(uv_getrusage_thread(&usage) == 0 && usage.ru_maxrss == 0 && usage.ru_nivcsw == 0);
+  CHECK(usage.ru_utime.tv_sec > 0 || usage.ru_utime.tv_usec > 0);
+  passed("memory-follows-sysinfo-and-rss-follows-proc-status");
 
   struct rlimit address_limit, data_limit, reduced_data_limit;
   CHECK(getrlimit(RLIMIT_AS, &address_limit) == 0);
