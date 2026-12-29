@@ -79,7 +79,7 @@ describe("supported program baseline: unchanged previously compiled programs", (
     await expect(internals(host).spawn("./not-executable", ["refused"], options)).rejects.toThrow(/errno 13/);
     await expect(internals(host).spawn("./missing", ["missing"], options)).rejects.toThrow(/errno 2/);
     await expect(internals(host).spawn("./invalid", ["invalid"], options)).rejects.toThrow(/errno 8/);
-    await expect(internals(host).spawn("./echo-no-read", ["echo", "x".repeat(65_537)], options)).rejects.toThrow(/errno 7/);
+    await expect(internals(host).spawn("./echo-no-read", ["echo", "x".repeat(4 * 1024 * 1024)], options)).rejects.toThrow(/errno 7/);
     for (const [path, marker] of [["./echo-no-read", "INITIAL_EXECUTE_ONLY"], ["./script", "INITIAL_SCRIPT ./script"]]) {
       const process = await internals(host).spawn(path, ["original-argv", marker], options);
       void process.exit.catch(() => {});

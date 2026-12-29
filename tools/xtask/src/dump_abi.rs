@@ -180,16 +180,12 @@ fn render_platform_limits_header() -> String {
          #define KANDELO_POSIX_ARG_MAX_BYTES {arg_max}u\n\
          #define KANDELO_POSIX_PATH_MAX_BYTES {path_max}u\n\
          #define KANDELO_POSIX_IOV_MAX {iov_max}u\n\
-         #define KANDELO_PROCESS_STARTUP_MAX_ARGV_COUNT {startup_argv_max}u\n\
-         #define KANDELO_PROCESS_STARTUP_MAX_ENVP_COUNT {startup_envp_max}u\n\
          #define KANDELO_MAX_REPORTABLE_TRANSFER_BYTES {reportable_max}u\n\
          \n\
          #endif /* KANDELO_PLATFORM_LIMITS_H */\n",
         arg_max = platform_limits::ARG_MAX_BYTES,
         path_max = platform_limits::PATH_MAX_BYTES,
         iov_max = platform_limits::IOV_MAX,
-        startup_argv_max = platform_limits::PROCESS_STARTUP_MAX_ARGV_COUNT,
-        startup_envp_max = platform_limits::PROCESS_STARTUP_MAX_ENVP_COUNT,
         reportable_max = platform_limits::MAX_REPORTABLE_TRANSFER_BYTES,
     )
 }
@@ -2807,10 +2803,6 @@ pub(crate) fn render_ts_module() -> String {
     out.push_str(&format!(
         "export const XATTR_SIZE_MAX_BYTES = {} as const;\n",
         shared::platform_limits::XATTR_SIZE_MAX_BYTES
-    ));
-    out.push_str(&format!(
-        "export const PROCESS_METADATA_ENTRY_MAX_BYTES = {} as const;\n",
-        shared::platform_limits::PROCESS_METADATA_ENTRY_MAX_BYTES
     ));
     out.push_str(&format!(
         "export const PROCESS_STARTUP_MAX_ARGV_COUNT = {} as const;\n",

@@ -6939,8 +6939,8 @@
     "max_transfer_allocation_bytes": 4294967295,
     "ngroups_max": 32,
     "path_max_bytes": 4096,
-    "process_startup_max_argv_count": 4096,
-    "process_startup_max_envp_count": 4096,
+    "process_startup_max_argv_count": 838859,
+    "process_startup_max_envp_count": 838859,
     "sysv_msg_max_bytes": 8192
   },
   "process_expected_globals": [
@@ -8136,8 +8136,8 @@
     },
     "count_caps": {
       "actions": 1024,
-      "argv": 4096,
-      "envp": 4096
+      "argv": 838859,
+      "envp": 838859
     },
     "header": {
       "bytes": 40,

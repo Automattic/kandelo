@@ -6138,8 +6138,9 @@ way to do each of these:
   program gives it, laid out as other Unix systems put them on a new stack. The
   imports `kernel_get_argc`, `kernel_argv_read`, `kernel_environ_count`,
   `kernel_environ_get` and `kernel_get_secure_exec`, with which startup code
-  copied string by string, are gone. Startup code sets no limits of its own any
-  more; `ARG_MAX` is the kernel's.
+  copied string by string, are gone. Only all strings together are limited, to
+  4 MiB (`ARG_MAX`). Startup code also refused a string of more than 64 KiB and
+  more than 4,096 arguments or variables.
 - **The environment of a running program:** its own memory, as on other systems.
   libc told the kernel of every `setenv()`, `putenv()` and `unsetenv()`, with
   system calls 43 to 45, and refused a variable of more than 64 KiB. Those calls

@@ -41,9 +41,6 @@ impl StartupBudget {
 
     /// Count one string of `length` bytes, or `E2BIG`.
     pub fn add(&mut self, length: usize) -> Result<(), Errno> {
-        if length > platform_limits::PROCESS_METADATA_ENTRY_MAX_BYTES {
-            return Err(Errno::E2BIG);
-        }
         self.used += self.pointer_width + length + 1;
         if self.used > platform_limits::ARG_MAX_BYTES {
             return Err(Errno::E2BIG);
@@ -214,7 +211,7 @@ impl ExecRequest {
 }
 
 fn piece(bytes: &[u8], index: usize) -> Option<&[u8]> {
-    bytes.chunks(platform_limits::PROCESS_METADATA_ENTRY_MAX_BYTES).nth(index)
+    bytes.chunks(platform_limits::TEXT_PIECE_BYTES).nth(index)
 }
 
 struct Reader<'a> {
@@ -261,7 +258,7 @@ impl Reader<'_> {
                     self.host,
                     self.pid,
                     string,
-                    platform_limits::PROCESS_METADATA_ENTRY_MAX_BYTES + 1,
+                    platform_limits::ARG_MAX_BYTES,
                 )?
                 .ok_or(Errno::E2BIG)?;
             self.budget.add(value.len())?;

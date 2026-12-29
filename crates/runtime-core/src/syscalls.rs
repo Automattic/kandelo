@@ -64186,8 +64186,8 @@ impl HostIO for RelSymlinkMock {
             crate::spawn::read_request(&mut host, 7, 4, 0x100, 10, 0x1ffff, small.len()).err(),
             Some(Errno::EFAULT)
         );
-        // One entry above the per-entry transport limit is E2BIG.
-        let long = alloc::vec![b'a'; wasm_posix_shared::platform_limits::PROCESS_METADATA_ENTRY_MAX_BYTES + 1];
+        // One entry that alone is as long as all may be is E2BIG.
+        let long = alloc::vec![b'a'; wasm_posix_shared::platform_limits::ARG_MAX_BYTES];
         let big = blob(&[b"prog", &long]);
         host.proc_memory.resize(0x200 + big.len(), 0);
         host.proc_memory[0x200..0x200 + big.len()].copy_from_slice(&big);
