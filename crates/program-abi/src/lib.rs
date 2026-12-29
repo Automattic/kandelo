@@ -883,6 +883,17 @@ pub mod abi {
     pub const WPK_FORK_RESUME_MODULE_IMPORT_READ: &str = "fr_read";
     pub const WPK_FORK_RESUME_MODULE_INITIAL_PAGES: u64 = 32;
     pub const WPK_FORK_RESUME_MODULE_MAX_PAGES: u64 = 8192;
+    /// What the generator's memory has room for besides the programs' resume
+    /// maps, and what it needs for each byte of a map. `fork-resume-budget.ts`
+    /// says how these were measured.
+    pub const WPK_FORK_RESUME_MODULE_BASE_BYTES: u64 = 64 << 20;
+    pub const WPK_FORK_RESUME_MODULE_BYTES_PER_MAP_BYTE: u64 = 4;
+    /// The largest `WPK_FORK_RESUME_MAP_SECTION` that the generator can hold.
+    /// `wasm-fork-instrument` refuses to make a larger one: the program could
+    /// never resume a fork.
+    pub const WPK_FORK_RESUME_MAP_MAX_BYTES: u64 =
+        (WPK_FORK_RESUME_MODULE_MAX_PAGES * 65536 - WPK_FORK_RESUME_MODULE_BASE_BYTES)
+            / WPK_FORK_RESUME_MODULE_BYTES_PER_MAP_BYTE;
     pub const WPK_FORK_RESUME_MODULE_EXPORT_VERSION: &str = "fr_version";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH: &str = "fr_map_length";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_LOAD: &str = "fr_load";

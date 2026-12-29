@@ -5,6 +5,8 @@
  * Node, which loads only imports that name their files.
  */
 import {
+  WPK_FORK_RESUME_MODULE_BASE_BYTES,
+  WPK_FORK_RESUME_MODULE_BYTES_PER_MAP_BYTE,
   WPK_FORK_RESUME_MODULE_INITIAL_PAGES,
   WPK_FORK_RESUME_MODULE_MAX_PAGES,
 } from "./generated/abi.ts";
@@ -12,7 +14,7 @@ import {
 const WASM_PAGE_SIZE = 65536;
 
 /** The fork-resume generator's ceiling before its share for the resume map. */
-export const FORK_RESUME_GENERATOR_BASE_BYTES = 64 * 1024 * 1024;
+export const FORK_RESUME_GENERATOR_BASE_BYTES = WPK_FORK_RESUME_MODULE_BASE_BYTES;
 
 /**
  * The fork-resume generator memory's declared ceiling, in 64 KiB pages, for
@@ -42,7 +44,7 @@ export function forkResumeGeneratorMaxPages(mapBytes: number): number {
   if (!Number.isSafeInteger(mapBytes) || mapBytes < 0) {
     throw new Error(`invalid resume map size: ${mapBytes}`);
   }
-  const needed = Math.ceil((FORK_RESUME_GENERATOR_BASE_BYTES + 4 * mapBytes) / WASM_PAGE_SIZE);
+  const needed = Math.ceil((FORK_RESUME_GENERATOR_BASE_BYTES + WPK_FORK_RESUME_MODULE_BYTES_PER_MAP_BYTE * mapBytes) / WASM_PAGE_SIZE);
   return Math.min(
     WPK_FORK_RESUME_MODULE_MAX_PAGES,
     Math.max(WPK_FORK_RESUME_MODULE_INITIAL_PAGES, needed),

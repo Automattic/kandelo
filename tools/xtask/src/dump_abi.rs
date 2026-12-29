@@ -2504,6 +2504,18 @@ pub(crate) fn render_ts_module() -> String {
             shared::abi::WPK_FORK_RESUME_MODULE_MAX_PAGES,
         ),
         (
+            "WPK_FORK_RESUME_MODULE_BASE_BYTES",
+            shared::abi::WPK_FORK_RESUME_MODULE_BASE_BYTES,
+        ),
+        (
+            "WPK_FORK_RESUME_MODULE_BYTES_PER_MAP_BYTE",
+            shared::abi::WPK_FORK_RESUME_MODULE_BYTES_PER_MAP_BYTE,
+        ),
+        (
+            "WPK_FORK_RESUME_MAP_MAX_BYTES",
+            shared::abi::WPK_FORK_RESUME_MAP_MAX_BYTES,
+        ),
+        (
             "WPK_FORK_RESUME_MAP_VERSION",
             u64::from(shared::abi::WPK_FORK_RESUME_MAP_VERSION),
         ),
