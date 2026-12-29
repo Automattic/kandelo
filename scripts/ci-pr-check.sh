@@ -127,7 +127,13 @@ case "$check" in
         # other compilers.
         work="${RUNNER_TEMP:-$PWD/.scratch}/libc-shared-programs"
         mkdir -p "$work"
-        nix build --inputs-from . --out-link "$work/tool" .#ci-base-native \
+        # Our linker and wasm-opt, as built from develop
+        # (scripts/ci-linker-cache.sh). Without them, Nix builds both.
+        cache=()
+        if [ -f .scratch/nix-cache/nix-cache-info ]; then
+            cache=(--extra-substituters "file://$PWD/.scratch/nix-cache?trusted=true")
+        fi
+        nix build ${cache[@]+"${cache[@]}"} --inputs-from . --out-link "$work/tool" .#ci-base-native \
             nixpkgs#python3 nixpkgs#perl nixpkgs#gitMinimal nixpkgs#jq nixpkgs#wabt
         tools="$(printf ':%s' "$work"/tool*/bin)"
         scripts/dev-shell.sh --shell ci-base-build bash -c '

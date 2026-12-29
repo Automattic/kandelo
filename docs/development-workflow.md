@@ -91,6 +91,15 @@ uses too. It builds no package and does not link. Run it with
 `bash scripts/ci-pr-check.sh libc-shared`; it needs Nix and the `libc/musl`
 submodule.
 
+The same change also runs programs with `libc.so` (`bash scripts/ci-pr-check.sh
+libc-shared-programs`): the check builds `libc.so` by its recipe, links
+programs and runs them on Node. It needs the SDK's linker and wasm-opt, which
+no public Nix cache has. Each hour, the Linker cache workflow looks whether
+GitHub's cache has those of `develop`, and builds them if not. It runs on the
+default branch, whose caches every pull request can read. Pull requests only
+read that cache. One that changes the linker builds it itself, which takes 11
+minutes more.
+
 The daily gate covers ABI validation with both musl sysroots, SDK compiler
 and linker tests, browser tests that need compiled artifacts, guest tests,
 and conformance. Keep the PR checks advisory while measuring turnaround and
