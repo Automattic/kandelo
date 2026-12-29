@@ -85,6 +85,18 @@ describe("the host's side of a request to a server in the machine", () => {
     expect(kernel.close).toHaveBeenCalledExactlyOnceWith(1);
   });
 
+  it("takes an answer that is larger than its buffer", async () => {
+    const { kernel, notice, send } = requestHarness();
+    kernel.room = 100;
+    const response = send();
+    const body = "0123456789".repeat(10_000);
+    kernel.answer = described(body);
+    kernel.ended = true;
+    await notice();
+    expect(new TextDecoder().decode((await response).body)).toBe(body);
+    expect(kernel.close).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
   it("answers 504 when the time is over", async () => {
     vi.useFakeTimers();
     const { kernel, send } = requestHarness();
