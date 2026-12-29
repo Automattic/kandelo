@@ -667,7 +667,13 @@ Context::Scope::Scope(Local<Context> context) {
 Context::Scope::~Scope()=default;
 Local<Object> Context::Global() {
   auto& frame=Current(isolate);JS::RootedValue value(frame.cx,cell().value);
-  if(!JS_WrapValue(frame.cx,&value))return {};return frame.Own<Object>(value);
+  // V8 answers this with no context entered, and Node relies on it: its
+  // InitializeContextRuntime runs after InitializeMainContextForSnapshot's
+  // scope has ended. With no realm there is no compartment to wrap into, so
+  // the handle keeps the global itself; each use wraps it into the realm it
+  // enters, as for any other handle.
+  if(JS::CurrentGlobalOrNull(frame.cx)&&!JS_WrapValue(frame.cx,&value))return {};
+  return frame.Own<Object>(value);
 }
 Local<Context> Isolate::GetCurrentContext() {
   auto& frame=Current(this);JS::RootedObject global(frame.cx,JS::CurrentGlobalOrNull(frame.cx));
