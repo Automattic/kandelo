@@ -1,7 +1,7 @@
 /** The part of a mocked kernel that takes requests out of channels. */
 import {
   ABI_SYSCALLS, CH_ARG_SIZE, CH_ARGS, CH_ARGS_COUNT, CH_DATA, CH_ERRNO, CH_REQUEST_FLAGS, CH_RETURN, CH_SIG_BASE,
-  CH_SIG_SI_CODE, CH_SIG_SIGNUM, CH_STATUS, CH_SYSCALL, CHANNEL_REQUEST, CHANNEL_STATUS_COMPLETE, ERRNO,
+  CH_SIG_SI_CODE, CH_SIG_SIGNUM, CH_STATUS, CH_SYSCALL, CHANNEL_REQUEST, CHANNEL_STATUS_COMPLETE, CHANNEL_STATUS_PENDING, ERRNO,
   HOST_INTERCEPTED_SYSCALLS, KERNEL_SCRATCH_SIGNAL_DELIVERY_BYTES, KERNEL_WAIT_PARKED_ERRNO, SERVE_CALL,
 } from "../../src/generated/abi";
 import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE } from "../../src/worker-protocol";
@@ -32,7 +32,7 @@ export function mockChannels(
   guestMemory: (pid: number) => WebAssembly.Memory,
   serve: (request: MockRequest) => MockAnswer,
 ) {
-  const { left, retire } = CHANNEL_REQUEST;
+  const { left, retire, retired } = CHANNEL_REQUEST;
   // A program that exec replaced waits for nothing any more.
   const waiting = new Map<string, { channel: number; memory: WebAssembly.Memory }>();
   const waits = (pid: number, tid: number) => waiting.get(`${pid}:${tid}`)?.memory === guestMemory(pid);
@@ -76,16 +76,21 @@ export function mockChannels(
         return left.answered;
       },
       kernel_channel_retire: (pid: number, tid: number, channel: bigint, _generation: bigint, reason: number) => {
-        waiting.delete(`${pid}:${tid}`);
         const mailbox = view(pid, Number(channel)), nr = mailbox.getUint32(CH_SYSCALL, true);
-        if (reason === retire.process_ended && (nr === ABI_SYSCALLS.Exit || nr === ABI_SYSCALLS.ExitGroup)) {
+        if (mailbox.getUint32(CH_STATUS, true) !== CHANNEL_STATUS_PENDING) return 0;
+        const exits = nr === ABI_SYSCALLS.Exit || nr === ABI_SYSCALLS.ExitGroup;
+        if (reason === retire.host_stops && exits) return retired.listen;
+        waiting.delete(`${pid}:${tid}`);
+        const listens = nr === ABI_SYSCALLS.Exit || reason === retire.image_replaced ? 0 : retired.listen;
+        if (reason === retire.process_ended && exits) {
           publish(pid, Number(channel), 0, 0);
-          return;
+          return retired.told | listens;
         }
         mailbox.setUint32(CH_SIG_SIGNUM, 9, true);
         mailbox.setUint32(CH_SIG_SI_CODE, reason === retire.process_ended ? EXIT_RETIRE_SIGNAL_CODE
           : reason === retire.image_replaced ? EXEC_RETIRE_SIGNAL_CODE : 0, true);
         publish(pid, Number(channel), -1, ERRNO.EINTR);
+        return retired.told | listens;
       },
     },
   };

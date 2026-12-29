@@ -3997,7 +3997,9 @@ pub mod abi {
     ///     (`KIND_LIST_DIRECTORY`).
     /// 191: `kernel_settle` says what is left for the host. The records about what
     ///     became ready are gone (`kernel_drain_wakeup_events`).
-    pub const HOST_ADAPTER_VERSION: u32 = 191;
+    /// 192: `kernel_channel_retire` looks itself at what a thread does, and has the
+    ///     host close an idle channel (`host_close_channel`).
+    pub const HOST_ADAPTER_VERSION: u32 = 192;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;
@@ -4160,6 +4162,11 @@ pub mod abi {
         pub const HOST_STOPS: u32 = 2;
         /// The thread has left, or never came. Nobody reads the channel.
         pub const CHANNEL_CLOSED: u32 = 3;
+        /// What `kernel_channel_retire` returns. The thread waited, and goes on
+        /// now, out of its program.
+        pub const TOLD: u32 = 1;
+        /// Look for one more request of it.
+        pub const LISTEN: u32 = 2;
     }
 
     /// Sorted single source for generated host checks and artifact admission.

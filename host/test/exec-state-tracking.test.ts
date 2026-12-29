@@ -210,65 +210,6 @@ function replacement(kernelMemory: WebAssembly.Memory) {
 }
 
 describe("exec host-state transition", () => {
-  it("retires only the exact pending exec generation without relistening", () => {
-    const memory = new WebAssembly.Memory({
-      initial: 5,
-      maximum: 5,
-      shared: true,
-    });
-    const mainChannel = createChannel(7, memory, 0);
-    const threadChannel = createChannel(7, memory, 3 * 65536);
-    const main = new DataView(memory.buffer, mainChannel.channelOffset);
-    const thread = new DataView(memory.buffer, threadChannel.channelOffset);
-    Atomics.store(
-      mainChannel.i32View,
-      CH_STATUS / 4,
-      CHANNEL_STATUS_PENDING,
-    );
-    Atomics.store(
-      threadChannel.i32View,
-      CH_STATUS / 4,
-      CHANNEL_STATUS_PENDING,
-    );
-    main.setUint32(CH_SYSCALL, ABI_SYSCALLS.Read, true);
-    thread.setUint32(
-      CH_SYSCALL,
-      HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE,
-      true,
-    );
-
-    const worker = createWorker({
-      processes: new Map([[
-        7,
-        { pid: 7, execGeneration: 0n, memory, source: memory, channels: [mainChannel, threadChannel] },
-      ]]),
-      channelTids: new Map([[`7:${3 * 65536}`, 8]]),
-    });
-
-    expect(worker.wakeProcessWorkersForExecRetirement(7, memory)).toEqual(
-      new Set([0, 3 * 65536]),
-    );
-    for (const view of [main, thread]) {
-      expect(view.getUint32(CH_STATUS, true)).toBe(CHANNEL_STATUS_COMPLETE);
-      expect(Number(view.getBigInt64(CH_RETURN, true))).toBe(-1);
-      expect(view.getUint32(CH_ERRNO, true)).toBe(4);
-      expect(view.getUint32(CH_SIG_SIGNUM, true)).toBe(9);
-      expect(view.getUint32(CH_SIG_HANDLER, true)).toBe(0);
-      expect(view.getUint32(CH_SIG_SI_CODE, true)).toBe(
-        EXEC_RETIRE_SIGNAL_CODE,
-      );
-    }
-
-    const replacement = new WebAssembly.Memory({
-      initial: 5,
-      maximum: 5,
-      shared: true,
-    });
-    expect(() =>
-      worker.wakeProcessWorkersForExecRetirement(7, replacement)
-    ).toThrow("generation changed");
-  });
-
   it("rejects an async continuation from a replaced process generation", () => {
     const oldMemory = new WebAssembly.Memory({ initial: 1 });
     const newMemory = new WebAssembly.Memory({ initial: 1 });

@@ -594,7 +594,7 @@ failure (`trapProcessWorker` in `host/src/syscall-submit.ts`).
 A thread asleep in a direct call when the host ends its process has an idle
 channel too, but it would not look at the status until something woke it. So
 when the host ends a process or destroys the machine, it first asks the kernel
-to end each such sleep (`kernel_direct_teardown_task`). The kernel marks the
+to end each such sleep (`kernel_channel_retire`). The kernel marks the
 thread and wakes it. A marked thread makes no more direct calls: it makes the
 call it slept in again on its channel. There the host answers it as it answers
 a thread that was blocked on the channel, and the program runs its cooperative

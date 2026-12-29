@@ -52,7 +52,7 @@ import {
   WASM_DIRENT_INO_OFFSET,
   WASM_DIRENT_NAME_LENGTH_OFFSET,
   WASM_DIRENT_TYPE_OFFSET,
-  CH_ERRNO, CH_RETURN, CH_STATUS, CHANNEL_STATUS_COMPLETE,
+  CH_ERRNO, CH_RETURN, CH_STATUS, CHANNEL_STATUS_COMPLETE, CHANNEL_STATUS_IDLE, CHANNEL_STATUS_TEARDOWN,
   DRI_CLEANUP_COMPLETE,
   PROCESS_MEMORY_ACCESS_READ, PROCESS_MEMORY_ACCESS_WRITE,
   MACHINE_REQUEST_WIRE,
@@ -2018,6 +2018,16 @@ export class WasmPosixKernel {
             return 0;
           } catch {
             return -14;
+          }
+        },
+        // The kernel closes only channels of ordinary programs.
+        host_close_channel: (pid: number, channel: bigint): void => {
+          const memory = this.#resolveProcessAddressSpace(pid);
+          if (!(memory instanceof WebAssembly.Memory)) return;
+          const { pointer } = checkedWasmImportMemoryRange(memory, channel, CH_STATUS + 4, 8, "host_close_channel channel", true);
+          const status = new Int32Array(memory.buffer, pointer + CH_STATUS, 1);
+          if (Atomics.compareExchange(status, 0, CHANNEL_STATUS_IDLE, CHANNEL_STATUS_TEARDOWN) === CHANNEL_STATUS_IDLE) {
+            Atomics.notify(status, 0);
           }
         },
         // `addr` arrives as a BigInt and is checked at width 8 for the same

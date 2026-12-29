@@ -5869,3 +5869,20 @@ an argument. `kernel_epoll_wake_indices`, `kernel_epoll_watched_fd`,
 `kernel_get_socket_recv_pipe`, which no host called, are gone.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 192
+
+`kernel_channel_retire` looks itself at what a thread does, and decides how it
+leaves: it answers a request that waits, ends a sleep in an in-thread call, has
+an idle channel closed, or clears the word that a computing thread looks at. It
+returns `TOLD` if the thread waited, and `LISTEN` if the host should look for one
+more request of it (`abi::channel_request`). After `HOST_STOPS`, and once the
+machine shuts down, the kernel refuses every request of the program but `exit` and
+`exit_group`. A program of a memory group ends with that reason.
+
+The new import `host_close_channel(pid, channel)` turns the status `Idle` of a
+channel into `Teardown` in one atomic step, and wakes who waits for it. A host
+that ends no running program can do nothing there. `kernel_direct_teardown_task`
+is gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

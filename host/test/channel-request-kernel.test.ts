@@ -8,12 +8,12 @@ import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE } from "../src/worker-
 import {
   ABI_SYSCALLS, CH_ARGS, CH_ERRNO, CH_REQUEST_FLAGS, CH_RETURN, CH_SIG_FLAGS, CH_SIG_SI_CODE, CH_SIG_SIGNUM, CH_STATUS, CH_SYSCALL,
   CH_TOTAL_SIZE, CHANNEL_REQUEST, CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED,
-  CHANNEL_REQUEST_FLAGS_KNOWN_MASK, CHANNEL_STATUS_COMPLETE,
+  CHANNEL_REQUEST_FLAGS_KNOWN_MASK, CHANNEL_STATUS_COMPLETE, CHANNEL_STATUS_IDLE,
   CHANNEL_STATUS_PENDING, ERRNO, HOST_PROCESS_FAILURES, WAIT_COMPLETION_FIELDS, WAIT_COMPLETION_FLAGS,
-  WAIT_COMPLETION_RECORD_BYTES,
+  RETIREMENT_WORD_OFFSET, WAIT_COMPLETION_RECORD_BYTES,
 } from "../src/generated/abi";
 
-const { left, retire } = CHANNEL_REQUEST;
+const { left, retire, retired } = CHANNEL_REQUEST;
 const SIGKILL = 9, SIGCONT = 18, SIGSTOP = 19, SIGTSTP = 20, SIGURG = 23, SA_RESTART = 0x1000_0000;
 const CHANNEL = 65_536;
 
@@ -25,6 +25,8 @@ class Machine {
   readonly mailbox = new DataView(this.program.buffer, CHANNEL);
   readonly published: number[] = [];
   readonly log: string[] = [];
+  /** How often an idle channel was closed. */
+  closed = 0;
   pid = 0;
   /** How long the machine runs. */
   seconds = 0;
@@ -63,6 +65,7 @@ class Machine {
         new DataView(memory.buffer).setBigInt64(Number(nanoseconds), 0n, true);
         return 0;
       },
+      host_close_channel: () => { machine.closed += 1; },
       host_debug_log: (at: number, length: number) => {
         machine.log.push(new TextDecoder().decode(kernel(at, length).slice()));
       },
@@ -87,6 +90,10 @@ class Machine {
 
   call(name: string, ...args: unknown[]): any {
     return this.#exports[name]!(...args);
+  }
+
+  retire(reason: number): number {
+    return this.call("kernel_channel_retire", this.pid, this.pid, BigInt(CHANNEL), 0n, reason);
   }
 
   signal(signum: number): void {
@@ -225,7 +232,7 @@ describe("a request in a channel", () => {
   });
 
   it("that waits ends when its thread has to leave, and for the reason given", () => {
-    for (const [reason, code] of [[retire.host_stops, 0], [retire.image_replaced, EXEC_RETIRE_SIGNAL_CODE]] as const) {
+    for (const [reason, code] of [[retire.image_replaced, EXEC_RETIRE_SIGNAL_CODE], [retire.host_stops, 0]] as const) {
       machine.signal(SIGSTOP);
       expect(machine.ask(ABI_SYSCALLS.Getpid)).toBe(left.waits);
       machine.published.length = 0;
@@ -251,4 +258,43 @@ describe("a request in a channel", () => {
     expect(machine.log).toEqual(logged
       ? [expect.stringMatching(new RegExp(`getpid.* = ${machine.pid}$`))] : []);
   });
+
+  it("is refused once the host ends its program, but for the last one", () => {
+    const word = new DataView(machine.program.buffer);
+    word.setBigUint64(CHANNEL + RETIREMENT_WORD_OFFSET, 1n, true);
+    machine.ask(ABI_SYSCALLS.Getpid);
+    // The thread computes now. It leaves at its next look at that word.
+    expect(machine.retire(retire.host_stops)).toBe(0);
+    expect(word.getBigUint64(CHANNEL + RETIREMENT_WORD_OFFSET, true)).toBe(0n);
+    expect(machine.closed).toBe(0);
+    machine.ask(ABI_SYSCALLS.Getpid);
+    expect(machine.answer).toMatchObject({ value: -1, errno: ERRNO.EINTR, signal: SIGKILL });
+
+    machine.published.length = 0;
+    machine.mailbox.setBigInt64(CH_ARGS, 7n, true);
+    machine.mailbox.setUint32(CH_SYSCALL, ABI_SYSCALLS.ExitGroup, true);
+    machine.mailbox.setUint32(CH_STATUS, CHANNEL_STATUS_PENDING, true);
+    expect(machine.retire(retire.host_stops), "it leaves by itself").toBe(retired.listen);
+    expect(machine.published).toEqual([]);
+    machine.look();
+    expect(machine.call("kernel_get_process_exit_status", machine.pid)).toBe(7);
+  });
+
+  it("is not made any more by an idle thread whose channel is closed", () => {
+    machine.mailbox.setUint32(CH_STATUS, CHANNEL_STATUS_IDLE, true);
+    expect(machine.retire(retire.process_ended), "there is nothing to answer").toBe(0);
+    expect(machine.closed).toBe(0);
+    expect(machine.retire(retire.host_stops)).toBe(0);
+    expect(machine.closed).toBe(1);
+    expect(machine.published).toEqual([]);
+  });
+
+  it("of a program that ended is answered with that, whoever wants the thread to leave", () => {
+    machine.signal(SIGSTOP);
+    expect(machine.ask(ABI_SYSCALLS.Getpid)).toBe(left.waits);
+    expect(machine.call("kernel_mark_process_failed", machine.pid, HOST_PROCESS_FAILURES.hostTeardown.cause, 0)).toBe(0);
+    expect(machine.retire(retire.host_stops)).toBe(retired.told | retired.listen);
+    expect(machine.answer).toMatchObject({ errno: ERRNO.EINTR, signal: SIGKILL, reason: EXIT_RETIRE_SIGNAL_CODE });
+  });
+
 });

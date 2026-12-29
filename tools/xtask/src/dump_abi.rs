@@ -5377,6 +5377,7 @@ fn channel_request_wire() -> Value {
     json!({
         "left": FIELDS.iter().copied().collect::<BTreeMap<_, _>>(),
         "retire": { "process_ended": PROCESS_ENDED, "image_replaced": IMAGE_REPLACED, "host_stops": HOST_STOPS, "channel_closed": CHANNEL_CLOSED },
+        "retired": { "told": TOLD, "listen": LISTEN },
     })
 }
 

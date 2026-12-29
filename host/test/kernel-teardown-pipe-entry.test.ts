@@ -159,58 +159,11 @@ function makeHarness(): EntryHarness {
 }
 
 describe("teardown and pipe notifications at the kernel entry gate", () => {
-  it("includes an already-exited parked worker in terminal retirement without dispatching Rust", async () => {
-    const harness = makeHarness();
-    harness.worker.processes.get(PID)!.ended = 0;
-    expect(await harness.worker.beginKernelTeardown()).toEqual(new Set([PID]));
-    expect(harness.serve).not.toHaveBeenCalled();
-    expect(harness.retired).toHaveBeenCalledOnce();
-    expect(harness.channelView.getUint32(CH_SIG_SIGNUM, true)).toBe(9);
-    expect(harness.channelView.getUint32(CH_SIG_SI_CODE, true)).toBe(EXIT_RETIRE_SIGNAL_CODE);
-  });
-
-  it.each([ABI_SYSCALLS.Exit, ABI_SYSCALLS.ExitGroup])("does not overwrite an already-pending exit syscall %s", async syscall => {
-    const harness = makeHarness();
-    harness.channelView.setUint32(CH_SYSCALL, syscall, true);
-    const relisten = vi.fn();
-    harness.worker.testAuthority.configureScratchBoundaryHooksForTest({ relistenChannel: relisten });
-    expect(await harness.worker.beginKernelTeardown()).toEqual(new Set([PID]));
-    expect(harness.retired).not.toHaveBeenCalled();
-    expect(harness.channelView.getUint32(CH_SIG_SIGNUM, true)).toBe(0);
-    expect(relisten).toHaveBeenCalledExactlyOnceWith(harness.channel);
-  });
-
-  it("keeps a running process in the retirement set and cooperatively exits its later syscall", async () => {
-    const harness = makeHarness();
-    harness.channelView.setUint32(CH_STATUS, CHANNEL_STATUS_COMPLETE, true);
-    expect(await harness.worker.beginKernelTeardown()).toEqual(new Set([PID]));
-    expect(harness.retired).not.toHaveBeenCalled();
-    harness.channelView.setUint32(CH_STATUS, CHANNEL_STATUS_PENDING, true);
-    harness.channelView.setUint32(CH_SYSCALL, ABI_SYSCALLS.Read, true);
-    harness.worker.testAuthority.dispatchScratchBoundarySyscallForTest(harness.channel);
-    expect(harness.serve).not.toHaveBeenCalled();
-    expect(harness.channelView.getUint32(CH_SIG_SIGNUM, true)).toBe(9);
-    expect(harness.retired).toHaveBeenCalledOnce();
-    expect(harness.channelView.getInt32(CH_ERRNO, true)).toBe(4);
-  });
-
-  it("does not republish a terminal wake for a completed stale dispatch", async () => {
-    const harness = makeHarness();
-    harness.channelView.setUint32(CH_STATUS, CHANNEL_STATUS_COMPLETE, true);
-    await harness.worker.beginKernelTeardown();
-    harness.worker.testAuthority.dispatchScratchBoundarySyscallForTest(harness.channel);
-    expect(harness.serve).not.toHaveBeenCalled();
-    expect(harness.retired).not.toHaveBeenCalled();
-  });
   it("defers teardown behind an active export and resolves after its wake publication", async () => {
     const harness = makeHarness();
-    const getExitStatus = vi.fn(() => -1);
-    harness.implementations.kernel_get_process_exit_status = getExitStatus;
-    let teardown!: Promise<Set<number>>;
-
+    let teardown!: Promise<void>;
     harness.implementations.kernel_is_fd_nonblock = () => {
-      teardown = harness.worker.killAllBlockedForTeardown();
-      expect(getExitStatus).not.toHaveBeenCalled();
+      teardown = harness.worker.beginKernelTeardown();
       expect(harness.retired).not.toHaveBeenCalled();
       expect(harness.channelView.getUint32(CH_SIG_SIGNUM, true)).toBe(0);
       return 0;
@@ -219,43 +172,11 @@ describe("teardown and pipe notifications at the kernel entry gate", () => {
       (pid: number, fd: number) => number;
 
     expect(outer(0, 0)).toBe(0);
-    expect(getExitStatus).not.toHaveBeenCalled();
-    const woken = await teardown;
+    expect(harness.retired).not.toHaveBeenCalled();
+    await teardown;
 
-    expect(getExitStatus).toHaveBeenCalledOnce();
-    expect(getExitStatus).toHaveBeenCalledWith(PID);
-    expect(woken).toEqual(new Set([PID]));
-    expect(harness.channelView.getUint32(CH_SIG_SIGNUM, true)).toBe(9);
-    expect(harness.channelView.getUint32(CH_SIG_HANDLER, true)).toBe(0);
     expect(harness.retired).toHaveBeenCalledOnce();
-    expect(harness.channelView.getInt32(CH_ERRNO, true)).toBe(4);
-  });
-
-  it.each(["all", "pid"])("%s teardown wakes an exited process without changing its recorded status", async mode => {
-    const harness = makeHarness();
-    const state = harness.worker as unknown as {
-      processes: Map<number, unknown>;
-      activeChannels: TestChannel[];
-    };
-    harness.worker.processes.get(PID)!.ended = 0;
-    const exitStatus = vi.fn(() => 0);
-    harness.implementations.kernel_get_process_exit_status = exitStatus;
-    const woken = await (mode === "all"
-      ? harness.worker.killAllBlockedForTeardown()
-      : harness.worker.killBlockedProcessForTeardown(PID));
-
-    expect(woken).toEqual(new Set([PID]));
-    expect(harness.channelView.getInt32(CH_STATUS, true)).toBe(CHANNEL_STATUS_COMPLETE);
-    expect(harness.channelView.getBigInt64(CH_RETURN, true)).toBe(-1n);
-    expect(harness.channelView.getInt32(CH_ERRNO, true)).toBe(4);
     expect(harness.channelView.getUint32(CH_SIG_SIGNUM, true)).toBe(9);
-    expect(harness.channelView.getUint32(CH_SIG_SI_CODE, true)).toBe(EXIT_RETIRE_SIGNAL_CODE);
-    expect(harness.serve).not.toHaveBeenCalled();
-    expect(exitStatus()).toBe(0);
-
-    // Release the retired waitAsync listener after its registration disappears.
-    state.processes.clear();
-    state.activeChannels = [];
-    Atomics.notify(harness.channel.i32View, CH_STATUS / 4);
+    expect(harness.channelView.getInt32(CH_ERRNO, true)).toBe(4);
   });
 });

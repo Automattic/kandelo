@@ -72,6 +72,7 @@ host_proc_copy_memory = { signature = "(i32,i64,i64,i64) -> (i32)", why = "Copie
 host_proc_clear_memory = { signature = "(i32,i64,i64) -> (i32)", why = "Clears a range for a new mapping." }
 host_proc_grow_memory = { signature = "(i32,i64) -> (i64)", why = "Makes a program's memory larger." }
 host_proc_quiescent_epoch = { signature = "(i32) -> (i64)", why = "Says whether anything can have changed the memory since the kernel last looked." }
+host_close_channel = { signature = "(i32,i64) -> ()", why = "Closes the idle channel of a thread that is to leave, in one atomic step. A host that ends no running program needs none." }
 host_publish_wait_completion = { signature = "(i32,i64,i64,i32) -> (i32)", why = "Wakes a waiting thread at once with its result." }
 
 [[group]]
