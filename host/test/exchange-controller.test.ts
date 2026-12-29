@@ -94,6 +94,21 @@ describe("ExchangeController", () => {
     expect(controller.stats()).toMatchObject({ sources: 0, batches: 0 });
   });
 
+  it.each([true, false])("cancels an offer that is aborted while the kernel makes it, committed %s", async (committed) => {
+    const { controller, requests, notify } = scriptedKernel({ committed });
+    const abort = new AbortController();
+    const offer = controller.offer([{ name: "a.txt", source: new Blob(["a"]) }], { signal: abort.signal });
+    abort.abort();
+    await expect(offer).rejects.toMatchObject({ reason: "aborted" });
+    expect(requests.filter((request) => request.kind === MACHINE_REQUEST.cancelOffer)).toHaveLength(1);
+    notify(
+      { kind: "settled", batch: id(1), outcome: "cancelled", status: "" },
+      { kind: "source-released", source: 1n },
+    );
+    await flush();
+    expect(controller.stats()).toMatchObject({ sources: 0, batches: 0 });
+  });
+
   it("cancels a batch no consumer takes in time and holds nothing after", async () => {
     const { controller, requests, notify, follows } = scriptedKernel({ committed: false });
     await expect(
