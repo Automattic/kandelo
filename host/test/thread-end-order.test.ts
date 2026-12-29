@@ -19,7 +19,7 @@ const run = (mode: string, onKernelReady: (kernel: CentralizedKernelWorker) => v
 
 const byte = new TextEncoder().encode("x");
 
-interface Thread { pid: number; tid: number; channelOffset: number }
+interface Thread { pid: number; tid: number; source: WebAssembly.Memory }
 
 /** Call `then` for each thread before its Worker is made. */
 function onThread(kernel: CentralizedKernelWorker, then: (thread: Thread) => void): void {
@@ -35,12 +35,12 @@ it("goes on when an exec replaces the program while a thread's Worker starts", a
   const answers: unknown[] = [];
   const { stdout, stderr, exitCode } = await run("exec", (kernel) => {
     let threads = 0, asked = false;
-    const mayStart = kernel.workerMayStart.bind(kernel);
+    const programState = kernel.programState.bind(kernel);
     onThread(kernel, () => { threads += 1; });
-    kernel.workerMayStart = (pid, space) => {
-      const answer = mayStart(pid, space);
+    kernel.programState = (pid, space) => {
+      const answer = programState(pid, space);
       if (threads < 2) return answer;
-      if (answer === "running" && !answers.length) {
+      if (answer === "runs" && !answers.length) {
         // The second thread's Worker waits here until the first thread's exec
         // has replaced the program.
         if (!asked) void giveInput(kernel, pid, byte);
@@ -52,7 +52,7 @@ it("goes on when an exec replaces the program while a thread's Worker starts", a
     };
   });
   expect({ stdout, stderr, exitCode }).toEqual({ stdout: "replaced\n", stderr: "", exitCode: 0 });
-  expect(answers[0]).toBe("stale");
+  expect(answers[0]).toBe("gone");
 });
 
 it("goes on when a thread's Worker fails after its program was reaped", async () => {
@@ -66,7 +66,7 @@ it("goes on when a thread's Worker fails after its program was reaped", async ()
       const [ended, own] = threads;
       setImmediate(() => {
         // What `ThreadWorkers` does for a Worker that fails.
-        kernel.finalizeThreadExit(ended!.pid, ended!.tid, ended!.channelOffset);
+        kernel.workerLeft(ended!.pid, ended!.source, ended!.tid, "workerLost");
         reported = true;
         void giveInput(kernel, own!.pid, byte);
       });

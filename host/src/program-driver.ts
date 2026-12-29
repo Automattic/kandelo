@@ -72,7 +72,6 @@ export type ProgramDriverKernel = Pick<
   | "settleRetiredChannelListeners"
   | "retireChannels"
   | "direct"
-  | "reapHostOwnedExitedProcess"
 >;
 
 /** What differs between the hosts, and the records their launches keep. */
@@ -129,7 +128,6 @@ interface Ending<Info> {
   superseded?: boolean;
   detachError?: unknown;
   releaseFailed?: boolean;
-  reaped?: Promise<void>;
   released?: Promise<void>;
 }
 
@@ -515,11 +513,6 @@ export class ProgramDriver<Info extends ProgramImage> {
         if (ending.released) void ending.released.then(() => this.#report([{ kind: FACT.memoryReleased, program }]));
         else this.#report([{ kind: FACT.memoryReleased, program }]);
         break;
-      case EFFECT.reap:
-        ending.reaped = this.enterKernel(() =>
-          this.#host.kernel().reapHostOwnedExitedProcess(pid),
-        ).then(() => {}, (error) => this.#diagnose(pid, "host-owned process reap", error));
-        break;
       case EFFECT.finished:
         this.#finished(ending, a, b === 1);
         break;
@@ -600,7 +593,7 @@ export class ProgramDriver<Info extends ProgramImage> {
       });
       this.#host.onEnded(pid, image, result);
     });
-    void Promise.all([ending.reaped, ending.released]).then(() => {
+    void Promise.resolve(ending.released).then(() => {
       if (!superseded && reason !== undefined) this.#host.onDetached(pid);
       ending.settle(result);
     });

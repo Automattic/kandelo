@@ -61,6 +61,7 @@ function signatures(
     },
     kernel_settle: { parameters: [i32], result: i32 },
     kernel_channel_request: { parameters: [pointer, i32, i32, i32, i64, i64], result: i32 },
+    kernel_reap_job: { parameters: [pointer, i32], result: i32 },
     kernel_clone_done: { parameters: [i32, i32, i32, i32], result: i32 },
     kernel_channel_retire: { parameters: [i32, i32, i64, i64, i32], result: i32 },
     kernel_exec_target_layout: {
@@ -123,14 +124,6 @@ function signatures(
       parameters: [],
       result: i32,
     },
-    kernel_get_parent_pid: {
-      parameters: [i32],
-      result: i32,
-    },
-    kernel_get_process_exit_signal: {
-      parameters: [i32],
-      result: i32,
-    },
     kernel_get_process_exit_status: {
       parameters: [i32],
       result: i32,
@@ -150,10 +143,6 @@ function signatures(
     kernel_memory_group_snapshot: {
       parameters: [i32,pointer,i32],
       result:i32,
-    },
-    kernel_get_process_state: {
-      parameters: [i32],
-      result: i32,
     },
     kernel_getrusage: {
       parameters: [i32, pointer, i32],
@@ -257,10 +246,6 @@ function signatures(
       parameters: [i32],
       result: i32,
     },
-    kernel_reap_exited_child: {
-      parameters: [i32, i32],
-      result: i32,
-    },
     kernel_recv: {
       parameters: [i32, pointer, i32, i32],
       result: i32,
@@ -302,10 +287,6 @@ function signatures(
     kernel_tcsetattr: {
       parameters: [i32, i32, pointer, i32],
       result: i32,
-    },
-    kernel_thread_exit: {
-      parameters: [i32, i32, i32],
-      result: i64,
     },
     kernel_wait_next_timeout_ns: {
       parameters: [],

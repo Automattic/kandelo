@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createCentralizedKernelWorkerTestDouble } from '../src/kernel-worker';
 import { KernelEntryGate, createKernelEntryGatedInstance, KernelReentrantEntryError } from '../src/kernel-entry-gate';
 import { allocateKernelScratchRegion } from '../src/kernel-scratch';
-import { CH_TOTAL_SIZE, MEMORY_GROUP_PROTOCOL as P, PROCESS_STATE_RUNNING } from '../src/generated/abi';
+import { CH_TOTAL_SIZE, MEMORY_GROUP_PROTOCOL as P } from '../src/generated/abi';
 import { createKernelScratchTestInstance } from './support/kernel-scratch-instance';
 
 // Explicit wire replies only. Real ownership and Worker retirement are checked
@@ -11,7 +11,6 @@ const GENERATION = 0x8000000100000003n, SERIAL = 0xfffffffffffffff1n;
 function harness(pointerWidth: 4 | 8 = 4) {
   const memory = new WebAssembly.Memory({ initial: 4, maximum: 8 }), gate = new KernelEntryGate();
   const implementations: Record<string, any> = {
-    kernel_get_process_state: () => PROCESS_STATE_RUNNING,
     kernel_memory_group_protocol_version: () => P.version,
     kernel_memory_group_capabilities: () => P.capability_admission | P.mapping.capability | P.place.capability,
     kernel_get_process_exec_generation: (pid: number, pointer: number | bigint, capacity: number) => {

@@ -685,7 +685,7 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "kernel_launch_exec_target_bind_image takes three i32 control identities: owner PID, retained source target and retained implementation target. Rust reads the group from its own launch decision for that owner, and validates the same live owner, source digest and implementation admission before binding descriptors. No kernel pointer, byte range or scratch reservation crosses this exact synchronous lexical kernel entry; the return is an i32 status.",
   },
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#deactivateProcessWithinKernelEntry::kernel-export-direct-use::detached(pid)",
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#detach::kernel-export-direct-use::(this.#kernelInstanceForEntry(entry).exports.kernel_process_detached as (pid: number) => void)(pid)",
     disposition: "kernel-control",
     count: 1,
     why: "kernel_process_detached is (i32)->() inside the deactivating entry: before the registration goes, Rust gives up what one PID shares and drops its syscall history. No kernel pointer, borrowed range or scratch authority crosses it.",
@@ -733,13 +733,13 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     3,
   ),
   reviewedScalarKernelExportCall(
-    "apps/browser-demos/test/fixtures/reusable-kernel-export-stack-worker.ts::runProbe::kernel-export-direct-use::exports.kernel_reap_process(pid)",
+    "apps/browser-demos/test/fixtures/reusable-kernel-export-stack-worker.ts::runProbe::kernel-export-direct-use::exports.kernel_remove_process(pid)",
   ),
   reviewedScalarKernelExportCall(
     "apps/browser-demos/test/fixtures/reusable-kernel-export-stack-worker.ts::runProbe::kernel-export-direct-use::exports.kernel_set_current_tid(pid, pid)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#getProcessExitSignal::kernel-export-direct-use::getExitSignal(pid)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#notifyHostProcessCrashedWithinKernelEntry::kernel-export-direct-use::failed(pid, hostProcessFailureCode(cause), trap ?? 0)",
   ),
   // Which thread asks, where its channel is in its own memory, and numbers.
   // The kernel reads and writes there with `host_proc_read_bytes` and its peers.
@@ -771,9 +771,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // added with the Safari/iOS machine-switch fix (PR #1410): a pid in, an
   // exit-status scalar out, so the kernel can skip a process it already
   // marked Exited.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#notifyThreadExitWithinKernelEntry::kernel-export-direct-use::threadExit(pid, tid, threadRan ? 1 : 0)",
-  ),
   // Kernel-owned waits (wait_park): no arguments, a relative deadline in
   // nanoseconds (or -1) out.
   reviewedScalarKernelExportCall(
@@ -783,13 +780,13 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#reconcilePcmTransport::kernel-export-direct-use::reconcile()",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#removeFromKernelProcessTableWithinKernelEntry::kernel-export-direct-use::removeProcess(pid)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#removeProcessWithinKernelEntry::kernel-export-direct-use::remove(pid)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.giveBackThreadSlot.giveBack::kernel-export-direct-use::giveBack(pid, slot, surely ? 1 : 0)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#processExitStatusWithinKernelEntry::kernel-export-direct-use::read(pid)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.programState::kernel-export-direct-use::read(pid)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.pcmTransport::kernel-export-direct-use::lenFn()",

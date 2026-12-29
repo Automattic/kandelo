@@ -729,19 +729,13 @@ impl Machine {
     /// Tell the kernel how thread `tid` left the program that `pid` runs, and end
     /// the program if that was a failure.
     fn judge_end(&mut self, pid: u32, tid: u32, result: Result<()>) -> Result<()> {
-        if result.is_ok() && tid != pid {
-            // The kernel knows of most when they ask to exit.
-            let word: i64 = self.call("kernel_thread_exit", (pid, tid, 1))?;
-            ensure!(word >= 0 || word == -(Errno::ESRCH as i64), "thread {tid} exit returned {word}");
-            return Ok(());
-        }
         let failure = result.as_ref().err().map(|error| failure_of(error));
         let cause = failure.map_or(0, |(cause, _)| cause as u32);
-        if self.checked("kernel_worker_left", (pid, tid, cause, 0u32))? != worker_left::FAILED {
+        if self.checked("kernel_worker_left", (pid, tid, cause))? != worker_left::FAILED {
             return Ok(());
         }
         match &result {
-            Ok(()) => eprintln!("host-native: process {pid} returned without an exit"),
+            Ok(()) => eprintln!("host-native: thread {tid} of process {pid} returned without an exit"),
             Err(error) => eprintln!("host-native: thread {tid} of process {pid} failed: {error:#}"),
         }
         let (cause, trap) = failure.unwrap_or((HostProcessFailure::WorkerLost, 0));

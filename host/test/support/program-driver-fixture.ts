@@ -34,7 +34,6 @@ export async function decidingKernel(): Promise<ProgramDriverKernel> {
     settleRetiredChannelListeners: vi.fn(async () => {}),
     retireChannels: vi.fn(async () => {}),
     direct: { release: vi.fn() } as unknown as DirectWorkers,
-    reapHostOwnedExitedProcess: vi.fn(() => "reaped" as const),
   };
 }
 

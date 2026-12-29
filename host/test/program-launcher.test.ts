@@ -255,7 +255,7 @@ describe("exec", () => {
     // The old image shares its memory's last state while it still can, and
     // nothing of it is heard after the commit.
     expect(h.log).toEqual([`commit ${PARENT}`, `replaced ${PARENT}`,
-      `register ${PARENT}`, "worker", `active? ${PARENT}`]);
+      `register ${PARENT}`, "worker", `state of ${PARENT}`]);
     expect(h.runtime.intentionallyTerminated.has(h.parent.worker)).toBe(true);
     const next = h.runtime.images.get(PARENT)!;
     expect(next).not.toBe(h.parent);

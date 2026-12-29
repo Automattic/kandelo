@@ -17,7 +17,7 @@ import {
 } from "./deferred-worker-handle";
 import { WORKER_LEFT } from "./generated/abi";
 import { formatHostErrorDiagnostic, type HostDiagnostic } from "./host-diagnostic";
-import { retryKernelEntryResult, retryKernelEntryResultForGeneration } from "./kernel-entry-retry";
+import { retryKernelEntryResult } from "./kernel-entry-retry";
 import {
   isCurrentProcessGeneration,
   type CentralizedKernelWorker,
@@ -175,8 +175,8 @@ export class ThreadWorkers<Image extends ThreadedImage> {
     const threadModule = this.#modules.get(pid)
       // Threads of every process that runs these exact bytes share one module.
       ?? await kernel.wasmModules.threadModule(image.programBytes, patchWasmForThread);
-    const active = await retryKernelEntryResultForGeneration(isCurrentImage, () => kernel.isProcessExecutionActive(pid));
-    if (active.status === "stale" || !active.value) throw new Error(`Process ${pid} changed generation during clone`);
+    const state = (): Promise<"runs" | "gone" | number> => retryKernelEntryResult(() => kernel.programState(pid, space));
+    if (await state() !== "runs") throw new Error(`Process ${pid} changed generation during clone`);
     this.#modules.set(pid, threadModule);
 
     const startupPermit = createProcessWorkerStartupPermit();
@@ -261,14 +261,12 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       }
       return launched.termination;
     };
-    this.#listen(pid, image, launched, isCurrentImage, end, place === undefined);
+    this.#listen(pid, image, launched, isCurrentImage, end);
 
     try {
-      const state = await retryKernelEntryResult(() => kernel.workerMayStart(pid, space));
-      if (state === "stale") throw new Error(`Process ${pid} changed generation before thread Worker launch`);
-      if (state !== "running" || !worker.start()) {
-        void end();
-      }
+      const now = await state();
+      if (now === "gone") throw new Error(`Process ${pid} changed generation before thread Worker launch`);
+      if (now !== "runs" || !worker.start()) void end();
     } catch (error) {
       void end();
       throw error;
@@ -289,8 +287,6 @@ export class ThreadWorkers<Image extends ThreadedImage> {
     thread: ThreadWorker,
     isCurrentImage: () => boolean,
     end: () => Promise<void>,
-    /** Whether the clone waits for the thread to be ready. */
-    cloneWaits: boolean,
   ): void {
     const host = this.#host;
     const kernel = host.kernel();
@@ -303,8 +299,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       if (!isCurrent()) return end();
       const { cause = "workerLost", message = "returned without an exit", trap } = failure ?? {};
       const space = addressSpaceOf(image);
-      const meaning = await retryKernelEntryResult(() =>
-        kernel.workerLeft(pid, space, tid, failure?.cause, cloneWaits && !thread.readiness.settled));
+      const meaning = await retryKernelEntryResult(() => kernel.workerLeft(pid, space, tid, failure?.cause));
       if (meaning !== WORKER_LEFT.expected && isCurrent()) {
         const failed = meaning === WORKER_LEFT.failed;
         host.reportDiagnostic({
@@ -316,7 +311,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
         if (failed) {
           void host.programs.failed(pid, image, cause, hostProcessFailureExitStatus(cause), trap, "signal");
         } else {
-          kernel.finalizeThreadExit(pid, tid, thread.channelOffset);
+          // Its clone waits for it, and fails.
           thread.readiness.fail(new Error(message.split("\n", 1)[0]));
         }
       }

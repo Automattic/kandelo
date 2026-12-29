@@ -10,7 +10,7 @@ interface ReusableKernelExports extends WebAssembly.Exports {
   kernel_commit_process_exit(status: number): number;
   kernel_create_process(): number;
   kernel_get_stack_pointer(): number;
-  kernel_reap_process(pid: number): number;
+  kernel_remove_process(pid: number): number;
   kernel_set_current_tid(pid: number, tid: number): number;
 }
 
@@ -65,7 +65,7 @@ describe("reusable kernel export shadow-stack lifetime", () => {
         exports.kernel_get_stack_pointer(),
         `exit stack ${iteration}`,
       ).toBe(baselineStackPointer);
-      expect(exports.kernel_reap_process(pid), `reap ${iteration}`).toBe(0);
+      expect(exports.kernel_remove_process(pid), `reap ${iteration}`).toBe(0);
       expect(
         exports.kernel_get_stack_pointer(),
         `reap stack ${iteration}`,
