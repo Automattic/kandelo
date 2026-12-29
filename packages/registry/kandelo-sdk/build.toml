@@ -44,4 +44,5 @@ commit      = "UNPUBLISHED"
 # Revision 20 lets the host decide how much memory a program may use.
 # Revision 21 links files with names the driver does not know.
 # Revision 22 accepts -Werror in commands that link nothing.
-revision    = 22
+# Revision 23 ships the runtime of -fprofile-instr-generate.
+revision    = 23

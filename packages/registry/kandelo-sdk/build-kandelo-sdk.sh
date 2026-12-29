@@ -30,6 +30,7 @@ LIBDRM_DIR="${WASM_POSIX_DEP_LIBDRM_DIR:-}"
 KANDELO_CC_DIR="${WASM_POSIX_DEP_KANDELO_CC_DIR:-}"
 BINARYEN_DIR="${WASM_POSIX_DEP_BINARYEN_DIR:-}"
 CONTINUATION_DIR="${WASM_POSIX_DEP_KANDELO_CONTINUATION_DIR:-}"
+PROFILE_RUNTIME_DIR="${WASM_POSIX_DEP_CLANG_PROFILE_RUNTIME_DIR:-}"
 if [ "$RESOLVER_BUILD" -eq 0 ]; then
   HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
   resolve_dep() {
@@ -40,12 +41,14 @@ if [ "$RESOLVER_BUILD" -eq 0 ]; then
   [ -n "$KANDELO_CC_DIR" ] || KANDELO_CC_DIR="$(resolve_dep kandelo-cc)"
   [ -n "$BINARYEN_DIR" ] || BINARYEN_DIR="$(resolve_dep binaryen)"
   [ -n "$CONTINUATION_DIR" ] || CONTINUATION_DIR="$(resolve_dep kandelo-continuation)"
+  [ -n "$PROFILE_RUNTIME_DIR" ] || PROFILE_RUNTIME_DIR="$(resolve_dep clang-profile-runtime)"
 fi
 [[ -f "$LIBCXX_DIR/lib/libc++.a" ]] || { echo "ERROR: libcxx dependency missing" >&2; exit 1; }
 [[ -n "$LIBDRM_DIR" && -f "$LIBDRM_DIR/lib/libdrm.a" ]] || { echo "ERROR: libdrm dependency missing" >&2; exit 1; }
 [[ -f "$KANDELO_CC_DIR/kandelo-cc.wasm" ]] || { echo "ERROR: kandelo-cc dependency missing" >&2; exit 1; }
 [[ -f "$BINARYEN_DIR/wasm-opt.wasm" ]] || { echo "ERROR: binaryen dependency missing" >&2; exit 1; }
 [[ -f "$CONTINUATION_DIR/lib/libkandelo-continuation.a" ]] || { echo "ERROR: kandelo-continuation dependency missing" >&2; exit 1; }
+[[ -f "$PROFILE_RUNTIME_DIR/lib/libclang_rt.profile.a" ]] || { echo "ERROR: clang-profile-runtime dependency missing" >&2; exit 1; }
 if [ "$RESOLVER_BUILD" -eq 1 ]; then
   export WASM_POSIX_DEP_WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
   if [ -z "$KANDELO_PACKAGE_OUT_DIR" ]; then
@@ -94,6 +97,7 @@ fi
 bash "$REPO_ROOT/images/vfs/scripts/stage-sdk-sysroot.sh" "$SOURCE_SYSROOT" "$SYSROOT" "$LIBDRM_DIR"
 cp "$CONTINUATION_DIR/lib/libkandelo-continuation.a" "$SYSROOT/lib/"
 cp "$CONTINUATION_DIR/include/kandelo-continuation.h" "$SYSROOT/include/"
+cp "$PROFILE_RUNTIME_DIR/lib/libclang_rt.profile.a" "$SYSROOT/lib/"
 export WASM_POSIX_SYSROOT="$SYSROOT"
 export KANDELO_SDK_LIBCXX_DIR="$LIBCXX_DIR"
 export KANDELO_SDK_DRIVER="$KANDELO_CC_DIR/kandelo-cc.wasm"

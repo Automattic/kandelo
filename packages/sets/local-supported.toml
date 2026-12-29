@@ -43,6 +43,10 @@ registry_non_roots = [
 ]
 
 [[packages]]
+name = "clang-profile-runtime"
+class = "platform"
+
+[[packages]]
 name = "kandelo-continuation"
 class = "platform"
 

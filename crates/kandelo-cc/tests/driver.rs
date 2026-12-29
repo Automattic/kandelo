@@ -1745,6 +1745,25 @@ fn guest_cxx_compiles_search_libcxx_headers_before_the_local_ones() {
     assert!(has(&args, "/tmp/sysroot/include/c++/v1"), "{args:?}");
 }
 
+#[test]
+fn a_profiled_link_takes_the_runtime_that_the_sdk_ships() {
+    let sysroot = std::env::temp_dir().join(format!("kandelo-cc-profile-{}", std::process::id()));
+    std::fs::create_dir_all(sysroot.join("lib")).unwrap();
+    let toolchain = Toolchain { sysroot: sysroot.to_str().unwrap().to_string(), ..toolchain() };
+    let runtime = format!("{}/lib/libclang_rt.profile.a", toolchain.sysroot);
+    let link = |args: &[&str]| try_build_with(args, &toolchain, 8 * 1024 * 1024).unwrap();
+    // Without one, clang's own name for it stays, and wasm-ld reports it.
+    assert!(!has(&link(&["-fprofile-instr-generate", "main.o"]), "-noprofilelib"));
+    std::fs::write(&runtime, "").unwrap();
+    for args in [&["-fprofile-instr-generate", "main.o"][..], &["-shared", "-fprofile-instr-generate", "main.o"]] {
+        let args = link(args);
+        assert!(has(&args, "-noprofilelib") && has(&args, &runtime), "{args:?}");
+    }
+    assert!(!has(&link(&["main.o"]), &runtime));
+    assert!(!has(&link(&["-c", "-fprofile-instr-generate", "main.c"]), &runtime));
+    std::fs::remove_dir_all(sysroot).unwrap();
+}
+
 /// A guest toolchain whose sysroot holds musl's `<stdc-predef.h>`.
 fn toolchain_with_stdc_predef(name: &str) -> (Toolchain, String) {
     let sysroot = std::env::temp_dir().join(format!("kandelo-cc-{name}-{}", std::process::id()));

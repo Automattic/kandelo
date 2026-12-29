@@ -1207,6 +1207,7 @@ fn build_clang_args_internal(
                 prepared_table_base,
             ));
         }
+        args.extend(profile_runtime_flags(&toolchain.sysroot, user_args));
         // The guest's local libraries (`toolchain::LocalDirs`), after every
         // `-L` the caller gave, so clang passes it to wasm-ld after them and
         // before the sysroot's `lib`, as its headers come before the
@@ -1223,6 +1224,21 @@ fn build_clang_args_internal(
     }
 
     Ok(args)
+}
+
+/// A link of code built to record a profile needs LLVM's profiling runtime.
+/// Clang names the one in its own resource directory, which has none for
+/// WebAssembly. The SDK inside Kandelo keeps it with its other libraries
+/// (packages/registry/clang-profile-runtime), where a native run of the
+/// guest's tools finds it too, so link that one instead. An archive that
+/// nothing needs adds nothing, so options that only may need it count.
+fn profile_runtime_flags(sysroot: &str, args: &[String]) -> Vec<String> {
+    let profiled = ["-fprofile-instr-generate", "-fprofile-generate", "-fcs-profile-generate", "-fprofile-arcs"];
+    let asked = args.iter().any(|arg| {
+        matches!(arg.as_str(), "-coverage" | "--coverage") || profiled.iter().any(|option| arg.starts_with(option))
+    });
+    let runtime = join(sysroot, "lib/libclang_rt.profile.a");
+    if asked && Path::new(&runtime).exists() { vec!["-noprofilelib".into(), runtime] } else { Vec::new() }
 }
 
 pub fn build_clang_args(
