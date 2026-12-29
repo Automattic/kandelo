@@ -13,7 +13,7 @@ inputs = [
 ]
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "UNPUBLISHED"
-revision = 4
+revision = 5
 
 [[git_inputs]]
 name = "upstream_go"

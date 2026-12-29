@@ -807,6 +807,12 @@ the host proves have not run since their last pull. A file in a host directory
 needs an identity from the host, which Node and Wasmtime give. What remains is cost
 rather than a semantic gap, in order of expected value:
 
+- a process with any mapping of a file has all its system calls run by the
+  kernel Worker, 20-35 µs each instead of under 1 µs, and a mapping of a file
+  in kernel memory does this to every process of the machine (`eligible` in
+  `crates/kernel/src/wasm_api/direct.rs`). The Go tools took two to four times
+  as long, so the Go SDK patches them to read files instead. A read-only
+  mapping of a file that nobody writes needs no work at a call at all;
 - the quiescence query is one host import per pulled process; a completion
   that pulls many processes could ask once for all of them;
 - kernel-direct wait completions (`publish_directly`) are refused
