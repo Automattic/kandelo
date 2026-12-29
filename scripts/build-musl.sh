@@ -413,23 +413,6 @@ if text.count(upstream) != 1:
 path.write_text(text.replace(upstream, "(*(void (**)(void))(a-sizeof(void(*)())))();"))
 PY
 
-# Name the libc that a program contains. libc.so works on the state of the
-# program's libc, so both must agree on what musl declares in its headers.
-# __kandelo_libc_<hash of those headers> is defined by the static libc and
-# needed by libc.so, which therefore cannot be loaded into a program with
-# another libc (libc/glue/dlopen.c reports that).
-LIBC_HEADERS="$(cd "$MUSL_DIR" && find src/internal src/include include arch/generic "arch/$ARCH" \
-    -type f ! -name '*.c' | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -c1-16)"
-cat >> "$MUSL_DIR/src/internal/libc.c" <<EOF
-
-#ifdef __PIC__
-extern const char __kandelo_libc_$LIBC_HEADERS[];
-const char *const __kandelo_libc_needed = __kandelo_libc_$LIBC_HEADERS;
-#else
-const char __kandelo_libc_$LIBC_HEADERS[1] = {0};
-#endif
-EOF
-
 # Copy CRT overlay (e.g., Wasm-specific crt1.c with proper main signature)
 if [ -d "$OVERLAY_DIR/crt" ]; then
     cp -r "$OVERLAY_DIR/crt/"* "$MUSL_DIR/crt/"
@@ -467,6 +450,50 @@ EOF
 echo "==> Cleaning previous build..."
 cd "$MUSL_DIR"
 make clean 2>/dev/null || true
+
+# Name the libc that a program contains. libc.so works on the state of the
+# program's libc, so both must lay out these structures of musl alike.
+# __kandelo_libc_<hash of their layouts> is defined by the static libc and
+# needed by libc.so, which therefore cannot be loaded into a program with
+# another libc (libc/glue/dlopen.c reports that).
+# WHY layouts: a hash of the headers themselves changed with every new
+# declaration, and each time all existing programs lost libc.so.
+make obj/include/bits/alltypes.h obj/include/bits/syscall.h >/dev/null
+LIBC_STATE="$("$CC" --target="$TARGET" -std=c99 -nostdinc -D_XOPEN_SOURCE=700 -fsyntax-only -Wno-everything \
+    -Xclang -fdump-record-layouts -Iarch/"$ARCH" -Iarch/generic -Iobj/src/internal -Isrc/include \
+    -Isrc/internal -Iobj/include -Iinclude -x c - <<'EOF' | python3 -c '
+import hashlib, re, sys
+text = re.sub(r" at [^)\n]*:\d+:\d+\)", ")", sys.stdin.read() + "\n")
+layouts = dict(re.findall(r"\*\*\* Dumping AST Record Layout\n +0 \| struct (\w+)\n(.*?\n)\n", text, re.S))
+state = "".join(f"{name}\n{layouts[name]}" for name in sys.argv[1:])
+print(hashlib.sha256(state.encode()).hexdigest()[:16])
+' __libc __locale_struct __locale_map tls_module __pthread _IO_FILE
+#include "locale_impl.h"
+#include "pthread_impl.h"
+#include "stdio_impl.h"
+int sizes[] = {sizeof(struct __libc), sizeof(struct __locale_struct), sizeof(struct __locale_map),
+    sizeof(struct tls_module), sizeof(struct pthread), sizeof(FILE)};
+EOF
+)"
+# Programs of one ABI must keep working with a newer libc.so. A change here
+# therefore needs a new ABI version, and then this line.
+ABI_LIBC_STATE="56 21c9102dfcc31a0a"
+ABI_VERSION="$(sed -nE 's/^pub const ABI_VERSION: u32 = ([0-9]+);$/\1/p' "$REPO_ROOT/crates/program-abi/src/lib.rs")"
+if [ "$ARCH" = wasm32posix ] && [ "$ABI_VERSION $LIBC_STATE" != "$ABI_LIBC_STATE" ]; then
+    echo "The libc's structures are \"$ABI_VERSION $LIBC_STATE\", expected \"$ABI_LIBC_STATE\" (ABI version, layouts)." >&2
+    echo "With other layouts, existing programs cannot use libc.so. Keep them, or bump ABI_VERSION." >&2
+    echo "After a bump, set ABI_LIBC_STATE in scripts/build-musl.sh." >&2
+    exit 1
+fi
+cat >> src/internal/libc.c <<EOF
+
+#ifdef __PIC__
+extern const char __kandelo_libc_$LIBC_STATE[];
+const char *const __kandelo_libc_needed = __kandelo_libc_$LIBC_STATE;
+#else
+const char __kandelo_libc_$LIBC_STATE[1] = {0};
+#endif
+EOF
 
 # ---------------------------------------------------------------
 # 4. Build musl
