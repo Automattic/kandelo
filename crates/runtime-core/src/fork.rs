@@ -1609,10 +1609,9 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
     memory.set_brk(program_break as usize);
 
     // ── mmap mappings ──
+    // The bytes that remain bound the count: a parent may hold any number of
+    // mappings its state buffer had room for.
     let mapping_count = r.read_u32()? as usize;
-    if mapping_count > 4096 {
-        return Err(Errno::EINVAL);
-    }
     let mapping_bytes = mapping_count.checked_mul(16).ok_or(Errno::EINVAL)?;
     if r.remaining() < mapping_bytes {
         return Err(Errno::EINVAL);
@@ -3328,6 +3327,27 @@ mod tests {
             MAP_PRIVATE | MAP_ANONYMOUS,
         );
         assert_eq!(next, brk_base + 0x10000);
+    }
+
+    #[test]
+    fn fork_inherits_more_mappings_than_a_heap_grown_in_pages_needs() {
+        use wasm_posix_shared::mmap::*;
+        // A program that grows its heap one 64 KiB page at a time holds one
+        // mapping per page, 4,096 of them at 256 MiB.
+        const COUNT: usize = 6000;
+        let mut proc = Process::new(1);
+        for _ in 0..COUNT {
+            let addr = proc.memory.mmap_anonymous(0, 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
+            assert_ne!(addr, MAP_FAILED);
+        }
+        let mut buf = vec![0u8; 256 * 1024];
+        let written = serialize_fork_state(&proc, &mut buf).unwrap();
+        let child = deserialize_fork_state(&buf[..written], 2).unwrap();
+        assert_eq!(child.memory.mappings(), proc.memory.mappings());
+
+        // A count the state cannot hold is still refused before allocating.
+        let truncated = &buf[..written - COUNT * 16];
+        assert!(deserialize_fork_state(truncated, 2).is_err());
     }
 
     #[test]

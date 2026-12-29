@@ -1,0 +1,1 @@
+**Programs with thousands of memory mappings can fork.** `fork()` failed with `EINVAL` in a program holding more than 4,096 mappings, which one that grows its heap 64 KiB at a time reaches at 256 MiB, as Ruby and Cargo did while building large software. The count is now bounded only by the space that carries a process's state to its child.
