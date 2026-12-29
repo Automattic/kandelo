@@ -157,11 +157,11 @@ Main Thread (BrowserKernel)              Kernel Worker
 ├── Local virtual network                ├── POSIX socket routing
 ├── App clients (MySQL, Redis)           ├── Process lifecycle (fork/exec/clone/exit)
 │   └── async pipe ops ────────────────> ├── Process sub-worker creation
-│                                        ├── Connection pump (HTTP↔TCP bridge)
+│                                        ├── HTTP client for servers in the machine
 │                                        ├── Exec reads binaries from VFS
 └──── MessagePort (RPC) ───────────────> └── Blocking retry management
                                                     │
-Service Worker ──MessagePort──> Kernel Worker       │
+Service Worker ──MessagePort──> Main Thread         │
                                                     │
                                    Process Workers ──┘ (SharedArrayBuffer channels)
 ```
@@ -335,7 +335,7 @@ Native Safari has not been checked for this reproduction.
   bridge. The corresponding Node demo commands resolve and authenticate the
   same VFS artifacts, apply only per-run configuration such as a listen port,
   and start image-owned dinit through `NodeKernelHost.spawnFromVfs()`.
-- **Connection pump in kernel worker**: HTTP↔TCP bridge runs inside the kernel worker with synchronous pipe I/O (direct Wasm export calls). Service worker transfers a MessagePort to the kernel worker for HTTP request delivery.
+- **Requests to servers in the machine**: the service worker hands each request that it intercepts to the page over a `MessagePort`. The page asks the kernel with `BrowserKernel.fetchInKernel()`, and the kernel connects to the server like any client in the machine.
 - **App clients on main thread**: MySQL and Redis wire protocol clients stay on the main thread and use async pipe operations via the message protocol.
 - **Rust-owned advisory locks**: the browser host does not hold advisory-lock
   records in a `SharedArrayBuffer` or inspect their ranges. The machine-wide

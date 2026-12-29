@@ -126,8 +126,6 @@ export interface BrowserKernelOptions extends MachineHostOptions {
   onProcessStderr?: (pid: number, data: Uint8Array) => void;
   /** Called when a port gets its first listening process. */
   onListenTcp?: (pid: number, port: number) => void;
-  /** Called when the service-worker HTTP bridge gains or completes preview requests. */
-  onHttpBridgePendingRequests?: (count: number) => void;
   /** Pre-compiled thread module for clone(). Avoids recompiling large wasm for each thread. */
   threadModule?: WebAssembly.Module;
   /** Debug: log every syscall to the kernel-worker console. Noisy. */
@@ -801,7 +799,6 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
       this.failKernelHost(err);
       this.terminateKernelRealms();
       jobLifetime.close();
-      this.options.onHttpBridgePendingRequests?.(0);
       const diagnostic: HostDiagnostic = {
         pid: 0,
         source: "kernel worker",
@@ -1003,18 +1000,6 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
     return { pid, exit };
   }
 
-  /**
-   * Send the HTTP bridge host port to the kernel worker for connection pump handling.
-   * Call after init() but before spawning processes that listen on ports.
-   * The port should come from HttpBridgeHost.detachHostPort().
-   * @param httpPort The specific TCP port to route HTTP bridge requests to (e.g. 8080 for nginx).
-   */
-  sendBridgePort(hostPort: MessagePort, httpPort?: number): void {
-    this.kernelWorkerHandle.postMessage(
-      { type: "set_bridge_port", bridgePort: hostPort, httpPort },
-      [hostPort],
-    );
-  }
 
   /**
    * Spawn a new process and return a promise that resolves with the exit code.
@@ -1379,7 +1364,6 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
       }
     }
     this.ptyOutputCallbacks.clear();
-    this.options.onHttpBridgePendingRequests?.(0);
     this.rootfsExportProgress.clear();
     this.forgetListeners();
     // Release display storage even if callers retain the destroyed host.
@@ -1461,7 +1445,6 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
       case "kernel_fatal": {
         const error = new Error(`Kernel worker failed: ${msg.error}`);
         this.failKernelHost(error);
-        this.options.onHttpBridgePendingRequests?.(0);
         this.terminateKernelRealms();
         this.ownedJobLifetime.close();
         break;
@@ -1474,9 +1457,6 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
         this.takeExit(msg.pid, msg.status);
         break;
       }
-      case "http_bridge_pending":
-        this.options.onHttpBridgePendingRequests?.(msg.count);
-        break;
       case "stdout":
         this.options.onStdout?.(msg.data);
         this.options.onProcessStdout?.(msg.pid, msg.data);

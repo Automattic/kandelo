@@ -6555,33 +6555,6 @@ export class CentralizedKernelWorker {
       && this.#kernelInstance !== null;
   }
 
-  /** First registered TCP listener port for bridge auto-selection. */
-  firstTcpListenerPort(): number | null {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (!this.#initialized || this.#kernelInstance === null) return null;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      // WHY: listener registration publishes several host maps as one
-      // protocol effect. A synchronous query cannot truthfully return while
-      // that replacement is only partially committed.
-      throw new KernelReentrantEntryError("first TCP listener query");
-    }
-    let port: number | null = null;
-    let completed = false;
-    const deferred = this.#runKernelEntryNowOrReject(
-      "first TCP listener query",
-      () => {
-        const next = this.#listeningPorts.keys().next();
-        port = next.done ? null : next.value;
-        completed = true;
-        return undefined;
-      },
-    );
-    if (deferred || !completed) {
-      throw new KernelReentrantEntryError("first TCP listener query");
-    }
-    return port;
-  }
-
   // -------------------------------------------------------------------------
   // In-thread kernel (`direct-entry` kernels, the shipped default).
   //

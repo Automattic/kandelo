@@ -825,8 +825,8 @@ kernel.onPtyOutput(pid, callback)    // Receive PTY output
 await kernel.whenListening(port)
 const { readable, writable, abort } = await kernel.connectToGuest(port)
 
-// Service worker bridge
-kernel.sendBridgePort(hostPort, httpPort)
+// Ask a web server in the machine, as the service worker's bridge does
+const { status, headers, body } = await kernel.fetchInKernel(port, { method, url, headers, body })
 
 // Cleanup
 await kernel.destroy()
@@ -880,38 +880,18 @@ Symlinks, ownership and directory trees belong in the image: build them with
 For demos that serve HTTP (nginx, PHP-FPM, WordPress), a service worker intercepts browser requests and routes them to the kernel:
 
 ```typescript
-import { HttpBridgeHost } from "../../lib/http-bridge";
+import { setupServiceWorkerFetchBridge } from "../../lib/init/sw-bridge-fetch";
 
-const DEPLOYMENT_PREFIX = import.meta.env.BASE_URL;
-const APP_PREFIX = DEPLOYMENT_PREFIX + "app/";
-const SW_URL = DEPLOYMENT_PREFIX + "service-worker.js";
-const bridge = new HttpBridgeHost();
+const SCOPE = import.meta.env.BASE_URL;
 
-// Register service worker and init bridge
-const registered = await navigator.serviceWorker.register(SW_URL, {
-  scope: DEPLOYMENT_PREFIX,
-  updateViaCache: "none",
-});
-const reg = await navigator.serviceWorker.ready;
-const expectedScope = new URL(DEPLOYMENT_PREFIX, location.href).href;
-if (registered.scope !== expectedScope || reg.scope !== expectedScope) {
-  throw new Error("service worker scope differs from deployment prefix");
-}
-const reply = new MessageChannel();
-await new Promise<void>((resolve) => {
-  reply.port1.onmessage = () => resolve();
-  reg.active!.postMessage(
-    { type: "init-bridge", appPrefix: APP_PREFIX },
-    [bridge.getSwPort(), reply.port2],
-  );
-});
-
-// Connect bridge to kernel
-kernel.sendBridgePort(bridge.detachHostPort(), 8080);
+// Registers the service worker, and answers the requests that it intercepts
+// from port 8080 of the machine.
+const web = await setupServiceWorkerFetchBridge(
+  SCOPE + "service-worker.js", SCOPE, kernel, 8080, sessionId);
 
 // When nginx starts listening, load iframe
 kernel.options.onListenTcp = (pid, port) => {
-  document.getElementById("frame").src = APP_PREFIX;
+  document.getElementById("frame").src = web.appPrefix;
 };
 ```
 
