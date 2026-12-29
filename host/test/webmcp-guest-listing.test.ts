@@ -14,7 +14,7 @@ function runningHost(entries: VfsDirEntry[] | null) {
 }
 
 const entry = (over: Partial<VfsDirEntry>): VfsDirEntry =>
-  ({ name: 'foo', mode: 0o100644, size: 3, uid: 0, gid: 0, ...over });
+  ({ name: 'foo', mode: 0o100644, size: 3, uid: 0, gid: 0, changed: false, ...over });
 
 it('names each dirent type the way the tool contract describes it', async () => {
   const host = runningHost([

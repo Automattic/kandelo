@@ -486,10 +486,15 @@ export abstract class MachineHost<Own extends { type: string }> {
   /**
    * List a directory of the machine. `null` means that it does not exist.
    * Entries are described without following a final symlink.
+   *
+   * `madeAt` is for a computer that was made of an image that a person has: when
+   * that was, in milliseconds since 1970. An old disk of such a computer does not
+   * say which files came with the image; the kernel then goes by this time.
    */
-  async readDirFromVfs(path: string): Promise<VfsDirEntrySnapshot[] | null> {
+  async readDirFromVfs(path: string, madeAt = 0): Promise<VfsDirEntrySnapshot[] | null> {
+    const values = [Math.floor(madeAt / 1000), Math.floor(madeAt % 1000) * 1_000_000];
     try {
-      return readListing(await this.#askKernel("rootfs listing", MACHINE_REQUEST.listDirectory, path));
+      return readListing(await this.#askKernel("rootfs listing", MACHINE_REQUEST.listDirectory, path, values));
     } catch (error) {
       if (isAbsent(error)) return null;
       throw error;

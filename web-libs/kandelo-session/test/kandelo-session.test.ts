@@ -515,8 +515,8 @@ describe("LiveKernelHost: worker-owned VFS", () => {
       kernel: {
         ...makeVfs({ "/etc/passwd": "root:x:0:0::/root:/bin/sh\n" }),
         readDirFromVfs: async () => [
-          { name: "run_command.json", mode: 0o100644, size: 437, uid: 0, gid: 0 },
-          { name: "sh", mode: 0o120777, size: 7, uid: 0, gid: 0, target: "/bin/sh" },
+          { name: "run_command.json", mode: 0o100644, size: 437, uid: 0, gid: 0, changed: false },
+          { name: "sh", mode: 0o120777, size: 7, uid: 0, gid: 0, target: "/bin/sh", changed: false },
         ],
       },
     });

@@ -1149,6 +1149,29 @@ pub fn unchanged_until(directory: u64, created: Option<(i64, u32)>) -> Result<Op
     Ok(until.map(|time| (time.seconds, time.nanoseconds)))
 }
 
+/// Which entries of a directory are as the computer's image had them.
+pub struct UnchangedEntries(Option<(i64, u32)>);
+
+impl UnchangedEntries {
+    pub fn has(&self, entry: &WasmStat) -> bool {
+        // What is mounted there is not of the image.
+        entry.st_dev == ROOTFS_DEV
+            && self.0.is_some_and(|until| (entry.st_ctime_sec, entry.st_ctime_nsec) <= until)
+    }
+}
+
+/// See [`unchanged_until`]. A directory of another filesystem has none.
+pub fn unchanged_entries(directory: &WasmStat, created: Option<(i64, u32)>) -> Result<UnchangedEntries, Errno> {
+    if directory.st_dev != ROOTFS_DEV {
+        return Ok(UnchangedEntries(None));
+    }
+    match unchanged_until(directory.st_ino, created) {
+        Ok(until) => Ok(UnchangedEntries(until)),
+        Err(Errno::ENODEV) => Ok(UnchangedEntries(None)),
+        Err(error) => Err(error),
+    }
+}
+
 fn now() -> (i64, u32) {
     (
         ROOTFS_NOW_SEC.load(Ordering::Relaxed),

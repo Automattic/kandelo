@@ -907,7 +907,14 @@ pub mod machine_request_wire {
     pub const KIND_DESCRIBE_FILE: u32 = 1;
     /// The answer has, for each name in the directory `name`, a `u32` length
     /// and the name, its description, and a `u32` length and the target if it
-    /// is a symbolic link.
+    /// is a symbolic link. A last `u32` is 0 if the entry is as the computer's
+    /// image had it, and 1 if the computer made or changed it since. A
+    /// directory also changes when something is made in it or removed from it.
+    ///
+    /// The disk says what the image had. An old one may not, and a computer that
+    /// was made of an image that a person has needs help then: values 0 and 1
+    /// are the seconds and nanoseconds since 1970 when it was made. They are 0
+    /// for any other computer.
     pub const KIND_LIST_DIRECTORY: u32 = 2;
     /// Read the regular file `name`: from the offset in value 0, up to as many
     /// bytes as value 1 says. The answer describes the file, and its bytes
@@ -4030,7 +4037,9 @@ pub mod abi {
     ///     gone.
     /// 189: the kernel answers programs of memory groups in their channels, too.
     ///     `kernel_group_completion` and `kernel_image_request` are gone.
-    pub const HOST_ADAPTER_VERSION: u32 = 189;
+    /// 190: the listing of a directory says which entries the computer changed
+    ///     (`KIND_LIST_DIRECTORY`).
+    pub const HOST_ADAPTER_VERSION: u32 = 190;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

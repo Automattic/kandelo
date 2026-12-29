@@ -23,4 +23,7 @@ export interface VfsDirEntrySnapshot extends VfsPathStat {
   name: string;
   /** Symlink target, present only when the entry is a symlink. */
   target?: string;
+  /** The computer made or changed it since it was made of its image. A directory
+   * also changes when something is made in it or removed from it. */
+  changed: boolean;
 }

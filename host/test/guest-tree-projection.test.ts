@@ -47,7 +47,9 @@ class FakeGuest implements GuestTreeReader {
     const node = this.find(path);
     if (node?.kind !== "dir") return null;
     return Object.entries(node.children).map(([name, child]) => {
-      const owner = { uid: "uid" in child ? child.uid ?? 1000 : 1000, gid: "gid" in child ? child.gid ?? 1000 : 1000 };
+      const owner = {
+        uid: "uid" in child ? child.uid ?? 1000 : 1000, gid: "gid" in child ? child.gid ?? 1000 : 1000, changed: false,
+      };
       switch (child.kind) {
         case "dir": return { name, mode: 0o040000 | child.mode, size: 0, ...owner };
         case "file": return { name, mode: 0o100000 | child.mode, size: child.bytes.byteLength, ...owner };
