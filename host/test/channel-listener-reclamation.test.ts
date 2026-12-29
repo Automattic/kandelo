@@ -15,7 +15,6 @@ type ChannelFixture = {
   source: ProcessMemorySource;
   channelOffset: number;
   i32View: Int32Array;
-  consecutiveSyscalls: number;
 };
 
 type ListenerHarness = CentralizedKernelWorker & {
@@ -67,7 +66,6 @@ function createChannel(
     memory,
     channelOffset,
     i32View: new Int32Array(memory.buffer, channelOffset),
-    consecutiveSyscalls: 0,
   };
 }
 

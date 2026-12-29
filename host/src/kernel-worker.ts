@@ -491,9 +491,6 @@ const AT_FDCWD = AT_FLAGS.AT_FDCWD;
 /** The kernel's synthetic init (`process_table::SYNTHETIC_INIT_PID`). */
 const SYNTHETIC_INIT_PID = 1;
 
-/** Profiling: enabled via WASM_POSIX_PROFILE env var. Zero-cost when disabled. */
-const PROFILING = typeof process !== 'undefined' && !!process.env?.WASM_POSIX_PROFILE;
-
 /**
  * In-kernel tmpfs: the scratch mounts (`/tmp`, `/run`,
  * `/dev/shm`) are served by the Rust kernel, not by a host
@@ -549,8 +546,6 @@ interface ChannelInfo {
   channelOffset: number;
   /** Legacy native-only view; virtual channels never expose a physical view. */
   i32View?: Int32Array;
-  /** @deprecated Kept for compat — no longer used after relistenChannel simplification. */
-  consecutiveSyscalls: number;
   /** True while this channel is being handled by handleSyscall or an async
    *  fork, exec or clone path. */
   handling?: boolean;
@@ -880,12 +875,6 @@ export interface CentralizedKernelCallbacks {
    */
   onExit?: (pid: number, exitStatus: number) => void;
 
-  /**
-   * Called when a process calls exit_group (terminate all threads).
-   * The callback should forcefully terminate all thread workers for the process.
-   * Called BEFORE the process exit is processed.
-   */
-  onExitGroup?: (pid: number) => void;
 }
 
 interface UdpBindingCleanupPlan {
@@ -1294,14 +1283,6 @@ export class CentralizedKernelWorker {
   readonly #rootfsTransportMetadata: StorageMemoryBudget;
   #rootfsTransportDispose: (() => void) | undefined;
   #scratchBoundaryTestHooks: ScratchBoundaryTestHooks | null = null;
-  /** ABI version read from the kernel wasm at startup. */
-  private kernelAbiVersion: number = 0;
-  /**
-   * ABI-contract digest read from the kernel wasm's own
-   * `kandelo.abi.contract` custom section at startup, or null if the kernel
-   * build predates the stamp.
-   */
-  private kernelAbiContractDigest: Uint8Array | null = null;
   private processes = new Map<number, ProcessRegistration>();
   private activeChannels: ChannelInfo[] = [];
   /**
@@ -1545,11 +1526,6 @@ export class CentralizedKernelWorker {
    * syscall or otherwise untracked target leaves this armed until the thread's
    * next marked cancellation point (the guest pthread bit remains authoritative). */
   private pendingCancels = new Set<ChannelInfo>();
-  /** Profiling data: syscallNr → {count, totalTimeMs} */
-  private profileData: Map<
-    number,
-    { count: number; totalTimeMs: number }
-  > | null = PROFILING ? new Map() : null;
   /** The host's requests to servers in the machine, by the kernel's number. */
   readonly #httpRequests = new Map<number, {
     port: number;
@@ -2372,7 +2348,6 @@ export class CentralizedKernelWorker {
                     memoryBuffer,
                     channelOffset,
                   ),
-                  consecutiveSyscalls: 0,
                 } satisfies ChannelInfo);
             }
             const exposedChannels: ChannelInfo[] = [];
@@ -3369,7 +3344,7 @@ export class CentralizedKernelWorker {
         )
       : kernelWasmBytes;
     // WHY a copy: a view would keep the kernel's whole file.
-    this.kernelAbiContractDigest = readWasmCustomSectionPayload(
+    const contract = readWasmCustomSectionPayload(
       kernelWasmBuffer,
       ABI_CONTRACT_SECTION,
     )?.slice() ?? null;
@@ -3392,7 +3367,6 @@ export class CentralizedKernelWorker {
     }
     let rootfsLoadFailure: Error | undefined;
     let initializedRuntime: {
-      readonly abiVersion: number;
       readonly mainScratch: KernelScratchRegion;
       readonly tcpScratch: KernelScratchRegion;
     } | undefined;
@@ -3401,19 +3375,12 @@ export class CentralizedKernelWorker {
       (entry) => {
         const instance = this.#kernelInstanceForEntry(entry);
 
-        // Read the kernel's advertised ABI version once at startup. Every
-        // user program spawned against this kernel will have its own
-        // `__abi_version` export compared against this value; mismatches
-        // are refused before any syscall runs.
-        const abiVersionFn = instance.exports[ABI_KERNEL_EXPORT] as
-          (() => number) | undefined;
-        if (typeof abiVersionFn !== "function") {
+        if (typeof instance.exports[ABI_KERNEL_EXPORT] !== "function") {
           throw new Error(
             `kernel wasm is missing the ${ABI_KERNEL_EXPORT} export — refusing to run. ` +
               "Rebuild the kernel (bash build.sh) against the current ABI.",
           );
         }
-        const abiVersion = abiVersionFn();
         validateKernelHostAdapterManifest(instance, this.#kernelMemory!);
         // The kernel carries the submit modules programs call to reach it
         // (docs/program-extensions.md); compile each once for every Worker.
@@ -3430,7 +3397,6 @@ export class CentralizedKernelWorker {
         this.#netGatewayBytes = readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "netGateway");
         // The reader of Wasm files, which judges a program as `exec` does. The
         // kernel cannot know its own stamp: it is put on the finished file.
-        const contract = this.kernelAbiContractDigest;
         this.#wasmReader = new WasmReader(new WebAssembly.Module(
           readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "wasmReader"),
         ), contract);
@@ -3532,7 +3498,6 @@ export class CentralizedKernelWorker {
         // A reentrant host import therefore cannot observe half-initialized
         // pointer/capacity state.
         initializedRuntime = {
-          abiVersion,
           mainScratch,
           tcpScratch,
         };
@@ -3543,7 +3508,6 @@ export class CentralizedKernelWorker {
     if (deferred || initializedRuntime === undefined) {
       throw new KernelReentrantEntryError("kernel initialization completion");
     }
-    this.kernelAbiVersion = initializedRuntime.abiVersion;
     this.#scratchRegion = initializedRuntime.mainScratch;
     this.#tcpScratchRegion = initializedRuntime.tcpScratch;
 
@@ -4447,7 +4411,6 @@ export class CentralizedKernelWorker {
       source,
       channelOffset: offset,
       i32View: grouped ? undefined : new Int32Array(memory.buffer, offset),
-      consecutiveSyscalls: 0,
     }));
 
     const borrowedAddressSpace = options?.borrowedAddressSpace === true;
@@ -5960,7 +5923,6 @@ export class CentralizedKernelWorker {
       channelOffset,
       i32View: source instanceof GroupProcessAddressSpace ? undefined
         : new Int32Array(source.buffer, channelOffset),
-      consecutiveSyscalls: 0,
     };
     if (completionReceipt) {
       const store = registration.grouped!.store;
@@ -6948,21 +6910,6 @@ export class CentralizedKernelWorker {
     if (this.handleExitedProcessChannel(channel, entry)) return;
     try {
       if (this.#holdIfStopped(channel, entry)) return;
-      if (PROFILING) {
-        const pv = processDataView(channel.source, channel.channelOffset);
-        const nr = pv.getUint32(CH_SYSCALL, true);
-        const start = performance.now();
-        this.#handleSyscallInner(channel, entry);
-        const elapsed = performance.now() - start;
-        let profileEntry = this.profileData!.get(nr);
-        if (!profileEntry) {
-          profileEntry = { count: 0, totalTimeMs: 0 };
-          this.profileData!.set(nr, profileEntry);
-        }
-        profileEntry.count++;
-        profileEntry.totalTimeMs += elapsed;
-        return;
-      }
       this.#handleSyscallInner(channel, entry);
     } catch (err) {
       this.#rethrowKernelEntryFatal(err);
@@ -7257,7 +7204,6 @@ export class CentralizedKernelWorker {
             memoryBuffer,
             channelOffset,
           ),
-          consecutiveSyscalls: 0,
         },
       };
     } catch {
@@ -9256,43 +9202,6 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Dump syscall profiling data to stderr. Call from your serve script:
-   *   process.on('SIGINT', () => { kernelWorker.dumpProfile(); process.exit(); });
-   *
-   * Only produces output when WASM_POSIX_PROFILE=1 env var is set.
-   */
-  dumpProfile(): void {
-    if (!this.profileData) {
-      console.error('[profile] Profiling not enabled. Set WASM_POSIX_PROFILE=1');
-      return;
-    }
-
-    const entries = Array.from(this.profileData.entries())
-      .sort((a, b) => b[1].totalTimeMs - a[1].totalTimeMs);
-
-    let totalCalls = 0;
-    let totalTime = 0;
-
-    console.error('\n=== Syscall Profile ===');
-    console.error(`${'Syscall'.padEnd(8)} ${'Count'.padStart(10)} ${'Time(ms)'.padStart(12)} ${'Avg(ms)'.padStart(10)}`);
-    console.error('-'.repeat(42));
-
-    for (const [nr, data] of entries) {
-      totalCalls += data.count;
-      totalTime += data.totalTimeMs;
-      console.error(
-        `${String(nr).padEnd(8)} ${String(data.count).padStart(10)} ${data.totalTimeMs.toFixed(2).padStart(12)} ${(data.totalTimeMs / data.count).toFixed(3).padStart(10)}`
-      );
-    }
-
-    console.error('-'.repeat(42));
-    console.error(
-      `${'TOTAL'.padEnd(8)} ${String(totalCalls).padStart(10)} ${totalTime.toFixed(2).padStart(12)} ${(totalTime / (totalCalls || 1)).toFixed(3).padStart(10)}`
-    );
-    console.error('=== End Profile ===\n');
-  }
-
-  /**
    * Fail closed when the host can no longer prove one retry target's identity.
    */
   #failBlockingRetryProtocol(
@@ -10190,23 +10099,6 @@ export class CentralizedKernelWorker {
     // Neither the host (0) nor synthetic init has a guest thread to interrupt.
     if (!parentPid || parentPid === SYNTHETIC_INIT_PID) return;
     this.#signalSentWithinKernelEntry(parentPid, SIGCHLD, entry);
-  }
-
-  /**
-   * Notify the kernel that a thread has exited.
-   *
-   * WHY: whole-process forced teardown retires the process memory, so it does
-   * not need to publish a clear-TID wake. A surviving process must instead use
-   * `finalizeThreadExit`, which clears and wakes the pointer returned by Rust.
-   */
-  notifyThreadExit(pid: number, tid: number): void {
-    this.#runOrDeferKernelEntry(
-      "thread exit",
-      (entry) => {
-        this.#notifyThreadExitWithinKernelEntry(pid, tid, entry);
-        return undefined;
-      },
-    );
   }
 
   #notifyThreadExitWithinKernelEntry(
@@ -11901,27 +11793,8 @@ export class CentralizedKernelWorker {
     );
   }
 
-  /**
-   * ABI version the kernel advertised at startup via its
-   * `__abi_version` export. Worker processes compare against this
-   * and refuse to run programs built against an incompatible ABI.
-   */
-  getKernelAbiVersion(): number {
-    return this.kernelAbiVersion;
-  }
-
   getWorkerRealtimeClock(): PlatformIO["workerRealtimeClock"] {
     return this.config.imageBuildDeterminism ? undefined : this.io.workerRealtimeClock;
-  }
-
-  /**
-   * ABI-contract digest the running kernel was built against, read from its
-   * own `kandelo.abi.contract` custom section at startup, or null if the
-   * kernel build predates the stamp. The kernel refuses a program with
-   * another stamp even when the ABI version numbers coincide.
-   */
-  getKernelAbiContractDigest(): Uint8Array | null {
-    return this.kernelAbiContractDigest;
   }
 
   /** The kernel's reader of Wasm files (crates/wasm-artifact). */

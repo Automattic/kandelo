@@ -1006,64 +1006,7 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.validateKernelTid::kernel-export-direct-use::validateTask(pid, tid)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.dup3::kernel-export-direct-use::fn(oldfd, newfd, flags)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.fchmod::kernel-export-direct-use::fn(fd, mode)",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel.ts::WasmPosixKernel.#publishHostDirectoryRoots::kernel-export-direct-use::setAttributes?.(BigInt(handle), attributes.mode, attributes.uid, attributes.gid)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.fchown::kernel-export-direct-use::fn(fd, uid, gid)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.fdatasync::kernel-export-direct-use::fn(fd)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.fsync::kernel-export-direct-use::fn(fd)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.ftruncate::kernel-export-direct-use::fn(fd, BigInt(length))",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.getpgrp::kernel-export-direct-use::fn()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.getsid::kernel-export-direct-use::fn(pid)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.setegid::kernel-export-direct-use::fn(egid)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.seteuid::kernel-export-direct-use::fn(euid)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.setgid::kernel-export-direct-use::fn(gid)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.setpgid::kernel-export-direct-use::fn(pid, pgid)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.setsid::kernel-export-direct-use::fn()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.setuid::kernel-export-direct-use::fn(uid)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.shutdown::kernel-export-direct-use::fn(fd, how)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.signal::kernel-export-direct-use::fn(signum, handler)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.socket::kernel-export-direct-use::fn(domain, type, protocol)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.sysconf::kernel-export-direct-use::fn(name)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.umask::kernel-export-direct-use::fn(mask)",
   ),
   // Reviewed: `kernel_rootfs_load_image` and `kernel_disk_check_image` take
   // only the two halves of the image byte length. The kernel pulls the image bytes itself through the
@@ -2544,11 +2487,6 @@ const auditAllowances: AuditAllowance[] = [
     why: "The TCP region invokes allocation through the revocable init scope but binds its reviewed fixed capacity to the same generation's persistent private memory and gate owner before network callbacks can use it.",
   },
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.init::kernel-pointer-export-bypass::abiVersionFn()",
-    disposition: "kernel-control",
-    why: "This exact generated-name export takes no arguments and returns only the kernel ABI version scalar.",
-  },
-  {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.endMachineRequest::kernel-export-direct-use::(this.#kernelInstanceForEntry(entry).exports.kernel_machine_request_end as (id: number) => void)(id)",
     disposition: "kernel-control",
     why: "This export takes only the number of a request, returns nothing, and runs in a live kernel entry.",
@@ -2768,11 +2706,6 @@ const auditAllowances: AuditAllowance[] = [
     key: "host/src/kernel.ts::WasmPosixKernel.init::scratch-address-contract::createKernelEntryGatedInstance( rawInstance, this.#kernelEntryGate, )",
     disposition: "kernel-control",
     why: "The raw engine instance is immediately converted to the frozen gate-bound façade before the private instance slot is assigned or any worker can observe it.",
-  },
-  {
-    key: "host/src/kernel.ts::WasmPosixKernel.ioctl::kernel-pointer-export-bypass::fn( fd, request, this.toKernelPtr(scalarArgument), bufLen, 4, )",
-    disposition: "kernel-control",
-    why: "This exact non-pointer ioctl branch passes a scalar command argument with zero buffer length; pointer ioctl requests use the scratch lease branch above.",
   },
   // The rootfs and tmpfs boot path passes control scalars only.
   {

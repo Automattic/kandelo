@@ -258,7 +258,6 @@ host/test/instance-memory-size.test.ts	source-only
 host/test/int128-division-guest.test.ts	prepared-product
 host/test/interactive-stdin.test.ts	prepared-product
 host/test/ioctl-arg-size.test.ts	source-only
-host/test/ioctl-contract.test.ts	source-only
 host/test/jq-smoke.test.ts	prepared-product
 host/test/kandelo-image-fs.test.ts	prepared-product
 host/test/kandelo-image-module-bytes.test.ts	prepared-product

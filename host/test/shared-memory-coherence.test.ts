@@ -51,7 +51,6 @@ function harness(settle: (completing: number) => number = () => 0) {
 function pendingChannel(h: ReturnType<typeof harness>) {
   const channel = (h.kw as any).processes.get(h.pids[0]).channels[0];
   channel.i32View = new Int32Array(channel.memory.buffer, 0, 1);
-  channel.consecutiveSyscalls = 0;
   new DataView(channel.memory.buffer).setUint32(CH_SYSCALL, ABI_SYSCALLS.Getpid, true);
   Atomics.store(channel.i32View, CH_STATUS / 4, CHANNEL_STATUS_PENDING);
   return channel;

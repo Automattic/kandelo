@@ -39,7 +39,6 @@ interface TestChannel {
   readonly memory: WebAssembly.Memory;
   source: ProcessMemorySource;
   i32View: Int32Array;
-  consecutiveSyscalls: number;
   handling?: boolean;
 }
 
@@ -85,7 +84,6 @@ function makeCloneHarness(
     channelOffset: CHANNEL_OFFSET,
     memory,
     i32View: new Int32Array(memory.buffer, CHANNEL_OFFSET),
-    consecutiveSyscalls: 0,
   };
 
   const kernelMemory = new WebAssembly.Memory({ initial: 2, maximum: 2 });
@@ -188,7 +186,6 @@ function makeChannelOwnershipHarness() {
     channelOffset: mainChannelOffset,
     memory,
     i32View: new Int32Array(memory.buffer, mainChannelOffset),
-    consecutiveSyscalls: 0,
   };
   const validateTask = vi.fn(() => 0);
   const kernelMemory = new WebAssembly.Memory({ initial: 2, maximum: 2 });

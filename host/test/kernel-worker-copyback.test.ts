@@ -21,7 +21,6 @@ interface TestChannel {
   source: ProcessMemorySource;
   channelOffset: number;
   i32View: Int32Array;
-  consecutiveSyscalls: number;
   handling: boolean;
 }
 
@@ -49,7 +48,6 @@ function createTestChannel(
     memory,
     channelOffset,
     i32View: new Int32Array(memory.buffer),
-    consecutiveSyscalls: 0,
     handling: true,
   };
 }

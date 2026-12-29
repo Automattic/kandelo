@@ -38,7 +38,7 @@ for (const pointerWidth of [4, 8] as const) {
       const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
       const words = new Int32Array(memory.buffer);
       const index = CH_STATUS / 4, counterIndex = 256, pid = 41;
-      const channel = { source: memory, pid, memory, channelOffset: 0, i32View: words, consecutiveSyscalls: 0 };
+      const channel = { source: memory, pid, memory, channelOffset: 0, i32View: words };
       const host: any = Object.assign(createCentralizedKernelWorkerTestDouble(), {
         processes: new Map([[pid, { pid, execGeneration: 0n, memory, source: memory, channels: [channel], ptrWidth: pointerWidth }]]),
         activeChannels: [channel], retiredChannelListeners: new Set(),
@@ -124,7 +124,7 @@ for (const pointerWidth of [4, 8] as const) {
 
 function bareListenerHarness(onKernelFatal?: (error: Error) => void) {
   const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
-  const channel = { source: memory, pid: 73, memory, channelOffset: 0, i32View: new Int32Array(memory.buffer), consecutiveSyscalls: 0 };
+  const channel = { source: memory, pid: 73, memory, channelOffset: 0, i32View: new Int32Array(memory.buffer) };
   const host: any = Object.assign(createCentralizedKernelWorkerTestDouble({ callbacks: { onKernelFatal } }), {
     processes: new Map([[73, { pid: 73, execGeneration: 0n, memory, source: memory, channels: [channel] }]]),
     activeChannels: [channel], retiredChannelListeners: new Set(),
