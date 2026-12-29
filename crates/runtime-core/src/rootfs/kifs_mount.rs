@@ -1,7 +1,7 @@
 //! The standalone KIFS volume behind the guest rootfs dispatch.
 
 use super::*;
-use crate::kifs_v3::{Copy, InodeRecord, KifsNamespace, KifsVolume, ROOT_INODE, Timestamp};
+use crate::kifs_v3::{Copy, ImageNote, InodeRecord, KifsNamespace, KifsVolume, ROOT_INODE, Timestamp};
 use crate::kifs_v3::redo_journal::{
     MAX_BATCH_WRITE_BYTES, MountStorage, Mutation, RedoJournal, apply_live_mutation, open_checkpoint, open_in_memory,
 };
@@ -50,9 +50,12 @@ impl MountedKifs {
     pub(super) fn open_in_memory(
         image: Box<dyn PositionedStorage + Send>,
         identity: [u8; 32],
+        note: ImageNote,
     ) -> Result<Self, Errno> {
+        let mut namespace = open_in_memory(image, identity)?;
+        namespace.set_image_note(note);
         Ok(Self {
-            namespace: open_in_memory(image, identity)?,
+            namespace,
             exec_content_ids: BTreeMap::new(),
             directory_paths: crate::IoBuffer::new(),
             journal: None,
@@ -447,8 +450,24 @@ impl MountedKifs {
         target: Option<&[u8]>,
     ) -> Result<(), Errno> {
         let (parent, name) = self.parent(components)?;
-        let record = InodeRecord::new(mode, uid, gid, now_timestamp());
-        self.create(parent, name, record, target)?;
+        self.create(parent, name, self.new_record(mode, uid, gid), target)?;
+        Ok(())
+    }
+
+    fn new_record(&self, mode: u32, uid: u32, gid: u32) -> InodeRecord {
+        let mut record = InodeRecord::new(mode, uid, gid, now_timestamp());
+        record.changed = self.namespace.change_time(record.changed);
+        record
+    }
+
+    /// Make a directory that a mount needs. Nobody who uses the computer made
+    /// it, so it gets the change time of the directory it is in and is no
+    /// change by itself: see [`super::unchanged_until`].
+    pub(super) fn create_mount_directory(&mut self, components: &[&[u8]]) -> Result<(), Errno> {
+        let (parent, name) = self.parent(components)?;
+        let mut record = InodeRecord::new(S_IFDIR | 0o755, 0, 0, now_timestamp());
+        record.changed = self.inode(parent)?.changed;
+        self.create(parent, name, record, None)?;
         Ok(())
     }
 
@@ -465,10 +484,15 @@ impl MountedKifs {
                 pins.get(index).and_then(Option::as_ref).ok_or(Errno::EBADF)?.ino
             }
         };
+        let after_image = self.namespace.change_time(Timestamp { seconds: i64::MIN, nanoseconds: 0 });
         let apply = |record: &mut InodeRecord| {
+            let before = record.changed;
             let mut fields = InodeMetadata::from_kifs(record);
             update(&mut fields)?;
             fields.apply_to_kifs(record);
+            if record.changed != before {
+                record.changed = record.changed.max(after_image);
+            }
             Ok(())
         };
         if !self.is_journaled() {
@@ -858,9 +882,8 @@ fn open_found(
         OpenTarget::Create { parent, name } => {
             // Prepare the live handle before making the name durable.
             state.reserve_inode_slots(1)?;
-            let time = now_timestamp();
-            let record = crate::kifs_v3::InodeRecord::new(S_IFREG | (mode & 0o1777), uid, gid, time);
             let kifs = state.kifs.as_mut().ok_or(Errno::EIO)?;
+            let record = kifs.new_record(S_IFREG | (mode & 0o1777), uid, gid);
             let number = kifs.create(parent, name, record, None)?;
             let mut inode = Inode::new(InodeKind::Regular, 1, number);
             inode.open_count = 1;

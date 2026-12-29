@@ -168,6 +168,13 @@ pub(super) fn mkdir(path: &[&[u8]], mode: u32, uid: u32, gid: u32) -> Result<(),
     })
 }
 
+pub(super) fn make_mount_directory(path: &[&[u8]]) -> Result<(), Errno> {
+    with(|root| match path {
+        [] => Err(Errno::EEXIST),
+        _ => root.mount.create_mount_directory(path),
+    })
+}
+
 pub(super) fn rmdir(path: &[&[u8]]) -> Result<(), Errno> {
     with(|Mounted { mount, pins }| mount.remove_name(path, true, pins))
 }

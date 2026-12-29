@@ -63,7 +63,7 @@ impl BufferedRange {
         &mut self,
         first: usize,
         input: &[u8],
-        time: Timestamp,
+        (modified, changed): (Timestamp, Timestamp),
         load_block: impl FnOnce(&mut [u8; BLOCK_BYTES]) -> Result<(), Errno>,
     ) -> Result<bool, Errno> {
         let write_end = first + input.len();
@@ -98,8 +98,8 @@ impl BufferedRange {
         self.end = end as u16;
         self.record.size = self.record.size.max(self.start + end as u64);
         self.record.clear_setid_on_modify();
-        self.record.modified = time;
-        self.record.changed = time;
+        self.record.modified = modified;
+        self.record.changed = changed;
         Ok(true)
     }
 
@@ -285,6 +285,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
                     });
                 }
             }
+            let changed_at = self.change_time(time);
             if let Some(block) = &mut self.write_buffer.dirty {
                 let first = (offset - start) as usize;
                 let last = (end - start) as usize;
@@ -300,7 +301,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
                 block.record.size = block.record.size.max(end);
                 block.record.clear_setid_on_modify();
                 block.record.modified = time;
-                block.record.changed = time;
+                block.record.changed = changed_at;
                 let mut changes = super::super::stat_invalidation::Changes::default();
                 changes.block_run(inode, None);
                 self.volume.stat_generations.commit(changes, revision);
@@ -414,7 +415,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
             return result;
         }
         let (number, links) = self.remove_name_with_pin(parent, name, directory, time, |_| pinned)?;
-        self.write_buffer.update_range_metadata(number, Some(links), time);
+        self.write_buffer.update_range_metadata(number, Some(links), self.change_time(time));
         Ok((number, links))
     }
 
@@ -428,10 +429,11 @@ impl<S: PositionedStorage> KifsNamespace<S> {
     ) -> Result<bool, Errno> {
         let revision = self.volume.revision.checked_add(1).ok_or(Errno::EOVERFLOW)?;
         let first = (offset - start) as usize;
+        let changed = self.change_time(time);
         match self.write_buffer.find_range(inode) {
             Ok(index) => {
                 let block = &mut self.write_buffer.ranges[index];
-                if block.start != start || !block.extend(first, input, time, |base| {
+                if block.start != start || !block.extend(first, input, (time, changed), |base| {
                     if self.volume.read_block(inode, start / BLOCK_BYTES as u64, base)? {
                         Ok(())
                     } else {
@@ -502,7 +504,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
                 record.size = record.size.max(offset + input.len() as u64);
                 record.clear_setid_on_modify();
                 record.modified = time;
-                record.changed = time;
+                record.changed = changed;
                 let at = first - window_start;
                 bytes[at..at + input.len()].copy_from_slice(input);
                 entries.insert(index, BufferedRange {

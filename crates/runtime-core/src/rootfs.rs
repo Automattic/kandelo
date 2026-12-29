@@ -237,6 +237,7 @@ struct ImageGeometry {
     /// Length of the whole image, as the host declared it at load.
     image_len: u64,
     root: crate::kifs_v3::KifsVolumeRoot,
+    note: crate::kifs_v3::ImageNote,
 }
 
 /// What a builder says about one lazy archive. A mounted volume has this
@@ -895,7 +896,7 @@ pub fn ensure_foreign_mount_parents() -> usize {
     let prefixes: Vec<Vec<u8>> = FOREIGN_MOUNTS.with(|slot| slot.clone());
     prefixes
         .iter()
-        .map(|prefix| mkdir_parents(prefix, 0o755, 0, 0))
+        .map(|prefix| mkdir_ancestor_chain(prefix, make_directory_for_mount).0)
         .sum()
 }
 
@@ -921,15 +922,26 @@ pub fn ensure_foreign_mount_parents() -> usize {
 /// real error against the real path, rather than this helper guessing which
 /// errno the caller wanted.
 pub fn mkdir_parents(path: &[u8], mode: u32, uid: u32, gid: u32) -> usize {
-    mkdir_ancestor_chain(path, mode, uid, gid).0
+    mkdir_ancestor_chain(path, |path| mkdir(path, mode, uid, gid)).0
 }
 
 pub fn mkdir_parents_checked(path: &[u8], mode: u32, uid: u32, gid: u32) -> Result<usize, Errno> {
-    let (created, result) = mkdir_ancestor_chain(path, mode, uid, gid);
+    let (created, result) = mkdir_ancestor_chain(path, |path| mkdir(path, mode, uid, gid));
     result.map(|()| created)
 }
 
-fn mkdir_ancestor_chain(path: &[u8], mode: u32, uid: u32, gid: u32) -> (usize, Result<(), Errno>) {
+/// `mkdir` of a directory that a mount needs. It is no change of a person's.
+fn make_directory_for_mount(path: &[u8]) -> Result<(), Errno> {
+    let entry = crate::vfs_events::Entry::capture(path, lstat);
+    mounted::make_mount_directory(&split_components(path))?;
+    if let Some(entry) = entry { entry.committed(false); }
+    Ok(())
+}
+
+fn mkdir_ancestor_chain(
+    path: &[u8],
+    make: impl Fn(&[u8]) -> Result<(), Errno>,
+) -> (usize, Result<(), Errno>) {
     let mut created = 0usize;
     let result = (|| {
         let mut components = path.split(|&byte| byte == b'/').filter(|component| !component.is_empty()).peekable();
@@ -943,7 +955,7 @@ fn mkdir_ancestor_chain(path: &[u8], mode: u32, uid: u32, gid: u32) -> (usize, R
             candidate.extend_from_slice(component);
             match lstat(&candidate) {
                 Err(Errno::ENOENT) => {
-                    mkdir(&candidate, mode, uid, gid)?;
+                    make(&candidate)?;
                     created += 1;
                     base = candidate;
                 }
@@ -1096,6 +1108,19 @@ static ROOTFS_NOW_NSEC: AtomicU32 = AtomicU32::new(0);
 pub fn set_now(sec: i64, nsec: u32) {
     ROOTFS_NOW_SEC.store(sec, Ordering::Relaxed);
     ROOTFS_NOW_NSEC.store(nsec, Ordering::Relaxed);
+}
+
+/// Up to which change time an entry of the directory with inode `directory` is
+/// as the computer's image had it. `None` when the image had nothing there.
+/// `created` is when the computer was made, and only for one of a person's own
+/// image: its disk may be from before a disk had a note about its image.
+pub fn unchanged_until(directory: u64, created: Option<(i64, u32)>) -> Result<Option<(i64, u32)>, Errno> {
+    let created = created.map(|(seconds, nanoseconds)| crate::kifs_v3::Timestamp { seconds, nanoseconds });
+    let until = ROOTFS.with(|state| {
+        let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
+        mount.namespace.unchanged_until(directory, created)
+    })?;
+    Ok(until.map(|time| (time.seconds, time.nanoseconds)))
 }
 
 fn now() -> (i64, u32) {
@@ -1417,7 +1442,7 @@ fn seed_runtime_directory_layout() -> Result<(), Errno> {
 }
 
 fn ensure_directory(path: &[u8]) -> Result<(), Errno> {
-    match mkdir(path, 0o755, 0, 0) {
+    match make_directory_for_mount(path) {
         Ok(()) => Ok(()),
         Err(Errno::EEXIST) if lstat(path)?.st_mode & S_IFMT == S_IFDIR => Ok(()),
         Err(Errno::EEXIST) => Err(Errno::ENOTDIR),
@@ -1649,8 +1674,15 @@ pub fn mount_kifs_v3(
 pub fn mount_image_in_memory(
     image: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
 ) -> Result<(), Errno> {
-    let unproven = ROOTFS.with(|state| core::mem::take(&mut state.unproven_setid));
-    let mut mounted = kifs_mount::MountedKifs::open_in_memory(cached(image), crate::image_reader::IMAGE_IDENTITY)?;
+    let (geometry, unproven) = ROOTFS.with(|state| {
+        Ok((state.image.ok_or(Errno::ENODEV)?, core::mem::take(&mut state.unproven_setid)))
+    })?;
+    let identity = crate::image_reader::IMAGE_IDENTITY;
+    // Every file of an image that is built gets one time in the end. Programs
+    // that store change times, such as Git, must see that time before.
+    let is_build = crate::image_build_determinism::epoch_sec().is_some();
+    let note = if is_build { crate::kifs_v3::ImageNote::NO_IMAGE } else { geometry.note };
+    let mut mounted = kifs_mount::MountedKifs::open_in_memory(cached(image), identity, note)?;
     for &inode in unproven.iter() {
         mounted.demote_setid(inode)?;
     }
@@ -1735,7 +1767,7 @@ where
     let entries = image.entries;
     ROOTFS.with(|state| {
         state.image_capacity_bytes = Some(image.capacity_bytes);
-        state.image = Some(ImageGeometry { image_len, root: image.root });
+        state.image = Some(ImageGeometry { image_len, root: image.root, note: image.note });
         state.unproven_setid = image.unproven_setid;
     });
     Ok(entries)
@@ -8101,6 +8133,7 @@ pub(crate) mod tests {
     // -----------------------------------------------------------------------
 
     mod image_build;
+    mod image_note;
     mod in_memory;
     mod kifs_image;
     mod kifs_install;
@@ -8445,7 +8478,7 @@ pub(crate) mod tests {
     pub(super) fn copy_to_disk(disk: &SharedJournalStorage, capacity_blocks: u64, identity: [u8; 32]) {
         export_volume(disk.clone(), None).unwrap();
         let mut volume = crate::kifs_v3::KifsVolume::open(disk.clone(), crate::image_reader::IMAGE_IDENTITY).unwrap();
-        super::kifs_install::adopt_as(&mut volume, identity, capacity_blocks, &[]).unwrap();
+        super::kifs_install::adopt_as(&mut volume, identity, capacity_blocks, &[], None).unwrap();
     }
 
     /// An empty redo journal for the volume in `checkpoint`.

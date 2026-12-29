@@ -97,7 +97,10 @@ describe("KIFS v3 images", () => {
         await first.writeFileToVfs("/opt/kept", new Uint8Array([7]));
         await first.prepareVfsDirectory("/srv/data/private", 0o750, 1000, 1001);
       });
-      expect(statSync(file(path, ".g0.volume")).size).toBe(fixture.image.length);
+      // The image, and what the disk remembers of it.
+      const added = statSync(file(path, ".g0.volume")).size - fixture.image.length;
+      expect(added).toBeGreaterThan(0);
+      expect(added).toBeLessThanOrEqual(4096);
       expect(existsSync(file(path, ".g1.volume"))).toBe(false);
 
       const second = computer(path, { requireExistingRootfsPersistence: true });

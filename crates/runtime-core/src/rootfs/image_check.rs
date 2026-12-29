@@ -15,8 +15,8 @@ use crate::IoBuffer;
 use crate::block_source::BlockSource;
 use crate::image_reader::{ImageStorage, open_volume};
 use crate::kifs_v3::{
-    BLOCK_BYTES, DEFERRED_FILE, IMAGE_METADATA, INODE_BYTES, InodeRecord, Key, KifsVolume, KifsVolumeRoot,
-    ROOT_INODE, SYMLINK_TARGET, deferred::AssembledDescriptor,
+    BLOCK_BYTES, DEFERRED_FILE, IMAGE_METADATA, INODE_BYTES, ImageNote, InodeRecord, Key, KifsVolume,
+    KifsVolumeRoot, ROOT_INODE, SYMLINK_TARGET, Timestamp, deferred::AssembledDescriptor,
 };
 use wasm_posix_shared::Errno;
 
@@ -41,6 +41,7 @@ pub(super) struct CheckedImage {
     /// Set-user-ID and set-group-ID files that must lose both: see
     /// [`unproven_setid`](Check::unproven_setid).
     pub unproven_setid: IoBuffer<u64>,
+    pub note: ImageNote,
 }
 
 pub(super) fn check(
@@ -83,6 +84,7 @@ pub(super) fn check_in_parts(
         archives: IoBuffer::new(),
         members: IoBuffer::new(),
         setid: IoBuffer::new(),
+        last_change: ImageNote::NO_IMAGE.last_change,
     };
     volume.visit_tree(|key, value| check.record(key, value, &mut found))?;
     check.finish_stream(&mut found)?;
@@ -107,6 +109,7 @@ pub(super) fn check_in_parts(
         capacity_bytes,
         entries: check.entries + 1,
         unproven_setid,
+        note: ImageNote { last_change: check.last_change, first_own_inode: volume.next_inode() },
     })
 }
 
@@ -132,6 +135,8 @@ struct Check<'a, S> {
     members: IoBuffer<u32>,
     /// Deferred set-id files without a digest, and the archive of each.
     setid: IoBuffer<(u64, u32)>,
+    /// The latest change time of a file so far.
+    last_change: Timestamp,
 }
 
 struct Archive {
@@ -186,6 +191,7 @@ impl<S: BlockSource> Check<'_, S> {
     }
 
     fn inode(&mut self, number: u64, record: &InodeRecord) -> Result<(), Errno> {
+        self.last_change = self.last_change.max(record.changed);
         let kind = record.mode & S_IFMT;
         // `/` is the one inode without a name, and the first record.
         if (number == ROOT_INODE) != self.directories.is_empty()

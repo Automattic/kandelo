@@ -12,7 +12,7 @@ use crate::IoBuffer;
 use crate::image_reader::IMAGE_IDENTITY;
 use crate::kifs_v3::over_image::OverImage;
 use crate::kifs_v3::{
-    BLOCK_BYTES, DEFAULT_VOLUME_BLOCKS, InodeRecord, Key, KifsVolume, KifsVolumeBuilder, ROOT_INODE, Usage,
+    BLOCK_BYTES, DEFAULT_VOLUME_BLOCKS, ImageNote, InodeRecord, Key, KifsVolume, KifsVolumeBuilder, ROOT_INODE, Usage,
     deferred::AssembledDescriptor,
 };
 use crate::positioned_storage::PositionedStorage;
@@ -47,7 +47,7 @@ pub(super) fn empty() -> Result<kifs_mount::MountedKifs, Errno> {
     let mut builder = KifsVolumeBuilder::new(&mut volume, DEFAULT_VOLUME_BLOCKS, IDENTITY)?;
     builder.push_metadata(Key::Inode(ROOT_INODE), &root.encode()?)?;
     builder.finish(ROOT_INODE + 1)?;
-    kifs_mount::MountedKifs::open_in_memory(Box::new(volume), IDENTITY)
+    kifs_mount::MountedKifs::open_in_memory(Box::new(volume), IDENTITY, ImageNote::NO_IMAGE)
 }
 
 /// The volume of an empty directory.
@@ -95,7 +95,7 @@ pub fn build_from_image(
     let known = Known::check(&mut *base)?;
     let mut disk = OverImage::new(base, disk)?;
     let mut volume = KifsVolume::open(&mut disk, IMAGE_IDENTITY)?;
-    kifs_install::adopt_as(&mut volume, IDENTITY, CAPACITY_BLOCKS, &known.image.unproven_setid)?;
+    kifs_install::adopt_as(&mut volume, IDENTITY, CAPACITY_BLOCKS, &known.image.unproven_setid, None)?;
     mount(Box::new(disk), IDENTITY)?;
     Ok(known.publish())
 }
@@ -110,7 +110,9 @@ pub fn open_image(mut image: Box<dyn PositionedStorage + Send>) -> Result<usize,
 }
 
 fn mount(disk: Box<dyn PositionedStorage + Send>, identity: [u8; 32]) -> Result<(), Errno> {
-    let mount = kifs_mount::MountedKifs::open(cached(disk), identity)?;
+    let mut mount = kifs_mount::MountedKifs::open(cached(disk), identity)?;
+    // Nobody asks a builder what it changed.
+    mount.namespace.set_image_note(ImageNote::NO_IMAGE);
     reset();
     ROOTFS.with(|state| {
         state.kifs = Some(mount);

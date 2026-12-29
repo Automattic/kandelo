@@ -32,10 +32,11 @@ fn an_installed_image_is_a_disk_with_the_same_files() {
     let before = paths.map(describe);
 
     let (volume, journal) = install(&image).unwrap();
-    // Only the two superblocks say whose disk it is.
+    // The two superblocks say whose disk it is, and what it remembers of its
+    // image comes after the image.
     let bytes = volume.0.lock().clone();
-    assert_eq!(bytes.len(), image.len());
-    assert!(bytes[2 * BLOCK_BYTES..] == image[2 * BLOCK_BYTES..]);
+    assert!((1..=BLOCK_BYTES).contains(&(bytes.len() - image.len())));
+    assert!(bytes[2 * BLOCK_BYTES..image.len()] == image[2 * BLOCK_BYTES..]);
 
     mount(&volume, &journal).unwrap();
     assert_eq!(paths.map(describe), before);
@@ -361,7 +362,7 @@ fn a_volume_that_already_holds_the_image_becomes_the_disk() {
     check_image(image.len() as u64, image_host(&image)).unwrap();
     let (volume, journal) = (SharedJournalStorage(Arc::new(Mutex::new(image.clone()))), memory());
     install_image(volume.clone(), journal.clone(), COMPUTER, no_bytes()).unwrap();
-    assert!(volume.0.lock()[2 * BLOCK_BYTES..] == image[2 * BLOCK_BYTES..]);
+    assert!(volume.0.lock()[2 * BLOCK_BYTES..image.len()] == image[2 * BLOCK_BYTES..]);
     mount(&volume, &journal).unwrap();
     assert_eq!(statfs(b"/").unwrap().f_blocks, DEFAULT_VOLUME_BLOCKS);
 }

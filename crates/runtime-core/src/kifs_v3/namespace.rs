@@ -1,5 +1,6 @@
 //! Canonical inode encoding and on-demand namespace operations.
 use crate::IoBuffer;
+use super::image_note::mark_moved;
 use super::{BLOCK_BYTES, Key, KifsVolume, KifsVolumeBuilder, Transaction};
 use crate::filesystem_tree::{MAX_VALUE_BYTES, ORPHAN_KIND};
 use crate::positioned_storage::PositionedStorage;
@@ -19,7 +20,7 @@ pub const DEFERRED_FILE: u32 = 2;
 pub const IMAGE_METADATA: u32 = 3;
 pub(crate) const INODE_BYTES: usize = 96;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Timestamp {
     pub seconds: i64,
     pub nanoseconds: u32,
@@ -142,6 +143,8 @@ pub struct KifsNamespace<S> {
     pub(super) write_buffer: WriteBuffer,
     /// The inode that [`Self::record`] found, when the cache does not have it.
     found: Option<InodeRecord>,
+    /// `None` for a disk from before the note.
+    pub(super) image: Option<super::ImageNote>,
 }
 
 impl<S: PositionedStorage> KifsNamespace<S> {
@@ -175,6 +178,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
             prepared: None,
             write_buffer: WriteBuffer::default(),
             found: None,
+            image: None,
         }
     }
 
@@ -184,6 +188,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         if root.mode & S_IFMT != S_IFDIR || root.parent != ROOT_INODE || root.links == 0 {
             return Err(Errno::EIO);
         }
+        namespace.read_image_note()?;
         Ok(namespace)
     }
 
@@ -551,7 +556,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         input: &[u8],
         time: Timestamp,
     ) -> Result<(), Errno> {
-        self.write_file_with_times(inode, offset, input, time, time)
+        self.write_file_with_times(inode, offset, input, time, self.change_time(time))
     }
 
     fn write_file_with_times(
@@ -707,6 +712,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         size: u64,
         time: Timestamp,
     ) -> Result<(), Errno> {
+        let changed = self.change_time(time);
         self.transaction(|tx| {
             let mut record = transaction_inode(tx, inode)?.ok_or(Errno::ENOENT)?;
             if record.mode & S_IFMT != S_IFREG {
@@ -745,7 +751,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
             }
             record.size = size;
             record.modified = time;
-            record.changed = time;
+            record.changed = changed;
             tx.put_metadata(Key::Inode(inode), &record.encode()?)
         })
     }
@@ -887,7 +893,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
                 directory.links = directory.links.checked_add(1).ok_or(Errno::EMLINK)?;
             }
             directory.size = directory.size.checked_add(1).ok_or(Errno::EOVERFLOW)?;
-            directory.modified = record.changed;
+            directory.modified = record.modified;
             directory.changed = record.changed;
             let parent_key = super::EncodedKey::new(Key::Inode(parent))?;
             let inode_key = super::EncodedKey::new(Key::Inode(inode))?;
@@ -909,6 +915,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         name: &[u8],
         time: Timestamp,
     ) -> Result<(), Errno> {
+        let changed = self.change_time(time);
         let links = self.transaction(|transaction| {
             let mut source = transaction_inode(transaction, inode)?.ok_or(Errno::ENOENT)?;
             if source.mode & S_IFMT == S_IFDIR {
@@ -923,16 +930,16 @@ impl<S: PositionedStorage> KifsNamespace<S> {
                 return Err(Errno::EEXIST);
             }
             source.links = source.links.checked_add(1).ok_or(Errno::EMLINK)?;
-            source.changed = time;
+            source.changed = changed;
             directory.size = directory.size.checked_add(1).ok_or(Errno::EOVERFLOW)?;
             directory.modified = time;
-            directory.changed = time;
+            directory.changed = changed;
             transaction.put_metadata(Key::Inode(inode), &source.encode()?)?;
             transaction.put_metadata(Key::Inode(parent), &directory.encode()?)?;
             transaction.put_metadata(key, &inode.to_le_bytes())?;
             Ok(source.links)
         })?;
-        self.write_buffer.update_range_metadata(inode, Some(links), time);
+        self.write_buffer.update_range_metadata(inode, Some(links), changed);
         Ok(())
     }
 
@@ -946,6 +953,8 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         target_pinned: bool,
         time: Timestamp,
     ) -> Result<(), Errno> {
+        let image = self.image;
+        let changed = self.change_time(time);
         let moved = self.transaction(|tx| {
             let (origin_parent, origin_name) = origin;
             let (target_parent, target_name) = target;
@@ -979,6 +988,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
             if is_directory {
                 ensure_acyclic_move(tx, origin_inode, target_parent)?;
                 moving.parent = target_parent;
+                mark_moved(tx, image, origin_inode)?;
             }
             if let Some(replaced) = replaced {
                 let mut victim = transaction_inode(tx, replaced)?.ok_or(Errno::EIO)?;
@@ -996,7 +1006,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
                 } else {
                     victim.links.checked_sub(1).ok_or(Errno::EIO)?
                 };
-                victim.changed = time;
+                victim.changed = changed;
                 retire_link(tx, replaced, victim, target_pinned)?;
             }
 
@@ -1019,10 +1029,10 @@ impl<S: PositionedStorage> KifsNamespace<S> {
                         target_directory.links.checked_add(1).ok_or(Errno::EMLINK)?;
                 }
             }
-            moving.changed = time;
-            origin_directory.changed = time;
+            moving.changed = changed;
+            origin_directory.changed = changed;
             origin_directory.modified = time;
-            target_directory.changed = time;
+            target_directory.changed = changed;
             target_directory.modified = time;
             tx.remove(old_key)?;
             tx.put_metadata(new_key, &origin_inode.to_le_bytes())?;
@@ -1036,7 +1046,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         // 2026-11-30: Names change independently of a regular inode's
         // pending payload. Carry ctime to the live range after the edit.
         if let Some(inode) = moved {
-            self.write_buffer.update_range_metadata(inode, None, time);
+            self.write_buffer.update_range_metadata(inode, None, changed);
         }
         Ok(())
     }
@@ -1073,6 +1083,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         time: Timestamp,
         is_pinned: impl FnOnce(u64) -> bool,
     ) -> Result<(u64, u32), Errno> {
+        let changed = self.change_time(time);
         self.transaction(|transaction| {
             let mut directory = transaction_inode(transaction, parent)?.ok_or(Errno::ENOENT)?;
             if directory.mode & S_IFMT != S_IFDIR {
@@ -1100,10 +1111,10 @@ impl<S: PositionedStorage> KifsNamespace<S> {
                 }
                 record.links = record.links.checked_sub(1).ok_or(Errno::EIO)?;
             }
-            record.changed = time;
+            record.changed = changed;
             directory.size = directory.size.checked_sub(1).ok_or(Errno::EIO)?;
             directory.modified = time;
-            directory.changed = time;
+            directory.changed = changed;
             let parent_key = super::EncodedKey::new(Key::Inode(parent))?;
             let inode_key = super::EncodedKey::new(Key::Inode(inode))?;
             let dirent_key = super::EncodedKey::new(entry)?;
