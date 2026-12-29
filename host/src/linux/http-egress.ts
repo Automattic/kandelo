@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import type { NetBackend } from "unkernel/node";
-import { SyntheticHostAddresses } from "../networking/egress-link";
+import { SyntheticHostAddresses } from "../networking/synthetic-addresses";
 import { parseHostTcpServiceAddress, type HostTcpConnection } from "../networking/host-tcp-service";
 import { validateSyntheticDnsHostname } from "../networking/hostname";
 import { WebGateway, type WebGatewayOptions } from "../networking/web-gateway";

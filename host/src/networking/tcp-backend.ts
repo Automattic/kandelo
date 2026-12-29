@@ -1,10 +1,9 @@
 import * as net from "net";
 import type { NetworkAddress, NetworkIO, UdpDatagram, UdpReceiveTarget } from "../types";
-import { EgressLink } from "./egress-link";
 import { NodeUdpNat } from "./node-udp-nat";
 import { lookup } from "dns";
+import { ERRNO } from "../generated/abi";
 import { EagainError } from "./eagain-error";
-import { parseNumericIpv4Hostname, validateDnsHostname } from "./hostname";
 import { SocketStreams } from "./socket-streams";
 
 /**
@@ -42,31 +41,19 @@ export class TcpNetworkBackend implements NetworkIO {
   changed?: (handle: number) => void;
   private readonly streams = new SocketStreams((handle) => this.changed?.(handle));
   private dns = new Map<string, DnsEntry>();
-  // The guest sees the host's sockets as a NAT gateway on its own link
-  // (egress-link.ts); it never sees the host's real addresses.
-  private readonly egress = new EgressLink();
   private readonly udp: NodeUdpNat | undefined;
 
   /** `udp` also carries UDP beyond the machine; without it, that is refused. */
   constructor({ udp = false }: { udp?: boolean } = {}) {
-    if (udp) this.udp = new NodeUdpNat(this.egress.localAddress);
+    if (udp) this.udp = new NodeUdpNat();
   }
 
-  get localAddress(): Uint8Array { return this.egress.localAddress; }
-  get localNetmask(): Uint8Array { return this.egress.localNetmask; }
-  udpSourceAddress(destination: Uint8Array): Uint8Array { return this.egress.udpSourceAddress(destination); }
-  bindUdp(id: string, addr: Uint8Array, port: number, target: UdpReceiveTarget): number {
-    const result = this.egress.bindUdp(id, addr, port, target);
-    if (result === 0) this.udp?.bind(id, port, target);
-    return result;
-  }
-  unbindUdp(id: string): void { this.udp?.unbind(id); this.egress.unbindUdp(id); }
-  sendDatagram(datagram: UdpDatagram): number {
-    return this.udp ? this.udp.send(datagram) : this.egress.sendDatagram();
-  }
+  get takesUdp(): boolean { return this.udp !== undefined; }
+  bindUdp(id: string, port: number, target: UdpReceiveTarget): void { this.udp?.bind(id, port, target); }
+  unbindUdp(id: string): void { this.udp?.unbind(id); }
+  sendDatagram(datagram: UdpDatagram): number { return this.udp?.send(datagram) ?? ERRNO.EHOSTUNREACH; }
 
   connect(handle: number, addr: Uint8Array, port: number, source?: NetworkAddress): void {
-    if (!this.egress.ownsSource(source)) throw Object.assign(new Error("EADDRNOTAVAIL"), { errno: 99 });
     const ip = `${addr[0]}.${addr[1]}.${addr[2]}.${addr[3]}`;
     const socket = new net.Socket({ allowHalfOpen: true });
     this.streams.add(handle, socket, false);
@@ -81,16 +68,12 @@ export class TcpNetworkBackend implements NetworkIO {
   shutdown(handle: number, how: number): void { this.streams.shutdown(handle, how); }
   close(handle: number, reset = false): void { this.streams.close(handle, reset); }
 
-  /** This machine's side of the NAT: its own address, the host's port. */
+  /** The program never sees the computer's address, only the port. */
   localEndpoint(handle: number): NetworkAddress {
-    return { addr: this.egress.localAddress, port: this.streams.localEndpoint(handle).port };
+    return { addr: new Uint8Array(4), port: this.streams.localEndpoint(handle).port };
   }
 
   getaddrinfo(hostname: string): Uint8Array {
-    const literalIp = parseNumericIpv4Hostname(hostname);
-    if (literalIp) return literalIp;
-    validateDnsHostname(hostname);
-
     // Atomics.wait would deadlock libuv's dns.lookup callback on the kernel
     // thread — same shape as connect/recv. Kick off async, throw EAGAIN,
     // pick up the cached result on the worker's next retry.

@@ -135,6 +135,7 @@ pub fn start(
     let width = |flag, bytes| if record.has(flag) { bytes } else { 0 };
     syscall_trace::log_calls(width(wire::LOG_CALLS_32, 4) | width(wire::LOG_CALLS_64, 8));
     set_budgets(&record)?;
+    crate::netif::set_way_out(record.has(wire::WAY_OUT), record.has(wire::WAY_OUT_TAKES_UDP));
 
     // Files without a time of their own get this one.
     match image_build_determinism::epoch_sec() {

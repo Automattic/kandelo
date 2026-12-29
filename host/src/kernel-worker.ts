@@ -224,8 +224,6 @@ const ESRCH = 3;
 /** How much of a terminal's output is passed on at once. */
 const TERMINAL_OUTPUT_BYTES = 4096;
 const EAGAIN = 11;
-const EADDRNOTAVAIL = 99;
-const ENETUNREACH = 101;
 const EIO = 5;
 const EINVAL = 22;
 const EOVERFLOW = 75;
@@ -862,33 +860,16 @@ export class CentralizedKernelWorker {
       onLinkClose: (link, reason) => this.sessionLinks.close(link, reason),
       acceptedStreams: (handle) => [this.#acceptedStreams, this.#embedderConnections].find((streams) => streams.has(handle)),
       onNetPort: (...news) => this.#setListeningPort(...news),
-      onUdpSourceAddress: (destination: [number, number, number, number]): number => {
-        const selected = this.io.network?.udpSourceAddress?.(new Uint8Array(destination));
-        if (typeof selected === "number") return -selected;
-        const address = selected;
-        if (address?.length !== 4 || address.every((octet) => octet === 0)) return -ENETUNREACH;
-        return ((address[0] << 24) | (address[1] << 16) | (address[2] << 8) | address[3]) >>> 0;
-      },
-      onUdpBind: (handle: number, addr: [number, number, number, number], port: number): number => {
+      onUdpBind: (handle: number, port: number): number => {
         const pid = this.currentHandlePid;
         if (pid === 0) return -EINVAL;
-        if (!this.io.network?.bindUdp) {
-          // An absent external adapter still permits the kernel's wildcard
-          // loopback sockets; it cannot authenticate a nonlocal address.
-          return addr.every((octet) => octet === 0) ? 0 : -EADDRNOTAVAIL;
-        }
         const key = `${pid}:${handle}`;
-        const result = this.io.network.bindUdp(
-          key,
-          new Uint8Array(addr),
-          port,
-          {
-            kernelReceiver: String(pid),
-            receive: (datagram) => this.injectUdpDatagram(pid, datagram),
-          },
-        );
-        if (result === 0) this.udpBindings.add(key);
-        return result === 0 ? 0 : -result;
+        this.io.network?.bindUdp?.(key, port, {
+          kernelReceiver: String(pid),
+          receive: (datagram) => this.injectUdpDatagram(pid, datagram),
+        });
+        this.udpBindings.add(key);
+        return 0;
       },
       onUdpUnbind: (handle: number): number => {
         const pid = this.currentHandlePid;
@@ -1461,7 +1442,7 @@ export class CentralizedKernelWorker {
     const record = encodeComputerStart({
       config: this.config, contract, gpu: this.config.gpu ?? this.#kgpuHost?.abilities,
       image: hasImage ? { length: this.#rootfsImageLength, integrity: this.#rootfsImageIntegrity } : undefined,
-      nosuid: this.#rootfsNosuid, savedComputer,
+      nosuid: this.#rootfsNosuid, savedComputer, network: this.io.network,
     });
     this.#kernel.setExchangeSourceProvider((source, offset, dest) => this.exchangeSources.read(source, offset, dest));
     let refused: Error | undefined;

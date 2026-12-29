@@ -6,7 +6,7 @@
 import { PcmTransportMode } from "./audio/pcm-transport";
 import { DEFAULT_KERNEL_MAX_PAGES } from "./constants";
 import { COMPUTER_START_WIRE as WIRE } from "./generated/abi";
-import type { KernelConfig } from "./types";
+import type { KernelConfig, NetworkIO } from "./types";
 import { sha256Words, type ImageIntegrity } from "./vfs/image-integrity";
 import type { SavedComputerOptions } from "./vfs/saved-computer";
 
@@ -21,10 +21,11 @@ export interface ComputerStart {
   readonly nosuid: boolean;
   /** The disk, if this is a saved computer. An image is what a new one is made of. */
   readonly savedComputer?: Pick<SavedComputerOptions, "disk" | "mustExist">;
+  readonly network?: NetworkIO;
 }
 
 export function encodeComputerStart(start: ComputerStart): Uint8Array<ArrayBuffer> {
-  const { config, contract, gpu, image, savedComputer } = start;
+  const { config, contract, gpu, image, savedComputer, network } = start;
   const newDisk = savedComputer?.disk?.installImageSha256;
   const digest = newDisk ?? image?.integrity?.imageSha256;
   const { exchange, imageBuildDeterminism: build, memoryGroups } = config;
@@ -49,6 +50,8 @@ export function encodeComputerStart(start: ComputerStart): Uint8Array<ArrayBuffe
     [contract !== null, FLAG.hasContract],
     [config.enableSyscallLog === true || config.syscallLogPtrWidth === 4, FLAG.logCalls32],
     [config.enableSyscallLog === true || config.syscallLogPtrWidth === 8, FLAG.logCalls64],
+    [network !== undefined && network.leadsOut !== false, FLAG.wayOut],
+    [network?.takesUdp === true, FLAG.wayOutTakesUdp],
   ];
   set(FIELD.flags, flags.reduce((all, [on, flag]) => on ? all | flag : all, 0));
   set(FIELD.processors, Math.max(1, Math.floor(config.cpuCount ?? 1)));

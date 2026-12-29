@@ -103,6 +103,8 @@ pub enum Outcome {
 struct Carried {
     pipes: Pipes,
     open: bool,
+    /// The program's port, or 0 as long as nobody chose one.
+    port: u16,
     /// The outside has sent all it will.
     arrived: bool,
     /// The host knows that the program reads no more.
@@ -139,14 +141,20 @@ pub fn connect(
     let asked = if session::with(|session| session.reaches(to.address)) {
         session::with_machine(host, None, |session, machine| session.connect(made, to, source, machine))
     } else {
+        let link = crate::netif::outside_link().map(|link| link.address);
         let asked = match source {
+            // The gateway gives what it sends on an address of its own, so only
+            // this machine's can be behind it.
+            Some(from) if link.is_some() && from.address != [0; 4] && Some(from.address) != link => {
+                Err(Errno::EADDRNOTAVAIL)
+            }
             Some(Endpoint { address, port }) => {
                 host.host_net_connect_from(made.token as i32, &to.address, to.port, address, port, peer)
             }
             None => host.host_net_connect(made.token as i32, &to.address, to.port, peer),
         };
         if asked.is_ok() {
-            carry(made, false);
+            carry(made, false, source.map_or(0, |from| from.port));
             pump(made.token, host);
         }
         asked
@@ -166,14 +174,28 @@ pub fn accept(table: &mut ProcessTable, to: Endpoint, from: Endpoint) -> Result<
     let (pid, fd) = table.pick_tcp_listener_target(to.port, 0)?.ok_or(Errno::ECONNREFUSED)?;
     let incoming = table.inject_connection(pid, fd, (from.address, from.port), to.address)?;
     let made = Pipes::pair(incoming);
-    carry(made, true);
+    carry(made, true, 0);
     Ok(made.token)
 }
 
-fn carry(pipes: Pipes, open: bool) {
+fn carry(pipes: Pipes, open: bool, port: u16) {
     pipes.watch(Owner::Host(pipes.token));
-    let carried = Carried { pipes, open, arrived: false, unread: false, written: false };
+    let carried = Carried { pipes, open, port, arrived: false, unread: false, written: false };
     STREAMS.lock().carried.insert(pipes.token, carried);
+}
+
+/// A port that no connection of these has.
+fn free_port() -> u16 {
+    const FIRST: u16 = 49152;
+    static NEXT: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
+    let streams = STREAMS.lock();
+    loop {
+        let port = FIRST + NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed) % (u16::MAX - FIRST + 1);
+        // There are more ports than a process table can have connections.
+        if streams.carried.values().all(|carried| carried.port != port) {
+            return port;
+        }
+    }
 }
 
 /// How a connection that a program made is going.
@@ -238,9 +260,9 @@ impl Carried {
             match host.host_net_connect_status(handle) {
                 Err(Errno::EAGAIN) => return true,
                 Ok(()) => {
-                    let (address, port) = host.host_net_local_endpoint(handle).unwrap_or_default();
                     self.open = true;
-                    settled(&pipes, Outcome::Open(Endpoint { address, port }));
+                    let from = self.source(host);
+                    settled(&pipes, Outcome::Open(from));
                 }
                 Err(error) => {
                     settled(&pipes, Outcome::Failed(error));
@@ -265,6 +287,20 @@ impl Carried {
             return false;
         }
         true
+    }
+
+    /// Where the connection comes from, as the program sees it. The host says
+    /// what it knows: the port of a real socket, or all of it for a service of
+    /// its own. The rest is this side of the gateway.
+    fn source(&mut self, host: &mut dyn HostIO) -> Endpoint {
+        let (address, port) = host.host_net_local_endpoint(self.pipes.token as i32).unwrap_or_default();
+        self.port = match (port, self.port) {
+            (0, 0) => free_port(),
+            (0, chosen) => chosen,
+            (port, _) => port,
+        };
+        let address = if address == [0; 4] { crate::netif::OUTSIDE_LINK.address } else { address };
+        Endpoint { address, port: self.port }
     }
 
     fn receive(&mut self, host: &mut dyn HostIO) -> Result<(), Errno> {

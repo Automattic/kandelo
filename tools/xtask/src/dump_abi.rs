@@ -5499,6 +5499,8 @@ fn computer_start_wire() -> Value {
             "newDisk": wire::NEW_DISK,
             "diskOnly": wire::DISK_ONLY,
             "diskMustExist": wire::DISK_MUST_EXIST,
+            "wayOut": wire::WAY_OUT,
+            "wayOutTakesUdp": wire::WAY_OUT_TAKES_UDP,
         },
     })
 }

@@ -9,11 +9,10 @@
 //! authoritative source for the interface list, the MAC, and the exact wire
 //! layout.
 //!
-//! Exactly one genuinely host-owned fact remains: the machine's real assigned
-//! IPv4 address and the netmask of the link the host attached it to
-//! (`HostIO::host_network_interface`). The kernel cannot know either from
-//! inside itself, so it asks; the interface flags and the broadcast address
-//! follow from them.
+//! The host says only whether it reaches the internet for the machine, and
+//! whether it takes datagrams for it ([`set_way_out`]). The machine is then
+//! behind a gateway on a link of its own, the shape that QEMU's user networking
+//! gives a guest, and never sees the addresses of the computer it runs on.
 //!
 //! `SIOCGIFCONF` is served entirely by the kernel too, including the
 //! dereference of the caller's nested `struct ifconf.ifc_buf` pointer. This
@@ -32,6 +31,9 @@
 //! as a claim to verify rather than a constraint to design around.
 
 use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicU8, Ordering};
+
+use wasm_posix_shared::Errno;
 
 use crate::process::HostIO;
 
@@ -84,6 +86,41 @@ impl InterfaceConfig {
     }
 }
 
+/// The link to the gateway that leads out of the machine.
+pub const OUTSIDE_LINK: InterfaceConfig = InterfaceConfig { address: [10, 0, 2, 15], netmask: [255, 255, 255, 0] };
+
+const LEADS_OUT: u8 = 1;
+const TAKES_UDP: u8 = 2;
+static WAY_OUT: AtomicU8 = AtomicU8::new(0);
+
+/// What the host can do for programs beyond the machine. It says so once, when
+/// the machine starts.
+pub fn set_way_out(leads_out: bool, takes_udp: bool) {
+    WAY_OUT.store(u8::from(leads_out) * LEADS_OUT | u8::from(takes_udp) * TAKES_UDP, Ordering::Relaxed);
+}
+
+/// The link out of the machine, if there is one.
+pub fn outside_link() -> Option<InterfaceConfig> {
+    (WAY_OUT.load(Ordering::Relaxed) & LEADS_OUT != 0).then_some(OUTSIDE_LINK)
+}
+
+/// Whether the host has to know of UDP sockets.
+pub fn takes_udp() -> bool {
+    WAY_OUT.load(Ordering::Relaxed) == LEADS_OUT | TAKES_UDP
+}
+
+/// Whether the gateway can pass on a datagram for `to`. Without any, there is no
+/// route. If it takes no UDP there is one, because TCP uses it, but the gateway
+/// cannot reach the host (`EHOSTUNREACH`). Like a router at home it forwards
+/// neither multicasts nor broadcasts.
+pub fn check_datagram_leaves(to: [u8; 4], port: u16) -> Result<(), Errno> {
+    let link = outside_link().ok_or(Errno::ENETUNREACH)?;
+    if !takes_udp() || to[0] == 0 || to[0] >= 224 || port == 0 || Some(to) == link.broadcast() {
+        return Err(Errno::EHOSTUNREACH);
+    }
+    Ok(())
+}
+
 /// One kernel-known network interface.
 pub struct NetworkInterface {
     pub name: &'static str,
@@ -120,9 +157,9 @@ pub fn find_by_index(index: u32) -> Option<&'static NetworkInterface> {
 }
 
 /// The IPv4 configuration to report for `iface`: the fixed loopback network
-/// for `lo`, or the host's real assignment for anything else. `None` means
-/// the host has no address configured yet (`SIOCGIFADDR` and
-/// `SIOCGIFNETMASK` report `EADDRNOTAVAIL` in that case).
+/// for `lo`, or the one of the session or the way out for anything else. `None`
+/// if there is neither (`SIOCGIFADDR` and `SIOCGIFNETMASK` then report
+/// `EADDRNOTAVAIL`).
 pub fn interface_config(iface: &NetworkInterface, host: &mut dyn HostIO) -> Option<InterfaceConfig> {
     if iface.loopback {
         return Some(InterfaceConfig { address: [127, 0, 0, 1], netmask: [255, 0, 0, 0] });
@@ -135,7 +172,7 @@ pub fn interface_address(iface: &NetworkInterface, host: &mut dyn HostIO) -> Opt
 }
 
 /// `SIOCGIFFLAGS`: loopback is always up. The network interface is up and
-/// running only while the host has given it an address — a machine outside
+/// running only while it has an address — a machine outside
 /// any network has an interface with nothing behind it. It can broadcast
 /// whenever its link has a broadcast address.
 pub fn interface_flags(iface: &NetworkInterface, host: &mut dyn HostIO) -> u16 {
@@ -156,6 +193,12 @@ pub fn interface_broadcast(iface: &NetworkInterface, host: &mut dyn HostIO) -> O
         return None;
     }
     host.host_network_interface()?.broadcast()
+}
+
+/// Whether `addr` is this machine's own on its network interface, so that what
+/// is sent there stays here.
+pub fn is_own_address(addr: [u8; 4], host: &mut dyn HostIO) -> bool {
+    host.host_network_interface().is_some_and(|config| config.address == addr)
 }
 
 /// Whether `addr` is the directed broadcast address of the configured
@@ -333,6 +376,27 @@ mod tests {
         fn host_network_interface(&mut self) -> Option<InterfaceConfig> {
             self.local_addr.map(|address| InterfaceConfig { address, netmask: [255, 255, 255, 0] })
         }
+    }
+
+    #[test]
+    fn a_gateway_takes_what_the_host_carries() {
+        let far = [192, 0, 2, 1];
+        let all = |port: u16, to: &[[u8; 4]]| to.iter().map(|to| check_datagram_leaves(*to, port)).collect::<alloc::vec::Vec<_>>();
+        set_way_out(false, false);
+        assert_eq!((outside_link(), takes_udp()), (None, false));
+        assert_eq!(check_datagram_leaves(far, 9), Err(Errno::ENETUNREACH));
+        // A host that cannot reach the internet takes no datagrams for it.
+        set_way_out(false, true);
+        assert!(!takes_udp());
+        set_way_out(true, false);
+        assert_eq!((outside_link(), takes_udp()), (Some(OUTSIDE_LINK), false));
+        assert_eq!(check_datagram_leaves(far, 9), Err(Errno::EHOSTUNREACH));
+        set_way_out(true, true);
+        assert_eq!(check_datagram_leaves(far, 9), Ok(()));
+        assert_eq!(check_datagram_leaves(far, 0), Err(Errno::EHOSTUNREACH));
+        let nobody = [[224, 0, 0, 251], [255; 4], [0; 4], [10, 0, 2, 255]];
+        assert_eq!(all(9, &nobody), [Err(Errno::EHOSTUNREACH); 4]);
+        set_way_out(false, false);
     }
 
     #[test]

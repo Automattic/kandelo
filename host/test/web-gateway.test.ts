@@ -303,29 +303,6 @@ describe("WebGateway without TLS", () => {
 
 describe("WebGateway requests", () => {
   describe("getaddrinfo", () => {
-    it("returns numeric IPv4 literals without synthesizing a DNS address", async () => {
-      const backend = await open();
-      expect(Array.from(backend.getaddrinfo("2130706433"))).toEqual([127, 0, 0, 1]);
-      expect(Array.from(backend.getaddrinfo("127.1"))).toEqual([127, 0, 0, 1]);
-      expect(Array.from(backend.getaddrinfo("127.1.1"))).toEqual([127, 1, 0, 1]);
-      expect(Array.from(backend.getaddrinfo("127.0.0.1"))).toEqual([127, 0, 0, 1]);
-    });
-
-    it("rejects malformed numeric IPv4 literals", async () => {
-      const backend = await open();
-      expect(() => backend.getaddrinfo("4294967296")).toThrow("ENOENT");
-      expect(() => backend.getaddrinfo("1..2")).toThrow("ENOENT");
-      expect(() => backend.getaddrinfo("9999.9999.9999.9999")).toThrow("ENOENT");
-      expect(() => backend.getaddrinfo("1.2.3.256")).toThrow("ENOENT");
-    });
-
-    it("rejects syntactically invalid DNS names", async () => {
-      const backend = await open();
-      expect(backend.getaddrinfo("example.com.")).toHaveLength(4);
-      expect(() => backend.getaddrinfo(".toto.toto.toto")).toThrow("ENOENT");
-      expect(() => backend.getaddrinfo(`www.${"x".repeat(100)}.com`)).toThrow("ENOENT");
-    });
-
     it("rejects special-use invalid but permits potentially resolvable unqualified names", async () => {
       const backend = await open();
       expect(backend.getaddrinfo("dummy-host-name").length).toBe(4);

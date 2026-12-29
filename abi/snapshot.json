@@ -1436,7 +1436,9 @@
       "newDisk": 4096,
       "nosuid": 2,
       "provisionAtConstruction": 32,
-      "savedComputer": 4
+      "savedComputer": 4,
+      "wayOut": 32768,
+      "wayOutTakesUdp": 65536
     }
   },
   "custom_sections": [
@@ -2668,7 +2670,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 202,
+      "required_host_adapter_version": 203,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2950,7 +2952,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 202,
+    "version": 203,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5946,12 +5948,6 @@
     {
       "kind": "func",
       "module": "env",
-      "name": "host_network_interface",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
       "name": "host_openat",
       "signature": "(i64,i32,i32,i32,i32) -> (i64)"
     },
@@ -6103,19 +6099,13 @@
       "kind": "func",
       "module": "env",
       "name": "host_udp_bind",
-      "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
+      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
       "module": "env",
       "name": "host_udp_send",
       "signature": "(i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_udp_source_address",
-      "signature": "(i32,i32,i32,i32) -> (i64)"
     },
     {
       "kind": "func",

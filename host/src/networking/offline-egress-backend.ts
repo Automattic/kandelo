@@ -1,54 +1,32 @@
 /**
- * The internet egress link with nothing behind its gateway.
+ * A way out of the machine that leads nowhere.
  *
- * The guest gets the same link every egress backend presents (eth0 at
- * 10.0.2.15/24 behind a NAT gateway, egress-link.ts), but the gateway
- * forwards nothing: a TCP connection beyond the machine fails with
- * EHOSTUNREACH, the answer the link already gives a UDP datagram, and only
- * numeric host names resolve. Loopback traffic never reaches a backend; the
- * kernel carries it.
+ * Programs get the same link as with a real one (eth0 at 10.0.2.15/24 behind a
+ * gateway), but the gateway forwards nothing: a TCP connection beyond the
+ * machine fails with EHOSTUNREACH, the answer the kernel already gives a UDP
+ * datagram, and no name can be looked up. Loopback traffic never gets here.
  *
  * Why it exists: the browser host always boots a machine with this link, and
  * the Node host boots one only when an embedder asks for real host sockets
  * (TcpNetworkBackend). A conformance run on Node that must observe the same
  * machine as the browser, without reaching the host's network, boots this.
  */
-import type { NetworkAddress, NetworkIO, UdpReceiveTarget } from "../types";
-import { EgressLink, EHOSTUNREACH } from "./egress-link";
-import { parseNumericIpv4Hostname } from "./hostname";
+import { ERRNO } from "../generated/abi";
+import type { NetworkIO } from "../types";
 
-const ENOENT = 2;
-const ENOTCONN = 107;
+const fail = (errno: number): never => { throw Object.assign(new Error(`network errno ${errno}`), { errno }); };
 
 export class OfflineEgressBackend implements NetworkIO {
-  private readonly egress = new EgressLink();
-
   // This machine has no host ingress either. The kernel carries loopback;
   // publishing its listeners as Node servers leaks the guest port namespace
   // and makes independent conformance runs contend for port 49152.
   readonly keepsPorts = true;
 
-  get localAddress(): Uint8Array { return this.egress.localAddress; }
-  get localNetmask(): Uint8Array { return this.egress.localNetmask; }
-  udpSourceAddress(destination: Uint8Array): Uint8Array { return this.egress.udpSourceAddress(destination); }
-  bindUdp(id: string, addr: Uint8Array, port: number, target: UdpReceiveTarget): number {
-    return this.egress.bindUdp(id, addr, port, target);
-  }
-  unbindUdp(id: string): void { this.egress.unbindUdp(id); }
-  sendDatagram(): number { return this.egress.sendDatagram(); }
-
-  connect(_handle: number, _addr: Uint8Array, _port: number, _source?: NetworkAddress): void {
-    throw Object.assign(new Error("EHOSTUNREACH"), { errno: EHOSTUNREACH });
-  }
-  connectStatus(_handle: number): number { return EHOSTUNREACH; }
-  send(): number { throw Object.assign(new Error("ENOTCONN"), { errno: ENOTCONN }); }
-  recv(): Uint8Array { throw Object.assign(new Error("ENOTCONN"), { errno: ENOTCONN }); }
-  close(_handle: number): void {}
-
-  getaddrinfo(hostname: string): Uint8Array {
-    const literal = parseNumericIpv4Hostname(hostname);
-    if (literal) return literal;
-    // No resolver is reachable: the same answer as a machine with no network.
-    throw Object.assign(new Error("ENOENT"), { errno: ENOENT });
-  }
+  connect(): void { fail(ERRNO.EHOSTUNREACH); }
+  connectStatus(): number { return ERRNO.EHOSTUNREACH; }
+  send(): number { return fail(ERRNO.ENOTCONN); }
+  recv(): Uint8Array { return fail(ERRNO.ENOTCONN); }
+  close(): void {}
+  // The same answer as on a machine without a network.
+  getaddrinfo(): Uint8Array { return fail(ERRNO.ENOENT); }
 }

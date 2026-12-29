@@ -7,7 +7,6 @@ import type { UdpDatagram } from "../src/types";
 // The kernel delivers loopback itself, so only a test hands the gateway a
 // loopback destination: it stands for a server beyond the machine.
 const SERVER = new Uint8Array([127, 0, 0, 1]);
-const GUEST = [10, 0, 2, 15];
 const ANY = new Uint8Array(4);
 const EHOSTUNREACH = 113;
 
@@ -30,10 +29,10 @@ describe("UDP beyond the machine on the Node host", () => {
     const seen: string[] = [];
     const port = await serve((text) => { seen.push(text); });
     const closed = new TcpNetworkBackend();
-    closed.bindUdp("a", ANY, 4000, { receive: () => 0 });
+    closed.bindUdp("a", 4000, { receive: () => 0 });
     expect(send(closed, 4000, port, "refused")).toBe(EHOSTUNREACH);
     const open = new TcpNetworkBackend({ udp: true });
-    open.bindUdp("a", ANY, 4000, { receive: () => 0 });
+    open.bindUdp("a", 4000, { receive: () => 0 });
     expect(send(open, 4000, port, "sent")).toBe(0);
     await vi.waitFor(() => expect(seen).toContain("sent"));
     expect(seen).toEqual(["sent"]);
@@ -49,15 +48,15 @@ describe("UDP beyond the machine on the Node host", () => {
     const port = await serve((text, from, server) => server.send(`re: ${text}`, from.port, from.address));
     const network = new TcpNetworkBackend({ udp: true });
     const received: Record<string, UdpDatagram[]> = { a: [], b: [] };
-    network.bindUdp("a", ANY, 4000, { receive: (datagram) => { received.a.push(datagram); return 0; } });
-    network.bindUdp("b", ANY, 4001, { receive: (datagram) => { received.b.push(datagram); return 0; } });
+    network.bindUdp("a", 4000, { receive: (datagram) => { received.a.push(datagram); return 0; } });
+    network.bindUdp("b", 4001, { receive: (datagram) => { received.b.push(datagram); return 0; } });
     expect(send(network, 4000, port, "one")).toBe(0);
     expect(send(network, 4001, port, "two")).toBe(0);
     await vi.waitFor(() => expect([received.a.length, received.b.length]).toEqual([1, 1]));
     const [answer] = received.a;
     expect(new TextDecoder().decode(answer.data)).toBe("re: one");
-    // The guest sees its own address and port, not the host's.
-    expect([Array.from(answer.dstAddr), answer.dstPort]).toEqual([GUEST, 4000]);
+    // The guest never hears of the host's address: this stands for its own.
+    expect([Array.from(answer.dstAddr), answer.dstPort]).toEqual([[0, 0, 0, 0], 4000]);
     expect([Array.from(answer.srcAddr), answer.srcPort]).toEqual([Array.from(SERVER), port]);
     expect(new TextDecoder().decode(received.b[0].data)).toBe("re: two");
     network.unbindUdp("a");
@@ -68,7 +67,7 @@ describe("UDP beyond the machine on the Node host", () => {
     const seen: string[] = [];
     const port = await serve((text) => { seen.push(text); });
     const network = new TcpNetworkBackend({ udp: true });
-    network.bindUdp("a", ANY, 4000, { receive: () => 0 });
+    network.bindUdp("a", 4000, { receive: () => 0 });
     const data = new TextEncoder().encode("last");
     network.sendDatagram({ srcAddr: ANY, srcPort: 4000, dstAddr: SERVER, dstPort: port, data });
     data.fill(0);
@@ -82,7 +81,7 @@ describe("UDP beyond the machine on the Node host", () => {
     const port = await serve((_text, from) => { hostPort = from.port; });
     const network = new TcpNetworkBackend({ udp: true });
     const received: string[] = [];
-    network.bindUdp("a", ANY, 4000, { receive: ({ data }) => { received.push(new TextDecoder().decode(data)); return 0; } });
+    network.bindUdp("a", 4000, { receive: ({ data }) => { received.push(new TextDecoder().decode(data)); return 0; } });
     send(network, 4000, port, "hello");
     await vi.waitFor(() => expect(hostPort).toBeGreaterThan(0));
     // Any 127.0.0.0/8 address is the host's own on Linux; macOS has one, so
@@ -98,13 +97,5 @@ describe("UDP beyond the machine on the Node host", () => {
     await vi.waitFor(() => expect(received).toContain("known"));
     expect(received).toEqual(["known"]);
     network.unbindUdp("a");
-  });
-
-  it("refuses multicast, broadcast and the guest's own address", () => {
-    const network = new TcpNetworkBackend({ udp: true });
-    network.bindUdp("a", ANY, 4000, { receive: () => 0 });
-    for (const address of [[224, 0, 0, 251], [255, 255, 255, 255], [0, 0, 0, 0], GUEST]) {
-      expect(send(network, 4000, 9, "x", new Uint8Array(address))).toBe(EHOSTUNREACH);
-    }
   });
 });

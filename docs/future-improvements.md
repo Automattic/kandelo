@@ -854,17 +854,17 @@ emulators off them.
 `crates/runtime-core/src/syscalls.rs` (the keyboard ioctls),
 `packages/registry/{tyrquake,dosbox-pure,retro-emulators}`
 
-### Fix the three UDP routing defects behind both hosts' expected failures
+### Refuse a loopback source that is routed off the machine
 
-PR #1600 made the Node and browser conformance runners boot the same machine (eth0 at 10.0.2.15/24 behind the egress gateway), and three UDP defects then showed up identically on both. They stay listed in `UDP_EXPECTED_FAIL` (`scripts/sortix-expectations.sh`), each with its exact output, and are described in `docs/posix-status.md`:
+A UDP socket bound to `127.0.0.1` (for example by an earlier
+`connect(127.0.0.1)`) can `connect()` to an address beyond the machine and keeps
+its loopback source. Linux refuses that route with EINVAL once a route exists
+(`udp/connect-loopback-reconnect-wan-getsockname`, which prints
+`127.0.0.1:same port`). It is listed in `UDP_EXPECTED_FAIL`
+(`scripts/sortix-expectations.sh`). Find out first what macOS and the BSDs do.
 
-- **A loopback source routed off the machine.** A UDP socket bound to `127.0.0.1` (for example by an earlier `connect(127.0.0.1)`) can `connect()` to an off-machine address and keeps its loopback source. Linux refuses that route with EINVAL once a route exists (`udp/connect-loopback-reconnect-wan-getsockname`, which prints `127.0.0.1:same port`).
-- **No local delivery to the machine's own address.** A datagram sent to the machine's own eth0 address is handed to the egress gateway, which answers EHOSTUNREACH, instead of being delivered on the machine (`udp/cross-netif-loopback-send-lan-recv`). Linux keeps its own addresses in the local routing table.
-- **The link's broadcast address cannot be bound.** `EgressLink.bindUdp` refuses `10.0.2.255` with EADDRNOTAVAIL; Linux allows binding a local broadcast address (`udp/bind-lan-subnet-broadcast`).
-
-Each fix changes what an existing call returns, so they need an ABI version bump and a regenerated `abi/snapshot.json` (`docs/abi-versioning.md`). Remove the three entries from `UDP_EXPECTED_FAIL` in the same change and update `docs/posix-status.md`. The two remaining entries (`connect-wan-send-reconnect-loopback-send`, `shutdown-r-send`) are the real boundary: no UDP datagram leaves the machine.
-
-**Files:** `crates/runtime-core/src/syscalls.rs` — `sys_connect_impl`, `udp_send_datagram`, `cross_process_loopback_udp_route`; `host/src/networking/egress-link.ts` — `bindUdp`; `scripts/sortix-expectations.sh`
+**Files:** `crates/runtime-core/src/syscalls.rs` — `sys_connect_impl`;
+`scripts/sortix-expectations.sh`
 
 ### Close the POSIX gaps both hosts list as expected Sortix failures
 
