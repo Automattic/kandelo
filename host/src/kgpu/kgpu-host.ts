@@ -179,7 +179,7 @@ export class KgpuHost {
   #pumping = false;
   #pumpAgain = false;
   readonly #completionBuffer = new Uint8Array(KGPU_COMPLETION_SIZE);
-  /** The display size `setKmsDisplaySize` reported, for every worker. */
+  /** The display size `kmsSetDisplaySize` reported, for every worker. */
   #displaySize: { width: number; height: number } | null = null;
   /** Frames relayed to the display, numbered across sessions so the sink
    * sees one increasing sequence; the session and its own number of the
@@ -472,7 +472,7 @@ export class KgpuHost {
     if (doorbell) s.port.postMessage(null);
   }
 
-  /** The display's size changed (`setKmsDisplaySize` on a display
+  /** The display's size changed (`kmsSetDisplaySize` on a display
    * machine, Task 8b): the presenter draws at it from the next frame. */
   setDisplaySize(width: number, height: number): void {
     this.#displaySize = { width, height };

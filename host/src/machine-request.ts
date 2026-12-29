@@ -47,9 +47,14 @@ export class MachineRequestError extends Error {
 
 export const MACHINE_REQUEST = WIRE.kinds;
 
+/** Two numbers of 32 bits as one value of a request. */
+export function halves(lower: number, upper: number): bigint {
+  return BigInt(upper) << 32n | BigInt(lower);
+}
+
 /** `body` is what a request to write has behind the name. */
 export function encodeMachineRequest(
-  kind: number, name: string, values: readonly number[] = [], body?: Uint8Array,
+  kind: number, name: string, values: readonly (number | bigint)[] = [], body?: Uint8Array,
 ): Uint8Array<ArrayBuffer> {
   const encoded = new TextEncoder().encode(name);
   const start = WIRE.headerBytes + encoded.byteLength;

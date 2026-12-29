@@ -48,7 +48,6 @@ export function machineRequests<Program extends LaunchedImage>(
 
   const notices: Table<Notice, void> = {
     shared_port: (message) => ports.take(message),
-    input_report: ({ records }) => kernel().reportInput(records),
     kms_attach_stats: ({ crtcId, stats }) => kernel().attachKmsStats(crtcId, stats),
     machine_request_end: ({ requestId }) => kernel().endMachineRequest(requestId),
     exchange_range({ source, offset, requested, bytes, errno }) {
@@ -78,11 +77,7 @@ export function machineRequests<Program extends LaunchedImage>(
       });
     },
 
-    clipboard_offer: ({ text, timeoutMs }) => kernel().offerClipboardText(text, { timeoutMs }),
-    clipboard_guest_wait: ({ timeoutMs }) => kernel().waitForGuestClipboardText({ timeoutMs }),
     exchange_request: ({ request }) => kernel().exchangeRequest(request),
-    kms_set_display_size: ({ crtcId, width, height, physicalMm, grid }) =>
-      kernel().setKmsDisplaySize(crtcId, width, height, physicalMm, grid),
 
     http_request: ({ port, request, timeoutMs, maxResponseBytes, hostname }) =>
       kernel().sendHttpRequest(port, request, { timeoutMs, maxResponseBytes, hostname }),

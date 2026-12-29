@@ -1779,8 +1779,7 @@ export class LiveKernelHost implements KernelHost {
   /**
    * Last display size per CRTC from the attachKmsDisplay ResizeObserver:
    * device pixels for a native display, or for a reference grid the mode
-   * the kernel derived from it (`kmsSetDisplaySize`, answered by
-   * `kernel_kms_report_display`). Boot flows await the first report
+   * the kernel derived from it (`kmsSetDisplaySize`). Boot flows await the first report
    * with {@link whenKmsDisplaySized} before spawning a mode-picking client
    * (wlcompositor), so the mode it picks follows the pane. Scoped to the
    * current kernel: detachKernel clears it.

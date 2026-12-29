@@ -13,6 +13,7 @@
 //! modeset, flip, plane, cursor, DPMS and gamma ioctls all stage a copy of
 //! this state, check it once, and then replace it.
 
+use wasm_posix_shared::device_notice_wire::KIND_DISPLAY_SIZE;
 use core::cell::UnsafeCell;
 use alloc::collections::BTreeMap;
 
@@ -753,7 +754,8 @@ pub(crate) fn replace_pinned_blob(slot: u32, data: &[u8]) -> Result<u32, Errno> 
 /// hidden pane) changes nothing, so a live mode is never replaced by the
 /// minimum; it still answers the current mode. A physical size outside
 /// 1..=10000 mm is a bogus report, so it is recorded as unknown. `None` for
-/// a CRTC this device does not have.
+/// a CRTC this device does not have. The host hears from a notice at which size
+/// it draws.
 pub fn report_display(crtc_id: u32, report: crate::dri::modes::DisplayReport) -> Option<(u32, u32)> {
     if crtc_id != CRTC_ID {
         return None;
@@ -763,9 +765,17 @@ pub fn report_display(crtc_id: u32, report: crate::dri::modes::DisplayReport) ->
         let sane = |mm: u32| (1..=10_000).contains(&mm);
         let mm = if sane(report.mm.0) && sane(report.mm.1) { report.mm } else { (0, 0) };
         let maximum = report.maximum.filter(|&(w, h)| w != 0 && h != 0);
-        device.display = Some(crate::dri::modes::DisplayReport { mm, maximum, ..report });
+        let report = crate::dri::modes::DisplayReport { mm, maximum, ..report };
+        let (width, height) = crate::dri::modes::drawn_size(&report);
+        crate::device_notice::push(KIND_DISPLAY_SIZE, crtc_id, (width << 16 | height) as i32);
+        device.display = Some(report);
     }
     Some(crate::dri::modes::preferred_mode_size(device.display.as_ref()))
+}
+
+/// The size at which the host draws the display, once one was reported.
+pub fn drawn_size() -> Option<(u32, u32)> {
+    dev().display.as_ref().map(crate::dri::modes::drawn_size)
 }
 
 /// The connector's preferred mode, derived from the reported display.
@@ -951,7 +961,9 @@ mod tests {
             width: w * s, height: h * s, mm, ..Default::default()
         };
         assert_eq!(report_display(CRTC_ID + 1, report(800, 600, (0, 0))), None);
+        let _ = crate::device_notice::take(usize::MAX);
         assert_eq!(report_display(CRTC_ID, report(0, 0, (0, 0))), Some((1920, 1080)));
+        assert_eq!(drawn_size(), None);
         assert_eq!(connector_mm(), (0, 0));
         assert_eq!(report_display(CRTC_ID, report(960, 540, (254, 143))), Some((960, 540)));
         assert_eq!((preferred_mode().hdisplay, preferred_mode().vdisplay), (960, 540));
@@ -961,6 +973,19 @@ mod tests {
         // A 10 m display is a bogus size, not a physical one.
         assert_eq!(report_display(CRTC_ID, report(960, 540, (20_000, 143))), Some((960, 540)));
         assert_eq!(connector_mm(), (0, 0));
+        // The host draws the pane's own pixels, up to a limit, or the mode of
+        // a reference grid.
+        let _ = crate::device_notice::take(usize::MAX);
+        report_display(CRTC_ID, report(9000, 300, (0, 0))).unwrap();
+        assert_eq!(drawn_size(), Some((4096, 300)));
+        let mode = report_display(
+            CRTC_ID, crate::dri::modes::DisplayReport { reference: true, ..report(320, 240, (0, 0)) });
+        assert_eq!((drawn_size(), mode), (Some((640, 480)), Some((640, 480))));
+        let notices = crate::device_notice::take(usize::MAX);
+        assert_eq!(notices.iter().map(|notice| (notice.kind, notice.id, notice.status)).collect::<Vec<_>>(), [
+            (KIND_DISPLAY_SIZE, CRTC_ID, 4096 << 16 | 300),
+            (KIND_DISPLAY_SIZE, CRTC_ID, 640 << 16 | 480),
+        ]);
         reset_for_test();
     }
 

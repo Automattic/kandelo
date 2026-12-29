@@ -5,7 +5,7 @@
 //! host passes it on unread and takes the answer in pieces, so the kernel never
 //! holds a whole file for it. What is to be written comes in pieces too. A
 //! request that has to wait, for a file that is fetched first, for a change or
-//! for a program that reads its input, stays here, and a [`KIND_MACHINE_REQUEST`] notice tells the host to go on.
+//! for a program that reads its input or answers, stays here, and a [`KIND_MACHINE_REQUEST`] notice tells the host to go on.
 //! The number of a request is its owner's.
 //!
 //! The filesystem is copied to an image within one call of the host. The copy
@@ -23,9 +23,10 @@ use wasm_posix_shared::mode::{S_IFDIR, S_IFMT, S_IFREG};
 use wasm_posix_shared::{Errno, WasmStat};
 
 use crate::IoBuffer;
+use crate::dri::modes::DisplayReport;
 use crate::process::{HostIO, Process};
 use crate::process_table::{ProcessTable, SYNTHETIC_INIT_PID};
-use crate::{fs_changes, host_input, machine_report, rootfs, syscall_counts, syscall_trace, syscalls};
+use crate::{clipboard, fs_changes, host_input, input, machine_report, rootfs, syscall_counts, syscall_trace, syscalls};
 
 /// Requests that wait at one time.
 const MAX_REQUESTS: usize = 1024;
@@ -54,13 +55,21 @@ enum Kind {
     GiveInput { pid: u32, length: u64, last: bool },
     Type { pid: u32, length: u64 },
     ResizeTerminal { pid: u32, rows: u16, columns: u16 },
+    ReportInput { length: u64 },
+    ReportDisplay { crtc: u32, report: DisplayReport },
+    OfferText { length: u64, timeout_ms: u32 },
+    NextSelection { timeout_ms: u32 },
 }
 
 impl Kind {
     /// How many bytes come after the name, for a kind that has some.
     fn body(self) -> Option<u64> {
         match self {
-            Self::WriteFile { length, .. } | Self::GiveInput { length, .. } | Self::Type { length, .. } => Some(length),
+            Self::WriteFile { length, .. }
+            | Self::GiveInput { length, .. }
+            | Self::Type { length, .. }
+            | Self::ReportInput { length }
+            | Self::OfferText { length, .. } => Some(length),
             _ => None,
         }
     }
@@ -76,12 +85,16 @@ impl Kind {
 
 /// How far the answer is.
 enum Progress {
-    /// The bytes up to `at` are in the file or the terminal.
-    Taking { at: u64 },
+    /// The bytes up to `at` are in the file or the terminal, or here if they
+    /// are of use only when all have come.
+    Taking { at: u64, held: IoBuffer<u8> },
     /// The host gave the bytes up to `at`. All but the `rest` of them are in
     /// the pipe. It gives no more until there is no rest.
     Giving { pipe: usize, at: u64, rest: IoBuffer<u8> },
     NotBegun,
+    /// The clipboard's agent has yet to do something, with this offer or, if
+    /// it is 0, of its own accord.
+    Asked { offer: u32 },
     /// The next bytes are at `at` in the file. The answer ends after `left`,
     /// or fails if it was to be the `whole` file.
     File { at: i64, left: u64, whole: bool },
@@ -121,6 +134,11 @@ fn flag(value: u64) -> Result<bool, Errno> {
 
 fn number(value: u64) -> Result<u32, Errno> {
     u32::try_from(value).map_err(|_| Errno::EINVAL)
+}
+
+/// The lower and the upper half.
+fn halves(value: u64) -> (u32, u32) {
+    (value as u32, (value >> 32) as u32)
 }
 
 fn mode(value: u64) -> Result<u32, Errno> {
@@ -183,6 +201,32 @@ impl Request {
                 rows: u16::try_from(values[1]).map_err(|_| Errno::EINVAL)?,
                 columns: u16::try_from(values[2]).map_err(|_| Errno::EINVAL)?,
             },
+            wire::KIND_REPORT_INPUT if unused(1) => {
+                if values[0] > wire::MAX_INPUT_REPORT {
+                    return Err(Errno::EMSGSIZE);
+                }
+                Kind::ReportInput { length: values[0] }
+            }
+            wire::KIND_REPORT_DISPLAY => {
+                let (crtc, reference) = halves(values[0]);
+                let reference = flag(reference.into())?;
+                let [(width, height), maximum, mm] = [values[1], values[2], values[3]].map(halves);
+                let report = DisplayReport {
+                    width,
+                    height,
+                    maximum: (maximum.0 != 0 && maximum.1 != 0).then_some(maximum),
+                    mm: if reference { (0, 0) } else { mm },
+                    reference,
+                };
+                Kind::ReportDisplay { crtc, report }
+            }
+            wire::KIND_OFFER_TEXT if unused(2) => {
+                if values[0] > wasm_posix_shared::clipboard::MAX_TEXT_BYTES.into() {
+                    return Err(Errno::EMSGSIZE);
+                }
+                Kind::OfferText { length: values[0], timeout_ms: number(values[1])? }
+            }
+            wire::KIND_NEXT_SELECTION if unused(1) => Kind::NextSelection { timeout_ms: number(values[0])? },
             wire::KIND_TRACE_SYSCALLS if unused(1) => Kind::TraceSyscalls { on: flag(values[0])? },
             _ => return Err(Errno::EINVAL),
         };
@@ -196,7 +240,7 @@ impl Request {
         if name.len() > MAX_NAME {
             return Err(Errno::ENAMETOOLONG);
         }
-        let progress = if has_body { Progress::Taking { at: 0 } } else { Progress::NotBegun };
+        let progress = if has_body { Progress::Taking { at: 0, held: IoBuffer::new() } } else { Progress::NotBegun };
         Ok((Self { kind, name: IoBuffer::copy_from(name)?, progress, waits: false }, rest))
     }
 
@@ -211,7 +255,7 @@ impl Request {
         bytes: &[u8],
     ) -> Result<bool, Errno> {
         let length = self.kind.body().ok_or(Errno::EEXIST)?;
-        let (Progress::Taking { at } | Progress::Giving { at, .. }) = self.progress else {
+        let (Progress::Taking { at, .. } | Progress::Giving { at, .. }) = self.progress else {
             return Err(Errno::EEXIST);
         };
         let end = at + bytes.len() as u64;
@@ -238,16 +282,40 @@ impl Request {
                 self.progress = Progress::Giving { pipe, at: end, rest: IoBuffer::copy_from(bytes)? };
                 return self.go_on(id);
             }
+            Kind::ReportInput { .. } | Kind::OfferText { .. } => {
+                if let Progress::Taking { held, .. } = &mut self.progress {
+                    held.try_reserve(bytes.len())?;
+                    held.extend_from_slice(bytes);
+                }
+            }
             _ => unreachable!("it has no body"),
         }
-        self.progress = Progress::Taking { at: end };
-        if end == length {
-            if matches!(self.kind, Kind::Type { .. }) {
-                owe_settle();
-            }
-            self.progress = ready(IoBuffer::new());
+        if let Progress::Taking { at, .. } = &mut self.progress {
+            *at = end;
         }
-        Ok(end == length)
+        if end < length {
+            return Ok(false);
+        }
+        let Progress::Taking { held, .. } = core::mem::replace(&mut self.progress, ready(IoBuffer::new())) else {
+            unreachable!("it takes bytes")
+        };
+        match self.kind {
+            Kind::Type { .. } => owe_settle(),
+            Kind::ReportInput { .. } => {
+                // What came before a damaged record counts.
+                owe_settle();
+                let (seconds, nanoseconds) =
+                    host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_MONOTONIC).unwrap_or((0, 0));
+                input::report(table, &held, seconds, (nanoseconds / 1000) as i32)?;
+            }
+            Kind::OfferText { timeout_ms, .. } => {
+                let offer = clipboard::offer(&held, id, clipboard::deadline(host, timeout_ms)?)?;
+                owe_settle();
+                self.progress = Progress::Asked { offer };
+            }
+            _ => {}
+        }
+        Ok(true)
     }
 
     /// Write what there is of a program's input. Returns whether it is all of
@@ -312,6 +380,9 @@ impl Request {
         host: &mut dyn HostIO,
         out: &mut [u8],
     ) -> Result<usize, Errno> {
+        if let Progress::Asked { offer } = self.progress {
+            self.progress = ready(clipboard_answer(offer, clipboard::outcome(id).ok_or(Errno::EAGAIN)?)?);
+        }
         if let Progress::NotBegun = self.progress {
             self.progress = match self.kind {
                 Kind::DescribeFile => {
@@ -387,13 +458,29 @@ impl Request {
                     owe_settle();
                     return Ok(0);
                 }
-                Kind::WriteFile { .. } | Kind::GiveInput { .. } | Kind::Type { .. } => {
-                    unreachable!("it takes bytes first")
+                Kind::ReportDisplay { crtc, report } => {
+                    let (width, height) = crate::dri::kms::report_display(crtc, report).ok_or(Errno::ENXIO)?;
+                    owe_settle();
+                    let drawn = crate::dri::kms::drawn_size().unwrap_or_default();
+                    let mut bytes = IoBuffer::new();
+                    machine_report::append_words(&mut bytes, &[width, height, drawn.0, drawn.1])?;
+                    ready(bytes)
                 }
+                Kind::NextSelection { timeout_ms } => {
+                    clipboard::await_selection(id, clipboard::deadline(host, timeout_ms)?);
+                    owe_settle();
+                    self.progress = Progress::Asked { offer: 0 };
+                    return Err(Errno::EAGAIN);
+                }
+                Kind::WriteFile { .. }
+                | Kind::GiveInput { .. }
+                | Kind::Type { .. }
+                | Kind::ReportInput { .. }
+                | Kind::OfferText { .. } => unreachable!("it takes bytes first"),
             };
         }
         match &mut self.progress {
-            Progress::NotBegun => unreachable!("begun above"),
+            Progress::NotBegun | Progress::Asked { .. } => unreachable!("begun above"),
             // The host asks for the answer, but the file is not complete.
             Progress::Taking { .. } | Progress::Giving { .. } => Err(Errno::EINVAL),
             Progress::File { left: 0, whole, .. } => if *whole { Err(Errno::EFBIG) } else { Ok(0) },
@@ -475,6 +562,7 @@ impl MachineRequests {
     pub fn end(&mut self, id: u32) {
         match self.requests.remove(&id) {
             Some(Request { kind: Kind::Watch, .. }) => fs_changes::end(id),
+            Some(Request { kind: Kind::OfferText { .. } | Kind::NextSelection { .. }, .. }) => clipboard::forget(id),
             Some(Request { progress: Progress::Giving { pipe, .. }, .. }) => {
                 host_input::with(|input| input.end(id, pipe, false));
             }
@@ -516,6 +604,19 @@ impl MachineRequests {
 
 fn ready(bytes: IoBuffer<u8>) -> Progress {
     Progress::Ready { bytes, given: 0 }
+}
+
+/// The answer after the clipboard's agent did its part, or did not.
+fn clipboard_answer(offer: u32, status: i32) -> Result<IoBuffer<u8>, Errno> {
+    if offer != 0 {
+        let mut bytes = IoBuffer::new();
+        machine_report::append_words(&mut bytes, &[offer, status as u32])?;
+        return Ok(bytes);
+    }
+    if status != 0 {
+        return Err(Errno::ETIMEDOUT);
+    }
+    IoBuffer::copy_from(clipboard::selection().ok_or(Errno::ENXIO)?)
 }
 
 /// The process with whose rights the owner uses files.
@@ -1059,6 +1160,109 @@ mod tests {
     }
 
     #[test]
+    fn events_at_the_keyboard_come_in_pieces_of_any_size() {
+        use wasm_posix_shared::host_input_wire::Record;
+        let mut machine = Machine::new();
+        let mut events = [0; 256];
+        // The end of a key press that never began changes nothing.
+        let length = Record::key(0, "KeyA", "").encode(&mut events).unwrap();
+        let events = &events[..length];
+        let request = record(wire::KIND_REPORT_INPUT, b"", [length as u64, 0, 0, 0]);
+        assert_eq!(machine.begin(1, &[&request[..], &events[..5]].concat()), Ok(false));
+        assert_eq!(machine.begin(1, &events[5..]), Ok(true));
+        assert_eq!(machine.piece(1, 4096), Ok((Vec::new(), true)));
+
+        let damaged = [&request[..], &alloc::vec![0xff; length]].concat();
+        assert_eq!(machine.ask(&damaged, 4096), Err(Errno::EINVAL));
+        let long = record(wire::KIND_REPORT_INPUT, b"", [wire::MAX_INPUT_REPORT + 1, 0, 0, 0]);
+        assert_eq!(machine.ask(&long, 4096), Err(Errno::EMSGSIZE));
+        assert!(machine.requests.requests.is_empty());
+    }
+
+    #[test]
+    fn a_display_gets_a_mode_and_a_size() {
+        use crate::dri::kms::{CRTC_ID, reset_for_test};
+        let _master = crate::dri::master::lock_for_test();
+        reset_for_test();
+        let mut machine = Machine::new();
+        let both = |width: u64, height: u64| height << 32 | width;
+        let mut ask = |crtc: u64, size: u64, maximum: u64| {
+            let answer = machine.ask(&record(wire::KIND_REPORT_DISPLAY, b"", [crtc, size, maximum, 0]), 4096)?;
+            Ok(core::array::from_fn::<u32, 4, _>(|index| word(&answer, 4 * index)))
+        };
+        let crtc = CRTC_ID.into();
+        assert_eq!(ask(crtc, 0, 0), Ok([1920, 1080, 0, 0]), "nobody has seen it");
+        assert_eq!(ask(crtc, both(960 * 256, 540 * 256), 0), Ok([960, 540, 960, 540]));
+        assert_eq!(ask(crtc, 0, 0), Ok([960, 540, 960, 540]), "a hidden one keeps its size");
+        assert_eq!(ask(1 << 32 | crtc, both(2000 * 256, 1000 * 256), both(1000, 500)), Ok([1000, 500, 1000, 500]));
+        assert_eq!(ask(crtc + 1, 0, 0), Err(Errno::ENXIO));
+        // Whatever the numbers are, it answers.
+        for size in [both(1, 1), both(u32::MAX.into(), 1), u64::MAX] {
+            assert!(ask(crtc, size, size).is_ok(), "{size:x}");
+        }
+        reset_for_test();
+    }
+
+    #[test]
+    fn text_goes_to_the_clipboards_agent_and_comes_from_it() {
+        let _clipboard = clipboard::TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        clipboard::reset_for_test();
+        let mut machine = Machine::new();
+        let offer = |text: &[u8]| {
+            [record(wire::KIND_OFFER_TEXT, b"", [text.len() as u64, 0, 0, 0]), text.to_vec()].concat()
+        };
+        let next = record(wire::KIND_NEXT_SELECTION, b"", [500, 0, 0, 0]);
+        assert_eq!(machine.ask(&offer(b"text"), 4096), Err(Errno::ENXIO), "there is no agent");
+
+        clipboard::acquire_or_busy(7).unwrap();
+        assert_eq!(machine.ask(&offer(&[0xff]), 4096), Err(Errno::EINVAL));
+        let long = record(wire::KIND_OFFER_TEXT, b"", [(1 << 20) + 1, 0, 0, 0]);
+        assert_eq!(machine.ask(&long, 4096), Err(Errno::EMSGSIZE));
+
+        // It comes in two pieces, and is offered when it is complete.
+        let request = offer(b"text");
+        assert_eq!(machine.begin(1, &request[..wire::HEADER_BYTES + 2]), Ok(false));
+        assert!(!clipboard::has_data());
+        assert_eq!(machine.begin(1, &request[wire::HEADER_BYTES + 2..]), Ok(true));
+        assert_eq!(machine.piece(1, 4096), Err(Errno::EAGAIN));
+        let mut offered = [0; 64];
+        assert_eq!(clipboard::read_into(&mut offered), Ok(16 + 4));
+        assert_eq!(&offered[16..20], b"text");
+        assert!(notified().is_empty());
+        let sequence = word(&offered, 8);
+        let answer = |status: i32| [sequence.to_le_bytes(), status.to_le_bytes()].concat();
+        clipboard::write_ack(&answer(-5)).unwrap();
+        assert_eq!(notified(), [1]);
+        assert_eq!(machine.piece(1, 4096), Ok((answer(-5), true)));
+
+        machine.begin(2, &next).unwrap();
+        assert_eq!(machine.piece(2, 4096), Err(Errno::EAGAIN));
+        let selected = |text: &[u8]| {
+            let words = [1, 2, 0, text.len() as u32].map(u32::to_le_bytes).concat();
+            clipboard::write_from_agent(&[&words[..], text].concat()).unwrap();
+        };
+        selected(b"selected");
+        assert_eq!(notified(), [2]);
+        assert_eq!(machine.piece(2, 4096), Ok((b"selected".to_vec(), true)));
+
+        // The agent went away with it, none came in time, or nobody waits.
+        machine.begin(3, &next).unwrap();
+        assert_eq!(machine.piece(3, 4096), Err(Errno::EAGAIN));
+        selected(b"");
+        clipboard::release(7);
+        assert_eq!(machine.piece(3, 4096), Err(Errno::ENXIO));
+        machine.begin(4, &next).unwrap();
+        assert_eq!(machine.piece(4, 4096), Err(Errno::EAGAIN));
+        clipboard::expire(i64::MAX);
+        assert_eq!(machine.piece(4, 4096), Err(Errno::ETIMEDOUT));
+        machine.begin(5, &next).unwrap();
+        assert_eq!(machine.piece(5, 4096), Err(Errno::EAGAIN));
+        machine.requests.end(5);
+        assert_eq!(clipboard::next_deadline(), None);
+        assert!(machine.requests.requests.is_empty());
+    }
+
+    #[test]
     fn a_damaged_record_is_refused() {
         let mut machine = Machine::new();
         let good = record(wire::KIND_READ_FILE, b"/file", [0, 11, 1, 0]);
@@ -1066,7 +1270,7 @@ mod tests {
             assert_eq!(machine.ask(&good[..length], 4096), Err(Errno::EINVAL), "cut to {length}");
         }
         assert_eq!(machine.ask(&[&good[..], b"x"].concat(), 4096), Err(Errno::EINVAL));
-        for kind in [0, wire::KIND_RETRY_DOWNLOADS, 19, 256, u32::MAX] {
+        for kind in [0, wire::KIND_RETRY_DOWNLOADS, 23, 256, u32::MAX] {
             assert_eq!(machine.ask(&record(kind, b"/file", [0; 4]), 4096), Err(Errno::EINVAL));
         }
         for values in [[1 << 63, 1, 0, 0], [0, 1, 2, 0], [0, 1, u64::MAX, 0], [0, 1, 0, 2]] {
@@ -1102,6 +1306,12 @@ mod tests {
             (wire::KIND_KERNEL_MEMORY, [0, 0, 0, 1]),
             (wire::KIND_SYSCALL_COUNTS, [0, 1, 0, 0]),
             (wire::KIND_TRACE_SYSCALLS, [2, 0, 0, 0]),
+            (wire::KIND_REPORT_INPUT, [0, 1, 0, 0]),
+            (wire::KIND_REPORT_DISPLAY, [2 << 32 | 1, 0, 0, 0]),
+            (wire::KIND_OFFER_TEXT, [0, 1 << 32, 0, 0]),
+            (wire::KIND_OFFER_TEXT, [0, 0, 1, 0]),
+            (wire::KIND_NEXT_SELECTION, [1 << 32, 0, 0, 0]),
+            (wire::KIND_NEXT_SELECTION, [0, 1, 0, 0]),
             (wire::KIND_GIVE_INPUT, [100, 0, 2, 0]),
             (wire::KIND_GIVE_INPUT, [100, 0, 0, 1]),
             (wire::KIND_GIVE_INPUT, [1 << 32, 0, 0, 0]),

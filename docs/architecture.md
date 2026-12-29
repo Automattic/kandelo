@@ -4612,7 +4612,8 @@ over, so Rust checks each field of a record and refuses what it does not know.
 These requests are in this form: to read, change and watch files, to list the
 processes, look at one and send it a signal, and for the trace and the counts of
 system calls, to give a program standard input, to type into its terminal and
-to resize that. The other requests still are messages of their own (`kernel-protocol-shared.ts`) with an export each.
+to resize that, for events at the keyboard and the pointer, for the size of the
+display, and for text to and from the clipboard. The other requests still are messages of their own (`kernel-protocol-shared.ts`) with an export each.
 
 `NodeKernelHost` and `BrowserKernel` have a common base, `MachineHost`
 (`machine-host.ts`). A request that both hosts serve belongs there. The two
@@ -5493,7 +5494,7 @@ key table for every host:
  DOM keydown / keyup, or any window system's key event
         │  position, value, modifier flags (`shared::host_input_wire`)
         ▼
- kernel_input_report        runtime_core::input::keyboard
+ a request to the kernel    runtime_core::input::keyboard
         │                    key table, held keys, remapped modifiers,
         │                    keys held back behind a paste
         ├──────────────────► /dev/input/event0  (input::dispatch)
@@ -5523,7 +5524,7 @@ feeds on cancelled gestures, lost capture, blur, or teardown.
  DOM pointer, mouse and wheel events, or any window system's
         │  position or motion, size of the screen, button snapshot
         ▼
- kernel_input_report        runtime_core::input::pointer
+ a request to the kernel    runtime_core::input::pointer
         ├──────────────────► /dev/input/event1  absolute axes 0..65535,
         │                                       buttons, wheel detents
         └──────────────────► /dev/input/mice    PS/2 packets, while open
@@ -5600,14 +5601,13 @@ device and agent (below).
  offerClipboardText(text)      BrowserKernel / NodeKernelHost (same API)
         │                       CRLF → LF, ≤ 1 MiB, never truncated
         ▼
- kernel_clipboard_stage ×N     kernel worker: scratch-sized chunks,
- kernel_clipboard_offer()        one kernel entry
+ a request to the kernel       with the text, answered when it ends
         │
         ▼
  /dev/kandelo/clipboard  ──►  kclipd (read one record, block when empty)
         ▲                          │ ext_data_control_v1 set_selection
         │ {seq, status}            ▼
- device notice (seq, status) ◄── write(ack)   wlcompositor selection → foot
+ the answer (seq, status)    ◄── write(ack)   wlcompositor selection → foot
 ```
 
 - **The device** (`crates/runtime-core/src/clipboard.rs`) holds at most one
@@ -5623,8 +5623,9 @@ device and agent (below).
   on Node and in the browser. It resolves once the agent has acknowledged
   the offer, or with the reason it could not: no agent, over the cap, invalid
   text, the agent's own errno, superseded, or a 2 s timeout. The kernel
-  decides which and queues one *device notice* (`runtime_core::device_notice`).
-  A notice is announced by a wake record, which the host drains after a system
+  decides which. The [request](#requests-of-the-machines-owner) with the text
+  waits meanwhile, and a *device notice* (`runtime_core::device_notice`) says
+  when it can go on. A notice is announced by a wake record, which the host drains after a system
   call anyway, so nothing polls and an idle machine pays nothing. The timeout
   is one of the deadlines behind `kernel_wait_next_timeout_ns`. Only the paste
   gesture is browser-only: Node has no DOM `paste` event.
@@ -5661,16 +5662,15 @@ it is never a file, so it cannot reach a persisted mount or a shared snapshot.
         │                         whose text is a pending promise)
         ▼
  waitForGuestClipboardText()    BrowserKernel / NodeKernelHost (same API)
-        │                         kernel_clipboard_await_guest_text,
+        │                         a request to the kernel, which waits
         │                         for up to 2 s
         ▼
  foot copies → wlcompositor selection → kclipd (ext_data_control_v1)
         │  reads the offer through a pipe, whole, ≤ 1 MiB
         ▼
- write(KIND_GUEST_TEXT record) ─► /dev/kandelo/clipboard: guest text,
-                                   device notice (ticket)
+ write(KIND_GUEST_TEXT record) ─► /dev/kandelo/clipboard: guest text
         ▼
- kernel_clipboard_guest_read ×N  → UTF-8 text → resolves the promise
+ the kernel's answer             → UTF-8 text → resolves the promise
 ```
 
 - **kclipd reports every selection it did not set.** Its own selections
@@ -5682,9 +5682,8 @@ it is never a file, so it cannot reach a persisted mount or a shared snapshot.
   `write()`. A selection over 1 MiB, or with no text type, is not reported:
   never a truncated copy.
 - **The device keeps only the latest report**, which the guest cannot read
-  back. A report answers every waiting copy gesture with a device notice, and
-  the host then reads the text with `kernel_clipboard_guest_read`, in
-  scratch-sized chunks within one kernel entry. Release drops the text, so a
+  back. A report ends the wait of every copy gesture, and the text is the
+  answer to its request. Release drops the text, so a
   gesture whose agent has exited in the meantime reports `no-agent` rather
   than putting an empty string on the host clipboard.
 - **The host copies out only after a copy gesture**, never on every
@@ -6239,7 +6238,7 @@ nodes report char devices 226:0 and 226:128 and are described by sysfs.
 A memory-group process maps a CPU BO's PRIME fd at offset zero. A kgpu
 BO has no CPU bytes, and an ordinary process maps no BO (`EOPNOTSUPP`). PRIME fstat reports the BO size and anonymous-inode mode.
 
-The connector's first mode is flagged PREFERRED so KMSDRM's mode-selection loop picks it up. The kernel derives it (`preferred_mode_size` in `crates/runtime-core/src/dri/modes.rs`) from the display the embedder reports through the `kernel_kms_report_display` export (`setKmsDisplaySize`, fed by the pane's ResizeObserver): device pixels, or a reference grid with the image's maximum. The mode follows the reported dimensions, even-aligned and scaled uniformly into [640, 3840] × [480, 2160] (or the image's maximum) so it keeps the pane's aspect; an aspect the range cannot hold is clamped per axis without scaling, and the maximum always wins. So a mode-picking client (wlcompositor, SDL2 KMSDRM) fills the pane with no letterbox; without a reported size (Node hosts, headless) it stays the historical 1920×1080@60. The preferred mode is sampled per GETCONNECTOR call and clients generally cache it at startup; resizing the pane afterwards changes presentation rather than switching the guest mode. The kernel also advertises 17 standard 60 Hz modes from 640×480 through 3840×2160, deduplicating the preferred size. Only the derived first mode is preferred. Both hosts expose this same catalog through the existing DRM ioctl. A count query reports the full list length; an undersized modes buffer is left untouched so libdrm can retry. The guest can switch modes using ordinary SDL or libdrm APIs, and the browser fits the selected scanout with letterboxing. The connector-id parameter is plumbed through but v1 advertises a single connector. `libc/glue/libgbm_stub.c` implements a 2-BO scanout ring (lock_front_buffer / release_buffer / has_free_buffers / destroy) on top of the dumb-buffer surface so KMSDRM's swap chain has somewhere to hand off frames. The SDK's `libEGL.a` / `libGLESv2.a` are the Rust driver, which submits GLES work to the kgpu GPU worker ([Kernel GPU execution](#kernel-gpu-execution-kgpu)).
+The connector's first mode is flagged PREFERRED so KMSDRM's mode-selection loop picks it up. The kernel derives it (`preferred_mode_size` in `crates/runtime-core/src/dri/modes.rs`) from the display the embedder reports with a [request](#requests-of-the-machines-owner) (`kmsSetDisplaySize`, fed by the pane's ResizeObserver): device pixels, or a reference grid with the image's maximum. The mode follows the reported dimensions, even-aligned and scaled uniformly into [640, 3840] × [480, 2160] (or the image's maximum) so it keeps the pane's aspect; an aspect the range cannot hold is clamped per axis without scaling, and the maximum always wins. So a mode-picking client (wlcompositor, SDL2 KMSDRM) fills the pane with no letterbox; without a reported size (Node hosts, headless) it stays the historical 1920×1080@60. The preferred mode is sampled per GETCONNECTOR call and clients generally cache it at startup; resizing the pane afterwards changes presentation rather than switching the guest mode. The kernel also advertises 17 standard 60 Hz modes from 640×480 through 3840×2160, deduplicating the preferred size. Only the derived first mode is preferred. Both hosts expose this same catalog through the existing DRM ioctl. A count query reports the full list length; an undersized modes buffer is left untouched so libdrm can retry. The guest can switch modes using ordinary SDL or libdrm APIs, and the browser fits the selected scanout with letterboxing. The connector-id parameter is plumbed through but v1 advertises a single connector. `libc/glue/libgbm_stub.c` implements a 2-BO scanout ring (lock_front_buffer / release_buffer / has_free_buffers / destroy) on top of the dumb-buffer surface so KMSDRM's swap chain has somewhere to hand off frames. The SDK's `libEGL.a` / `libGLESv2.a` are the Rust driver, which submits GLES work to the kgpu GPU worker ([Kernel GPU execution](#kernel-gpu-execution-kgpu)).
 
 The EGL and GLES libraries are the Rust driver. Its dma-buf EGLImages,
 window surfaces on GBM and Wayland, fences and syncs are described under

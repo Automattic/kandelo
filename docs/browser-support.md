@@ -1089,7 +1089,7 @@ The desktop itself also fills the pane. A machine declaring `kms` mounts
 its display pane as soon as the kernel is attached — hidden while booting, but laid out, so it has its real size —
 and the boot flow waits for that pane's first size report before starting
 init or the machine's command. The kernel then advertises a preferred
-mode derived from the pane's reported size (`kernel_kms_report_display`;
+mode derived from the pane's reported size (`kmsSetDisplaySize`;
 see the `displayMaxSize` rules below). The wait is
 bounded at 5 s; a pane that never reports (no layout) leaves the
 connector at the 1920×1080 fallback, which the boot log records. wlcompositor
@@ -1117,7 +1117,7 @@ in millimetres derived from its CSS box — CSS defines 96 px per inch, so
 this is the browser's reference size, not a measured panel. The kernel
 reports that size on the DRM connector (`mm_width`/`mm_height` from
 `DRM_IOCTL_MODE_GETCONNECTOR`, which the page reports with the display
-through `kernel_kms_report_display`), exactly where a real connector
+through `kmsSetDisplaySize`), exactly where a real connector
 carries its EDID size. Without
 `WLC_SCALE`, wlcompositor derives its output scale from it the way
 Hyprland's `auto` scale does: the mode's pixels per 96th of an inch,

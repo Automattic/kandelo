@@ -4,7 +4,8 @@
  * ends the Worker, and handles what only its platform has.
  */
 import {
-  encodeClipboardText, type ClipboardOfferResult, type GuestClipboardResult,
+  encodeClipboardText, offerRefusal, readOfferAnswer, selectionRefusal,
+  type ClipboardOfferResult, type GuestClipboardResult,
 } from "./clipboard";
 import { createDestroyProgressFanout } from "./destroy-progress-fanout";
 import { ExchangeController } from "./exchange-controller";
@@ -23,7 +24,7 @@ import {
   type DirectSyscallCount, type ProcessSnapshot, type SyscallTraceEvent,
 } from "./process-answers";
 import {
-  AnswerReader, buffersToTransfer, encodeMachineRequest, isAbsent, isGone, joinPieces, MACHINE_REQUEST,
+  AnswerReader, buffersToTransfer, encodeMachineRequest, halves, isAbsent, isGone, joinPieces, MACHINE_REQUEST,
   MachineRequestError, readChanges, readDescription,
   readFileAnswer, readListing,
 } from "./machine-request";
@@ -423,7 +424,7 @@ export abstract class MachineHost<Own extends { type: string }> {
   /** Send the kernel a request, about the file `path` if it is about one.
    * `what` names the request if it fails. */
   async #askKernel(
-    what: string, kind: number, path = "", values?: readonly number[], body?: Uint8Array,
+    what: string, kind: number, path = "", values?: readonly (number | bigint)[], body?: Uint8Array,
   ): Promise<Uint8Array[]> {
     if (this.kernelFatalError !== null) throw this.kernelFatalError;
     if (!this.initialized) throw new Error(`${what} requires an initialized kernel`);
@@ -732,7 +733,10 @@ export abstract class MachineHost<Own extends { type: string }> {
   /** Pass events at the host's keyboard and pointer to the kernel
    *  (`input/host-input.ts`). */
   reportInput(records: Uint8Array): void {
-    this.sendToWorker({ type: "input_report", records });
+    if (this.kernelFatalError !== null) throw this.kernelFatalError;
+    this.#askKernel("input report", MACHINE_REQUEST.reportInput, "", [records.byteLength], records).catch((error: unknown) => {
+      if (!this.shuttingDown && this.kernelFatalError === null) console.warn(`[${this.hostName}]`, error);
+    });
   }
 
   /** Let `source` feed this machine, in place of the one before. */
@@ -743,18 +747,41 @@ export abstract class MachineHost<Own extends { type: string }> {
   }
 
   /**
-   * Report the display that a CRTC is shown on: its size in device pixels, or
-   * a reference `grid`. The kernel derives the connector's preferred mode
-   * from it, and the presenter draws at that size.
+   * Report the display that a CRTC is shown on. The kernel derives the
+   * connector's preferred mode from it (`runtime_core::dri::modes`), and the
+   * size at which the presenter draws. This resolves with both, or with
+   * undefined if there is no such CRTC.
+   *
+   * Without `grid`, `width` x `height` is the display in device pixels (a
+   * ResizeObserver's `devicePixelContentBoxSize`), and `physicalMm` its
+   * physical size, from which a compositor derives its output scale. With
+   * `grid` it is a reference grid (CSS pixels over the image's scale), which
+   * has no physical size; the presenter then draws at the mode. A size of
+   * zero, as a hidden pane has, changes nothing.
    */
-  kmsSetDisplaySize(
+  async kmsSetDisplaySize(
     crtcId: number,
     width: number,
     height: number,
     physicalMm?: { width: number; height: number },
     grid?: KmsDisplayGrid,
   ): Promise<KmsDisplayReportResult | undefined> {
-    return this.ask({ type: "kms_set_display_size", crtcId, width, height, physicalMm, grid });
+    const whole = (value = 0) => value >= 1 ? Math.min(Math.round(value), 0xffff_ffff) : 0;
+    const both = (size?: { width: number; height: number }, scale = 1) => {
+      const [across, down] = [whole(size?.width), whole(size?.height)];
+      return across === 0 || down === 0 ? 0n : halves(whole(size!.width * scale), whole(size!.height * scale));
+    };
+    const values = [halves(crtcId, grid ? 1 : 0), both({ width, height }, 256), both(grid?.maximum), both(physicalMm)];
+    try {
+      const reader = new AnswerReader(joinPieces(
+        await this.#askKernel("display report", MACHINE_REQUEST.reportDisplay, "", values)));
+      const size = () => ({ width: reader.word(), height: reader.word() });
+      const mode = size(), display = size();
+      return { mode, ...(display.width === 0 ? {} : { display }) };
+    } catch (error) {
+      if (error instanceof MachineRequestError && error.errno === ERRNO.ENXIO) return undefined;
+      throw error;
+    }
   }
 
   /** Let the kernel Worker write `commit_count` and `last_frame_us` of a CRTC
@@ -774,7 +801,9 @@ export abstract class MachineHost<Own extends { type: string }> {
   async offerClipboardText(text: string, options: { timeoutMs?: number } = {}): Promise<ClipboardOfferResult> {
     const bytes = encodeClipboardText(text);
     if (bytes === null) return { ok: false, reason: "too-large" };
-    return this.ask({ type: "clipboard_offer", text: bytes, timeoutMs: options.timeoutMs }, [bytes.buffer]);
+    const values = [bytes.byteLength, options.timeoutMs ?? 0];
+    return this.#askKernel("clipboard offer", MACHINE_REQUEST.offerText, "", values, bytes)
+      .then(readOfferAnswer, offerRefusal);
   }
 
   /**
@@ -783,7 +812,9 @@ export abstract class MachineHost<Own extends { type: string }> {
    * the copy chord, so the guest's copy is the change it waits for.
    */
   waitForGuestClipboardText(options: { timeoutMs?: number } = {}): Promise<GuestClipboardResult> {
-    return this.ask({ type: "clipboard_guest_wait", timeoutMs: options.timeoutMs });
+    // The kernel has checked that it is UTF-8.
+    return this.#askKernel("clipboard copy", MACHINE_REQUEST.nextSelection, "", [options.timeoutMs ?? 0])
+      .then((pieces) => ({ ok: true as const, text: new TextDecoder().decode(joinPieces(pieces)) }), selectionRefusal);
   }
 
   // ── Network ──

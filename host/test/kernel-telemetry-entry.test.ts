@@ -12,11 +12,8 @@ import {
 import { allocateKernelScratchRegion } from "../src/kernel-scratch";
 import { CH_TOTAL_SIZE } from "../src/generated/abi";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
-import { HOST_INPUT_WIRE } from "../src/generated/abi";
-import { evdevRecords } from "../src/input/host-input";
 
 const TELEMETRY_EXPORT_NAMES = [
-  "kernel_input_report",
   "kernel_process_secure_exec",
   "kernel_kgpu_state",
 ] as const;
@@ -45,7 +42,6 @@ function makeHarness(
 ): TelemetryHarness {
   const gate = options.gate ?? new KernelEntryGate();
   const implementations: Record<string, unknown> = {
-    kernel_input_report: () => 0,
     kernel_process_secure_exec: () => 0,
     kernel_kgpu_state: () => 0,
     ...options.implementations,
@@ -148,15 +144,5 @@ describe("kernel telemetry entry authority", () => {
     expect(secureExec).not.toHaveBeenCalled();
 
     expect(harness.worker.processSecureExec(51)).toBe(true);
-  });
-
-  it("reports a list of input events once", () => {
-    const report = vi.fn((_pointer: number, _length: number) => 0);
-    const harness = makeHarness(4, {
-      exportNames: ["kernel_input_report"],
-      implementations: { kernel_input_report: report },
-    });
-    harness.worker.reportInput(evdevRecords([1, 2, 0, 3], [1, 0, 0, 0]));
-    expect(report.mock.calls.map(([, length]) => length)).toEqual([2 * HOST_INPUT_WIRE.headerBytes]);
   });
 });

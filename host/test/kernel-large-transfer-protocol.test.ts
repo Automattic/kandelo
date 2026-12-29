@@ -370,10 +370,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
       const order: string[] = [];
       harness.worker.activePtyIndices.add(7);
       harness.kernelExports.kernel_drain_wakeup_events = vi.fn(() => 0);
-      harness.kernelExports.kernel_input_report = vi.fn(() => {
-        order.push("mouse");
-        return 0;
-      });
+      harness.kernelExports.kernel_machine_request_end = vi.fn(() => { order.push("end"); });
       let readCount = 0;
       harness.kernelExports.kernel_pty_master_read = vi.fn((
         _pty: number,
@@ -391,7 +388,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
           CH_STATUS,
           true,
         )).toBe(CHANNEL_STATUS_PENDING);
-        harness.worker.reportInput(new Uint8Array(24));
+        harness.worker.endMachineRequest(9);
       });
       writeSyscall(harness.channel, ABI_SYSCALLS.Getpid, []);
 
@@ -419,14 +416,14 @@ describe("kernel-owned large transfer reservation protocol", () => {
         true,
       )).toBe(CHANNEL_STATUS_COMPLETE);
       if (!deferChannel) {
-        expect(order).not.toContain("mouse");
+        expect(order).not.toContain("end");
         await Promise.resolve();
       }
       expect(order).toEqual([
         "read",
         "read",
         "callback",
-        "mouse",
+        "end",
       ]);
       expect(harness.onKernelFatal).not.toHaveBeenCalled();
     },
@@ -444,10 +441,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
       const harness = makeTransferHarness(pointerWidth, capacity);
       const order: string[] = [];
       const pieces: number[][] = [];
-      harness.kernelExports.kernel_input_report = vi.fn(() => {
-        order.push("mouse");
-        return 0;
-      });
+      harness.kernelExports.kernel_machine_request_end = vi.fn(() => { order.push("end"); });
       harness.kernelExports.kernel_machine_request = vi.fn((_id: number, length: number, pointer: number | bigint) => {
         order.push(`piece:${length}`);
         pieces.push(Array.from(harness.kernelBytes.slice(Number(pointer), Number(pointer) + length)));
@@ -458,14 +452,14 @@ describe("kernel-owned large transfer reservation protocol", () => {
       harness.gate.invokeKernelExport("outer", () => {
         harness.worker.machineRequest(7, request, () => {
           order.push("listener");
-          harness.worker.reportInput(new Uint8Array(24));
+          harness.worker.endMachineRequest(9);
         });
         harness.gate.runOrDeferVoidIngress("follower", () => { order.push("follower"); });
       });
       await Promise.resolve();
 
       expect(pieces).toEqual([Array.from(request.subarray(0, capacity)), [(capacity + 1) & 0xff]]);
-      expect(order).toEqual([`piece:${capacity}`, "piece:1", "listener", "follower", "mouse"]);
+      expect(order).toEqual([`piece:${capacity}`, "piece:1", "listener", "follower", "end"]);
     },
   );
 
@@ -473,7 +467,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
     ["wasm32", 4],
     ["wasm64", 8],
   ] as const)(
-    "%s delivers requests, UDP, and mouse events in order, each under the kernel lock, without queueing them",
+    "%s delivers requests, UDP, and ends of requests in order, each under the kernel lock, without queueing them",
     async (_name, pointerWidth) => {
       // The kernel Worker waits for a kernel lock a process Worker holds
       // instead of queueing the event, so each runs at once under the lock.
@@ -487,10 +481,9 @@ describe("kernel-owned large transfer reservation protocol", () => {
       const order: string[] = [];
       const requestBytes: number[][] = [];
       const udpBytes: number[][] = [];
-      harness.kernelExports.kernel_input_report = vi.fn(() => {
-        order.push("mouse");
+      harness.kernelExports.kernel_machine_request_end = vi.fn(() => {
+        order.push("end");
         heldDuring.push(held);
-        return 0;
       });
       harness.kernelExports.kernel_machine_request = vi.fn((
         _id: number,
@@ -525,10 +518,10 @@ describe("kernel-owned large transfer reservation protocol", () => {
         dstPort: 2000,
         data: udpInput,
       })).toBe(0);
-      harness.worker.reportInput(new Uint8Array(24));
+      harness.worker.endMachineRequest(9);
       request.fill(9);
       udpInput.fill(9);
-      expect(order).toEqual(["request", "udp", "mouse"]);
+      expect(order).toEqual(["request", "udp", "end"]);
       // Held (recursively: the ingress and its export each take it).
       expect(heldDuring.map((depth) => depth > 0)).toEqual([true, true, true]);
       expect(held).toBe(0);
@@ -541,16 +534,13 @@ describe("kernel-owned large transfer reservation protocol", () => {
     ["wasm32", 4],
     ["wasm64", 8],
   ] as const)(
-    "%s preserves FIFO order and owned bytes for requests, UDP, and mouse events",
+    "%s preserves FIFO order and owned bytes for requests, UDP, and ends of requests",
     async (_name, pointerWidth) => {
       const harness = makeTransferHarness(pointerWidth);
       const order: string[] = [];
       const requestBytes: number[][] = [];
       const udpBytes: number[][] = [];
-      harness.kernelExports.kernel_input_report = vi.fn(() => {
-        order.push("mouse");
-        return 0;
-      });
+      harness.kernelExports.kernel_machine_request_end = vi.fn(() => { order.push("end"); });
       harness.kernelExports.kernel_machine_request = vi.fn((
         _id: number,
         length: number,
@@ -588,14 +578,14 @@ describe("kernel-owned large transfer reservation protocol", () => {
           dstPort: 2000,
           data: udpInput,
         })).toBe(0);
-        harness.worker.reportInput(new Uint8Array(24));
+        harness.worker.endMachineRequest(9);
         request.fill(9);
         udpInput.fill(9);
         expect(order).toEqual([]);
       });
 
       await Promise.resolve();
-      expect(order).toEqual(["request", "udp", "mouse"]);
+      expect(order).toEqual(["request", "udp", "end"]);
       expect(requestBytes).toEqual([[1, 2, 3]]);
       expect(udpBytes).toEqual([[4, 5, 6]]);
     },

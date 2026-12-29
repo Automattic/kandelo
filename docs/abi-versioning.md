@@ -5560,3 +5560,21 @@ and a library's facts say why each kind of program refuses it. The rules are in
 The facts of a program also have its fork boundaries.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 170
+
+Events at the keyboard and the pointer (`KIND_REPORT_INPUT`), the size of the
+display (`KIND_REPORT_DISPLAY`), and text for and from the clipboard
+(`KIND_OFFER_TEXT`, `KIND_NEXT_SELECTION`) are records too
+(`machine_request_wire`). A request for the clipboard waits for the desktop's
+agent, with the same notice as every other request that waits.
+
+A new device notice, `KIND_DISPLAY_SIZE`, tells the host at which size it draws
+a CRTC. The notices for an offer (1) and for a selection (2) are gone, and their
+numbers are not used again.
+
+`kernel_input_report`, `kernel_kms_report_display`, `kernel_clipboard_stage`,
+`kernel_clipboard_offer`, `kernel_clipboard_await_guest_text` and
+`kernel_clipboard_guest_read` are gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

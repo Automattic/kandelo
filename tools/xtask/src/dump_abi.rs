@@ -5624,14 +5624,13 @@ fn device_notice_wire() -> Value {
         "record_size": wire::RECORD_BYTES,
         "offsets": { "kind": wire::KIND_OFFSET, "id": wire::ID_OFFSET, "status": wire::STATUS_OFFSET },
         "kinds": {
-            "clipboardOffer": wire::KIND_CLIPBOARD_OFFER,
-            "clipboardGuestText": wire::KIND_CLIPBOARD_GUEST_TEXT,
             "audioState": wire::KIND_AUDIO_STATE,
             "gpuWorker": wire::KIND_GPU_WORKER,
             "gpuState": wire::KIND_GPU_STATE,
             "hostRequest": wire::KIND_HOST_REQUEST,
             "session": wire::KIND_SESSION,
             "machineRequest": wire::KIND_MACHINE_REQUEST,
+            "displaySize": wire::KIND_DISPLAY_SIZE,
         },
         "gpuWorker": { "stop": wire::GPU_WORKER_STOP, "start": wire::GPU_WORKER_START },
         "gpuState": {
@@ -5686,6 +5685,10 @@ fn machine_request_wire() -> Value {
             "giveInput": wire::KIND_GIVE_INPUT,
             "type": wire::KIND_TYPE,
             "resizeTerminal": wire::KIND_RESIZE_TERMINAL,
+            "reportInput": wire::KIND_REPORT_INPUT,
+            "reportDisplay": wire::KIND_REPORT_DISPLAY,
+            "offerText": wire::KIND_OFFER_TEXT,
+            "nextSelection": wire::KIND_NEXT_SELECTION,
         },
         "changed": wire::CHANGED,
         "removed": wire::REMOVED,
@@ -6352,8 +6355,8 @@ fn channel_buffers() -> Value {
     Value::Object(m.into_iter().collect())
 }
 
-/// `/dev/kandelo/clipboard`'s guest-visible wire format and the
-/// `kernel_clipboard_*` export results, one list for every rendering.
+/// `/dev/kandelo/clipboard`'s guest-visible wire format, one list for every
+/// rendering.
 fn clipboard_constants() -> Vec<(&'static str, i64)> {
     use shared::clipboard::*;
     vec![
