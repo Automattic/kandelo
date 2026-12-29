@@ -46,6 +46,8 @@ export const NEG_ERRNO_BY_NAME: Readonly<Record<string, number>> = {
   ETXTBSY: -26,
   EFBIG: -27,
   ENOSPC: -28,
+  // Kandelo has no quotas of its own: none left is no space left.
+  EDQUOT: -28,
   ESPIPE: -29,
   EROFS: -30,
   EMLINK: -31,
