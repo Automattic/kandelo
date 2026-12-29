@@ -1,0 +1,1 @@
+**Watching a directory tree in Node takes far fewer descriptors.** `fs.watch` with `recursive: true` watched every file and directory. It now watches only the directories, so development servers and test watchers can follow much larger trees before they reach the descriptor limit.

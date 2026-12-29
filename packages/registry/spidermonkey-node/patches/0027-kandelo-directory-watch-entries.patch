@@ -1,0 +1,26 @@
+# Purpose: watch each directory of a tree once, not each file as well.
+#
+# Reason: fs.watch(dir, { recursive: true }) keeps a watch per file unless a
+# directory's own watch names the entry that changed. Node knows that only of
+# Linux's inotify. A Kandelo directory watch names its entries too
+# (docs/posix-status.md, "Guest VFS events"), so the watches per file added
+# nothing and used up the descriptor limit: Node's own lib directory needed
+# 494 watches instead of 67.
+#
+# Justification: the constant states what the platform does, which upstream
+# decides by platform name.
+#
+# Exit: drop when upstream names kandelo there, or when a tree has one native
+# watch.
+--- a/lib/internal/fs/recursive_watch.js
++++ b/lib/internal/fs/recursive_watch.js
+@@ -59,7 +59,8 @@
+ // directory's own watch, so one watcher per directory is enough on Linux.
+ // kqueue and event ports only report that the directory itself changed, so
+ // elsewhere every file keeps a watcher of its own as well.
+-const kDirectoryWatchReportsEntries = process.platform === 'linux';
++const kDirectoryWatchReportsEntries = process.platform === 'linux' ||
++  process.platform === 'kandelo';
+ 
+ class FSWatcher extends EventEmitter {
+   #options = null;
