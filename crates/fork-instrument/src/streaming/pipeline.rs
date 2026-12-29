@@ -144,11 +144,9 @@ impl<'a> NativePipeline<'a> {
         if let Some(library) = indices.library {
             return Ok(Some(fork_resume::map::Continuations {
                 dispatcher: None,
-                resume: fork_resume::map::ContinuationResume::Frame {
-                    restored: library.restored,
-                    leave: library.leave,
-                    unwind: indices.unwind_tag,
-                },
+                restored: library.restored,
+                leave: library.leave,
+                unwind: indices.unwind_tag,
                 sites: library.sites,
                 cursor: library.cursor_global,
             }));
@@ -171,11 +169,9 @@ impl<'a> NativePipeline<'a> {
                 },
                 run: on_demand.run,
             }),
-            resume: fork_resume::map::ContinuationResume::Frame {
-                restored: on_demand.restored,
-                leave: on_demand.leave,
-                unwind: self.runtime().indices().unwind_tag,
-            },
+            restored: on_demand.restored,
+            leave: on_demand.leave,
+            unwind: self.runtime().indices().unwind_tag,
             sites: combined.local_resume_table,
             cursor: on_demand.cursor_global,
         }))

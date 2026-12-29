@@ -1,7 +1,7 @@
 kind = "program"
 name = "ffmpeg-docs"
 version = "9.0"
-kernel_abi = 56
+kernel_abi = 57
 # configure probes the libraries the ffmpeg package builds against, so the
 # pages are built from the same configuration.
 depends_on = [

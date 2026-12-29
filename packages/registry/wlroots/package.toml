@@ -17,7 +17,7 @@ kind = "library"
 # off.
 name = "wlroots"
 version = "0.20.2"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = [
   "libwayland@1.26.0",
   "wayland-protocols@1.47",

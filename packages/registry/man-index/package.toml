@@ -1,7 +1,7 @@
 kind = "program"
 name = "man-index"
 version = "1.14.6"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = [
   "attr-docs@2.5.2",
   "autoconf-docs@2.73",

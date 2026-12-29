@@ -210,15 +210,15 @@ pub(crate) mod tests {
         // Complete fork-instrumented programs are admitted, whether they carry
         // their resume code or have it generated on demand.
         for program in [
-            &include_bytes!("../../../abi/program-fixtures/v56/echo.wasm")[..],
-            include_bytes!("../../../abi/program-fixtures/v56/environment-lifecycle.wasm"),
+            &include_bytes!("../../../abi/program-fixtures/v57/echo.wasm")[..],
+            include_bytes!("../../../abi/program-fixtures/v57/environment-lifecycle.wasm"),
         ] {
             let token = f.target(program);
             assert!(matches!(f.admission(token), Ok(Admission::Program)));
         }
         // A program that imports kernel.kernel_fork without instrumentation
         // is refused here, before the host compiles it.
-        let token = f.target(include_bytes!("../../../abi/program-fixtures/v56/raw-fork.wasm"));
+        let token = f.target(include_bytes!("../../../abi/program-fixtures/v57/raw-fork.wasm"));
         let Ok(Admission::Refused(failures)) = f.admission(token) else {
             panic!("an uninstrumented fork caller was admitted");
         };
@@ -258,7 +258,7 @@ pub(crate) mod tests {
         let mut f = Fixture::new();
         f.group();
         let group = f.table.process_memory_group(f.pid).unwrap().unwrap();
-        let ordinary = include_bytes!("../../../abi/program-fixtures/v56/echo.wasm");
+        let ordinary = include_bytes!("../../../abi/program-fixtures/v57/echo.wasm");
         let token = f.target(ordinary);
         // The program is judged as an ordinary program, and the launch
         // decision says the group does not continue through it.
@@ -288,7 +288,7 @@ pub(crate) mod tests {
         // The request makes membership a requirement, as it is for a join.
         let hold = f.table.memory_groups().hold(group).unwrap();
         f.table.get_mut(f.pid).unwrap().exec_memory_group = Some(hold);
-        let token = f.target(include_bytes!("../../../abi/program-fixtures/v56/echo.wasm"));
+        let token = f.target(include_bytes!("../../../abi/program-fixtures/v57/echo.wasm"));
         assert_eq!(f.table.commit_exec_target(&mut NoopHost, f.pid, f.pid, token), Err(Errno::ENOEXEC));
         assert_eq!(f.table.exec_generation(f.pid), Ok(0));
         assert_eq!(f.table.process_memory_group(f.pid), Ok(Some(group)));
@@ -319,7 +319,7 @@ pub(crate) mod tests {
     fn ordinary_control_and_grouped_shebang_resolution_stay_separate() {
         let mut f = Fixture::new();
         let token = f.target(include_bytes!(
-            "../../../abi/program-fixtures/v56/echo.wasm"
+            "../../../abi/program-fixtures/v57/echo.wasm"
         ));
         assert!(matches!(f.admission(token), Ok(Admission::Program)));
         f.group();

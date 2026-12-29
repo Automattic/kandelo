@@ -1,7 +1,7 @@
 kind = "program"
 name = "freeciv-docs"
 version = "3.2.6"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 # Upstream manual pages for the `freeciv` package (freeciv, freeciv-server and the SDL2 client).

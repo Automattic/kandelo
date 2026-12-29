@@ -268,7 +268,7 @@ fn constructor_imports_reuse_valid_prefix_bindings_and_reject_wrong_types() {
             reserved.unwrap().freeze(&imports).unwrap();
         }
     }
-    // An input already bound to the ABI-56 imported table cannot be mixed
+    // An input already bound to the older imported table cannot be mixed
     // with kandelo.fork-tables.v1.
     let mut inputs = RuntimeInputs::default();
     inputs.imports.push(PlannedImport {
@@ -285,7 +285,7 @@ fn constructor_imports_reuse_valid_prefix_bindings_and_reject_wrong_types() {
     let error = GcConstructorPlan::reserve(&scan, &plan, &mut inputs, 0, Default::default())
         .err()
         .unwrap();
-    assert!(error.to_string().contains("ABI-56 GC transit table"));
+    assert!(error.to_string().contains("older GC transit table"));
     let mut inputs = RuntimeInputs::default();
     inputs.imports.push(PlannedImport {
         module: abi::HOST_IMPORT_MODULE.into(),

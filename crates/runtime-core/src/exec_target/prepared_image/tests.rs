@@ -9,14 +9,14 @@ use wasm_posix_shared::mode::{S_ISGID, S_ISUID};
 
 mod host;
 
-const ORIGINAL: &[u8] = include_bytes!("../../../../../abi/program-fixtures/v56/raw-fork.wasm");
+const ORIGINAL: &[u8] = include_bytes!("../../../../../abi/program-fixtures/v57/raw-fork.wasm");
 
 #[test]
 fn initial_exec_commits_the_retained_path_once_after_complete_observation() {
     let _namespace = NamespaceGuard::enter();
     let mut proc = Process::new(100);
     let mut locks = AdvisoryLockManager::new();
-    let source = include_bytes!("../../../../../abi/program-fixtures/v56/echo.wasm");
+    let source = include_bytes!("../../../../../abi/program-fixtures/v57/echo.wasm");
     let descriptor = install(&mut proc, b"/source", source);
     let owner = PreparedExecOwner::Process { pid: 100, caller_tid: 100, generation: 0 };
     let token = prepare(&mut proc, &mut locks, &mut NoopHost, owner, AT_FDCWD, b"/source", 0).unwrap();
@@ -39,7 +39,7 @@ fn initial_exec_commits_the_retained_path_once_after_complete_observation() {
 #[test]
 fn an_unchanged_program_is_checked_once_and_a_changed_one_again() {
     use crate::exec_target::PASSED;
-    const PROGRAM: &[u8] = include_bytes!("../../../../../abi/program-fixtures/v56/echo.wasm");
+    const PROGRAM: &[u8] = include_bytes!("../../../../../abi/program-fixtures/v57/echo.wasm");
     let _namespace = NamespaceGuard::enter();
     let mut proc = Process::new(100);
     let mut locks = AdvisoryLockManager::new();
@@ -931,7 +931,7 @@ fn memory_group_image_keeps_source_identity_and_survives_temporary_image_target_
     let _namespace = NamespaceGuard::enter();
     let mut proc = Process::new(100);
     let mut locks = AdvisoryLockManager::new();
-    let source = include_bytes!("../../../../../abi/program-fixtures/v56/echo.wasm");
+    let source = include_bytes!("../../../../../abi/program-fixtures/v57/echo.wasm");
     let variant = group_variant_for(source);
     let source_fd = install(&mut proc, b"/source", source);
     let image_fd = install(&mut proc, b"/image", &variant);
@@ -958,7 +958,7 @@ fn memory_group_image_rejects_wrong_source_without_replacing_the_target() {
     let _namespace = NamespaceGuard::enter();
     let mut proc = Process::new(100);
     let mut locks = AdvisoryLockManager::new();
-    let source = include_bytes!("../../../../../abi/program-fixtures/v56/echo.wasm");
+    let source = include_bytes!("../../../../../abi/program-fixtures/v57/echo.wasm");
     let source_fd = install(&mut proc, b"/source", source);
     let image_fd = install(&mut proc, b"/image", &group_variant_for(b"different source"));
     let owner = PreparedExecOwner::Process { pid: 100, caller_tid: 100, generation: 0 };
@@ -978,7 +978,7 @@ fn memory_group_executable_proc_link_exposes_original_file_bytes_and_identity() 
     let _namespace = NamespaceGuard::enter();
     let mut proc = Process::new(100);
     let mut locks = AdvisoryLockManager::new();
-    let source = include_bytes!("../../../../../abi/program-fixtures/v56/echo.wasm");
+    let source = include_bytes!("../../../../../abi/program-fixtures/v57/echo.wasm");
     let variant = group_variant_for(source);
     let source_fd = install(&mut proc, b"/source", source);
     let image_fd = install(&mut proc, b"/image", &variant);
@@ -1015,7 +1015,7 @@ fn a_repeated_group_binding_reuses_the_digest_of_an_unchanged_source_version() {
     let _namespace = NamespaceGuard::enter();
     let mut proc = Process::new(100);
     let mut locks = AdvisoryLockManager::new();
-    let source = include_bytes!("../../../../../abi/program-fixtures/v56/echo.wasm");
+    let source = include_bytes!("../../../../../abi/program-fixtures/v57/echo.wasm");
     install(&mut proc, b"/source", source);
     install(&mut proc, b"/image", &group_variant_for(source));
     let bind = |proc: &mut Process, locks: &mut AdvisoryLockManager| {
@@ -1047,7 +1047,7 @@ fn a_group_variant_written_after_its_snapshot_is_read_again_and_refused() {
     let _namespace = NamespaceGuard::enter();
     let mut proc = Process::new(100);
     let mut locks = AdvisoryLockManager::new();
-    let source = include_bytes!("../../../../../abi/program-fixtures/v56/echo.wasm");
+    let source = include_bytes!("../../../../../abi/program-fixtures/v57/echo.wasm");
     let variant = group_variant_for(source);
     install(&mut proc, b"/source", source);
     let image_fd = install(&mut proc, b"/image", &variant);
@@ -1068,7 +1068,7 @@ fn a_group_pair_refuses_commit_after_a_source_or_variant_write() {
         let _namespace = NamespaceGuard::enter();
         let mut proc = Process::new(100);
         let mut locks = AdvisoryLockManager::new();
-        let source = include_bytes!("../../../../../abi/program-fixtures/v56/echo.wasm");
+        let source = include_bytes!("../../../../../abi/program-fixtures/v57/echo.wasm");
         let source_fd = install(&mut proc, b"/source", source);
         let image_fd = install(&mut proc, b"/image", &group_variant_for(source));
         let (target, image) = prepare_group_pair(&mut proc, &mut locks);

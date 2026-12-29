@@ -1,7 +1,7 @@
 kind = "program"
 name = "autoconf"
 version = "2.73"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 # GNU Autoconf: generates configure scripts. Perl and m4 scripts, installed as a ZIP mounted at /usr; they run the guest's /usr/bin/perl and /usr/bin/m4.

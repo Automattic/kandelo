@@ -1,7 +1,7 @@
 kind = "program"
 name = "raylib-browser-bundle"
 version = "6.2"
-kernel_abi = 56
+kernel_abi = 57
 arches = ["wasm32"]
 depends_on = ["raylib@6.2"]
 

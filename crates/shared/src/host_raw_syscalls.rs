@@ -1,6 +1,6 @@
 //! The calls that a program always makes with raw arguments.
 //!
-//! libc of program ABI 56 puts the arguments of most calls that cannot block,
+//! libc puts the arguments of most calls that cannot block,
 //! with what their addresses name, into one record in the channel
 //! ([`crate::channel_record`]). The calls below never come that way: those the
 //! host takes part in (programs, threads, mappings), those that can block, and

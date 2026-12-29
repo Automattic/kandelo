@@ -85,7 +85,7 @@
       "wait_contract"
     ]
   },
-  "abi_version": 56,
+  "abi_version": 57,
   "channel_buffers": {
     "data_offset": 72,
     "data_size": 65536,
@@ -2767,7 +2767,7 @@
     },
     "kernel_export_lifecycles": [],
     "manifest": {
-      "abi_version": 56,
+      "abi_version": 57,
       "channel_data_offset": 72,
       "channel_data_size": 65536,
       "channel_header_size": 72,
@@ -2776,7 +2776,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 215,
+      "required_host_adapter_version": 216,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -3064,7 +3064,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 215,
+    "version": 216,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -9308,158 +9308,6 @@
           "element_segments": {
             "header_size": 8
           },
-          "imported_global_bindings": {
-            "binding_kinds": [
-              {
-                "name": "raw_number",
-                "number": 1
-              },
-              {
-                "name": "raw_bigint",
-                "number": 2
-              },
-              {
-                "name": "raw_reference",
-                "number": 3
-              },
-              {
-                "name": "activation_global",
-                "number": 4
-              },
-              {
-                "name": "base_import",
-                "number": 5
-              }
-            ],
-            "entry_fields": [
-              {
-                "name": "consumer_activation",
-                "offset": 0,
-                "size": 4
-              },
-              {
-                "name": "consumer_owner",
-                "offset": 4,
-                "size": 4
-              },
-              {
-                "name": "source_activation",
-                "offset": 8,
-                "size": 4
-              },
-              {
-                "name": "source_owner",
-                "offset": 12,
-                "size": 4
-              },
-              {
-                "name": "reserved",
-                "offset": 16,
-                "size": 4
-              },
-              {
-                "name": "recipe_id",
-                "offset": 20,
-                "size": 4
-              },
-              {
-                "name": "raw_bits",
-                "offset": 24,
-                "size": 8
-              },
-              {
-                "name": "binding_kind",
-                "offset": 32,
-                "size": 1
-              },
-              {
-                "name": "import_flags",
-                "offset": 33,
-                "size": 1
-              },
-              {
-                "name": "value_type",
-                "offset": 34,
-                "size": 1
-              },
-              {
-                "name": "reserved",
-                "offset": 35,
-                "size": 5
-              }
-            ],
-            "entry_size": 40,
-            "header_size": 24,
-            "known_flags": 0,
-            "magic_bytes": [
-              75,
-              70,
-              66,
-              71
-            ],
-            "owner": 2,
-            "version": 1
-          },
-          "imported_table_bindings": {
-            "binding_kinds": [
-              {
-                "name": "activation_table",
-                "number": 1
-              },
-              {
-                "name": "base_import",
-                "number": 2
-              }
-            ],
-            "entry_fields": [
-              {
-                "name": "consumer_activation",
-                "offset": 0,
-                "size": 4
-              },
-              {
-                "name": "consumer_owner",
-                "offset": 4,
-                "size": 4
-              },
-              {
-                "name": "source_activation",
-                "offset": 8,
-                "size": 4
-              },
-              {
-                "name": "source_owner",
-                "offset": 12,
-                "size": 4
-              },
-              {
-                "name": "reserved",
-                "offset": 16,
-                "size": 4
-              },
-              {
-                "name": "binding_kind",
-                "offset": 20,
-                "size": 1
-              },
-              {
-                "name": "reserved",
-                "offset": 21,
-                "size": 3
-              }
-            ],
-            "entry_size": 24,
-            "header_size": 24,
-            "known_flags": 0,
-            "magic_bytes": [
-              75,
-              70,
-              66,
-              84
-            ],
-            "owner": 4,
-            "version": 1
-          },
           "module": {
             "known_flags": 0,
             "payload_size": 40,
@@ -9514,51 +9362,6 @@
                 "number": 9
               }
             ]
-          },
-          "reference_transaction": {
-            "known_flags": 1,
-            "magic": [
-              75,
-              70,
-              82,
-              86
-            ],
-            "manifest_size": 96,
-            "node_record_size": 48,
-            "owner": 1,
-            "sealed_flag": 1,
-            "sections": [
-              {
-                "name": "nodes",
-                "number": 1
-              },
-              {
-                "name": "edges",
-                "number": 2
-              },
-              {
-                "name": "scalars",
-                "number": 3
-              },
-              {
-                "name": "vector_index",
-                "number": 4
-              },
-              {
-                "name": "vector_entries",
-                "number": 5
-              }
-            ],
-            "segment_header_size": 40,
-            "segment_known_flags": 0,
-            "segment_magic": [
-              75,
-              70,
-              82,
-              83
-            ],
-            "vector_index_size": 16,
-            "version": 2
           },
           "replay_events": {
             "entry_size": 8,

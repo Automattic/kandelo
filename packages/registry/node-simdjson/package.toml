@@ -1,7 +1,7 @@
 kind = "library"
 name = "node-simdjson"
 version = "5.0.3"
-kernel_abi = 56
+kernel_abi = 57
 arches = ["wasm32"]
 depends_on = ["node-core-source@26.13.0", "libcxx@23.1.3"]
 

@@ -1252,7 +1252,7 @@ with explicitly versioned program extension symbols. `xtask dump-abi` and
 `xtask program-extensions` generate it from the shared Rust declarations.
 The base-only `kandelo-host-imports.txt` remains the host `env` contract.
 Extension imports also require their exact namespace and typed signature;
-the driver rejects a bare `env.__kandelo_stack_capture_v1` import even though
+the driver rejects a bare `env.__kandelo_stack_capture_v2` import even though
 the symbol is in the linker allowance. See [program extensions](program-extensions.md).
 Any other undefined symbol is a link error naming that symbol, which is how a missing libc
 function shows up: at build time, in the package's build log, instead of as an
@@ -3171,7 +3171,7 @@ derives these for packages
 grouped `dlopen` of a library without an admitted variant fails, naming the
 boundary. The versioned memory import changes no function, global or table indices;
 fork descriptor identities stay intact. This extension does not change the
-frozen program ABI 56 or permit an ordinary host to substitute `env.memory`.
+program ABI or permit an ordinary host to substitute `env.memory`.
 
 Before translation, the tool checks exact constant-returning markers in the
 compiled helpers against every Rust layout declaration. Missing, stale or

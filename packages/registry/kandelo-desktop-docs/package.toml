@@ -1,7 +1,7 @@
 kind = "program"
 name = "kandelo-desktop-docs"
 version = "1.0_beta17"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = ["sfwbar@1.0_beta17", "bash@5.2.37", "coreutils@9.6", "kernel@0.1.0", "rootfs@0.1.0"]
 
 # Manual pages for Kandelo's desktop commands kandelo-terminal and kandelo-sfwbar, generated from what each prints for --help and

@@ -1,7 +1,7 @@
 kind = "program"
 name = "labwc-docs"
 version = "0.20.2"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 [[host_tools]]

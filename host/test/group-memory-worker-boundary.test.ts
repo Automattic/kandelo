@@ -16,7 +16,7 @@ import { groupedFixture } from './support/grouped-fixture';
 // The actual Rust kernel owns allocation and lifecycle here. The test-only
 // bridge installs its exact gate/scratch on the host worker; no fake owner or
 // copied allocator participates. SDK tests additionally run real guest Workers.
-const program = groupedFixture(readFileSync(new URL('../../abi/program-fixtures/v56/echo.wasm', import.meta.url)));
+const program = groupedFixture(readFileSync(new URL('../../abi/program-fixtures/v57/echo.wasm', import.meta.url)));
 
 async function harness() {
   const io = new NodeTimeProvider();

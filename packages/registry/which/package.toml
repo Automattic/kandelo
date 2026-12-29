@@ -4,7 +4,7 @@ version = "2.21"
 # GNU which: prints the full path of the commands the shell would run. The CI
 # base image needs it as Ubuntu has it: Homebrew/actions' setup-homebrew finds
 # brew with `which brew`, and installs Homebrew elsewhere when that fails.
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 [source]

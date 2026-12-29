@@ -1,6 +1,5 @@
 //! Assemble a generated resume module.
 use crate::{
-    map::ContinuationResume,
     peel::{self, Shape},
     program::{Program, Source},
 };
@@ -120,7 +119,7 @@ fn allocate(map: &mut BTreeMap<(u32, u32), u32>, key: (u32, u32), base: u32) -> 
 
 impl<'p> Imports<'p> {
     fn new(programs: Vec<&'p Program>, linked: bool) -> Self {
-        let host_tag = programs.iter().any(|program| program.by_frame());
+        let host_tag = programs.iter().any(|program| program.named.continuations.is_some());
         // Frame restore code reaches memory through the program's
         // accessors, so a memory is imported only for copied code that
         // addresses one.
@@ -177,15 +176,12 @@ impl<'p> Imports<'p> {
 
     pub(crate) fn detach(&mut self) -> Result<Detach> {
         let named = self.continuations()?;
-        let ContinuationResume::Frame { restored, leave, unwind } = named.resume else {
-            bail!("the program's continuations resume a whole stack");
-        };
         let error = |error| anyhow!("{error:?}");
         Ok(Detach {
-            restored: self.function_index(restored).map_err(error)?,
-            leave: self.function_index(leave).map_err(error)?,
+            restored: self.function_index(named.restored).map_err(error)?,
+            leave: self.function_index(named.leave).map_err(error)?,
             sites: self.table_index(named.sites).map_err(error)?,
-            unwind: self.tag_index(unwind).map_err(error)?,
+            unwind: self.tag_index(named.unwind).map_err(error)?,
             host: 0,
         })
     }
@@ -559,11 +555,7 @@ pub fn generate<S: Source + ?Sized>(
 /// continuation resumes, each caller follows when control returns to it, and
 /// one function serves every saved stack its site appears on.
 ///
-/// In a program instrumented to resume a whole stack
-/// ([`ContinuationResume::Stack`]), a function continues with whatever frame
-/// its own links to instead: the function in that node's slot, or the suspend
-/// function when there is none, which ends the resume. See
-/// `WPK_FORK_RESUME_GENERATED_BASE_IMPORT` for the module's interface.
+/// See `WPK_FORK_RESUME_GENERATED_BASE_IMPORT` for the module's interface.
 pub fn generate_sites<S: Source + ?Sized>(
     program: &Program,
     source: &S,
@@ -706,8 +698,7 @@ fn assemble<S: Source + ?Sized>(
     // A function is a site and its shape: a fork can save the same call both
     // in a continuation's outermost function and elsewhere on the stack.
     let mut unique: BTreeMap<(Site, Shape), usize> = BTreeMap::new();
-    let by_stack = linked && !programs.iter().all(|(program, _)| program.by_frame());
-    let mut shape = if linked && !by_stack { Shape::Saved } else { Shape::Stacked };
+    let mut shape = if linked { Shape::Saved } else { Shape::Stacked };
     let mut chain = Vec::with_capacity(sites.len());
     for &site in sites {
         let index = match unique.get(&(site, shape)) {
@@ -754,8 +745,7 @@ fn assemble<S: Source + ?Sized>(
         chain.push(index);
         if !linked {
             // The frame below a dispatcher is a continuation's outermost.
-            let outermost = runners[index].is_some() && program_of(&site)?.by_frame();
-            shape = if outermost { Shape::Outermost } else { Shape::Stacked };
+            shape = if runners[index].is_some() { Shape::Outermost } else { Shape::Stacked };
         }
     }
     if let Some(why) = imports.unsupported {
@@ -772,23 +762,6 @@ fn assemble<S: Source + ?Sized>(
     } else {
         None
     };
-    let link = match (sites_table, by_stack.then(|| imports.continuations()).transpose()?) {
-        (Some(sites), Some(named)) => {
-            let ContinuationResume::Stack { suspend } = named.resume else {
-                bail!("the program's continuations resume one frame at a time");
-            };
-            Some(Link {
-                cursor: imports.cursor()?,
-                sites,
-                suspend: imports.function_index(suspend).map_err(error)?,
-                load: imports
-                    .function_index(programs[0].0.named.accessors[0])
-                    .map_err(error)?,
-            })
-        }
-        _ => None,
-    };
-
     // Every program function the code uses is imported by now; the leaf
     // follows them, except in linked code, whose leaf is one of them. Then come the call thunks and the continuations.
     //
@@ -806,9 +779,6 @@ fn assemble<S: Source + ?Sized>(
         program_functions[import as usize] = key;
     }
     let mut called = BTreeSet::new();
-    if let Some(link) = &link {
-        called.extend([link.suspend, link.load]);
-    }
     for (_, body) in &bodies {
         called.extend(body.before.calls.iter().chain(&body.after.calls).map(|&(_, import)| import));
     }
@@ -865,10 +835,7 @@ fn assemble<S: Source + ?Sized>(
         mem::take(&mut body.before).write(&mut out, &thunks);
         imports.enter(site.program as usize);
         let results = imports.block_type(&body.call_results)?;
-        if let Some(link) = &link {
-            let ty = imports.function_type(&[], &body.call_results);
-            link.next(&mut out, ty, body.call_results.is_empty(), &thunks);
-        } else if !linked {
+        if !linked {
             // A frame that resumes on its own already has what its call
             // returned.
             let depth = imports.depth().context("a stack's continuations count their depth")?;
@@ -956,39 +923,6 @@ impl Runner {
         out.instruction(&Instruction::TableSet(self.sites));
         out.instruction(&Instruction::I32Const(0));
         out.instruction(&Instruction::Call(self.run));
-    }
-}
-
-/// How a linked site finds its next frame. The indices are the module's.
-struct Link {
-    cursor: u32,
-    sites: u32,
-    suspend: u32,
-    load: u32,
-}
-
-impl Link {
-    /// Continue with the frame at the cursor, whose function has type `ty`,
-    /// or end the resume when there is none. Only a call without results can
-    /// have been a call to the suspend function.
-    fn next(&self, out: &mut Function, ty: u32, may_end: bool, thunks: &BTreeMap<u32, u32>) {
-        if may_end {
-            out.instruction(&Instruction::GlobalGet(self.cursor));
-            out.instruction(&Instruction::I32Eqz);
-            out.instruction(&Instruction::If(wasm_encoder::BlockType::Empty));
-            out.instruction(&Instruction::Call(thunks[&self.suspend]));
-            out.instruction(&Instruction::Else);
-        }
-        out.instruction(&Instruction::GlobalGet(self.cursor));
-        const { assert!(abi::WPK_FORK_RESUME_NODE_SLOT_OFFSET == 0) };
-        out.instruction(&Instruction::Call(thunks[&self.load]));
-        out.instruction(&Instruction::CallIndirect {
-            type_index: ty,
-            table_index: self.sites,
-        });
-        if may_end {
-            out.instruction(&Instruction::End);
-        }
     }
 }
 

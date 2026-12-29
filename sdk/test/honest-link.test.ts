@@ -69,16 +69,16 @@ describe('honest executable links', () => {
   });
 
   it('requires the versioned namespace for stack capture', () => {
-    const r = link('int __kandelo_stack_capture_v1(void *, unsigned, unsigned);\nint main(void){char b[48];return __kandelo_stack_capture_v1(b,48,1);}\n');
+    const r = link('int __kandelo_stack_capture_v2(void *, unsigned, unsigned);\nint main(void){char b[48];return __kandelo_stack_capture_v2(b,48,1);}\n');
     expect(r.status).not.toBe(0);
-    expect(r.stderr).toContain('unsupported required program extension env.__kandelo_stack_capture_v1');
+    expect(r.stderr).toContain('unsupported required program extension env.__kandelo_stack_capture_v2');
   });
 
   it('links a typed explicit stack interface and rejects a wrong signature', () => {
-    const declaration = '__attribute__((import_module("kandelo.stack.v1"),import_name("__kandelo_stack_capture_v1")))';
-    const good = link(`${declaration} int __kandelo_stack_capture_v1(void *, unsigned, unsigned);\nint main(void){char b[48];return __kandelo_stack_capture_v1(b,48,1);}\n`);
+    const declaration = '__attribute__((import_module("kandelo.stack.v2"),import_name("__kandelo_stack_capture_v2")))';
+    const good = link(`${declaration} int __kandelo_stack_capture_v2(void *, unsigned, unsigned);\nint main(void){char b[48];return __kandelo_stack_capture_v2(b,48,1);}\n`);
     expect(good.status, good.stderr).toBe(0);
-    const bad = link(`${declaration} int __kandelo_stack_capture_v1(unsigned);\nint main(void){return __kandelo_stack_capture_v1(0);}\n`);
+    const bad = link(`${declaration} int __kandelo_stack_capture_v2(unsigned);\nint main(void){return __kandelo_stack_capture_v2(0);}\n`);
     expect(bad.status).not.toBe(0);
     expect(bad.stderr).toContain('incompatible function signature');
   });

@@ -17,7 +17,7 @@ interface ReaderExports {
   wr_record_length(): number;
   wr_debug(length: number): number;
   wr_text(length: number): number;
-  wr_stack(length: number, known: number, version: number, capacity: number, maximum: number): number;
+  wr_stack(length: number, known: number, capacity: number, maximum: number): number;
 }
 
 /** The kernel's reader of Wasm files, on a memory of its own. */

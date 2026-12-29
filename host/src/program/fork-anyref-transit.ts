@@ -35,7 +35,7 @@ const FORK_ANYREF_TRANSIT_CLEAR_EXPORT =
  *     local.get 1
  *     table.set 0))
  *
- * The table export serves ABI-56 programs, which import it as
+ * The table export serves older programs, which import it as
  * `env.__wpk_fork_ref_gc_transit`. Programs declaring
  * `kandelo.fork-tables.v1` import the two accessors instead, so they import
  * no table. Both forms reach the same slots. The accessors are Wasm

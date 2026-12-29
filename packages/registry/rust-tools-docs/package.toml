@@ -1,7 +1,7 @@
 kind = "program"
 name = "rust-tools-docs"
 version = "1.102.0-nightly-2026-12-17"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = ["rustc@1.102.0-nightly-2026-12-17", "kernel@0.1.0", "rootfs@0.1.0"]
 
 # Manual pages for rustfmt, cargo-fmt, cargo-clippy and clippy-driver, which the pinned Rust distribution ships without manual pages, generated from what each prints for --help and

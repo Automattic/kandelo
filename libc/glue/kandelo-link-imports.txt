@@ -7,7 +7,7 @@ __kandelo_klogctl_v1
 __kandelo_map_module_v3
 __kandelo_memgroup_v1
 __kandelo_psync_v1
-__kandelo_stack_capture_v1
+__kandelo_stack_capture_v2
 __kandelo_stack_fault_v1
 __kandelo_stat_cache_v1
 __kandelo_syscall_submit_v1

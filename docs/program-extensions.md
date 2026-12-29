@@ -1,10 +1,10 @@
 # Required program extensions
 
-The supported ABI-56 base program snapshot and digest remain unchanged.
-New independently versioned interfaces use reserved Wasm import modules
+Independently versioned interfaces use reserved Wasm import modules
 beginning with `kandelo.`. An import is a **required interface declaration**;
-it is not advisory metadata that a host may ignore. Old base programs import
-none of these interfaces. This mechanism does not relax base ABI admission.
+it is not advisory metadata that a host may ignore. A new interface does not
+change the base program ABI, so existing programs keep running. This mechanism
+does not relax base ABI admission.
 
 `crates/program-abi/src/program_extensions.rs` owns the declarations.
 `cargo xtask program-extensions` generates the extension manifest
@@ -43,9 +43,9 @@ this interface for frequent timestamp samples and fall back to ordinary
 `clock_gettime` when unavailable. CPU-time clocks and deterministic
 image-build clocks retain their existing kernel paths.
 
-## Stack capture version 1
+## Stack capture version 2
 
-Module `kandelo.stack.v1` supplies `__kandelo_stack_capture_v1`:
+Module `kandelo.stack.v2` supplies `__kandelo_stack_capture_v2`:
 
 ```text
 (buffer: pointer, capacity: i32, maximum_frames: i32) -> i32
@@ -66,19 +66,19 @@ All integers are little-endian. The packet header is 48 bytes:
 | Offset | Type | Meaning |
 |---|---|---|
 | 0 | u32 | Four bytes `KSTK` |
-| 4 | u16 | Version 1 |
+| 4 | u16 | Version 2 |
 | 6 | u16 | Flags: truncated 1, module unresolved 2 |
-| 8 | u32 | Frame count |
+| 8 | u32 | Record count |
 | 12 | u32 | Complete packet byte length |
 | 16 | 32 bytes | SHA-256 of the exact loaded main program, or zero if ambiguous |
 
-Each frame has a 32-byte header followed immediately by name bytes and source
+Each record has a 32-byte header followed immediately by name bytes and source
 path bytes, with no padding:
 
 | Offset | Type | Meaning |
 |---|---|---|
 | 0 | u32 | VM function index |
-| 4 | u32 | Flags: has PC 1, has name 2, has source 4, module known 8 |
+| 4 | u32 | Flags: has PC 1, has name 2, has source 4, module known 8, inlined 16 |
 | 8 | u64 | Absolute Wasm module instruction offset, or zero if unavailable |
 | 16 | u32 | One-based source line, or zero |
 | 20 | u32 | One-based source column, or zero |
@@ -115,21 +115,8 @@ fetched by capture or resolution. Worker memory and guest views are neither
 transferred to a persistent browser realm nor retained across an
 asynchronous operation.
 
-## Stack capture version 2
-
-Module `kandelo.stack.v2` supplies `__kandelo_stack_capture_v2`, with
-version 1's signature, limits, errors and packet layout. Only two things
-differ: the header's version is 2, and frame flag 16 (`FRAME_INLINED`)
-marks a record for a function that was inlined into the next record.
-
-Version 1 writes one record per engine frame, at the innermost source
-position of its PC. When the compiler inlined a function there, that
-position is inside the inlined function, while the record carries the
-engine frame's own name, so the inlined function is missing from the
-backtrace and its line is attributed to the caller. Version 1's meanings
-cannot change, so the inlined functions get a new version.
-
-Records stay innermost first. An engine frame whose PC is in inlined code is
+**Inlined functions.** A record with flag 16 (`FRAME_INLINED`) is a function
+that was inlined into the next record. Records are innermost first. An engine frame whose PC is in inlined code is
 written as its innermost inlined function's record, then each outer inlined
 function's, then the engine frame's own record, which has no
 `FRAME_INLINED` flag:
@@ -138,7 +125,7 @@ function's, then the engine frame's own record, which has no
 |---|---|---|
 | Innermost inlined function | Its debug-map name | The PC's position |
 | Each outer inlined function | Its debug-map name | Its call into the next inner one |
-| The engine frame's own function | As in version 1 | Its call into the outermost inlined one |
+| The engine frame's own function | As above | Its call into the outermost inlined one |
 
 All of an engine frame's records carry the same function index and PC.
 Inlined records always have a PC, a known module and a source position, and
@@ -146,9 +133,8 @@ so does the engine frame's own record after them. Names of inlined functions
 are the DWARF linkage names (mangled for Rust), like name-section names; an
 inlined function without one has no name, and the engine's text is never
 used for it, because that names the enclosing function. An engine frame
-without a source position, or whose module is unresolved, is one record,
-exactly as in version 1, and so is an engine frame whose PC is not in
-inlined code.
+without a source position, or whose module is unresolved, is one record, and
+so is an engine frame whose PC is not in inlined code.
 
 `maximum_frames` and `MAX_FRAMES` (128) count records, not engine frames.
 Truncation never splits an engine frame: when all of its records do not fit
@@ -157,9 +143,10 @@ truncated flag.
 
 The worker reads inlined call stacks from version 2 of the
 `kandelo.debug.lines` map ([fork instrumentation](fork-instrumentation.md)).
-Version 1 is still served, unchanged, to programs that import it.
+Program ABI 57 removed `kandelo.stack.v1`, which did not know of inlined
+functions.
 
-The Rust backend imports version 2. It validates the complete packet and
+The Rust backend validates the complete packet and
 rejects it if a `FRAME_INLINED` record is not followed by a record with the
 same function index and PC, if the last record is inlined, or if a record of
 an engine frame with inlined functions lacks a source position. It gives one
@@ -169,15 +156,6 @@ targets. Each frame owns its metadata. Symbol lookup uses that owned frame,
 not a process-global last-capture cache; bare-address lookup has no owning
 module and remains unresolved. Formatting retains named frames when a native
 engine omits the PC.
-
-**Link allowance.** `__kandelo_stack_capture_v2` is not in
-`libc/glue/kandelo-link-imports.txt` (`linkAllowance: false` in
-`abi/program-extensions.json`), as `kandelo.kgpu.v2` was not while v1 was
-served beside it: that file is a build input of every package. The Rust
-backend names the module itself (`#[link(wasm_import_module =
-"kandelo.stack.v2")]`), and wasm-ld accepts an undefined function that
-names its import module without an allowance. C code declares the import
-the same way, with `import_module` and `import_name` attributes.
 
 ## Stack fault version 1
 
@@ -313,8 +291,7 @@ creation `-28` and `-12` are `EGL_BAD_ALLOC`, `-5` and `-19`
 loses the context, which the next swap reports as `EGL_CONTEXT_LOST`; each
 writes one diagnostic naming the errno. `-4` is re-issued, never reported.
 
-**Why an extension.** The ABI-56 base program surface is frozen, and
-adding GPU ioctls to it changes the digest every supported program
+**Why an extension.** Adding GPU ioctls to the base surface changes the digest every program
 carries. A program that links the GL driver imports this instead, so it is
 refused on a host that cannot serve it, and every other program keeps its
 base identity.
@@ -955,9 +932,7 @@ results. Fork children sharing an address space, pthreads, and other
 ineligible requests use the syscall path.
 
 The SDK adds this import to memory32 programs that link the syscall glue.
-Those builds require a host that declares this extension. Existing
-ABI-56 programs keep their original admission and syscall behavior.
-The extension does not change the filesystem disk format.
+Those builds require a host that declares this extension. The extension does not change the filesystem disk format.
 
 ## Syscall submit version 1
 
@@ -1184,12 +1159,12 @@ do not receive `EINTR` from these operations.
 
 The host-to-kernel request, argument descriptors and image registration are
 adapter-versioned. A program discovers the request number from the packet.
-The ABI-56 program digest does not include any of these adapter details.
+The program digest does not include any of these adapter details.
 
 ## Fork continuation tables version 1
 
 Module `kandelo.fork-tables.v1` lets a fork-instrumented module import no
-tables. ABI-56 fork instrumentation imports two: the resume table
+tables. Older fork instrumentation imported two: the resume table
 `env.__wpk_fork_resume_table` (funcref) and the Wasm-GC transit table
 `env.__wpk_fork_ref_gc_transit` (anyref). Imported tables take the lowest
 table indices, so the program's own function table moved from index 0 to 2.
@@ -1204,7 +1179,7 @@ function table keeps its index.
 | `__kandelo_fork_gc_transit_get_v1` | `(i32) -> anyref` | Read one Wasm-GC transit slot |
 | `__kandelo_fork_gc_transit_set_v1` | `(i32, anyref) -> ()` | Write one Wasm-GC transit slot |
 
-The peek's argument is a diagnostic type index, as for the ABI-56
+The peek's argument is a diagnostic type index, as for the older
 `env.__wpk_fork_resume_peek`. A module importing the peek must export one
 32-bit funcref table named `__kandelo_fork_resume_table_v1` with no
 maximum. The returned slot indexes that table. The host grows it and keeps
@@ -1215,15 +1190,14 @@ to another module because replay can resume a side module's frame from the
 main program's transport, and the reverse. A module imports only the
 functions it calls: one without Wasm-GC state has no transit imports.
 
-The transit accessors read and write the same host-owned slots that ABI-56
-modules import as a table. The host's fixed provider module exports both the
+The transit accessors read and write the same host-owned slots that the
+older form imports as a table. The host's fixed provider module exports both the
 table and the accessors, so a GC reference never crosses the JavaScript
 boundary in either form. Slot contents and their transaction lifetime are
 unchanged.
 
-The instrumenter emits this form for every module it instruments. Existing
-ABI-56 artifacts keep their `env` tables and run unchanged; neither the base
-snapshot nor the program digest changes. Admission refuses a module that
+The instrumenter emits this form for every module it instruments. Hosts still
+read the older form, which no build produces. Admission refuses a module that
 mixes the `env` resume table, peek or transit table with this interface,
 imports an unknown name or signature, or imports the peek without the
 exported table. A host without the interface refuses the module before
@@ -1246,7 +1220,6 @@ into the node instead of 24.
 | `__kandelo_fork_frame_reserve_v1` | `(size: pointer) -> pointer` | Reserve a frame payload of the given size in the current fork capture; 0 means frame storage is exhausted. Bit 0 set means the payload took the room the host keeps for the last frame, and the frame must resume in place |
 | `__kandelo_fork_frame_commit_v1` | `(payload: pointer) -> ()` | Commit the frame reserved at the payload address |
 | `__kandelo_fork_resume_in_place_v1` | `() -> ()` | After committing a frame whose reservation had bit 0 set, or a fork sink's frame: end the capture (as a failed fork when storage ran out, by forking at a sink) and store the entry of the continuation that resumes the committed frames, this one outermost, in slot 0 of `__kandelo_fork_resume_in_place` |
-| `__kandelo_continuation_sites_v1` | `(sites: pointer, count: i32) -> i32` | Only in a program that links the SDK's guest-local continuations and was built before [`kandelo.continuation-resume.v2`](#continuation-resume-version-2), which replaced it. `sites` holds `count` pairs of little-endian u32, the activation and call ordinals of saved frames. Append one resume function per pair, in order, to the table `__kandelo_continuation_sites` and return the first slot |
 
 The reserve and commit functions mean what `env.__wpk_fork_frame_reserve`
 and `env.__wpk_fork_frame_commit` mean for a replay program, except for
@@ -1268,10 +1241,9 @@ A module importing this interface must also:
   with at least one slot;
 - carry the on-demand bit `WPK_FORK_CAP_ON_DEMAND_RESUME` in its
   `kandelo.wpk_fork.capabilities` section, which no other program may claim;
-- carry exactly one `kandelo.wpk_fork.resume_map` section, in version 6 of
-  the format `WPK_FORK_RESUME_MAP_SECTION` describes in `crates/program-abi`,
-  or a later version that it
-  [declares](#resume-map-version-1). It names
+- carry exactly one `kandelo.wpk_fork.resume_map` section, in
+  the format `WPK_FORK_RESUME_MAP_SECTION` describes in `crates/program-abi`.
+  It names
   the program's three memory accessors, through which the generated code
   reaches program memory;
 - carry exactly one `kandelo.wpk_fork.resume_header` section, in the format
@@ -1281,8 +1253,6 @@ A module importing this interface must also:
 - export one 32-bit funcref table, `__wpk_fork_resume_functions`, holding
   every function the generated code may call, or declare
   [`kandelo.fork-functions.v1`](#fork-functions-version-1);
-- export a growable 32-bit funcref table named `__kandelo_continuation_sites`
-  with at least one slot, if it imports `__kandelo_continuation_sites_v1`;
 - have one process memory, memory32 or memory64.
 
 It must not import `env.__wpk_fork_frame_reserve`, `commit`, `next` or
@@ -1295,27 +1265,6 @@ imports are part of this version: packages are built before the kernel that
 resumes them, so an incompatible change to either needs a new module
 version, or a module of its own that declares the change. The generated code
 itself is internal to the host and its kernel.
-
-## Resume map version 1
-
-Module `kandelo.resume-map.v1` declares that the module's
-`kandelo.wpk_fork.resume_map` section has the format
-`WPK_FORK_RESUME_MAP_VERSION` names, version 7, instead of version 6. It
-applies to every interface whose modules carry a map:
-`kandelo.fork-resume.v1`, the `kandelo.continuation-resume` versions and
-`kandelo.continuation-library.v1`. The instrumenter now adds it to every
-program and side module it writes a map for. Hosts keep running modules
-with version 6 maps, which do not import it.
-
-| Import | Signature | Meaning |
-|---|---|---|
-| `__kandelo_resume_map_v1` | `() -> ()` | None. Nothing calls it; importing it is the declaration |
-
-The kernel's generator reads a map only when a frame resumes, so a host that
-did not know the format would otherwise run the program until its first fork.
-It refuses the unknown module before instantiation instead. The import is a
-module of its own because the format is all that changed: a new version of
-each of those interfaces would repeat all of their names.
 
 ## Fork functions version 1
 
@@ -1345,58 +1294,20 @@ and forked child of a program is one. The two tables of LLVM's library held
 236,000 functions, although few threads ever fork. Hosts keep running modules
 with the tables, which do not import this.
 
-## Continuation resume version 1
+## Continuation resume version 3
 
-Module `kandelo.continuation-resume.v1` declares a program that suspends the
-SDK's [guest-local continuations](../sdk/kandelo/continuation), cannot fork,
-and leaves the code that resumes them to the host
-(`wasm-fork-instrument --resume on-demand`). A program that can
-fork declares its continuations through `kandelo.fork-resume.v1` instead.
-The instrumenter now produces
-[version 3](#continuation-resume-version-3); hosts keep running programs
-built for this one.
-
-| Import | Signature | Meaning |
-|---|---|---|
-| `__kandelo_continuation_resume_sites_v1` | `(sites: pointer, count: i32) -> i32` | The same request as `kandelo.fork-resume.v1`'s `__kandelo_continuation_sites_v1` |
-
-A module importing this interface must also:
-
-- carry exactly one `kandelo.wpk_fork.resume_header` and one
-  `kandelo.wpk_fork.resume_map` section, in the formats
-  `kandelo.fork-resume.v1` uses. The map names what the continuations resume
-  through;
-- export the 32-bit funcref tables `__wpk_fork_resume_functions` and
-  `__kandelo_continuation_sites`, as a `kandelo.fork-resume.v1` program
-  does;
-- have one process memory, memory32 or memory64. The provider supports
-  memory32 only.
-
-It must not import `kandelo.fork-resume.v1`, and needs none of the fork
-exports, imports or sections. A separate module declares this because
-`kandelo.fork-resume.v1` requires the on-demand capability bit, which only a
-program with the whole fork interface may claim. Admission refuses a module
-that breaks these rules, and a host without the interface refuses the module
-before instantiation. As in `kandelo.fork-resume.v1`, an incompatible change
-to the header, the map or the exports that generated code imports needs a
-new module version.
-
-## Continuation resume version 2
-
-Module `kandelo.continuation-resume.v2` declares a program that suspends the
+Module `kandelo.continuation-resume.v3` declares a program that suspends the
 SDK's [guest-local continuations](../sdk/kandelo/continuation) and leaves the
 code that resumes them to the host (`wasm-fork-instrument --resume on-demand`,
-the default). The instrumenter now produces
-[version 3](#continuation-resume-version-3); hosts keep running programs built
-for this one. Its resume code brings back one saved function at a time: the
+the default). The resume code brings back one saved function at a time: the
 innermost one first, and each caller when control returns to it
-([on-demand resume](fork-instrumentation.md#on-demand-resume)). In version 1
-and in `kandelo.fork-resume.v1`'s `__kandelo_continuation_sites_v1`, a resume
-brings back every saved function at once.
+([on-demand resume](fork-instrumentation.md#on-demand-resume)). Functions of
+`dlopen`ed side modules can be on a stack that suspends, so a request says
+which module instance its sites belong to.
 
 | Import | Signature | Meaning |
 |---|---|---|
-| `__kandelo_continuation_resume_sites_v2` | `(sites: pointer, count: i32) -> i32` | The same request as `kandelo.fork-resume.v1`'s `__kandelo_continuation_sites_v1`, for functions of the kind the resume map asks for |
+| `__kandelo_continuation_resume_sites_v3` | `(activation: i32, sites: pointer, count: i32) -> i32` | `sites` holds `count` pairs of little-endian u32, the activation and call ordinals of saved frames of one module instance. Append one resume function per pair, in order, to the program's table `__kandelo_continuation_sites` and return the first slot. Activation 0 is the program; any other value is one the host gave a side module as `__kandelo_continuation_library_activation_v1` |
 
 A program that can fork imports this beside `kandelo.fork-resume.v1`. One that
 cannot imports it alone, and then needs none of the fork exports, imports or
@@ -1409,33 +1320,20 @@ sections. A module importing this interface must also:
   functions, table and tag that the generated functions use, which
   `crates/program-abi` describes;
 - export the 32-bit funcref tables `__wpk_fork_resume_functions` and
-  `__kandelo_continuation_sites`, as a `kandelo.fork-resume.v1` program
-  does;
+  `__kandelo_continuation_sites`, the second growable and with at least one
+  slot;
 - have one process memory, memory32 or memory64. The provider supports
   memory32 only.
 
-It must import neither `kandelo.continuation-resume.v1` nor
-`__kandelo_continuation_sites_v1`: a program has one resume map, which asks
-for one kind of resume code. Admission refuses a module that breaks these
-rules, and a host without the interface refuses the module before
-instantiation. An incompatible change to the formats or to what the map names
-needs a new module version.
-
-## Continuation resume version 3
-
-Module `kandelo.continuation-resume.v3` replaces
-[version 2](#continuation-resume-version-2) for programs instrumented now. Its
-continuations can suspend while functions of `dlopen`ed side modules are on
-their stacks, so a request says which module instance its sites belong to.
-
-| Import | Signature | Meaning |
-|---|---|---|
-| `__kandelo_continuation_resume_sites_v3` | `(activation: i32, sites: pointer, count: i32) -> i32` | Version 2's request for functions of one module instance. Activation 0 is the program; any other value is one the host gave a side module as `__kandelo_continuation_library_activation_v1`. The slots are always in the program's `__kandelo_continuation_sites` table |
-
-Everything version 2 requires holds here too, and a program imports only one of
-the versions. A program that can load side modules also exports what
+A program that can load side modules also exports what
 [continuation library version 1](#continuation-library-version-1) lets them
-import.
+import. Admission refuses a module that breaks these rules, and a host without
+the interface refuses the module before instantiation. An incompatible change
+to the formats or to what the map names needs a new module version.
+
+Program ABI 57 retired versions 1 and 2, `kandelo.fork-resume.v1`'s
+`__kandelo_continuation_sites_v1` and `kandelo.resume-map.v1`, which declared
+the map format that every module has now.
 
 ## Continuation library version 1
 
@@ -1470,8 +1368,8 @@ The module's resume map sets `WPK_FORK_RESUME_MAP_FLAG_LIBRARY_CONTINUATIONS`,
 and names these imports where a program's map names its own functions. The
 constants are in `crates/program-abi/src/program_extensions.rs`.
 
-A program without continuations, one built for version 1 or 2, and one built
-with `--resume replay` do not export the functions. The host then binds a
+A program without continuations and one built with `--resume replay` do not
+export the functions. The host then binds a
 kind that stays zero and functions that nothing calls, so the module still
 loads, and forks as before. If a continuation of such a program does suspend
 in the module, the module asks for the host's fork storage outside a fork,
@@ -1497,7 +1395,7 @@ only its admitted channel and transports the scalar request. Caught signals
 remain pending until an ordinary request with the libc signal-return shim.
 
 The normal SDK translator adds the exact function import and `kernelGrowth: 1`
-metadata. Old grouped artifacts must be rebuilt; the ordinary ABI-56 baseline
+metadata. Old grouped artifacts must be rebuilt; the ordinary program baseline
 and base libc linker allowance are unchanged. Hosts without grouped execution
 refuse these required interfaces. The kernel-host transport is request 601,
 versioned with the host adapter rather than the program digest.

@@ -128,7 +128,6 @@ import {
 import { continuationLibraryImports } from "./continuation-library";
 import {
   ForkProcessContinuationCoordinator,
-  programContinuationSites,
   type ContinuationSitesImport,
 } from "./fork-process-continuation";
 import { forkResumeSourceFromInstance } from "./fork-resume-catalog";
@@ -158,8 +157,6 @@ import {
   FORK_RESUME_IN_PLACE,
   FORK_RESUME_IN_PLACE_TABLE,
   CONTINUATION_LIBRARY_MODULE,
-  CONTINUATION_RESUME2_MODULE, CONTINUATION_RESUME2_SITES,
-  CONTINUATION_RESUME3_MODULE, CONTINUATION_RESUME3_SITES,
   CONTINUATION_RESUME_MODULE, CONTINUATION_RESUME_SITES,
 } from "../generated/program-extensions";
 import {
@@ -207,8 +204,6 @@ import {
   STACK_FAULT_MODULE,
   STACK_IMPORT,
   STACK_MODULE,
-  STACK2_IMPORT,
-  STACK2_MODULE,
   STAT_CACHE_IMPORT,
   STAT_CACHE_MODULE,
   SYSCALL_SUBMIT_MODULE,
@@ -484,13 +479,8 @@ async function continuationResumeAlone(options: {
   const programs = new ForkResumePrograms();
   const resolve: ContinuationSitesImport = (activation, sites, count) =>
     resolveContinuationSites({ label, code, programs, memory, ptrWidth, activation, sites, count });
-  const resolveOwn = programContinuationSites(resolve);
   return {
-    imports: {
-      [CONTINUATION_RESUME_MODULE]: { [CONTINUATION_RESUME_SITES]: resolveOwn },
-      [CONTINUATION_RESUME2_MODULE]: { [CONTINUATION_RESUME2_SITES]: resolveOwn },
-      [CONTINUATION_RESUME3_MODULE]: { [CONTINUATION_RESUME3_SITES]: resolve },
-    },
+    imports: { [CONTINUATION_RESUME_MODULE]: { [CONTINUATION_RESUME_SITES]: resolve } },
     bind(instance) {
       programs.add(0, { key, bytes: new Uint8Array(programBytes), instance }, label);
     },
@@ -1578,16 +1568,10 @@ export function buildDlopenImports(
         return -errno;
       },
     },
-    // `kandelo.stack.v1` and `kandelo.stack.v2` write the same packet
-    // layout; v2 adds a record for each inlined function.
     ...(nameStack === undefined ? {} : {
       [STACK_MODULE]: {
         [STACK_IMPORT]: createStackCaptureImport(memory, ptrWidth, nameStack,
           () => loadedLibraries.size === 0 && instantiatingModules === 0),
-      },
-      [STACK2_MODULE]: {
-        [STACK2_IMPORT]: createStackCaptureImport(memory, ptrWidth, nameStack,
-          () => loadedLibraries.size === 0 && instantiatingModules === 0, undefined, 2),
       },
     }),
   };

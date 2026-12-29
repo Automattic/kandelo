@@ -1,7 +1,7 @@
 kind = "program"
 name = "autoconf-archive"
 version = "2026.11.11"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 # The GNU Autoconf Archive: community AX_* macros, installed under /usr/share/aclocal as a ZIP mounted at /usr.

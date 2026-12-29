@@ -198,18 +198,6 @@ fn translated_on_demand_programs_still_resume() {
     still_resumes(&output);
 }
 
-/// The output declares a map of the newest version only if the source does.
-#[test]
-fn an_older_resume_map_is_refused() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut source = stamp(instrument(&wat::parse_str(source()).unwrap()));
-    let magic = abi::WPK_FORK_RESUME_MAP_MAGIC;
-    let map = source.windows(4).position(|bytes| *bytes == magic).unwrap();
-    source[map + 4..map + 6].copy_from_slice(&abi::WPK_FORK_RESUME_MAP_VERSION_6.to_le_bytes());
-    let error = translate(&source, &helpers(directory.path()), &"42".repeat(32)).unwrap_err();
-    assert!(format!("{error:#}").contains("older resume map"), "{error:#}");
-}
-
 #[test]
 fn translated_on_demand_side_modules_still_resume() {
     let directory = tempfile::tempdir().unwrap();

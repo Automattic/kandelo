@@ -158,7 +158,7 @@ fn added(source: &[u8], options: &fork_instrument::Options) -> [Vec<String>; 3] 
 #[test]
 fn program_without_fork_has_no_fork_surface() {
     use wasm_posix_program_abi::{
-        abi, program_extensions::{continuation_resume_v3 as resume, fork_functions_v1 as functions, resume_map_v1 as resume_map},
+        abi, program_extensions::{continuation_resume_v3 as resume, fork_functions_v1 as functions},
     };
     let source = wat::parse_str(fixture(false)).unwrap();
     assert_eq!(
@@ -166,9 +166,9 @@ fn program_without_fork_has_no_fork_surface() {
         [vec![], vec![], Vec::<String>::new()]
     );
     // On demand, the host generates the resume code, so it needs the site
-    // import, the map's declaration and what generated code reads and calls.
+    // import, the function lookup's declaration and what generated code reads.
     let [imports, mut exports, mut sections] = added(&source, &Default::default());
-    assert_eq!(imports, [resume_map::DECLARATION, functions::DECLARATION, resume::SITES]);
+    assert_eq!(imports, [functions::DECLARATION, resume::SITES]);
     exports.retain(|name| !name.starts_with(abi::WPK_FORK_RESUME_GLOBAL_EXPORT_PREFIX));
     exports.sort();
     assert!(exports.contains(&resume::SITES_TABLE.to_owned()));

@@ -58,7 +58,7 @@ module.exports = function createFrameJournal(wide, wasmModule, { requireIndirect
       const resume = instance.exports.__kandelo_fork_resume_table_v1;
       assert(resume instanceof WebAssembly.Table, 'the module exports its resume table');
       assert(!WebAssembly.Module.imports(wasmModule).some(entry => entry.name === '__wpk_fork_resume_table'),
-        'a fork-tables module does not import the ABI-56 resume table');
+        'a fork-tables module does not import the older resume table');
       const catalog = instance.exports.__wpk_fork_resume_catalog;
       const sections = WebAssembly.Module.customSections(wasmModule, 'kandelo.wpk_fork.resume_catalog');
       assert.equal(sections.length, 1);

@@ -473,7 +473,7 @@ mod tests {
         // It needs no other program to stop: the ordinary one is not here.
         m.open().unwrap();
 
-        let ordinary = m.f.target(include_bytes!("../../../abi/program-fixtures/v56/echo.wasm"));
+        let ordinary = m.f.target(include_bytes!("../../../abi/program-fixtures/v57/echo.wasm"));
         assert!(matches!(m.reserve(ordinary), Err(Errno::EPERM)));
         m.commit(ordinary).unwrap();
         let proc = m.f.table.get(pid).unwrap();

@@ -1,7 +1,7 @@
 kind = "program"
 name = "rust-coverage-tools-docs"
 version = "23.1.8"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 [[host_tools]]

@@ -1,7 +1,7 @@
 kind = "program"
 name = "npm-docs"
 version = "11.20.0"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 # Unmodified bundled npm pages from the pinned Node source archive.

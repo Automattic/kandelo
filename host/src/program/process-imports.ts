@@ -65,7 +65,7 @@ export function routeFunctionImport(
     )
   ) {
     // WHY: these are the fixed transit provider's own Wasm functions, the
-    // `kandelo.fork-tables.v1` form of the ABI-56 imported transit table.
+    // `kandelo.fork-tables.v1` form of the older imported transit table.
     // A JavaScript wrapper would move every GC reference across the
     // embedding boundary, which the table form never did. They run no host
     // code.

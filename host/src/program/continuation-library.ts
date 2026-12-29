@@ -11,7 +11,7 @@ import {
   CONTINUATION_LIBRARY_GLOBALS,
   CONTINUATION_LIBRARY_KIND,
   CONTINUATION_LIBRARY_MODULE,
-  FORK_RESUME_CONTINUATION_SITES_TABLE,
+  CONTINUATION_RESUME_SITES_TABLE,
 } from "../generated/program-extensions";
 
 const FUNCTION_NAMES = CONTINUATION_LIBRARY_FUNCTIONS.map(({ name }) => name);
@@ -44,7 +44,7 @@ export function continuationLibraryImports(
   const shared = sharesContinuations(program);
   const names: string[] = [
     ...CONTINUATION_LIBRARY_GLOBALS.map(({ name }) => name),
-    FORK_RESUME_CONTINUATION_SITES_TABLE,
+    CONTINUATION_RESUME_SITES_TABLE,
     ...FUNCTION_NAMES,
   ];
   for (const name of names) {
@@ -55,7 +55,7 @@ export function continuationLibraryImports(
         throw new Error(`program exports only part of ${CONTINUATION_LIBRARY_MODULE}: no ${name}`);
       }
       imports[name] = value as WebAssembly.ImportValue;
-    } else if (name === FORK_RESUME_CONTINUATION_SITES_TABLE) {
+    } else if (name === CONTINUATION_RESUME_SITES_TABLE) {
       imports[name] = new WebAssembly.Table({ element: "anyfunc", initial: 1 });
     } else if (CONTINUATION_LIBRARY_GLOBALS.some((global) => global.name === name)) {
       imports[name] = new WebAssembly.Global({ value: "i32", mutable: true }, 0);

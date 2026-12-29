@@ -1,7 +1,7 @@
 kind = "library"
 name = "node-undici-llhttp"
 version = "9.3.1"
-kernel_abi = 56
+kernel_abi = 57
 arches = ["wasm32"]
 depends_on = ["node-core-source@26.13.0"]
 

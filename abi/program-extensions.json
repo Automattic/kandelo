@@ -7,53 +7,6 @@
         "INVALID_ARGUMENT": -22
       },
       "kind": "function",
-      "module": "kandelo.stack.v1",
-      "name": "__kandelo_stack_capture_v1",
-      "params": [
-        "pointer",
-        "i32",
-        "i32"
-      ],
-      "results": [
-        "i32"
-      ],
-      "wire": {
-        "COUNT_OFFSET": 8,
-        "FLAGS_OFFSET": 6,
-        "FLAG_MODULE_UNRESOLVED": 2,
-        "FLAG_TRUNCATED": 1,
-        "FRAME_COLUMN_OFFSET": 20,
-        "FRAME_FILE_LENGTH_OFFSET": 28,
-        "FRAME_FLAGS_OFFSET": 4,
-        "FRAME_HAS_NAME": 2,
-        "FRAME_HAS_PC": 1,
-        "FRAME_HAS_SOURCE": 4,
-        "FRAME_HEADER_BYTES": 32,
-        "FRAME_LINE_OFFSET": 16,
-        "FRAME_MODULE_KNOWN": 8,
-        "FRAME_NAME_LENGTH_OFFSET": 24,
-        "FRAME_PC_OFFSET": 8,
-        "HEADER_BYTES": 48,
-        "LENGTH_OFFSET": 12,
-        "MAGIC": 1263817547,
-        "MAX_FILE_BYTES": 16384,
-        "MAX_FRAMES": 128,
-        "MAX_NAME_BYTES": 4096,
-        "MAX_PACKET_BYTES": 65536,
-        "MODULE_HASH_OFFSET": 16,
-        "UNKNOWN_FUNCTION": 4294967295,
-        "VERSION": 1,
-        "VERSION_OFFSET": 4
-      }
-    },
-    {
-      "errors": {
-        "BUFFER_TOO_SMALL": -105,
-        "INVALID_ADDRESS": -14,
-        "INVALID_ARGUMENT": -22
-      },
-      "kind": "function",
-      "linkAllowance": false,
       "module": "kandelo.stack.v2",
       "name": "__kandelo_stack_capture_v2",
       "params": [
@@ -797,7 +750,7 @@
         },
         {
           "name": "kandelo.wpk_fork.resume_map",
-          "version": 6
+          "version": 7
         },
         {
           "flags": 8,
@@ -831,7 +784,7 @@
         },
         {
           "name": "kandelo.wpk_fork.resume_map",
-          "version": 6
+          "version": 7
         },
         {
           "flags": 8,
@@ -868,7 +821,7 @@
         },
         {
           "name": "kandelo.wpk_fork.resume_map",
-          "version": 6
+          "version": 7
         },
         {
           "flags": 8,
@@ -876,124 +829,6 @@
         }
       ],
       "results": []
-    },
-    {
-      "kind": "function",
-      "memory64": false,
-      "module": "kandelo.fork-resume.v1",
-      "name": "__kandelo_continuation_sites_v1",
-      "params": [
-        "pointer",
-        "i32"
-      ],
-      "required_exports": [
-        {
-          "element": "funcref",
-          "kind": "table",
-          "name": "__wpk_fork_resume_functions",
-          "table64": false
-        },
-        {
-          "element": "funcref",
-          "kind": "table",
-          "minimum": 1,
-          "name": "__kandelo_continuation_sites",
-          "table64": false
-        }
-      ],
-      "required_sections": [
-        {
-          "name": "kandelo.wpk_fork.resume_header",
-          "version": 1
-        },
-        {
-          "name": "kandelo.wpk_fork.resume_map",
-          "version": 6
-        },
-        {
-          "flags": 8,
-          "name": "kandelo.wpk_fork.capabilities"
-        }
-      ],
-      "results": [
-        "i32"
-      ]
-    },
-    {
-      "kind": "function",
-      "memory64": false,
-      "module": "kandelo.continuation-resume.v1",
-      "name": "__kandelo_continuation_resume_sites_v1",
-      "params": [
-        "pointer",
-        "i32"
-      ],
-      "required_exports": [
-        {
-          "element": "funcref",
-          "kind": "table",
-          "name": "__wpk_fork_resume_functions",
-          "table64": false
-        },
-        {
-          "element": "funcref",
-          "kind": "table",
-          "minimum": 1,
-          "name": "__kandelo_continuation_sites",
-          "table64": false
-        }
-      ],
-      "required_sections": [
-        {
-          "name": "kandelo.wpk_fork.resume_header",
-          "version": 1
-        },
-        {
-          "name": "kandelo.wpk_fork.resume_map",
-          "version": 6
-        }
-      ],
-      "results": [
-        "i32"
-      ]
-    },
-    {
-      "kind": "function",
-      "memory64": false,
-      "module": "kandelo.continuation-resume.v2",
-      "name": "__kandelo_continuation_resume_sites_v2",
-      "params": [
-        "pointer",
-        "i32"
-      ],
-      "required_exports": [
-        {
-          "element": "funcref",
-          "kind": "table",
-          "name": "__wpk_fork_resume_functions",
-          "table64": false
-        },
-        {
-          "element": "funcref",
-          "kind": "table",
-          "minimum": 1,
-          "name": "__kandelo_continuation_sites",
-          "table64": false
-        }
-      ],
-      "required_sections": [
-        {
-          "name": "kandelo.wpk_fork.resume_header",
-          "version": 1
-        },
-        {
-          "name": "kandelo.wpk_fork.resume_map",
-          "version": 6
-        }
-      ],
-      "results": [
-        "i32"
-      ]
     },
     {
       "kind": "function",
@@ -1027,27 +862,12 @@
         },
         {
           "name": "kandelo.wpk_fork.resume_map",
-          "version": 6
+          "version": 7
         }
       ],
       "results": [
         "i32"
       ]
-    },
-    {
-      "kind": "function",
-      "memory64": false,
-      "module": "kandelo.resume-map.v1",
-      "name": "__kandelo_resume_map_v1",
-      "params": [],
-      "required_sections": [
-        {
-          "name": "kandelo.wpk_fork.resume_map",
-          "version": 7
-        }
-      ],
-      "results": [],
-      "status": "declaration only; never called"
     },
     {
       "kind": "function",

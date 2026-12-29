@@ -1,7 +1,7 @@
 kind = "program"
 name = "ncurses-docs"
 version = "6.5"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 # Upstream manual pages for the `ncurses` package's programs (clear, tput, tic, ...) and the terminfo formats.

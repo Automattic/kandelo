@@ -407,14 +407,6 @@ impl Program {
         Ok(program)
     }
 
-    /// Whether the program links guest-local continuations that resume one
-    /// frame at a time.
-    pub(crate) fn by_frame(&self) -> bool {
-        self.named
-            .continuations
-            .is_some_and(|c| matches!(c.resume, crate::map::ContinuationResume::Frame { .. }))
-    }
-
     /// [`Program::open`] for a program held whole in memory.
     pub fn parse(bytes: &[u8], window: usize) -> Result<Self> {
         Self::open(bytes, window)

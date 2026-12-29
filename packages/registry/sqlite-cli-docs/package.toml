@@ -1,7 +1,7 @@
 kind = "program"
 name = "sqlite-cli-docs"
 version = "3.49.1"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = ["sqlite-cli@3.49.1", "kernel@0.1.0", "rootfs@0.1.0"]
 
 # Manual page for sqlite3, generated from what the program

@@ -7,7 +7,7 @@ import { resolveBinary } from "../src/shared/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { addIncompatibleForkFixture, addInitialLaunchFixtures } from "./fixtures/program-compatibility";
 
-const directory = new URL("../../abi/program-fixtures/v56/", import.meta.url);
+const directory = new URL("../../abi/program-fixtures/v57/", import.meta.url);
 const manifest = JSON.parse(readFileSync(new URL("manifest.json", directory), "utf8")) as {
   version: number;
   programAbi: number;
@@ -26,13 +26,13 @@ const markers: Record<string, string> = {
 describe("supported program baseline: unchanged previously compiled programs", () => {
   let host: NodeComputer;
   let incompatibleFork: Uint8Array;
-  const retiredDirectory = new URL("../../abi/program-fixtures/v55/", import.meta.url);
+  const retiredDirectory = new URL("../../abi/program-fixtures/v56/", import.meta.url);
   const retired = readFileSync(new URL("echo.wasm", retiredDirectory));
   beforeAll(async () => {
     expect(manifest.version).toBe(1);
-    expect(manifest.programAbi).toBe(56);
+    expect(manifest.programAbi).toBe(57);
     const baseline = JSON.parse(readFileSync(new URL("../../abi/supported-program-baseline.json", import.meta.url), "utf8"));
-    expect(baseline.abi_version).toBe(56);
+    expect(baseline.abi_version).toBe(57);
     expect(manifest.programContractDigest).toBe(baseline.program_contract_digest);
     expect(manifest.fixtures.map(fixture => fixture.name).sort()).toEqual(Object.keys(markers).sort());
     const image = KandeloImageFs.create();
@@ -41,7 +41,7 @@ describe("supported program baseline: unchanged previously compiled programs", (
     const retiredManifest = JSON.parse(readFileSync(new URL("manifest.json", retiredDirectory), "utf8"));
     const retiredEcho = retiredManifest.fixtures.find((fixture: { name: string }) => fixture.name === "echo");
     expect(createHash("sha256").update(retired).digest("hex")).toBe(retiredEcho.sha256);
-    image.writeFile("/bin/retired-abi55", retired, 0o755);
+    image.writeFile("/bin/retired-abi56", retired, 0o755);
     for (const fixture of manifest.fixtures) {
       const bytes = readFileSync(new URL(fixture.file, directory));
       expect(bytes.byteLength).toBe(fixture.size);
@@ -58,13 +58,13 @@ describe("supported program baseline: unchanged previously compiled programs", (
   }, 60_000);
   afterAll(async () => { await host?.destroy(); });
 
-  it("refuses unchanged retired ABI-55 bytes without deleting or restamping them", async () => {
-    expect(artifactPolicyFailures(retired, { expectedAbi: 56 }))
-      .toContain("ABI 55, expected 56");
-    await expect(internals(host).spawn("/bin/retired-abi55", ["retired-abi55"], {
-      ownedJob: { id: "retired-abi55", timeoutMs: 30_000 },
+  it("refuses unchanged retired ABI-56 bytes without deleting or restamping them", async () => {
+    expect(artifactPolicyFailures(retired, { expectedAbi: 57 }))
+      .toContain("ABI 56, expected 57");
+    await expect(internals(host).spawn("/bin/retired-abi56", ["retired-abi56"], {
+      ownedJob: { id: "retired-abi56", timeoutMs: 30_000 },
     })).rejects.toThrow(/built for another version of Kandelo .*\(errno 71\)/);
-    expect(await host.readFileFromVfs("/bin/retired-abi55")).toEqual(Uint8Array.from(retired));
+    expect(await host.readFileFromVfs("/bin/retired-abi56")).toEqual(Uint8Array.from(retired));
   });
 
   it("preserves incompatible user-built fork programs and explains the rebuild requirement", async () => {

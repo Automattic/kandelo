@@ -1,7 +1,7 @@
 kind = "program"
 name = "freeciv-play-docs"
 version = "3.2.6"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = ["freeciv-browser-bundle@3.2.6", "bash@5.2.37", "coreutils@9.6", "kernel@0.1.0", "rootfs@0.1.0"]
 
 # Manual pages for Kandelo's freeciv-play launcher, generated from what each prints for --help and

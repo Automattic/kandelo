@@ -1,7 +1,7 @@
 kind = "program"
 name = "toybox-docs"
 version = "0.8.15"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = ["toybox@0.8.15", "kernel@0.1.0", "rootfs@0.1.0"]
 
 # Manual pages for the toybox applets the shell installs (see

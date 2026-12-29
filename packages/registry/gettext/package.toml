@@ -1,7 +1,7 @@
 kind = "program"
 name = "gettext"
 version = "1.0"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 # GNU gettext's tools: msgfmt, xgettext, msgmerge and the other msg*

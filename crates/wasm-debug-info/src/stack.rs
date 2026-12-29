@@ -1,4 +1,4 @@
-//! A program's own stack as the packet that `kandelo.stack.v1` and `.v2` give
+//! A program's own stack as the packet that `kandelo.stack.v2` gives
 //! it (docs/program-extensions.md, "Stack capture").
 //!
 //! Only a JavaScript engine can walk the stack, and it gives text. This reads
@@ -85,8 +85,6 @@ pub struct Capture<'a> {
     pub text: &'a str,
     /// The program, or `None` while a frame can be of a library.
     pub module: Option<&'a DebugInfo>,
-    /// Whether the program knows of inlined functions (version 2).
-    pub inlined: bool,
     /// At least [`wire::HEADER_BYTES`].
     pub capacity: usize,
     pub maximum_frames: usize,
@@ -106,7 +104,7 @@ fn put(packet: &mut [u8], at: u32, bytes: &[u8]) {
 /// them, innermost first, and then its own. They are written together or not at
 /// all.
 pub fn capture(capture: Capture<'_>) -> Vec<u8> {
-    let Capture { text, module, inlined, capacity, maximum_frames } = capture;
+    let Capture { text, module, capacity, maximum_frames } = capture;
     let (frames, cut) = engine_frames(text, maximum_frames);
     let mut flags = if cut { wire::FLAG_TRUNCATED } else { 0 };
     let mut packet = vec![0; wire::HEADER_BYTES as usize];
@@ -124,7 +122,7 @@ pub fn capture(capture: Capture<'_>) -> Vec<u8> {
         // never one that was inlined into it.
         let own = found.as_ref().and_then(|found| found.name.as_deref()).or(frame.name);
         let records: Vec<Record<'_>> = match &found {
-            Some(found) if inlined && !found.frames.is_empty() => found.frames.iter().map(|logical| Record {
+            Some(found) if !found.frames.is_empty() => found.frames.iter().map(|logical| Record {
                 name: if logical.inlined { logical.name.as_deref() } else { own },
                 location: Some(&logical.location),
                 inlined: logical.inlined,
@@ -174,10 +172,9 @@ pub fn capture(capture: Capture<'_>) -> Vec<u8> {
         flags |= if names_cut { wire::FLAG_TRUNCATED } else { 0 };
         count += records.len();
     }
-    let version = if inlined { wire::VERSION } else { wasm_posix_program_abi::program_extensions::stack_v1::VERSION };
     let length = packet.len() as u32;
     put(&mut packet, 0, &wire::MAGIC.to_le_bytes());
-    put(&mut packet, 4, &version.to_le_bytes());
+    put(&mut packet, 4, &wire::VERSION.to_le_bytes());
     put(&mut packet, 6, &flags.to_le_bytes());
     put(&mut packet, 8, &(count as u32).to_le_bytes());
     put(&mut packet, 12, &length.to_le_bytes());
@@ -262,18 +259,13 @@ mod tests {
         let own = module.resolve_pc(62).unwrap().name.unwrap_or_else(|| "engine".into());
         let text = alloc::format!("engine@wasm-function[{index}]:0x3e\nother@wasm-function[{index}]");
         let known = wire::FRAME_HAS_PC | wire::FRAME_HAS_NAME | wire::FRAME_HAS_SOURCE | wire::FRAME_MODULE_KNOWN;
-        let whole = Capture { text: &text, module: Some(&module), inlined: true, capacity: 65536, maximum_frames: 8 };
+        let whole = Capture { text: &text, module: Some(&module), capacity: 65536, maximum_frames: 8 };
         let callee = (index, known | wire::FRAME_INLINED, 62, 2, 8, "callee".into(), "util.c".into());
         let caller = (index, known, 62, 11, 11, own.clone(), "main.c".into());
         let (version, flags, records) = read(&capture(whole));
         assert_eq!((version, flags), (2, 0));
         assert_eq!(records[..2], [callee, caller]);
         assert_eq!((records.len(), records[2].2, &records[2].6[..]), (3, 0, ""));
-
-        // Version 1 has one record for the frame, at the innermost position.
-        let (version, _, records) = read(&capture(Capture { inlined: false, ..whole }));
-        assert_eq!((version, records.len()), (1, 2));
-        assert_eq!(records[0], (index, known, 62, 2, 8, own, "util.c".into()));
 
         // Not one of the two alone, for want of frames or of room.
         for small in [Capture { maximum_frames: 1, ..whole }, Capture { capacity: 48 + 32 + 12, ..whole }] {
@@ -290,7 +282,7 @@ mod tests {
         let name = "\u{e9}".repeat(3000);
         let text = alloc::format!("{name}@wasm-function[0]");
         let (_, flags, records) = read(&capture(Capture {
-            text: &text, module: None, inlined: true, capacity: 65536, maximum_frames: 1,
+            text: &text, module: None, capacity: 65536, maximum_frames: 1,
         }));
         assert_eq!(flags, wire::FLAG_MODULE_UNRESOLVED | wire::FLAG_TRUNCATED);
         assert_eq!(records[0].5.len(), wire::MAX_NAME_BYTES as usize);

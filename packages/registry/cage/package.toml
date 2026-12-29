@@ -6,7 +6,7 @@ kind = "program"
 # package. It forks its session program, so it is fork-instrumented.
 name = "cage"
 version = "0.3.1"
-kernel_abi = 56
+kernel_abi = 57
 # wlroots' GLES2 renderer reaches the SDK sysroot's Rust GL driver
 # through cage's -lEGL -lGLESv2 (Rust GPU slice 8, ruling F16).
 depends_on = [

@@ -1,7 +1,7 @@
 kind = "program"
 name = "retro-emulators-docs"
 version = "0.1.0"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = ["retro-emulators@0.1.0", "bash@5.2.37", "coreutils@9.6", "kernel@0.1.0", "rootfs@0.1.0"]
 
 # Manual pages for Kandelo's retro-run launcher and its emulators (fceumm, snes9x, genesis-plus-gx), generated from what each prints for --help and

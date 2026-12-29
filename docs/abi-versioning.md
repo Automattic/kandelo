@@ -497,7 +497,7 @@ transport. Selection, allocation admission and retained write payloads are
 kernel-owned; ordinary readv dispatch needs no separate entropy probe. The host and kernel must be rebuilt together. Guest program ABI
 56 and its supported digest are unchanged; existing guest binaries remain valid.
 
-Program ABI 56 is the supported baseline; ABI 55 was retired before release.
+Program ABI 57 is the supported baseline.
 The separate `abi/supported-program-baseline.json` gate preserves the current program digest across
 kernel/host rebuilds; ordinary snapshot regeneration or a program version bump
 does not bypass it. The gate also refuses additive changes to the base
@@ -508,9 +508,9 @@ affect this baseline.
 
 Run `cargo xtask check-program-baseline` for the focused check. The ordinary
 ABI check and package/build/stamping entry points enforce it as well.
-Already-built fixtures under `abi/program-fixtures/v56` must not be rebuilt to
-make compatibility tests pass; the archived ABI-55 cohort remains a refusal
-control. See the [persistent-program compatibility
+Already-built fixtures under `abi/program-fixtures/v57` must not be rebuilt to
+make compatibility tests pass. The programs of ABI 56 are kept only to test that
+they are refused. See the [persistent-program compatibility
 contract](persistent-program-compatibility.md) for exact scope and remaining
 release validation.
 
@@ -786,11 +786,9 @@ v1 and runs unchanged.
 ### Frozen baseline records
 
 A program can depend on behavior that a frozen supported baseline never
-digested. Earlier ABI-56 libc builds issue process-shared pthread requests
-400–414, but the
-digested `syscalls` section does not list them. Adding them there would
-change the ABI-56 program digest and refuse every existing program. That
-would turn a missing record into a mass rebuild.
+digested. The libc of ABI 56, for example, sent process-shared pthread requests
+400 to 414, but the digested `syscalls` section did not list them. Adding them
+there would have changed the program digest and refused every existing program.
 
 `xtask dump-abi` therefore has a third surface, `frozen_baseline_record`
 (`abi_surfaces.frozen_baseline_record`), beside `program` and
@@ -6142,3 +6140,45 @@ versions use the names of their time.
 `/proc/kandelo/memgroups/machine` keeps its name, because programs read it.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 216
+
+What changes between the kernel and its host with
+[program ABI 57](#program-abi-57):
+
+- **A program's arguments and environment** no longer pass through the host. A
+  program gets them with a system call. `kernel_get_argc`, `kernel_argv_read`,
+  `kernel_environ_count`, `kernel_environ_get` and `kernel_push_argv` are gone,
+  and `kernel_program_take_memory` does not write whether the program runs with
+  more rights than its caller.
+- **A program's time limit for itself:** a system call too, so
+  `kernel_set_interrupt_timer` is gone.
+- **The start of a `fork` child:** `kernel_is_fork_child`,
+  `kernel_get_fork_exec_argc`, `_argv` and `_path`, `kernel_clear_fork_exec` and
+  `kernel_apply_fork_fd_actions` are gone. No child is told to exec at its start.
+  `kernel_launch_fork(pid, thread, mode, scratch_bytes)` takes no size of frame
+  prefixes.
+- **What a thread's Worker saves for a `fork`:** `kernel_fork_core_next_frame`,
+  `_replay_frame` and `_prefix_bytes` are gone, and so are `_has_layouts`,
+  `_add_layouts`, `_define_object`, `_value_bytes` and `_load_object`.
+  `kernel_fork_core_records_of(stack)` says where the records of a saved stack
+  are. `_add_module(id, prefix, largest_frame)` takes a 32-bit size, and
+  `_begin(operation, at, borrowed)` asks for no memory of its own.
+- **A thread's slot** always has the same length, so
+  `thread_slot_contract` does not give one. Its variables are in a block beside it.
+
+Rebuild the kernel, the host and all programs.
+
+### Program ABI 57
+
+Forms that no build produces any more are gone, so programs and hosts have one
+way to do each of these:
+
+- **Stack capture:** `kandelo.stack.v2`, which knows inlined functions.
+- **Resuming on demand:** `kandelo.continuation-resume.v3` and version 7 of the
+  resume map. `kandelo.resume-map.v1`, which declared that version, is gone.
+- **References and imported globals of a fork:** the constants of their old
+  descriptions are gone. Hosts have not read them since adapter 168.
+
+Every program, library and disk image must be built again. Kandelo refuses
+older programs before they run, and says so.

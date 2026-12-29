@@ -31,10 +31,11 @@ beforeAll(() => {
     (func $outer (export "run") (param i32) (result i32) local.get 0 call $inner))`);
   execFileSync("wat2wasm", ["--debug-names", source, "-o", output]);
   bytes = Uint8Array.from(readFileSync(output)).buffer;
+  expect(artifactPolicyFailures(bytes)).toEqual([]);
 });
 afterAll(() => { service.terminate(); if (directory) rmSync(directory, { recursive: true }); });
 
-describe("versioned stack capture", () => {
+describe("stack capture", () => {
   it("captures actual Wasm frames and restores V8's stack limit", async () => {
     const memory = new WebAssembly.Memory({ initial: 1 });
     const descriptor = Object.getOwnPropertyDescriptor(Error, "stackTraceLimit");
@@ -46,6 +47,7 @@ describe("versioned stack capture", () => {
     expect(length, stack).toBeGreaterThan(wire.STACK_HEADER_BYTES);
     const packet = new DataView(memory.buffer, 1024, length);
     expect(packet.getUint32(0, true)).toBe(wire.STACK_MAGIC);
+    expect(packet.getUint16(wire.STACK_VERSION_OFFSET, true)).toBe(wire.STACK_VERSION);
     expect(packet.getUint32(wire.STACK_COUNT_OFFSET, true)).toBe(2);
     let offset = wire.STACK_HEADER_BYTES as number;
     for (const name of ["inner", "outer"]) {
@@ -80,7 +82,7 @@ describe("versioned stack capture", () => {
   });
   it("asks for a program only when it has read another one since", () => {
     const text = "at x (wasm://wasm/a:wasm-function[1]:0x1)";
-    const stack = { text, known: true, version: 2, capacity: 4096, maximumFrames: 8 } as const;
+    const stack = { text, known: true, capacity: 4096, maximumFrames: 8 } as const;
     let given = 0;
     const [one, two] = [connect(), connect()];
     const ask = (client: ForkResumeServiceClient, key: string, program = bytes) =>
@@ -141,27 +143,6 @@ describe("versioned stack capture", () => {
     }
     expect(sourced, JSON.stringify({ capturedStack, observed })).toEqual([["/kandelo-debug-fixture/inner.c",4,5],["/kandelo-debug-fixture/outer.c",3,3]]);
   }, 300000);
-});
-
-describe("stack capture version 2", () => {
-  it("is served to a program that imports it", async () => {
-    const source = join(directory, "stack2.wat"), output = join(directory, "stack2.wasm");
-    writeFileSync(source, `(module
-      (import "env" "memory" (memory 1))
-      (import "${wire.STACK2_MODULE}" "${wire.STACK2_IMPORT}" (func $capture (param i32 i32 i32) (result i32)))
-      (func $inner (param i32) (result i32) local.get 0 i32.const 4096 i32.const 8 call $capture)
-      (func $outer (export "run") (param i32) (result i32) local.get 0 call $inner))`);
-    execFileSync("wat2wasm", ["--debug-names", source, "-o", output]);
-    const bytes = Uint8Array.from(readFileSync(output)).buffer;
-    expect(artifactPolicyFailures(bytes)).toEqual([]);
-    const memory = new WebAssembly.Memory({ initial: 1 });
-    const capture = createStackCaptureImport(memory, 4, namer(bytes), () => true, captureWasmStackText, 2);
-    const { instance } = await WebAssembly.instantiate(bytes, { env: { memory }, [wire.STACK2_MODULE]: { [wire.STACK2_IMPORT]: capture } });
-    const length = (instance.exports.run as (pointer: number) => number)(1024);
-    const packet = new DataView(memory.buffer, 1024, length);
-    expect(packet.getUint16(wire.STACK_VERSION_OFFSET, true)).toBe(wire.STACK2_VERSION);
-    expect(packet.getUint32(wire.STACK_COUNT_OFFSET, true)).toBe(2);
-  });
 });
 
 describe("many programs that capture their stack", () => {

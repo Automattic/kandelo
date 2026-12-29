@@ -5,7 +5,7 @@ version = "2.8"
 # posix-utils-lite placeholder, which printed `patching file X` and changed
 # nothing. patch runs ed(1) through system(3) for ed-style diffs, so it is
 # fork-instrumented.
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 [source]

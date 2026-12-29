@@ -1340,7 +1340,7 @@ export __kandelo_fork_resume_table_v1: (table 1 funcref)
 
 The instrumenter defines the resume table after every source table and
 exports it, so the module imports no table and its own function table stays
-at index 0. Imported tables take the lowest indices; with the ABI-56 imports
+at index 0. Imported tables take the lowest indices; with the older imports
 `env.__wpk_fork_resume_table` and `env.__wpk_fork_ref_gc_transit` the
 program's function table was index 2, and Chromium's baseline tier compiles
 `call_indirect` on a nonzero table much more slowly. Every C function-pointer
@@ -2288,8 +2288,6 @@ the call that finds none of the enclosing construct's operands there
 to its finished output and fails the build where it does not find the place
 the instrumenter wrote. Shared-memory translation keeps the rule true, because
 it turns each access into a call that takes and returns the same values.
-A module whose map is written this way imports
-[`kandelo.resume-map.v1`](program-extensions.md#resume-map-version-1).
 A library that never reaches fork is still instrumented, because a fork
 copies its state; its header and map are present and list no activations.
 
@@ -2376,19 +2374,12 @@ if it has yet to generate that frame's function; otherwise the function runs
 against memory the module no longer owns.
 
 This needs both modules to resume on demand. If the program or the side module
-was built with `--resume replay`, or the program was instrumented before
-`kandelo.continuation-resume.v3`, the module's frames can go only to the
+was built with `--resume replay`, the module's frames can go only to the
 host's fork storage, which only a fork opens. The host refuses the first such
 frame and ends the process with an error naming the module
 (`forkOnlyFrameStorage`). The module's functions may still run between
 suspends. An uninstrumented module would leave the suspended stack without a
-trace, so `dlopen` refuses one in a program that has continuations. Only a
-program built with `--resume replay` before `kandelo.continuation-resume.v3`
-does not say that it has them.
-
-Programs built before `kandelo.continuation-resume.v2` carry a resume map
-that asks for the earlier code, in which every saved function comes back at
-once, each calling the next. The generator still produces it.
+trace, so `dlopen` refuses one in a program that has continuations.
 
 When frame storage runs out mid-capture, the fork fails with `ENOMEM` and
 the process keeps running, as in replay mode, but without replaying. The

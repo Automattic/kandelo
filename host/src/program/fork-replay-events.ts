@@ -37,7 +37,7 @@ function assertU32(value: number, context: string): void {
  * activation/function coordinates, never raw table indexes.
  *
  * Slot numbers are process-wide: a replay frame in one module may resume a
- * thunk that another module exported. ABI-56 artifacts import `table`.
+ * thunk that another module exported. Older artifacts import `table`.
  * Artifacts declaring `kandelo.fork-tables.v1` export their own resume table
  * so that no imported table moves their function table from index 0; this
  * owner mirrors every installed slot into each of those tables, so one slot

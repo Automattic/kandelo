@@ -1,7 +1,7 @@
 kind = "program"
 name = "freeciv"
 version = "3.2.6"
-kernel_abi = 56
+kernel_abi = 57
 arches = ["wasm32"]
 # libSDL2's -lEGL -lGLESv2 reach the SDK sysroot's Rust GL driver (Rust
 # GPU slice 8, ruling F16).

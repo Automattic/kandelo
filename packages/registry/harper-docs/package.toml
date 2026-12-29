@@ -1,7 +1,7 @@
 kind = "program"
 name = "harper-docs"
 version = "3.0.0"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = ["harper@3.0.0", "kernel@0.1.0", "rootfs@0.1.0"]
 
 # Manual pages for harper-cli and harper-ls, which Harper ships without manual pages, generated from what each prints for --help and

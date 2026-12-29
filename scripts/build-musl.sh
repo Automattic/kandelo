@@ -500,7 +500,7 @@ EOF
 )"
 # Programs of one ABI must keep working with a newer libc.so. A change here
 # therefore needs a new ABI version, and then this line.
-ABI_LIBC_STATE="56 21c9102dfcc31a0a"
+ABI_LIBC_STATE="57 21c9102dfcc31a0a"
 ABI_VERSION="$(sed -nE 's/^pub const ABI_VERSION: u32 = ([0-9]+);$/\1/p' "$REPO_ROOT/crates/program-abi/src/lib.rs")"
 if [ "$ARCH" = wasm32posix ] && [ "$ABI_VERSION $LIBC_STATE" != "$ABI_LIBC_STATE" ]; then
     echo "The libc's structures are \"$ABI_VERSION $LIBC_STATE\", expected \"$ABI_LIBC_STATE\" (ABI version, layouts)." >&2

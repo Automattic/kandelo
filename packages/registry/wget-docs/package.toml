@@ -1,7 +1,7 @@
 kind = "program"
 name = "wget-docs"
 version = "1.25.0"
-kernel_abi = 56
+kernel_abi = 57
 depends_on = []
 
 # Upstream manual pages for the `wget` package (wget), generated

@@ -3,7 +3,7 @@
 kind = "library"
 name = "node-libuv"
 version = "1.52.1"
-kernel_abi = 56
+kernel_abi = 57
 arches = ["wasm32"]
 
 [[host_tools]]

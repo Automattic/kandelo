@@ -40,7 +40,7 @@ pub mod names {
         wasm_posix_program_abi::program_extensions::fork_tables_v1::RESUME_PEEK;
     pub const EXPORT_RESUME_TABLE: &str =
         wasm_posix_program_abi::program_extensions::fork_tables_v1::RESUME_TABLE_EXPORT;
-    /// The ABI-56 imported resume table, still recognized in input modules.
+    /// The older imported resume table, still recognized in input modules.
     pub const IMPORT_RESUME_TABLE: &str = wasm_posix_program_abi::abi::WPK_FORK_RESUME_IMPORT_TABLE;
     pub const IMPORT_REFERENCE_VECTOR_BEGIN: &str =
         wasm_posix_program_abi::abi::WPK_FORK_REFERENCE_IMPORT_VECTOR_BEGIN;
