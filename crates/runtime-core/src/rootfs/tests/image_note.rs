@@ -63,7 +63,7 @@ fn changed(created: Option<(i64, u32)>) -> Vec<String> {
     let mut names = Vec::new();
     let mut directories = vec![b"/".to_vec()];
     while let Some(directory) = directories.pop() {
-        let until = unchanged_until(lstat(&directory).unwrap().st_ino, created).unwrap();
+        let unchanged = unchanged_entries(&lstat(&directory).unwrap(), created).unwrap();
         let handle = opendir(&directory).unwrap();
         let mut name = [0; 256];
         while let Some((_, _, length)) = readdir(handle, &mut name).unwrap() {
@@ -76,7 +76,7 @@ fn changed(created: Option<(i64, u32)>) -> Vec<String> {
             }
             path.extend_from_slice(&name[..length]);
             let stat = lstat(&path).unwrap();
-            if until.is_none_or(|until| (stat.st_ctime_sec, stat.st_ctime_nsec) > until) {
+            if !unchanged.has(&stat) {
                 names.push(String::from_utf8(path.clone()).unwrap());
             }
             if stat.st_mode & S_IFMT == S_IFDIR {

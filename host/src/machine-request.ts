@@ -196,7 +196,8 @@ export function readListing(pieces: readonly Uint8Array[]): VfsDirEntrySnapshot[
     const name = reader.text();
     const description = reader.description();
     const target = reader.text();
-    entries.push({ name, ...description, ...(target === "" ? {} : { target }) });
+    const changed = reader.word() === 1;
+    entries.push({ name, ...description, ...(target === "" ? {} : { target }), changed });
   }
   return entries;
 }

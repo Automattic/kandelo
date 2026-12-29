@@ -3,7 +3,6 @@ import { test } from "node:test";
 import { unzipSync } from "fflate";
 import { FileNotFetchedError, fileRangeReader, type KernelLike, type KernelVfsReader } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { BUFFERED_ZIP_LIMIT, createExportSink, exportFilesZip, type ExportSink } from "./export-files";
-import { openReferenceFiles } from "../kernel-host/reference-files";
 
 function output() {
   const chunks: Uint8Array[] = [];
@@ -21,7 +20,7 @@ test("chunks large files, reads empty files, preserves Unix link metadata, and a
   const content = new Uint8Array(700000).map((_, index) => index % 251);
   const reads: number[] = [];
   let writing = false;
-  const metadata = (name: string, mode: number, size: number, target?: string) => ({ name, mode, size, uid: 1000, gid: 1000, target });
+  const metadata = (name: string, mode: number, size: number, target?: string) => ({ name, mode, size, uid: 1000, gid: 1000, target, changed: true });
   const reader: KernelVfsReader = {
     readDir: async () => [metadata("data.bin", 0o100755, content.length), metadata("empty", 0o100644, 0), metadata("link", 0o120777, 8, "data.bin")],
     readRange: async (path, offset, length) => {
@@ -63,7 +62,7 @@ test("missing data, malicious names, and write failures abort without completing
     const target = output();
     if (scenario === "write") target.sink.write = async () => { throw new Error("disk full"); };
     const reader: KernelVfsReader = {
-      readDir: async () => [{ name: scenario === "unsafe" ? "../escape" : "file", mode: 0o100644, uid: 0, gid: 0, size: 2 }],
+      readDir: async () => [{ name: scenario === "unsafe" ? "../escape" : "file", mode: 0o100644, uid: 0, gid: 0, size: 2, changed: true }],
       readRange: async () => scenario === "missing" ? null : new Uint8Array([1, 2]),
     };
     await assert.rejects(exportFilesZip(reader, "/", target.sink, new AbortController().signal, () => {}));
@@ -85,61 +84,26 @@ test("buffered saves enforce the advertised archive-size limit", async () => {
   }
 });
 
-test("comparison omits byte-identical files, preserves additions and metadata changes, and handles type replacements", async () => {
-  const entry = (name: string, mode = 0o100644, size = 3) => ({ name, mode, size, uid: 1000, gid: 1000 });
-  const original = [entry("same"), entry("edited"), entry("mode"), entry("removed"), entry("was-link", 0o120777), entry("empty", 0o40755, 0)];
-  const current = [entry("same"), entry("edited"), entry("mode", 0o100755), entry("new"), entry("was-link", 0o40755, 0), entry("empty", 0o40755, 0), entry("new-empty", 0o40755, 0)];
+test("added and changed files are what the kernel says changed, with the folders they are in", async () => {
+  const entry = (name: string, changed: boolean, mode = 0o100644) => ({ name, mode, size: 3, uid: 1000, gid: 1000, changed, target: (mode & 0xf000) === 0xa000 ? "to" : undefined });
+  const folders: Record<string, ReturnType<typeof entry>[]> = {
+    "/": [entry("same", false), entry("edited", true), entry("link", false, 0o120777), entry("new-link", true, 0o120777),
+      entry("kept", false, 0o40755), entry("empty", false, 0o40755), entry("new-empty", true, 0o40755)],
+    "/kept": [entry("old", false), entry("new", true)],
+  };
+  const reads: string[] = [];
   const reader: KernelVfsReader = {
-    readDir: async path => path === "/" ? current : path === "/was-link" ? [entry("child")] : [],
-    readRange: async (path, offset, length) => new TextEncoder().encode(path === "/edited" ? "new" : "old").slice(offset, offset + length),
-  };
-  const reference: KernelVfsReader = {
-    readDir: async path => { assert.notEqual(path, "/was-link"); return path === "/" ? original : []; },
-    readRange: async (_path, offset, length) => new TextEncoder().encode("old").slice(offset, offset + length),
+    readDir: async path => folders[path] ?? [],
+    readRange: async (path, offset, length) => { reads.push(path); return new TextEncoder().encode("abc").slice(offset, offset + length); },
   };
   const target = output();
-  const result = await exportFilesZip(reader, "/", target.sink, new AbortController().signal, () => {}, reference);
-  assert.equal(result.unchanged, 1);
-  assert.deepEqual(Object.keys(unzipSync(Buffer.concat(target.chunks))).sort(), ["edited", "mode", "new", "new-empty/", "was-link/", "was-link/child"]);
-  const selected = output();
-  await exportFilesZip(reader, "/was-link", selected.sink, new AbortController().signal, () => {}, reference);
-  assert.deepEqual(Object.keys(unzipSync(Buffer.concat(selected.chunks))), ["child"]);
+  const result = await exportFilesZip(reader, "/", target.sink, new AbortController().signal, () => {}, true);
+  assert.deepEqual([result.files, result.unchanged], [3, 3]);
+  assert.deepEqual(Object.keys(unzipSync(Buffer.concat(target.chunks))).sort(), ["edited", "kept/", "kept/new", "new-empty/", "new-link"]);
+  assert.deepEqual(reads, ["/edited", "/kept/new"], "nothing else is read, or downloaded");
 });
 
-test("reference read failure fails the export instead of treating an unreadable original as a new file", async () => {
-  const reader: KernelVfsReader = { readDir: async () => [{ name: "file", mode: 0o100644, size: 1, uid: 0, gid: 0 }], readRange: async () => new Uint8Array([1]) };
-  const target = output();
-  await assert.rejects(exportFilesZip(reader, "/", target.sink, new AbortController().signal, () => {}, { ...reader, readRange: async () => null }), /Cannot compare file/);
-  assert.equal(target.aborted, true);
-  assert.equal(target.closed, false);
-});
-
-test("reference ownership waits for initialization before retirement and releases its source exactly once", async () => {
-  const events: string[] = [];
-  let complete!: () => void;
-  const controller = new AbortController();
-  const opening = openReferenceFiles(
-    () => ({ destroy: async () => { events.push("destroy"); }, readDirFromVfs: async () => [], readFileRangeFromVfs: async () => new Uint8Array() }),
-    () => new Promise<void>(resolve => { complete = resolve; }),
-    controller.signal, () => {}, async () => { events.push("release"); },
-  );
-  controller.abort();
-  assert.equal(events.length, 0);
-  complete();
-  await assert.rejects(opening, { name: "AbortError" });
-  assert.deepEqual(events, ["destroy", "release"]);
-  const reader = await openReferenceFiles(
-    () => ({ destroy: async () => { events.push("destroy"); }, readDirFromVfs: async () => [], readFileRangeFromVfs: async () => new Uint8Array() }),
-    async () => {}, new AbortController().signal, () => {}, async () => { events.push("release"); },
-  );
-  assert.deepEqual(await reader.readDir("/"), []);
-  await reader.dispose();
-  await reader.dispose();
-  assert.deepEqual(events, ["destroy", "release", "destroy", "release"]);
-  await assert.rejects(reader.readDir("/"), /closed/);
-});
-
-const file = (name: string, size = 3) => ({ name, mode: 0o100644, size, uid: 0, gid: 0 });
+const file = (name: string, size = 3) => ({ name, mode: 0o100644, size, uid: 0, gid: 0, changed: true });
 const text = (value: string, offset: number, length: number) => new TextEncoder().encode(value).slice(offset, offset + length);
 /** Reads the files `there`, and says of all others that they could not be fetched. */
 const readerOf = (names: string[], there: Record<string, string>): KernelVfsReader => ({
@@ -149,9 +113,9 @@ const readerOf = (names: string[], there: Record<string, string>): KernelVfsRead
     return text(there[path], offset, length);
   },
 });
-const run = async (reader: KernelVfsReader, reference?: KernelVfsReader) => {
+const run = async (reader: KernelVfsReader) => {
   const target = output();
-  const result = await exportFilesZip(reader, "/", target.sink, new AbortController().signal, () => {}, reference);
+  const result = await exportFilesZip(reader, "/", target.sink, new AbortController().signal, () => {});
   return { result, target, files: unzipSync(Buffer.concat(target.chunks)) };
 };
 
@@ -165,14 +129,6 @@ test("files that could not be fetched are left out, counted, and listed in the Z
   const whole = await run(readerOf(["here"], { "/here": "abc" }));
   assert.equal(whole.result.missingList, undefined);
   assert.deepEqual(Object.keys(whole.files), ["here"]);
-});
-
-test("a comparison takes a file that was never fetched as unchanged, and keeps one that has nothing to be compared with", async () => {
-  const names = ["never-fetched", "original-gone", "same"];
-  const { result, files } = await run(
-    readerOf(names, { "/original-gone": "abc", "/same": "abc" }), readerOf(names, { "/never-fetched": "abc", "/same": "abc" }));
-  assert.deepEqual(Object.keys(files), ["original-gone"]);
-  assert.deepEqual([result.unchanged, result.missing], [2, []]);
 });
 
 test("a file that stops in the middle, or cannot be read for another reason, fails the export", async () => {

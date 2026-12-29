@@ -75,8 +75,6 @@ export class BrowserComputerStore {
         : !Number.isSafeInteger(record.expiresAt) || record.expiresAt! < record.lastOpenedAt)
       || (record.partialImageSha256 !== undefined
         && (typeof record.partialImageSha256 !== "string" || !/^[0-9a-f]{64}$/.test(record.partialImageSha256)))
-      || (record.referenceImageIdentity !== undefined
-        && (typeof record.referenceImageIdentity !== "string" || !/^(vfs|download)-sha256:[0-9a-f]{64}$/.test(record.referenceImageIdentity)))
       || (record.lazyAddresses !== undefined && !validLazyAddresses(record.lazyAddresses))) {
       throw new Error(`Computer ${id} has invalid metadata`);
     }
@@ -162,13 +160,9 @@ export class BrowserComputerStore {
     });
   }
 
-  update(id: string, change: { title?: string; retention?: "saved"; opened?: boolean; profileId?: string; partialImageSha256?: string; referenceImageIdentity?: string; lazyAddresses?: ComputerLazyAddresses }): Promise<StoredComputer> {
+  update(id: string, change: { title?: string; retention?: "saved"; opened?: boolean; profileId?: string; partialImageSha256?: string; lazyAddresses?: ComputerLazyAddresses }): Promise<StoredComputer> {
     return this.locked(async () => {
       const record = await this.readUnlocked(id);
-      if (change.referenceImageIdentity !== undefined) {
-        if (!/^(vfs|download)-sha256:[0-9a-f]{64}$/.test(change.referenceImageIdentity)) throw new Error("Invalid reference image identity");
-        record.referenceImageIdentity = change.referenceImageIdentity;
-      }
       if (change.lazyAddresses !== undefined) {
         if (!validLazyAddresses(change.lazyAddresses)) throw new Error("Invalid addresses of a computer's image files");
         record.lazyAddresses = change.lazyAddresses;

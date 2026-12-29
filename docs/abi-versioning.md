@@ -5843,3 +5843,12 @@ A host tells the kernel of each channel before its thread runs
 whether the thread was told to leave.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 190
+
+The answer to `KIND_LIST_DIRECTORY` has a last `u32` for each entry: whether the
+computer made or changed it since it was made of its image. The request's first
+two values can say when that was, for a computer that was made of an image
+that a person has.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

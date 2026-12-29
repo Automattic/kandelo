@@ -27,22 +27,19 @@ the guest or produce a bootable image. See the [user guide](../docs-site/guide/m
 for exclusions, metadata, and ZIP limits. Node uses the same captured reader;
 the download controls are browser-only.
 
-New computers default to **Added and changed files**, which compares the live
-tree with a separately opened reference image through `KernelHost.referenceFiles`.
-The reference reader uses the normal `BrowserKernel` directory/range-read
-surface, including lazy resource resolution, without starting guest apps or
-attaching persistence. Its worker is retired before its staged source is
-removed. The comparison streams bytes rather than retaining entire files;
-unchanged directories are omitted unless needed to contain changed entries.
-**All files** does not open a reference reader. File contents, mode, uid/gid,
-entry types, and link targets are compared; timestamps are not.
+The default is **Added and changed files**. The kernel says for each entry of a
+folder whether the computer made or changed it since it was made of its image
+(`KIND_LIST_DIRECTORY` in `machine_request_wire`), which it knows from the disk
+alone ([which files a computer changed](persistence-durability.md#which-files-a-computer-changed)).
+So this works for computers of older versions too, and nothing that is left out
+is read or downloaded. A file counts as changed once it was written, even if its
+contents are the same again. A folder counts as changed when something was made
+in it or removed from it, so it can be in the ZIP empty.
 
-`StoredComputer.referenceImageIdentity` pins the initial source identity in
-`computer.json`: `vfs-sha256:` for decoded positioned sources or
-`download-sha256:` for byte-backed downloads. Restored computers retain that
-identity rather than adopting the current template. Legacy computers without
-it retain full export but disable comparison. These are optional app metadata
-and session-reader additions, with no filesystem format or guest ABI change.
+For a computer that was made of an image that is no Kandelo product,
+`KernelHost.madeOfOwnImageAt` has the time from `computer.json`. An older disk of such a computer
+does not say what the image had, and the kernel then goes by that time. The
+dialog names it.
 
 Kandelo uses SharedArrayBuffer, workers, `Atomics.waitAsync`, and WebAssembly
 features whose availability varies by browser engine and guest architecture.

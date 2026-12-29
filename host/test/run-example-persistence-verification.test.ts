@@ -11,12 +11,12 @@ const directory: VfsPathStat = { mode: 0o040755, size: 0, uid: 0, gid: 0 };
 
 function fixture() {
   const children: VfsDirEntrySnapshot[] = [
-    { name: "work", ...directory },
-    { name: "link", mode: 0o120777, size: 4, uid: 1, gid: 2, target: "work" },
+    { name: "work", ...directory, changed: false },
+    { name: "link", mode: 0o120777, size: 4, uid: 1, gid: 2, target: "work", changed: false },
   ];
   const work: VfsDirEntrySnapshot[] = [
-    { name: "state", mode: 0o100640, size: 4, uid: 3, gid: 4 },
-    { name: "large", mode: 0o100600, size: 2 * 1024 * 1024 + 7, uid: 0, gid: 0 },
+    { name: "state", mode: 0o100640, size: 4, uid: 3, gid: 4, changed: false },
+    { name: "large", mode: 0o100600, size: 2 * 1024 * 1024 + 7, uid: 0, gid: 0, changed: false },
   ];
   let state = new TextEncoder().encode("data");
   let largeTail = 0;
@@ -85,7 +85,7 @@ describe("persistent runner fixture inspection", () => {
 
   it("fails closed on an invalid fixture tree", async () => {
     const machine = fixture();
-    machine.children.push({ name: "..", ...directory });
+    machine.children.push({ name: "..", ...directory, changed: false });
     await expect(inspectPersistentFixture(machine.host)).rejects.toThrow(/invalid persistent fixture entry/);
     machine.children.pop();
     machine.work[0].size = 5;

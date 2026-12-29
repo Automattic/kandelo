@@ -101,8 +101,8 @@ file transfers, and keeping your work. Help is also available from the
 initial setup screen if a computer cannot start.
 
 Use **More → Export files…** on a running computer to download its filesystem
-files or a selected folder as a ZIP. Choose **Added and changed files** to
-compare with its reference image, or **All files** to include unchanged files.
+files or a selected folder as a ZIP. **Added and changed files** leaves out what
+came with the computer, and **All files** includes it.
 See [file transfers](./moving-files.md)
 for included files, browser save behavior, and export limits.
 

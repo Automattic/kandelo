@@ -909,14 +909,15 @@ describe("BrowserKernel", () => {
     await new Promise((r) => setTimeout(r, 0));
     const { requestId, record } = w.lastMessage("machine_request");
     expect(readMachineRequest({ record })).toMatchObject({ kind: MACHINE_REQUEST.listDirectory, name: "/home/maker/mcp" });
-    const blob = (text: string) => [new Uint8Array(new Uint32Array([text.length]).buffer), new TextEncoder().encode(text)];
+    const word = (value: number) => new Uint8Array(new Uint32Array([value]).buffer);
+    const blob = (text: string) => [word(text.length), new TextEncoder().encode(text)];
     w.simulateMessage({ type: "machine_answer", requestId, end: 0, pieces: [
-      ...blob("run_command.json"), describeFile(0o100644, 12), ...blob(""),
-      ...blob("link"), describeFile(0o120777, 5), ...blob("there"),
+      ...blob("run_command.json"), describeFile(0o100644, 12), ...blob(""), word(0),
+      ...blob("link"), describeFile(0o120777, 5), ...blob("there"), word(1),
     ] });
     expect(await listPromise).toEqual([
-      { name: "run_command.json", mode: 0o100644, size: 12, uid: 0, gid: 0 },
-      { name: "link", mode: 0o120777, size: 5, uid: 0, gid: 0, target: "there" },
+      { name: "run_command.json", mode: 0o100644, size: 12, uid: 0, gid: 0, changed: false },
+      { name: "link", mode: 0o120777, size: 5, uid: 0, gid: 0, target: "there", changed: true },
     ]);
   });
 
