@@ -1,0 +1,1 @@
+**`fma()` keeps the sign of a tiny negative product.** `fma(x, y, 0.0)` returned `+0` instead of `-0` when `x * y` was too small to represent. This is [musl's own fix](https://github.com/kraj/musl/commit/9683bd62414604d3bd56cf6bd7be8f54aa31e7d3), made after the release Kandelo uses. Python's `test_math` checks it.
