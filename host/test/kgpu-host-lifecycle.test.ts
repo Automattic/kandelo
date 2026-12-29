@@ -85,7 +85,9 @@ function fakeShell(worker: MockWorkerHandle) {
   };
 }
 
-function harness(memory = backing(), { drained = [] as Uint8Array[], zombie = false } = {}) {
+function harness(memory = backing(), { drained = [], zombie = false, createWorker }: {
+  drained?: Uint8Array[]; zombie?: boolean; createWorker?: () => MockWorkerHandle;
+} = {}) {
   const calls: string[] = [];
   const workers: MockWorkerHandle[] = [];
   const diagnostics: string[] = [];
@@ -113,7 +115,7 @@ function harness(memory = backing(), { drained = [] as Uint8Array[], zombie = fa
   const host: KgpuHost = new KgpuHost({
     renderer: "webgl2",
     executor: { executorBytes: new ArrayBuffer(8) },
-    createWorker: () => { const worker = zombie ? new ZombieWorker() : new HeldWorker(); workers.push(worker); return worker; },
+    createWorker: createWorker ?? (() => { const worker = zombie ? new ZombieWorker() : new HeldWorker(); workers.push(worker); return worker; }),
     kernel,
     onDiagnostic: message => diagnostics.push(message),
     onDeviceState: state => states.push(state),
@@ -263,6 +265,19 @@ describe("KgpuHost lifecycle", () => {
     await settle();
     expect(workers).toHaveLength(0);
     expect(words(calls)).toEqual(["gone 3"]);
+  });
+
+  // The kernel waits for a word after each order. Without one, a program that
+  // draws would wait for ever.
+  it("answers an order for a worker that cannot be created", async () => {
+    const { host, calls, workers, diagnostics, memory } = harness(backing(), {
+      createWorker: () => { throw new Error("no more threads"); },
+    });
+    host.onStart(4, memory);
+    await settle();
+    expect(workers).toHaveLength(0);
+    expect(words(calls)).toEqual(["gone 4"]);
+    expect(diagnostics).toEqual(["GPU worker could not be created: Error: no more threads"]);
   });
 
   it("reports the device states the kernel tells (slice 6 H9)", () => {

@@ -1,0 +1,3 @@
+**A program that draws no longer waits for ever when the browser cannot start
+the graphics worker.** The kernel now hears that the worker did not start, and
+tries again or reports the graphics device as down.

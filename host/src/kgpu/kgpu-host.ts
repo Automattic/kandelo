@@ -272,8 +272,17 @@ export class KgpuHost {
       this.#tell(generation, "gone");
       return;
     }
+    let handle: ReturnType<KgpuHostOptions["createWorker"]>;
+    try {
+      handle = this.#options.createWorker();
+    } catch (error) {
+      // The browser has no thread or memory for one. The kernel waits for a
+      // word, and with it the programs that draw.
+      this.#diagnostic(`GPU worker could not be created: ${String(error)}`);
+      this.#tell(generation, "gone");
+      return;
+    }
     const channel = new MessageChannel();
-    const handle = this.#options.createWorker();
     this.#stats.workersStarted++;
     const session: Session = {
       generation, handle, port: channel.port1, memory,
