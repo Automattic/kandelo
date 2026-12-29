@@ -1072,6 +1072,10 @@ pub mod machine_request_wire {
     /// The addresses from which files of the image are fetched when a program
     /// first reads them: for each, once, a `u32` length and its bytes.
     pub const KIND_LIST_DOWNLOADS: u32 = 34;
+    /// Wait until all sound that programs made has been played. ETIMEDOUT after
+    /// value 0 milliseconds: a page's audio clock can stand still. The answer
+    /// is empty.
+    pub const KIND_SOUND_END: u32 = 35;
 
     /// Files into and out of a machine. All numbers are little-endian, and a
     /// text has a `u32` length before it.
@@ -4031,7 +4035,8 @@ pub mod abi {
     /// 205: the kernel says who owns the display and when what a host shows of
     ///     it changed (`host_kms_set_master` and `host_kms_drop_master` are
     ///     gone).
-    pub const HOST_ADAPTER_VERSION: u32 = 205;
+    /// 206: a request waits for the end of all sound (`KIND_SOUND_END`).
+    pub const HOST_ADAPTER_VERSION: u32 = 206;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

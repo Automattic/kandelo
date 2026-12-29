@@ -16,7 +16,7 @@ pub fn next(table: &mut ProcessTable) -> Option<MonotonicNs> {
 
 pub fn expire(table: &mut ProcessTable, host: &mut dyn HostIO, now: MonotonicNs) {
     crate::clipboard::expire(now);
-    crate::audio::play_silently(now);
+    crate::audio::expire(now);
     crate::session::expire(host, now);
     crate::exchange::activation::expire(now);
     table.kgpu_expire(host, u64::try_from(now).unwrap_or(0));

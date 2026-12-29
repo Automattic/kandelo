@@ -274,8 +274,7 @@ function forwardFramebuffers(kernel: CentralizedKernelWorker): void {
 
 /** The page plays the computer's sound, through a port that it gets from here. */
 function connectSound(): MessagePort {
-  const pcmTransport = computer.kernel.pcmTransport();
-  pcmMirror = new BrowserPcmMirror(pcmTransport);
+  pcmMirror = new BrowserPcmMirror(computer.kernel.pcmTransport(), () => computer.kernel.soundPlayed());
   // The page is told once that this machine makes sound. A program that speaks
   // one sentence into a sink the user never enabled keeps the hint up after it
   // exits, which is when losing it would cost the user most.
@@ -434,14 +433,23 @@ async function writeNewFile<Result>(
 
 /** Close what only a browser has. Goes on after a failure, and says it then. */
 async function closePlatform(): Promise<void> {
-  if (computer.kernel !== undefined && !(await computer.kernel.waitForPcmDrain(PCM_DESTROY_DRAIN_TIMEOUT_MS))) {
-    computer.post({
-      type: "host_diagnostic",
-      pid: 0,
-      source: "browser PCM output",
-      message:
-        "Audio clock did not consume the queued close tail before machine teardown; the remaining tail was discarded.",
-    });
+  try {
+    // An image that failed early can leave no kernel to ask.
+    if (computer.kernel?.canReportPrograms) {
+      await computer.kernel.requests.ask(MACHINE_REQUEST.soundEnd, "", [PCM_DESTROY_DRAIN_TIMEOUT_MS]);
+    }
+  } catch (error) {
+    if (!(error instanceof MachineRequestError && error.errno === ERRNO.ETIMEDOUT)) {
+      console.error(`waiting for the end of the sound failed: ${formatHostErrorDiagnostic(error)}`);
+    } else {
+      computer.post({
+        type: "host_diagnostic",
+        pid: 0,
+        source: "browser PCM output",
+        message:
+          "Audio clock did not consume the queued close tail before machine teardown; the remaining tail was discarded.",
+      });
+    }
   }
   try {
     await computer.kernel?.shutdownKgpu();
@@ -452,7 +460,6 @@ async function closePlatform(): Promise<void> {
     () => framebufferMirrors.clear(),
     () => { pcmMirror?.close(); pcmMirror = null; },
     () => { pcmConnection?.close(); pcmConnection = null; },
-    () => computer.kernel?.shutdownPcmTransport(),
     () => { opfsImageReader?.close(); opfsImageReader = null; },
     () => storageCloseLedger.closeAll(),
     async () => { await resolvedStore?.close(); resolvedStore = undefined; },
@@ -530,6 +537,7 @@ page.onmessage = ({ data: message }) => {
       break;
     case "pcm_output_failed":
       markPcmFatalError(pcmControlWords(computer.kernel.pcmTransport()));
+      computer.kernel.soundPlayed();
       break;
     case "fb_release_generation_ack":
       acknowledgeMainFramebufferRelease(message.requestId);
