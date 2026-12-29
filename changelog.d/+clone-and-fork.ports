@@ -1,0 +1,1 @@
+**Programs that contain both `clone()` and `fork()` can be built.** The linker refused them with "duplicate symbol: _Fork". `clone()` itself still makes no process: it fails with `ENOSYS`, and `fork()`, `vfork()` and `posix_spawn()` work.
