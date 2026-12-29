@@ -21,9 +21,9 @@ pub const PIPE_BUF: usize = 4096;
 
 const INITIAL_GROWN_CAPACITY: usize = 4096;
 
-/// The socket buffer space behind one direction of a stream socket
-/// connection: the writing socket's `SO_SNDBUF` and the reading socket's
-/// `SO_RCVBUF`, in bytes.
+/// A socket's `SO_SNDBUF` and `SO_RCVBUF`, in bytes. For one direction of a
+/// stream connection: the writing socket's `SO_SNDBUF` and the reading
+/// socket's `SO_RCVBUF`.
 ///
 /// WHY on the pipe: a connection's pipes are machine-wide and outlive fork,
 /// so its two sockets can belong to different processes. Neither socket can
@@ -31,12 +31,12 @@ const INITIAL_GROWN_CAPACITY: usize = 4096;
 /// reads. Each socket owns one component of each pipe it uses, and the pipe
 /// is the one place where both components meet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StreamSpace {
+pub struct SocketSpace {
     pub send: usize,
     pub receive: usize,
 }
 
-impl StreamSpace {
+impl SocketSpace {
     /// The bytes one direction may hold in flight. A real stack holds up to
     /// the sender's send buffer plus the receiver's receive buffer; a
     /// Kandelo direction is one queue, so it holds their sum.
@@ -628,7 +628,7 @@ pub struct PipeBuffer {
     /// For a stream socket connection, the two socket buffers whose sum is
     /// `capacity`. `None` for pipes, FIFOs and host-bridged connections,
     /// whose capacity is fixed.
-    stream_space: Option<StreamSpace>,
+    stream_space: Option<SocketSpace>,
     #[cfg(test)]
     fail_fifo_buffer_allocation: bool,
     head: usize,
@@ -930,7 +930,7 @@ impl PipeBuffer {
     /// capacity is the space of the two socket buffers behind it, and it is
     /// grown on demand: growth is charged to the I/O memory budget when bytes
     /// arrive, and a refused growth fails that write with `ENOMEM`.
-    fn new_stream(space: StreamSpace) -> Self {
+    fn new_stream(space: SocketSpace) -> Self {
         let mut pipe = Self::grown_on_demand(space.capacity());
         pipe.stream_space = Some(space);
         pipe
@@ -1407,7 +1407,7 @@ impl PipeBuffer {
     }
 
     /// The socket buffers behind a stream socket connection's direction.
-    pub fn stream_space(&self) -> Option<StreamSpace> {
+    pub fn stream_space(&self) -> Option<SocketSpace> {
         self.stream_space
     }
 
@@ -1426,7 +1426,7 @@ impl PipeBuffer {
     /// drains, and the demand-backed ring keeps its larger backing until
     /// then. More room wakes writers parked on a full direction and
     /// reports the direction writable to poll, select and epoll.
-    fn update_stream_space(&mut self, change: impl FnOnce(&mut StreamSpace)) {
+    fn update_stream_space(&mut self, change: impl FnOnce(&mut SocketSpace)) {
         let Some(mut space) = self.stream_space else { return };
         debug_assert!(self.demand_backed, "only demand-backed stream pipes can change size");
         let previous_free = self.free_space();
@@ -2153,12 +2153,12 @@ impl PipeTable {
     /// accepted socket inherits.
     pub fn try_alloc_stream_connection(
         &mut self,
-        first: StreamSpace,
-        second: StreamSpace,
+        first: SocketSpace,
+        second: SocketSpace,
     ) -> Result<(usize, usize), Errno> {
         self.try_alloc_pair(
-            PipeBuffer::new_stream(StreamSpace { send: first.send, receive: second.receive }),
-            PipeBuffer::new_stream(StreamSpace { send: second.send, receive: first.receive }),
+            PipeBuffer::new_stream(SocketSpace { send: first.send, receive: second.receive }),
+            PipeBuffer::new_stream(SocketSpace { send: second.send, receive: first.receive }),
         )
     }
 

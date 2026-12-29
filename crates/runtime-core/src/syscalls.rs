@@ -13659,8 +13659,8 @@ pub fn sys_socketpair(
     // and therefore must not acquire unrelated stream buffers.
     let pipe_indices = if stype == SocketType::Stream {
         let pipe_table = unsafe { crate::pipe::global_pipe_table() };
-        let space_a = endpoint_a.borrow_mut().stream_space();
-        let space_b = endpoint_b.borrow_mut().stream_space();
+        let space_a = endpoint_a.borrow_mut().buffer_space();
+        let space_b = endpoint_b.borrow_mut().buffer_space();
         match pipe_table.try_alloc_stream_connection(space_a, space_b) {
             Ok(indices) => Some(indices),
             Err(error) => {
@@ -13704,8 +13704,6 @@ pub fn sys_socketpair(
     let fd1 = proc.publish_descriptor(second, -((sock_b_idx as i64) + 1), fd_flags);
     Ok((fd0, fd1))
 }
-
-const UDP_DATAGRAM_QUEUE_LIMIT: usize = 128;
 
 fn sockaddr_family(addr: &[u8]) -> Result<u16, Errno> {
     if addr.len() < 2 {
@@ -14257,12 +14255,9 @@ fn udp_queue_datagram(
     sock: &mut crate::socket::SocketInfo,
     make_datagram: impl FnOnce() -> Result<crate::socket::Datagram, Errno>,
 ) {
-    // This is a fixed internal queue limit. SO_RCVBUF sizes stream sockets
-    // only; a datagram socket stores the request without applying it and
-    // getsockopt reports a fixed value (docs/posix-status.md).
     // UDP is unreliable, so a full receive queue drops the incoming datagram
     // while preserving the order of datagrams that were already accepted.
-    if sock.dgram_queue.len() >= UDP_DATAGRAM_QUEUE_LIMIT {
+    if sock.datagram_queue_full() {
         return;
     }
     if sock.dgram_queue.try_reserve(1).is_err() { return; }
@@ -14281,7 +14276,7 @@ fn unix_queue_datagram(
     // AF_UNIX datagrams are reliable. EAGAIN enters the host's ordinary
     // blocking-write retry path, while O_NONBLOCK or MSG_DONTWAIT exposes it
     // directly to the caller.
-    if sock.dgram_queue.len() >= UDP_DATAGRAM_QUEUE_LIMIT {
+    if sock.datagram_queue_full() {
         return Err(Errno::EAGAIN);
     }
     sock.dgram_queue.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
@@ -14626,6 +14621,7 @@ fn udp_send_datagram(
     let route = ipv4_send_route(host, dst_addr, control)?;
     let (state, shut_wr) = {
         let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
+        sock.check_datagram_size(buf.len())?;
         (sock.state, sock.shut_wr)
     };
     if shut_wr {
@@ -14764,6 +14760,7 @@ fn send_unix_datagram(
         if sender.shut_wr {
             return Err(Errno::EPIPE);
         }
+        sender.check_datagram_size(buf.len())?;
         (sender.endpoint_id, sender.bind_path.clone(), unix_datagram_passcred(&sender))
     };
     let endpoint = crate::socket::unix_endpoint(destination_id).ok_or(Errno::ECONNREFUSED)?;
@@ -14954,6 +14951,7 @@ fn udp6_send_datagram(
 
     let (state, shut_wr) = {
         let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
+        sock.check_datagram_size(buf.len())?;
         (sock.state, sock.shut_wr)
     };
     if shut_wr {
@@ -15599,17 +15597,14 @@ pub fn sys_getsockopt(proc: &mut Process, fd: i32, level: u32, optname: u32) -> 
             } else {
                 0
             }),
-            // A stream socket reports the size it keeps, which sizes its
-            // connection's pipes (see `crate::socket::socket_buffer_request`).
-            SO_RCVBUF | SO_SNDBUF
-                if sock.sock_type == SocketType::Stream && sock.domain != SocketDomain::Netlink =>
-            {
-                let space = sock.stream_space();
+            // Sizes a stream connection's pipes and a datagram queue (see
+            // `crate::socket::socket_buffer_request`).
+            SO_RCVBUF | SO_SNDBUF if sock.domain != SocketDomain::Netlink => {
+                let space = sock.buffer_space();
                 let size = if optname == SO_SNDBUF { space.send } else { space.receive };
                 Ok(size as u32)
             }
-            // Datagram queues are bounded by a datagram count, which these
-            // options don't change. Report the fixed default rather than a
+            // Netlink queues have a fixed size. Report it rather than a
             // requested size that nothing applies.
             SO_RCVBUF | SO_SNDBUF => Ok(DEFAULT_PIPE_CAPACITY as u32),
             SO_REUSEADDR
@@ -16009,7 +16004,11 @@ pub fn sys_setsockopt(
         SOL_SOCKET => match optname {
             SO_RCVBUF | SO_SNDBUF => {
                 let size = crate::socket::socket_buffer_request(value)?;
+                let was_full = sock.datagram_queue_full();
                 sock.set_option(level, optname, size as u32)?;
+                if was_full && sock.domain == crate::socket::SocketDomain::Unix && !sock.datagram_queue_full() {
+                    crate::socket::notify_unix_datagram_writable(sock.endpoint_id);
+                }
                 // A connected stream socket owns one component of each pipe
                 // it uses: its send size in the pipe it writes, its receive
                 // size in the pipe it reads. The peer may be in another
@@ -16561,7 +16560,7 @@ pub fn sys_accept(proc: &mut Process, _host: &mut dyn HostIO, fd: i32) -> Result
                 sock.unix_bind_path().map(crate::IoBuffer::copy_from).transpose()?,
                 sock.bind_port,
                 (sock.linger_onoff, sock.linger_seconds),
-                sock.stream_space(),
+                sock.buffer_space(),
             )
         };
         // Reserve a descriptor and the accepted endpoint before consuming
@@ -16634,7 +16633,7 @@ pub fn sys_accept(proc: &mut Process, _host: &mut dyn HostIO, fd: i32) -> Result
 /// accepted socket inherits it (`sys_accept`).
 fn enqueue_stream_connection(
     listener: &crate::socket::SocketInfo,
-    client_space: crate::pipe::StreamSpace,
+    client_space: crate::pipe::SocketSpace,
     connection: impl FnOnce(usize, usize) -> crate::socket::PendingConnection,
 ) -> Result<(usize, usize, Option<u32>), Errno> {
     let backlog_idx = listener.shared_backlog_idx.ok_or(Errno::ECONNREFUSED)?;
@@ -16643,7 +16642,7 @@ fn enqueue_stream_connection(
     backlogs.prepare_push(backlog_idx)?;
     let pipes = unsafe { crate::pipe::global_pipe_table() };
     let (to_server, to_client) =
-        pipes.try_alloc_stream_connection(client_space, listener.stream_space())?;
+        pipes.try_alloc_stream_connection(client_space, listener.buffer_space())?;
     if !backlogs.publish_prepared(backlog_idx, connection(to_server, to_client)) {
         pipes.discard_unclaimed(to_server);
         pipes.discard_unclaimed(to_client);
@@ -16854,7 +16853,7 @@ fn sys_connect_impl(
                 let (client_addr6, bound_port, client_space) = {
                     let client = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
                     let addr = if is_unspecified_addr6(client.bind_addr6) { ip6 } else { client.bind_addr6 };
-                    (addr, client.bind_port, client.stream_space())
+                    (addr, client.bind_port, client.buffer_space())
                 };
                 let client_port = if bound_port == 0 { proc.next_ephemeral_port } else { bound_port };
                 let (pipe_a_idx, pipe_b_idx, accept_wake_idx) =
@@ -16938,7 +16937,7 @@ fn sys_connect_impl(
                 let (client_addr, bound_port, client_space) = {
                     let client = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
                     let addr = if client.bind_addr == [0; 4] { ip } else { client.bind_addr };
-                    (addr, client.bind_port, client.stream_space())
+                    (addr, client.bind_port, client.buffer_space())
                 };
                 let client_port = if bound_port == 0 { proc.next_ephemeral_port } else { bound_port };
                 let (pipe_a_idx, pipe_b_idx, accept_wake_idx) =
@@ -17027,7 +17026,7 @@ fn sys_connect_impl(
             }
             let listener_cred = target.peer_cred;
             let own_cred = socket_peer_cred(proc);
-            let client_space = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?.stream_space();
+            let client_space = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?.buffer_space();
             let (pipe_a_idx, pipe_b_idx, accept_wake_idx) =
                 enqueue_stream_connection(&target, client_space, |recv_pipe_idx, send_pipe_idx| {
                     crate::socket::PendingConnection {
@@ -17321,7 +17320,7 @@ fn recv_datagram_message(
     }
     let datagram_idx = datagram_idx.unwrap();
     let peek = flags & MSG_PEEK != 0;
-    let was_full = sock.dgram_queue.len() >= UDP_DATAGRAM_QUEUE_LIMIT;
+    let was_full = sock.datagram_queue_full();
     let domain = sock.domain;
 
     let ip = if receive_ancillary {
@@ -17363,7 +17362,7 @@ fn recv_datagram_message(
             passcred.then_some([datagram.src_pid, datagram.src_uid, datagram.src_gid]),
         )
     };
-    if !peek && was_full && domain == SocketDomain::Unix {
+    if !peek && was_full && domain == SocketDomain::Unix && !sock.datagram_queue_full() {
         crate::socket::notify_unix_datagram_writable(sock.endpoint_id);
     }
 
@@ -17864,7 +17863,7 @@ fn poll_check_depth(
                                     let peer = endpoint.borrow();
                                     check_unix_datagram_target(&peer, sock.endpoint_id).is_ok()
                                         && !peer.shut_rd
-                                        && peer.dgram_queue.len() >= UDP_DATAGRAM_QUEUE_LIMIT
+                                        && peer.datagram_queue_full()
                                 });
                         if pollfd.events & POLLOUT != 0 && !socket_write_shutdown(&sock)
                             && !unix_peer_queue_full {
@@ -34550,7 +34549,7 @@ pub(crate) mod tests {
             0,
         )
         .unwrap();
-        for sequence in 0..UDP_DATAGRAM_QUEUE_LIMIT {
+        for sequence in 0..crate::socket::DATAGRAM_QUEUE_LIMIT {
             sys_send(
                 &mut proc,
                 &mut host,
@@ -34563,7 +34562,7 @@ pub(crate) mod tests {
         let receiver_idx = test_socket_idx(&proc, receiver);
         assert_eq!(
             proc.sockets.get(receiver_idx).unwrap().dgram_queue.len(),
-            UDP_DATAGRAM_QUEUE_LIMIT,
+            crate::socket::DATAGRAM_QUEUE_LIMIT,
         );
 
         let carried_fd = sys_memfd_create(&mut proc, b"full-datagram", 0).unwrap();
@@ -34597,7 +34596,7 @@ pub(crate) mod tests {
             Err(Errno::EAGAIN),
         );
         let receiver_socket = proc.sockets.get(receiver_idx).unwrap();
-        assert_eq!(receiver_socket.dgram_queue.len(), UDP_DATAGRAM_QUEUE_LIMIT,);
+        assert_eq!(receiver_socket.dgram_queue.len(), crate::socket::DATAGRAM_QUEUE_LIMIT,);
         assert!(receiver_socket
             .dgram_queue
             .iter()
@@ -49359,7 +49358,7 @@ impl HostIO for NetMock {
                 b"/tmp/xp-guest-write.sock");
             let fd = unbound_dgram_in(&mut table, &mut host, sender_pid);
             cross_process_unix_dgram_connect(&mut table, sender_pid, &mut host, fd, &addr).unwrap();
-            for _ in 0..UDP_DATAGRAM_QUEUE_LIMIT {
+            for _ in 0..crate::socket::DATAGRAM_QUEUE_LIMIT {
                 cross_process_unix_dgram_send(&mut table, sender_pid, &mut host, fd, b"fill", 0, None).unwrap();
             }
             host.proc_memory.resize(4096 + 65537, 0);
@@ -49384,7 +49383,7 @@ impl HostIO for NetMock {
                 assert_eq!(sys_guest_io(proc, &mut host, locks, sender_pid, Syscall::Write as u32,
                     fd, 4096, 65537, 0), Ok(GuestIoOutcome::Complete(65537)));
             }
-            for _ in 1..UDP_DATAGRAM_QUEUE_LIMIT {
+            for _ in 1..crate::socket::DATAGRAM_QUEUE_LIMIT {
                 assert_eq!(receive(&mut table, &mut host, receiver_pid, recv_fd).unwrap(), b"fill");
             }
             let mut bytes = vec![0; 65538];
@@ -49410,7 +49409,7 @@ impl HostIO for NetMock {
             cross_process_unix_dgram_connect(&mut table, sender_pid, &mut host, send_fd, &recv_addr)
                 .unwrap();
 
-            for _ in 0..UDP_DATAGRAM_QUEUE_LIMIT {
+            for _ in 0..crate::socket::DATAGRAM_QUEUE_LIMIT {
                 cross_process_unix_dgram_send(
                     &mut table, sender_pid, &mut host, send_fd, b"fill", 0, None,
                 )
@@ -49795,42 +49794,29 @@ impl HostIO for NetMock {
     }
 
     #[test]
-    fn test_socket_buffer_requests_do_not_fabricate_applied_capacity() {
+    fn datagram_socket_buffers_report_their_size() {
+        let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
         let mut proc = Process::new(9061);
         let mut host = MockHostIO::new();
         use wasm_posix_shared::socket::*;
 
-        let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
-        let reported_default = DEFAULT_PIPE_CAPACITY as u32;
-        assert_eq!(
-            sys_getsockopt(&mut proc, fd, SOL_SOCKET, SO_RCVBUF).unwrap(),
-            reported_default,
-        );
-        assert_eq!(
-            sys_getsockopt(&mut proc, fd, SOL_SOCKET, SO_SNDBUF).unwrap(),
-            reported_default,
-        );
+        for (domain, defaults) in [
+            (AF_INET, (64 * 1024, 786_896)),
+            (AF_INET6, (64 * 1024, 786_896)),
+            (AF_UNIX, (212_992, 212_992)),
+        ] {
+            let fd = sys_socket(&mut proc, &mut host, domain, SOCK_DGRAM, 0).unwrap();
+            assert_eq!(socket_buffer_sizes(&mut proc, fd), defaults);
+            set_socket_buffer(&mut proc, fd, SO_SNDBUF, 4096).unwrap();
+            set_socket_buffer(&mut proc, fd, SO_RCVBUF, 10_000).unwrap();
+            assert_eq!(socket_buffer_sizes(&mut proc, fd), (4096, 10_000));
+        }
 
-        // Requests remain advisory until the kernel actually resizes socket
-        // storage. Retain the existing reported default rather than returning
-        // an unenforced requested value.
-        sys_setsockopt(
-            &mut proc,
-            fd,
-            SOL_SOCKET,
-            SO_RCVBUF,
-            reported_default.saturating_mul(2),
-        )
-        .unwrap();
-        sys_setsockopt(&mut proc, fd, SOL_SOCKET, SO_SNDBUF, 4096).unwrap();
-        assert_eq!(
-            sys_getsockopt(&mut proc, fd, SOL_SOCKET, SO_RCVBUF).unwrap(),
-            reported_default,
-        );
-        assert_eq!(
-            sys_getsockopt(&mut proc, fd, SOL_SOCKET, SO_SNDBUF).unwrap(),
-            reported_default,
-        );
+        // Nothing applies a size to a netlink queue, so none is reported.
+        let fd = sys_socket(&mut proc, &mut host, AF_NETLINK, SOCK_DGRAM, crate::netlink::NETLINK_KOBJECT_UEVENT).unwrap();
+        let fixed = DEFAULT_PIPE_CAPACITY as u32;
+        set_socket_buffer(&mut proc, fd, SO_RCVBUF, 4096).unwrap();
+        assert_eq!(socket_buffer_sizes(&mut proc, fd), (fixed, fixed));
     }
 
     #[test]
@@ -50105,7 +50091,7 @@ impl HostIO for NetMock {
         let (recv_fd, recv_addr) = bind_test_unix_dgram(&mut proc, &mut host, recv_path);
         let (send_fd, _) = bind_test_unix_dgram(&mut proc, &mut host, send_path);
         sys_connect(&mut proc, &mut host, send_fd, &recv_addr).unwrap();
-        for sequence in 0..UDP_DATAGRAM_QUEUE_LIMIT {
+        for sequence in 0..crate::socket::DATAGRAM_QUEUE_LIMIT {
             sys_send(
                 &mut proc,
                 &mut host,
@@ -50910,7 +50896,7 @@ impl HostIO for NetMock {
             Errno::EPERM,
         );
 
-        for sequence in 0..UDP_DATAGRAM_QUEUE_LIMIT {
+        for sequence in 0..crate::socket::DATAGRAM_QUEUE_LIMIT {
             assert_eq!(
                 sys_write(
                     &mut proc,
@@ -50933,7 +50919,7 @@ impl HostIO for NetMock {
                 &mut proc,
                 &mut host,
                 send_fd,
-                &(UDP_DATAGRAM_QUEUE_LIMIT as u32).to_le_bytes(),
+                &(crate::socket::DATAGRAM_QUEUE_LIMIT as u32).to_le_bytes(),
             )
             .unwrap_err(),
             Errno::EAGAIN,
@@ -50967,13 +50953,13 @@ impl HostIO for NetMock {
                 &mut proc,
                 &mut host,
                 send_fd,
-                &(UDP_DATAGRAM_QUEUE_LIMIT as u32).to_le_bytes(),
+                &(crate::socket::DATAGRAM_QUEUE_LIMIT as u32).to_le_bytes(),
             )
             .unwrap(),
             4,
         );
 
-        for expected in 1..=UDP_DATAGRAM_QUEUE_LIMIT {
+        for expected in 1..=crate::socket::DATAGRAM_QUEUE_LIMIT {
             assert_eq!(
                 sys_read(&mut proc, &mut host, recv_fd, &mut buf).unwrap(),
                 4
@@ -51005,7 +50991,7 @@ impl HostIO for NetMock {
         sys_connect(&mut proc, &mut host, first_fd, &recv_addr).unwrap();
         sys_connect(&mut proc, &mut host, selected_fd, &recv_addr).unwrap();
 
-        for sequence in 0..UDP_DATAGRAM_QUEUE_LIMIT {
+        for sequence in 0..crate::socket::DATAGRAM_QUEUE_LIMIT {
             sys_send(
                 &mut proc,
                 &mut host,
@@ -51042,7 +51028,7 @@ impl HostIO for NetMock {
                 .unwrap()
                 .dgram_queue
                 .len(),
-            UDP_DATAGRAM_QUEUE_LIMIT,
+            crate::socket::DATAGRAM_QUEUE_LIMIT,
         );
         assert_eq!(
             sys_poll(
@@ -51103,7 +51089,7 @@ impl HostIO for NetMock {
         let (send_fd, _) = bind_test_unix_dgram(&mut proc, &mut host, send_path);
         sys_connect(&mut proc, &mut host, send_fd, &recv_addr).unwrap();
 
-        for sequence in 0..UDP_DATAGRAM_QUEUE_LIMIT {
+        for sequence in 0..crate::socket::DATAGRAM_QUEUE_LIMIT {
             sys_send(
                 &mut proc,
                 &mut host,
@@ -51166,7 +51152,7 @@ impl HostIO for NetMock {
         let (recv_fd, recv_addr) = bind_test_unix_dgram(&mut proc, &mut host, recv_path);
         let (send_fd, _) = bind_test_unix_dgram(&mut proc, &mut host, send_path);
         sys_connect(&mut proc, &mut host, send_fd, &recv_addr).unwrap();
-        for sequence in 0..UDP_DATAGRAM_QUEUE_LIMIT {
+        for sequence in 0..crate::socket::DATAGRAM_QUEUE_LIMIT {
             sys_send(
                 &mut proc,
                 &mut host,
@@ -51593,6 +51579,98 @@ impl HostIO for NetMock {
         assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, before_socket);
     }
 
+    /// A sender and a receiver of `domain` datagrams, connected both ways.
+    fn connected_datagram_sockets(proc: &mut Process, host: &mut MockHostIO, domain: u32) -> (i32, i32) {
+        use wasm_posix_shared::socket::*;
+        if domain == AF_UNIX {
+            return sys_socketpair(proc, host, AF_UNIX, SOCK_DGRAM, 0).unwrap();
+        }
+        let mut open = |proc: &mut Process| {
+            let fd = sys_socket(proc, host, AF_INET, SOCK_DGRAM, 0).unwrap();
+            sys_bind(proc, host, fd, &inet_sockaddr([127, 0, 0, 1])).unwrap();
+            let mut addr = [0u8; 16];
+            sys_getsockname(proc, fd, &mut addr).unwrap();
+            (fd, addr)
+        };
+        let ((sender, _), (receiver, to)) = (open(proc), open(proc));
+        sys_connect(proc, host, sender, &to).unwrap();
+        (sender, receiver)
+    }
+
+    #[test]
+    fn a_datagram_over_the_send_buffer_is_refused() {
+        use wasm_posix_shared::socket::*;
+        let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
+        let mut proc = Process::new(9061);
+        let mut host = MockHostIO::new();
+
+        for (domain, largest) in [(AF_INET, 65_507), (AF_UNIX, 212_992)] {
+            let (sender, receiver) = connected_datagram_sockets(&mut proc, &mut host, domain);
+            let data = vec![7u8; largest + 1];
+            assert_eq!(sys_send(&mut proc, &mut host, sender, &data, 0), Err(Errno::EMSGSIZE));
+
+            set_socket_buffer(&mut proc, sender, SO_SNDBUF, 4096).unwrap();
+            assert_eq!(socket_buffer_sizes(&mut proc, sender).0, 4096);
+            assert_eq!(sys_send(&mut proc, &mut host, sender, &data[..4097], 0), Err(Errno::EMSGSIZE));
+            assert_eq!(sys_send(&mut proc, &mut host, sender, &data[..4096], 0), Ok(4096));
+            set_socket_buffer(&mut proc, sender, SO_SNDBUF, 212_992).unwrap();
+            assert_eq!(sys_send(&mut proc, &mut host, sender, &data[..largest], 0), Ok(largest));
+
+            let index = test_socket_idx(&proc, receiver);
+            let sizes: Vec<usize> = proc.sockets.get(index).unwrap()
+                .dgram_queue.iter().map(|datagram| datagram.data.len()).collect();
+            assert_eq!(sizes, [4096, largest]);
+        }
+    }
+
+    #[test]
+    fn a_receive_buffer_drops_udp_datagrams_once_it_is_full() {
+        use wasm_posix_shared::socket::*;
+        let mut proc = Process::new(9062);
+        let mut host = MockHostIO::new();
+        let (sender, receiver) = connected_datagram_sockets(&mut proc, &mut host, AF_INET);
+        set_socket_buffer(&mut proc, receiver, SO_RCVBUF, 4096).unwrap();
+
+        for tag in 1..=4u8 {
+            assert_eq!(sys_send(&mut proc, &mut host, sender, &[tag; 3000], 0), Ok(3000));
+        }
+        // The second one reaches the limit; the others find the queue full.
+        let mut buf = [0u8; 3000];
+        for tag in 1..=2u8 {
+            assert_eq!(sys_recv(&mut proc, &mut host, receiver, &mut buf, MSG_DONTWAIT), Ok(3000));
+            assert_eq!(buf[0], tag);
+        }
+        assert_eq!(sys_recv(&mut proc, &mut host, receiver, &mut buf, MSG_DONTWAIT), Err(Errno::EAGAIN));
+    }
+
+    #[test]
+    fn a_unix_datagram_sender_waits_for_room_in_the_receive_buffer() {
+        use wasm_posix_shared::poll::POLLOUT;
+        use wasm_posix_shared::socket::*;
+        let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
+        let mut proc = Process::new(9063);
+        let mut host = MockHostIO::new();
+        let (sender, receiver) = connected_datagram_sockets(&mut proc, &mut host, AF_UNIX);
+        set_socket_buffer(&mut proc, receiver, SO_RCVBUF, 4096).unwrap();
+        let writable = |proc: &mut Process, host: &mut MockHostIO| {
+            let mut fds = [WasmPollFd { fd: sender, events: POLLOUT, revents: 0 }];
+            sys_poll(proc, host, &mut fds, 0).unwrap();
+            fds[0].revents & POLLOUT != 0
+        };
+
+        assert_eq!(sys_send(&mut proc, &mut host, sender, &[1; 4096], 0), Ok(4096));
+        assert!(!writable(&mut proc, &mut host));
+        assert_eq!(sys_send(&mut proc, &mut host, sender, &[2], MSG_DONTWAIT), Err(Errno::EAGAIN));
+
+        // A larger buffer makes room, and so does a receive.
+        set_socket_buffer(&mut proc, receiver, SO_RCVBUF, 8192).unwrap();
+        assert!(writable(&mut proc, &mut host));
+        assert_eq!(sys_send(&mut proc, &mut host, sender, &[2; 4096], 0), Ok(4096));
+        assert!(!writable(&mut proc, &mut host));
+        assert_eq!(sys_recv(&mut proc, &mut host, receiver, &mut [0; 4096], 0), Ok(4096));
+        assert!(writable(&mut proc, &mut host));
+    }
+
     #[test]
     fn test_udp_recv_queue_tail_drops_on_overflow() {
         use wasm_posix_shared::socket::*;
@@ -51616,7 +51694,7 @@ impl HostIO for NetMock {
         sys_bind(&mut proc, &mut host, send_fd, &saddr).unwrap();
 
         // Send LIMIT + 2 sequence-numbered datagrams to 127.0.0.1:port.
-        for sequence in 0..UDP_DATAGRAM_QUEUE_LIMIT + 2 {
+        for sequence in 0..crate::socket::DATAGRAM_QUEUE_LIMIT + 2 {
             let mut dest = [0u8; 16];
             dest[0] = 2;
             dest[2] = port[0];
@@ -51646,7 +51724,7 @@ impl HostIO for NetMock {
         });
 
         // The already-queued datagrams survive in order.
-        for expected in 0..UDP_DATAGRAM_QUEUE_LIMIT {
+        for expected in 0..crate::socket::DATAGRAM_QUEUE_LIMIT {
             let mut buf = [0u8; 4];
             let mut from = [0u8; 16];
             let (n, from_len) =

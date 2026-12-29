@@ -1,0 +1,1 @@
+**`SO_SNDBUF` and `SO_RCVBUF` now size UDP and Unix datagram sockets.** Programs read back the size that they set, a datagram that is larger than the send buffer fails with `EMSGSIZE`, and the receive buffer limits how much a socket queues. Until now both options were stored without effect.

@@ -5175,12 +5175,10 @@ dequeue, receive shutdown and final receiver closure notify blocked epoll
 writers, including write-band-only interests. These rules are distinct from
 the POSIX poll policy described above.
 
-AF_INET and AF_INET6 receive queues are currently bounded at 128 datagrams per
-socket. Once that fixed internal queue is full, a newly arriving UDP datagram
-is dropped and the already-queued datagrams retain their order. `SO_RCVBUF`
-requests are validated and stored but do not size this queue; `getsockopt`
-continues to report the fixed default capacity for datagram sockets. AF_UNIX datagrams use the same bounded storage but
-are reliable: a full receive queue makes the send enter the host's blocking
+A datagram socket's receive queue is full once it holds `SO_RCVBUF` bytes or
+128 datagrams. A newly arriving UDP datagram is then dropped and the
+already-queued datagrams retain their order. AF_UNIX datagrams are reliable: a
+full receive queue makes the send enter the host's blocking
 retry path, or returns `EAGAIN` immediately for an `O_NONBLOCK` or
 `MSG_DONTWAIT` send, without discarding queued messages. Queue-capacity,
 association, shutdown, close, and pathname changes wake blocked writers and

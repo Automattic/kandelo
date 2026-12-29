@@ -163,11 +163,11 @@ fn next_socket_endpoint_id() -> u64 {
 // Each stream socket has a send and a receive buffer size, set with
 // `SO_SNDBUF`/`SO_RCVBUF`. A connection direction within the machine holds
 // the writer's send size plus the reader's receive size (see
-// `crate::pipe::StreamSpace`). Values are stored as given, as on macOS and
+// `crate::pipe::SocketSpace`). Values are stored as given, as on macOS and
 // the BSDs; Linux instead doubles the request to cover its bookkeeping, and
 // Kandelo's queues have no per-byte overhead to cover.
 
-/// Smallest stream socket buffer size; smaller requests are raised to it.
+/// Smallest socket buffer size; smaller requests are raised to it.
 ///
 /// WHY 2048: Linux raises requests to a floor of about the same size
 /// (`SOCK_MIN_RCVBUF`, one 2 KiB packet plus bookkeeping), so programs tuned
@@ -177,7 +177,7 @@ fn next_socket_endpoint_id() -> u64 {
 /// every transfer into many wakeups.
 pub const SOCKET_BUFFER_MIN: usize = 2048;
 
-/// Largest stream socket buffer size; larger requests are lowered to it, as
+/// Largest socket buffer size; larger requests are lowered to it, as
 /// Linux lowers them to `wmem_max`/`rmem_max` rather than failing.
 ///
 /// WHY 4 MiB: it is within the range the common systems allow: Linux's TCP
@@ -196,8 +196,8 @@ pub const SOCKET_BUFFER_MAX: usize = 4 * 1024 * 1024;
 /// Kandelo does not autotune, so it starts at the larger fixed sizes, which
 /// let a sender queue a typical 64 KiB application write plus its framing
 /// without waiting for the reader.
-pub const TCP_DEFAULT_SPACE: crate::pipe::StreamSpace =
-    crate::pipe::StreamSpace { send: 128 * 1024, receive: 128 * 1024 };
+pub const TCP_DEFAULT_SPACE: crate::pipe::SocketSpace =
+    crate::pipe::SocketSpace { send: 128 * 1024, receive: 128 * 1024 };
 
 /// AF_UNIX stream buffer sizes before `SO_SNDBUF`/`SO_RCVBUF`.
 ///
@@ -207,8 +207,30 @@ pub const TCP_DEFAULT_SPACE: crate::pipe::StreamSpace =
 /// each on macOS and 64 KiB each on FreeBSD, and Linux bounds a Unix stream
 /// by the sender's 208 KiB `wmem_default`, counting per-message overhead
 /// that Kandelo doesn't have. Keeping the sum leaves local IPC unchanged.
-pub const UNIX_STREAM_DEFAULT_SPACE: crate::pipe::StreamSpace =
-    crate::pipe::StreamSpace { send: 32 * 1024, receive: 32 * 1024 };
+pub const UNIX_STREAM_DEFAULT_SPACE: crate::pipe::SocketSpace =
+    crate::pipe::SocketSpace { send: 32 * 1024, receive: 32 * 1024 };
+
+/// UDP buffer sizes before `SO_SNDBUF`/`SO_RCVBUF`.
+///
+/// WHY: the receive size is macOS's (`net.inet.udp.recvspace`), the largest
+/// default of the common systems (Linux 208 KiB, FreeBSD 42 KiB), because a
+/// full queue drops datagrams. The send size only limits one datagram, and
+/// 64 KiB lets a program send the largest one there is, as on Linux; macOS
+/// and FreeBSD refuse more than 9216 bytes until a program raises it.
+pub const UDP_DEFAULT_SPACE: crate::pipe::SocketSpace =
+    crate::pipe::SocketSpace { send: 64 * 1024, receive: 786_896 };
+
+/// AF_UNIX datagram buffer sizes before `SO_SNDBUF`/`SO_RCVBUF`: Linux's.
+///
+/// WHY: macOS and FreeBSD start at a few KiB, but fail a send to a full queue
+/// (`ENOBUFS`) where Linux and Kandelo wait. A program that sends messages of
+/// some size works with every default only at the largest one.
+pub const UNIX_DATAGRAM_DEFAULT_SPACE: crate::pipe::SocketSpace =
+    crate::pipe::SocketSpace { send: 212_992, receive: 212_992 };
+
+/// Datagrams that one queue holds, whatever their size, so that small or
+/// empty ones cannot use kernel memory that `SO_RCVBUF` does not count.
+pub const DATAGRAM_QUEUE_LIMIT: usize = 128;
 
 /// Validate an `SO_SNDBUF`/`SO_RCVBUF` request, returning the size to keep.
 ///
@@ -456,20 +478,44 @@ impl SocketInfo {
         Self::try_new(domain, sock_type, protocol).unwrap()
     }
 
-    /// This stream socket's buffer sizes: its `SO_SNDBUF` and `SO_RCVBUF`,
-    /// or the defaults for its domain.
-    pub fn stream_space(&self) -> crate::pipe::StreamSpace {
+    /// This socket's buffer sizes: its `SO_SNDBUF` and `SO_RCVBUF`, or the
+    /// defaults for its kind.
+    pub fn buffer_space(&self) -> crate::pipe::SocketSpace {
         use wasm_posix_shared::socket::{SOL_SOCKET, SO_RCVBUF, SO_SNDBUF};
-        let default = if self.domain == SocketDomain::Unix {
-            UNIX_STREAM_DEFAULT_SPACE
-        } else {
-            TCP_DEFAULT_SPACE
+        let default = match (self.domain, self.sock_type) {
+            (SocketDomain::Unix, SocketType::Dgram) => UNIX_DATAGRAM_DEFAULT_SPACE,
+            (SocketDomain::Unix, _) => UNIX_STREAM_DEFAULT_SPACE,
+            (_, SocketType::Dgram) => UDP_DEFAULT_SPACE,
+            _ => TCP_DEFAULT_SPACE,
         };
         let size = |optname, default| self.get_option(SOL_SOCKET, optname).map_or(default, |size| size as usize);
-        crate::pipe::StreamSpace {
+        crate::pipe::SocketSpace {
             send: size(SO_SNDBUF, default.send),
             receive: size(SO_RCVBUF, default.receive),
         }
+    }
+
+    /// Whether this datagram socket takes no more until one is received.
+    ///
+    /// WHY a datagram may end above `SO_RCVBUF`: the queue is full once it
+    /// holds that many bytes, as on Linux. So a datagram that is larger than
+    /// the whole buffer still arrives, and `poll()` can tell a sender whether
+    /// there is room without knowing how much it will send.
+    pub fn datagram_queue_full(&self) -> bool {
+        self.dgram_queue.len() >= DATAGRAM_QUEUE_LIMIT
+            || self.dgram_queue.iter().map(|datagram| datagram.data.len()).sum::<usize>()
+                >= self.buffer_space().receive
+    }
+
+    /// `EMSGSIZE` for a datagram that this socket cannot send in one piece:
+    /// more than its `SO_SNDBUF`, or than UDP's 16-bit length can say.
+    pub fn check_datagram_size(&self, len: usize) -> Result<(), Errno> {
+        let udp_max = match self.domain {
+            SocketDomain::Inet => 65_535 - 20 - 8, // IPv4 and UDP headers
+            SocketDomain::Inet6 => 65_535 - 8, // the IPv6 header is not counted
+            _ => usize::MAX,
+        };
+        if len > udp_max.min(self.buffer_space().send) { Err(Errno::EMSGSIZE) } else { Ok(()) }
     }
 
     pub(crate) fn prepare_option(&mut self, level: u32, optname: u32) -> Result<(), Errno> {
