@@ -3762,7 +3762,9 @@ pub mod abi {
     /// 171: the kernel finds the libraries that a program was linked against
     ///     (`kernel_exec_linked_libraries`), and the reader of Wasm files no
     ///     longer says which they are.
-    pub const HOST_ADAPTER_VERSION: u32 = 171;
+    /// 172: the kernel asks the host for the machine's memory and load
+    ///     (`host_machine_usage`). `kernel_set_machine_usage` is gone.
+    pub const HOST_ADAPTER_VERSION: u32 = 172;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -4033,7 +4035,6 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_set_cpu_count"),
         HostAdapterKernelExport::required("kernel_set_current_tid"),
         HostAdapterKernelExport::required("kernel_set_cwd"),
-        HostAdapterKernelExport::optional("kernel_set_machine_usage"),
         HostAdapterKernelExport::required("kernel_set_main_channel_addr"),
         HostAdapterKernelExport::optional("kernel_set_max_addr"),
         HostAdapterKernelExport::required("kernel_set_program_contract"),

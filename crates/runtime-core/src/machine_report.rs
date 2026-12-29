@@ -14,11 +14,10 @@ use crate::process_table::ProcessTable;
 pub fn processes(table: &ProcessTable, host: &mut dyn HostIO) -> Result<IoBuffer<u8>, Errno> {
     let mut out = IoBuffer::new();
     for process in table.iter() {
-        let state = match process.state {
-            ProcessState::Running => b'R',
-            ProcessState::Stopped => b'T',
-            ProcessState::Exited | ProcessState::Limbo => continue,
-        };
+        if matches!(process.state, ProcessState::Exited | ProcessState::Limbo) {
+            continue;
+        }
+        let (state, _) = crate::procfs::process_state(process);
         let mapped = process.memory.mappings().iter().map(|mapping| mapping.len as u64).sum::<u64>();
         // To grow a memory to nothing says how large it is. That of a program
         // in a memory group belongs to the group.

@@ -122,14 +122,34 @@ pub struct ProcessCpu {
     pub children: CpuTime,
     /// The live threads that have made a call, by thread ID.
     tasks: BTreeMap<u32, TaskClock>,
+    /// When the process made its first call, on `CLOCK_MONOTONIC`.
+    pub started_ns: Option<u64>,
 }
 
 impl ProcessCpu {
     /// Thread `tid` is somewhere else at `now_ns`. Its clock starts if it had
     /// none.
     pub fn moved(&mut self, tid: u32, at: impl FnOnce(u64) -> At, now_ns: u64) {
+        self.started_ns.get_or_insert(now_ns);
         let task = self.tasks.entry(tid).or_default();
         *task = TaskClock { used: task.read(|| Some(now_ns)), at: at(now_ns) };
+    }
+
+    /// How many of its threads are not waiting.
+    pub fn running(&self) -> usize {
+        self.tasks.values().filter(|task| task.at != At::Waiting).count()
+    }
+
+    /// Whether each of its threads waits. One that has made no call yet does
+    /// not.
+    pub fn waits(&self) -> bool {
+        !self.tasks.is_empty() && self.running() == 0
+    }
+
+    /// What it leaves behind when the process is removed. A process that was
+    /// killed from outside may still have threads.
+    pub fn at_removal(&self) -> CpuTime {
+        self.tasks.values().fold(self.gone, |total, task| total.saturating_add(task.used))
     }
 
     pub fn has_clock(&self, tid: u32) -> bool {
@@ -153,7 +173,7 @@ pub fn thread_moved(proc: &mut Process, host: &mut dyn HostIO, tid: u32, at: imp
     }
 }
 
-fn now_ns(host: &mut dyn HostIO) -> Option<u64> {
+pub(crate) fn now_ns(host: &mut dyn HostIO) -> Option<u64> {
     crate::wait_park::now_ns(host).ok().map(|ns| ns.max(0) as u64)
 }
 
@@ -177,6 +197,14 @@ pub fn process_cpu(proc: &Process, host: &mut dyn HostIO) -> CpuTime {
         return proc.cpu.gone;
     }
     live_tids(proc).fold(proc.cpu.gone, |total, tid| total.saturating_add(thread_cpu(proc, host, tid)))
+}
+
+/// [`process_cpu`] at a moment that was read before.
+pub fn process_cpu_at(proc: &Process, now_ns: u64) -> CpuTime {
+    if matches!(proc.state, ProcessState::Exited | ProcessState::Limbo) || crate::image_build_determinism::is_enabled() {
+        return proc.cpu.gone;
+    }
+    proc.cpu.tasks.values().fold(proc.cpu.gone, |total, task| total.saturating_add(task.read(|| Some(now_ns))))
 }
 
 /// Fold thread `tid`'s time into the process before the thread goes away.

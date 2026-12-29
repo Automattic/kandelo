@@ -10,11 +10,12 @@ const PROGRAMS = [
 ] as const;
 const PAGE = 65536;
 
-async function run(path: string, machineUsage?: MachineUsage) {
+async function run(path: string, machineUsage?: MachineUsage, imageBuild = false) {
   const result = await runCentralizedProgram({
     programPath: resolveBinary(path),
     argv: ["sysinfo"],
     machineUsage,
+    ...(imageBuild ? { imageBuildDeterminism: { seed: 1, epochSeconds: 1_700_000_000 } } : {}),
     timeout: 10_000,
     useDefaultRootfs: false,
   });
@@ -48,6 +49,13 @@ describe("sysinfo", () => {
       expect(fields.phys).toBe(String(usage.totalRam));
       expect(fields.avphys).toBe(String(usage.freeRam));
       expect(stdout).toContain("getloadavg=3 1.50 0.25 2.00\n");
+      expect(Math.abs(Number(fields.boottime) - Number(fields.uptime))).toBeLessThanOrEqual(1);
+      expect(["9", "10"]).toContain(fields.timer);
+      expect(stdout).toContain(`/proc/meminfo: MemTotal:       ${usage.totalRam / 1024} kB\n`);
+      expect(stdout).toContain(`/proc/meminfo: MemFree:         ${usage.freeRam / 1024} kB\n`);
+      expect(stdout).toMatch(/^\/proc\/loadavg: 1\.50 0\.25 2\.00 \d+\/\d+ \d+$/m);
+      expect(stdout).toMatch(/^\/proc\/uptime: \d+\.\d\d \d+\.\d\d$/m);
+      expect(stdout).toMatch(/^\/proc\/stat: cpu  \d+ 0 \d+ \d+ 0 0 0 0 0 0$/m);
     },
     30_000,
   );
@@ -75,4 +83,14 @@ describe("sysinfo", () => {
     },
     30_000,
   );
+
+  // The browser host does not know the machine under it, and an image builder
+  // must not say. Both leave the figures to the kernel.
+  it("reports the memory that programs may have when the host reports none", async () => {
+    const { fields, stdout } = await run("programs/sysinfo.wasm", undefined, true);
+    expect(Number(fields.total)).toBe(4 * 65_535 * PAGE);
+    expect(Number(fields.free)).toBeLessThan(Number(fields.total));
+    expect(Number(fields.free)).toBeGreaterThan(0);
+    expect(stdout).toContain("getloadavg=3 0.00 0.00 0.00\n");
+  }, 30_000);
 });

@@ -94,6 +94,12 @@ impl Memories {
         }
     }
 
+    /// The pages that programs may have together, and those they had when one
+    /// last asked for memory. `None` until the host says what it has.
+    pub fn pages(&self) -> Option<(u64, u64)> {
+        Some((u64::from(self.limits.as_ref()?.pages), self.live_pages))
+    }
+
     /// `more` is whether programs that are ending will give up memory.
     pub fn learn(&mut self, fact: &Record, more: bool, sequence: &mut u32, out: &mut Vec<Record>) {
         let memory = fact.program;

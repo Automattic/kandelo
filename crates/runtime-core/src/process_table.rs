@@ -107,6 +107,8 @@ pub struct ProcessTable {
     /// allocated by this kernel instance. `MAX_TASK_ID + 1` is the exhausted
     /// sentinel, so successful IDs always fit in the positive `i32` ABI.
     next_task_id: u32,
+    /// The CPU time of processes that were removed.
+    gone_cpu: crate::cpu_time::CpuTime,
     /// Kernel/libc thread id for the syscall currently being serviced.
     ///
     /// The host already selected a syscall channel by its `channelOffset`; this
@@ -913,6 +915,7 @@ impl ProcessTable {
             kgpu: crate::dri::kgpu::KgpuDevice::new(),
             current_pid: 0,
             next_task_id: FIRST_TASK_ID,
+            gone_cpu: crate::cpu_time::CpuTime::new(0, 0),
             current_tid: 0,
             current_tid_pid: 0,
             tcp_listener_rr: PreparedMap::new(),
@@ -1119,6 +1122,7 @@ impl ProcessTable {
         self.memory_groups.rollback_removed_process(pid);
         let mut removed = self.processes.remove_entry(&pid)?;
         let mut proc = removed.value_mut();
+        self.gone_cpu = self.gone_cpu.saturating_add(proc.cpu.at_removal());
         crate::wait_park::retire_process(pid);
         crate::psync::retire_process(proc, i64::MIN);
         // A waiter on this child may now have no matching child (ECHILD).
@@ -2366,6 +2370,24 @@ impl ProcessTable {
 
     pub fn iter(&self) -> impl Iterator<Item = &Process> {
         self.processes.values()
+    }
+
+    pub(crate) fn gone_cpu(&self) -> crate::cpu_time::CpuTime {
+        self.gone_cpu
+    }
+
+    pub(crate) fn program_memory_pages(&self) -> Option<(u64, u64)> {
+        self.program_control.memory_pages()
+    }
+
+    /// The newest process or thread ID.
+    pub(crate) fn last_task_id(&self) -> u32 {
+        self.next_task_id - 1
+    }
+
+    /// How many processes and threads there have been.
+    pub(crate) fn tasks_started(&self) -> u32 {
+        self.next_task_id - FIRST_TASK_ID
     }
 
     /// Collect PIDs that should be visible through procfs.

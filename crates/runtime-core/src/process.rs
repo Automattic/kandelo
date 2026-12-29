@@ -321,6 +321,13 @@ pub trait HostIO {
         let (sec, nsec) = self.host_clock_gettime(wasm_posix_shared::clock::CLOCK_MONOTONIC)?;
         sec.checked_mul(1_000_000_000).and_then(|ns| ns.checked_add(nsec)).ok_or(Errno::EOVERFLOW)
     }
+    /// The memory and load of the machine that Kandelo runs on, now. `None` if
+    /// the host cannot say, as in a browser, or must not, as for an image
+    /// builder, whose output may not depend on the machine that builds.
+    /// An error says that another instance of the kernel must ask.
+    fn host_machine_usage(&mut self) -> Result<Option<crate::syscalls::MachineUsage>, Errno> {
+        Ok(None)
+    }
     fn host_ftruncate(&mut self, handle: i64, length: i64) -> Result<(), Errno>;
     fn host_fsync(&mut self, handle: i64) -> Result<(), Errno>;
     /// [`host_fchmodat`](Self::host_fchmodat) for an open handle.

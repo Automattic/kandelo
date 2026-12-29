@@ -32,7 +32,7 @@ import {
 import type { ProcessMemories } from "../src/process-memories";
 import { ProgramRuntime, type ProgramMessage } from "../src/program-runtime";
 import type { HostDiagnostic } from "../src/host-diagnostic";
-import type { MachineUsage, PlatformIO } from "../src/types";
+import type { ImageBuildDeterminism, MachineUsage, PlatformIO } from "../src/types";
 import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from "../src/memory-group-launch";
 import { nodeKgpuConfig } from "../src/kgpu-node";
 import { createNodeForkResumeServiceWorker } from "../src/fork-resume-service-node";
@@ -118,6 +118,8 @@ export interface RunProgramOptions {
   cpuCount?: number;
   /** Memory and load the machine reports (the Node host's own when omitted). */
   machineUsage?: MachineUsage;
+  /** Boots the kernel as an image builder does (`NodeKernelHost`). */
+  imageBuildDeterminism?: ImageBuildDeterminism;
   /** Custom PlatformIO (defaults to NodePlatformIO).
    *  When provided, forces main-thread mode (PlatformIO can't be serialized). */
   io?: PlatformIO;
@@ -291,6 +293,7 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     ...(options.directSyscalls === undefined ? {} : { directSyscalls: options.directSyscalls }),
     cpuCount: options.cpuCount,
     machineUsage: options.machineUsage,
+    imageBuildDeterminism: options.imageBuildDeterminism,
     rootfsImage,
     rootfsNosuid: options.rootfsNosuid,
     enableTcpNetwork: options.enableTcpNetwork,

@@ -1050,12 +1050,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.init::kernel-export-direct-use::setCpuCount(Math.max(1, Math.min(Math.floor(cpuCount), 0xffff_ffff)) >>> 0)",
   ),
-  // `sysinfo` reports the host's memory and load: the kernel host passes
-  // two byte counts and three fixed-point load averages as scalars, at boot
-  // and before each `sysinfo`. The export borrows no kernel memory.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#reportMachineUsage::kernel-export-direct-use::setUsage( bytes(usage.totalRam), bytes(usage.freeRam), load(usage.loads[0]), load(usage.loads[1]), load(usage.loads[2]), )",
-  ),
 ];
 
 /** Findings that one reason covers, with how often each occurs if not once. */
@@ -2644,6 +2638,11 @@ const auditAllowances: AuditAllowance[] = [
     why: "The clock import binds the nanoseconds pointer formal to its fixed eight-byte result before consulting the clock backend.",
   },
   {
+    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( figuresPtr, 40, "host_machine_usage destination")',
+    disposition: "rust-lent",
+    why: "The machine usage import binds the pointer formal to its fixed five f64 figures.",
+  },
+  {
     key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( bufPtr, bufLen, "host_getrandom destination", )',
     disposition: "rust-lent",
     why: "The random import authenticates the untouched Rust pointer and capacity before the entropy producer runs.",
@@ -2772,23 +2771,6 @@ describe("kernel scratch static contract", () => {
       kernelWasmApiSource,
       "kernel_settle_wakeup_events",
     )).toEqual([{ name: "completing", type: "u32" }]);
-  });
-
-  it("keeps the reviewed machine usage report scalar-only", () => {
-    expect(kernelExportSignatureFromSnapshot(
-      abiSnapshotSource,
-      "kernel_set_machine_usage",
-    )).toBe("(i64,i64,i32,i32,i32) -> (i32)");
-    expect(rustKernelExportParameters(
-      kernelWasmApiSource,
-      "kernel_set_machine_usage",
-    )).toEqual([
-      { name: "total_ram", type: "u64" },
-      { name: "free_ram", type: "u64" },
-      { name: "load_1", type: "u32" },
-      { name: "load_5", type: "u32" },
-      { name: "load_15", type: "u32" },
-    ]);
   });
 
   it("keeps the reviewed boot CPU count scalar-only", () => {

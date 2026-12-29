@@ -580,7 +580,7 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
         exitWhileHoldingLock(testInstance.exports as Record<string, unknown>, memory);
       }
       let ns: bigint;
-      if (clockId === 1 || clockId === 7) ns = monotonicNs();
+      if (clockId === 1) ns = monotonicNs();
       else if (clockId === 0 && realtimeNs !== null) ns = realtimeNs();
       else return -ENOSYS; // CPU clocks are host-accounted; eligibility refuses them
       // Prove both destinations before writing either, as the kernel Worker

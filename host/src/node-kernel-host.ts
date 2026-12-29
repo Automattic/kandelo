@@ -151,9 +151,9 @@ export interface NodeKernelHostOptions extends MachineHostOptions {
    * Memory and load the machine reports through `sysinfo` (and so
    * `sysconf(_SC_PHYS_PAGES)`), in place of this host's current figures
    * from `os.totalmem()`, `os.freemem()` and `os.loadavg()`, which it
-   * reports by default. An image builder (`imageBuildDeterminism`) reports
-   * none, so its `sysinfo` fails with ENOSYS: what it reports must not
-   * depend on the building machine.
+   * reports by default. An image builder (`imageBuildDeterminism`) leaves
+   * them to the kernel (`KernelConfig.machineUsage`): what it reports must
+   * not depend on the building machine.
    */
   machineUsage?: MachineUsage;
   /** Called when a process writes to stdout */

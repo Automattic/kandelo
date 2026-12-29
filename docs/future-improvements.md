@@ -286,16 +286,14 @@ replacement.
 
 ## Kernel
 
-### Serve system-wide process and memory figures
+### Serve the rest of the system-wide figures
 
-`sysinfo()` fails with `ENOSYS`, and procfs serves no `/proc/stat`,
-`/proc/meminfo`, `/proc/uptime`, `/proc/loadavg` or `/proc/sys`.
-`/proc/<pid>/maps` lists only part of a process's mappings, and the user
-and system times `wait4()` reports for a child can exceed its wall time.
-So the toybox package does not ship `top`, `uptime`, `free`, `vmstat`,
-`w`, `pmap`, `time` or `sysctl`, which would print zeros or wrong figures,
-or fail. Serve these from kernel-owned state, then add those applets to
-`packages/registry/toybox`. `setpriority()` also changes only the calling
+`/proc` has no `/proc/vmstat` and no `/proc/sys`, and the memory sizes in
+`/proc/<pid>/stat` read 0. `/proc/<pid>/maps` lists only part of a process's
+mappings, and the user and system times `wait4()` reports for a child can
+exceed its wall time. So `vmstat`, `pmap` and `sysctl` fail or print wrong
+figures. Serve these from kernel-owned state. The toybox package could now
+ship `uptime`, `free` and `w`. `setpriority()` also changes only the calling
 process, so `renice -p` on any other process fails with `ESRCH`.
 
 ### Define generic noexec mount policy before exposing it

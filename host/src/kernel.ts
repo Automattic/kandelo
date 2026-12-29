@@ -1665,6 +1665,15 @@ export class WasmPosixKernel {
             return -1;
           }
         },
+        host_machine_usage: (figuresPtr: KernelPointer): number => {
+          const usage = this.config.machineUsage?.();
+          if (usage === undefined) return -38; // ENOSYS
+          const figures = Float64Array.of(usage.totalRam, usage.freeRam, ...usage.loads);
+          const destination = this.#rustLentKernelDestination(
+            figuresPtr, 40, "host_machine_usage destination");
+          this.#writeKernelBytes(destination, new Uint8Array(figures.buffer));
+          return 0;
+        },
         host_ftruncate: (handle: bigint, length: bigint): number => {
           return this.#hostFtruncate(handle, length);
         },

@@ -83,8 +83,8 @@ export class NodeTimeProvider implements TimeProvider {
       // Return time since process start (in Wasm, CPU ≈ elapsed)
       return splitNanoseconds(process.hrtime.bigint() - this._startNs);
     }
-    if (clockId === 1 || clockId === 7) {
-      // CLOCK_MONOTONIC / CLOCK_BOOTTIME
+    if (clockId === 1) {
+      // CLOCK_MONOTONIC
       return splitNanoseconds(process.hrtime.bigint());
     }
     return splitNanoseconds(this._realtimeNs());
@@ -96,8 +96,8 @@ export class BrowserTimeProvider implements TimeProvider {
   private readonly _realtimeNs = realtimeClockReader(this.workerRealtimeClock);
 
   clockGettime(clockId: number): { sec: number; nsec: number } {
-    if (clockId === 1 || clockId === 2 || clockId === 3 || clockId === 7) {
-      // CLOCK_MONOTONIC / CPU-time clocks / CLOCK_BOOTTIME
+    if (clockId === 1 || clockId === 2 || clockId === 3) {
+      // CLOCK_MONOTONIC / CPU-time clocks
       const ms = performance.now();
       return { sec: Math.floor(ms / 1000), nsec: Math.floor((ms % 1000) * 1_000_000) };
     }
