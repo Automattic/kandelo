@@ -3,7 +3,6 @@
  * Run: npx tsx test/epoll-repro.ts
  */
 import {
-  CAPTURED_STDIO,
   createCentralizedKernelWorkerTestDouble,
 } from "../../../host/src/kernel-worker.ts";
 import { resolveBinary } from "../../../host/src/binary-resolver.ts";
@@ -66,7 +65,7 @@ async function main() {
   // Grow to max so channel offset is valid
   procMem.grow(MAX_PAGES - 17);
   const channelOff = (MAX_PAGES - 2) * PAGE_SIZE;
-  const pid = kw.createProcess(CAPTURED_STDIO);
+  const pid = kw.createProcess();
   kw.registerProcess(pid, procMem, [channelOff]);
 
   const issueChannel = async (

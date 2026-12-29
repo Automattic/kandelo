@@ -315,7 +315,8 @@ describe("the first program of a process", () => {
   ] as const)("tells the embedder %s", async (error, errno, reason, stage) => {
     const h = await programRuntimeFixture();
     expect(await h.first(errno, reason, stage)).toMatchObject({ requestId: 9, error });
-    expect(h.log).toContain(`remove ${FIRST}`);
+    // Its process went with the refusal.
+    expect(h.log).not.toContain(`remove ${FIRST}`);
     expect(h.workers).toEqual([]);
     expect(h.memories.live.memories).toBe(1);
   });

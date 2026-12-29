@@ -13,7 +13,6 @@ import {
 import { CERT_BYTES, importsStatCache, StatLeasePublisher, type StatLeaseBinding } from "./stat-lease";
 import type { ImportSignature } from "./direct/wasm-import-signatures";
 import { SERVE_CALL } from "./generated/abi";
-import { encodeMemoryGroupCreate, encodeMemoryGroupName, type MemoryGroupAttributes } from './memory-group-launch';
 import { sharedMemoryProgramPath, MemoryGroupSourceDigests } from './shared-memory-program';
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import { readRecordFields } from "./kernel-record";
@@ -83,6 +82,7 @@ import {
 import {
   encodeMachineRequest, isAbsent, MACHINE_REQUEST, MachineRequestError, readFileAnswer, type MachineAnswerListener,
 } from "./machine-request";
+import { ownerProgramAnswer } from "./owner-program";
 
 import { LongTimeouts } from "./long-timeout";
 import type { HostMountRoot } from "./vfs/host-lookups";
@@ -128,7 +128,7 @@ import {
   awaitContent,
   copyPreparedExecTarget,
   prepareProgram,
-  type PreparedProgram,
+  type PreparedProgram, type SuppliedProgram,
   prepareSdkGroupImage,
   PreparedExecTargetError,
   type PreparedExecKernel,
@@ -522,32 +522,6 @@ export type ProgramStart =
   /** The process ended first, with this status. */
   | { readonly ended: number };
 
-type RegisterProcessStdioKind = "pipe" | "terminal";
-
-interface RegisterProcessStdio {
-  stdin: RegisterProcessStdioKind;
-  stdout: RegisterProcessStdioKind;
-  stderr: RegisterProcessStdioKind;
-}
-
-export const CAPTURED_STDIO: RegisterProcessStdio = {
-  stdin: "pipe",
-  stdout: "pipe",
-  stderr: "pipe",
-};
-
-export const TERMINAL_STDIO: RegisterProcessStdio = {
-  stdin: "terminal",
-  stdout: "terminal",
-  stderr: "terminal",
-};
-
-function encodeStdioKind(kind: RegisterProcessStdioKind): number {
-  switch (kind) {
-    case "pipe": return 0;
-    case "terminal": return 1;
-  }
-}
 
 type ChannelOutputWrite = { ptr: number; bytes: Uint8Array };
 
@@ -1360,11 +1334,7 @@ export class CentralizedKernelWorker {
   /** The memory that a process gets while the kernel takes it in. */
   #memoryBeingGiven: { readonly pid: number; readonly source: ProcessMemorySource } | undefined;
 
-  /** PTY index → pid mapping (for draining output after syscalls) */
-  private ptyIndexByPid = new Map<number, number>();
-  /** Set of active PTY indices to drain after each syscall */
-  private activePtyIndices = new Set<number>();
-  /** PTY output callbacks: ptyIdx → callback */
+  /** Who hears what is written to the terminal that a process was started with. */
   private ptyOutputCallbacks = new Map<number, (data: Uint8Array) => void>();
 
   private networkListenObserver:
@@ -2658,16 +2628,20 @@ export class CentralizedKernelWorker {
 
   /** The requests that go on, by their numbers: whoever waits for more of the
    * answer, and what the kernel has not yet taken of the record. */
-  readonly #machineAnswers = new Map<number, { listener: MachineAnswerListener; unsent?: Uint8Array }>();
+  readonly #machineAnswers = new Map<number, {
+    listener: MachineAnswerListener; unsent?: Uint8Array;
+    /** This Worker asked, and hears the answer before it does what follows. */
+    own?: boolean;
+  }>();
   #ownMachineRequests = 0;
 
   /**
    * Pass a request of the machine's owner to the kernel, which alone reads it
    * (machine-request.ts), and the pieces of its answer to `listener`.
    */
-  machineRequest(id: number, record: Uint8Array, listener: MachineAnswerListener): void {
+  machineRequest(id: number, record: Uint8Array, listener: MachineAnswerListener, own = false): void {
     this.#runOrDeferKernelEntry("machine request", (entry) => {
-      this.#machineAnswers.set(id, { listener, unsent: record });
+      this.#machineAnswers.set(id, { listener, unsent: record, own });
       this.#goOnWithMachineRequestWithinKernelEntry(id, entry, true);
       return undefined;
     });
@@ -2682,10 +2656,31 @@ export class CentralizedKernelWorker {
     });
   }
 
+  /** The number of a request of this Worker. The owner counts from 1 and does
+   * not come this far. */
+  #ownMachineRequest(): number { return 0x8000_0000 + (this.#ownMachineRequests++ & 0x7fff_ffff); }
+
+  /**
+   * Have the kernel run a program for the machine's owner: the machine's file
+   * `path`, or `image`, whose bytes must not change. `made` hears the number of
+   * the process. Resolves when the program is about to run, and rejects with why
+   * it cannot; then its process is gone.
+   */
+  runProgram(path: string, image: Uint8Array | undefined, body: Uint8Array, made: (pid: number) => void): Promise<void> {
+    const handle = image && this.#kernel.registerProgramImage(image);
+    const record = encodeMachineRequest(MACHINE_REQUEST.runProgram, path, [handle ?? 0, body.byteLength], body);
+    return new Promise((resolve, reject) => {
+      this.machineRequest(this.#ownMachineRequest(), record, ownerProgramAnswer(made, (pid, refusal) => {
+        // It is the kernel's from the moment there is a process.
+        if (pid === undefined && handle !== undefined) this.#kernel.dropProgramImage(handle);
+        if (refusal) reject(refusal); else resolve();
+      }), true);
+    });
+  }
+
   /** Ask for this Worker what the machine's owner could ask. */
   askMachine(kind: number, name: string, values?: readonly number[], body?: Uint8Array): Promise<Uint8Array[]> {
-    // The owner counts from 1 and does not come this far.
-    const id = 0x8000_0000 + (this.#ownMachineRequests++ & 0x7fff_ffff);
+    const id = this.#ownMachineRequest();
     const all: Uint8Array[] = [];
     return new Promise((resolve, reject) => {
       this.machineRequest(id, encodeMachineRequest(kind, name, values, body), (pieces, end) => {
@@ -2736,7 +2731,9 @@ export class CentralizedKernelWorker {
       }
     });
     if (end !== undefined) this.#machineAnswers.delete(id);
-    if (pieces.length > 0 || end !== undefined) entry.deferObserverEffect(() => { request.listener(pieces, end); });
+    if (pieces.length === 0 && end === undefined) return;
+    const tell = (): undefined => { request.listener(pieces, end); };
+    if (request.own) entry.deferProtocolEffect(tell); else entry.deferObserverEffect(tell);
   }
 
   /** Read a file of the machine for this Worker, or null if there is none. */
@@ -3084,16 +3081,14 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Ask the Rust kernel to allocate and create a process descriptor.
+   * Ask the kernel for a process that has no program and that nobody launches,
+   * for a test that is its program ({@link runProgram} is for all others).
    *
    * The returned PID already names authoritative kernel state. Hosts may
    * attach memory, channels, and a Worker to it, but never choose the PID.
    */
-  createProcess(stdio: RegisterProcessStdio): number {
+  createProcess(): number {
     if (!this.#initialized) throw new Error("Kernel not initialized");
-    const stdinKind = encodeStdioKind(stdio.stdin);
-    const stdoutKind = encodeStdioKind(stdio.stdout);
-    const stderrKind = encodeStdioKind(stdio.stderr);
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     if (this.#kernelEntryGate.shouldDeferVoidIngress) {
       // A PID is a synchronous authority result. Returning before a queued
@@ -3105,21 +3100,7 @@ export class CentralizedKernelWorker {
     const deferred = this.#runKernelEntryNowOrReject(
       "kernel process creation",
       (entry) => {
-        const createProcess = this.#kernelInstanceForEntry(entry).exports
-          .kernel_create_process_with_stdio as
-          | ((
-              stdinKind: number,
-              stdoutKind: number,
-              stderrKind: number,
-            ) => number)
-          | undefined;
-        if (!createProcess) {
-          creationError = new Error(
-            "Kernel missing kernel_create_process_with_stdio export",
-          );
-          return undefined;
-        }
-        const pid = createProcess(stdinKind, stdoutKind, stderrKind);
+        const pid = (this.#kernelInstanceForEntry(entry).exports.kernel_create_process as () => number)();
         if (pid <= 0) {
           creationError = new Error(
             `Failed to create process: errno ${-pid}`,
@@ -3135,62 +3116,6 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("kernel process creation");
     }
     return createdPid;
-  }
-
-  /** Where the kernel says the next image of `pid` belongs: undefined for no
-   * group. `requested` is set when the process asked for the group, and clear
-   * when it only inherits it. Tells the host whether a grouped build is worth
-   * looking for; the decision is `execTargetBackend`'s. */
-  memoryGroupLaunchTarget(pid: number): { readonly group: number; readonly requested: boolean } | undefined {
-    if (!memoryGroupU32(pid)) throw new PreparedExecTargetError("Invalid process for a memory-group launch", EINVAL);
-    let value = 0n;
-    this.#runImmediateKernelEntry("read memory-group launch target", entry => {
-      const read = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_launch_target;
-      if (typeof read !== "function") this.#memoryGroupProtocolError("Missing memory-group launch target export");
-      value = BigInt((read as CallableFunction)(pid) as bigint | number);
-      return undefined;
-    });
-    if (value === 0n) return undefined;
-    if (value < 0n) {
-      throw new PreparedExecTargetError("The kernel refused a memory-group launch target", value >= -4095n ? Number(-value) : EIO);
-    }
-    const group = Number(value & 0xffff_ffffn);
-    if (group === 0 || group > 0x7fff_ffff || (value >> 33n) !== 0n) this.#memoryGroupProtocolError("Invalid memory-group launch target");
-    return { group, requested: ((value >> 32n) & 1n) === 1n };
-  }
-
-  /** Relay a host-launched root's request to create its own group. The
-   * kernel creates it with the root's credentials and makes it the root's
-   * exec memory group. Returns the group id or a negated errno. */
-  async launchCreateMemoryGroup(pid: number, attributes: MemoryGroupAttributes, joinExisting = false): Promise<number> {
-    const record = encodeMemoryGroupCreate(attributes, joinExisting);
-    if (!memoryGroupU32(pid) || record === null) return -EINVAL;
-    return this.#askMemoryGroups(() => this.#memoryGroupLaunchRelay("kernel_memory_group_launch_create", pid, record));
-  }
-
-  /** Relay a host-launched root's request to join a named group. The
-   * kernel checks the root's credentials against the group's mode. Returns
-   * the group id or a negated errno. */
-  launchJoinMemoryGroup(pid: number, name: string): number {
-    const encoded = encodeMemoryGroupName(name);
-    if (!memoryGroupU32(pid) || encoded === null) return -EINVAL;
-    return this.#memoryGroupLaunchRelay("kernel_memory_group_launch_join", pid, encoded);
-  }
-
-  #memoryGroupLaunchRelay(name: "kernel_memory_group_launch_create" | "kernel_memory_group_launch_join",
-    pid: number, payload: Uint8Array): number {
-    let result = -ERRNO.EOPNOTSUPP;
-    const region = this.#requireMainScratchRegion();
-    this.#runImmediateKernelEntry(`relay memory-group launch request ${name}`, entry => {
-      if (!this.#memoryGroupAdmissionAvailable(entry)) return undefined;
-      result = region.withLease(lease => {
-        lease.copyFrom(payload);
-        return this.#invokeEntryScratchExport(entry, lease, name, [pid, lease.exportPointer(0, payload.byteLength), payload.byteLength]);
-      });
-      return undefined;
-    });
-    if (!Number.isSafeInteger(result) || result === 0 || result > 0x7fff_ffff || result < -4095) this.#memoryGroupProtocolError("Invalid memory-group launch relay result");
-    return result;
   }
 
   /** Every live group's id, in id order, as the kernel's ledger has them. */
@@ -4065,25 +3990,6 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Give `pid` a pipe as its standard input, which the requests of the
-   * computer's owner fill (`MACHINE_REQUEST.giveInput`). Call once, at spawn,
-   * before the program runs, for processes whose stdin is not a PTY.
-   */
-  installHostStdinPipe(pid: number): void {
-    this.#runOrDeferKernelEntry(`host stdin pipe install pid=${pid}`, (entry) => {
-      const install = this.#kernelInstanceForEntry(entry).exports.kernel_install_host_stdin_pipe as (pid: number) => number;
-      const result = install(pid);
-      // WHY not throw: a throw inside a kernel entry is fatal to the whole
-      // kernel. A failed install (no such pid, pipe table exhausted) concerns
-      // one process, which keeps host handle 0 as stdin: end-of-file.
-      if (result !== 0) {
-        console.warn(`[kernel-worker] could not give pid ${pid} host stdin (errno ${-result}); it reads as end-of-file`);
-      }
-      return undefined;
-    });
-  }
-
-  /**
    * Set stdout/stderr capture callbacks on the underlying kernel instance.
    * Must be called after construction but works at any time.
    */
@@ -4118,87 +4024,18 @@ export class CentralizedKernelWorker {
 
   // ── PTY management ──
 
-  /**
-   * Create a PTY pair and wire fds 0/1/2 of `pid` to the slave side.
-   * Returns the PTY index, or throws on failure.
-   */
-  setupPty(pid: number): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("PTY setup");
-    }
-    let result: number | null | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `PTY setup pid=${pid}`,
-      (entry) => {
-        result = this.#setupPtyWithinKernelEntry(pid, entry);
-        return undefined;
-      },
-    );
-    if (deferred || result === undefined) {
-      throw new KernelReentrantEntryError("PTY setup");
-    }
-    if (result === null) {
-      throw new Error("Kernel missing kernel_pty_create export");
-    }
-    if (result < 0) {
-      throw new Error(`kernel_pty_create failed: errno ${-result}`);
-    }
-    return result;
-  }
-
-  #setupPtyWithinKernelEntry(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-  ): number | null {
-    const kernelPtyCreate = this.#kernelInstanceForEntry(entry).exports.kernel_pty_create as
-      ((pid: number) => number) | undefined;
-    if (!kernelPtyCreate) return null;
-    const ptyIdx = kernelPtyCreate(pid);
-    if (ptyIdx >= 0) {
-      this.ptyIndexByPid.set(pid, ptyIdx);
-      this.activePtyIndices.add(ptyIdx);
-    }
-    return ptyIdx;
-  }
-
-  /**
-   * Read all available data from a PTY master (slave output → host).
-   * Returns data or null if empty.
-   */
-  ptyMasterRead(ptyIdx: number): Uint8Array | null {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("PTY master read");
-    }
-    let completed = false;
-    let result: Uint8Array | null = null;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `PTY master read index=${ptyIdx}`,
-      (entry) => {
-        result = this.#readPtyMasterWithinKernelEntry(ptyIdx, entry);
-        completed = true;
-        return undefined;
-      },
-    );
-    if (deferred || !completed) {
-      throw new KernelReentrantEntryError("PTY master read");
-    }
-    return result;
-  }
-
   #readPtyMasterWithinKernelEntry(
-    ptyIdx: number,
+    pid: number,
     entry: KernelWorkerEntryContext,
   ): Uint8Array | null {
     const kernelPtyMasterRead = this.#kernelInstanceForEntry(entry).exports.kernel_pty_master_read as
-      ((ptyIdx: number, bufPtr: KernelPointer, bufLen: number) => number) | undefined;
+      ((pid: number, bufPtr: KernelPointer, bufLen: number) => number) | undefined;
     if (!kernelPtyMasterRead) return null;
     const scratch = this.#requireMainScratchRegion();
     const request = Math.min(4096, scratch.capacity);
     return scratch.withLease((lease) => {
       const args = [
-        ptyIdx,
+        pid,
         lease.exportPointer(0, request),
         request,
       ] as const;
@@ -4219,27 +4056,25 @@ export class CentralizedKernelWorker {
     });
   }
 
-  /**
-   * Register a callback for PTY output data.
-   */
-  onPtyOutput(ptyIdx: number, callback: (data: Uint8Array) => void): void {
-    this.ptyOutputCallbacks.set(ptyIdx, callback);
-    this.#queuePtyOutputDrain(ptyIdx);
+  /** Pass on what is written to the terminal that `pid` was started with. */
+  onPtyOutput(pid: number, callback: (data: Uint8Array) => void): void {
+    this.ptyOutputCallbacks.set(pid, callback);
+    this.#queuePtyOutputDrain(pid);
   }
 
-  #queuePtyOutputDrain(ptyIdx: number): void {
+  #queuePtyOutputDrain(pid: number): void {
     this.#runOrDeferKernelEntry(
       "PTY output drain",
       (entry) => {
-        if (!this.ptyOutputCallbacks.has(ptyIdx)) return;
-        const data = this.#readPtyMasterWithinKernelEntry(ptyIdx, entry);
+        if (!this.ptyOutputCallbacks.has(pid)) return;
+        const data = this.#readPtyMasterWithinKernelEntry(pid, entry);
         if (data === null) return;
         entry.deferObserverEffect(() => {
-          const callback = this.ptyOutputCallbacks.get(ptyIdx);
+          const callback = this.ptyOutputCallbacks.get(pid);
           if (callback) callback(data);
         });
         entry.deferProtocolEffect(() => {
-          this.#queuePtyOutputDrain(ptyIdx);
+          this.#queuePtyOutputDrain(pid);
         });
       },
     );
@@ -4250,15 +4085,14 @@ export class CentralizedKernelWorker {
    * to flush any program output produced during the syscall.
    */
   private drainAllPtyOutputs(entry?: KernelWorkerEntryContext): void {
-    if (this.activePtyIndices.size === 0) return;
-    for (const ptyIdx of this.activePtyIndices) {
+    if (this.ptyOutputCallbacks.size === 0) return;
+    for (const pid of this.ptyOutputCallbacks.keys()) {
       if (!entry) {
-        this.#queuePtyOutputDrain(ptyIdx);
+        this.#queuePtyOutputDrain(pid);
         continue;
       }
-      if (!this.ptyOutputCallbacks.has(ptyIdx)) continue;
       for (;;) {
-        const data = this.#readPtyMasterWithinKernelEntry(ptyIdx, entry);
+        const data = this.#readPtyMasterWithinKernelEntry(pid, entry);
         if (data === null) break;
         // WHY: own every byte while this exact kernel entry remains live, but
         // invoke the untrusted terminal observer only after scope revocation.
@@ -4266,127 +4100,11 @@ export class CentralizedKernelWorker {
         // resume before all output caused by its syscall reaches the host.
         const ownedData = data;
         entry.deferObserverEffect(() => {
-          const callback = this.ptyOutputCallbacks.get(ptyIdx);
+          const callback = this.ptyOutputCallbacks.get(pid);
           if (callback) callback(ownedData);
         });
       }
     }
-  }
-
-  /**
-   * Set the working directory for a process.
-   * Must be called after registerProcess and before the process starts.
-   */
-  setCwd(pid: number, cwd: string): void {
-    if (!this.#initialized) throw new Error("Kernel not initialized");
-    const encoded = new TextEncoder().encode(cwd);
-    // kernel_set_cwd applies PATH_MAX too, but that would be after the host
-    // copy. Reject first so an oversized pathname never reaches scratch.
-    if (encoded.byteLength >= POSIX_PATH_MAX_BYTES) {
-      throw new Error(`setCwd failed for pid ${pid}: cwd exceeds PATH_MAX`);
-    }
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("initial cwd setup");
-    }
-    let result: number | null | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `initial cwd setup pid=${pid}`,
-      (entry) => {
-        result = this.#setCwdWithinKernelEntry(pid, encoded, entry);
-        return undefined;
-      },
-    );
-    if (deferred || result === undefined) {
-      throw new KernelReentrantEntryError("initial cwd setup");
-    }
-    if (result === null) {
-      // WHY: initial cwd is part of the current host/kernel contract. A
-      // silent older-kernel no-op would report a different cwd than the
-      // process actually owns after the checked scratch transfer.
-      throw new Error("Kernel missing required kernel_set_cwd export");
-    }
-    if (result < 0) {
-      throw new Error(`setCwd failed for pid ${pid}: errno ${-result}`);
-    }
-  }
-
-  #setCwdWithinKernelEntry(
-    pid: number,
-    encoded: Uint8Array,
-    entry: KernelWorkerEntryContext,
-  ): number | null {
-    const kernelSetCwd = this.#kernelInstanceForEntry(entry).exports.kernel_set_cwd as
-      ((pid: number, ptr: KernelPointer, len: number) => number) | undefined;
-    if (typeof kernelSetCwd !== "function") return null;
-    const result = this.#requireMainScratchRegion().withLease((scratch) => {
-      scratch.copyFrom(encoded);
-      return this.#invokeEntryScratchExport(
-        entry,
-        scratch,
-        "kernel_set_cwd",
-        [
-          pid,
-          scratch.exportPointer(0, encoded.byteLength),
-          encoded.byteLength,
-        ],
-      );
-    });
-    return result;
-  }
-
-  /**
-   * Set a freshly-created process's initial real/effective uid and gid.
-   * Must be called after registerProcess and before the process starts.
-   */
-  setCredentials(pid: number, ids: { uid?: number; gid?: number }): void {
-    if (!this.#initialized) throw new Error("Kernel not initialized");
-    const uid = ids.uid;
-    const gid = ids.gid;
-    if (uid == null && gid == null) return;
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("initial credential setup");
-    }
-
-    const unchanged = 0xffffffff;
-    let result: number | null | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `initial credential setup pid=${pid}`,
-      (entry) => {
-        result = this.#setCredentialsWithinKernelEntry(
-          pid,
-          uid ?? unchanged,
-          gid ?? unchanged,
-          entry,
-        );
-        return undefined;
-      },
-    );
-    if (deferred || result === undefined) {
-      throw new KernelReentrantEntryError("initial credential setup");
-    }
-    if (result === null) {
-      throw new Error("Kernel missing kernel_set_process_credentials export");
-    }
-    if (result < 0) {
-      throw new Error(
-        `setCredentials failed for pid ${pid}: errno ${-result}`,
-      );
-    }
-  }
-
-  #setCredentialsWithinKernelEntry(
-    pid: number,
-    uid: number,
-    gid: number,
-    entry: KernelWorkerEntryContext,
-  ): number | null {
-    const direct = this.#kernelInstanceForEntry(entry).exports
-      .kernel_set_process_credentials as
-      ((pid: number, uid: number, gid: number) => number) | undefined;
-    if (!direct) return null;
-    return direct(pid, uid, gid);
   }
 
   /** Pass one channel syscall to the kernel's syscall trace. */
@@ -4494,13 +4212,7 @@ export class CentralizedKernelWorker {
 
     this.processes.delete(pid);
 
-    // Clean up PTY state
-    const ptyIdx = this.ptyIndexByPid.get(pid);
-    if (ptyIdx !== undefined) {
-      this.ptyIndexByPid.delete(pid);
-      this.activePtyIndices.delete(ptyIdx);
-      this.ptyOutputCallbacks.delete(ptyIdx);
-    }
+    this.ptyOutputCallbacks.delete(pid);
     return true;
   }
 
@@ -4616,32 +4328,6 @@ export class CentralizedKernelWorker {
     });
     if (result === undefined) throw new KernelReentrantEntryError(`kernel exec request ${label}`);
     return result;
-  }
-
-  /** Launch the first program of process `pid`, from its file `path`, with
-   * these arguments. Returns its exec request, or a negated errno. The host
-   * then asks the kernel for what there is to do. */
-  launchFirst(
-    pid: number,
-    path: string,
-    argv: readonly ProcessMetadataEntry[],
-    envp: readonly ProcessMetadataEntry[],
-  ): number {
-    const encodedPath = new TextEncoder().encode(path);
-    const region = this.#requireMainScratchRegion();
-    if (encodedPath.byteLength > POSIX_PATH_MAX_BYTES) return -ENAMETOOLONG;
-    const invalid = this.validateExecMetadata(argv, envp);
-    if (invalid < 0) return invalid;
-    return this.#execRequestEntry("launch first", pid, (entry) => {
-      const error = this.#replaceProcessMetadataWithinKernelEntry(pid, argv, envp, entry);
-      if (error !== null) throw error;
-      return region.withLease((lease) => {
-        lease.copyFrom(encodedPath);
-        return this.#invokeEntryScratchExport(entry, lease, "kernel_launch_first", [
-          pid, lease.exportPointer(0, encodedPath.byteLength), encodedPath.byteLength,
-        ]);
-      });
-    });
   }
 
   /** Find and read the installed file at `path`, a possible memory-group
@@ -8020,13 +7706,14 @@ export class CentralizedKernelWorker {
 
   /** Compile the program that a launch found. */
   prepareProgram(
-    pid: number, request: number, target: number, grouped: boolean, limits: ProcessMemoryLimits = this.processLimits,
+    pid: number, request: number, target: number, grouped: boolean, supplied?: SuppliedProgram,
   ): Promise<PreparedProgram> {
     return prepareProgram({
       kernel: this as PreparedExecKernel,
       pid,
       request,
-      limits,
+      limits: this.processLimits,
+      supplied,
       compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
       prepareLibraries: (module, grouped) => this.sharedLibraries.prepare(
         module, grouped, () => retryKernelEntryResult(() => this.linkedLibraries(pid, request, target))),
@@ -8856,48 +8543,6 @@ export class CentralizedKernelWorker {
       }
     }
     return BigInt(this.#memoryRunEpochs.get(registration.source) ?? 0);
-  }
-
-  /**
-   * Set the mmap address space ceiling for a process.
-   * Must be called before the process worker starts to prevent mmap
-   * from allocating in the thread channel/TLS region.
-   */
-  setMaxAddr(pid: number, maxAddr: number): void {
-    if (!this.#initialized) throw new Error("Kernel not initialized");
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError(
-        `process max-address update pid=${pid}`,
-      );
-    }
-    let completed = false;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `process max-address update pid=${pid}`,
-      (entry) => {
-        this.#setMaxAddrWithinKernelEntry(pid, maxAddr, entry);
-        completed = true;
-        return undefined;
-      },
-    );
-    if (deferred || !completed) {
-      throw new KernelReentrantEntryError(
-        `process max-address update pid=${pid}`,
-      );
-    }
-  }
-
-  #setMaxAddrWithinKernelEntry(
-    pid: number,
-    maxAddr: number,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const setMaxAddrFn = this.#kernelInstanceForEntry(entry).exports
-      .kernel_set_max_addr as
-      ((pid: number, maxAddr: KernelPointer) => number) | undefined;
-    if (setMaxAddrFn) {
-      setMaxAddrFn(pid, this.toKernelPtr(maxAddr));
-    }
   }
 
   /**

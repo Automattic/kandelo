@@ -60,7 +60,7 @@ describe("supported program baseline: unchanged previously compiled programs", (
       .toContain("ABI 55, expected 56");
     await expect(host.spawnFromVfs("/bin/retired-abi55", ["retired-abi55"], {
       ownedJob: { id: "retired-abi55", timeoutMs: 30_000 },
-    })).rejects.toThrow(/errno 8/);
+    })).rejects.toThrow(/built for another version of Kandelo .*\(errno 71\)/);
     expect(await host.readFileFromVfs("/bin/retired-abi55")).toEqual(Uint8Array.from(retired));
   });
 

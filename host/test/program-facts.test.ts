@@ -72,7 +72,7 @@ describe("what a kernel worker reads of a program", () => {
     try {
       await host.init();
       await expect(host.spawn(moduleExporting("asyncify_start_unwind"), ["old"]))
-        .rejects.toThrow("refusing unsafe program artifact before execution: contains asyncify_");
+        .rejects.toThrow(/the program is not runnable: .*asyncify_/);
     } finally {
       await host.destroy();
     }

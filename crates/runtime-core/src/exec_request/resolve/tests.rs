@@ -189,6 +189,58 @@ fn a_commit_installs_the_layout_the_host_made_the_memory_for() {
     assert_eq!(proc.memory.layout_metadata().max_addr, 300 * 65536);
 }
 
+/// What is in the kernel's memory of a program that the host supplies, and what
+/// the host gets when it asks for the bytes.
+fn supplied(program: &[u8]) -> (Result<usize, (Errno, String)>, Vec<u8>) {
+    let mut machine = Machine::new();
+    machine.host.add_executable(b"/supplied", 0o755, program);
+    let handle = machine.host.host_open(b"/supplied", 0, 0).unwrap();
+    let pid = machine.pid;
+    let token = machine.table.request_owner_program(&mut machine.host, pid, b"program", Some(handle)).unwrap();
+    let target = match machine.resolve(token) {
+        Ok(target) => target,
+        Err(error) => {
+            assert!(machine.held().is_empty());
+            return (Err((error, machine.entries(token, kind::KIND_EXEC_REFUSAL)[0].into())), Vec::new());
+        }
+    };
+    let proc = machine.table.get_mut(pid).unwrap();
+    let held = exec_target::artifact_bytes(proc, pid, target).unwrap().len();
+    assert_eq!(exec_target::size(proc, pid, target), Ok(program.len() as i64));
+    let (mut bytes, mut piece) = (Vec::new(), [0; 1000]);
+    loop {
+        let read = exec_target::copy_out(proc, &mut machine.host, pid, target, bytes.len() as u64, &mut piece);
+        match read.unwrap() {
+            0 => break,
+            count => bytes.extend(&piece[..count]),
+        }
+    }
+    // A commit needs no second look at bytes that nobody changes.
+    let reads = machine.host.pread_calls.len();
+    machine.commit(target).unwrap();
+    assert_eq!(machine.host.pread_calls.len(), reads);
+    assert_eq!(machine.held(), ["/supplied"], "it can still be read as /proc/self/exe");
+    (Ok(held), bytes)
+}
+
+#[test]
+fn a_program_that_the_host_supplies_stays_with_the_host() {
+    let program = wat::parse_str(format!(
+        r#"(module (func (export "__abi_version") (result i32) i32.const {ABI_VERSION})
+            (func {}) (data "{}") (@custom ".debug_info" "{}"))"#,
+        "nop ".repeat(50_000), "d".repeat(50_000), "x".repeat(50_000),
+    ))
+    .unwrap();
+    let (held, bytes) = supplied(&program);
+    assert!(held.unwrap() < 200);
+    assert_eq!(bytes, program);
+    // Cut off, it is refused like a file, and says what is wrong.
+    let (refused, _) = supplied(&program[..program.len() - 1]);
+    assert_eq!(refused, Err((Errno::ENOEXEC, "malformed WebAssembly module: unexpected end".into())));
+    let (refused, _) = supplied(b"echo no\n");
+    assert_eq!(refused, Err((Errno::ENOEXEC, "not a WebAssembly module".into())));
+}
+
 #[test]
 fn a_program_the_host_holds_is_laid_out_when_it_is_attached() {
     use crate::process_layout::Limits;

@@ -12,7 +12,7 @@ import { retireForkReplayWorker } from "./fork-replay-gate";
 import { GroupedSessionRuntime } from "./grouped-session-runtime";
 import type { HostDiagnostic } from "./host-diagnostic";
 import { formatHostErrorDiagnostic } from "./host-diagnostic";
-import { retryKernelEntryResult, retryKernelEntryResultForGeneration } from "./kernel-entry-retry";
+import { retryKernelEntryResultForGeneration } from "./kernel-entry-retry";
 import type { CentralizedKernelWorker, CentralizedKernelCallbacks } from "./kernel-worker";
 import type { PtyOutputMessage } from "./kernel-protocol-shared";
 import { isGone, MACHINE_REQUEST } from "./machine-request";
@@ -20,7 +20,7 @@ import type { MemoryGroupLaunch } from "./memory-group-launch";
 import { OwnedJobs } from "./owned-jobs";
 import { ProcessGenerationObservations, type ProcessGenerationEventData } from "./process-generation-observation";
 import {
-  createProcessLifecycle, prepareProcessPty, type ProcessLifecycleOutboundMessage,
+  createProcessLifecycle, type ProcessLifecycleOutboundMessage,
 } from "./process-lifecycle";
 import type { ProcessMemories } from "./process-memories";
 import { ProcessMemoryCreatorGate } from "./process-memory-creator-gate";
@@ -333,37 +333,25 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
 
   async #spawn(request: SpawnRequest, env: ProcessMetadataEntry[]): Promise<void> {
     const { lifecycle, jobs } = this;
-    const { ownedJob, stdin, maxPages } = request;
+    const { ownedJob, stdin } = request;
     let created: number | undefined;
     let endMutation: (() => void) | undefined;
     try {
       endMutation = this.snapshotGate.beginMutation("spawn a process");
-      const { processLimits } = this.#platform.kernel();
+      const kernel = this.#platform.kernel();
       const pid = await this.#launcher.first({
         ...request,
         env,
-        limits: maxPages === undefined ? processLimits : { ...processLimits, maximumPages: maxPages },
-        terminal: request.pty === true,
+        terminal: request.pty ? { rows: request.ptyRows, columns: request.ptyCols } : undefined,
         created: (pid) => {
           created = pid;
           if (ownedJob) jobs.create(ownedJob.id, pid, ownedJob.timeoutMs);
-        },
-        connect: async (pid) => {
-          const kernel = this.#platform.kernel();
-          if (request.pty) {
-            await prepareProcessPty(kernel, pid, request, (message) => this.#platform.post(message));
-            return;
-          }
-          // Descriptor 0 becomes a kernel pipe the host writes into, so
-          // children that inherit it share the stream (and read offset) as
-          // POSIX requires.
-          await retryKernelEntryResult(() => kernel.installHostStdinPipe(pid));
-          if (stdin) {
-            // The answer comes when the program has read enough. If it ends
-            // before that, nobody misses the rest.
-            const input = stdin instanceof Uint8Array ? stdin : new Uint8Array(stdin);
-            kernel.askMachine(MACHINE_REQUEST.giveInput, "", [pid, input.byteLength, 1], input).catch(() => {});
-          }
+          if (request.pty) return kernel.onPtyOutput(pid, (data) => this.#platform.post({ type: "pty_output", pid, data }));
+          if (!stdin) return;
+          // The answer comes when the program has read enough. If it ends
+          // before that, nobody misses the rest.
+          const input = stdin instanceof Uint8Array ? stdin : new Uint8Array(stdin);
+          kernel.askMachine(MACHINE_REQUEST.giveInput, "", [pid, input.byteLength, 1], input).catch(() => {});
         },
       });
       lifecycle.respond(request.requestId, pid);

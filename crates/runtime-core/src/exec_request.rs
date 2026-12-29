@@ -147,6 +147,9 @@ impl ExecRequest {
         })
     }
 
+    /// Why the program cannot run, if the errno does not say it.
+    pub fn refusal(&self) -> &str { &self.refusal }
+
     /// Ask for the interpreter of the script this request found. It gets its
     /// own name, the one argument the script may give it, the script's name,
     /// and the caller's arguments after the first.

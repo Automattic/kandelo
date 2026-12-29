@@ -183,7 +183,6 @@ describe("host adapter manifest validation", () => {
     "kernel_process_metadata_cancel",
     "kernel_process_metadata_commit",
     "kernel_process_metadata_stage",
-    "kernel_set_cwd",
   ])("rejects a kernel missing required scratch transfer export %s", (name) => {
     const memory = createMemory();
     writeManifest(memory);

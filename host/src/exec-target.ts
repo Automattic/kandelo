@@ -62,7 +62,8 @@ export interface PreparedExecKernel {
 export class PreparedExecTargetError extends Error {
   readonly errno: number;
 
-  constructor(message: string, errno: number) {
+  /** `saysWhy` if the message says more than the errno. */
+  constructor(message: string, errno: number, readonly saysWhy = true) {
     super(message);
     this.name = "PreparedExecTargetError";
     this.errno = errno;
@@ -79,7 +80,7 @@ export class ProgramRefusedError extends Error {}
 export function spawnFailureMessage(error: unknown, programPath?: string): string {
   if (error instanceof ProgramRefusedError) return error.message;
   if (!(error instanceof PreparedExecTargetError)) return String(error);
-  if (error.errno === ENOENT && programPath !== undefined) {
+  if (error.errno === ENOENT && programPath !== undefined && !error.saysWhy) {
     return `ENOENT: ${programPath} (errno ${ENOENT})`;
   }
   return `${error.name}: ${error.message} (errno ${error.errno})`;
@@ -205,12 +206,20 @@ export interface PreparedProgram {
   readonly layout?: ProcessLayout;
 }
 
+/** A program whose bytes the embedder gave. */
+export interface SuppliedProgram {
+  readonly targetBytes: SharedArrayBuffer;
+  readonly targetModule: WebAssembly.Module;
+}
+
 export interface ProgramPreparation {
   readonly kernel: PreparedExecKernel;
   readonly pid: number;
   /** The kernel's request for the program. */
   readonly request: number;
   readonly limits: ProcessMemoryLimits;
+  /** The program, if it need not be copied out of the kernel. */
+  readonly supplied?: SuppliedProgram;
   /** Compile, or reuse the module already compiled for, exactly these bytes. */
   readonly compileModule: CompileWasmModule;
   /** Have the libraries the target was linked against compiled for its launch. */
@@ -243,6 +252,10 @@ export async function prepareProgram(
       throw new PreparedExecTargetError("the program does not fit in a process", errnoFromNegativeResult(answer));
     }
     layout = answer;
+  }
+  if (options.supplied && !grouped) {
+    await options.prepareLibraries(options.supplied.targetModule, grouped);
+    return { diagnosticPath: name, argv, envp, ...options.supplied, layout };
   }
   // The kernel can attest their verified archive extent or identify a file
   // version it has seen before.

@@ -59,7 +59,7 @@ describe('root launches into kernel-created memory groups', () => {
   }, 90_000);
 
   it('refuses a grouped build with no group, and a group with no grouped build', async () => {
-    await expect(run(groupedPath)).rejects.toThrow(/needs a group to run in/);
+    await expect(run(groupedPath)).rejects.toThrow(/it is built for a memory group, and it was given none/);
     await expect(run(ordinary.programPath, {
       memoryGroup: { create: { memoryBytes: 64 * MiB } },
     })).rejects.toThrow(/no build for a memory group/);
@@ -68,8 +68,8 @@ describe('root launches into kernel-created memory groups', () => {
   it('reports the kernel\'s refusal of a group the machine cannot hold', async () => {
     await expect(run(groupedPath, {
       memoryGroup: { create: { memoryBytes: 512 * MiB } },
-    })).rejects.toThrow(/refused to create the memory group/);
+    })).rejects.toThrow(/its memory group cannot be made/);
     await expect(run(groupedPath, { memoryGroup: { name: 'absent' } }))
-      .rejects.toThrow(/refused to join memory group absent/);
+      .rejects.toThrow(/it cannot join the memory group absent/);
   }, 90_000);
 });

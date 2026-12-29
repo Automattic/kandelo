@@ -72,7 +72,9 @@ describe.each(Object.entries(CASES))("a program with %s", (_name, { program, mes
       await expect(host.spawnFromVfs("/bin/old", ["old"], { pty: true }))
         // Not ENOEXEC, which any other program that cannot run gives.
         .rejects.toMatchObject({ message: expect.stringContaining(message), errno: ERRNO.EPROTO });
-      await expect(host.spawn(program.slice().buffer, ["old"])).rejects.toThrow(/^ENOEXEC: refusing unsafe program artifact/);
+      // Bytes are judged by the same rules as a file.
+      await expect(host.spawn(program.slice().buffer, ["old"]))
+        .rejects.toMatchObject({ message: expect.stringContaining(message.replace("/bin/old", "old")), errno: ERRNO.EPROTO });
     } finally {
       await host.destroy();
     }

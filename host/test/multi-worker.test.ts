@@ -14,7 +14,6 @@ import { makeHostScratchTempRoot } from "./centralized-test-helper";
 import {
   type CentralizedKernelCallbacks,
   createCentralizedKernelWorkerTestDouble,
-  CAPTURED_STDIO,
   CentralizedKernelWorker,
 
 } from "../src/kernel-worker";
@@ -153,7 +152,6 @@ function createGatedLifecycleHarness(options: {
     kernel_remove_process: vi.fn(() => 0),
     kernel_set_current_tid: vi.fn(() => 0),
     kernel_trace_syscall: () => undefined,
-    kernel_set_max_addr: vi.fn(() => 0),
     kernel_program_take_memory: takesAnyMemory(kernelMemory),
     ...threadExports(
       kernelMemory,
@@ -308,7 +306,7 @@ function createAndRegisterProcess(
   kw: CentralizedKernelWorker,
   entry: ReturnType<typeof createProcessMemory>,
 ): number {
-  const pid = kw.createProcess(CAPTURED_STDIO);
+  const pid = kw.createProcess();
   attachProcess(kw, pid, entry);
   return pid;
 }
@@ -540,7 +538,7 @@ describe("CentralizedKernelWorker Process Management", () => {
     const createProcess = vi.fn(() => 900);
     const harness = createGatedLifecycleHarness({
       kernelExports: {
-        kernel_create_process_with_stdio: createProcess,
+        kernel_create_process: createProcess,
         kernel_thread_exit: threadExit,
       },
     });
@@ -573,7 +571,7 @@ describe("CentralizedKernelWorker Process Management", () => {
 
     // The stale capability is rejected without poisoning the selected
     // generation or retaining work for a later entry.
-    expect(harness.worker.createProcess(CAPTURED_STDIO)).toBe(900);
+    expect(harness.worker.createProcess()).toBe(900);
     expect(createProcess).toHaveBeenCalledOnce();
   });
 
@@ -604,12 +602,12 @@ describe("CentralizedKernelWorker Process Management", () => {
     });
     harness = createGatedLifecycleHarness({
       kernelExports: {
-        kernel_create_process_with_stdio: createProcess,
+        kernel_create_process: createProcess,
         kernel_thread_exit: threadExit,
       },
     });
 
-    expect(harness.worker.createProcess(CAPTURED_STDIO)).toBe(901);
+    expect(harness.worker.createProcess()).toBe(901);
     await Promise.resolve();
 
     expect(witnessRead).not.toHaveBeenCalled();
@@ -865,7 +863,6 @@ describe("CentralizedKernelWorker Process Management", () => {
   });
 
   it("leaves a process's address space alone when a thread gets a channel", async () => {
-    const setMaxAddr = vi.fn(() => 0);
     const highThreadChannelOffset = 0x04000000 + 2 * WASM_PAGE_SIZE;
     const tid = 322;
     let kw!: CentralizedKernelWorker;
@@ -892,7 +889,6 @@ describe("CentralizedKernelWorker Process Management", () => {
           ...threadExports(kernelMemory, (pid) => registeredMemory(kw, pid), () => tid),
           kernel_set_current_tid: vi.fn(() => 0),
           kernel_trace_syscall: () => undefined,
-          kernel_set_max_addr: setMaxAddr,
           kernel_program_take_memory: takesAnyMemory(kernelMemory),
           kernel_validate_task: vi.fn(() => 0),
         },
@@ -906,7 +902,6 @@ describe("CentralizedKernelWorker Process Management", () => {
           "kernel_hold_if_stopped",
           "kernel_set_current_tid",
           "kernel_trace_syscall",
-          "kernel_set_max_addr",
           "kernel_program_take_memory",
           "kernel_validate_task",
         ],
@@ -929,7 +924,6 @@ describe("CentralizedKernelWorker Process Management", () => {
     await waitForMailboxCompletion(memory, mainChannelOffset);
 
     expect(readMailboxResult(memory, mainChannelOffset)).toEqual({ value: tid, errno: 0 });
-    expect(setMaxAddr).not.toHaveBeenCalled();
   });
 
   it("rejects a thread channel whose TID is not owned by the kernel process", async () => {
@@ -1238,7 +1232,7 @@ describe("CentralizedKernelWorker Process Management", () => {
     try {
       await kw.init(loadKernelWasm());
 
-      pid = kw.createProcess(CAPTURED_STDIO);
+      pid = kw.createProcess();
       const procMemory = registerTestProcess(kw, pid);
       const opened = await issueDirectKernelOpen(
         kw,
@@ -1448,7 +1442,7 @@ describe("a machine without a root filesystem", () => {
     for (let index = 0; index < 5; index++) {
       program[start + index] = ((size >>> (7 * index)) & 0x7f) | (index < 4 ? 0x80 : 0);
     }
-    const pid = worker.createProcess(CAPTURED_STDIO);
+    const pid = worker.createProcess();
     expect(layOutProgram(worker, pid, program).maximumPages).toBe(1024);
   });
 });

@@ -14,6 +14,7 @@ import { vblankFrameScheduler } from '../src/dri/vblank-frames';
 
 const VBLANK_PERIOD_MS = 1000 / 60;
 import { compileSdkFixture } from './support/compile-sdk-fixture';
+import { writeGroupHolder } from './support/group-holder';
 import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';
 
 const root = resolve(import.meta.dirname, '../..');
@@ -50,6 +51,7 @@ beforeAll(async () => {
   const fs = KandeloImageFs.create();
   try {
     fs.mkdir('/tmp', 0o1777); fs.mkdir('/bin', 0o755);
+    writeGroupHolder(fs);
     fs.writeFile('/bin/kgpu-kms-dumb', grouped(new URL('../../programs/kgpu-kms-dumb.c', import.meta.url)), 0o755);
     fs.writeFile('/bin/kgpu-atomic-dumb', grouped(new URL('./fixtures/kgpu-atomic-dumb.c', import.meta.url)), 0o755);
     fs.writeFile('/bin/kgpu-drop-master', grouped(new URL('./fixtures/kgpu-drop-master.c', import.meta.url)), 0o755);

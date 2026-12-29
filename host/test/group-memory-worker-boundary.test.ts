@@ -4,14 +4,14 @@ import { expect, it, vi } from 'vitest';
 import * as G from '../src/generated/program-extensions';
 import { ABI_SYSCALLS, CHANNEL_STATUS_PENDING, CHANNEL_STATUS_COMPLETE, CH_STATUS, CH_SYSCALL, CH_RETURN, CH_REQUEST_FLAGS, CH_TOTAL_SIZE, ERRNO } from '../src/generated/abi';
 import { WasmPosixKernel, getWasmPosixKernelRuntimeAccess } from '../src/kernel';
-import { createCentralizedKernelWorkerTestDouble, CAPTURED_STDIO } from '../src/kernel-worker';
+import { createCentralizedKernelWorkerTestDouble } from '../src/kernel-worker';
 import { allocateKernelScratchRegion } from '../src/kernel-scratch';
 import { resolveBinary } from '../src/binary-resolver';
 import { NodeTimeProvider } from '../src/vfs/time';
 import { retryKernelEntryResult } from '../src/kernel-entry-retry';
 import { GroupMemoryStorageRefusal } from '../src/group-memory-transport';
 import type { GroupPlace } from '../src/group-place';
-import { fixtureGroupBudget, fixtureMemoryGroup } from './support/fixture-memory-group';
+import { fixtureGroupBudget, orderMemoryGroup } from './support/fixture-memory-group';
 import { groupedFixture } from './support/grouped-fixture';
 
 // The actual Rust kernel owns allocation and lifecycle here. The test-only
@@ -32,13 +32,12 @@ async function harness() {
   worker.testAuthority.replaceKernelForScratchBoundaryTest(kernel);
   worker.testAuthority.initializeKernelForTest({ instance, gate: access.gate, mainScratch: scratch });
   // The kernel creates the group, and the process joins it before its image.
-  const { group, join } = await fixtureMemoryGroup(worker,
+  const { group, join } = await orderMemoryGroup(worker,
     { name: 'boundary', memoryBytes: 512 * 65536, maximumProcesses: 8, maximumTasks: 16 });
-  const pid = worker.createProcess(CAPTURED_STDIO);
-  await join(pid);
+  const pid = await join();
   expect(worker.attachProgram(pid, { bytes: program, name: 'echo' })).toBeGreaterThanOrEqual(0);
   const reserve = () => worker.reserveGroupPlace(pid, 0, group, { maximumPages: 512, threads: 0 });
-  return { kernel, access, instance, scratch, worker, group, pid, reserve };
+  return { kernel, access, instance, scratch, worker, group, join, pid, reserve };
 }
 
 /** One whose program could start now. */
@@ -115,8 +114,7 @@ it('waits while another program of the group takes pages or waits', async () => 
     return pending;
   };
   try {
-    const other = h.worker.createProcess(CAPTURED_STDIO);
-    expect(h.worker.launchJoinMemoryGroup(other, 'boundary')).toBeGreaterThanOrEqual(0);
+    const other = await h.join();
     expect(h.worker.attachProgram(other, { bytes: program, name: 'echo' })).toBeGreaterThanOrEqual(0);
     const place = await busy(G.MEMORY_GROUP_CONTROL,
       () => h.worker.reserveGroupPlace(other, 0, h.group, { maximumPages: 512, threads: 0 })) as GroupPlace;

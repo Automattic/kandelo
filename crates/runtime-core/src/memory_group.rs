@@ -580,9 +580,10 @@ impl MemoryGroups {
     /// Apply the lifetime rule to every group. A group with no
     /// member, descriptor or exec reference is sealed and gives up its name.
     /// Once nothing owns its backing either, its storage is dropped, its
-    /// entry removed and its reservation returned.
-    pub fn settle_lifetimes(&mut self, host: &mut dyn crate::process::HostIO) {
-        let mut cursor = 0;
+    /// entry removed and its reservation returned. Returns whether one gave
+    /// up its name or its memory, which others can wait for.
+    pub fn settle_lifetimes(&mut self, host: &mut dyn crate::process::HostIO) -> bool {
+        let (mut cursor, mut room) = (0, false);
         while let Some(id) = self.next_group(cursor) {
             cursor = id.0;
             let Some(group) = self.groups.get(&id.0) else { continue };
@@ -596,7 +597,7 @@ impl MemoryGroups {
             let has_storage = group.storage.is_some();
             {
                 let group = self.groups.get_mut(&id.0).expect("enumerated group vanished");
-                group.snapshot.accepting = false;
+                room |= core::mem::replace(&mut group.snapshot.accepting, false);
                 group.identity.name = [0; wasm_posix_shared::memgroup::MEMGROUP_NAME_BYTES];
             }
             if has_storage {
@@ -607,8 +608,9 @@ impl MemoryGroups {
                     continue;
                 }
             }
-            let _ = self.remove_empty(id);
+            room |= self.remove_empty(id).is_ok();
         }
+        room
     }
 
     /// Test support: an unnamed group of exactly these limits, owned by

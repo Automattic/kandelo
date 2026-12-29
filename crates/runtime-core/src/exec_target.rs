@@ -84,6 +84,9 @@ impl PreparedExecOwner {
 #[derive(Clone, Copy)]
 enum PreparedExecBacking {
     Source,
+    /// Bytes that the host has, which nobody changes
+    /// (`machine_request_wire::run_program::FIRST_IMAGE_HANDLE`).
+    Supplied,
     Derived { source_generation: Option<u64> },
 }
 
@@ -103,11 +106,16 @@ pub struct PreparedExecTarget {
     /// The path the target was opened by. Never authority: it names the
     /// process (its comm, at commit) and diagnostics only.
     diagnostic_path: crate::ofd::OfdPath,
+    /// The whole image. Of one that the host supplied only what the kernel
+    /// looks at (`wasm_artifact::condense`), or the beginning if that is no
+    /// module.
     observed_bytes: Vec<u8>,
     observed_ranges: Vec<(usize, usize)>,
     observed_content_id: Option<NonZeroU64>,
     observed_archive: Option<crate::rootfs::VerifiedArchiveMember>,
     content_drifted: bool,
+    /// Why a supplied image is no module.
+    malformed: Option<alloc::string::String>,
     /// Where everything goes in the program's memory, once somebody asked.
     layout: Option<ProcessLayout>,
     backing: PreparedExecBacking,
@@ -184,6 +192,7 @@ impl PreparedExecTarget {
             observed_content_id: None,
             observed_archive: None,
             content_drifted: false,
+            malformed: None,
             layout: None,
             backing: PreparedExecBacking::Source,
             retirement: TargetRetirement::Live,
@@ -215,7 +224,11 @@ impl PreparedExecTarget {
     }
 
     pub fn size(&self) -> usize {
-        self.observed_bytes.len()
+        match self.backing {
+            // The kernel would not have read a larger one.
+            PreparedExecBacking::Supplied => self.stat.st_size as usize,
+            PreparedExecBacking::Source | PreparedExecBacking::Derived { .. } => self.observed_bytes.len(),
+        }
     }
 
     /// The path the target was opened by.
@@ -533,6 +546,18 @@ fn insert_opened_target(
         }
         Ok(target)
     })();
+    keep_opened_target(proc, locks, host, ofd_ref, target)
+}
+
+/// Retain `target`, which has the description `ofd_ref`. That goes if there is
+/// none.
+fn keep_opened_target(
+    proc: &mut Process,
+    locks: &mut AdvisoryLockManager,
+    host: &mut dyn HostIO,
+    ofd_ref: OpenFileDescRef,
+    target: Result<PreparedExecTarget, Errno>,
+) -> Result<u32, Errno> {
     let target = match target {
         Ok(target) => target,
         Err(error) => {
@@ -628,6 +653,118 @@ pub fn prepare(
     insert_opened_target(proc, locks, host, owner, opened)
 }
 
+/// Retain a program whose bytes the host has, as [`prepare`] does a file. The
+/// kernel owns `handle` from this call on. `name` is what the host calls the
+/// program; the bytes have no name in the filesystem.
+/// Prepare a program whose bytes the host has behind `handle`, which it gives
+/// up. The kernel reads what it looks at and leaves the rest where it is:
+/// its memory never shrinks, and a copy would stay in its size for ever.
+pub(crate) fn prepare_host_image(
+    proc: &mut Process,
+    locks: &mut AdvisoryLockManager,
+    host: &mut dyn HostIO,
+    owner: PreparedExecOwner,
+    handle: i64,
+    name: &[u8],
+) -> Result<u32, Errno> {
+    let opened = proc.prepared_exec_targets.ensure_insert_capacity().and_then(|()| {
+        // It is in no file system. The kernel says of it what it says of a
+        // file whose host does not know.
+        let (stat, statfs) = (target_fstat(host, handle)?, crate::syscalls::default_statfs());
+        crate::syscalls::check_prepared_exec_stat(proc, &stat)?;
+        let file_id = (stat.st_ino != 0).then_some(FileId::Host { dev: stat.st_dev, ino: stat.st_ino });
+        let deleted = [name, crate::procfs::EXE_DELETED_SUFFIX].concat();
+        let mut prepared = proc.ofd_table.prepare(FileType::Regular, wasm_posix_shared::flags::O_RDONLY, &deleted)?;
+        prepared.value_mut().file_id = file_id;
+        let ofd_ref = OpenFileDescRef(proc.ofd_table.publish(prepared, handle));
+        let ofd = proc.ofd_table.get(ofd_ref.0).ok_or(Errno::EBADF)?;
+        Ok(crate::syscalls::PreparedExecOpen {
+            ofd_ref,
+            ofd_id: ofd.ofd_id,
+            file_id,
+            stat,
+            statfs,
+            diagnostic_path: crate::ofd::OfdPath::copy_from(name)?,
+        })
+    });
+    let opened = match opened {
+        Ok(opened) => opened,
+        Err(error) => {
+            let _ = host.host_close(handle);
+            return Err(error);
+        }
+    };
+    let ofd_ref = opened.ofd_ref;
+    let target = supplied_target(host, handle, owner, opened);
+    keep_opened_target(proc, locks, host, ofd_ref, target)
+}
+
+fn supplied_target(
+    host: &mut dyn HostIO,
+    handle: i64,
+    owner: PreparedExecOwner,
+    opened: crate::syscalls::PreparedExecOpen,
+) -> Result<PreparedExecTarget, Errno> {
+    let size = usize::try_from(opened.stat.st_size).map_err(|_| Errno::EFBIG)?;
+    if size > platform_limits::MAX_REPORTABLE_TRANSFER_BYTES {
+        return Err(Errno::EFBIG);
+    }
+    let image = SuppliedImage { host: core::cell::RefCell::new(&mut *host), handle, size, error: None.into() };
+    let condensed = wasm_artifact::condense::condense(&image);
+    if let Some(error) = image.error.into_inner() {
+        return Err(error);
+    }
+    let (bytes, malformed) = match condensed {
+        Ok(module) => (module, None),
+        Err(error) => {
+            let (header, length) = read_header(host, handle, size)?;
+            (header[..length].to_vec(), Some(error.0))
+        }
+    };
+    let mut target = PreparedExecTarget::new_with_image_length(
+        owner, opened.ofd_ref, opened.ofd_id, opened.file_id, opened.stat, opened.statfs, opened.diagnostic_path, 0,
+    )?;
+    target.backing = PreparedExecBacking::Supplied;
+    target.observed_ranges = alloc::vec![(0, bytes.len())];
+    target.observed_bytes = bytes;
+    target.malformed = malformed;
+    Ok(target)
+}
+
+struct SuppliedImage<'a> {
+    host: core::cell::RefCell<&'a mut dyn HostIO>,
+    handle: i64,
+    size: usize,
+    /// Why it could not be read, which says nothing about the module.
+    error: core::cell::Cell<Option<Errno>>,
+}
+
+impl wasm_artifact::condense::Source for SuppliedImage<'_> {
+    fn len(&self) -> usize {
+        self.size
+    }
+
+    fn read(&self, offset: usize, out: &mut [u8]) -> Result<(), wasm_artifact::facts::FactsError> {
+        fill(&mut **self.host.borrow_mut(), self.handle, offset, out).map_err(|error| {
+            self.error.set(Some(error));
+            wasm_artifact::facts::FactsError("cannot read the program".into())
+        })
+    }
+}
+
+/// Fill `out` with the bytes from `offset`, which the target has.
+fn fill(host: &mut dyn HostIO, handle: i64, offset: usize, out: &mut [u8]) -> Result<(), Errno> {
+    let mut read = 0;
+    while read < out.len() {
+        let end = out.len().min(read + 32 * 1024);
+        match target_pread(host, handle, &mut out[read..end], (offset + read) as i64, None)? {
+            count if count == 0 || count > end - read => return Err(Errno::EIO),
+            count => read += count,
+        }
+    }
+    Ok(())
+}
+
 fn retained_host_handle(proc: &Process, target: &PreparedExecTarget) -> Result<i64, Errno> {
     let ofd = proc
         .ofd_table
@@ -721,7 +858,7 @@ fn planning_source(proc: &Process, owner_pid: u32, token: u32) -> Result<&[u8], 
     let target = proc.prepared_exec_targets.get(token)?;
     owner_matches_ledger_pid(target.owner(), owner_pid)?;
     let source = target.observed_bytes()?;
-    if matches!(target.backing, PreparedExecBacking::Derived { .. }) { return Err(Errno::ENOTSUP); }
+    if !matches!(target.backing, PreparedExecBacking::Source) { return Err(Errno::ENOTSUP); }
     Ok(source)
 }
 
@@ -803,6 +940,10 @@ pub fn read(
         return Ok(0);
     }
     let wanted = buffer.len().min(size - offset);
+    if matches!(proc.prepared_exec_targets.get(token)?.backing, PreparedExecBacking::Supplied) {
+        fill(host, handle, offset, &mut buffer[..wanted])?;
+        return Ok(wanted);
+    }
     let content_id = if first_read { current_content_id(host, handle) } else { None };
     let mut archive = None;
     let read = target_pread(host, handle, &mut buffer[..wanted], offset as i64, Some(&mut archive))?;
@@ -826,6 +967,22 @@ pub fn read(
         target.observed_content_id = None;
     }
     Ok(read)
+}
+
+/// Copy bytes of a target that has been read completely, from `offset`, for the
+/// host to compile. Returns their number, 0 at the end.
+pub fn copy_out(
+    proc: &mut Process, host: &mut dyn HostIO, owner_pid: u32, token: u32, offset: u64, buffer: &mut [u8],
+) -> Result<usize, Errno> {
+    let target = proc.prepared_exec_targets.get(token)?;
+    if let PreparedExecBacking::Supplied = target.backing {
+        return read(proc, host, owner_pid, token, i64::try_from(offset).map_err(|_| Errno::EOVERFLOW)?, buffer);
+    }
+    let bytes = artifact_bytes(proc, owner_pid, token)?;
+    let rest = usize::try_from(offset).ok().and_then(|offset| bytes.get(offset..)).unwrap_or(&[]);
+    let count = rest.len().min(buffer.len());
+    buffer[..count].copy_from_slice(&rest[..count]);
+    Ok(count)
 }
 
 /// Read what is still unread of the retained target. `EAGAIN` means that bytes
@@ -981,6 +1138,9 @@ fn admit_profile(
     let bytes = artifact_bytes(proc, owner_pid, token)?;
     if let Some(script) = parse_shebang(&bytes[..bytes.len().min(SHEBANG_HEADER_MAX_BYTES)]) {
         return Ok(Admission::Script(script));
+    }
+    if let Some(malformed) = &proc.prepared_exec_targets.get(token)?.malformed {
+        return Ok(Admission::Refused(alloc::vec![malformed.clone()]));
     }
     // The only ABI version the kernel launches programs of.
     let version = if expected_abi == wasm_posix_shared::ABI_VERSION {
@@ -1238,10 +1398,14 @@ fn revalidate(
 ) -> Result<(), Errno> {
     let expected = target.observed_bytes()?;
     let handle = retained_host_handle(proc, target)?;
+    if let PreparedExecBacking::Supplied = target.backing {
+        // No file, no mount and no other writer that could have changed it.
+        return Ok(());
+    }
     let is_kernel_fs = is_kernel_fs_file_handle(handle);
     let is_pair = crate::executable_backing::is_executable_handle(handle);
     let source_generation = match target.backing {
-        PreparedExecBacking::Source => None,
+        PreparedExecBacking::Source | PreparedExecBacking::Supplied => None,
         PreparedExecBacking::Derived { source_generation } => source_generation,
     };
     let before = target_fstat(host, handle)?;
@@ -1620,6 +1784,7 @@ pub fn lay_out(
     token: u32,
     limits: Limits,
 ) -> Result<ProcessLayout, Errno> {
+    let limits = limits.of_next(proc);
     let target = proc.prepared_exec_targets.get_mut(token)?;
     owner_matches_ledger_pid(target.owner(), owner_pid)?;
     let layout = ProcessLayout::of(target.observed_bytes()?, limits)?;
@@ -1670,17 +1835,7 @@ fn attached_program(
     if size > platform_limits::MAX_REPORTABLE_TRANSFER_BYTES {
         return Err(Errno::EFBIG);
     }
-    let mut fill = |at: usize, out: &mut [u8]| -> Result<(), Errno> {
-        let mut read = 0;
-        while read < out.len() {
-            let end = out.len().min(read + 32 * 1024);
-            match target_pread(host, handle, &mut out[read..end], (at + read) as i64, None)? {
-                count if count == 0 || count > end - read => return Err(Errno::EIO),
-                count => read += count,
-            }
-        }
-        Ok(())
-    };
+    let mut fill = |at: usize, out: &mut [u8]| fill(host, handle, at, out);
     // Its header, and then every section that is kept.
     let mut at = size.min(8);
     let mut kept = alloc::vec![(0, at)];

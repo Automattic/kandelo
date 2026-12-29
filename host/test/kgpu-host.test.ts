@@ -13,6 +13,7 @@ import { Worker } from 'node:worker_threads';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
 import { resolveBinary } from '../src/binary-resolver';
 import { compileSdkFixture } from './support/compile-sdk-fixture';
+import { writeGroupHolder } from './support/group-holder';
 import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';
 import {
   KGPU_ACCESS_BO, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_BUFFER_HEADER_SIZE, KGPU_COMPLETION_CONTEXT_LOST, KGPU_COMPLETION_CONTEXT_READY, KGPU_COMPLETION_RETIRED, KGPU_COMPLETION_SIZE, KGPU_EXTENT_SIZE, KGPU_RECORD_FIELDS, KGPU_SUBMISSION_BO_CREATE, KGPU_SUBMISSION_CONTEXT_CREATE, KGPU_SUBMISSION_HEADER_SIZE, KGPU_SUBMISSION_SUBMIT,
@@ -63,6 +64,7 @@ beforeAll(async () => {
   const fs = KandeloImageFs.create();
   try {
     fs.mkdir('/tmp', 0o1777); fs.mkdir('/bin', 0o755);
+    writeGroupHolder(fs);
     fs.writeFile('/bin/kgpu-host', grouped(new URL('./fixtures/kgpu-host.c', import.meta.url), [streamInclude]), 0o755);
     fs.writeFile('/bin/kgpu-bo', grouped(new URL('./fixtures/kgpu-bo.c', import.meta.url), [streamInclude]), 0o755);
     fs.writeFile('/bin/kgpu-restart-wait', grouped(new URL('./fixtures/kgpu-restart-wait.c', import.meta.url), [streamInclude]),

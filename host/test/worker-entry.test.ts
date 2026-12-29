@@ -8,10 +8,10 @@ import { FORK_RESUME_STATUS_BYTES } from "../src/fork-resume-service";
 // Running programs uses the full centralized-test-helper: without a kernel
 // that polls the channel, a system call blocks for ever.
 describe("centralizedWorkerMain", () => {
-  it("reports a program that does not compile", async () => {
+  it("returns why a program does not compile", async () => {
     const messages: WorkerToHostMessage[] = [];
     const channelOffset = 2 * 65536;
-    await centralizedWorkerMain(
+    const failure = await centralizedWorkerMain(
       { postMessage: (message: WorkerToHostMessage) => { messages.push(message); }, on() {} } as MessagePort,
       {
         type: "centralized_init",
@@ -25,6 +25,8 @@ describe("centralizedWorkerMain", () => {
         secureExec: false,
       },
     );
-    expect(messages).toEqual([expect.objectContaining({ type: "error", pid: 101 })]);
+    // Its entry tells the host, once nothing of the program is left.
+    expect(failure?.message).toMatch(/WebAssembly|wasm|CompileError/i);
+    expect(messages).toEqual([]);
   });
 });

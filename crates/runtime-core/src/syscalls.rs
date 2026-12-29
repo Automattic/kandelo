@@ -23128,7 +23128,7 @@ pub fn sys_realpath(
     Ok(len)
 }
 
-fn default_statfs() -> WasmStatfs {
+pub(crate) fn default_statfs() -> WasmStatfs {
     WasmStatfs {
         f_type: 0xEF53, // EXT2_SUPER_MAGIC
         f_bsize: 4096,
@@ -25742,7 +25742,7 @@ pub(crate) mod tests {
         write_error: Option<Errno>,
         read_reported: Option<usize>,
         write_reported: Option<usize>,
-        pread_calls: Vec<(i64, i64, usize)>,
+        pub(crate) pread_calls: Vec<(i64, i64, usize)>,
         pwrite_calls: Vec<(i64, i64, Vec<u8>)>,
         pub(crate) pread_error: Option<Errno>,
         /// Scope `pread_error` to exactly this handle. `None` (the default)

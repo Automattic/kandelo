@@ -1,12 +1,8 @@
-import { CAPTURED_STDIO, type CentralizedKernelWorker } from '../../src/kernel-worker';
+import { type CentralizedKernelWorker } from '../../src/kernel-worker';
 import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
-import type { MemoryGroupAttributes } from '../../src/memory-group-launch';
+import type { MemoryGroupAttributes, MemoryGroupLaunch } from '../../src/memory-group-launch';
 import { isJavaScriptCoreUserAgent } from '../../src/user-agent';
-
-const must = (status: number, what: string): number => {
-  if (status < 0) throw Error(`${what}: errno ${-status}`);
-  return status;
-};
+import { orderTestProcess } from './test-process';
 
 /** `KernelConfig.memoryGroups` for one group of `memoryBytes`. */
 export function fixtureGroupBudget(memoryBytes: number) {
@@ -19,27 +15,43 @@ export function fixtureGroupBudget(memoryBytes: number) {
   return { totalBytes: memoryBytes, maximumGroups: 1, provisionAtConstruction };
 }
 
+/** Where `writeGroupHolder` puts the holder. */
+export const GROUP_HOLDER_PATH = '/bin/group-holder';
+
+/** A new memory group in a kernel that no host runs programs for. Its
+ * processes have it from the moment they are ordered. */
+export async function orderMemoryGroup(
+  kernel: CentralizedKernelWorker,
+  attributes: MemoryGroupAttributes & { readonly name: string },
+): Promise<{ readonly group: number; join(): Promise<number> }> {
+  const group = await madeBy(kernel, () => retry(() => orderTestProcess(kernel, { memoryGroup: { create: attributes } })));
+  return {
+    group,
+    /** A process whose program will run in the group. */
+    join: () => retry(() => orderTestProcess(kernel, { memoryGroup: { name: attributes.name } })),
+  };
+}
+
 /**
- * One memory group for a fixture that drives a kernel worker directly, kept
- * for the fixture's life.
- *
- * The kernel creates the group. A process that is never started holds it, as
- * an open group descriptor would, so the fixture can inspect the group
- * between and after its launches instead of seeing it end with each root.
- * Each root the fixture launches joins it by name first, as
- * `kandelo-memgroup -n NAME` does. The kernel worker's configuration has the
- * memory for it ({@link fixtureGroupBudget}).
+ * One memory group for a fixture that runs programs, kept for the fixture's
+ * life by a program that only waits in it. So the fixture can inspect the
+ * group between and after its launches instead of seeing it end with each root.
+ * Each root joins it by name, as `kandelo-memgroup -n NAME` does. The kernel
+ * worker's configuration has the memory for it ({@link fixtureGroupBudget}).
+ * The holder is one of its images.
  */
 export async function fixtureMemoryGroup(
   kernel: CentralizedKernelWorker,
+  programs: { launch(program: { path: string; memoryGroup: MemoryGroupLaunch }): Promise<number> },
   attributes: MemoryGroupAttributes & { readonly name: string },
-): Promise<{ readonly group: number; join(pid: number): Promise<void> }> {
-  const holder = await retry(() => kernel.createProcess(CAPTURED_STDIO));
-  const group = must(await kernel.launchCreateMemoryGroup(holder, attributes), 'create the memory group');
-  return {
-    group,
-    join: async (pid: number) => {
-      must(await retry(() => kernel.launchJoinMemoryGroup(pid, attributes.name)), 'join the memory group');
-    },
-  };
+): Promise<{ readonly group: number }> {
+  return { group: await madeBy(kernel, () => programs.launch({ path: GROUP_HOLDER_PATH, memoryGroup: { create: attributes } })) };
+}
+
+async function madeBy(kernel: CentralizedKernelWorker, start: () => Promise<unknown>): Promise<number> {
+  const known = kernel.listMemoryGroups();
+  await start();
+  const group = kernel.listMemoryGroups().find((id) => !known.includes(id));
+  if (group === undefined) throw new Error('The kernel made no memory group');
+  return group;
 }

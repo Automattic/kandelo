@@ -1791,12 +1791,12 @@ things need the whole copy:
 - Launch reads the same sections again: the memory model, the layout, whether
   the program can join a memory group.
 
-For a file with a version, the kernel could keep only the sections that it
-looks at, as `attached_program` does for a program that the host supplies, and
-let the host read the rest from the file, with a check that the version is
-still the same. A version that passed the check before needs no function
-bodies. The first launch still does, unless the check takes a program in
-pieces. A file without a version still needs the copy.
+For a file with a version, the kernel could keep only what it looks at, as it
+does for a program that the host supplies (`supplied_target` in
+`exec_target.rs`), and let the host read the rest from the file, with a check
+that the version is still the same. Bytes that are still being fetched must
+then be able to wait between two pieces. A file without a version still needs
+the copy.
 
 ### Revisit Binaryen's constraint-analysis pass
 

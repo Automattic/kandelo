@@ -1,7 +1,6 @@
 import { describe, expect, it, } from "vitest";
 import { readFileSync } from "node:fs";
 import {
-  CAPTURED_STDIO,
   CentralizedKernelWorker,
   createCentralizedKernelWorkerTestDouble,
 } from "../src/kernel-worker";
@@ -80,7 +79,7 @@ describe("CentralizedKernelWorker", () => {
     const channelOffset = (256 - 2) * 65536;
     memory.grow(256 - 17);
 
-    const pid = kernelWorker.createProcess(CAPTURED_STDIO);
+    const pid = kernelWorker.createProcess();
     kernelWorker.registerProcess(pid, memory, [channelOffset]);
 
     // Unregister to clean up
