@@ -6,6 +6,7 @@ import { typePhysicalText } from "./support/physical-typing";
 import { terminalHistoryMatching } from "./support/terminal-history";
 import { kmsDisplaySettled, kmsGeometry, modePixels } from "./support/kms-geometry";
 import { armReplayCapture, markReplayCapture, recordingReplays } from "./support/kgpu-replay-capture";
+import { HOST_INPUT_WIRE } from "../../../host/src/generated/abi";
 
 async function openInternals(page: Page) {
   await setInternalsOpen(page, true);
@@ -25,19 +26,24 @@ async function terminalText(page: Page): Promise<string> {
 test("Kandelo sdl2 demo (editor left + shader right, ESC quits)", async ({ page }) => {
   test.setTimeout(240_000);
 
-  await page.addInitScript(() => {
-    const keyRecords: Array<[number, number]> = [];
-    Object.assign(globalThis, { __candidateSdlKeys: keyRecords });
+  // The keys that the page sent to the kernel, for a report of a failed exit.
+  await page.addInitScript(({ kinds, keyFlags, headerBytes }) => {
+    const sentKeys: Array<[string, "down" | "up"]> = [];
+    Object.assign(globalThis, { __candidateSdlKeys: sentKeys });
     const post = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (message: any, ...rest: any[]) {
-      const inputs = message?.type === "input_event_batch_inject" ? message.records
-        : message?.type === "input_event_inject" ? [message] : [];
-      for (const input of inputs) {
-        if (input.device === 0 && input.ev_type === 1) keyRecords.push([input.code, input.value]);
+      // `host/src/input/host-input.ts`: a key's record is one message.
+      if (message?.type === "input_report") {
+        const records: Uint8Array = message.records;
+        const header = new DataView(records.buffer, records.byteOffset);
+        if (header.getUint32(0, true) === kinds.key) {
+          const position = records.slice(headerBytes, headerBytes + header.getUint32(8, true));
+          sentKeys.push([new TextDecoder().decode(position), header.getUint32(4, true) & keyFlags.down ? "down" : "up"]);
+        }
       }
       return Reflect.apply(post, this, [message, ...rest]);
     };
-  });
+  }, HOST_INPUT_WIRE);
   await armReplayCapture(page);
   await gotoMachineOrSkip(page, "sdl2");
 

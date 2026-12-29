@@ -12,12 +12,12 @@ test.afterAll(() => fixture?.cleanup());
 
 test("grouped GBM guest rejects bad modifiers and reports its actual linear formats", async ({ page, baseURL }) => {
   test.setTimeout(90_000);
-  // Format queries may kick the device. This fixture exercises linear GBM
-  // admission with the kernel's display path and no renderer configured.
-  const result = await runGbmFixture(page, baseURL, fixture.programPath, {
-    expectedDiagnostics: [{ pid: 0, source: "kgpu", message: "kgpu: no renderer" }],
-  });
+  const result = await runGbmFixture(page, baseURL, fixture.programPath);
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout.trim()).toBe("OK GBM modifier admission and public format queries");
   expect(result.stderr).toBe("");
+  // Linear GBM admission works on the kernel's display path alone: this
+  // machine has no renderer, so its device is down and never had a worker,
+  // though format queries may kick it.
+  expect(result.gpu).toMatchObject({ state: "down", workersStarted: 0 });
 });

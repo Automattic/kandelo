@@ -129,6 +129,15 @@ test('webgl_context_loss_reports_reset_and_restarts', async ({ page }, info) => 
                 if (again.code === 0) break;
                 await new Promise(resolve => setTimeout(resolve, 50));
             }
+            // An exit is reported a moment before the program's group ends
+            // and its worker stops. The kernel says when both are done.
+            const parked = async () => {
+                for (const deadline = Date.now() + 30_000; (await host.getGpuStatus())?.state !== 'parked';) {
+                    if (Date.now() > deadline) throw new Error(`the GPU did not park: ${JSON.stringify(await host.getGpuStatus())}`);
+                    await new Promise(resolve => setTimeout(resolve, 10));
+                }
+            };
+            await parked();
             // The manual restart answers at once while the device is not
             // faulted: the last run's group has ended, so no worker runs,
             // and there is nothing to restart.

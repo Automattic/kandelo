@@ -11,11 +11,7 @@ export async function runGbmFixture(
   page: Page,
   baseURL: string | undefined,
   programPath: string,
-  { grouped = true, args = [], expectedDiagnostics = [] }: {
-    grouped?: boolean;
-    args?: string[];
-    expectedDiagnostics?: { pid: number; source: string; message: string }[];
-  } = {},
+  { grouped = true, args = [] }: { grouped?: boolean; args?: string[] } = {},
 ) {
   const ordinary = readFileSync(programPath);
   const program = grouped ? groupedFixture(ordinary) : ordinary;
@@ -46,6 +42,7 @@ export async function runGbmFixture(
       onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
     });
     let status: number;
+    let gpu: { state: string; workersStarted: number } | null;
     try {
       await kernel.initFromImage({
         kernelWasm: await (await fetch("/__gbm_kernel")).arrayBuffer(),
@@ -56,10 +53,11 @@ export async function runGbmFixture(
       });
       status = await child.exit;
       await kernel.terminateProcess(child.pid, 0);
+      gpu = await kernel.getGpuStatus();
     } finally {
       await kernel.destroy();
     }
-    return { ...state, status };
+    return { ...state, status, gpu };
   }, { url: new URL(`/@fs${module}`, baseURL).href, grouped, args });
 
   const info = test.info();
@@ -68,7 +66,7 @@ export async function runGbmFixture(
     engine: info.project.name, version: page.context().browser()?.version(), grouped, args,
     kernelSha256: digest(kernelBytes), programSha256: digest(program), imageSha256: digest(imageBytes), ...result,
   }, null, 2) + "\n");
-  expect(result.diagnostics).toEqual(expectedDiagnostics);
+  expect(result.diagnostics).toEqual([]);
   expect(errors).toEqual([]);
   expect(await memoryBoundaryFailures(page)).toEqual([]);
   return result;

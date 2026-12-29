@@ -310,18 +310,16 @@ test("Beneath a Steel Sky from the freeware menu fetches the game and starts it 
 test("Flight of the Amazon Queen runs from its single MP3 talkie ZIP @slow", async ({ page }) => {
   test.setTimeout(600_000);
   await page.addInitScript(() => {
-    const connect = AudioWorkletNode.prototype.connect;
-    Object.defineProperty(AudioWorkletNode.prototype, "connect", {
+    // The machine's PCM node reaches the output through a volume node, so
+    // listen to whichever node is connected to the output.
+    const connect = AudioNode.prototype.connect;
+    Object.defineProperty(AudioNode.prototype, "connect", {
       configurable: true,
-      value: function (this: AudioWorkletNode, ...args: unknown[]) {
+      value: function (this: AudioNode, ...args: unknown[]) {
         const result = Reflect.apply(connect, this, args);
         if (args[0] instanceof AudioDestinationNode) {
           const analyser = this.context.createAnalyser();
-          const mute = this.context.createGain();
-          mute.gain.value = 0;
           this.connect(analyser);
-          analyser.connect(mute);
-          mute.connect(this.context.destination);
           const samples = new Float32Array(analyser.fftSize);
           window.setInterval(() => {
             analyser.getFloatTimeDomainData(samples);
