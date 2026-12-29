@@ -67,9 +67,10 @@ static void case_read_waits(void) {
     int p[2];
     if (pipe(p) != 0)
         fail("read", "pipe");
+    /* The child can begin to sleep before fork returns here. */
+    long long t0 = now_ms();
     pid_t child = write_later(p[1], "hello", 100);
     char buf[64];
-    long long t0 = now_ms();
     ssize_t n = read(p[0], buf, sizeof buf);
     if (n != 5 || memcmp(buf, "hello", 5) != 0)
         fail("read", "did not read the late write");
@@ -119,6 +120,7 @@ static void case_write_waits_for_room(void) {
         filled += (size_t)n;
     }
     fcntl(p[1], F_SETFL, flags);
+    long long t0 = now_ms();
     pid_t child = fork();
     if (child == 0) {
         usleep(100000);
@@ -132,7 +134,6 @@ static void case_write_waits_for_room(void) {
         }
         _exit(0);
     }
-    long long t0 = now_ms();
     if (write(p[1], "y", 1) != 1)
         fail("write", "blocking write failed");
     if (now_ms() - t0 < 80)
