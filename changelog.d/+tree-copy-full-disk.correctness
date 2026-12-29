@@ -1,0 +1,1 @@
+**Copying files out of a computer no longer cuts them short when the disk is nearly full.** On Node, the host counted all bytes as written even if the disk took fewer, so a file could end up shorter without an error. The copy now goes on until every byte is written, or fails.
