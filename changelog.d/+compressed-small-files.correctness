@@ -1,0 +1,2 @@
+**A small file whose compressed download is larger than the file no longer fails
+to load.** The size of the download was compared with that of the file.
