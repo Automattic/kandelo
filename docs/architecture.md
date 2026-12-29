@@ -545,10 +545,7 @@ contiguous kernel-owned buffer bounded by `SSIZE_MAX` — a datagram must go
 out in one piece, and the bound is the operation's own limit rather than a
 transport's capacity. It then validates the aligned ancillary stream and the
 receiver-reconstructibility of every requested `SCM_RIGHTS` description
-before retaining any reference or publishing carrier bytes. Socket
-descriptions are not reconstructible from a process-local socket snapshot, so
-an ancillary batch containing one fails atomically with `EOPNOTSUPP`; Kandelo
-does not pretend that a copied socket record is the original endpoint.
+before retaining any reference or publishing carrier bytes.
 
 Header/table/control snapshots, decoded iovecs and control records, gathered
 bytes and blocked vector-I/O requests own ordinary I/O admission credit.
@@ -976,12 +973,12 @@ cannot reserve its final capacity returns `ENOLCK` without partial state.
 For a supported `SCM_RIGHTS` description, the queue entry retains the source
 description's `OfdId`, `FileId`, and a live reconstructible backing reference.
 Transfer validation is repeated before retain and before receiver
-installation; stale, non-owning, structurally incomplete, socket, epoll, and
+installation; stale, non-owning, structurally incomplete, netlink, epoll, and
 other process-owned descriptions fail with `EOPNOTSUPP` instead of becoming a
-lossy snapshot. In particular, a batch containing a socket fails before its
-carrier data or rights become visible. Supporting socket transfer requires one
-authoritative machine-wide socket backing and is not approximated here with a
-copied process-local record.
+lossy snapshot. A Unix, IPv4 or IPv6 socket is passed as the socket itself, not
+as a copy: the queue entry keeps its one endpoint open, with its queues, its
+waiting connections and its ports, and the receiver's descriptor names that
+endpoint.
 
 A valid queued reference participates in final-reference checks even after the
 sender closes its descriptor. Successful receipt transfers that retained

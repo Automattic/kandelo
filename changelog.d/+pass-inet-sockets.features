@@ -1,0 +1,1 @@
+**Programs can pass TCP and UDP sockets to one another.** `sendmsg` with `SCM_RIGHTS` refused an IPv4 or IPv6 socket with `EOPNOTSUPP`. It now carries servers, connections and UDP sockets, as macOS, Linux and the BSDs do, so servers that hand connections to workers can run. In Node this is `child.send(message, handle)` and `cluster`.
