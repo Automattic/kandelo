@@ -2563,6 +2563,20 @@ where
     }
 }
 
+/// Have both caches keep as much of files as they may.
+#[cfg(test)]
+pub(crate) fn fill_read_caches() {
+    let length = crate::verified_read_cache::CHUNK_BYTES;
+    ROOTFS.with(|state| {
+        for cache in [&mut state.verified_reads, &mut state.archive_verified_reads] {
+            for key in 0..4 {
+                let bytes = cache.allocate_chunk(length).unwrap();
+                cache.install_chunk(key, [7; 32], length as u64, 0, bytes).unwrap();
+            }
+        }
+    });
+}
+
 fn reclaim_io_read_caches() {
     ROOTFS.with(|state| {
         state.verified_reads.clear();
@@ -2574,7 +2588,7 @@ fn reclaim_io_read_caches() {
     crate::page_cache::clear();
 }
 
-fn allocate_verified_chunk(plan: &VerifiedFileRead, length: usize) -> Result<crate::io_buffer::IoBuffer<u8>, Errno> {
+fn allocate_verified_chunk(plan: &VerifiedFileRead, length: usize) -> Result<Vec<u8>, Errno> {
     let result = ROOTFS.with(|state| state.read_cache(plan).allocate_chunk(length));
     if matches!(result, Err(Errno::ENOMEM)) {
         reclaim_io_read_caches();
@@ -6371,41 +6385,28 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn shared_io_pressure_reclaims_cached_read_chunks() {
+    fn what_is_kept_for_speed_can_be_given_back() {
         let _guard = TestGuard::acquire();
-        let digest = [7u8; 32];
-        ROOTFS.with(|state| {
-            for archive in [false, true] {
-                let cache = if archive { &mut state.archive_verified_reads } else { &mut state.verified_reads };
-                let length = if archive { 4096 } else { 1 };
-                for key in [11, 12] {
-                    let mut bytes = cache.allocate_chunk(length).unwrap();
-                    bytes.fill(7);
-                    cache.install_chunk(key, digest, length as u64, 0, bytes).unwrap();
-                }
-            }
-        });
         for index in 0..600 {
             mkdir(alloc::format!("/remembered-{index}").as_bytes(), 0o755, 0, 0).unwrap();
         }
+        fill_read_caches();
         let names = || ROOTFS.with(|state| state.mounted().mount.namespace.remembered());
         assert!(names() >= 256);
+        reclaim_io_read_caches();
+        assert_eq!(names(), 0);
+        ROOTFS.with(|state| assert!(state.verified_reads.is_empty() && state.archive_verified_reads.is_empty()));
+    }
+
+    #[test]
+    fn the_io_budget_is_never_less_than_what_is_in_use() {
+        let _guard = TestGuard::acquire();
+        let _held = crate::IoBuffer::try_filled(4096, 0u8).unwrap();
         let used = crate::io_buffer::IO_MEMORY.usage().0;
         let _limit = crate::io_buffer::test_budget(used);
         assert_eq!(io_budget_usage(), (used, used + crate::io_buffer::WRITEBACK_BYTES));
         assert_eq!(set_io_budget_bytes(crate::io_buffer::WRITEBACK_BYTES), Err(Errno::EINVAL));
         assert_eq!(set_io_budget_bytes(crate::io_buffer::WRITEBACK_BYTES + used - 1), Err(Errno::ENOMEM));
-        let plan = VerifiedFileRead { key: 11, size: 1, digest, source: VerifiedSource::Deferred(Vec::new()), archive_source: false };
-        let bytes = allocate_verified_chunk(&plan, 4096).unwrap();
-        assert_eq!(bytes.len(), 4096);
-        ROOTFS.with(|state| {
-            for key in [11, 12] {
-                assert!(state.verified_reads.copy_at(key, digest, 1, 0, &mut [0]).is_none());
-                assert!(state.archive_verified_reads.copy_at(key, digest, 4096, 0, &mut [0]).is_none());
-            }
-        });
-        assert_eq!(names(), 0);
-        assert!(crate::io_buffer::IO_MEMORY.usage().0 <= used);
     }
 
     #[test]
@@ -9380,24 +9381,9 @@ pub(crate) mod tests {
         let _guard = TestGuard::acquire();
         build_small_overlay();
         let expected = exported();
-        let baseline = crate::io_buffer::IO_MEMORY.usage().0;
-        let length = 512 * 1024;
-        let digest: [u8; 32] = Sha256::digest(vec![7; length]).into();
-        ROOTFS.with(|state| {
-            for archive in [false, true] {
-                let cache = if archive { &mut state.archive_verified_reads } else { &mut state.verified_reads };
-                for key in [11, 12] {
-                    let mut bytes = cache.allocate_chunk(length).unwrap();
-                    bytes.fill(7);
-                    cache.install_chunk(key, digest, length as u64, 0, bytes).unwrap();
-                }
-            }
-        });
-        let retained = crate::io_buffer::IO_MEMORY.usage().0;
-        assert!(retained > baseline + 4 * 1024 * 1024);
-        let _limit = crate::io_buffer::test_budget(retained);
+        fill_read_caches();
         assert_eq!(exported(), expected);
-        assert!(crate::io_buffer::IO_MEMORY.usage().0 <= retained - 4 * 1024 * 1024);
+        ROOTFS.with(|state| assert!(state.verified_reads.is_empty() && state.archive_verified_reads.is_empty()));
     }
 
 }

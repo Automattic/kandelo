@@ -1,6 +1,7 @@
 //! Positive stat results for checked, literal paths on the live KIFS mount.
 use super::{Process, S_IFMT, S_IFREG, WasmStat};
-use crate::{IoBuffer, rootfs::StatStamp};
+use crate::rootfs::StatStamp;
+use alloc::vec::Vec;
 use spin::Mutex;
 
 const ENTRIES: usize = 512;
@@ -129,10 +130,10 @@ impl Request {
         };
         let mut cache = RESULTS.lock();
         if cache.entries.is_empty() {
-            let Ok(entries) = IoBuffer::try_filled(ENTRIES, None) else {
+            if cache.entries.try_reserve_exact(ENTRIES).is_err() {
                 return false;
-            };
-            cache.entries = entries;
+            }
+            cache.entries.resize(ENTRIES, None);
         }
         if cache.credentials != Some(self.credentials) {
             cache.entries.fill(None);
@@ -175,7 +176,9 @@ struct Entry {
 
 struct Cache {
     credentials: Option<Credentials>,
-    entries: IoBuffer<Option<Entry>>,
+    /// Empty, or `ENTRIES` of them. Not charged to the I/O budget: what is kept
+    /// only for speed must not make a program's request fail.
+    entries: Vec<Option<Entry>>,
     tick: u64,
 }
 
@@ -183,7 +186,7 @@ impl Cache {
     const fn new() -> Self {
         Self {
             credentials: None,
-            entries: IoBuffer::new(),
+            entries: Vec::new(),
             tick: 0,
         }
     }
