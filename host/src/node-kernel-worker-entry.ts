@@ -128,7 +128,6 @@ let kernelFatalReported = false;
  *  worker mounts host directories from the default mount spec. */
 let sessionDir: string | null = null;
 let nodeImageReader: NodeImageReader | null = null;
-const PCM_DESTROY_DRAIN_TIMEOUT_MS = 2000;
 
 const vforkMechanismTraceEnabled = Boolean(process.env.KERNEL_SYSCALL_LOG);
 
@@ -438,18 +437,8 @@ async function performDestroy() {
   let gracefulDetachComplete = await runtime.shutdown();
   kernelWorker.wasmModules.clear();
   kernelWorker.sharedLibraries.clear();
-  if (!(await kernelWorker.waitForPcmDrain(PCM_DESTROY_DRAIN_TIMEOUT_MS))) {
-    post({
-      type: "host_diagnostic",
-      pid: 0,
-      source: "Node PCM output",
-      message:
-        "Audio clock did not consume the queued close tail before machine teardown; the remaining tail was discarded.",
-    });
-  }
-  closeNetwork();
-  kernelWorker.shutdownPcmTransport();
-  await kernelWorker.shutdownKgpu();
+  // Before anything that waits: the program that embeds the computer can end
+  // meanwhile.
   let persistenceSyncFailure: string | undefined;
   if (kernelWorker.hasSavedDisk) {
     try {
@@ -459,6 +448,9 @@ async function performDestroy() {
       console.error(persistenceSyncFailure);
     }
   }
+  closeNetwork();
+  kernelWorker.shutdownPcmTransport();
+  await kernelWorker.shutdownKgpu();
   if (gracefulDetachComplete) {
     try {
       programs.closeMemories();
