@@ -206,11 +206,69 @@ bool NodeReportsUnexpectedToken(const JSErrorReport& report) {
     default: return false;
   }
 }
+// True when the report's text is the engine's own format for its number
+// filled with this argument. The wording of a few tokenizer errors depends
+// on that argument, which the report does not otherwise keep.
+bool NodeReportArgumentIs(const JSErrorReport& report, const char* argument) {
+  const JSErrorFormatString* format = js::GetErrorMessage(nullptr, report.errorNumber);
+  if (!format || format->argCount != 1 || !report.message()) return false;
+  std::string text(format->format);
+  const auto at = text.find("{0}");
+  if (at == std::string::npos) return false;
+  text.replace(at, 3, argument);
+  return text == report.message().c_str();
+}
+// V8's words for source its scanner cannot read as a token, by the
+// SpiderMonkey tokenizer error for the same source. V8 reads an unterminated
+// template, like a template expression, to the end of input. Errors whose
+// V8 wording depends on a fact the report does not carry keep the engine's
+// words: an octal escape (in a template, or in strict mode code), a legacy
+// octal literal (octal, or a decimal with a leading zero), an invalid
+// identifier escape, and a separator in a zero-prefixed number.
+const char* NodeScannerMessage(const JSErrorReport& report) {
+  switch (report.errorNumber) {
+    case JSMSG_EOF_BEFORE_END_OF_LITERAL:
+      if (NodeReportArgumentIs(report, "``"))
+        return node_diagnostics::UnexpectedTokenMessage(UnexpectedToken::EndOfInput, false);
+      if (NodeReportArgumentIs(report, "''") || NodeReportArgumentIs(report, "\"\""))
+        return node_diagnostics::kInvalidOrUnexpectedToken;
+      return nullptr;
+    case JSMSG_EOL_BEFORE_END_OF_STRING:
+    case JSMSG_UNTERMINATED_COMMENT:
+    case JSMSG_ILLEGAL_CHARACTER:
+    case JSMSG_MISSING_PRIVATE_NAME:
+    case JSMSG_IDSTART_AFTER_NUMBER:
+    case JSMSG_MISSING_EXPONENT:
+    case JSMSG_BIGINT_INVALID_SYNTAX:
+    case JSMSG_MISSING_HEXDIGITS:
+    case JSMSG_MISSING_OCTAL_DIGITS:
+    case JSMSG_MISSING_BINARY_DIGITS:
+      return node_diagnostics::kInvalidOrUnexpectedToken;
+    case JSMSG_UNTERMINATED_REGEXP: return node_diagnostics::kUnterminatedRegExp;
+    case JSMSG_BAD_REGEXP_FLAG: return node_diagnostics::kMalformedRegExpFlags;
+    case JSMSG_TEMPLSTR_UNTERM_EXPR: return node_diagnostics::kUnterminatedTemplateExpr;
+    case JSMSG_NUMBER_END_WITH_UNDERSCORE: return node_diagnostics::kTrailingNumericSeparator;
+    case JSMSG_NUMBER_MULTIPLE_ADJACENT_UNDERSCORES:
+      return node_diagnostics::kContinuousNumericSeparator;
+    case JSMSG_MALFORMED_ESCAPE:
+      if (NodeReportArgumentIs(report, "hexadecimal"))
+        return node_diagnostics::kInvalidHexEscapeSequence;
+      if (NodeReportArgumentIs(report, "Unicode"))
+        return node_diagnostics::kInvalidUnicodeEscapeSequence;
+      return nullptr;
+    case JSMSG_UNICODE_OVERFLOW:
+      if (NodeReportArgumentIs(report, "escape sequence"))
+        return node_diagnostics::kUndefinedUnicodeCodePoint;
+      return nullptr;
+    default: return nullptr;
+  }
+}
 // Restate a compiler error as V8 does, at the token V8 names: SpiderMonkey
 // reports a lookahead failure at the token before it, and a body closed early
 // at the token after the body. The diagnostic's own token extent gives V8's
 // position; the line of context is kept only while it still holds that token.
-// Other reports keep the engine's words and position.
+// A tokenizer error takes V8's words at the engine's position. Other reports
+// keep the engine's words and position.
 bool FormatNodeCompileError(JSContext* cx, JSErrorReport* report) {
   const auto& diagnostic = report->parserDiagnostic;
   std::string message;
@@ -238,6 +296,8 @@ bool FormatNodeCompileError(JSContext* cx, JSErrorReport* report) {
       }
       message = fill(node_diagnostics::UnexpectedTokenMessage(token, diagnostic.strict),
                      text.c_str());
+    } else if (const char* scanner = NodeScannerMessage(*report)) {
+      message = scanner;
     } else {
       return true;
     }

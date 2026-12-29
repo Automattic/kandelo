@@ -1389,6 +1389,64 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // V8's scanner words source it cannot read as a token: most of it is an
+  // invalid or unexpected token, and some has its own text. Tests such as
+  // test-watch-mode-restart-esm-loading-error.mjs match these words:
+  // https://github.com/nodejs/node/blob/v26.13.0/deps/v8/src/common/message-template.h
+  // https://github.com/nodejs/node/blob/v26.13.0/test/parallel/test-watch-mode-restart-esm-loading-error.mjs
+  // Host Node 24.21 prints the expected values.
+  it("reports unreadable tokens in V8's words", async () => {
+    const result = await runNode(
+      [
+        "const vm = require('vm');",
+        "const out = [];",
+        "for (const source of [\"x = 'abc\", 'x = \"abc\\n\"', 'x = `abc', 'x = `${1', 'x = 1 /* open', 'x = /abc', 'x = /a/gg', 'x = 1 \\u00ac 2', 'x = #', 'x = 3in []', 'x = 1e', 'x = 0x', 'x = 0b', 'x = 0o', 'x = 01n', 'x = 1_', 'x = 1__0', \"x = '\\\\x4'\", \"x = '\\\\u12'\", \"x = '\\\\u{110000}'\"]) {",
+        "  try { new vm.Script(source); out.push('compiled'); } catch (e) { out.push(e.name + ': ' + e.message); }",
+        "}",
+        "for (const source of [\"'abc\", '/* open']) {",
+        "  try { eval(source); } catch (e) { out.push('eval ' + e.message); }",
+        "  try { new Function(source); } catch (e) { out.push('Function ' + e.message); }",
+        "}",
+        "console.log(JSON.stringify(out));",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    const invalid = "SyntaxError: Invalid or unexpected token";
+    expect(JSON.parse(result.stdout.trim())).toEqual([
+      invalid,
+      invalid,
+      "SyntaxError: Unexpected end of input",
+      "SyntaxError: Missing } in template expression",
+      invalid,
+      "SyntaxError: Invalid regular expression: missing /",
+      "SyntaxError: Invalid regular expression flags",
+      invalid,
+      invalid,
+      invalid,
+      invalid,
+      invalid,
+      invalid,
+      invalid,
+      invalid,
+      "SyntaxError: Numeric separators are not allowed at the end of numeric literals",
+      "SyntaxError: Only one underscore is allowed as numeric separator",
+      "SyntaxError: Invalid hexadecimal escape sequence",
+      "SyntaxError: Invalid Unicode escape sequence",
+      "SyntaxError: Undefined Unicode code-point",
+      "eval Invalid or unexpected token",
+      "Function Invalid or unexpected token",
+      "eval Invalid or unexpected token",
+      "Function Invalid or unexpected token",
+    ]);
+
+    const module = await runNode("console.log('hello, wor", DEFAULT_TIMEOUT, [
+      "--input-type=module",
+    ]);
+    expect(module.exitCode).toBe(1);
+    expect(module.stderr).toMatch(/^SyntaxError: Invalid or unexpected token$/m);
+  }, DEFAULT_TEST_TIMEOUT);
+
   // When Node's definer declines, V8 still validates the definition against
   // the descriptor the interceptor reports, so a vm global cannot redefine a
   // non-configurable sandbox property; the expected values come from V8.
