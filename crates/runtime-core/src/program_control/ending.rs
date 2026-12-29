@@ -71,6 +71,24 @@ struct Worker {
     life: Life,
     /// The engine said that its thread has ended.
     joined: bool,
+    /// The channel that was closed to tell its thread to leave, if the thread
+    /// ran the program's own code then.
+    told_at: Option<u64>,
+    /// It still did when its Worker was to be ended: it had made no system
+    /// call, and the host had not seen its Worker end.
+    made_no_call: bool,
+}
+
+impl Worker {
+    fn is_done(&self) -> bool {
+        self.joined || self.fence == fence::PROVEN
+    }
+
+    /// Whether it ran the program's own code when it was told to leave, and made
+    /// no call since. One that was still loading makes none either.
+    fn made_no_more_calls(&self) -> bool {
+        self.made_no_call && !self.startup_canceled
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -170,7 +188,9 @@ impl Program {
 
     pub(super) fn add_worker(&mut self, task: u32, fence: u32) {
         if self.worker(task).is_none() {
-            self.workers.push(Worker { task, fence, startup_canceled: false, life: Life::Running, joined: false });
+            self.workers.push(Worker {
+                task, fence, startup_canceled: false,
+                life: Life::Running, joined: false, told_at: None, made_no_call: false });
         }
     }
 
@@ -191,6 +211,16 @@ impl Program {
         if let Some(worker) = self.worker(task) {
             worker.life = Life::Gone;
             worker.joined = joined;
+        }
+    }
+
+    /// See [`super::ProgramControl::told_while_computing`]. An image that exec
+    /// replaced is not told: it shares its pid with the one that runs.
+    pub(super) fn told_while_computing(&mut self, pid: u32, task: u32, channel: u64) {
+        if self.pid == pid && !self.replaced {
+            if let Some(worker) = self.worker(task).filter(|worker| worker.life == Life::Running) {
+                worker.told_at = Some(channel);
+            }
         }
     }
 
@@ -299,13 +329,13 @@ impl Program {
                     // cannot disturb each other. One that did not may still
                     // grow it while another is destroyed, so those end one
                     // at a time.
-                    if !self.end_workers(false, self.all_proven(), out) {
+                    if !self.end_workers(kernel, false, self.all_proven(), out) {
                         return Step::Waiting;
                     }
                     self.phase = Phase::EndingMain;
                 }
                 Phase::EndingMain => {
-                    if !self.end_workers(true, true, out) {
+                    if !self.end_workers(kernel, true, true, out) {
                         return Step::Waiting;
                     }
                     self.phase = Phase::Stopped;
@@ -346,14 +376,18 @@ impl Program {
                         return Step::Waiting;
                     };
                     let superseded = self.detached == Some(detached::SUPERSEDED);
-                    let stopped = self.workers.iter().all(|worker| worker.joined || worker.fence == fence::PROVEN);
-                    let exact = unreachable && stopped;
+                    let exact = unreachable && self.workers.iter().all(Worker::is_done);
+                    let explained = self.workers.iter().all(|worker| worker.is_done() || worker.made_no_more_calls());
                     self.emit(effect::RELEASE_MEMORY, self.pid, exact as u32, 0, 0, out);
                     // A launch that failed takes its process back itself.
                     if self.status.is_some() && !superseded {
                         kernel.reap(self.pid);
                     }
-                    let outcome = if exact { outcome::EXACT } else { outcome::FORCED };
+                    let outcome = match (exact, unreachable && explained) {
+                        (true, _) => outcome::EXACT,
+                        (false, true) => outcome::NO_MORE_CALLS,
+                        (false, false) => outcome::FORCED,
+                    };
                     self.emit(effect::FINISHED, self.pid, outcome, superseded as u32, 0, out);
                     self.phase = Phase::ReleasingMemory;
                 }
@@ -394,7 +428,9 @@ impl Program {
 
     /// Emit what ends the main Worker, or the others, and say whether they
     /// are all gone.
-    fn end_workers(&mut self, main: bool, together: bool, out: &mut Vec<Record>) -> bool {
+    fn end_workers(
+        &mut self, kernel: &mut dyn LaunchKernel, main: bool, together: bool, out: &mut Vec<Record>,
+    ) -> bool {
         let (id, pid) = (self.id, self.pid);
         let mut workers =
             self.workers.iter_mut().filter(|worker| (worker.task == pid) == main && worker.life != Life::Gone);
@@ -403,6 +439,10 @@ impl Program {
             gone = false;
             if worker.life == Life::Running {
                 worker.life = Life::Ending;
+                // Its end makes the host say that no fence will come, as if it
+                // had crashed. So this is the time to ask.
+                worker.made_no_call = worker.fence == fence::NONE_YET
+                    && worker.told_at.is_some_and(|channel| kernel.is_channel_closed(pid, channel));
                 out.push(Record { kind: effect::END_WORKER, task: worker.task, program: id, a: 0, b: 0, c: 0 });
             }
             if !together {

@@ -10,6 +10,8 @@ pub(super) struct NoLaunches {
     /// The processes that it had to reap.
     pub reaped: Vec<u32>,
     pub ended: bool,
+    /// The channels whose threads made another system call.
+    pub called: Vec<u64>,
 }
 
 impl LaunchKernel for NoLaunches {
@@ -20,6 +22,7 @@ impl LaunchKernel for NoLaunches {
     fn ended(&mut self, _: u32) -> bool { self.ended }
     fn reap(&mut self, pid: u32) { self.reaped.push(pid) }
     fn in_group(&mut self, pid: u32) -> bool { pid == IN_GROUP }
+    fn is_channel_closed(&mut self, _: u32, channel: u64) -> bool { !self.called.contains(&channel) }
     fn commit(&mut self, _: &Order, _: u32) -> Result<bool, Errno> { Ok(false) }
     fn answer(&mut self, _: &Order, _: Result<(), Errno>, _: bool) -> bool { true }
     fn contain(&mut self, _: &Order) -> u32 { unreachable!() }
@@ -68,6 +71,7 @@ impl LaunchKernel for Fake {
     }
     fn reap(&mut self, _: u32) { unreachable!() }
     fn in_group(&mut self, _: u32) -> bool { false }
+    fn is_channel_closed(&mut self, _: u32, _: u64) -> bool { unreachable!() }
     fn commit(&mut self, _: &Order, target: u32) -> Result<bool, Errno> {
         assert_eq!(target, TARGET);
         assert!(!self.ended, "an ended child gets no program");

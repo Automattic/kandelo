@@ -1,0 +1,1 @@
+**The process generation observer tells a program that made no more system calls from one that was stuck.** When the host has to end a Worker, `leaseDisposition` is now `"no-more-calls"` if its threads were running the program's own code and made no more system calls, as in a loop, and `"forced"` if there may be another reason. Before, both were `"forced"`.

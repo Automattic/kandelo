@@ -30,7 +30,7 @@ beforeAll(() => {
 afterAll(() => { for (const fixture of Object.values(built)) fixture.cleanup(); });
 
 /** Run `use` on a computer that has `program` as /bin/probe, and destroy it. */
-async function onComputer(program: keyof typeof built, use: (host: NodeComputer) => Promise<number>) {
+async function onComputer(program: keyof typeof built, use: (host: NodeComputer, retired: readonly string[]) => Promise<number>) {
   const fs = KandeloImageFs.create();
   let image: Uint8Array;
   try {
@@ -42,18 +42,21 @@ async function onComputer(program: keyof typeof built, use: (host: NodeComputer)
     fs.reset();
   }
   // Destroying the computer adds to the diagnostics if anything is still in use.
+  const retired: string[] = [];
   const seen = { status: -1, stdout: "", stderr: "", diagnostics: [] as string[] };
   const host = new NodeComputer({
     onStdout: (_pid, data) => { seen.stdout += new TextDecoder().decode(data); },
     onStderr: (_pid, data) => { seen.stderr += new TextDecoder().decode(data); },
     onHostDiagnostic: ({ message }) => { seen.diagnostics.push(message); },
+  }, {
+    onProcessGenerationEvent: (event) => { if (event.kind === "retired") retired.push(event.leaseDisposition); },
   });
   try {
     await host.start({
       from: image,
       kernel: Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer,
     });
-    seen.status = await use(host);
+    seen.status = await use(host, retired);
     // An image can be saved once nothing of any program is left.
     await vi.waitFor(() => internals(host).exportRootfsImage(), { timeout: 20_000, interval: 50 });
   } finally {
@@ -67,8 +70,15 @@ it.each([
   ["fork", "forks"], ["side-module", "loads"], ["shared-library", "linked"],
   ["exec", "threads"], ["exec-killed", "threads"], ["thread-exec", "threads"], ["thread-exit", "threads"],
 ] as const)("a retired busy thread does not hold up its process: %s", async (mode, program) => {
-  expect(await onComputer(program, async (host) => (await host.spawn("/bin/probe", ["probe", mode])).exit))
-    .toEqual({ status: 0, stdout: "gone\n", stderr: "", diagnostics: [] });
+  expect(await onComputer(program, async (host, retired) => {
+    const status = await (await host.spawn("/bin/probe", ["probe", mode])).exit;
+    // Node says when a terminated Worker has ended, so this host never has to
+    // explain one that did not leave by itself ("no-more-calls" in a browser).
+    if (mode === "loop" || mode === "recursion" || mode === "thread-loop") {
+      await vi.waitFor(() => expect(retired).toEqual(["quiescent", "quiescent"]), { timeout: 20_000, interval: 20 });
+    }
+    return status;
+  })).toEqual({ status: 0, stdout: "gone\n", stderr: "", diagnostics: [] });
 }, 60_000);
 
 it("a program that the embedder ends while exec waits for a busy thread leaves nothing", async () => {

@@ -152,9 +152,12 @@ export async function runGuestShard(
         invocation.stderr += decoders.stderr.decode();
         await host.releaseOwnedJob(phase);
         if (invocation.processesAfter.length !== 1 || invocation.processesAfter[0]?.pid !== 1 ||
-            invocation.retirements.some(event => event.leaseDisposition !== "quiescent" ||
-              event.mainFence !== "acknowledged" || event.threadFences === "missing" ||
-              event.threads !== event.acknowledgedThreads || event.postCommitFailed)) {
+            invocation.retirements.some(event => event.postCommitFailed ||
+              // A child that a signal ended in a loop of its own code sends no
+              // fence, and nothing is wrong with it.
+              (event.leaseDisposition !== "no-more-calls" && (event.leaseDisposition !== "quiescent" ||
+                event.mainFence !== "acknowledged" || event.threadFences === "missing" ||
+                event.threads !== event.acknowledgedThreads)))) {
           throw new Error("The original runner or a guest descendant did not retire cleanly");
         }
         return invocation.exitStatus;

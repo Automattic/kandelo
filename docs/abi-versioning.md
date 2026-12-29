@@ -6089,3 +6089,13 @@ A host no longer combines that number with a process or clears up after one.
 `kernel_inject_datagram` has no process argument. The kernel finds the sockets.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 212
+
+A program can have the new outcome `NO_MORE_CALLS` (`program_control::outcome`)
+where it had `FORCED`. Every Worker that did not prove it was done was then in
+no system call when it was told to leave, and made none until it was ended. The
+kernel sees that by itself, in the channels that it closed. The host reports
+nothing new.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

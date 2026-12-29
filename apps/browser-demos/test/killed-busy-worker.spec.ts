@@ -50,8 +50,11 @@ const modes = {
   exec: 3, "exec-killed": 3, "thread-exec": 3, "thread-exit": 3,
 } as const;
 
+/** The modes in which a signal ends a program that computes and makes no call. */
+const computing: readonly string[] = ["loop", "recursion", "thread-loop"];
+
 for (const mode of Object.keys(modes) as (keyof typeof modes)[]) {
-  test(`a retired busy thread gives its Worker back: ${mode}`, async ({ page, baseURL }) => {
+  test(`a retired busy thread gives its Worker back: ${mode}`, async ({ page, baseURL, browserName }) => {
     test.setTimeout(120_000);
     const kernelBytes = readFileSync(resolveBinary("kernel.wasm"));
     const image = KandeloImageFs.create();
@@ -72,11 +75,15 @@ for (const mode of Object.keys(modes) as (keyof typeof modes)[]) {
     const module = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
     const { diagnostics, ...result } = await page.evaluate(async ({ url, mode }) => {
       const { BrowserComputer, internals } = await import(/* @vite-ignore */ url);
-      const state = { stdout: "", stderr: "", diagnostics: [] as string[] };
+      const state = { stdout: "", stderr: "", diagnostics: [] as string[], retired: [] as string[] };
       const kernel = new BrowserComputer({
         onHostDiagnostic: ({ message }: { message: string }) => { state.diagnostics.push(message); },
         onStdout: (_pid: number, data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
         onStderr: (_pid: number, data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
+      }, {
+        onProcessGenerationEvent: (event: { kind: string; leaseDisposition?: string }) => {
+          if (event.kind === "retired") state.retired.push(event.leaseDisposition!);
+        },
       });
       const running = async (): Promise<number> => ((await navigator.locks.query()).held ?? [])
         .filter(lock => lock.name?.startsWith("kandelo-worker-life:")).length;
@@ -124,5 +131,11 @@ for (const mode of Object.keys(modes) as (keyof typeof modes)[]) {
     expect(result.most).toBeGreaterThanOrEqual(modes[mode]);
     expect(result.left, "Workers still running guest code after every process ended").toBe(0);
     expect(warnings.filter(text => text.includes("still reachable"))).toEqual([]);
+    if (computing.includes(mode)) {
+      // The host can say why it had to end the Worker. On WebKit the program
+      // leaves by itself (JSC-TERMINATE-WASM-LOOP), so nothing is ended.
+      expect(result.retired).toContain(browserName === "webkit" ? "quiescent" : "no-more-calls");
+      expect(result.retired).not.toContain("forced");
+    }
   });
 }

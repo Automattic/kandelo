@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { PROGRAM_CONTROL } from "../src/generated/abi";
 import { hostProcessFailureExitStatus } from "../src/program/trap-signals";
 import { programDriverFixture, testThread } from "./support/program-driver-fixture";
 
@@ -41,6 +42,21 @@ describe("ending a program", () => {
     expect(f.log).toContain(`end ${PID}`);
     expect(image.released).toBe(true);
     expect(f.results).toContainEqual(expect.objectContaining({ exact: false }));
+  });
+
+  it.each([
+    ["noMoreCalls", "no-more-calls"], ["forced", "forced"],
+  ] as const)("passes on why the kernel says a Worker had to be ended: %s", async (outcome, why) => {
+    const f = await programDriverFixture();
+    f.run(PID);
+    // No guest runs here, so the kernel itself cannot tell. See
+    // `channel-request-kernel.test.ts` for how it does.
+    const report = f.kernel.programReport.bind(f.kernel);
+    f.kernel.programReport = (facts, perform) => report(facts, (effects) => perform(effects.map((effect) =>
+      effect.kind === PROGRAM_CONTROL.effects.finished ? { ...effect, a: PROGRAM_CONTROL.outcomes[outcome] } : effect)));
+    await f.driver.exited(PID, 0);
+    expect(f.results).toContainEqual(expect.objectContaining({ exact: false }));
+    expect(f.observed.at(-1)).toMatchObject({ kind: "retired", leaseDisposition: why });
   });
 
   it("does not wait for a Worker that was never constructed", async () => {

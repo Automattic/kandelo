@@ -20,6 +20,8 @@ enum Behavior {
     Stuck,
     /// It ends without a fence, and the host sees that.
     Crashes,
+    /// It computes and makes no call, so it sends no fence either.
+    Computes,
     /// It was never constructed.
     Absent,
 }
@@ -30,6 +32,8 @@ struct HostWorker {
     fenced: bool,
     ended: bool,
     gone: bool,
+    /// The host saw it crash before the kernel asked for its end.
+    crash_known: bool,
 }
 
 /// What a host is left with after performing effects, and what it could
@@ -86,7 +90,7 @@ impl Host {
             let program = index as u64 + 1;
             for (worker, behavior) in behaviors.iter().enumerate() {
                 let task = pid(program) + worker as u32;
-                let worker = HostWorker { behavior: *behavior, fenced: false, ended: false, gone: false };
+                let worker = HostWorker { behavior: *behavior, fenced: false, ended: false, gone: false, crash_known: false };
                 workers.insert((program, task), worker);
             }
         }
@@ -158,17 +162,28 @@ impl Host {
             }
         }
         if first.kind == fact::FENCE {
-            self.workers.get_mut(&(first.program, first.task)).unwrap().fenced = first.a == fence::PROVEN;
+            let worker = self.workers.get_mut(&(first.program, first.task)).unwrap();
+            worker.fenced = first.a == fence::PROVEN;
+            worker.crash_known = first.a == fence::NEVER && !worker.ended;
         }
         if first.kind == fact::WORKER_GONE {
-            self.workers.get_mut(&(first.program, first.task)).unwrap().gone = true;
+            let worker = self.workers.get_mut(&(first.program, first.task)).unwrap();
+            worker.gone = true;
+            if !worker.fenced {
+                // The host sees it exit, as it sees one that crashed.
+                facts.insert(0, fact(fact::FENCE, first.program, first.task, fence::NEVER));
+            }
         }
         self.report(facts);
     }
 
     fn report(&mut self, facts: Vec<Record>) {
         let mut effects = Vec::new();
-        let mut kernel = NoLaunches { ended: self.exec.as_ref().is_some_and(|exec| exec.ended), ..Default::default() };
+        // One that is stuck made a call after it was told, and hangs in it.
+        let stuck = self.workers.iter().filter(|(_, worker)| worker.behavior == Behavior::Stuck);
+        let called = stuck.map(|((_, task), _)| u64::from(*task)).collect();
+        let ended = self.exec.as_ref().is_some_and(|exec| exec.ended);
+        let mut kernel = NoLaunches { ended, called, ..Default::default() };
         self.control.report(&mut kernel, &facts, &mut effects).unwrap();
         self.reaped.extend(kernel.reaped.iter().map(|pid| u64::from((pid - PID) / 100 + 1)));
         for effect in effects {
@@ -218,6 +233,11 @@ impl Host {
             }
             effect::WAKE => {
                 self.pending.push(vec![fact(fact::WOKEN, program, task, a)]);
+                for (other, task) in self.workers.keys() {
+                    if program == 0 || program == *other {
+                        self.control.told_while_computing(pid(*other), *task, u64::from(*task));
+                    }
+                }
                 self.leave(program);
             }
             effect::SET_TIMER => self.pending.push(vec![fact(fact::TIMER, program, task, a)]),
@@ -376,6 +396,9 @@ const SHAPES: &[&[Behavior]] = {
         &[Leaves, Absent],
         &[Crashes],
         &[Leaves, Crashes],
+        &[Computes],
+        &[Computes, Leaves],
+        &[Computes, Stuck],
     ]
 };
 
@@ -396,8 +419,12 @@ fn an_exit_releases_everything_once_in_every_order() {
             assert!(host.recorded.is_empty());
             assert_eq!(host.detached, [(1, detach::KEEP_PROCESS)]);
             assert_eq!(host.reaped, [1]);
-            if shape.contains(&Behavior::Stuck) || shape.contains(&Behavior::Crashes) {
+            // Nobody can tell a crash that is known too late from a computation.
+            let crash_known = host.workers.values().any(|worker| worker.crash_known);
+            if shape.contains(&Behavior::Stuck) || crash_known {
                 assert_eq!(host.finished, [(1, outcome::FORCED)]);
+            } else if shape.contains(&Behavior::Computes) || shape.contains(&Behavior::Crashes) {
+                assert_eq!(host.finished, [(1, outcome::NO_MORE_CALLS)]);
             }
         });
     }
@@ -692,6 +719,41 @@ fn pages_of_a_memory_group_are_worth_a_longer_wait() {
     }
 }
 
+/// How a program with one Worker, about which `facts` are known, is gone once
+/// that Worker made no call.
+fn outcome_without_a_call(first_fence: u32, facts: &[Record], unreachable: u32) -> u32 {
+    let mut control = ProgramControl::new();
+    let out = effects(&mut control, &[
+        fact(fact::ENDED, 1, PID, reason::EXITED),
+        fact(fact::WORKER, 1, PID, first_fence),
+    ]);
+    effects(&mut control, facts);
+    control.told_while_computing(PID, PID, 1);
+    let wake = out.iter().find(|effect| effect.kind == effect::WAKE).unwrap().a;
+    let waiting = effects(&mut control, &[fact(fact::WOKEN, 1, PID, wake)]);
+    if let Some(timer) = waiting.iter().find(|effect| effect.kind == effect::SET_TIMER) {
+        effects(&mut control, &[fact(fact::TIMER, 1, PID, timer.a)]);
+    }
+    // The host says this of every Worker that exits, also of one that it ends.
+    effects(&mut control, &[fact(fact::FENCE, 1, PID, fence::NEVER)]);
+    effects(&mut control, &[fact(fact::WORKER_GONE, 1, PID, 0)]);
+    effects(&mut control, &[fact(fact::DETACHED, 1, PID, detached::DONE)]);
+    let last = effects(&mut control, &[fact(fact::VIEWS_RELEASED, 1, PID, unreachable)]);
+    assert_eq!(last.iter().find(|effect| effect.kind == effect::RELEASE_MEMORY).unwrap().a,
+        (first_fence == fence::PROVEN) as u32);
+    last.iter().find(|effect| effect.kind == effect::FINISHED).unwrap().a
+}
+
+#[test]
+fn only_a_thread_that_ran_the_program_is_said_to_make_no_more_calls() {
+    assert_eq!(outcome_without_a_call(fence::NONE_YET, &[], 1), outcome::NO_MORE_CALLS);
+    let canceled = fact(fact::STARTUP_CANCELED, 1, PID, 0);
+    assert_eq!(outcome_without_a_call(fence::NONE_YET, &[canceled], 1), outcome::FORCED, "it was loading");
+    assert_eq!(outcome_without_a_call(fence::NEVER, &[], 1), outcome::FORCED, "it crashed");
+    assert_eq!(outcome_without_a_call(fence::NONE_YET, &[], 0), outcome::FORCED, "the host kept a view");
+    assert_eq!(outcome_without_a_call(fence::PROVEN, &[], 1), outcome::EXACT);
+}
+
 #[test]
 fn an_exit_is_published_before_anything_is_stopped() {
     let mut control = ProgramControl::new();
@@ -713,6 +775,7 @@ fn a_malformed_report_changes_nothing() {
         fact(fact::ENDED, 1, PID, 0),
         fact(fact::WORKER, 2, PID, 0),
         fact(fact::FENCE, 1, PID, 3),
+        fact(fact::WORKER_GONE, 1, PID, 2),
         fact(fact::SHUTDOWN, 1, 0, 0),
     ] {
         let mut control = ProgramControl::new();

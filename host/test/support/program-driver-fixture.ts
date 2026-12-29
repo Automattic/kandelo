@@ -5,7 +5,7 @@ import { createWorkerAbsence, DeferredWorkerHandle } from "../../src/program/def
 import { KernelDriver } from "../../src/kernel/driver";
 import type { DirectWorkers } from "../../src/direct/direct-workers";
 import { NodePlatformIO } from "../../src/vfs/host-directories";
-import { ProcessGenerationObservations } from "../../src/shared/process-generation-observation";
+import { ProcessGenerationObservations, type ProcessGenerationEventData } from "../../src/shared/process-generation-observation";
 import {
   ProgramDriver, type EndedProgram, type ProgramDriverHost, type ProgramDriverKernel, type ProgramImage,
   type ProgramThreadWorker,
@@ -68,7 +68,9 @@ export async function programDriverFixture() {
   const results: EndedProgram[] = [];
   const progress: [number, number, boolean][] = [];
   const diagnostics: string[] = [];
-  const observations = new ProcessGenerationObservations(() => {});
+  const observed: ProcessGenerationEventData[] = [];
+  const observations = new ProcessGenerationObservations((event) => { observed.push(event); });
+  observations.enable();
   const host: ProgramDriverHost<TestImage> = {
     kernel: () => kernel,
     current: (pid) => images.get(pid),
@@ -92,7 +94,7 @@ export async function programDriverFixture() {
   };
   const driver = new ProgramDriver(host);
   return {
-    driver, kernel, host, images, threads, log, results, progress, diagnostics,
+    driver, kernel, host, images, threads, log, results, progress, diagnostics, observed,
     /** Register a running image as `pid`. */
     run(pid: number, start = true): TestImage {
       const image: TestImage = {
@@ -107,6 +109,7 @@ export async function programDriverFixture() {
         } as unknown as TestImage["memoryLease"],
       };
       images.set(pid, image);
+      observations.admit(pid, image);
       return image;
     },
   };

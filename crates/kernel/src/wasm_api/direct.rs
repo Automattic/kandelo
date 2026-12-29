@@ -270,6 +270,9 @@ pub struct DirectThread {
     /// the channel from then on, where the host answers it by ending the
     /// program (`end_sleep`).
     torn_down: AtomicU32,
+    /// Set when the thread's own call ended its process. It then waits on its
+    /// idle channel to leave (`DIRECT_EXITED`).
+    parked: AtomicU32,
     /// Diagnostics.
     calls: AtomicU32,
     fallbacks: AtomicU32,
@@ -497,6 +500,7 @@ pub extern "C" fn kernel_direct_self_attach(
             wake: WakeWord::new(),
             cancel_requested: AtomicU32::new(0),
             torn_down: AtomicU32::new(0),
+            parked: AtomicU32::new(0),
             calls: AtomicU32::new(0),
             fallbacks: AtomicU32::new(0),
             sleeps: AtomicU32::new(0),
@@ -746,6 +750,17 @@ pub(super) fn end_sleep(pid: u32, tid: u32) -> bool {
         }
     }
     asleep
+}
+
+/// Whether thread `tid` of `pid` ended its process in an in-thread call, and so
+/// waits on its idle channel. No other thread that waits there does so without
+/// the kernel having put it to sleep (`end_sleep`).
+pub(super) fn is_parked(pid: u32, tid: u32) -> bool {
+    let _bkl = Bkl::acquire();
+    unsafe { &*REGISTRY.0.get() }.iter().any(|&desc| {
+        let thread = unsafe { &*(desc as *const DirectThread) };
+        thread.pid.get() == pid && thread.tid.get() == tid && thread.parked.load(Ordering::Relaxed) != 0
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -2239,6 +2254,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
                 return fallback();
             }
             Outcome::Exited => {
+                t.parked.store(1, Ordering::Relaxed);
                 drop(bkl);
                 if step.ring {
                     notify_doorbell();
