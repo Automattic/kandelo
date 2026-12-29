@@ -13,8 +13,9 @@ use alloc::{
     vec::Vec,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use core::mem;
 use wasm_encoder::{
-    CodeSection, ElementSection, Elements, EntityType, ExportKind, ExportSection, Function,
+    CodeSection, ElementSection, Elements, Encode, EntityType, ExportKind, ExportSection, Function,
     FunctionSection, GlobalType, ImportSection, Instruction, Module, NameMap, NameSection,
     TypeSection,
     reencode::{Reencode, RoundtripReencoder},
@@ -574,6 +575,53 @@ pub fn generate_sites<S: Source + ?Sized>(
     assemble(&[(program, source)], sites, true)
 }
 
+/// Encoded instructions whose calls of program functions are left out: the
+/// functions they reach are numbered when every site has been peeled.
+///
+/// A list of [`Instruction`]s takes many times the memory of the code, and a
+/// stack can have many frames of one large function, such as an interpreter's
+/// loop. So only one site's list exists at a time.
+#[derive(Default)]
+struct Encoded {
+    bytes: Vec<u8>,
+    /// Where each call goes in `bytes`, and the import it calls.
+    calls: Vec<(usize, u32)>,
+}
+
+impl Encoded {
+    fn new(instructions: &[Instruction<'_>]) -> Self {
+        let mut encoded = Self::default();
+        for instruction in instructions {
+            match instruction {
+                Instruction::Call(import) => encoded.calls.push((encoded.bytes.len(), *import)),
+                other => other.encode(&mut encoded.bytes),
+            }
+        }
+        encoded
+    }
+
+    /// Append the code to `out`, calling `thunks` for the imports.
+    fn write(self, out: &mut Function, thunks: &BTreeMap<u32, u32>) {
+        let mut start = 0;
+        for (end, import) in self.calls {
+            out.raw(self.bytes[start..end].iter().copied());
+            out.instruction(&Instruction::Call(thunks[&import]));
+            start = end;
+        }
+        out.raw(self.bytes[start..].iter().copied());
+    }
+}
+
+/// A [`peel::Continuation`] with its code encoded.
+struct Body {
+    ty: u32,
+    locals: Vec<(u32, wasm_encoder::ValType)>,
+    before: Encoded,
+    after: Encoded,
+    results: Vec<ValType>,
+    call_results: Vec<ValType>,
+}
+
 /// How a dispatcher's frame calls the frame below it.
 #[derive(Clone, Copy)]
 struct Runner {
@@ -608,7 +656,7 @@ fn assemble<S: Source + ?Sized>(
         .map(|(&key, (offset, bytes))| (key, FunctionBody::new(BinaryReader::new(bytes, *offset))))
         .collect();
     let mut imports = Imports::new(programs.iter().map(|&(program, _)| program).collect(), linked);
-    let mut bodies: Vec<(Site, peel::Continuation<'_>)> = Vec::new();
+    let mut bodies: Vec<(Site, Body)> = Vec::new();
     let mut runners: Vec<Option<Runner>> = Vec::new();
     // A function is a site and its shape: a fork can save the same call both
     // in a continuation's outermost function and elsewhere on the stack.
@@ -647,7 +695,14 @@ fn assemble<S: Source + ?Sized>(
                     None
                 });
                 unique.insert((site, shape), bodies.len());
-                bodies.push((site, continuation));
+                bodies.push((site, Body {
+                    ty: continuation.ty,
+                    before: Encoded::new(&continuation.before),
+                    after: Encoded::new(&continuation.after),
+                    locals: continuation.locals,
+                    results: continuation.results,
+                    call_results: continuation.call_results,
+                }));
                 bodies.len() - 1
             }
         };
@@ -710,11 +765,7 @@ fn assemble<S: Source + ?Sized>(
         called.extend([link.suspend, link.load]);
     }
     for (_, body) in &bodies {
-        for instruction in body.before.iter().chain(&body.after) {
-            if let Instruction::Call(import) = instruction {
-                called.insert(*import);
-            }
-        }
+        called.extend(body.before.calls.iter().chain(&body.after.calls).map(|&(_, import)| import));
     }
     let defined = program_imports + u32::from(!linked);
     let thunks: BTreeMap<u32, u32> = called
@@ -722,13 +773,6 @@ fn assemble<S: Source + ?Sized>(
         .enumerate()
         .map(|(position, &import)| (import, defined + position as u32))
         .collect();
-    for (_, body) in &mut bodies {
-        for instruction in body.before.iter_mut().chain(body.after.iter_mut()) {
-            if let Instruction::Call(import) = instruction {
-                *import = thunks[import];
-            }
-        }
-    }
     let first = defined + thunks.len() as u32;
     let mut next: Vec<Vec<(usize, Next)>> = vec![Vec::new(); bodies.len()];
     for (depth, &index) in chain.iter().enumerate() {
@@ -770,12 +814,10 @@ fn assemble<S: Source + ?Sized>(
         code.function(&out);
         names.append(thunk, &format!("call_{program}_{function}"));
     }
-    for (((site, body), next), runner) in bodies.iter().zip(&next).zip(&runners) {
+    for (((site, body), next), runner) in bodies.iter_mut().zip(&next).zip(&runners) {
         functions.function(body.ty);
         let mut out = Function::new(body.locals.iter().copied());
-        for instruction in &body.before {
-            out.instruction(instruction);
-        }
+        mem::take(&mut body.before).write(&mut out, &thunks);
         imports.enter(site.program as usize);
         let results = imports.block_type(&body.call_results)?;
         if let Some(link) = &link {
@@ -795,9 +837,7 @@ fn assemble<S: Source + ?Sized>(
                 }
             });
         }
-        for instruction in &body.after {
-            out.instruction(instruction);
-        }
+        mem::take(&mut body.after).write(&mut out, &thunks);
         code.function(&out);
     }
 
