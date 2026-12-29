@@ -6,9 +6,14 @@
 
 extern crate alloc;
 
+use alloc::vec;
+use alloc::vec::Vec;
+
 use wasm_posix_shared::Errno;
 
+use crate::guest_ptr::write_guest_bytes;
 use crate::kmsg::{KmsgRecordRef, KmsgRing};
+use crate::process::HostIO;
 
 // ---------------------------------------------------------------------------
 // klogctl (`kandelo.klog.v1`; raw syscall 304 is not served)
@@ -71,18 +76,60 @@ static SYSLOG_CURSOR: GlobalSyslogCursor = GlobalSyslogCursor(core::cell::Unsafe
 
 /// `klogctl`: read or discard kernel log records. Returns bytes copied for the
 /// read actions, a byte count for the size actions, and 0 for a bare clear.
-pub(crate) fn sys_klogctl(action: i32, buf: Option<&mut [u8]>, uid: u32) -> Result<i32, Errno> {
+///
+/// The buffer is `len` bytes at `address` in the memory of process `pid`. If it
+/// is not writable, the call consumes and discards nothing.
+pub(crate) fn sys_klogctl(
+    host: &mut dyn HostIO,
+    pid: i32,
+    action: i32,
+    address: u64,
+    len: i32,
+    uid: u32,
+) -> Result<i32, Errno> {
     // SAFETY: the kernel services one syscall at a time, so no other
     // reference to the ring or to the cursor can exist here.
-    unsafe {
-        syslog_action(
-            crate::kmsg::global_kmsg_ring(),
-            &mut *SYSLOG_CURSOR.0.get(),
-            action,
-            buf,
-            uid,
-        )
+    let (ring, cursor) = unsafe { (crate::kmsg::global_kmsg_ring(), &mut *SYSLOG_CURSOR.0.get()) };
+    syslog_action_at(ring, cursor, action, address, len, uid, |bytes| {
+        write_guest_bytes(host, pid, address, bytes)
+    })
+}
+
+/// [`syslog_action`] for a buffer in the caller's memory, which `write` fills.
+fn syslog_action_at(
+    ring: &mut KmsgRing,
+    cursor: &mut u64,
+    action: i32,
+    address: u64,
+    len: i32,
+    uid: u32,
+    write: impl FnOnce(&[u8]) -> Result<(), Errno>,
+) -> Result<i32, Errno> {
+    // A negative length is not a size, and a null buffer with a length is one
+    // the caller left out.
+    let mut out = match usize::try_from(len) {
+        Err(_) => None,
+        Ok(0) => Some(Vec::new()),
+        Ok(_) if address == 0 => None,
+        // Not a byte more than all records take. One at least, so that the
+        // actions without a buffer can tell that they were given one.
+        Ok(len) => Some(vec![0; len.min(syslog_unread_rendered_bytes(ring, 0).max(1))]),
+    };
+    // Discard the records only once the caller has them.
+    let clears = action == SYSLOG_ACTION_READ_CLEAR && uid == 0;
+    let action = if clears { SYSLOG_ACTION_READ_ALL } else { action };
+    let mut next = *cursor;
+    let result = syslog_action(ring, &mut next, action, out.as_deref_mut(), uid)?;
+    if matches!(action, SYSLOG_ACTION_READ | SYSLOG_ACTION_READ_ALL)
+        && let Some(out) = out
+    {
+        write(&out[..result as usize])?;
     }
+    *cursor = next;
+    if clears {
+        ring.clear();
+    }
+    Ok(result)
 }
 
 /// The `klogctl` action table, over an explicit ring and cursor so it is
@@ -159,17 +206,11 @@ fn syslog_count(bytes: usize) -> Result<i32, Errno> {
 ///
 /// The counting and clearing actions return a count, not a transfer length:
 /// `SIZE_BUFFER` reports the whole ring however small the caller's buffer is.
-/// The syscall channel reads a successful result as the number of bytes the
-/// kernel wrote into the staged buffer, so lending one here would make the
-/// result describe bytes that were never written. Refusing says that plainly
-/// instead of leaving the channel to reject it as a protocol failure, and it
-/// keeps one invariant true: a non-empty buffer only ever reaches an action
-/// that writes into it.
+/// With a buffer, that result would describe bytes that were never written, so
+/// a non-empty buffer only ever reaches an action that writes into it.
 ///
-/// An empty buffer is fine. A caller passing `NULL` and a zero length — the
-/// ordinary way to invoke these actions — is indistinguishable from one
-/// passing an empty borrow, because the channel canonicalizes both to the
-/// start of its scratch allocation.
+/// An empty buffer is fine: `NULL` and a zero length is the ordinary way to
+/// invoke these actions.
 fn syslog_reject_output_buffer(buf: Option<&mut [u8]>) -> Result<(), Errno> {
     match buf {
         Some(out) if !out.is_empty() => Err(Errno::EINVAL),
@@ -719,12 +760,53 @@ mod tests {
         );
     }
 
+    /// Call `action` as a program does, with `len` bytes at address 1024.
+    fn call(ring: &mut KmsgRing, cursor: &mut u64, action: i32, len: i32, writable: bool) -> (Result<i32, Errno>, Vec<u8>) {
+        let mut written = Vec::new();
+        let result = syslog_action_at(ring, cursor, action, 1024, len, ROOT, |bytes| {
+            written = bytes.to_vec();
+            if writable { Ok(()) } else { Err(Errno::EFAULT) }
+        });
+        (result, written)
+    }
+
+    #[test]
+    fn a_buffer_for_the_whole_ring_gets_every_record() {
+        let mut ring = ring();
+        let mut cursor = 0;
+        for at in 0..5000 {
+            ring.push(0, 6, at, b"a record of some length, to fill the whole ring with");
+        }
+        let all = syslog_unread_rendered_bytes(&ring, 0);
+        assert!(all > 64 * 1024);
+        for len in [KMSG_CAPACITY_BYTES as i32, i32::MAX] {
+            let (result, written) = call(&mut ring, &mut cursor, SYSLOG_ACTION_READ_ALL, len, true);
+            assert_eq!((result, written.len()), (Ok(all as i32), all));
+        }
+    }
+
+    #[test]
+    fn a_buffer_that_cannot_be_written_costs_no_records() {
+        let mut ring = ring();
+        ring.push(0, 6, 1, b"kept");
+        let mut cursor = 0;
+        let line = b"<6>[    0.000000] kept\n";
+        for action in [SYSLOG_ACTION_READ, SYSLOG_ACTION_READ_CLEAR] {
+            assert_eq!(call(&mut ring, &mut cursor, action, 100, false).0, Err(Errno::EFAULT));
+        }
+        for action in [SYSLOG_ACTION_READ, SYSLOG_ACTION_READ_CLEAR] {
+            assert_eq!(call(&mut ring, &mut cursor, action, 100, true), (Ok(line.len() as i32), line.to_vec()));
+        }
+        assert_eq!(call(&mut ring, &mut cursor, SYSLOG_ACTION_READ_ALL, 100, true).0, Ok(0));
+        // On an empty ring too, an action that takes no buffer refuses one.
+        assert_eq!(call(&mut ring, &mut cursor, SYSLOG_ACTION_SIZE_BUFFER, 100, true).0, Err(Errno::EINVAL));
+        assert_eq!(call(&mut ring, &mut cursor, SYSLOG_ACTION_READ, -1, true).0, Err(Errno::EINVAL));
+    }
+
     #[test]
     fn syslog_counting_and_clearing_actions_refuse_a_buffer() {
         // These actions write nothing, so their result is a count and not a
-        // transfer length. The syscall channel reads a successful result as
-        // the bytes written into the staged buffer, so a buffer here would
-        // make the result claim a transfer that never happened.
+        // transfer length.
         let mut ring = ring();
         ring.push(0, 6, 1, b"kept");
         let mut cursor = 0;

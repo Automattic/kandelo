@@ -5600,3 +5600,11 @@ It answers `-ENOSYS` if the host cannot say. `kernel_set_machine_usage`, which
 the host had to call before each `sysinfo`, is gone.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 173
+
+The buffer of `klogctl()` (request 600) is an address that the kernel writes
+itself. It was staged like a system call's, and a buffer for the whole ring did
+not fit there.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
