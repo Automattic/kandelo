@@ -1,19 +1,14 @@
-//! Structural inventory for the fork-artifact publication guards.
+//! What the build tools ask of a file before they install it, except for its
+//! support of `fork` (`wasm_artifact::fork_support`): its identity, the
+//! imports that a link should have resolved, and legacy Asyncify.
 //!
-//! The fork-contract inventory inspects only sections. Artifact identity also
-//! verifies the exact constant ABI thunk, but decodes only that function and
-//! its optional delegate: large package executables should not need a full text
-//! disassembly or full-module instruction decode for publication checks.
+//! The identity includes the ABI version by its exact instructions. That
+//! decodes only the function that returns it and the one it may call: large
+//! executables should not need a decode of all code for these checks.
 
-use anyhow::{Context, Result, bail};
-use std::fmt::{self, Write};
-use wasm_posix_program_abi::abi::{
-    ABI_KERNEL_EXPORT, WPK_FORK_CAPABILITIES_SECTION, WPK_FORK_EXPORT_ABORT_BEGIN,
-    WPK_FORK_EXPORT_ABORT_END, WPK_FORK_EXPORT_REWIND_BEGIN, WPK_FORK_EXPORT_REWIND_END,
-    WPK_FORK_EXPORT_STATE, WPK_FORK_EXPORT_UNWIND_BEGIN, WPK_FORK_EXPORT_UNWIND_END,
-    WPK_FORK_FRAME_IMPORT_COMMIT, WPK_FORK_FRAME_IMPORT_MODULE, WPK_FORK_FRAME_IMPORT_NEXT,
-    WPK_FORK_FRAME_IMPORT_RESERVE, WPK_FORK_LINKED_FRAME_FORMAT_SECTION,
-};
+use anyhow::{Context, Result, anyhow, bail};
+use std::fmt;
+use wasm_posix_program_abi::abi::{ABI_KERNEL_EXPORT, WPK_FORK_REQUIRED_EXPORTS};
 use wasmparser::{
     CompositeInnerType, Dylink0SectionReader, Dylink0Subsection, Encoding, ExternalKind, FuncType,
     FunctionBody, KnownCustom, Operator, Parser, Payload, TypeRef, ValType,
@@ -81,58 +76,6 @@ fn needs_gl_driver(dylink: Dylink0SectionReader<'_>) -> Result<bool> {
     Ok(false)
 }
 
-/// The exact tab-separated inventory consumed by `wasm-artifact-guards.sh`.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct ForkContractInventory {
-    pub relocatable: usize,
-    pub imports_fork_entry: usize,
-    pub imports_kernel_fork: usize,
-    pub imports_side_fork: usize,
-    pub frame_reserve: usize,
-    pub frame_commit: usize,
-    pub frame_next: usize,
-    pub linked_descriptor: usize,
-    pub fork_capability: usize,
-    pub abort_begin: usize,
-    pub abort_end: usize,
-    pub rewind_begin: usize,
-    pub rewind_end: usize,
-    pub state: usize,
-    pub unwind_begin: usize,
-    pub unwind_end: usize,
-    pub memory_count: usize,
-    pub memory64_count: usize,
-    pub signature_mismatch: usize,
-    pub native_start: usize,
-}
-
-impl fmt::Display for ForkContractInventory {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-            self.relocatable,
-            self.imports_fork_entry,
-            self.frame_reserve,
-            self.frame_commit,
-            self.frame_next,
-            self.linked_descriptor,
-            self.fork_capability,
-            self.abort_begin,
-            self.abort_end,
-            self.rewind_begin,
-            self.rewind_end,
-            self.state,
-            self.unwind_begin,
-            self.unwind_end,
-            self.memory_count,
-            self.memory64_count,
-            self.signature_mismatch,
-            self.native_start,
-        )
-    }
-}
-
 /// Strict status of the optional `__abi_version` artifact export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArtifactAbiVersion {
@@ -182,184 +125,6 @@ impl fmt::Display for ArtifactIdentity {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-enum ExpectedSignature {
-    I32ToI32,
-    PointerToPointer,
-    PointerToNil,
-    NilToNil,
-    NilToI32,
-}
-
-/// Inspect the binary structure used to decide whether a module carries one
-/// complete fork-instrumentation contract.
-pub fn fork_contract_inventory(bytes: &[u8]) -> Result<ForkContractInventory> {
-    let mut inventory = ForkContractInventory::default();
-    let mut types: Vec<Option<FuncType>> = Vec::new();
-    let mut function_type_indices: Vec<u32> = Vec::new();
-    let mut checked_functions: Vec<(u32, ExpectedSignature)> = Vec::new();
-
-    for payload in Parser::new(0).parse_all(bytes) {
-        match payload.context("parsing wasm structure for fork-contract inventory")? {
-            Payload::Version { encoding, .. } => {
-                if encoding != Encoding::Module {
-                    bail!("fork-contract inventory requires a core wasm module");
-                }
-            }
-            Payload::TypeSection(groups) => {
-                for group in groups {
-                    let group = group.context("parsing wasm type section")?;
-                    types.extend(group.into_types().map(
-                        |subtype| match subtype.composite_type.inner {
-                            CompositeInnerType::Func(function) => Some(function),
-                            CompositeInnerType::Array(_)
-                            | CompositeInnerType::Struct(_)
-                            | CompositeInnerType::Cont(_) => None,
-                        },
-                    ));
-                }
-            }
-            Payload::ImportSection(imports) => {
-                for import in imports.into_imports() {
-                    let import = import.context("parsing wasm import section")?;
-                    match import.ty {
-                        TypeRef::Func(type_index) | TypeRef::FuncExact(type_index) => {
-                            let function_index = function_type_indices.len() as u32;
-                            function_type_indices.push(type_index);
-                            if (import.module == "kernel" && import.name == "kernel_fork")
-                                || (import.module == "env" && import.name == "fork")
-                            {
-                                // WHY: this inventory feeds the common
-                                // executable/side-module publication guard.
-                                // Both imports seed the same linked-frame
-                                // contract, despite belonging to different
-                                // loader roles.
-                                inventory.imports_fork_entry = 1;
-                            }
-                            if import.module == "kernel" && import.name == "kernel_fork" {
-                                inventory.imports_kernel_fork += 1;
-                                checked_functions
-                                    .push((function_index, ExpectedSignature::I32ToI32));
-                            }
-                            if import.module == "env" && import.name == "fork" {
-                                inventory.imports_side_fork += 1;
-                            }
-                            if import.module == WPK_FORK_FRAME_IMPORT_MODULE {
-                                let expected = match import.name {
-                                    WPK_FORK_FRAME_IMPORT_RESERVE => {
-                                        inventory.frame_reserve += 1;
-                                        Some(ExpectedSignature::PointerToPointer)
-                                    }
-                                    WPK_FORK_FRAME_IMPORT_COMMIT => {
-                                        inventory.frame_commit += 1;
-                                        Some(ExpectedSignature::PointerToNil)
-                                    }
-                                    WPK_FORK_FRAME_IMPORT_NEXT => {
-                                        inventory.frame_next += 1;
-                                        Some(ExpectedSignature::PointerToPointer)
-                                    }
-                                    _ => None,
-                                };
-                                if let Some(expected) = expected {
-                                    checked_functions.push((function_index, expected));
-                                }
-                            }
-                        }
-                        TypeRef::Memory(memory) => {
-                            inventory.memory_count += 1;
-                            inventory.memory64_count += usize::from(memory.memory64);
-                        }
-                        TypeRef::Table(_) | TypeRef::Global(_) | TypeRef::Tag(_) => {}
-                    }
-                }
-            }
-            Payload::FunctionSection(functions) => {
-                for type_index in functions {
-                    function_type_indices
-                        .push(type_index.context("parsing wasm function section")?);
-                }
-            }
-            Payload::MemorySection(memories) => {
-                for memory in memories {
-                    let memory = memory.context("parsing wasm memory section")?;
-                    inventory.memory_count += 1;
-                    inventory.memory64_count += usize::from(memory.memory64);
-                }
-            }
-            Payload::StartSection { .. } => {
-                inventory.native_start += 1;
-            }
-            Payload::ExportSection(exports) => {
-                for export in exports {
-                    let export = export.context("parsing wasm export section")?;
-                    if export.kind != ExternalKind::Func {
-                        continue;
-                    }
-                    let expected = match export.name {
-                        WPK_FORK_EXPORT_ABORT_BEGIN => {
-                            inventory.abort_begin += 1;
-                            Some(ExpectedSignature::PointerToNil)
-                        }
-                        WPK_FORK_EXPORT_ABORT_END => {
-                            inventory.abort_end += 1;
-                            Some(ExpectedSignature::NilToNil)
-                        }
-                        WPK_FORK_EXPORT_REWIND_BEGIN => {
-                            inventory.rewind_begin += 1;
-                            Some(ExpectedSignature::PointerToNil)
-                        }
-                        WPK_FORK_EXPORT_REWIND_END => {
-                            inventory.rewind_end += 1;
-                            Some(ExpectedSignature::NilToNil)
-                        }
-                        WPK_FORK_EXPORT_STATE => {
-                            inventory.state += 1;
-                            Some(ExpectedSignature::NilToI32)
-                        }
-                        WPK_FORK_EXPORT_UNWIND_BEGIN => {
-                            inventory.unwind_begin += 1;
-                            Some(ExpectedSignature::PointerToNil)
-                        }
-                        WPK_FORK_EXPORT_UNWIND_END => {
-                            inventory.unwind_end += 1;
-                            Some(ExpectedSignature::NilToNil)
-                        }
-                        _ => None,
-                    };
-                    if let Some(expected) = expected {
-                        checked_functions.push((export.index, expected));
-                    }
-                }
-            }
-            Payload::CustomSection(section) => match section.name() {
-                "linking" => inventory.relocatable = 1,
-                name if name.starts_with("reloc.") => inventory.relocatable = 1,
-                WPK_FORK_LINKED_FRAME_FORMAT_SECTION => inventory.linked_descriptor += 1,
-                WPK_FORK_CAPABILITIES_SECTION => inventory.fork_capability += 1,
-                _ => {}
-            },
-            _ => {}
-        }
-    }
-
-    let pointer = if inventory.memory_count == 1 && inventory.memory64_count == 1 {
-        ValType::I64
-    } else {
-        ValType::I32
-    };
-    for (function_index, expected) in checked_functions {
-        let signature = function_type_indices
-            .get(function_index as usize)
-            .and_then(|type_index| types.get(*type_index as usize))
-            .and_then(Option::as_ref);
-        if !signature.is_some_and(|signature| signature_matches(signature, expected, pointer)) {
-            inventory.signature_mismatch += 1;
-        }
-    }
-
-    Ok(inventory)
-}
-
 /// Inspect the object kind, memory width, and strict constant ABI export in
 /// one wasmparser-backed CLI request.
 ///
@@ -368,26 +133,20 @@ pub fn fork_contract_inventory(bytes: &[u8]) -> Result<ForkContractInventory> {
 /// text-decoder limitation with an unsafe artifact, and it must not weaken the
 /// exact constant-return ABI contract to work around that limitation.
 pub fn artifact_identity(bytes: &[u8]) -> Result<ArtifactIdentity> {
-    let contract = fork_contract_inventory(bytes)?;
+    let facts = wasm_artifact::read_artifact_facts(bytes)
+        .map_err(|error| anyhow!("parsing wasm structure for artifact identity: {error}"))?;
     let loader = artifact_loader_identity(bytes)?;
-    let has_fork_exports = usize::from(
-        contract.abort_begin
-            + contract.abort_end
-            + contract.rewind_begin
-            + contract.rewind_end
-            + contract.state
-            + contract.unwind_begin
-            + contract.unwind_end
-            != 0,
-    );
+    let imported = |identity| facts.function_imports.get(identity).map_or(0, Vec::len);
     Ok(ArtifactIdentity {
-        relocatable: contract.relocatable,
-        memory_count: contract.memory_count,
-        memory64_count: contract.memory64_count,
+        relocatable: usize::from(facts.is_relocatable_object),
+        memory_count: facts.memory_pointer_widths.len(),
+        memory64_count: facts.memory_pointer_widths.iter().filter(|width| **width == 8).count(),
         abi_version: artifact_abi_version(bytes)?,
-        imports_kernel_fork: contract.imports_kernel_fork,
-        imports_side_fork: contract.imports_side_fork,
-        has_fork_exports,
+        imports_kernel_fork: imported("kernel.kernel_fork"),
+        imports_side_fork: imported("env.fork"),
+        has_fork_exports: usize::from(
+            WPK_FORK_REQUIRED_EXPORTS.iter().any(|export| facts.function_exports.contains_key(export.name)),
+        ),
         dylink_section_count: loader.dylink_section_count,
         dylink_is_first_section: loader.dylink_is_first_section,
         env_memory_count: loader.env_memory_count,
@@ -780,63 +539,4 @@ fn artifact_abi_version(bytes: &[u8]) -> Result<ArtifactAbiVersion> {
             .unwrap_or(ArtifactAbiVersion::Invalid)),
         _ => Ok(ArtifactAbiVersion::Invalid),
     }
-}
-
-/// Return the raw custom-section payload used by `wasm-objdump -s -j`,
-/// including the encoded section name before its data.
-pub fn fork_capability_section_hex(bytes: &[u8]) -> Result<String> {
-    unique_custom_section_hex(bytes, WPK_FORK_CAPABILITIES_SECTION)
-}
-
-/// Return the raw custom-section payload used by `wasm-objdump -s -j`,
-/// including the encoded section name before its data.
-pub fn linked_frame_descriptor_section_hex(bytes: &[u8]) -> Result<String> {
-    unique_custom_section_hex(bytes, WPK_FORK_LINKED_FRAME_FORMAT_SECTION)
-}
-
-fn unique_custom_section_hex(bytes: &[u8], expected_name: &str) -> Result<String> {
-    let mut found = None;
-    for payload in Parser::new(0).parse_all(bytes) {
-        match payload.context("parsing wasm structure for custom-section inventory")? {
-            Payload::Version { encoding, .. } => {
-                if encoding != Encoding::Module {
-                    bail!("custom-section inventory requires a core wasm module");
-                }
-            }
-            Payload::CustomSection(section) if section.name() == expected_name => {
-                if found.is_some() {
-                    bail!("found duplicate `{expected_name}` custom sections");
-                }
-                found = Some(section.range());
-            }
-            _ => {}
-        }
-    }
-
-    let range = found.with_context(|| format!("missing `{expected_name}` custom section"))?;
-    let section = bytes
-        .get(range)
-        .context("custom-section range falls outside the wasm binary")?;
-    let mut hex = String::with_capacity(section.len() * 2);
-    for byte in section {
-        write!(&mut hex, "{byte:02x}").expect("writing to a String cannot fail");
-    }
-    Ok(hex)
-}
-
-fn signature_matches(signature: &FuncType, expected: ExpectedSignature, pointer: ValType) -> bool {
-    let (params, results): (&[ValType], &[ValType]) = match expected {
-        ExpectedSignature::I32ToI32 => (
-            std::slice::from_ref(&ValType::I32),
-            std::slice::from_ref(&ValType::I32),
-        ),
-        ExpectedSignature::PointerToPointer => (
-            std::slice::from_ref(&pointer),
-            std::slice::from_ref(&pointer),
-        ),
-        ExpectedSignature::PointerToNil => (std::slice::from_ref(&pointer), &[]),
-        ExpectedSignature::NilToNil => (&[], &[]),
-        ExpectedSignature::NilToI32 => (&[], std::slice::from_ref(&ValType::I32)),
-    };
-    signature.params() == params && signature.results() == results
 }

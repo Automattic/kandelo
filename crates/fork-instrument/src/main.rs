@@ -28,8 +28,7 @@ use options::Cli;
 use fork_instrument::{
     Options, analyze,
     contract_inventory::{
-        artifact_identity, fork_capability_section_hex, fork_contract_inventory,
-        legacy_asyncify_exports, linked_frame_descriptor_section_hex, reserved_env_imports,
+        artifact_identity, legacy_asyncify_exports, reserved_env_imports,
     },
     sink_report,
 };
@@ -159,28 +158,20 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    if cli.contract_inventory {
-        let inventory = fork_contract_inventory(&input)
-            .with_context(|| format!("inventorying {input_name}"))?;
-        println!("{inventory}");
+    if cli.fork_support {
+        let facts = wasm_artifact::read_artifact_facts(input)
+            .map_err(|error| anyhow::anyhow!("reading {input_name}: {error}"))?;
+        let (support, failures) = wasm_artifact::fork_support::fork_support(&facts);
+        println!("{}", support.word());
+        for failure in failures {
+            println!("{failure}");
+        }
         return Ok(());
     }
     if cli.artifact_identity {
         let identity = artifact_identity(&input)
             .with_context(|| format!("inspecting artifact identity: {input_name}"))?;
         println!("{identity}");
-        return Ok(());
-    }
-    if cli.fork_capability_hex {
-        let hex = fork_capability_section_hex(&input)
-            .with_context(|| format!("reading fork capability: {input_name}"))?;
-        println!("{hex}");
-        return Ok(());
-    }
-    if cli.linked_frame_descriptor_hex {
-        let hex = linked_frame_descriptor_section_hex(&input)
-            .with_context(|| format!("reading linked-frame descriptor: {input_name}"))?;
-        println!("{hex}");
         return Ok(());
     }
     if cli.legacy_asyncify_exports {

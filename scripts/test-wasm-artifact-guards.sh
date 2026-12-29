@@ -470,10 +470,7 @@ if wasm_has_missing_exports "$work/conditional-dynamic-abi.wasm" __abi_version _
     echo "ERROR: resolver-shaped fixture is missing its required exports" >&2
     exit 1
 fi
-if wasm_has_missing_fork_instrumentation "$work/conditional-dynamic-abi.wasm"; then
-    echo "ERROR: resolver-shaped fixture unexpectedly requires fork instrumentation" >&2
-    exit 1
-fi
+wasm_require_fork_instrumentation_if_needed "$work/conditional-dynamic-abi.wasm"
 
 cat >"$work/multiple-constant-abi.wat" <<'WAT'
 (module
@@ -754,446 +751,94 @@ if malformed.returncode <= 1 or malformed.stdout:
 
 PY
 
-cat >"$work/complete-fork.wat" <<'WAT'
+# The rules of fork support have their tests in crates/wasm-artifact. Here is
+# what the shell functions make of each answer of the real tool. The files are
+# the instrumenter's own output, and small broken ones.
+instrument() {
+    bash "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" "$@"
+}
+
+cat >"$work/fork.wat" <<'WAT'
 (module
-  (@custom "kandelo.wpk_fork.linked_frames"
-    "KLCF\01\00\18\00\04\08\03\00\20\00\00\00\18\00\00\00\10\00\00\00")
-  (@custom "kandelo.wpk_fork.capabilities" "\01\04")
-  (import "kernel" "kernel_fork"
-    (func $kernel_fork (param i32) (result i32)))
-  (import "env" "__wpk_fork_frame_reserve"
-    (func $frame_reserve (param i32) (result i32)))
-  (import "env" "__wpk_fork_frame_commit"
-    (func $frame_commit (param i32)))
-  (import "env" "__wpk_fork_frame_next"
-    (func $frame_next (param i32) (result i32)))
+  (import "kernel" "kernel_fork" (func $kernel_fork (param i32) (result i32)))
   (memory 1)
-  (func (export "wpk_fork_abort_begin") (param i32))
-  (func (export "wpk_fork_abort_end"))
-  (func (export "wpk_fork_unwind_begin") (param i32))
-  (func (export "wpk_fork_unwind_end"))
-  (func (export "wpk_fork_rewind_begin") (param i32))
-  (func (export "wpk_fork_rewind_end"))
-  (func (export "wpk_fork_state") (result i32)
-    i32.const 0)
   (func (export "_start")
     i32.const 0
     call $kernel_fork
     drop))
 WAT
-wat2wasm --enable-annotations "$work/complete-fork.wat" -o "$work/complete-fork.wasm"
-if ! wasm_has_complete_fork_instrumentation "$work/complete-fork.wasm"; then
-    echo "ERROR: complete fork instrumentation was rejected" >&2
-    exit 1
-fi
-if wasm_has_missing_fork_instrumentation "$work/complete-fork.wasm"; then
-    echo "ERROR: complete fork instrumentation was classified as missing" >&2
-    exit 1
-fi
-wasm_require_fork_instrumentation_if_needed "$work/complete-fork.wasm"
-
-awk '
-    /\(func \(export "_start"/ {
-        sub(/\(func /, "(func $native_start ")
-    }
-    {
-        line[NR] = $0
-    }
-    END {
-        if (sub(/\)\)$/, ")", line[NR]) != 1) exit 2
-        for (row = 1; row <= NR; row++) print line[row]
-        print "  (start $native_start))"
-    }
-' "$work/complete-fork.wat" >"$work/native-start-fork.wat"
-wat2wasm --enable-annotations \
-    "$work/native-start-fork.wat" -o "$work/native-start-fork.wasm"
-if wasm_has_complete_fork_instrumentation "$work/native-start-fork.wasm"; then
-    echo "ERROR: complete-fork predicate accepted a retained native start section" >&2
-    exit 1
-fi
-if ! wasm_has_missing_fork_instrumentation "$work/native-start-fork.wasm"; then
-    echo "ERROR: missing-fork predicate accepted a retained native start section" >&2
-    exit 1
-fi
-if wasm_require_fork_instrumentation_if_needed \
-    "$work/native-start-fork.wasm" 2>"$work/native-start-fork.error"; then
-    echo "ERROR: fork guard accepted a retained native start section" >&2
-    exit 1
-fi
-grep -F '       start: retains a native Wasm start section' \
-    "$work/native-start-fork.error" >/dev/null || {
-    echo "ERROR: fork guard did not identify the native start failure" >&2
-    cat "$work/native-start-fork.error" >&2
-    exit 1
-}
-
-assert_rejects_fork_capability() {
-    local wat_path="$1"
-    local description="$2"
-    local wasm_path="${wat_path%.wat}.wasm"
-    local error_path="${wat_path%.wat}.error"
-
-    wat2wasm --enable-annotations "$wat_path" -o "$wasm_path"
-    if wasm_has_complete_fork_instrumentation "$wasm_path"; then
-        echo "ERROR: complete-fork predicate accepted $description" >&2
-        exit 1
-    fi
-    if ! wasm_has_missing_fork_instrumentation "$wasm_path"; then
-        echo "ERROR: missing-fork predicate accepted $description" >&2
-        exit 1
-    fi
-    if wasm_require_fork_instrumentation_if_needed "$wasm_path" 2>"$error_path"; then
-        echo "ERROR: fork guard accepted $description" >&2
-        exit 1
-    fi
-    grep -F '       capability:' "$error_path" >/dev/null || {
-        echo "ERROR: fork guard did not identify the capability failure for $description" >&2
-        cat "$error_path" >&2
-        exit 1
-    }
-}
-
-sed '/kandelo\.wpk_fork\.capabilities/d' \
-    "$work/complete-fork.wat" >"$work/missing-fork-capability.wat"
-assert_rejects_fork_capability \
-    "$work/missing-fork-capability.wat" \
-    "an ABI 42-style artifact with no activation-state capability"
-
-sed 's/"\\01\\04"/"\\01\\00"/' \
-    "$work/complete-fork.wat" >"$work/unsafe-fork-capability.wat"
-assert_rejects_fork_capability \
-    "$work/unsafe-fork-capability.wat" \
-    "a capability that omits activation-state safety"
-
-sed 's/"\\01\\04"/"\\02\\04"/' \
-    "$work/complete-fork.wat" >"$work/versioned-fork-capability.wat"
-assert_rejects_fork_capability \
-    "$work/versioned-fork-capability.wat" \
-    "an unsupported capability version"
-
-sed 's/"\\01\\04"/"\\01\\84"/' \
-    "$work/complete-fork.wat" >"$work/unknown-fork-capability.wat"
-assert_rejects_fork_capability \
-    "$work/unknown-fork-capability.wat" \
-    "a capability with unknown flags"
-
-sed 's/"\\01\\04"/"\\01"/' \
-    "$work/complete-fork.wat" >"$work/malformed-fork-capability.wat"
-assert_rejects_fork_capability \
-    "$work/malformed-fork-capability.wat" \
-    "a malformed capability payload"
-
-sed '/kandelo\.wpk_fork\.capabilities/p' \
-    "$work/complete-fork.wat" >"$work/duplicate-fork-capability.wat"
-assert_rejects_fork_capability \
-    "$work/duplicate-fork-capability.wat" \
-    "duplicate capability sections"
-
-cat >"$work/complete-fork-wasm64.wat" <<'WAT'
+cat >"$work/fork-object.wat" <<'WAT'
 (module
-  (@custom "kandelo.wpk_fork.linked_frames"
-    "KLCF\01\00\18\00\08\08\03\00\38\00\00\00\20\00\00\00\10\00\00\00")
-  (@custom "kandelo.wpk_fork.capabilities" "\01\04")
-  (import "kernel" "kernel_fork"
-    (func $kernel_fork (param i32) (result i32)))
-  (import "env" "__wpk_fork_frame_reserve"
-    (func $frame_reserve (param i64) (result i64)))
-  (import "env" "__wpk_fork_frame_commit"
-    (func $frame_commit (param i64)))
-  (import "env" "__wpk_fork_frame_next"
-    (func $frame_next (param i64) (result i64)))
-  (memory i64 1)
-  (func (export "wpk_fork_abort_begin") (param i64))
-  (func (export "wpk_fork_abort_end"))
-  (func (export "wpk_fork_unwind_begin") (param i64))
-  (func (export "wpk_fork_unwind_end"))
-  (func (export "wpk_fork_rewind_begin") (param i64))
-  (func (export "wpk_fork_rewind_end"))
-  (func (export "wpk_fork_state") (result i32)
-    i32.const 0)
-  (func (export "_start")
-    i32.const 0
-    call $kernel_fork
-    drop))
+  (import "kernel" "kernel_fork" (func $kernel_fork (param i32) (result i32)))
+  (@custom "linking" "\02"))
 WAT
-wat2wasm --enable-annotations --enable-memory64 "$work/complete-fork-wasm64.wat" \
-    -o "$work/complete-fork-wasm64.wasm"
-if ! wasm_has_complete_fork_instrumentation "$work/complete-fork-wasm64.wasm"; then
-    echo "ERROR: complete wasm64 fork instrumentation was rejected" >&2
-    exit 1
-fi
-wasm_require_fork_instrumentation_if_needed "$work/complete-fork-wasm64.wasm"
-
-cat >"$work/partial-fork.wat" <<'WAT'
-(module
-  (@custom "kandelo.wpk_fork.linked_frames"
-    "KLCF\01\00\18\00\04\08\03\00\20\00\00\00\18\00\00\00\10\00\00\00")
-  (@custom "kandelo.wpk_fork.capabilities" "\01\04")
-  (import "kernel" "kernel_fork"
-    (func $kernel_fork (param i32) (result i32)))
-  (import "env" "__wpk_fork_frame_reserve"
-    (func $frame_reserve (param i32) (result i32)))
-  (import "env" "__wpk_fork_frame_commit"
-    (func $frame_commit (param i32)))
-  (import "env" "__wpk_fork_frame_next"
-    (func $frame_next (param i32) (result i32)))
-  (memory 1)
-  (func (export "wpk_fork_abort_begin") (param i32))
-  (func (export "wpk_fork_abort_end"))
-  (func (export "wpk_fork_unwind_begin") (param i32))
-  (func (export "wpk_fork_unwind_end"))
-  (func (export "wpk_fork_rewind_begin") (param i32))
-  (func (export "wpk_fork_rewind_end"))
-  (func (export "_start")
-    i32.const 0
-    call $kernel_fork
-    drop))
-WAT
-wat2wasm --enable-annotations "$work/partial-fork.wat" -o "$work/partial-fork.wasm"
-partial_fork_error="$work/partial-fork.error"
-if wasm_require_fork_instrumentation_if_needed \
-    "$work/partial-fork.wasm" 2>"$partial_fork_error"; then
-    echo "ERROR: incomplete fork instrumentation was accepted" >&2
-    exit 1
-fi
-grep -Fqx '       missing: wpk_fork_state' "$partial_fork_error" || {
-    echo "ERROR: incomplete fork instrumentation did not report its exact missing export" >&2
-    cat "$partial_fork_error" >&2
-    exit 1
-}
-
-# A section name is not sufficient evidence. Publication must reject a missing
-# payload, malformed layout fields, or a partially installed transaction hook.
-sed '/kandelo\.wpk_fork\.linked_frames/,+1d' \
-    "$work/complete-fork.wat" >"$work/missing-fork-descriptor.wat"
-wat2wasm --enable-annotations "$work/missing-fork-descriptor.wat" \
-    -o "$work/missing-fork-descriptor.wasm"
-if wasm_require_fork_instrumentation_if_needed \
-    "$work/missing-fork-descriptor.wasm" >/dev/null 2>&1; then
-    echo "ERROR: fork instrumentation without its descriptor was accepted" >&2
-    exit 1
-fi
-
-sed 's/\\03\\00\\20/\\01\\00\\20/' \
-    "$work/complete-fork.wat" >"$work/malformed-fork-descriptor.wat"
-wat2wasm --enable-annotations "$work/malformed-fork-descriptor.wat" \
-    -o "$work/malformed-fork-descriptor.wasm"
-if wasm_require_fork_instrumentation_if_needed \
-    "$work/malformed-fork-descriptor.wasm" >/dev/null 2>&1; then
-    echo "ERROR: fork instrumentation with incomplete descriptor flags was accepted" >&2
-    exit 1
-fi
-
-sed \
-    's/\\04\\08\\03\\00\\20\\00\\00\\00\\18/\\08\\08\\03\\00\\38\\00\\00\\00\\20/' \
-    "$work/complete-fork.wat" >"$work/mismatched-memory-descriptor.wat"
-grep -F '\08\08\03\00\38\00\00\00\20' \
-    "$work/mismatched-memory-descriptor.wat" >/dev/null || {
-    echo "ERROR: failed to construct descriptor/memory drift fixture" >&2
-    exit 1
-}
-wat2wasm --enable-annotations "$work/mismatched-memory-descriptor.wat" \
-    -o "$work/mismatched-memory-descriptor.wasm"
-[ "$(wasm_linked_frame_descriptor_pointer_width \
-    "$work/mismatched-memory-descriptor.wasm")" = 8 ] || {
-    echo "ERROR: descriptor/memory drift fixture did not contain a wasm64 descriptor" >&2
-    exit 1
-}
-mismatched_memory_error="$work/mismatched-memory-descriptor.error"
-if wasm_require_fork_instrumentation_if_needed \
-    "$work/mismatched-memory-descriptor.wasm" 2>"$mismatched_memory_error"; then
-    echo "ERROR: fork descriptor whose pointer width disagrees with memory was accepted" >&2
-    exit 1
-fi
-grep -F 'descriptor declares an 8-byte pointer but module memory uses 4-byte addresses' \
-    "$mismatched_memory_error" >/dev/null || {
-    echo "ERROR: descriptor/memory pointer-width drift was not reported" >&2
-    cat "$mismatched_memory_error" >&2
-    exit 1
-}
-
-sed \
-    's/(func (export "wpk_fork_abort_begin") (param i32))/(func (export "wpk_fork_abort_begin") (param i64))/' \
-    "$work/complete-fork.wat" >"$work/mismatched-fork-signature.wat"
-wat2wasm --enable-annotations "$work/mismatched-fork-signature.wat" \
-    -o "$work/mismatched-fork-signature.wasm"
-mismatched_signature_error="$work/mismatched-fork-signature.error"
-if wasm_require_fork_instrumentation_if_needed \
-    "$work/mismatched-fork-signature.wasm" 2>"$mismatched_signature_error"; then
-    echo "ERROR: fork export with the wrong pointer signature was accepted" >&2
-    exit 1
-fi
-grep -F 'signatures do not match module memory' "$mismatched_signature_error" >/dev/null || {
-    echo "ERROR: fork signature drift was not reported" >&2
-    cat "$mismatched_signature_error" >&2
-    exit 1
-}
-
-sed '/__wpk_fork_frame_reserve/,+1d' \
-    "$work/complete-fork.wat" >"$work/missing-frame-reserve.wat"
-wat2wasm --enable-annotations "$work/missing-frame-reserve.wat" \
-    -o "$work/missing-frame-reserve.wasm"
-missing_import_error="$work/missing-frame-reserve.error"
-if wasm_require_fork_instrumentation_if_needed \
-    "$work/missing-frame-reserve.wasm" 2>"$missing_import_error"; then
-    echo "ERROR: fork instrumentation with a partial frame transaction was accepted" >&2
-    exit 1
-fi
-grep -F 'env.__wpk_fork_frame_reserve' "$missing_import_error" >/dev/null || {
-    echo "ERROR: partial frame transaction did not report its missing reserve hook" >&2
-    cat "$missing_import_error" >&2
-    exit 1
-}
-if ! wasm_has_any_fork_instrumentation "$work/missing-frame-reserve.wasm"; then
-    echo "ERROR: partial frame transaction was mistaken for a clean input" >&2
-    exit 1
-fi
-
-cat >"$work/inert-fork.wat" <<'WAT'
-(module
-  (@custom "kandelo.wpk_fork.linked_frames"
-    "KLCF\01\00\18\00\04\08\03\00\20\00\00\00\18\00\00\00\10\00\00\00")
-  (@custom "kandelo.wpk_fork.capabilities" "\01\04")
-  (memory 1)
-  (func (export "wpk_fork_abort_begin") (param i32))
-  (func (export "wpk_fork_abort_end"))
-  (func (export "wpk_fork_unwind_begin") (param i32))
-  (func (export "wpk_fork_unwind_end"))
-  (func (export "wpk_fork_rewind_begin") (param i32))
-  (func (export "wpk_fork_rewind_end"))
-  (func (export "wpk_fork_state") (result i32)
-    i32.const 0)
-  (func (export "_start")))
-WAT
-wat2wasm --enable-annotations "$work/inert-fork.wat" -o "$work/inert-fork.wasm"
-wasm_require_fork_instrumentation_if_needed "$work/inert-fork.wasm"
-if wasm_require_no_fork_instrumentation "$work/inert-fork.wasm" >/dev/null 2>&1; then
-    echo "ERROR: disabled fork policy accepted an inert instrumented runtime" >&2
-    exit 1
-fi
-
-cat >"$work/dylink-string-executable.wat" <<'WAT'
+# The names in data are not the thing.
+cat >"$work/fork-names.wat" <<'WAT'
 (module
   (memory 1)
-  (data (i32.const 0) "dylink.0")
+  (data (i32.const 0) "dylink.0 wpk_fork_unwind_begin wpk_fork_state")
   (func $initialize)
   (start $initialize)
   (func (export "_start")))
 WAT
-wat2wasm "$work/dylink-string-executable.wat" -o "$work/dylink-string-executable.wasm"
-wasm_require_fork_instrumentation_if_needed "$work/dylink-string-executable.wasm"
+for name in fork fork-object fork-names; do
+    wat2wasm --enable-annotations "$work/$name.wat" -o "$work/$name.wasm"
+done
+sed 's/(memory 1)/(memory i64 1)/' "$work/fork.wat" >"$work/fork64.wat"
+wat2wasm --enable-memory64 "$work/fork64.wat" -o "$work/fork64.wasm"
+instrument "$work/fork.wasm" -o "$work/complete-fork.wasm"
+instrument "$work/fork64.wasm" -o "$work/complete-fork64.wasm"
+instrument "$work/structural-side.wasm" -o "$work/complete-side.wasm"
+# The same length, so that only the export's name is wrong.
+LC_ALL=C sed 's/wpk_fork_state/xpk_fork_state/' "$work/complete-fork.wasm" \
+    >"$work/incomplete-fork.wasm"
+printf '#!/bin/sh\n' >"$work/script"
 
-if wasm_require_fork_instrumentation_if_needed \
-    "$work/structural-side.wasm" >/dev/null 2>&1; then
-    echo "ERROR: side module without side-boundary capability was accepted" >&2
-    exit 1
-fi
+# FILE, then whether each function accepts it (0) or not (1): has complete,
+# has any, require if needed, require none.
+assert_fork_answers() {
+    local path="$work/$1" expected="$2" actual="" name status
+    for name in wasm_has_complete_fork_instrumentation wasm_has_any_fork_instrumentation \
+        wasm_require_fork_instrumentation_if_needed wasm_require_no_fork_instrumentation; do
+        status=0
+        "$name" "$path" 2>"$work/fork-answer.error" || status=$?
+        actual="$actual$status"
+    done
+    [ "$actual" = "$expected" ] || {
+        echo "ERROR: the fork guards answered $actual, not $expected, for $1" >&2
+        exit 1
+    }
+}
+assert_fork_answers script 1100
+assert_fork_answers fork-names.wasm 1100
+assert_fork_answers fork-object.wasm 1100
+assert_fork_answers fork.wasm 1110
+assert_fork_answers structural-side.wasm 1110
+assert_fork_answers complete-fork.wasm 0001
+assert_fork_answers complete-fork64.wasm 0001
+assert_fork_answers complete-side.wasm 0001
+assert_fork_answers incomplete-fork.wasm 1011
 
-bash "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" \
-    "$work/structural-side.wasm" -o "$work/inert-side.wasm"
-wasm_require_fork_instrumentation_if_needed "$work/inert-side.wasm"
-
-cat >"$work/wasm64-linked-frame-descriptor.wat" <<'WAT'
-(module
-  (@custom "kandelo.wpk_fork.linked_frames"
-    "KLCF\01\00\18\00\08\08\03\00\38\00\00\00\20\00\00\00\10\00\00\00"))
-WAT
-wat2wasm --enable-annotations "$work/wasm64-linked-frame-descriptor.wat" \
-    -o "$work/wasm64-linked-frame-descriptor.wasm"
-[ "$(wasm_linked_frame_descriptor_pointer_width \
-    "$work/wasm64-linked-frame-descriptor.wasm")" = 8 ] || {
-    echo "ERROR: valid wasm64 linked-frame descriptor was rejected" >&2
+wasm_require_fork_instrumentation_if_needed "$work/incomplete-fork.wasm" \
+    2>"$work/incomplete-fork.error" || true
+grep -Fqx '       incomplete wasm-fork-instrument exports; missing wpk_fork_state' \
+    "$work/incomplete-fork.error" || {
+    echo "ERROR: the refusal of incomplete fork instrumentation did not name the missing export" >&2
+    cat "$work/incomplete-fork.error" >&2
     exit 1
 }
 
-mkdir "$work/counting-bin"
-cat >"$work/counting-bin/wasm-objdump" <<'SH'
-#!/usr/bin/env bash
-printf '%s\n' "${1:-}" >> "$WASM_OBJDUMP_COUNT_FILE"
-if [ "${FAIL_WASM_OBJDUMP_DETAILS:-0}" = 1 ] && [ "${1:-}" = "-x" ]; then
-    exit 1
-fi
-exec "$REAL_WASM_OBJDUMP" "$@"
-SH
-chmod +x "$work/counting-bin/wasm-objdump"
-
-real_inventory_tool="$REPO_ROOT/tools/bin/wasm-fork-instrument"
-[ -x "$real_inventory_tool" ] || {
-    echo "ERROR: shell guard test requires the built wasm-fork-instrument tool" >&2
+# Without an answer each function takes the unsafe side, also for a file that
+# would pass, and says why.
+WASM_POSIX_FORK_INSTRUMENT="$work/not-installed/wasm-fork-instrument" \
+    assert_fork_answers fork-names.wasm 2011
+grep -F 'WASM_POSIX_FORK_INSTRUMENT is not executable' "$work/fork-answer.error" >/dev/null || {
+    echo "ERROR: a fork guard without its tool did not say what is missing" >&2
+    cat "$work/fork-answer.error" >&2
     exit 1
 }
-cat >"$work/counting-bin/wasm-fork-instrument" <<'SH'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >> "$WASM_FORK_INVENTORY_COUNT_FILE"
-exec "$REAL_WASM_FORK_INSTRUMENT" "$@"
-SH
-chmod +x "$work/counting-bin/wasm-fork-instrument"
-
-count_file="$work/wasm-objdump.count"
-inventory_count_file="$work/wasm-fork-instrument.count"
-: >"$count_file"
-: >"$inventory_count_file"
-(
-    export PATH="$work/counting-bin:$PATH"
-    export REAL_WASM_OBJDUMP="$real_objdump"
-    export WASM_OBJDUMP_COUNT_FILE="$count_file"
-    export REAL_WASM_FORK_INSTRUMENT="$real_inventory_tool"
-    export WASM_FORK_INVENTORY_COUNT_FILE="$inventory_count_file"
-    export WASM_POSIX_FORK_INSTRUMENT="$work/counting-bin/wasm-fork-instrument"
-    export FAIL_WASM_OBJDUMP_DETAILS=1
-    wasm_require_fork_instrumentation_if_needed "$work/complete-fork.wasm"
-)
-[ "$(grep -c '^-x$' "$count_file" || true)" = 0 ] &&
-    [ "$(grep -c '^-s$' "$count_file" || true)" = 0 ] &&
-    [ "$(wc -l <"$count_file" | tr -d ' ')" = 0 ] &&
-    [ "$(grep -c -- '--contract-inventory' "$inventory_count_file")" = 1 ] &&
-    [ "$(grep -c -- '--artifact-identity' "$inventory_count_file")" = 1 ] &&
-    [ "$(grep -c -- '--fork-capability-hex' "$inventory_count_file")" = 1 ] &&
-    [ "$(grep -c -- '--linked-frame-descriptor-hex' "$inventory_count_file")" = 1 ] &&
-    [ "$(wc -l <"$inventory_count_file" | tr -d ' ')" = 4 ] || {
-    echo "ERROR: fork validation did not use four binary contract passes" >&2
-    cat "$count_file" >&2
-    cat "$inventory_count_file" >&2
-    exit 1
-}
-
-# The standalone guard remains usable before the Rust tool is installed. Its
-# WABT compatibility path must still perform one structural pass and must not
-# mistake an absent configured tool for successful validation.
-: >"$count_file"
-(
-    export PATH="$work/counting-bin:$PATH"
-    export REAL_WASM_OBJDUMP="$real_objdump"
-    export WASM_OBJDUMP_COUNT_FILE="$count_file"
-    export WASM_POSIX_FORK_INSTRUMENT="$work/not-installed/wasm-fork-instrument"
-    wasm_require_fork_instrumentation_if_needed "$work/complete-fork.wasm"
-)
-[ "$(grep -c '^-x$' "$count_file")" = 1 ] &&
-    [ "$(grep -c '^-s$' "$count_file")" = 2 ] &&
-    [ "$(grep -c '^-h$' "$count_file")" = 1 ] &&
-    [ "$(wc -l <"$count_file" | tr -d ' ')" = 4 ] || {
-    echo "ERROR: fork validation did not preserve the truthful WABT fallback" >&2
-    cat "$count_file" >&2
-    exit 1
-}
-
-if (
-    export PATH="$work/counting-bin:$PATH"
-    export REAL_WASM_OBJDUMP="$real_objdump"
-    export WASM_OBJDUMP_COUNT_FILE="$count_file"
-    export WASM_POSIX_FORK_INSTRUMENT="$work/not-installed/wasm-fork-instrument"
-    wasm_require_fork_instrumentation_if_needed \
-        "$work/native-start-fork.wasm" 2>"$work/native-start-fallback.error"
-); then
-    echo "ERROR: WABT fork guard accepted a retained native start section" >&2
-    exit 1
-fi
-grep -F '       start: retains a native Wasm start section' \
-    "$work/native-start-fallback.error" >/dev/null || {
-    echo "ERROR: WABT fork guard did not identify the native start failure" >&2
-    cat "$work/native-start-fallback.error" >&2
-    exit 1
-}
+head -c 60 "$work/complete-fork.wasm" >"$work/truncated.wasm"
+assert_fork_answers truncated.wasm 2011
 
 mkdir "$work/failing-bin"
 cat >"$work/failing-bin/wasm-objdump" <<'SH'
@@ -1203,7 +848,6 @@ SH
 chmod +x "$work/failing-bin/wasm-objdump"
 
 decoder_path="$work/failing-bin:$PATH"
-missing_inventory_tool="$work/not-installed/wasm-fork-instrument"
 if ! WASM_POSIX_FORK_INSTRUMENT="$missing_structural_tool" \
     PATH="$decoder_path" wasm_has_stale_abi "$work/abi.wasm" 18; then
     echo "ERROR: stale-ABI predicate accepted an artifact after decoder failure" >&2
@@ -1217,54 +861,6 @@ if PATH="$decoder_path" wasm_require_exports "$work/abi.wasm" __abi_version >/de
     echo "ERROR: required-export guard accepted an artifact after decoder failure" >&2
     exit 1
 fi
-if ! WASM_POSIX_FORK_INSTRUMENT="$missing_inventory_tool" \
-    PATH="$decoder_path" wasm_has_missing_fork_instrumentation "$work/abi.wasm"; then
-    echo "ERROR: fork predicate accepted an artifact after decoder failure" >&2
-    exit 1
-fi
-if WASM_POSIX_FORK_INSTRUMENT="$missing_inventory_tool" \
-    PATH="$decoder_path" \
-    wasm_require_fork_instrumentation_if_needed "$work/abi.wasm" >/dev/null 2>&1; then
-    echo "ERROR: fork guard accepted an artifact after decoder failure" >&2
-    exit 1
-fi
-if WASM_POSIX_FORK_INSTRUMENT="$missing_inventory_tool" \
-    PATH="$decoder_path" \
-    wasm_require_no_fork_instrumentation "$work/abi.wasm" >/dev/null 2>&1; then
-    echo "ERROR: disabled-fork guard accepted an artifact after decoder failure" >&2
-    exit 1
-fi
-
-cat >"$work/fake-fork-exports.wat" <<'WAT'
-(module
-  (import "kernel" "kernel_fork"
-    (func $kernel_fork (param i32) (result i32)))
-  (memory 1)
-  (data (i32.const 0)
-    "wpk_fork_unwind_begin wpk_fork_unwind_end wpk_fork_rewind_begin wpk_fork_rewind_end wpk_fork_state")
-  (func (export "_start")
-    i32.const 0
-    call $kernel_fork
-    drop))
-WAT
-wat2wasm "$work/fake-fork-exports.wat" -o "$work/fake-fork-exports.wasm"
-if ! wasm_has_missing_fork_instrumentation "$work/fake-fork-exports.wasm"; then
-    echo "ERROR: fork guard accepted data-segment strings as instrumentation exports" >&2
-    exit 1
-fi
-if ! WASM_POSIX_FORK_INSTRUMENT="$missing_inventory_tool" \
-    PATH=/usr/bin:/bin \
-    wasm_has_missing_fork_instrumentation "$work/fake-fork-exports.wasm"; then
-    echo "ERROR: decoder-free fork predicate accepted raw export-name strings" >&2
-    exit 1
-fi
-if WASM_POSIX_FORK_INSTRUMENT="$missing_inventory_tool" \
-    PATH=/usr/bin:/bin wasm_require_fork_instrumentation_if_needed \
-    "$work/fake-fork-exports.wasm" >/dev/null 2>&1; then
-    echo "ERROR: decoder-free fork guard accepted raw export-name strings" >&2
-    exit 1
-fi
-
 for version in 1 2 3; do
     cat >"$work/mapper.wat" <<WAT
 (module

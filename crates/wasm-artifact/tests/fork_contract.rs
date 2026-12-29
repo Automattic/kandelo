@@ -4,6 +4,7 @@
 use wasm_artifact::fork_contract::{
     describe_fork_artifact_contract_failures, has_complete_fork_instrumentation,
 };
+use wasm_artifact::fork_support::{ForkSupport, fork_support};
 use wasm_artifact::{ArtifactPolicy, ForkContractCheck, describe_artifact_policy_failures};
 use wasm_posix_program_abi::abi::{self, ProgramArtifactValueType as P};
 use wasm_posix_program_abi::program_extensions::fork_resume_v1 as fork_resume;
@@ -270,6 +271,127 @@ fn optional_runtime_imports_may_be_removed_but_not_part_of_the_frame_core() {
         "incomplete fork linked-frame imports; missing env.{}",
         abi::WPK_FORK_FRAME_IMPORT_COMMIT
     )));
+
+    // A module with no fork-path frame of its own has none of them.
+    fixture.omit_imports = abi::WPK_FORK_REQUIRED_IMPORTS.iter().map(|import| import.name).collect();
+    assert_eq!(contract(&fixture), Vec::<String>::new());
+}
+
+/// The failures of the complete module after an edit of its text.
+fn edited(from: &str, to: &str) -> String {
+    let wat = Fixture::new(4).wat();
+    assert!(wat.contains(from), "{from}");
+    describe_fork_artifact_contract_failures(&wat::parse_str(wat.replacen(from, to, 1)).unwrap()).join("\n")
+}
+
+#[test]
+fn requires_each_export_once() {
+    for export in abi::WPK_FORK_REQUIRED_EXPORTS {
+        let clause = format!("(export {:?})", export.name);
+        assert_eq!(
+            edited(&clause, ""),
+            format!("incomplete wasm-fork-instrument exports; missing {}", export.name)
+        );
+        assert_eq!(
+            edited(&clause, &format!("{clause} {clause}")),
+            format!("duplicate ABI 43 wasm-fork-instrument export {}", export.name)
+        );
+    }
+}
+
+#[test]
+fn rejects_repeated_imports_and_another_number_of_memories() {
+    let fork = r#"(import "kernel" "kernel_fork" (func (param i32) (result i32)))"#;
+    assert_eq!(
+        edited(fork, &format!("{fork}\n{fork}")),
+        "duplicate ABI 43 process-fork import kernel.kernel_fork"
+    );
+    let reserve = r#"(import "env" "__wpk_fork_frame_reserve" (func (param i32) (result i32)))"#;
+    assert_eq!(
+        edited(reserve, &format!("{reserve}\n{reserve}")),
+        "duplicate ABI 43 fork-runtime import env.__wpk_fork_frame_reserve"
+    );
+    for (memories, found) in [("", 0), ("(memory 1) (memory 1)", 2)] {
+        assert_eq!(
+            edited("(memory 1)", memories),
+            format!("ABI 43 fork instrumentation requires exactly one module memory, found {found}")
+        );
+    }
+}
+
+#[test]
+fn rejects_each_wrong_field_of_the_linked_frame_descriptor() {
+    let good = linked_frame_descriptor(4);
+    let with = |at: usize, value: u8| {
+        let mut descriptor = good.clone();
+        descriptor[at] = value;
+        descriptor
+    };
+    for (descriptor, reason) in [
+        (good[..23].to_vec(), "has 23 bytes, expected 24"),
+        (with(0, 0), "has invalid magic"),
+        (with(4, 2), "version 2 is unsupported"),
+        (with(6, 23), "declares size 23, expected 24"),
+        (with(8, 16), "pointer width 16 is unsupported"),
+        (with(9, 4), "alignment 4 is unsupported"),
+        (with(10, 1), "flags 0x1 do not equal required flags"),
+        (with(12, 64), "header sizes do not match its 4-byte pointer width"),
+        (with(16, 64), "header sizes do not match its 4-byte pointer width"),
+    ] {
+        let mut fixture = Fixture::new(4);
+        fixture.linked_frames = descriptor;
+        let failures = contract(&fixture);
+        assert!(failures[0].starts_with("linked-frame descriptor"), "{failures:?}");
+        assert!(failures[0].contains(reason), "{reason}: {failures:?}");
+    }
+    let section = format!("(@custom {:?}", abi::WPK_FORK_LINKED_FRAME_FORMAT_SECTION);
+    assert!(edited(&section, r#"(@custom "other""#).starts_with("missing required"));
+    assert!(edited(&section, &format!("{section} \"\")\n{section}")).ends_with("descriptors, expected exactly one"));
+}
+
+/// The one answer that the build tools ask for.
+#[test]
+fn fork_support_is_judged_by_what_a_file_is_and_needs() {
+    let judge = |bytes: &[u8]| fork_support(&wasm_artifact::read_artifact_facts(bytes).unwrap());
+    let answer = |wat: &str| judge(&wat::parse_str(wat).unwrap());
+    let fork = r#"(import "kernel" "kernel_fork" (func (param i32) (result i32)))"#;
+    let object = r#"(@custom "linking" "\02")"#;
+    let library = r#"(@custom "dylink.0" (before first) "")"#;
+    let misplaced = "its dylink.0 section must be the first section and the only one of that name";
+    let missing = |why: &str| format!("{why} and was not prepared with wasm-fork-instrument");
+    for (module, support, failures) in [
+        ("(memory 1)", ForkSupport::None, vec![]),
+        // The names in data are not the thing.
+        (r#"(memory 1) (data (i32.const 0) "dylink.0 wpk_fork_state")"#, ForkSupport::None, vec![]),
+        (&format!("{fork} {object}"), ForkSupport::Object, vec![]),
+        (r#"(import "env" "__stack_pointer" (global i32)) (@custom "reloc.CODE" "")"#, ForkSupport::Object, vec![]),
+        (fork, ForkSupport::Missing, vec![missing("imports kernel.kernel_fork")]),
+        (r#"(import "env" "fork" (func (result i32)))"#, ForkSupport::Missing, vec![missing("imports env.fork")]),
+        (library, ForkSupport::Missing, vec![missing("is a side module")]),
+        (&format!("{library} {library}"), ForkSupport::Missing, vec![missing("is a side module"), misplaced.into()]),
+        (r#"(memory 1) (@custom "dylink.0" "")"#, ForkSupport::Missing, vec![missing("is a side module"), misplaced.into()]),
+    ] {
+        assert_eq!(answer(&format!("(module {module})")), (support, failures), "{module}");
+    }
+
+    let whole = Fixture::new(4);
+    assert_eq!(judge(&whole.bytes()), (ForkSupport::Complete, vec![]));
+    // It has no fork of its own: another module's may go through it.
+    let inert = whole.wat().replacen("(import \"kernel\" \"kernel_fork\" (func (param i32) (result i32)))", "", 1);
+    assert_eq!(answer(&inert), (ForkSupport::Complete, vec![]));
+    // Any part of it makes a file answer for all of it, and so in an object.
+    let part = format!(r#"(module {object} (func (export "wpk_fork_state") (result i32) i32.const 0))"#);
+    assert_eq!(answer(&part).0, ForkSupport::Incomplete);
+
+    let side = |flags: u8| {
+        let mut fixture = whole.clone();
+        fixture.capability = Some(vec![abi::WPK_FORK_CAPABILITIES_VERSION, abi::WPK_FORK_CAP_REQUIRED_FLAGS | flags]);
+        answer(&fixture.wat().replacen("(module", &format!("(module {library}"), 1))
+    };
+    assert_eq!(side(abi::WPK_FORK_CAP_SIDE_ENTRY), (ForkSupport::Complete, vec![]));
+    let (support, failures) = side(0);
+    assert_eq!((support, failures.len()), (ForkSupport::Incomplete, 1), "{failures:?}");
+    assert!(failures[0].contains("omits the side-entry capability"), "{failures:?}");
 }
 
 #[test]
@@ -303,6 +425,12 @@ fn rejects_capability_shapes_that_omit_the_safety_claim() {
             .iter()
             .any(|f| f.ends_with("has unknown flags 0x80"))
     );
+    fixture.capability = Some(vec![abi::WPK_FORK_CAPABILITIES_VERSION + 1, abi::WPK_FORK_CAP_REQUIRED_FLAGS]);
+    assert!(contract(&fixture)[0].ends_with("is unsupported"));
+    fixture.capability = Some(vec![abi::WPK_FORK_CAPABILITIES_VERSION]);
+    assert!(contract(&fixture)[0].ends_with("has 1 bytes, expected 2"));
+    let section = format!("(@custom {:?}", abi::WPK_FORK_CAPABILITIES_SECTION);
+    assert!(edited(&section, &format!("{section} \"\")\n{section}")).ends_with("sections, expected exactly one"));
 }
 
 #[test]
@@ -356,11 +484,12 @@ fn rejects_pointer_width_drift_between_descriptor_and_memory() {
             .iter()
             .any(|f| f.ends_with("pointer width 4 does not match linked frames 8"))
     );
-    assert!(
-        failures
-            .iter()
-            .any(|f| f.starts_with("ABI 43 wasm-fork-instrument export"))
-    );
+    for reason in [
+        "ABI 43 wasm-fork-instrument export wpk_fork_abort_begin has the wrong signature; expected (i64) -> ()",
+        "ABI 43 fork-runtime import env.__wpk_fork_frame_reserve has the wrong signature; expected (i64) -> (i64)",
+    ] {
+        assert!(failures.iter().any(|f| f == reason), "{reason}: {failures:?}");
+    }
 }
 
 #[test]
