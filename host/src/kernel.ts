@@ -48,6 +48,7 @@ import {
   STRUCT_SIZE_WASM_STAT,
   STRUCT_SIZE_WASM_STATFS,
   STATFS_FLAGS,
+  ST_RDONLY,
   WASM_DIRENT_INO_OFFSET,
   WASM_DIRENT_NAME_LENGTH_OFFSET,
   WASM_DIRENT_TYPE_OFFSET,
@@ -1008,8 +1009,9 @@ export class WasmPosixKernel {
    * so this runs once, as soon as there is an instance to call, and hands the
    * kernel one handle per host-backed mount.
    *
-   * The payload is self-describing: an 8-byte little-endian handle, then the
-   * mount's canonical guest path, then a NUL. Records carry their prefix
+   * The payload is self-describing: an 8-byte little-endian handle, 4 bytes
+   * that say whether programs may change the mount, then the mount's canonical
+   * guest path, then a NUL. Records carry their prefix
    * rather than relying on position because this host sorts its mounts by
    * prefix length and so does not share an index space with the separate
    * prefix list the worker publishes.
@@ -1030,13 +1032,14 @@ export class WasmPosixKernel {
 
     const encoder = new TextEncoder();
     const records = roots.map((r) => encoder.encode(r.prefix));
-    const total = records.reduce((n, bytes) => n + 8 + bytes.length + 1, 0);
+    const total = records.reduce((n, bytes) => n + 12 + bytes.length + 1, 0);
     const payload = new Uint8Array(total);
     const view = new DataView(payload.buffer);
     let offset = 0;
     for (let i = 0; i < roots.length; i++) {
       dataViewSetBigInt64(view, offset, BigInt(roots[i]!.handle), true);
-      offset += 8;
+      view.setUint32(offset + 8, roots[i]!.readOnly ? ST_RDONLY : 0, true);
+      offset += 12;
       payload.set(records[i]!, offset);
       offset += records[i]!.length;
       payload[offset] = 0;
@@ -3084,7 +3087,7 @@ export class WasmPosixKernel {
       this.#writeStatfsToMemory(destination, {
         type: 0x4b505247, bsize: 4096, blocks: Math.ceil(image.byteLength / 4096),
         bfree: 0, bavail: 0, files: 1, ffree: 0, fsid: 0,
-        namelen: 0, frsize: 4096, flags: 1 | STATFS_FLAGS.ST_NOSUID,
+        namelen: 0, frsize: 4096, flags: ST_RDONLY | STATFS_FLAGS.ST_NOSUID,
       });
       return 0;
     }

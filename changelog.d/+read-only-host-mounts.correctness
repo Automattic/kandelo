@@ -1,0 +1,3 @@
+**A host directory that is mounted read-only can no longer be changed.** On
+Node, `extraMounts` accepts `readonly: true`, but programs could still write to
+the directory. Every change now fails with "read-only file system".

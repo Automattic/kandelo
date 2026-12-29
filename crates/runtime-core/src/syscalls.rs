@@ -10436,6 +10436,18 @@ pub fn sys_lchown(
     crate::hostdir::lchown(host, &resolved.path, uid, gid)
 }
 
+/// `access(W_OK)` on a read-only mount. A write to a FIFO or a device there
+/// does not change the mount.
+fn check_mount_writable(path: &[u8], st: &WasmStat, amode: u32) -> Result<(), Errno> {
+    if amode & W_OK != 0
+        && matches!(st.st_mode & S_IFMT, S_IFREG | S_IFDIR | S_IFLNK)
+        && crate::hostdir::is_read_only(path)
+    {
+        return Err(Errno::EROFS);
+    }
+    Ok(())
+}
+
 pub fn sys_access(
     proc: &mut Process,
     host: &mut dyn HostIO,
@@ -10462,6 +10474,7 @@ pub fn sys_access(
         return Err(Errno::EACCES);
     }
     let st = resolved.stat.ok_or(Errno::ENOENT)?;
+    check_mount_writable(&resolved.path, &st, amode)?;
     check_access_for_ids(
         proc.real_uid(),
         proc.real_gid(),
@@ -22098,6 +22111,7 @@ pub fn sys_fchmod(
             }
             let st = crate::hostdir::fstat(host, ofd.host_handle)?;
             check_owner_or_root(proc, &st)?;
+            crate::hostdir::check_writable(&ofd.path)?;
             crate::hostdir::fchmod(host, ofd.host_handle, mode)
         }
         FileType::PtySlave => {
@@ -22190,6 +22204,7 @@ pub fn sys_fchown(
             }
             let st = crate::hostdir::fstat(host, ofd.host_handle)?;
             let (uid, gid) = prepare_chown_ids(proc, &st, uid, gid)?;
+            crate::hostdir::check_writable(&ofd.path)?;
             crate::hostdir::fchown(host, ofd.host_handle, uid, gid)
         }
         FileType::PtySlave => {
@@ -22626,6 +22641,7 @@ pub fn sys_faccessat(
         return Err(Errno::EACCES);
     }
     let st = resolved.stat.ok_or(Errno::ENOENT)?;
+    check_mount_writable(&resolved.path, &st, amode)?;
     let (uid, gid) = if flags & AT_EACCESS != 0 {
         (proc.effective_uid(), proc.effective_gid())
     } else {
@@ -25419,9 +25435,7 @@ pub(crate) mod tests {
     /// nowhere to start a walk and every host path answers `ENOSYS` — correct
     /// for a host with no directory capability, which these doubles are not.
     fn mock_publish_root_anchor() {
-        let mut payload = 0i64.to_le_bytes().to_vec();
-        payload.extend_from_slice(b"/\0");
-        crate::rootfs::set_foreign_mount_roots(&payload);
+        crate::rootfs::set_foreign_mount_roots(&crate::rootfs::mount_record_bytes(0, 0, "/"));
         MOCK_DIR_ANCHORS.with(|a| {
             let mut a = a.borrow_mut();
             a.clear();
