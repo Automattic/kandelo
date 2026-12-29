@@ -72,7 +72,7 @@
  * completion. ESC is forwarded, never special-cased.
  *
  * The process exits 0 once its last client disconnects, so the smoke
- * gates (host/test/wlcompositor-smoke.test.ts and friends) can spawn
+ * gates (host/node/test/wlcompositor-smoke.test.ts and friends) can spawn
  * compositor + client(s) and observe a clean shutdown.
  */
 #include <dirent.h>

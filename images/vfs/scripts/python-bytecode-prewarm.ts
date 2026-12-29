@@ -3,7 +3,7 @@
  *
  * WHY: On the browser host, the kernel runs in a dedicated Web Worker whose
  * V8 stack size is fixed and small — the `new Worker()` API exposes no
- * stack-size knob (host/src/worker-adapter-browser.ts). CPython compiles
+ * stack-size knob (host/web/src/worker-adapter-browser.ts). CPython compiles
  * every stdlib module from source the first time it is imported, and that
  * compile pass (tokenizer -> parser -> AST -> symtable -> code generator)
  * recurses deeply; amplified by the fork-instrument JS trampoline
@@ -11,7 +11,7 @@
  * call, importing notes-app's wsgiref/http.server/email chain overflows the
  * browser worker's stack and takes the whole kernel worker down. The Node
  * host survives only because NodeKernelHost gives its worker a 32 MB stack
- * (nodeWorkerStackSizeMb() in host/src/worker-adapter.ts).
+ * (nodeWorkerStackSizeMb() in host/node/src/worker-adapter-node.ts).
  *
  * The fix is the same shape as images/vfs/scripts/opcache-prewarm.ts does
  * for PHP: precompile the bytecode at *build* time (on the Node host, which
@@ -37,7 +37,7 @@
  * not fail the image build unless `KANDELO_PYTHON_PREWARM_STRICT=1`.
  */
 import { dirname } from "node:path";
-import { NodeKernelHost } from "../../../host/src/node-kernel-host";
+import { NodeKernelHost } from "../../../host/node/src/node-kernel-host";
 import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
 import { writeVfsBinary, ensureDirRecursive } from "../lib/image-helpers";
 

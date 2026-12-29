@@ -1,5 +1,5 @@
 /*
- * Three-phase fixture driven by host/test/input-evdev.test.ts. Structs
+ * Three-phase fixture driven by host/node/test/input-evdev.test.ts. Structs
  * and ioctl numbers are inlined rather than taken from <linux/input.h>
  * so this ABI check stays independent of the vendored header.
  */

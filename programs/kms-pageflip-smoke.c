@@ -1,6 +1,6 @@
 /*
  * kms-pageflip-smoke — page-flip round-trip on /dev/dri/card0.
- * Used by host/test/dri-kms-pageflip.test.ts.
+ * Used by host/node/test/dri-kms-pageflip.test.ts.
  *
  * Follows the Linux uAPI: a flip needs a CRTC already scanning out (an
  * unbound CRTC answers EBUSY), an fb that covers the mode, and

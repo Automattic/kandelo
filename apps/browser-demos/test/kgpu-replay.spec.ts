@@ -22,7 +22,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { assertFreshGpuExecutor } from "../../../host/test/support/kgpu-executor-fresh";
 import { compareImages, refuseExpected } from "./support/replay-compare";
 

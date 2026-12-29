@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload } from "../../../host/src/constants";
-import { NodeKernelHost } from "../../../host/src/node-kernel-host";
+import { NodeKernelHost } from "../../../host/node/src/node-kernel-host";
 import { readRustCompilerJob as readGuestJob } from "../../../host/test/fixtures/rust-guest-job";
 import {
   createSwiftCompilerImage, swiftCompileArgv, swiftCompilerEnv, swiftLinkArgv,

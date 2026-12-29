@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "../../apps/browser-demos/playwright-test";
-import { resolveBinary } from "../../host/src/binary-resolver";
-import { NodeKernelHost } from "../../host/src/node-kernel-host";
+import { resolveBinary } from "../../host/node/src/binary-resolver";
+import { NodeKernelHost } from "../../host/node/src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 
 const artifacts = process.env.KANDELO_ZIG_TEST_ARTIFACTS;

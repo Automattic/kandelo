@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { KandeloImageFs } from '../../../images/vfs/lib/kandelo-image-fs';
 import { compileSdkFixture } from '../../../host/test/support/compile-sdk-fixture';
-import { resolveBinary } from '../../../host/src/binary-resolver';
+import { resolveBinary } from '../../../host/node/src/binary-resolver';
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from './support/browser-memory-boundary';
 const root = resolve(import.meta.dirname, '../../..');
 let out: string;
@@ -59,7 +59,7 @@ test('copies live group accounting and unique shared storage through the public 
     await installBrowserMemoryBoundaryProbe(page);
     await page.goto(`/@fs${out}/index.html`);
     const result = await page.evaluate(async ({ root, out }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel } = await import(`/@fs${root}/host/web/src/browser-kernel-host.ts`);
         const { reaped } = await import(`/@fs${root}/host/test/support/grouped-programs.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
@@ -127,7 +127,7 @@ test('admits live process and pthread cohorts without default count quotas', asy
     page.on('pageerror', error => pageErrors.push(error.message));
     await page.goto(`/@fs${out}/index.html`);
     const result = await page.evaluate(async ({ root, out, trace }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel } = await import(`/@fs${root}/host/web/src/browser-kernel-host.ts`);
         const { reaped } = await import(`/@fs${root}/host/test/support/grouped-programs.ts`);
         let stdout = '', stderr = '';
         const diagnostics: unknown[] = [];
@@ -201,7 +201,7 @@ for (const enabled of [false, true])
         page.on('pageerror', e => pageErrors.push(e.message));
         await page.goto(`/@fs${out}/index.html`);
         const result = await page.evaluate(async ({ enabled, root, out }) => {
-            const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+            const { BrowserKernel } = await import(`/@fs${root}/host/web/src/browser-kernel-host.ts`);
             const { reaped } = await import(`/@fs${root}/host/test/support/grouped-programs.ts`);
             let stdout = '', stderr = '';
             const diagnostics: unknown[] = [];
@@ -274,7 +274,7 @@ test('rolls back initial grouped allocation refusals and preserves ordinary exec
     page.on('pageerror', error => pageErrors.push(error.message));
     await page.goto(`/@fs${out}/index.html`);
     const result = await page.evaluate(async ({ root, out }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel } = await import(`/@fs${root}/host/web/src/browser-kernel-host.ts`);
         let stdout = '', stderr = '';
         const diagnostics: unknown[] = [];
         let refused = 0;
@@ -322,7 +322,7 @@ test('runs public browser DRM fork and direct-alias controls through normal VFS 
     page.on('pageerror', error => pageErrors.push(error.message));
     await page.goto(`/@fs${out}/index.html`);
     const result = await page.evaluate(async ({root, out}) => {
-        const {BrowserKernel} = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const {BrowserKernel} = await import(`/@fs${root}/host/web/src/browser-kernel-host.ts`);
         const { reaped } = await import(`/@fs${root}/host/test/support/grouped-programs.ts`);
         let stdout = '', stderr = ''; const diagnostics: unknown[] = [], rows: any[] = [];
         const host = new BrowserKernel({maxWorkers: 16, maxMemoryPages: 2048, kernelMaxPages: 1024,

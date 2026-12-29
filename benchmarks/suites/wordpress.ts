@@ -9,9 +9,9 @@ import { existsSync, readFileSync } from "fs";
 import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { runCentralizedProgram } from "../../host/test/centralized-test-helper.js";
-import { NodeKernelHost } from "../../host/src/node-kernel-host.js";
-import { tryResolveBinary } from "../../host/src/binary-resolver.js";
-import { NodePlatformIO } from "../../host/src/vfs/host-directories.js";
+import { NodeKernelHost } from "../../host/node/src/node-kernel-host.js";
+import { tryResolveBinary } from "../../host/node/src/binary-resolver.js";
+import { NodePlatformIO } from "../../host/node/src/vfs/host-directories.js";
 import type { BenchmarkSuite } from "../types.js";
 import {
   buildPhpOpcacheArgs,

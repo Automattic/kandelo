@@ -1,0 +1,40 @@
+{
+  "name": "@kandelo/web",
+  "version": "0.1.0",
+  "license": "GPL-2.0-or-later",
+  "type": "module",
+  "module": "./dist/web/src/index.js",
+  "types": "./dist/types/web/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/types/web/src/index.d.ts",
+      "default": "./dist/web/src/index.js"
+    },
+    "./vfs": {
+      "types": "./dist/types/web/src/vfs/index.d.ts",
+      "default": "./dist/web/src/vfs/index.js"
+    },
+    "./networking": {
+      "types": "./dist/types/web/src/networking/index.d.ts",
+      "default": "./dist/web/src/networking/index.js"
+    },
+    "./framebuffer": {
+      "types": "./dist/types/web/src/framebuffer/index.d.ts",
+      "default": "./dist/web/src/framebuffer/index.js"
+    },
+    "./kernel.wasm": "./dist/kernel.wasm",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "vite build && tsc --emitDeclarationOnly",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.5.0",
+    "fflate": "^0.8.4",
+    "fzstd": "^0.1.1"
+  }
+}

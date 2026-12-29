@@ -1,4 +1,4 @@
-import { BrowserProcessMemoryFactory } from "../../../../host/src/browser-process-memory-factory";
+import { BrowserProcessMemoryFactory } from "../../../../host/web/src/browser-process-memory-factory";
 import { PROGRAM_CONTROL } from "../../../../host/src/generated/abi";
 import { ProcessMemories } from "../../../../host/src/process-memories";
 import {

@@ -1,6 +1,6 @@
 # The shape of a build that generates code with a helper program it builds
 # first (NetHack's makedefs, for example). Built inside Kandelo by
-# host/test/guest-build-make.test.ts, the helper must run on the target.
+# host/node/test/guest-build-make.test.ts, the helper must run on the target.
 CC ?= cc
 
 all: hello.wasm

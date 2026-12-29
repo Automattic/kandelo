@@ -7,8 +7,8 @@ import { formatErrorSummary, formatHostErrorDiagnostic } from "../src/host-diagn
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
 const entries = [
-  ["Node", join(repoRoot, "host/src/node-kernel-worker-entry.ts")],
-  ["browser", join(repoRoot, "host/src/browser-kernel-worker-entry.ts")],
+  ["Node", join(repoRoot, "host/node/src/node-kernel-worker-entry.ts")],
+  ["browser", join(repoRoot, "host/web/src/browser-kernel-worker-entry.ts")],
 ] as const;
 const processWorkerSource = readFileSync(
   join(repoRoot, "host/src/worker-main.ts"),

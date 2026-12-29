@@ -13,8 +13,8 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
+import { NodeKernelHost } from "../../../../host/node/src/node-kernel-host";
+import { tryResolveBinary } from "../../../../host/node/src/binary-resolver";
 
 const repoRoot = resolve(import.meta.dirname, "../../../..");
 

@@ -93,7 +93,7 @@ test('installed npm preserves offline and controlled-registry behavior', async (
             }, (result: any) => { (globalThis as any).__npmCheckpoint(result); }, readinessStartedAt);
         }, {
             runnerUrl: new URL(`/@fs/${resolve(root, 'packages/registry/node-browser-bundle/test/npm-consumer.ts')}`, baseURL).href,
-            kernelModuleUrl: new URL(`/@fs/${resolve(root, 'host/src/browser-kernel-host.ts')}`, baseURL).href,
+            kernelModuleUrl: new URL(`/@fs/${resolve(root, 'host/web/src/browser-kernel-host.ts')}`, baseURL).href,
             lazyAssetsModuleUrl: new URL(`/@fs/${resolve(root, 'apps/browser-demos/lib/init/image-owned-runtime-urls.ts')}`, baseURL).href,
             origin, inventory: npmInventory,
         });

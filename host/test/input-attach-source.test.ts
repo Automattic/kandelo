@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { InputSource } from "../src/input/input-source";
-import { NodeKernelHost } from "../src/node-kernel-host.js";
-import { BrowserKernel } from "../src/browser-kernel-host.js";
+import { NodeKernelHost } from "../node/src/node-kernel-host.js";
+import { BrowserKernel } from "../web/src/browser-kernel-host.js";
 import { MACHINE_REQUEST } from "../src/machine-request";
 import { readMachineRequest } from "./support/machine-requests";
 

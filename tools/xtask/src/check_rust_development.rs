@@ -25,16 +25,16 @@ const REQUIRED: &[&str] = &[
 const LIBTEST: (&str, &str) = ("lib/rustlib/wasm32-unknown-kandelo-std/lib/libtest-", ".rlib");
 
 const NODE_FILES: &[&str] = &[
-    "test/rustc-in-guest.test.ts",
-    "test/cargo-in-guest.test.ts",
-    "test/rust-devtools-in-guest.test.ts",
-    "test/rust-compatibility-in-guest.test.ts",
-    "test/rust-native-dependencies-in-guest.test.ts",
-    "test/rust-crate-ports-in-guest.test.ts",
+    "node/test/rustc-in-guest.test.ts",
+    "node/test/cargo-in-guest.test.ts",
+    "node/test/rust-devtools-in-guest.test.ts",
+    "node/test/rust-compatibility-in-guest.test.ts",
+    "node/test/rust-native-dependencies-in-guest.test.ts",
+    "node/test/rust-crate-ports-in-guest.test.ts",
     "test/rust-backtrace.test.ts",
-    "test/rust-debugger.test.ts",
-    "test/rust-coverage-in-guest.test.ts",
-    "test/rust-man-pages.test.ts",
+    "node/test/rust-debugger.test.ts",
+    "node/test/rust-coverage-in-guest.test.ts",
+    "node/test/rust-man-pages.test.ts",
 ];
 const BROWSER_FILES: &[&str] = &[
     "test/rustc-in-guest.spec.ts",

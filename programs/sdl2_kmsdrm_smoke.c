@@ -16,7 +16,7 @@
  * land in the same PR. This smoke test runs the link + init path; the
  * sdl2 playground binary runs the create-window + page-flip path.
  *
- * Used by host/test/sdl2-kmsdrm-smoke.test.ts.
+ * Used by host/node/test/sdl2-kmsdrm-smoke.test.ts.
  */
 #include <SDL2/SDL.h>
 #include <stdio.h>

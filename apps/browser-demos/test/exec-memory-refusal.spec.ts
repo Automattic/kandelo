@@ -7,7 +7,7 @@ test("exec ENOMEM preserves PID and CLOEXEC descriptors and permits a later spaw
   const response = await page.goto("/trap-signal-test.html");
   expect(response?.ok()).toBe(true);
   const image = await createExecMemoryRefusalImage();
-  const modulePath = resolve(import.meta.dirname, "../../../host/src/browser-kernel-host.ts");
+  const modulePath = resolve(import.meta.dirname, "../../../host/web/src/browser-kernel-host.ts");
   const result = await page.evaluate(async ({ moduleUrl, image, limits }) => {
     const { BrowserKernel } = await import(/* @vite-ignore */ moduleUrl);
     let stdout = "";

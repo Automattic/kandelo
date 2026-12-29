@@ -64,7 +64,7 @@ test("guest Rust checks native rebuilds, doctests, process isolation, threads an
       } finally { await host.destroy(); }
     }, {
       origin, lazyUrlMap, env: rustCompilerEnv,
-      kernelModule: moduleUrl("../../../host/src/browser-kernel-host.ts"),
+      kernelModule: moduleUrl("../../../host/web/src/browser-kernel-host.ts"),
       fixtureModule: moduleUrl("../../../host/test/fixtures/rust-compatibility.ts"),
     });
     expect(result["native-process-and-thread-tests"].stdout).toContain("synchronization ... ok");

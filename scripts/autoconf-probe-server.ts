@@ -22,8 +22,8 @@
  */
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "../host/src/node-kernel-host";
-import { resolveBinary } from "../host/src/binary-resolver";
+import { NodeKernelHost } from "../host/node/src/node-kernel-host";
+import { resolveBinary } from "../host/node/src/binary-resolver";
 import { prepareDefaultRunExampleRootfs } from "../examples/run-example-rootfs";
 
 interface Entry {

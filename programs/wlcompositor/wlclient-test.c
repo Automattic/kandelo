@@ -1,7 +1,7 @@
 /*
  * wlclient-test — the PR6 gate's Wayland client. A minimal, raw
  * libwayland-client program (NOT the PR7 libkwl toolkit) that drives the
- * wlcompositor server end-to-end so host/test/wlcompositor-smoke.test.ts
+ * wlcompositor server end-to-end so host/node/test/wlcompositor-smoke.test.ts
  * can assert the compositor actually composites and routes input:
  *
  *   1. connect to $WAYLAND_DISPLAY (else /tmp/wayland-0), bind the v1
@@ -18,14 +18,14 @@
  *      pointer button, forwarded by the compositor from libinput.
  *
  * With WLC_SHELL=1 it plays the desktop shell's part instead
- * (host/test/wlcompositor-shell-protocols-smoke.test.ts): it registers a
+ * (host/node/test/wlcompositor-shell-protocols-smoke.test.ts): it registers a
  * hyprland-global-shortcuts shortcut, asks ext-idle-notify for a 300 ms
  * idle notification, maps its window, and once the compositor fires the
  * shortcut it locks the session through ext-session-lock — a lock surface
  * the size of the output, the keyboard on it, unlock on the first key.
  *
  * With WLC_MEMFD=1 the window's buffer lives in an ordinary memfd pool
- * instead of a DRM buffer (host/test/wlcompositor-shm-memfd-smoke.test.ts):
+ * instead of a DRM buffer (host/node/test/wlcompositor-shm-memfd-smoke.test.ts):
  * the way libwayland clients allocate wl_shm everywhere. The buffer sits
  * partway into the pool behind bytes of another colour, and its pixels are
  * written only after the compositor has received (and mapped) the pool, so

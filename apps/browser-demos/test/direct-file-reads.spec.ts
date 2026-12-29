@@ -3,14 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { ABI_SYSCALLS } from "../../../host/src/generated/abi";
 import type { DirectSyscallCount } from "../../../host/src/process-answers";
 import { DIRECT_FILE_READS_SOURCE, buildDirectFileReadsStorage } from "../../../host/test/fixtures/direct-file-reads";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { opfsTest as test } from "./support/opfs-page";
 
-// The browser half of host/test/direct-file-reads.test.ts: reads of root
+// The browser half of host/node/test/direct-file-reads.test.ts: reads of root
 // filesystem files run in the process Worker once the kernel has cached the
 // pages, from an image in memory, an image file and a journaled KIFS computer
 // in OPFS, and return exactly the bytes the files hold.
@@ -45,7 +45,7 @@ for (const directSyscalls of mode === "warm" || mode === "churn" ? [true] : [tru
     page.on("pageerror", error => errors.push(error.message));
     page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+    const module = fileURLToPath(new URL("../../../host/web/src/browser-kernel-host.ts", import.meta.url));
     const result = await page.evaluate(async ({ url, root, mode, directSyscalls }) => {
       const { BrowserKernel } = await import(/* @vite-ignore */ url);
       const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };

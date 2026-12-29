@@ -245,7 +245,7 @@ export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
 export WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$PWD/local-binaries/source-only-v1"
 export KANDELO_GO_SDK_PROBE="$PWD/.scratch/go-sdk-probe.wasm"
 (cd tests/go/sdk-probe && wasm32posix-go build -trimpath -o "$KANDELO_GO_SDK_PROBE" .)
-(cd host && npx vitest run test/go-sdk.test.ts)
+(cd host && npx vitest run node/test/go-sdk.test.ts)
 (cd apps/browser-demos && npx playwright test test/go-sdk.spec.ts \
     --project=chromium --project=firefox --project=webkit --workers=1)
 ```
@@ -258,7 +258,7 @@ The tests run on Node.js, Chromium, Firefox, and WebKit. With the source-only
 build environment above, run them from the repository root:
 
 ```sh
-(cd host && npx vitest run test/go-in-guest.test.ts)
+(cd host && npx vitest run node/test/go-in-guest.test.ts)
 (cd apps/browser-demos && npx playwright test test/go-in-guest.spec.ts \
     --project=chromium --project=firefox --project=webkit --workers=1)
 ```

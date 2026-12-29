@@ -18,7 +18,7 @@
 //! changed files, and a channel that synchronous callers can block on.
 //! Reconsider it when lookups are cheap enough for the start to show, or for a
 //! caller with many lookups it cannot send together. Callers only see
-//! `host/src/binary-resolver.ts`.
+//! `host/node/src/binary-resolver.ts`.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

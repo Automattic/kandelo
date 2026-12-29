@@ -1,4 +1,4 @@
-// The main executable of host/test/grouped-side-modules.test.ts. It runs
+// The main executable of host/node/test/grouped-side-modules.test.ts. It runs
 // the same checks ordinary and grouped; the test compares the two
 // transcripts line for line. argv[1] is the side module, argv[2] (when
 // present) a side module the image installs without a grouped variant.

@@ -242,7 +242,7 @@ the row, or move the row to the new path and keep its class. Rows stay in byte
 order (`LC_ALL=C sort`). Mark tests that need built package programs or images
 as `prepared-product`; use `source-only` only when source and the current ABI
 test fixtures are sufficient. A `source-only` test must not import
-`host/src/binary-resolver.ts` or a `prepared-product` test, even indirectly.
+`host/node/src/binary-resolver.ts` or a `prepared-product` test, even indirectly.
 This keeps a passing source check from being mistaken for validation of an
 older package binary.
 

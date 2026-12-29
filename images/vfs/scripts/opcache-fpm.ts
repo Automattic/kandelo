@@ -1,4 +1,4 @@
-import type { NodeKernelHost } from "../../../host/src/node-kernel-host";
+import type { NodeKernelHost } from "../../../host/node/src/node-kernel-host";
 
 const configPath = "/tmp/kandelo-opcache-fpm.conf";
 const socketPath = "/tmp/kandelo-opcache-fpm.sock";

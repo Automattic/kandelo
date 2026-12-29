@@ -1,6 +1,6 @@
 /*
  * kgpu-kms-dumb: KMS on dumb buffers on a kgpu display machine (Rust GPU
- * slice 5 Task 8a), for host/test/kgpu-display.test.ts.
+ * slice 5 Task 8a), for host/node/test/kgpu-display.test.ts.
  *
  * It masters card0, sets the connector's smallest mode on one of two dumb
  * buffers, sets a gamma ramp and a cursor, then does N page flips between

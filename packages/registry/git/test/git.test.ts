@@ -24,9 +24,9 @@ import { execSync, spawn } from "node:child_process";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
 import { WebGateway } from "../../../../host/src/networking/web-gateway";
 import { kernelNetGatewayModule } from "../../../../host/test/support/syscall-submit-module";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
-import { HostDirectories } from "../../../../host/src/vfs/host-directories";
+import { tryResolveBinary } from "../../../../host/node/src/binary-resolver";
+import { NodeKernelHost } from "../../../../host/node/src/node-kernel-host";
+import { HostDirectories } from "../../../../host/node/src/vfs/host-directories";
 import { NodeTimeProvider } from "../../../../host/src/vfs/time";
 
 const gitBinary = tryResolveBinary("programs/git/git.wasm");

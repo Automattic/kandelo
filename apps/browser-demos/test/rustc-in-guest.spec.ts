@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { expect } from "@playwright/test";
 import { opfsTest as test } from "./support/opfs-page";
-import { tryResolveBinaries } from "../../../host/src/binary-resolver";
+import { tryResolveBinaries } from "../../../host/node/src/binary-resolver";
 import { createRustCompilerImage, rustCompilerArgs, rustCompilerEnv } from "../../../host/test/fixtures/rust-compiler";
 
 const paths = tryResolveBinaries([
@@ -53,7 +53,7 @@ test("guest Rust compiler type-checks, compiles, and runs a std program", async 
     const kernelUrl = origin + "/kernel.wasm", imageUrl = origin + "/image.vfs";
     const lazyUrlMap = Object.fromEntries(assets.map(asset => [asset.url, origin + new URL(asset.url).pathname]));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+    const modulePath = fileURLToPath(new URL("../../../host/web/src/browser-kernel-host.ts", import.meta.url));
     const results = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl, lazyUrlMap, args, env }) => {
       const { BrowserKernel } = await import(moduleUrl);
       const createHost = () => new BrowserKernel({ maxWorkers: 8 });

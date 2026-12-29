@@ -37,7 +37,7 @@ const galleryPath = join(
 const rosterPath = join(repoRoot, "apps/browser-demos/pages/kandelo/gallery-roster.json");
 const browserDepsPath = join(repoRoot, "run.sh");
 const browserSources = [
-  join(repoRoot, "host/src/browser-kernel-default-artifacts.ts"),
+  join(repoRoot, "host/web/src/browser-kernel-default-artifacts.ts"),
   join(repoRoot, "apps/browser-demos/vite.config.ts"),
   join(repoRoot, "apps/browser-demos/pages/kandelo/kernel-host/live-setup.ts"),
   join(repoRoot, "apps/browser-demos/pages/kandelo/kernel-host/optional-demo-vfs.ts"),

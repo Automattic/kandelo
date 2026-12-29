@@ -3,10 +3,10 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../../host/node/src/binary-resolver";
 import { EXTENSION_REQUEST_STACK_FAULT_V1 } from "../../../../host/src/generated/abi";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
-import { NodePlatformIO } from "../../../../host/src/vfs/host-directories";
+import { NodeKernelHost } from "../../../../host/node/src/node-kernel-host";
+import { NodePlatformIO } from "../../../../host/node/src/vfs/host-directories";
 import { ensureDirRecursive, writeVfsFile } from "../../../../images/vfs/lib/image-helpers";
 import {
   makeHostScratchTempRoot,

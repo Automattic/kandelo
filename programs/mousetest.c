@@ -3,7 +3,7 @@
  * packets and emit one stdout line per packet until `target` packets
  * have arrived (default 3, or argv[1]).
  *
- * Used by host/test/mouse-integration.test.ts to verify the kernel
+ * Used by host/node/test/mouse-integration.test.ts to verify the kernel
  * routes injected mouse events into a process via `read()` on
  * /dev/input/mice. Each line:
  *

@@ -11,7 +11,7 @@ import {
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const browserKernelModulePath = resolve(
   __dirname,
-  "../../../host/src/browser-kernel-host.ts",
+  "../../../host/web/src/browser-kernel-host.ts",
 );
 // The Rust image writer. Its wasm arrives as bytes from Node, the shape the
 // program fixtures already use, because `KandeloImageFs.create()` is

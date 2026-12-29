@@ -5,7 +5,7 @@
  */
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { resolveBinary } from "../../host/src/binary-resolver";
+import { resolveBinary } from "../../host/node/src/binary-resolver";
 import { sharedMemoryProgramPath } from "../../host/src/shared-memory-program";
 import { extractZipEntry, parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 import { ensureDirRecursive, writeVfsBinary } from "../../images/vfs/lib/image-helpers";

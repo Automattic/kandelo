@@ -55,7 +55,7 @@ async function openCtsPage(page: Page, guest: CtsGuest, baseURL: string) {
     if (message.type() === "error" && consoleErrors.length < 256) consoleErrors.push(message.text().slice(0, 4096));
   });
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-  const moduleUrl = new URL(`/@fs${fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url))}`, baseURL).href;
+  const moduleUrl = new URL(`/@fs${fileURLToPath(new URL("../../../host/web/src/browser-kernel-host.ts", import.meta.url))}`, baseURL).href;
   const progressUrl = new URL(`/@fs${fileURLToPath(new URL("../../../tests/graphics/cts-progress.mjs", import.meta.url))}`, baseURL).href;
   const sinkUrl = new URL(`/@fs${fileURLToPath(new URL("../../../host/src/kgpu/display-sink.ts", import.meta.url))}`, baseURL).href;
   return { urls: { moduleUrl, progressUrl, sinkUrl, kernelUrl, imageUrl, executorUrl }, pageErrors, consoleErrors };

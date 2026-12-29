@@ -1,5 +1,5 @@
 // setjmp/longjmp and C++ exceptions in a program built with link-time
-// optimization (host/test/sdk-lto.test.ts). scripts/build-programs.sh builds
+// optimization (host/node/test/sdk-lto.test.ts). scripts/build-programs.sh builds
 // this file with -flto=thin, as CMake's -DCMake_BUILD_LTO=ON builds CMake.
 // Code is then generated at the link, so the SDK must give wasm-ld the code
 // generator options its compiles use: without them setjmp is an undefined

@@ -1,4 +1,4 @@
-import { installBrowserSetImmediatePolyfill } from "../../../../host/src/browser-immediate-polyfill";
+import { installBrowserSetImmediatePolyfill } from "../../../../host/web/src/browser-immediate-polyfill";
 import { CentralizedKernelWorker } from "../../../../host/src/kernel-worker";
 import { configureRootfsOverlayFromImage } from "../../../../host/src/process-lifecycle";
 import { StorageCloseLedger } from "../../../../host/src/storage-close-ledger";

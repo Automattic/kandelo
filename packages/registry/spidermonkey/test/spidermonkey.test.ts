@@ -9,8 +9,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { tryResolveBinary } from "../../../../host/node/src/binary-resolver";
+import { NodeKernelHost } from "../../../../host/node/src/node-kernel-host";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));

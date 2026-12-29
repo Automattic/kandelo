@@ -278,11 +278,11 @@ describe("kernel task-ID authority", () => {
 
   it("routes Node and browser top-level spawns through Rust creation", () => {
     const nodeEntry = readFileSync(
-      join(repoRoot, "host", "src", "node-kernel-worker-entry.ts"),
+      join(repoRoot, "host", "node", "src", "node-kernel-worker-entry.ts"),
       "utf8",
     );
     const browserEntry = readFileSync(
-      join(repoRoot, "host", "src", "browser-kernel-worker-entry.ts"),
+      join(repoRoot, "host", "web", "src", "browser-kernel-worker-entry.ts"),
       "utf8",
     );
     const browserProtocol = readFileSync(

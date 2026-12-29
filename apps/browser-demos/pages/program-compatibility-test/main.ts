@@ -1,4 +1,4 @@
-import { BrowserKernel } from "@host/browser-kernel-host";
+import { BrowserKernel } from "../../../../host/web/src/browser-kernel-host";
 import kernelUrl from "@kernel-wasm?url";
 import { browserComputerDirectory, browserComputerStorageName } from "@host/browser-computer-storage";
 import { stageRawVfsSourceImage, type StagedSourceImage } from "../kandelo/kernel-host/opfs-source-image";

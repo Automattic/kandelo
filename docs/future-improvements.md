@@ -751,9 +751,9 @@ This is a statically identified missing failure path, not a confirmed cause
 of the intermittent WebKit persistence-workload stall. Keep it separate
 from storage-format work unless a reproduction reaches that path.
 
-**Files:** `host/src/worker-adapter-browser.ts`,
-`host/src/worker-entry-browser.ts`, `host/src/fork-replay-gate.ts`,
-`host/src/browser-kernel-worker-entry.ts`
+**Files:** `host/web/src/worker-adapter-browser.ts`,
+`host/web/src/worker-entry-browser.ts`, `host/src/fork-replay-gate.ts`,
+`host/web/src/browser-kernel-worker-entry.ts`
 
 ### `sys_openat` duplicates `sys_open` logic
 `sys_openat` reimplements umask application, file type determination, creation flag stripping, and O_CLOEXEC handling rather than sharing code with `sys_open`. Consider extracting a shared internal helper or implementing `sys_open` as `sys_openat(proc, host, AT_FDCWD, path, oflags, mode)`.
@@ -792,8 +792,8 @@ path, and its cost has not yet been established by before/after micro and full
 application benchmarks on both hosts.
 
 **Files:** `host/src/kernel-worker.ts`, `host/src/worker-main.ts`,
-`host/src/browser-kernel-worker-entry.ts`,
-`host/src/node-kernel-worker-entry.ts`, `crates/runtime-core/src/memory.rs`
+`host/web/src/browser-kernel-worker-entry.ts`,
+`host/node/src/node-kernel-worker-entry.ts`, `crates/runtime-core/src/memory.rs`
 
 ### Close the remaining regular-file `MAP_SHARED` gaps
 
@@ -1355,8 +1355,8 @@ host should populate `ca-certificates.crt` with real roots (or the image should
 ship it), so the same VFS image verifies real certificates on Node and MITM
 certificates in the browser.
 
-**Files:** `host/src/node-kernel-host.ts`,
-`host/src/node-kernel-worker-entry.ts`, `images/rootfs/etc/ssl/`
+**Files:** `host/node/src/node-kernel-host.ts`,
+`host/node/src/node-kernel-worker-entry.ts`, `images/rootfs/etc/ssl/`
 
 ### PTY terminal integration with xterm.js
 The kernel has full PTY support (PR #181), and browser UI surfaces should use xterm.js-backed PTYs rather than plain `<div>` output with `appendStdinData`. Connecting PTY pairs to xterm.js gives proper terminal rendering (ANSI escapes, cursor, scrollback) and real terminal behavior (isatty=true, proper termios).
@@ -1735,7 +1735,7 @@ static archives.
 
 **Files:** `packages/registry/libcxx/`,
 `packages/registry/php/build-php.sh` (`intl.so`), `host/src/dylink.ts`,
-`host/src/worker-main.ts`, `host/test/fork-dlopen-replay-e2e.test.ts`
+`host/src/worker-main.ts`, `host/node/test/fork-dlopen-replay-e2e.test.ts`
 
 ## Performance
 
@@ -2065,8 +2065,8 @@ The next step is a runtime control surface, likely under `/sys` or `/proc`,
 so an integration can tune the host default pthread concurrency limit without
 rebuilding the SDK output or recreating the worker.
 
-**Files:** `host/src/browser-kernel-worker-entry.ts`,
-`host/src/node-kernel-worker-entry.ts`, `host/src/process-memory.ts`
+**Files:** `host/web/src/browser-kernel-worker-entry.ts`,
+`host/node/src/node-kernel-worker-entry.ts`, `host/src/process-memory.ts`
 
 ### Move pthread control channels to a separate Wasm control memory
 WebAssembly multi-memory can eventually split guest process memory from
@@ -2452,7 +2452,7 @@ type checking cannot prove storage closure or recovery behavior.
 ### Browser-host vitest parity via `@vitest/browser`
 Today's host test coverage is asymmetric: `host/test/*.test.ts` runs 56 vitest files against the Node host (kernel worker, NodeKernelHost, NodePlatformIO, syscall behavior, dlopen, mmap, fork via worker_threads), but the browser host is exercised only by:
 
-- `host/test/browser-worker-adapter.test.ts` — single vitest file using mocked Web Workers in Node; does not run real browser code.
+- `host/web/test/browser-worker-adapter.test.ts` — single vitest file using mocked Web Workers in Node; does not run real browser code.
 - `host/test/php-browser.spec.ts` — Playwright, one fixture.
 - `apps/browser-demos/test/*.spec.ts` - Playwright over the Kandelo UI and retained browser labs.
 
@@ -2469,7 +2469,7 @@ Approximate scope:
 
 End state: a regression that shows up only on the browser host (signal delivery race, worker exit message wiring, dlopen GOT handling) fails a vitest test in the same PR, not a Playwright demo or a user-reported `./run.sh browser` failure.
 
-**Files:** `host/vitest.config.ts`, `host/test/centralized-test-helper.ts`, `host/test/*.test.ts` (per-test audit), `host/src/worker-adapter-browser.ts`.
+**Files:** `host/vitest.config.ts`, `host/test/centralized-test-helper.ts`, `host/test/*.test.ts` (per-test audit), `host/web/src/worker-adapter-browser.ts`.
 
 **Related:** `CLAUDE.md` § *Two hosts: Browser AND Node.js — DUAL-HOST PARITY IS LOAD-BEARING*; PR #388 (brk-base) and PR #410 (a_crash trap) as the failure-mode precedents this would close.
 

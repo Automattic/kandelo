@@ -261,13 +261,13 @@ mounts `/usr/local`. Node offers its file system to every Worker of its
 process, so a process Worker looks names up there itself: it serves the
 kernel's lookup imports (`host_fstatat`, `host_lstat_components`,
 `host_readlinkat`, and `host_openat` for a directory on the way to a name)
-with `host/src/direct/host-lookup-imports.ts`. The kernel resolves the path
+with `host/node/src/direct/host-lookup-imports.ts`. The kernel resolves the path
 as it does everywhere, and lays what guests set on the file over the host's
 answer.
 
 The Worker also creates, renames, links and removes entries there and sets
 their modes and times, with the same code as the kernel Worker's host side
-(`host/src/vfs/host-changes.ts`). What guests set stays in kernel memory. The
+(`host/node/src/vfs/host-changes.ts`). What guests set stays in kernel memory. The
 kernel first resolves the path or paths, then decides whether the call goes on
 in the thread, before it changes anything (`begin_entry_change` in
 `crates/runtime-core/src/syscalls.rs`).
@@ -276,7 +276,7 @@ And the Worker opens files there, and reads, writes, `fstat`s, truncates and
 closes open ones. It can because file descriptors in Node belong to the
 process: any Worker may use one that another opened. Which descriptor a
 kernel handle means is in a table in shared memory
-(`host/src/vfs/host-file-table.ts`), which every Worker of the machine and
+(`host/node/src/vfs/host-file-table.ts`), which every Worker of the machine and
 the kernel Worker add to and read.
 
 - An open to append is left to the kernel Worker, and a write that appends
@@ -1083,7 +1083,7 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   case on the real lock, and a holder Worker killed while another thread
   sleeps waiting for the lock: an observer instance poisons the lock and
   the sleeper traps.
-- `host/test/worker-supervisor-dead-holder.test.ts`: a process Worker ends
+- `host/node/test/worker-supervisor-dead-holder.test.ts`: a process Worker ends
   outright inside a direct syscall, holding the lock, while the kernel
   Worker sleeps waiting for it; the machine fails naming the process
   instead of hanging.
@@ -1098,11 +1098,11 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   `GroupProcessAddressSpace`, which must allow and refuse the same accesses,
   and the grouped submit module's order of checkpoints, in-thread call and
   channel.
-- `host/test/grouped-in-thread-host.test.ts`: a grouped program run through
+- `host/node/test/grouped-in-thread-host.test.ts`: a grouped program run through
   `NodeKernelHost`, whose Worker supervisor owns its Workers, with direct
   syscalls on and off. The browser spec below does the same through
   `BrowserKernel`.
-- `host/test/direct-syscall-glue.test.ts`: an SDK program run through the
+- `host/node/test/direct-syscall-glue.test.ts`: an SDK program run through the
   Node host with direct syscalls on and off. It
   checks that the program imports the submit extension and not the kernel
   entry, the program's results and the kernel's per-syscall counters. A threaded probe checks
@@ -1156,20 +1156,20 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   calls: pipe bytes, `flock` and record locks. One also stores and then
   blocks in `nanosleep`, `poll`, `epoll_wait` or a read of a socket, an
   eventfd or a pipe, while the other watches for the store.
-- `host/test/direct-file-reads.test.ts` and
+- `host/node/test/direct-file-reads.test.ts` and
   `apps/browser-demos/test/direct-file-reads.spec.ts`: a program checks every
   byte it reads from an image, an image file and a journaled saved computer,
   with direct syscalls on and off, and the counters show which path ran. On
   Node also an unrelated host mount and a file still to be downloaded. The unit test
   `a_refused_kifs_read_leaves_nothing_behind` refuses each storage access of
   every such call in turn.
-- `host/test/direct-host-lookups.test.ts`: a program prints what every lookup
+- `host/node/test/direct-host-lookups.test.ts`: a program prints what every lookup
   in a host directory says, through symlinks in and out of the mount, with
   direct syscalls on and off, and the counters show which path ran.
-- `host/test/direct-host-files.test.ts`: the same for a program that opens,
+- `host/node/test/direct-host-files.test.ts`: the same for a program that opens,
   reads, writes, maps and closes files in a host directory, alone, with a
   child and with a thread; and no descriptor outlives the machine.
-- `host/test/direct-host-changes.test.ts`: the same for one that creates,
+- `host/node/test/direct-host-changes.test.ts`: the same for one that creates,
   renames, links and removes entries and changes their modes, owners and
   times, also named pipes, sockets and what it may not change; and the native
   directory ends up the same.

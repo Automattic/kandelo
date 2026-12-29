@@ -256,6 +256,6 @@ no longer reproduce `repro.html`. Delete
 `#waitAsyncDeliveryBound` field and its two call sites in
 `host/src/kernel-worker.ts`, its use in
 `host/src/direct/direct-lock-observer.ts`, and the two tests in
-`host/test/multi-worker.test.ts`. The timer also keeps the kernel Worker's
+`host/node/test/multi-worker.test.ts`. The timer also keeps the kernel Worker's
 event loop turning between syscalls, which are not messages, so check
 `WEBKIT-WORKER-OVERDUE-TIMER-STALL` when removing it.

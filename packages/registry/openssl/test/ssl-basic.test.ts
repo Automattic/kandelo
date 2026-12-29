@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { findRepoRoot } from "../../../../host/src/binary-resolver";
+import { findRepoRoot } from "../../../../host/node/src/binary-resolver";
 import {
   makeHostScratchTempRoot,
   runCentralizedProgram,

@@ -8,8 +8,8 @@ import { existsSync, readFileSync, mkdirSync, rmSync } from "fs";
 import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { createServer } from "net";
-import { NodeKernelHost } from "../../host/src/node-kernel-host.js";
-import { tryResolveBinary } from "../../host/src/binary-resolver.js";
+import { NodeKernelHost } from "../../host/node/src/node-kernel-host.js";
+import { tryResolveBinary } from "../../host/node/src/binary-resolver.js";
 import { ensureSourceExtract } from "../../images/vfs/scripts/source-extract-helper.js";
 import { createBenchmarkScratchDirectory } from "./scratch.js";
 

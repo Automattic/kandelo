@@ -9,6 +9,7 @@ inputs = [
   "scripts/install-package-man-pages.sh",
   "scripts/package-build-roots.sh",
   "host/src",
+  "host/node/src",
   "images/vfs/lib/kandelo-image-fs.ts",
   "images/vfs/lib/image-helpers.ts",
   "images/vfs/lib/lazy-archive-paths.ts",

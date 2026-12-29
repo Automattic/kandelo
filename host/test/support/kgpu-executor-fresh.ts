@@ -8,7 +8,7 @@
 // and would then test yesterday's executor (slice 5 Task 2's concern).
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { resolveBinary } from '../../src/binary-resolver';
+import { resolveBinary } from '../../node/src/binary-resolver';
 import { assertGpuExecutorFreshness } from './kgpu-executor-freshness';
 
 export function assertFreshGpuExecutor(root: string): void {

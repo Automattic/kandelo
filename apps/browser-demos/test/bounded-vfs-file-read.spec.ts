@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { hostFileReadImage } from "../../../host/test/fixtures/host-file-read-image";
 import { opfsTest as test } from "./support/opfs-page";
 
@@ -19,7 +19,7 @@ test(`OPFS whole-file read admission preserves ranges, symlinks, exec and recove
     await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async ({ imageUrl, kernelUrl, kernelModule }) => {
-      const { BrowserKernel } = await import(kernelModule) as typeof import("../../../host/src/browser-kernel-host");
+      const { BrowserKernel } = await import(kernelModule) as typeof import("../../../host/web/src/browser-kernel-host");
       const root = await navigator.storage.getDirectory();
       const name = `read-budget-${crypto.randomUUID()}`;
       const directory = await root.getDirectoryHandle(name, { create: true });
@@ -69,7 +69,7 @@ test(`OPFS whole-file read admission preserves ranges, symlinks, exec and recove
         }
       }
     }, { imageUrl, kernelUrl,
-      kernelModule: new URL(`/@fs/${join(repository, "host/src/browser-kernel-host.ts")}`, baseURL).href });
+      kernelModule: new URL(`/@fs/${join(repository, "host/web/src/browser-kernel-host.ts")}`, baseURL).href });
     expect(result.link).toEqual([...fixture.value]);
     expect(result.recoveredLink).toEqual([...fixture.value]);
     expect(result.range).toEqual([...fixture.large]);

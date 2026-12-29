@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { tryResolveBinary } from "../../src/binary-resolver";
+import { tryResolveBinary } from "../../node/src/binary-resolver";
 import { compileSdkFixture } from "../support/compile-sdk-fixture";
 
 export const directoryMutationKernel = process.env.KANDELO_DIRECTORY_MUTATION_KERNEL ?? tryResolveBinary("kernel.wasm");

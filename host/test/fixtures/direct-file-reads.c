@@ -1,7 +1,7 @@
 /*
  * Reads regular files of the root filesystem and checks every byte, and
  * lists directories there and on /tmp, for
- * host/test/direct-file-reads.test.ts and its browser counterpart
+ * host/node/test/direct-file-reads.test.ts and its browser counterpart
  * (docs/in-thread-kernel.md). The test builds /data/big: BIG_BYTES of
  * pattern(offset), and /data/many: MANY empty files, a directory and a
  * symbolic link. Exits with the line of the first wrong result.

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { createSourceOnlyBinarySnapshotSession, tryResolveBinaries } from "../../../../host/src/binary-resolver";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { createSourceOnlyBinarySnapshotSession, tryResolveBinaries } from "../../../../host/node/src/binary-resolver";
+import { NodeKernelHost } from "../../../../host/node/src/node-kernel-host";
 import type { LazyDownloadEvent } from "../../../../host/src/vfs/lazy-download-event";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 

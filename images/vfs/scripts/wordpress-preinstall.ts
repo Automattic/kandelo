@@ -13,8 +13,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { NodeKernelHost, type NodeKernelHostOptions } from "../../../host/src/node-kernel-host";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { NodeKernelHost, type NodeKernelHostOptions } from "../../../host/node/src/node-kernel-host";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
 import {
   ensureDirRecursive,

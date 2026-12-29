@@ -14,9 +14,13 @@
 /sysroot.gl-build-lock
 /.musl-build-*/
 /tools/bin/
-host/dist/
 host/docs/
 host/wasm/
+host/node/dist/
+host/node/wasm/
+host/node/*.tgz
+host/web/dist/
+host/web/*.tgz
 
 # Local binary mirrors and build outputs. See docs/package-management.md.
 /binaries/

@@ -14,7 +14,7 @@
  * while a thread spins. Either must end the process.
  *
  * Exits non-zero at the first wrong result. Used by
- * host/test/direct-syscall-glue.test.ts and
+ * host/node/test/direct-syscall-glue.test.ts and
  * apps/browser-demos/test/direct-syscall-glue.spec.ts.
  */
 #include <pthread.h>

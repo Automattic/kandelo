@@ -1316,7 +1316,7 @@ clean_target() {
             warn "Nothing to clean. If you previously ran 'npm link', remove it with: (cd sdk && npm unlink)"
             ;;
         host)
-            rm -rf "$REPO_ROOT/host/dist"
+            rm -rf "$REPO_ROOT/host/node/dist"
             warn "Cleaned host" ;;
         rootfs)
             rm -f "$REPO_ROOT/host/wasm/rootfs.kandelo-disk"
@@ -2444,7 +2444,7 @@ cmd_list() {
     echo "  sysroot     musl libc sysroot (wasm32)           $([ -f "$REPO_ROOT/sysroot/lib/libc.a" ] && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  sysroot64   musl libc sysroot (wasm64)           $([ -f "$REPO_ROOT/sysroot64/lib/libc.a" ] && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  sdk         SDK cross-compilation tools           $(command -v wasm32posix-cc &>/dev/null && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
-    echo "  host        TypeScript host (tsup)                $([ -d "$REPO_ROOT/host/dist" ] && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
+    echo "  host        TypeScript host (Vite)                $([ -d "$REPO_ROOT/host/node/dist" ] && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  rootfs      Canonical host rootfs.kandelo-disk         $([ -f "$REPO_ROOT/host/wasm/rootfs.kandelo-disk" ] && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  programs    Simple C programs (sh, cat, ls, ...)  $(has_programs && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  dash        dash 0.5.12 shell                      $(has_dash && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"

@@ -15,7 +15,7 @@
  *   - "mariadb-aria": MariaDB with Aria engine
  *   - "mariadb-innodb": MariaDB with InnoDB engine
  */
-import { BrowserKernel } from "@host/browser-kernel-host";
+import { BrowserKernel } from "../../../../host/web/src/browser-kernel-host";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { restoreVerifiedImageForBuild } from "../../lib/kernel-owned-boot";
 import {

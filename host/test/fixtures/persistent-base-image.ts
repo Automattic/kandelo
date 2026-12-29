@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { writeImageFile } from "./write-image";
-import { BROWSER_MITM_CA_BUNDLE_PATH } from "../../src/networking/browser-mitm-ca-env";
+import { BROWSER_MITM_CA_BUNDLE_PATH } from "../../web/src/networking/browser-mitm-ca-env";
 
 export const PERSISTENT_BOOTSTRAP_CERTIFICATE_URL = "https://example.invalid/old-platform-ca";
 

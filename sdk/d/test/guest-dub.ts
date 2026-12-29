@@ -3,7 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload } from "../../../host/src/constants";
-import { NodeKernelHost } from "../../../host/src/node-kernel-host";
+import { NodeKernelHost } from "../../../host/node/src/node-kernel-host";
 import { readRustCompilerJob as readGuestJob } from "../../../host/test/fixtures/rust-guest-job";
 import {
   buildDubGuestImage,

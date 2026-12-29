@@ -7,7 +7,7 @@
  */
 import { Terminal, type ITerminalOptions } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import type { BrowserKernel, BrowserKernelBootOptions } from "@host/browser-kernel-host";
+import type { BrowserKernel, BrowserKernelBootOptions } from "../../../host/web/src/browser-kernel-host";
 import type { TerminalLinkContext } from "../../../web-libs/kandelo-session/src/terminal-links";
 import { registerTerminalLinks } from "./terminal-links";
 import { loadTerminalBaseFont, TerminalFontWriter } from "./terminal-fonts";

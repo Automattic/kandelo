@@ -11,8 +11,8 @@
  * See docs/plans/2026-04-30-external-kernel-http-request-interface.md.
  */
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "../host/src/node-kernel-host";
-import { resolveBinary } from "../host/src/binary-resolver";
+import { NodeKernelHost } from "../host/node/src/node-kernel-host";
+import { resolveBinary } from "../host/node/src/binary-resolver";
 
 async function main() {
   const port = Number(process.argv[2] ?? 8085);

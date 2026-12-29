@@ -9,7 +9,7 @@
  * link carry the driver's real kandelo.kgpu.v2 path (its device probe),
  * its allocator and its per-thread state, so none of them is left out of
  * the program. It uses only the Khronos <EGL/egl.h> and <EGL/eglext.h>
- * headers. host/test/kgpu-gl-link.test.ts runs it grouped.
+ * headers. host/node/test/kgpu-gl-link.test.ts runs it grouped.
  *
  * It prints `egl error 0x<code>` with the value eglGetError() returns
  * before any other EGL call, then `initialize <result> error 0x<code>`

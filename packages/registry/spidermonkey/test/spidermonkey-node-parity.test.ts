@@ -8,9 +8,9 @@ import {
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../../host/node/src/binary-resolver";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
-import { NodePlatformIO } from "../../../../host/src/vfs/host-directories";
+import { NodePlatformIO } from "../../../../host/node/src/vfs/host-directories";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const packageBuild = join(__dirname, "../bin/node.wasm");

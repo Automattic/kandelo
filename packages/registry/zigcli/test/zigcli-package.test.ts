@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { resolveBinary } from "../../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../../host/node/src/binary-resolver";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
 
 it.each(["tree", "loc", "hexdump"])("runs the packaged Zig %s executable", async (program) => {

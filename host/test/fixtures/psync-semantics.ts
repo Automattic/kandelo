@@ -1,6 +1,6 @@
 /**
  * Expected results of `examples/psync_semantics_test.c`, shared by the Node
- * test (host/test/psync-semantics.test.ts) and the Chromium spec
+ * test (host/node/test/psync-semantics.test.ts) and the Chromium spec
  * (apps/browser-demos/test/psync-semantics.spec.ts).
  *
  * Each case checks one POSIX requirement for process-shared synchronization.

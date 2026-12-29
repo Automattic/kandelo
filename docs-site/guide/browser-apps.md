@@ -1,7 +1,7 @@
 # Start Kandelo In Your Browser App
 
 ::: warning API stability
-The high-level browser host API is in flux. The current Kandelo UI imports `BrowserKernel` from the source tree, and the package-level export surface is still being finalized. Treat the code below as a current integration pattern, not a stable SDK contract.
+The high-level browser host API is in flux. The `@kandelo/web` package exports `BrowserKernel`, but its export surface can still change and the package is not published to a registry. Treat the code below as a current integration pattern, not a stable SDK contract.
 :::
 
 Kandelo browser apps have four moving pieces:
@@ -27,22 +27,48 @@ const { pid, exit } = await kernel.boot({
 
 The kernel always owns the filesystem, and the main thread never does. It passes the VFS image bytes to the kernel worker, and the worker restores the filesystem internally before starting the first process.
 
-## Current Source-Checkout Import
+## The `@kandelo/web` Package
 
-Inside this repository, browser pages import the host wrapper through the Vite alias configured by `apps/browser-demos`:
+An app outside this repository installs the browser host as the `@kandelo/web` npm package. The package is built from a checkout: `npm run pack:web` at the repository root writes `host/web/kandelo-web-<version>.tgz`, and the app installs that file.
+
+```sh
+npm install /path/to/kandelo-web-0.1.0.tgz
+```
+
+```ts
+import { BrowserKernel } from "@kandelo/web";
+```
+
+The package holds:
+
+- the browser host as ES modules, one file per source module;
+- `kernel.wasm`, which `BrowserKernel` fetches when the app passes no `kernelWasm` bytes;
+- the Worker entry scripts and the PCM AudioWorklet module.
+
+The package holds no VFS image. The app supplies the image bytes as `vfsImage`; `vfsImage: "default"` fails in the package.
+
+The modules name the Workers, the worklet and `kernel.wasm` with `new URL("./file", import.meta.url)`, so the app's bundler must follow that form. The package is tested with a Vite production build. The Kandelo Workers are module Workers, so a Vite app sets the Worker format:
+
+```ts
+export default {
+  worker: { format: "es" },
+};
+```
+
+The other export paths are `@kandelo/web/vfs`, `@kandelo/web/networking`, `@kandelo/web/framebuffer` and `@kandelo/web/kernel.wasm`.
+
+Inside this repository, browser pages import the host sources directly, for example through the Vite alias configured by `apps/browser-demos`:
 
 ```ts
 import { BrowserKernel } from "@host/browser-kernel-host";
 ```
 
-For an app outside this repository, expect the import path and asset-handling contract to change as the npm browser API is stabilized. Until then, the safest external integration is to pin a Kandelo commit and mirror the browser demo app's Vite setup.
-
 ## Minimal Boot Shape
 
-The following is the shape of a simple app that boots a VFS image with a PTY. The exact import path is intentionally shown as a placeholder because the public package export is not final.
+The following is the shape of a simple app that boots a VFS image with a PTY.
 
 ```ts
-import { BrowserKernel } from "YOUR_PINNED_KANDELO_BROWSER_HOST";
+import { BrowserKernel } from "@kandelo/web";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -109,10 +135,10 @@ When hosting on a platform that cannot set custom headers, use a service worker 
 
 A browser app normally needs:
 
-- `kernel.wasm`
+- `kernel.wasm` (in the `@kandelo/web` package)
 - a `.vfs` or `.kandelo-disk` image
 - any lazy file or lazy archive assets referenced by that image
-- worker entry scripts emitted by the host runtime bundle
+- worker entry scripts (in the `@kandelo/web` package)
 - optional UI libraries such as xterm.js for terminals
 
 If the VFS image contains lazy files or lazy archives with relative URLs, pass the correct `lazyUrlBase` when booting:

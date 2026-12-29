@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { buildRustBacktraceFixture } from "../../../host/test/fixtures/rust-backtrace-build";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
@@ -77,7 +77,7 @@ for (const mode of ["capture", "thread", "subprocess", "panic", "inlined"]) {
         return await readRustCompilerJob(host, `backtrace-${mode}`, 40_000);
       } finally { await host.destroy(); }
     }, {
-      moduleUrl: new URL(`/@fs/${join(repo, "host/src/browser-kernel-host.ts")}`, baseURL).href,
+      moduleUrl: new URL(`/@fs/${join(repo, "host/web/src/browser-kernel-host.ts")}`, baseURL).href,
       jobModuleUrl: new URL(`/@fs/${join(repo, "host/test/fixtures/rust-guest-job.ts")}`, baseURL).href,
       origin, guest, mode,
     });

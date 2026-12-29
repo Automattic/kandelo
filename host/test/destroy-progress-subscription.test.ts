@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DestroyProgressEvent } from "../src/browser-kernel-protocol";
-import type { BrowserKernel } from "../src/browser-kernel-host";
-import type { NodeKernelHost } from "../src/node-kernel-host";
+import type { BrowserKernel } from "../web/src/browser-kernel-host";
+import type { NodeKernelHost } from "../node/src/node-kernel-host";
 
 /** The shape both hosts must expose. */
 type DestroyProgressSubscriber = {

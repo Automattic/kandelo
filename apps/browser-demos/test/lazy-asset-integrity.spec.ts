@@ -8,7 +8,7 @@ import { createServer as createViteServer, type ViteDevServer } from "vite";
 import { expect, test, type Page } from "../playwright-test";
 import type { HostDiagnostic } from "../../../host/src/host-diagnostic";
 import type { LazyDownloadEvent } from "../../../host/src/vfs/lazy-download-event";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
 // A real same-origin server is necessary: page.route does not intercept the
@@ -113,7 +113,7 @@ async function readFont(page: Page) {
     try { fixture.read = Array.from(await kernel.readFileFromVfs("/font")); fixture.accepted = true; }
     catch (error) { fixture.failure = String(error); }
     fixture.after = await kernel.statVfsPath("/font");
-  }, `/@fs/${join(repoRoot, "host/src/browser-kernel-host.ts")}`);
+  }, `/@fs/${join(repoRoot, "host/web/src/browser-kernel-host.ts")}`);
   return page.evaluate(() => {
     const f = (window as any).__nativeLazy;
     return { accepted: f.accepted ?? false, read: f.read as number[] | undefined, failure: f.failure,

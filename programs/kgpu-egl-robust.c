@@ -15,7 +15,7 @@
  * or a WebGL context that is lost takes the device down; the kernel
  * records why each context was lost, the driver reports it through
  * GL_EXT_robustness, and the kernel restarts the device for the next
- * program. host/test/kgpu-host.test.ts kills the GPU worker under it on
+ * program. host/node/test/kgpu-host.test.ts kills the GPU worker under it on
  * Node, and apps/browser-demos/test/kgpu-reset.spec.ts loses the WebGL
  * context in each browser engine.
  *

@@ -9,9 +9,9 @@ import { readFileSync, existsSync, mkdtempSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CentralizedKernelWorker } from "../src/kernel-worker";
-import { resolveBinary } from "../src/binary-resolver";
-import { NodePlatformIO } from "../src/vfs/host-directories";
-import { NodeWorkerAdapter } from "../src/worker-adapter";
+import { resolveBinary } from "../node/src/binary-resolver";
+import { NodePlatformIO } from "../node/src/vfs/host-directories";
+import { NodeWorkerAdapter } from "../node/src/worker-adapter-node";
 import { WASM_PAGE_SIZE } from "../src/constants";
 import { detectPtrWidth } from "./support/pointer-width";
 import {
@@ -20,7 +20,7 @@ import {
 import {
   NodeKernelHost,
   resolveRootfsArtifact,
-} from "../src/node-kernel-host";
+} from "../node/src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { configureRootfsOverlayFromImage } from "../src/process-lifecycle";
 import { imageReadFromContainer } from "../src/vfs/deferred-fetch";
@@ -34,8 +34,8 @@ import { ProgramRuntime, type ProgramMessage } from "../src/program-runtime";
 import type { HostDiagnostic } from "../src/host-diagnostic";
 import type { ImageBuildDeterminism, MachineUsage, PlatformIO } from "../src/types";
 import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from "../src/memory-group-launch";
-import { nodeKgpuConfig } from "../src/kgpu-node";
-import { createNodeForkResumeServiceWorker } from "../src/fork-resume-service-node";
+import { nodeKgpuConfig } from "../node/src/kgpu-node";
+import { createNodeForkResumeServiceWorker } from "../node/src/fork-resume-service-node";
 import type { KgpuHostStatus } from "../src/kgpu/kgpu-host";
 import type { DirectSyscallCount, SyscallTraceEvent } from "../src/process-answers";
 import { ABI_SYSCALLS } from "../src/generated/abi";

@@ -22,7 +22,7 @@
  * WHY it exists: the fence crosses from the GPU's completion through the
  * kernel's fence, sync_file and poll() machinery into an ordinary
  * descriptor, with no kgpu-specific call on the program's side.
- * host/test/kgpu-host.test.ts runs it on Node.
+ * host/node/test/kgpu-host.test.ts runs it on Node.
  */
 #define EGL_EGLEXT_PROTOTYPES 1
 #include <EGL/egl.h>

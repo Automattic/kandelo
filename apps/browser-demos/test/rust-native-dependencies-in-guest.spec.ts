@@ -73,7 +73,7 @@ test("guest Rust reports native dependency execution and compiler limits", async
       } finally { await host.destroy(); }
     }, {
       origin, lazyUrlMap, env: rustCompilerEnv, expectCompilerStackLimit,
-      kernelModule: moduleUrl("../../../host/src/browser-kernel-host.ts"),
+      kernelModule: moduleUrl("../../../host/web/src/browser-kernel-host.ts"),
       fixtureModule: moduleUrl("../../../host/test/fixtures/rust-native-dependencies.ts"),
     });
     await test.info().attach("native-dependency-results", {

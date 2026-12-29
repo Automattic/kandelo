@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { zstdCompressSync } from "node:zlib";
 import { expect, test, type BrowserContext, type Page, type PlaywrightWorkerArgs, type TestInfo } from "../playwright-test";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { tryResolveBinary } from "../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../host/node/src/binary-resolver";
 
 const repoRoot = resolve(fileURLToPath(new URL(".", import.meta.url)), "../../..");
 const imageModulePath = [

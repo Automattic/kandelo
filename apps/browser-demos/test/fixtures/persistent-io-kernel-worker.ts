@@ -1,4 +1,4 @@
-import "../../../../host/src/browser-kernel-worker-entry";
+import "../../../../host/web/src/browser-kernel-worker-entry";
 
 const reads = new Map<string, { bytes: number; calls: number; maxRequest: number; touchedPayload: boolean }>();
 const guards = new Map<string, { start: number; end: number }>();

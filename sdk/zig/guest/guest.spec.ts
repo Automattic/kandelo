@@ -1,9 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect, test } from "../../../apps/browser-demos/playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import type { HostDiagnostic } from "../../../host/src/host-diagnostic";
-import { NodeKernelHost } from "../../../host/src/node-kernel-host";
+import { NodeKernelHost } from "../../../host/node/src/node-kernel-host";
 import { ZIG_BUNDLE_ADDRESS } from "./bundle-address";
 
 const image = process.env.KANDELO_ZIG_GUEST_IMAGE;
@@ -93,7 +93,7 @@ test("browser compiles and runs Zig inside Kandelo", async ({ page }) => {
   }));
   await page.goto("/__guest-zig-smoke");
   const result = await page.evaluate(async ({ cwd, env, argv, runtimeUrl, imageUrl, kernelUrl, lazyUrlMap }) => {
-    const { BrowserKernel } = await import(runtimeUrl) as typeof import("../../../host/src/browser-kernel-host");
+    const { BrowserKernel } = await import(runtimeUrl) as typeof import("../../../host/web/src/browser-kernel-host");
     const decoder = new TextDecoder();
     let stdout = "";
     let stderr = "";
@@ -118,7 +118,7 @@ test("browser compiles and runs Zig inside Kandelo", async ({ page }) => {
     }
   }, {
     cwd, env, argv,
-    runtimeUrl: `/@fs${resolve(import.meta.dirname, "../../../host/src/browser-kernel-host.ts")}`,
+    runtimeUrl: `/@fs${resolve(import.meta.dirname, "../../../host/web/src/browser-kernel-host.ts")}`,
     imageUrl: `/@fs${resolve(image)}`,
     kernelUrl: "/__guest-zig-kernel.wasm",
     lazyUrlMap: bundle ? { [ZIG_BUNDLE_ADDRESS]: `/@fs${resolve(bundle)}` } : undefined,

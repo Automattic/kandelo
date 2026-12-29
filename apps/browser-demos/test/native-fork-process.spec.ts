@@ -55,7 +55,7 @@ for (const arch of ["wasm32", "wasm64"] as const) {
       try {
         await page.goto(new URL("/trap-signal-test.html", baseURL!).href);
         const modulePath = fileURLToPath(new URL(
-          "../../../host/src/browser-kernel-host.ts", import.meta.url,
+          "../../../host/web/src/browser-kernel-host.ts", import.meta.url,
         ));
         const result = await page.evaluate(async ({
           moduleUrl, image, bytes, name, maxMemoryPages,

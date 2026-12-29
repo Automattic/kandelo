@@ -71,7 +71,7 @@ test("keeps kernel memory flat during increasing and repeated entropy reads", as
     } finally { await kernel.destroy(); }
   }, {
     programUrl: new URL(`/@fs/${programPath}`, baseURL).href,
-    moduleUrl: new URL(`/@fs/${resolve(import.meta.dirname, "../../../host/src/browser-kernel-host.ts")}`, baseURL).href,
+    moduleUrl: new URL(`/@fs/${resolve(import.meta.dirname, "../../../host/web/src/browser-kernel-host.ts")}`, baseURL).href,
   });
   expect(result.exitCode, result.stdout + result.stderr).toBe(0);
   expect(result.stderr).toBe("");

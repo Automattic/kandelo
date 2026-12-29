@@ -17,7 +17,7 @@
 # Justification: an upstream defect, fixed upstream by this same line and
 # not specific to Kandelo; it freezes on Linux as well. Kandelo keeps the
 # 6.2 release and backports the fix rather than reshaping the gallery
-# around it. host/test/kgpu-demos.test.ts
+# around it. host/node/test/kgpu-demos.test.ts
 # (raylib_gallery_runs_an_example_and_returns) covers the return.
 #
 # Exit: drop when the pinned raylib release contains c757c7435a (any

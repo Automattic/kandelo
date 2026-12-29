@@ -41,7 +41,7 @@
  * (WebGL context loss) is the worker's own failure: it stops handling
  * records and reports itself failed, so the device is reset.
  *
- * Browsers run this file as a module Worker (`gpu-worker.ts?worker&url`) and
+ * Browsers run this file as a module Worker (`kgpu-browser.ts` starts it) and
  * it starts itself on its first message; Node starts it through
  * `gpu-worker-node.ts`.
  */
@@ -156,7 +156,7 @@ function validInit(message: unknown): message is GpuWorkerInit {
  * shell decides nothing from them.
  *
  * WHY a factory export and not a patch of this module's classes: Node may
- * run this worker from tsup's bundle (dist/kgpu), whose classes are not
+ * run this worker from Vite's bundle (dist/kgpu), whose classes are not
  * the source modules a test imports. */
 interface KgpuObserver {
   record?(record: Uint8Array): void;

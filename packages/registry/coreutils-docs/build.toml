@@ -9,6 +9,7 @@ inputs = [
   # (including vfs-image-transport.ts, which capture-help-output.ts imports
   # to read the rootfs) is part of the output's identity.
   "host/src",
+  "host/node/src",
   "images/vfs/lib/kandelo-image-fs.ts",
   "images/vfs/lib/image-helpers.ts",
   "images/vfs/lib/lazy-archive-paths.ts",

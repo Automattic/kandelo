@@ -3,7 +3,7 @@
 // one booted shell can run them all. A partial shell (host/test/
 // partial-image.test.ts) and a full shell built with
 // `./run.sh local-build --with-package-group compilers-extra`
-// (host/test/extended-shell-image.test.ts and the browser specs' full-image
+// (host/node/test/extended-shell-image.test.ts and the browser specs' full-image
 // mode) run the same scripts.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";

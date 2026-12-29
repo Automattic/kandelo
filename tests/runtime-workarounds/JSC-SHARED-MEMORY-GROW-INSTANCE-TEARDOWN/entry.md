@@ -104,7 +104,7 @@ same check that selects JSC's process-memory budget):
 A memory group has a wider lifetime: another process in the same group can
 allocate after one participant exits. The browser kernel worker entry
 therefore reports `MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION` on
-JavaScriptCore (`host/src/browser-kernel-worker-entry.ts`), and the kernel
+JavaScriptCore (`host/web/src/browser-kernel-worker-entry.ts`), and the kernel
 creates each group's backing with its whole extent before any participant
 binds. Test fixtures that drive a kernel worker directly report the same flag
 (`host/test/support/fixture-memory-group.ts`). The group page allocator still
@@ -387,13 +387,13 @@ stack above). Reproduces on Playwright webkit-2359 (26.6), macOS.
 A released Safari (and the WebKit builds Kandelo supports) that runs
 `repro.html` and `repro-faithful.html` without crashing. Then remove
 `host/src/wasm-instance-retention.ts` and its call sites, the
-`drainBeforeEnding` branches in `host/src/worker-entry-browser.ts` and
+`drainBeforeEnding` branches in `host/web/src/worker-entry-browser.ts` and
 `terminateAfterFence` in `host/src/worker-supervisor.ts`, and
 `holdWorkerExistsLock` with its spec.
 
 Also let memory groups grow on WebKit as they do elsewhere: drop
 `MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION` from
-`host/src/browser-kernel-worker-entry.ts` and
+`host/web/src/browser-kernel-worker-entry.ts` and
 `host/test/support/fixture-memory-group.ts`, then the flag itself from
 `crates/runtime-core/src/memory_group.rs` and `tools/xtask/src/dump_abi.rs`.
 This also needs

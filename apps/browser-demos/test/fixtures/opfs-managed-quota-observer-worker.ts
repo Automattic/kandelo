@@ -1,4 +1,4 @@
-import "../../../../host/src/browser-kernel-worker-entry";
+import "../../../../host/web/src/browser-kernel-worker-entry";
 
 const open = FileSystemFileHandle.prototype.createSyncAccessHandle;
 FileSystemFileHandle.prototype.createSyncAccessHandle = async function (...parameters: Parameters<typeof open>) {

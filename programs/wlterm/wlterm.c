@@ -18,7 +18,7 @@
  * Under a tiling compositor the window is resized to its slot; wlterm
  * recomputes the grid from the new pixel size and re-sizes the PTY.
  *
- * Markers on stdout drive host/test/wlterm-smoke.test.ts:
+ * Markers on stdout drive host/node/test/wlterm-smoke.test.ts:
  *   WLTERM_READY            — window mapped + first frame committed
  *   WLTERM_GRID "<needle>"  — <needle> is now visible in the cell grid
  *   WLTERM_RESIZE cols=.. rows=.. — the compositor dictated a new size

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
 test("lost native replies settle on shutdown and OPFS writes survive strict reopen", async ({ playwright, browserName, baseURL }, testInfo) => {
@@ -25,7 +25,7 @@ test("lost native replies settle on shutdown and OPFS writes survive strict reop
     await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
     await page.goto(new URL("/pages/test-runner/?minimal=1", baseURL).href);
     await page.waitForFunction(() => (window as unknown as { __testRunnerReady?: boolean }).__testRunnerReady === true);
-    const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+    const module = fileURLToPath(new URL("../../../host/web/src/browser-kernel-host.ts", import.meta.url));
     const result = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl }) => {
       const NativeWorker = window.Worker;
       let allHeld!: () => void;

@@ -1,5 +1,5 @@
 /*
- * A guest TCP client for host TCP services (host/test/host-tcp-service.test.ts).
+ * A guest TCP client for host TCP services (host/node/test/host-tcp-service.test.ts).
  *
  *   host-tcp-service-client ADDR PORT BYTES [bound-effective]
  *

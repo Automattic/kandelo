@@ -446,7 +446,7 @@ reference time; `fbdoom-docs` is a typical example.
   man viewer (`mandoc-browser-bundle` in the shell) and verify
   `MANPAGER=cat man <section> <name>` renders the packaged page through lazy
   loading without requiring an additional pager package.
-  `host/test/man-shell-lazy-archive.test.ts` renders every page of every
+  `host/node/test/man-shell-lazy-archive.test.ts` renders every page of every
   docs archive in the image through `man` on the Node host; exercise
   browser lookup as well for a shipped port.
 
@@ -605,7 +605,7 @@ The simplest way to run a Wasm program is with `examples/run-example.ts`. For cu
 import { readFileSync } from "fs";
 import { CAPTURED_STDIO, CentralizedKernelWorker } from "../host/src/kernel-worker";
 import { NodePlatformIO } from "../host/src/vfs/host-directories";
-import { NodeWorkerAdapter } from "../host/src/worker-adapter";
+import { NodeWorkerAdapter } from "../host/node/src/worker-adapter-node";
 
 const CH_TOTAL_SIZE = 40 + 65536;
 const MAX_PAGES = 16384;
@@ -696,7 +696,7 @@ there is no host watermark or API for choosing the next identity.
 
 ## Browser UI Integration
 
-The browser UI uses `BrowserKernel` from `host/src/browser-kernel-host.ts`, which handles the browser kernel worker, process lifecycle, and filesystem in a browser-friendly API. The product UI lives under `apps/browser-demos/pages/kandelo/`, retained browser labs live under `apps/browser-demos/pages/`, and the host runtime itself is maintained under `host/src/` beside the Node.js host.
+The browser UI uses `BrowserKernel` from `host/web/src/browser-kernel-host.ts`, which handles the browser kernel worker, process lifecycle, and filesystem in a browser-friendly API. The product UI lives under `apps/browser-demos/pages/kandelo/`, retained browser labs live under `apps/browser-demos/pages/`, and the host runtime itself is maintained under `host/src/` beside the Node.js host.
 
 ### Lab page setup
 
@@ -1517,7 +1517,7 @@ preparation failure. Do not extend one observed signature and infer full
 coverage, or describe these limits as unavoidable Wasm boundaries.
 
 The `gobject-callback-tests` package and
-`host/test/gobject-callback-contract.test.ts` provide a durable CPU gate:
+`host/node/test/gobject-callback-contract.test.ts` provide a durable CPU gate:
 separate-unit argument/return/source cases, binding/class-handler/child-watch
 lifecycle cases, and ten pinned upstream GObject targets. Build through the
 normal resolver using the commands in

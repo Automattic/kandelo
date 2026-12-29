@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { NodeKernelHost } from '../../../../host/src/node-kernel-host';
+import { NodeKernelHost } from '../../../../host/node/src/node-kernel-host';
 import { runNpmCases } from './npm-consumer';
 import { npmInventory, npmTestInputs } from './npm-test-inputs';
 it('runs offline npm and the controlled guest registry through the installed package', async (context) => {

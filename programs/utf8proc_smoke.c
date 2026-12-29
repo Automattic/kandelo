@@ -11,7 +11,7 @@
  *   [GRAPHEME] a|b is a grapheme break; a regional-indicator pair is not.
  *
  * Prints one line per checkpoint and "UTF8PROC_SMOKE_OK" on success;
- * exits non-zero on any failure. host/test/utf8proc-smoke.test.ts
+ * exits non-zero on any failure. host/node/test/utf8proc-smoke.test.ts
  * asserts the markers.
  */
 #include <stdio.h>

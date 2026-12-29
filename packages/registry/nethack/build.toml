@@ -10,6 +10,7 @@ inputs = [
   "scripts/guest-build.ts",
   "tools/xtask/src/guest_build.rs",
   "host/src",
+  "host/node/src",
   "cargo:runtime-core",
 ]
 repo_url    = "https://github.com/brandonpayton/kandelo.git"

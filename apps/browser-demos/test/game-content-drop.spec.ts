@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { zipSync } from "fflate";
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { gotoMachineOrSkip } from "./support/kandelo-machine";
 import { dosVgaExecutable } from "./support/dos-program";
 import { quitDosAndCheck } from "./support/dos-exit";

@@ -6,8 +6,8 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { HOST_INPUT_WIRE } from "../src/generated/abi";
-import { hostKeyPress, hostKeyRecord } from "../src/input/host-input";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { hostKeyPress, hostKeyRecord } from "../web/src/input/host-input";
+import { NodeKernelHost } from "../node/src/node-kernel-host";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 let fixture: ReturnType<typeof compileSdkFixture>;

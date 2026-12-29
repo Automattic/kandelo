@@ -206,7 +206,7 @@ run_exact_abi_source_vitest() {
         resource_file_number=$((resource_file_number + 1))
         selected_path="${excluded_arg#--exclude=}"
         case "$selected_path" in
-            test/*) test_file="host/$selected_path" ;;
+            test/*|node/test/*|web/test/*) test_file="host/$selected_path" ;;
             ../*) test_file="${selected_path#../}" ;;
             *)
                 echo "ci-run-test-suite: invalid source-only resource path: $selected_path" >&2
@@ -381,7 +381,7 @@ for (const source of sources) {
     if (visited.has(current)) continue;
     visited.add(current);
     const rel = relative(root, current);
-    if (rel === "host/src/binary-resolver.ts") {
+    if (rel === "host/node/src/binary-resolver.ts") {
       throw new Error(`source-only import closure reaches binary-resolver: ${relative(root, source)}`);
     }
     if (current !== source && prepared.has(current)) {
@@ -776,7 +776,7 @@ case "$suite" in
                 cd host
                 KANDELO_VITEST_RUNTIME=bun bash "$REPO_ROOT/scripts/record-test-report.sh" vitest \
                     bun x --bun vitest run \
-                    test/teardown-reclaim.test.ts \
+                    node/test/teardown-reclaim.test.ts \
                     test/pthread.test.ts \
                     test/heap-safepoint.test.ts
             )

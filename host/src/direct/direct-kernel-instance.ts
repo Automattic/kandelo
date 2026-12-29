@@ -340,7 +340,7 @@ const env = (name: string): string | undefined => (isNode ? process.env[name] : 
  * Test-only fault boundary (Node, KANDELO_TEST_DIRECT_EXIT_HOLDING_LOCK=1):
  * a direct clock_gettime ends its Worker outright, with no trap handler,
  * while it holds the kernel lock and the kernel Worker sleeps waiting for
- * it. host/test/worker-supervisor-dead-holder.test.ts checks that the
+ * it. host/node/test/worker-supervisor-dead-holder.test.ts checks that the
  * machine then fails naming the process instead of hanging.
  */
 const exitHoldingLock = env("KANDELO_TEST_DIRECT_EXIT_HOLDING_LOCK") === "1";

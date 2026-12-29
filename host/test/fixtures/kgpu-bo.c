@@ -1,6 +1,6 @@
 /*
  * kgpu-bo: a kgpu BO survives a GPU device restart (Rust GPU slice 5
- * rulings G6 and G9), for host/test/kgpu-host.test.ts `bo_crash`.
+ * rulings G6 and G9), for host/node/test/kgpu-host.test.ts `bo_crash`.
  *
  * On a kgpu display machine it makes one GPU BO through the DRM render
  * node, then runs rounds: each creates a kgpu context, submits a clear and

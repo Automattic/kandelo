@@ -44,7 +44,7 @@ first, and that waits for a fixed wasm-ld.
   the loader first: the link at `-O0` was invalid, and at `-O2` wasm-opt 133
   refused the module. With `loader_position`, both link, and wasm-ld reports
   the mismatch.
-- The SDK test `host/test/sdk-plugin-modules.test.ts` ("an Autoconf-style
+- The SDK test `host/node/test/sdk-plugin-modules.test.ts` ("an Autoconf-style
   dlopen probe links to a valid module") checks the `char dlopen (void);`
   probe with no `-ldl`, with `-ldl` and with `-lc`.
 - Not checked: wasm-ld before 23.1.3.

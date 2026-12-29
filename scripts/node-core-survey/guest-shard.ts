@@ -1,4 +1,4 @@
-import type { NodeKernelHost, NodeKernelHostOptions } from "../../host/src/node-kernel-host";
+import type { NodeKernelHost, NodeKernelHostOptions } from "../../host/node/src/node-kernel-host";
 import type { ProcessGenerationEvent } from "../../host/src/process-generation-observation";
 
 type GuestHost = Pick<NodeKernelHost,

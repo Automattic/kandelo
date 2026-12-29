@@ -11,7 +11,7 @@
  * reclaimable, instead of being force-terminated while parked in Atomics.wait.
  *
  * It never exits on its own, so a cooperative teardown exit is observable as
- * an exit status of 137 (128 + SIGKILL). host/test/teardown-reclaim.test.ts
+ * an exit status of 137 (128 + SIGKILL). host/node/test/teardown-reclaim.test.ts
  * asserts exactly that, on both V8 (Node) and JSC (Bun).
  */
 #include <unistd.h>

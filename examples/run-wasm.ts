@@ -15,7 +15,7 @@
  */
 import { readFileSync } from "fs";
 import { resolve } from "path";
-import { NodeKernelHost } from "../host/src/node-kernel-host";
+import { NodeKernelHost } from "../host/node/src/node-kernel-host";
 
 async function main(): Promise<void> {
     const wasmArg = process.argv[2];

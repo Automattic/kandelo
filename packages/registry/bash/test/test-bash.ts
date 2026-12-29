@@ -7,7 +7,7 @@
 import { readFileSync } from "fs";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { NodeKernelHost } from "../../../../host/node/src/node-kernel-host";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "../../../..");

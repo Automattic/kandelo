@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { expect, test, type Page } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { sharedMemoryProgramPath } from "../../../host/src/shared-memory-program";
 import { WORKER_EXISTS_LOCK } from "../../../host/src/worker-life-lock";
 import {
@@ -85,14 +85,14 @@ test.beforeAll(async () => {
 });
 test.afterAll(() => { for (const cleanup of cleanups.reverse()) cleanup(); });
 
-type Machine = import("../../../host/src/browser-kernel-host").BrowserKernel;
+type Machine = import("../../../host/web/src/browser-kernel-host").BrowserKernel;
 type MachineWindow = Window & { machine: Machine; output: string };
 
 /** Start a machine that keeps running between the calls of a test. */
 async function boot(page: Page): Promise<void> {
   await page.goto(`/@fs${directory}/index.html`);
   await page.evaluate(async ({ root, directory }) => {
-    const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+    const { BrowserKernel } = await import(`/@fs${root}/host/web/src/browser-kernel-host.ts`);
     const [kernelWasm, vfsImage] = await Promise.all(["kernel.wasm", "disk.image"]
       .map((name) => fetch(`/@fs${directory}/${name}`).then((response) => response.arrayBuffer())));
     const page = window as unknown as MachineWindow;

@@ -3,7 +3,7 @@
  *
  * Exposes window.__runSqliteTest("select1.test", timeoutMs) for Playwright.
  */
-import { BrowserKernel } from "@host/browser-kernel-host";
+import { BrowserKernel } from "../../../../host/web/src/browser-kernel-host";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { writeVfsFile } from "../../../../images/vfs/lib/image-helpers";
 import { restoreVerifiedImageForBuild } from "../../lib/kernel-owned-boot";

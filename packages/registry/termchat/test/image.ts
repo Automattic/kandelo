@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
-import { resolveBinary } from "../../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../../host/node/src/binary-resolver";
 
 export const transferBytes = Uint8Array.from({ length: 32775 }, (_, i) => i % 256);
 export async function termchatImage(): Promise<Uint8Array> {

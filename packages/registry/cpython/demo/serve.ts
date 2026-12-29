@@ -14,7 +14,7 @@
 import { existsSync } from "fs";
 import { resolve, dirname } from "path";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../../host/node/src/binary-resolver";
 
 const scriptDir = dirname(new URL(import.meta.url).pathname);
 const repoRoot = resolve(scriptDir, "../../../..");

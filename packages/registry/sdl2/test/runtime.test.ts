@@ -4,9 +4,9 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { NodeKernelHost } from "../../../../host/node/src/node-kernel-host";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
-import { evdevRecords } from "../../../../host/src/input/host-input";
+import { evdevRecords } from "../../../../host/web/src/input/host-input";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../../../..");

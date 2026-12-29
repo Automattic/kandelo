@@ -5,7 +5,7 @@ import { opfsTest as test } from "./support/opfs-page";
 
 const module = (name: string) => `/@fs${resolve(import.meta.dirname, "../pages/kandelo/kernel-host", name)}`;
 const urls = { disk: module("saved-disk.ts"), source: module("opfs-source-image.ts"),
-  leases: `/@fs${resolve(import.meta.dirname, "../../../host/src/browser-persistence-computer-lease.ts")}` };
+  leases: `/@fs${resolve(import.meta.dirname, "../../../host/web/src/browser-persistence-computer-lease.ts")}` };
 
 test("the page's earlier record gives addresses only, and any damage to it gives none", async ({ page }) => {
   await page.goto("/trap-signal-test.html");

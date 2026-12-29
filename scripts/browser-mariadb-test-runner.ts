@@ -13,7 +13,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 
-import { resolveBinary } from "../host/src/binary-resolver";
+import { resolveBinary } from "../host/node/src/binary-resolver";
 import { MARIADB_TEST_IMAGE_URL } from "../packages/registry/mariadb/test/environment";
 import { mariaDbStockCommand } from "../packages/registry/mariadb/test/stock-command";
 import { ViteStartupOutput } from "./vite-startup-output";

@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test as browserTest } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { persistentBaseFixture } from "../../../host/test/fixtures/persistent-base-image";
 import { opfsTest as test } from "./support/opfs-page";
 
@@ -39,7 +39,7 @@ test(`browser-enforced OPFS quota preserves durable data and allows a source-fre
       if (observed.overrideActive !== limited) throw new Error("Browser quota override did not reach the requested state");
     });
     const result = await page.evaluate(async parameters => {
-      const { BrowserKernel } = await import(parameters.moduleUrl) as typeof import("../../../host/src/browser-kernel-host");
+      const { BrowserKernel } = await import(parameters.moduleUrl) as typeof import("../../../host/web/src/browser-kernel-host");
       const setQuota = (window as unknown as { setManagedQuota(limited: boolean): Promise<void> }).setManagedQuota;
       const blockSource = (window as unknown as { blockImportedSource(): Promise<void> }).blockImportedSource;
       const root = await navigator.storage.getDirectory();
@@ -133,7 +133,7 @@ test(`browser-enforced OPFS quota preserves durable data and allows a source-fre
           }
         }
       }
-    }, { moduleUrl: new URL(`/@fs/${resolve(repository, "host/src/browser-kernel-host.ts")}`, baseURL).href,
+    }, { moduleUrl: new URL(`/@fs/${resolve(repository, "host/web/src/browser-kernel-host.ts")}`, baseURL).href,
       observerUrl: new URL(`/@fs/${resolve(repository, "apps/browser-demos/test/fixtures/opfs-managed-quota-observer-worker.ts")}?worker_file&type=module`, baseURL).href,
       imageUrl, kernelUrl, pressureBytes });
     await testInfo.attach("browser-managed-quota", { contentType: "application/json", body: JSON.stringify({

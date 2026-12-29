@@ -1,5 +1,5 @@
 // The interface between grouped-side-module-main.cc and
-// grouped-side-module-lib.cc (host/test/grouped-side-modules.test.ts).
+// grouped-side-module-lib.cc (host/node/test/grouped-side-modules.test.ts).
 // Each class with a vtable has an out-of-line key function, so its vtable
 // and typeinfo have exactly one definition: Shape's, Rect's and MainError's
 // in the main executable, Circle's and Box's in the side module. Box derives

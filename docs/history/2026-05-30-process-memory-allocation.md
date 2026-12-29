@@ -191,8 +191,8 @@ Validation:
 
 Files likely involved:
 
-- `host/src/browser-kernel-worker-entry.ts`
-- `host/src/node-kernel-worker-entry.ts`
+- `host/web/src/browser-kernel-worker-entry.ts`
+- `host/node/src/node-kernel-worker-entry.ts`
 - `host/src/kernel-worker.ts`
 - `host/src/thread-allocator.ts`
 - `host/test/centralized-test-helper.ts`

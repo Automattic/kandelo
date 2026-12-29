@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../../host/node/src/binary-resolver";
 import { readWasmCustomSectionPayload } from "../../../../host/src/constants";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
 import {

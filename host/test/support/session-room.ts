@@ -1,7 +1,7 @@
 import { MessageChannel } from "node:worker_threads";
 import { vi } from "vitest";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { NodeKernelHost, type NodeKernelHostOptions, type SpawnOptions } from "../../src/node-kernel-host";
+import { NodeKernelHost, type NodeKernelHostOptions, type SpawnOptions } from "../../node/src/node-kernel-host";
 
 /** A disk with what the C library looks for, and nothing else. */
 export async function smallImage(): Promise<Uint8Array> {

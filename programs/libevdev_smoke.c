@@ -1,5 +1,5 @@
 /*
- * libevdev port smoke test (PR5a), driven by host/test/libevdev-smoke.test.ts.
+ * libevdev port smoke test (PR5a), driven by host/node/test/libevdev-smoke.test.ts.
  *
  * Exercises the exact libevdev surface libinput's evdev backend is built
  * on: libevdev_new_from_fd() (which does the EVIOCG* capability probing),

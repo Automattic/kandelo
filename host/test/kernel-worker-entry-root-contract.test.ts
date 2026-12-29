@@ -4,8 +4,8 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 const ENTRY_SOURCES = [
-  "../src/browser-kernel-worker-entry.ts",
-  "../src/node-kernel-worker-entry.ts",
+  "../web/src/browser-kernel-worker-entry.ts",
+  "../node/src/node-kernel-worker-entry.ts",
 ] as const;
 
 // The rest come from `runtime.callbacks()`, which both entries spread.

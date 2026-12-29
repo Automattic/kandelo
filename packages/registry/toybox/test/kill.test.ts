@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { NodeKernelHost } from "../../../../host/node/src/node-kernel-host";
 import { signalExitStatus } from "../../../../host/src/trap-signals";
 import { tryResolveRootfsArtifact } from "../../../../host/test/support/rootfs-artifact";
 

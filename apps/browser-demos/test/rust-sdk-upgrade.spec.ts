@@ -128,7 +128,7 @@ test("real SDK replacement invalidates Cargo caches and remains fresh across OPF
         lazyUrlMap,
         driverSize,
         identity,
-        kernelModule: moduleUrl("../../../host/src/browser-kernel-host.ts"),
+        kernelModule: moduleUrl("../../../host/web/src/browser-kernel-host.ts"),
         fixtureModule: moduleUrl(
           "../../../host/test/fixtures/rust-sdk-upgrade-checks.ts",
         ),

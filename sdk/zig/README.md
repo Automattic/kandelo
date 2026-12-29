@@ -186,7 +186,7 @@ KANDELO_ZIG_GUEST_IMAGE="$PWD/.scratch/guest-zig-smoke.kandelo-disk" \
 
 export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
 export WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$PWD/local-binaries/source-only-v1"
-scripts/dev-shell.sh bash -c 'cd host && npx vitest run test/partial-image.test.ts'
+scripts/dev-shell.sh bash -c 'cd host && npx vitest run node/test/partial-image.test.ts'
 KANDELO_ZIGCLI_PARTIAL_IMAGE=1 npx --prefix apps/browser-demos playwright test \
   -c apps/browser-demos/playwright.config.ts zigcli-shell.spec.ts --project=chromium
 ```

@@ -1,4 +1,4 @@
-import { BrowserKernel } from "../../../host/src/browser-kernel-host";
+import { BrowserKernel } from "../../../host/web/src/browser-kernel-host";
 import { measureProgram, type ProgramWorkload, type ProgramSample } from "../../program-sample";
 
 declare global {

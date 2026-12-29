@@ -1,5 +1,5 @@
 /**
- * Browser peer of host/test/signal-handler-exception.test.ts: an exception
+ * Browser peer of host/node/test/signal-handler-exception.test.ts: an exception
  * that leaves a caught signal handler retires the handler frame (depth,
  * alternate-stack use, shadow-stack window) and keeps the handler's mask,
  * as on Linux. The wasm32 program is fork-instrumented; the raw wasm64

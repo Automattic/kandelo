@@ -6,7 +6,7 @@
 // executor, and the engine's own WebGL 2 on an OffscreenCanvas; the pixels
 // it prints are what that renderer read back.
 //
-// WHY a browser spec: host/test/kgpu-host.test.ts proves the same path on
+// WHY a browser spec: host/node/test/kgpu-host.test.ts proves the same path on
 // Node against a WebGL 2 test double. Only a browser has a real renderer,
 // so only here do the printed pixels come from an actual GPU clear.
 import { test, expect } from '../playwright-test';
@@ -14,7 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { KandeloImageFs } from '../../../images/vfs/lib/kandelo-image-fs';
-import { resolveBinary } from '../../../host/src/binary-resolver';
+import { resolveBinary } from '../../../host/node/src/binary-resolver';
 import { assertFreshGpuExecutor } from '../../../host/test/support/kgpu-executor-fresh';
 import { buildProgramsFixture, requireBuiltFixtures } from './support/program-fixtures';
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from './support/browser-memory-boundary';
@@ -65,7 +65,7 @@ type Group = 'gpu' | 'plain' | 'none';
  * device after its exit. */
 async function machine(page: import('@playwright/test').Page, arms: Array<{ path: string; group: Group }>): Promise<Machine> {
     return await page.evaluate(async ({ root, out, arms }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel } = await import(`/@fs${root}/host/web/src/browser-kernel-host.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         let stdout = '', stderr = '';
@@ -164,7 +164,7 @@ test('refuses kgpu outside the GPU\'s memory group with EOPNOTSUPP', async ({ pa
 // pins mid-flight (there is deliberately no test-only hold hook, Ruling
 // R19); that pins are held while work is in flight and released only once
 // it retires is proven on Node by `exit_while_pinned_publishes_after_retired`
-// in host/test/kgpu-host.test.ts.
+// in host/node/test/kgpu-host.test.ts.
 test('leaves no device-pinned frames after each of 20 runs exits', async ({ page }, info) => {
     test.setTimeout(240000);
     const pageErrors = await open(page);

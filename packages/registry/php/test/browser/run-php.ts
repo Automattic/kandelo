@@ -6,7 +6,7 @@
  * Runs multiple PHP invocations and reports results as JSON in #results.
  */
 
-import { BrowserKernel } from "../../../../../host/src/browser-kernel-host";
+import { BrowserKernel } from "../../../../../host/web/src/browser-kernel-host";
 import { KandeloImageFs } from "../../../../../images/vfs/lib/kandelo-image-fs";
 import {
   ensureDir,

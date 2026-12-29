@@ -1,4 +1,4 @@
-import type { NodeKernelHost } from "../../src/node-kernel-host";
+import type { NodeKernelHost } from "../../node/src/node-kernel-host";
 import { rustCompilerEnv } from "./rust-guest-env";
 import { readRustCompilerJob } from "./rust-guest-job";
 

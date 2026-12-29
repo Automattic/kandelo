@@ -2,9 +2,9 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { persistentBaseFixture, PERSISTENT_BOOTSTRAP_CERTIFICATE_URL } from "../../../host/test/fixtures/persistent-base-image";
-import { BROWSER_MITM_CA_BUNDLE_PATH } from "../../../host/src/networking/browser-mitm-ca-env";
+import { BROWSER_MITM_CA_BUNDLE_PATH } from "../../../host/web/src/networking/browser-mitm-ca-env";
 import { opfsTest as test } from "./support/opfs-page";
 
 const repository = resolve(import.meta.dirname, "../../..");
@@ -24,7 +24,7 @@ for (const bootstrapSource of ["resident", "deferred"] as const) {
       await page.route(kernelUrl, route => route.fulfill({ body: kernel }));
       await page.goto(new URL("/trap-signal-test.html", baseURL).href);
       const result = await page.evaluate(async parameters => {
-        const { BrowserKernel } = await import(parameters.moduleUrl) as typeof import("../../../host/src/browser-kernel-host");
+        const { BrowserKernel } = await import(parameters.moduleUrl) as typeof import("../../../host/web/src/browser-kernel-host");
         const root = await navigator.storage.getDirectory();
         const name = `bootstrap-files-${crypto.randomUUID()}`;
         const directory = await root.getDirectoryHandle(name, { create: true });
@@ -75,7 +75,7 @@ for (const bootstrapSource of ["resident", "deferred"] as const) {
             await root.removeEntry(name, { recursive: true });
           }
         }
-      }, { moduleUrl: new URL(`/@fs/${resolve(repository, "host/src/browser-kernel-host.ts")}`, baseURL).href,
+      }, { moduleUrl: new URL(`/@fs/${resolve(repository, "host/web/src/browser-kernel-host.ts")}`, baseURL).href,
         imageUrl, kernelUrl, caPath: BROWSER_MITM_CA_BUNDLE_PATH });
       expect(result.lengths).toHaveLength(3);
       expect(result.lengths.every(length => length > 0 && length < 65536)).toBe(true);

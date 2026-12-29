@@ -1,4 +1,4 @@
-// Disposable dedicated kernel Worker for host/test/kgpu-boundary.test.ts.
+// Disposable dedicated kernel Worker for host/node/test/kgpu-boundary.test.ts.
 //
 // WHY a Worker of its own: the test plays the GPU host adapter, so it needs
 // the kernel worker's kgpu entry points and kick callback directly, and a
@@ -11,12 +11,12 @@ import { CentralizedKernelWorker } from '../../src/kernel-worker';
 import { fixtureMemoryGroup } from '../support/fixture-memory-group';
 import { fixturePrograms } from '../support/fixture-programs';
 import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
-import { NodePlatformIO } from '../../src/vfs/host-directories';
+import { NodePlatformIO } from '../../node/src/vfs/host-directories';
 import { configureRootfsOverlayFromImage } from '../../src/process-lifecycle';
 import { createClosedLazyAssetFetcher } from '../../src/vfs/closed-lazy-assets';
 import { imageReadFromContainer } from '../../src/vfs/deferred-fetch';
-import { createNodeForkResumeServiceWorker } from '../../src/fork-resume-service-node';
-import { NodeWorkerAdapter } from '../../src/worker-adapter';
+import { createNodeForkResumeServiceWorker } from '../../node/src/fork-resume-service-node';
+import { NodeWorkerAdapter } from '../../node/src/worker-adapter-node';
 import {
   KGPU_COMPLETION_CONTEXT_LOST,
   KGPU_COMPLETION_RETIRED,

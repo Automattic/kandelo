@@ -11,7 +11,7 @@
 import { readFileSync } from "fs";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
-import { NodeKernelHost } from "../../host/src/node-kernel-host.js";
+import { NodeKernelHost } from "../../host/node/src/node-kernel-host.js";
 import { INPUT_DELIVERY_ARGV, inputDeliveryRun } from "../input-delivery.js";
 import type { BenchmarkSuite } from "../types.js";
 

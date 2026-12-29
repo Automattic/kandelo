@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Page } from "../playwright-test";
-import { resolveBinary, tryResolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary, tryResolveBinary } from "../../../host/node/src/binary-resolver";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { machineUrl } from "./support/kandelo-machine";
 import { runTerminalCommand } from "./support/terminal-command";
@@ -78,7 +78,7 @@ test("guest df enumerates filesystems without persistence", async ({ page, baseU
       return { code: await exit, output };
     } finally { await kernel.destroy(); }
   }, {
-    moduleUrl: new URL("/@fs/" + join(import.meta.dirname, "../../../host/src/browser-kernel-host.ts"), baseURL).href,
+    moduleUrl: new URL("/@fs/" + join(import.meta.dirname, "../../../host/web/src/browser-kernel-host.ts"), baseURL).href,
     kernelUrl, imageUrl,
     script: readFileSync(join(import.meta.dirname, "../../../host/test/fixtures/df-filesystems.sh"), "utf8"),
   });

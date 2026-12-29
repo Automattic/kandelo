@@ -14,7 +14,7 @@
  * platform token, <GLES2/gl2.h>), so the driver's EGL and GL models, its
  * command stream and its kgpu calls are what reach the kernel's kgpu
  * device, the GPU worker and the renderer.
- * host/test/kgpu-host.test.ts runs it on Node, and
+ * host/node/test/kgpu-host.test.ts runs it on Node, and
  * apps/browser-demos/test/kgpu-egl-clear.spec.ts in each browser engine.
  *
  * Any failing EGL call prints `kgpu-egl-clear: <call> failed: 0x<egl

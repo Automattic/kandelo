@@ -10,9 +10,9 @@
  * every host does.
  */
 import { readFileSync } from "node:fs";
-import { tryResolveBinary } from "../../src/binary-resolver";
+import { tryResolveBinary } from "../../node/src/binary-resolver";
 import { CentralizedKernelWorker } from "../../src/kernel-worker";
-import { NodePlatformIO } from "../../src/vfs/host-directories";
+import { NodePlatformIO } from "../../node/src/vfs/host-directories";
 import type { WasmReader } from "../../src/program-facts";
 import type { SyscallSubmitModules } from "../../src/syscall-submit";
 

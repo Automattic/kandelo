@@ -1,4 +1,4 @@
-import type { BrowserKernel } from "@host/browser-kernel-host";
+import type { BrowserKernel } from "../../../../../host/web/src/browser-kernel-host";
 import {
   KANDELO_DEMO_CONFIG_PATH,
   MAX_KANDELO_DEMO_CONFIG_BYTES,

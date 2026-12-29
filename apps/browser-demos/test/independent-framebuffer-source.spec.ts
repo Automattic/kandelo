@@ -1,7 +1,7 @@
 import { expect, test } from "../playwright-test";
 import { fileURLToPath } from "node:url";
 
-const renderer = fileURLToPath(new URL("../../../host/src/framebuffer/index.ts", import.meta.url));
+const renderer = fileURLToPath(new URL("../../../host/web/src/framebuffer/index.ts", import.meta.url));
 const session = process.env.R458_SESSION_SOURCE ?? fileURLToPath(new URL("../../../web-libs/kandelo-session/src/kernel-host.ts", import.meta.url));
 
 declare global {

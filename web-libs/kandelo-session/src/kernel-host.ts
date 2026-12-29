@@ -1,6 +1,6 @@
 import type { GpuDeviceState } from "./gpu-device-state";
 import { ERRNO } from "../../../host/src/generated/abi";
-import { hostKeyPress, hostPointerLost, hostPointerRecord } from "../../../host/src/input/host-input.js";
+import { hostKeyPress, hostPointerLost, hostPointerRecord } from "../../../host/web/src/input/host-input.js";
 import type { KmsPointerGeometry } from "./kms-pointer";
 import { attachKgpuDisplaySink } from "../../../host/src/kgpu/display-sink";
 import { memoryGroupShellCommand, memoryGroupShellPrefix } from "./machine-display";
@@ -352,7 +352,7 @@ export interface KernelLike {
    */
   writeFileToVfs?(path: string, bytes: Uint8Array, mode?: number): Promise<void>;
   /** Pass events at the host's keyboard and pointer to the kernel
-   *  (`host/src/input/host-input.ts`). */
+   *  (`host/web/src/input/host-input.ts`). */
   reportInput?(records: Uint8Array): void;
   /**
    * Report the CRTC canvas's display size in device pixels. The GPU
@@ -676,7 +676,7 @@ export interface FramebufferHandle {
    *  (`KeyboardEvent.code`). For controls the page draws itself. */
   sendKey(code: string, down: boolean): void;
   /** Pass on records of a mouse locked to the canvas
-   *  (`host/src/framebuffer/browser-controls.ts`). */
+   *  (`host/web/src/framebuffer/browser-controls.ts`). */
   sendPointer(records: Uint8Array): void;
   /**
    * Return a compatibility handle for the machine-level PCM output.
@@ -3585,7 +3585,7 @@ export class LiveKernelHost implements KernelHost {
       setBoundPid(pid);
       // Lazy-import the host renderer so it is not pulled into Kandelo
       // bundles that do not render framebuffers.
-      void import("../../../host/src/framebuffer/canvas-renderer.js").then(({ attachCanvas }) => {
+      void import("../../../host/web/src/framebuffer/canvas-renderer.js").then(({ attachCanvas }) => {
         if (attachedPid !== pid) return; // raced with unbind
         // WHY: an undefined owning accessor means independent browser pixels,
         // not a callback that silently returns no guest memory. Passing a dummy

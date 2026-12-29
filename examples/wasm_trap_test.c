@@ -4,7 +4,7 @@
  *
  * This is the minimal reproducer for the host-side bug fixed in the
  * PR adding `{type:"exit"}` handlers in
- * host/src/node-kernel-worker-entry.ts: if a process worker traps in
+ * host/node/src/node-kernel-worker-entry.ts: if a process worker traps in
  * user space (e.g. assertion failure inside mallocng, abort()'s
  * `for(;;) a_crash()` loop, or any direct `__builtin_trap()`),
  * worker-main.ts catches the `unreachable` RuntimeError and posts

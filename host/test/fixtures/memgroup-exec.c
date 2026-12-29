@@ -1,5 +1,5 @@
 /*
- * Guest side of host/test/memgroup-exec.test.ts: what kandelo-memgroup does.
+ * Guest side of host/node/test/memgroup-exec.test.ts: what kandelo-memgroup does.
  * Create or open a memory group, make it this process's exec memory group,
  * and exec the target program.
  *

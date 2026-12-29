@@ -1,7 +1,7 @@
 /*
  * kgpu-park-signal: a kgpu submission parked on another source's fence is
  * interruptible (Rust GPU slice 5 ruling F18, Task 6 review I2; Task 7
- * review M6), for host/test/kgpu-display.test.ts.
+ * review M6), for host/node/test/kgpu-display.test.ts.
  *
  * On a kgpu display machine whose GPU worker sends no vblanks (the
  * `stopVblanks` test hook), an atomic flip of a kgpu BO stays pending, and

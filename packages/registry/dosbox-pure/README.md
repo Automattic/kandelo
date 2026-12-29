@@ -254,7 +254,7 @@ fetch of the pinned Keen archive through the public production proxy. These chec
 do not establish general DOS game compatibility or audio quality.
 `apps/browser-demos/test/game-content-drop.spec.ts` checks the base shell's
 DOS, ROM and ScummVM imports, mixed-content picker and rejected archives.
-`host/test/shell-dos-import.test.ts` checks the installed shell commands and
+`host/node/test/shell-dos-import.test.ts` checks the installed shell commands and
 lazy engine loading through the Node host. Native import logic checks live
 in `tests/package-system/game-import_test.py`.
 

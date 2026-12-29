@@ -9,10 +9,8 @@ import { cpus, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import {
-  NodeWorkerAdapter,
-  type WorkerHandle,
-} from "../host/src/worker-adapter";
+import { NodeWorkerAdapter } from "../host/node/src/worker-adapter-node";
+import { type WorkerHandle } from "../host/src/worker-adapter";
 
 type Mode = "bundle" | "tsx";
 

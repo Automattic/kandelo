@@ -1,8 +1,8 @@
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { runFetchedWasmProgram } from "./run-fetched-wasm-program";
 
-// The browser peer of host/test/cxx-terminate.test.ts: C++ allocation
+// The browser peer of host/node/test/cxx-terminate.test.ts: C++ allocation
 // failure throws std::bad_alloc, and an exception with no handler calls
 // std::terminate, so the process is killed by SIGABRT (docs/sdk-guide.md,
 // "C++ exceptions").

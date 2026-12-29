@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { resolveBinary } from "../../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../../host/node/src/binary-resolver";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { MARIADB_TEST_ROOT } from "./environment";
 

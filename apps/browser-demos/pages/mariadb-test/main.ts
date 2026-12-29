@@ -15,7 +15,7 @@
  *   mariadb (daemon, port 3306)
  *   mysqltest (transient, one per __runMariadbTest call)
  */
-import { BrowserKernel } from "@host/browser-kernel-host";
+import { BrowserKernel } from "../../../../host/web/src/browser-kernel-host";
 import kernelWasmUrl from "@kernel-wasm?url";
 import {
   MARIADB_TEST_IMAGE_URL, MARIADB_TEST_ROOT, MARIADB_TEST_SOCKET, mariaDbTestEnvironment,

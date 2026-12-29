@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../../host/node/src/binary-resolver";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
 
 const rubyBinary = tryResolveBinary("programs/ruby/ruby.wasm");

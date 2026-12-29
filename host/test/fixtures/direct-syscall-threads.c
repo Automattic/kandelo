@@ -21,7 +21,7 @@
  *   it from a direct pipe read, so nothing else wakes the kernel Worker.
  *
  * Exits non-zero at the first wrong result. Used by
- * host/test/direct-syscall-glue.test.ts and
+ * host/node/test/direct-syscall-glue.test.ts and
  * apps/browser-demos/test/direct-syscall-glue.spec.ts.
  */
 #include <errno.h>

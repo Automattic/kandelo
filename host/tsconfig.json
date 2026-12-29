@@ -10,11 +10,10 @@
     "ignoreDeprecations": "6.0",
     "skipLibCheck": true,
     "outDir": "dist",
-    "rootDir": "src",
     "declaration": true,
     "sourceMap": true,
     "lib": ["ES2024", "ES2024.SharedMemory", "DOM"],
     "types": ["node", "vite/client"]
   },
-  "include": ["src"]
+  "include": ["src", "node/src", "web/src"]
 }

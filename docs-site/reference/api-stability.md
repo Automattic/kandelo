@@ -6,7 +6,7 @@ This applies to:
 
 - `BrowserKernel` constructor and boot options;
 - browser worker entry packaging;
-- package export paths;
+- `@kandelo/web` and `@kandelo/node` package export paths;
 - VFS image metadata;
 - `/etc/kandelo/demo.json`;
 - gallery manifest fields;

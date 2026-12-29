@@ -2,14 +2,14 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { ABI_SYSCALLS } from "../../../host/src/generated/abi";
 import type { DirectSyscallCount } from "../../../host/src/process-answers";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from "./support/browser-memory-boundary";
 
-// The browser half of host/test/direct-syscall-glue.test.ts: an SDK program
+// The browser half of host/node/test/direct-syscall-glue.test.ts: an SDK program
 // runs its eligible syscalls in its own Worker, and runs unchanged with
 // BrowserKernel's `directSyscalls: false`.
 const probe = new URL("../../../host/test/fixtures/direct-syscall-probe.c", import.meta.url);
@@ -94,7 +94,7 @@ for (const kind of ["on", "off"] as const) {
     page.on("pageerror", error => errors.push(error.message));
     await installBrowserMemoryBoundaryProbe(page);
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+    const module = fileURLToPath(new URL("../../../host/web/src/browser-kernel-host.ts", import.meta.url));
     try {
       const result = await page.evaluate(async ({ url, exitGroup, directSyscalls, argv }) => {
         const { BrowserKernel } = await import(/* @vite-ignore */ url);
@@ -263,7 +263,7 @@ for (const kind of ["on", "off"] as const) {
 
 // A program in a shared-memory group, through the same BrowserKernel (its
 // Worker supervisor owns the grouped Workers), as
-// host/test/grouped-in-thread-host.test.ts runs it on Node.
+// host/node/test/grouped-in-thread-host.test.ts runs it on Node.
 const groupedProbes = [{
   name: "in-thread", source: "grouped-sdk-in-thread.c", marker: "grouped-sdk-in-thread PASS",
   served: [[ABI_SYSCALLS.Getpid, 1000], [ABI_SYSCALLS.Write, 101], [ABI_SYSCALLS.Read, 100]],
@@ -293,7 +293,7 @@ for (const probe of groupedProbes) for (const kind of ["on", "off"] as const) {
       await page.route("**/__direct_image", route => route.fulfill({ body: Buffer.from(imageBytes) }));
       await installBrowserMemoryBoundaryProbe(page);
       await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-      const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+      const module = fileURLToPath(new URL("../../../host/web/src/browser-kernel-host.ts", import.meta.url));
       const result = await page.evaluate(async ({ url, directSyscalls }) => {
         const { BrowserKernel } = await import(/* @vite-ignore */ url);
         const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
@@ -335,7 +335,7 @@ for (const probe of groupedProbes) for (const kind of ["on", "off"] as const) {
 }
 
 // A server that waits for a peer outside the machine, through
-// BrowserKernel.fetchInKernel, as host/test/direct-syscall-glue.test.ts does
+// BrowserKernel.fetchInKernel, as host/node/test/direct-syscall-glue.test.ts does
 // on Node.
 for (const kind of ["on", "off"] as const) {
   test(`a server for outside connections with direct syscalls ${kind}`, async ({ page, baseURL }) => {
@@ -352,7 +352,7 @@ for (const kind of ["on", "off"] as const) {
       await page.route("**/__direct_kernel", route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
       await page.route("**/__direct_image", route => route.fulfill({ body: Buffer.from(imageBytes) }));
       await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-      const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+      const module = fileURLToPath(new URL("../../../host/web/src/browser-kernel-host.ts", import.meta.url));
       const result = await page.evaluate(async ({ url, directSyscalls }) => {
         const { BrowserKernel } = await import(/* @vite-ignore */ url);
         const state = { stdout: "", stderr: "", sizes: [] as number[] };

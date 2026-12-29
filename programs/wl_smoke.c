@@ -26,7 +26,7 @@
  *              out the timeout — epoll readiness drives the loop.
  *
  * Prints one line per checkpoint and "WL_SMOKE_OK" on success; exits
- * non-zero on any failure. host/test/libwayland-smoke.test.ts runs this
+ * non-zero on any failure. host/node/test/libwayland-smoke.test.ts runs this
  * through the centralized kernel host and asserts the markers.
  */
 #include <errno.h>

@@ -197,7 +197,7 @@ export function fetchRootfsBytes(): Promise<Uint8Array> {
     // start from an empty filesystem, which is a supporting need. Importing its
     // URL statically made it an eager dependency of every page that touches
     // this module, including ones that never seed anything.
-    rootfsBytesPromise = import("@host/browser-kernel-default-artifacts")
+    rootfsBytesPromise = import("../../../host/web/src/browser-kernel-default-artifacts")
       .then((m) => m.browserDefaultRootfsVfsUrl())
       .then((url) => fetch(url))
       .then((r) => {

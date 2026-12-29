@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../../host/node/src/binary-resolver";
 import { makeHostScratchTempRoot } from "../../../../host/test/centralized-test-helper";
 import { SharedLibraryMachine } from "../../../../host/test/support/shared-library-machine";
 

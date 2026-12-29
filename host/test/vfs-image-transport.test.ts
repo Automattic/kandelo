@@ -152,6 +152,6 @@ describe("VFS image transport", () => {
   // Reading the image (bad magic, unknown version, truncated body) is the
   // kernel reader's: `crates/runtime-core/src/image_reader.rs` refuses them,
   // and the refusal reaches TypeScript as the errno `KandeloImageFs.loadImage`
-  // throws. `host/test/kandelo-image-fs.test.ts` asserts the on-disk magic
+  // throws. `host/node/test/kandelo-image-fs.test.ts` asserts the on-disk magic
   // against the real producer.
 });

@@ -1,7 +1,7 @@
 /*
  * libdrm-kms-smoke — exercise the C1 libdrm KMS wrappers against
  * /dev/dri/card0. Prints "OK" on success.
- * Used by host/test/dri-libdrm-kms.test.ts.
+ * Used by host/node/test/dri-libdrm-kms.test.ts.
  */
 #include <fcntl.h>
 #include <stdio.h>

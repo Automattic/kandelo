@@ -1,4 +1,4 @@
-// Disposable dedicated kernel Worker for host/test/kgpu-host.test.ts.
+// Disposable dedicated kernel Worker for host/node/test/kgpu-host.test.ts.
 //
 // WHY a Worker of its own: the kernel worker must run off the main thread,
 // and each scenario needs a memory-group launch and direct inspection of the
@@ -17,18 +17,19 @@ import { CentralizedKernelWorker } from '../../src/kernel-worker';
 import { fixtureMemoryGroup } from '../support/fixture-memory-group';
 import { fixturePrograms } from '../support/fixture-programs';
 import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
-import { NodePlatformIO } from '../../src/vfs/host-directories';
+import { NodePlatformIO } from '../../node/src/vfs/host-directories';
 import { configureRootfsOverlayFromImage } from '../../src/process-lifecycle';
 import { createClosedLazyAssetFetcher } from '../../src/vfs/closed-lazy-assets';
 import { imageReadFromContainer } from '../../src/vfs/deferred-fetch';
-import { NodeWorkerAdapter, type WorkerHandle } from '../../src/worker-adapter';
-import { createNodeGpuWorker, nodeKgpuConfig } from '../../src/kgpu-node';
-import { createNodeForkResumeServiceWorker } from '../../src/fork-resume-service-node';
+import { NodeWorkerAdapter } from '../../node/src/worker-adapter-node';
+import { type WorkerHandle } from '../../src/worker-adapter';
+import { createNodeGpuWorker, nodeKgpuConfig } from '../../node/src/kgpu-node';
+import { createNodeForkResumeServiceWorker } from '../../node/src/fork-resume-service-node';
 
 const { scenario, renderer } = workerData as { scenario: string; renderer: 'webgl2' | 'null' };
 /** The image path the scenarios launch; `run` and `run-crash` launch
- * another kgpu program (host/test/kgpu-gl-link.test.ts, the EGL cases of
- * host/test/kgpu-host.test.ts) with no arguments. */
+ * another kgpu program (host/node/test/kgpu-gl-link.test.ts, the EGL cases of
+ * host/node/test/kgpu-host.test.ts) with no arguments. */
 const program: string = workerData.program ?? '/bin/kgpu-host';
 const hold = ['exit', 'crash-exit', 'crash-wait', 'lose', 'run-crash', 'zombie', 'robust-crash', 'bo-crash', 'restart-timeout',
   'restart-signal'].includes(scenario);

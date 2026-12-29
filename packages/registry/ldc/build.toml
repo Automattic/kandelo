@@ -15,6 +15,7 @@ inputs = [
   "scripts/guest-build.ts",
   "tools/xtask/src/guest_build.rs",
   "host/src",
+  "host/node/src",
   "cargo:runtime-core",
   "scripts/run-wasm-fork-instrument.sh",
   "scripts/wasm-artifact-guards.sh",

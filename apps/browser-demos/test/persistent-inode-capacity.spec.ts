@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test as baseTest } from "../playwright-test";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { tryResolveBinary } from "../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../host/node/src/binary-resolver";
 import { startDeferredByteServer, type DeferredByteServer } from "../../../host/test/fixtures/deferred-byte-server";
 import { startDeferredArchiveServer } from "../../../host/test/fixtures/deferred-archive-server";
 import { wideDirectoryImage } from "../../../host/test/fixtures/wide-directory-image";
@@ -62,7 +62,7 @@ test("OPFS creates and recovers more small files than the old shell headroom", a
   const image = await developmentInodeCapacityImage(readFileSync(bashPath), readFileSync(coreutilsPath));
   const kernelUrl = new URL("/development-inodes-kernel.wasm", baseURL).href;
   const imageUrl = new URL("/development-inodes.vfs", baseURL).href;
-  const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
+  const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/web/src/browser-kernel-host.ts"), baseURL).href;
   await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath) }));
   await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
@@ -132,7 +132,7 @@ for (const scenario of [
     const image = filesystem.exportImage();
     const kernelUrl = new URL("/mapping-memory-kernel.wasm", baseURL).href;
     const imageUrl = new URL("/mapping-memory.vfs", baseURL).href;
-    const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
+    const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/web/src/browser-kernel-host.ts"), baseURL).href;
     await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath) }));
     await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
@@ -197,7 +197,7 @@ test("OPFS starts from an image with many long deferred addresses", async ({ pag
   const image = await hostTransportMetadataImage(true);
   const imageUrl = new URL("/many-addresses.vfs", baseURL).href;
   const kernelUrl = new URL("/many-addresses-kernel.wasm", baseURL).href;
-  const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
+  const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/web/src/browser-kernel-host.ts"), baseURL).href;
   await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
   await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath) }));
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
@@ -327,7 +327,7 @@ for (const deflated of [false, true]) {
       const image = filesystem.exportImage();
       const imageUrl = new URL("/large-archive.vfs", baseURL).href;
       const kernelUrl = new URL("/large-archive-kernel.wasm", baseURL).href;
-      const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
+      const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/web/src/browser-kernel-host.ts"), baseURL).href;
       const name = "archive-" + crypto.randomUUID();
       await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
       await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath!) }));
@@ -398,7 +398,7 @@ test("OPFS shutdown cancels admitted deferred exec and preserves dirty files", a
   const image = filesystem.exportImage();
   const imageUrl = new URL("/cancel-deferred.vfs", baseURL).href;
   const kernelUrl = new URL("/cancel-deferred-kernel.wasm", baseURL).href;
-  const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
+  const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/web/src/browser-kernel-host.ts"), baseURL).href;
   const name = "cancel-read-" + crypto.randomUUID();
   await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
   await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath!) }));
@@ -455,7 +455,7 @@ test("OPFS deferred reads survive healthy progress beyond thirty seconds", async
   const image = filesystem.exportImage();
   const imageUrl = new URL("/slow-deferred.vfs", baseURL).href;
   const kernelUrl = new URL("/slow-deferred-kernel.wasm", baseURL).href;
-  const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
+  const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/web/src/browser-kernel-host.ts"), baseURL).href;
   const name = "slow-read-" + crypto.randomUUID();
   await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
   await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath!) }));
@@ -526,7 +526,7 @@ test("OPFS deferred reads survive healthy progress beyond thirty seconds", async
 test("OPFS deferred byte storage reclaims terminated owners and preserves live stores", async ({ page, baseURL }) => {
   test.setTimeout(60_000);
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-  const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/vfs/opfs-deferred-byte-storage.ts"), baseURL).href;
+  const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/web/src/vfs/opfs-deferred-byte-storage.ts"), baseURL).href;
   const result = await page.evaluate(async (moduleUrl) => {
     const script = new Blob([`
       let storage;
@@ -602,7 +602,7 @@ test("OPFS deferred byte storage reclaims terminated owners and preserves live s
 test("OPFS deferred resolution isolates deployment aliases", async ({ page, baseURL }) => {
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const modules = Object.fromEntries([
-    ["storage", "host/src/vfs/opfs-deferred-byte-storage.ts"],
+    ["storage", "host/web/src/vfs/opfs-deferred-byte-storage.ts"],
     ["lifecycle", "host/src/process-lifecycle.ts"],
   ].map(([name, path]) => [name, new URL("/@fs/" + join(repoRoot, path!), baseURL).href]));
   const result = await page.evaluate(async modules => {

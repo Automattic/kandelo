@@ -2,7 +2,7 @@ import { expect, test } from "../playwright-test";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import type { HostDiagnostic } from "../../../host/src/host-diagnostic";
 import type { WasmModuleCacheStats } from "../../../host/src/wasm-module-cache";
 

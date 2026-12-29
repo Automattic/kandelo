@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NodeKernelHost } from "../host/src/node-kernel-host";
+import { NodeKernelHost } from "../host/node/src/node-kernel-host";
 
 const sqliteUid = 1000;
 const sqliteGid = 1000;

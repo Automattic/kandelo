@@ -11,7 +11,7 @@ import { waitForSwayFootPrompt } from "./support/sway-foot-prompt";
 import { expectMachineProgramExit, showsAfterExitPrompt } from "./support/machine-program-exit";
 import { attachProcs } from "./support/procs-evidence";
 import { readFileSync } from "node:fs";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { extractZipEntry, parseZipCentralDirectory } from "../../../images/vfs/lib/zip";
 
 // Browser checks must never take the user's desktop focus.
@@ -374,8 +374,8 @@ async function exitSway(page: Page, out: Output,
 /**
  * Browser gate for the sway machine: upstream sway on wlroots' GLES2
  * renderer, which runs on kandelo-gl on a kgpu display machine (slice 7
- * Task 3). The Node gates (host/test/sway-smoke.test.ts) run the pixman
- * renderer, and host/test/kgpu-desktop.test.ts runs GLES2 against the
+ * Task 3). The Node gates (host/node/test/sway-smoke.test.ts) run the pixman
+ * renderer, and host/node/test/kgpu-desktop.test.ts runs GLES2 against the
  * WebGL 2 double, so this spec is the browser gate on that path.
  *
  * Gates:

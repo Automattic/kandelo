@@ -3,14 +3,14 @@
  * host/test/fork-on-demand-resume.test.ts, run in both instrumentation
  * modes. Replay is the baseline, so a case that fails there is a fixture
  * problem, not an on-demand one. Also the side-module cases of
- * host/test/fork-on-demand-side-module.test.ts, and the guest-local
+ * host/node/test/fork-on-demand-side-module.test.ts, and the guest-local
  * continuation cases of host/test/local-continuation.test.ts.
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import {
   FORK_ON_DEMAND_ARGS,
@@ -174,7 +174,7 @@ async function runInBrowser(
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-  const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+  const module = fileURLToPath(new URL("../../../host/web/src/browser-kernel-host.ts", import.meta.url));
   const result = await page.evaluate(async ({ url, argv, maxProcessMemoryBytes, maxMemoryPages }) => {
     const { BrowserKernel } = await import(/* @vite-ignore */ url);
     const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };

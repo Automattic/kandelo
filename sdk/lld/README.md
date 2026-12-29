@@ -20,7 +20,7 @@ scripts/dev-shell.sh bash sdk/lld/build-prototype-fixtures.sh
 scripts/dev-shell.sh bash -c '
   export KANDELO_PROCESS_DYNSYM_PROTOTYPE=1
   cd host
-  npx vitest run test/process-dynsym.prototype.test.ts
+  npx vitest run node/test/process-dynsym.prototype.test.ts
 '
 scripts/dev-shell.sh bash -c '
   export KANDELO_PROCESS_DYNSYM_PROTOTYPE=1

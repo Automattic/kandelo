@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { unzipSync } from "fflate";
 import { beforeAll, describe, expect, it } from "vitest";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
-import { resolveBinary } from "../../../../host/src/binary-resolver";
+import { NodeKernelHost } from "../../../../host/node/src/node-kernel-host";
+import { resolveBinary } from "../../../../host/node/src/binary-resolver";
 import { dosSmokeImage } from "./fixtures";
-import { evdevRecords } from "../../../../host/src/input/host-input";
+import { evdevRecords } from "../../../../host/web/src/input/host-input";
 
 const env = ["HOME=/home/player", "XDG_DATA_HOME=/home/player/data"];
 

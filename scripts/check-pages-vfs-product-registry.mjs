@@ -833,7 +833,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     rosterPath: resolve(repoRoot, "apps/browser-demos/pages/kandelo/gallery-roster.json"),
     browserDepsPath: resolve(repoRoot, "run.sh"),
     browserSources: [
-      resolve(repoRoot, "host/src/browser-kernel-default-artifacts.ts"),
+      resolve(repoRoot, "host/web/src/browser-kernel-default-artifacts.ts"),
       resolve(repoRoot, "apps/browser-demos/vite.config.ts"),
       resolve(repoRoot, "apps/browser-demos/pages/kandelo/kernel-host/live-setup.ts"),
       resolve(repoRoot, "apps/browser-demos/pages/kandelo/kernel-host/optional-demo-vfs.ts"),

@@ -1,7 +1,7 @@
 import { expect, test } from "../playwright-test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { createGoSdkImage, goSdkProbeOutput, goSdkProbeParallelism, goSdkProbePath } from "../../../host/test/fixtures/go-sdk-image";
 
 for (const procs of goSdkProbeParallelism) test(`runs the Go SDK probe with parallelism ${procs}`, async ({ page }) => {
@@ -16,7 +16,7 @@ for (const procs of goSdkProbeParallelism) test(`runs the Go SDK probe with para
   await page.route(kernelWasm, route => route.fulfill({ body: readFileSync(kernelPath) }));
   await page.route(vfsImage, route => route.fulfill({ body: Buffer.from(image) }));
   await page.goto("/trap-signal-test.html");
-  const module = resolve(import.meta.dirname, "../../../host/src/browser-kernel-host.ts");
+  const module = resolve(import.meta.dirname, "../../../host/web/src/browser-kernel-host.ts");
   const sdk = resolve(import.meta.dirname, "../../../sdk/go-runtime-env.js");
   const result = await page.evaluate(async ({ moduleUrl, sdkUrl, kernelUrl, imageUrl, program, procs }) => {
     const { BrowserKernel } = await import(/* @vite-ignore */ moduleUrl);

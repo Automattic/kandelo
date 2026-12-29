@@ -36,7 +36,7 @@ This file is the counterpart to [wasm-limitations.md](wasm-limitations.md), whic
 **Fix:**
 - `libc/musl-overlay/arch/wasm{32,64}posix/bits/syscall.h.in`: give `__NR_exit_group` its own number (387, matching what `host/src/kernel-worker.ts` already expected).
 - `crates/kernel/src/wasm_api.rs`: dispatch 387 → `kernel_exit` alongside 34.
-- `host/src/node-kernel-worker-entry.ts`: on process exit, terminate surviving thread workers so they don't linger after their parent is gone.
+- `host/node/src/node-kernel-worker-entry.ts`: on process exit, terminate surviving thread workers so they don't linger after their parent is gone.
 
 Backward compatible — old user binaries still emit syscall 34 for exit_group and get the existing (main-only) behavior; no `ABI_VERSION` bump required.
 

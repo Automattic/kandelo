@@ -1,134 +1,31 @@
 {
   "name": "wasm-posix-host",
   "version": "0.1.0",
+  "private": true,
   "license": "GPL-2.0-or-later",
   "engines": {
     "node": "^24.19.0 || >=26.4.0"
   },
   "type": "module",
-  "main": "./dist/index.cjs",
-  "module": "./dist/index.js",
-  "types": "./dist/index.d.ts",
-  "exports": {
-    ".": {
-      "browser": {
-        "types": "./dist/browser.d.ts",
-        "default": "./dist/browser.js"
-      },
-      "import": {
-        "types": "./dist/index.d.ts",
-        "default": "./dist/index.js"
-      },
-      "require": {
-        "types": "./dist/index.d.cts",
-        "default": "./dist/index.cjs"
-      }
-    },
-    "./browser": {
-      "import": {
-        "types": "./dist/browser.d.ts",
-        "default": "./dist/browser.js"
-      },
-      "require": {
-        "types": "./dist/browser.d.cts",
-        "default": "./dist/browser.cjs"
-      }
-    },
-    "./vfs": {
-      "import": {
-        "types": "./dist/vfs/index.d.ts",
-        "default": "./dist/vfs/index.js"
-      },
-      "require": {
-        "types": "./dist/vfs/index.d.cts",
-        "default": "./dist/vfs/index.cjs"
-      }
-    },
-    "./networking": {
-      "import": {
-        "types": "./dist/networking/index.d.ts",
-        "default": "./dist/networking/index.js"
-      },
-      "require": {
-        "types": "./dist/networking/index.d.cts",
-        "default": "./dist/networking/index.cjs"
-      }
-    },
-    "./framebuffer": {
-      "import": {
-        "types": "./dist/framebuffer/index.d.ts",
-        "default": "./dist/framebuffer/index.js"
-      },
-      "require": {
-        "types": "./dist/framebuffer/index.d.cts",
-        "default": "./dist/framebuffer/index.cjs"
-      }
-    },
-    "./audio/pcm-audio-worklet.js": "./dist/audio/pcm-audio-worklet.js",
-    "./worker-entry": {
-      "browser": {
-        "types": "./dist/worker-entry-browser.d.ts",
-        "default": "./dist/worker-entry-browser.js"
-      },
-      "import": {
-        "types": "./dist/worker-entry.d.ts",
-        "default": "./dist/worker-entry.js"
-      },
-      "require": {
-        "types": "./dist/worker-entry.d.cts",
-        "default": "./dist/worker-entry.cjs"
-      }
-    },
-    "./worker-entry-browser": {
-      "import": {
-        "types": "./dist/worker-entry-browser.d.ts",
-        "default": "./dist/worker-entry-browser.js"
-      }
-    },
-    "./node-kernel-worker-entry": {
-      "import": {
-        "types": "./dist/node-kernel-worker-entry.d.ts",
-        "default": "./dist/node-kernel-worker-entry.js"
-      },
-      "require": {
-        "types": "./dist/node-kernel-worker-entry.d.cts",
-        "default": "./dist/node-kernel-worker-entry.cjs"
-      }
-    },
-    "./wasm": "./wasm/kernel.wasm",
-    "./kernel.wasm": "./wasm/kernel.wasm",
-    "./rootfs.kandelo-disk": "./wasm/rootfs.kandelo-disk",
-    "./rootfs.vfs.zst": "./wasm/rootfs.kandelo-disk",
-    "./wasm/rootfs.vfs.zst": "./wasm/rootfs.kandelo-disk",
-    "./wasm/*": "./wasm/*",
-    "./package.json": "./package.json"
-  },
-  "sideEffects": false,
-  "files": [
-    "dist",
-    "wasm"
-  ],
   "scripts": {
     "prebuild": "node scripts/generate-snapshot-comparator.mjs --check",
-    "build": "tsup",
+    "build": "npm --prefix node run build",
     "generate:snapshot-comparator": "node scripts/generate-snapshot-comparator.mjs",
     "check:snapshot-comparator": "node scripts/generate-snapshot-comparator.mjs --check",
-    "dev": "tsup --watch",
-    "typecheck": "tsup --dts-only",
+    "pretypecheck": "node scripts/ensure-bindings.mjs",
+    "typecheck": "tsc --noEmit",
     "predocs": "node scripts/ensure-bindings.mjs",
     "docs": "typedoc",
     "test": "vitest",
-    "test:teardown": "vitest run test/teardown-reclaim.test.ts test/pthread.test.ts",
-    "test:teardown:bun": "KANDELO_VITEST_RUNTIME=bun bun x --bun vitest run test/teardown-reclaim.test.ts test/pthread.test.ts test/heap-safepoint.test.ts",
-    "test:teardown:engines": "npm run test:teardown && npm run test:teardown:bun",
-    "prepack": "npm run build && bash ../scripts/prepare-host-package.sh"
+    "test:teardown": "vitest run node/test/teardown-reclaim.test.ts test/pthread.test.ts",
+    "test:teardown:bun": "KANDELO_VITEST_RUNTIME=bun bun x --bun vitest run node/test/teardown-reclaim.test.ts test/pthread.test.ts test/heap-safepoint.test.ts",
+    "test:teardown:engines": "npm run test:teardown && npm run test:teardown:bun"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.0",
     "@types/node": "^26.6.11",
     "@typescript/native": "npm:typescript@^7.0.2",
     "esbuild": "^0.28.2",
-    "tsup": "^9.0.0",
     "tsx": "^4.23.15",
     "typedoc": "^0.28.20",
     "typescript": "npm:@typescript/typescript6@^6.0.2",

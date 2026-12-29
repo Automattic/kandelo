@@ -1,6 +1,6 @@
 // Creates, renames, links and removes entries of a host directory mounted at
 // argv[1] and changes their modes, owners and times, and prints what each call
-// says and leaves. host/test/direct-host-changes.test.ts runs it with direct
+// says and leaves. host/node/test/direct-host-changes.test.ts runs it with direct
 // syscalls on and off and compares the output.
 #define _GNU_SOURCE
 #include <dirent.h>

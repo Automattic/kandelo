@@ -1,4 +1,4 @@
-import type { BrowserKernel } from "@host/browser-kernel-host";
+import type { BrowserKernel } from "../../../../../host/web/src/browser-kernel-host";
 import type { LiveKernelHost, WebPreviewState, WebPreviewTarget } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { setupServiceWorkerFetchBridge } from "../../../lib/init/sw-bridge-fetch";
 import { observePreviewRequest } from "../panes/preview-progress";

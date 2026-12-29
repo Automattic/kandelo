@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 
 import { expect, test, type Page } from "../playwright-test";
 import { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload } from "../../../host/src/constants";
-import { tryResolveBinary } from "../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../host/node/src/binary-resolver";
 import {
   extendedShellImage, imageLazyMembers, withGuestFiles,
 } from "../../../host/test/fixtures/optional-shell-compilers";
@@ -152,7 +152,7 @@ test("LDC and DUB fetch, build, test and run a project in the guest", async ({ p
 
   await page.goto(new URL("/pages/test-runner/?minimal=1", baseURL).href);
   await page.waitForFunction(() => (window as any).__testRunnerReady === true);
-  const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+  const modulePath = fileURLToPath(new URL("../../../host/web/src/browser-kernel-host.ts", import.meta.url));
   await page.evaluate(({ moduleUrl, proxyUrl }) => {
     window.__runDubGuest = async (request) => {
       const { BrowserKernel } = await import(moduleUrl);

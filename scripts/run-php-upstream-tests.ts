@@ -37,7 +37,7 @@ import {
   resolve,
   sep,
 } from "node:path";
-import { NodeKernelHost } from "../host/src/node-kernel-host";
+import { NodeKernelHost } from "../host/node/src/node-kernel-host";
 import { ABI_SYSCALL_NAMES } from "../host/src/generated/abi";
 import { ensureSourceExtract } from "../images/vfs/scripts/source-extract-helper";
 import { prepareRuntimeMetadataXtask } from "./package-runtime-file";

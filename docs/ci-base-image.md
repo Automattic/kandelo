@@ -203,5 +203,5 @@ externals, the OS check, step scripts run with `docker exec -i ... bash
 `/__w` and run in the guest in `/home/maker`, the runner's Node run natively, and `tar`
 of a `/usr/local` path. `--homebrew` then installs Homebrew into `/usr/local`
 as `install.sh` does. The shim's tests (`cargo test -p
-kandelo-guest-shim`) and the daemon's (`host/test/guest-exec-daemon.test.ts`)
+kandelo-guest-shim`) and the daemon's (`host/node/test/guest-exec-daemon.test.ts`)
 cover the protocol against fakes.

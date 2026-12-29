@@ -8,7 +8,7 @@
 // KgpuHost, a real GPU worker running the Rust executor, and the engine's
 // own WebGL 2 on an OffscreenCanvas.
 //
-// WHY a browser spec: host/test/kgpu-host.test.ts proves the same program
+// WHY a browser spec: host/node/test/kgpu-host.test.ts proves the same program
 // on Node against a WebGL 2 test double. Only a browser has a real
 // renderer, so only here do the printed pixels come from an actual GPU
 // clear of the driver's 16x8 pbuffer.
@@ -17,7 +17,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { KandeloImageFs } from '../../../images/vfs/lib/kandelo-image-fs';
-import { resolveBinary } from '../../../host/src/binary-resolver';
+import { resolveBinary } from '../../../host/node/src/binary-resolver';
 import { assertFreshGpuExecutor } from '../../../host/test/support/kgpu-executor-fresh';
 import { buildProgramsFixture, requireBuiltFixtures } from './support/program-fixtures';
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from './support/browser-memory-boundary';
@@ -78,7 +78,7 @@ type Machine = { runs: Run[]; diagnostics: unknown[] };
  * device frames after its exit. */
 async function machine(page: import('@playwright/test').Page, count: number, path = '/bin/kgpu-egl-clear'): Promise<Machine> {
     return await page.evaluate(async ({ root, out, count, path }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel } = await import(`/@fs${root}/host/web/src/browser-kernel-host.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         let stdout = '', stderr = '';
@@ -161,7 +161,7 @@ test('egl_fbo_clears_and_reads_through_framebuffer_objects', async ({ page }, in
 // runs exits, no device-pinned frame remains, so the driver's readbacks do
 // not leak pins across exits. That pins are held while a readback is in
 // flight is proven on Node by `egl_worker_crash_loses_context` in
-// host/test/kgpu-host.test.ts.
+// host/node/test/kgpu-host.test.ts.
 test('leaves no device-pinned frames after each of 20 runs exits', async ({ page }, info) => {
     test.setTimeout(240000);
     const pageErrors = await open(page);

@@ -8,9 +8,9 @@ for (const peer of ["node", "browser"] as const) {
     const received: ProcessGenerationEvent[] = [];
     const options = { onProcessGenerationEvent: (event: ProcessGenerationEvent) => received.push(event) };
     const host = peer === "node"
-      ? new (await import("../src/node-kernel-host")).NodeKernelHost(options)
-      : new (await import("../src/browser-kernel-host")).BrowserKernel({ ...options });
-    const file = new URL(`../src/${peer}-kernel-host.ts`, import.meta.url);
+      ? new (await import("../node/src/node-kernel-host")).NodeKernelHost(options)
+      : new (await import("../web/src/browser-kernel-host")).BrowserKernel({ ...options });
+    const file = new URL(`../${peer === "node" ? "node" : "web"}/src/${peer}-kernel-host.ts`, import.meta.url);
     const ast = ts.createSourceFile(file.pathname, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
     // Node drops stale process-generation events by comparing against
     // `observationWorker`. The browser listener drops every message from a

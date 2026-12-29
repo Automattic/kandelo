@@ -1,6 +1,6 @@
 /** One measured Node machine in its own process, driven by measure.ts. */
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "../../host/src/node-kernel-host";
+import { NodeKernelHost } from "../../host/node/src/node-kernel-host";
 import { GPU_LAUNCH, MeasuredMachine } from "./machine";
 
 let host: NodeKernelHost | undefined;

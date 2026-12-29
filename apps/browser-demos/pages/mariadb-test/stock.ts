@@ -1,4 +1,4 @@
-import { BrowserKernel } from "@host/browser-kernel-host";
+import { BrowserKernel } from "../../../../host/web/src/browser-kernel-host";
 import {
   MARIADB_STOCK_VARDIR, mariaDbStockCommand,
 } from "../../../../packages/registry/mariadb/test/stock-command";

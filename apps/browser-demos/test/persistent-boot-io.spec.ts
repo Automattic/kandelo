@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { persistentBaseFixture, persistentColdPayloadRange } from "../../../host/test/fixtures/persistent-base-image";
 import { opfsTest as test } from "./support/opfs-page";
 
@@ -42,7 +42,7 @@ test(`OPFS file reads read little more than what is asked for`, async ({ page, b
         if (base === undefined) throw new Error("reads of the disk were not observed");
         return base;
       };
-      const { BrowserKernel } = await import(parameters.browserKernelUrl) as typeof import("../../../host/src/browser-kernel-host");
+      const { BrowserKernel } = await import(parameters.browserKernelUrl) as typeof import("../../../host/web/src/browser-kernel-host");
       const root = await navigator.storage.getDirectory();
       const directory = await root.getDirectoryHandle(name, { create: true });
       let active: InstanceType<typeof BrowserKernel> | undefined;
@@ -82,7 +82,7 @@ test(`OPFS file reads read little more than what is asked for`, async ({ page, b
         }
       }
     }, { imageUrl, kernelUrl,
-      browserKernelUrl: new URL(`/@fs/${resolve(repository, "host/src/browser-kernel-host.ts")}`, baseURL).href,
+      browserKernelUrl: new URL(`/@fs/${resolve(repository, "host/web/src/browser-kernel-host.ts")}`, baseURL).href,
       measuredWorkerUrl: new URL(`/@fs/${resolve(repository, "apps/browser-demos/test/fixtures/persistent-io-kernel-worker.ts")}?worker_file&type=module`, baseURL).href });
     await testInfo.attach("persistent-file-physical-reads", { body: JSON.stringify(measurement), contentType: "application/json" });
     expect(measurement.bytes).toBeGreaterThan(0);
@@ -125,7 +125,7 @@ test(`an OPFS restart leaves the contents of files alone`, async ({ page, baseUR
           }
         }
       };
-      const { BrowserKernel } = await import(browserKernelUrl) as typeof import("../../../host/src/browser-kernel-host");
+      const { BrowserKernel } = await import(browserKernelUrl) as typeof import("../../../host/web/src/browser-kernel-host");
       const root = await navigator.storage.getDirectory();
       const directory = await root.getDirectoryHandle(name, { create: true });
       const journals: string[] = [];
@@ -181,7 +181,7 @@ test(`an OPFS restart leaves the contents of files alone`, async ({ page, baseUR
         }
       }
     }, {
-      browserKernelUrl: new URL(`/@fs/${resolve(repository, "host/src/browser-kernel-host.ts")}`, baseURL).href,
+      browserKernelUrl: new URL(`/@fs/${resolve(repository, "host/web/src/browser-kernel-host.ts")}`, baseURL).href,
       measuredWorkerUrl: new URL(`/@fs/${resolve(repository, "apps/browser-demos/test/fixtures/persistent-io-kernel-worker.ts")}?worker_file&type=module`, baseURL).href,
       kernelUrl, fixtures,
     });

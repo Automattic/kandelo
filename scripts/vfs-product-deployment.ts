@@ -619,7 +619,7 @@ function repositoryAuthorityPaths(sourceRoot: string) {
     check: {
       browserDepsPath: join(sourceRoot, "run.sh"),
       browserSources: [
-        join(sourceRoot, "host/src/browser-kernel-default-artifacts.ts"),
+        join(sourceRoot, "host/web/src/browser-kernel-default-artifacts.ts"),
         join(sourceRoot, "apps/browser-demos/vite.config.ts"),
         join(sourceRoot, "apps/browser-demos/pages/kandelo/kernel-host/live-setup.ts"),
         join(sourceRoot, "apps/browser-demos/pages/kandelo/kernel-host/optional-demo-vfs.ts"),

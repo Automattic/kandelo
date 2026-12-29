@@ -15,7 +15,7 @@ test("records a terminal-only indirect call trap in guest dmesg", async ({ page,
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const result = await page.evaluate(async ({ moduleUrl, image }) => {
     const browserKernel = await import(/* @vite-ignore */ moduleUrl) as
-      typeof import("../../../host/src/browser-kernel-host");
+      typeof import("../../../host/web/src/browser-kernel-host");
     let log = "";
     const kernel = new browserKernel.BrowserKernel({
       onStdout: (bytes) => { log += new TextDecoder().decode(bytes); },
@@ -43,7 +43,7 @@ test("records a terminal-only indirect call trap in guest dmesg", async ({ page,
       await kernel.destroy();
     }
   }, {
-    moduleUrl: new URL(`/@fs/${resolve(import.meta.dirname, "../../../host/src/browser-kernel-host.ts")}`, baseURL).href,
+    moduleUrl: new URL(`/@fs/${resolve(import.meta.dirname, "../../../host/web/src/browser-kernel-host.ts")}`, baseURL).href,
     image,
   });
   expect(result.pipeStatus).toBe(0);

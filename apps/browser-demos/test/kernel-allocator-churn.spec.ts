@@ -14,7 +14,7 @@ const reusableKernelWorkerPath = resolve(
 );
 const browserKernelModulePath = resolve(
   __dirname,
-  "../../../host/src/browser-kernel-host.ts",
+  "../../../host/web/src/browser-kernel-host.ts",
 );
 const kernelOwnedBootModulePath = resolve(
   __dirname,

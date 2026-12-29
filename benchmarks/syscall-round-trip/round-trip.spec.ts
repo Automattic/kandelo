@@ -70,7 +70,7 @@ test.beforeAll(async () => {
   ]);
   for (const [route, entry] of [
     ["/kernel.mjs", "benchmarks/syscall-round-trip/browser-worker.ts"],
-    ["/process.mjs", "host/src/worker-entry-browser.ts"],
+    ["/process.mjs", "host/web/src/worker-entry-browser.ts"],
   ]) {
     const bundle = await build({ entryPoints: [resolve(repo, entry)], bundle: true,
       write: false, platform: "browser", format: "esm", target: "es2022",
@@ -82,7 +82,7 @@ test.beforeAll(async () => {
   nodeProcessEntry = resolve(directory, "process.mjs");
   for (const [entry, output] of [
     ["benchmarks/syscall-round-trip/node-worker.ts", nodeKernelEntry],
-    ["host/src/worker-entry.ts", nodeProcessEntry],
+    ["host/node/src/worker-entry.ts", nodeProcessEntry],
   ]) {
     const bundle = await build({ entryPoints: [resolve(repo, entry)], bundle: true, write: false,
       platform: "node", format: "esm", target: "es2022", plugins });

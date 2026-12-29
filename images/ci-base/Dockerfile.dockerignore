@@ -17,8 +17,11 @@
 !sdk/src/plugin/
 !host/
 host/node_modules
-host/dist
+host/node/dist
+host/node/wasm
 host/test
+host/node/test
+host/web/test
 host/test-results
 host/.vitest.scratch.config.ts
 !images/ci-base/guest-daemon.json.in

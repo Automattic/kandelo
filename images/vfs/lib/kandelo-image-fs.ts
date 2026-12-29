@@ -1940,7 +1940,7 @@ const STAT_FIELD = {
  * imported INSIDE THE BROWSER — the demo specs load it in the page, and the
  * worker entries will — so a static Node-builtin import puts one in the
  * browser's module graph, which breaks the browser build;
- * `host/test/browser-worker-node-globals.test.ts` exists to catch it.
+ * `host/web/test/browser-worker-node-globals.test.ts` exists to catch it.
  *
  * `getBuiltinModule` is synchronous, needs no import, and takes a runtime
  * string a bundler cannot follow. A browser reaching here gets a clear

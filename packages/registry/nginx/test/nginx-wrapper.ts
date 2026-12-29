@@ -19,8 +19,8 @@ import { readFileSync, writeFileSync, realpathSync, unlinkSync } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createConnection } from "node:net";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
-import { resolveBinaries } from "../../../../host/src/binary-resolver";
+import { NodeKernelHost } from "../../../../host/node/src/node-kernel-host";
+import { resolveBinaries } from "../../../../host/node/src/binary-resolver";
 
 function parseArgs(args: string[]) {
   const result: {

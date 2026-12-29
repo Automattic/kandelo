@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
-// The browser half of host/test/in-thread-teardown.test.ts: a program whose
+// The browser half of host/node/test/in-thread-teardown.test.ts: a program whose
 // threads are all asleep in calls that run in their own Workers ends at once
 // when its machine is destroyed, and when the host ends it alone, as closing a
 // terminal does. Ended by force instead, a WebKit Worker never goes away and
@@ -35,7 +35,7 @@ for (const directSyscalls of [true, false]) {
     const warnings: string[] = [];
     page.on("console", message => { if (message.type() === "warning") warnings.push(message.text()); });
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+    const module = fileURLToPath(new URL("../../../host/web/src/browser-kernel-host.ts", import.meta.url));
     const result = await page.evaluate(async ({ url, directSyscalls, alone }) => {
       const { BrowserKernel } = await import(/* @vite-ignore */ url);
       let stdout = "";

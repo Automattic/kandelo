@@ -23,7 +23,7 @@
 #   package whose Cargo.lock selects this version and rejects a lockfile
 #   that selects a psm version without a port here. Checking stays enabled
 #   on the segment, so overflowing it still raises SIGSEGV. Covered by
-#   host/test/guest-program-preparation.test.ts (Node) and
+#   host/node/test/guest-program-preparation.test.ts (Node) and
 #   apps/browser-demos/test/program-compatibility.spec.ts (browsers).
 # Exit: drop when upstream psm supports target_os = "kandelo" with the
 #   same window protocol, or when Kandelo no longer checks the window.

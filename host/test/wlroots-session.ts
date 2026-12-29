@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { resolveBinary } from "../src/binary-resolver";
+import { resolveBinary } from "../node/src/binary-resolver";
 import { sharedMemoryProgramPath } from "../src/shared-memory-program";
 import { ensureDirRecursive, writeVfsBinary } from "../../images/vfs/lib/image-helpers";
 import type { VfsImageFilesystem } from "../../images/vfs/lib/vfs-image-filesystem";

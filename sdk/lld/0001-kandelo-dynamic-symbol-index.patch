@@ -169,7 +169,7 @@
 #
 # Justification: these are linker outputs Kandelo's loader ABI consumes;
 # no build flag of upstream wasm-ld produces them. The loader tests in
-# host/test/process-dynsym.prototype.test.ts and the SDK plugin tests cover
+# host/node/test/process-dynsym.prototype.test.ts and the SDK plugin tests cover
 # them.
 # host/test/sdk-lto.test.ts covers --kandelo-lto-facts.
 #

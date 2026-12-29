@@ -1,4 +1,4 @@
-import { installBrowserSetImmediatePolyfill } from "../../../../host/src/browser-immediate-polyfill";
+import { installBrowserSetImmediatePolyfill } from "../../../../host/web/src/browser-immediate-polyfill";
 installBrowserSetImmediatePolyfill();
 const schedule = (callback: () => void) => {
   const target = globalThis as typeof globalThis & {

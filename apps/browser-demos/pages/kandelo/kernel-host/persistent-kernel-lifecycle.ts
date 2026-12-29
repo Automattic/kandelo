@@ -1,4 +1,4 @@
-import type { BrowserKernel } from "@host/browser-kernel-host";
+import type { BrowserKernel } from "../../../../../host/web/src/browser-kernel-host";
 import { formatErrorSummary } from "@host/host-diagnostic";
 
 export class UnconfirmedPersistentKernelQuiescence extends Error {

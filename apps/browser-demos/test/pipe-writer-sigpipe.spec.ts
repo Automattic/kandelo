@@ -5,7 +5,7 @@ import { gotoMachineOrSkip } from "./support/kandelo-machine";
 // A writer blocked on a full pipe whose reader exits must die by SIGPIPE
 // without taking the kernel down. `grep -v zzz big.txt | head -3` used to end
 // the whole machine with "fatal kernel instance failure". The Node host runs
-// the same pipelines in host/test/blocked-syscall-signal-death.test.ts.
+// the same pipelines in host/node/test/blocked-syscall-signal-death.test.ts.
 
 async function terminalText(page: Page): Promise<string> {
   return page.locator(".xterm-rows").first().evaluate((node) => node.textContent ?? "");

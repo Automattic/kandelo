@@ -478,7 +478,7 @@ A `.so` built inside Kandelo with its own clang has no variant, so a grouped
 process cannot load it; build it with the SDK and translate it, or load it
 from an ordinary process.
 
-`host/test/grouped-side-modules.test.ts` runs one C++ program ordinary and
+`host/node/test/grouped-side-modules.test.ts` runs one C++ program ordinary and
 grouped against one side module and requires the same results: virtual
 calls and typeinfo across the boundary, calls through the shared table,
 C++ exceptions thrown on each side and caught on the other, fork with the

@@ -1,4 +1,4 @@
-// operator new failure reporting (host/test/cxx-terminate.test.ts).
+// operator new failure reporting (host/node/test/cxx-terminate.test.ts).
 //
 // A throwing operator new that cannot allocate calls the new_handler and,
 // when there is none, throws std::bad_alloc; the nothrow forms return a null

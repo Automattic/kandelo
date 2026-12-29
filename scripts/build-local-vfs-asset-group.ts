@@ -29,7 +29,7 @@ import {
   createSourceOnlyBinarySnapshotSession,
   sourceOnlyBinaryRoot,
   type SourceOnlyBinarySnapshot,
-} from "../host/src/binary-resolver.ts";
+} from "../host/node/src/binary-resolver.ts";
 import { ABI_VERSION } from "../host/src/generated/abi.ts";
 import {
   validateVfsAssetGroupManifest,

@@ -425,8 +425,10 @@ layer whose platform behavior is wrong.
 | `crates/fork-instrument/` | Wasm fork continuation instrumentation |
 | `crates/process-runtime/` | State and steps of `fork` on the side of one guest thread |
 | `abi/` | Committed ABI snapshot and generated ABI evidence |
-| `host/src/` | Node.js and browser adapters for the Wasm engine, transport, and platform I/O |
-| `host/test/` | Host/kernel runtime behavior tests |
+| `host/src/` | Host code that both the Node.js and browser adapters use: Wasm engine, transport, and platform I/O |
+| `host/node/` | The `@kandelo/node` package: Node.js-only host code in `src/`, tests that use only the Node.js host in `test/`, its build and manifest |
+| `host/web/` | The `@kandelo/web` package: browser-only host code in `src/`, tests that use only the browser host in `test/`, its build and manifest |
+| `host/test/` | Host/kernel runtime behavior tests that use shared code or both hosts, and the helpers and fixtures of all host tests |
 | `web-libs/` | Browser-independent reusable UI/session contracts |
 | `apps/browser-demos/` | Browser app, demo pages, app-local presentation helpers |
 | `packages/registry/<name>/` | Package manifests, builds, patches, package-owned tests |

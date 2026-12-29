@@ -2,7 +2,7 @@
  * Probe for the in-thread kernel path (docs/in-thread-kernel.md): repeats
  * each syscall the in-thread kernel may run, on kernel-owned objects (a pipe,
  * a /tmp file), and exits non-zero at the first wrong result. Used by
- * host/test/direct-syscall-glue.test.ts and
+ * host/node/test/direct-syscall-glue.test.ts and
  * apps/browser-demos/test/direct-syscall-glue.spec.ts.
  */
 #include <fcntl.h>

@@ -360,7 +360,7 @@ test("Kandelo omarchy boots a themed tiling desktop with a Quickshell bar, launc
   // shared-memory pools. Mapping and focus alone do not prove their pixels
   // reached the renderer; GLDRAW requires the window's texture to be drawn.
   // The card→dispatch→theme-switch loop is proven by the Node smoke
-  // (host/test/qtgallery-smoke.test.ts); this gate proves the browser half.
+  // (host/node/test/qtgallery-smoke.test.ts); this gate proves the browser half.
   await expectTerminal(page, /GLDRAW app_id=qtgallery/, 60_000);
   // The bar follows the focus: the gallery's title reached it over the
   // Hyprland IPC event socket.

@@ -16,7 +16,7 @@
  *            feeds it.
  *
  * Prints one line per checkpoint and "PANGO_CAIRO_OK" on success;
- * exits non-zero on any failure. host/test/pango-cairo-smoke.test.ts
+ * exits non-zero on any failure. host/node/test/pango-cairo-smoke.test.ts
  * stages the config + font and asserts the markers.
  */
 #include <stdio.h>

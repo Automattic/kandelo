@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { createHmac } from "node:crypto";
 import { createCorsProxy } from "../../spacefast-cors-proxy/src/proxy.ts";
 import { createDatabaseRateLimit } from "../../spacefast-cors-proxy/src/rate-limit.ts";
@@ -11,7 +11,7 @@ import { createProxySessionTransport } from "../../../host/src/networking/cors-p
 
 test("Spacefast quota sessions survive cookie-free requests, reload and service-worker reprojection", async ({ page }) => {
   const { build } = await import("esbuild");
-  const client = await build({ stdin: { contents: `export { createBrowserLazyFetcher } from "./host/src/vfs/browser-lazy-fetcher.ts";
+  const client = await build({ stdin: { contents: `export { createBrowserLazyFetcher } from "./host/web/src/vfs/browser-lazy-fetcher.ts";
 export { fetchWithProxySession } from "./host/src/networking/cors-proxy-session.ts";
 export { corsProxyFetchUrl } from "./host/src/networking/cors-proxy-url.ts";`,
     resolveDir: fileURLToPath(new URL("../../../", import.meta.url)) }, bundle: true,
@@ -95,7 +95,7 @@ test.describe("lazy artifact proxy authentication", () => {
   test.use({ serviceWorkers: "allow" });
   test("lazy assets authenticate only to a configured same-origin proxy", async ({ page }) => {
     const { build } = await import("esbuild");
-    const modulePath = fileURLToPath(new URL("../../../host/src/vfs/browser-lazy-fetcher.ts", import.meta.url));
+    const modulePath = fileURLToPath(new URL("../../../host/web/src/vfs/browser-lazy-fetcher.ts", import.meta.url));
     const bundle = await build({ entryPoints: [modulePath], bundle: true, write: false,
       format: "esm", platform: "browser" });
     const rawServiceWorker = await readFile(serviceWorkerPath, "utf8");

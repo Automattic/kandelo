@@ -55,13 +55,13 @@ COPY host/package.json host/package-lock.json host/
 RUN --mount=type=cache,target=/root/.npm \
     cd host && nix develop path:/flake#ci-base-build --command npm ci --no-audit --no-fund
 COPY host host
-# The daemon runs from tsup's bundle (no TypeScript loader), with only the
+# The daemon runs from Vite's bundle (no TypeScript loader), with only the
 # host package's runtime dependencies beside it.
 RUN --mount=type=cache,target=/root/.npm \
     cd host && nix develop path:/flake#ci-base-build --command bash -euo pipefail -c '\
-      npx tsup --no-dts; \
+      (cd node && npx vite build); \
       mkdir -p /opt/kandelo/host; \
-      cp -a dist package.json package-lock.json /opt/kandelo/host/; \
+      cp -a node/dist package.json package-lock.json /opt/kandelo/host/; \
       cd /opt/kandelo/host && npm ci --omit=dev --ignore-scripts --no-audit --no-fund'
 COPY images/ci-base/guest-daemon.json.in /build/guest-daemon.json.in
 # The closure the image carries: the native tools and the loader and

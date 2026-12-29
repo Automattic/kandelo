@@ -32,6 +32,7 @@ inputs = [
   "images/vfs/scripts/build-guest-image.ts",
   "images/vfs/scripts/vfs-image-helpers.ts",
   "host/src",
+  "host/node/src",
   # The independent audit reads the staged disk before publication.
   "scripts/check-image-layout.ts",
   "images/vfs/scripts/filesystem-layout.ts",

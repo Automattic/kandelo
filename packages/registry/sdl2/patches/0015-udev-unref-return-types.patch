@@ -22,7 +22,7 @@
 # 3.4.2's SDL_udev.h still declares the four pointers void (line 67).
 # Covered by packages/registry/sdl2/test/runtime.test.ts ("evdev
 # preserves text ...", which loads libudev.so.1 and traps without this
-# patch) and host/test/kgpu-demos.test.ts (SDL2 playground, LÖVE, ffplay).
+# patch) and host/node/test/kgpu-demos.test.ts (SDL2 playground, LÖVE, ffplay).
 #
 # @suggest-upstream
 #

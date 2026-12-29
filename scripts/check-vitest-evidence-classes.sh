@@ -88,6 +88,8 @@ read_vitest_evidence_classes() {
         esac
         case "$path" in
             host/test/*.test.ts|host/test/*/*.test.ts|\
+            host/node/test/*.test.ts|host/node/test/*/*.test.ts|\
+            host/web/test/*.test.ts|\
             web-libs/*/test/*.test.ts|packages/registry/*/test/*.test.ts|\
             tests/package-system/*.test.ts|examples/dlopen/*.test.ts|\
             scripts/*.test.mjs)
@@ -137,7 +139,7 @@ vitest_relative_paths() {
     local path
     while IFS= read -r path || [ -n "${path:-}" ]; do
         case "$path" in
-            test/*) printf 'host/%s\n' "$path" ;;
+            test/*|node/test/*|web/test/*) printf 'host/%s\n' "$path" ;;
             ../*) printf '%s\n' "${path#../}" ;;
             "$root"/*) printf '%s\n' "${path#"$root"/}" ;;
             *)

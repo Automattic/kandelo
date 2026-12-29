@@ -27,7 +27,7 @@
  *
  * WHY it exists: it proves drawing end to end on the engine's own WebGL 2
  * (apps/browser-demos/test/kgpu-egl-triangle.spec.ts) and the WebGL 2 test
- * double (host/test/kgpu-host.test.ts): program creation from emitted
+ * double (host/node/test/kgpu-host.test.ts): program creation from emitted
  * GLSL, uniforms, client and buffer vertex arrays, both index sources and
  * the draw-time state. Only the Khronos headers are used.
  *

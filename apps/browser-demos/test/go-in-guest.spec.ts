@@ -21,7 +21,7 @@ test("builds and runs a local Go module offline from the Kandelo shell @slow", a
   await page.route(archiveFixtureUrl, (route) => route.fulfill({ body: Buffer.from(archive.bytes) }));
   await page.goto("/trap-signal-test.html");
 
-  const moduleUrl = (file: string) => `/@fs/${fileURLToPath(new URL(`../../../host/src/${file}`, import.meta.url))}`;
+  const moduleUrl = (file: string) => `/@fs/${fileURLToPath(new URL(`../../../host/${file}`, import.meta.url))}`;
   const result = await page.evaluate(async (fixture) => {
     const [{ BrowserKernel }, { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload }] = await Promise.all([
       import(/* @vite-ignore */ fixture.kernelModule),
@@ -61,7 +61,7 @@ test("builds and runs a local Go module offline from the Kandelo shell @slow", a
       await host.destroy();
     }
   }, {
-    kernelModule: moduleUrl("browser-kernel-host.ts"), constantsModule: moduleUrl("constants.ts"),
+    kernelModule: moduleUrl("web/src/browser-kernel-host.ts"), constantsModule: moduleUrl("src/constants.ts"),
     kernelUrl, shellUrl, archiveFixtureUrl,
     archive: { url: archive.url, sha256: archive.sha256, size: archive.size },
     lazyBase: goGuestLazyBase,

@@ -1,5 +1,5 @@
 //! Frames between the shim and the guest daemon. Keep in step with
-//! `host/src/guest-exec-protocol.ts`.
+//! `host/node/src/guest-exec-protocol.ts`.
 
 use std::io::{self, Read, Write};
 

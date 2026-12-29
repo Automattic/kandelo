@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import process from "node:process";
 
-import { resolveBinary } from "../../src/binary-resolver";
-import { NodeKernelHost } from "../../src/node-kernel-host";
+import { resolveBinary } from "../../node/src/binary-resolver";
+import { NodeKernelHost } from "../../node/src/node-kernel-host";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import {
   ensureDirRecursive,

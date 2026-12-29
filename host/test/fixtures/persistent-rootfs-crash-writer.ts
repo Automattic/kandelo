@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-import { NodeKernelHost } from "../../src/node-kernel-host";
+import { NodeKernelHost } from "../../node/src/node-kernel-host";
 
 async function main(): Promise<void> {
   const [imagePath, journalPath, kernelPath, writeMode] = process.argv.slice(2);

@@ -4,7 +4,7 @@ import { expect, test } from "../playwright-test";
 
 // Programs that capture their own stack need no Wasm memory of their own for
 // it: Chromium can hold only about 120 at once. The Node half is in
-// host/test/wasm-stack-capture.test.ts.
+// host/node/test/wasm-stack-capture.test.ts.
 let fixture: ReturnType<typeof compileSdkFixture>;
 test.beforeAll(() => {
   test.setTimeout(120_000);

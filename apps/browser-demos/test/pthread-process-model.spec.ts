@@ -26,7 +26,7 @@ for (const probe of probes) {
     test.setTimeout(120_000);
     const image = await pthreadProcessImage(probe.source, true);
     const modulePath = fileURLToPath(new URL(
-      "../../../host/src/browser-kernel-host.ts", import.meta.url,
+      "../../../host/web/src/browser-kernel-host.ts", import.meta.url,
     ));
     await page.goto("/trap-signal-test.html");
     const results = await page.evaluate(async ({ moduleUrl, image, path, argument, pty }) => {

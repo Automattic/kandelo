@@ -15,7 +15,7 @@
  *   * SDL_PumpEvents() is callable; on an empty event queue it must
  *     not block, hang, or trap.
  *
- * Used by host/test/sdl2-evdev-smoke.test.ts.
+ * Used by host/node/test/sdl2-evdev-smoke.test.ts.
  */
 #include <SDL2/SDL.h>
 #include <stdio.h>

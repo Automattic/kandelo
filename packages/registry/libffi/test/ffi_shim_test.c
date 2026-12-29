@@ -466,7 +466,7 @@ static void check_overflow_rejected(void) {
 
 /* The full port accepts every scalar and aggregate shape upstream libffi
  * does (64-bit, float and double arguments, non-void returns); that matrix
- * is host/test/libffi-full-unit.test.ts. What this Wayland-path test keeps
+ * is host/node/test/libffi-full-unit.test.ts. What this Wayland-path test keeps
  * is the malformed-input half: NULL argument types for a non-zero arity is
  * refused, as upstream refuses it. A cif prep_cif rejects is left as
  * upstream leaves it; libwayland builds every cif within its 20-argument

@@ -6,7 +6,7 @@
  * crates/kernel/src/wasm_api/direct.rs). Were it served there, the thread's own
  * Worker would wait for the lock in place of the kernel Worker, and the test
  * would report another message. See
- * host/test/worker-supervisor-dead-holder.test.ts. */
+ * host/node/test/worker-supervisor-dead-holder.test.ts. */
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>

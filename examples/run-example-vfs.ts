@@ -10,7 +10,7 @@ import {
 } from "node:path";
 import { posix as guestPath } from "node:path";
 
-import type { NodeSessionSeedTree } from "../host/src/vfs/session-seed";
+import type { NodeSessionSeedTree } from "../host/node/src/vfs/session-seed";
 
 // Writable conformance fixtures live below /var/lib/kandelo-tests. The
 // isolated mode mounts a private copy of the fixtures here; persistent mode

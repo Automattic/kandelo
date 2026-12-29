@@ -1,6 +1,6 @@
 import { MessageChannel } from "node:worker_threads";
 import { describe, expect, it, vi } from "vitest";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { NodeKernelHost } from "../../../../host/node/src/node-kernel-host";
 import { termchatImage, terminalText, transferBytes } from "./image";
 
 describe("termchat over ordinary guest sockets and PTYs", () => {

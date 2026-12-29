@@ -545,7 +545,7 @@ What each producer step does to keep its bytes a function of its inputs:
   Stack, standalone WordPress and LAMP images also seed the build
   guest's entropy at the image epoch. Repeated compiles with real entropy
   changed bytes and checksums in their `.bin` files.
-  `host/test/opcache-prewarm.test.ts`
+  `host/node/test/opcache-prewarm.test.ts`
   runs the prewarm twice, more than a second apart, and requires identical
   `.bin` files. OPcache also records each source file's mtime, and a runtime
   with `opcache.validate_timestamps=1` (`web-stack-vfs`) unlinks any entry
@@ -629,10 +629,10 @@ What each producer step does to keep its bytes a function of its inputs:
     no credentials to rotate and is reachable only through its socket inside
     the machine.
 
-  `host/test/image-build-determinism.test.ts` pins the mode (two boots with
+  `host/node/test/image-build-determinism.test.ts` pins the mode (two boots with
   one seed agree, a different seed differs, a normal boot stays real);
-  `host/test/wordpress-first-boot-secrets.test.ts` pins the key rotation
-  and `host/test/wordpress-admin-rehash.test.ts` the admin hash re-salting.
+  `host/node/test/wordpress-first-boot-secrets.test.ts` pins the key rotation
+  and `host/node/test/wordpress-admin-rehash.test.ts` the admin hash re-salting.
 
 **`wordpress` is byte-reproducible.** Two builds under one key produce the
 same image, database and prewarmed opcache included.
@@ -1358,7 +1358,7 @@ such as `kernel.wasm` or `programs/bash/bash.wasm`. It tries
 in that order. Rust tools call it as a library. Everything else uses one of:
 
 - `scripts/resolve-binary.sh PATH...` prints one path per line.
-- `host/src/binary-resolver.ts` has the synchronous functions that the Node
+- `host/node/src/binary-resolver.ts` has the synchronous functions that the Node
   host, tests and Vite use. It holds no rules; it sends the names to
   `xtask resolve-artifacts --batch`.
 - `xtask check-artifact-closures` reports every built package that would not
@@ -1386,7 +1386,7 @@ trees.
 
 An installed host package has no xtask and no index. It holds a fixed set of
 files, so it finds each one by its name under `wasm/`.
-`scripts/prepare-host-package.sh` decides what goes in; if the package ever
+`scripts/prepare-node-package.sh` decides what goes in; if the package ever
 carries program packages, their completeness is to be checked there.
 
 A registry directory without a regular `package.toml` is an ordinary
@@ -2321,7 +2321,7 @@ The contract:
   this way (`packages/registry/ruby`).
 - `build.toml` `inputs` lists `scripts/guest-build.sh`,
   `scripts/guest-build.ts`, `tools/xtask/src/guest_build.rs`,
-  `host/src/node-guest-build.ts` and the host runtime
+  `host/node/src/node-guest-build.ts` and the host runtime
   it imports, and `cargo:runtime-core`, as `coreutils-docs` does: the kernel and
   host runtime are part of the output's identity.
 - The workspace is mounted read-write at `/build` and must be a copy under
@@ -2774,7 +2774,7 @@ What it is not:
   before claiming them.
 - **Not published.** Nothing in CI or release builds a partial image.
 
-Node tests can boot it: `host/test/partial-image.test.ts` boots the
+Node tests can boot it: `host/node/test/partial-image.test.ts` boots the
 worktree's partial image, runs the named packages' programs (fetched as lazy
 files from this worktree's package view), and checks that unselected
 programs are absent. It is skipped when no partial image is built.

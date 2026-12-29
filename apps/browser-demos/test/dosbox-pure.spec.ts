@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/node/src/binary-resolver";
 import { dosSmokeImage } from "../../../packages/registry/dosbox-pure/test/fixtures";
 
 test.use({ serviceWorkers: "block" });
@@ -44,9 +44,9 @@ test(`DOSBox Pure interprets VGA, BIOS keyboard and DOS filesystem calls${suspen
       state.detach = attachCanvas(canvas, kernel.framebuffers, child.pid, { getProcessMemory: () => undefined });
       kernel.attachInputSource(new BrowserInputSource(canvas, { pointer: false }));
     }, {
-      kernel: moduleUrl("../../../host/src/browser-kernel-host.ts"),
-      canvas: moduleUrl("../../../host/src/framebuffer/canvas-renderer.ts"),
-      input: moduleUrl("../../../host/src/input/browser-input-source.ts"),
+      kernel: moduleUrl("../../../host/web/src/browser-kernel-host.ts"),
+      canvas: moduleUrl("../../../host/web/src/framebuffer/canvas-renderer.ts"),
+      input: moduleUrl("../../../host/web/src/input/browser-input-source.ts"),
     });
     await expect.poll(() => page.evaluate(async () => Array.from(
       await (window as any).__dosTest.kernel.readFileFromVfs("/games/READY.TXT") ?? [])),

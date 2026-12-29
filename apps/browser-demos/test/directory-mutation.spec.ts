@@ -48,7 +48,7 @@ test("directory mutation preserves readdir and seekdir cookies on OPFS rootfs an
         void command.exit.catch(() => {});
         return await readRustCompilerJob(host, "directory-mutation", 330_000);
       } finally { await host.destroy(); }
-    }, { origin, kernelModule: moduleUrl("../../../host/src/browser-kernel-host.ts"),
+    }, { origin, kernelModule: moduleUrl("../../../host/web/src/browser-kernel-host.ts"),
       jobModule: moduleUrl("../../../host/test/fixtures/rust-guest-job.ts") });
     const evidence = test.info().outputPath("directory-mutation.json");
     writeFileSync(evidence, JSON.stringify(result, null, 2) + "\n");

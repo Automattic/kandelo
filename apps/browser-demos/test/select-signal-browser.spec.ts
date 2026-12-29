@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const browserKernelPath = resolve(repoRoot, "host/src/browser-kernel-host.ts");
+const browserKernelPath = resolve(repoRoot, "host/web/src/browser-kernel-host.ts");
 // The Rust image writer. Its wasm arrives as bytes from Node, the shape the
 // program fixtures already use; the bridge no longer imports node builtins,
 // so a page can transform it like any other module.
