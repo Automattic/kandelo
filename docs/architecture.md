@@ -1193,7 +1193,8 @@ system calls, so the kernel knows nothing of WASI, and files, signals, waits
 and exit work as for other programs. Like the submit module it has no memory
 of its own: it uses the channel's data area, and keeps the descriptor of `/`,
 where a WASI program's paths start, in a Wasm global. A WASI program must
-import a shared memory as `env.memory`, and cannot run in a memory group.
+import a shared memory as `env.memory`, and cannot run in a memory group. The
+kernel refuses one that does not, and says why.
 
 Step 4 is a bounded wait on JavaScriptCore, a workaround for a suspected
 engine behavior (not a confirmed WebKit defect). When it times out with the

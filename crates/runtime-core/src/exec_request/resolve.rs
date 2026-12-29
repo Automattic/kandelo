@@ -95,8 +95,8 @@ impl ProcessTable {
     }
 
     /// What a person should know about a program that was built for another
-    /// version of Kandelo, or needs what this one lacks, or `None` for any
-    /// other.
+    /// version of Kandelo, or asks for what this one cannot give, or `None`
+    /// for any other.
     fn refusal_for_person(&self, pid: u32, token: u32, target: u32, expected_abi: u32) -> Option<String> {
         let proc = self.get(pid)?;
         let bytes = exec_target::artifact_bytes(proc, pid, target).ok()?;
@@ -113,7 +113,7 @@ impl ProcessTable {
         }) {
             wasm_artifact::policy::OTHER_CONTRACT.into()
         } else {
-            wasm_artifact::host_imports::needs(&wasm_artifact::read_artifact_facts(bytes).ok()?)?
+            wasm_artifact::host_imports::refusal(&wasm_artifact::read_artifact_facts(bytes).ok()?)?
         };
         // The name of a file, or of an import, may hold what a terminal takes
         // for a command.

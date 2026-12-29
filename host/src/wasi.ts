@@ -7,22 +7,11 @@ import {
   WASI_EXPORT_START, WASI_HOST_CHANNEL, WASI_HOST_MODULE, WASI_HOST_SUBMIT, WASI_PROGRAM_MODULE,
 } from "./generated/abi";
 import { noteProcessMemoryInstance } from "./wasm-instance-retention";
-import { wasmModuleExports, wasmModuleImports } from "./wasm-module-reflection";
+import { wasmModuleImports } from "./wasm-module-reflection";
 
 /** Whether `program` is written for WASI Preview 1, the only version here. */
 export function isWasiProgram(program: WebAssembly.Module): boolean {
   return wasmModuleImports(program).some((entry) => entry.module === WASI_PROGRAM_MODULE);
-}
-
-/** Refuse a program whose memory the kernel cannot reach. */
-export function assertWasiProgramCanRun(program: WebAssembly.Module, grouped: boolean): void {
-  if (grouped) throw new Error("Grouped WASI execution is unsupported");
-  if (wasmModuleExports(program).some((entry) => entry.name === "memory" && entry.kind === "memory")) {
-    throw new Error(
-      "WASI module defines its own memory. Only modules that import memory " +
-        "(compiled with --import-memory) are supported.",
-    );
-  }
 }
 
 export interface WasiProgram {
