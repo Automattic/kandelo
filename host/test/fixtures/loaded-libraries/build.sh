@@ -17,5 +17,7 @@ library() { # name, extra link inputs...
 }
 library counter
 library user "$OUT/link/libcounter.so"
-wasm32posix-cc -O2 -ldl "$SRC/opener.c" -o "$OUT/link/opener.wasm"
-instrument "$OUT/link/opener.wasm" -o "$OUT/opener.wasm"
+for program in opener blocks; do
+    wasm32posix-cc -O2 -ldl "$SRC/$program.c" -o "$OUT/link/$program.wasm"
+    instrument "$OUT/link/$program.wasm" -o "$OUT/$program.wasm"
+done

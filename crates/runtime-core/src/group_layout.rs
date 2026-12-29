@@ -8,7 +8,7 @@ impl Artifact {
         let declared = wasm_artifact::grouped_memory::read_layout(bytes).map_err(|_| Errno::ENOEXEC)?;
         let (length, alignment) = wasm_artifact::launch_facts::read_launch_facts(bytes)
             .and_then(|facts| facts.tls)
-            .unwrap_or((PAGE, 1));
+            .unwrap_or((0, 1));
         Ok(Self { minimum: declared.initial_pages, maximum: declared.maximum_pages,
             heap: wasm_artifact::read_heap_base(bytes).unwrap_or(u64::from(wasm_posix_shared::process_memory::FALLBACK_BRK_BASE)),
             slots: wasm_artifact::read_thread_slot_declaration(bytes),

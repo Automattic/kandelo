@@ -16,7 +16,7 @@ import type { TrapImportFailure } from "./process-import-failure";
 
 import { GroupProcessAddressSpace } from "./process-address-space";
 import { compileGuestModule, retirementImports } from "./retirement-checks";
-import { fillProcessBytes, processMemoryByteLength, type ProcessMemorySource } from "./process-memory-views";
+import { fillProcessBytes, processDataView, processMemoryByteLength, type ProcessMemorySource } from "./process-memory-views";
 import {
   FORK_TABLES_MODULE,
   LOADER_FORK_STAND_IN,
@@ -80,13 +80,6 @@ export interface LoadedLibrary extends LibraryPlace {
   readonly tableSize: number;
   /** The libraries that it needs or binds something of. */
   readonly dependencies: ReadonlySet<string>;
-  /**
-   * This thread's own thread-local block, when another thread loaded the
-   * library, as a mapping. POSIX and C++ give every thread its own instance of a
-   * thread-local object, whichever module defines it. This Worker unmaps it when
-   * the library goes and when its thread ends.
-   */
-  threadBlock?: LibraryMapping;
   /** Release its activation, once. */
   readonly release?: () => void;
 }
@@ -415,6 +408,9 @@ export interface LibraryOptions {
   /** Map memory in the process. `address` is a multiple of `align` in it. */
   map: (bytes: number, align: number) => { address: number; mapping: LibraryMapping };
   unmap: (mapping: LibraryMapping) => void;
+  /** Where libc's list of the calling thread's blocks starts (`addThreadBlock`).
+   * 0 in a `vfork` child, which has only its parent's. */
+  threadBlocks: () => number;
   /** The tags of the process, which the program and all its libraries share. */
   longjmpTag?: WebAssembly.Tag;
   cppExceptionTag?: WebAssembly.Tag;
@@ -730,7 +726,7 @@ function loadLibrary(
   let activation: PreparedDylinkForkActivation | undefined;
   let release: (() => void) | undefined;
   let mapping = place?.mapping;
-  let threadBlock: LibraryMapping | undefined;
+  let threadBlock: number | undefined;
   try {
     if (instrumented) {
       activation = owner!.prepare({
@@ -971,13 +967,13 @@ function loadLibrary(
       exported: metadata.tlsExports.size > 0,
       place, fresh: threadLocalStorage === "fresh",
       within: { address: memoryBase, bytes: metadata.memorySize },
-      mapped: (mapping) => { threadBlock = mapping; },
+      mapped: (address) => { threadBlock = address; },
     });
     if (!place) run("__wasm_apply_data_relocs");
     if (image) releaseLibraryFacts(image);
     else factsOfBytes.delete(wasmBytes);
     const library: LoadedLibrary = {
-      name, recordGeneration, memoryBase, mapping, tableBase, release, threadBlock, instance,
+      name, recordGeneration, memoryBase, mapping, tableBase, release, instance,
       tlsBase: place ? place.tlsBase : block,
       tableSize: metadata.tableSize,
       dependencies: new Set([...needed, ...bindings.providers].filter((dependency) => dependency !== name)),
@@ -992,9 +988,8 @@ function loadLibrary(
     attempt(() => clearTable(options, tableBefore, tableLength(table) - tableBefore));
     // WHY not the mapping of a known library: the process's other threads run
     // on it, or it is a fork child's copy that libc still counts as mapped.
-    for (const unwanted of [threadBlock, place ? undefined : mapping]) {
-      if (unwanted) attempt(() => options.unmap(unwanted));
-    }
+    attempt(() => { if (threadBlock) removeThreadBlock(options, threadBlock); });
+    attempt(() => { if (!place && mapping) options.unmap(mapping); });
     if (failures.length === 0) throw error;
     throw new AggregateError([error, ...failures], `${name}: loading it failed, and so did taking it back`);
   }
@@ -1017,7 +1012,7 @@ function threadLocalBlock(
     readonly place?: LibraryPlace;
     readonly fresh: boolean;
     readonly within: LibraryMapping;
-    readonly mapped: (mapping: LibraryMapping) => void;
+    readonly mapped: (address: number) => void;
   },
 ): number | undefined {
   const { __tls_size: size, __tls_align: alignment, __tls_base: base, __wasm_init_tls: initialize } = instance.exports;
@@ -1037,11 +1032,11 @@ function threadLocalBlock(
     }
     // The kernel maps the block, so it has the process's address space and its
     // limits. The library writes the first values and its own `__tls_base`.
-    const block = options.map(bytes, align);
-    mapped(block.mapping);
-    (initialize as (block: number | bigint) => void)(address(block.address));
-    if (Number(base.value) !== block.address) throw new Error(`${name}: it did not take its thread-local block`);
-    return block.address;
+    const block = addThreadBlock(options, bytes, align);
+    mapped(block);
+    (initialize as (block: number | bigint) => void)(address(block));
+    if (Number(base.value) !== block) throw new Error(`${name}: it did not take its thread-local block`);
+    return block;
   }
   if (place) {
     if (!place.tlsBase) throw new Error(`${name}: the process's list has no thread-local block for it`);
@@ -1053,6 +1048,52 @@ function threadLocalBlock(
     throw new Error(`${name}: its thread-local block 0x${block.toString(16)} (${bytes} bytes) is not in its memory`);
   }
   return block;
+}
+
+/** A word of the program's pointer width in its memory. */
+function readWord({ memory, ptrWidth }: LibraryOptions, address: number): number {
+  const view = processDataView(memory, address, ptrWidth);
+  return ptrWidth === 8 ? Number(view.getBigUint64(0, true)) : view.getUint32(0, true);
+}
+
+function writeWord({ memory, ptrWidth }: LibraryOptions, address: number, value: number): void {
+  const view = processDataView(memory, address, ptrWidth);
+  if (ptrWidth === 8) view.setBigUint64(0, BigInt(value), true);
+  else view.setUint32(0, value, true);
+}
+
+/**
+ * Map a thread-local block for a library that another thread loaded. POSIX and
+ * C++ give every thread its own instance of a thread-local object, whichever
+ * module defines it. Libc unmaps the block when the thread ends, so it is put
+ * into the thread's list (`struct library_block` in libc/glue/dlopen.c): the
+ * mapping starts with the address of the next one, and its own length.
+ */
+function addThreadBlock(options: LibraryOptions, bytes: number, align: number): number {
+  const list = options.threadBlocks();
+  if (list === 0) throw new Error("a vfork child cannot map a thread-local block in its parent's memory");
+  const before = Math.ceil(2 * options.ptrWidth / align) * align;
+  const { address, mapping } = options.map(before + bytes, align);
+  writeWord(options, mapping.address, readWord(options, list));
+  writeWord(options, mapping.address + options.ptrWidth, mapping.bytes);
+  writeWord(options, list, mapping.address);
+  return address + before;
+}
+
+/** Unmap the block of this thread that `address` is in. A library whose block
+ * is in its own memory has none. */
+function removeThreadBlock(options: LibraryOptions, address: number): void {
+  for (let link = options.threadBlocks(); link !== 0;) {
+    const block = readWord(options, link);
+    if (block === 0) return;
+    const bytes = readWord(options, block + options.ptrWidth);
+    if (address >= block && address < block + bytes) {
+      writeWord(options, link, readWord(options, block));
+      options.unmap({ address: block, bytes });
+      return;
+    }
+    link = block;
+  }
 }
 
 /** Empty slots, so that no function of a library that is gone stays reachable. */
@@ -1120,57 +1161,15 @@ export class WorkerLibraries {
     return Math.max(length, slots);
   }
 
-  /**
-   * A fork child's instances got the thread-local blocks of the threads that
-   * loaded them, and `fork` then restored each `__tls_base` as the forking
-   * thread had it. Where that is another block, it is the copy of the forking
-   * thread's own one, and this Worker's to unmap. Run once, after that and
-   * before the child runs code of the program.
-   */
-  adoptForkingThreadBlocks(): void {
-    for (const library of this.#loaded.values()) {
-      const { __tls_base: base, __tls_size: size, __tls_align: alignment } = library.instance.exports;
-      if (library.tlsBase === undefined || library.threadBlock || !(base instanceof WebAssembly.Global)) continue;
-      const address = Number(base.value);
-      if (address === library.tlsBase) continue;
-      const bytes = Number((size as WebAssembly.Global).value);
-      if (address <= 0 || address + bytes > processMemoryByteLength(this.options.memory)) {
-        throw new Error(`${library.name}: fork child restored an invalid TLS base ${address}`);
-      }
-      // The block starts its mapping, since a mapping starts at a page and no
-      // block needs more alignment. Its length is what `map` asked for.
-      const align = alignment instanceof WebAssembly.Global ? Number(alignment.value) : 1;
-      library.threadBlock = { address, bytes: bytes + Math.max(align, 1) - 1 };
-    }
-  }
-
-  /**
-   * Unmap this thread's own blocks before the thread ends. The instances stay,
-   * so nothing may call into one after that. Answers the failures, which must
-   * not stop the exit.
-   */
-  releaseThreadBlocks(): unknown[] {
-    const failures: unknown[] = [];
-    for (const library of this.#loaded.values()) {
-      try {
-        this.#releaseThreadBlock(library);
-      } catch (error) {
-        failures.push(error);
-      }
-    }
-    return failures;
-  }
-
   #drop(library: LoadedLibrary): void {
     clearTable(this.options, library.tableBase, library.tableSize);
     this.#loaded.delete(library.name);
     library.release?.();
-    this.#releaseThreadBlock(library);
-  }
-
-  #releaseThreadBlock(library: LoadedLibrary): void {
-    const block = library.threadBlock;
-    library.threadBlock = undefined;
-    if (block) this.options.unmap(block);
+    // Its own `__tls_base` says which block it uses: after a fork, that of the
+    // thread that forked.
+    const base = library.instance.exports.__tls_base;
+    if (library.tlsBase !== undefined && base instanceof WebAssembly.Global) {
+      removeThreadBlock(this.options, Number(base.value));
+    }
   }
 }

@@ -9,3 +9,9 @@ int counter_next(void)
 }
 
 int counter_calls(void) { return calls; }
+
+int *counter_next_call(void)
+{
+    ++calls;
+    return &calls;
+}

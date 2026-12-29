@@ -24,19 +24,7 @@ concrete primitive and what a host without it answers. The review of that
 entry [approves it](../development-workflow.md#change-what-the-kernel-needs-from-its-host).
 Follow the [ABI guide](abi.md) for wire changes.
 
-Maintainer-approved exceptions in force:
-
-- **Side-module TLS block ownership** (approved 2026-12-04, slice 7 round
-  5). Each Worker's loader records which per-thread TLS blocks its thread
-  owns and unmaps them at `dlclose` and before the thread's `SYS_EXIT`
-  (`releaseThreadTls` in `host/src/program/main.ts`, `threadTls` in
-  `host/src/program/dylink.ts`). Constraint: in a shared-memory group a mapping
-  change is a group memory change whose physical half the host drives for
-  a running caller (`group_memory_change.rs`, one pending change per
-  process); the kernel has no way to retire an exited task's mappings.
-  Removal condition: the kernel can retire an exited task's mappings in a
-  shared-memory group (a group operation for an exited task), at which
-  point the kernel frees a thread's TLS blocks on any exit.
+No maintainer-approved exception is in force.
 
 On Node.js and browsers, the kernel must run in a dedicated worker.
 `KernelDriver` must never run on the main thread. Keep JavaScript

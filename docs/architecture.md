@@ -1754,15 +1754,14 @@ and application `thread_local` values. The recorded base is the loading
 thread's block. Every other thread's Worker materializes the module with a
 block of its own (`threadLocalStorage: "fresh"` in `host/src/program/dylink.ts`): it
 maps the block through the kernel (`mmap`, so the kernel owns the address
-space and its accounting), runs the module's `__wasm_init_tls` on it, and
-keeps it Worker-local, never in the archive. The Worker unmaps it at
-`dlclose` (or when it reconciles a peer's `dlclose`) and before its thread
-exits, through the thread's own channel; which blocks a thread owns is
-recorded in that Worker, not in the kernel (a known gap: Rust does not yet
-own their lifetime). A fork child replays the archived base, and the fork
+space and its accounting) and runs the module's `__wasm_init_tls` on it. It
+puts the block into a list in the thread's own memory, whose start it learns from the
+program's export `__kandelo_thread_blocks`. Libc's `pthread_exit` unmaps the
+blocks in the list; `dlclose` (also of another thread) takes the library's
+block out and unmaps it. A fork child replays the archived base, and the fork
 arena then restores the forking thread's own `__tls_base`, so the child
-keeps that thread's values; the child's loader then adopts that block as
-its own (`adoptForkingThreadBlocks`), so the child's `dlclose` unmaps it and a
+keeps that thread's values. It has the thread's list too, since the list is in
+the memory it got, so its own `dlclose` and `pthread_exit` unmap the blocks and a
 `dlsym` of a thread-local symbol names the forking thread's object. The
 export-info flag that marks a thread-local export is LLVM's
 `WASM_SYMBOL_TLS` (0x100). Covered for modules the main thread loads and for one a pthread loads

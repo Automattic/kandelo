@@ -105,8 +105,8 @@ impl ProcessLayout {
         if control.end_page > maximum {
             return Err(Errno::ENOMEM);
         }
-        // Programs older than these exports keep to one page of TLS.
-        let (length, alignment) = facts.tls.unwrap_or((PAGE, 1));
+        // A program without thread-local variables has no such exports.
+        let (length, alignment) = facts.tls.unwrap_or((0, 1));
         let layout = Self {
             pointer_width: facts.pointer_width,
             initial_pages: control.end_page as u32,
@@ -156,7 +156,7 @@ mod tests {
         assert_eq!(early.channel, 21 * PAGE);
         let none = LaunchFacts { heap_base: None, tls: None, ..FACTS };
         let old = ProcessLayout::for_facts(none, LIMITS).unwrap();
-        assert_eq!((old.channel, old.tls), (u64::from(FALLBACK_BRK_BASE) + PAGE, TlsLayout::new(PAGE, 1).unwrap()));
+        assert_eq!((old.channel, old.tls), (u64::from(FALLBACK_BRK_BASE) + PAGE, TlsLayout::new(0, 1).unwrap()));
         let small = LaunchFacts { minimum_pages: 0, heap_base: Some(0), ..FACTS };
         assert_eq!(
             ProcessLayout::for_facts(small, LIMITS).unwrap().initial_pages,

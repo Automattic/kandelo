@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <wordexp.h>
@@ -120,6 +121,9 @@ static void reset_after_fork(void)
     if (--lock_depth && pthread_mutex_lock(&modules_mutex)) abort();
 }
 
+struct library_block;
+struct library_block **__kandelo_thread_blocks(char *variables);
+
 __attribute__((constructor(101)))
 static void register_loader_atfork(void)
 {
@@ -127,7 +131,61 @@ static void register_loader_atfork(void)
     /* Libraries the program was linked against load before this runs. */
     if (registered) return;
     registered = 1;
+    __kandelo_thread_blocks(__builtin_wasm_tls_base());
     if (pthread_atfork(lock_before_fork, unlock_modules, reset_after_fork)) abort();
+}
+
+/* A thread's own block for the thread-local variables of a library that another
+ * thread loaded. The host maps it when it makes the library's instance in the
+ * thread, and unmaps it at dlclose. The mapping starts with this. */
+struct library_block {
+    struct library_block *next;
+    size_t length;
+};
+
+/* The first word behind the thread-local variables that the kernel gives a
+ * thread. The main thread's variables are where the linker put them, with other
+ * data behind them. */
+static char *main_variables;
+static struct library_block *main_blocks;
+
+/* Where the list of a thread starts, by the address of its variables. The host
+ * calls this before a thread runs, so it must not use the stack, or a variable
+ * of the thread. After a fork, the main thread has the variables of the thread
+ * that forked, and with them its list. */
+__attribute__((export_name("__kandelo_thread_blocks")))
+struct library_block **__kandelo_thread_blocks(char *variables)
+{
+    /* No thread can be there before the main thread loaded a library or ran the
+     * program's constructors. */
+    if (!main_variables) main_variables = __builtin_wasm_tls_base();
+    if (variables == main_variables) return &main_blocks;
+    size_t size = (__builtin_wasm_tls_size() + 7) & ~(size_t)7;
+    return (struct library_block **)(variables + size);
+}
+
+/* pthread_exit calls this last, with the thread's signals blocked. No code of a
+ * library runs in the thread after it. */
+void __dl_thread_cleanup(void)
+{
+    struct library_block **list = __kandelo_thread_blocks(__builtin_wasm_tls_base());
+    struct library_block *block = *list;
+    *list = 0;
+    while (block) {
+        struct library_block *next = block->next;
+        munmap(block, block->length);
+        block = next;
+    }
+}
+
+/* For a thread that returned from its start routine without pthread_exit. */
+__attribute__((export_name("__kandelo_release_thread_blocks")))
+void __kandelo_release_thread_blocks(void)
+{
+    sigset_t all;
+    sigfillset(&all);
+    pthread_sigmask(SIG_BLOCK, &all, 0);
+    __dl_thread_cleanup();
 }
 
 static void unlink_module(struct guest_module *module)

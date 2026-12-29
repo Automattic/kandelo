@@ -934,7 +934,8 @@ fn a_thread_starts_as_any_other_does() {
     assert_eq!(length as u32, (PAGES_PER_THREAD_SLOT + 1) * PAGE);
     // The slot: its id, where it is, and the thread's TLS block behind it.
     let block = address as u64 + u64::from(PAGES_PER_THREAD_SLOT * PAGE);
-    assert_eq!([field(1), field(2), field(3)], [address as u64, block, PAGE.into()]);
+    // This program has no thread-local variables.
+    assert_eq!([field(1), field(2), field(3)], [address as u64, block, 0]);
     let start = [tid, 37, 91, 0x17000, 0x13000, CHILD_WORD, PARENT_WORD];
     assert_eq!(core::array::from_fn(|at| field(4 + at) as u32), start);
     let state = proc.get_thread(tid).unwrap();

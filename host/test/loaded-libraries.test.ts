@@ -31,6 +31,7 @@ describe.skipIf(!ready)("libraries opened by several programs", () => {
   let computer: SharedLibraryComputer;
   const files = {
     "/bin/opener": join(out, "opener.wasm"),
+    "/bin/blocks": join(out, "blocks.wasm"),
     "/usr/lib/libcounter.so": join(out, "libcounter.so"),
     "/usr/lib/libuser.so": join(out, "libuser.so"),
   };
@@ -57,6 +58,13 @@ describe.skipIf(!ready)("libraries opened by several programs", () => {
       expect(await computer.run("/bin/opener", ["opener", "early"])).toEqual(PASSED);
       await shared();
     }
+    expect(computer.diagnostics).toEqual([]);
+  });
+
+  it("frees each thread's variables of a library when the thread ends", { timeout: 60_000 }, async () => {
+    computer = await SharedLibraryComputer.boot(files);
+    expect(await computer.run("/bin/blocks")).toEqual(
+      { exitCode: 0, stderr: "", stdout: "pthread=1 clone=1 child=1 main=1\n" });
     expect(computer.diagnostics).toEqual([]);
   });
 

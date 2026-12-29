@@ -29,6 +29,20 @@ type TestRunnerWindow = Window & {
   }>;
 };
 
+test("each thread's variables of a library go when the thread ends", async ({ page }) => {
+  await page.goto("/pages/test-runner/");
+  await page.waitForFunction(() => (window as unknown as TestRunnerWindow).__testRunnerReady === true);
+  const bytes = (name: string) => [...readFileSync(join(out, name))];
+  const result = await page.evaluate(({ program, library }) =>
+    (window as unknown as TestRunnerWindow).__runTest(
+      new Uint8Array(program).buffer, ["blocks"], 60_000,
+      { dataFiles: [{ path: "/usr/lib/libcounter.so", data: library }] },
+    ), { program: bytes("blocks.wasm"), library: bytes("libcounter.so") });
+  expect(result).toMatchObject({
+    exitCode: 0, stderr: "", hostDiagnostics: [], stdout: "pthread=1 clone=1 child=1 main=1\n",
+  });
+});
+
 test("programs share the libraries they open", async ({ page }) => {
   await page.goto("/pages/test-runner/");
   await page.waitForFunction(() => (window as unknown as TestRunnerWindow).__testRunnerReady === true);

@@ -110,7 +110,7 @@ fn c_entry_always_runs_original_instrumentation_and_owns_the_final_artifact() {
         native::validate(bytes).unwrap();
         // dlopen refuses a library without a symbol index, and dlsym finds a
         // function only there.
-        let library = wasm_artifact::library::read(bytes, 2).unwrap();
+        let library = wasm_artifact::library::read(bytes, None).unwrap();
         let record = library.record.expect("a library that libc can load");
         let names: &[&str] = match mode {
             0 => &["kandelo_ffi_call"],

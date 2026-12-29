@@ -36,6 +36,10 @@ use crate::process::{HostIO, Process};
 use crate::process_table::ProcessTable;
 
 const PAGE: usize = 0x1_0000;
+/// Libc keeps a word behind a thread's variables, at the next multiple of 8:
+/// the start of a list (`__kandelo_thread_blocks` in libc/glue/dlopen.c). It is
+/// 0 when a thread starts.
+const LIST_WORD: usize = 8;
 /// The length of every slot.
 pub const SLOT_LENGTH: usize = PAGES_PER_THREAD_SLOT as usize * PAGE;
 
@@ -88,8 +92,9 @@ impl TlsLayout {
         }
         // A region begins at a page.
         let reserved = length
-            .checked_add(alignment.saturating_sub(PAGE))
-            .and_then(|length| length.max(1).checked_next_multiple_of(PAGE))
+            .checked_next_multiple_of(LIST_WORD)
+            .and_then(|length| length.checked_add(LIST_WORD + alignment.saturating_sub(PAGE)))
+            .and_then(|length| length.checked_next_multiple_of(PAGE))
             .ok_or(Errno::EINVAL)?;
         Ok(Self { length, alignment, reserved })
     }
