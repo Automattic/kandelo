@@ -298,12 +298,9 @@ export type ProgramStart =
 export interface ForkLaunch {
   /** Where its parent saved the stack that it goes on with. */
   readonly continuation: number;
-  /** The start routine of the thread that forked, and its argument, if that
-   * was not the main one. */
-  readonly root?: { readonly function: number; readonly argument: number };
-  /** Where a `vfork` child works in its parent's memory, and what its parent
-   * measured that it needs there. */
-  readonly slot?: { readonly address: number; readonly prefixBytes: number; readonly scratchBytes: number };
+  /** Where a `vfork` child works in its parent's memory, and the scratch space
+   * that its parent measured it needs there. */
+  readonly slot?: { readonly address: number; readonly scratchBytes: number };
 }
 
 /** A thread that a `clone` made, and that the host starts. */
@@ -2645,12 +2642,11 @@ export class KernelDriver {
         if (status < 0) throw new Error(`The kernel does not know fork launch ${program}: errno ${-status}`);
         return lease.copyOut(0, FORK_LAUNCH_RECORD_BYTES);
       }));
-    const [continuation, hasRoot, fn, argument, address, , prefixBytes, scratchBytes] =
+    const [continuation, address, scratchBytes] =
       readRecordFields(record, FORK_LAUNCH_RECORD_BYTES / 8);
     return {
       continuation,
-      ...(hasRoot ? { root: { function: fn, argument } } : {}),
-      ...(address ? { slot: { address, prefixBytes, scratchBytes } } : {}),
+      ...(address ? { slot: { address, scratchBytes } } : {}),
     };
   }
 

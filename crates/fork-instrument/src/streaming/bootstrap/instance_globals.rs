@@ -1,7 +1,7 @@
 //! Recognize wasm-ld's pure PIC-address initializer without relying on names.
 //! Only the first start call is eligible. Its complete body must assign local
 //! scalar globals from immutable imported memory/table bases plus constants.
-//! Never replay arbitrary start code, memory writes, calls or constructors.
+//! Never repeat arbitrary start code, memory writes, calls or constructors.
 use super::{Scan, charge, step};
 use anyhow::Result;
 use std::collections::BTreeSet;

@@ -3,11 +3,10 @@
 //! then the program can't fork. This file has one test: other tests would
 //! count too.
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::ffi::OsStr;
 use std::fmt::Write;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-use fork_instrument::{Options, ResumeMode, pipeline};
+use fork_instrument::pipeline;
 use fork_resume::{Program, Site};
 
 struct Counting;
@@ -53,24 +52,7 @@ fn interpreter() -> Vec<u8> {
                {body}
                local.get $x))"#
     );
-    let settings = pipeline::Settings {
-        optimize: "none",
-        wasm_opt: OsStr::new("wasm-opt"),
-        keep_names: false,
-        debug_map: false,
-        debug_map_if_present: false,
-        output_bytes: 1 << 30,
-        original: None,
-        require_facts: false,
-    };
-    let options = Options {
-        resume: ResumeMode::OnDemand,
-        ..Default::default()
-    };
-    pipeline::run(&wat::parse_str(text).unwrap(), &options, settings)
-        .unwrap()
-        .bytes()
-        .to_vec()
+    pipeline::prepare_executable(&wat::parse_str(text).unwrap()).unwrap()
 }
 
 #[test]

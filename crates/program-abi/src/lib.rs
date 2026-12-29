@@ -287,8 +287,8 @@ pub mod abi {
 
     /// The `env` imports the host really provides to user programs, besides
     /// the fork runtime's imports (declared by `WPK_FORK_REQUIRED_IMPORTS`,
-    /// `WPK_FORK_REQUIRED_TABLE_IMPORTS`, `WPK_FORK_GLOBAL_IMPORTS`, and the
-    /// unwind tag, which fork instrumentation adds after linking).
+    /// `WPK_FORK_GLOBAL_IMPORTS`, and the unwind tag, which fork
+    /// instrumentation adds after linking).
     ///
     /// WHY one declaration: the SDK's link-time allowance
     /// (`libc/glue/kandelo-host-imports.txt`) and the host's load-time check
@@ -317,7 +317,6 @@ pub mod abi {
         FuncRef,
         ExternRef,
         ExnRef,
-        AnyRef,
     }
 
     /// One required function import in an instrumented program artifact.
@@ -327,17 +326,6 @@ pub mod abi {
         pub name: &'static str,
         pub params: &'static [ProgramArtifactValueType],
         pub results: &'static [ProgramArtifactValueType],
-    }
-
-    /// One required private table import in an instrumented program artifact.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct ProgramArtifactTableImport {
-        pub module: &'static str,
-        pub name: &'static str,
-        pub table64: bool,
-        pub element: ProgramArtifactValueType,
-        pub minimum: u64,
-        pub maximum: Option<u64>,
     }
 
     /// One immutable global import that fork instrumentation adds to a
@@ -371,9 +359,8 @@ pub mod abi {
     pub const WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE: u16 = 24;
     pub const WPK_FORK_LINKED_FRAME_RECORD_ALIGNMENT: u8 = 8;
     pub const WPK_FORK_LINKED_FRAME_FLAG_TRANSACTIONAL_NODES: u16 = 1 << 0;
-    pub const WPK_FORK_LINKED_FRAME_FLAG_ABORT_UNWINDING: u16 = 1 << 1;
     pub const WPK_FORK_LINKED_FRAME_REQUIRED_FLAGS: u16 =
-        WPK_FORK_LINKED_FRAME_FLAG_TRANSACTIONAL_NODES | WPK_FORK_LINKED_FRAME_FLAG_ABORT_UNWINDING;
+        WPK_FORK_LINKED_FRAME_FLAG_TRANSACTIONAL_NODES;
     pub const WPK_FORK_LINKED_FRAME_POINTER_WIDTHS: &[u8] = &[4, 8];
 
     /// ABI 43+ activation-owned module-state recipe format.
@@ -619,14 +606,14 @@ pub mod abi {
     pub const WPK_FORK_CAP_ACTIVATION_STATE_SAFE: u8 = 1 << 2;
     /// Activations carry capture code only. The host resumes saved frames
     /// through generated modules described by `WPK_FORK_RESUME_MAP_SECTION`.
-    /// This bit is deliberately outside `WPK_FORK_CAP_KNOWN_MASK`: the hosts
-    /// cannot resume such programs yet, so their loaders reject it as an
-    /// unknown flag. Host resume adds it to the mask.
+    /// Every module that can fork claims it, and imports
+    /// `program_extensions::fork_resume_v1`.
     pub const WPK_FORK_CAP_ON_DEMAND_RESUME: u8 = 1 << 3;
     /// The flags a program loader accepts.
     pub const WPK_FORK_CAP_KNOWN_MASK: u8 =
-        WPK_FORK_CAP_SIDE_ENTRY | WPK_FORK_CAP_DYLINK_MAIN | WPK_FORK_CAP_ACTIVATION_STATE_SAFE;
-    pub const WPK_FORK_CAP_REQUIRED_FLAGS: u8 = WPK_FORK_CAP_ACTIVATION_STATE_SAFE;
+        WPK_FORK_CAP_SIDE_ENTRY | WPK_FORK_CAP_DYLINK_MAIN | WPK_FORK_CAP_REQUIRED_FLAGS;
+    pub const WPK_FORK_CAP_REQUIRED_FLAGS: u8 =
+        WPK_FORK_CAP_ACTIVATION_STATE_SAFE | WPK_FORK_CAP_ON_DEMAND_RESUME;
 
     /// What a host needs from an on-demand program's resume map without
     /// reading the map: magic `KFRH`, version u16 LE, flags u16 LE (zero),
@@ -873,36 +860,12 @@ pub mod abi {
         (WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH, 0, 1),
     ];
 
-    pub const WPK_FORK_FRAME_IMPORT_MODULE: &str = "env";
-    pub const WPK_FORK_FRAME_IMPORT_RESERVE: &str = "__wpk_fork_frame_reserve";
-    pub const WPK_FORK_FRAME_IMPORT_COMMIT: &str = "__wpk_fork_frame_commit";
-    pub const WPK_FORK_FRAME_IMPORT_NEXT: &str = "__wpk_fork_frame_next";
-    /// The linked-frame imports every instrumented activation calls. They are
-    /// all-or-nothing; the other `WPK_FORK_REQUIRED_IMPORTS` serve optional
-    /// state and may be absent when nothing calls them (ABI 46: wasm-opt runs
-    /// after instrumentation and removes unused imports).
-    pub const WPK_FORK_CORE_FRAME_IMPORTS: [&str; 3] = [
-        WPK_FORK_FRAME_IMPORT_RESERVE,
-        WPK_FORK_FRAME_IMPORT_COMMIT,
-        WPK_FORK_FRAME_IMPORT_NEXT,
-    ];
-    pub const WPK_FORK_FRAME_IMPORT_PEEK: &str = "__wpk_fork_frame_peek";
-    pub const WPK_FORK_RESUME_IMPORT_PEEK: &str = "__wpk_fork_resume_peek";
-    pub const WPK_FORK_RESUME_IMPORT_TABLE: &str = "__wpk_fork_resume_table";
-
-    /// Fork boundaries (sinks; docs/plans/2026-10-02-fork-sinks.md). A module
-    /// that has boundary functions imports `env.__wpk_fork_boundary: () -> ()`:
-    /// the deepest boundary on the stack calls it after committing its own
-    /// frame, instead of rethrowing the unwind tag. The host seals the
-    /// capture, forks, and begins parent replay before it returns. Such a
-    /// module also exports `wpk_fork_resume_sink(sig_index)`, the child entry
-    /// for a continuation rooted at a boundary, and lists its boundary
-    /// functions in `kandelo.wpk_fork.boundaries`. An on-demand program's
-    /// sinks call `kandelo.fork-resume.v1`'s in-place import instead; it has
-    /// neither the import nor the entry, and its boundary records carry the
-    /// entry case `u32::MAX`.
-    pub const WPK_FORK_BOUNDARY_IMPORT: &str = "__wpk_fork_boundary";
-    pub const WPK_FORK_RESUME_SINK_EXPORT: &str = "wpk_fork_resume_sink";
+    /// The functions of a module that a fork never unwinds past (sinks;
+    /// docs/plans/2026-10-02-fork-sinks.md). The deepest one on the stack calls
+    /// `program_extensions::fork_resume_v1::RESUME_IN_PLACE` after committing
+    /// its own frame, instead of rethrowing the unwind tag, and the host forks
+    /// before that returns. Magic `KFSB`, u16 version 2, u16 zero, the count as
+    /// a u32, then the ordinal of each function as a u32, all little-endian.
     pub const WPK_FORK_BOUNDARIES_SECTION: &str = "kandelo.wpk_fork.boundaries";
 
     pub const WPK_FORK_MODULE_STATE_IMPORT_MODULE: &str = "env";
@@ -969,7 +932,6 @@ pub mod abi {
     pub const WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_REF: &str =
         "__wpk_fork_ref_gc_provenance_ref";
     pub const WPK_FORK_REFERENCE_IMPORT_GC_ROUTE: &str = "__wpk_fork_ref_gc_route";
-    pub const WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT: &str = "__wpk_fork_ref_gc_transit";
     pub const WPK_FORK_REFERENCE_IMPORT_SCRATCH_RELEASE: &str = "__wpk_fork_ref_scratch_release";
     pub const WPK_FORK_REFERENCE_IMPORT_SCRATCH_RESERVE: &str = "__wpk_fork_ref_scratch_reserve";
     pub const WPK_FORK_REFERENCE_IMPORT_VECTOR_APPEND: &str = "__wpk_fork_ref_vector_append";
@@ -992,8 +954,6 @@ pub mod abi {
         "__wpk_fork_ref_gc_publish_externref";
     pub const WPK_FORK_REFERENCE_EXPORT_GC_PROBE: &str = "__wpk_fork_ref_gc_probe";
 
-    pub const WPK_FORK_EXPORT_ABORT_BEGIN: &str = "wpk_fork_abort_begin";
-    pub const WPK_FORK_EXPORT_ABORT_END: &str = "wpk_fork_abort_end";
     pub const WPK_FORK_EXPORT_MODULE_BOOTSTRAP: &str = "wpk_fork_module_bootstrap";
     pub const WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP: &str = "wpk_fork_module_thread_bootstrap";
     /// Applies only the module's table baseline (its converted element
@@ -1008,15 +968,13 @@ pub mod abi {
     pub const WPK_FORK_EXPORT_MODULE_TABLE_STATE_SAVE: &str = "wpk_fork_module_table_state_save";
     pub const WPK_FORK_EXPORT_MODULE_TABLE_STATE_RESTORE: &str =
         "wpk_fork_module_table_state_restore";
-    pub const WPK_FORK_EXPORT_RESUME_START: &str = "wpk_fork_resume_start";
-    pub const WPK_FORK_EXPORT_RESUME_THREAD: &str = "wpk_fork_resume_thread";
     pub const WPK_FORK_EXPORT_REWIND_BEGIN: &str = "wpk_fork_rewind_begin";
     pub const WPK_FORK_EXPORT_REWIND_END: &str = "wpk_fork_rewind_end";
     pub const WPK_FORK_EXPORT_STATE: &str = "wpk_fork_state";
     pub const WPK_FORK_EXPORT_UNWIND_BEGIN: &str = "wpk_fork_unwind_begin";
     pub const WPK_FORK_EXPORT_UNWIND_END: &str = "wpk_fork_unwind_end";
 
-    use ProgramArtifactValueType::{AnyRef, ExnRef, ExternRef, FuncRef, I32, I64, Pointer};
+    use ProgramArtifactValueType::{ExnRef, ExternRef, FuncRef, I32, I64, Pointer};
 
     /// Exact process-worker import that seeds main-program fork discovery.
     ///
@@ -1031,30 +989,6 @@ pub mod abi {
     };
 
     pub const WPK_FORK_REQUIRED_IMPORTS: &[ProgramArtifactImport] = &[
-        ProgramArtifactImport {
-            module: WPK_FORK_FRAME_IMPORT_MODULE,
-            name: WPK_FORK_FRAME_IMPORT_COMMIT,
-            params: &[Pointer],
-            results: &[],
-        },
-        ProgramArtifactImport {
-            module: WPK_FORK_FRAME_IMPORT_MODULE,
-            name: WPK_FORK_FRAME_IMPORT_NEXT,
-            params: &[Pointer],
-            results: &[Pointer],
-        },
-        ProgramArtifactImport {
-            module: WPK_FORK_FRAME_IMPORT_MODULE,
-            name: WPK_FORK_FRAME_IMPORT_PEEK,
-            params: &[Pointer],
-            results: &[Pointer],
-        },
-        ProgramArtifactImport {
-            module: WPK_FORK_FRAME_IMPORT_MODULE,
-            name: WPK_FORK_FRAME_IMPORT_RESERVE,
-            params: &[Pointer],
-            results: &[Pointer],
-        },
         ProgramArtifactImport {
             module: WPK_FORK_MODULE_STATE_IMPORT_MODULE,
             name: WPK_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT,
@@ -1295,31 +1229,6 @@ pub mod abi {
             params: &[I32, I32],
             results: &[I32],
         },
-        ProgramArtifactImport {
-            module: WPK_FORK_FRAME_IMPORT_MODULE,
-            name: WPK_FORK_RESUME_IMPORT_PEEK,
-            params: &[I32],
-            results: &[I32],
-        },
-    ];
-
-    pub const WPK_FORK_REQUIRED_TABLE_IMPORTS: &[ProgramArtifactTableImport] = &[
-        ProgramArtifactTableImport {
-            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT,
-            table64: false,
-            element: AnyRef,
-            minimum: 1,
-            maximum: None,
-        },
-        ProgramArtifactTableImport {
-            module: WPK_FORK_FRAME_IMPORT_MODULE,
-            name: WPK_FORK_RESUME_IMPORT_TABLE,
-            table64: false,
-            element: FuncRef,
-            minimum: 1,
-            maximum: None,
-        },
     ];
 
     /// Immutable globals fork instrumentation imports, which the host's fork
@@ -1409,16 +1318,6 @@ pub mod abi {
         },
         ProgramArtifactExport {
             name: WPK_FORK_STATIC_ROOT_HARVEST_EXPORT,
-            params: &[],
-            results: &[],
-        },
-        ProgramArtifactExport {
-            name: WPK_FORK_EXPORT_ABORT_BEGIN,
-            params: &[Pointer],
-            results: &[],
-        },
-        ProgramArtifactExport {
-            name: WPK_FORK_EXPORT_ABORT_END,
             params: &[],
             results: &[],
         },

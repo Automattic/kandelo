@@ -1,6 +1,6 @@
 (module
   (import "h" "fork" (func $fork (param i32) (result i32)))
-  (memory (export "memory") @MEMORY_TYPE@ 2)
+  (import "env" "memory" (memory @MEMORY_TYPE@ 4))
   (global $__stack_pointer (export "sp") (mut @POINTER@) (@POINTER@.const 65536))
   (tag $jump (param i32))
   (func $root (export "root") (param $mode i32) (result i32)

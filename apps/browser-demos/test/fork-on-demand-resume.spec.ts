@@ -1,8 +1,6 @@
 /**
- * On-demand fork resume in the browser host: the fixtures and cases of
- * host/test/fork-on-demand-resume.test.ts, run in both instrumentation
- * modes. Replay is the baseline, so a case that fails there is a fixture
- * problem, not an on-demand one. Also the side-module cases of
+ * Fork in the browser host: the fixtures and cases of
+ * host/test/fork-on-demand-resume.test.ts. Also the side-module cases of
  * host/test/fork-on-demand-side-module.test.ts, and the guest-local
  * continuation cases of host/test/local-continuation.test.ts.
  */
@@ -13,7 +11,6 @@ import { expect, test } from "../playwright-test";
 import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import {
-  FORK_ON_DEMAND_ARGS,
   FORK_SIDE_CASES,
   FORK_SIDE_LIBRARY_PATH,
   buildForkSideFixture,
@@ -24,7 +21,6 @@ import {
 } from "../../../host/test/support/local-continuation-fixtures";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
-const ON_DEMAND = FORK_ON_DEMAND_ARGS;
 const BUILD_TIMEOUT_MS = 120_000;
 
 interface Case {
@@ -34,10 +30,10 @@ interface Case {
   readonly maxProcessMemoryBytes?: number;
   readonly maxProgramMemoryBytes?: number;
   /**
-   * Why the case is expected to fail on this engine and mode: a documented
+   * Why the case is expected to fail on this engine: a documented
    * platform boundary, not a defect of the case.
    */
-  readonly knownFailure?: (browserName: string, mode: string) => string | undefined;
+  readonly knownFailure?: (browserName: string) => string | undefined;
 }
 
 const program = (name: string) => new URL(`../../../programs/${name}`, import.meta.url);
@@ -62,13 +58,10 @@ const cases: readonly Case[] = [
     name: "P-10 a deep linked continuation",
     source: program("p_10_deep_linked_continuation.c"),
     contains: ["PRE_DEEP_FORK", "DEEP_CHILD: ok", "DEEP_PARENT: child=", "PASS: P-10"],
-    // 4,096 frames exceed the engine stack (docs/browser-support.md#engine-stack-depth):
-    // WebKit's in either mode, and Chromium's when resumed through generated
-    // continuations, whose V8 frames are larger. Measured edges are in
-    // docs/plans/2026-12-18-on-demand-fork-resume-design.md (Risks).
+    // 4,096 frames exceed WebKit's engine stack (docs/browser-support.md#engine-stack-depth).
     knownFailure: (browserName) =>
       browserName === "webkit"
-        ? "WebKit's engine stack is shallower than 4,096 frames in both modes"
+        ? "WebKit's engine stack is shallower than 4,096 frames"
         : undefined,
   },
   {
@@ -125,10 +118,10 @@ const cases: readonly Case[] = [
     // The fixture fills its address space; keep that small.
     maxProgramMemoryBytes: 24 * 1024 * 1024,
     // It forks 4,096 frames deep, like P-10, which WebKit's engine stack
-    // does not reach in either mode (docs/browser-support.md#engine-stack-depth).
+    // does not reach (docs/browser-support.md#engine-stack-depth).
     knownFailure: (browserName) =>
       browserName === "webkit"
-        ? "WebKit's engine stack is shallower than 4,096 frames in both modes"
+        ? "WebKit's engine stack is shallower than 4,096 frames"
         : undefined,
   },
   {
@@ -137,11 +130,6 @@ const cases: readonly Case[] = [
     contains: ["PRE_FORK", "SINK 1: 111", "SINK 2: 130", "SINK 3: 119", "VFORK_SINK: 158", "PASS"],
   },
 ];
-
-const modes = [
-  { mode: "replay", args: ["--resume", "replay"] },
-  { mode: "on-demand", args: ON_DEMAND },
-] as const;
 
 interface BrowserRun {
   readonly status: number;
@@ -216,76 +204,72 @@ const archCases = [
   { arch: "wasm64", cases: wasm64Cases },
 ] as const;
 
-for (const { mode, args } of modes) {
-  test.describe(`${mode} fork resume`, () => {
-    test.use({ serviceWorkers: "block" });
-    for (const { arch, cases } of archCases) for (const {
-      name, source, contains, maxProcessMemoryBytes, maxProgramMemoryBytes, knownFailure,
-    } of cases) {
-      test(arch === "wasm32" ? name : `${name} (wasm64)`, async ({ page, baseURL, browserName }) => {
-        const reason = knownFailure?.(browserName, mode);
-        test.fail(reason !== undefined, reason);
-        test.setTimeout(BUILD_TIMEOUT_MS + 60_000);
-        const fixture = compileSdkFixture(source, [], {
-          forkInstrument: true,
-          forkInstrumentArgs: [...args],
-          arch,
-          timeout: BUILD_TIMEOUT_MS,
-        });
-        try {
-          const result = await runInBrowser(
-            page,
-            baseURL,
-            [{ path: "/bin/probe", host: fixture.programPath }],
-            ["probe"],
-            { maxProcessMemoryBytes, maxProgramMemoryBytes },
-          );
-          expect(result.status, describeRun(result)).toBe(0);
-          for (const fragment of contains) expect(result.stdout).toContain(fragment);
-        } finally {
-          fixture.cleanup();
-        }
+test.describe("fork resume", () => {
+  test.use({ serviceWorkers: "block" });
+  for (const { arch, cases } of archCases) for (const {
+    name, source, contains, maxProcessMemoryBytes, maxProgramMemoryBytes, knownFailure,
+  } of cases) {
+    test(arch === "wasm32" ? name : `${name} (wasm64)`, async ({ page, baseURL, browserName }) => {
+      const reason = knownFailure?.(browserName);
+      test.fail(reason !== undefined, reason);
+      test.setTimeout(BUILD_TIMEOUT_MS + 60_000);
+      const fixture = compileSdkFixture(source, [], {
+        forkInstrument: true,
+        arch,
+        timeout: BUILD_TIMEOUT_MS,
       });
-    }
-    for (const { name, library, main, contains } of FORK_SIDE_CASES) {
-      test(`side module: ${name}`, async ({ page, baseURL }) => {
-        test.setTimeout(BUILD_TIMEOUT_MS + 60_000);
-        const fixture = buildForkSideFixture(library, main, args);
-        try {
-          const result = await runInBrowser(
-            page,
-            baseURL,
-            [
-              { path: "/bin/probe", host: fixture.programPath },
-              { path: FORK_SIDE_LIBRARY_PATH, host: fixture.libraryPath },
-            ],
-            ["probe", FORK_SIDE_LIBRARY_PATH],
-          );
-          expect(result.status, describeRun(result)).toBe(0);
-          for (const fragment of contains) expect(result.stdout).toContain(fragment);
-        } finally {
-          fixture.cleanup();
-        }
-      });
-    }
-    for (const { name, source, cflags, refusesReplay, stdout } of CONTINUATION_CASES) {
-      if (mode === "replay" && refusesReplay) continue;
-      test(`continuation: ${name}`, async ({ page, baseURL }) => {
-        test.setTimeout(BUILD_TIMEOUT_MS + 60_000);
-        const fixture = buildContinuationProgram(source, args, cflags);
-        try {
-          const result = await runInBrowser(
-            page,
-            baseURL,
-            [{ path: "/bin/probe", host: fixture.programPath }],
-            ["probe"],
-          );
-          expect(result.status, describeRun(result)).toBe(0);
-          expect(result.stdout).toBe(stdout);
-        } finally {
-          fixture.cleanup();
-        }
-      });
-    }
-  });
-}
+      try {
+        const result = await runInBrowser(
+          page,
+          baseURL,
+          [{ path: "/bin/probe", host: fixture.programPath }],
+          ["probe"],
+          { maxProcessMemoryBytes, maxProgramMemoryBytes },
+        );
+        expect(result.status, describeRun(result)).toBe(0);
+        for (const fragment of contains) expect(result.stdout).toContain(fragment);
+      } finally {
+        fixture.cleanup();
+      }
+    });
+  }
+  for (const { name, library, main, contains } of FORK_SIDE_CASES) {
+    test(`side module: ${name}`, async ({ page, baseURL }) => {
+      test.setTimeout(BUILD_TIMEOUT_MS + 60_000);
+      const fixture = buildForkSideFixture(library, main);
+      try {
+        const result = await runInBrowser(
+          page,
+          baseURL,
+          [
+            { path: "/bin/probe", host: fixture.programPath },
+            { path: FORK_SIDE_LIBRARY_PATH, host: fixture.libraryPath },
+          ],
+          ["probe", FORK_SIDE_LIBRARY_PATH],
+        );
+        expect(result.status, describeRun(result)).toBe(0);
+        for (const fragment of contains) expect(result.stdout).toContain(fragment);
+      } finally {
+        fixture.cleanup();
+      }
+    });
+  }
+  for (const { name, source, cflags, stdout } of CONTINUATION_CASES) {
+    test(`continuation: ${name}`, async ({ page, baseURL }) => {
+      test.setTimeout(BUILD_TIMEOUT_MS + 60_000);
+      const fixture = buildContinuationProgram(source, cflags);
+      try {
+        const result = await runInBrowser(
+          page,
+          baseURL,
+          [{ path: "/bin/probe", host: fixture.programPath }],
+          ["probe"],
+        );
+        expect(result.status, describeRun(result)).toBe(0);
+        expect(result.stdout).toBe(stdout);
+      } finally {
+        fixture.cleanup();
+      }
+    });
+  }
+});

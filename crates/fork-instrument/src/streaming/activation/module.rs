@@ -2,7 +2,7 @@
 //! Frozen catalogs retain helper recipes and compact entries, never body IR.
 use crate::streaming::*;
 use anyhow::{Context, Result, ensure};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use wasm_encoder::{Function, Instruction, reencode::Reencode};
 mod hooks;
 mod planning;
@@ -34,17 +34,12 @@ pub struct ActivationModuleOptions {
     pub shared_codecs: bool,
     /// Original table index -> final reconciliation helper.
     pub table_guards: BTreeMap<u32, u32>,
-    /// Original function index -> final sink-boundary callback.
-    pub boundaries: BTreeMap<u32, u32>,
-    /// Emit activations without replay code and report their resume records.
-    pub on_demand: bool,
+    /// The fork sinks, by original function index.
+    pub boundaries: BTreeSet<u32>,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct NativeActivationEntry {
     pub ordinal: u32,
-    /// The replay resume thunk. On-demand output has none: generated code
-    /// resumes its frames.
-    pub resume: Option<u32>,
 }
 pub struct NativeActivations<'a> {
     source: &'a [u8],
@@ -101,9 +96,10 @@ impl<'a> NativeActivations<'a> {
             .iter()
             .map(|(&function, &entry)| (function, entry))
     }
-    fn can_replay_lexically(&self, function: u32) -> bool {
-        // The enter transport is where a local capture stops, so it is
-        // always generated, never replayed lexically.
+    /// Whether a call of `function` needs no transport helper.
+    fn throws_unwind_itself(&self, function: u32) -> bool {
+        // The enter transport is where a local capture stops, so that call
+        // always goes through it.
         if self
             .runtime
             .combined
@@ -111,11 +107,10 @@ impl<'a> NativeActivations<'a> {
         {
             return false;
         }
-        // WHY: a materialized callee restores its parameters on entry and
-        // throws the private unwind itself. Routing it through two helpers
-        // multiplies native stack depth, especially during abort replay.
-        // A fork-reaching tail can erase that callee's frame, so it must keep
-        // catalog routing to the actual next activation instead.
+        // WHY: an activation saves its frame and throws the private unwind
+        // itself, so a helper that tests for one would only cost a call and
+        // native stack. A fork-reaching tail can erase the callee's frame, so
+        // that callee may return into an unwind and needs the test.
         self.entries.contains_key(&function)
             && self
                 .reaching
@@ -203,8 +198,7 @@ impl<'a> NativeActivations<'a> {
         plan.bind_tail_transfers(tails)?;
         plan.bind_reference_io(&self.kinds, self.limits.metadata_bytes)?;
         plan.catches.bind_frozen_types(&self.support)?;
-        plan.legacy.bind_frozen_types(&self.support)?;
-        let scalar_codecs = if self.options.shared_codecs {
+        let save_scalars = if self.options.shared_codecs {
             plan.continuation
                 .frame
                 .codec_shape(
@@ -216,24 +210,25 @@ impl<'a> NativeActivations<'a> {
         } else {
             None
         };
-        let boundary = self.options.boundaries.get(&body.function).copied();
+        let sink = self.options.boundaries.contains(&body.function);
         let emission = ActivationEmission {
             runtime: self.runtime,
             frame_select: self.support.frame_select(),
             function_ordinal: entry.ordinal,
             result_block: self.support.lookup_block_type(&[], &plan.results)?,
-            capture_end: match boundary {
-                None if self.options.on_demand => self.support.lookup_capture_end(&plan.results)?,
-                _ => None,
+            exit: if sink {
+                CaptureExit::Sink {
+                    signature: self.support.lookup_nullary_type(&plan.results)?,
+                }
+            } else {
+                match self.support.lookup_capture_end(&plan.results)? {
+                    Some(helper) => CaptureExit::Helper(helper),
+                    None => CaptureExit::Unwind,
+                }
             },
-            in_place_type: (self.options.on_demand && boundary.is_some())
-                .then(|| self.support.lookup_nullary_type(&plan.results))
-                .transpose()?,
-            scalar_codecs,
-            boundary,
-            on_demand: self.options.on_demand,
+            save_scalars,
         };
-        let mut record = self.options.on_demand.then(DispatchRecord::default);
+        let mut record = DispatchRecord::default();
         let output = emit_native_activation(
             body,
             &plan,
@@ -248,14 +243,12 @@ impl<'a> NativeActivations<'a> {
                 metadata_bytes: self.limits.continuation.metadata_bytes,
                 work: self.limits.continuation.work,
             },
-            record.as_mut(),
+            &mut record,
         )?;
-        if let Some(record) = record {
-            hooks.record_activation_resume(
-                body.function,
-                plan.resume_record(entry.ordinal, emission.runtime, record)?,
-            )?;
-        }
+        hooks.record_activation_resume(
+            body.function,
+            plan.resume_record(entry.ordinal, emission.runtime, record)?,
+        )?;
         Ok(output)
     }
 }

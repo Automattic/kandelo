@@ -339,7 +339,7 @@ struct PendingFrame {
 pub struct CommittedFrame {
     pub chunk_index: usize,
     pub frame: FrameReservation,
-    /// Earlier frame in unwind order. Replay follows this link in reverse.
+    /// Earlier frame in unwind order: the next one inward.
     pub previous: Option<usize>,
 }
 
@@ -348,7 +348,7 @@ pub struct CommittedFrame {
 /// Unwind reserves a complete node before writing it. The chunk cursor moves
 /// only when the caller commits that node after all payload writes succeed.
 /// Consequently, a cancelled or failed reservation cannot expose a partial
-/// frame to replay.
+/// frame to a resume.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkedContinuationPlan {
     width: PointerWidth,
@@ -475,12 +475,6 @@ impl LinkedContinuationPlan {
             return Err(PlanError::ReservationTokenMismatch);
         }
         Ok(pending)
-    }
-
-    /// Frames are committed inner-to-outer during unwind and replayed
-    /// outer-to-inner, so replay traverses the committed chain in reverse.
-    pub fn replay_order(&self) -> impl Iterator<Item = &CommittedFrame> {
-        self.committed.iter().rev()
     }
 }
 
@@ -830,20 +824,5 @@ mod tests {
         assert_eq!(plan.chunks().len(), 2);
         plan.cancel(second.token).unwrap();
         assert_eq!(plan.chunks().len(), 1);
-    }
-
-    #[test]
-    fn replay_reverses_unwind_commit_order() {
-        let mut plan = LinkedContinuationPlan::new(PointerWidth::Wasm32, WASM_PAGE_SIZE);
-        for payload_size in [11, 22, 33] {
-            let pending = plan.reserve(payload_size).unwrap();
-            plan.commit(pending.token).unwrap();
-        }
-
-        let replayed: Vec<u64> = plan
-            .replay_order()
-            .map(|committed| committed.frame.payload_size)
-            .collect();
-        assert_eq!(replayed, vec![33, 22, 11]);
     }
 }

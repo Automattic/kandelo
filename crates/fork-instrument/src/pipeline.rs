@@ -2,9 +2,9 @@
 //! does, as a library.
 //!
 //! The pipeline is: remove the link step's shadow-stack checks from a module
-//! that participates in fork, instrument it, run `wasm-opt` over a replay
-//! result, validate it, insert the checks once more, and attach the resume
-//! map of an on-demand result. The CLI (`src/main.rs`)
+//! that participates in fork, instrument it, insert the checks once more,
+//! validate the result and attach its resume map. Nothing may optimize it
+//! afterwards, because the map names exact offsets. The CLI (`src/main.rs`)
 //! runs it with its options; the SDK driver (`crates/kandelo-cc`) runs
 //! [`prepare_executable`] when it links a fork-capable program for a Kandelo
 //! guest. Both call this one implementation, so a program the driver
@@ -26,22 +26,13 @@ pub use optimize::SKIP_CONSTRAINT_ANALYSIS;
 /// writes (`--max-input-bytes`, `--max-output-bytes`).
 pub const DEFAULT_ARTIFACT_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
-/// The CLI's default `--post-optimize` level. On-demand output is final as
-/// the instrumenter writes it: its resume map names exact offsets.
-pub fn default_post_optimize(resume: crate::ResumeMode) -> &'static str {
-    match resume {
-        crate::ResumeMode::Replay => "Os",
-        crate::ResumeMode::OnDemand => "none",
-    }
-}
-
-/// The `wasm-opt` the CLI runs: `$WASM_OPT`, else `wasm-opt` on `PATH`.
+/// The `wasm-opt` that `--pre-optimize` runs: `$WASM_OPT`, else `wasm-opt` on `PATH`.
 pub fn default_wasm_opt() -> OsString {
     std::env::var_os("WASM_OPT").unwrap_or_else(|| "wasm-opt".into())
 }
 
 /// Prepare a linked executable as `wasm-fork-instrument <input> -o <output>`
-/// does with its default options, which run no optimizer.
+/// does with its default options.
 ///
 /// The CLI's only other input is `$WASM_POSIX_BUILD_ORIGINAL_STORE`, which
 /// this never reads: it retains no original program. A module that does not
@@ -54,8 +45,6 @@ pub fn prepare_executable(input: &[u8]) -> Result<Vec<u8>> {
         input,
         &options,
         Settings {
-            optimize: default_post_optimize(options.resume),
-            wasm_opt: OsStr::new("wasm-opt"),
             keep_names: false,
             debug_map: false,
             debug_map_if_present: false,
@@ -72,8 +61,7 @@ pub fn prepare_executable(input: &[u8]) -> Result<Vec<u8>> {
 ///
 /// The SDK link step guards a program it does not expect to be
 /// instrumented, such as one that maps side modules, or a side module.
-/// Optimizing after instrumentation would rewrite those checks past
-/// recognition, and the transform would add a second check after each.
+/// The transform would add a second check after each of those checks.
 /// Remove them first; [`run`] adds them back once, last. Removing them moves
 /// code, and DWARF with it, so a source map built from that DWARF stays
 /// right. `name` names the input in diagnostics.
@@ -99,14 +87,12 @@ pub fn preoptimize(
     wasm_opt: &OsStr,
     limit: u64,
 ) -> Result<MappedArtifact> {
-    let (artifact, _) = optimize::run(input, level, wasm_opt, true, limit, None, true)?;
+    let artifact = optimize::run(input, level, wasm_opt, limit)?;
     native::validate(artifact.bytes()).context("validating pre-optimized module")?;
     Ok(artifact)
 }
 
 pub struct Settings<'a> {
-    pub optimize: &'a str,
-    pub wasm_opt: &'a OsStr,
     pub keep_names: bool,
     pub debug_map: bool,
     pub debug_map_if_present: bool,
@@ -115,7 +101,7 @@ pub struct Settings<'a> {
     pub require_facts: bool,
 }
 
-/// Instrument, optimize, validate and guard `input`, which [`unguard`] has
+/// Instrument, guard and validate `input`, which [`unguard`] has
 /// already prepared.
 pub fn run(
     input: &[u8],
@@ -165,28 +151,6 @@ pub fn run(
     let mut artifact = output.bytes;
     let mut source_map = output.source_map;
     let mut resume_map = output.resume_map;
-    let instrumented = output.decision.participates;
-    let optimized = instrumented && settings.optimize != "none";
-    anyhow::ensure!(
-        !(optimized && options.resume == crate::ResumeMode::OnDemand),
-        "on-demand resume output cannot be optimized after instrumentation: its resume map \
-         names exact offsets in the instrumented code"
-    );
-    if optimized {
-        (artifact, source_map) = optimize::run(
-            &artifact,
-            settings.optimize,
-            settings.wasm_opt,
-            settings.keep_names,
-            settings.output_bytes,
-            source_map.as_ref(),
-            false,
-        )?;
-    }
-    if optimized {
-        native::validate(artifact.bytes())
-            .context("validating output before atomic publication")?;
-    }
     // Body-only: libc already defined the guard symbols. Adding an import
     // here would shift the indices fork instrumentation just recorded. An
     // SDK link already guarded a program that cannot fork; the pass keeps

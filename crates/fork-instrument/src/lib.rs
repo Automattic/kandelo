@@ -17,7 +17,6 @@ pub mod contract_inventory;
 pub mod debug_info;
 pub mod facts;
 pub mod indirect_call_report;
-pub mod instrument;
 mod limits;
 pub mod linked_frames;
 pub mod module_exception_codec;
@@ -71,34 +70,6 @@ pub struct Options {
     /// For a program that can dlopen (with facts): which side-module entries
     /// the instrumented main program is prepared for. See [`SideModules`].
     pub side_modules: SideModules,
-    /// How saved frames are resumed. See [`ResumeMode`].
-    pub resume: ResumeMode,
-}
-
-/// `--resume`: how a fork-capable program's saved frames are resumed.
-///
-/// WHY two modes: replay code slows every function a fork can reach, fork or
-/// no fork, so programs resume on demand by default
-/// (`docs/fork-instrumentation.md`, "On-demand resume"). `Replay` remains for
-/// a program that must fork without the host generating code, or whose stack
-/// crosses side modules built with it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum ResumeMode {
-    /// Every activation carries replay code that re-enters it from a frame.
-    Replay,
-    /// Activations carry capture code only, plus a resume map. The output
-    /// must not be optimized afterwards, so that the map stays exact.
-    #[default]
-    OnDemand,
-}
-
-impl ResumeMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Replay => "replay",
-            Self::OnDemand => "on-demand",
-        }
-    }
 }
 
 /// `--side-modules`: what the instrumented main program assumes about the
@@ -136,17 +107,6 @@ impl Default for Options {
             facts: true,
             effective_types: true,
             side_modules: SideModules::default(),
-            resume: ResumeMode::default(),
-        }
-    }
-}
-
-impl Options {
-    /// The default options with [`ResumeMode::Replay`].
-    pub fn replay() -> Self {
-        Self {
-            resume: ResumeMode::Replay,
-            ..Self::default()
         }
     }
 }
@@ -197,9 +157,10 @@ pub fn analyze(input: &[u8], opts: &Options) -> Result<Analysis> {
 /// Instruments `input` (a complete wasm binary) according to `opts`
 /// and returns the transformed binary.
 ///
-/// The complete transform includes runtime scaffolding, per-function
-/// switch-dispatch, linked-frame save/restore, mutable scalar-global
-/// save/restore, and activation-owned tagged-catch replay.
+/// The complete transform includes runtime scaffolding, the code that saves
+/// each fork-path function's frame, the save and restore of mutable scalar
+/// globals, and the resume map, from which a host generates the code that
+/// resumes the frames.
 ///
 /// Executable modules that have no configured fork entry, dynamic-loader
 /// boundary, or side-module role are returned byte-for-byte unchanged. Such a

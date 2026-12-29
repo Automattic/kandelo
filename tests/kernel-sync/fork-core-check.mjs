@@ -73,15 +73,15 @@ class Thread {
     if (result < 0n) throw Object.assign(new Error(`errno ${-result}`), { errno: -result });
     return result;
   }
-  addModule(id) { this.check(this.k.kernel_fork_core_add_module(id, 40, 64n)); this.tables.set(id, new Map()); this.states.set(id, 0); }
+  addModule(id) { this.check(this.k.kernel_fork_core_add_module(id, 40, 64)); this.tables.set(id, new Map()); this.states.set(id, 0); }
   store(id, page, value) {
     this.check(this.k.kernel_fork_core_mark_table(id, 1, BigInt(page), 1n));
     this.tables.get(id).set(page, value);
   }
   /** Do what an export does, and return the module's state. */
   call(name, id) {
-    const state = { wpk_fork_unwind_begin: 1, wpk_fork_rewind_begin: 2, wpk_fork_abort_begin: 3,
-      wpk_fork_unwind_end: 0, wpk_fork_rewind_end: 0, wpk_fork_abort_end: 0 }[name];
+    const state = { wpk_fork_unwind_begin: 1, wpk_fork_rewind_begin: 2,
+      wpk_fork_unwind_end: 0, wpk_fork_rewind_end: 0 }[name];
     if (state !== undefined) this.states.set(id, state);
     else if (!name.endsWith("finish_restore")) this.moveTables(name, id);
     return this.states.get(id);
@@ -139,7 +139,7 @@ class Thread {
     }
   }
   run(operation, at = 0n) {
-    this.check(this.k.kernel_fork_core_begin(operation, at, 0n, 0n));
+    this.check(this.k.kernel_fork_core_begin(operation, at, 0));
     const references = [];
     for (let answer = 0; ;) {
       this.check(this.k.kernel_fork_core_step(answer));

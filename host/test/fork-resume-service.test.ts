@@ -11,7 +11,6 @@
  */
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { readProgramFacts } from "./support/wasm-reader";
 import { createNodeForkResumeServiceWorker } from "../src/kernel/node/fork-resume-service";
 import {
   FORK_RESUME_HEADER_BYTES,
@@ -28,7 +27,6 @@ import { kernelForkResumeModule, kernelRetirementChecksModule, kernelWasmReader 
 import { RETIREMENT_IMPORT_MODULE } from "../src/generated/abi";
 import { useRetirementChecks } from "../src/program/retirement-checks";
 
-const ON_DEMAND = ["--resume", "on-demand", "--post-optimize", "none"];
 const BUILD_TIMEOUT_MS = 120_000;
 const EMPTY_MODULE = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
 
@@ -42,16 +40,13 @@ let looping: ForkResumeClientProgram;
 let large: ForkResumeClientProgram;
 const cleanups: (() => void)[] = [];
 
-/** Build a C source under the repository as an on-demand program. */
+/** Build a C source under the repository as a program that can fork. */
 function onDemandProgram(key: string, source: string): ForkResumeClientProgram {
   const fixture = compileSdkFixture(new URL(`../../${source}`, import.meta.url), [], {
-    forkInstrument: true, forkInstrumentArgs: ON_DEMAND, timeout: BUILD_TIMEOUT_MS,
+    forkInstrument: true, timeout: BUILD_TIMEOUT_MS,
   });
   cleanups.push(fixture.cleanup);
-  const bytes = new Uint8Array(readFileSync(fixture.programPath));
-  const module = new WebAssembly.Module(bytes);
-  expect(readProgramFacts(bytes).resumesOnDemand).toBe(true);
-  return { key, bytes };
+  return { key, bytes: new Uint8Array(readFileSync(fixture.programPath)) };
 }
 
 beforeAll(async () => {

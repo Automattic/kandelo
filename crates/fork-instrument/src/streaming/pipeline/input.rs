@@ -1,7 +1,5 @@
-//! Validate original identities and reserve the optional sink callback.
+//! Validate original identities.
 use super::*;
-use anyhow::Context;
-use wasm_encoder::{EntityType, FuncType};
 
 pub(super) fn validate_closure(
     scan: &Scan<'_>,
@@ -45,30 +43,4 @@ pub(super) fn validate_closure(
         );
     }
     Ok(())
-}
-
-pub(super) fn reserve_boundary(
-    scan: &Scan<'_>,
-    inputs: &mut RuntimeInputs,
-    options: &PipelineOptions,
-) -> Result<Option<u32>> {
-    // An on-demand sink ends the capture through the fork-resume
-    // extension's in-place import instead (see `planning`).
-    if options.boundaries.is_empty() || options.on_demand {
-        return Ok(None);
-    }
-    let ty = scan
-        .types
-        .as_ref()
-        .core_type_count_in_module()
-        .checked_add(u32::try_from(inputs.types.len())?)
-        .context("native pipeline boundary type overflow")?;
-    inputs.types.push(FuncType::new([], []));
-    let ordinal = u32::try_from(inputs.imports.len())?;
-    inputs.imports.push(PlannedImport {
-        module: wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_MODULE.into(),
-        name: wasm_posix_program_abi::abi::WPK_FORK_BOUNDARY_IMPORT.into(),
-        ty: EntityType::Function(ty),
-    });
-    Ok(Some(ordinal))
 }

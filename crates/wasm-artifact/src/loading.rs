@@ -74,12 +74,6 @@ pub fn refuses_libraries(facts: &ArtifactFacts, instrumented: bool) -> bool {
     !instrumented && imports_function(facts, "kernel", "kernel_clone")
 }
 
-/// Whether generated code resumes the frames that a fork saved, and not the
-/// module's own.
-pub fn resumes_on_demand(facts: &ArtifactFacts) -> bool {
-    has(facts, abi::WPK_FORK_CAP_ON_DEMAND_RESUME)
-}
-
 /// What a program asks of the libraries that it loads.
 ///
 /// WHY: the instrumenter rebuilds in a fork child only the frames that it
@@ -146,13 +140,10 @@ pub fn contract(facts: &ArtifactFacts) -> Result<Option<Contract<'_>>, String> {
 }
 
 /// The functions that a fork child never returns through ("sinks"), by the
-/// place that the instrumenter gave them, and the case of
-/// `wpk_fork_resume_sink` that starts each. The frames above a sink are never
-/// saved, so a child whose outermost saved frame is one starts there. A program
-/// whose frames generated code resumes has no such entry, and `u32::MAX` here.
-///
-/// "KFSB", u16 version 1, u16 0, u32 count, then two u32 for each.
-pub fn boundaries(facts: &ArtifactFacts) -> Result<Vec<(u32, u32)>, String> {
+/// place that the instrumenter gave them (`abi::WPK_FORK_BOUNDARIES_SECTION`).
+/// The frames above a sink are never saved, so a child whose outermost saved
+/// frame is one starts there.
+pub fn boundaries(facts: &ArtifactFacts) -> Result<Vec<u32>, String> {
     let section = abi::WPK_FORK_BOUNDARIES_SECTION;
     let bytes = match &facts.boundary_descriptors[..] {
         [] => return Ok(Vec::new()),
@@ -160,13 +151,13 @@ pub fn boundaries(facts: &ArtifactFacts) -> Result<Vec<(u32, u32)>, String> {
         several => return Err(format!("has {} {section} sections, expected exactly one", several.len())),
     };
     let word = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
-    if bytes.len() < 12 || !bytes.starts_with(b"KFSB\x01\0\0\0") {
+    if bytes.len() < 12 || !bytes.starts_with(b"KFSB\x02\0\0\0") {
         return Err(format!("{section} has a malformed header"));
     }
-    if (word(8) as usize).checked_mul(8).and_then(|size| size.checked_add(12)) != Some(bytes.len()) {
+    if (word(8) as usize).checked_mul(4).and_then(|size| size.checked_add(12)) != Some(bytes.len()) {
         return Err(format!("{section} has a malformed length"));
     }
-    Ok((12..bytes.len()).step_by(8).map(|at| (word(at), word(at + 4))).collect())
+    Ok((12..bytes.len()).step_by(4).map(word).collect())
 }
 
 /// What the library answers programs of each [`Role`], first those that do not
@@ -191,11 +182,6 @@ pub fn refusals(facts: &ArtifactFacts, declared: Option<i32>) -> [Option<String>
         forks: imports_function(facts, "env", "fork"),
         side_entry: flags & abi::WPK_FORK_CAP_SIDE_ENTRY != 0,
         broken: if instrumented { broken(facts, flags, declared) } else { None },
-        // Only these are needed together. `wasm-opt` may remove the other
-        // imports of the fork runtime, and all of these from a library that
-        // imports `env.fork` and never calls it.
-        frames: [abi::WPK_FORK_FRAME_IMPORT_RESERVE, abi::WPK_FORK_FRAME_IMPORT_COMMIT, abi::WPK_FORK_FRAME_IMPORT_NEXT]
-            .iter().filter(|name| imports_function(facts, abi::WPK_FORK_FRAME_IMPORT_MODULE, name)).count(),
     };
     core::array::from_fn(|index| {
         library.refusal(ROLES[index % ROLES.len()], index >= ROLES.len()).map(String::from)
@@ -213,6 +199,10 @@ fn describe_claim(claim: WrongClaim) -> String {
             abi::WPK_FORK_CAPABILITIES_VERSION
         ),
         WrongClaim::UnknownFlags(flags) => format!("unknown fork-instrument capability flags 0x{flags:x}"),
+        WrongClaim::NoFrameStorage => format!(
+            "the on-demand resume capability bit 0x{:x} requires imports from {}",
+            abi::WPK_FORK_CAP_ON_DEMAND_RESUME, fork_resume_v1::MODULE
+        ),
         WrongClaim::NoOnDemandResume => format!(
             "{} requires the on-demand resume capability bit 0x{:x}",
             fork_resume_v1::MODULE, abi::WPK_FORK_CAP_ON_DEMAND_RESUME
@@ -223,10 +213,6 @@ fn describe_claim(claim: WrongClaim) -> String {
 /// Why nothing can restore the state of an instrumented library.
 fn broken(facts: &ArtifactFacts, flags: u8, declared: Option<i32>) -> Option<String> {
     let host = wasm_posix_program_abi::ABI_VERSION;
-    if flags & abi::WPK_FORK_CAP_ACTIVATION_STATE_SAFE == 0 {
-        return Some("wasm-fork-instrument artifact lacks the ABI 43 activation-state-safe capability; \
-                     rebuild the side module".into());
-    }
     let Some(version) = declared else {
         return Some("ABI 43 fork-instrumented side module is missing __abi_version; \
                      the activation-state capability epoch cannot be verified".into());
@@ -236,9 +222,13 @@ fn broken(facts: &ArtifactFacts, flags: u8, declared: Option<i32>) -> Option<Str
             "fork-instrumented side module declares ABI {version}, but the host requires ABI {host}"
         ));
     }
+    if flags & abi::WPK_FORK_CAP_REQUIRED_FLAGS != abi::WPK_FORK_CAP_REQUIRED_FLAGS {
+        return Some("wasm-fork-instrument artifact lacks a capability that every library needs; \
+                     rebuild the side module".into());
+    }
     let failures = describe_facts_fork_contract_failures(facts);
     (!failures.is_empty())
-        .then(|| format!("invalid ABI 43 fork reconstruction contract: {}", failures.join("; ")))
+        .then(|| format!("invalid fork reconstruction contract: {}", failures.join("; ")))
 }
 
 struct Library {
@@ -249,8 +239,6 @@ struct Library {
     /// A fork can save frames that a program entered it with.
     side_entry: bool,
     broken: Option<String>,
-    /// How many of the three imports that save frames it has.
-    frames: usize,
 }
 
 impl Library {
@@ -283,9 +271,6 @@ impl Library {
         if role == Role::Forking && !self.side_entry {
             return Some("fork-capable process requires the versioned side-entry boundary capability; \
                          rebuild the side module");
-        }
-        if !matches!(self.frames, 0 | 3) {
-            return Some("incomplete linked fork instrumentation imports; rebuild the module");
         }
         None
     }

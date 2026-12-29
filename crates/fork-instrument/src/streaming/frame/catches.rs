@@ -1,22 +1,15 @@
-//! Selector-guarded I/O for mutually exclusive catch payloads. Every arm uses
+//! Selector-guarded saving of mutually exclusive catch payloads. Every arm uses
 //! the same byte range; inactive arms must never overwrite the selected one.
-use super::{FrameAddress, FrameLayout, LocalKey, scalar_size};
-use crate::streaming::runtime::{load, store};
+use super::{FrameLayout, LocalKey, scalar_size};
+use crate::streaming::runtime::store;
 use anyhow::{Context, Result, ensure};
 use wasm_encoder::{BlockType, Function, Instruction, MemArg, ValType};
-
-#[derive(Clone, Copy, Debug)]
-pub enum CatchFrameIo {
-    Save,
-    Restore,
-}
 
 impl FrameLayout {
     pub fn emit_catch_scalars(
         &self,
-        address: FrameAddress,
+        buf_global: u32,
         selector: LocalKey,
-        io: CatchFrameIo,
         output: &mut Function,
         output_limit: usize,
     ) -> Result<()> {
@@ -36,7 +29,7 @@ impl FrameLayout {
             output.instruction(&Instruction::I32Eq);
             output.instruction(&Instruction::If(BlockType::Empty));
             for field in &arm.fields {
-                self.emit_address(address, output, output_limit)?;
+                self.emit_address(buf_global, output, output_limit)?;
                 let memory = MemArg {
                     offset: u64::from(field.offset),
                     align: scalar_size(field.ty).trailing_zeros(),
@@ -45,16 +38,8 @@ impl FrameLayout {
                         .memory
                         .context("catch frame requires linear memory")?,
                 };
-                match io {
-                    CatchFrameIo::Save => {
-                        self.emit_get(field.local, output, output_limit)?;
-                        output.instruction(&store(field.ty, memory));
-                    }
-                    CatchFrameIo::Restore => {
-                        output.instruction(&load(field.ty, memory));
-                        self.emit_set(field.local, output, output_limit)?;
-                    }
-                }
+                self.emit_get(field.local, output, output_limit)?;
+                output.instruction(&store(field.ty, memory));
             }
             output.instruction(&Instruction::Br(1));
             output.instruction(&Instruction::End);

@@ -110,7 +110,6 @@ pub fn analyze<'a>(
         combined,
         continuations_only: false,
         continuations_alone: combined_alone,
-        on_demand: options.resume == crate::ResumeMode::OnDemand,
         boundaries: BTreeSet::new(),
         decision: Decision {
             participates,
@@ -155,7 +154,7 @@ pub fn analyze<'a>(
             .iter()
             .any(|function| local.activations.contains(function))
         {
-            // A sink ends a fork child's replay at the sink's frame, but a
+            // A sink is the outermost frame of a fork child's stack, but a
             // continuation running there can still suspend up to its
             // dispatcher, which would then not be on the child's stack. The
             // sink proof does not model continuations, so use the unpruned
@@ -192,8 +191,8 @@ pub fn analyze<'a>(
             }
         }
         // Suspend is the local capture's leaf, like the fork import: its
-        // callers reach it through transports, and it must re-run fresh on a
-        // replay instead of restoring a frame of its own.
+        // callers reach it through transports, and it saves no frame of its
+        // own.
         reaching.activations.remove(&combined.suspend);
         reaching.control_reachable.insert(combined.suspend);
         crate::progress::Progress::new("continuations").note(format_args!(

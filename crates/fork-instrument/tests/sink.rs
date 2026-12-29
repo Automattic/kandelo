@@ -3,7 +3,8 @@
 //! `docs/plans/2026-10-02-fork-sinks.md` and `src/sink.rs`.
 
 use fork_instrument::{Options, instrument};
-use walrus::{ExportItem, FunctionKind, Module, ir::Instr};
+use walrus::Module;
+use wasm_posix_program_abi::abi;
 
 fn instrument_wat(wat: &str, sinks: bool) -> Vec<u8> {
     let input = wat::parse_str(wat).expect("wat parse");
@@ -11,7 +12,7 @@ fn instrument_wat(wat: &str, sinks: bool) -> Vec<u8> {
         &input,
         &Options {
             sinks,
-            ..Options::replay()
+            ..Options::default()
         },
     )
     .expect("instrument");
@@ -33,84 +34,47 @@ fn boundary_ordinals(bytes: &[u8]) -> Vec<u32> {
     };
     let data = section.data(&Default::default()).to_vec();
     assert_eq!(&data[0..4], b"KFSB");
-    assert_eq!(u16::from_le_bytes([data[4], data[5]]), 1);
+    assert_eq!(u16::from_le_bytes([data[4], data[5]]), 2);
     let count = u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize;
-    assert_eq!(data.len(), 12 + count * 8);
+    assert_eq!(data.len(), 12 + count * 4);
     (0..count)
-        .map(|i| u32::from_le_bytes(data[12 + i * 8..16 + i * 8].try_into().unwrap()))
+        .map(|i| u32::from_le_bytes(data[12 + i * 4..16 + i * 4].try_into().unwrap()))
         .collect()
 }
 
-/// Whether `name`'s body reads the fork state global (it was instrumented).
+/// Whether `name` was instrumented: the resume map lists it.
 fn is_instrumented(bytes: &[u8], name: &str) -> bool {
-    let module = Module::from_buffer(bytes).expect("parse");
-    // Find the state through its ABI accessor: private global names are not
-    // part of the instrumenter's output contract.
-    let accessor = module
-        .exports
-        .iter()
-        .find(|export| export.name == "wpk_fork_state")
-        .expect("fork state accessor");
-    let ExportItem::Function(accessor) = accessor.item else {
-        panic!("fork state accessor must be a function")
-    };
-    let FunctionKind::Local(accessor) = &module.funcs.get(accessor).kind else {
-        panic!("fork state accessor must be defined")
-    };
-    let state = accessor
-        .block(accessor.entry_block())
-        .instrs
-        .iter()
-        .find_map(|(instr, _)| {
-            if let Instr::GlobalGet(get) = instr {
-                Some(get.global)
-            } else {
-                None
-            }
-        })
-        .expect("fork state accessor reads its global");
-    let function = module
-        .funcs
-        .iter()
-        .find(|f| f.name.as_deref() == Some(name))
-        .unwrap_or_else(|| panic!("function {name}"));
-    let FunctionKind::Local(local) = &function.kind else {
-        return false;
-    };
-    let mut found = false;
-    let mut stack = vec![local.entry_block()];
-    while let Some(seq) = stack.pop() {
-        for (instr, _) in &local.block(seq).instrs {
-            match instr {
-                Instr::GlobalGet(g) if g.global == state => found = true,
-                Instr::Block(b) => stack.push(b.seq),
-                Instr::Loop(b) => stack.push(b.seq),
-                Instr::TryTable(t) => stack.push(t.seq),
-                Instr::IfElse(i) => {
-                    stack.push(i.consequent);
-                    stack.push(i.alternative);
+    let mut names = None;
+    let mut map = None;
+    for payload in wasmparser::Parser::new(0).parse_all(bytes) {
+        if let wasmparser::Payload::CustomSection(section) = payload.expect("parse") {
+            match section.as_known() {
+                wasmparser::KnownCustom::Name(section) => names = Some(section),
+                _ if section.name() == abi::WPK_FORK_RESUME_MAP_SECTION => {
+                    let mut functions = Vec::new();
+                    fork_resume::map::decode_each(section.data(), |activation, _, _| {
+                        functions.push(activation.function);
+                        Ok(())
+                    })
+                    .expect("resume map");
+                    map = Some(functions);
                 }
                 _ => {}
             }
         }
     }
-    found
-}
-
-fn has_boundary_import(bytes: &[u8]) -> bool {
-    let module = Module::from_buffer(bytes).expect("parse");
-    module
-        .imports
-        .iter()
-        .any(|i| i.module == "env" && i.name == "__wpk_fork_boundary")
-}
-
-fn has_sink_entry(bytes: &[u8]) -> bool {
-    let module = Module::from_buffer(bytes).expect("parse");
-    module
-        .exports
-        .iter()
-        .any(|e| e.name == "wpk_fork_resume_sink")
+    let function = names
+        .expect("name section")
+        .into_iter()
+        .find_map(|names| match names.expect("names") {
+            wasmparser::Name::Function(functions) => functions
+                .into_iter()
+                .map(|naming| naming.expect("function name"))
+                .find_map(|naming| (naming.name == name).then_some(naming.index)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("function {name}"));
+    map.expect("resume map section").contains(&function)
 }
 
 const SINK_EXIT: &str = r#"
@@ -134,8 +98,6 @@ fn child_that_never_returns_makes_its_function_a_boundary() {
         1,
         "spawn is the only boundary"
     );
-    assert!(has_boundary_import(&out));
-    assert!(has_sink_entry(&out));
     assert!(is_instrumented(&out, "spawn"));
     assert!(is_instrumented(&out, "fork"));
     assert!(
@@ -184,8 +146,6 @@ fn deeply_nested_loops_do_not_multiply_the_planning_work() {
 fn no_sinks_option_restores_the_full_closure() {
     let out = instrument_wat(SINK_EXIT, false);
     assert!(boundary_ordinals(&out).is_empty());
-    assert!(!has_boundary_import(&out));
-    assert!(!has_sink_entry(&out));
     assert!(is_instrumented(&out, "main"));
 }
 
@@ -203,7 +163,6 @@ fn child_that_returns_keeps_every_caller() {
         true,
     );
     assert!(boundary_ordinals(&out).is_empty());
-    assert!(!has_boundary_import(&out));
     assert!(is_instrumented(&out, "main"));
     assert!(is_instrumented(&out, "daemonize"));
 }
@@ -315,7 +274,7 @@ fn fork_reaching_tail_call_is_transparent_to_the_child() {
 fn vfork_caller_is_a_boundary_by_contract() {
     // POSIX: the vfork child may not return from the function that called
     // vfork. Even though `spawn` may return here, its vfork site is a
-    // boundary; returning in the child traps at the sink entry.
+    // boundary; the host refuses a child whose outermost frame returns.
     let out = instrument_wat(
         r#"
 (module

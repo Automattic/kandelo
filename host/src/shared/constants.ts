@@ -2,22 +2,7 @@ import { decodeProgramText, type ProgramBytes } from "./program-bytes";
 import {
   PROCESS_MEMORY_DEFAULT_MAX_PAGES,
   PROCESS_MEMORY_WASM_PAGE_SIZE,
-  WPK_FORK_FRAME_IMPORT_COMMIT,
-  WPK_FORK_FRAME_IMPORT_NEXT,
-  WPK_FORK_FRAME_IMPORT_RESERVE,
 } from "../generated/abi";
-
-/**
- * The linked-frame imports every instrumented activation uses. A module that
- * imports any of them must import all of them. The remaining fork-runtime
- * imports serve optional state and may be absent when a module never uses
- * them (for example after wasm-opt removes unused imports).
- */
-export const WPK_FORK_CORE_FRAME_IMPORT_NAMES: readonly string[] = [
-  WPK_FORK_FRAME_IMPORT_RESERVE,
-  WPK_FORK_FRAME_IMPORT_COMMIT,
-  WPK_FORK_FRAME_IMPORT_NEXT,
-];
 
 /** WebAssembly page size (64 KiB) */
 export const WASM_PAGE_SIZE = PROCESS_MEMORY_WASM_PAGE_SIZE;

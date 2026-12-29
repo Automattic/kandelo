@@ -53,8 +53,6 @@ pub struct Analysis<'a> {
     /// The program takes no part in a fork or a side module load either, so
     /// its output has no fork surface.
     pub continuations_alone: bool,
-    /// Emit capture code only, with a resume map (`--resume=on-demand`).
-    pub on_demand: bool,
 }
 
 impl<'a> Analysis<'a> {
@@ -75,7 +73,6 @@ impl<'a> Analysis<'a> {
                 combined: self.combined,
                 continuations_only: self.continuations_only,
                 continuations_alone: self.continuations_alone,
-                on_demand: self.on_demand,
                 ..Default::default()
             },
             limits,

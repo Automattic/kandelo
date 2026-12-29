@@ -6118,6 +6118,19 @@ way to do each of these:
 - **Stack capture:** `kandelo.stack.v2`, which knows inlined functions.
 - **Resuming on demand:** `kandelo.continuation-resume.v3` and version 7 of the
   resume map. `kandelo.resume-map.v1`, which declared that version, is gone.
+- **Going on after `fork`:** code that the host generates, with frames in
+  `kandelo.fork-resume.v1`. `wasm-fork-instrument --resume replay`, which
+  compiled that code into the program, is gone, and so are its imports
+  (`env.__wpk_fork_frame_reserve`, `_commit`, `_next` and `_peek`,
+  `env.__wpk_fork_resume_peek`, `env.__wpk_fork_boundary` and the peek of
+  `kandelo.fork-tables.v1`), its tables (`env.__wpk_fork_resume_table` and
+  `env.__wpk_fork_ref_gc_transit`) and its exports (`wpk_fork_abort_begin` and
+  `_end`, `wpk_fork_resume_start`, `_thread` and `_sink`). Every module that
+  can fork claims `WPK_FORK_CAP_ON_DEMAND_RESUME`. Version 2 of
+  `kandelo.wpk_fork.boundaries` lists the sinks alone, and the linked-frame
+  descriptor has no flag for `ABORT_UNWINDING` any more. A fork child in
+  WebKit goes on from fewer nested calls than with replay
+  ([engine stack depth](browser-support.md#engine-stack-depth)).
 - **Process-shared locks:** `kandelo.psync.v1`. Requests 400 to 414 are gone.
 - **The old GL stack:** its requests (`GLIO_*`, `WPK_BIND_FOREIGN_TEXTURE`,
   `WPK_IMPORT_IMAGE`, `WPK_IMPORT_PLANAR_IMAGE`, `WPK_EXPORT_IMAGE` and

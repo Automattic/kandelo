@@ -24,17 +24,19 @@
   (elem (table $functions) (i32.const 3) func $tail)
   (elem declare func $seven)
 
-  ;; FRESH 0, RUNNING 1, CAPTURING 2, SUSPENDED 3, REPLAYING 4, FINISHED 5
+  ;; FRESH 0, RUNNING 1, CAPTURING 2, SUSPENDED 3, RESUMING 4, FINISHED 5
   (global $phase (export "phase") (mut i32) (i32.const 0))
-  (global $cursor (mut i32) (i32.const 0))
+  ;; The innermost saved frame whose function is not running.
+  (global $saved (mut i32) (i32.const 0))
+  ;; The ends of the capture under way, and the frame being written.
+  (global $innermost (mut i32) (i32.const 0))
+  (global $outermost (mut i32) (i32.const 0))
   (global $pending (mut i32) (i32.const 0))
   ;; Frames and reference vectors come from a bump heap at [0x41000,
-  ;; 0x44800) or, for continuation 1, [0x44800, 0x48000), reset when a
-  ;; replay finishes. Vector addresses are listed from 0x40400; only
-  ;; continuation 0 holds references.
+  ;; 0x44800) or, for continuation 1, [0x44800, 0x48000), reset when no
+  ;; frame is saved.
   (global $selected (mut i32) (i32.const 0))
   (global $heap (mut i32) (i32.const 0x41000))
-  (global $vectors (mut i32) (i32.const 0))
   (global $tracked (export "tracked") (mut i32) (i32.const 0))
   (global $cleared (export "cleared") (mut i32) (i32.const 0))
 
@@ -53,19 +55,17 @@
   ;; the other's. A state that was never entered is all zero.
   (func (export "select") (param $continuation i32)
     call $record global.get $phase i32.store offset=16
-    call $record global.get $cursor i32.store offset=20
+    call $record global.get $saved i32.store offset=20
     call $record global.get $heap i32.store offset=24
     local.get $continuation global.set $selected
     call $record i32.load offset=16 global.set $phase
-    call $record i32.load offset=20 global.set $cursor
+    call $record i32.load offset=20 global.set $saved
     call $record i32.load offset=24 global.set $heap
     global.get $heap i32.eqz if call $heap_base global.set $heap end)
 
   ;; Placeholders that the instrumenter replaces.
   (func $unwind_begin (export "__kandelo_local_continuation_unwind_begin") (param i32) unreachable)
   (func (export "__kandelo_local_continuation_unwind_end") unreachable)
-  (func (export "__kandelo_local_continuation_rewind_begin") (param i32) unreachable)
-  (func $rewind_end (export "__kandelo_local_continuation_rewind_end") unreachable)
   (func $dispatch (export "__kandelo_local_continuation_dispatch_v2")
     (param i32 i32 i32 i32 i32 i32) (result i32) unreachable)
   (func $clear (export "__kandelo_local_continuation_clear_reference") (param i32 i32) unreachable)
@@ -78,58 +78,40 @@
     local.get $suspended
     if
       global.get $phase i32.const 2 i32.eq call $require
+      ;; The caller of the last function that unwound may still be saved.
+      global.get $outermost
+      if
+        global.get $outermost global.get $saved i32.store offset=16
+        global.get $innermost global.set $saved
+        i32.const 0 global.set $innermost
+        i32.const 0 global.set $outermost
+      end
       i32.const 3 global.set $phase
     else
-      global.get $phase i32.const 1 i32.eq call $require
+      global.get $phase i32.const 1 i32.eq global.get $saved i32.eqz i32.and call $require
       i32.const 5 global.set $phase
     end)
 
   (func $suspend (export "__kandelo_local_continuation_suspend")
-    (local $vector i32) (local $i i32) (local $slot i32)
-    global.get $phase i32.const 4 i32.eq
-    if
-      global.get $cursor i32.eqz call $require
-      call $rewind_end
-      i32.const 1 global.set $phase
-      ;; Release the replayed capture's references, as discard_capture does.
-      block $done
-        loop $each_vector
-          global.get $vectors i32.eqz br_if $done
-          global.get $vectors i32.const 1 i32.sub global.set $vectors
-          global.get $vectors i32.const 2 i32.shl i32.load offset=0x40400 local.set $vector
-          i32.const 0 local.set $i
-          block $slots_done
-            loop $each_slot
-              local.get $i local.get $vector i32.load offset=4 i32.ge_u br_if $slots_done
-              local.get $vector local.get $i i32.const 3 i32.shl i32.add local.tee $slot
-              i32.load offset=12
-              if
-                local.get $slot i32.load offset=8
-                local.get $slot i32.load offset=12
-                call $clear
-                global.get $cleared i32.const 1 i32.add global.set $cleared
-              end
-              local.get $i i32.const 1 i32.add local.set $i
-              br $each_slot
-            end
-          end
-          br $each_vector
-        end
-      end
-      call $heap_base global.set $heap
-      return
-    end
     global.get $phase i32.const 1 i32.eq call $require
     i32.const 2 global.set $phase
     call $record call $unwind_begin)
 
-  ;; Frame node: site slot +0, size +4, previous +8, payload +24.
+  ;; Frame node: site slot +0, size +4, previous (inward) +8, reference vector
+  ;; +12, caller (outward) +16, payload +24.
   (func (export "__kandelo_local_continuation_reserve") (param $size i32) (result i32)
     (local $node i32)
     global.get $phase i32.const 2 i32.eq call $require
     global.get $pending i32.eqz call $require
     local.get $size i32.const 24 i32.add call $allocate local.tee $node
     local.get $size i32.store offset=4
+    local.get $node i32.const 0 i32.store
+    local.get $node global.get $outermost i32.store offset=8
+    local.get $node i64.const 0 i64.store offset=12 align=4
+    global.get $outermost
+    if global.get $outermost local.get $node i32.store offset=16
+    else local.get $node global.set $innermost end
+    local.get $node global.set $outermost
     local.get $node global.set $pending
     local.get $node i32.const 24 i32.add)
 
@@ -138,55 +120,64 @@
     unreachable)
 
   (func (export "__kandelo_local_continuation_commit") (param $payload i32)
-    (local $node i32)
-    local.get $payload i32.const 24 i32.sub local.tee $node
-    global.get $pending i32.eq call $require
-    local.get $node global.get $cursor i32.store offset=8
-    local.get $node global.set $cursor
+    local.get $payload i32.const 24 i32.sub global.get $pending i32.eq call $require
     i32.const 0 global.set $pending)
 
-  (func $peek (export "__kandelo_local_continuation_peek") (param $size i32) (result i32)
-    global.get $cursor call $require
-    global.get $cursor i32.load offset=4 local.get $size i32.eq call $require
-    global.get $cursor i32.const 24 i32.add)
-
-  (func (export "__kandelo_local_continuation_next") (param $size i32) (result i32)
-    (local $payload i32)
-    local.get $size call $peek local.set $payload
-    global.get $cursor i32.load offset=8 global.set $cursor
-    local.get $payload)
-
-  ;; The first payload word is the zero-based activation ordinal.
-  (func (export "__kandelo_local_continuation_resume_peek") (param i32) (result i32)
-    global.get $cursor i32.eqz
-    if (result i32) i32.const 0
-    else global.get $cursor i32.load offset=24 i32.const 1 i32.add end)
-
-  ;; Resolves every frame's site afresh; the SDK provider keeps the slots of
-  ;; the sites this instance has seen. A site is the payload's first two words.
+  ;; Resolves every saved frame's site afresh; the SDK provider keeps the slots
+  ;; of the sites this instance has seen. A site is the payload's first two
+  ;; words.
   (func (export "__kandelo_local_continuation_resume_sites") (result i32)
-    (local $outermost i32) (local $frame i32) (local $count i32) (local $slot i32)
+    (local $frame i32) (local $count i32) (local $slot i32)
     global.get $phase i32.const 4 i32.eq call $require
+    i32.const 1 global.set $phase
     call $sites_map call $set_sites_map
-    global.get $cursor local.tee $outermost local.set $frame
+    global.get $saved i32.eqz if i32.const 0 return end
+    global.get $saved local.set $frame
     loop $collect
       local.get $count i32.const 3 i32.shl local.get $frame i64.load offset=24 i64.store offset=0x40800
       local.get $count i32.const 1 i32.add local.set $count
-      local.get $frame i32.load offset=8 local.tee $frame br_if $collect
+      local.get $frame i32.load offset=16 local.tee $frame br_if $collect
     end
     i32.const 0 i32.const 0x40800 local.get $count call $resolve_sites local.set $slot
-    local.get $outermost local.set $frame
+    global.get $saved local.set $frame
     loop $assign
       local.get $frame local.get $slot i32.store
       local.get $slot i32.const 1 i32.add local.set $slot
-      local.get $frame i32.load offset=8 local.tee $frame br_if $assign
+      local.get $frame i32.load offset=16 local.tee $frame br_if $assign
     end
-    i32.const 0 global.set $cursor
-    local.get $outermost)
+    global.get $saved)
 
-  ;; Only on-demand output calls these.
-  (func (export "__kandelo_local_continuation_restored") unreachable)
-  (func (export "__kandelo_local_continuation_leave") (result i32) unreachable)
+  ;; Generated code has restored the innermost saved frame, which is freed with
+  ;; its references.
+  (func (export "__kandelo_local_continuation_restored")
+    (local $vector i32) (local $i i32) (local $slot i32)
+    global.get $phase i32.const 1 i32.eq call $require
+    global.get $saved i32.load offset=12 local.set $vector
+    global.get $saved i32.load offset=16 global.set $saved
+    local.get $vector
+    if
+      block $done
+        loop $each_slot
+          local.get $i local.get $vector i32.load offset=4 i32.ge_u br_if $done
+          local.get $vector local.get $i i32.const 3 i32.shl i32.add local.tee $slot
+          i32.load offset=12
+          if
+            local.get $slot i32.load offset=8
+            local.get $slot i32.load offset=12
+            call $clear
+            global.get $cleared i32.const 1 i32.add global.set $cleared
+          end
+          local.get $i i32.const 1 i32.add local.set $i
+          br $each_slot
+        end
+      end
+    end
+    global.get $saved i32.eqz if call $heap_base global.set $heap end)
+
+  ;; A resumed function is done: its saved caller goes on.
+  (func (export "__kandelo_local_continuation_leave") (result i32)
+    global.get $phase i32.const 1 i32.eq call $require
+    global.get $saved)
 
   ;; Reference vector: size +0, used +4, then (kind +8, index +12) slots.
   (func (export "__kandelo_local_continuation_vector_begin") (param $size i32) (result i32)
@@ -197,8 +188,7 @@
     local.get $vector i32.const 0 i32.store offset=4
     ;; Null references are appended as index 0 without being tracked.
     local.get $vector i32.const 8 i32.add i32.const 0 local.get $size i32.const 3 i32.shl memory.fill
-    global.get $vectors i32.const 2 i32.shl local.get $vector i32.store offset=0x40400
-    global.get $vectors i32.const 1 i32.add global.set $vectors
+    global.get $pending local.get $vector i32.store offset=12
     local.get $vector)
 
   (func $slot (param $vector i32) (param $position i32) (result i32)
@@ -206,9 +196,8 @@
 
   (func (export "__kandelo_local_continuation_track_reference") (param $kind i32) (param $index i32)
     (local $vector i32) (local $slot i32)
-    global.get $vectors call $require
-    global.get $vectors i32.const 1 i32.sub i32.const 2 i32.shl i32.load offset=0x40400
-    local.tee $vector local.get $vector i32.load offset=4 call $slot local.set $slot
+    global.get $pending i32.load offset=12 local.tee $vector call $require
+    local.get $vector local.get $vector i32.load offset=4 call $slot local.set $slot
     local.get $index call $require
     local.get $slot local.get $kind i32.store offset=8
     local.get $slot local.get $index i32.store offset=12

@@ -3,7 +3,7 @@
   (import "h" "value" (func $value (result externref)))
   (import "h" "check" (func $check (param externref) (result i32)))
   (import "h" "raise" (func $raise))
-  (memory (export "memory") @MEMORY_TYPE@ 2)
+  (import "env" "memory" (memory @MEMORY_TYPE@ 4))
   (global $__stack_pointer (export "sp") (mut @POINTER@) (@POINTER@.const 65536))
   (global $entries (export "entries") (mut i32) (i32.const 0))
   (global $handlers (export "handlers") (mut i32) (i32.const 0))

@@ -31,7 +31,6 @@ import {
 } from "../generated/abi";
 import type { ForkCore, ForkCoreModule, ForkCoreReferences, ForkCoreSteps, ForkTableName } from "./fork-core";
 import {
-  FORK_ANYREF_TRANSIT_IMPORT,
   ForkAnyrefTransitTable,
 } from "./fork-anyref-transit";
 import { tableCatalog, type CatalogedTable } from "./fork-module-imports";
@@ -102,9 +101,9 @@ export interface ForkActivationExceptionProvider {
   encodeIngress(token: number): number;
   /** Decode/cache a recipe without returning an `exnref` through JavaScript. */
   materialize(recipeId: number): void;
-  /** Release transient roots after the outermost replay frame is restored. */
+  /** Release transient roots when the stack is there again. */
   clear(): void;
-  /** Release the same roots when capture or replay aborts. */
+  /** Release the same roots when a fork is given up. */
   abort(): void;
 }
 
@@ -243,7 +242,6 @@ export function buildForkActivationStateImports(
     if (owner >>> 0 !== activationId) throw new Error(`activation ${activationId} cannot save an object of activation ${owner}`);
   };
   return {
-    [FORK_ANYREF_TRANSIT_IMPORT]: registry.gcTransitTable(),
     [WPK_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE]: (
       kind: number,
       recordActivationId: number,
@@ -401,7 +399,7 @@ export class ForkActivationRegistry {
   private readonly activationTables =
     new Map<number, readonly CatalogedTable[]>();
   // The instrumenter supplies immutable function ordinals for each activation.
-  // Registration and removal require an idle registry, so capture, replay and
+  // Registration and removal require an idle registry, so a fork, its child and
   // table patches all resolve against the same activation-owned snapshot.
   private readonly functions = new ForkFunctionCatalog();
   private readonly staticRoots = new ForkStaticRootCatalog();
@@ -758,10 +756,6 @@ export class ForkActivationRegistry {
   /** `kandelo.fork-tables.v1` accessors for the same transit slots. */
   gcTransitAccessors(): Readonly<Record<string, WebAssembly.ImportValue>> {
     return this.gcTransit.accessors;
-  }
-
-  gcTransitTable(): WebAssembly.Table {
-    return this.gcTransit.table;
   }
 
   /**

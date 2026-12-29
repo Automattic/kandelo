@@ -55,7 +55,7 @@
     end
     struct.get $node 0 i32.add
     local.get $result i32.add)
-  ;; The table target tail-transfers to the handler. It must route replay
+  ;; The table target tail-transfers to the handler. It must route a call
   ;; without owning a saved activation or retaining its typed argument.
   (func $child (export "child") (type $child)
     local.get 0 @POINTER@.const 1 return_call_indirect $dispatch (type $child))

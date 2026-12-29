@@ -14,7 +14,7 @@ export function plainProgramFacts(module: WebAssembly.Module, more: Partial<Prog
     ptrWidth: 4, abi: null, failures: [], abiMarkerMissing: false, contractMissing: false, grouped: false,
     canFork: false, loader: null, resumesContinuationsAlone: false, suspendsContinuations: false,
     imports, signatures: [[[], []]], functions: imports.filter(([, , kind]) => kind === 0).map(() => 0),
-    resumesOnDemand: false, boundaries: [], libraryRole: 0, refusesLibraries: false, libraryContract: null,
+    boundaries: [], libraryRole: 0, refusesLibraries: false, libraryContract: null,
     ...more,
   }));
   const shared = new SharedArrayBuffer(text.byteLength);

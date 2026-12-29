@@ -1,7 +1,7 @@
-//! Generate the code that resumes fork frames saved by an on-demand program.
+//! Generate the code that resumes fork frames saved by a program.
 //!
-//! An on-demand program (`wasm-fork-instrument --resume on-demand`) keeps the
-//! capture half of fork instrumentation and none of the replay half. When a
+//! A program that `wasm-fork-instrument` prepared has code that saves its
+//! frames and none that resumes them. When a
 //! fork child, or the parent after its own unwind, must continue from the
 //! saved frames, the host asks this crate for a module that resumes the
 //! saved stack. It holds one continuation per distinct (activation, call)

@@ -129,7 +129,7 @@ const CAPABILITIES: &str = "kandelo.wpk_fork.capabilities";
 
 /// What a guest link writes is what wasm-fork-instrument, with its default
 /// options, makes of what the cross link writes (the library pipeline the
-/// CLI runs; crates/fork-instrument/tests/cli_post_optimize.rs checks the
+/// CLI runs; crates/fork-instrument/tests/cli_output.rs checks the
 /// CLI writes the same bytes as it).
 fn assert_guest_link_is_the_instrumented_cross_link(optimized: bool) {
     let fixture = Fixture::new(FORK_WAT, optimized);

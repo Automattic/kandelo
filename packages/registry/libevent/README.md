@@ -58,15 +58,6 @@ persistent and edge-triggered close events. Both host fixtures require all
 12 cases to pass with zero skips. The complete upstream regression suite
 is packaged but is not the scope of these fixtures.
 
-## Related platform fix
-
-Building the wasm64 regression runner exposed an invalid indirect call in
-the generated `wpk_fork_resume_thread` wrapper. The shared instrumenter now
-widens its unsigned host index for a table64 call while preserving its
-existing export signature. Memory pointer width does not determine table
-index width. The regression test validates all four width combinations;
-this is a general build-tool fix, without a libevent-specific adaptation.
-
 See [fork instrumentation](../../../docs/fork-instrumentation.md) and the
 [epoll contract](../../../docs/epoll.md) for the platform behavior and remaining limits.
 

@@ -8,7 +8,7 @@ export { stampFixtureAbiContract };
 
 interface FixtureOptions {
   forkInstrument?: boolean;
-  /** Extra wasm-fork-instrument arguments, such as `--resume on-demand`. */
+  /** Extra wasm-fork-instrument arguments, such as `--keep-names`. */
   forkInstrumentArgs?: string[];
   arch?: "wasm32" | "wasm64";
   timeout?: number;

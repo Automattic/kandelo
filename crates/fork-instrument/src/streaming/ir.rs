@@ -77,7 +77,7 @@ pub struct Region {
     /// to enclosing regions and cannot be spilled by an inner call landing.
     pub operand_base: usize,
     /// Parent-region operand values before this opener, including its inputs
-    /// and an if condition. Replay reconstructs these at the region landing.
+    /// and an if condition. A resume reconstructs these at the region landing.
     pub input_stack: Vec<Option<ValType>>,
 }
 

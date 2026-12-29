@@ -123,14 +123,6 @@ pub(super) fn discover(
             index,
         )?;
         let import = imports.get(&source_index).copied();
-        if import
-            == Some((
-                abi::WPK_FORK_MODULE_STATE_IMPORT_MODULE,
-                abi::WPK_FORK_RESUME_IMPORT_TABLE,
-            ))
-        {
-            continue;
-        }
         let original = scan.types.as_ref().table_at(source_index);
         let ValType::Ref(ty) =
             types.value_type(runtime, wasmparser::ValType::Ref(original.element_type))?

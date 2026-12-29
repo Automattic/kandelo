@@ -38,6 +38,36 @@ function process_(object) {
 }
 
 // Only a program that can fork needs a host for its frames and references.
+const RESUME = 'kandelo.continuation-resume.v3';
+/** Puts the generated code of each saved call site in the site table. */
+function resumeSites(getInstance, getMemory) {
+  return {
+    __kandelo_continuation_resume_sites_v3(activation, sites, count) {
+      assert.equal(activation, 0);
+      const instance = getInstance();
+      const table = instance.exports.__kandelo_continuation_sites;
+      const functions = instance.exports.__wpk_fork_resume_functions;
+      const word = index => new DataView(getMemory().buffer).getUint32(sites + index * 4, true);
+      const first = table.length;
+      for (let site = 0; site < count; site++) {
+        const code = load(`./site-${word(2 * site)}.${word(2 * site + 1)}.wasm`);
+        const base = table.grow(1);
+        new WebAssembly.Instance(code, {
+          'program.0': new Proxy({}, {
+            get: (_, name) => (name.startsWith('__wpk_fork_resume_function_')
+              ? functions.get(Number(name.slice('__wpk_fork_resume_function_'.length)))
+              : instance.exports[name]),
+          }),
+          resume: {
+            base: new WebAssembly.Global({ value: 'i32' }, base),
+            host_exception: WebAssembly.JSTag ?? new WebAssembly.Tag({ parameters: ['externref'] }),
+          },
+        });
+      }
+      return first;
+    },
+  };
+}
 const forks = WebAssembly.Module.imports(program).some(({ name }) => name === 'kernel_fork');
 let current;
 let store;
@@ -46,13 +76,19 @@ if (forks) {
   const journal = createTableJournal(false, false);
   store = createGcStore(program, transit, false, {
     memory: () => new WebAssembly.Memory({ initial: 8 }),
-    bind: (getInstance, memory) => ({ ...journal.bind(getInstance, memory), h: current.h }),
+    bind: (getInstance, memory) => ({
+      ...journal.bind(getInstance, memory),
+      h: current.h,
+      [RESUME]: resumeSites(getInstance, () => memory),
+    }),
   });
 }
 function instantiate(state) {
   if (!forks) {
     const memory = new WebAssembly.Memory({ initial: 8 });
-    const instance = new WebAssembly.Instance(program, { h: state.h, env: { memory } });
+    const instance = new WebAssembly.Instance(program, {
+      h: state.h, env: { memory }, [RESUME]: resumeSites(() => instance, () => memory),
+    });
     return { exports: instance.exports, memory };
   }
   current = state;

@@ -133,8 +133,8 @@ impl Body<'_> {
             .context("GC reference snapshot offset overflow")?;
         self.vector_reference(field, index)
     }
-    pub(super) fn array_address(&mut self, layout: &NativeGcLayout, replay: bool) -> Result<()> {
-        let prefix = if replay {
+    pub(super) fn array_address(&mut self, layout: &NativeGcLayout, rebuild: bool) -> Result<()> {
+        let prefix = if rebuild {
             layout.provenance_scalar_len
         } else {
             0
@@ -150,7 +150,7 @@ impl Body<'_> {
         self.pointer()?;
         self.emit([self.add()])
     }
-    pub(super) fn replay_provenance(&mut self, layout: &NativeGcLayout) -> Result<()> {
+    pub(super) fn rebuild_provenance(&mut self, layout: &NativeGcLayout) -> Result<()> {
         let host = self.codec.host.provenance;
         self.emit([
             Instruction::LocalGet(ARG),

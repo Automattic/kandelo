@@ -17,16 +17,10 @@ use crate::thread_slots::{SlotUse, ThreadSlot, take_ready};
 
 const PAGE: u64 = 0x1_0000;
 
-/// Where a thread began, and the memory it runs in. The child of a thread that
-/// is not the main one keeps both until it execs: its stack still begins at
-/// that thread's start routine.
+/// The slot (`thread_slots`) of a thread that forked, which was not the main
+/// one. Its child keeps it until it execs, since it goes on in that memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ThreadRoot {
-    /// The start routine, as an index into the program's function table, and
-    /// what it was called with.
-    pub function: u32,
-    pub argument: u32,
-    /// The slot (`thread_slots`) of the process that started the thread.
     pub address: usize,
     pub length: usize,
 }
@@ -37,7 +31,7 @@ pub struct ForkLaunch {
     pub child: u32,
     /// The address of the caller's saved stack.
     pub continuation: u64,
-    /// Where that stack begins, if not where the program does.
+    /// The caller's slot, if it is not the main thread.
     pub root: Option<ThreadRoot>,
     /// Where a `vfork` child works in its parent's memory. The parent's image
     /// has it back when the child no longer uses that memory.
@@ -61,9 +55,8 @@ pub fn start(
         Some(thread) => {
             let (address, length) =
                 thread.slot.and_then(|slot| proc.thread_slots.place(slot)).ok_or(Errno::EINVAL)?;
-            let (function, argument) = thread.entry.ok_or(Errno::EINVAL)?;
             let channel = address as u64 + u64::from(THREAD_SLOT_CHANNEL_PRIMARY_PAGE) * PAGE;
-            (Some(ThreadRoot { function, argument, address, length }), channel)
+            (Some(ThreadRoot { address, length }), channel)
         }
         None => (proc.thread_root, proc.main_channel_addr),
     };
@@ -164,7 +157,7 @@ mod tests {
     }
 
     #[test]
-    fn a_child_of_the_main_thread_begins_where_the_program_does() {
+    fn a_child_of_the_main_thread_keeps_no_slot() {
         let (mut table, mut host, pid) = setup();
         let launch = start(&mut table, &mut host, pid, pid, Mode::Fork).unwrap();
         reserve(&mut table, &launch).unwrap();
@@ -174,18 +167,18 @@ mod tests {
     }
 
     #[test]
-    fn a_child_of_a_thread_and_its_own_child_begin_where_the_thread_did() {
+    fn a_child_of_a_thread_and_its_own_child_keep_the_threads_slot() {
         let (mut table, mut host, pid) = setup();
         let proc = table.get_mut(pid).unwrap();
         let slot = take_ready(proc, &mut host, SlotUse::Thread, 1).unwrap();
         let tid = table.create_thread(pid, pid, 0, 0, 0).unwrap();
         let thread = table.get_mut(pid).unwrap().get_thread_mut(tid).unwrap();
-        (thread.slot, thread.entry) = (Some(slot.id), Some((71, 72)));
+        thread.slot = Some(slot.id);
         let channel = slot.address as u64 + 2 * PAGE;
         save(&mut host, channel, STACK);
         let launch = start(&mut table, &mut host, pid, tid, Mode::Fork).unwrap();
         reserve(&mut table, &launch).unwrap();
-        let root = ThreadRoot { function: 71, argument: 72, address: slot.address, length: slot.length };
+        let root = ThreadRoot { address: slot.address, length: slot.length };
         assert_eq!(launch.root, Some(root));
         // The child's own mappings stay clear of the slot it still runs in.
         let child = table.get_mut(launch.child).unwrap();

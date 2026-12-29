@@ -38,7 +38,7 @@ fn preserves_mode_and_allow_atomic_in_place_output() {
         };
         fs::write(&input, wat::parse_str(INPUT).unwrap()).unwrap();
         fs::set_permissions(&input, fs::Permissions::from_mode(0o751)).unwrap();
-        check(run(&input, &output, &["--post-optimize", "none"]));
+        check(run(&input, &output, &[]));
         assert_eq!(
             fs::metadata(&output).unwrap().permissions().mode() & 0o7777,
             0o751
@@ -61,7 +61,7 @@ fn optimizer_failure_invalid_output_and_limits_never_replace_the_destination() {
         fs::set_permissions(&output, fs::Permissions::from_mode(0o711)).unwrap();
         let result = Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))
             .arg(&input)
-            .args(["--resume", "replay", "--max-output-bytes", "32768", "-o"])
+            .args(["--pre-optimize", "Oz", "--max-output-bytes", "32768", "-o"])
             .arg(&output)
             .env("WASM_OPT", &optimizer)
             .env("FAKE_OPT_MODE", mode)
@@ -85,7 +85,7 @@ fn source_validation_and_byte_limits_fail_before_any_in_place_write() {
     let directory = tempfile::tempdir().unwrap();
     let input = directory.path().join("input.wasm");
     for (source, args) in [
-        (b"invalid input".to_vec(), vec!["--post-optimize", "none"]),
+        (b"invalid input".to_vec(), vec![]),
         (
             wat::parse_str(INPUT).unwrap(),
             vec!["--max-input-bytes", "8"],
@@ -102,7 +102,7 @@ fn source_validation_and_byte_limits_fail_before_any_in_place_write() {
 }
 
 #[test]
-fn reports_and_real_post_optimization_use_native() {
+fn reports_and_output_use_native() {
     let directory = tempfile::tempdir().unwrap();
     let input = directory.path().join("input.wasm");
     let output = directory.path().join("output.wasm");

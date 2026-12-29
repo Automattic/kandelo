@@ -155,7 +155,6 @@ pub(crate) fn make(
     let tid = table.create_thread(pid, caller, request.stack, tls, clear_tid)?;
     if let Some(thread) = table.get_mut(pid).and_then(|proc| proc.get_thread_mut(tid)) {
         thread.slot = slot;
-        thread.entry = Some((request.function, request.argument));
         thread.parent_tid_ptr = parent_tid;
     }
     if parent_tid != 0 && host.proc_write_bytes(pid as i32, parent_tid as u64, &tid.to_le_bytes()) != 0 {

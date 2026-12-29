@@ -41,7 +41,7 @@ wat2wasm "$work/fork.wat" -o "$work/sources/raw"
 cp "$work/sources/raw" "$work/expected-original"
 chmod 0555 "$work/sources/raw"
 "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" "$work/sources/raw" \
-    -o "$work/sources/renamed" --post-optimize none
+    -o "$work/sources/renamed"
 rm "$work/sources/raw"
 declare_output app
 install_local_binary fixture "$work/sources/renamed" app.wasm
@@ -51,14 +51,14 @@ cmp "$work/expected-original" "$work/output/originals/app.wasm"
 [ ! -x "$work/output/originals/app.wasm" ] || fail "raw companion is executable"
 
 export WASM_POSIX_INSTALL_OUTPUT_METADATA='[
-  {"source_artifact":"profiled.wasm","mirror_path":"profiled.wasm","fork_instrumentation":"auto","fork_pre_optimize":"Oz","fork_post_optimize":"O2","fork_resume":"replay","original_wasm":"originals/profiled.wasm"},
+  {"source_artifact":"profiled.wasm","mirror_path":"profiled.wasm","fork_instrumentation":"auto","fork_pre_optimize":"Oz","original_wasm":"originals/profiled.wasm"},
   {"source_artifact":"strict.wasm","mirror_path":"strict.wasm","fork_instrumentation":"auto","fork_require_facts":true}
 ]'
 cp "$work/expected-original" "$work/sources/profiled"
 install_local_binary fixture "$work/sources/profiled" profiled.wasm
 cmp "$work/expected-original" "$work/output/originals/profiled.wasm"
 "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" "$work/expected-original" \
-    -o "$work/expected-profiled" --resume replay --pre-optimize Oz --post-optimize O2
+    -o "$work/expected-profiled" --pre-optimize Oz
 cmp "$work/expected-profiled" "$work/output/profiled.wasm"
 if install_local_binary fixture "$work/expected-original" strict.wasm; then
     fail "accepted an executable with missing required facts"

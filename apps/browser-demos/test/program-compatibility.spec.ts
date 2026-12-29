@@ -45,7 +45,7 @@ for (const persistence of [false, true]) test(`frozen supported programs and ret
     writeFileSync(join(work, "input.wasm"), input, { mode: 0o755 });
     execFileSync(resolve(import.meta.dirname, "../../../scripts/run-wasm-fork-instrument.sh"), [
       join(work, "input.wasm"), "-o", join(work, "output.wasm"), "--original-store", work,
-      "--resume", "replay", "--post-optimize", "Os", "--max-input-bytes", "16777216", "--max-output-bytes", "16777216",
+      "--max-input-bytes", "16777216", "--max-output-bytes", "16777216",
     ], { timeout: 120_000, stdio: "pipe", env: { ...process.env, BINARYEN_CORES: "1" } });
     const expected = readFileSync(join(work, "output.wasm"));
     await page.goto(new URL("/pages/program-compatibility-test/", baseURL).href);
@@ -92,7 +92,7 @@ for (const persistence of [false, true]) test(`frozen supported programs and ret
       expect(result, result.output).toMatchObject({ status: "completed", exitCode: 0 });
       expect(result.output).toContain(marker[record.name]);
     }
-    const options = ["-o", "/work/output.wasm", "--original-store", "/work", "--resume", "replay", "--post-optimize", "Os", "--max-input-bytes", "16777216", "--max-output-bytes", "16777216"];
+    const options = ["-o", "/work/output.wasm", "--original-store", "/work", "--max-input-bytes", "16777216", "--max-output-bytes", "16777216"];
     const prepared = await run("/bin/wasm-fork-instrument", ["wasm-fork-instrument", "/work/input.wasm", ...options]);
     expect(prepared, prepared.output).toMatchObject({ status: "completed", exitCode: 0 });
     expect(Buffer.from((await read("/work/output.wasm"))!)).toEqual(expected);
@@ -150,5 +150,43 @@ for (const persistence of [false, true]) test(`frozen supported programs and ret
       rmSync(work, { recursive: true, force: true });
       rmSync(userDataDirectory, { recursive: true, force: true });
     }
+  }
+});
+
+test("a computer that has lost the network can fork for the first time", async ({ playwright, browserName, baseURL }, testInfo) => {
+  test.setTimeout(120_000);
+  // WebKit keeps what it fetched only in a lasting profile, not in a private window.
+  const profile = mkdtempSync(join(tmpdir(), "kandelo-first-fork-browser-"));
+  const use = testInfo.project.use as { channel?: string; launchOptions?: Record<string, unknown> };
+  const context = await playwright[browserName].launchPersistentContext(profile, {
+    channel: use.channel, ...(use.launchOptions ?? {}), serviceWorkers: "block",
+  });
+  try {
+    const page = context.pages()[0] ?? await context.newPage();
+    const failed: string[] = [];
+    page.on("requestfailed", request => failed.push(request.url()));
+    await page.goto(new URL("/pages/program-compatibility-test/", baseURL).href);
+    await page.waitForFunction(() => "__programCompatibility" in window);
+    const imageUrl = process.env.KANDELO_PROGRAM_COMPATIBILITY_IMAGE_URL ?? new URL("/program-compatibility.kandelo-disk", baseURL).href;
+    await page.evaluate(async imageUrl => {
+      await (window as Window & { __programCompatibility: ProgramCompatibilityFixture }).__programCompatibility.initialize(imageUrl);
+    }, imageUrl);
+    const run = (path: string, argv: string[], env: string[] = []) => page.evaluate(async args => {
+      return (window as Window & { __programCompatibility: ProgramCompatibilityFixture }).__programCompatibility.run(args.path, args.argv, args.env);
+    }, { path, argv, env });
+    // A program that does not fork. WebKit's automation refuses a Worker its first
+    // nested Worker offline (docs/persistent-program-compatibility.md).
+    expect(await run("/bin/echo", ["echo", "online"])).toMatchObject({ status: "completed", exitCode: 0 });
+    await context.setOffline(true);
+    const result = await run("/bin/environment-lifecycle", ["environment-lifecycle"], ["INITIAL=parent", "REMOVE=before-fork"]);
+    expect(result, `${result.output}\n${failed.join("\n")}`).toMatchObject({ status: "completed", exitCode: 0 });
+    expect(result.output).toContain("FORK_ENV_PASS");
+    await context.setOffline(false);
+    await page.evaluate(async () => {
+      await (window as Window & { __programCompatibility: ProgramCompatibilityFixture }).__programCompatibility.destroy();
+    });
+  } finally {
+    await context.close();
+    rmSync(profile, { recursive: true, force: true });
   }
 });

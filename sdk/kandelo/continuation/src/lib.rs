@@ -84,8 +84,6 @@ macro_rules! placeholder {
 
 placeholder!("__kandelo_continuation_unwind_begin", "unwind_begin", "(i32) -> ()");
 placeholder!("__kandelo_continuation_unwind_end", "unwind_end", "() -> ()");
-placeholder!("__kandelo_continuation_rewind_begin", "rewind_begin", "(i32) -> ()");
-placeholder!("__kandelo_continuation_rewind_end", "rewind_end", "() -> ()");
 // Runs `entry` on the stack [bottom, top), moving the thread's shadow-stack
 // window with the stack pointer and restoring the caller's on return.
 placeholder!(
@@ -94,15 +92,13 @@ placeholder!(
     "(i32, i32, i32, i32, i32, i32) -> (i32)"
 );
 placeholder!("__kandelo_continuation_clear_reference", "clear_reference", "(i32, i32) -> ()");
-// Only a program instrumented to resume on demand reaches these three.
 placeholder!("__kandelo_continuation_resolve_sites", "resolve_sites", "(i32, i32, i32) -> (i32)");
 placeholder!("__kandelo_continuation_sites_map", "sites_map", "() -> (i32)");
 placeholder!("__kandelo_continuation_set_sites_map", "set_sites_map", "(i32) -> ()");
 
 unsafe extern "C" {
-    // `unwind_end` and `rewind_begin` are only called by generated code.
+    // `unwind_end` is only called by generated code.
     fn __kandelo_continuation_unwind_begin(record: *mut CapturePrefix);
-    fn __kandelo_continuation_rewind_end();
     fn __kandelo_continuation_dispatch(
         record: *mut CapturePrefix,
         bottom: *mut c_void,
@@ -141,9 +137,6 @@ export_name!("kandelo_continuation_suspend", "suspend");
 export_name!("__kandelo_continuation_reserve", "reserve");
 export_name!("__kandelo_continuation_reserve_library", "reserve_library");
 export_name!("__kandelo_continuation_commit", "commit");
-export_name!("__kandelo_continuation_peek", "peek");
-export_name!("__kandelo_continuation_next", "next");
-export_name!("__kandelo_continuation_resume_peek", "resume_peek");
 export_name!("__kandelo_continuation_vector_begin", "vector_begin");
 export_name!("__kandelo_continuation_track_reference", "track_reference");
 export_name!("__kandelo_continuation_vector_append", "vector_append");
@@ -161,13 +154,14 @@ enum Phase {
     Running,
     Capturing,
     Suspended,
-    Replaying,
+    /// Between `kandelo_continuation_enter` and the first restored frame.
+    Resuming,
     Finished,
 }
 
 /// The control record the instrumenter's generated code reads and writes.
 /// Offset zero holds the active frame payload, offset eight the saved stack
-/// pointer, which the generated rewind control restores.
+/// pointer, which the generated resume control restores.
 #[repr(C)]
 struct CapturePrefix {
     frame: usize,
@@ -281,10 +275,8 @@ pub struct Continuation {
     innermost: *mut Frame,
     outermost: *mut Frame,
     pending: *mut Frame,
-    /// The next frame to replay. On-demand programs have none.
-    cursor: *mut Frame,
     /// Every saved frame whose function is not running, innermost first,
-    /// linked by `caller`. A resume on demand brings back one function at a
+    /// linked by `caller`. A resume brings back one function at a
     /// time, so a running continuation can still have saved callers.
     saved: *mut Frame,
     parent: *mut Continuation,
@@ -347,7 +339,6 @@ unsafe fn discard_saved(ctx: *mut Continuation) {
         while !(*ctx).saved.is_null() {
             free_innermost(ctx);
         }
-        (*ctx).cursor = null_mut();
         (*ctx).capture.frame = 0;
         (*ctx).capture.stack = 0;
     }
@@ -399,7 +390,7 @@ pub unsafe extern "C" fn kandelo_continuation_enter(ctx: *mut Continuation) -> c
         (*ctx).owner = thread;
         (*ctx).parent = ACTIVE.get();
         ACTIVE.set(ctx);
-        (*ctx).phase = if resume { Phase::Replaying } else { Phase::Running };
+        (*ctx).phase = if resume { Phase::Resuming } else { Phase::Running };
         __kandelo_continuation_dispatch(
             &raw mut (*ctx).capture,
             (*ctx).bottom,
@@ -461,7 +452,7 @@ pub extern "C" fn __kandelo_continuation_dispatch_finish(suspended: c_int) {
     }
 }
 
-/// Suspends the active continuation, or ends its replay on resume.
+/// Suspends the active continuation.
 ///
 /// The instrumenter treats this as the callee of the innermost saved
 /// activation, so it must stay a distinct function.
@@ -470,13 +461,6 @@ pub extern "C" fn __kandelo_continuation_dispatch_finish(suspended: c_int) {
 pub extern "C" fn kandelo_continuation_suspend() {
     let ctx = active();
     unsafe {
-        if (*ctx).phase == Phase::Replaying {
-            require((*ctx).cursor.is_null());
-            __kandelo_continuation_rewind_end();
-            (*ctx).phase = Phase::Running;
-            discard_saved(ctx);
-            return;
-        }
         require((*ctx).phase == Phase::Running && (*ctx).outermost.is_null());
         (*ctx).phase = Phase::Capturing;
         __kandelo_continuation_unwind_begin(&raw mut (*ctx).capture);
@@ -520,45 +504,7 @@ pub unsafe extern "C" fn __kandelo_continuation_commit(payload: *mut c_void) {
     unsafe {
         let frame = pending();
         require(Frame::payload(frame) == payload);
-        (*ctx).cursor = frame;
         (*ctx).pending = null_mut();
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn __kandelo_continuation_peek(size: usize) -> *mut c_void {
-    let ctx = active();
-    unsafe {
-        let frame = (*ctx).cursor;
-        require(!frame.is_null() && (*frame).size == size);
-        Frame::payload(frame)
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn __kandelo_continuation_next(size: usize) -> *mut c_void {
-    let ctx = active();
-    unsafe {
-        let frame = (*ctx).cursor;
-        require(!frame.is_null() && (*frame).size == size);
-        (*ctx).cursor = (*frame).previous;
-        Frame::payload(frame)
-    }
-}
-
-/// The next activation to resume, as its one-based ordinal, or zero when
-/// replay has consumed every saved frame.
-#[unsafe(no_mangle)]
-pub extern "C" fn __kandelo_continuation_resume_peek(_signature: u32) -> u32 {
-    let ctx = active();
-    unsafe {
-        let frame = (*ctx).cursor;
-        if frame.is_null() {
-            return 0;
-        }
-        // The first word of every payload is the zero-based activation ordinal.
-        let ordinal = ptr::read_unaligned(Frame::payload(frame).cast::<u32>());
-        ordinal + 1
     }
 }
 
@@ -769,16 +715,15 @@ unsafe fn innermost_with_slot(ctx: *mut Continuation) -> *mut Frame {
     }
 }
 
-/// Resume on demand: the innermost saved frame, whose function goes on as if
+/// Starts a resume: the innermost saved frame, whose function goes on as if
 /// its call to `kandelo_continuation_suspend` had returned. Null when a tail
 /// call left no frame.
 #[unsafe(no_mangle)]
 pub extern "C" fn __kandelo_continuation_resume_sites() -> *mut c_void {
     let ctx = active();
     unsafe {
-        require((*ctx).phase == Phase::Replaying);
+        require((*ctx).phase == Phase::Resuming);
         (*ctx).phase = Phase::Running;
-        (*ctx).cursor = null_mut();
         innermost_with_slot(ctx).cast()
     }
 }
@@ -847,7 +792,6 @@ unsafe fn refuse_reference_from_vfork_child() -> ! {
         (*ctx).innermost = null_mut();
         (*ctx).outermost = null_mut();
         (*ctx).pending = null_mut();
-        (*ctx).cursor = null_mut();
         (*ctx).saved = null_mut();
         (*ctx).phase = Phase::Finished;
         write(2, MESSAGE.as_ptr().cast(), MESSAGE.len());

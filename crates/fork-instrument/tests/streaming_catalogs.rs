@@ -3,8 +3,8 @@ mod snapshot;
 
 use fork_instrument::streaming;
 
-#[path = "support/streaming_gc.rs"]
-mod native;
+#[path = "support/resume.rs"]
+mod resume;
 
 fn reference_globals(bytes: &[u8]) -> usize {
     wasmparser::Parser::new(0)
@@ -42,34 +42,7 @@ fn section(bytes: &[u8], name: &str) -> Vec<u8> {
         .unwrap()
 }
 
-fn run(input: &[u8], output: &[u8], wide: bool, context: &str, script: &str) {
-    let directory = tempfile::tempdir().unwrap();
-    for (name, bytes) in [("provider.wasm", output.to_vec()), ("original.wasm", input.to_vec()),
-        ("transit.wasm", wat::parse_str("(module (table (export \"transit\") 128 anyref))").unwrap()),
-        ("imported.wasm", wat::parse_str("(module (type $pair (struct (field i32))) (global (export \"root\") (ref $pair) (struct.new $pair (i32.const 41))))").unwrap())] {
-        std::fs::write(directory.path().join(name), bytes).unwrap();
-    }
-    for (name, source) in [
-        ("test.mjs", script),
-        (
-            "gc_recipe_host.mjs",
-            include_str!("fixtures/gc_recipe_host.mjs"),
-        ),
-        (
-            "exception_recipe_host.cjs",
-            include_str!("fixtures/exception_recipe_host.cjs"),
-        ),
-        (
-            "table_record_host.cjs",
-            include_str!("fixtures/table_record_host.cjs"),
-        ),
-        (
-            "activation_frame_host.cjs",
-            include_str!("fixtures/activation_frame_host.cjs"),
-        ),
-    ] {
-        std::fs::write(directory.path().join(name), source).unwrap();
-    }
+fn run(input: &[u8], wide: bool, script: &str) {
     let scan = streaming::scan(input).unwrap();
     let exports = scan
         .exports
@@ -77,23 +50,12 @@ fn run(input: &[u8], output: &[u8], wide: bool, context: &str, script: &str) {
         .filter(|(_, kind, _)| *kind == wasmparser::ExternalKind::Func)
         .map(|(name, _, index)| format!("{index}\t{name}\n"))
         .collect::<String>();
-    std::fs::write(directory.path().join("exports.tsv"), exports).unwrap();
-    let result = std::process::Command::new("node")
-        .arg(directory.path().join("test.mjs"))
-        .arg(if wide { "1" } else { "0" })
-        .arg(scan.functions.len().to_string())
-        .arg(context)
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{context}, memory64={wide}: {}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    let width = if wide { "1" } else { "0" };
+    resume::run(input, 1, script, &[width, &scan.functions.len().to_string(), &exports]);
 }
 
 #[test]
-fn original_function_resume_and_static_roots_preserve_fresh_identity_through_real_replay() {
+fn original_functions_and_static_roots_keep_a_fresh_identity_across_a_fork() {
     for wide in [false, true] {
         let input = wat::parse_str(
             include_str!("fixtures/streaming_catalogs.wat")
@@ -101,28 +63,15 @@ fn original_function_resume_and_static_roots_preserve_fresh_identity_through_rea
                 .replace("@POINTER@", if wide { "i64" } else { "i32" }),
         )
         .unwrap();
-        for shared in [false, true] {
-            let output = native::emit_activations(&input, shared);
-            assert_eq!(native::emit_activations(&input, shared), output);
-            assert_eq!(
-                reference_globals(&output),
-                reference_globals(&input),
-                "harvest must not hoist allocations into private reference globals"
-            );
-            for name in [
-                "kandelo.wpk_fork.static_root_catalog",
-                "kandelo.wpk_fork.resume_catalog",
-            ] {
-                snapshot::check(&input, name, section(&output, name));
-            }
-            run(
-                &input,
-                &output,
-                wide,
-                "native",
-                include_str!("fixtures/streaming_catalogs.mjs"),
-            );
-        }
+        let output = resume::prepare(&input);
+        assert_eq!(
+            reference_globals(&output),
+            reference_globals(&input),
+            "harvest must not hoist allocations into private reference globals"
+        );
+        let name = "kandelo.wpk_fork.static_root_catalog";
+        snapshot::check(&input, name, section(&output, name));
+        run(&input, wide, include_str!("fixtures/streaming_catalogs.mjs"));
     }
 }
 
@@ -137,13 +86,5 @@ fn declared_allocating_elements_have_no_post_instantiation_identity_to_harvest()
       (func (export "checkpoint") (result i32) i32.const 3 call $fork))"#,
     )
     .unwrap();
-    for (backend, output) in [("native", native::emit_activations(&input, true))] {
-        run(
-            &input,
-            &output,
-            false,
-            backend,
-            include_str!("fixtures/streaming_catalogs_declared.mjs"),
-        );
-    }
+    run(&input, false, include_str!("fixtures/streaming_catalogs_declared.mjs"));
 }

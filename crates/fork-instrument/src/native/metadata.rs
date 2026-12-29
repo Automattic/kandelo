@@ -22,12 +22,9 @@ pub(super) fn write(
     } else {
         PointerWidth::Wasm32
     };
-    let mut capabilities = abi::WPK_FORK_CAP_ACTIVATION_STATE_SAFE;
+    let mut capabilities = abi::WPK_FORK_CAP_REQUIRED_FLAGS;
     if decision.side_module {
         capabilities |= abi::WPK_FORK_CAP_SIDE_ENTRY;
-    }
-    if options.resume == crate::ResumeMode::OnDemand {
-        capabilities |= abi::WPK_FORK_CAP_ON_DEMAND_RESUME;
     }
     if !decision.side_module
         && decision.dynamic_linker

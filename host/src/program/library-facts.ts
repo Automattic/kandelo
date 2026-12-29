@@ -78,7 +78,6 @@ export interface LibraryFacts {
   readonly extensionFailures: readonly string[];
   /** It has the whole fork runtime. */
   readonly instrumented: boolean;
-  readonly resumesOnDemand: boolean;
   /** Why it cannot be loaded, for each kind of program (`libraryRefusal`). */
   readonly refusals: readonly (string | null)[];
   /** The first data segment that the engine would copy by itself. */
@@ -108,9 +107,9 @@ interface EncodedLibraryFacts {
 export function decodeLibraryFacts(text: Uint8Array): LibraryFacts {
   const encoded = JSON.parse(new TextDecoder().decode(text)) as EncodedLibraryFacts | { error: string };
   if ("error" in encoded) throw new Error(encoded.error);
-  const { ptrWidth, grouped, imports, functionImports, canFork, resumesOnDemand } = shapeFacts(encoded.program);
+  const { ptrWidth, grouped, imports, functionImports, canFork } = shapeFacts(encoded.program);
   return {
-    ptrWidth, grouped, imports, functionImports, resumesOnDemand,
+    ptrWidth, grouped, imports, functionImports,
     instrumented: canFork,
     metadata: {
       memorySize: encoded.memorySize, memoryAlign: encoded.memoryAlign,

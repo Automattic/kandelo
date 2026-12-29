@@ -9,7 +9,7 @@ import { ContinuationAllocationError } from "./fork-continuation";
 import type { ForkCoreCall, ThreadKernel } from "../direct/direct-kernel-instance";
 import type { ForkModuleStateRecord, ForkModuleStateRecordKind, ForkModuleStateRecordView } from "./fork-module-state";
 import {
-  FORK_CORE_FAULT, FORK_CORE_NO_FRAME, ForkCoreMake, ForkCoreOperation, ForkCoreStep,
+  FORK_CORE_FAULT, ForkCoreMake, ForkCoreOperation, ForkCoreStep,
 } from "../generated/abi";
 import {
   borrowOrCopyProcessBytes, readProcessBytes, writeProcessBytes, type ProcessMemorySource,
@@ -61,11 +61,10 @@ export interface ForkCoreModule {
   /** Bytes at the start of its saved frames for the module's own globals. */
   readonly prefix: number;
   /**
-   * The size of its largest frame, if generated code resumes its frames;
-   * undefined for a module that replays them. Asked for before the first fork
-   * only, since it reads the module and most programs never fork.
+   * The size of its largest frame. Asked for before the first fork only,
+   * since it reads the module and most programs never fork.
    */
-  readonly largestFrame?: () => number;
+  readonly largestFrame: () => number;
 }
 
 /** A frame of the saved stack. */
@@ -162,7 +161,7 @@ export class ForkCore {
   #tellModules(): void {
     for (const [id, { prefix, largestFrame }] of this.#modules) {
       if (this.#told.has(id)) continue;
-      this.#call("add_module", id, prefix, BigInt(largestFrame?.() ?? -1));
+      this.#call("add_module", id, prefix, largestFrame());
       this.#told.add(id);
     }
   }
@@ -181,10 +180,7 @@ export class ForkCore {
     this.#modules.delete(id);
   }
 
-  /**
-   * Room for a frame. Bit 0 is set if it is the last one there is memory for;
-   * 0 means that a module that replays its frames has none for this one.
-   */
+  /** Room for a frame. Bit 0 is set if it is the last one there is memory for. */
   reserveFrame(id: number, bytes: GuestNumber): GuestNumber {
     return this.#pointer(this.#call("reserve_frame", id, BigInt(bytes)));
   }
@@ -208,25 +204,6 @@ export class ForkCore {
       }
     }
     return frames;
-  }
-
-  /** The frame that a module replays next, if there is one. */
-  nextFrame(): { readonly activationId: number; readonly functionOrdinal: number } | null {
-    this.#open();
-    const next = this.#kernel!.call("next_frame") as bigint;
-    if (next === FORK_CORE_NO_FRAME) return null;
-    this.#check(next);
-    return { activationId: Number(next >> 32n), functionOrdinal: Number(next & 0xffff_ffffn) };
-  }
-
-  /** Where the frame is that a module replays next. `take` moves on to the one after it. */
-  replayFrame(id: number, bytes: GuestNumber, take: boolean): GuestNumber {
-    return this.#pointer(this.#call("replay_frame", id, BigInt(bytes), Number(take)));
-  }
-
-  /** The memory a `vfork` child needs of its own for the saved stack. */
-  prefixBytes(): number {
-    return Number(this.#call("prefix_bytes"));
   }
 
   /** The errno for which no more frames can be saved, or 0. */
@@ -434,10 +411,10 @@ export class ForkCore {
    * Do an operation (`ForkCoreOperation`), step by step. If it fails, the
    * thread is as if it had not forked.
    */
-  run(operation: number, steps: ForkCoreSteps, at = 0, own = 0, ownBytes = 0): void {
+  run(operation: number, steps: ForkCoreSteps, at = 0, borrowed = false): void {
     this.#open();
     this.#tellModules();
-    this.#call("begin", operation, BigInt(at), BigInt(own), BigInt(ownBytes));
+    this.#call("begin", operation, BigInt(at), Number(borrowed));
     let answer = 0;
     for (;;) {
       // If this fails, the kernel has undone the operation already.

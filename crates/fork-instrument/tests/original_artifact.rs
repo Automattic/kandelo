@@ -179,7 +179,7 @@ fn cli_recipe_original_store_is_used_only_for_transformation_and_explicit_store_
     }
     let result = Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))
         .env("WASM_POSIX_BUILD_ORIGINAL_STORE", &ambient_store)
-        .arg(&input).arg("-o").arg(&output).args(["--post-optimize", "none"])
+        .arg(&input).arg("-o").arg(&output)
         .output().unwrap();
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     let reference = original_reference(&fs::read(&output).unwrap()).unwrap().unwrap();
@@ -187,7 +187,7 @@ fn cli_recipe_original_store_is_used_only_for_transformation_and_explicit_store_
     let result = Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))
         .env("WASM_POSIX_BUILD_ORIGINAL_STORE", directory.path().join("must-not-exist"))
         .arg(&input).arg("-o").arg(&output).arg("--original-store").arg(&explicit_store)
-        .args(["--post-optimize", "none"]).output().unwrap();
+        .output().unwrap();
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     assert!(!directory.path().join("must-not-exist").exists());
     assert_eq!(fs::read(reference.path(&explicit_store)).unwrap(), original());
@@ -270,7 +270,7 @@ fn reference_is_versioned_bounded_and_cannot_be_mistaken_for_an_original() {
 fn original_retention_uses_the_normal_raw_program_admission_policy() {
     let directory = tempfile::tempdir().unwrap();
     for module in [
-        wat::parse_str("(module (func (export \"wpk_fork_resume_start\")))").unwrap(),
+        wat::parse_str("(module (func (export \"wpk_fork_unwind_begin\")))").unwrap(),
         {
             let mut module = original();
             let mut section = Vec::new();
@@ -312,7 +312,6 @@ fn cli_can_prepare_again_from_a_retained_original_without_old_runtime_artifacts(
             .arg(&output)
             .arg("--original-store")
             .arg(&store)
-            .args(["--post-optimize", "none"])
             .output()
             .unwrap()
     };
@@ -333,7 +332,6 @@ fn cli_can_prepare_again_from_a_retained_original_without_old_runtime_artifacts(
         .arg(&store)
         .arg("--max-output-bytes")
         .arg((prepared.len() - 1).to_string())
-        .args(["--post-optimize", "none"])
         .output()
         .unwrap();
     assert!(!bounded.status.success());
@@ -344,7 +342,6 @@ fn cli_can_prepare_again_from_a_retained_original_without_old_runtime_artifacts(
         .arg(reference.path(&store))
         .arg("--original-store")
         .arg(&store)
-        .args(["--post-optimize", "none"])
         .output()
         .unwrap();
     assert!(!refused.status.success());
@@ -359,7 +356,6 @@ fn cli_can_prepare_again_from_a_retained_original_without_old_runtime_artifacts(
         .arg(&nested_output)
         .arg("--original-store")
         .arg(&store)
-        .args(["--post-optimize", "none"])
         .output()
         .unwrap();
     assert!(!refused.status.success());
@@ -391,8 +387,6 @@ fn cli_can_prepare_again_from_a_retained_original_without_old_runtime_artifacts(
         .arg(&store)
         .args([
             "--reprepare-from-original",
-            "--post-optimize",
-            "none",
             "--no-sinks",
         ])
         .output()
@@ -422,7 +416,7 @@ fn cli_can_prepare_again_from_a_retained_original_without_old_runtime_artifacts(
         .arg(&output)
         .arg("--original-store")
         .arg(&store)
-        .args(["--reprepare-from-original", "--post-optimize", "none"])
+        .arg("--reprepare-from-original")
         .output()
         .unwrap();
     assert!(!result.status.success());

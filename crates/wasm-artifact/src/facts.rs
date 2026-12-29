@@ -81,7 +81,6 @@ impl ValueType {
             P::FuncRef => self == ValueType::FuncRef,
             P::ExternRef => self == ValueType::ExternRef,
             P::ExnRef => self == ValueType::ExnRef,
-            P::AnyRef => self == ValueType::AnyRef,
         }
     }
 
@@ -427,7 +426,6 @@ pub fn describe_required_signature(
                 P::FuncRef => "funcref",
                 P::ExternRef => "externref",
                 P::ExnRef => "exnref",
-                P::AnyRef => "anyref",
             });
         }
         out

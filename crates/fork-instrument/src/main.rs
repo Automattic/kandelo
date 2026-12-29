@@ -4,13 +4,12 @@
 //!
 //! ```text
 //! wasm-fork-instrument <input.wasm> -o <output.wasm> [--entry kernel.kernel_fork]
-//!                      [--resume on-demand|replay] [--keep-names]
-//!                      [--post-optimize Os|O1|O2|O3|Oz|none]
+//!                      [--pre-optimize O2|Oz] [--keep-names]
 //! ```
 //!
-//! Inputs are expected to be optimized already. With `--resume replay`, the
-//! CLI also runs Binaryen's `wasm-opt` (`$WASM_OPT`, else `wasm-opt` on PATH)
-//! over the result, to clean up the code the instrumenter adds.
+//! Inputs are expected to be optimized already, or by `--pre-optimize`, which
+//! runs Binaryen's `wasm-opt` (`$WASM_OPT`, else `wasm-opt` on PATH) over them.
+//! Nothing may optimize the output: its resume map names exact offsets.
 //!
 //! Exits non-zero with a human-readable error on any failure (parse,
 //! validation, or instrumentation). Errors include the input file path
@@ -197,9 +196,8 @@ fn main() -> Result<()> {
         pipeline::unguard(input, &cli.entry, &input_name, cli.max_output_bytes)?;
     let source = unguarded.as_ref().unwrap_or(&snapshot);
     let input = source.bytes();
-    let wasm_opt = pipeline::default_wasm_opt();
     let preoptimized = cli.pre_optimize.as_deref().map(|level| {
-        pipeline::preoptimize(source, level, &wasm_opt, cli.max_output_bytes)
+        pipeline::preoptimize(source, level, &pipeline::default_wasm_opt(), cli.max_output_bytes)
             .with_context(|| format!("pre-optimizing {input_name}"))
     }).transpose()?;
     let input = preoptimized.as_ref().map_or(input, |artifact| artifact.bytes());
@@ -216,19 +214,6 @@ fn main() -> Result<()> {
         } else {
             fork_instrument::SideModules::TracedEntries
         },
-        resume: if cli.resume == "on-demand" {
-            fork_instrument::ResumeMode::OnDemand
-        } else {
-            fork_instrument::ResumeMode::Replay
-        },
-    };
-    let post_optimize = match (opts.resume, cli.post_optimize.as_deref()) {
-        (resume, None) => pipeline::default_post_optimize(resume),
-        (fork_instrument::ResumeMode::OnDemand, Some(level)) if level != "none" => anyhow::bail!(
-            "--post-optimize={level} needs --resume=replay: the resume map of on-demand \
-             output names exact offsets in the instrumented code"
-        ),
-        (_, Some(level)) => level,
     };
 
     if cli.sink_report {
@@ -322,8 +307,6 @@ fn main() -> Result<()> {
         input,
         &opts,
         pipeline::Settings {
-            optimize: post_optimize,
-            wasm_opt: &wasm_opt,
             keep_names: cli.keep_names,
             debug_map: cli.debug_map,
             debug_map_if_present: cli.debug_map_if_present,

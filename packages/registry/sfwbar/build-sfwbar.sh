@@ -33,17 +33,12 @@ meson setup "$BUILD_DIR" "$SRC_DIR" \
     -Dbuild-docs=disabled
 ninja -C "$BUILD_DIR" sfwbar
 
-# Confirm that the built-in initializer was linked, not dropped as an
-# unreferenced archive member. Runtime menu/launch checks remain required.
-node "$SCRIPT_DIR/wasm-symbols.mjs" exports "$BUILD_DIR/sfwbar" > "$BUILD_DIR/exports.txt"
-if ! grep -Fx sfwbar_module_init "$BUILD_DIR/exports.txt" >/dev/null; then
-    echo "ERROR: built-in application menu initializer was not linked" >&2
-    exit 1
-fi
-
 export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
 export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
 source "$REPO_ROOT/scripts/install-local-binary.sh"
+# The built-in application menu was linked, not dropped as an unreferenced
+# archive member. Runtime menu/launch checks remain required.
+wasm_require_exports "$BUILD_DIR/sfwbar" sfwbar_module_init
 cp "$BUILD_DIR/sfwbar" "$BUILD_DIR/sfwbar.wasm"
 install_local_binary sfwbar "$BUILD_DIR/sfwbar.wasm" sfwbar.wasm
 install_local_runtime_file sfwbar "$SRC_DIR/config/winops.widget" winops.widget

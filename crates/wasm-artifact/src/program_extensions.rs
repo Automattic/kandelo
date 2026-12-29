@@ -31,69 +31,7 @@ pub const IMPLEMENTED: &[&str] = &[
     syscall_submit::MODULE,
 ];
 
-/// The older `env` table and resume import that `kandelo.fork-tables.v1`
-/// replaces. A module uses one form or the other, never both.
-const OLDER_FORK_TABLE_IMPORTS: &[&str] = &[
-    wasm_posix_program_abi::abi::WPK_FORK_RESUME_IMPORT_TABLE,
-    wasm_posix_program_abi::abi::WPK_FORK_RESUME_IMPORT_PEEK,
-    wasm_posix_program_abi::abi::WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT,
-];
-
-/// Whether an artifact owns its fork resume table through
-/// `kandelo.fork-tables.v1` instead of importing the older `env` table.
-pub fn declares_fork_tables(facts: &ArtifactFacts) -> bool {
-    facts
-        .import_descriptors
-        .iter()
-        .any(|import| import.module == fork_tables::MODULE)
-}
-
-fn describe_fork_tables_failures(facts: &ArtifactFacts, failures: &mut Vec<String>) {
-    if facts.import_descriptors.iter().any(|import| {
-        import.module == wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_MODULE
-            && OLDER_FORK_TABLE_IMPORTS.contains(&import.name.as_str())
-    }) {
-        failures.push(format!(
-            "artifact mixes older fork table imports with {}",
-            fork_tables::MODULE
-        ));
-    }
-    let peeks = facts
-        .function_import_entries
-        .iter()
-        .filter(|entry| entry.module == fork_tables::MODULE && entry.name == fork_tables::RESUME_PEEK)
-        .count();
-    if peeks == 0 {
-        return;
-    }
-    let exported = facts
-        .exports
-        .get(fork_tables::RESUME_TABLE_EXPORT)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let valid = match exported {
-        [entry] if entry.kind == wasmparser::ExternalKind::Table => facts
-            .tables
-            .get(entry.index as usize)
-            .is_some_and(|table| {
-                table.element == ValueType::FuncRef
-                    && !table.table64
-                    && table.maximum.is_none()
-            }),
-        _ => false,
-    };
-    if !valid {
-        failures.push(format!(
-            "{}.{} requires one exported 32-bit funcref table {} without a maximum",
-            fork_tables::MODULE,
-            fork_tables::RESUME_PEEK,
-            fork_tables::RESUME_TABLE_EXPORT
-        ));
-    }
-}
-
-/// Whether an artifact's saved fork frames are resumed by generated code
-/// (`kandelo.fork-resume.v1`) rather than by replay code in the program.
+/// Whether the module saves frames of a fork, which generated code resumes.
 pub fn declares_fork_resume(facts: &ArtifactFacts) -> bool {
     facts
         .import_descriptors
@@ -110,42 +48,8 @@ fn claims_on_demand_resume(facts: &ArtifactFacts) -> bool {
     })
 }
 
-/// The replay imports an on-demand program does not import: the `env`
-/// frame imports, whose frames the program reads back itself, and the
-/// fork-tables resume peek, which selects replay's resume thunks.
-const REPLAY_FRAME_IMPORTS: &[(&str, &str)] = &[
-    (
-        "env",
-        wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_RESERVE,
-    ),
-    (
-        "env",
-        wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_COMMIT,
-    ),
-    (
-        "env",
-        wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_NEXT,
-    ),
-    (
-        "env",
-        wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_PEEK,
-    ),
-    (fork_tables::MODULE, fork_tables::RESUME_PEEK),
-];
-
 fn describe_fork_resume_failures(facts: &ArtifactFacts, failures: &mut Vec<String>) {
     use wasm_posix_program_abi::abi;
-    if let Some((module, name)) = REPLAY_FRAME_IMPORTS.iter().find(|(module, name)| {
-        facts
-            .import_descriptors
-            .iter()
-            .any(|import| import.module == *module && import.name == *name)
-    }) {
-        failures.push(format!(
-            "artifact mixes the replay import {module}.{name} with {}",
-            fork_resume::MODULE
-        ));
-    }
     if !claims_on_demand_resume(facts) {
         failures.push(format!(
             "{} requires the {} capability bit 0x{:02x}",
@@ -155,19 +59,17 @@ fn describe_fork_resume_failures(facts: &ArtifactFacts, failures: &mut Vec<Strin
         ));
     }
     describe_resume_map_failures(facts, fork_resume::MODULE, failures);
-    // The host keeps room for an in-place resume in every on-demand capture,
-    // so every on-demand program must handle one: import the function and
-    // export the table whose slot 0 receives the entry.
-    if !facts
-        .import_descriptors
-        .iter()
-        .any(|import| import.module == fork_resume::MODULE && import.name == fork_resume::RESUME_IN_PLACE)
-    {
-        failures.push(format!(
-            "{} requires the import {}",
-            fork_resume::MODULE,
-            fork_resume::RESUME_IN_PLACE
-        ));
+    // The host keeps room for an in-place resume in every capture, so every
+    // module must handle one: import the function and export the table whose
+    // slot 0 receives the entry.
+    for (name, ..) in fork_resume::FUNCTIONS {
+        if !facts
+            .import_descriptors
+            .iter()
+            .any(|import| import.module == fork_resume::MODULE && import.name == *name)
+        {
+            failures.push(format!("{} requires the import {name}", fork_resume::MODULE));
+        }
     }
     if !exports_funcref_table(facts, fork_resume::IN_PLACE_TABLE, 1) {
         failures.push(format!(
@@ -298,8 +200,6 @@ pub fn resumes_continuations_alone(facts: &ArtifactFacts) -> bool {
 /// Whether a program that loads libraries suspends guest-local continuations
 /// (the SDK's fibers), with or without a fork path.
 ///
-/// A program built with `--resume replay` says so only by the capture kind it
-/// exports, and one built before `kandelo.continuation-library.v1` not at all.
 pub fn suspends_continuations(facts: &ArtifactFacts) -> bool {
     facts.import_descriptors.iter().any(|entry| {
         entry.module == continuation_resume::MODULE
@@ -308,9 +208,6 @@ pub fn suspends_continuations(facts: &ArtifactFacts) -> bool {
 
 pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<String> {
     let mut failures = Vec::new();
-    if declares_fork_tables(facts) && supported.contains(&fork_tables::MODULE) {
-        describe_fork_tables_failures(facts, &mut failures);
-    }
     if declares_fork_resume(facts) {
         if supported.contains(&fork_resume::MODULE) {
             describe_fork_resume_failures(facts, &mut failures);
@@ -483,50 +380,27 @@ mod tests {
     }
 
     #[test]
-    fn fork_tables_extension_owns_its_resume_table() {
+    fn fork_tables_extension_reaches_the_transit_slots() {
         let module = fork_tables::MODULE;
-        let imports = format!(
-            r#"(import "{module}" "{}" (func (param i32) (result i32)))
-               (import "{module}" "{}" (func (param i32) (result anyref)))
+        let accepted = format!(
+            r#"(import "{module}" "{}" (func (param i32) (result anyref)))
                (import "{module}" "{}" (func (param i32 anyref)))"#,
-            fork_tables::RESUME_PEEK, fork_tables::GC_TRANSIT_GET, fork_tables::GC_TRANSIT_SET,
+            fork_tables::GC_TRANSIT_GET, fork_tables::GC_TRANSIT_SET,
         );
-        let table = format!(r#"(table (export "{}") 1 funcref)"#, fork_tables::RESUME_TABLE_EXPORT);
-        let accepted = format!("{imports} (table 4 funcref) {table}");
         assert!(fork_tables_module(&accepted).is_empty(), "{:?}", fork_tables_module(&accepted));
         let bytes = wat::parse_str(format!("(module {accepted} (memory 1))")).unwrap();
-        let facts = read_artifact_facts(&bytes).unwrap();
-        assert!(declares_fork_tables(&facts));
-        // A host without the extension refuses the new form.
-        assert!(!describe_failures(&facts, &[]).is_empty());
-        // The program's own function table stays at index 0.
-        assert_eq!(facts.imported_table_count, 0);
-
-        // The older env form needs no extension support.
-        let old = r#"(import "env" "__wpk_fork_resume_table" (table 1 funcref))
-                     (import "env" "__wpk_fork_ref_gc_transit" (table 1 anyref))
-                     (import "env" "__wpk_fork_resume_peek" (func (param i32) (result i32)))"#;
-        let bytes = wat::parse_str(format!("(module {old} (memory 1))")).unwrap();
-        let facts = read_artifact_facts(&bytes).unwrap();
-        assert!(describe_failures(&facts, &[]).is_empty());
-        assert!(!declares_fork_tables(&facts));
+        // A host without the extension refuses the program.
+        assert!(!describe_failures(&read_artifact_facts(&bytes).unwrap(), &[]).is_empty());
 
         for refused in [
-            // Peek without the exported table, or a table the host cannot grow.
-            format!("{imports}"),
-            format!(r#"{imports} (table (export "{}") 1 8 funcref)"#, fork_tables::RESUME_TABLE_EXPORT),
-            format!(r#"{imports} (table (export "{}") 1 externref)"#, fork_tables::RESUME_TABLE_EXPORT),
-            // Mixed forms.
-            format!(r#"{imports} (import "env" "__wpk_fork_resume_table" (table 1 funcref)) {table}"#),
-            format!(r#"{imports} (import "env" "__wpk_fork_resume_peek" (func (param i32) (result i32))) {table}"#),
-            // Unknown names, kinds and signatures.
+            // Unknown names, versions and signatures, one of them removed with
+            // program ABI 57.
             format!(r#"(import "{module}" "__kandelo_fork_unknown_v1" (func))"#),
-            format!(r#"(import "{module}" "{}" (table 1 funcref)) {table}"#, fork_tables::RESUME_PEEK),
-            format!(r#"(import "{module}" "{}" (func (param i64) (result i32))) {table}"#, fork_tables::RESUME_PEEK),
+            format!(r#"(import "{module}" "__kandelo_fork_resume_peek_v1" (func (param i32) (result i32)))"#),
             format!(r#"(import "{module}" "{}" (func (param i32) (result externref)))"#, fork_tables::GC_TRANSIT_GET),
             format!(r#"(import "{module}" "{}" (func (param i32 eqref)))"#, fork_tables::GC_TRANSIT_SET),
-            format!(r#"(import "kandelo.fork-tables.v2" "{}" (func (param i32) (result i32)))"#, fork_tables::RESUME_PEEK),
-            format!(r#"(import "env" "{}" (func (param i32) (result i32)))"#, fork_tables::RESUME_PEEK),
+            format!(r#"(import "kandelo.fork-tables.v2" "{}" (func (param i32) (result anyref)))"#, fork_tables::GC_TRANSIT_GET),
+            format!(r#"(import "env" "{}" (func (param i32) (result anyref)))"#, fork_tables::GC_TRANSIT_GET),
         ] {
             assert!(!fork_tables_module(&refused).is_empty(), "{refused}");
         }
@@ -653,7 +527,7 @@ mod tests {
     }
 
     #[test]
-    fn fork_resume_extension_declares_on_demand_programs() {
+    fn fork_resume_extension_is_declared_whole() {
         use wasm_posix_program_abi::abi;
         let module = fork_resume::MODULE;
         let imports = format!(
@@ -671,7 +545,7 @@ mod tests {
                 abi::WPK_FORK_CAPABILITIES_VERSION,
             )
         };
-        let on_demand = abi::WPK_FORK_CAP_REQUIRED_FLAGS | abi::WPK_FORK_CAP_ON_DEMAND_RESUME;
+        let on_demand = abi::WPK_FORK_CAP_REQUIRED_FLAGS;
         let resume_header = format!(
             r#"(@custom "{}" "\00")"#,
             abi::WPK_FORK_RESUME_HEADER_SECTION
@@ -735,21 +609,12 @@ mod tests {
             assert!(!looked_up(&refused, IMPLEMENTED).is_empty(), "{refused}");
         }
 
-        let replay = format!(
-            r#"(import "env" "{}" (func (param i32) (result i32)))"#,
-            abi::WPK_FORK_FRAME_IMPORT_NEXT
-        );
-        let peek = format!(
-            r#"(import "{}" "{}" (func (param i32) (result i32)))"#,
-            fork_tables::MODULE,
-            fork_tables::RESUME_PEEK
-        );
         for refused in [
             // The capability bit without the declaration, and the reverse.
             format!("{functions} {} {map}", capability(on_demand)),
             format!(
                 "{imports} {functions} {} {map}",
-                capability(abi::WPK_FORK_CAP_REQUIRED_FLAGS)
+                capability(abi::WPK_FORK_CAP_ACTIVATION_STATE_SAFE)
             ),
             // No resume map or header, two of either, or no function table.
             format!("{imports} {functions} {}", capability(on_demand)),
@@ -767,15 +632,6 @@ mod tests {
             // No in-place resume import, or no table for its entry.
             format!("{without_in_place} {functions} {} {map}", capability(on_demand)),
             format!("{imports} {resume_functions_only} {} {map}", capability(on_demand)),
-            // Mixed with replay.
-            format!(
-                "{imports} {replay} {functions} {} {map}",
-                capability(on_demand)
-            ),
-            format!(
-                "{imports} {peek} {functions} {} {map}",
-                capability(on_demand)
-            ),
             // Unknown names and signatures.
             format!(
                 r#"(import "{module}" "__kandelo_fork_unknown_v1" (func)) {functions} {} {map}"#,

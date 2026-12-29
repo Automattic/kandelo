@@ -891,7 +891,7 @@ fn tail_calls_are_transparent_to_the_activation_closure() {
 #[test]
 fn suspension_capable_tail_sites_are_reported_without_becoming_activations() {
     // The activation graph stays semantically truthful. Exact tail sites
-    // remain useful diagnostics, but replay no longer lowers them into frames.
+    // remain useful diagnostics, but no frame is saved for them.
     let wat = r#"
         (module
           (import "kernel" "kernel_fork" (func $fork (result i32)))
@@ -997,7 +997,7 @@ fn indirect_closure_reaches_a_fixed_point_beyond_two_hops() {
     //   $third_hop call_indirect -> $hop2         (depth 3)
     //
     // Every edge is a real possible fork path. A package-specific depth cap
-    // would miss the third activation and corrupt replay.
+    // would miss the third activation and corrupt a resume.
     let wat = r#"
         (module
           (import "kernel" "kernel_fork" (func $fork (result i32)))

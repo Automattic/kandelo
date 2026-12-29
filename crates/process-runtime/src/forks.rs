@@ -8,7 +8,7 @@ use crate::records::{Kind, Records};
 use crate::references::{self, Make, Object, Reference, Source};
 use crate::sequence::Sequence;
 use crate::tables::Tables;
-use crate::{ALIGNMENT, Error, Program, Width, ensure, fault, round_up, u32_at};
+use crate::{Error, Program, Width, ensure, fault, u32_at};
 
 /// Modules of one program that can save their part of a stack: the program and
 /// its libraries.
@@ -22,9 +22,8 @@ pub struct Module {
     /// How much room it needs to save its globals
     /// (`WPK_FORK_LINKED_FRAME_FORMAT_SECTION`).
     pub prefix: u32,
-    /// The size of its largest frame, if generated code resumes its frames
-    /// (`WPK_FORK_RESUME_HEADER_SECTION`). `None` if the module replays them.
-    pub largest_frame: Option<u32>,
+    /// The size of its largest frame (`WPK_FORK_RESUME_HEADER_SECTION`).
+    pub largest_frame: u32,
 }
 
 /// What the thread does, as far as forks go.
@@ -63,14 +62,9 @@ pub(crate) struct Registered {
 }
 
 impl Registered {
-    /// Whether it saved its stack, and goes on from it by replaying it.
-    pub fn replays(&self) -> bool {
-        self.chain.is_active() && self.module.largest_frame.is_none()
-    }
-
     /// Room that every chunk keeps for one more frame.
     pub fn room(&self, width: Width) -> Result<u64, Error> {
-        self.module.largest_frame.map_or(Ok(0), |bytes| node_size(width, bytes.into()))
+        node_size(width, self.module.largest_frame.into())
     }
 }
 
@@ -93,8 +87,6 @@ pub struct Forks {
     pub(crate) records: Records,
     pub(crate) order: Order,
     pub(crate) references: references::References,
-    /// The next frame to be replayed, once it was looked at.
-    next: Option<Entry>,
     pending: Option<Pending>,
     pub(crate) exhausted: Option<Errno>,
     pub(crate) sequence: Sequence,
@@ -108,7 +100,7 @@ impl Forks {
     /// For the thread whose system call channel is at `channel`.
     pub const fn new(width: Width, channel: u64) -> Self {
         let empty = Registered {
-            module: Module { id: 0, prefix: 0, largest_frame: None },
+            module: Module { id: 0, prefix: 0, largest_frame: 0 },
             chain: Chain::EMPTY,
             unwinding: false,
         };
@@ -120,7 +112,6 @@ impl Forks {
             records: Records::new(width),
             order: Order::new(),
             references: references::References::new(width),
-            next: None,
             pending: None,
             exhausted: None,
             sequence: Sequence::new(),
@@ -182,8 +173,7 @@ impl Forks {
 
     /// Room for a frame of `bytes`. Bit 0 of the address is set if there is no
     /// memory for another one: the program then resumes from this frame, and
-    /// its fork fails with [`Self::exhausted`]. 0 means that there is none for
-    /// this frame either, in a module that replays its frames.
+    /// its fork fails with [`Self::exhausted`].
     pub fn reserve_frame(&mut self, program: &mut impl Program, id: u32, bytes: u64) -> Result<u64, Error> {
         self.require(Phase::Saving)?;
         let free = self.pending.is_none() && self.exhausted.is_none();
@@ -195,7 +185,7 @@ impl Forks {
         let registered = &mut self.modules[at];
         ensure(registered.unwinding, "a frame was saved outside a fork", id.into(), bytes)?;
         let (node, room) = (node_size(width, bytes)?, registered.room(width)?);
-        ensure(room == 0 || node <= room, "a frame is larger than its module's largest", id.into(), bytes)?;
+        ensure(node <= room, "a frame is larger than its module's largest", id.into(), bytes)?;
         let mapped = match self.references.exhausted() {
             Some(errno) => Err(Error::Errno(errno)),
             None => order.prepare(program, records).and_then(|()| match registered.chain.fits(node, room) {
@@ -207,9 +197,6 @@ impl Forks {
         if let Err(error) = mapped {
             let Error::Errno(errno) = error else { return Err(error) };
             self.exhausted = Some(errno);
-            if room == 0 {
-                return Ok(0);
-            }
             last = 1;
         }
         let at = registered.chain.reserve(program, width, bytes)?;
@@ -413,14 +400,14 @@ impl Forks {
 
     // Reading the saved stack.
 
-    fn take(&mut self, program: &impl Program, entry: Entry, bytes: Option<u64>) -> Result<Frame, Error> {
+    fn take(&mut self, program: &impl Program, entry: Entry) -> Result<Frame, Error> {
         let width = self.width;
         let registered = self.module(entry.module)?;
         let whole = registered.chain.has_frames();
         ensure(whole, "a module has fewer frames than the stack", entry.module.into(), entry.function.into())?;
         let mut chain = registered.chain;
         let (at, found) = chain.take(program, width, registered.module.prefix)?;
-        ensure(found >= 8 && bytes.is_none_or(|bytes| bytes == found), "a saved frame has another size", at, found)?;
+        ensure(found >= 8, "a saved frame is too small", at, found)?;
         let mut header = [0; 8];
         program.read(at, &mut header)?;
         let (function, call) = (u32_at(&header, 0), u32_at(&header, 4));
@@ -441,7 +428,7 @@ impl Forks {
                 self.all_read()?;
                 return Ok(count);
             };
-            *frame = self.take(program, entry, None)?;
+            *frame = self.take(program, entry)?;
         }
         Ok(frames.len())
     }
@@ -453,51 +440,15 @@ impl Forks {
         ensure(left.is_none() && self.order.is_read(), "a stack was not read to its end", left.unwrap_or(0), 0)
     }
 
-    /// The module and function of the frame that is replayed next.
-    pub fn next_frame(&mut self, program: &impl Program) -> Result<Option<(u32, u32)>, Error> {
-        self.require(Phase::Resuming)?;
-        if self.next.is_none() {
-            self.next = self.order.next(program, &mut self.records)?;
-        }
-        Ok(self.next.map(|entry| (entry.module, entry.function)))
-    }
-
-    /// A module looks at, or takes, the frame that is replayed next, which it
-    /// saved with `bytes`.
-    pub fn replay_frame(&mut self, program: &impl Program, id: u32, bytes: u64, take: bool) -> Result<u64, Error> {
-        self.next_frame(program)?;
-        let entry = self.next.filter(|entry| entry.module == id);
-        let entry = entry.ok_or(fault("a module replays a frame out of order", id.into(), bytes))?;
-        let (order, chain) = (self.order, self.module(id)?.chain);
-        let frame = self.take(program, entry, Some(bytes))?;
-        if take {
-            self.next = None;
-        } else {
-            self.order = order;
-            self.module(id)?.chain = chain;
-        }
-        Ok(frame.at)
-    }
-
-    /// How much memory of its own a `vfork` child needs for the globals of the
-    /// modules on the saved stack.
-    pub fn prefix_bytes(&self) -> Result<u64, Error> {
-        self.require(Phase::Saved)?;
-        let active = self.modules.iter().filter(|registered| registered.chain.is_active());
-        active.map(|registered| u64::from(registered.module.prefix)).try_fold(0, |sum, prefix| {
-            Ok(round_up(sum, ALIGNMENT)? + prefix)
-        })
-    }
-
     /// Forget what belongs to one fork.
     pub(crate) fn reset(&mut self) {
         self.phase = Phase::Idle;
         self.order = Order::new();
-        (self.next, self.pending, self.exhausted) = (None, None, None);
+        (self.pending, self.exhausted) = (None, None);
     }
 
     pub(crate) fn drop_pending(&mut self) {
-        (self.next, self.pending) = (None, None);
+        self.pending = None;
     }
 }
 

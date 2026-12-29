@@ -7,7 +7,6 @@ use wasm_encoder::{RefType, ValType};
 pub struct FrameReferenceSlot {
     pub local: LocalKey,
     pub ty: RefType,
-    pub universal_position: Option<u32>,
 }
 #[derive(Debug)]
 pub struct FrameReferencePlan {
@@ -15,17 +14,18 @@ pub struct FrameReferencePlan {
     pub slots_by_call: Vec<Vec<usize>>,
     pub null_locals_by_call: Vec<Vec<(LocalKey, RefType)>>,
 }
+/// What a shared helper saves of a frame: its header and its scalars.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FrameCodecShape {
     pub scalars: Vec<ValType>,
     pub catch_selector: bool,
+    /// The helper also commits the frame, which nothing else is saved in.
     pub commits: bool,
-    pub restored_scalars: usize,
 }
 
 impl FrameLayout {
     /// Input sets already include callee/carryover/ancestor values and every
-    /// reference parameter needed by the zero-argument resume thunk.
+    /// reference parameter. Slots that every landing saves come first.
     pub fn reference_plan(
         &self,
         per_call: &[Vec<LocalKey>],
@@ -91,7 +91,6 @@ impl FrameLayout {
             slots.push(FrameReferenceSlot {
                 local: key,
                 ty: reference(key)?,
-                universal_position: (counts[&key] == per_call.len()).then_some(u32::try_from(i)?),
             });
         }
         let slots_by_call = sets
@@ -108,8 +107,8 @@ impl FrameLayout {
             null_locals_by_call,
         })
     }
-    /// Shared restore helpers return at most one value, counting the catch
-    /// selector, to preserve the baseline engine's recursion frame budget.
+    /// The shape of a frame's shared helper, unless its scalars are too many
+    /// for a function's parameters.
     pub fn codec_shape(
         &self,
         catch_selector: bool,
@@ -130,7 +129,6 @@ impl FrameLayout {
             return None;
         }
         Some(FrameCodecShape {
-            restored_scalars: usize::from(!catch_selector).min(scalars.len()),
             scalars,
             catch_selector,
             commits: self.scratch.is_none()

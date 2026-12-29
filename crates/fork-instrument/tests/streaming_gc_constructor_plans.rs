@@ -1,6 +1,6 @@
 use fork_instrument::{module_gc_codec as abi, streaming::*};
 use wasm_encoder::{
-    EntityType, FuncType, GlobalType, RefType, TableType, ValType,
+    EntityType, FuncType, GlobalType, RefType, ValType,
     reencode::{Error, Reencode, RoundtripReencoder},
 };
 
@@ -268,24 +268,6 @@ fn constructor_imports_reuse_valid_prefix_bindings_and_reject_wrong_types() {
             reserved.unwrap().freeze(&imports).unwrap();
         }
     }
-    // An input already bound to the older imported table cannot be mixed
-    // with kandelo.fork-tables.v1.
-    let mut inputs = RuntimeInputs::default();
-    inputs.imports.push(PlannedImport {
-        module: abi::HOST_IMPORT_MODULE.into(),
-        name: abi::IMPORT_TRANSIT_TABLE.into(),
-        ty: EntityType::Table(TableType {
-            element_type: RefType::ANYREF,
-            minimum: 1,
-            maximum: None,
-            table64: false,
-            shared: false,
-        }),
-    });
-    let error = GcConstructorPlan::reserve(&scan, &plan, &mut inputs, 0, Default::default())
-        .err()
-        .unwrap();
-    assert!(error.to_string().contains("older GC transit table"));
     let mut inputs = RuntimeInputs::default();
     inputs.imports.push(PlannedImport {
         module: abi::HOST_IMPORT_MODULE.into(),

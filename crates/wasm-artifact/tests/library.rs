@@ -167,7 +167,7 @@ fn built_libraries_answer_the_same() {
         let whole = wasm_artifact::read_artifact_facts(&bytes).unwrap();
         assert_eq!(library["refusals"], json!(refusals(&whole, wasm_artifact::read_abi_version(&bytes))), "{name}");
         let program: Value = serde_json::from_str(&wasm_artifact::host_facts::judge(&bytes, None)).unwrap();
-        for key in ["ptrWidth", "abi", "grouped", "canFork", "loadsLibraries", "suspendsContinuations", "resumesOnDemand",
+        for key in ["ptrWidth", "abi", "grouped", "canFork", "loadsLibraries", "suspendsContinuations",
             "imports", "signatures", "functions"] {
             assert_eq!(library["program"][key], program[key], "{name}: {key}");
         }

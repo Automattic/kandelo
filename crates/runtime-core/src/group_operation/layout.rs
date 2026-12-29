@@ -54,12 +54,10 @@ impl ProcessTable {
         if chunk.is_none_or(|chunk| u64::from(chunk) + u64::from(PAGE) > u64::from(extent) * u64::from(PAGE)) {
             return Err(Errno::EFAULT);
         }
-        // Where the caller's stack begins, if not where the program does.
         let root = match process.get_thread(caller.tid) {
-            Some(thread) => {
-                let (function, argument) = thread.entry.ok_or(Errno::EINVAL)?;
+            Some(_) => {
                 let (address, length) = process.memory.group_thread_control_interval(caller)?;
-                Some(ThreadRoot { function, argument, address, length })
+                Some(ThreadRoot { address, length })
             }
             None => process.thread_root,
         };

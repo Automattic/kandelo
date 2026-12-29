@@ -39,7 +39,8 @@ fn plan<'a>(
         scan.reaching_from_seeds([0], false)?,
         scan.types.as_ref().core_type_count_in_module()
             + runtime.function_declarations().type_count(),
-        runtime.imports_plan().helper_function_base() + 7,
+        runtime.imports_plan().helper_function_base()
+            + runtime.function_declarations().function_count(),
         options,
         limits,
     )
@@ -67,7 +68,7 @@ fn serial_activation_planning_rejects_limits_and_unbound_roles() {
             ..Default::default()
         },
         ActivationModuleOptions {
-            boundaries: BTreeMap::from([(0, 0)]),
+            boundaries: BTreeSet::from([0]),
             ..Default::default()
         },
     ] {

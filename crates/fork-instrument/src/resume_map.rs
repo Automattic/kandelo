@@ -1,4 +1,4 @@
-//! The resume map of an on-demand fork artifact: where generated resume code
+//! The resume map of a fork artifact: where generated resume code
 //! re-enters each activation. The format is declared next to
 //! `WPK_FORK_RESUME_MAP_SECTION` in `wasm-posix-program-abi`; the design is in
 //! `docs/plans/2026-12-18-on-demand-fork-resume-design.md`.
@@ -64,7 +64,7 @@ impl Recorder {
             .calls
             .iter()
             .map(|call| {
-                let [restore, end] = call.context("unrecorded on-demand call")?;
+                let [restore, end] = call.context("unrecorded call landing")?;
                 Ok([at(restore)?, at(end)?])
             })
             .collect::<Result<_>>()?;
@@ -86,17 +86,17 @@ impl Recorder {
     /// placed in (possibly with sections added around the Code section).
     /// `accessors` are the final indices of the program's memory accessors.
     /// A module with no activations, such as a library that never reaches
-    /// fork, still gets a map: every on-demand module carries one.
+    /// fork, still gets a map: every instrumented module carries one.
     pub fn finish(
         self,
         module: &[u8],
-        accessors: Option<[u32; abi::WPK_FORK_RESUME_MAP_ACCESSORS]>,
+        accessors: [u32; abi::WPK_FORK_RESUME_MAP_ACCESSORS],
         continuations: Option<map::Continuations>,
     ) -> Result<ResumeMap> {
         ensure!(self.pending.is_none(), "unplaced resume record");
         let base = crate::debug_info::code_offset(module)?;
         let mut map = ResumeMap {
-            accessors: accessors.context("on-demand output has no memory accessors")?,
+            accessors,
             continuations,
             entries: self.entries,
         };
@@ -105,7 +105,7 @@ impl Recorder {
     }
 }
 
-/// Every on-demand activation of one module, with module offsets.
+/// Every activation of one module, with module offsets.
 #[derive(Clone, Debug)]
 pub struct ResumeMap {
     /// Final function indices of the memory accessors, in header order.
@@ -151,7 +151,7 @@ impl ResumeMap {
             entries
                 .windows(2)
                 .all(|pair| pair[0].record.ordinal < pair[1].record.ordinal),
-            "duplicate on-demand activation ordinal"
+            "duplicate activation ordinal"
         );
         entries
             .into_iter()

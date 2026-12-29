@@ -150,10 +150,10 @@ fn a_child_finds_what_its_parent_saved() {
         forks.define_exception(memory, exception, (7, 2, 40), (VALUES, 16), (VALUES + 16, 2)).unwrap();
 
         let (mut child, mut its) = child(&mut host, &mut forks);
-        child.run(&mut its, Operation::ResumeChild { stack: stack(&host), own: None }).unwrap();
+        child.run(&mut its, Operation::ResumeChild { stack: stack(&host), borrowed: false }).unwrap();
         for forks in [&mut forks, &mut its] {
             if forks.phase() == process_runtime::Phase::Saved {
-                host.run(forks, Operation::Resume { failed: false }).unwrap();
+                host.run(forks, Operation::Resume).unwrap();
             }
             let found = forks.reference(&host.memory, function).unwrap();
             assert_eq!((found.source, found.module, found.detail), (Source::Function, 7, 3));
@@ -249,7 +249,7 @@ fn a_child_makes_each_object_after_what_it_needs() {
         assert!(make_all(&mut child, &mut its, a).is_empty());
 
         // `ResumeChild` goes on with the rest.
-        its.begin(Operation::ResumeChild { stack: stack(&host), own: None }).unwrap();
+        its.begin(Operation::ResumeChild { stack: stack(&host), borrowed: false }).unwrap();
         child.finish(&mut its).unwrap();
         assert_eq!(child.made, [
             Make::Publish { module: 0, ordinal: 1, id: root },
@@ -298,7 +298,7 @@ fn objects_that_need_each_other_are_refused() {
         assert_eq!(what(forks.define_object(&mut host.memory, id, &object)), "no such reference is being saved");
     }
     let (mut child, mut its) = child(&mut host, &mut forks);
-    let result = child.run(&mut its, Operation::ResumeChild { stack: stack(&host), own: None });
+    let result = child.run(&mut its, Operation::ResumeChild { stack: stack(&host), borrowed: false });
     assert_eq!(what(result), "objects need each other to be made");
 }
 
@@ -342,7 +342,7 @@ fn many_references() {
         }
     }
     let (mut child, mut its) = child(&mut host, &mut forks);
-    child.run(&mut its, Operation::ResumeChild { stack: stack(&host), own: None }).unwrap();
+    child.run(&mut its, Operation::ResumeChild { stack: stack(&host), borrowed: false }).unwrap();
     for (id, (module, detail)) in expected {
         let found = its.reference(&child.memory, id).unwrap();
         assert_eq!((found.source, found.module, found.detail), (Source::Function, module, detail));
@@ -389,7 +389,7 @@ fn a_frame_can_save_references_when_memory_is_full() {
                 forks.give_back_scratch(&mut host.memory, scratch, 48).unwrap();
                 list(&mut host, &mut forks, &ids);
                 frames += 1;
-                if host.save(&mut forks, 0, frames, 24).unwrap() {
+                if host.save(&mut forks, 0, frames, 24) {
                     break forks.exhausted();
                 }
                 assert!(frames < 100_000);
@@ -453,7 +453,6 @@ fn a_vfork_child_has_scratch_memory_of_its_own() {
         host.save(&mut forks, 0, 5, 24);
         host.run(&mut forks, Operation::Seal).unwrap();
         let own = (host.memory.map((forks.scratch_bytes().unwrap() + PAGE - 1) / PAGE * PAGE).unwrap(), forks.scratch_bytes().unwrap());
-        let prefix = host.memory.map(PAGE).unwrap();
 
         let before = host.memory.mapped.clone();
         let mut child = Host { memory: host.memory.clone(), ..Host::new(width) };
@@ -465,7 +464,7 @@ fn a_vfork_child_has_scratch_memory_of_its_own() {
             assert!(at >= own.0 && at + bytes <= own.0 + own.1);
         }
         assert_eq!(child.memory.mapped, before);
-        child.run(&mut its, Operation::ResumeChild { stack: stack(&host), own: Some((prefix, PAGE)) }).unwrap();
+        child.run(&mut its, Operation::ResumeChild { stack: stack(&host), borrowed: true }).unwrap();
         assert_eq!(its.reference(&child.memory, id).unwrap().detail, 3);
         // From here on it runs the program, which may take more.
         let (at, _) = takes(&mut child, &mut its)[0];
@@ -483,8 +482,8 @@ fn references_are_made_without_more_memory() {
         let (mut child, mut its) = child(&mut host, &mut forks);
         host.memory.budget = 0;
         child.memory.budget = 0;
-        child.run(&mut its, Operation::ResumeChild { stack: stack(&host), own: None }).unwrap();
-        host.run(&mut forks, Operation::Resume { failed: false }).unwrap();
+        child.run(&mut its, Operation::ResumeChild { stack: stack(&host), borrowed: false }).unwrap();
+        host.run(&mut forks, Operation::Resume).unwrap();
         for (host, forks) in [(&mut host, &mut forks), (&mut child, &mut its)] {
             for _ in 0..3 {
                 let at = forks.take_scratch(&mut host.memory, 500).unwrap();
@@ -561,7 +560,7 @@ fn damaged_references_are_found() {
                 }
             }
         }
-        let outcome = child.run(&mut its, Operation::ResumeChild { stack: stack(&host), own: None });
+        let outcome = child.run(&mut its, Operation::ResumeChild { stack: stack(&host), borrowed: false });
         refused += u32::from(outcome.is_err());
         if outcome.is_ok() {
             for id in 0..20 {

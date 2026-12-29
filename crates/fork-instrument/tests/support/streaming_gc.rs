@@ -12,8 +12,6 @@ mod tables;
 #[path = "streaming_gc_emit.rs"]
 mod emission;
 use emission::Provider;
-#[path = "streaming_pipeline.rs"]
-mod pipeline;
 
 #[allow(dead_code)] // Root-state targets use emit_roots instead.
 pub fn emit(input: &[u8]) -> Vec<u8> {
@@ -35,10 +33,6 @@ pub fn emit_tables(input: &[u8]) -> Vec<u8> {
 pub fn emit_staged_tables(input: &[u8], wide: bool) -> Vec<u8> {
     emit_mode(input, State::Tables, wide)
 }
-#[allow(dead_code)]
-pub fn emit_activations(input: &[u8], shared: bool) -> Vec<u8> {
-    pipeline::emit(input, shared)
-}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     None,
@@ -58,7 +52,7 @@ fn emit_mode(input: &[u8], state: State, staging_wide: bool) -> Vec<u8> {
     )
     .unwrap();
     let mut inputs = RuntimeInputs::default();
-    let first_constructors = 7;
+    let first_constructors = helper_count(false, false);
     if staging_wide {
         assert_eq!(scan.types.as_ref().memory_count(), 0);
         inputs.imports.push(PlannedImport {
@@ -180,8 +174,6 @@ fn emit_mode(input: &[u8], state: State, staging_wide: bool) -> Vec<u8> {
             &scan,
             &mut runtime,
             &roots.bootstrap,
-            None,
-            None,
             &mut module,
             first_type
                 + exception.declarations().type_count()
@@ -230,7 +222,7 @@ fn emit_mode(input: &[u8], state: State, staging_wide: bool) -> Vec<u8> {
         ));
     }
     if let Some(identities) = &identities {
-        descriptors.extend(identities.descriptors());
+        descriptors.push(identities.descriptor());
     }
     let mut transform = Provider {
         identities,

@@ -305,18 +305,13 @@ impl Computer {
         let launch = read(&self.memory, self.scratch.into(), LENGTH as usize)?;
         let field = |index: usize| u64_at(&launch, index * 8);
         let mut guest = self.programs[&parent].guest.clone();
-        let mut child = forks::Child {
+        let child = forks::Child {
             continuation: field(0).try_into()?,
-            in_thread: field(1) != 0,
-            prefix: None,
+            borrowed: mode == fork_contract::MODE_VFORK,
         };
-        let (memory, channel) = if mode == fork_contract::MODE_VFORK {
-            let page = |number: u32| field(4) + u64::from(number) * u64::from(process_memory::WASM_PAGE_SIZE);
-            let channel = page(process_memory::THREAD_SLOT_CHANNEL_PRIMARY_PAGE);
-            let save = channel - u64::from(process_memory::FORK_SAVE_BUFFER_SIZE);
-            // The first word there is for its own forks.
-            child.prefix = Some((save + 16).try_into()?);
-            (Memory::Lent(number), channel)
+        let (memory, channel) = if child.borrowed {
+            let page = |number: u32| field(1) + u64::from(number) * u64::from(process_memory::WASM_PAGE_SIZE);
+            (Memory::Lent(number), page(process_memory::THREAD_SLOT_CHANNEL_PRIMARY_PAGE))
         } else {
             let source = guest.memory.clone();
             let kind = guest.module.imports().find_map(|import| match import.ty() {

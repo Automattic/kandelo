@@ -34,17 +34,11 @@ pub fn provided() -> impl Iterator<Item = (&'static str, DescriptorKind)> {
         .chain(abi::WPK_FORK_REQUIRED_IMPORTS.iter()
             .filter(move |import| env(import.module))
             .map(|import| (import.name, DescriptorKind::Function)))
-        .chain(abi::WPK_FORK_REQUIRED_TABLE_IMPORTS.iter()
-            .filter(move |import| env(import.module))
-            .map(|import| (import.name, DescriptorKind::Table)))
         .chain(abi::WPK_FORK_GLOBAL_IMPORTS.iter()
             .filter(move |import| env(import.module))
             .map(|import| (import.name, DescriptorKind::Global)))
         .chain((abi::WPK_FORK_UNWIND_TAG_IMPORT_MODULE == "env")
             .then_some((abi::WPK_FORK_UNWIND_TAG_IMPORT_NAME, DescriptorKind::Tag)))
-        // Only a module with boundary functions (fork sinks) imports it, so it
-        // is not among the required imports.
-        .chain([(abi::WPK_FORK_BOUNDARY_IMPORT, DescriptorKind::Function)])
 }
 
 /// What to say, after its name, of a program that no host can run although it is

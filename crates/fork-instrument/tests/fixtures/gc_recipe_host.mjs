@@ -372,5 +372,18 @@ export default function createGcStore(providerModule, transit, wide, options = {
       },
     };
   }
-  return { recipes, vectors, brokerValues, staticRecipes, instantiate };
+  // Offer the captured values again to the instance they were captured in.
+  function republish(instance) {
+    for (const [recipe, value] of capturedValues) {
+      while (transit.length <= recipe + 1) transit.grow(1);
+      transit.set(recipe + 1, value);
+    }
+    for (const [recipe, value] of brokerValues) {
+      instance.exports.__wpk_fork_ref_gc_publish_externref(recipe, value);
+    }
+    for (const [id, recipe] of recipes) {
+      if (recipe.kind === 0) instance.exports.__wpk_fork_ref_gc_allocate(id);
+    }
+  }
+  return { recipes, vectors, brokerValues, staticRecipes, instantiate, republish };
 }

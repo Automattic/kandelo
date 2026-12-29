@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{ANCHOR, CHANNEL, Host, Memory, PAGE, module, replaying};
+use common::{ANCHOR, CHANNEL, Host, Memory, PAGE, module};
 use process_runtime::{
     Error, Fault, Forks, Frame, Kind, Module, Operation, Phase, Program, Record, RecordCursor, TABLES, Width,
 };
@@ -63,16 +63,14 @@ impl Saved {
 
     /// What a child makes of the memory after `damage`.
     fn child(&self, damage: impl FnOnce(&mut Memory)) -> Result<(), Error> {
-        self.child_from(self.stack, None, damage)
+        self.child_from(self.stack, damage)
     }
 
-    fn child_from(
-        &self, stack: u64, own: Option<(u64, u64)>, damage: impl FnOnce(&mut Memory),
-    ) -> Result<(), Error> {
+    fn child_from(&self, stack: u64, damage: impl FnOnce(&mut Memory)) -> Result<(), Error> {
         let mut child = Host { memory: self.host.memory.clone(), ..Host::new(self.host.width) };
         damage(&mut child.memory);
         let mut forks = child.thread(&MODULES.map(module));
-        let result = child.run(&mut forks, Operation::ResumeChild { stack, own }).and_then(|()| {
+        let result = child.run(&mut forks, Operation::ResumeChild { stack, borrowed: false }).and_then(|()| {
             let mut frames = [Frame::default(); 64];
             while forks.read_frames(&child.memory, &mut frames)? != 0 {}
             child.run(&mut forks, Operation::Finish)
@@ -342,14 +340,12 @@ fn a_child_that_is_started_wrongly() {
     for width in WIDTHS {
         let saved = Saved::new(width);
         let other = saved.stack - saved.frames[0] + saved.other;
-        let error = saved.child_from(other, None, |memory| {
+        let error = saved.child_from(other, |memory| {
             // Every module's globals begin with where the records are.
             let records = saved.records[0].to_le_bytes();
             memory.store(other + width.bytes(), &records[..width.bytes() as usize]);
         });
         assert_eq!(what(error.unwrap_err()), "a child starts from another stack than was saved");
-        let error = saved.child_from(saved.stack, Some((0, PAGE)), |_| {});
-        assert_eq!(what(error.unwrap_err()), "a vfork child has no memory of its own");
     }
 }
 
@@ -381,16 +377,6 @@ fn a_module_that_calls_at_the_wrong_time() {
     assert_eq!(what(forks.commit_record(memory, 16).unwrap_err()), "no such record is being saved");
     assert_eq!(what(host.run(&mut forks, Operation::Seal).unwrap_err()), "a fork saved no frames");
     assert!(host.memory.mapped.is_empty());
-
-    // A frame that is replayed must be as large as it was.
-    let mut forks = host.thread(&[replaying(0)]);
-    host.run(&mut forks, Operation::Save).unwrap();
-    host.save(&mut forks, 0, 1, 24);
-    host.run(&mut forks, Operation::Seal).unwrap();
-    host.run(&mut forks, Operation::Resume { failed: false }).unwrap();
-    let error = forks.replay_frame(&host.memory, 0, 32, true).unwrap_err();
-    assert_eq!(what(error), "a saved frame has another size");
-    assert_eq!(what(forks.replay_frame(&host.memory, 7, 24, true).unwrap_err()), "a module replays a frame out of order");
 }
 
 #[test]
@@ -398,7 +384,7 @@ fn an_operation_out_of_turn() {
     const OUT_OF_TURN: &str = "a fork is not where this belongs";
     let mut host = Host::new(Width::W32);
     let mut forks = host.thread(&[module(0)]);
-    for operation in [Operation::Seal, Operation::Resume { failed: false }, Operation::Finish] {
+    for operation in [Operation::Seal, Operation::Resume, Operation::Finish] {
         assert_eq!(what(forks.begin(operation).unwrap_err()), OUT_OF_TURN);
     }
     host.run(&mut forks, Operation::Save).unwrap();
@@ -407,7 +393,7 @@ fn an_operation_out_of_turn() {
     host.run(&mut forks, Operation::Seal).unwrap();
     assert_eq!(what(forks.begin(Operation::Finish).unwrap_err()), OUT_OF_TURN);
     // Nothing that was refused did any harm.
-    host.run(&mut forks, Operation::Resume { failed: false }).unwrap();
+    host.run(&mut forks, Operation::Resume).unwrap();
     assert_eq!(host.frames(&mut forks).unwrap(), [(0, 1)]);
     host.run(&mut forks, Operation::Finish).unwrap();
 }

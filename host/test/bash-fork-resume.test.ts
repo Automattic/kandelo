@@ -2,7 +2,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { findRepoRoot, tryResolveBinary } from "../src/shared/binary-resolver";
-import { FORK_RESUME_MODULE } from "../src/generated/program-extensions";
 import { NodeComputer, internals } from "../src/owner/node/computer";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { bashForkExpected, bashForkScript } from "./fixtures/bash-fork-resume";
@@ -21,12 +20,7 @@ const partial = existsSync(join(partialDir, "partial.json"))
 const kernelPath = tryResolveBinary("kernel.wasm");
 
 describe.skipIf(!bashBinary)("bash forks", () => {
-  const onDemand = bashBinary !== null && WebAssembly.Module.imports(
-    new WebAssembly.Module(readFileSync(bashBinary)),
-  ).some((entry) => entry.module === FORK_RESUME_MODULE);
-  const mode = onDemand ? "on-demand" : "replay";
-
-  it(`resumes subshells and substitutions (${mode})`, async () => {
+  it(`resumes subshells and substitutions`, async () => {
     const result = await runCentralizedProgram({
       programPath: bashBinary!,
       argv: ["bash", "-c", bashForkScript],
@@ -43,7 +37,7 @@ describe.skipIf(!bashBinary)("bash forks", () => {
   }, 180_000);
 
   it.skipIf(partial === null || kernelPath === null)(
-    `resumes them in a memory group (${mode})`,
+    `resumes them in a memory group`,
     async () => {
       let stdout = "";
       let stderr = "";

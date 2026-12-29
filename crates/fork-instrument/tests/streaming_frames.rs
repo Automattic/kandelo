@@ -27,7 +27,8 @@ impl FunctionTransform for ScratchFunction {
             f.instruction(&Instruction::I64Const(42 + i as i64));
             l.emit_set(key, &mut f, limit)?;
         }
-        l.emit_scratch_save(FrameAddress::Buffer(1), &mut f, limit)?;
+        l.emit_scratch_save(1, &mut f, limit)?;
+        l.emit_get(self.values[0], &mut f, limit)?;
         for &key in &self.values {
             f.instruction(&Instruction::I64Const(0));
             l.emit_tee(key, &mut f, limit)?;
@@ -46,8 +47,6 @@ impl FunctionTransform for ScratchFunction {
         });
         f.instruction(&Instruction::GlobalSet(0));
         l.emit_scratch_reseed(2, &mut f, limit)?;
-        l.emit_scratch_restore(FrameAddress::Buffer(1), &mut f, limit)?;
-        l.emit_get(self.values[0], &mut f, limit)?;
         l.emit_scratch_release(&mut f, limit)?;
         f.instruction(&Instruction::End);
         Ok(f)
@@ -160,13 +159,6 @@ fn native_catch_payloads_overlay_one_region_and_reference_plans_have_a_stable_pr
     assert_eq!(
         refs.slots.iter().map(|s| s.local).collect::<Vec<_>>(),
         [LocalKey(0), reference, LocalKey(1)]
-    );
-    assert_eq!(
-        refs.slots
-            .iter()
-            .map(|s| s.universal_position)
-            .collect::<Vec<_>>(),
-        [Some(0), Some(1), None]
     );
     assert_eq!(refs.slots_by_call, [vec![0, 1, 2], vec![0, 1]]);
     assert_eq!(refs.null_locals_by_call[1][0].0, LocalKey(1));

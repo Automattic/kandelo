@@ -129,7 +129,7 @@ fn linked_dwarf4_and_dwarf5_resolve_executed_frame_locations() {
                 }
                 .into(),
                 sinks: false,
-                ..Options::replay()
+                ..Options::default()
             };
             let artifact = native::instrument_with_debug(
                 &input,
@@ -171,12 +171,7 @@ fn linked_dwarf4_and_dwarf5_resolve_executed_frame_locations() {
                 }
                 assert!(defined > 3);
             }
-            for (resume, optimize) in [
-                ("on-demand", "none"),
-                ("replay", "none"),
-                ("replay", "O1"),
-                ("replay", "Os"),
-            ] {
+            for debug_map in ["--debug-map", "--debug-map-if-present"] {
                 let prepared = directory.path().join("cli-prepared.wasm");
                 output(
                     Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))
@@ -188,15 +183,7 @@ fn linked_dwarf4_and_dwarf5_resolve_executed_frame_locations() {
                             &options.entry_import,
                             "--no-sinks",
                             "--keep-names",
-                            if optimize == "Os" {
-                                "--debug-map-if-present"
-                            } else {
-                                "--debug-map"
-                            },
-                            "--resume",
-                            resume,
-                            "--post-optimize",
-                            optimize,
+                            debug_map,
                         ]),
                 );
                 let bytes = fs::read(&prepared).unwrap();
@@ -379,11 +366,10 @@ fn source_locations_survive_the_shadow_stack_guard() {
     assert_eq!(stack_checks(&guarded.module), (sets, sets));
     fs::write(&sdk_linked, &guarded.module).unwrap();
     // A program that cannot fork is copied, then guarded; a fork-capable one
-    // is instrumented and optimized first. Both must keep their lines and
+    // is instrumented first. Both must keep their lines and
     // end with one check per assignment, whether or not the link guarded it.
     for linked in [&module, &sdk_linked] {
     for entry in ["kernel.kernel_fork", "env.capture"] {
-        for optimize in ["none", "O1"] {
             let prepared = directory.path().join("prepared.wasm");
             output(
                 Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))
@@ -396,18 +382,13 @@ fn source_locations_survive_the_shadow_stack_guard() {
                         "--no-sinks",
                         "--keep-names",
                         "--debug-map",
-                        "--resume",
-                        // Only replay output is optimized after instrumentation.
-                        if optimize == "none" { "on-demand" } else { "replay" },
-                        "--post-optimize",
-                        optimize,
                     ]),
             );
             let bytes = fs::read(&prepared).unwrap();
             let (sets, calls) = stack_checks(&bytes);
             assert!(
                 sets > 0 && calls == sets,
-                "{} {entry} {optimize}: {sets} sets, {calls} checks",
+                "{} {entry}: {sets} sets, {calls} checks",
                 linked.display()
             );
             let map = fork_instrument::debug_info::embedded_map(&bytes, Default::default())
@@ -430,7 +411,6 @@ fn source_locations_survive_the_shadow_stack_guard() {
                     .args(["--entry", "kernel.kernel_fork", "--no-sinks", "--keep-names"]),
             );
             assert_eq!(stack_checks(&fs::read(&again).unwrap()), (sets, calls));
-        }
     }
     }
     }
@@ -509,7 +489,7 @@ fn optional_debug_maps_admit_stripped_builds_but_reject_invalid_metadata() {
 }
 
 #[test]
-fn rust_source_locations_survive_the_full_optimized_cli() {
+fn rust_source_locations_survive_the_cli() {
     let directory = tempfile::tempdir().unwrap();
     let source_root = directory.path().canonicalize().unwrap();
     let source = directory.path().join("frames.rs");
@@ -563,10 +543,6 @@ fn rust_source_locations_survive_the_full_optimized_cli() {
                 "--no-sinks",
                 "--keep-names",
                 "--debug-map",
-                "--resume",
-                "replay",
-                "--post-optimize",
-                "O1",
             ]),
     );
     let bytes = fs::read(&prepared).unwrap();
@@ -622,7 +598,7 @@ fn outer_pc(module: &std::path::Path) -> u64 {
 /// Inlined C functions keep their own frames: `leaf` and `middle` are
 /// inlined into `outer`, and the map names each with its line and where its
 /// caller called it, both when the program is prepared without
-/// instrumentation and when it is instrumented and optimized by Binaryen.
+/// instrumentation and when it is instrumented.
 #[test]
 fn inlined_functions_keep_their_frames() {
     let llvm = std::path::PathBuf::from(
@@ -660,8 +636,8 @@ fn inlined_functions_keep_their_frames() {
                 .args(["-Wl,--export=outer", "-Wl,--no-entry", "inlined.c", "-o"])
                 .arg(&module),
         );
-        for (entry, optimize) in [("kernel.kernel_fork", "none"), ("env.capture", "O1")] {
-            let prepared = directory.path().join(format!("prepared-{version}-{optimize}.wasm"));
+        for entry in ["kernel.kernel_fork", "env.capture"] {
+            let prepared = directory.path().join(format!("prepared-{version}-{entry}.wasm"));
             output(
                 Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))
                     .arg(&module)
@@ -673,11 +649,6 @@ fn inlined_functions_keep_their_frames() {
                         "--no-sinks",
                         "--keep-names",
                         "--debug-map",
-                        "--resume",
-                        // Only replay output is optimized after instrumentation.
-                        if optimize == "none" { "on-demand" } else { "replay" },
-                        "--post-optimize",
-                        optimize,
                     ]),
             );
             let bytes = fs::read(&prepared).unwrap();
@@ -707,7 +678,7 @@ fn inlined_functions_keep_their_frames() {
                     (Some(name), "/kandelo-debug-fixture/inlined.c", line, column)
                 })
                 .collect();
-            assert_eq!(frames, wanted, "DWARF {version} {entry} {optimize}");
+            assert_eq!(frames, wanted, "DWARF {version} {entry}");
             // The lookup command reports the same stack.
             let report: serde_json::Value = serde_json::from_slice(&output(
                 Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))

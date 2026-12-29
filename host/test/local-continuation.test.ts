@@ -3,32 +3,24 @@
  * covers, are in support/local-continuation-fixtures.ts; the browser hosts run
  * them in apps/browser-demos/test/fork-on-demand-resume.spec.ts.
  *
- * Each is instrumented both ways a fork-capable program can resume: by
- * replaying its own code, and by code generated on demand. In a memory group
- * the program runs as its shared-memory translation, whose resume map and
- * continuation sites the translator rewrites.
+ * In a memory group the program runs as its shared-memory translation, whose
+ * resume map and continuation sites the translator rewrites.
  */
 import { describe, expect, it } from "vitest";
 import { runCentralizedProgram } from "./centralized-test-helper";
-import { FORK_ON_DEMAND_ARGS } from "./support/fork-side-module-fixtures";
 import {
   CONTINUATION_CASES,
   buildContinuationProgram,
 } from "./support/local-continuation-fixtures";
 
-const modes = [
-  { mode: "replay", args: ["--resume", "replay"] },
-  { mode: "on-demand", args: FORK_ON_DEMAND_ARGS },
-] as const;
-
-describe.each(modes)("SDK guest-local continuations, $mode resume", ({ mode, args }) => {
+describe("SDK guest-local continuations", () => {
   it.each(
-    CONTINUATION_CASES.filter(({ refusesReplay }) => !(mode === "replay" && refusesReplay)).flatMap((fixture) => [
+    CONTINUATION_CASES.flatMap((fixture) => [
       { ...fixture, grouped: false },
       { ...fixture, name: `${fixture.name}, in a memory group`, grouped: true },
     ].filter(({ grouped }) => !grouped || fixture.groupable !== false)),
   )("runs $name", async ({ source, cflags, stdout, grouped }) => {
-    const program = buildContinuationProgram(source, args, cflags);
+    const program = buildContinuationProgram(source, cflags);
     try {
       const result = await runCentralizedProgram({
         programPath: program.programPath,

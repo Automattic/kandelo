@@ -3608,7 +3608,7 @@
     {
       "kind": "func",
       "name": "kernel_fork_core_add_module",
-      "signature": "(i32,i32,i64) -> (i64)"
+      "signature": "(i32,i32,i32) -> (i64)"
     },
     {
       "kind": "func",
@@ -3623,7 +3623,7 @@
     {
       "kind": "func",
       "name": "kernel_fork_core_begin",
-      "signature": "(i32,i64,i64,i64) -> (i64)"
+      "signature": "(i32,i64,i32) -> (i64)"
     },
     {
       "kind": "func",
@@ -3717,11 +3717,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_fork_core_next_frame",
-      "signature": "() -> (i64)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_fork_core_next_record",
       "signature": "(i32,i64) -> (i64)"
     },
@@ -3734,11 +3729,6 @@
       "kind": "func",
       "name": "kernel_fork_core_open_references",
       "signature": "(i64,i32,i64,i64) -> (i64)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_fork_core_prefix_bytes",
-      "signature": "() -> (i64)"
     },
     {
       "kind": "func",
@@ -3764,11 +3754,6 @@
       "kind": "func",
       "name": "kernel_fork_core_remove_module",
       "signature": "(i32) -> (i64)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_fork_core_replay_frame",
-      "signature": "(i32,i64,i32) -> (i64)"
     },
     {
       "kind": "func",
@@ -4068,7 +4053,7 @@
     {
       "kind": "func",
       "name": "kernel_launch_fork",
-      "signature": "(i32,i32,i32,i64,i64) -> (i64)"
+      "signature": "(i32,i32,i32,i64) -> (i64)"
     },
     {
       "kind": "func",
@@ -7232,10 +7217,14 @@
           {
             "bit": 4,
             "name": "activation_state_safe"
+          },
+          {
+            "bit": 8,
+            "name": "on_demand_resume"
           }
         ],
-        "known_mask": 7,
-        "required_flags": 4,
+        "known_mask": 15,
+        "required_flags": 12,
         "section": "kandelo.wpk_fork.capabilities",
         "version": 1
       },
@@ -7360,14 +7349,6 @@
           67
         ],
         "section": "kandelo.wpk_fork.gc_codec",
-        "transit_table": {
-          "element": "anyref",
-          "maximum": null,
-          "minimum": 1,
-          "module": "env",
-          "name": "__wpk_fork_ref_gc_transit",
-          "table64": false
-        },
         "version": 1
       },
       "imported_globals": {
@@ -7488,10 +7469,6 @@
         "descriptor_size": 24,
         "flags": [
           {
-            "bit": 2,
-            "name": "abort_unwinding"
-          },
-          {
             "bit": 1,
             "name": "transactional_nodes"
           }
@@ -7514,7 +7491,7 @@
             "node_header_size": 32
           }
         ],
-        "required_flags": 3,
+        "required_flags": 1,
         "section": "kandelo.wpk_fork.linked_frames",
         "version": 1
       },
@@ -7906,20 +7883,6 @@
         },
         {
           "kind": "func",
-          "name": "wpk_fork_abort_begin",
-          "params": [
-            "ptr"
-          ],
-          "results": []
-        },
-        {
-          "kind": "func",
-          "name": "wpk_fork_abort_end",
-          "params": [],
-          "results": []
-        },
-        {
-          "kind": "func",
           "name": "wpk_fork_module_bootstrap",
           "params": [],
           "results": []
@@ -8008,48 +7971,6 @@
         }
       ],
       "required_imports": [
-        {
-          "kind": "func",
-          "module": "env",
-          "name": "__wpk_fork_frame_commit",
-          "params": [
-            "ptr"
-          ],
-          "results": []
-        },
-        {
-          "kind": "func",
-          "module": "env",
-          "name": "__wpk_fork_frame_next",
-          "params": [
-            "ptr"
-          ],
-          "results": [
-            "ptr"
-          ]
-        },
-        {
-          "kind": "func",
-          "module": "env",
-          "name": "__wpk_fork_frame_peek",
-          "params": [
-            "ptr"
-          ],
-          "results": [
-            "ptr"
-          ]
-        },
-        {
-          "kind": "func",
-          "module": "env",
-          "name": "__wpk_fork_frame_reserve",
-          "params": [
-            "ptr"
-          ],
-          "results": [
-            "ptr"
-          ]
-        },
         {
           "kind": "func",
           "module": "env",
@@ -8514,35 +8435,6 @@
           "results": [
             "i32"
           ]
-        },
-        {
-          "kind": "func",
-          "module": "env",
-          "name": "__wpk_fork_resume_peek",
-          "params": [
-            "i32"
-          ],
-          "results": [
-            "i32"
-          ]
-        },
-        {
-          "element": "anyref",
-          "kind": "table",
-          "maximum": null,
-          "minimum": 1,
-          "module": "env",
-          "name": "__wpk_fork_ref_gc_transit",
-          "table64": false
-        },
-        {
-          "element": "funcref",
-          "kind": "table",
-          "maximum": null,
-          "minimum": 1,
-          "module": "env",
-          "name": "__wpk_fork_resume_table",
-          "table64": false
         }
       ],
       "static_root_catalog": {
@@ -11862,7 +11754,7 @@
     }
   ],
   "thread_slot_contract": {
-    "fork_launch_record_bytes": 64,
+    "fork_launch_record_bytes": 24,
     "group_launch_bytes": 176,
     "launch_record_bytes": 96,
     "record_bytes": 40

@@ -10,7 +10,6 @@ mod abi_marker;
 mod catalogs;
 mod continuations;
 mod emit;
-mod entries;
 mod input;
 mod limits;
 mod planning;
@@ -19,10 +18,8 @@ mod sinks;
 mod state;
 use abi_marker::AbiMarker;
 use catalogs::Catalogs;
-use entries::EntryBoundaries;
 pub use limits::PipelineLimits;
 use schedule::Cursor;
-use sinks::SinkEntry;
 use state::ModuleState;
 
 /// All function and table keys refer to the exact original scan.
@@ -43,8 +40,6 @@ pub struct PipelineOptions {
     /// The program has no part in a fork or a side module load, so nothing
     /// but its continuations is lowered (`continuations::plan`).
     pub continuations_alone: bool,
-    /// Emit activations without replay code and record a resume map.
-    pub on_demand: bool,
 }
 
 /// A frozen native rewrite over borrowed, immutable source bytes. This API
@@ -54,15 +49,12 @@ pub struct NativePipeline<'a> {
     components: Components<'a>,
     limits: PipelineLimits,
     debug: Option<crate::debug_info::Recorder>,
-    resume: Option<crate::resume_map::Recorder>,
+    resume: crate::resume_map::Recorder,
 }
 
 struct Components<'a> {
     runtime: NativeRuntime,
     activations: NativeActivations<'a>,
-    /// `() -> ()`, for the entry of a continuation in a program without
-    /// `fork`.
-    nullary_type: Option<u32>,
     /// What a fork or a side module load needs, absent when the program has
     /// only guest-local continuations.
     fork: Option<ForkComponents>,
@@ -73,9 +65,9 @@ struct Components<'a> {
 }
 
 struct ForkComponents {
-    entries: EntryBoundaries,
     abi_marker: AbiMarker,
-    sinks: SinkEntry,
+    /// The section that names its fork sinks.
+    sinks: Option<Vec<u8>>,
     gc_plan: NativeGcPlan,
     constructors: FrozenGcConstructors,
     gc: NativeGcCodec,
@@ -93,22 +85,19 @@ impl<'a> NativePipeline<'a> {
         options: PipelineOptions,
         limits: PipelineLimits,
     ) -> Result<Self> {
-        let on_demand = options.on_demand;
         let mut components = if options.continuations_alone {
             continuations::plan(&scan, reaching, options, limits)?
         } else {
             planning::plan(&scan, reaching, options, limits)?
         };
-        if on_demand {
-            export_resume_entities(&scan, &mut components, limits.metadata_bytes)?;
-            export_lookup(&scan, &mut components, limits.metadata_bytes)?;
-        }
+        export_resume_entities(&scan, &mut components, limits.metadata_bytes)?;
+        export_lookup(&scan, &mut components, limits.metadata_bytes)?;
         Ok(Self {
             scan,
             components,
             limits,
             debug: None,
-            resume: on_demand.then(Default::default),
+            resume: Default::default(),
         })
     }
 
@@ -134,8 +123,8 @@ impl<'a> NativePipeline<'a> {
         self.debug.take()
     }
     /// What generated code resumes the SDK's guest-local continuations
-    /// through, in on-demand output that links them
-    /// and in a side module that takes part in the program's.
+    /// through, in a program that links them and in a side module that takes
+    /// part in the program's.
     pub(crate) fn resume_continuations(&self) -> Result<Option<fork_resume::map::Continuations>> {
         let indices = self.runtime().indices();
         if let Some(library) = indices.library {
@@ -148,12 +137,7 @@ impl<'a> NativePipeline<'a> {
                 cursor: library.cursor_global,
             }));
         }
-        let Some((combined, on_demand)) = self
-            .runtime()
-            .indices()
-            .combined
-            .and_then(|combined| Some((combined, combined.on_demand?)))
-        else {
+        let Some(combined) = indices.combined else {
             return Ok(None);
         };
         Ok(Some(fork_resume::map::Continuations {
@@ -164,22 +148,22 @@ impl<'a> NativePipeline<'a> {
                     // No saved frame calls it.
                     combined.enter
                 },
-                run: on_demand.run,
+                run: combined.run,
             }),
-            restored: on_demand.restored,
-            leave: on_demand.leave,
-            unwind: self.runtime().indices().unwind_tag,
-            sites: combined.local_resume_table,
-            cursor: on_demand.cursor_global,
+            restored: combined.restored,
+            leave: combined.leave,
+            unwind: indices.unwind_tag,
+            sites: combined.site_table,
+            cursor: combined.cursor_global,
         }))
     }
-    /// The resume records of an on-demand emission, still Code-relative.
-    pub(crate) fn take_resume(&mut self) -> Option<crate::resume_map::Recorder> {
-        self.resume.take()
+    /// The resume records of an emission, still Code-relative.
+    pub(crate) fn take_resume(&mut self) -> crate::resume_map::Recorder {
+        std::mem::take(&mut self.resume)
     }
 
     /// Add an explicitly requested export without changing frozen indices.
-    /// Useful for embedding tools and diagnostic replay entry points.
+    /// Useful for embedding tools and tests.
     pub fn export(&mut self, name: &str, kind: ExportKind, index: u32) -> Result<()> {
         let mut module = ModuleDeclarationBuilder::from_frozen(
             &self.scan,
@@ -208,9 +192,7 @@ impl<'a> NativePipeline<'a> {
         if let Some(debug) = &mut self.debug {
             debug.reset()?;
         }
-        if let Some(resume) = &mut self.resume {
-            resume.reset();
-        }
+        self.resume.reset();
         let descriptors = self.components.descriptors()?;
         let bytes = descriptors.iter().try_fold(0usize, |total, (name, data)| {
             total.checked_add(name.len())?.checked_add(data.len())
@@ -417,14 +399,11 @@ impl ForkComponents {
                 self.catalogs.roots.descriptor(),
             ),
         ];
-        if let Some(resume) = &self.catalogs.resume {
+        if let Some(data) = &self.sinks {
             descriptors.push((
-                crate::instrument::RESUME_CATALOG_SECTION,
-                resume.descriptor().to_vec(),
+                wasm_posix_program_abi::abi::WPK_FORK_BOUNDARIES_SECTION,
+                data.clone(),
             ));
-        }
-        if let Some(data) = self.sinks.descriptor() {
-            descriptors.push((crate::instrument::BOUNDARIES_SECTION, data.to_vec()));
         }
         Ok(descriptors)
     }

@@ -365,7 +365,7 @@ pub mod loader_v3 {
             for (module, name, function, global, expected) in [
                 ("env", "calloc", true, false, Some(BIND_DIRECT)),
                 ("env", "fork", true, false, None),
-                ("env", "__wpk_fork_frame_commit", true, false, None),
+                ("env", "__wpk_fork_ref_vector_get", true, false, None),
                 ("env", "__kandelo_stack_overflow", true, false, None),
                 ("env", "__memory_base", false, true, None),
                 ("GOT.func", "free", false, true, Some(BIND_FUNCTION_POINTER)),
@@ -659,39 +659,24 @@ pub mod stack_fault_v1 {
     pub const IMPORT: &str = "__kandelo_stack_fault_v1";
 }
 
-/// Fork-continuation tables owned without table imports.
+/// The host's Wasm-GC transit slots, which a fork's references go through.
 ///
-/// WHY: an imported table takes the lowest table indices, which moves the
-/// program's own function table from index 0. Some engines compile
-/// `call_indirect` through a nonzero table much more slowly (Chromium's
-/// baseline tier), so every C function-pointer call paid for the two
-/// older fork tables, `env.__wpk_fork_resume_table` and
-/// `env.__wpk_fork_ref_gc_transit`. A module importing this interface
-/// defines and exports its own resume table instead, and reaches the
-/// host-owned Wasm-GC transit slots through function imports, which do not
-/// shift table indices. No build produces the `env` tables any more.
+/// WHY functions and not an imported table: an imported table takes the lowest
+/// table indices, which moves the program's own function table from index 0.
+/// Some engines compile `call_indirect` through a nonzero table much more
+/// slowly (Chromium's baseline tier), so every C function-pointer call would
+/// pay for it.
 pub mod fork_tables_v1 {
     pub const MODULE: &str = "kandelo.fork-tables.v1";
-    /// `(type_diagnostic: i32) -> i32`. The process-wide resume slot of the
-    /// next replay frame, or 0 when none is selected. The slot indexes the
-    /// caller's own exported [`RESUME_TABLE_EXPORT`], which the host keeps
-    /// identical to every other activation's resume table.
-    pub const RESUME_PEEK: &str = "__kandelo_fork_resume_peek_v1";
     /// `(slot: i32) -> anyref`. Read one transaction-local Wasm-GC transit slot.
     pub const GC_TRANSIT_GET: &str = "__kandelo_fork_gc_transit_get_v1";
     /// `(slot: i32, value: anyref) -> ()`. Write one transit slot.
     pub const GC_TRANSIT_SET: &str = "__kandelo_fork_gc_transit_set_v1";
-    /// A module importing [`RESUME_PEEK`] exports a nullable funcref table
-    /// with 32-bit indices and no maximum under this name. The host grows it
-    /// and fills its slots before the module can fork or replay.
-    pub const RESUME_TABLE_EXPORT: &str = "__kandelo_fork_resume_table_v1";
-
     /// The value types of each function, in the binary shorthand encoding:
     /// i32 `0x7f`, nullable `anyref` `0x6e`.
     pub const I32: u8 = 0x7f;
     pub const ANYREF: u8 = 0x6e;
     pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[
-        (RESUME_PEEK, &[I32], &[I32]),
         (GC_TRANSIT_GET, &[I32], &[ANYREF]),
         (GC_TRANSIT_SET, &[I32, ANYREF], &[]),
     ];
@@ -705,19 +690,14 @@ pub mod fork_tables_v1 {
     }
 }
 
-/// Frame storage for programs whose saved frames are resumed by generated
-/// code (`wasm-fork-instrument --resume on-demand`).
+/// Where a module that can fork saves its frames, for generated code to resume
+/// (`wasm-fork-instrument`).
 ///
-/// WHY an extension: an on-demand program carries no replay code. Its
-/// capture saves frames as replay programs do, but nothing in the program
-/// reads them back: the host generates continuation code from the
-/// program's resume map and calls it. Importing frame storage from this
-/// module declares that contract, so admission accepts the program's
-/// on-demand capability bit only beside it, and a host that cannot generate
-/// resume code refuses the program before instantiation. A module importing
-/// this interface imports none of the replay frame imports
-/// (`env.__wpk_fork_frame_reserve/commit/next/peek`,
-/// `kandelo.fork-tables.v1.__kandelo_fork_resume_peek_v1`).
+/// WHY an extension: nothing in the program reads its frames back. The host
+/// generates continuation code from the program's resume map and calls it.
+/// Importing frame storage from this module declares that contract, so a host
+/// that cannot generate resume code refuses the program before instantiation.
+/// A module that imports one of these functions imports all of them.
 pub mod fork_resume_v1 {
     pub const MODULE: &str = "kandelo.fork-resume.v1";
     /// `(size: P) -> P`, P being the process memory's pointer type (i32 for
@@ -808,7 +788,7 @@ pub mod fork_functions_v1 {
 }
 
 /// Resume code for the SDK's guest-local continuations
-/// (`wasm-fork-instrument --resume on-demand`). It brings back one saved
+/// (`wasm-fork-instrument`). It brings back one saved
 /// function at a time: a resume runs only the innermost one, and each of its
 /// callers when it returns or throws. The stack may hold functions of side
 /// modules. A program that can fork declares this beside `fork_resume_v1`; one
@@ -851,8 +831,7 @@ pub mod continuation_resume_v3 {
 /// host defines, and `SITES_TABLE`, which every such program exports. The host
 /// binds a side module's imports to those exports. In a program that does not
 /// export the functions, `KIND` is a global that stays zero, and they are never
-/// called. A program whose continuations resume by replay exports only `KIND`,
-/// which tells the host that it has them.
+/// called.
 pub mod continuation_library_v1 {
     use super::fork_resume_v1::I32;
 

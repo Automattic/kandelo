@@ -16,15 +16,6 @@ pub struct ScratchStorage {
     pub temporaries: BTreeMap<ValType, LocalKey>,
 }
 
-/// Final output identities, not source indices. Buffer follows the linked
-/// runtime's active-frame pointer word at offset zero of its root prefix.
-#[derive(Clone, Copy, Debug)]
-pub enum FrameAddress {
-    Local(LocalKey),
-    Global(u32),
-    Buffer(u32),
-}
-
 fn bounded(body: &Function, limit: usize) -> Result<()> {
     ensure!(body.byte_len() <= limit, "frame I/O exceeds output budget");
     Ok(())
@@ -106,8 +97,7 @@ impl FrameLayout {
             body.instruction(&Instruction::LocalTee(self.local_index(scratch.base)?));
             body.instruction(&Instruction::GlobalSet(scratch.stack_pointer));
             if scratch.zero_on_entry {
-                // Source Wasm locals start at zero. Replay restores their
-                // saved values instead of reserving and clearing a new area.
+                // Source Wasm locals start at zero.
                 body.instruction(&Instruction::LocalGet(self.local_index(scratch.base)?));
                 body.instruction(&Instruction::I32Const(0));
                 body.instruction(&ptr_const(
@@ -136,9 +126,9 @@ impl FrameLayout {
         bounded(body, limit)
     }
     /// Reclaim scratch leaked by exception propagation: the activation is the
-    /// innermost live one, so its reservation is the stack top. Replay
-    /// (`state >= REWINDING`) skips this: inner activations still own the
-    /// stack below the restored base until the fork returns.
+    /// innermost live one, so its reservation is the stack top.
+    ///
+    /// WHY the state test, which always holds: see `emit_entry_reset`.
     pub fn emit_scratch_reseed(
         &self,
         state_global: u32,
@@ -156,49 +146,37 @@ impl FrameLayout {
         }
         bounded(body, limit)
     }
+    /// The active frame's payload, which `buf_global` leads to: the linked
+    /// runtime's active-frame pointer is at offset zero of its root prefix.
     pub(super) fn emit_address(
         &self,
-        address: FrameAddress,
+        buf_global: u32,
         body: &mut Function,
         limit: usize,
     ) -> Result<()> {
-        match address {
-            FrameAddress::Local(key) => {
-                ensure!(
-                    self.local(key)?.ty == self.environment.pointer,
-                    "frame address local has the wrong pointer type"
-                );
-                self.emit_get(key, body, limit)?;
-            }
-            FrameAddress::Global(global) => {
-                body.instruction(&Instruction::GlobalGet(global));
-            }
-            FrameAddress::Buffer(global) => {
-                body.instruction(&Instruction::GlobalGet(global));
-                body.instruction(&load(
-                    self.environment.pointer,
-                    MemArg {
-                        offset: 0,
-                        align: if self.environment.pointer == ValType::I64 {
-                            3
-                        } else {
-                            2
-                        },
-                        memory_index: self.environment.memory.unwrap(),
-                    },
-                ));
-            }
-        }
+        body.instruction(&Instruction::GlobalGet(buf_global));
+        body.instruction(&load(
+            self.environment.pointer,
+            MemArg {
+                offset: 0,
+                align: if self.environment.pointer == ValType::I64 {
+                    3
+                } else {
+                    2
+                },
+                memory_index: self.environment.memory.unwrap(),
+            },
+        ));
         bounded(body, limit)
     }
     pub fn emit_scratch_save(
         &self,
-        address: FrameAddress,
+        buf_global: u32,
         body: &mut Function,
         limit: usize,
     ) -> Result<()> {
         if let Some(scratch) = &self.scratch {
-            self.emit_address(address, body, limit)?;
+            self.emit_address(buf_global, body, limit)?;
             body.instruction(&ptr_const(
                 self.environment.pointer,
                 i64::from(scratch.node_spill_start),
@@ -209,36 +187,6 @@ impl FrameLayout {
                 Instruction::I32Add
             });
             body.instruction(&Instruction::LocalGet(self.local_index(scratch.base)?));
-            body.instruction(&ptr_const(
-                self.environment.pointer,
-                i64::from(scratch.spill_bytes),
-            ));
-            let memory = self.environment.memory.unwrap();
-            body.instruction(&Instruction::MemoryCopy {
-                src_mem: memory,
-                dst_mem: memory,
-            });
-        }
-        bounded(body, limit)
-    }
-    pub fn emit_scratch_restore(
-        &self,
-        address: FrameAddress,
-        body: &mut Function,
-        limit: usize,
-    ) -> Result<()> {
-        if let Some(scratch) = &self.scratch {
-            body.instruction(&Instruction::LocalGet(self.local_index(scratch.base)?));
-            self.emit_address(address, body, limit)?;
-            body.instruction(&ptr_const(
-                self.environment.pointer,
-                i64::from(scratch.node_spill_start),
-            ));
-            body.instruction(&if self.environment.pointer == ValType::I64 {
-                Instruction::I64Add
-            } else {
-                Instruction::I32Add
-            });
             body.instruction(&ptr_const(
                 self.environment.pointer,
                 i64::from(scratch.spill_bytes),

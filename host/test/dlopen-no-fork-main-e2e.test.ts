@@ -12,13 +12,10 @@ import {
   NO_FORK_DLOPEN_FORKS_RAW,
   NO_FORK_DLOPEN_INSTRUMENTED,
   NO_FORK_DLOPEN_PLAIN,
-  NO_FORK_DLOPEN_REPLAY,
   type NoForkDlopenFixture,
 } from "./no-fork-dlopen-fixture";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
-// A process its host stops with a Wasm trap: 128 + SIGILL.
-const SIGILL_STATUS = 132;
 const hasPrerequisites =
   existsSync(join(repoRoot, "sysroot", "lib", "libc.a"))
   && tryResolveBinary("kernel.wasm") !== null;
@@ -120,18 +117,13 @@ describe.skipIf(!hasPrerequisites)("dlopen from a main program without fork", ()
   }, 60_000);
 
   // An uninstrumented function would vanish from a suspended stack unseen.
-  for (const [resume, path] of [
-    ["on demand", () => fixture.continuationPath],
-    ["by replay", () => fixture.replayContinuationPath],
-  ] as const) {
-    it(`refuses an uninstrumented side module in a program whose continuations resume ${resume}`, async () => {
-      const result = await runContinuation(path(), NO_FORK_DLOPEN_PLAIN);
-      expect(result.exitCode, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBe(3);
-      expect(result.stdout).toContain(
-        `${NO_FORK_DLOPEN_PLAIN}: this program uses fibers (guest-local continuations)`,
-      );
-    }, 60_000);
-  }
+  it("refuses an uninstrumented side module in a program with continuations", async () => {
+    const result = await runContinuation(fixture.continuationPath, NO_FORK_DLOPEN_PLAIN);
+    expect(result.exitCode, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBe(3);
+    expect(result.stdout).toContain(
+      `${NO_FORK_DLOPEN_PLAIN}: this program uses fibers (guest-local continuations)`,
+    );
+  }, 60_000);
 
   for (const [kind, path] of [
     ["without fork", () => fixture.continuationPath],
@@ -145,23 +137,6 @@ describe.skipIf(!hasPrerequisites)("dlopen from a main program without fork", ()
         const result = await runContinuation(path(), NO_FORK_DLOPEN_INSTRUMENTED, who);
         expect(result.exitCode, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBe(0);
         expect(result.stdout).toBe(stdout);
-      }, 60_000);
-    }
-  }
-
-  // Only code that resumes on demand can rebuild frames of two modules.
-  for (const [built, path, library] of [
-    ["program", () => fixture.replayContinuationPath, NO_FORK_DLOPEN_INSTRUMENTED],
-    ["side module", () => fixture.continuationPath, NO_FORK_DLOPEN_REPLAY],
-  ] as const) {
-    for (const [who, before] of [["main", ""], ["thread", "main 42 106\n"]] as const) {
-      it(`names the side module a continuation cannot suspend in (${built} resumed by replay, ${who})`, async () => {
-        const result = await runContinuation(path(), library, who);
-        expect(result.stdout).toBe(before);
-        expect(result.exitCode).toBe(SIGILL_STATUS);
-        expect(result.hostDiagnostics.map((diagnostic) => diagnostic.message).join("\n")).toContain(
-          `${library}: a fiber (guest-local continuation) was suspended`,
-        );
       }, 60_000);
     }
   }

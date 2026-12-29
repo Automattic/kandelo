@@ -67,7 +67,6 @@ fn native_runtime_scalar_layout_and_import_abi_preserve_layout_for_both_widths()
         for function in [
             runtime.imports_plan().helper_function_base() + 1, // unwind_end
             runtime.imports_plan().helper_function_base() + 3, // rewind_end
-            runtime.imports_plan().helper_function_base() + 5, // abort_end
         ] {
             let body = scan
                 .body_provider(Default::default())
@@ -105,10 +104,8 @@ fn execute(bytes: &[u8], wide: bool, prefix: u32) -> Vec<u8> {
       const reference={sentinel:1};e.reference.value=reference;
       e.wpk_fork_rewind_begin(buf);states.push(e.wpk_fork_state());assert.equal(e.check(),1);
       assert.equal(channel.value,wide?0n:0);assert.equal(e.reference.value,reference);
-      e.wpk_fork_rewind_end();states.push(e.wpk_fork_state());e.mutate();
-      e.wpk_fork_abort_begin(buf);states.push(e.wpk_fork_state());assert.equal(e.check(),1);
-      e.wpk_fork_abort_end();states.push(e.wpk_fork_state());
-      assert.deepEqual(states,[0,1,0,2,0,3,0]);console.log(JSON.stringify({states,saved}));
+      e.wpk_fork_rewind_end();states.push(e.wpk_fork_state());
+      assert.deepEqual(states,[0,1,0,2,0]);console.log(JSON.stringify({states,saved}));
     "#).arg(file.path()).arg(if wide{"1"}else{"0"}).arg(prefix.to_string()).output().unwrap();
     assert!(
         result.status.success(),
@@ -171,7 +168,7 @@ fn native_runtime_uses_the_remapped_source_memory_and_globals_after_other_import
 }
 
 #[test]
-fn native_runtime_snapshot_rewind_abort_and_child_binding_execute_with_exact_snapshots() {
+fn native_runtime_saves_and_restores_its_globals_with_exact_snapshots() {
     for wide in [false, true] {
         let input = fixture(wide);
         let (bytes, runtime) = native(&input);
@@ -189,11 +186,9 @@ fn native_runtime_no_memory_and_metadata_output_failures_are_explicit() {
     assert_eq!(runtime.pointer_type(), ValType::I32);
     assert_eq!(runtime.frames_start_offset(), 8);
     assert!(runtime.emit_control(0, 1).is_err());
-    assert!(runtime.emit_control(7, 1024).is_err());
-    let output = native(&input).0;
-    wasmparser::Validator::new_with_features(features())
-        .validate_all(&output)
-        .unwrap();
+    // Generated code reads frames through the accessors.
+    let error = runtime.emit_control(CONTROLS, 1024).err().unwrap();
+    assert!(error.to_string().contains("needs the program's memory"), "{error:#}");
 }
 
 #[test]
@@ -219,8 +214,8 @@ fn native_runtime_cleanup_and_codec_overrides_preserve_final_helpers() {
     .unwrap();
     assert_eq!(runtime.indices().codecs.anyref.encode, 31);
     assert_eq!(runtime.indices().codecs.anyref.decode, 32);
-    assert_eq!(runtime.imports_plan().len(), 16, "the resume table is defined, not imported");
-    for helper in [1, 3, 5] {
+    assert_eq!(runtime.imports_plan().len(), 14, "the in-place table is defined, not imported");
+    for helper in [1, 3] {
         let body = runtime.emit_control(helper, 1024).unwrap();
         let raw = body.into_raw_body();
         let body = wasmparser::FunctionBody::new(wasmparser::BinaryReader::new(&raw, 0));
@@ -236,8 +231,8 @@ fn native_runtime_resolves_reserved_provider_ordinals_and_rejects_conflicts_or_o
     let input = wat::parse_str("(module)").unwrap();
     let scan = scan(&input).unwrap();
     let pair = CodecPair {
-        encode: 7,
-        decode: 8,
+        encode: 8,
+        decode: 9,
     };
     let runtime = NativeRuntime::plan(
         &scan,
@@ -253,9 +248,9 @@ fn native_runtime_resolves_reserved_provider_ordinals_and_rejects_conflicts_or_o
     )
     .unwrap();
     let base = runtime.imports_plan().helper_function_base();
-    assert_eq!(runtime.indices().codecs.exnref.encode, base + 7);
-    assert_eq!(runtime.indices().codecs.exnref.decode, base + 8);
-    assert_eq!(runtime.imports_plan().len(), 16, "no unused exnref imports");
+    assert_eq!(runtime.indices().codecs.exnref.encode, base + 8);
+    assert_eq!(runtime.indices().codecs.exnref.decode, base + 9);
+    assert_eq!(runtime.imports_plan().len(), 14, "no unused exnref imports");
     let body = runtime.emit_control(1, 1024).unwrap().into_raw_body();
     let body = wasmparser::FunctionBody::new(wasmparser::BinaryReader::new(&body, 0));
     assert!(

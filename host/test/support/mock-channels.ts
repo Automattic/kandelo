@@ -135,8 +135,8 @@ export function modeledChannels(memory: WebAssembly.Memory, modeled: () => Recor
       case ABI_SYSCALLS.Clone:
         kernel.clone!(pid, room);
         return left.clone;
-      case calls.SYS_FORK: return launched(kernel.kernel_launch_fork!(pid, tid, 0, wide(0), wide(1)));
-      case calls.SYS_VFORK: return launched(kernel.kernel_launch_fork!(pid, tid, 1, wide(0), wide(1)));
+      case calls.SYS_FORK: return launched(kernel.kernel_launch_fork!(pid, tid, 0, wide(0)));
+      case calls.SYS_VFORK: return launched(kernel.kernel_launch_fork!(pid, tid, 1, wide(0)));
       case calls.SYS_SPAWN:
         return launched(kernel.kernel_launch_spawn!(pid, tid, wide(0), wide(1), wide(2), wide(3), wide(4)));
       case calls.SYS_EXECVE:

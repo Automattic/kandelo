@@ -285,7 +285,7 @@ mod tests {
         (import "env" "__memory_base" (global i32))
         (import "env" "calloc" (func $calloc (param i32 i32) (result i32)))
         (import "env" "fork" (func (result i32)))
-        (import "env" "__wpk_fork_frame_commit" (func))
+        (import "env" "__wpk_fork_ref_scratch_release" (func))
         (import "env" "udev_new" (func))
         (import "GOT.mem" "stderr" (global (mut i32)))
         (import "GOT.mem" "__dso_handle" (global (mut i32)))
@@ -369,7 +369,7 @@ mod tests {
     fn the_binding_rule_is_the_loaders() {
         use loader_v3::{program_binding, BIND_DATA, BIND_DIRECT, BIND_FUNCTION_POINTER};
         assert_eq!(program_binding("env", "fork", true, false), None);
-        assert_eq!(program_binding("env", "__wpk_fork_frame_commit", true, false), None);
+        assert_eq!(program_binding("env", "__wpk_fork_ref_scratch_release", true, false), None);
         assert_eq!(program_binding("env", "__wpk_other", true, false), Some(BIND_DIRECT));
         assert_eq!(program_binding("env", "__memory_base", false, true), None);
         assert_eq!(program_binding("GOT.func", "free", false, true), Some(BIND_FUNCTION_POINTER));

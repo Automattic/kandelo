@@ -1,8 +1,7 @@
 /**
- * Resume an on-demand fork program (`wasm-fork-instrument --resume
- * on-demand`) from its saved frames.
+ * Resume a program from the frames that a fork saved.
  *
- * Such a program keeps fork capture and has no in-body replay. To continue
+ * The program can save its frames and not read them back. To continue
  * from a saved stack, in the child after fork or in the parent after its own
  * unwind, the Worker asks the kernel's generator (crates/fork-resume, run as
  * Wasm) for a module that resumes that stack, instantiates it against the
@@ -94,7 +93,7 @@ export interface ForkResumeFrame extends ForkResumeSite {
 }
 
 /**
- * The on-demand programs of one Worker by activation: the main program at
+ * The programs of one Worker by activation: the main program at
  * activation 0 and each side module while it is loaded.
  */
 export class ForkResumePrograms {
@@ -102,7 +101,7 @@ export class ForkResumePrograms {
 
   add(activation: number, program: ForkResumeProgram, label: string): void {
     if (this.#programs.has(activation)) {
-      throw new Error(`${label}: activation ${activation} already has an on-demand program`);
+      throw new Error(`${label}: activation ${activation} already has a program`);
     }
     this.#programs.set(activation, program);
   }
@@ -143,7 +142,7 @@ export class ForkResumePrograms {
   #program(activation: number, label: string): ForkResumeProgram {
     const program = this.#programs.get(activation);
     if (program === undefined) {
-      throw new Error(`${label}: activation ${activation} saved a frame but has no on-demand program`);
+      throw new Error(`${label}: activation ${activation} saved a frame but has no program`);
     }
     return program;
   }
@@ -153,13 +152,13 @@ export class ForkResumePrograms {
 function customSection(module: WebAssembly.Module, name: string, label: string): Uint8Array {
   const sections = WebAssembly.Module.customSections(module, name);
   if (sections.length !== 1) {
-    throw new Error(`${label}: on-demand program has ${sections.length} ${name} sections, expected one`);
+    throw new Error(`${label}: program has ${sections.length} ${name} sections, expected one`);
   }
   return new Uint8Array(sections[0]!);
 }
 
 /**
- * The largest frame payload an on-demand program saves, from its resume
+ * The largest frame payload a program saves, from its resume
  * header. Frame storage keeps room for one such frame in every capture, so
  * a capture that runs out can still save the frame it ran out at and
  * resume in place. The header is a few bytes, so reading it does not copy
@@ -473,7 +472,7 @@ function programImports(
   label: string,
 ): Record<string, WebAssembly.ImportValue> {
   const exports = program.instance.exports;
-  const functions = moduleFunctions(program.instance, WPK_FORK_RESUME_FUNCTIONS_EXPORT, `${label}: on-demand program ${program.key}`);
+  const functions = moduleFunctions(program.instance, WPK_FORK_RESUME_FUNCTIONS_EXPORT, `${label}: program ${program.key}`);
   const imports: Record<string, WebAssembly.ImportValue> = {};
   for (const entry of wasmModuleImports(module)) {
     if (entry.module !== moduleName) continue;
@@ -481,13 +480,13 @@ function programImports(
       // The name holds the function's number.
       const value = functions(Number(entry.name.slice(WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX.length)));
       if (value === null) {
-        throw new Error(`${label}: on-demand program ${program.key} has no function ${entry.name}`);
+        throw new Error(`${label}: program ${program.key} has no function ${entry.name}`);
       }
       imports[entry.name] = value;
     } else {
       const value = exports[entry.name];
       if (value === undefined) {
-        throw new Error(`${label}: on-demand program ${program.key} does not export ${entry.name}`);
+        throw new Error(`${label}: program ${program.key} does not export ${entry.name}`);
       }
       imports[entry.name] = value as WebAssembly.ImportValue;
     }
@@ -619,7 +618,7 @@ export function resolveContinuationSites(options: ContinuationSitesOptions): num
   // Only the main program links the continuations, so it has the table.
   const table = main.instance.exports[CONTINUATION_RESUME_SITES_TABLE];
   if (!(table instanceof WebAssembly.Table)) {
-    throw new Error(`${label}: on-demand program exports no ${CONTINUATION_RESUME_SITES_TABLE} table`);
+    throw new Error(`${label}: program exports no ${CONTINUATION_RESUME_SITES_TABLE} table`);
   }
   const view = processDataView(options.memory);
   const address = options.sites >>> 0;

@@ -1,6 +1,6 @@
-//! Tests for Phase 4a: runtime injection.
+//! Runtime injection.
 //!
-//! After instrumentation, every module must expose the seven control
+//! After instrumentation, every module must expose the five control
 //! exports with the documented ABI. We verify this by:
 //!
 //! - Re-parsing the instrumented module with walrus.
@@ -18,16 +18,25 @@ use fork_instrument::runtime::names;
 use fork_instrument::{Options, UNWIND_TRANSPORT_SECTION, UNWIND_TRANSPORT_VERSION, instrument};
 use walrus::{ExportItem, ImportKind, Module, ValType};
 use wasm_posix_program_abi::abi::{
-    WPK_FORK_CAP_ACTIVATION_STATE_SAFE, WPK_FORK_CAP_DYLINK_MAIN, WPK_FORK_CAP_SIDE_ENTRY,
-    WPK_FORK_CAPABILITIES_SECTION, WPK_FORK_CAPABILITIES_VERSION,
-    WPK_FORK_IMPORTED_GLOBALS_SECTION, WPK_FORK_MODULE_STATE_FORMAT_SECTION,
-    WPK_FORK_REQUIRED_EXPORTS, WPK_FORK_REQUIRED_IMPORTS, WPK_FORK_REQUIRED_TABLE_IMPORTS,
+    WPK_FORK_CAP_ACTIVATION_STATE_SAFE, WPK_FORK_CAP_DYLINK_MAIN, WPK_FORK_CAP_ON_DEMAND_RESUME,
+    WPK_FORK_CAP_SIDE_ENTRY, WPK_FORK_CAPABILITIES_SECTION, WPK_FORK_CAPABILITIES_VERSION,
+    WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE, WPK_FORK_IMPORTED_GLOBALS_SECTION,
+    WPK_FORK_MODULE_STATE_FORMAT_SECTION,
 };
+use wasm_posix_program_abi::program_extensions::{continuation_library_v1, fork_resume_v1, fork_tables_v1};
 use wasmparser::{Parser, Payload};
+
+const CONTROLS: [&str; 5] = [
+    names::EXPORT_UNWIND_BEGIN,
+    names::EXPORT_UNWIND_END,
+    names::EXPORT_REWIND_BEGIN,
+    names::EXPORT_REWIND_END,
+    names::EXPORT_STATE,
+];
 
 fn instrument_wat(wat_src: &str) -> Vec<u8> {
     let bytes = wat::parse_str(wat_src).expect("wat parse");
-    instrument(&bytes, &Options::replay()).expect("instrument")
+    instrument(&bytes, &Options::default()).expect("instrument")
 }
 
 fn validate(bytes: &[u8]) {
@@ -114,7 +123,7 @@ fn instrumented_module_validates() {
 #[test]
 fn preinstrumented_artifact_cannot_be_restamped_as_activation_safe() {
     let once = instrument_wat(EMPTY_MODULE_WITH_FORK);
-    let error = instrument(&once, &Options::replay())
+    let error = instrument(&once, &Options::default())
         .expect_err("an existing fork transform must not be restamped");
     let message = error.to_string();
     assert!(
@@ -135,7 +144,7 @@ fn source_module_cannot_spoof_private_global_catalog_exports() {
         "#,
     )
     .expect("wat parse");
-    let error = instrument(&bytes, &Options::replay())
+    let error = instrument(&bytes, &Options::default())
         .expect_err("a source export must not collide with the private global catalog");
     let message = error.to_string();
     assert!(
@@ -156,7 +165,7 @@ fn source_module_cannot_spoof_private_table_catalog_exports() {
         "#,
     )
     .expect("wat parse");
-    let error = instrument(&bytes, &Options::replay())
+    let error = instrument(&bytes, &Options::default())
         .expect_err("a source export must not collide with the private table catalog");
     assert!(
         error
@@ -169,16 +178,12 @@ fn source_module_cannot_spoof_private_table_catalog_exports() {
 fn linked_runtime_imports_transaction_hooks_and_emits_exact_prefix_metadata() {
     let bytes = instrument_wat(EMPTY_MODULE_WITH_FORK);
     let module = Module::from_buffer(&bytes).unwrap();
-    for name in [
-        names::IMPORT_FRAME_RESERVE,
-        names::IMPORT_FRAME_COMMIT,
-        names::IMPORT_FRAME_NEXT,
-    ] {
+    for (name, _, _) in fork_resume_v1::FUNCTIONS {
         assert!(
             module
                 .imports
                 .iter()
-                .any(|import| import.module == "env" && import.name == name),
+                .any(|import| import.module == fork_resume_v1::MODULE && import.name == *name),
             "missing linked continuation import {name}",
         );
     }
@@ -274,7 +279,7 @@ fn raw_module_cannot_preclaim_reserved_unwind_transport() {
         "#,
     )
     .expect("wat parse");
-    let message = instrument(&bytes, &Options::replay())
+    let message = instrument(&bytes, &Options::default())
         .expect_err("reserved private tag collision must fail before rewrite")
         .to_string();
     assert!(
@@ -355,7 +360,7 @@ fn memory64_plain_catches_do_not_expand_fixed_prefix_metadata() {
 }
 
 #[test]
-fn dylink_module_without_local_fork_seed_has_the_uniform_replay_contract() {
+fn dylink_module_without_local_fork_seed_has_the_uniform_fork_contract() {
     let bytes = instrument_wat(
         r#"(module
           (@custom "dylink.0" (before first) "side")
@@ -363,57 +368,50 @@ fn dylink_module_without_local_fork_seed_has_the_uniform_replay_contract() {
           (func (export "run")))"#,
     );
     let module = Module::from_buffer(&bytes).unwrap();
-    use wasm_posix_program_abi::program_extensions::fork_tables_v1 as fork_tables;
-    for requirement in WPK_FORK_REQUIRED_IMPORTS {
-        // The resume peek moved to `kandelo.fork-tables.v1`, whose slot
-        // indexes this module's own exported table.
-        if requirement.name == wasm_posix_program_abi::abi::WPK_FORK_RESUME_IMPORT_PEEK {
-            continue;
-        }
+    let functions = |module: &str, names: &[&'static str]| -> Vec<(String, &'static str)> {
+        names.iter().map(|&name| (module.to_owned(), name)).collect()
+    };
+    let vectors = [
+        names::IMPORT_REFERENCE_VECTOR_BEGIN,
+        names::IMPORT_REFERENCE_VECTOR_APPEND,
+        names::IMPORT_REFERENCE_VECTOR_FINISH,
+        names::IMPORT_REFERENCE_VECTOR_GET,
+    ];
+    let storage: Vec<_> = fork_resume_v1::FUNCTIONS.iter().map(|&(name, _, _)| name).collect();
+    let transit = [fork_tables_v1::GC_TRANSIT_GET, fork_tables_v1::GC_TRANSIT_SET];
+    for (owner, name) in [
+        functions(WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE, &vectors),
+        functions(fork_resume_v1::MODULE, &storage),
+        functions(fork_tables_v1::MODULE, &transit),
+    ]
+    .concat()
+    {
         assert!(
             module.imports.iter().any(|import| {
-                import.module == requirement.module
-                    && import.name == requirement.name
+                import.module == owner
+                    && import.name == name
                     && matches!(import.kind, ImportKind::Function(_))
             }),
-            "state-only side module is missing linked function import {}.{}",
-            requirement.module,
-            requirement.name,
+            "state-only side module is missing linked function import {owner}.{name}",
         );
     }
-    for (name, _, _) in fork_tables::FUNCTIONS {
-        assert!(
-            module.imports.iter().any(|import| {
-                import.module == fork_tables::MODULE
-                    && import.name == *name
-                    && matches!(import.kind, ImportKind::Function(_))
-            }),
-            "state-only side module is missing {}.{name}",
-            fork_tables::MODULE,
-        );
-    }
-    // No table import may move a module's own tables from their indices.
+    // An imported table moves the tables a module defines from their indices.
+    let tables: Vec<_> = module
+        .imports
+        .iter()
+        .filter(|import| matches!(import.kind, ImportKind::Table(_)))
+        .map(|import| import.name.as_str())
+        .collect();
+    assert_eq!(tables, [continuation_library_v1::SITES_TABLE]);
     assert!(
-        !module
-            .imports
-            .iter()
-            .any(|import| matches!(import.kind, ImportKind::Table(_))),
-        "state-only side module imports a table",
-    );
-    assert!(WPK_FORK_REQUIRED_TABLE_IMPORTS.len() == 2);
-    assert!(
-        module.exports.iter().any(|export| export.name == fork_tables::RESUME_TABLE_EXPORT
+        module.exports.iter().any(|export| export.name == fork_resume_v1::IN_PLACE_TABLE
             && matches!(export.item, ExportItem::Table(_))),
-        "state-only side module does not export its resume table",
+        "state-only side module does not export its in-place table",
     );
-    for requirement in WPK_FORK_REQUIRED_EXPORTS {
+    for name in CONTROLS {
         assert!(
-            module
-                .exports
-                .iter()
-                .any(|export| export.name == requirement.name),
-            "state-only side module is missing linked export {}",
-            requirement.name,
+            module.exports.iter().any(|export| export.name == name),
+            "state-only side module is missing linked export {name}",
         );
     }
     for section_name in [
@@ -442,7 +440,7 @@ fn reference_vector_finish_import_returns_a_canonical_ordinal() {
         .imports
         .iter()
         .find_map(|import| {
-            (import.module == wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_MODULE
+            (import.module == WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE
                 && import.name == names::IMPORT_REFERENCE_VECTOR_FINISH)
                 .then(|| match import.kind {
                     ImportKind::Function(function) => Some(function),
@@ -476,7 +474,9 @@ fn marks_dlopen_main_indirect_boundary_separately() {
         fork_capabilities(&output),
         vec![vec![
             WPK_FORK_CAPABILITIES_VERSION,
-            WPK_FORK_CAP_DYLINK_MAIN | WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
+            WPK_FORK_CAP_DYLINK_MAIN
+                | WPK_FORK_CAP_ACTIVATION_STATE_SAFE
+                | WPK_FORK_CAP_ON_DEMAND_RESUME,
         ]],
     );
 }
@@ -496,7 +496,7 @@ fn marks_env_fork_side_entry_separately() {
         &input,
         &Options {
             entry_import: "env.fork".into(),
-            ..Options::replay()
+            ..Options::default()
         },
     )
     .expect("instrument side");
@@ -504,7 +504,9 @@ fn marks_env_fork_side_entry_separately() {
         fork_capabilities(&output),
         vec![vec![
             WPK_FORK_CAPABILITIES_VERSION,
-            WPK_FORK_CAP_SIDE_ENTRY | WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
+            WPK_FORK_CAP_SIDE_ENTRY
+                | WPK_FORK_CAP_ACTIVATION_STATE_SAFE
+                | WPK_FORK_CAP_ON_DEMAND_RESUME,
         ]],
     );
 }
@@ -521,13 +523,15 @@ fn dylink_module_without_env_fork_claims_complete_side_boundaries() {
         "#,
     )
     .expect("wat parse");
-    let output = instrument(&input, &Options::replay()).expect("instrument side boundaries");
+    let output = instrument(&input, &Options::default()).expect("instrument side boundaries");
     validate(&output);
     assert_eq!(
         fork_capabilities(&output),
         vec![vec![
             WPK_FORK_CAPABILITIES_VERSION,
-            WPK_FORK_CAP_SIDE_ENTRY | WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
+            WPK_FORK_CAP_SIDE_ENTRY
+                | WPK_FORK_CAP_ACTIVATION_STATE_SAFE
+                | WPK_FORK_CAP_ON_DEMAND_RESUME,
         ]],
         "SIDE_ENTRY means every cross-module activation boundary is covered, \
          even when fork itself is downstream in another module",
@@ -541,7 +545,7 @@ fn generic_runtime_exports_do_not_claim_side_or_dylink_coverage() {
         fork_capabilities(&output),
         vec![vec![
             WPK_FORK_CAPABILITIES_VERSION,
-            WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
+            WPK_FORK_CAP_ACTIVATION_STATE_SAFE | WPK_FORK_CAP_ON_DEMAND_RESUME,
         ]],
     );
 }
@@ -618,16 +622,6 @@ fn exports_rewind_begin_taking_ptr() {
 }
 
 #[test]
-fn exports_abort_begin_taking_ptr_and_abort_end_taking_no_args() {
-    let bytes = instrument_wat(EMPTY_MODULE_WITH_FORK);
-    let module = Module::from_buffer(&bytes).unwrap();
-    let begin = export_function_id(&module, names::EXPORT_ABORT_BEGIN);
-    let end = export_function_id(&module, names::EXPORT_ABORT_END);
-    assert_eq!(func_signature(&module, begin), (vec![ValType::I32], vec![]));
-    assert_eq!(func_signature(&module, end), (vec![], vec![]));
-}
-
-#[test]
 fn exports_state_returning_i32() {
     let bytes = instrument_wat(EMPTY_MODULE_WITH_FORK);
     let module = Module::from_buffer(&bytes).unwrap();
@@ -638,26 +632,30 @@ fn exports_state_returning_i32() {
 }
 
 #[test]
-fn all_seven_control_exports_present() {
+fn nothing_but_the_five_controls_starts_or_ends_a_fork() {
     let bytes = instrument_wat(EMPTY_MODULE_WITH_FORK);
     let module = Module::from_buffer(&bytes).unwrap();
 
-    for name in [
-        names::EXPORT_UNWIND_BEGIN,
-        names::EXPORT_UNWIND_END,
-        names::EXPORT_REWIND_BEGIN,
-        names::EXPORT_REWIND_END,
-        names::EXPORT_ABORT_BEGIN,
-        names::EXPORT_ABORT_END,
-        names::EXPORT_STATE,
-    ] {
+    for name in CONTROLS {
         assert!(
             module.exports.iter().any(|e| e.name == name),
             "export `{name}` missing"
         );
     }
+    // A host resumes frames through code it generates, so no export of the
+    // module restarts or re-enters its functions.
+    for name in [
+        "wpk_fork_abort_begin",
+        "wpk_fork_abort_end",
+        "wpk_fork_resume_start",
+        "wpk_fork_resume_thread",
+        "wpk_fork_resume_sink",
+        "__wpk_fork_resume_catalog",
+        "__kandelo_fork_resume_table_v1",
+    ] {
+        assert!(
+            !module.exports.iter().any(|e| e.name == name),
+            "export `{name}` present"
+        );
+    }
 }
-
-// ======================================================================
-// Phase 4e — saved-globals area in unwind_begin / rewind_begin
-// ======================================================================

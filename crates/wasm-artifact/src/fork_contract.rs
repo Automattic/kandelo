@@ -24,7 +24,6 @@ use alloc::vec::Vec;
 use wasm_posix_program_abi::abi::{self, ProgramArtifactValueType as P};
 use wasm_posix_program_abi::program_extensions::{
     continuation_library_v1 as continuation_library, fork_resume_v1 as fork_resume,
-    fork_tables_v1 as fork_tables,
 };
 use wasmparser::ExternalKind;
 
@@ -36,16 +35,6 @@ use crate::facts::{
 
 /// Prefix of the failure a malformed module produces.
 pub const CANNOT_VALIDATE_PREFIX: &str = "cannot validate ABI 43 fork-artifact contract: ";
-
-/// The linked-frame imports every instrumented activation uses. A module that
-/// imports any of them must import all of them. The remaining fork-runtime
-/// imports serve optional state and may be absent when a module never uses
-/// them (for example after wasm-opt removes unused imports).
-pub const CORE_FRAME_IMPORT_NAMES: &[&str] = &[
-    abi::WPK_FORK_FRAME_IMPORT_RESERVE,
-    abi::WPK_FORK_FRAME_IMPORT_COMMIT,
-    abi::WPK_FORK_FRAME_IMPORT_NEXT,
-];
 
 const ANYREF: u8 = 0x6e;
 const FUNCREF: u8 = 0x70;
@@ -67,7 +56,7 @@ pub fn has_complete_fork_instrumentation(bytes: &[u8]) -> bool {
 
 /// Judge a module whose facts have already been read.
 pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<String> {
-    let mut failures = fork_tables_export_failures(facts);
+    let mut failures = Vec::new();
     if facts.native_start_count != 0 {
         // WHY: staged dlopen may instantiate this module while a loader import
         // is active. The transform must defer the source start function to the
@@ -86,7 +75,6 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
     failures.extend(imported_globals_failures(facts));
     failures.extend(imported_tables_failures(facts));
     failures.extend(activation_import_failures(facts));
-    failures.extend(table_import_failures(facts));
     failures.extend(static_root_catalog_failures(facts));
 
     for requirement in abi::WPK_FORK_REQUIRED_EXPORTS {
@@ -159,7 +147,7 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
             .function_imports
             .contains_key(&format!("{module}.{name}"))
     };
-    let any_frame_import = abi::WPK_FORK_REQUIRED_IMPORTS
+    let any_runtime_import = abi::WPK_FORK_REQUIRED_IMPORTS
         .iter()
         .any(|import| has_function_import(import.module, import.name));
     let unwind_tag = format!(
@@ -167,39 +155,18 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
         abi::WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
         abi::WPK_FORK_UNWIND_TAG_IMPORT_NAME
     );
-    let requires_frame_imports = facts.imports_kernel_fork || any_frame_import;
-    let requires_unwind_transport = requires_frame_imports
+    let saves_frames = declares_fork_resume(facts);
+    // The imports serve optional state (table mutation, GC and exception
+    // codecs): a module that has no such state never calls them, and tools
+    // such as wasm-opt remove unused imports after instrumentation.
+    let uses_runtime = facts.imports_kernel_fork || saves_frames || any_runtime_import;
+    if uses_runtime
         || facts.tag_imports.contains_key(&unwind_tag)
-        || !facts.unwind_transport_descriptors.is_empty();
-    if requires_unwind_transport {
-        // An on-demand program takes its frame storage from
-        // `kandelo.fork-resume.v1` instead of the `env` core.
-        let has_frames = declares_fork_resume(facts)
-            || CORE_FRAME_IMPORT_NAMES
-                .iter()
-                .any(|name| has_function_import(abi::WPK_FORK_FRAME_IMPORT_MODULE, name));
-        failures.extend(unwind_transport_failures(facts, has_frames));
+        || !facts.unwind_transport_descriptors.is_empty()
+    {
+        failures.extend(unwind_transport_failures(facts, saves_frames));
     }
-    if requires_frame_imports {
-        // Every instrumented activation uses the linked-frame core (reserve,
-        // commit, next), so it is all-or-nothing. The other runtime imports
-        // serve optional state (table mutation, GC and exception codecs): a
-        // module that has no such state never calls them, and tools such as
-        // wasm-opt remove unused imports after instrumentation. A module that
-        // imports fork but has no instrumented frames of its own has no core
-        // imports at all; that is consistent. One that has some but not all of
-        // them was instrumented incompletely.
-        let missing: Vec<String> = CORE_FRAME_IMPORT_NAMES
-            .iter()
-            .filter(|name| !has_function_import(abi::WPK_FORK_FRAME_IMPORT_MODULE, name))
-            .map(|name| format!("{}.{name}", abi::WPK_FORK_FRAME_IMPORT_MODULE))
-            .collect();
-        if !missing.is_empty() && missing.len() < CORE_FRAME_IMPORT_NAMES.len() {
-            failures.push(format!(
-                "incomplete fork linked-frame imports; missing {}",
-                missing.join(", ")
-            ));
-        }
+    if uses_runtime {
         for requirement in abi::WPK_FORK_REQUIRED_IMPORTS {
             let identity = format!("{}.{}", requirement.module, requirement.name);
             if facts
@@ -251,7 +218,7 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
                 ));
             }
         }
-        if requires_frame_imports {
+        if uses_runtime {
             for requirement in abi::WPK_FORK_REQUIRED_IMPORTS {
                 if let [(params, results)] =
                     function_import_types(facts, requirement.module, requirement.name).as_slice()
@@ -287,7 +254,6 @@ fn expected_code(value: P, pointer_width: u8) -> u8 {
         P::Pointer if pointer_width == 8 => I64,
         P::Pointer | P::I32 => I32,
         P::I64 => I64,
-        P::AnyRef => ANYREF,
         P::ExnRef => 0x69,
         P::ExternRef => 0x6f,
         P::FuncRef => FUNCREF,
@@ -370,36 +336,6 @@ fn u32_at(bytes: &[u8], offset: usize) -> u32 {
     ])
 }
 
-/// A module importing the `kandelo.fork-tables.v1` resume peek dispatches
-/// through its own exported table, which the host grows and fills. Without it
-/// the first replay would trap; refuse the artifact before it runs instead.
-fn fork_tables_export_failures(facts: &ArtifactFacts) -> Vec<String> {
-    let peek = format!("{}.{}", fork_tables::MODULE, fork_tables::RESUME_PEEK);
-    if !facts.function_imports.contains_key(&peek) {
-        return Vec::new();
-    }
-    let indices = table_exports(facts, fork_tables::RESUME_TABLE_EXPORT);
-    let table = match indices.as_slice() {
-        [index] => facts.tables.get(*index as usize),
-        _ => None,
-    };
-    let one_export = facts
-        .exports
-        .get(fork_tables::RESUME_TABLE_EXPORT)
-        .is_some_and(|entries| entries.len() == 1);
-    let acceptable = one_export
-        && table.is_some_and(|table| {
-            table.element_type.code == FUNCREF && !table.table64 && table.maximum.is_none()
-        });
-    if acceptable {
-        return Vec::new();
-    }
-    alloc::vec![format!(
-        "{peek} requires one exported 32-bit funcref table {} without a maximum",
-        fork_tables::RESUME_TABLE_EXPORT
-    )]
-}
-
 /// Validate the linked-frame descriptor and return its pointer width.
 fn linked_frame_pointer_width(descriptor: &[u8]) -> Result<u8, String> {
     let size = abi::WPK_FORK_LINKED_FRAME_DESCRIPTOR_SIZE;
@@ -453,8 +389,7 @@ fn linked_frame_pointer_width(descriptor: &[u8]) -> Result<u8, String> {
     Ok(pointer_width)
 }
 
-/// Whether the module takes its frame storage and resume code from the host
-/// (on-demand resume) instead of carrying them.
+/// Whether the module saves frames, which it does in storage of the host.
 fn declares_fork_resume(facts: &ArtifactFacts) -> bool {
     facts
         .function_import_entries
@@ -469,16 +404,14 @@ pub(crate) enum WrongClaim {
     Bytes(usize),
     Version(u8),
     UnknownFlags(u8),
-    /// It declares on-demand resume and does not claim it.
+    /// It claims on-demand resume and imports no frame storage.
+    NoFrameStorage,
+    /// It imports frame storage and does not claim on-demand resume.
     NoOnDemandResume,
 }
 
 /// The fork capability flags that the module claims, or `None` without the
 /// section.
-///
-/// WHY on-demand resume is outside `WPK_FORK_CAP_KNOWN_MASK`: that mask is
-/// part of the program digest. The bit is a property of the extension, so a
-/// program claims it only beside the declaration.
 pub(crate) fn claimed_capabilities(facts: &ArtifactFacts) -> Result<Option<u8>, WrongClaim> {
     let capability = match &facts.fork_capabilities[..] {
         [] => return Ok(None),
@@ -491,14 +424,13 @@ pub(crate) fn claimed_capabilities(facts: &ArtifactFacts) -> Result<Option<u8>, 
     if version != abi::WPK_FORK_CAPABILITIES_VERSION {
         return Err(WrongClaim::Version(version));
     }
-    let on_demand = abi::WPK_FORK_CAP_ON_DEMAND_RESUME;
-    let declares = declares_fork_resume(facts);
-    let known = abi::WPK_FORK_CAP_KNOWN_MASK | if declares { on_demand } else { 0 };
-    if flags & !known != 0 {
+    if flags & !abi::WPK_FORK_CAP_KNOWN_MASK != 0 {
         return Err(WrongClaim::UnknownFlags(flags));
     }
-    if declares && flags & on_demand == 0 {
-        return Err(WrongClaim::NoOnDemandResume);
+    match (flags & abi::WPK_FORK_CAP_ON_DEMAND_RESUME != 0, declares_fork_resume(facts)) {
+        (true, false) => return Err(WrongClaim::NoFrameStorage),
+        (false, true) => return Err(WrongClaim::NoOnDemandResume),
+        _ => {}
     }
     Ok(Some(flags))
 }
@@ -509,13 +441,16 @@ fn capability_failure(facts: &ArtifactFacts) -> Option<String> {
     Some(match claimed_capabilities(facts) {
         Ok(Some(flags)) if flags & required == required => return None,
         Ok(Some(flags)) => format!(
-            "{section} flags 0x{flags:x} omit required activation-state safety flags 0x{required:x}"
+            "{section} flags 0x{flags:x} omit required flags 0x{required:x}"
         ),
         Ok(None) => format!("missing required {section} capability"),
         Err(WrongClaim::Sections(count)) => format!("has {count} {section} sections, expected exactly one"),
         Err(WrongClaim::Bytes(count)) => format!("{section} has {count} bytes, expected 2"),
         Err(WrongClaim::Version(version)) => format!("{section} version {version} is unsupported"),
         Err(WrongClaim::UnknownFlags(flags)) => format!("{section} has unknown flags 0x{flags:x}"),
+        Err(WrongClaim::NoFrameStorage) => format!(
+            "{section} claims on-demand resume without imports from {}", fork_resume::MODULE
+        ),
         Err(WrongClaim::NoOnDemandResume) => format!(
             "{} requires the on-demand resume capability bit 0x{:x}",
             fork_resume::MODULE, abi::WPK_FORK_CAP_ON_DEMAND_RESUME
@@ -989,11 +924,7 @@ fn imported_globals_failures(facts: &ArtifactFacts) -> Vec<String> {
 }
 
 fn imported_table_needs_recipe(table: &TableImport) -> bool {
-    !(table.module == continuation_library::MODULE
-        && table.name == continuation_library::SITES_TABLE)
-        && !abi::WPK_FORK_REQUIRED_TABLE_IMPORTS
-            .iter()
-            .any(|required| table.module == required.module && table.name == required.name)
+    table.module != continuation_library::MODULE || table.name != continuation_library::SITES_TABLE
 }
 
 const IMPORTED_TABLE_TYPE_CODES: &[u8] = &[
@@ -1113,34 +1044,6 @@ fn activation_import_failures(facts: &ArtifactFacts) -> Vec<String> {
             "duplicate exception-codec activation import {identity}"
         )],
     }
-}
-
-fn table_import_failures(facts: &ArtifactFacts) -> Vec<String> {
-    let mut failures = Vec::new();
-    for requirement in abi::WPK_FORK_REQUIRED_TABLE_IMPORTS {
-        let identity = format!("{}.{}", requirement.module, requirement.name);
-        // Optional when absent (wasm-opt removes unused imports); exact when
-        // present.
-        match facts.table_imports.get(&identity).map(Vec::as_slice) {
-            None | Some([]) => {}
-            Some([actual]) => {
-                let table = &actual.table;
-                if table.element_type.code != expected_code(requirement.element, 4)
-                    || table.table64 != requirement.table64
-                    || table.minimum != requirement.minimum
-                    || table.maximum != requirement.maximum
-                {
-                    failures.push(format!(
-                        "ABI 43 fork-runtime table import {identity} has the wrong type or limits"
-                    ));
-                }
-            }
-            Some(_) => failures.push(format!(
-                "duplicate ABI 43 fork-runtime table import {identity}"
-            )),
-        }
-    }
-    failures
 }
 
 fn static_root_catalog_failures(facts: &ArtifactFacts) -> Vec<String> {

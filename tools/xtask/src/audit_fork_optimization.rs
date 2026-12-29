@@ -11,15 +11,12 @@ use sha2::{Digest, Sha256};
 use crate::perf_program::{self, Variant};
 
 const USAGE: &str = "usage: xtask audit-fork-optimization PACKAGE OUTPUT LINKED_WASM BASELINE_INPUT OUTPUT_DIR [BASELINE_FLAGS...]";
-// On-demand output runs no optimizer after instrumentation, so only replay
-// output has a final level.
+// Nothing may optimize the output of the instrumenter, whose resume map names
+// exact offsets, so the candidates differ in what runs before it.
 const CANDIDATES: &[(&str, &[&str])] = &[
     ("linked", &[]),
     ("pre-O2", &["--pre-optimize", "O2"]),
     ("pre-Oz", &["--pre-optimize", "Oz"]),
-    ("replay-linked-final-Os", &["--resume", "replay"]),
-    ("replay-linked-final-O2", &["--resume", "replay", "--post-optimize", "O2"]),
-    ("replay-pre-O2-final-Os", &["--resume", "replay", "--pre-optimize", "O2"]),
 ];
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {

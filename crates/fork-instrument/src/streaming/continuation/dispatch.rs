@@ -1,24 +1,16 @@
-//! Iterative nested/bucketed continuation dispatch. Hooks provide the frozen
-//! call transport and function-wide capture policy; this emits no declarations.
+//! Iterative emission of a source body around its continuation landings. Hooks
+//! provide the frozen call transport and function-wide capture policy; this
+//! emits no declarations.
 use super::{CallContinuation, ContinuationLandingKind, ContinuationPlan, SequenceId};
 use crate::streaming::{
-    FrameLayout, FunctionIr, LegacyHandlerId, LocalKey, NativeLegacyPlan, RegionId, RegionKind,
-    SourceInstruction,
+    FrameLayout, FunctionIr, LocalKey, RegionId, SourceInstruction,
 };
 use anyhow::{Context, Result, ensure};
 use std::{borrow::Cow, ops::Range};
-use wasm_encoder::{BlockType, Catch, Function, HeapType, Instruction, reencode::Reencode};
-
-const BUCKET: usize = 32;
-mod delegates;
-mod forwarding;
-mod legacy;
-use legacy::LegacyTask;
+use wasm_encoder::{Catch, Function, HeapType, Instruction, reencode::Reencode};
 
 #[derive(Clone, Copy, Debug)]
 pub struct DispatchEnvironment {
-    pub state_global: u32,
-    pub call_index_global: u32,
     /// Blocks installed by the function-wide capture wrapper, inside the
     /// original implicit function label, which source branches must cross.
     pub enclosing_blocks: usize,
@@ -110,7 +102,7 @@ pub trait ContinuationHooks: Reencode {
     }
 }
 
-/// Where an on-demand activation can be re-entered, as byte offsets into the
+/// Where an activation can be re-entered, as byte offsets into the
 /// function being emitted (its encoded local declarations included). A
 /// resume generator copies the restore code at each offset to rebuild the
 /// operand stack and then enters the next construct or call; see
@@ -129,56 +121,17 @@ pub struct DispatchRecord {
 enum Label {
     Source(RegionId),
     SourceWrapper(RegionId),
-    Synthetic(usize),
     External,
-    LegacyBody(RegionId),
-    DelegateForward(RegionId),
-    DelegateNormal(SequenceId),
-    DelegateBody(RegionId),
-    DelegatePrivate(RegionId),
-    DelegateCapture(RegionId),
-    LegacyPrivate(RegionId),
-    LegacyCapture(LegacyHandlerId),
-    LegacyHandlerBody(LegacyHandlerId),
-    LegacyHandlerPrivate(LegacyHandlerId),
-    LegacyHandlerException(LegacyHandlerId),
-    LegacyExit(LegacyHandlerId, RegionId),
 }
 enum Task {
     Sequence(SequenceId),
-    SequenceContent(SequenceId),
-    ForwardEnd(SequenceId),
-    DelegateEnd(RegionId),
-    Node {
-        sequence: SequenceId,
-        landings: Range<usize>,
-    },
-    Gate(Vec<(Range<u32>, usize)>),
     Source(Range<usize>),
-    Landing(SequenceId, usize),
+    /// The source up to a sequence's landing of that index, which follows it,
+    /// or to its end. Each of the two queues the other.
     Chunk(SequenceId, usize),
+    Landing(SequenceId, usize),
     Capture(SequenceId, usize),
-    Close(usize),
     RegionEnd(RegionId),
-    OrdinaryLoop {
-        region: RegionId,
-        entry: usize,
-        exit: usize,
-    },
-    EndOrdinaryLoop,
-    Legacy(LegacyTask),
-}
-impl Task {
-    fn metadata_bytes(&self) -> Result<usize> {
-        match self {
-            Self::Gate(targets) => targets
-                .len()
-                .checked_mul(64)
-                .and_then(|n| n.checked_add(128))
-                .context("dispatch task metadata overflow"),
-            _ => Ok(128),
-        }
-    }
 }
 
 struct Emitter<'a, 'b, T> {
@@ -190,17 +143,10 @@ struct Emitter<'a, 'b, T> {
     limits: DispatchLimits,
     labels: Vec<Label>,
     tasks: Vec<Task>,
-    next_label: usize,
     sequence_by_region: Vec<Vec<SequenceId>>,
     source_wrappers: Vec<usize>,
     work: crate::limits::Work,
-    queued_bytes: usize,
-    split_loop: Option<RegionId>,
-    in_ordinary_loop: bool,
-    legacy: Option<&'a NativeLegacyPlan>,
-    legacy_unwind: Option<u32>,
-    /// On-demand resume: emit no replay code and record re-entry offsets.
-    record: Option<&'a mut DispatchRecord>,
+    record: &'a mut DispatchRecord,
 }
 
 /// Emit the original function's content, excluding its final End, inside an
@@ -213,34 +159,7 @@ pub fn emit_continuation_dispatch<T: ContinuationHooks>(
     output: &mut Function,
     environment: DispatchEnvironment,
     limits: DispatchLimits,
-) -> Result<()>
-where
-    T::Error: std::error::Error + Send + Sync + 'static,
-{
-    emit_dispatch(
-        body,
-        plan,
-        None,
-        hooks,
-        output,
-        environment,
-        limits,
-        None,
-        None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn emit_dispatch<T: ContinuationHooks>(
-    body: &FunctionIr<'_>,
-    plan: &ContinuationPlan,
-    legacy: Option<(&NativeLegacyPlan, u32)>,
-    hooks: &mut T,
-    output: &mut Function,
-    environment: DispatchEnvironment,
-    limits: DispatchLimits,
-    split_loop: Option<RegionId>,
-    record: Option<&mut DispatchRecord>,
+    record: &mut DispatchRecord,
 ) -> Result<()>
 where
     T::Error: std::error::Error + Send + Sync + 'static,
@@ -280,14 +199,10 @@ where
             Label::External
         }
     }));
-    let on_demand = record.is_some();
-    let record = record.map(|record| {
-        *record = DispatchRecord {
-            calls: vec![None; plan.calls.len()],
-            regions: Vec::new(),
-        };
-        record
-    });
+    *record = DispatchRecord {
+        calls: vec![None; plan.calls.len()],
+        regions: Vec::new(),
+    };
     let mut emitter = Emitter {
         body,
         plan,
@@ -297,17 +212,9 @@ where
         limits,
         labels,
         tasks: vec![Task::Sequence(SequenceId(0))],
-        next_label: 0,
         sequence_by_region,
         source_wrappers: vec![0; body.regions.len()],
         work: limits.work,
-        queued_bytes: 128,
-        // On-demand activations have no replay entry, so every region is
-        // emitted as its ordinary copy and no loop is split.
-        split_loop: if on_demand { None } else { split_loop },
-        in_ordinary_loop: on_demand,
-        legacy: legacy.map(|(plan, _)| plan),
-        legacy_unwind: legacy.map(|(_, tag)| tag),
         record,
     };
     emitter.run()?;
@@ -315,12 +222,10 @@ where
         emitter.labels.len() == environment.enclosing_blocks + 1,
         "unbalanced dispatch labels"
     );
-    if let Some(record) = &emitter.record {
-        ensure!(
-            record.calls.iter().all(Option::is_some),
-            "on-demand dispatch did not record every call landing"
-        );
-    }
+    ensure!(
+        emitter.record.calls.iter().all(Option::is_some),
+        "dispatch did not record every call landing"
+    );
     Ok(())
 }
 
@@ -345,10 +250,10 @@ where
             .len()
             .checked_add(self.plan.sequences.len())
             .and_then(|n| n.checked_add(self.sequence_by_region.len()))
+            .and_then(|n| n.checked_add(self.tasks.len()))
             .context("dispatch metadata overflow")?;
         let metadata = records
             .checked_mul(128)
-            .and_then(|n| n.checked_add(self.queued_bytes))
             .context("dispatch metadata overflow")?;
         ensure!(
             metadata <= self.limits.metadata_bytes,
@@ -357,15 +262,7 @@ where
         Ok(())
     }
     fn push(&mut self, task: Task) -> Result<()> {
-        self.queued_bytes = self
-            .queued_bytes
-            .checked_add(task.metadata_bytes()?)
-            .context("dispatch task metadata overflow")?;
         self.tasks.push(task);
-        self.check()
-    }
-    fn instruction(&mut self, instruction: Instruction<'_>) -> Result<()> {
-        self.output.instruction(&instruction);
         self.check()
     }
     fn depth(&self, label: Label) -> Result<u32> {
@@ -378,18 +275,9 @@ where
     }
     fn run(&mut self) -> Result<()> {
         while let Some(task) = self.tasks.pop() {
-            self.queued_bytes -= task.metadata_bytes()?;
             self.step(1)?;
             match task {
                 Task::Sequence(id) => {
-                    if self.enter_forwarding(id)? {
-                        continue;
-                    }
-                    self.push(Task::SequenceContent(id))?;
-                }
-                Task::ForwardEnd(id) => self.end_forwarding(id)?,
-                Task::DelegateEnd(id) => self.end_delegate(id)?,
-                Task::SequenceContent(id) => {
                     let sequence = &self.plan.sequences[id.0];
                     if sequence.calls.is_none() {
                         self.push(Task::Source(sequence.source.clone()))?;
@@ -400,184 +288,18 @@ where
                             .frame
                             .emit_set(key, self.output, self.limits.output_bytes)?;
                     }
-                    self.push(Task::Node {
-                        sequence: id,
-                        landings: 0..sequence.landings.len(),
-                    })?;
+                    ensure!(!sequence.landings.is_empty(), "empty fork-bearing sequence");
+                    self.push(Task::Chunk(id, 0))?;
                 }
-                Task::Node { sequence, landings } => self.node(sequence, landings)?,
-                Task::Gate(targets) => self.gate(targets)?,
                 Task::Source(span) => self.source_span(span)?,
                 Task::Landing(sequence, index) => self.landing(sequence, index)?,
                 Task::Chunk(sequence, index) => self.chunk(sequence, index)?,
                 Task::Capture(sequence, index) => self.capture(sequence, index)?,
-                Task::Close(label) => {
-                    ensure!(
-                        self.labels.pop() == Some(Label::Synthetic(label)),
-                        "unbalanced synthetic dispatch label"
-                    );
-                    self.instruction(Instruction::End)?;
-                }
                 Task::RegionEnd(region) => {
                     self.source_instruction(self.body.regions[region.0].end)?
                 }
-                Task::OrdinaryLoop {
-                    region,
-                    entry,
-                    exit,
-                } => {
-                    self.instruction(Instruction::Br(self.depth(Label::Synthetic(exit))?))?;
-                    ensure!(
-                        self.labels.pop() == Some(Label::Synthetic(entry)),
-                        "unbalanced ordinary loop entry"
-                    );
-                    self.instruction(Instruction::End)?;
-                    self.in_ordinary_loop = true;
-                    self.push(Task::Close(exit))?;
-                    self.push(Task::EndOrdinaryLoop)?;
-                    self.emit_region(region)?;
-                }
-                Task::EndOrdinaryLoop => self.in_ordinary_loop = self.record.is_some(),
-                Task::Legacy(task) => self.legacy_task(task)?,
             }
             self.check()?;
-        }
-        Ok(())
-    }
-    fn node(&mut self, sequence: SequenceId, landings: Range<usize>) -> Result<()> {
-        let count = landings.len();
-        ensure!(count != 0, "empty fork-bearing dispatch node");
-        let mut span = 1usize;
-        while count.div_ceil(span) > BUCKET {
-            span = span
-                .checked_mul(BUCKET)
-                .context("dispatch bucket span overflow")?;
-        }
-        let mut children = Vec::new();
-        for start in (landings.start..landings.end).step_by(span) {
-            self.step(1)?;
-            let range = start..landings.end.min(start + span);
-            let label = self.next_label;
-            self.next_label = self
-                .next_label
-                .checked_add(1)
-                .context("dispatch label overflow")?;
-            children.push((range, label));
-        }
-        // Each label ends immediately BEFORE its child body. Consequently the
-        // last child can yield the source region's results outside all buckets.
-        // Only the replay gate branches to these labels, so on-demand output,
-        // which has no gate, goes without them.
-        let labelled = self.record.is_none();
-        if labelled {
-            for (_, label) in children.iter().rev() {
-                self.instruction(Instruction::Block(BlockType::Empty))?;
-                self.labels.push(Label::Synthetic(*label));
-            }
-        }
-        for (range, label) in children.iter().rev() {
-            if span == 1 {
-                self.push(Task::Chunk(sequence, range.start + 1))?;
-                self.push(Task::Landing(sequence, range.start))?;
-            } else {
-                self.push(Task::Node {
-                    sequence,
-                    landings: range.clone(),
-                })?;
-            }
-            if labelled {
-                self.push(Task::Close(*label))?;
-            }
-        }
-        if span == 1 && landings.start == 0 {
-            self.push(Task::Chunk(sequence, 0))?;
-        }
-        let original = &self.plan.sequences[sequence.0].landings;
-        let targets = children
-            .into_iter()
-            .map(|(range, label)| {
-                (
-                    original[range.start].calls.start..original[range.end - 1].calls.end,
-                    label,
-                )
-            })
-            .collect();
-        self.push(Task::Gate(targets))
-    }
-    fn gate(&mut self, targets: Vec<(Range<u32>, usize)>) -> Result<()> {
-        if self.in_ordinary_loop {
-            return Ok(());
-        }
-        let normal = self.next_label;
-        self.next_label += 1;
-        self.instruction(Instruction::Block(BlockType::Empty))?;
-        self.labels.push(Label::Synthetic(normal));
-        self.instruction(Instruction::GlobalGet(self.environment.state_global))?;
-        self.instruction(Instruction::I32Const(crate::runtime::STATE_REWINDING))?;
-        self.instruction(Instruction::I32LtU)?;
-        self.instruction(Instruction::BrIf(0))?;
-        let ((last, last_label), earlier) = targets.split_last().context("empty dispatch gate")?;
-        let first = targets[0].0.start;
-        let end = last.end;
-        let count = (end - first) as usize;
-        ensure!(
-            targets
-                .windows(2)
-                .all(|pair| pair[0].0.end == pair[1].0.start),
-            "noncontiguous dispatch call ranges"
-        );
-        // Invalid replay coordinates must trap, not select a normal chunk.
-        self.index_relative(first)?;
-        self.instruction(Instruction::I32Const((end - first) as i32))?;
-        self.instruction(Instruction::I32GeU)?;
-        self.instruction(Instruction::If(BlockType::Empty))?;
-        self.instruction(Instruction::Unreachable)?;
-        self.instruction(Instruction::End)?;
-        if earlier.is_empty() {
-            self.instruction(Instruction::Br(self.depth(Label::Synthetic(*last_label))?))?;
-        } else if count > 16 * targets.len() {
-            // Each range with many call sites shares a single destination.
-            // Use one comparison and branch per range to bound the emitted
-            // targets when enclosing gates cover the same large call span.
-            self.step(earlier.len())?;
-            for (range, label) in earlier {
-                self.instruction(Instruction::GlobalGet(self.environment.call_index_global))?;
-                self.instruction(Instruction::I32Const(range.end as i32))?;
-                self.instruction(Instruction::I32LtU)?;
-                self.instruction(Instruction::BrIf(self.depth(Label::Synthetic(*label))?))?;
-            }
-            self.instruction(Instruction::Br(self.depth(Label::Synthetic(*last_label))?))?;
-        } else {
-            self.step(count)?;
-            ensure!(
-                count <= self.limits.metadata_bytes / 16
-                    && count
-                        < self
-                            .limits
-                            .output_bytes
-                            .saturating_sub(self.output.byte_len()),
-                "dispatch table exceeds output or metadata budget"
-            );
-            let mut table = Vec::with_capacity(count);
-            for (range, label) in targets {
-                let depth = self.depth(Label::Synthetic(label))?;
-                table.extend(std::iter::repeat_n(depth, range.len()));
-            }
-            self.index_relative(first)?;
-            let default = table[0];
-            self.instruction(Instruction::BrTable(Cow::Owned(table), default))?;
-        }
-        ensure!(
-            self.labels.pop() == Some(Label::Synthetic(normal)),
-            "unbalanced replay gate"
-        );
-        self.instruction(Instruction::End)
-    }
-    fn index_relative(&mut self, first: u32) -> Result<()> {
-        self.instruction(Instruction::GlobalGet(self.environment.call_index_global))?;
-        if first != 0 {
-            self.instruction(Instruction::I32Const(first as i32))?;
-            self.instruction(Instruction::I32Sub)?;
         }
         Ok(())
     }
@@ -591,6 +313,9 @@ where
             }
         }
         let span = plan.chunks[index].clone();
+        if index < plan.landings.len() {
+            self.push(Task::Landing(sequence, index))?;
+        }
         // Capture must follow the complete chunk, including nested non-fork
         // regions. Source may queue further work when it enters a child.
         self.push(Task::Capture(sequence, index))?;
@@ -601,6 +326,7 @@ where
         Ok(u32::try_from(self.output.byte_len())?)
     }
     fn landing(&mut self, sequence: SequenceId, index: usize) -> Result<()> {
+        self.push(Task::Chunk(sequence, index + 1))?;
         let landing = &self.plan.sequences[sequence.0].landings[index];
         let restore_start = self.offset()?;
         match &landing.kind {
@@ -627,20 +353,15 @@ where
                     self.limits.output_bytes,
                 )?;
                 let call_end = self.offset()?;
-                if let Some(record) = &mut self.record {
-                    let slot = record
-                        .calls
-                        .get_mut(*ordinal as usize)
-                        .context("on-demand call ordinal is outside the plan")?;
-                    ensure!(slot.is_none(), "on-demand call landing emitted twice");
-                    *slot = Some([restore_start, call_end]);
-                }
+                let slot = self
+                    .record
+                    .calls
+                    .get_mut(*ordinal as usize)
+                    .context("call ordinal is outside the plan")?;
+                ensure!(slot.is_none(), "call landing emitted twice");
+                *slot = Some([restore_start, call_end]);
             }
-            ContinuationLandingKind::Region {
-                region,
-                arms,
-                inputs,
-            } => {
+            ContinuationLandingKind::Region { region, inputs } => {
                 inputs.emit_restore(
                     self.body,
                     &self.plan.frame,
@@ -648,34 +369,9 @@ where
                     self.output,
                     self.limits.output_bytes,
                 )?;
-                if !self.in_ordinary_loop && self.body.regions[region.0].kind == RegionKind::If {
-                    let local = self
-                        .plan
-                        .condition
-                        .context("if replay requires condition temporary")?;
-                    self.plan
-                        .frame
-                        .emit_set(local, self.output, self.limits.output_bytes)?;
-                    if let Some(range) = &self.plan.sequences[arms[0].0].calls {
-                        self.index_relative(range.start)?;
-                        self.instruction(Instruction::I32Const(range.len() as i32))?;
-                        self.instruction(Instruction::I32LtU)?;
-                    } else {
-                        self.instruction(Instruction::I32Const(0))?;
-                    }
-                    self.plan
-                        .frame
-                        .emit_get(local, self.output, self.limits.output_bytes)?;
-                    self.instruction(Instruction::GlobalGet(self.environment.state_global))?;
-                    self.instruction(Instruction::I32Const(crate::runtime::STATE_REWINDING))?;
-                    self.instruction(Instruction::I32GeU)?;
-                    self.instruction(Instruction::Select)?;
-                }
                 let enter_start = self.offset()?;
-                if let Some(record) = &mut self.record {
-                    record.regions.push([restore_start, enter_start]);
-                }
-                self.enter_region(*region)?;
+                self.record.regions.push([restore_start, enter_start]);
+                self.emit_region(*region)?;
             }
         }
         Ok(())
@@ -704,48 +400,6 @@ where
         }
         Ok(())
     }
-    fn enter_region(&mut self, region: RegionId) -> Result<()> {
-        if self
-            .legacy
-            .is_some_and(|plan| plan.delegates.contains_key(&region))
-        {
-            return self.enter_delegate(region);
-        }
-        if self
-            .legacy
-            .is_some_and(|plan| plan.regions.contains_key(&region))
-        {
-            return self.enter_legacy_region(region);
-        }
-        if self.split_loop == Some(region) {
-            // Replay can enter an arbitrary landing. Once it reaches this
-            // loop header in ordinary mode, it can leave the replay loop
-            // before executing any source instructions or replay gates.
-            let exit = self.next_label;
-            let entry = exit + 1;
-            self.next_label += 2;
-            let signature = self
-                .hooks
-                .block_type(self.body.regions[region.0].signature)?;
-            self.instruction(Instruction::Block(signature))?;
-            self.labels.push(Label::Synthetic(exit));
-            self.instruction(Instruction::Block(BlockType::Empty))?;
-            self.labels.push(Label::Synthetic(entry));
-            self.push(Task::OrdinaryLoop {
-                region,
-                entry,
-                exit,
-            })?;
-            self.emit_region(region)?;
-            self.instruction(Instruction::GlobalGet(self.environment.state_global))?;
-            self.instruction(Instruction::I32Const(crate::runtime::STATE_REWINDING))?;
-            self.instruction(Instruction::I32LtU)?;
-            self.instruction(Instruction::BrIf(self.depth(Label::Synthetic(entry))?))?;
-            return Ok(());
-        }
-        self.emit_region(region)
-    }
-
     fn emit_region(&mut self, region: RegionId) -> Result<()> {
         self.source_instruction(self.body.regions[region.0].opener.unwrap())?;
         self.push(Task::RegionEnd(region))?;
@@ -773,7 +427,7 @@ where
                     continue;
                 }
                 self.push(Task::Source(end..span.end))?;
-                self.enter_region(region)?;
+                self.emit_region(region)?;
                 return Ok(());
             }
             self.source_instruction(index)?;
@@ -784,14 +438,8 @@ where
     fn source_instruction(&mut self, index: usize) -> Result<()> {
         use wasmparser::Operator;
         let source = &self.body.instructions[index];
-        let closing = matches!(source.operation, Operator::End | Operator::Delegate { .. });
-        if !source.retained
-            && !closing
-            && !matches!(
-                source.operation,
-                Operator::Else | Operator::Catch { .. } | Operator::CatchAll
-            )
-        {
+        let closing = matches!(source.operation, Operator::End);
+        if !source.retained && !closing && !matches!(source.operation, Operator::Else) {
             return Ok(());
         }
         if closing {
@@ -799,9 +447,6 @@ where
                 self.labels.pop() == Some(Label::Source(source.region)),
                 "unbalanced original source label"
             );
-        }
-        if self.emit_legacy_rethrow(index)? {
-            return Ok(());
         }
         match source.operation {
             Operator::LocalGet { local_index } => {
@@ -868,7 +513,6 @@ where
                 | Instruction::BrIf(depth)
                 | Instruction::BrOnNull(depth)
                 | Instruction::BrOnNonNull(depth)
-                | Instruction::Rethrow(depth)
                 | Instruction::BrOnCast {
                     relative_depth: depth,
                     ..
@@ -877,14 +521,14 @@ where
                     relative_depth: depth,
                     ..
                 } => {
-                    *depth = self.source_depth(index, transfer.targets[0])?;
+                    *depth = self.depth(Label::Source(transfer.targets[0]))?;
                 }
                 Instruction::BrTable(table, default) => {
                     self.step(transfer.targets.len())?;
                     let mapped = transfer
                         .targets
                         .iter()
-                        .map(|&r| self.source_depth(index, r))
+                        .map(|&r| self.depth(Label::Source(r)))
                         .collect::<Result<Vec<_>>>()?;
                     *default = *mapped.last().unwrap();
                     *table = Cow::Owned(mapped[..mapped.len() - 1].to_vec());
@@ -899,7 +543,7 @@ where
                 .iter_mut()
                 .zip(&self.body.regions[region.0].handlers)
             {
-                let depth = self.source_depth(index, handler.target.unwrap())?;
+                let depth = self.depth(Label::Source(handler.target.unwrap()))?;
                 match catch {
                     Catch::One { label, .. }
                     | Catch::OneRef { label, .. }
@@ -907,14 +551,6 @@ where
                     | Catch::AllRef { label } => *label = depth,
                 }
             }
-        }
-        if let Instruction::Delegate(depth) = &mut encoded {
-            ensure!(
-                self.legacy.is_none(),
-                "unlowered legacy delegate reached native dispatch"
-            );
-            let target = self.body.regions[source.region.0].delegate.unwrap();
-            *depth = self.depth(Label::Source(target))?;
         }
         self.hooks.emit_continuation_source(
             source,
@@ -938,12 +574,10 @@ where
                 let depths = handlers
                     .iter()
                     .map(|handler| {
-                        self.source_depth(
-                            self.body.regions[source.region.0].opener.unwrap(),
-                            handler
-                                .target
-                                .context("wrapped handler has no source target")?,
-                        )
+                        let target = handler
+                            .target
+                            .context("wrapped handler has no source target")?;
+                        self.depth(Label::Source(target))
                     })
                     .collect::<Result<Vec<_>>>()?;
                 self.hooks.emit_continuation_region_end(
