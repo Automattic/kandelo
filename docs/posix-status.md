@@ -749,6 +749,9 @@ with Arm optimized-routines' `tgamma128`. `exp10l` (through `powl`) and
 these functions against correctly rounded references within 4 ulps; the
 largest error observed is 2 ulps.
 
+The overlay's `fma.c` has musl's later fix for the sign of `fma(x, y, 0)` when
+the product rounds to `-0` (`basic/math/fma-negative-zero.c` in the same tests).
+
 Remaining gaps:
 
 | Gap | Description |
