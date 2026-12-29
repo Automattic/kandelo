@@ -1,0 +1,1 @@
+**A system call with a bad path address fails with `EFAULT` again.** `syscall(SYS_open, -1)` in a wasm32 program stopped the program, because the address and the length were added without looking for an overflow.
