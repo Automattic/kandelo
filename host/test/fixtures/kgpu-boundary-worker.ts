@@ -4,6 +4,7 @@
 // the kernel worker's kgpu entry points and kick callback directly, and a
 // memory-group launch. NodeKernelHost hides both behind its worker protocol.
 // Results are owned scalars and copied strings, never a guest Memory.
+import { giveInput } from "../support/machine-requests.ts";
 import { parentPort, workerData } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
 import { CentralizedKernelWorker } from '../../src/kernel-worker';
@@ -115,7 +116,7 @@ async function execute() {
   //    frees room, and then report its real seqno. It may run between two
   //    drains, so what it queued can come with either.
   note('phase 2');
-  const go = () => kernel.appendStdinData(pid, new Uint8Array([0x67]));
+  const go = () => void giveInput(kernel, pid, new Uint8Array([0x67]));
   go();
   const [filled] = await waitFor('filled');
   await sleep(400);

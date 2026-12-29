@@ -43,21 +43,11 @@ export function machineRequests<Program extends LaunchedImage>(
   platform: MachineRequestPlatform<Program>,
 ): (message: { type: string }) => boolean {
   const { kernel, ready, runtime, post } = platform;
-  const { terminals, jobs, snapshotGate } = runtime;
+  const { jobs, snapshotGate } = runtime;
   const ports = new SharedPorts((message, transfer) => post(message, transfer));
 
   const notices: Table<Notice, void> = {
     shared_port: (message) => ports.take(message),
-    append_stdin_data: ({ pid, data }) => kernel().appendStdinData(pid, data),
-    set_stdin_data: ({ pid, data }) => kernel().setStdinData(pid, data),
-    pty_write({ pid, data }) {
-      const terminal = terminals.get(pid);
-      if (terminal !== undefined) kernel().ptyMasterWrite(terminal, data);
-    },
-    pty_resize({ pid, rows, cols }) {
-      const terminal = terminals.get(pid);
-      if (terminal !== undefined) kernel().ptySetWinsize(terminal, rows, cols);
-    },
     input_report: ({ records }) => kernel().reportInput(records),
     kms_attach_stats: ({ crtcId, stats }) => kernel().attachKmsStats(crtcId, stats),
     machine_request_end: ({ requestId }) => kernel().endMachineRequest(requestId),

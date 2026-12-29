@@ -728,10 +728,6 @@ async function handleExportRootfsImageToFile(
   }
 }
 
-function handleIsStdinConsumed(msg: Extract<MainToKernelMessage, { type: "is_stdin_consumed" }>) {
-  respond(msg.requestId, kernelWorker.isStdinConsumed(msg.pid));
-}
-
 async function performDestroy() {
   kernelWorker?.stopRootfsWriteback();
   // Stop admitting frames immediately, but drain process owners in parallel.
@@ -966,7 +962,6 @@ sw.onmessage = (e: MessageEvent) => {
       void storageCloseLedger.run(() => handleExportRootfsImageToFile(msg))
         .catch(error => respondError(msg.requestId, formatError(error)));
       break;
-    case "is_stdin_consumed": handleIsStdinConsumed(msg); break;
     case "destroy": void handleDestroy(msg); break;
     case "audio_snapshot":
       try {

@@ -39,6 +39,8 @@ pub struct PtyPair {
     pub master_refs: u32,
     /// Number of open file descriptors referencing the slave side.
     pub slave_refs: u32,
+    /// The process that the host started with this terminal, or 0.
+    pub started_with: u32,
     /// The kernel's own last message, while nothing followed it.
     last_message: Option<String>,
 }
@@ -56,6 +58,7 @@ impl PtyPair {
             locked: true, // locked until unlockpt()
             master_refs: 0,
             slave_refs: 0,
+            started_with: 0,
             last_message: None,
         }
     }
@@ -311,6 +314,11 @@ pub fn get_pty(idx: usize) -> Option<&'static mut PtyPair> {
         return None;
     }
     get_table()[idx].as_mut()
+}
+
+/// The terminal that the host started `pid` with.
+pub fn started_with(pid: u32) -> Option<usize> {
+    get_table().iter().position(|slot| slot.as_ref().is_some_and(|pty| pid != 0 && pty.started_with == pid))
 }
 
 /// Free a PTY pair (when both sides are closed).

@@ -96,8 +96,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
   readonly images = new Map<number, Image>();
   /** Workers the host ended, or told to leave. Their end is not a failure. */
   readonly intentionallyTerminated = new WeakSet<object>();
-  /** The terminal of a pid that has one. */
-  readonly terminals = new Map<number, number>();
   /** Workers that were ended and may not have stopped yet. */
   readonly #endingWorkers = new Set<Promise<void>>();
   /** Closes when the machine shuts down. */
@@ -151,7 +149,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
         image.worker === undefined || !platform.releaseViews || platform.releaseViews(pid, image),
       forget: (pid, image) => {
         this.#withdraw(pid, image);
-        this.terminals.delete(pid);
       },
       onEnded: (_pid, image, { exact, retained }) => {
         this.#launcher.memoryReturned(image, exact, retained?.error);
@@ -309,7 +306,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
     await Promise.all(this.#endingWorkers);
     this.timers.clearAll();
     threads.clear();
-    this.terminals.clear();
     return retained === 0 && images.size === 0;
   }
 
@@ -355,14 +351,19 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
         connect: async (pid) => {
           const kernel = this.#platform.kernel();
           if (request.pty) {
-            this.terminals.set(pid, await prepareProcessPty(kernel, pid, request, (message) => this.#platform.post(message)));
+            await prepareProcessPty(kernel, pid, request, (message) => this.#platform.post(message));
             return;
           }
           // Descriptor 0 becomes a kernel pipe the host writes into, so
           // children that inherit it share the stream (and read offset) as
           // POSIX requires.
           await retryKernelEntryResult(() => kernel.installHostStdinPipe(pid));
-          if (stdin) kernel.setStdinData(pid, stdin instanceof Uint8Array ? stdin : new Uint8Array(stdin));
+          if (stdin) {
+            // The answer comes when the program has read enough. If it ends
+            // before that, nobody misses the rest.
+            const input = stdin instanceof Uint8Array ? stdin : new Uint8Array(stdin);
+            kernel.askMachine(MACHINE_REQUEST.giveInput, "", [pid, input.byteLength, 1], input).catch(() => {});
+          }
         },
       });
       lifecycle.respond(request.requestId, pid);
@@ -391,7 +392,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
           requestId, `failed to unregister unknown pid ${pid}: ${formatHostErrorDiagnostic(error)}`);
       }
       this.threads.forgetModule(pid);
-      this.terminals.delete(pid);
     }
     lifecycle.respond(requestId, true);
   }

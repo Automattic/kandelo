@@ -10,6 +10,7 @@
 // worker's init message, so drained records wait in the ring, and may kill
 // the worker behind the GPU host's back, as a crash would.
 // Results are owned scalars and copied strings, never a guest Memory.
+import { giveInput } from "../support/machine-requests.ts";
 import { parentPort, workerData } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
 import { CentralizedKernelWorker } from '../../src/kernel-worker';
@@ -325,7 +326,7 @@ async function execute() {
     // failure and the kernel reset, with no help from the test; the
     // kernel's restart then starts a new worker, held here.
     await restartStarted();
-    kernel.appendStdinData(p.pid, new Uint8Array([0x67]));
+    void giveInput(kernel, p.pid, new Uint8Array([0x67]));
     // Its create waits while the restart is held (slice 7 Task 3), and
     // succeeds once the new worker serves; the hold is released well
     // inside the kernel's serve bound.
@@ -412,7 +413,7 @@ async function execute() {
     // The restarted worker is ready (the kernel's restart started it); the
     // program's rounds from here on run on the new executor.
     await kernel.restartKgpu();
-    kernel.appendStdinData(p.pid, new Uint8Array([0x72]));
+    void giveInput(kernel, p.pid, new Uint8Array([0x72]));
     result.code = await within(p.exited, 60_000, 'exit after the restart');
     result.stdout = p.out();
   } else if (scenario === 'display-down') {

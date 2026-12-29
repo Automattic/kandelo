@@ -31,6 +31,7 @@ import type { VmInterruptTimerManager } from "./vm-interrupt-timer";
 import type { PtyOutputMessage } from "./kernel-protocol-shared";
 import type { CentralizedKernelWorker } from "./kernel-worker";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
+import { MACHINE_REQUEST } from "./machine-request";
 import type { LazyFetch } from "./vfs/lazy-download-event";
 import { resolveLazyUrl } from "./vfs/lazy-url";
 import { resolveImageOwnedLazyAsset } from "./vfs/vfs-asset-group-reference";
@@ -92,13 +93,12 @@ export async function prepareProcessPty(
   pid: number,
   { ptyRows, ptyCols }: { ptyRows?: number; ptyCols?: number },
   post: (message: PtyOutputMessage) => void,
-): Promise<number> {
+): Promise<void> {
   const index = await retryKernelEntryResult(() => kernel.setupPty(pid));
   if (ptyRows != null && ptyCols != null) {
-    kernel.ptySetWinsize(index, ptyRows, ptyCols);
+    await kernel.askMachine(MACHINE_REQUEST.resizeTerminal, "", [pid, ptyRows, ptyCols]);
   }
   kernel.onPtyOutput(index, data => post({ type: "pty_output", pid, data }));
-  return index;
 }
 
 /**

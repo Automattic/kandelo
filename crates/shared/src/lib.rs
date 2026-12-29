@@ -873,6 +873,17 @@ pub mod machine_request_wire {
     /// call's number (`u32`), six arguments (`i64`), and a `u32` length and the
     /// call as text.
     pub const KIND_TRACE_SYSCALLS: u32 = 15;
+    /// Give the process in value 0 more to read from its standard input, a pipe:
+    /// value 1 says how many bytes follow, and the input ends with them if
+    /// value 2 is 1. The answer comes when all of them are in the pipe, before
+    /// that of any later request for it. A child that inherited the pipe can
+    /// stand for its parent. EPIPE if nobody can read them.
+    pub const KIND_GIVE_INPUT: u32 = 16;
+    /// Type on the terminal that the process in value 0 was started with, as
+    /// many bytes as value 1 says.
+    pub const KIND_TYPE: u32 = 17;
+    /// Give that terminal the rows and columns in values 1 and 2.
+    pub const KIND_RESIZE_TERMINAL: u32 = 18;
 
     pub const CHANGED: u8 = 1;
     pub const REMOVED: u8 = 2;
@@ -3710,7 +3721,9 @@ pub mod abi {
     /// 165: the kernel alone checks addresses, lengths and scalar arguments.
     /// 166: requests to look at processes, to send one a signal, and for the
     ///     trace and the counts of system calls are records too.
-    pub const HOST_ADAPTER_VERSION: u32 = 166;
+    /// 167: so are standard input for a program, and what is typed on its
+    ///     terminal. The kernel says when there is room for more.
+    pub const HOST_ADAPTER_VERSION: u32 = 167;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

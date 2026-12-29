@@ -950,9 +950,8 @@ impl ProcessTable {
     /// nothing and blocked forever. As an ordinary pipe read end, fd 0 is one
     /// open file description shared across fork, dup, and exec, with one read
     /// position, end-of-file, and poll readiness from the pipe. The pipe
-    /// starts with one writer reference, which is the host's: it feeds bytes
-    /// with `kernel_pipe_write` as space allows and releases the reference
-    /// with `kernel_pipe_close_write`, after which readers see end-of-file.
+    /// starts with one writer reference, which is that of [`crate::host_input`].
+    /// Readers see end-of-file after it is released.
     /// The pipe is bounded (`DEFAULT_PIPE_CAPACITY`) so kernel memory stays
     /// bounded however much the host supplies.
     pub fn install_host_stdin_pipe(

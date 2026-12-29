@@ -25,6 +25,8 @@ pub enum Action {
     Write(String, String),
     /// Send a process a signal.
     Signal(u32, u32),
+    /// Give a process all of its standard input.
+    Input(u32, String),
 }
 
 impl Action {
@@ -48,6 +50,10 @@ impl Action {
             "--signal" => {
                 let (pid, signum) = value.split_once(',').context("expected --signal PID,NUMBER")?;
                 Ok(Self::Signal(pid.parse()?, signum.parse()?))
+            }
+            "--input" => {
+                let (pid, text) = value.split_once(',').context("expected --input PID,TEXT")?;
+                Ok(Self::Input(pid.parse()?, text.to_owned()))
             }
             _ => anyhow::bail!("no action {option}"),
         }
@@ -125,6 +131,10 @@ impl User {
             Some(Action::Signal(pid, signum)) => {
                 let values = [(*pid).into(), (*signum).into(), 0, 0];
                 self.request(kernel, machine_request_wire::KIND_SIGNAL, "", values, "", 0)?;
+            }
+            Some(Action::Input(pid, text)) => {
+                let values = [(*pid).into(), text.len() as u64, 1, 0];
+                self.request(kernel, machine_request_wire::KIND_GIVE_INPUT, "", values, text, 0)?;
             }
         }
         Ok(())

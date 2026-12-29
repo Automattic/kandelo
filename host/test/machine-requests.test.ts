@@ -7,7 +7,7 @@ function worker(kernel: Record<string, unknown>, ready = true) {
   const post = vi.fn();
   const serve = machineRequests({
     kernel: () => kernel, services: () => ({}), ready: () => ready, post, openTemporary: vi.fn(),
-    runtime: { terminals: new Map([[100, 3]]), jobs: {}, snapshotGate: { beginMutation: () => () => {} } },
+    runtime: { jobs: {}, snapshotGate: { beginMutation: () => () => {} } },
   } as unknown as Parameters<typeof machineRequests>[0]);
   return { post, serve };
 }
@@ -46,15 +46,6 @@ describe("the requests that both hosts serve alike", () => {
     await vi.waitFor(() => expect(post).toHaveBeenCalled());
     expect(post.mock.calls[0]![0].error).toBe("the kernel is not initialized");
     expect(close).toHaveBeenCalledOnce();
-  });
-
-  it("sends typed text to the terminal of a process that has one", () => {
-    const ptyMasterWrite = vi.fn();
-    const { serve } = worker({ ptyMasterWrite });
-    const data = new Uint8Array([1]);
-    expect(serve({ type: "pty_write", pid: 100, data } as never)).toBe(true);
-    expect(serve({ type: "pty_write", pid: 101, data } as never)).toBe(true);
-    expect(ptyMasterWrite.mock.calls).toEqual([[3, data]]);
   });
 
   it("leaves what it does not know to the host", () => {

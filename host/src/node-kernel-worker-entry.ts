@@ -15,8 +15,7 @@ import { machineRequests, type ServedRequest } from "./machine-requests";
  * shares the main thread.
  *
  * Protocol (see node-kernel-protocol.ts):
- *   Main → Worker: init, spawn, append_stdin_data, set_stdin_data,
- *                  pty_write, pty_resize, terminate_process, destroy
+ *   Main → Worker: init, spawn, machine_request, terminate_process, destroy
  *   Worker → Main: ready, response, exit, stdout, stderr, host_diagnostic,
  *                  pty_output, lazy_download, disk_storage
  */

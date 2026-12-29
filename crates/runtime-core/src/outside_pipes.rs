@@ -3,13 +3,13 @@
 //! The kernel itself reads and writes the far end of a host's request to a
 //! server ([`crate::host_request`]), of a connection to another machine
 //! ([`crate::session`]) and of one that the host carries
-//! ([`crate::net_stream`]). It does so when a program has changed the pipe,
+//! ([`crate::net_stream`]), and writes the owner's input to a program. It does so when a program has changed the pipe,
 //! which it learns here.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use wasm_posix_shared::device_notice_wire::KIND_HOST_REQUEST;
+use wasm_posix_shared::device_notice_wire::{KIND_HOST_REQUEST, KIND_MACHINE_REQUEST};
 
 use crate::wakeup::{WAKE_READABLE, WAKE_WRITABLE};
 
@@ -20,6 +20,9 @@ pub enum Owner {
     Session,
     /// A connection that the host carries, by its number.
     Host(u32),
+    /// Standard input of a program, by the owner's request that waits to write
+    /// more ([`crate::host_input`]).
+    Input(u32),
 }
 
 /// A pipe, and `WAKE_READABLE` or `WAKE_WRITABLE`.
@@ -63,6 +66,7 @@ pub fn on_wake(pipe: u32, change: u8) -> bool {
         Some(Owner::Request(id)) => crate::device_notice::push_once(KIND_HOST_REQUEST, id),
         Some(Owner::Session) => mark_session(),
         Some(Owner::Host(token)) => mark_host(token),
+        Some(Owner::Input(id)) => crate::device_notice::push_once(KIND_MACHINE_REQUEST, id),
         None => {}
     }
     ours

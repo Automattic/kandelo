@@ -11,8 +11,10 @@ use wasm_posix_shared::machine_request_wire::LAST;
 /// host's, and free again when the answer has ended.
 ///
 /// A request that is longer than the buffer comes in pieces, each with a call
-/// like this. The return value is 0 after each piece but the last. The first
-/// has at least the header and the name.
+/// like this. The return value is 0 after each piece but the last. After
+/// `-EAGAIN` the host waits for the notice and asks for the answer: that is 0
+/// when it can give the next piece. The first piece has at least the header and
+/// the name.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_machine_request(id: u32, record_len: u32, buffer_ptr: *mut u8, buffer_len: u32) -> i32 {
     let result = lent(buffer_ptr, buffer_len).and_then(|bytes| {
@@ -24,6 +26,7 @@ pub extern "C" fn kernel_machine_request(id: u32, record_len: u32, buffer_ptr: *
         let complete = with(|requests| requests.take(id, table()?, &mut WasmHostIO, piece))?;
         if complete { answer(id, bytes) } else { Ok((0, false)) }
     });
+    finish_machine_scm_rights_cleanup_if_pending();
     returned(result)
 }
 
@@ -32,18 +35,21 @@ pub extern "C" fn kernel_machine_request(id: u32, record_len: u32, buffer_ptr: *
 /// has to wait for a `KIND_MACHINE_REQUEST` notice.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_machine_answer(id: u32, buffer_ptr: *mut u8, buffer_len: u32) -> i32 {
-    returned(lent(buffer_ptr, buffer_len).and_then(|out| {
+    let result = lent(buffer_ptr, buffer_len).and_then(|out| {
         // A read observes stores already made through a mapping.
         fence(id)?;
         let _gkl = GklGuard::acquire();
         answer(id, out)
-    }))
+    });
+    finish_machine_scm_rights_cleanup_if_pending();
+    returned(result)
 }
 
 /// The host wants no more of the answer to request `id`, which is over.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_machine_request_end(id: u32) {
     with(|requests| requests.end(id));
+    finish_machine_scm_rights_cleanup_if_pending();
 }
 
 /// See `fence_channel_storage`. The path is not resolved here, so every mapped

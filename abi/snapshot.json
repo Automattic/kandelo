@@ -2603,7 +2603,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 166,
+      "required_host_adapter_version": 167,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2937,7 +2937,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 166,
+    "version": 167,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5317,21 +5317,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_pipe_close_write",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_pipe_is_read_open",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_pipe_write",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_poll",
       "signature": "(i32,i32,i32,i32) -> (i32)"
     },
@@ -5388,16 +5373,6 @@
     {
       "kind": "func",
       "name": "kernel_pty_master_read",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_pty_master_write",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_pty_set_winsize",
       "signature": "(i32,i32,i32) -> (i32)"
     },
     {
@@ -6504,6 +6479,7 @@
     "kinds": {
       "describeFile": 1,
       "forkCount": 11,
+      "giveInput": 16,
       "kernelMemory": 13,
       "listDirectory": 2,
       "listProcesses": 9,
@@ -6511,10 +6487,12 @@
       "processMaps": 10,
       "readFile": 3,
       "removeFile": 7,
+      "resizeTerminal": 18,
       "retryDownloads": 4,
       "signal": 12,
       "syscallCounts": 14,
       "traceSyscalls": 15,
+      "type": 17,
       "watch": 8,
       "writeFile": 5
     },

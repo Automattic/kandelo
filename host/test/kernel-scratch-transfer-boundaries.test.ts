@@ -16,6 +16,7 @@ import {
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 import {
   ABI_SYSCALLS,
+  MACHINE_REQUEST_WIRE,
   CH_ARGS,
   CH_ARG_SIZE,
   CH_DATA_SIZE,
@@ -505,19 +506,21 @@ describe("kernel scratch transfer capacity regressions", () => {
     );
   });
 
-  it("chunks PTY input at the exact scratch capacity and capacity + 1", () => {
+  it("chunks a request at the exact scratch capacity and capacity + 1", () => {
     for (const length of [CH_TOTAL_SIZE, CH_TOTAL_SIZE + 1]) {
       const harness = makeScratchHarness();
-      const ptyWrite = vi.fn(
-        (_ptyIdx: number, _pointer: number, chunkLength: number) => chunkLength,
-      );
-      harness.kernelExports.kernel_pty_master_write = ptyWrite;
+      let left = length;
+      const take = vi.fn((_id: number, chunkLength: number) => {
+        left -= chunkLength;
+        return left === 0 ? MACHINE_REQUEST_WIRE.last : 0;
+      });
+      harness.kernelExports.kernel_machine_request = take;
       harness.worker.testAuthority.configureScratchBoundaryHooksForTest({
       });
 
-      harness.worker.ptyMasterWrite(3, new Uint8Array(length).fill(0x31));
+      harness.worker.machineRequest(3, new Uint8Array(length).fill(0x31), () => {});
 
-      expect(ptyWrite.mock.calls.map((call) => call[2])).toEqual(
+      expect(take.mock.calls.map((call) => call[1])).toEqual(
         length === CH_TOTAL_SIZE ? [CH_TOTAL_SIZE] : [CH_TOTAL_SIZE, 1],
       );
       expectScratchTailUntouched(harness);

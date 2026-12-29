@@ -175,12 +175,6 @@ export interface ProcessLimits {
   maxProcessMemoryBytes: number;
 }
 
-export interface IsStdinConsumedMessage {
-  type: "is_stdin_consumed";
-  requestId: number;
-  pid: number;
-}
-
 /**
  * Confirms that BrowserKernel dropped its own generation-specific pixel buffer
  * and framebuffer-registry views for one exact execution generation. Callers
@@ -212,7 +206,6 @@ export type MainToKernelMessage =
   | SpawnMessage
   | SetProcessLimitsMessage
   | ExportRootfsImageToFileMessage
-  | IsStdinConsumedMessage
   | { type: "pcm_output_failed" }
   | { type: "audio_snapshot"; requestId: number }
   | FbReleaseGenerationAckMessage;

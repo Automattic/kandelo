@@ -277,6 +277,14 @@ int main(int argc, char **argv)
         return sound_guest();
     if (argc == 1 && !strcmp(argv[0], "clipboard-guest"))
         return clipboard_guest();
+    if (argc == 1 && !strcmp(argv[0], "stdin-guest")) {
+        char text[64];
+        ssize_t length;
+        while ((length = read(STDIN_FILENO, text, sizeof text)) > 0)
+            if (write(STDOUT_FILENO, text, length) != length)
+                return 1;
+        return length == 0 ? 0 : 2;
+    }
     if (argc == 1 && !strcmp(argv[0], "terminate-guest")) {
         raise(SIGTERM);
         return 8;

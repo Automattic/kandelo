@@ -5518,3 +5518,22 @@ after a signal of the computer's owner, so the host settles soon.
 `kernel_direct_syscall_counts` are gone.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 167
+
+Standard input for a program (`KIND_GIVE_INPUT`), what is typed on a terminal
+(`KIND_TYPE`) and its size (`KIND_RESIZE_TERMINAL`) are records too
+(`machine_request_wire`). The kernel keeps the write end of a program's input
+pipe, and the order of the requests that write to it.
+
+`kernel_machine_request` can now return `-EAGAIN` with a part of a record
+outstanding: a pipe is full. After the `KIND_MACHINE_REQUEST` notice the host
+calls `kernel_machine_answer`. If that returns 0, the kernel takes the next part
+of the record.
+
+`kernel_install_host_stdin_pipe` returns 0 instead of the number of the pipe.
+
+`kernel_pipe_write`, `kernel_pipe_close_write`, `kernel_pipe_is_read_open`,
+`kernel_pty_master_write` and `kernel_pty_set_winsize` are gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

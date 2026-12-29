@@ -36,7 +36,7 @@ Kandelo uses a single kernel Wasm instance that holds a `ProcessTable` and serve
 **Key kernel-side APIs:**
 - `kernel_create_process()` — allocate and register a new process, returning its PID
 - `kernel_create_process_with_stdio(stdin_kind, stdout_kind, stderr_kind)` — same allocation with explicit stdio semantics
-- `kernel_install_host_stdin_pipe(pid)` — make fd 0 of a spawned, non-PTY process the read end of a kernel pipe whose write end the host holds; host-supplied stdin is written into that pipe, so fd 0 is one open file description shared across `fork`, `dup`, and `exec` with one read offset, and readers see end-of-file once the host closes it
+- `kernel_install_host_stdin_pipe(pid)` — make fd 0 of a spawned, non-PTY process the read end of a kernel pipe whose write end the kernel keeps; the input that the host passes on goes into that pipe, so fd 0 is one open file description shared across `fork`, `dup`, and `exec` with one read offset, and readers see end-of-file once the input ends
 - `kernel_launch_fork(pid, caller_tid, mode, …)` — validate the calling task
   and ABI-owned ordinary/vfork mode, park the task, allocate a child PID, copy
   inherited state including that task's signal mask, and answer the task with
