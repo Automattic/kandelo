@@ -364,6 +364,11 @@ fn refused_option(arg: &str) -> Option<&'static str> {
     if arg == "-fuse-ld=lld" {
         return None;
     }
+    // Records no path and links the SDK's own runtime. With `=`, it names a
+    // file.
+    if arg == "-fprofile-instr-generate" {
+        return None;
+    }
     if EXACT.contains(&arg) || PREFIXES.iter().any(|p| arg.starts_with(p)) {
         return Some("it loads, runs or reads something only the guest can resolve");
     }
@@ -573,6 +578,8 @@ fn value(mapper: &Mapper<'_>, kind: Value, v: &str) -> Result<String, String> {
     }
 }
 
+const PROFILE_USE_OPTION: &str = "-fprofile-instr-use=";
+
 /// Translate a compiler command (`cc`, `c++` and their other names).
 fn plan_compiler(mapper: &Mapper<'_>, args: &[String]) -> Result<Plan, String> {
     let args = mapper.expand(args)?;
@@ -591,6 +598,11 @@ fn plan_compiler(mapper: &Mapper<'_>, args: &[String]) -> Result<Plan, String> {
         i += 1;
         if reports_toolchain(arg) {
             return Err(format!("{arg} reports on the toolchain itself"));
+        }
+        // The profile to optimize with, a file the compiler only reads.
+        if let Some(profile) = arg.strip_prefix(PROFILE_USE_OPTION) {
+            out.push(format!("{PROFILE_USE_OPTION}{}", mapper.path(profile, Access::Read)?));
+            continue;
         }
         if let Some(reason) = refused_option(arg) {
             return Err(format!("{arg}: {reason}"));
@@ -1082,6 +1094,19 @@ mod tests {
     }
 
     #[test]
+    fn delegates_builds_that_record_or_use_a_profile() {
+        let f = fixture("profile");
+        std::fs::write(f.dir.join("ws/code.profdata"), "").unwrap();
+        let args = |args: &[&str]| plan(Tool::Cc, &strings(args), "/build", &f.map).unwrap().args;
+        assert_eq!(args(&["-fprofile-instr-generate", "src/a.c"]), ["-fprofile-instr-generate", "src/a.c"]);
+        assert_eq!(args(&["-fprofile-instr-use=code.profdata", "-c", "src/a.c"])[0], "-fprofile-instr-use=code.profdata");
+        assert_eq!(
+            args(&["-fprofile-instr-use=/build/code.profdata", "-c", "src/a.c"])[0],
+            format!("-fprofile-instr-use={}", host(&f, "ws/code.profdata"))
+        );
+    }
+
+    #[test]
     fn delegates_a_link_that_asks_for_the_sdk_linker() {
         let f = fixture("fuse-ld");
         let plan = plan(Tool::Cc, &strings(&["-fuse-ld=lld", "-shared", "src/a.c"]), "/build", &f.map).unwrap();
@@ -1104,6 +1129,9 @@ mod tests {
             (vec!["-c", "src/a.c", "-Xclang", "-include-pch", "-Xclang", "/etc/hosts"], "/build"),
             (vec!["-c", "src/a.c", "-Xclang", "-include-pch", "-Xclang", "/build/missing.pch"], "/build"),
             (vec!["-B", "bin", "-c", "src/a.c"], "/build"),
+            (vec!["-fprofile-instr-generate=/tmp/%p.profraw", "-c", "src/a.c"], "/build"),
+            (vec!["-fprofile-instr-use=/tmp/a.profdata", "-c", "src/a.c"], "/build"),
+            (vec!["-fprofile-instr-use", "-c", "src/a.c"], "/build"),
             (vec!["-fuse-ld=/build/ld", "src/a.c"], "/build"),
             (vec!["-fuse-ld=gold", "src/a.c"], "/build"),
             (vec!["--version"], "/build"),

@@ -19,7 +19,8 @@
 #
 # Usage:
 #   build-kandelo-sdk-zip.sh <clang-dir> <libcxx-dir> <kandelo-cc-dir> \
-#       <binaryen-dir> <continuation-dir> <output.zip> [<libdrm-prefix>]
+#       <binaryen-dir> <continuation-dir> <profile-runtime-dir> <output.zip> \
+#       [<libdrm-prefix>]
 #
 # <clang-dir> is the resolved `clang` package output directory (the 5 wasm
 # binaries: clang.wasm, wasm-ld.wasm, llvm-ar.wasm, llvm-ranlib.wasm,
@@ -27,7 +28,8 @@
 # directory (lib/libc++.a, lib/libc++abi.a, lib/libunwind-module.a,
 # include/c++/v1). <kandelo-cc-dir>
 # holds kandelo-cc.wasm and <binaryen-dir> wasm-opt.wasm. <continuation-dir>
-# is the resolved `kandelo-continuation` package. This script does
+# is the resolved `kandelo-continuation` package and <profile-runtime-dir>
+# the resolved `clang-profile-runtime` package. This script does
 # not resolve packages itself — canonical package builds pass their direct
 # dependencies explicitly. stage-sdk-sysroot.sh copies the declared files
 # from $WASM_POSIX_SYSROOT (default: this checkout's sysroot/). The optional
@@ -37,8 +39,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
-if [ "$#" -lt 6 ] || [ "$#" -gt 7 ] || { [ "$#" -eq 7 ] && [ -z "$7" ]; }; then
-    echo "usage: $0 <clang-dir> <libcxx-dir> <kandelo-cc-dir> <binaryen-dir> <continuation-dir> <output.zip> [<libdrm-prefix>]" >&2
+if [ "$#" -lt 7 ] || [ "$#" -gt 8 ] || { [ "$#" -eq 8 ] && [ -z "$8" ]; }; then
+    echo "usage: $0 <clang-dir> <libcxx-dir> <kandelo-cc-dir> <binaryen-dir> <continuation-dir> <profile-runtime-dir> <output.zip> [<libdrm-prefix>]" >&2
     exit 2
 fi
 
@@ -47,8 +49,9 @@ LIBCXX_DIR="$2"
 KANDELO_CC_DIR="$3"
 BINARYEN_DIR="$4"
 CONTINUATION_DIR="$5"
-OUTPUT_FILE="$6"
-LIBDRM_PREFIX="${7:-}"
+PROFILE_RUNTIME_DIR="$6"
+OUTPUT_FILE="$7"
+LIBDRM_PREFIX="${8:-}"
 # The build machine's wasm32 sysroot, chosen as the SDK driver chooses it.
 SYSROOT_DIR="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
 
@@ -83,6 +86,7 @@ require_file "kandelo-cc.wasm" "$KANDELO_CC_DIR/kandelo-cc.wasm"
 require_file "wasm-opt.wasm" "$BINARYEN_DIR/wasm-opt.wasm"
 require_file "libkandelo-continuation.a" "$CONTINUATION_DIR/lib/libkandelo-continuation.a"
 require_file "kandelo-continuation.h" "$CONTINUATION_DIR/include/kandelo-continuation.h"
+require_file "libclang_rt.profile.a" "$PROFILE_RUNTIME_DIR/lib/libclang_rt.profile.a"
 require_file "config.site" "$REPO_ROOT/sdk/config.site"
 
 if [ -n "${CLANG_RESOURCE_DIR:-}" ]; then
@@ -157,6 +161,7 @@ cp "$LIBCXX_DIR/lib/libc++abi.a" "$STAGING/lib/libc++abi.a"
 cp "$LIBCXX_DIR/lib/libunwind-module.a" "$STAGING/lib/libunwind-module.a"
 cp "$CONTINUATION_DIR/lib/libkandelo-continuation.a" "$STAGING/lib/"
 cp "$CONTINUATION_DIR/include/kandelo-continuation.h" "$STAGING/include/"
+cp "$PROFILE_RUNTIME_DIR/lib/libclang_rt.profile.a" "$STAGING/lib/"
 mkdir -p "$STAGING/include/c++"
 cp -RL "$LIBCXX_DIR/include/c++/v1" "$STAGING/include/c++/v1"
 

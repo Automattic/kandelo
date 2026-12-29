@@ -241,6 +241,28 @@ machines (`-fthinlto-index=`), hasn't been tested. And
 `-fwhole-program-vtables` is accepted but doesn't turn virtual calls into direct
 ones, because the SDK's plugin removes the type tests that optimization reads.
 
+### Profile-guided optimization
+
+Inside Kandelo, a build can record how a program runs and compile it again with
+that knowledge. The commands are clang's:
+
+```bash
+cc -O2 -fprofile-instr-generate program.c -o program
+LLVM_PROFILE_FILE=run-%p.profraw ./program   # a typical run
+llvm-profdata merge -o program.profdata run-*.profraw
+cc -O2 -fprofile-instr-use=program.profdata program.c -o program
+```
+
+The first build counts how often each piece of code runs, and the program writes
+its counts to a file when it exits. Shared libraries work too: each writes a file
+of its own, so put `%m` in `LLVM_PROFILE_FILE` to keep them apart. Projects have
+their own option for these steps, such as Python's `--enable-optimizations`.
+
+The counting code is LLVM's profiling runtime, `/usr/lib/libclang_rt.profile.a`
+(the package `clang-profile-runtime`). The SDK on a build machine doesn't come
+with it, so a link there fails unless its sysroot's `lib` has a copy, and the
+program has to run in Kandelo between the two builds anyway.
+
 ### C++ programs
 
 ```bash

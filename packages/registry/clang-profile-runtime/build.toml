@@ -1,0 +1,9 @@
+script_path = "packages/registry/clang-profile-runtime/build-clang-profile-runtime.sh"
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1
+inputs = [
+  "packages/registry/clang-profile-runtime/build-clang-profile-runtime.sh",
+  "scripts/package-build-roots.sh",
+  "sdk/activate.sh",
+]

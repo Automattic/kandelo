@@ -33,4 +33,5 @@ commit      = "UNPUBLISHED"
 # Revision 16 lets the host decide how much memory a program may use.
 # Revision 17 links files with names the driver does not know.
 # Revision 18 accepts -Werror in commands that link nothing.
-revision    = 18
+# Revision 19 ships the runtime of -fprofile-instr-generate.
+revision    = 19
