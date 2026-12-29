@@ -16,12 +16,7 @@ import {
 } from "./generated/abi";
 import type { ComponentWalk, StatResult } from "./types";
 
-/**
- * Map filesystem error codes to negative errno values.
- * Handles both Node.js-style string codes ("ENOENT") and
- * numeric codes from SFSError (2, 17, etc.).
- * Returns -EIO for unknown errors.
- */
+/** Names of errors, as Node gives them in `code`, and their negative errno values. */
 export const NEG_ERRNO_BY_NAME: Readonly<Record<string, number>> = {
   EPERM: -1,
   ENOENT: -2,
@@ -88,14 +83,22 @@ export const NEG_ERRNO_BY_NAME: Readonly<Record<string, number>> = {
   EINPROGRESS: -115,
 };
 
+/** What a browser's storage throws. Firefox has an exception of its own for a full device. */
+const NEG_ERRNO_BY_EXCEPTION: Readonly<Record<string, number>> = {
+  QuotaExceededError: -28,
+  NS_ERROR_FILE_NO_DEVICE_SPACE: -28,
+  NotFoundError: -2,
+};
+
+/**
+ * The negative errno value of a failure, -EIO for one that says nothing.
+ *
+ * WHY a numeric `code` is not looked at: a `DOMException` has a number there
+ * that is no errno. A full browser storage would be `EINVAL`.
+ */
 export function negErrno(err: unknown): number {
   if (err && typeof err === "object" && "code" in err) {
-    const code = (err as { code: string | number }).code;
-    // Numeric errno (e.g. `SFSError` from `vfs/vfs-errors.ts`), which uses
-    // negative codes (-2 for ENOENT, -17 for EEXIST, etc.)
-    if (typeof code === "number" && code !== 0) {
-      return code < 0 ? code : -code;
-    }
+    const { code } = err;
     if (typeof code === "string") {
       const mapped = NEG_ERRNO_BY_NAME[code];
       if (mapped !== undefined) return mapped;
@@ -107,7 +110,11 @@ export function negErrno(err: unknown): number {
       return errno < 0 ? errno : -errno;
     }
   }
-  // Check error message for errno names (e.g. plain Error("ENOENT") from DeviceFS)
+  if (err && typeof err === "object" && "name" in err && typeof err.name === "string") {
+    const mapped = NEG_ERRNO_BY_EXCEPTION[err.name];
+    if (mapped !== undefined) return mapped;
+  }
+  // A plain Error whose message begins with the name of an errno.
   if (err instanceof Error) {
     const name = /^([A-Z][A-Z0-9_]*)\b/.exec(err.message)?.[1];
     if (name !== undefined) {

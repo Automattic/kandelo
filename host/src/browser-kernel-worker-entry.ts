@@ -567,39 +567,20 @@ async function handleExportRootfsImageToFile(
     return;
   }
   const save = () => storageCloseLedger.run(async () => {
-    const handle = await (await openOpfsFileReference(msg.file)).createSyncAccessHandle();
-    const close = storageCloseLedger.retain(() => { handle.close(); });
+    const file = await OpfsOverlayStorageFile.openHandle(await openOpfsFileReference(msg.file), storageCloseLedger);
     let completed = false;
     let started = false;
     try {
-      if (handle.getSize() !== 0) {
+      if (file.len() !== 0) {
         throw new Error("rootfs export requires an empty OPFS staging file");
       }
       started = true;
       const storage: StagedRootfsImageStorage = {
-        writeAllAt(offset, bytes) {
-          let written = 0;
-          while (written < bytes.byteLength) {
-            const count = handle.write(bytes.subarray(written), { at: offset + written });
-            if (count <= 0 || count > bytes.byteLength - written) {
-              throw new Error("rootfs export OPFS write made no progress");
-            }
-            written += count;
-          }
-        },
-        readExactAt(offset, bytes) {
-          let read = 0;
-          while (read < bytes.byteLength) {
-            const count = handle.read(bytes.subarray(read), { at: offset + read });
-            if (count <= 0 || count > bytes.byteLength - read) {
-              throw new Error("rootfs export OPFS read made no progress");
-            }
-            read += count;
-          }
-        },
-        setSize: (length) => handle.truncate(length),
-        flush: () => handle.flush(),
-        getSize: () => handle.getSize(),
+        writeAllAt: (offset, bytes) => file.writeAllAt(offset, bytes),
+        readExactAt: (offset, bytes) => file.readExactAt(offset, bytes),
+        setSize: (length) => file.truncate(length),
+        flush: () => file.flush(),
+        getSize: () => file.len(),
       };
       const progress = msg.reportProgress
         ? (progress: StagedRootfsImageProgress) => post({ type: "rootfs_image_export_progress", requestId: msg.requestId, progress })
@@ -613,11 +594,11 @@ async function handleExportRootfsImageToFile(
     } finally {
       if (started && !completed) {
         try {
-          handle.truncate(0);
-          handle.flush();
+          file.truncate(0);
+          file.flush();
         } catch {}
       }
-      close();
+      file.close();
     }
   });
   try {
