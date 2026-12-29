@@ -2668,7 +2668,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 195,
+      "required_host_adapter_version": 196,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2742,7 +2742,6 @@
       "kernel_memory_group_stop_next",
       "kernel_memory_group_storage_action",
       "kernel_memory_group_storage_snapshot",
-      "kernel_memory_group_task_receipt",
       "kernel_owned_mapping_finish",
       "kernel_rootfs_format_version",
       "kernel_rootfs_inspect_file_version",
@@ -2854,10 +2853,9 @@
       "__abi_version",
       "kernel_alloc_scratch",
       "kernel_background_step",
-      "kernel_channel_answer",
-      "kernel_channel_attach",
       "kernel_channel_request",
       "kernel_channel_retire",
+      "kernel_clone_done",
       "kernel_commit_process_exit",
       "kernel_create_process",
       "kernel_dequeue_signal",
@@ -2942,11 +2940,8 @@
       "kernel_syscall_submit_module64_len",
       "kernel_syscall_submit_module64_ptr",
       "kernel_take_device_notices",
-      "kernel_thread_create",
       "kernel_thread_exit",
-      "kernel_thread_launch_failed",
       "kernel_trace_syscall",
-      "kernel_validate_task",
       "kernel_wait_next_timeout_ns",
       "kernel_wasi_module32_len",
       "kernel_wasi_module32_ptr",
@@ -2959,7 +2954,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 195,
+    "version": 196,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4344,16 +4339,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_channel_answer",
-      "signature": "(i32,i32,i64,i64,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_channel_attach",
-      "signature": "(i32,i32,i64) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_channel_request",
       "signature": "(i32,i32,i32,i32,i64,i64) -> (i32)"
     },
@@ -4366,6 +4351,11 @@
       "kind": "func",
       "name": "kernel_clear_fork_exec",
       "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_clone_done",
+      "signature": "(i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5159,11 +5149,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_memory_group_task_receipt",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_memory_grow_gate_addr",
       "signature": "() -> (i32)"
     },
@@ -5524,18 +5509,8 @@
     },
     {
       "kind": "func",
-      "name": "kernel_thread_create",
-      "signature": "(i32,i32,i64,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_thread_exit",
       "signature": "(i32,i32,i32) -> (i64)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_thread_launch_failed",
-      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5555,11 +5530,6 @@
     {
       "kind": "func",
       "name": "kernel_uname",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_validate_task",
       "signature": "(i32,i32) -> (i32)"
     },
     {
@@ -13912,7 +13882,6 @@
     }
   ],
   "thread_slot_contract": {
-    "create_waits": 1,
     "fork_launch_record_bytes": 64,
     "group_launch_bytes": 176,
     "launch_record_bytes": 96,

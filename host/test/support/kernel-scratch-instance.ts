@@ -6,7 +6,7 @@ import { modeledChannels } from "./mock-channels";
 type WasmValueType = "i32" | "i64";
 
 /** A mocked kernel serves requests with what else it models (`modeledChannels`). */
-const CHANNEL_EXPORTS = ["kernel_channel_request", "kernel_channel_answer", "kernel_channel_retire"];
+const CHANNEL_EXPORTS = ["kernel_channel_request", "kernel_clone_done", "kernel_channel_retire"];
 
 interface WasmFunctionSignature {
   readonly parameters: readonly WasmValueType[];
@@ -61,7 +61,7 @@ function signatures(
     },
     kernel_settle: { parameters: [i32], result: i32 },
     kernel_channel_request: { parameters: [pointer, i32, i32, i32, i64, i64], result: i32 },
-    kernel_channel_answer: { parameters: [i32, i32, i64, i64, i32], result: i32 },
+    kernel_clone_done: { parameters: [i32, i32, i32, i32], result: i32 },
     kernel_channel_retire: { parameters: [i32, i32, i64, i64, i32], result: i32 },
     kernel_exec_target_layout: {
       parameters: [i32, i32, i32, i32, pointer, i32],
@@ -149,10 +149,6 @@ function signatures(
     kernel_memory_group_capabilities: { parameters: [], result: i32 },
     kernel_memory_group_snapshot: {
       parameters: [i32,pointer,i32],
-      result:i32,
-    },
-    kernel_memory_group_task_receipt: {
-      parameters: [i32,i32,pointer,i32],
       result:i32,
     },
     kernel_get_process_state: {
@@ -345,24 +341,12 @@ function signatures(
       parameters: [pointer, i32],
       result: i32,
     },
-    kernel_thread_create: {
-      parameters: [i32, i32, i64, pointer, i32],
-      result: i32,
-    },
-    kernel_thread_launch_failed: {
-      parameters: [i32, i32],
-      result: i32,
-    },
     kernel_truncate: {
       parameters: [pointer, i32, i64],
       result: i32,
     },
     kernel_uname: {
       parameters: [pointer, i32],
-      result: i32,
-    },
-    kernel_validate_task: {
-      parameters: [i32, i32],
       result: i32,
     },
     kernel_kgpu_state: {

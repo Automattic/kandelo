@@ -4,7 +4,7 @@ export type { KernelCallbacks } from "./kernel";
 export { CentralizedKernelWorker } from "./kernel-worker";
 export type {
   CentralizedKernelCallbacks,
-  ThreadChannelAttachment,
+  ThreadLaunch,
 } from "./kernel-worker";
 export { SYSCALL_NAMES } from "./kernel-worker";
 export type { DirectSyscallCount, ProcessSnapshot, SyscallTraceEvent } from "./process-answers";

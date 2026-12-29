@@ -228,40 +228,6 @@ describe("exec host-state transition", () => {
     )).toBe(false);
   });
 
-  it("gives no channel to a thread of a program that exec replaced", async () => {
-    const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
-    const channel = createChannel(7, memory, 0);
-    const worker = createWorker({
-      processes: new Map([[7, { execGeneration: 0n, channels: [channel], memory, source: memory }]]),
-    });
-    const attachment = await issueThreadAttachment(worker, channel, 11);
-    worker.processes.get(7).replaced = { mainTold: true };
-    expect(() => worker.attachThreadChannel(attachment, 512)).toThrow("replacing its image");
-    expect(worker.processes.get(7).channels).toEqual([channel]);
-  });
-
-  it("rejects an old-memory clone after replacement registration", async () => {
-    const oldMemory = new WebAssembly.Memory({ initial: 1 });
-    const newMemory = new WebAssembly.Memory({ initial: 1 });
-    const oldChannel = createChannel(7, oldMemory, 0);
-    const worker = createWorker({
-      processes: new Map([[7, { execGeneration: 0n, channels: [oldChannel], memory: oldMemory, source: oldMemory }]]),
-    });
-    const pendingAttachment = await issueThreadAttachment(
-      worker,
-      oldChannel,
-      11,
-      1,
-      2,
-    );
-    const channels = [createChannel(7, newMemory, 0)];
-    worker.processes.set(7, { execGeneration: 0n, channels: [...channels], memory: newMemory, source: newMemory });
-
-    expect(() => worker.attachThreadChannel(pendingAttachment, 512)).toThrow("changed memory generation");
-    expect(worker.isProcessExecutionActive(7)).toBe(true);
-    expect(worker.processes.get(7).channels).toEqual(channels);
-  });
-
   it("rejects an exec call on a busy gate without queuing it for later", async () => {
     const calls: Record<string, ReturnType<typeof vi.fn>> = {
       kernel_exec_request_read: vi.fn(() => -22),
@@ -465,7 +431,6 @@ function createWorker(overrides: Record<string, unknown>, prepare?: (exports: Re
     "kernel_set_current_tid",
     "kernel_trace_syscall",
     "kernel_thread_exit",
-    "kernel_validate_task",
   ]) {
     if (!Object.prototype.hasOwnProperty.call(suppliedExports, name)) {
       exports[name] = vi.fn(() => 0);
@@ -490,8 +455,6 @@ function createWorker(overrides: Record<string, unknown>, prepare?: (exports: Re
     {
       kernelExports: exports,
       kernelExportNames: [
-        "kernel_thread_create",
-        "kernel_thread_launch_failed",
         // registerProcess reads the mandatory image generation under its
         // kernel entry. Listing the export without an implementation binds
         // the scratch fixture's neutral fresh-process generation; a test
@@ -523,49 +486,6 @@ function expectGateFailureCause(
   const cause = (failure as Error & { cause?: unknown }).cause;
   expect(cause).toBeInstanceOf(Error);
   expect((cause as Error).message).toContain(expectedMessage);
-}
-
-async function issueThreadAttachment(
-  worker: CentralizedKernelWorker,
-  channel: ReturnType<typeof createChannel>,
-  tid: number,
-  fnPtr = 1,
-  argPtr = 2,
-) {
-  let attachment: Parameters<CentralizedKernelWorker["attachThreadChannel"]>[0]
-    | undefined;
-  new DataView(channel.memory.buffer, channel.channelOffset)
-    .setUint32(CH_DATA, fnPtr, true);
-  new DataView(channel.memory.buffer, channel.channelOffset)
-    .setUint32(CH_DATA + 4, argPtr, true);
-  (worker as any).callbacks = {
-    onClone: (
-      value: Parameters<CentralizedKernelWorker["attachThreadChannel"]>[0],
-    ) => {
-      attachment = value;
-      return new Promise<void>(() => {});
-    },
-  };
-  const exports = workerKernelExports.get(worker);
-  if (!exports) throw new Error("test worker has no gated export resolver");
-  const kernelMemory = workerKernelMemories.get(worker);
-  if (!kernelMemory) throw new Error("test worker has no kernel Memory");
-  Object.assign(exports, threadExports(kernelMemory, (pid) => registeredMemory(worker, pid), () => tid));
-  const processView = new DataView(
-    channel.memory.buffer,
-    channel.channelOffset,
-  );
-  processView.setUint32(CH_STATUS, CHANNEL_STATUS_PENDING, true);
-  processView.setUint32(CH_SYSCALL, ABI_SYSCALLS.Clone, true);
-  for (let index = 0; index < 6; index++) {
-    processView.setBigInt64(CH_ARGS + index * CH_ARG_SIZE, 0n, true);
-  }
-  (worker as any).handleSyscall(channel);
-  for (let index = 0; index < 8 && !attachment; index++) {
-    await Promise.resolve();
-  }
-  if (!attachment) throw new Error("clone callback did not receive attachment");
-  return attachment;
 }
 
 function writeChannelSyscall(

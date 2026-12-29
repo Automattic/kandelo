@@ -192,7 +192,6 @@ describe("Rust-owned process wait lifecycle", () => {
       expect(markSignaled).toHaveBeenCalledWith(pid, HOST_PROCESS_FAILURES.protocolFailure.cause, 0);
       expect(onExit).not.toHaveBeenCalled();
       expect(onKernelFatal).toHaveBeenCalledOnce();
-      expect(channel.handling).toBe(true);
       expect(error).toHaveBeenCalledWith(
         "[handleSyscall] FATAL task binding error: " +
           `Kernel rejected tid ${tid} for process ${pid}: errno 3`,

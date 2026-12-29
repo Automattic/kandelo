@@ -42,7 +42,6 @@ interface TestChannel {
   source: WebAssembly.Memory;
   readonly channelOffset: number;
   i32View: Int32Array;
-  handling: boolean;
 }
 
 interface EntryHarness {
@@ -74,7 +73,6 @@ function makeHarness(): EntryHarness {
       0,
       CH_TOTAL_SIZE / Int32Array.BYTES_PER_ELEMENT,
     ),
-    handling: true,
   };
   const channelView = new DataView(processMemory.buffer);
   channelView.setUint32(CH_STATUS, CHANNEL_STATUS_PENDING, true);

@@ -74,7 +74,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_program_report",
   "kernel_start",
   "kernel_memory_group_storage_snapshot",
-  "kernel_memory_group_task_receipt",
   "kernel_pipe2",
   "kernel_poll",
   "kernel_process_attach_exe_handle",
@@ -96,7 +95,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_take_device_notices",
   "kernel_tcgetattr",
   "kernel_tcsetattr",
-  "kernel_thread_create",
   "kernel_truncate",
   "kernel_uname",
 ] as const);
@@ -185,8 +183,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_kgpu_drain":
     case "kernel_kgpu_complete":
       return REQUIRED_POINTER_1;
-    case "kernel_memory_group_task_receipt":
-      return REQUIRED_POINTER_2;
     case "kernel_drain_wait_completions":
     // Rust copies the decoded trace records into the lent bytes and keeps no
     // pointer.
@@ -235,7 +231,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_setsockopt":
     case "kernel_host_program_layout":
     case "kernel_socketpair":
-    case "kernel_thread_create":
       return REQUIRED_POINTER_3;
     case "kernel_exec_request_read":
     case "kernel_exec_target_layout":
@@ -281,7 +276,6 @@ function isKernelScratchExportName(
     case "kernel_memory_group_storage_snapshot":
     case "kernel_memory_group_storage_action":
     case "kernel_memory_group_snapshot":
-    case "kernel_memory_group_task_receipt":
     case "kernel_dequeue_signal":
     case "kernel_drain_wait_completions":
     case "kernel_exec_request_resolve_image":
@@ -320,7 +314,6 @@ function isKernelScratchExportName(
     case "kernel_send":
     case "kernel_setsockopt":
     case "kernel_socketpair":
-    case "kernel_thread_create":
     case "kernel_syscall_history":
     case "kernel_take_device_notices":
     case "kernel_link_closed":

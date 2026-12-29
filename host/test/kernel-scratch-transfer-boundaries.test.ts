@@ -40,7 +40,6 @@ interface TestChannel {
   source: WebAssembly.Memory;
   channelOffset: number;
   i32View: Int32Array;
-  handling: boolean;
 }
 
 interface ScratchHarness {
@@ -146,7 +145,6 @@ function makeScratchHarness(
       channelOffset,
       CH_TOTAL_SIZE / Int32Array.BYTES_PER_ELEMENT,
     ),
-    handling: true,
   };
   const handleChannel = vi.fn(
     (

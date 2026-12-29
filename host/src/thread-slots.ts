@@ -67,7 +67,7 @@ export function decodeThreadSlot(record: Uint8Array): KernelThreadSlot {
   return { id, ...threadSlotAt(address, byteLength, { offset: tlsOffset, byteLength: tlsLength }) };
 }
 
-/** Decode what `kernel_thread_create` wrote. */
+/** Decode what the kernel wrote about the thread of a `clone`. */
 export function decodeThreadLaunch(record: Uint8Array): KernelThreadLaunch {
   const [tid, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr, parentTidPtr] =
     readRecordFields(record, THREAD_SLOT_LAUNCH_RECORD_BYTES / 8).slice(THREAD_SLOT_RECORD_BYTES / 8);

@@ -477,19 +477,11 @@ const ownershipSeeds: OwnershipSeed[] = [
     why: "A process registration carries that process's own memory.",
   },
   {
-    declaration: "host/src/kernel-worker.ts::ThreadChannelAttachment.memory",
+    declaration: "host/src/kernel-worker.ts::ThreadLaunch.memory",
     target: "value",
     owner: "process-memory",
     form: "memory",
     why: "A thread attachment carries its owning process memory.",
-  },
-  {
-    declaration:
-      "host/src/kernel-worker.ts::PendingThreadChannelAttachment.memory",
-    target: "value",
-    owner: "process-memory",
-    form: "memory",
-    why: "A pending thread attachment carries process memory.",
   },
   {
     // Both hosts used to declare their own `ProcessGenerationOwnership`, and
@@ -755,13 +747,10 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#afterRequestWithinKernelEntry::kernel-export-direct-use::(exports.kernel_wait_next_timeout_ns as () => bigint)()",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#answerWithinKernelEntry::kernel-export-direct-use::answer( channel.pid, channel.tid, BigInt(channel.channelOffset), BigInt(value), errno)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.cloneDone::kernel-export-direct-use::done(pid, caller, tid, started ? 1 : 0)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#retireChannelWithinKernelEntry::kernel-export-direct-use::retire(channel.pid, channel.tid, BigInt(channel.channelOffset), generation, reason)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#attachGroupChannelWithinKernelEntry::kernel-export-direct-use::attach(channel.pid, tid, BigInt(channel.channelOffset))",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#adoptRootfs::kernel-export-direct-use::supportsStatLease()",
@@ -795,9 +784,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#removeFromKernelProcessTableWithinKernelEntry::kernel-export-direct-use::removeProcess(pid)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#threadLaunchFailedWithinKernelEntry::kernel-export-direct-use::launchFailed(pid, tid)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.giveBackThreadSlot.giveBack::kernel-export-direct-use::giveBack(pid, slot, surely ? 1 : 0)",
@@ -853,9 +839,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.execTargetSize::kernel-export-direct-use::size(ownerPid, target)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.validateKernelTid::kernel-export-direct-use::validateTask(pid, tid)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel.ts::WasmPosixKernel.#publishHostDirectoryRoots::kernel-export-direct-use::setAttributes?.(BigInt(handle), attributes.mode, attributes.uid, attributes.gid)",
@@ -1610,7 +1593,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "The kernel Worker's adapter for Workers the Worker supervisor owns (host/src/supervised-worker-adapter.ts). It transports a process or thread init, or the spare preparation (the shared kernel Memory and Module, for a spare to instantiate its own kernel instance), to the supervisor by structured clone, where the supervisor's ordinary Worker adapter hands it on to the Worker exactly as the kernel Worker's adapter did before (worker-entry.ts, worker-entry-browser.ts). The guest program receives the syscall trampoline, never the Memory.",
   },
   {
-    key: "host/src/thread-workers.ts::<module>::kernel-memory-escape::host.createWorker(init)",
+    key: "host/src/thread-workers.ts::ThreadWorkers.#start::kernel-memory-escape::host.createWorker(init)",
     disposition: "kernel-control",
     why: "The one launcher of pthread Workers for both hosts. Its init may carry the in-thread kernel's shared Memory (DirectWorkers.attachment), and host.createWorker is the entry's supervised adapter, reviewed above. The guest program receives the syscall trampoline, never the Memory.",
   },

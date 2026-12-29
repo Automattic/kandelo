@@ -268,22 +268,17 @@ pub mod process_layout_contract {
 
 /// How the kernel describes a thread's slot (`runtime_core::thread_slots`):
 /// five little-endian u64 values, id, address, length, TLS address and TLS
-/// length. `kernel_thread_create` adds seven that say how the thread starts:
+/// length. A `clone` adds seven that say how the thread starts:
 /// its id, the start routine and its argument, the stack, the thread pointer,
 /// the word cleared at its end and the caller's word that has its id.
 pub mod thread_slot_contract {
     pub const RECORD_BYTES: u32 = 40;
     pub const LAUNCH_RECORD_BYTES: u32 = 96;
 
-    /// What `kernel_thread_create` writes for a program in a memory group: the
+    /// What a `clone` leaves for a program in a memory group: the
     /// launch record, and what the thread's Worker needs to find its memory
     /// (`group_storage`).
     pub const GROUP_LAUNCH_BYTES: u32 = LAUNCH_RECORD_BYTES + super::group_storage::REPLY_BYTES as u32;
-
-    /// What `kernel_thread_create` answers when the caller waits in the kernel.
-    /// It wrote the generation of the wait, a little-endian u64. The host makes
-    /// the request again once the wait ends with `FLAG_CONTINUED`.
-    pub const CREATE_WAITS: i32 = 1;
 }
 
 /// What a host needs to start a `fork` child (`runtime_core::fork_start`):
@@ -4007,7 +4002,9 @@ pub mod abi {
     ///     leave (`channel_request::LISTEN`).
     /// 195: the kernel alone serves requests: `kernel_serve_call` and
     ///     `kernel_hold_if_stopped` are gone.
-    pub const HOST_ADAPTER_VERSION: u32 = 195;
+    /// 196: `clone` makes its thread by itself. The host starts it and says how that
+    ///     went (`kernel_clone_done`).
+    pub const HOST_ADAPTER_VERSION: u32 = 196;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;
@@ -4139,7 +4136,7 @@ pub mod abi {
     }
 
     /// What is left to do for the host after a request (`kernel_channel_request`)
-    /// or an answer (`kernel_channel_answer`).
+    /// or an answer (`kernel_clone_done`).
     pub mod channel_request {
         /// The program has its answer, and the thread goes on.
         pub const ANSWERED: u32 = 1;
@@ -4147,7 +4144,9 @@ pub mod abi {
         /// `kernel_drain_wait_completions` says so. Until then the channel's
         /// status stays `Pending`, and nobody needs to listen to it.
         pub const WAITS: u32 = 2;
-        /// The host starts the thread that this `clone` asks for, and answers.
+        /// This `clone` made a thread. The host starts it with what the kernel
+        /// wrote to the room of the request (`thread_slot_contract`), and says
+        /// how that went (`kernel_clone_done`).
         pub const CLONE: u32 = 4;
         /// This was the thread's last request. Its channel is gone.
         pub const THREAD_ENDED: u32 = 8;
@@ -4184,10 +4183,9 @@ pub mod abi {
         HostAdapterKernelExport::required("__abi_version"),
         HostAdapterKernelExport::required("kernel_alloc_scratch"),
         HostAdapterKernelExport::required("kernel_background_step"),
-        HostAdapterKernelExport::required("kernel_channel_answer"),
-        HostAdapterKernelExport::required("kernel_channel_attach"),
         HostAdapterKernelExport::required("kernel_channel_request"),
         HostAdapterKernelExport::required("kernel_channel_retire"),
+        HostAdapterKernelExport::required("kernel_clone_done"),
         HostAdapterKernelExport::required("kernel_commit_process_exit"),
         HostAdapterKernelExport::required("kernel_create_process"),
         HostAdapterKernelExport::required("kernel_dequeue_signal"),
@@ -4249,7 +4247,6 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_memory_group_stop_next"),
         HostAdapterKernelExport::optional("kernel_memory_group_storage_action"),
         HostAdapterKernelExport::optional("kernel_memory_group_storage_snapshot"),
-        HostAdapterKernelExport::optional("kernel_memory_group_task_receipt"),
         HostAdapterKernelExport::required("kernel_net_accept"),
         HostAdapterKernelExport::required("kernel_net_changed"),
         HostAdapterKernelExport::required("kernel_net_gateway_module32_len"),
@@ -4292,11 +4289,8 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_syscall_submit_module64_len"),
         HostAdapterKernelExport::required("kernel_syscall_submit_module64_ptr"),
         HostAdapterKernelExport::required("kernel_take_device_notices"),
-        HostAdapterKernelExport::required("kernel_thread_create"),
         HostAdapterKernelExport::required("kernel_thread_exit"),
-        HostAdapterKernelExport::required("kernel_thread_launch_failed"),
         HostAdapterKernelExport::required("kernel_trace_syscall"),
-        HostAdapterKernelExport::required("kernel_validate_task"),
         HostAdapterKernelExport::required("kernel_wait_next_timeout_ns"),
         HostAdapterKernelExport::required("kernel_wasi_module32_len"),
         HostAdapterKernelExport::required("kernel_wasi_module32_ptr"),

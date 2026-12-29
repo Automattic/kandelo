@@ -516,6 +516,15 @@ fn link_kernel(
     linker.func_wrap("env", "host_close_channel", |_: i32, _: u64| {})?;
     linker.func_wrap(
         "env",
+        "host_debug_log",
+        |kernel: Caller<'_, KernelHost>, at: u32, length: u32| -> wasmtime::Result<()> {
+            let line = read(&kernel.data().memory, at.into(), length as usize).map_err(wasmtime::Error::from_anyhow)?;
+            eprintln!("host-native: {}", String::from_utf8_lossy(&line));
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        "env",
         "host_publish_wait_completion",
         |caller: Caller<'_, KernelHost>, pid: u32, channel: u64, value: i64, errno: u32| -> i32 {
             let Some(guest) = caller.data().guests.get(&pid) else {

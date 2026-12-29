@@ -43,7 +43,6 @@ interface TestChannel {
   source: WebAssembly.Memory;
   channelOffset: number;
   i32View: Int32Array;
-  handling: boolean;
 }
 
 interface TransferHarness {
@@ -89,7 +88,6 @@ function makeChannel(pid: number): TestChannel {
     source: memory,
     channelOffset: 0,
     i32View: new Int32Array(memory.buffer),
-    handling: true,
   };
 }
 
@@ -635,8 +633,6 @@ describe("kernel transfer fatal latch", () => {
       const failure = harness.onKernelFatal.mock.calls[0]?.[0] as Error & { cause?: unknown };
       expect(failure.message).toContain("kernel export kernel_channel_request failed");
       expect(failure.cause).toBe(transferTrap);
-      expect(harness.channel.handling).toBe(true);
-      expect(deferredChannel.handling).toBe(true);
       expect(readChannelCompletion(harness.channel).status)
         .toBe(CHANNEL_STATUS_PENDING);
       expect(readChannelCompletion(deferredChannel).status)

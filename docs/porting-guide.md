@@ -624,13 +624,11 @@ const kernelWorker = new CentralizedKernelWorker(
       // program report and do what it answers with; see
       // host/src/program-driver.ts and program-launcher.ts.
     },
-    onClone: async (attachment) => {
-      const { pid, tid, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr, memory } =
-        attachment;
-      // PID/TID and launch values are bound to Rust's exact clone result by a
-      // one-shot host transport proof. Allocate a mailbox, consume it with
-      // kernelWorker.attachThreadChannel(attachment, channelOffset), then
-      // spawn the thread worker. The host never supplies a numeric TID.
+    onClone: async (thread) => {
+      // The kernel made this thread: `thread` has its pid and tid, its start
+      // routine and argument, its stack, and its slot in the program's memory
+      // with its channel. Start a Worker for it, and then call
+      // kernelWorker.cloneDone(thread, true), or with false if that failed.
     },
     onExit: (pid, status) => {
       // Handle process exit

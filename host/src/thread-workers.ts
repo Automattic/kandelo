@@ -3,9 +3,8 @@
  * and ending it.
  *
  * The kernel has made the thread before `launch` runs, and given it a slot in
- * the program's memory. Here the thread gets a channel and a Worker; the clone
- * returns once that Worker can run. If anything fails before then, `launch`
- * rejects and the kernel worker takes the thread back.
+ * the program's memory. Here the thread gets a Worker; the clone returns once
+ * that can run. If anything fails before then, the kernel takes the thread back.
  *
  * WHY JavaScript: Workers, their events and compiled modules exist only in the
  * engine. The host says how sure it is that a Worker has stopped; the kernel
@@ -17,14 +16,15 @@ import {
   type WorkerAbsence,
 } from "./deferred-worker-handle";
 import { WORKER_LEFT } from "./generated/abi";
-import type { HostDiagnostic } from "./host-diagnostic";
+import { formatHostErrorDiagnostic, type HostDiagnostic } from "./host-diagnostic";
 import { retryKernelEntryResult, retryKernelEntryResultForGeneration } from "./kernel-entry-retry";
 import {
   isCurrentProcessGeneration,
   type CentralizedKernelWorker,
-  type ThreadChannelAttachment,
+  type ThreadLaunch,
 } from "./kernel-worker";
 import { addressSpaceOf } from "./process-lifecycle";
+import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-gate";
 import type { ProcessGenerationObservations } from "./process-generation-observation";
 import type { ProgramDriver, ProgramImage, ProgramThreadWorker } from "./program-driver";
 import type { LibraryImage } from "./library-image";
@@ -139,38 +139,45 @@ export class ThreadWorkers<Image extends ThreadedImage> {
     this.#modules.clear();
   }
 
-  /** Start the Worker of a thread the kernel has just made (`onClone`). */
-  readonly launch = async (attachment: ThreadChannelAttachment): Promise<void> => {
+  /**
+   * Start the Worker of a thread the kernel has just made (`onClone`), and tell
+   * the kernel how that went. `admit` runs it unless the computer shuts down.
+   */
+  async launch(thread: ThreadLaunch, admit: (start: () => Promise<void>) => Promise<void>): Promise<void> {
+    const kernel = this.#host.kernel();
+    const done = (started: boolean): Promise<void> => retryKernelEntryResult(() => kernel.cloneDone(thread, started));
+    let worker: ThreadWorker | undefined;
+    try {
+      await admit(() => this.#start(thread, (made) => { worker = made; }));
+    } catch (error) {
+      if (!isProcessMemoryCreatorAdmissionClosed(error)) {
+        console.error(`[kernel-worker] pid=${thread.pid} tid=${thread.tid}: the thread did not start: ${
+          formatHostErrorDiagnostic(error)}`);
+      }
+      await done(false);
+      // The end of its Worker gives it back, if there is one.
+      if (!worker) await kernel.giveBackThreadSlot(thread.pid, thread.slot.id, true);
+      return;
+    }
+    await done(true);
+  }
+
+  async #start(thread: ThreadLaunch, made: (worker: ThreadWorker) => void): Promise<void> {
     const host = this.#host;
     const kernel = host.kernel();
-    const { pid, tid, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr, memory, slot, place } = attachment;
+    const { pid, tid, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr, memory, space, slot, place } = thread;
     const image = host.images.get(pid);
     if (!image) throw new Error(`Unknown pid ${pid} for clone`);
-    const space = addressSpaceOf(image);
     /** Another thread may commit an exec whenever this launch waits. The old
      * program must then not get a thread in the new one. */
     const isCurrentImage = () =>
       isCurrentProcessGeneration(host.images, pid, image, memory, kernel.isExecHandoffActive(pid));
-    const whileCurrent = async <T>(operation: () => T, during: string): Promise<T> => {
-      const state = await retryKernelEntryResultForGeneration(isCurrentImage, operation);
-      if (state.status === "stale") throw new Error(`Process ${pid} changed generation during ${during}`);
-      return state.value;
-    };
-
     const threadModule = this.#modules.get(pid)
       // Threads of every process that runs these exact bytes share one module.
       ?? await kernel.wasmModules.threadModule(image.programBytes, patchWasmForThread);
-    if (!await whileCurrent(() => kernel.isProcessExecutionActive(pid), "clone")) {
-      throw new Error(`Process ${pid} changed generation during clone`);
-    }
+    const active = await retryKernelEntryResultForGeneration(isCurrentImage, () => kernel.isProcessExecutionActive(pid));
+    if (active.status === "stale" || !active.value) throw new Error(`Process ${pid} changed generation during clone`);
     this.#modules.set(pid, threadModule);
-
-    // Until the channel is attached, the kernel worker takes the slot back
-    // when this fails. From then on it is ours to give back.
-    await whileCurrent(
-      () => kernel.attachThreadChannel(attachment, slot.channelOffset),
-      "clone attachment",
-    );
 
     const startupPermit = createProcessWorkerStartupPermit();
     const init = {
@@ -212,6 +219,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       workerQuiescence: createWorkerQuiescence(),
       readiness: createThreadWorkerReadiness(),
     };
+    made(launched);
     const roster = this.#threads.get(pid) ?? [];
     roster.push(launched);
     this.#threads.set(pid, roster);
@@ -262,7 +270,6 @@ export class ThreadWorkers<Image extends ThreadedImage> {
         void end();
       }
     } catch (error) {
-      kernel.finalizeThreadExit(pid, tid, slot.channelOffset);
       void end();
       throw error;
     }
@@ -274,7 +281,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
     // A constructed Worker may not run yet. The clone returns when it can, or
     // fails when it ends first; no time limit stands in for either.
     await launched.readiness.promise;
-  };
+  }
 
   #listen(
     pid: number,

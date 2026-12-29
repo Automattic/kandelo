@@ -4,7 +4,7 @@
 
 mod grouped;
 
-pub(super) use grouped::{clone_waits, cloned, lost};
+pub(super) use grouped::{attach, lost};
 
 use super::*;
 use crate::cpu_time::At;
@@ -32,23 +32,30 @@ pub extern "C" fn kernel_channel_request(
     request(scratch_ptr, pid, tid, channel, generation).map_or_else(|error| -(error as i32), |left| left as i32)
 }
 
-/// The answer to a request that the host takes part in (`channel_request::CLONE`).
+/// The Worker of thread `made` of `pid` runs (`started`), or there is none: then
+/// nothing stays of the thread but its slot, which the host gives back
+/// (`kernel_give_back_thread_slot`). Thread `tid`, whose `clone` made it, hears
+/// of it if it still waits for that. Returns `channel_request` bits for `tid`,
+/// or a negated errno.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_channel_answer(pid: u32, tid: u32, channel: u64, value: i64, errno: u32) -> i32 {
-    let request = grouped::served(pid, tid)
-        .or_else(|| crate::wait_park::take_request(pid, tid))
-        .unwrap_or(Request { channel, flags: 0, state: RequestState::Waits, group: None });
-    match finish(pid, tid, request, value, errno, false) {
-        Ok(state) => (state | news()) as i32,
-        Err(error) => -(error as i32),
-    }
-}
-
-/// The host has a channel at address `channel` for thread `tid` of `pid`,
-/// which runs or is about to. Returns 0 or a negated errno.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_channel_attach(pid: u32, tid: u32, channel: u64) -> i32 {
-    grouped::attach(pid, tid, channel).map_or_else(|error| -(error as i32), |()| 0)
+pub extern "C" fn kernel_clone_done(pid: u32, tid: u32, made: u32, started: u32) -> i32 {
+    let done = || {
+        let _gkl = GklGuard::acquire();
+        if started == 0 {
+            let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+            match crate::thread_create::launch_failed(table, &mut WasmHostIO, pid, made) {
+                // It is gone already, as after an exec.
+                Ok(()) | Err(Errno::ESRCH) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let request = grouped::take_clone(pid, tid, made)
+            .or_else(|| crate::wait_park::with(|parks| parks.take_clone(pid, tid, made)));
+        let Some(request) = request else { return Ok(news()) };
+        let (value, errno) = if started == 0 { (-1, Errno::ENOMEM as u32) } else { (made.into(), 0) };
+        Ok(finish(pid, tid, request, value, errno, false)? | news())
+    };
+    done().map_or_else(|error| -(error as i32), |left| left as i32)
 }
 
 /// Thread `tid` of `pid` is to leave its program, which is image `generation`
@@ -243,10 +250,7 @@ fn act(scratch: usize, pid: u32, tid: u32, request: Request, header: &Header) ->
     match nr {
         ext::SYS_CLONE => {
             note();
-            if request.group.is_none() {
-                crate::wait_park::keep_request(pid, tid, request);
-            }
-            Ok(left::CLONE)
+            clone(scratch, pid, tid, request)
         }
         host::SYS_FORK | host::SYS_VFORK | host::SYS_SPAWN | host::SYS_EXECVE | host::SYS_EXECVEAT => {
             note();
@@ -280,6 +284,61 @@ fn act(scratch: usize, pid: u32, tid: u32, request: Request, header: &Header) ->
         }
         _ => serve(scratch, pid, tid, request, nr, header),
     }
+}
+
+/// Make the thread that a `clone` asks for. The host starts it with what is in
+/// `scratch` then (`thread_slot_contract`), and the caller hears of it when it
+/// runs ([`kernel_clone_done`]).
+fn clone(scratch: usize, pid: u32, tid: u32, request: Request) -> Result<u32, Errno> {
+    use runtime_core::group_operation::GroupThread;
+    use crate::memory_group::StorageReply;
+    use wasm_posix_shared::thread_slot_contract::{GROUP_LAUNCH_BYTES, LAUNCH_RECORD_BYTES};
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    // SAFETY: the host lends a whole channel, and nothing else uses it now.
+    let room = unsafe { slice::from_raw_parts_mut(scratch as *mut u8, GROUP_LAUNCH_BYTES as usize) };
+    let (record, place) = room.split_at_mut(LAUNCH_RECORD_BYTES as usize);
+    let made = match request.group {
+        None => crate::thread_create::create(table, &mut WasmHostIO, pid, tid, request.channel),
+        Some((receipt, _)) => match group_calls::create_thread(table, pid, tid).unwrap_or(Err(Errno::ESRCH)) {
+            // The program's other threads have to stand still first.
+            Ok(GroupThread::Waits(_)) => return Ok(grouped::waits(receipt)? | left::EVENTS),
+            Ok(GroupThread::Made((launch, descriptor))) => {
+                StorageReply { descriptor: Some(descriptor), value: 0, wait: None }.encode(place)?;
+                Ok(launch)
+            }
+            Err(error) => Err(error),
+        },
+    };
+    let launch = match made {
+        Ok(launch) => launch,
+        Err(error) => {
+            if error == Errno::EAGAIN {
+                tell_of_limit(pid);
+            }
+            return finish(pid, tid, request, -1, error as u32, false).map(|state| state | news());
+        }
+    };
+    launch.encode(record.try_into().map_err(|_| Errno::EFAULT)?);
+    let made = launch.start.tid;
+    match request.group {
+        Some((receipt, _)) => grouped::cloned(receipt, made, crate::thread_slots::channel_of(launch.slot.address)),
+        None => crate::wait_park::keep_request(pid, tid, Request { state: RequestState::Cloning(made), ..request }),
+    }
+    Ok(left::CLONE)
+}
+
+/// Say once why `pid` gets no more threads.
+fn tell_of_limit(pid: u32) {
+    let Some(proc) = (unsafe { &mut *PROCESS_TABLE.0.get() }).get_mut(pid) else { return };
+    if proc.vfork_child || core::mem::replace(&mut proc.thread_slots.limit_told, true) {
+        return;
+    }
+    let line = alloc::format!(
+        "[kernel] pid={pid} has as many threads as it may. Rebuild it with --kandelo-thread-slots=N, or raise the \
+         host's defaultThreadSlots."
+    );
+    unsafe { host_debug_log(line.as_ptr(), line.len() as u32) };
 }
 
 /// Start a program for the calling thread, or in its place.
@@ -461,7 +520,7 @@ pub(super) fn deliver(pid: u32, tid: u32, value: i32, flags: u32) -> bool {
             }
             // Nobody has looked at it yet. The host makes the request again.
             RequestState::New => return true,
-            RequestState::Waits => {
+            RequestState::Waits | RequestState::Cloning(_) => {
                 crate::wait_park::keep_request(pid, tid, request);
                 return false;
             }

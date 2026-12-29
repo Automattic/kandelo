@@ -3,8 +3,8 @@
 //! The kernel reads the request out of the caller's syscall channel, checks
 //! it, makes the thread with its own slot (`thread_slots`) and writes its id
 //! where the caller wants it. The host then starts a Worker for it. The caller
-//! learns the result only when that Worker can run; when it cannot be started,
-//! [`launch_failed`] leaves no trace of the thread but its slot, which the host
+//! learns the result only when that Worker can run (`kernel_clone_done`); when
+//! it cannot be started, [`launch_failed`] leaves no trace of the thread but its slot, which the host
 //! gives back (`thread_slots::give_back`).
 //!
 //! In a memory group the slot takes longer to make (`group_operation`), because
