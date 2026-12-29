@@ -1,0 +1,3 @@
+#!/bin/sh
+# As egrep, for fixed strings.
+exec /bin/grep -F "$@"

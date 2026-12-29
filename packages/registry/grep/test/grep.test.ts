@@ -1,11 +1,15 @@
 /**
  * Tests for GNU grep running on the kandelo.
  */
+import { readFileSync } from "node:fs";
 import { describe, it, expect } from "vitest";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
 import { tryResolveBinary } from "../../../../host/src/binary-resolver";
+import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
 
 const grepBinary = tryResolveBinary("programs/grep/grep.wasm");
+
+const rootfs = tryResolveBinary("programs/rootfs.kandelo-disk");
 
 const hasGrep = !!grepBinary;
 
@@ -108,4 +112,32 @@ describe.skipIf(!hasGrep)("GNU grep", () => {
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toBe("in the beginning\nit is in here\n");
   });
+});
+
+describe.skipIf(!rootfs)("egrep and fgrep in the base system", () => {
+  it.each([
+    ["egrep", "a(b|c)", "abd\nacd\n"],
+    ["fgrep", "a.d", "a.d\n"],
+  ])("%s reads its pattern as its name says", async (name, pattern, expected) => {
+    let output = "";
+    const append = (_pid: number, data: Uint8Array) => {
+      output += new TextDecoder().decode(data);
+    };
+    const host = new NodeKernelHost({
+      rootfsImage: new Uint8Array(readFileSync(rootfs!)),
+      onStdout: append,
+      onStderr: append,
+    });
+    await host.init();
+    try {
+      const program = await host.spawnFromVfs(`/bin/${name}`, [name, pattern], {
+        stdin: new TextEncoder().encode("abd\nacd\na.d\n"),
+        env: ["PATH=/usr/bin:/bin"],
+      });
+      expect(await program.exit, output).toBe(0);
+      expect(output).toBe(expected);
+    } finally {
+      await host.destroy();
+    }
+  }, 60_000);
 });

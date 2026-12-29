@@ -118,6 +118,12 @@
 /etc/ssl/cert.pem                       f  0644  0  0
 /etc/ssl/certs/ca-certificates.crt      f  0644  0  0  src=images/rootfs/etc/ssl/cert.pem
 
+# ── grep under its old names ───────────────────────────────────────
+# Scripts, as GNU grep installs them: a link would search for a basic
+# regular expression. /bin/grep comes from the package manifest.
+/bin/egrep       f  0755  0  0
+/bin/fgrep       f  0755  0  0
+
 # ── Shells ─────────────────────────────────────────────────────────
 # /bin/sh is provided by the generated package manifest as a symlink to
 # /bin/bash.
