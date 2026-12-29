@@ -22,7 +22,7 @@ use crate::toolchain::{Toolchain, read_abi_contract_digest, resolve_lld_major};
 use crate::wasm::{
     CALLTYPES_SECTION, exports_function_with_prefix, imports_function, is_relocatable,
     is_wasm_module, library_cxx_use, with_abi_contract_section, with_code_hash_section,
-    with_memory_init_export, without_custom_section,
+    without_custom_section,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1981,12 +1981,10 @@ fn run_compiler_link(
 
     // No readable output (e.g. -o /dev/null on some hosts): nothing to inspect.
     let mut module = std::fs::read(&output).ok();
-    if args.iter().any(|arg| arg == "-Wl,--shared") {
-        if let Some(linked) = module.as_deref().filter(|m| is_wasm_module(m)) {
-            if let Some(exported) = with_memory_init_export(linked)? {
-                write_output(&output, &exported)?;
-                module = Some(exported);
-            }
+    if let Some(linked) = module.as_deref().filter(|m| is_wasm_module(m)) {
+        if let Some(explicit) = wasm_artifact::with_explicit_start(linked).map_err(|error| error.0)? {
+            write_output(&output, &explicit)?;
+            module = Some(explicit);
         }
     }
     // Nobody asked for this level, so it must not cost a program compiled

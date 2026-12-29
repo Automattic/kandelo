@@ -187,7 +187,7 @@ fn runtime_declarations_insert_missing_sections_and_append_existing_ones() {
         r#"(module
       (memory 1) (table 1 funcref) (global $g (mut i32) (i32.const 9)) (tag)
       (func $old (export "old") (result i32) global.get $g)
-      (func $start) (start $start)
+      (func)
       (elem (i32.const 0) $old) (data (i32.const 0) "x"))"#,
     ] {
         let input = wat::parse_str(text).unwrap();

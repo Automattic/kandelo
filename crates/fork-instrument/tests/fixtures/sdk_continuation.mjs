@@ -118,7 +118,7 @@ const parent = instantiate(parentState);
 const names = Object.keys(parent.exports);
 assert(!names.some(name => name.startsWith('__kandelo_local_continuation_')), names.join());
 assert.equal(names.some(name => name.startsWith('wpk_fork_')), forks);
-if (forks) parent.exports.wpk_fork_module_bootstrap();
+if (forks) parent.exports.__wasm_init_memory();
 
 if (scenario === 'interleaved') {
   const guest = parent.exports;

@@ -14,6 +14,7 @@ import {
   LOADER_IMPORT, LOADER_INSPECT, LOADER_INSPECT_VERSION, LOADER_MAP, LOADER_MAP_VERSION, LOADER_MODULE,
   LOADER_REASON,
 } from "../src/generated/program-extensions";
+import { INIT_MEMORY_EXPORT } from "../src/generated/abi";
 import { libraryListAnswers } from "./support/library-list";
 import { readLibraryFile } from "./support/wasm-reader";
 
@@ -66,7 +67,7 @@ const MEMORY_PAGES = 7;
 const EMPTY_INDEX = [...bytes("KDS1"), 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
 /**
- * A side module whose start function stores `env.host_value()` at 1024
+ * A side module that fills its memory with `env.host_value()` at 1024
  * and `napi.napi_value()` at 1028, as an addon built with Node's stock
  * headers imports N-API from `napi`.
  */
@@ -82,7 +83,7 @@ const SIDE_MODULE = Uint8Array.from([
     ...name("napi"), ...name("napi_value"), 0x00, 0,
   ]),
   ...section(3, [1, 1]),
-  ...section(8, [2]),
+  ...section(7, [1, ...name(INIT_MEMORY_EXPORT), 0x00, 2]),
   ...section(10, [1, 18,
     0x00,
     0x41, 0x80, 0x08, 0x10, 0x00, 0x36, 0x02, 0x00,

@@ -41,6 +41,10 @@ pub fn provided() -> impl Iterator<Item = (&'static str, DescriptorKind)> {
             .then_some((abi::WPK_FORK_UNWIND_TAG_IMPORT_NAME, DescriptorKind::Tag)))
 }
 
+pub fn is_wasi(facts: &ArtifactFacts) -> bool {
+    facts.import_descriptors.iter().any(|import| import.module == WASI_MODULE)
+}
+
 /// What to say, after its name, of a program that no host can run although it is
 /// whole: it imports from `env` what none supplies, whether it would use it or
 /// not (an engine links all or nothing), or it is a WASI program whose memory
@@ -52,9 +56,8 @@ pub fn refusal(facts: &ArtifactFacts) -> Option<String> {
     if facts.is_relocatable || facts.is_relocatable_object {
         return None;
     }
-    let imports = |module: &str| facts.import_descriptors.iter().any(|import| import.module == module);
-    if imports(WASI_MODULE) {
-        return if imports(memory_group::MODULE) {
+    if is_wasi(facts) {
+        return if facts.import_descriptors.iter().any(|import| import.module == memory_group::MODULE) {
             Some("is a WASI program, which cannot be in a memory group.".into())
         } else if facts.memory_pointer_widths.len() > facts.shared_memory_imports {
             Some("is a WASI program whose memory the kernel cannot reach. Build it again with \

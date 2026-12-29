@@ -28,7 +28,7 @@
     @INDEX@.const 0 i32.load8_u $local i32.add
     @INDEX@.const 1 call_indirect $shared (type $answer) i32.add
     call $observe)
-  (start $start)
+  (export "__wasm_init_memory" (func $start))
   (func (export "read_table") (result i32)
     @INDEX@.const 1 call_indirect $shared (type $answer))
   (func (export "read_local_table") (result i32)

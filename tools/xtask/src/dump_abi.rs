@@ -2521,8 +2521,12 @@ pub(crate) fn render_ts_module() -> String {
             shared::abi::WPK_FORK_MODULE_STATE_IMPORT_TABLE_STATE_OWNED,
         ),
         (
-            "WPK_FORK_EXPORT_MODULE_BOOTSTRAP",
-            shared::abi::WPK_FORK_EXPORT_MODULE_BOOTSTRAP,
+            "INIT_MEMORY_EXPORT",
+            shared::abi::INIT_MEMORY_EXPORT,
+        ),
+        (
+            "INIT_ADDRESSES_EXPORT",
+            shared::abi::INIT_ADDRESSES_EXPORT,
         ),
         (
             "WPK_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE",
@@ -10365,7 +10369,7 @@ mod tests {
         }));
 
         let exports = fork["required_exports"].as_array().unwrap();
-        assert_eq!(exports.len(), 20);
+        assert_eq!(exports.len(), 19);
         assert!(exports.iter().any(|entry| {
             entry["name"] == json!("__wpk_fork_exception_materialize")
                 && entry["params"] == json!(["i32"])

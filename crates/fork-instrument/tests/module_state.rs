@@ -11,7 +11,7 @@ use std::{
 use walrus::{ExportItem, FunctionId, ImportKind, Module, ValType};
 
 use wasm_posix_program_abi::abi::{
-    WPK_FORK_EXPORT_MODULE_BOOTSTRAP, WPK_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE,
+    INIT_MEMORY_EXPORT, WPK_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE,
     WPK_FORK_EXPORT_MODULE_STATE_RESTORE, WPK_FORK_EXPORT_MODULE_STATE_SAVE,
     WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP, WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE,
     WPK_FORK_IMPORTED_GLOBALS_SECTION, WPK_FORK_IMPORTED_TABLES_HEADER_SIZE,
@@ -217,7 +217,7 @@ fn module_state_imports_and_exports_use_exact_wasm32_signatures() {
     assert_eq!(
         signature(
             &module,
-            export_function(&module, WPK_FORK_EXPORT_MODULE_BOOTSTRAP)
+            export_function(&module, INIT_MEMORY_EXPORT)
         ),
         (vec![], vec![]),
     );
@@ -504,7 +504,7 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
           (data $active_data (i32.const 16) "\31\32\33")
           (data $late_data "xyz")
 
-          (func $module_start
+          (func (export "__wasm_init_memory")
             global.get $start_count
             i32.const 1
             i32.add
@@ -512,7 +512,6 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
             i32.const 16
             i32.const 0x44
             i32.store8)
-          (start $module_start)
 
           (func (export "mutate") (param $owned externref)
             i32.const 0x11223344
@@ -904,11 +903,11 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
         },
       );
       if (parent.exports.start_count() !== 0) {
-        throw new Error("original start ran during raw instantiation");
+        throw new Error("instantiation filled the memory");
       }
-      parent.exports.wpk_fork_module_bootstrap();
+      parent.exports.__wasm_init_memory();
       if (parent.exports.start_count() !== 1 || parent.exports.active_data_byte() !== 0x44) {
-        throw new Error("parent bootstrap did not preserve segment/start ordering");
+        throw new Error("the memory was not filled first by segments, then by the source");
       }
       const owned = Object.freeze({ handle: 77, parent: true });
       parent.exports.mutate(owned);
@@ -930,7 +929,7 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
       );
       thread.exports.wpk_fork_module_thread_bootstrap();
       if (thread.exports.start_count() !== 0) {
-        throw new Error("pthread bootstrap reran original start");
+        throw new Error("pthread bootstrap filled the memory again");
       }
       if (thread.exports.active_data_byte() !== 0x7a) {
         throw new Error("pthread bootstrap overwrote shared linear memory");
@@ -996,7 +995,7 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
       child.exports.wpk_fork_module_state_finish_restore(7);
       child.exports.wpk_fork_module_state_finish_restore(7);
 
-      if (child.exports.start_count() !== 1) throw new Error("child reran original start");
+      if (child.exports.start_count() !== 1) throw new Error("child filled the memory again");
       if (child.exports.active_data_byte() !== 0x7a) {
         throw new Error("child reran active data initialization over copied memory");
       }

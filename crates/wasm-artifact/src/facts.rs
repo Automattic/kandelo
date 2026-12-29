@@ -528,9 +528,8 @@ pub struct ArtifactFacts {
     pub library_contracts: Vec<Vec<u8>>,
     /// Every custom section name, in order, including duplicates.
     pub custom_section_names: Vec<String>,
-    /// A retained native `start` section. Instrumentation must move
-    /// initialization into `wpk_fork_module_bootstrap`, so a surviving start
-    /// section proves the transform did not complete.
+    /// A `start` section, which no module for Kandelo has
+    /// ([`abi::INIT_MEMORY_EXPORT`]).
     pub native_start_count: u32,
     /// Whether the module imports `kernel.kernel_fork`, which is what makes it
     /// a main-program fork participant rather than a side module.

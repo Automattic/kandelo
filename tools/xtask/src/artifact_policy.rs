@@ -172,6 +172,7 @@ fn inspect(bytes: &[u8], options: &Options) -> Result<(Vec<String>, bool), Strin
         expected_abi_contract_digest: digest.as_deref(),
         required_exports: &required,
         forbidden_exports: &forbidden,
+        allows_start_section: required == wasm_posix_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS,
         forbid_fork_instrumentation: options.forbid_fork_instrumentation,
         fork_contract: match options.require_fork_instrumentation {
             None => ForkContractCheck::UnlessRelocatableObject,

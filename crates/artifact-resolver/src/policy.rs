@@ -33,18 +33,24 @@ pub(crate) fn applies(rel_path: &str, side_module: bool) -> bool {
 /// An image's declared kernel ABI is not judged here: the kernel refuses a
 /// mismatched image when it loads it.
 pub(crate) fn failures(bytes: &[u8], rel_path: &str, fork: Option<ForkInstrumentation>) -> Vec<String> {
-    let kernel = rel_path == "kernel.wasm";
+    // Vite's build input names the local build's own tree.
+    let name = rel_path.strip_prefix(crate::SOURCE_ONLY_TREE)
+        .and_then(|name| name.strip_prefix('/')).unwrap_or(rel_path);
+    let kernel = name == "kernel.wasm";
     let fork_disabled = fork == Some(ForkInstrumentation::Disabled);
     let policy = ArtifactPolicy {
         expected_abi: Some(ABI_VERSION),
         required_exports: if kernel {
             HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS
-        } else if rel_path.starts_with("programs/") {
+        } else if name.starts_with("programs/") {
             PROGRAM_EXPORTS
         } else {
             &[]
         },
         forbidden_exports: if kernel { LEGACY_KERNEL_EXEC_EXPORTS } else { &[] },
+        // Beside the kernel lie modules that hosts run themselves, each once in a
+        // memory of its own. Programs and test programs lie in directories.
+        allows_start_section: !name.contains('/'),
         forbid_fork_instrumentation: fork_disabled,
         fork_contract: if fork_disabled {
             ForkContractCheck::Skip

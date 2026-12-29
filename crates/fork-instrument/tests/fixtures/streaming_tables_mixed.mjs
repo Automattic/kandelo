@@ -6,7 +6,7 @@ const load = name => new WebAssembly.Module(readFileSync(new URL(name, import.me
 const journal = createTableJournal(false, false);
 const store = createReferenceStore(load('./provider.wasm'), false, { bind: journal.bind });
 const parent = store.instantiate();
-parent.instance.exports.wpk_fork_module_bootstrap();
+parent.instance.exports.__wasm_init_memory();
 parent.instance.exports.prepare();
 assert.equal(parent.instance.exports.verify(), 1);
 parent.instance.exports.wpk_fork_module_state_save(7);

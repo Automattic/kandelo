@@ -59,7 +59,7 @@ describe("WasmModuleCache", () => {
     expect(second).toBe(first);
     expect(third).not.toBe(first);
     expect(compile).toHaveBeenCalledTimes(2);
-    expect(cache.stats()).toMatchObject({ compiles: 2, hits: 1, digests: 0 });
+    expect(cache.stats()).toMatchObject({ compiles: 2, hits: 1 });
   });
 
   it("never reuses a module for different bytes", async () => {
@@ -85,7 +85,6 @@ describe("WasmModuleCache", () => {
     ]);
     expect(second).toBe(first);
     expect(cache.programTemplateId(reopened)).toEqual(cache.programTemplateId(bytes));
-    expect(cache.stats().digests).toBe(0);
 
     const rewritten = await cache.programModule(moduleBytes("b"), { kernel, version: 2n });
     expect(rewritten).not.toBe(first);
@@ -94,7 +93,7 @@ describe("WasmModuleCache", () => {
     const otherFile = await cache.programModule(otherBuffer, { kernel: otherKernel, version: 1n });
     expect(otherFile).not.toBe(first);
     expect(cache.programTemplateId(otherBuffer)).not.toEqual(cache.programTemplateId(bytes));
-    expect(cache.stats()).toMatchObject({ compiles: 3, digests: 0 });
+    expect(cache.stats()).toMatchObject({ compiles: 3 });
   });
 
   it("uses a verified archive key for compilation and fork setup without hashing the Wasm", async () => {
@@ -107,7 +106,7 @@ describe("WasmModuleCache", () => {
     expect(cache.programTemplateId(reopened)).toEqual(archiveKey);
     expect(await cache.programModule(moduleBytes("b"), { archiveKey: new Uint8Array(32).fill(2) }))
       .not.toBe(module);
-    expect(cache.stats()).toMatchObject({ digests: 0, compiles: 2, hits: 1 });
+    expect(cache.stats()).toMatchObject({ compiles: 2, hits: 1 });
   });
 
   it("returns a copy of the fork template ID for the exact identified buffer", async () => {
@@ -169,60 +168,16 @@ describe("WasmModuleCache", () => {
     });
   });
 
-  it("keys thread modules on the original program identity and patches once", async () => {
-    const compile = vi.fn((bytes: ArrayBuffer) => WebAssembly.compile(bytes));
-    const cache = new WasmModuleCache({ compile });
-    const program = moduleBytes("program");
-    const patch = vi.fn(() => moduleBytes("thread"));
-    const proof = { archiveKey: new Uint8Array(32).fill(1) };
-
-    const programModule = await cache.programModule(program, proof);
-    const thread = await cache.threadModule(program, patch);
-    const sameProgramOtherProcess = copy(program);
-    await cache.programModule(sameProgramOtherProcess, proof);
-    const otherThread = await cache.threadModule(sameProgramOtherProcess, patch);
-
-    expect(thread).not.toBe(programModule);
-    expect(otherThread).toBe(thread);
-    expect(patch).toHaveBeenCalledTimes(1);
-    expect(compile).toHaveBeenCalledTimes(2);
-    expect(cache.stats()).toMatchObject({
-      digests: 0,
-      threadCompiles: 1,
-      threadHits: 1,
-      threadJoins: 0,
-    });
-  });
-
-  it("uses the program module when the thread patch leaves the bytes unchanged", async () => {
-    const compile = vi.fn((bytes: ArrayBuffer) => WebAssembly.compile(bytes));
-    const cache = new WasmModuleCache({ compile });
-    const program = moduleBytes("no-start-section");
-
-    const programModule = await cache.programModule(program);
-    const thread = await cache.threadModule(program, (bytes) => bytes);
-
-    expect(thread).toBe(programModule);
-    expect(compile).toHaveBeenCalledTimes(1);
-    expect(cache.stats()).toMatchObject({ threadCompiles: 0, hits: 1 });
-  });
-
   it("gives back the private copies it compiles from, and only those", async () => {
     const compiled: ArrayBuffer[] = [];
     const cache = new WasmModuleCache({
       compile: (bytes) => { compiled.push(bytes); return WebAssembly.compile(bytes); },
     });
     const image = cache.sharedProgramImage(moduleBytes("program"));
-    let patchSource!: ArrayBuffer;
 
     await cache.programModule(image);
-    await cache.threadModule(image, (source) => {
-      patchSource = source;
-      return moduleBytes("thread");
-    });
 
-    expect(compiled).toHaveLength(2);
-    expect([...compiled, patchSource].map((bytes) => bytes.detached)).toEqual([true, true, true]);
+    expect(compiled.map((bytes) => bytes.detached)).toEqual([true]);
 
     // The caller still owns a private buffer it passed in, and a failed
     // compilation gives back its copy too.
@@ -420,13 +375,8 @@ describe("WasmModuleCache", () => {
     expect(cache.sharedProgramImage(reopened)).toBe(image);
     // The image keeps its identity for fork and thread setup.
     expect(cache.programTemplateId(image)).toEqual(cache.programTemplateId(bytes));
-    expect(cache.cachedModuleForOwnedBytes(image, "program"))
+    expect(cache.cachedModuleForOwnedBytes(image))
       .toBe(await cache.programModule(bytes, proof));
-    const thread = await cache.threadModule(image, (source) => {
-      expect(source).toBeInstanceOf(ArrayBuffer);
-      return moduleBytes("shared-thread");
-    });
-    expect(thread).toBeInstanceOf(WebAssembly.Module);
 
     // Different content never shares an image.
     const other = moduleBytes("other");

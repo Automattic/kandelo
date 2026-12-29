@@ -53,20 +53,19 @@ pub fn has_complete_fork_instrumentation(bytes: &[u8]) -> bool {
     read_artifact_facts(bytes).is_ok_and(|facts| fork_support(&facts).0 == ForkSupport::Complete)
 }
 
+/// Why no host runs or loads a module with a start section
+/// ([`abi::INIT_MEMORY_EXPORT`]).
+pub fn start_failure(facts: &ArtifactFacts) -> Option<&'static str> {
+    (facts.native_start_count != 0).then_some(
+        "it has a start section, which would fill its memory again in every thread and forked \
+         child; rebuild it with the current SDK",
+    )
+}
+
 /// Judge a module whose facts have already been read.
 pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<String> {
     let mut failures = Vec::new();
-    if facts.native_start_count != 0 {
-        // WHY: staged dlopen may instantiate this module while a loader import
-        // is active. The transform must defer the source start function to the
-        // explicit bootstrap so guest Wasm cannot reenter that import.
-        let count = facts.native_start_count;
-        failures.push(format!(
-            "ABI 43 fork artifact retains {count} native Wasm start section{}; rebuild and \
-             reinstrument it so initialization is owned by wpk_fork_module_bootstrap",
-            if count == 1 { "" } else { "s" },
-        ));
-    }
+    failures.extend(start_failure(facts).map(String::from));
     failures.extend(capability_failure(facts));
     failures.extend(crate::loading::boundaries(facts).err());
     failures.extend(crate::loading::contract(facts).err());
@@ -92,8 +91,9 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
     }
     let missing_exports: Vec<&str> = abi::WPK_FORK_REQUIRED_EXPORTS
         .iter()
-        .filter(|export| !facts.function_exports.contains_key(export.name))
         .map(|export| export.name)
+        .chain([abi::INIT_MEMORY_EXPORT])
+        .filter(|name| !facts.function_exports.contains_key(*name))
         .collect();
     if !missing_exports.is_empty() {
         failures.push(format!(

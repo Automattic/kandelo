@@ -111,7 +111,6 @@ fn scan(bytes: &[u8]) -> Result<Shape> {
                             "__vm_worker_wait32",
                             "__vm_initialize",
                             "__vm_host_span",
-                            "__vm_side_initialize",
                         ]
                         .contains(&e.name),
                         "reserved VM export {}",
@@ -392,7 +391,6 @@ struct Rewrite<'a> {
     wrappers: Vec<AccessWrapper>,
     wrapper_indices: BTreeMap<Vec<u8>, u32>,
     stop_polls: usize,
-    side_module: bool,
     /// On-demand fork resume: what the resume map needs to follow the code.
     resume: Option<resume::Carry>,
 }
@@ -443,24 +441,16 @@ impl Rewrite<'_> {
     fn init(&self) -> u32 {
         self.data_init(self.source.data)
     }
-    fn side_init_type(&self) -> u32 {
+    fn poll_type(&self) -> u32 {
         self.helper.type_base
             + self.helper.shape.types.len() as u32
             + 2
             + self.wrappers.len() as u32
     }
-    fn side_init(&self) -> u32 {
-        // Wrappers occupy the indices immediately after __vm_initialize.
-        // The side entry stays after them so those indices do not move.
-        self.init() + 1 + self.wrappers.len() as u32
-    }
-    fn poll_type(&self) -> u32 {
-        self.side_init_type() + u32::from(self.side_module)
-    }
     fn poll(&self) -> u32 {
-        // The safe-point poll follows the side entry, then the outlined
-        // access paths, one per wrapper.
-        self.side_init() + u32::from(self.side_module)
+        // The wrappers follow __vm_initialize, then the safe-point poll, then the
+        // outlined access paths, one per wrapper.
+        self.init() + 1 + self.wrappers.len() as u32
     }
     fn outlined_access(&self, wrapper: usize) -> u32 {
         self.poll() + 1 + wrapper as u32
@@ -489,9 +479,6 @@ impl Rewrite<'_> {
                 w.access.result,
             );
         }
-        if self.side_module {
-            ts.ty().function([], []);
-        }
         ts.ty().function([], []);
         self.types_done = true;
     }
@@ -511,9 +498,6 @@ impl Rewrite<'_> {
         fs.function(self.helper.type_base + self.helper.shape.types.len() as u32);
         for i in 0..self.wrappers.len() {
             fs.function(self.wrapper_type(i));
-        }
-        if self.side_module {
-            fs.function(self.side_init_type());
         }
         fs.function(self.poll_type());
         for i in 0..self.wrappers.len() {
@@ -795,13 +779,6 @@ impl Rewrite<'_> {
             enc::ExportKind::Func,
             self.helper_function("vm_span"),
         );
-        if self.side_module {
-            es.export(
-                "__vm_side_initialize",
-                enc::ExportKind::Func,
-                self.side_init(),
-            );
-        }
         if self.resume.is_some() {
             // Generated resume code copies translated bodies, which read
             // these globals; it imports a program's globals by these names.
@@ -892,18 +869,6 @@ impl Rewrite<'_> {
             f.instruction(&I::If(enc::BlockType::Empty));
             f.instruction(&I::Call(self.source_function_index(start)));
             f.instruction(&I::End);
-        }
-        f.instruction(&I::End);
-        f
-    }
-    fn side_initialize(&self) -> enc::Function {
-        // The process-init gate cannot start a library in an already
-        // initialized address space: fresh initialization traps, and attach
-        // skips the original start. This entry calls that start after the
-        // loader has published the parent root, scratch, and replica.
-        let mut f = enc::Function::new([]);
-        if let Some(start) = self.source.start {
-            f.instruction(&I::Call(self.source_function_index(start)));
         }
         f.instruction(&I::End);
         f
@@ -1134,9 +1099,6 @@ impl Reencode for Rewrite<'_> {
         for (index, wrapper) in self.wrappers.iter().enumerate() {
             cs.function(&self.access_wrapper(index, wrapper));
         }
-        if self.side_module {
-            cs.function(&self.side_initialize());
-        }
         cs.function(&self.safe_point_poll());
         for wrapper in &self.wrappers {
             cs.function(&self.outlined_access_path(wrapper));
@@ -1279,9 +1241,8 @@ pub fn translate(
 }
 
 /// Translate one stamped side module into the calling process's grouped
-/// address space. The output keeps the dylink section and exports
-/// `__vm_side_initialize`, which runs the original start without the
-/// process-init gate.
+/// address space. The output keeps the dylink section, and the export that
+/// fills its memory, which the loader calls after it has bound the replica.
 pub fn translate_side_module(
     source: &[u8],
     helpers: &[u8],
@@ -1381,7 +1342,6 @@ fn translate_kind(
         wrappers,
         wrapper_indices,
         stop_polls: 0,
-        side_module,
         resume: resume_map.map(|_| resume::Carry::default()),
     };
     let mut module = enc::Module::new();

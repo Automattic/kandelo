@@ -42,9 +42,6 @@ import type { SharedLibraryStats } from "./shared-libraries";
 import { bindProgramFacts } from "../program/program-facts";
 import { isSharedProgramBytes, privateProgramBytes, releaseBytes, type ProgramBytes } from "../shared/program-bytes";
 
-/** Which instantiation shape of a program's bytes a module was compiled for. */
-export type WasmModuleVariant = "program" | "thread";
-
 export interface WasmModuleRetentionPolicy {
   /**
    * Upper bound on the summed Wasm byte length of the small pool, and the
@@ -91,22 +88,6 @@ export interface WasmModuleCacheStats {
   readonly hits: number;
   /** Requests that joined a compilation of the same bytes already running. */
   readonly joins: number;
-  /**
-   * Compilations of a thread-patched program (each one is also in
-   * `compiles`). A program whose patch leaves its bytes unchanged runs its
-   * threads on the program module and never adds here.
-   */
-  readonly threadCompiles: number;
-  /** Thread-module requests satisfied by an already compiled thread module. */
-  readonly threadHits: number;
-  /** Thread-module requests that joined a thread compilation in flight. */
-  readonly threadJoins: number;
-  /** Legacy diagnostic. Executable cache keys require zero full Wasm digests. */
-  readonly digests: number;
-  /** Legacy diagnostic in milliseconds. */
-  readonly digestMs: number;
-  /** Legacy diagnostic in bytes. */
-  readonly digestedBytes: number;
   /** Keys whose module is still reachable. */
   readonly liveEntries: number;
   /** Modules currently held by the retention window. */
@@ -172,9 +153,6 @@ interface MutableStats {
   compiledBytes: number;
   hits: number;
   joins: number;
-  threadCompiles: number;
-  threadHits: number;
-  threadJoins: number;
 }
 
 function toHex(digest: ArrayBuffer): string {
@@ -258,9 +236,6 @@ export class WasmModuleCache {
     compiledBytes: 0,
     hits: 0,
     joins: 0,
-    threadCompiles: 0,
-    threadHits: 0,
-    threadJoins: 0,
   };
 
   constructor(options: WasmModuleCacheOptions = {}) {
@@ -280,7 +255,6 @@ export class WasmModuleCache {
   async programModule(bytes: ProgramBytes, proof?: KernelExecContentIdentity): Promise<WebAssembly.Module> {
     const identity = this.#identify(bytes, proof);
     return this.#getOrCompile(
-      "program",
       identity,
       // The rewriter's Worker reads the image, and the launch shares it with
       // its own Workers next: make the one shared copy now.
@@ -293,10 +267,10 @@ export class WasmModuleCache {
   /** A launch may transport the module only when this cache already bound
    * its exact, kernel-owned immutable byte buffer to the requested variant.
    * A new buffer, a cleared cache, or an expired module uses byte compilation. */
-  cachedModuleForOwnedBytes(bytes: ProgramBytes, variant: WasmModuleVariant): WebAssembly.Module | undefined {
+  cachedModuleForOwnedBytes(bytes: ProgramBytes): WebAssembly.Module | undefined {
     const identity = this.#identities.get(bytes);
     if (!identity || identity.byteLength !== bytes.byteLength) return undefined;
-    return this.#entries.get(`${variant}:${identity.id}`)?.ref.deref();
+    return this.#entries.get(identity.id)?.ref.deref();
   }
 
   /** Copy the fork template ID for this exact, already identified program buffer. */
@@ -305,33 +279,6 @@ export class WasmModuleCache {
     if (identity?.byteLength !== bytes.byteLength) return undefined;
     // The init message gets its own copy of the cached template ID.
     return new Uint8Array(identity.templateId.slice(0));
-  }
-
-  /**
-   * The thread-entry module for a program, keyed by the program's own bytes.
-   * `patchForThread` must be a pure function of those bytes. When it leaves
-   * them unchanged, the thread module is the program module itself.
-   */
-  async threadModule(
-    programBytes: ProgramBytes,
-    patchForThread: (bytes: ArrayBuffer) => ArrayBuffer,
-  ): Promise<WebAssembly.Module> {
-    const identity = this.#identify(programBytes);
-    return this.#getOrCompile("thread", identity, () => {
-      const source = privateProgramBytes(programBytes);
-      const patched = patchForThread(source);
-      if (patched !== source) {
-        this.#stats.threadCompiles += 1;
-        if (source !== programBytes) releaseBytes(source);
-        return this.#compileBytes(patched).then(({ module }) => module).finally(() => releaseBytes(patched));
-      }
-      if (source !== programBytes) releaseBytes(source);
-      return this.#getOrCompile(
-        "program",
-        identity,
-        () => this.#compileProgram(programBytes),
-      );
-    });
   }
 
   /**
@@ -367,9 +314,6 @@ export class WasmModuleCache {
     }
     return {
       ...this.#stats,
-      digests: 0,
-      digestMs: 0,
-      digestedBytes: 0,
       liveEntries,
       retainedEntries: this.#retained.size,
       retainedBytes: this.#retainedBytes,
@@ -445,22 +389,19 @@ export class WasmModuleCache {
   }
 
   #getOrCompile(
-    variant: WasmModuleVariant,
     identity: ContentIdentity,
     produce: () => Promise<WebAssembly.Module>,
   ): Promise<WebAssembly.Module> {
-    const key = `${variant}:${identity.id}`;
+    const key = identity.id;
     const cached = this.#entries.get(key)?.ref.deref();
     if (cached !== undefined) {
       this.#stats.hits += 1;
-      if (variant === "thread") this.#stats.threadHits += 1;
       this.#retain(key, cached, identity.byteLength, true);
       return Promise.resolve(cached);
     }
     const pending = this.#inflight.get(key);
     if (pending) {
       this.#stats.joins += 1;
-      if (variant === "thread") this.#stats.threadJoins += 1;
       return pending;
     }
     const compilation = (async () => {

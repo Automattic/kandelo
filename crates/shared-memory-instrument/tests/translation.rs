@@ -94,70 +94,26 @@ fn with_dylink(module: Vec<u8>) -> Vec<u8> {
     out
 }
 #[test]
-fn side_module_translation_exports_its_start_without_the_process_gate() {
+fn a_translated_library_keeps_the_export_that_fills_its_memory() {
     let directory = tempfile::tempdir().unwrap();
     let helper = helpers(directory.path());
     let source = with_dylink(input(
-        r#"(func $start (export "touch") (i32.const 16) (i32.load) drop) (start $start) (data (i32.const 16) "hi")"#,
+        r#"(func (export "__wasm_init_memory") (i32.const 16) (i32.load) drop) (data (i32.const 16) "hi")"#,
     ));
     assert!(translate(&source, &helper, &digest()).is_err());
     let (bytes, _) = translate_side_module(&source, &helper, &digest()).unwrap();
-    let mut side_init = None;
-    let mut start = false;
-    let mut dylink = false;
+    let (mut fills, mut dylink) = (false, false);
     for payload in wasmparser::Parser::new(0).parse_all(&bytes) {
         match payload.unwrap() {
             wasmparser::Payload::ExportSection(exports) => {
-                for export in exports {
-                    let export = export.unwrap();
-                    if export.name == "__vm_side_initialize" {
-                        side_init = Some(export.index);
-                    }
-                }
+                fills |= exports.into_iter().any(|export| export.unwrap().name == "__wasm_init_memory");
             }
-            wasmparser::Payload::StartSection { .. } => start = true,
-            wasmparser::Payload::CustomSection(section) if section.name() == "dylink.0" => {
-                dylink = true;
-            }
+            wasmparser::Payload::StartSection { .. } => panic!("a start section"),
+            wasmparser::Payload::CustomSection(section) => dylink |= section.name() == "dylink.0",
             _ => {}
         }
     }
-    let side_init = side_init.expect("side entry");
-    assert!(dylink && !start);
-    let mut calls_start = false;
-    let imported = wasmparser::Parser::new(0)
-        .parse_all(&bytes)
-        .filter_map(|payload| match payload.unwrap() {
-            wasmparser::Payload::ImportSection(imports) => Some(
-                imports
-                    .into_imports()
-                    .filter(|entry| {
-                        matches!(entry.as_ref().unwrap().ty, wasmparser::TypeRef::Func(_))
-                    })
-                    .count(),
-            ),
-            _ => None,
-        })
-        .sum::<usize>();
-    // Imported functions have no body: the side entry's body is at its
-    // function index less the imported function count.
-    let body = wasmparser::Parser::new(0)
-        .parse_all(&bytes)
-        .filter_map(|payload| match payload.unwrap() {
-            wasmparser::Payload::CodeSectionEntry(body) => Some(body),
-            _ => None,
-        })
-        .nth(side_init as usize - imported)
-        .unwrap();
-    for operator in body.get_operators_reader().unwrap() {
-        if matches!(operator.unwrap(), wasmparser::Operator::Call { .. }) {
-            calls_start = true;
-        }
-    }
-    assert!(
-        calls_start,
-        "side entry {side_init} must call the original start"
-    );
+    assert!(fills && dylink);
     let mut object = with_dylink(input(""));
     object.push(0);
     CustomSection {

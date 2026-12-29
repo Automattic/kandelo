@@ -92,47 +92,18 @@ fn source_declared_and_active_segments_start_logically_dropped() {
 }
 
 #[test]
-fn pthread_address_initializer_rejects_other_start_effects() {
-    for (body, accepted) in [
-        (
-            "global.get $base i32.const 8 i32.add global.set $local",
-            true,
-        ),
-        ("global.get $base global.set $local", true),
-        ("i32.const 8 global.set $local", false),
-        (
-            "global.get $local i32.const 8 i32.add global.set $local",
-            false,
-        ),
-        (
-            "global.get $base i32.const 8 i32.add global.set $imported",
-            false,
-        ),
-        (
-            "global.get $base i32.const 8 i32.add global.set $local i32.const 0 i32.const 9 i32.store",
-            false,
-        ),
-        (
-            "call $other global.get $base i32.const 8 i32.add global.set $local",
-            false,
-        ),
-        (
-            "global.get $base i32.const 8 i32.add global.set $local loop end",
-            false,
-        ),
-    ] {
-        let input = wat::parse_str(format!(
-            r#"(module
-          (import "env" "__memory_base" (global $base i32))
-          (import "env" "other" (global $imported (mut i32)))
-          (memory 1) (global $local (mut i32) (i32.const 8))
-          (func $other)
-          (func $init {body})
-          (func $start call $init) (start $start))"#
-        ))
-        .unwrap();
-        let scan = scan(&input).unwrap();
-        let plan = ModuleBootstrapPlan::discover(&scan, Default::default()).unwrap();
-        assert_eq!(plan.thread_globals.is_some(), accepted, "{body}");
+fn what_fills_the_memory_is_a_plain_function_and_no_start_section() {
+    let refused = |module: &str| {
+        let input = wat::parse_str(module).unwrap();
+        let result = scan(&input)
+            .and_then(|scan| ModuleBootstrapPlan::discover(&scan, Default::default()).map(drop));
+        result.unwrap_err().to_string()
+    };
+    assert!(refused("(module (func $start) (start $start))").contains("link it again"));
+    for name in [INIT_MEMORY_EXPORT, INIT_ADDRESSES_EXPORT] {
+        for export in ["(func (param i32))", "(func (result i32) i32.const 0)", "(memory 1)"] {
+            let export = export.replacen(' ', &format!(" (export \"{name}\") "), 1);
+            assert!(refused(&format!("(module {export})")).contains(name), "{export}");
+        }
     }
 }

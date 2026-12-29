@@ -683,7 +683,6 @@ export class ProgramLauncher<Image extends LaunchedImage> {
         init: { argv, env: envp, startupPermit },
         keep: { startupPermit },
       }, fresh!, { preserveProcessState: true }, {
-        starting: () => host.threads.forgetModule(pid),
         refused: (error, { worker }) => host.failStart(pid, worker, "exec post-commit transition", error),
       });
       // A process that ended after all ends with the old image.

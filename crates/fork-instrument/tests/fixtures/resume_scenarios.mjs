@@ -73,7 +73,7 @@ for (const call of runs) {
   assert(expected.forks > 0);
   const start = (host, forks) => {
     const run = host.instantiate();
-    run.instance.exports.wpk_fork_module_bootstrap();
+    run.instance.exports.__wasm_init_memory();
     if (prepare) run.instance.exports[prepare](run.state.token);
     run.state.results = forks;
     run.start = () => run.instance.exports[root](...bind(call, run.state.token));

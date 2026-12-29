@@ -2,7 +2,7 @@
  * The bytes of a program image as the host passes them between workers.
  *
  * WHY: a process Worker and each of its thread Workers need the program's
- * bytes (artifact policy, thread patching, stack-capture metadata), and
+ * bytes (artifact policy, stack-capture metadata), and
  * `postMessage` copies an `ArrayBuffer` into every receiver. A 130 MB
  * program with 18 threads then costs over 2 GB per process, and a burst of
  * launches exhausts the engine's memory. The kernel worker therefore keeps

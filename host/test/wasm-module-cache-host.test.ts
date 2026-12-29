@@ -170,7 +170,7 @@ describe.skipIf(!available)("compiled-module sharing on the Node host", () => {
   }, 120_000);
 
   it.skipIf(!existsSync(pthreadProgram))(
-    "shares one thread module between processes running the same file version",
+    "shares one module between the processes and threads that run the same file version",
     async () => {
       await withShellHost(async (host, output) => {
         const path = "/tmp/test-pthread";
@@ -184,17 +184,9 @@ describe.skipIf(!available)("compiled-module sharing on the Node host", () => {
         const first = await internals(host).getWasmModuleCacheStats();
         await run();
         const second = await internals(host).getWasmModuleCacheStats();
-        // test-pthread has a start section, so its threads run a separately
-        // compiled thread-patched module. The first run compiles the program
-        // and that thread module; the second process reuses both.
-        expect(delta(first, start).compiles).toBe(2);
-        expect(first.threadCompiles - start.threadCompiles).toBe(1);
+        // Its thread runs the program's own module.
+        expect(delta(first, start).compiles).toBe(1);
         expect(delta(second, first).compiles).toBe(0);
-        expect(second.threadCompiles).toBe(first.threadCompiles);
-        expect(
-          second.threadHits + second.threadJoins
-            - first.threadHits - first.threadJoins,
-        ).toBe(1);
       });
     },
     120_000,

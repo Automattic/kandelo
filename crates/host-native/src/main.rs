@@ -37,7 +37,7 @@ use wasm_posix_shared::{
     abi::{
         self,
         WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
-        WPK_FORK_EXPORT_MODULE_BOOTSTRAP, WPK_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR,
+        INIT_MEMORY_EXPORT, WPK_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR,
         WPK_FORK_UNWIND_TAG_IMPORT_MODULE, WPK_FORK_UNWIND_TAG_IMPORT_NAME,
         extended_syscalls::{SYS_CLONE, SYS_EXIT_GROUP},
     },
@@ -946,13 +946,9 @@ fn run_guest(guest: &Guest, channel: u64, start: Start) -> Result<()> {
         returned?;
         return exit_thread(&mut store, 0);
     }
-    // Fork instrumentation moves the module's start function, which copies
-    // its data segments into memory, into this export, and the JavaScript
-    // hosts call it before the program runs
-    // (host/src/program/fork-activation-registry.ts). Without it, an instrumented
-    // program ran with zeroed static data.
-    if let Some(bootstrap) = instance.get_func(&mut store, WPK_FORK_EXPORT_MODULE_BOOTSTRAP) {
-        bootstrap.typed::<(), ()>(&store)?.call(&mut store, ())?;
+    // Only here: a thread and a forked child find the memory in use.
+    if let Some(init_memory) = instance.get_func(&mut store, INIT_MEMORY_EXPORT) {
+        init_memory.typed::<(), ()>(&store)?.call(&mut store, ())?;
     }
     if let Some(start_wasi) = &start_wasi {
         start_wasi.call(&mut store, ())?;

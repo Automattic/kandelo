@@ -32,8 +32,8 @@ pub(super) fn helper(plan: &FrozenModuleBootstrap, ordinal: u32, limit: usize) -
         Instruction::I32Eqz,
         Instruction::If(BlockType::Empty),
     ])?;
-    // Elements precede data, which precedes start, matching native Wasm
-    // instantiation. Fork restore repeats only the local table baseline.
+    // Elements precede data, which precedes the source's own functions, as in
+    // an instantiation with a start section. Fork restore repeats only the local table baseline.
     for active in &plan.elements {
         body.emit([
             Instruction::GlobalGet(active.offset_global),
@@ -68,17 +68,12 @@ pub(super) fn helper(plan: &FrozenModuleBootstrap, ordinal: u32, limit: usize) -
         Instruction::I32Const(1),
         Instruction::GlobalSet(plan.done_global),
     ])?;
-    if ordinal == 0 {
-        if let Some(start) = plan.start {
-            body.emit([Instruction::Call(start)])?;
-        }
-    } else if ordinal == 1 {
-        // wasm-ld PIC addresses live in instance-local mutable globals. A
-        // pthread needs the original address initializer, while shared data,
-        // relocations and constructors remain owned by process startup.
-        if let Some(function) = plan.thread_globals {
-            body.emit([Instruction::Call(function)])?;
-        }
+    // The addresses of a library are in globals, which each instance has for
+    // itself. Fork restore writes them with the other globals.
+    let addresses = plan.init_addresses.filter(|_| ordinal != 2);
+    let memory = plan.init_memory.filter(|_| ordinal == 0);
+    for function in [addresses, memory].into_iter().flatten() {
+        body.emit([Instruction::Call(function)])?;
     }
     body.emit([Instruction::End, Instruction::End])?;
     Ok(body.function)

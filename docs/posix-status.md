@@ -1134,7 +1134,6 @@ These PHP needs are well-handled by the current kernel:
   `dlopen`/`dlsym`, and fork after dynamic loading work. The kernel has the
   process's list of libraries, and each Worker its own instances. Libc runs
   constructors as ordinary calls.
-  Instrumentation turns a native start section into an explicit bootstrap.
   A fork-instrumented main program built with the default
   `--side-modules=traced-entries` makes `dlopen` fail, with a `dlerror()`
   naming the import, for a side module that could reach a function the

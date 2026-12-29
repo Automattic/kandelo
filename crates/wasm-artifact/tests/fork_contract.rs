@@ -117,6 +117,7 @@ impl Fixture {
         for table in [abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT, fork_resume::IN_PLACE_TABLE] {
             out.push_str(&format!("  (table (export {table:?}) 1 funcref)\n"));
         }
+        out.push_str(&format!("  (func (export {:?}))\n", abi::INIT_MEMORY_EXPORT));
         for export in abi::WPK_FORK_REQUIRED_EXPORTS {
             out.push_str(&format!(
                 "  (func (export {:?}) {} unreachable)\n",
@@ -281,6 +282,15 @@ fn requires_each_export_once() {
             format!("duplicate ABI 43 wasm-fork-instrument export {}", export.name)
         );
     }
+}
+
+#[test]
+fn asks_for_the_export_that_fills_the_memory_which_alone_shows_no_support() {
+    let clause = format!("(export {:?})", abi::INIT_MEMORY_EXPORT);
+    assert_eq!(edited(&clause, ""), "incomplete wasm-fork-instrument exports; missing __wasm_init_memory");
+    let plain = wat::parse_str(format!("(module (func {clause}))")).unwrap();
+    let facts = wasm_artifact::read_artifact_facts(&plain).unwrap();
+    assert_eq!(fork_support(&facts).0, ForkSupport::None);
 }
 
 #[test]
@@ -491,7 +501,7 @@ fn a_retained_native_start_section_fails_the_contract() {
     assert!(
         contract(&fixture)
             .iter()
-            .any(|f| f.starts_with("ABI 43 fork artifact retains 1 native Wasm start section;"))
+            .any(|f| f.starts_with("it has a start section"))
     );
 }
 

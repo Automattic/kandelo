@@ -55,6 +55,7 @@ import {
   WPK_FORK_MODULE_STATE_RECORD_VERSION,
   WPK_FORK_MODULE_STATE_REQUIRED_FLAGS,
   WPK_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET,
+  INIT_MEMORY_EXPORT,
   WPK_FORK_REQUIRED_EXPORTS,
   WPK_FORK_REQUIRED_IMPORTS,
   WPK_FORK_RESUME_FUNCTIONS_EXPORT,
@@ -617,13 +618,7 @@ function completeForkWasm(options: {
       valType: I32,
       mut: 0,
     }];
-  const nativeStartLocalIndex = WPK_FORK_REQUIRED_EXPORTS.findIndex(
-    (requirement) =>
-      requirement.params.length === 0 && requirement.results.length === 0,
-  );
-  if (options.includeNativeStart === true && nativeStartLocalIndex < 0) {
-    throw new Error("fork fixture has no () -> () function for its native start");
-  }
+  const initMemoryFunction = firstDefinedFunction + forkTypeIndices.length + 1;
   return buildWasm({
     customSections: [
       // The generator reads these; admission counts them.
@@ -682,7 +677,7 @@ function completeForkWasm(options: {
       name: FORK_UNWIND_TAG_IMPORT_NAME,
       typeIdx: emptyType,
     }],
-    funcTypes: [...forkTypeIndices, abiType],
+    funcTypes: [...forkTypeIndices, abiType, emptyType],
     memoryPointerWidths: [options.memoryPointerWidth ?? pointerWidth],
     exports: [
       ...WPK_FORK_REQUIRED_EXPORTS.map((requirement, index) => ({
@@ -690,6 +685,7 @@ function completeForkWasm(options: {
         kind: 0 as const,
         index: firstDefinedFunction + index,
       })),
+      { name: INIT_MEMORY_EXPORT, kind: 0 as const, index: initMemoryFunction },
       ...(options.includeAbiMarker === false ? [] : [{
         name: "__abi_version",
         kind: 0 as const,
@@ -716,7 +712,7 @@ function completeForkWasm(options: {
       })),
     ],
     ...(options.includeNativeStart === true
-      ? { startFunctionIndex: firstDefinedFunction + nativeStartLocalIndex }
+      ? { startFunctionIndex: initMemoryFunction }
       : {}),
     funcBodies: [
       ...WPK_FORK_REQUIRED_EXPORTS.map((requirement) => ({
@@ -733,6 +729,7 @@ function completeForkWasm(options: {
         locals: [0],
         instructions: [0x41, ...sleb128_i32(options.abiVersion ?? ABI_VERSION)],
       },
+      { locals: [0], instructions: [] },
     ],
   });
 }
@@ -1428,8 +1425,8 @@ describe("wasm artifact policy helpers", () => {
     const wasm = completeForkWasm({ includeNativeStart: true });
     expect(hasCompleteForkInstrumentation(wasm)).toBe(false);
     expect(artifactPolicyFailures(wasm)).toContain(
-      "ABI 43 fork artifact retains 1 native Wasm start section; rebuild and " +
-        "reinstrument it so initialization is owned by wpk_fork_module_bootstrap",
+      "it has a start section, which would fill its memory again in every thread and forked " +
+        "child; rebuild it with the current SDK",
     );
   });
 

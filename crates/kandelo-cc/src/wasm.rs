@@ -178,87 +178,28 @@ pub fn library_cxx_use(bytes: &[u8]) -> Result<(bool, Vec<String>)> {
     Ok((uses, needed))
 }
 
-/// The export the loader knows wasm-ld's memory-initialization function by.
-pub const MEMORY_INIT_EXPORT: &str = "__wasm_init_memory";
-
-/// The shared library `bytes`, as wasm-ld wrote it, with its start function
-/// exported as `__wasm_init_memory`, or `None` when that is not its start
-/// function or it is exported already.
-///
-/// WHY: the function fills a library's data the first time it is loaded. A
-/// child that borrows its parent's memory must not run it, and the loader
-/// skips a start function only when it knows it by this export. wasm-ld hides
-/// the function, creates it after it has read `--export`, and names it only
-/// in the name section, which `-s` and wasm-opt remove.
-pub fn with_memory_init_export(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
-    if exports_function_with_prefix(bytes, MEMORY_INIT_EXPORT)? {
-        return Ok(None);
-    }
-    let all = sections(bytes)?;
-    let (Some(start), Some(code)) =
-        (all.iter().find(|s| s.id == 8), all.iter().find(|s| s.id == 10))
-    else {
-        return Ok(None);
-    };
-    let (index, _) = read_leb(bytes, start.body_start)?;
-    let mut imported = 0;
-    for_each_import(bytes, |_, _, kind| imported += u64::from(kind == 0x00))?;
-    let Some(defined) = index.checked_sub(imported) else {
-        return Ok(None);
-    };
-    let (_, mut offset) = read_leb(bytes, code.body_start)?;
-    for _ in 0..defined {
-        let (size, body) = read_leb(bytes, offset)?;
-        offset = body.saturating_add(size as usize);
-    }
-    let (_, body) = read_leb(bytes, offset)?;
-    // A library that also computes addresses at start has a start function
-    // of the form `call; call`, with no locals: `__wasm_start`, not this one.
-    if byte_at(bytes, body)? == 0 && byte_at(bytes, body + 1)? == 0x10 {
-        return Ok(None);
-    }
-
-    let exports = all.iter().find(|s| s.id == 7);
-    let (count, entries) = match exports {
-        Some(section) => {
-            let (count, first) = read_leb(bytes, section.body_start)?;
-            (count, &bytes[first..section.end])
-        }
-        None => (0, &[][..]),
-    };
-    let mut section = leb(count as usize + 1);
-    section.extend_from_slice(entries);
-    section.extend(leb(MEMORY_INIT_EXPORT.len()));
-    section.extend_from_slice(MEMORY_INIT_EXPORT.as_bytes());
-    section.push(0x00);
-    section.extend(leb(index as usize));
-    // The export section comes just before the start section.
-    let (before, after) = exports.map_or((start.start, start.start), |s| (s.start, s.end));
-    let mut out = bytes[..before].to_vec();
-    out.push(7);
-    out.extend(leb(section.len()));
-    out.extend(section);
-    out.extend_from_slice(&bytes[after..]);
-    Ok(Some(out))
-}
-
 /// Does the module export a function whose name starts with `prefix`?
 pub fn exports_function_with_prefix(bytes: &[u8], prefix: &str) -> Result<bool> {
+    let mut found = false;
+    for_each_function_export(bytes, |name| found |= name.starts_with(prefix))?;
+    Ok(found)
+}
+
+fn for_each_function_export(bytes: &[u8], mut each: impl FnMut(&str)) -> Result<()> {
     let all = sections(bytes)?;
     let Some(exports) = all.iter().find(|s| s.id == 7) else {
-        return Ok(false);
+        return Ok(());
     };
-    let (mut count, mut offset) = read_leb(bytes, exports.body_start)?;
-    while count > 0 {
+    let (count, mut offset) = read_leb(bytes, exports.body_start)?;
+    for _ in 0..count {
         let (name, next) = read_name(bytes, offset)?;
         let kind = byte_at(bytes, next)?;
         (_, offset) = read_leb(bytes, next + 1)?;
-        if kind == 0x00 && name.starts_with(prefix) {
-            return Ok(true);
+        if kind == 0x00 {
+            each(&name);
         }
-        count -= 1;
     }
-    Ok(false)
+    Ok(())
 }
 
 /// The module without its custom sections named `name`, or `None` when it

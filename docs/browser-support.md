@@ -1596,10 +1596,7 @@ shares its machine code in V8 and JavaScriptCore, and only a separate
 compilation of the same bytes makes another copy (see
 [architecture.md](architecture.md#compiled-module-sharing)). The kernel
 worker compiles each distinct program once while a copy is alive and posts
-that module to every process and thread worker that runs it. A guest
-pthread runs the thread-patched variant of the program's bytes, which is a
-second module: compiled once per program, then shared by every thread of
-every process running those bytes.
+that module to every process and thread worker that runs it.
 
 Two facts about this cost were established by measurement on the earlier
 single-panel shells, and they still decide what a shell may do:
@@ -1696,12 +1693,11 @@ SpiderMonkey reserves one fixed 2 GiB region per content process for all
 JIT and wasm compiled code (`MaxCodeBytesPerProcess`), shared by every
 worker on the page. Compiled wasm code is several times the module's
 size, so the region holds one compiled copy of `quickshell.wasm` next to
-the rest of the desktop, and not two: the first `pthread_create` in
-Quickshell compiles the thread-patched module as a second full copy (once
-per program; later threads reuse it), the compile
-throws SpiderMonkey's `InternalError: out of memory`, Qt logs
-`QThread::start: Thread creation error`, and the surface that thread was
-for never maps. This is an engine limit, not a memory shortage — the
+the rest of the desktop, and not two. Before program ABI 57, the first
+`pthread_create` in Quickshell needed a second copy without the start section.
+Its compilation failed with SpiderMonkey's `InternalError: out of memory`, Qt
+logged `QThread::start: Thread creation error`, and the surface that thread was
+for never appeared. Threads run the program's own module now. This is an engine limit, not a memory shortage — the
 process RSS stays far below the computer's capacity when it hits. Chromium
 and WebKit have no fixed per-process code cap.
 
@@ -5319,8 +5315,8 @@ another thread mapped memory could therefore die with SIGSEGV.
 
 On WebKit only, the host compares the memory's size before and after it
 creates an instance for a pthread, a side module or a forked child, and
-creates the instance again if the memory grew meanwhile. A side module's
-start function runs once, in the instance that is kept. Programs need no
+creates the instance again if the memory grew meanwhile. No module has a start
+section, so making an instance runs none of its code. Programs need no
 rebuild. The Node host does the same under Bun, whose engine has the defect
 too.
 

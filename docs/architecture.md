@@ -2406,7 +2406,7 @@ on both hosts:
 | `posix_spawn` final target | `programModule(bytes)` |
 | `execve`/`execveat` | `programModule(bytes)` |
 | `fork`/`vfork` | the parent's module; a fork never compiles |
-| `clone`, including memory-group pthreads | `threadModule(programBytes, patchWasmForThread)` |
+| `clone`, including memory-group pthreads | the program's module |
 
 On JavaScriptCore the cache compiles each ordinary program with retirement
 checks added, so that a killed thread that is computing leaves its Worker
@@ -2414,7 +2414,7 @@ checks added, so that a killed thread that is computing leaves its Worker
 A Worker of the kernel rewrites the program before its first compilation. The
 module keeps the original bytes' identity, so launches share it as elsewhere.
 
-In a memory group, the authenticated launch carries the cached thread variant
+In a memory group, the authenticated launch carries the cached module
 for the exact original buffer. The receiving worker still validates the
 artifact and instantiates fresh thread state against the group's memory.
 
@@ -2445,9 +2445,19 @@ An executable without
 a kernel identity gets a local ID for its admitted byte buffer. Separate file
 copies or separately supplied buffers can compile separately, even with equal bytes.
 The running process keeps its module and template ID so fork works after the
-last name is unlinked. The cache keys the program and thread variants
-separately using the same executable identity. When the thread patch leaves
-the bytes unchanged, the thread module is the program module itself.
+last name is unlinked.
+
+**One module for all instances.** A program's memory is filled by a function
+that it exports, `__wasm_init_memory` (`abi::INIT_MEMORY_EXPORT`). The host
+calls it once, when the program starts, or when a library is new in a process.
+Threads, forked children and `vfork` children get instances of the same module,
+and the host does not call it for them, because their memory is in use. So no
+module has a start section, which an engine runs for each instance. The link
+step turns wasm-ld's start section into that export (`with_explicit_start` in
+`crates/wasm-artifact`), Go's linker writes it itself, and the kernel
+and the hosts refuse a program or library with a start section. A library can
+also export `__wasm_init_addresses`, which computes addresses that depend on
+where the library was put. The host calls that for every instance.
 
 **The same bytes are judged once.** Exec and spawn read the current target on
 each launch, and the kernel's prepared target decides exec permission and
@@ -2490,15 +2500,15 @@ What it still judges itself is what only the process knows: which program extens
 its host has, and whether another thread or a fork left state to continue from.
 
 **Copies.** Engines refuse to compile from shared memory, so each compilation
-of a shared program image reads a private copy. The cache detaches that copy,
-and the copy the thread patch reads, as soon as the compilation ends. Exec does
+of a shared program image reads a private copy. The cache detaches that copy
+as soon as the compilation ends. Exec does
 the same with the bytes it read once the shared image holds them, and so does
 the compilation of a shared library. Left to the garbage collector, about
 100 MB of these copies existed at once while a desktop started.
 
 **Lifetime.** The cache's own index holds each module through a `WeakRef`.
 Strong references belong to the users: each process record's
-`programModule`, the per-process thread module, and launch continuations in
+`programModule` and launch continuations in
 flight. A module is therefore shareable exactly while some live process
 or pending launch holds it and becomes collectable with its last user. Two
 launches with the same executable identity share one in-flight compilation.
@@ -2578,11 +2588,10 @@ bytes itself, the growth was about 335 MB, 540 MB and 1,070 MB.
 
 `NodeComputerInternals.getWasmModuleCacheStats()` and
 `BrowserComputerInternals.getWasmModuleCacheStats()` return the cache's counters
-(compilations, reuse, digest time, retained bytes, and the thread-module
-compilations and reuse counted separately) for diagnostics.
+(compilations, reuse and retained bytes) for diagnostics.
 `apps/browser-demos/test/wasm-module-cache-threads.spec.ts` uses them to check
 in a real browser that three processes running the same threaded program
-compile one thread module between them.
+compile it once between them, threads included.
 
 **Libraries programs load.** The kernel worker compiles the libraries a
 program was linked against before it starts the program, so programs that

@@ -279,6 +279,14 @@ fn is_wasm(output: &Path) -> Result<bool> {
 /// executables that capture backtraces. Missing DWARF is normal for release
 /// builds; invalid debug metadata is an error.
 fn prepare(layout: &Layout, output: &Path) -> Result<()> {
+    // rust-lld leaves its start section, unlike the C driver. The instrumenter
+    // takes none.
+    let linked = std::fs::read(output).map_err(|error| format!("reading {}: {error}", output.display()))?;
+    if let Some(explicit) = wasm_artifact::with_explicit_start(&linked)
+        .map_err(|error| format!("{}: {}", output.display(), error.0))?
+    {
+        std::fs::write(output, explicit).map_err(|error| format!("writing {}: {error}", output.display()))?;
+    }
     let (program, arguments) = layout
         .instrumenter
         .split_first()

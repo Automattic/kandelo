@@ -93,7 +93,7 @@ describe('normal grouped Worker initialization', () => {
     // here makes every Worker of a group compile the whole program again.
     const f = threadFixture(), cache = new WasmModuleCache(), { port1, port2 } = new MessageChannel();
     const image = cache.sharedProgramImage(artifact());
-    const programModule = await cache.threadModule(image, () => artifact({ sourceSha256: '2'.repeat(64) }));
+    const programModule = await cache.programModule(image);
     try {
       port1.postMessage({ ...f.message, programBytes: image, programModule });
       const message = await new Promise(resolve => port2.once('message', resolve));
@@ -105,8 +105,7 @@ describe('normal grouped Worker initialization', () => {
       new Uint8Array(image)[image.byteLength - 1]! ^= 0xff;
       const module = grouped!.takePreparedProgram(bytes);
       expect(module).toBeInstanceOf(WebAssembly.Module);
-      const metadata = new TextDecoder().decode(WebAssembly.Module.customSections(module!, G.MEMORY_GROUP_SECTION)[0]);
-      expect(metadata.includes('2'.repeat(64))).toBe(true);
+      expect(WebAssembly.Module.customSections(module!, G.MEMORY_GROUP_SECTION)).toHaveLength(1);
       grouped!.detach();
     } finally { port1.close(); port2.close(); cache.clear(); f.close(); }
   });

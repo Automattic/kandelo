@@ -60,8 +60,8 @@ export class GroupedWorkerRuntime {
     }
     this.source = decoded.source; this.descriptor = decoded.descriptor; this.backing = decoded.memory;
   }
-  /** Consume the parent transport's compiled program or thread variant only
-   * with its paired original bytes. */
+  /** Consume the parent transport's compiled program only with its paired
+   * bytes. */
   takePreparedProgram(bytes: ProgramBytes): WebAssembly.Module | undefined {
     const program = this.preparedProgram;
     this.preparedProgram = undefined;

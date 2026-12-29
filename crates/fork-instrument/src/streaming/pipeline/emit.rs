@@ -29,21 +29,6 @@ impl Reencode for Emitter<'_, '_> {
     remap!(memory_index, components.runtime);
     remap!(global_index, components.runtime);
     remap!(tag_index, components.runtime);
-    fn parse_export_section(
-        &mut self,
-        exports: &mut wasm_encoder::ExportSection,
-        section: wasmparser::ExportSectionReader<'_>,
-    ) -> Result<(), Error<Self::Error>> {
-        let combined = self.components.runtime.combined().is_some();
-        for export in section {
-            let export = export?;
-            // This pass consumes the provider's private link symbols.
-            if !(combined && export.name.starts_with(super::super::combined::PREFIX)) {
-                self.parse_export(exports, export)?;
-            }
-        }
-        Ok(())
-    }
 }
 impl FunctionTransform for Emitter<'_, '_> {
     fn place_function(&mut self, code_relative_body_start: u64) -> Result<()> {
@@ -56,6 +41,12 @@ impl FunctionTransform for Emitter<'_, '_> {
     fn defer_module_initializers(&self) -> bool {
         // A forked child restores memory and tables instead.
         self.components.fork.is_some()
+    }
+    fn keeps_export(&self, name: &str) -> bool {
+        // This pass consumes the provider's private link symbols.
+        let private = self.components.runtime.combined().is_some()
+            && name.starts_with(super::super::combined::PREFIX);
+        !(private || self.defer_module_initializers() && replaces_export(name))
     }
     fn imports(&self) -> Option<&FrozenImports> {
         Some(self.components.runtime.imports_plan())
