@@ -620,6 +620,12 @@ impl MemoryManager {
         }
     }
 
+    /// Which address space this is. A `vfork` child has its parent's until it
+    /// executes a program; every other process has one of its own.
+    pub fn address_space_id(&self) -> u64 {
+        self.address_space_id
+    }
+
     pub(crate) fn inherit_address_space_identity(&mut self, parent: &Self) {
         self.address_space_id = parent.address_space_id;
         self.psync_lifetime = parent.psync_lifetime.clone();

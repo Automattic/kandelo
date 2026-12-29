@@ -3026,7 +3026,8 @@ only performs direct loads/stores does not import peer changes until one of its
 syscalls completes; for files its own stores reach a peer at the
 peer's next completion without a syscall of its own, and for anonymous regions
 and SysV attachments only at its next syscall. Raw futex waits and
-wakes use process-local keys, including inside shared-memory groups. Lock-free
+wakes stay within one address space (a process and its `vfork` child),
+including inside shared-memory groups. Lock-free
 C11 atomics on memory shared across processes require coherent shared pages
 inside a shared-memory group. In-kernel memfd shared mappings converge the same
 way, backed by the memfd's kernel pages. File mappings on any backend that
@@ -3082,7 +3083,7 @@ Libc routes process-shared semaphores, mutexes, conditions, rwlocks,
 barriers and spin locks through `kandelo.psync.v1` in both memory models.
 Group members use those same kernel transitions even when their Wasm
 atomics are coherent. Process-private objects use musl's user-space paths.
-Raw futex waits and wakes stay within the caller's process. Outside a
+Raw futex waits and wakes stay within the caller's address space. Outside a
 group, lock-free C11 atomics cannot synchronize across processes.
 
 The kernel associates each state entry with its backing object and byte
