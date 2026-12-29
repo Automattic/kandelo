@@ -1,9 +1,12 @@
 //! Per-process CPU-time accounting.
 //!
 //! Kandelo cannot read a guest thread's CPU time from the engine, so it counts
-//! an estimate. A thread's clock starts with its first call into the kernel,
-//! which libc makes as soon as the thread runs, so what the host needs to start
-//! a Worker does not count. From then on the thread is in one of three places
+//! an estimate. A thread's clock starts with the first call of its program
+//! ([`thread_calls`]), which libc makes as soon as the thread runs, also in the
+//! child after `fork`. So what the host needs to start a Worker does not count.
+//! The host's own code there makes calls, too, for example to read which
+//! libraries a forked child has. Those start no clock. From then on the thread
+//! is in one of three places
 //! ([`At`]): in its program, which is user time; in a call that the kernel
 //! Worker serves, which is system time; or waiting, which is neither. Both are
 //! upper bounds on the CPU the thread used.
@@ -120,19 +123,25 @@ pub struct ProcessCpu {
     pub gone: CpuTime,
     /// Children reaped by `wait`, with the children they reaped.
     pub children: CpuTime,
-    /// The live threads that have made a call, by thread ID.
+    /// The live threads whose programs have made a call, by thread ID.
     tasks: BTreeMap<u32, TaskClock>,
-    /// When the process made its first call, on `CLOCK_MONOTONIC`.
+    /// When its program made its first call, on `CLOCK_MONOTONIC`.
     pub started_ns: Option<u64>,
 }
 
 impl ProcessCpu {
-    /// Thread `tid` is somewhere else at `now_ns`. Its clock starts if it had
-    /// none.
-    pub fn moved(&mut self, tid: u32, at: impl FnOnce(u64) -> At, now_ns: u64) {
+    /// The program of thread `tid` makes a call at `now_ns`, from which its
+    /// clock runs.
+    pub(crate) fn started(&mut self, tid: u32, now_ns: u64) {
         self.started_ns.get_or_insert(now_ns);
-        let task = self.tasks.entry(tid).or_default();
-        *task = TaskClock { used: task.read(|| Some(now_ns)), at: at(now_ns) };
+        self.tasks.entry(tid).or_insert(TaskClock { used: CpuTime::default(), at: At::Program(now_ns) });
+    }
+
+    /// Thread `tid`, which has a clock, is somewhere else at `now_ns`.
+    pub(crate) fn moved(&mut self, tid: u32, at: impl FnOnce(u64) -> At, now_ns: u64) {
+        if let Some(task) = self.tasks.get_mut(&tid) {
+            *task = TaskClock { used: task.read(|| Some(now_ns)), at: at(now_ns) };
+        }
     }
 
     /// How many of its threads are not waiting.
@@ -162,10 +171,26 @@ impl ProcessCpu {
     }
 }
 
-/// Thread `tid` of `proc` is somewhere else now. Not for one that is gone,
-/// whose time the process has.
+/// The program of thread `tid` of `proc` makes a call. Its clock starts if this
+/// is the first one. Not for a call that the host's own code makes in the
+/// thread's Worker (`REQUEST_FLAG_DEFER_SIGNAL_DELIVERY`), nor for a thread that
+/// is gone, whose time the process has.
+pub fn thread_calls(proc: &mut Process, host: &mut dyn HostIO, tid: u32) {
+    if proc.cpu.has_clock(tid)
+        || matches!(proc.state, ProcessState::Exited | ProcessState::Limbo)
+        || !live_tids(proc).any(|live| live == tid)
+    {
+        return;
+    }
+    if let Some(now) = now_ns(host) {
+        proc.cpu.started(tid, now);
+    }
+}
+
+/// Thread `tid` of `proc` is somewhere else now. Nothing to do if it has no
+/// clock: its program has made no call yet, or the thread is gone.
 pub fn thread_moved(proc: &mut Process, host: &mut dyn HostIO, tid: u32, at: impl FnOnce(u64) -> At) {
-    if matches!(proc.state, ProcessState::Exited | ProcessState::Limbo) || !live_tids(proc).any(|live| live == tid) {
+    if !proc.cpu.has_clock(tid) {
         return;
     }
     if let Some(now) = now_ns(host) {
@@ -240,10 +265,19 @@ mod tests {
     fn a_clock_starts_with_the_first_call_and_stops_while_its_thread_waits() {
         let mut cpu = ProcessCpu::default();
         let used = |cpu: &ProcessCpu, now| cpu.tasks[&5].read(|| Some(now));
+        // What the host does in its Worker before its program runs.
+        cpu.moved(5, At::Kernel, 200);
+        cpu.moved(5, At::Program, 300);
+        assert!(!cpu.has_clock(5) && cpu.started_ns.is_none());
         // A first call through the kernel Worker, 1000 ns after the start.
+        cpu.started(5, 1_000);
         cpu.moved(5, At::Kernel, 1_000);
+        assert_eq!(cpu.started_ns, Some(1_000));
         assert_eq!(used(&cpu, 1_030), CpuTime::new(0, 30));
         cpu.moved(5, At::Program, 1_050);
+        assert_eq!(used(&cpu, 3_050), CpuTime::new(2_000, 50));
+        // Only the first call starts it.
+        cpu.started(5, 3_050);
         assert_eq!(used(&cpu, 3_050), CpuTime::new(2_000, 50));
         // It sleeps in a call of its own, and goes on.
         cpu.moved(5, |_| At::Waiting, 4_050);
@@ -258,12 +292,26 @@ mod tests {
     }
 
     #[test]
+    fn only_a_call_of_the_program_starts_a_clock() {
+        let mut proc = Process::new(1);
+        let mut host = crate::process::test_host::NoopHost;
+        // The host reads the libraries of a forked child, whose program does not
+        // run yet: the kernel serves the call and answers it.
+        for at in [At::Kernel, At::Program] {
+            thread_moved(&mut proc, &mut host, 1, at);
+        }
+        assert!(!proc.cpu.has_clock(1));
+        thread_calls(&mut proc, &mut host, 1);
+        assert!(proc.cpu.has_clock(1));
+    }
+
+    #[test]
     fn a_thread_that_is_gone_starts_no_clock() {
         let mut proc = Process::new(1);
         let mut host = crate::process::test_host::NoopHost;
-        thread_moved(&mut proc, &mut host, 2, At::Program);
+        thread_calls(&mut proc, &mut host, 2);
         proc.state = ProcessState::Exited;
-        thread_moved(&mut proc, &mut host, 1, At::Program);
+        thread_calls(&mut proc, &mut host, 1);
         assert!(!proc.cpu.has_clock(1) && !proc.cpu.has_clock(2));
     }
 

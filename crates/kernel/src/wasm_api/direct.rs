@@ -2393,7 +2393,7 @@ fn locked_step(s: &mut LockedStep) {
     if s.first {
         s.first = false;
         if !t.clock_runs.replace(true) {
-            start_clock(pid, tid);
+            note_program_call(pid, tid);
         }
         match eligible(t, nr, &s.args, 0) {
             Some(guest_io) => {
@@ -2829,14 +2829,6 @@ fn sleep_registered(s: &mut LockedStep) {
     s.t.sleeps.fetch_add(1, Ordering::Relaxed);
     note_thread_at(s.t.pid.get(), s.t.tid.get(), |_| At::Waiting);
     s.outcome = Outcome::Sleep;
-}
-
-/// The CPU clock of a thread whose first call this may be.
-fn start_clock(pid: u32, tid: u32) {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    if table.get(pid).is_some_and(|proc| !proc.cpu.has_clock(tid)) {
-        note_thread_at(pid, tid, At::Program);
-    }
 }
 
 /// A thread claimed a park, or woke asleep on one: take the decided result, or end

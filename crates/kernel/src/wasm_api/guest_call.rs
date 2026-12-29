@@ -15,6 +15,13 @@ use crate::wait_queue::{WaitKind, WaiterId, WakeSource};
 /// call that has to wait is `PARKED_ERRNO`. See `serve_call` for the rest.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_serve_call(scratch_ptr: usize, capacity: u32, pid: u32, tid: u32, options: u32) -> i32 {
+    note_program_call(pid, tid);
+    serve_call(scratch_ptr, capacity, pid, tid, options)
+}
+
+/// `kernel_serve_call`, for a request that a program or the host's own code in
+/// its Worker made.
+pub(super) fn serve_call(scratch_ptr: usize, capacity: u32, pid: u32, tid: u32, options: u32) -> i32 {
     use wasm_posix_shared::abi::serve_call::*;
     use wasm_posix_shared::channel::*;
     use wasm_posix_shared::wait_completion_wire::PARKED_ERRNO;
