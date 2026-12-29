@@ -17,6 +17,7 @@ import type { CentralizedKernelWorker, CentralizedKernelCallbacks } from "./kern
 import type { PtyOutputMessage } from "./kernel-protocol-shared";
 import { isGone, MACHINE_REQUEST } from "./machine-request";
 import type { MemoryGroupLaunch } from "./memory-group-launch";
+import type { MachineCheckpoint, ProcessCheckpoint } from "./migration/checkpoint";
 import { OwnedJobs } from "./owned-jobs";
 import { ProcessGenerationObservations, type ProcessGenerationEventData } from "./process-generation-observation";
 import {
@@ -25,6 +26,7 @@ import {
 import type { ProcessMemories } from "./process-memories";
 import { ProcessMemoryCreatorGate } from "./process-memory-creator-gate";
 import type { ProcessMetadataEntry } from "./process-metadata-entry";
+import { privateProgramBytes } from "./program-bytes";
 import { ProgramDriver } from "./program-driver";
 import { ProgramLauncher, type LaunchedImage } from "./program-launcher";
 import { programWorkerEvents } from "./program-worker-events";
@@ -282,6 +284,35 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
   assertIdle(): void {
     if (!this.idle) {
       throw new Error("rootfs export requires a quiescent kernel with no live or tearing-down processes");
+    }
+  }
+
+  /**
+   * Copy the program of each process of a frozen machine, and the memory of
+   * each one that is in no memory group.
+   * Every thread is parked, so no guest code changes a memory during the
+   * copy.
+   */
+  checkpoint(): ProcessCheckpoint[] {
+    return [...this.images].map(([pid, { space, memory, programBytes, argv, layout }]) => ({
+      pid, argv, layout,
+      threads: this.threads.of(pid).map((thread) => thread.checkpoint),
+      programBytes: privateProgramBytes(programBytes),
+      programTemplateId: this.#platform.kernel().wasmModules.programTemplateId(programBytes)!,
+      // The memory of its group holds the pages of a process in one.
+      ...(space === undefined ? { memory: new Uint8Array(memory.buffer).slice() } : {}),
+    }));
+  }
+
+  /** Route input as the frozen host did, then rebuild the Worker of each
+   * process of a restored machine, then of each of its other threads. */
+  async restore({ hostInput, processes }: MachineCheckpoint): Promise<void> {
+    this.#platform.kernel().restoreHostInput(hostInput, (pid, data) => this.#platform.post({ type: "pty_output", pid, data }));
+    for (const process of processes) {
+      await this.creators.run("a restored process Worker", () => this.#launcher.restore(process));
+      for (const thread of process.threads) {
+        await this.creators.run("a restored thread Worker", () => this.threads.restore(process.pid, thread));
+      }
     }
   }
 

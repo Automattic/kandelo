@@ -11,10 +11,12 @@
  * Wire layout, all integers little-endian u32:
  * [jsonLength][json][blobLength][blob]... — blob order is visit order, and
  * the skeleton marks each hoisting site with `{"$kandeloBinary": index,
- * "as": "bytes" | "buffer"}` so decode restores the exact view kind.
+ * "as": "bytes" | "buffer"}` so decode restores the exact view kind. JSON
+ * has no `bigint`: the skeleton holds one as `{"$kandeloBigInt": "<decimal>"}`.
  */
 
 const BINARY_TAG = "$kandeloBinary";
+const BIGINT_TAG = "$kandeloBigInt";
 
 type BinaryMarker = {
   readonly [BINARY_TAG]: number;
@@ -30,6 +32,15 @@ function isBinaryMarker(node: unknown): node is BinaryMarker {
   );
 }
 
+function isBigIntMarker(node: unknown): node is { readonly [BIGINT_TAG]: string } {
+  return (
+    typeof node === "object"
+    && node !== null
+    && BIGINT_TAG in node
+    && typeof (node as { [BIGINT_TAG]: unknown })[BIGINT_TAG] === "string"
+  );
+}
+
 export function encodeMessage(message: unknown): Uint8Array<ArrayBuffer> {
   const blobs: Uint8Array[] = [];
   const json = JSON.stringify(message, (_key, node: unknown) => {
@@ -41,6 +52,7 @@ export function encodeMessage(message: unknown): Uint8Array<ArrayBuffer> {
       blobs.push(new Uint8Array(node));
       return { [BINARY_TAG]: blobs.length - 1, as: "buffer" };
     }
+    if (typeof node === "bigint") return { [BIGINT_TAG]: node.toString() };
     return node;
   });
   if (json === undefined) {
@@ -93,6 +105,7 @@ export function decodeMessage(encoded: Uint8Array): unknown {
     offset += 4 + blobLength;
   }
   return JSON.parse(json, (_key, node: unknown) => {
+    if (isBigIntMarker(node)) return BigInt(node[BIGINT_TAG]);
     if (!isBinaryMarker(node)) return node;
     const blob = blobs[node[BINARY_TAG]];
     if (blob === undefined) {

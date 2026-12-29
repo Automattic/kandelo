@@ -30,6 +30,7 @@ import type { MemoryGroupLaunch } from "./memory-group-launch";
 import { createFreshProcessMemory, ProcessMemoryRefusedError, type FreshProcessMemory, type ProcessMemories } from "./process-memories";
 import { FORK_SAVE_BUFFER_SIZE } from "./process-memory";
 import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-gate";
+import type { ProcessCheckpoint } from "./migration/checkpoint";
 import { prepareChannel } from "./process-memory-views";
 import type { ProcessLayout, ProcessMemoryLimits } from "./process-layout";
 import { addressSpaceOf, type createProcessLifecycle, type ProcessGenerationOwnership } from "./process-lifecycle";
@@ -40,8 +41,9 @@ import type { ProgramRecord } from "./program-records";
 import type { ThreadWorkers } from "./thread-workers";
 import { hostProcessFailureExitStatus } from "./trap-signals";
 import type { VmInterruptTimerManager } from "./vm-interrupt-timer";
+import type { FrozenProgramIdentity } from "./wasm-module-cache";
 import type { WorkerHandle } from "./worker-adapter";
-import type { CentralizedWorkerInitMessage } from "./worker-protocol";
+import type { CentralizedWorkerInitMessage, WorkerToHostMessage } from "./worker-protocol";
 import { createProcessWorkerStartupPermit, createWorkerQuiescence, type WorkerQuiescence } from "./worker-quiescence";
 
 const ESRCH = 3;
@@ -135,7 +137,7 @@ export interface ProgramLauncherHost<Image extends LaunchedImage> {
   tracing(): boolean;
 }
 
-type StartKind = "first" | "spawn" | "exec" | "fork" | "vfork";
+type StartKind = "first" | "spawn" | "exec" | "fork" | "vfork" | "restore";
 
 /** What a test sets to `once`, for the machine or for one program, to have the
  * engine refuse a Worker, and the refusal's text. */
@@ -466,6 +468,74 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     }
   }
 
+  /**
+   * Rebuild the Worker of one process of a restored machine. The kernel
+   * memory already holds the process; its own memory, or its place in the
+   * memory of its group, holds its stored stack, as the memory of a fork
+   * child does, so the Worker starts as one and parks. Resolves when the Worker is ready: it has then reset the lock of
+   * the dlopen archive, which the Worker of each other thread takes.
+   */
+  async restore(
+    { pid, programBytes, programTemplateId, argv, memory: frozen, layout }: ProcessCheckpoint,
+  ): Promise<void> {
+    const host = this.#host, kernel = this.#kernel;
+    const { bytes, module } = await this.#compile(programBytes, { frozenTemplateId: programTemplateId });
+    const fresh = frozen === undefined
+      ? await retryKernelEntryResult(() => this.#restoredPlace(pid, layout))
+      : await this.#restoredMemory(pid, frozen, layout);
+    const { memory, memoryLease } = fresh;
+    let image: ProcessGenerationOwnership = { memory, memoryLease };
+    try {
+      const place = await this.#registerNew(pid, fresh, {});
+      const secureExec = await retryKernelEntryResult(() => kernel.processSecureExec(pid));
+      const prepared = this.#prepare({
+        kind: "restore", pid, programBytes: bytes, programModule: module, memoryLease, place, layout,
+        channelOffset: layout.channelOffset, secureExec, argv,
+        libraries: kernel.sharedLibraries.forProgram(module, place !== undefined),
+        init: { isForkChild: true, forkMode: PROCESS_FORK_MODE_FORK, restoredFromFreeze: true },
+      });
+      image = prepared.image;
+      host.publish(pid, prepared.image);
+      host.listen(prepared.worker, pid);
+      const ready = new Promise<void>((resolve, reject) => {
+        const failed = (cause: string) => reject(new Error(`restored pid ${pid} did not start: ${cause}`));
+        prepared.worker.on("error", (error: Error) => failed(error.message));
+        prepared.worker.on("message", (raw: unknown) => {
+          const message = raw as WorkerToHostMessage;
+          if (message.type === "ready") resolve();
+          if (message.type === "memory_quiescent") failed(message.failure?.message ?? "its Worker ended");
+        });
+      });
+      let refusal: { error: unknown } | undefined;
+      const outcome = await this.#run(pid, prepared, { failed: (error) => { refusal = { error }; return true; } });
+      if (refusal) throw refusal.error;
+      if (outcome !== "running") await host.programs.exited(pid, outcome, undefined, prepared.image);
+      else await ready;
+    } catch (error) {
+      await host.programs.abandoned(pid, image);
+      throw error;
+    }
+  }
+
+  /** A memory that holds the copy `frozen` of the memory of `pid`. */
+  async #restoredMemory(pid: number, frozen: Uint8Array, layout: ProcessLayout): Promise<FreshProcessMemory> {
+    const pages = frozen.byteLength / WASM_PAGE_SIZE;
+    if (!Number.isInteger(pages) || pages > layout.maximumPages) {
+      throw new Error(`Pid ${pid}: the copied memory does not fit the layout of its program`);
+    }
+    const memoryLease = await this.#host.memories().fresh({ ...layout, initialPages: pages });
+    const { memory } = memoryLease;
+    new Uint8Array(memory.buffer).set(frozen);
+    prepareChannel(memory, layout.channelOffset);
+    return { memory, memoryLease, layout };
+  }
+
+  /** The place that `pid` has in the copied memory of its memory group. */
+  #restoredPlace(pid: number, layout: ProcessLayout): FreshProcessMemory {
+    const place = this.#kernel.restoredGroupPlace(pid, layout);
+    return { memory: place.memory, memoryLease: place, layout, place };
+  }
+
   /** Have the kernel find, judge and commit the program in the machine's file
    * `path`. */
   async #launchFile(pid: number, path: string, { argv, env, limits }: FirstProgram): Promise<FirstLaunch> {
@@ -509,12 +579,14 @@ export class ProgramLauncher<Image extends LaunchedImage> {
 
   /** Compile through the kernel worker's shared cache, so that the process and
    * all its fork children and threads share one module. */
-  async #compile(program: ArrayBuffer): Promise<{ bytes: SharedArrayBuffer; module: WebAssembly.Module }> {
+  async #compile(
+    program: ArrayBuffer, frozen?: FrozenProgramIdentity,
+  ): Promise<{ bytes: SharedArrayBuffer; module: WebAssembly.Module }> {
     if (!isWasmModuleBytes(program)) throw new ProgramRefusedError("ENOEXEC: program is not a WebAssembly module");
     const { wasmModules } = this.#kernel;
     let module;
     try {
-      module = await wasmModules.programModule(program);
+      module = await wasmModules.programModule(program, frozen);
     } catch (error) {
       if (!(error instanceof WebAssembly.CompileError)) throw error;
       throw new ProgramRefusedError(`ENOEXEC: program failed WebAssembly compilation: ${error.message}`);

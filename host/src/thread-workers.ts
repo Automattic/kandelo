@@ -24,6 +24,7 @@ import {
   type CentralizedKernelWorker,
   type ThreadChannelAttachment,
 } from "./kernel-worker";
+import type { ThreadCheckpoint } from "./migration/checkpoint";
 import { addressSpaceOf } from "./process-lifecycle";
 import type { ProcessGenerationObservations } from "./process-generation-observation";
 import type { ProgramDriver, ProgramImage, ProgramThreadWorker } from "./program-driver";
@@ -53,6 +54,8 @@ import {
 export interface ThreadWorker extends ProgramThreadWorker {
   readonly worker: WorkerHandle;
   readonly channelOffset: number;
+  /** What `clone` gave the thread; a machine checkpoint carries it. */
+  readonly checkpoint: ThreadCheckpoint;
   readonly startupPermit: Int32Array;
   readonly workerAbsence: WorkerAbsence;
   readonly workerQuiescence: WorkerQuiescence;
@@ -140,7 +143,19 @@ export class ThreadWorkers<Image extends ThreadedImage> {
   }
 
   /** Start the Worker of a thread the kernel has just made (`onClone`). */
-  readonly launch = async (attachment: ThreadChannelAttachment): Promise<void> => {
+  readonly launch = (attachment: ThreadChannelAttachment): Promise<void> => this.#start(attachment, false);
+
+  /**
+   * Rebuild the Worker of one thread of a restored machine. The kernel
+   * memory holds the thread, and the process memory holds its stored stack:
+   * the Worker attaches that stack and parks, in place of a call to the
+   * thread's function. Rejects when the Worker does not start.
+   */
+  async restore(pid: number, thread: ThreadCheckpoint): Promise<void> {
+    await this.#start(await retryKernelEntryResult(() => this.#host.kernel().restoredThreadAttachment(pid, thread)), true);
+  }
+
+  async #start(attachment: ThreadChannelAttachment, restored: boolean): Promise<void> {
     const host = this.#host;
     const kernel = host.kernel();
     const { pid, tid, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr, memory, slot, place } = attachment;
@@ -199,6 +214,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       tlsPtr,
       ctidPtr,
       tls: slot.tls,
+      restoredFromFreeze: restored,
       ptrWidth: image.ptrWidth,
     } as CentralizedThreadInitMessage;
     const worker = new DeferredWorkerHandle(() => host.createWorker(init));
@@ -206,6 +222,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       tid,
       worker,
       channelOffset: slot.channelOffset,
+      checkpoint: { tid, fnPtr, argPtr, stackPtr, tlsPtr, ctidPtr, slot },
       startupPermit,
       workerAbsence: createWorkerAbsence(worker, () =>
         host.observations.threadAbsent(image, launched)),
@@ -273,8 +290,10 @@ export class ThreadWorkers<Image extends ThreadedImage> {
     if (place) return;
     // A constructed Worker may not run yet. The clone returns when it can, or
     // fails when it ends first; no time limit stands in for either.
-    await launched.readiness.promise;
-  };
+    if (!await launched.readiness.promise && restored) {
+      throw new Error(`restored pid ${pid} tid ${tid} did not start`);
+    }
+  }
 
   #listen(
     pid: number,

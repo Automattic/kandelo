@@ -138,7 +138,8 @@ back: the channel path answers it with the exec retirement marker, which ends
 the thread. Each descriptor records the image (`exec_generation`) its thread
 belongs to.
 
-Every call also requires that the process is running (not stopped), that
+Every call also requires that no [machine freeze](architecture.md#machine-freeze)
+is armed, that the process is running (not stopped), that
 its `MAP_SHARED` mappings, if any, are all anonymous (below), that it has no
 attached SysV segment, and that no file has a shared file-backed mapping
 anywhere in the machine. Ordinary processes have separate linear memories, so

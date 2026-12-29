@@ -8627,6 +8627,63 @@ fn reopen_host_file(
     Ok(handle)
 }
 
+/// Open again, in a new host, the host files a copied machine holds open.
+/// The handles of the host the machine was copied from do not exist in the
+/// host that restores it. Each open file description holds the path and the
+/// status flags of its open, so the kernel opens the path again through the
+/// mounts of the new host. Descriptions that shared a handle share the new
+/// one. A file renamed or unlinked while open is not found again: the error
+/// of its open is returned and no description changes. A host directory
+/// stream in progress returns `ENOTSUP`. The handle of a program the host
+/// supplied as bytes (`exec_target::attach_exe_host_handle`) names no path
+/// and stays as it is.
+pub fn restore_host_files(table: &mut crate::process_table::ProcessTable, host: &mut dyn HostIO) -> Result<(), Errno> {
+    let programs: Vec<i64> = table
+        .iter()
+        .filter_map(|proc| proc.ofd_table.get(proc.exe?.0))
+        .map(|ofd| ofd.host_handle)
+        .collect();
+    let held = |ofd: &crate::ofd::OpenFileDesc| {
+        matches!(ofd.file_type, FileType::Regular | FileType::Directory)
+            && ofd.host_handle > 2
+            && !programs.contains(&ofd.host_handle)
+    };
+    let mut reopened: Vec<(i64, i64)> = Vec::new();
+    let opened = table
+        .iter()
+        .flat_map(|proc| proc.ofd_table.iter())
+        .filter(|(_, ofd)| held(ofd))
+        .try_for_each(|(_, ofd)| {
+            if ofd.dir_host_handle >= 0 {
+                return Err(Errno::ENOTSUP);
+            }
+            if reopened.iter().any(|&(old, _)| old == ofd.host_handle) {
+                return Ok(());
+            }
+            let directory = if ofd.file_type == FileType::Directory { O_DIRECTORY } else { 0 };
+            let handle = crate::hostdir::open(host, &ofd.path, ofd.status_flags() | directory, 0)?;
+            reopened.push((ofd.host_handle, handle));
+            Ok(())
+        })
+        .and_then(|()| crate::ofd::host_handle_refs_reopened(&reopened));
+    if let Err(error) = opened {
+        for (_, handle) in reopened {
+            let _ = host.host_close(handle);
+        }
+        return Err(error);
+    }
+    let pids: Vec<u32> = table.iter().map(|proc| proc.pid).collect();
+    for pid in pids {
+        let Some(proc) = table.get_mut(pid) else { continue };
+        for (_, ofd) in proc.ofd_table.iter_mut().filter(|(_, ofd)| held(ofd)) {
+            if let Some(&(_, handle)) = reopened.iter().find(|&&(old, _)| old == ofd.host_handle) {
+                ofd.host_handle = handle;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `open_descriptor_link` for a directory: a listing of its own.
 fn open_linked_directory(
     proc: &mut Process,
@@ -26683,6 +26740,57 @@ pub(crate) mod tests {
         let proc = table.get_mut(pid).unwrap();
         assert_eq!(sys_close(proc, &mut host, fd), Err(Errno::EIO), "close reports it");
         assert_eq!(sys_fsync(proc, &mut host, fd), Err(Errno::EBADF), "and still closes");
+    }
+
+    #[test]
+    fn a_restore_opens_host_files_again_and_keeps_shared_handles_shared() {
+        const FOO: i64 = 920_001;
+        const BAR: i64 = 920_002;
+        const PIPE: i64 = 920_090;
+        const PROGRAM: i64 = 920_091;
+        const DIRECTORY: i64 = 920_093;
+        let mut table = crate::process_table::ProcessTable::new();
+        let first = table.create_process().unwrap();
+        let second = table.create_process().unwrap();
+        let mut create = |pid: u32, file_type: FileType, handle: i64, path: &[u8]| {
+            table.get_mut(pid).unwrap().ofd_table.create(file_type, O_RDWR, handle, path.to_vec())
+        };
+        let foo = create(first, FileType::Regular, FOO, b"/host/foo");
+        let bar = create(first, FileType::Regular, BAR, b"/host/bar");
+        let shared = create(second, FileType::Regular, FOO, b"/host/foo");
+        let pipe = create(second, FileType::Pipe, PIPE, b"");
+        let program = create(second, FileType::Regular, PROGRAM, b"corge (deleted)");
+        let directory = create(second, FileType::Directory, DIRECTORY, b"/host");
+        table.get_mut(second).unwrap().exe = Some(crate::fd::OpenFileDescRef(program));
+        crate::ofd::host_handle_fork_ref(FOO).unwrap();
+        let handles = |table: &crate::process_table::ProcessTable| {
+            [(first, foo), (first, bar), (second, shared), (second, pipe), (second, program), (second, directory)]
+                .map(|(pid, index)| table.get(pid).unwrap().ofd_table.get(index).unwrap().host_handle)
+        };
+
+        table.get_mut(second).unwrap().ofd_table.get_mut(directory).unwrap().dir_host_handle = 920_092;
+        let mut refused = MockHostIO::new();
+        refused.next_handle = BAR;
+        assert_eq!(restore_host_files(&mut table, &mut refused), Err(Errno::ENOTSUP));
+        assert_eq!(handles(&table), [FOO, BAR, FOO, PIPE, PROGRAM, DIRECTORY]);
+        assert_eq!(crate::ofd::host_handle_ref_count(FOO), 2);
+        let opened: Vec<i64> = refused.handle_paths.keys().copied().collect();
+        assert!(!opened.is_empty());
+        assert!(opened.iter().all(|handle| refused.closed_handles.contains(handle)), "a refused restore closes what it opened");
+        table.get_mut(second).unwrap().ofd_table.get_mut(directory).unwrap().dir_host_handle = -1;
+
+        let mut host = MockHostIO::new();
+        host.next_handle = BAR;
+        restore_host_files(&mut table, &mut host).unwrap();
+        let [new_foo, new_bar, new_shared, new_pipe, new_program, new_directory] = handles(&table);
+        assert_eq!(host.handle_paths[&new_foo], b"/host/foo");
+        assert_eq!(host.handle_paths[&new_bar], b"/host/bar");
+        assert_eq!((new_shared, new_pipe, new_program), (new_foo, PIPE, PROGRAM));
+        assert_ne!(new_directory, DIRECTORY);
+        assert_eq!(crate::ofd::host_handle_ref_count(FOO), 0);
+        assert_eq!(crate::ofd::host_handle_ref_count(new_foo), 2);
+        assert!(!crate::ofd::host_handle_close_ref(new_foo));
+        assert!(crate::ofd::host_handle_close_ref(new_foo));
     }
 
     /// The descriptions of a file of a host directory are found by its device

@@ -4,6 +4,7 @@
 //!
 //! ```text
 //! wasm-fork-instrument <input.wasm> -o <output.wasm> [--entry kernel.kernel_fork]
+//!                      [--checkpoint-entry kandelo.checkpoint.v1.__kandelo_checkpoint_unwind_v1]
 //!                      [--resume on-demand|replay] [--keep-names]
 //!                      [--post-optimize Os|O1|O2|O3|Oz|none]
 //! ```
@@ -200,10 +201,21 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    if let Some(output) = &cli.output {
+        if pipeline::is_prepared(input, &cli.entry, cli.checkpoint_entry.as_deref())? {
+            return snapshot.publish(output, permissions);
+        }
+    }
+
     // Remove the SDK link step's shadow-stack checks first (see
     // `pipeline::unguard`); the pipeline adds them back once, last.
-    let unguarded =
-        pipeline::unguard(input, &cli.entry, &input_name, cli.max_output_bytes)?;
+    let unguarded = pipeline::unguard(
+        input,
+        &cli.entry,
+        cli.checkpoint_entry.as_deref(),
+        &input_name,
+        cli.max_output_bytes,
+    )?;
     let source = unguarded.as_ref().unwrap_or(&snapshot);
     let input = source.bytes();
     let wasm_opt = pipeline::default_wasm_opt();
@@ -214,6 +226,7 @@ fn main() -> Result<()> {
     let input = preoptimized.as_ref().map_or(input, |artifact| artifact.bytes());
     let opts = Options {
         entry_import: cli.entry,
+        checkpoint_import: cli.checkpoint_entry,
         // `preoptimize` drops the facts and their code hash with the code they
         // described, so the sink analysis runs without either
         // (`SinkPolicy::linked_code`).

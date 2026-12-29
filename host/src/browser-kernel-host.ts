@@ -5,6 +5,7 @@ export type { ProcessGenerationEvent } from "./process-generation-observation";
 import { exchangeByteLimit } from "./exchange-controller";
 import type { PcmTransportSnapshot } from "./audio/pcm-transport";
 import { MachineHost, type MachineHostOptions } from "./machine-host";
+import type { RestoreInit } from "./kernel-protocol-shared";
 import type { SavedDiskSource } from "./vfs/saved-computer";
 import { referenceOpfsFile, type OpfsFileReference } from "./vfs/opfs-file-reference";
 import { createOwnedJobLifetime } from "./owned-job-lifetime";
@@ -77,6 +78,20 @@ const defaultPcmWorkletUrl = new URL(
 );
 
 export interface BrowserKernelOptions extends MachineHostOptions {
+  /**
+   * Run the machine a `checkpoint()` of another host holds, in place of a
+   * new one. The init call resolves once every restored thread has parked,
+   * or rejects after `timeoutMs`; the machine then stays frozen until
+   * `thaw`. Mirrors `NodeKernelHostOptions.restore`.
+   */
+  restore?: RestoreInit;
+  /**
+   * Record the machine's replication log: the clock readings and random
+   * bytes its tasks receive, for a copy of the machine to receive again
+   * (`drainReplicationLog`, `restore.replicationLog`). Mirrors
+   * `NodeKernelHostOptions.replication`.
+   */
+  replication?: "record";
   /**
    * Where the deployment serves `kandelo_gpu_executor32.wasm`, the kgpu GPU
    * worker's executor. Without it the machine has no renderer and kgpu
@@ -876,6 +891,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
         // Slice so the caller's ArrayBuffer isn't detached (allows restart)
         const transferBuf = opts.kernelWasmBytes.slice(0);
         this.maxVfsFileReadBytes = selectVfsFileReadBytes(this.options.maxVfsFileReadBytes, this.memoryProfile.kernelMaxPages);
+        if (this.options.restore) this.countRequestsAbove(this.options.restore.checkpoint);
         const initMsg: MainToKernelMessage = {
           type: "init",
           observeProcessGenerations: typeof this.options.onProcessGenerationEvent === "function",
@@ -885,6 +901,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
           opfsImage: opts.opfsImage,
           opfsImageIntegrity: opts.opfsImageIntegrity,
           savedDisk: opts.savedDisk,
+          restore: this.options.restore,
           lazyUrlBase: opts.lazyUrlBase,
           lazyUrlMap: opts.lazyUrlMap === undefined
             ? undefined
@@ -911,6 +928,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
             memoryProfileId: this.memoryProfile.id,
             forkCopy: this.options.forkCopy,
             ...(this.options.directSyscalls === undefined ? {} : { directSyscalls: this.options.directSyscalls }),
+            replication: this.options.replication,
             defaultThreadSlots: this.options.defaultThreadSlots,
             env: this.options.env,
             enableSyscallLog: this.options.enableSyscallLog,

@@ -6,7 +6,11 @@ use crate::{
     artifact_io::{
         ArtifactSpool, MappedArtifact, SpoolStorage, TemporarySpoolStorage, copy_without_custom,
     },
-    streaming::{EmitReport, PipelineLimits, features},
+    streaming::{
+        EmitReport, PipelineLimits,
+        checkpoint::{self, Cover},
+        features,
+    },
 };
 use anyhow::{Context, Result, bail};
 use fork_resume::validate::ModuleValidator;
@@ -99,7 +103,7 @@ fn instrument_inner(
         bail!("guest-local continuation lowering does not yet produce source maps");
     }
     let input = local.as_ref().map_or(input, MappedArtifact::bytes);
-    let lines = debug
+    let mut lines = debug
         .map(|(debug, required)| {
             if required {
                 crate::debug_info::LineTable::read(input, debug).map(Some)
@@ -108,8 +112,7 @@ fn instrument_inner(
             }
         })
         .transpose()?
-        .flatten()
-        .map(std::sync::Arc::new);
+        .flatten();
     let progress = crate::progress::Progress::new("transform");
     progress.note(format_args!("analysis, {} input bytes", input.len()));
     let analysis = analyze(input, options, limits.analysis)?;
@@ -147,11 +150,39 @@ fn instrument_inner(
         .emission
         .max_spooled_section_bytes
         .min(limits.output_bytes);
+    let source;
+    let analysis = if let Some(Cover::Frames(covered)) = &analysis.cover {
+        progress.note(format_args!(
+            "checkpoint coverage, {} frames",
+            covered.len()
+        ));
+        let mut spool = ArtifactSpool::new(limits.output_bytes)?;
+        let mut moves = Vec::new();
+        checkpoint::cover(
+            &analysis.scan,
+            covered,
+            &mut spool,
+            limits.pipeline.emission,
+            limits.pipeline.metadata_bytes,
+            lines.is_some().then_some(&mut moves),
+        )?;
+        source = spool.freeze()?;
+        lines = lines
+            .map(|lines| {
+                Ok::<_, anyhow::Error>(
+                    lines.moved(&moves, crate::debug_info::code_offset(source.bytes())?),
+                )
+            })
+            .transpose()?;
+        analysis.rebase(source.bytes())?
+    } else {
+        analysis
+    };
     progress.note(format_args!("freeze plan"));
     let fork_surface = !analysis.continuations_alone;
     let (mut pipeline, decision) = analysis.freeze(limits.pipeline)?;
-    if let Some(lines) = &lines {
-        pipeline.enable_debug(debug.unwrap().0.rows, lines.clone())?;
+    if let Some(lines) = lines {
+        pipeline.enable_debug(debug.unwrap().0.rows, std::sync::Arc::new(lines))?;
     }
     progress.note(format_args!("emission"));
     let emission = pipeline.emit_with_storage(&mut raw, storage)?;

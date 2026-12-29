@@ -1276,6 +1276,52 @@
       ]
     },
     {
+      "kind": "function",
+      "linkAllowance": false,
+      "module": "kandelo.checkpoint.v1",
+      "name": "__kandelo_checkpoint_unwind_v1",
+      "optional_exports": [
+        {
+          "kind": "global",
+          "mutable": true,
+          "name": "__kandelo_checkpoint_cover_v1",
+          "type": "i32"
+        }
+      ],
+      "params": [],
+      "results": [],
+      "wire": {
+        "PARK_SYSCALL": 416,
+        "REQUEST_FLAG": 16,
+        "REQUEST_RESTART": 2,
+        "REQUEST_UNWIND": 1
+      }
+    },
+    {
+      "kind": "function",
+      "linkAllowance": false,
+      "module": "kandelo.checkpoint.v1",
+      "name": "__kandelo_checkpoint_covered_v1",
+      "optional_exports": [
+        {
+          "kind": "global",
+          "mutable": true,
+          "name": "__kandelo_checkpoint_cover_v1",
+          "type": "i32"
+        }
+      ],
+      "params": [],
+      "results": [
+        "i32"
+      ],
+      "wire": {
+        "PARK_SYSCALL": 416,
+        "REQUEST_FLAG": 16,
+        "REQUEST_RESTART": 2,
+        "REQUEST_UNWIND": 1
+      }
+    },
+    {
       "initialPages": 1,
       "kind": "memory",
       "maximumPages": 65536,

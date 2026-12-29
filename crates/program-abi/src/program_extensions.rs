@@ -1210,6 +1210,65 @@ pub mod continuation_library_v1 {
     }
 }
 
+/// Checkpoint capture and coverage of an instrumented program.
+///
+/// A machine checkpoint stores every thread's call stack in that thread's
+/// own memory, through the fork instrumentation. The instrumenter rewrites
+/// only the frames a thread idles on, so a program asks whether its current
+/// stack can be unwound before it takes a checkpoint.
+pub mod checkpoint_v1 {
+    pub const MODULE: &str = "kandelo.checkpoint.v1";
+    /// `() -> ()`. libc calls it after a syscall when the kernel requests a
+    /// checkpoint. The capture pass unwinds the calling thread's stack into
+    /// its own memory instead of returning; a rewind returns after the
+    /// syscall that carried the request.
+    pub const UNWIND: &str = "__kandelo_checkpoint_unwind_v1";
+    /// `() -> i32`. Whether every frame on the calling thread's stack can
+    /// be unwound. The instrumenter replaces each call with the calling
+    /// frame's own answer; the host answers 1 for a module whose whole
+    /// checkpoint closure is instrumented.
+    pub const COVERED: &str = "__kandelo_checkpoint_covered_v1";
+    /// The mutable `i32` global an instrumented module exports under this
+    /// name passes coverage from a covered caller to its covered callee.
+    /// The host writes 1 into it before it enters `_start` or a thread's
+    /// start function.
+    pub const COVER_EXPORT: &str = "__kandelo_checkpoint_cover_v1";
+    /// Channel request flag. The caller reads a checkpoint request from the
+    /// signal record of this request's completion.
+    pub const REQUEST_FLAG: u32 = 1 << 4;
+    /// Request bit: unwind the calling thread's stack.
+    pub const REQUEST_UNWIND: u32 = 1;
+    /// Request bit: the kernel ended this call with `EINTR` to reach a
+    /// boundary, and no signal was caught. The caller submits it again.
+    pub const REQUEST_RESTART: u32 = 2;
+    /// Channel request number. A process Worker submits it, from outside
+    /// the program, once it has stored its thread's stack. The kernel
+    /// Worker completes it when the freeze ends, or at once without one.
+    pub const PARK_SYSCALL: u32 = 416;
+    pub const WIRE: &[(&str, u32)] = &[
+        ("PARK_SYSCALL", PARK_SYSCALL),
+        ("REQUEST_FLAG", REQUEST_FLAG),
+        ("REQUEST_UNWIND", REQUEST_UNWIND),
+        ("REQUEST_RESTART", REQUEST_RESTART),
+    ];
+
+    /// The value types of each function, in the binary shorthand encoding:
+    /// i32 `0x7f`.
+    pub const I32: u8 = 0x7f;
+    pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[
+        (UNWIND, &[], &[]),
+        (COVERED, &[], &[I32]),
+    ];
+
+    /// The declared signature of one function of this interface.
+    pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {
+        FUNCTIONS
+            .iter()
+            .find(|(candidate, _, _)| *candidate == name)
+            .map(|(_, params, results)| (*params, *results))
+    }
+}
+
 /// A synchronous CLOCK_REALTIME reading from the process worker's host.
 pub mod clock_v1 {
     pub const MODULE: &str = "kandelo.clock.v1";
@@ -1261,6 +1320,7 @@ pub fn is_extension_import_name(name: &str) -> bool {
         || resume_map_v1::function(name).is_some()
         || continuation_library_v1::function(name).is_some()
         || continuation_library_v1::is_global(name)
+        || checkpoint_v1::function(name).is_some()
         || EXTENSIONS.iter().any(|(_, import)| *import == name)
 }
 

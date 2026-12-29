@@ -973,6 +973,31 @@ wasm_links_local_continuations() {
     return 0
 }
 
+# Return 0 when a program imports the machine checkpoint entry libc's syscall
+# glue calls (`kandelo.checkpoint.v1.__kandelo_checkpoint_unwind_v1`,
+# `checkpoint_v1` in crates/program-abi). A program that never forks still
+# unwinds for a checkpoint, so this import alone requires instrumentation.
+wasm_imports_checkpoint_entry() {
+    local path="${1:-}"
+    wasm_is_binary "$path" || return 1
+    local scanned
+    if command -v wasm-objdump >/dev/null 2>&1; then
+        _wasm_stream_awk '
+            /<- kandelo\.checkpoint\.v1\.__kandelo_checkpoint_unwind_v1$/ { found = 1 }
+            END { exit(found ? 0 : 1) }
+        ' wasm-objdump -x -j Import "$path"
+        scanned=$?
+        # wabt 1.0.41 exits nonzero on the exception reference types of an
+        # instrumented artifact. A failed decode is no answer, so scan the
+        # bytes rather than report the import absent.
+        [ "$scanned" -le 1 ] && return "$scanned"
+    fi
+    # Without a decoder an unrelated string can match. Treat a match as
+    # present: the instrumenter returns a program without the import
+    # unchanged.
+    grep -a -q '__kandelo_checkpoint_unwind_v1' "$path" 2>/dev/null
+}
+
 # Return 0 only for the `env.fork` import used by a dynamically linked Wasm
 # side module. Main process modules use `kernel.kernel_fork` instead.
 wasm_imports_side_module_fork() {

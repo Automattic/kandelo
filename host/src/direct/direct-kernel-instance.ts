@@ -135,7 +135,7 @@ function groupBridge32(): WebAssembly.Module {
 }
 
 /** `kernel_direct_self_attach` declined this thread; see `attachDirectKernel`. */
-class DirectAttachRefused extends Error {
+export class DirectAttachRefused extends Error {
   constructor(pid: number, tid: number) {
     super(`kernel refused a direct thread for pid ${pid} tid ${tid}`);
   }

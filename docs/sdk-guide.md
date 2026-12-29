@@ -2055,13 +2055,16 @@ export legacy `asyncify_*` symbols.
 
 ### Where instrumentation runs
 
-**Inside Kandelo,** the SDK instruments a fork-capable executable as it
-links it, so a build can link a program that forks and run it straight
-away, as `make` does with its test and helper programs. It does the same
-for a program that uses [guest-local continuations](../sdk/kandelo/continuation/README.md)
-but cannot fork, because they suspend through the same code. The result is
-the same bytes `wasm-fork-instrument program.wasm -o program.wasm` writes
-with its default options: the driver and that command run one library pipeline
+**Inside Kandelo,** the SDK instruments an executable that imports
+`kernel.kernel_fork` or the checkpoint entry of
+[`kandelo.checkpoint.v1`](program-extensions.md#machine-checkpoint-version-1)
+as it links it, so a build can link a program and run it straight away, as
+`make` does with its test and helper programs. Every program that links
+the syscall glue imports the checkpoint entry. It does the same for a
+program that uses [guest-local continuations](../sdk/kandelo/continuation/README.md)
+but imports neither, because they suspend through the same code. The result
+is the same bytes `scripts/run-wasm-fork-instrument.sh program.wasm -o program.wasm`
+writes: the driver and that command run one library pipeline
 (`fork_instrument::pipeline::prepare_executable`). A link the build
 machine runs for the guest ([Running SDK tools natively](#running-sdk-tools-natively))
 does the same in the native driver, to the same bytes. Shared modules, and
@@ -2070,20 +2073,31 @@ with the settings a plugin host needs rather than the command's defaults
 (`prepare_dynamic_link` in `crates/kandelo-cc/src/driver.rs`; see
 [With dynamic loading](#with-dynamic-loading-dlopen)).
 
-`KANDELO_CC_DEFER_FORK_INSTRUMENTATION=1` leaves a fork-capable executable
-as wasm-ld wrote it instead, as the build machine's SDK does; the program
-cannot run until something instruments it. A value other than `1` or empty
-is an error. Package builds inside Kandelo set it
+`KANDELO_CC_DEFER_FORK_INSTRUMENTATION=1` leaves an executable the link
+would instrument as wasm-ld wrote it instead; a program that forks cannot
+run until something instruments it, and any program stays unoptimized and
+without its shadow-stack check until then. A value other than `1` or empty
+is an error. Package builds set it, on the build machine and inside Kandelo
 ([Building inside Kandelo](package-management.md#building-inside-kandelo)),
 because `install_local_binary` instruments their programs with the
-recipe's fork settings and needs raw programs for
+recipe's fork settings, retains their original, and needs raw programs for
 [fork optimization profiles](package-management.md#fork-optimization-profiles). The
 SDK's rustc sets it too, because it instruments the programs it links itself,
 keeping their names and source lines.
 
-**On the build machine,** the SDK leaves a fork-capable program as wasm-ld
-wrote it: a package recipe may run passes before instrumentation (local-root
-spills, shared-memory derivation, fork profiles), and `install_local_binary`
+**On the build machine,** the SDK instruments at link only an executable
+whose one reason to be instrumented is the checkpoint entry: one that does
+not fork, does not load shared modules and carries no guest-local
+continuations. That is the same pipeline and the same bytes as inside
+Kandelo. Such a link keeps no DWARF; to keep source lines, defer the link
+and run the instrumenter with `--debug-map`
+([Optional source-line maps](fork-instrumentation.md#optional-source-line-maps)).
+The instrumenter returns a program this link finished unchanged, so a build
+script can still run it on every program it links.
+
+The SDK leaves any other seeded program as wasm-ld wrote it: a package
+recipe may run passes before instrumentation (local-root spills,
+shared-memory derivation, fork profiles), and `install_local_binary`
 instruments the result. Outside the package system, run the instrumenter
 yourself:
 
@@ -2107,9 +2121,10 @@ generated from exact offsets the tool recorded
 ([on-demand resume](fork-instrumentation.md#on-demand-resume)).
 
 In a program that can fork, the tool emits seven `wpk_fork_*` exports that
-the host runtime drives during fork. Programs that use neither fork nor guest-local continuations can skip
-this step entirely, but a program that reaches `kernel_fork` without
-complete `wpk_fork_*` instrumentation is invalid.
+the host runtime drives during fork. Programs that use neither fork, shared
+modules nor guest-local continuations can skip this step entirely: their
+link ran it. A program that reaches `kernel_fork` without complete
+`wpk_fork_*` instrumentation is invalid.
 
 See [`docs/fork-instrumentation.md`](fork-instrumentation.md) for the
 exported ABI, save-buffer format, and the dispatch-scheme decisions.
@@ -2201,7 +2216,7 @@ script that runs `readelf` would conclude a program has no dependencies.
 | `WASM_POSIX_GLUE_DIR` | Override glue directory (default: `<repo>/libc/glue`) |
 | `WASM_POSIX_CALLTYPES_PLUGIN` | Use this prebuilt KandeloCallTypes plugin instead of building one; it must be built for the same compiler |
 | `WASM_POSIX_SDK_ROOT` | The SDK directory the native driver keeps its plugin cache and `config.site` in (default: the `sdk/` directory holding `.build/bin/kandelo-cc`) |
-| `KANDELO_CC_DEFER_FORK_INSTRUMENTATION` | `1`: a link inside Kandelo leaves a fork-capable executable uninstrumented, for the package installer (see [Where instrumentation runs](#where-instrumentation-runs)) |
+| `KANDELO_CC_DEFER_FORK_INSTRUMENTATION` | `1`: a link leaves an executable it would instrument as wasm-ld wrote it, for the package installer (see [Where instrumentation runs](#where-instrumentation-runs)) |
 
 ## Go Programs
 
@@ -2906,7 +2921,7 @@ the guest's `SOURCE_DATE_EPOCH`, `TZ`, `LANG`, `LC_*`, `TERM`,
 supervisor alone adds `KANDELO_CC_DELEGATED=1`, which makes the native
 driver link for the guest: it prepares a program for fork at link as the
 guest's driver does ([Where instrumentation runs](#where-instrumentation-runs)),
-where a cross build leaves that to the package installer. A host timeout
+where a cross build leaves a program that forks to the package installer. A host timeout
 that ends the guest process ends the native tool too.
 
 A compiler that a signal ends, for example SIGXFSZ when an object passes

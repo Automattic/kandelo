@@ -35,7 +35,7 @@ use runtime_core::syscall_counts::{self, COUNTED_SYSCALLS};
 use wasm_posix_shared::direct_entry::{
     HOST_FILES_END, HOST_FILES_OF_PROGRAMS, HOST_FILES_OF_WORKER,
 };
-use wasm_posix_shared::{channel, socket::{IP_MULTICAST_IF, IPPROTO_IP}, Syscall};
+use wasm_posix_shared::{channel, program_extensions::checkpoint_v1, socket::{IP_MULTICAST_IF, IPPROTO_IP}, Syscall};
 
 #[link(wasm_import_module = "env")]
 unsafe extern "C" {
@@ -617,6 +617,14 @@ pub extern "C" fn kernel_direct_release_owner(owner: u32) -> u32 {
         }
     });
     freed
+}
+
+/// Free every descriptor: no Worker that made one exists in this host
+/// (`kernel_freeze_restored`). The caller holds the kernel lock.
+pub(super) fn release_all() {
+    for desc in core::mem::take(unsafe { &mut *REGISTRY.0.get() }) {
+        destroy(desc);
+    }
 }
 
 /// Take the kernel lock for a kernel-Worker entry. Recursive.
@@ -1536,7 +1544,9 @@ fn read_flock(pid: u32, pointer_width: u8, raw: i64) -> Option<wasm_posix_shared
 /// transfer pinned; 0 before). Returns the transport the dispatch uses
 /// (`GUEST_IO` for a transfer with one buffer).
 fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Option<bool> {
-    if t.torn_down.load(Ordering::Relaxed) != 0 {
+    // A freeze ends a wait only where the kernel Worker keeps it, so every
+    // call takes the channel while one is armed.
+    if t.torn_down.load(Ordering::Relaxed) != 0 || crate::freeze::with(|freeze| freeze.is_armed()) {
         return None;
     }
     let (pid, tid, image, grouped) = (t.pid.get(), t.tid.get(), t.image.get(), t.grouped);
@@ -2100,7 +2110,8 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
     // Signal-deferring host completions never reach this entry.
     const ACCEPTED: u32 = channel::REQUEST_FLAG_OPAQUE_RECORD
         | channel::REQUEST_FLAG_CANCELLATION_POINT
-        | channel::REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED;
+        | channel::REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED
+        | checkpoint_v1::REQUEST_FLAG;
     if !direct_syscall(nr) || flags & !ACCEPTED != 0 {
         return fallback();
     }
@@ -2190,9 +2201,12 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         args,
         transport,
         cancel_wake,
+        checkpoint: flags & checkpoint_v1::REQUEST_FLAG != 0,
         guest_io: false,
         first: true,
         woke: false,
+        dispatched: false,
+        turn: false,
         retry_token: 0,
         blocking: None,
         slept: false,
@@ -2301,9 +2315,16 @@ struct LockedStep<'a> {
     args: [i64; 6],
     transport: ChannelTransport,
     cancel_wake: bool,
+    /// The request reads a checkpoint request from its completion.
+    checkpoint: bool,
     guest_io: bool,
     first: bool,
     woke: bool,
+    /// The call ran once here; another run is a retry in the replication log.
+    dispatched: bool,
+    /// The last sleep waited for the turn of this call in a replay
+    /// (`runtime_core::replication`), not for the call itself.
+    turn: bool,
     /// A blocked transfer is retained by the kernel and replayed with the
     /// retry token the first EAGAIN created, exactly as the host retries a
     /// parked channel request; the token is released at the terminal result.
@@ -2389,6 +2410,16 @@ fn locked_step(s: &mut LockedStep) {
         s.outcome = Outcome::Fallback;
         return;
     }
+    if s.woke && core::mem::take(&mut s.turn) {
+        // Nothing of the call ended the sleep: it asks for its turn again,
+        // on the channel when a freeze was armed meanwhile.
+        s.woke = false;
+        if eligible(t, nr, &s.args, s.retry_token).is_none() {
+            s.release_token();
+            s.outcome = Outcome::Fallback;
+            return;
+        }
+    }
     if s.woke && s.sleep.is_some() {
         s.woke = false;
         return sleep_step(s, None);
@@ -2445,6 +2476,13 @@ fn locked_step(s: &mut LockedStep) {
             }
         }
     }
+    // The threads of a memory group follow no recorded order.
+    if !t.grouped && !crate::replication::dispatch(pid, tid, s.dispatched) {
+        // A replay runs the call of another task first.
+        s.turn = true;
+        return sleep_on_channel(s, WaitChannel::Turn);
+    }
+    s.dispatched = true;
     if matches!(nr, SYS_NANOSLEEP | SYS_CLOCK_NANOSLEEP) {
         return start_sleep(s);
     }
@@ -2652,6 +2690,12 @@ fn sleep_step(s: &mut LockedStep, now: Option<i64>) {
         }
         SleepStep::Wait { timeout_ns } => {
             if s.cancel_wake && t.cancel_requested.swap(0, Ordering::Relaxed) != 0 {
+                return finish(s, -1, Errno::EINTR as u32);
+            }
+            // The channel would start the sleep again at its full length, as
+            // libc does for the request that this completion carries.
+            if s.checkpoint && crate::freeze::with(|freeze| freeze.is_armed()) {
+                crate::freeze::with(|freeze| freeze.interrupted(pid, tid));
                 return finish(s, -1, Errno::EINTR as u32);
             }
             s.timeout = Some(timeout_ns);
@@ -2864,7 +2908,7 @@ fn finish(s: &mut LockedStep, ret: i64, errno: u32) {
     // export does.
     let sig = t.sig.0.get() as usize;
     unsafe { core::ptr::write_bytes(sig as *mut u8, 0, channel::SIG_DELIVERY_SIZE) };
-    if signal_pending(t) {
+    if signal_pending(t) || super::checkpoint_requested() {
         if t.grouped {
             // Its channel is idle (`eligible`), so this call holds the
             // caught signal's custody, as an ordinary task's call does.

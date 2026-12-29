@@ -6,6 +6,7 @@ import { formatErrorSummary } from "./host-diagnostic";
 import type { SharedToOwner, SharedToWorker } from "./kernel-protocol-shared";
 import type { CentralizedKernelWorker } from "./kernel-worker";
 import { buffersToTransfer } from "./machine-request";
+import type { MachineCheckpoint } from "./migration/checkpoint";
 import { SharedPorts } from "./networking/host-tcp-service";
 import type { ServiceNetwork } from "./networking/service-network";
 import type { LaunchedImage } from "./program-launcher";
@@ -59,7 +60,7 @@ export function machineRequests<Program extends LaunchedImage>(
   };
 
   // What a function returns, or its promise resolves to, is the answer.
-  const questions: Table<Exclude<Question, { type: "machine_request" | "terminate_process" }>, unknown> = {
+  const questions: Table<Exclude<Question, { type: "machine_request" | "terminate_process" | "checkpoint" }>, unknown> = {
     read_owned_job: ({ jobId, offset, limit }) => jobs.read(jobId, offset, limit),
     cancel_owned_job({ jobId, offset, limit }) {
       jobs.cancel(jobId);
@@ -97,6 +98,11 @@ export function machineRequests<Program extends LaunchedImage>(
       ({ ...kernel().wasmModules.stats(), libraries: kernel().sharedLibraries.stats() }),
     get_gpu_status: () => kernel().kgpuStatus(),
     restart_gpu: () => kernel().restartKgpu(),
+    freeze: ({ timeoutMs }) => kernel().freeze(timeoutMs),
+    thaw: () => kernel().thaw(),
+    drain_replication_log: () => kernel().drainReplicationLog(),
+    replication_divergence: () => kernel().replicationDivergence(),
+    abandon_replication_order: () => kernel().abandonReplicationOrder(),
   };
 
   return (message) => {
@@ -113,6 +119,21 @@ export function machineRequests<Program extends LaunchedImage>(
       const { requestId, record } = message as Extract<Question, { type: "machine_request" }>;
       kernel().machineRequest(requestId, record, (pieces, end) =>
         post({ type: "machine_answer", requestId, pieces, end }, buffersToTransfer(pieces)));
+      return true;
+    }
+    if (type === "checkpoint") {
+      const { requestId } = message as Extract<Question, { type: "checkpoint" }>;
+      void kernel().checkpointKernelMemory().then((kernelMemory) => {
+        const checkpoint: MachineCheckpoint = {
+          kernelMemory, hostInput: kernel().checkpointHostInput(), processes: runtime.checkpoint(),
+          groupMemories: kernel().checkpointGroupMemories(),
+        };
+        post({ type: "response", requestId, result: checkpoint },
+          [kernelMemory, ...[...checkpoint.processes, ...checkpoint.groupMemories].flatMap(({ memory }) => memory ?? [])]
+            .map((bytes) => bytes.buffer as ArrayBuffer));
+      }).catch((error: unknown) => {
+        post({ type: "response", requestId, result: null, error: formatErrorSummary(error) });
+      });
       return true;
     }
     if (!Object.hasOwn(questions, type)) return false;

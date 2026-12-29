@@ -698,6 +698,66 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "Host49 kernel_resolve_end takes a Rust-issued request id and an i32 outcome (0 or a negated errno) and how long the source asked to wait; Rust decides what the outcome means for the resource. It returns 0 or an errno; no pointer or scratch authority crosses the call.",
   },
   {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.freeze::kernel-export-direct-use::arm()",
+    disposition: "kernel-control", count: 1,
+    why: "Host147 kernel_freeze_arm takes no arguments and returns 0 or an errno. Rust owns the freeze state; no pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#thawWithinKernelEntry::kernel-export-direct-use::disarm()",
+    disposition: "kernel-control", count: 1,
+    why: "Host147 kernel_freeze_disarm takes no arguments and returns 0 or an errno. Rust answers the held park requests itself; no pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#abandonFreeze::kernel-export-direct-use::pending(index)",
+    disposition: "kernel-control", count: 1,
+    why: "Host147 kernel_freeze_pending takes an index and returns a pid and a tid packed in one i64, or -1 past the last task. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#abandonFreeze::kernel-export-direct-use::reason(index)",
+    disposition: "kernel-control", count: 1,
+    why: "Host147 kernel_freeze_pending_reason takes an index and returns an i32 reason code that the host maps to text. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#settleCompleteFreeze::kernel-export-direct-use::pending(0)",
+    disposition: "kernel-control", count: 1,
+    why: "Host147 kernel_freeze_pending with index 0 tells the host whether any task still has to park. It returns one i64; no pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.holdRestoredFreeze::kernel-export-direct-use::restored()",
+    disposition: "kernel-control", count: 1,
+    why: "Host147 kernel_freeze_restored takes no arguments and returns 0 or an errno. Rust clears the parked tasks, the program control and the in-thread kernel descriptors of the copied machine; no pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.init::kernel-export-direct-use::(instance.exports.kernel_replication_set as (mode: number) => number)(REPLICATION_RECORD)",
+    disposition: "kernel-control", count: 1,
+    why: "Host148 kernel_replication_set takes a mode and returns 0 or an errno. Rust starts an empty replication log; no pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#restoreReplicationWithinKernelEntry::kernel-export-direct-use::set(replication === undefined ? REPLICATION_OFF : REPLICATION_RECORD)",
+    disposition: "kernel-control", count: 1,
+    why: "Host148 kernel_replication_set gives a restored machine the mode of its new host. It takes a mode and returns 0 or an errno; no pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#restoreReplicationWithinKernelEntry::kernel-export-direct-use::set(REPLICATION_REPLAY)",
+    disposition: "kernel-control", count: 1,
+    why: "Host148 kernel_replication_set puts a restored machine in replay before the host feeds the log through scratch. It takes a mode and returns 0 or an errno; no pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.replicationDivergence::kernel-export-direct-use::(this.#kernelInstanceForEntry(entry).exports.kernel_replication_diverged as () => bigint)()",
+    disposition: "kernel-control", count: 1,
+    why: "Host148 kernel_replication_diverged takes no arguments and returns a pid and a tid packed in one i64, or -1. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.abandonReplicationOrder::kernel-export-direct-use::(this.#kernelInstanceForEntry(entry).exports.kernel_replication_abandon as () => void)()",
+    disposition: "kernel-control", count: 1,
+    why: "Host149 kernel_replication_abandon takes no arguments and returns nothing. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.checkpointKernelMemory::kernel-export-direct-use::complete()",
+    disposition: "kernel-control", count: 1,
+    why: "Host147 kernel_freeze_complete takes no arguments and returns 1 when the freeze is armed and every task has parked, else 0. No pointer or scratch authority crosses the call.",
+  },
+  {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#scheduleBackgroundStep::kernel-export-direct-use::step()",
     disposition: "kernel-control", count: 1,
     why: "Host49 kernel_background_step takes no arguments and runs one bounded step of Rust-owned background work, returning i32 flags. No pointer or scratch authority crosses the call.",
@@ -1005,7 +1065,7 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#readRootfsImage::kernel-export-direct-use::checkDiskImage(imageLenLo, imageLenHi)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#readRootfsImage::kernel-export-direct-use::checkImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#checkRootfsImage::kernel-export-direct-use::checkImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7)",
   ),
   // A saved computer's exports take flags, a digest's words, a request number
   // and its answer. File bytes cross only the `host_disk_*` imports.
@@ -1430,6 +1490,26 @@ const auditAllowances: AuditAllowance[] = [
     why: "The direct-syscall doorbell word reported by kernel_direct_doorbell_addr, range- and alignment-checked against the kernel buffer. The kernel Worker only loads and waits on it (Atomics.load, Atomics.waitAsync) and never writes; a static address stays valid when the memory grows.",
   },
   {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.checkpointKernelMemory::kernel-view::new Uint8Array(this.#kernelMemory!.buffer)",
+    disposition: "kernel-read",
+    why: "A machine checkpoint copies the whole kernel memory of a frozen machine. kernel_freeze_complete has answered that every guest thread is parked and its kernel entry has returned, so nothing writes the memory during the copy; the caller gets the copy, never the view.",
+  },
+  {
+    key: "host/src/kernel.ts::adoptFrozenKernelMemory::kernel-memory-escape::memory.grow(pointerWidth === 8 ? BigInt(pages) as unknown as number : pages)",
+    disposition: "kernel-control",
+    why: "A restore grows the new kernel memory to the size of the frozen kernel memory before any kernel call. The next statement overwrites every page, so the frozen kernel's allocator state describes each grown page.",
+  },
+  {
+    key: "host/src/kernel.ts::adoptFrozenKernelMemory::kernel-view::new Uint8Array(memory.buffer)",
+    disposition: "kernel-control",
+    why: "A restore replaces the whole memory of a kernel that has run no call with the memory of a frozen machine. The view covers the whole buffer and is dropped after the one copy.",
+  },
+  {
+    key: "host/src/kernel.ts::adoptFrozenKernelMemory::kernel-write::new Uint8Array(memory.buffer).set(frozen)",
+    disposition: "kernel-control",
+    why: "A restore replaces the whole memory of a kernel that has run no call with the memory of a frozen machine. The source is exactly as long as the grown buffer.",
+  },
+  {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directPreparation::kernel-memory-return::memory",
     disposition: "kernel-control",
     why: "The preparation carries the shared kernel Memory for a Worker's own kernel instance, which runs its program's side of fork and, when direct syscalls are enabled, its eligible syscalls, to a spare Worker or inside a process Worker's attachment (DirectKernelPreparation.memory is seeded as kernel memory, so its uses there are audited).",
@@ -1746,7 +1826,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "The kernel-memory grow gate: one i32 whose address comes from the kernel's kernel_memory_grow_gate_addr export; the Int32Array constructor rejects an out-of-range or misaligned address before any access. On JavaScriptCore an instantiation on kernel memory counts itself in and out of this word so the kernel never grows the memory while an instance is being created (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround); the view is local to the instantiation.",
   },
   {
-    key: "host/src/kernel.ts::WasmPosixKernel.constructor::kernel-memory-escape::wasmPosixKernelRuntimeAccess.set(this, { gate: this.#kernelEntryGate, instance: () => this.#instance, memory: () => this.#memory, groupMemory: (resource: bigint) => this.#groupMemoryResources.memory(resource), onGroupMemoryDropped: (listener: (resource: bigint, bytes: number) => void) => { this.#groupMemoryDropped = listener; }, module: () => this.#module, directTls: () => this.#directTls, directGrowGate: () => this.#directGrowGate, directImports: () => this.#directImports, setDirectHostInterest: (probe: () => boolean, settle: () => void) => { this.#directHostInterest = { probe, settle }; }, directPoisonIfHolder: (owner: number) => this.#directPoisonIfHolder?.(owner) === 1, setDirectLockHolderName: (name: (owner: number) => string | undefined) => { this.#directLockHolderName = name; }, })",
+    key: "host/src/kernel.ts::WasmPosixKernel.constructor::kernel-memory-escape::wasmPosixKernelRuntimeAccess.set(this, { gate: this.#kernelEntryGate, instance: () => this.#instance, memory: () => this.#memory, groupMemory: (resource: bigint) => this.#groupMemoryResources.memory(resource), checkpointGroupMemories: () => this.#groupMemoryResources.checkpoint(), onGroupMemoryDropped: (listener: (resource: bigint, bytes: number) => void) => { this.#groupMemoryDropped = listener; }, module: () => this.#module, directTls: () => this.#directTls, directGrowGate: () => this.#directGrowGate, directImports: () => this.#directImports, setDirectHostInterest: (probe: () => boolean, settle: () => void) => { this.#directHostInterest = { probe, settle }; }, directPoisonIfHolder: (owner: number) => this.#directPoisonIfHolder?.(owner) === 1, setDirectLockHolderName: (name: (owner: number) => string | undefined) => { this.#directLockHolderName = name; }, })",
     disposition: "kernel-control",
     why: "The package-private WeakMap grants only the dedicated worker access to this wrapper's exact gate, gated instance, and memory, plus group backings by the resource Rust issued (never kernel memory) for the worker's own device adapters, and a listener that hears which resource Rust dropped; none is exported from the public package surface. For direct syscalls it also grants the kernel Module, TLS layout, kernel-memory grow-gate address and import list a process Worker's own kernel instance needs, plus raw lock-poison and lock-holder reads and a lock-change wait that touch only the kernel lock's atomics.",
   },
@@ -1756,7 +1836,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "The kernel Worker's adapter for Workers the Worker supervisor owns (host/src/supervised-worker-adapter.ts). It transports a process or thread init, or the spare preparation (the shared kernel Memory and Module, for a spare to instantiate its own kernel instance), to the supervisor by structured clone, where the supervisor's ordinary Worker adapter hands it on to the Worker exactly as the kernel Worker's adapter did before (worker-entry.ts, worker-entry-browser.ts). The guest program receives the syscall trampoline, never the Memory.",
   },
   {
-    key: "host/src/thread-workers.ts::<module>::kernel-memory-escape::host.createWorker(init)",
+    key: "host/src/thread-workers.ts::ThreadWorkers.#start::kernel-memory-escape::host.createWorker(init)",
     disposition: "kernel-control",
     why: "The one launcher of pthread Workers for both hosts. Its init may carry the in-thread kernel's shared Memory (CentralizedKernelWorker.directAttachment), and host.createWorker is the entry's supervised adapter, reviewed above. The guest program receives the syscall trampoline, never the Memory.",
   },
@@ -2383,7 +2463,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "Instantiates the kernel module with its private kernel-memory import object.",
   },
   {
-    key: "host/src/worker-main.ts::centralizedThreadWorkerMain::wasm-instance-authority::new WebAssembly.Instance(module, (threadMainImportedState?.imports ?? guardedThreadImports) as WebAssembly.Imports)",
+    key: "host/src/worker-main.ts::centralizedThreadWorkerMain::wasm-instance-authority::new WebAssembly.Instance(module, (threadMainImportedState?.imports ?? reconstructedThreadImports) as WebAssembly.Imports)",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "This thread worker executes a user module against the activation-owned wrapped view of that process's imports.",

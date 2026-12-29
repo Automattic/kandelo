@@ -1353,7 +1353,9 @@ printf '%s\n' "$@" > "$(dirname "$0")/wasm-opt.args"
         &strings(&["main.o", "-o", &output]),
         true,
         None,
-        kandelo_cc::driver::LinkTarget::Cross,
+        kandelo_cc::driver::LinkTarget::Cross {
+            defer_checkpoint_executables: false,
+        },
     )
     .unwrap();
     assert_eq!(status, 0);

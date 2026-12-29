@@ -170,6 +170,7 @@ static _Thread_local uint32_t kandelo_caught_handler_depth;
 
 /* rt_sigreturn's endings under kandelo.syscall-submit.v2. */
 #include "kandelo-syscall-submit.h"
+#include "kandelo-checkpoint.h"
 
 /* The call a caught handler interrupted, which completed with EINTR. */
 struct kandelo_interrupted_call {
@@ -540,6 +541,46 @@ __attribute__((import_module(KANDELO_SYSCALL_SUBMIT_MODULE),
                import_name(KANDELO_SYSCALL_SUBMIT_IMPORT)))
 extern int32_t __kandelo_syscall_submit_v2(void *channel, int32_t flags,
                                            int32_t reserved);
+
+/*
+ * Machine checkpoint (`kandelo.checkpoint.v1`, docs/program-extensions.md).
+ * A request that carries KANDELO_CHECKPOINT_REQUEST_FLAG reads a checkpoint
+ * request from its completion's signal record: with no caught signal there
+ * (signal number 0), the handler word holds the request bits.
+ *
+ * The unwind import stores this thread's stack in its own memory and does
+ * not return until the host rewinds the stack; it then returns here. The
+ * instrumenter replaces each call to the covered import with the calling
+ * frame's own answer, because it rewrites only the frames a thread idles on.
+ */
+__attribute__((import_module(KANDELO_CHECKPOINT_MODULE),
+               import_name(KANDELO_CHECKPOINT_UNWIND)))
+extern void __kandelo_checkpoint_unwind_v1(void);
+__attribute__((import_module(KANDELO_CHECKPOINT_MODULE),
+               import_name(KANDELO_CHECKPOINT_COVERED)))
+extern int32_t __kandelo_checkpoint_covered_v1(void);
+
+/* Take the checkpoint request of the completion in the channel and return
+ * its bits. The unwind bit is still set in them when this stack has a frame
+ * the unwind cannot store: the request was declined. */
+static uint32_t kandelo_take_checkpoint_request(uintptr_t base)
+{
+    uint32_t *request_ptr = (uint32_t *)(uintptr_t)(base + CH_SIG_HANDLER);
+    uint32_t request;
+
+    if (*(uint32_t *)(uintptr_t)(base + CH_SIG_SIGNUM) != 0) return 0;
+    request = *request_ptr;
+    if (request == 0) return 0;
+    /* Clear it before the unwind: the rewind returns below with the channel
+     * as the unwind left it, and must not read the request a second time. */
+    *request_ptr = 0;
+    if ((request & KANDELO_CHECKPOINT_REQUEST_UNWIND) != 0
+        && __kandelo_checkpoint_covered_v1()) {
+        __kandelo_checkpoint_unwind_v1();
+        request &= ~KANDELO_CHECKPOINT_REQUEST_UNWIND;
+    }
+    return request;
+}
 
 /*
  * Complete one ordinary guest-owned channel request after a host import that
@@ -1795,6 +1836,11 @@ static long __do_syscall_impl(long n, long long a1, long long a2, long long a3,
     uint16_t saved_span_count = 0;
     uint8_t saved_descriptors[KANDELO_RECORD_MAX_SPANS
                               * KANDELO_RECORD_SPAN_DESCRIPTOR_BYTES];
+    /* A deferred completion is consumed outside the post-syscall hook
+     * below, so it cannot take a checkpoint request. */
+    uint32_t checkpoint_request_flag =
+        (extra_request_flags & CH_REQUEST_FLAG_DEFER_SIGNAL_DELIVERY) == 0
+            ? KANDELO_CHECKPOINT_REQUEST_FLAG : 0;
 
 restart_wait_syscall:
     base = get_channel_base();
@@ -1880,6 +1926,7 @@ restart_wait_syscall:
         if (__syscall_cp_cancel_wake_allowed())
             request_flags |= CH_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED;
     }
+    request_flags |= checkpoint_request_flag;
     *(uint32_t *)(uintptr_t)(base + CH_REQUEST_FLAGS) = request_flags;
 
     if (__kandelo_syscall_submit_v2((void *)get_channel_base(), 0, 0) != 0)
@@ -1942,6 +1989,34 @@ restart_wait_syscall:
         };
         if (__deliver_pending_signal(get_channel_base(), &delivered_signal, 0,
                                      err == EINTR ? &call : 0)) {
+            if (kandelo_ppoll_has_deadline) {
+                kandelo_ppoll_remaining(
+                    &kandelo_ppoll_deadline,
+                    kandelo_ppoll_remaining_timeout
+                );
+                a3 = (long long)(uintptr_t)kandelo_ppoll_remaining_timeout;
+            }
+            goto restart_wait_syscall;
+        }
+    }
+
+    /* A freeze ends a blocked call with EINTR only so that this thread
+     * reaches the hook above. No signal was caught, so the caller is owed
+     * the call it made: submit it again. A call that reported anything else
+     * completed, and a caught signal keeps its own outcome. Only ppoll
+     * carries a deadline this file can recompute; every other timed wait
+     * starts its timeout again.
+     *
+     * A thread that declined the unwind submits the call without the flag:
+     * the kernel ends only a wait whose request carries it, and this stack
+     * would decline again. */
+    if (checkpoint_request_flag != 0) {
+        uint32_t request = kandelo_take_checkpoint_request(get_channel_base());
+
+        if ((request & KANDELO_CHECKPOINT_REQUEST_RESTART) != 0
+            && err == EINTR && !delivered_signal) {
+            if ((request & KANDELO_CHECKPOINT_REQUEST_UNWIND) != 0)
+                checkpoint_request_flag = 0;
             if (kandelo_ppoll_has_deadline) {
                 kandelo_ppoll_remaining(
                     &kandelo_ppoll_deadline,

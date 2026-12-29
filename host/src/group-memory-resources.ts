@@ -2,6 +2,7 @@ import { ERRNO } from './generated/abi';
 import { GROUP_MEMORY_SCAN_BYTES } from './generated/group-memory-scan';
 let scanModule: WebAssembly.Module | undefined;
 import { MEMORY_GROUP_MAXIMUM_PAGES, MEMORY_GROUP_PAGE_BYTES as PAGE } from './generated/program-extensions';
+import type { GroupMemoryCheckpoint } from './migration/checkpoint';
 import { prepareMemoryGroupPhysicalStore, prepareMemoryGroupQueueUnlock } from './memory-group-notification';
 
 export class GroupMemoryResourceError extends Error {
@@ -9,6 +10,7 @@ export class GroupMemoryResourceError extends Error {
 }
 interface Resource {
   readonly memory: WebAssembly.Memory;
+  readonly maximum: number;
   words: Int32Array;
   readonly store: (address: number, value: number) => void;
   readonly scan: (address: number, words: number) => bigint;
@@ -36,11 +38,27 @@ export class GroupMemoryResources {
     prepareMemoryGroupQueueUnlock(memory);
     const scanner = new WebAssembly.Instance(scanModule ??= new WebAssembly.Module(GROUP_MEMORY_SCAN_BYTES), { env: { memory } });
     const scan = scanner.exports.next_nonzero as (address: number, words: number) => bigint;
-    this.#resources.set(id, { memory, words: new Int32Array(memory.buffer), store, scan });
+    this.#resources.set(id, { memory, maximum, words: new Int32Array(memory.buffer), store, scan });
   }
 
   drop(id: bigint): void {
     if (!this.#resources.delete(id)) fail(ERRNO.ENOENT);
+  }
+
+  /** Copy every memory of a frozen machine. */
+  checkpoint(): GroupMemoryCheckpoint[] {
+    return [...this.#resources].map(([resource, { memory, maximum }]) => ({
+      resource, maximumPages: maximum, memory: new Uint8Array(memory.buffer).slice(),
+    }));
+  }
+
+  /** Create the memories of a frozen machine again, each under the identity
+   * that the copied kernel memory names. */
+  restore(memories: readonly GroupMemoryCheckpoint[]): void {
+    for (const { resource, maximumPages, memory } of memories) {
+      this.create(resource, memory.byteLength / PAGE, maximumPages);
+      this.write(resource, 0, memory);
+    }
   }
 
   memory(id: bigint): WebAssembly.Memory { return this.#resource(id).memory; }

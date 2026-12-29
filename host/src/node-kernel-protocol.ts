@@ -2,6 +2,7 @@ import type {
   InitErrorMessage,
   KernelFatalMessage,
   PtyOutputMessage,
+  RestoreInit,
   SharedToOwner,
   SharedToWorker,
   StderrMessage,
@@ -71,6 +72,8 @@ export interface InitMessage {
     useSharedMemory?: boolean;
     /** See `NodeKernelHostOptions.imageBuildDeterminism`. */
     imageBuildDeterminism?: ImageBuildDeterminism;
+    /** See `NodeKernelHostOptions.replication`. */
+    replication?: "record";
     /** See `NodeKernelHostOptions.cpuCount`. */
     cpuCount?: number;
     /**
@@ -88,6 +91,9 @@ export interface InitMessage {
    * With neither source, the worker falls back to `NodePlatformIO`.
    */
   rootfsImage?: ArrayBuffer;
+  /** Run the machine this checkpoint holds. `rootfsImage` must be the image
+   * of the frozen machine. */
+  restore?: RestoreInit;
   rootfsImageFile?: string;
   rootfsImageIntegrity?: import("./vfs/image-integrity").ImageIntegrity;
   experimentalResizablePersistencePath?: string;

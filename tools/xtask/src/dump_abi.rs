@@ -5557,6 +5557,7 @@ fn serve_call_wire() -> Value {
         "signals": SIGNALS,
         "settle": SETTLE,
         "cancel_wakes": CANCEL_WAKES,
+        "checkpoint": CHECKPOINT,
         "settled": SETTLED,
         "ended": ENDED,
         "next_timeout_argument": NEXT_TIMEOUT_ARGUMENT,

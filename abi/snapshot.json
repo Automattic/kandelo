@@ -2596,7 +2596,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 177,
+      "required_host_adapter_version": 180,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2813,6 +2813,12 @@
       "kernel_fork_launch",
       "kernel_fork_resume_module32_len",
       "kernel_fork_resume_module32_ptr",
+      "kernel_freeze_arm",
+      "kernel_freeze_complete",
+      "kernel_freeze_disarm",
+      "kernel_freeze_pending",
+      "kernel_freeze_pending_reason",
+      "kernel_freeze_restored",
       "kernel_get_parent_pid",
       "kernel_get_process_exec_generation",
       "kernel_get_process_exit_signal",
@@ -2864,6 +2870,10 @@
       "kernel_program_report",
       "kernel_reap_exited_child",
       "kernel_remove_process",
+      "kernel_replication_diverged",
+      "kernel_replication_drain",
+      "kernel_replication_feed",
+      "kernel_replication_set",
       "kernel_resolve_data",
       "kernel_resolve_end",
       "kernel_retirement_checks_module32_len",
@@ -2906,7 +2916,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 177,
+    "version": 180,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4816,6 +4826,36 @@
     },
     {
       "kind": "func",
+      "name": "kernel_freeze_arm",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_freeze_complete",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_freeze_disarm",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_freeze_pending",
+      "signature": "(i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_freeze_pending_reason",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_freeze_restored",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_fsync",
       "signature": "(i32) -> (i32)"
     },
@@ -5352,6 +5392,31 @@
     {
       "kind": "func",
       "name": "kernel_remove_process",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_replication_abandon",
+      "signature": "() -> ()"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_replication_diverged",
+      "signature": "() -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_replication_drain",
+      "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_replication_feed",
+      "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_replication_set",
       "signature": "(i32) -> (i32)"
     },
     {
@@ -10835,6 +10900,7 @@
   },
   "serve_call_wire": {
     "cancel_wakes": 8,
+    "checkpoint": 16,
     "ended": 256,
     "next_timeout_argument": 0,
     "record": 1,

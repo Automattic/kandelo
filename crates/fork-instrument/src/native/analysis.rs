@@ -9,11 +9,16 @@ use anyhow::{Context, Result, ensure};
 
 /// Whether [`analyze`] would instrument `input`, decided from its imports,
 /// exports and `dylink.0` alone, before anything rewrites its code.
-pub fn participates(input: &[u8], entry_import: &str) -> Result<bool> {
+pub fn participates(
+    input: &[u8],
+    entry_import: &str,
+    checkpoint_import: Option<&str>,
+) -> Result<bool> {
     if entry_import == "env.fork" {
         return Ok(true);
     }
     let entry = entry_import.split_once('.');
+    let checkpoint = checkpoint_import.and_then(|name| name.rsplit_once('.'));
     for payload in wasmparser::Parser::new(0).parse_all(input) {
         match payload.context("reading module imports")? {
             wasmparser::Payload::CustomSection(section) if section.name() == "dylink.0" => {
@@ -29,6 +34,7 @@ pub fn participates(input: &[u8], entry_import: &str) -> Result<bool> {
                         continue;
                     }
                     if entry == Some((import.module, import.name))
+                        || checkpoint == Some((import.module, import.name))
                         || crate::call_graph::is_dynamic_linker_function_import(
                             import.module,
                             import.name,
@@ -66,7 +72,12 @@ pub fn analyze<'a>(
     );
     let side_module =
         options.entry_import == "env.fork" || scan.custom_data("dylink.0").next().is_some();
+    let named = |name: &str, module: &str, field: &str| {
+        name.rsplit_once('.')
+            .is_some_and(|(m, n)| m == module && n == field)
+    };
     let mut entry_imports = Vec::new();
+    let mut checkpoint_imports = Vec::new();
     let mut seeds = Vec::new();
     let mut dynamic_linker = false;
     for (index, source) in scan.functions.iter().enumerate() {
@@ -74,31 +85,57 @@ pub fn analyze<'a>(
             continue;
         };
         let index = u32::try_from(index)?;
-        let entry = options
-            .entry_import
-            .split_once('.')
-            .is_some_and(|(m, n)| m == module && n == name);
+        let entry = named(&options.entry_import, module, name);
+        let checkpoint = !entry
+            && options
+                .checkpoint_import
+                .as_deref()
+                .is_some_and(|checkpoint| named(checkpoint, module, name));
         if entry {
             entry_imports.push(index);
         }
+        if checkpoint {
+            checkpoint_imports.push(index);
+        }
         dynamic_linker |= crate::call_graph::is_dynamic_linker_function_import(module, name);
-        if side_module || entry || (module == "env" && name == "__wasm_dlopen") {
+        if side_module || entry || checkpoint || (module == "env" && name == "__wasm_dlopen") {
             seeds.push(index);
         }
     }
     let combined = crate::streaming::combined::CombinedSource::discover(&scan)?;
-    let has_fork_path = side_module || dynamic_linker || !entry_imports.is_empty();
+    let has_fork_path = side_module
+        || dynamic_linker
+        || !entry_imports.is_empty()
+        || !checkpoint_imports.is_empty();
     let participates = has_fork_path || combined.is_some();
     let combined_alone = combined.is_some() && !has_fork_path;
     let whole_tables = side_module || dynamic_linker;
-    let reaching = if has_fork_path {
-        scan.reaching_from_seeds(seeds.clone(), whole_tables)?
+    let covered = if has_fork_path && !checkpoint_imports.is_empty() && options.sinks && !side_module
+    {
+        let facts = checkpoint_facts(&scan, options, limits);
+        checkpoint::select(
+            &scan,
+            &checkpoint_imports,
+            facts.as_ref(),
+            limits.program.metadata_bytes,
+        )?
     } else {
+        None
+    };
+    let reaching = if !has_fork_path {
         ReachingPlan {
             activations: BTreeSet::new(),
             control_reachable: BTreeSet::new(),
             tail_sites: BTreeSet::new(),
         }
+    } else if covered.is_some() {
+        let fork_seeds = seeds
+            .iter()
+            .copied()
+            .filter(|seed| !checkpoint_imports.contains(seed));
+        scan.reaching_from_seeds(fork_seeds, whole_tables)?
+    } else {
+        scan.reaching_from_seeds(seeds.iter().copied(), whole_tables)?
     };
     let mut analysis = Analysis {
         scan,
@@ -118,11 +155,15 @@ pub fn analyze<'a>(
             facts_error: None,
             dlopen_contract: None,
         },
+        cover: (!checkpoint_imports.is_empty()).then_some(checkpoint::Cover::Every),
     };
+    // WHY no sinks over a whole checkpoint closure: a restored checkpoint
+    // returns through every frame, so no frame may stay above a boundary.
     if participates
         && options.sinks
         && !side_module
         && options.entry_import == "kernel.kernel_fork"
+        && (checkpoint_imports.is_empty() || covered.is_some())
     {
         if analysis.decision.entry_imports.len() == 1 {
             refine(&mut analysis, options, limits).with_context(|| {
@@ -136,6 +177,15 @@ pub fn analyze<'a>(
         {
             no_fork_entry(&mut analysis);
         }
+    }
+    if let Some(covered) = covered {
+        cover_frames(
+            &mut analysis,
+            covered,
+            &checkpoint_imports,
+            &seeds,
+            whole_tables,
+        )?;
     }
     if let Some(combined) = &analysis.combined {
         // `combined::lower` refuses side modules.
@@ -162,6 +212,9 @@ pub fn analyze<'a>(
             analysis.reaching = analysis.scan.reaching_from_seeds(seeds, whole_tables)?;
             analysis.boundaries.clear();
             analysis.decision.source = PlanSource::Closure;
+            if analysis.cover.is_some() {
+                analysis.cover = Some(checkpoint::Cover::Every);
+            }
         }
         let local_activations = local.activations.len();
         let imported = analysis.scan.imported_functions;
@@ -223,6 +276,82 @@ fn no_fork_entry(analysis: &mut Analysis<'_>) {
     analysis.reaching.tail_sites.clear();
     analysis.boundaries.clear();
     analysis.decision.source = PlanSource::NoForkEntry;
+}
+
+/// Add the covered frames of the checkpoint closure to the fork plan. A
+/// fork boundary does not stop a checkpoint unwind: the host continues it
+/// past the boundary into the covered callers. A selection that leaves too
+/// little uninstrumented falls back to the whole closure without sinks.
+fn cover_frames(
+    analysis: &mut Analysis<'_>,
+    covered: BTreeSet<u32>,
+    checkpoint_imports: &[u32],
+    seeds: &[u32],
+    whole_tables: bool,
+) -> Result<()> {
+    let closure = analysis
+        .scan
+        .reaching_from_seeds(seeds.iter().copied(), whole_tables)?;
+    let kept = |function: &u32| covered.contains(function) || checkpoint_imports.contains(function);
+    let mut reaching = ReachingPlan {
+        activations: analysis.reaching.activations.clone(),
+        control_reachable: analysis.reaching.control_reachable.clone(),
+        tail_sites: analysis.reaching.tail_sites.clone(),
+    };
+    reaching
+        .activations
+        .extend(closure.activations.iter().copied().filter(kept));
+    reaching
+        .control_reachable
+        .extend(closure.control_reachable.iter().copied().filter(kept));
+    reaching.tail_sites.extend(
+        closure
+            .tail_sites
+            .iter()
+            .copied()
+            .filter(|point| covered.contains(&point.function)),
+    );
+    if checkpoint::pays_off(&analysis.scan, &reaching.activations, &closure.activations) {
+        analysis.reaching = reaching;
+        analysis.cover = Some(checkpoint::Cover::Frames(covered));
+        return Ok(());
+    }
+    analysis.reaching = closure;
+    analysis.boundaries.clear();
+    analysis.decision.source = PlanSource::Closure;
+    analysis.decision.facts = None;
+    analysis.decision.facts_error = None;
+    analysis.decision.dlopen_contract = None;
+    Ok(())
+}
+
+/// Compiler facts for the coverage selection, or `None` when the module
+/// carries none this analysis can use; the selection then runs without.
+fn checkpoint_facts(
+    scan: &Scan<'_>,
+    options: &Options,
+    limits: AnalysisLimits,
+) -> Option<FactsStore> {
+    if !options.facts || scan.custom_data(crate::facts::SECTION).next().is_none() {
+        return None;
+    }
+    let store = FactsStore::from_scan(scan, limits.storage).and_then(|store| {
+        store.resolve_calls(
+            scan,
+            FactsOptions {
+                effective_types: options.effective_types,
+            },
+        )?;
+        Ok(store)
+    });
+    match store {
+        Ok(store) => Some(store),
+        Err(error) => {
+            crate::progress::Progress::new("checkpoint coverage")
+                .note(format_args!("facts unavailable: {error:#}"));
+            None
+        }
+    }
 }
 
 fn refine(analysis: &mut Analysis<'_>, options: &Options, limits: AnalysisLimits) -> Result<()> {

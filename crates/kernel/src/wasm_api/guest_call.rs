@@ -17,6 +17,7 @@ use crate::wait_queue::{WaitKind, WaiterId, WakeSource};
 pub extern "C" fn kernel_serve_call(scratch_ptr: usize, capacity: u32, pid: u32, tid: u32, options: u32) -> i32 {
     use wasm_posix_shared::abi::serve_call::*;
     use wasm_posix_shared::channel::*;
+    use wasm_posix_shared::program_extensions::checkpoint_v1;
     use wasm_posix_shared::wait_completion_wire::PARKED_ERRNO;
     use wasm_posix_shared::wakeup_event_wire::SETTLED_NOT_SHARED as NOT_SHARED;
     if scratch_ptr == 0 || capacity as usize != MIN_CHANNEL_SIZE {
@@ -34,16 +35,32 @@ pub extern "C" fn kernel_serve_call(scratch_ptr: usize, capacity: u32, pid: u32,
         let at = ARGS_OFFSET + index * ARG_SIZE;
         i64::from_le_bytes(header()[at..at + ARG_SIZE].try_into().unwrap())
     });
-    note_thread_at(pid, tid, At::Kernel);
-    crate::syscall_trace::note(&mut WasmHostIO, pid, tid, nr, raw);
     let signals = options & SIGNALS != 0;
-    if options & RECORD != 0 {
+    // A request that defers its signals takes no checkpoint request either
+    // (`libc/glue/channel_syscall.c`): a freeze could not end its wait for a
+    // turn, so it has none.
+    let waits_for_turn = signals && nr != checkpoint_v1::PARK_SYSCALL && !takes_turn(pid, tid, false);
+    if !waits_for_turn {
+        note_thread_at(pid, tid, At::Kernel);
+        crate::syscall_trace::note(&mut WasmHostIO, pid, tid, nr, raw);
+    }
+    if waits_for_turn {
+        // The thread makes the call again at its turn (`FLAG_CONTINUED`).
+        unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
+        let generation = crate::wait_park::with(|parks| parks.hold_for_turn(pid, tid));
+        header()[RETURN_OFFSET..RETURN_OFFSET + 8].copy_from_slice(&generation.to_le_bytes());
+        header()[ERRNO_OFFSET..ERRNO_OFFSET + 4].copy_from_slice(&PARKED_ERRNO.to_le_bytes());
+    } else if options & RECORD != 0 {
         // A record names its own memory. Anything that is none is `EINVAL`.
         let capture = syscalls::stat_lease::begin(nr, signals.into());
         handle_owned_channel_allocation(scratch_ptr, capacity as usize, pid, ChannelTransport::Record);
         drop(capture);
     } else {
-        let outcome = group_calls::serve(pid, tid, nr, &raw).unwrap_or_else(|| serve(pid, nr, &raw));
+        let outcome = if nr == checkpoint_v1::PARK_SYSCALL {
+            park_frozen(pid, tid)
+        } else {
+            group_calls::serve(pid, tid, nr, &raw).unwrap_or_else(|| serve(pid, nr, &raw))
+        };
         header()[RETURN_OFFSET..RETURN_OFFSET + 8].copy_from_slice(&outcome.channel_result.to_le_bytes());
         header()[ERRNO_OFFSET..ERRNO_OFFSET + 4].copy_from_slice(&outcome.channel_errno.to_le_bytes());
     }
@@ -53,17 +70,26 @@ pub extern "C" fn kernel_serve_call(scratch_ptr: usize, capacity: u32, pid: u32,
     }
     let errno = u32::from_le_bytes(header()[ERRNO_OFFSET..ERRNO_OFFSET + 4].try_into().unwrap());
     if errno == PARKED_ERRNO {
-        if options & CANCEL_WAKES != 0 {
+        // A wait for a turn is no cancellation point: a cancel stays for the
+        // call itself.
+        if options & CANCEL_WAKES != 0 && !waits_for_turn {
             let generation = u64::from_le_bytes(header()[RETURN_OFFSET..RETURN_OFFSET + 8].try_into().unwrap());
             cancel_point(pid, tid, generation);
         }
         note_thread_at(pid, tid, |_| At::Waiting);
+        if options & CHECKPOINT != 0 {
+            let generation = u64::from_le_bytes(header()[RETURN_OFFSET..RETURN_OFFSET + 8].try_into().unwrap());
+            crate::wait_park::with(|parks| parks.accept_freeze(generation));
+            if crate::freeze::with(|freeze| freeze.is_armed()) {
+                interrupt_for_freeze();
+            }
+        }
         let at = ARGS_OFFSET + NEXT_TIMEOUT_ARGUMENT * ARG_SIZE;
         header()[at..at + ARG_SIZE].copy_from_slice(&next_timeout_after_park().to_le_bytes());
         return 0;
     }
     let mut caught = 0;
-    if signals && signal_dequeue_has_work(pid, tid, true) != 0 {
+    if signals && (checkpoint_requested() || signal_dequeue_has_work(pid, tid, true) != 0) {
         let record = (scratch_ptr + SIG_BASE) as *mut u8;
         caught = kernel_dequeue_signal(pid, tid, record, wasm_posix_shared::kernel_scratch_wire::SIGNAL_DELIVERY_BYTES);
         if let Some(ended) = ended() {
@@ -98,6 +124,38 @@ fn cancel_point(pid: u32, tid: u32, generation: u64) {
             // The thread is alive: it just made this call.
             let _ = syscalls::cancel_host_owned_wait_for_live_tid(proc, tid);
         }
+    }
+}
+
+/// Whether the kernel runs a call of thread `tid` of `pid` now, or runs it
+/// `again` after it waited: a replay follows the order of its log
+/// (`runtime_core::replication`), and a recording notes the dispatch. The
+/// threads of a memory group follow no order.
+fn takes_turn(pid: u32, tid: u32, again: bool) -> bool {
+    if crate::replication::is_off() {
+        return true;
+    }
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    !matches!(table.process_memory_group(pid), Ok(None)) || crate::replication::dispatch(pid, tid, again)
+}
+
+/// The Worker of `tid` stored the thread's stack: hold its request until the
+/// thaw. With no freeze armed, because it ended while the thread unwound, the
+/// thread runs on. The freeze keeps the clock reading of the park
+/// (`kernel_freeze_restored`).
+fn park_frozen(pid: u32, tid: u32) -> ChannelDispatchOutcome {
+    let now_ns = match WasmHostIO.host_monotonic_ns() {
+        Ok(now_ns) => now_ns,
+        Err(error) => return refuse(error),
+    };
+    if !crate::freeze::with(|freeze| freeze.parked(pid, tid, now_ns)) {
+        return ChannelDispatchOutcome::narrow(0);
+    }
+    let parked = wasm_posix_shared::wait_completion_wire::PARKED_ERRNO;
+    ChannelDispatchOutcome {
+        channel_result: crate::wait_park::with(|parks| parks.hold_frozen(pid, tid)) as i64,
+        channel_errno: parked,
+        export_result: -(parked as i32),
     }
 }
 
@@ -301,20 +359,31 @@ fn retry_epoll(id: WaiterId, pid: u32, tid: u32, request: crate::wait_epoll::Req
 /// Returns whether there was one.
 pub(super) fn settle_waits(dirty: &[WakeSource], now: Option<i64>) -> bool {
     let waits = crate::wait_park::with(|parks| parks.take_due(dirty, now, &is_stopped));
-    let any = !waits.is_empty();
+    let mut any = false;
     for (id, pid, tid, due) in waits {
         let mut blocked = match due {
             Due::Call(blocked) => blocked,
             Due::Epoll(request) => {
-                retry_epoll(id, pid, tid, request);
+                if takes_turn(pid, tid, true) {
+                    any = true;
+                    retry_epoll(id, pid, tid, request);
+                }
                 continue;
             }
         };
         if kernel_set_current_tid(pid, tid) < 0 {
             // The signal sweep retires the wait of a task that is gone.
+            any = true;
             crate::wait_park::with(|parks| parks.keep_call(id, blocked));
             continue;
         }
+        if !takes_turn(pid, tid, true) {
+            // `Parks::turn_came` marks the wait when a replay names its task.
+            unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
+            crate::wait_park::with(|parks| parks.keep_call(id, blocked));
+            continue;
+        }
+        any = true;
         let outcome = run(pid, &mut blocked.call, blocked.token, blocked.over);
         let blocks = would_block(blocked.call.nr, outcome.channel_errno);
         if blocks && !blocked.over {

@@ -984,23 +984,37 @@ impl HostIO for WasmHostIO {
                 return Ok(reading);
             }
         }
-        // The host's monotonic clock counts from when the machine under Kandelo
-        // booted, or from no moment at all.
-        if clock_id == wasm_posix_shared::clock::CLOCK_BOOTTIME {
-            let up = crate::kmsg::machine_uptime_nsec(self).ok_or(Errno::EIO)? as i64;
-            return Ok((up / 1_000_000_000, up % 1_000_000_000));
-        }
-        let mut sec: i64 = 0;
-        let mut nsec: i64 = 0;
-        let result =
-            unsafe { host_clock_gettime(clock_id, &mut sec as *mut i64, &mut nsec as *mut i64) };
-        i32_to_result(result)?;
-        Ok((sec, nsec))
+        // A machine that records or replays keeps the reading of a task in
+        // its replication log (`replication`).
+        crate::replication::clock_for_current_task(clock_id, || {
+            // The host's monotonic clock counts from when the machine under
+            // Kandelo booted, or from no moment at all.
+            if clock_id == wasm_posix_shared::clock::CLOCK_BOOTTIME {
+                let up = crate::kmsg::machine_uptime_nsec(self).ok_or(Errno::EIO)? as i64;
+                return Ok((up / 1_000_000_000, up % 1_000_000_000));
+            }
+            let mut sec: i64 = 0;
+            let mut nsec: i64 = 0;
+            let result =
+                unsafe { host_clock_gettime(clock_id, &mut sec as *mut i64, &mut nsec as *mut i64) };
+            i32_to_result(result)?;
+            let shift = MONOTONIC_SHIFT_NS.load(core::sync::atomic::Ordering::Relaxed);
+            if shift == 0 || !crate::image_build_determinism::is_monotonic_clock(clock_id) {
+                return Ok((sec, nsec));
+            }
+            let shifted = sec
+                .checked_mul(1_000_000_000)
+                .and_then(|ns| ns.checked_add(nsec))
+                .and_then(|ns| ns.checked_add(shift))
+                .ok_or(Errno::EOVERFLOW)?;
+            Ok((shifted.div_euclid(1_000_000_000), shifted.rem_euclid(1_000_000_000)))
+        })
     }
 
     fn host_monotonic_ns(&mut self) -> Result<i64, Errno> {
-        let now = unsafe { host_monotonic_ns() };
-        if now >= 0.0 { Ok(now as i64) } else { Err(Errno::EIO) }
+        new_host_monotonic_ns()?
+            .checked_add(MONOTONIC_SHIFT_NS.load(core::sync::atomic::Ordering::Relaxed))
+            .ok_or(Errno::EOVERFLOW)
     }
 
     fn host_machine_usage(&mut self) -> Result<Option<syscalls::MachineUsage>, Errno> {
@@ -1041,15 +1055,19 @@ impl HostIO for WasmHostIO {
         if crate::image_build_determinism::fill_random_for_current_task(buf) {
             return Ok(buf.len());
         }
-        let result = unsafe { host_getrandom(buf.as_mut_ptr(), buf.len() as u32) };
-        if result < 0 {
-            match Errno::from_u32((-result) as u32) {
-                Some(e) => Err(e),
-                None => Err(Errno::EIO),
+        // A machine that records or replays keeps the bytes of a task in its
+        // replication log (`replication`).
+        crate::replication::random_for_current_task(buf, |buf| {
+            let result = unsafe { host_getrandom(buf.as_mut_ptr(), buf.len() as u32) };
+            if result < 0 {
+                match Errno::from_u32((-result) as u32) {
+                    Some(e) => Err(e),
+                    None => Err(Errno::EIO),
+                }
+            } else {
+                Ok(result as usize)
             }
-        } else {
-            Ok(result as usize)
-        }
+        })
     }
 
     fn host_net_connect(
@@ -3756,11 +3774,31 @@ fn dequeue_signal_record(table: &mut crate::process_table::ProcessTable, pid: u3
             let encoded = crate::process_wire::encode_signal_delivery_record(record);
             unsafe { slice::from_raw_parts_mut(out_ptr, signal_wire::SIGNAL_DELIVERY_BYTES as usize) }
                 .copy_from_slice(&encoded);
+            // The handler has this completion, and decides what follows it.
+            crate::freeze::with(|freeze| freeze.forget_restart(pid, tid));
             record.signum as i32
         }
-        Ok(None) => 0,
+        Ok(None) => match crate::freeze::with(|freeze| freeze.take_request(pid, tid)) {
+            0 => 0,
+            request => {
+                // With no signal, the handler word holds the request
+                // (kandelo.checkpoint.v1, docs/program-extensions.md).
+                let out = unsafe { slice::from_raw_parts_mut(out_ptr, signal_wire::SIGNAL_DELIVERY_BYTES as usize) };
+                out.fill(0);
+                let at = signal_wire::SIGNAL_HANDLER_OFFSET;
+                out[at..at + 4].copy_from_slice(&request.to_le_bytes());
+                wasm_posix_shared::abi::serve_call::REQUEST
+            }
+        },
         Err(error) => -(error as i32),
     }
+}
+
+/// Whether a completion may carry a checkpoint request (`crate::freeze`), so
+/// that its signal dequeue has to run with no signal waiting.
+pub(crate) fn checkpoint_requested() -> bool {
+    let _gkl = GklGuard::acquire();
+    crate::freeze::with(|freeze| freeze.has_requests())
 }
 
 /// The operation `tid` was blocked in suppresses SA_RESTART for the caught
@@ -3790,6 +3828,9 @@ pub extern "C" fn kernel_signal_suppress_restart(pid: u32, tid: u32) -> i32 {
 /// lease and scoped export call cost far more than the Rust check.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_signal_dequeue_has_work(pid: u32, tid: u32) -> u32 {
+    if checkpoint_requested() {
+        return 1;
+    }
     signal_dequeue_has_work(pid, tid, true)
 }
 
@@ -13944,7 +13985,8 @@ fn settle_retry_waits(mut now: Option<i64>) {
 /// - A stopped process, a dead or unknown task, or an unregistered channel
 ///   address takes the queued path.
 fn publish_directly(pid: u32, tid: u32, value: i32) -> u32 {
-    if value < 0 {
+    // A checkpoint request travels in the signal record of the queued path.
+    if value < 0 || crate::freeze::with(|freeze| freeze.has_requests()) {
         return 0;
     }
     let table = unsafe { &*PROCESS_TABLE.0.get() };
@@ -14057,6 +14099,188 @@ pub extern "C" fn kernel_hold_if_stopped(pid: u32, tid: u32) -> i64 {
     }
     note_thread_at(pid, tid, |_| crate::cpu_time::At::Waiting);
     crate::wait_park::with(|parks| parks.hold(pid, tid)) as i64
+}
+
+/// Arm a machine freeze (`runtime_core::freeze`): from now on each completion
+/// asks its thread to unwind, the in-thread kernel sends every call to the
+/// kernel Worker, and every wait whose request reads the request ends.
+/// Returns 0, or `-EBUSY` when one is armed.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_freeze_arm() -> i32 {
+    let _gkl = GklGuard::acquire();
+    if let Err(error) = crate::freeze::with(|freeze| freeze.arm()) {
+        return -(error as i32);
+    }
+    interrupt_for_freeze();
+    #[cfg(feature = "direct-entry")]
+    crate::sleepq::wake_all();
+    0
+}
+
+/// End the waits a freeze may end, and mark each task whose call libc has to
+/// submit again.
+fn interrupt_for_freeze() {
+    for (pid, tid) in crate::wait_park::with(|parks| parks.interrupt_for_freeze()) {
+        crate::freeze::with(|freeze| freeze.interrupted(pid, tid));
+    }
+}
+
+/// End the freeze: every parked thread gets the answer to its park request.
+/// Returns 0, or `-EINVAL` when none is armed.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_freeze_disarm() -> i32 {
+    let _gkl = GklGuard::acquire();
+    if let Err(error) = crate::freeze::with(|freeze| freeze.disarm()) {
+        return -(error as i32);
+    }
+    crate::wait_park::with(|parks| parks.thaw());
+    0
+}
+
+/// Whether the machine is frozen: a freeze is armed and every live task has
+/// parked. Only then does a copy of the machine's memories hold its whole
+/// state.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_freeze_complete() -> u32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    crate::freeze::with(|freeze| freeze.is_complete(table)) as u32
+}
+
+/// What a restore adds to the host's `CLOCK_MONOTONIC` and `CLOCK_BOOTTIME`,
+/// in nanoseconds. The monotonic clock of each host has its own origin, and
+/// the kernel holds deadlines on the clock of the frozen host. It lives in
+/// kernel memory, so every in-thread kernel instance applies it and a later
+/// copy of the machine carries it.
+static MONOTONIC_SHIFT_NS: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(0);
+
+/// `CLOCK_MONOTONIC` of this host, in nanoseconds, without the shift of a
+/// restore.
+fn new_host_monotonic_ns() -> Result<i64, Errno> {
+    let now = unsafe { host_monotonic_ns() };
+    if now >= 0.0 { Ok(now as i64) } else { Err(Errno::EIO) }
+}
+
+/// This kernel memory was copied from a frozen machine into a new host:
+/// wait for every live task to park again (`Freeze::restored`), continue
+/// the monotonic clock from the reading the last task parked at, take the
+/// GPU device from the worker of the frozen host
+/// (`ProcessTable::kgpu_restored`), open the machine's host files again
+/// (`syscalls::restore_host_files`), end the requests of the owner that the
+/// new host cannot go on with (`MachineRequests::restored`), and forget the
+/// Workers and calls of the memory groups
+/// (`ProcessTable::restore_group_completions`). What the
+/// memory holds of the host that froze it is dropped: the programs and
+/// memories that host reported, and the descriptors of its Workers. Returns
+/// 0, `-EINVAL` when the copy was not taken while a freeze was armed, or
+/// the negative errno of the clock read, of an open or of a memory group.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_freeze_restored() -> i32 {
+    let _gkl = GklGuard::acquire();
+    let parked_at_ns = match crate::freeze::with(|freeze| freeze.restored()) {
+        Ok(parked_at_ns) => parked_at_ns,
+        Err(error) => return -(error as i32),
+    };
+    if let Some(parked_at_ns) = parked_at_ns {
+        match new_host_monotonic_ns() {
+            Ok(now_ns) => MONOTONIC_SHIFT_NS
+                .store(parked_at_ns.wrapping_sub(now_ns), core::sync::atomic::Ordering::Relaxed),
+            Err(error) => return -(error as i32),
+        }
+    }
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    *table.program_control() = crate::program_control::ProgramControl::new();
+    #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+    direct::release_all();
+    table.kgpu_restored(&WasmHostIO, kgpu_now_ns());
+    crate::machine_request::with(|requests| requests.restored());
+    match syscalls::restore_host_files(table, &mut WasmHostIO)
+        .and_then(|()| table.restore_group_completions(&mut WasmHostIO))
+    {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// The `index`th task that has not parked: its pid in the high 32 bits and
+/// its tid in the low 32; -1 past the last one.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_freeze_pending(index: u32) -> i64 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    match crate::freeze::with(|freeze| freeze.pending(table)).get(index as usize) {
+        Some(&(pid, tid, _)) => (pid as i64) << 32 | tid as i64,
+        None => -1,
+    }
+}
+
+/// Why the `index`th such task has not parked (`freeze::Pending`).
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_freeze_pending_reason(index: u32) -> u32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    crate::freeze::with(|freeze| freeze.pending(table))
+        .get(index as usize)
+        .map_or(0, |&(_, _, reason)| reason as u32)
+}
+
+/// Put the machine's replication log (`runtime_core::replication`) in
+/// `mode`, with an empty log: off (0), record (1) or replay (2). Returns 0,
+/// or `-EINVAL` for another mode.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_replication_set(mode: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    match crate::replication::with(|replication| replication.set(mode)) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// Move the oldest bytes of the recorded log into `out`; returns how many.
+/// `-EINVAL` when the machine does not record, `-EOVERFLOW` when the
+/// recording passed its limit before the host drained it.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_replication_drain(out_ptr: *mut u8, out_len: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
+    match crate::replication::with(|replication| replication.drain(out)) {
+        Ok(count) => count as i32,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// Append the next bytes of a drained log to the log a replay serves.
+/// Returns 0, or `-EINVAL` when the machine does not replay or the bytes are
+/// not a log.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_replication_feed(bytes_ptr: *const u8, bytes_len: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let bytes = unsafe { slice::from_raw_parts(bytes_ptr, bytes_len as usize) };
+    match crate::replication::with(|replication| replication.feed(bytes)) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// The first task of a replay that asked for a reading the log did not hold
+/// next: its pid in the high 32 bits and its tid in the low 32; -1 when no
+/// task diverged.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_replication_diverged() -> i64 {
+    let _gkl = GklGuard::acquire();
+    match crate::replication::with(|replication| replication.diverged()) {
+        Some((pid, tid)) => (pid as i64) << 32 | tid as i64,
+        None => -1,
+    }
+}
+
+/// Stop following the recorded order of dispatches of a replay: every held
+/// call goes on, and the task that the log named next is the first that
+/// diverged, unless another was.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_replication_abandon() {
+    let _gkl = GklGuard::acquire();
+    crate::replication::abandon();
 }
 
 /// Let the held threads of every process go on that was continued. What signals

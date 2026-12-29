@@ -51,4 +51,21 @@ else
     fi
 fi
 
+# Every Kandelo executable must be able to unwind for a machine checkpoint,
+# so an instrumentation run always seeds the checkpoint import alongside the
+# fork entry. A caller that names its own checkpoint seed keeps it; analysis
+# modes (no --output) are left untouched so their reports describe the input
+# as-is.
+HAS_OUTPUT=0
+HAS_CHECKPOINT_ENTRY=0
+for arg in "$@"; do
+    case "$arg" in
+        -o|-o?*|--output|--output=*) HAS_OUTPUT=1 ;;
+        --checkpoint-entry|--checkpoint-entry=*) HAS_CHECKPOINT_ENTRY=1 ;;
+    esac
+done
+if [ "$HAS_OUTPUT" = 1 ] && [ "$HAS_CHECKPOINT_ENTRY" = 0 ]; then
+    exec "$TOOL" --checkpoint-entry kandelo.checkpoint.v1.__kandelo_checkpoint_unwind_v1 "$@"
+fi
+
 exec "$TOOL" "$@"

@@ -206,6 +206,17 @@ fn completion_capture<H: HostIO>(f: &mut Fixture<H>, syscall: u32, flags: u32)
     call
 }
 #[test]
+fn a_restore_forgets_the_open_call_of_a_task_and_sets_its_channel_idle() {
+    use wasm_posix_shared::{ChannelStatus, Syscall, channel as CH};
+    let mut f = clone_fixture();
+    let first = completion_capture(&mut f, Syscall::Getpid as u32, 0);
+    f.process.table.restore_group_completions(&mut f.host).unwrap();
+    let channel = f.process.table.group_task_channel(f.parent).unwrap();
+    assert_eq!(clone_word(&mut f, channel + CH::STATUS_OFFSET as u32, None), ChannelStatus::Idle as u32);
+    let second = completion_capture(&mut f, Syscall::Getpid as u32, 0);
+    assert_ne!(second.token, first.token);
+}
+#[test]
 fn grouped_completion_growth_waits_for_kernel_permission_and_allocates_once() {
     use crate::group_completion::Effect as F;
     use wasm_posix_shared::{channel as CH, program_extensions::memory_group_v3 as G};

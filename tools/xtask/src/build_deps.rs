@@ -15119,6 +15119,12 @@ fn build_into_cache(
         cmd.arg(&script);
         configure_primary_source_environment(&mut cmd, target, policy, primary_source.as_ref())?;
         configure_package_toolchain_environment(&mut cmd, repo_root, target.build.toolchain)?;
+        // WHY: install_local_binary instruments a recipe's programs with the
+        // recipe's settings and retains their original, so the SDK link must
+        // not finish a program that imports only the checkpoint entry
+        // (LinkTarget in crates/kandelo-cc/src/driver.rs). A package build
+        // inside Kandelo sets the same variable.
+        cmd.env("KANDELO_CC_DEFER_FORK_INSTRUMENTATION", "1");
         cmd.env("WASM_POSIX_DEP_OUT_DIR", &tmp);
         cmd.env("WASM_POSIX_DEP_WORK_DIR", &work.recipe_work);
         cmd.env("WASM_POSIX_DEP_NAME", &target.name);
@@ -27923,6 +27929,7 @@ spdx = "TestLicense"
             r#"
 test -n "$WASM_POSIX_DEP_SOURCE_URL"    || { echo "SOURCE_URL unset"    >&2; exit 1; }
 test -n "$WASM_POSIX_DEP_SOURCE_SHA256" || { echo "SOURCE_SHA256 unset" >&2; exit 1; }
+test "$KANDELO_CC_DEFER_FORK_INSTRUMENTATION" = 1 || { echo "link deferral unset" >&2; exit 1; }
 mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
 touch "$WASM_POSIX_DEP_OUT_DIR/lib/libA.a"
 echo "$WASM_POSIX_DEP_NAME $WASM_POSIX_DEP_VERSION rev$WASM_POSIX_DEP_REVISION" > "$WASM_POSIX_DEP_OUT_DIR/stamp"

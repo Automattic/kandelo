@@ -130,6 +130,13 @@ export interface CentralizedWorkerInitMessage {
   cwd?: string;
   /** If true, this is a fork child — drive wpk_fork_rewind_begin instead of normal _start */
   isForkChild?: boolean;
+  /**
+   * The memory is a copy of this process's own memory in a frozen machine
+   * (`isForkChild` is also true). The stored stack ends at the checkpoint
+   * import, not at fork: the Worker rebuilds the instance as a fork child
+   * does, parks until the thaw, then resumes to that import.
+   */
+  restoredFromFreeze?: boolean;
   /** Exact ordinary/vfork mode captured by the inherited fork import. */
   forkMode?: ProcessForkMode;
   /**
@@ -234,6 +241,13 @@ export interface CentralizedThreadInitMessage {
   ctidPtr: number;
   /** Pre-allocated executable TLS range in shared process memory. */
   tls: ThreadTlsAllocation;
+  /**
+   * The process memory is a copy from a frozen machine and holds this
+   * thread's stored stack. The Worker rebuilds the instance around it as a
+   * fork child does, parks until the thaw, then resumes in place of a call
+   * to `fnPtr`.
+   */
+  restoredFromFreeze?: boolean;
   /** Pointer width: 4 for wasm32, 8 for wasm64. Defaults to 4. */
   ptrWidth?: 4 | 8;
 }

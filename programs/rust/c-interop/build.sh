@@ -82,7 +82,8 @@ cargo build --release --quiet \
 cp "$OUT/target/$TARGET/release/rust-calls-cpp.wasm" "$OUT/"
 
 # --- Finish as any program artifact --------------------------------------
-# Fork instrumentation leaves a module that does not use fork unchanged;
+# The SDK link and the Rust compiler wrapper finished these programs, which
+# do not fork, and the instrumenter returns a finished program unchanged;
 # the ABI contract stamp is what the package build engine adds to every
 # program it installs.
 for wasm in c-calls-rust cpp-calls-rust rust-calls-c rust-calls-cpp; do

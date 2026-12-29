@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { MachineCheckpoint } from "../../src/migration/checkpoint";
 import { decodeMessage, encodeMessage } from "../../src/migration/codec";
 
 describe("migration message codec", () => {
@@ -54,6 +55,40 @@ describe("migration message codec", () => {
     expect(decoded.bytes.byteLength).toBe(bytes.byteLength);
     expect(decoded.bytes[0]).toBe(42);
     expect(decoded.bytes[bytes.byteLength - 1]).toBe(24);
+  });
+
+  it("round-trips a machine checkpoint", () => {
+    const checkpoint = {
+      kernelMemory: new Uint8Array([1, 2]),
+      hostInput: {
+        ptys: [[3, 0]],
+        requests: [[4, new Uint8Array([5, 6])], [7, new Uint8Array()]],
+      },
+      processes: [{
+        pid: 3,
+        programTemplateId: new Uint8Array([9]),
+        programBytes: Uint8Array.from([10, 11]).buffer,
+        argv: ["foo", new Uint8Array([12])],
+        memory: new Uint8Array([13]),
+        layout: { ptrWidth: 4, initialPages: 14, maximumPages: 15, channelOffset: 65536 },
+        threads: [{
+          tid: 16, fnPtr: 17, argPtr: 18, stackPtr: 19, tlsPtr: 20, ctidPtr: 21,
+          slot: {
+            id: 22, address: 23, byteLength: 131072, controlOffset: 24, forkSaveOffset: 25, channelOffset: 26,
+            tls: { offset: 27, byteLength: 28 },
+          },
+        }],
+      }, {
+        pid: 29,
+        programTemplateId: new Uint8Array([30]),
+        programBytes: Uint8Array.from([31]).buffer,
+        argv: [],
+        layout: { ptrWidth: 8, initialPages: 32, maximumPages: 33, channelOffset: 131072 },
+        threads: [],
+      }],
+      groupMemories: [{ resource: 2n ** 63n + 34n, maximumPages: 35, memory: new Uint8Array([36]) }],
+    } satisfies MachineCheckpoint;
+    expect(decodeMessage(encodeMessage(checkpoint))).toEqual(checkpoint);
   });
 
   it("refuses a truncated encoding", () => {

@@ -407,6 +407,7 @@ async function handleInit(msg: InitMessage) {
       // Node has no WebGL renderer (D-6), so the audit has no context to
       // instrument here; the option is still parsed for host parity.
       imageBuildDeterminism: msg.config.imageBuildDeterminism,
+      replication: msg.restore?.replicationLog ? { replay: msg.restore.replicationLog } : msg.config.replication,
       cpuCount: msg.config.cpuCount,
       machineUsage: nodeMachineUsage(msg.config.machineUsage),
       // The kgpu GPU worker: renderer "null" unless the embedder supplied a
@@ -484,7 +485,11 @@ async function handleInit(msg: InitMessage) {
     kernelWorker.setExchangeByteLimit(msg.config.exchangeByteLimit);
   }
   await kernelWorker.init(msg.kernelWasmBytes,
-    msg.experimentalResizablePersistencePath !== undefined);
+    msg.experimentalResizablePersistencePath !== undefined, msg.restore?.checkpoint);
+  // The kernel forgets the host that froze the machine before this host
+  // reports anything of its own.
+  const everyThreadParked = msg.restore && kernelWorker.holdRestoredFreeze(msg.restore.timeoutMs);
+  void everyThreadParked?.catch(() => {});
   // The start message, which outlives this, would keep the compiled file.
   releaseBytes(msg.kernelWasmBytes);
   processMemories = programs.openMemories({
@@ -497,7 +502,8 @@ async function handleInit(msg: InitMessage) {
   // so it reports no platform fact.
   if (msg.config.memoryGroups !== undefined) {
     const { totalBytes, maximumGroups } = msg.config.memoryGroups;
-    const configured = await retryKernelEntryResult(() =>
+    // A restored kernel holds the budget of the machine that was frozen.
+    const configured = msg.restore ? 0 : await retryKernelEntryResult(() =>
       kernelWorker.configureMemoryGroupMachine(totalBytes, maximumGroups));
     if (configured < 0) throw new Error(`Invalid memory-group machine budget: errno ${-configured}`);
     hasMemoryGroups = true;
@@ -540,6 +546,11 @@ async function handleInit(msg: InitMessage) {
   }
 
   await kernelWorker.sessionLinks.start(msg.remoteNetwork);
+
+  if (msg.restore) {
+    await runtime.restore(msg.restore.checkpoint);
+    await everyThreadParked;
+  }
 
   processMemoryCreators.assertOpen("kernel readiness");
   initReady = true;

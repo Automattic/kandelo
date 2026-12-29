@@ -1506,6 +1506,297 @@ kernel lock. A call
 it cannot run there uses the channel above unchanged. See
 [In-thread kernel](in-thread-kernel.md).
 
+### Machine freeze
+
+A machine freeze brings every guest thread to a point where its call stack
+is stored in its own process memory and its Worker is parked. The kernel
+memory and the process memories then hold the whole state of the guest's
+execution. `freeze(timeoutMs)` and `thaw()` on `NodeKernelHost` and
+`BrowserKernel` start and end one.
+
+The kernel owns the freeze (`crates/runtime-core/src/freeze.rs`): whether
+one is armed, which waits it ends, which tasks have parked, and what each
+syscall completion tells its thread. The hosts carry the embedder's call
+and its time limit.
+
+1. `kernel_freeze_arm` arms the freeze. The kernel ends every wait whose
+   request carries the
+   [`kandelo.checkpoint.v1`](program-extensions.md#machine-checkpoint-version-1)
+   flag with `EINTR`, as a caught signal would, and marks its task. The
+   in-thread kernel then refuses every call, so each syscall takes the
+   channel, and its sleepers wake and submit their calls there.
+2. Each completion that delivers no caught signal takes a request from the
+   kernel, which writes it into the completion's signal record. The request
+   of a marked task also carries the restart bit. For a process in a memory
+   group the kernel writes that record each time it prepares it, and the
+   restart bit stays set until the thread's next call.
+3. libc reads the request after the syscall and calls the unwind import.
+   The fork instrumentation stores the stack, as it does for `fork`, and
+   the process Worker submits the park request on the thread's channel.
+4. The kernel holds the park request. When it lists no live task that has
+   not parked, `freeze` resolves.
+5. While the freeze is armed, a new wait whose request carries the flag
+   ends at once, as in step 1.
+6. `thaw` disarms the kernel, which answers every held park request. Each
+   Worker generates the code that resumes its stack
+   ([on-demand resume](fork-instrumentation.md#on-demand-resume)), runs it,
+   and returns into libc, which submits the call again when the request
+   carried the restart bit.
+
+A thread whose stack holds a frame the instrumenter did not rewrite
+declines the request. libc then submits an ended call again without the
+flag, so the kernel does not end that wait a second time.
+
+A freeze that does not complete within its timeout thaws and rejects,
+naming each thread that did not park and what the kernel knows about it.
+These threads never park:
+
+- a thread that makes no syscall, or that declines the request at every
+  completion it reaches, as every thread of a program instrumented with
+  `--resume replay` does;
+- a thread of a stopped process, which the kernel holds until `SIGCONT`;
+- a vfork child that has not called `exec`, because it runs on its
+  parent's memory;
+- a thread that waits for the answer to `posix_spawn` or for a
+  process-shared lock, until that wait ends by itself;
+- a thread of a program whose syscalls do not carry the flag: one built
+  before the extension, or a Go program.
+
+While the machine is frozen the kernel still serves the host: timers,
+network and terminal input change kernel state, and their effect on a
+thread waits for the thaw. A timed wait that a freeze ends starts its
+timeout again when libc submits it, except `ppoll`, which carries the time
+it has left. A thread whose Worker cannot allocate the storage for its
+stack runs on, and the kernel ends its next wait again until the freeze
+times out.
+
+The native host (`crates/host-native`) does not arm a freeze.
+
+### Machine checkpoint and restore
+
+A frozen machine holds its whole state in its memories, so a host can copy
+them and another host can run the machine again. `checkpoint()` on
+`NodeKernelHost` and `BrowserKernel` returns a `MachineCheckpoint`
+(`host/src/migration/checkpoint.ts`): the kernel memory, and for each
+process its memory, its program, the template ID of that program, the
+layout the kernel gave it, and what `clone` gave each of its other
+threads. The stored module state names the template ID, which the frozen
+host chose and which does not follow from the program bytes, so the new
+host keeps it. A process in a memory group has no memory of its own: the
+checkpoint carries the memory of each memory group, and the kernel memory
+holds where each process is in it. The kernel says whether the machine is
+frozen (`kernel_freeze_complete`): the copy is refused otherwise. The
+`restore` option of a new host takes the checkpoint.
+`encodeMessage` and `decodeMessage` (`host/src/migration/codec.ts`) turn a
+checkpoint into bytes and back, for a host that structured clone does not
+reach.
+
+1. The new kernel Worker instantiates the kernel, then replaces the kernel's
+   memory with the copy before the first kernel call. A frozen machine has
+   no kernel call in progress, so the new instance's globals match.
+2. The copy holds an armed freeze. `kernel_freeze_restored` clears its list
+   of parked tasks, so the kernel lists every live task as not parked: the
+   kernel, not the host, decides which threads the restore waits for. The
+   same call drops what the copy holds of the host that froze the machine:
+   the programs and memories that host reported, and the in-thread kernel
+   descriptors of its Workers.
+3. The host registers each process with its copied memory and starts its
+   Worker as it starts a fork child: the memory holds a stored stack, and
+   the Worker builds the instance around it. The Worker then submits the
+   park request. Once that Worker is ready, each other thread gets its
+   channel back at the slot it had, and its Worker attaches the stack
+   stored below that channel in the same way.
+4. When the kernel lists no task that has not parked, `init` resolves. The
+   machine is frozen, as it was when it was copied. `thaw` runs it: each
+   Worker resumes its stack to the checkpoint import.
+
+A restore that does not complete within its timeout rejects and names each
+thread that did not park. The restoring host must supply the `/` image of
+the frozen machine: the copied kernel memory holds the tree of that image
+and reads file bytes from it by offset, so the restore does not load the
+image again. It installs the byte reader and the resolution of deferred
+files, and the kernel still checks an image that has a digest.
+
+A restore refuses a machine whose `/` is a persistent volume, and a thread
+of a process that loaded a side module.
+
+A file on a host mount is open through a handle of the frozen host, and
+the new host has no such handle. Each open file description holds the
+path and the status flags of its open, and the kernel holds its offset.
+`kernel_freeze_restored` opens each path again through the mounts of the
+new host; descriptions that shared a handle share the new one. The new host
+must mount the same files at the same paths. The open is by path, so a
+file that was renamed or unlinked while open is not found, and the restore
+fails with the error of that open. A restore also fails with `ENOTSUP`
+when a process has a directory stream of a host mount in progress. Not
+opened again: a file mapping of a host file, a pipe the host owns, the
+bytes of a program the host supplied, and a descriptor in transit between
+two processes.
+
+The host sends the output of a PTY to the owner of the process it created
+that PTY for. The kernel memory holds each PTY, and each pipe that gives a
+process the host's standard input with the bytes no program has read yet. The
+checkpoint carries which PTY belongs to which process (`HostInputCheckpoint`
+in `host/src/migration/checkpoint.ts`). The new host sends the output of each
+PTY as the frozen host did.
+
+The owner gives standard input in a request, and the frozen host holds the
+bytes of it that the kernel has not taken. The checkpoint carries each open
+request of the owner with those bytes. `kernel_freeze_restored` keeps a
+request that gives a program its input and ends every other one, such as a
+file watch or a stream of the exchange: the owner that asked is gone. The
+new host gives the kernel the rest of the input, and its owner numbers its
+own requests above the kept ones.
+
+The monotonic clock of each host has its own origin, and the kernel holds
+its deadlines on the clock of the frozen host. The kernel records the
+`CLOCK_MONOTONIC` reading at each park, and no task reads the clock after
+the last one. `kernel_freeze_restored` reads the clock of the new host and
+keeps the difference in kernel memory; the kernel adds it to each later
+`CLOCK_MONOTONIC` and `CLOCK_BOOTTIME` reading. The clock of the machine
+continues from its last reading: it does not go back, the time between the
+two hosts is not counted, and a timed wait keeps the time it had left.
+The kernel keeps the timers of `alarm()`, `setitimer()` and
+`timer_settime()` on that clock, and the thaw arms the one host timer with
+the kernel's next deadline, so a timer armed before the freeze expires in
+the new host with the time it had left.
+
+The new host creates the memory of each memory group under the resource
+identity the kernel gave it, and writes the copied bytes before the first
+kernel call. The kernel memory holds state that names the Workers of the
+frozen host: the park call each grouped task had open, and the wait-queue
+node of each parked Worker in the group memory. `kernel_freeze_restored`
+forgets them and sets the channel of each grouped task idle, so the kernel
+Worker does not handle the copied park request before a Worker exists for
+it. The place of a grouped process is open in the copy. The host asks the
+kernel to describe that place, and the place of each other thread, in
+place of opening one, then registers the process and starts each Worker as
+it does for any restored process. The Worker attaches to the initialized
+address space, as a thread does, and parks. A restore fails with `ENOTSUP`
+when a memory group holds state the new host cannot rebuild: a native
+wait, frames a device still holds, an operation in progress, an image that
+is stopping or paused, or a task whose call was detached or whose image
+was ending.
+
+The GPU worker ends with the frozen host, and the kernel memory still
+holds the device as that worker served it. `kernel_freeze_restored` takes
+the device from that worker as a device reset does
+(`KgpuDevice::restored`): each GL context is lost, each submission in
+flight is dropped and its frames are released, and the device is down. This
+is not a fault: the restart limit does not count it and the embedder is
+told of no fault. The kernel then orders a worker from the new host at
+once, or when a group has the GPU if none has it. Until that worker serves,
+the kernel gives the display its vblanks. The kernel replays the device
+state to the new worker, as it does after a reset: the live buffer objects,
+then the current scanout, color stage and cursor. The vblank that applies
+the replay completes a flip that was pending at the freeze. As after a
+reset, the contents of a GPU buffer object are lost and a guest creates
+its GL context again. A device that had no worker gets none until its
+first record.
+
+A machine that is destroyed, or a process that is killed, while frozen
+ends each park request: the Worker of the thread stops and resumes nothing.
+
+### Replication log
+
+A restored machine starts from the state of the frozen machine, and then
+reads the clock and the entropy source of its own host. Its tasks compute
+other values than the tasks of the frozen machine, when that machine runs
+on. The kernel of the copy also runs the calls of its tasks in the order
+in which its own host runs their Workers, and the state of the kernel
+follows that order. The replication log
+(`crates/runtime-core/src/replication.rs`) holds those readings and that
+order, so a copy can repeat them.
+
+1. A machine started with `replication: "record"` writes each clock reading
+   and each run of random bytes that the kernel gives a task to a byte log
+   in kernel memory, with the pid and the tid of that task. The two host
+   imports `host_clock_gettime` and `host_getrandom` are the only source of
+   those values, and the kernel records there. The monotonic reading in the
+   log is the one the task received, after the shift of a restore. The
+   machine also writes one entry for each dispatch: each time the kernel
+   runs a call of a task, and each time it runs that call again after the
+   call waited (a retry). The kernel writes the entry where it runs the
+   call: in `kernel_serve_call` and in the settle of kept calls for the
+   kernel Worker, and under the kernel lock for a thread that runs its call
+   in its own Worker.
+2. `drainReplicationLog()` moves the recorded bytes to the host. The host
+   does not read them: their format belongs to the kernel. A drain of a
+   frozen machine ends at the freeze, so the next drain holds what the
+   machine reads after a checkpoint of that freeze.
+3. `restore` with a `replicationLog` puts the new kernel in replay and feeds
+   it the log, after `kernel_freeze_restored` has read the clock of the new
+   host. Each task then receives its own readings in their recorded order,
+   and the kernel does not ask the host. The kernel runs a call only when
+   the log names its dispatch next. It keeps the call of a task that is not
+   next as it keeps the call of a stopped process: the request waits in
+   the kernel, and its completion with `FLAG_CONTINUED` makes the host
+   present it again at its turn. A thread that runs its call in its own
+   Worker sleeps in the kernel until its turn. When the log names the retry
+   of a kept call, the kernel runs that call again at once: the recording
+   machine ran it when something the call waited for changed there. The
+   hosts hold no order: they transport the completions as for any wait.
+
+A reading enters the log only when the kernel makes it for a task: while a
+call of that task is bound for dispatch. The kernel also reads the clock
+for itself, for example when a host timer fires and the kernel checks the
+deadlines of parked waits. The count of those reads follows the timers of
+the host, so they go to the host in every mode. A process Worker answers
+`CLOCK_REALTIME` by itself in a machine without a log; in a machine that
+records or replays, that read goes to the kernel.
+
+A task of a replay that asks for a reading the log does not hold next has
+diverged: another clock, random bytes where a clock reading is next, or a
+read past the end of the log. The read fails with `EIO`, and
+`replicationDivergence()` names the first task that diverged.
+
+A host event that the log does not hold, such as input, can decide that a
+call waits in one machine and not in the other. The count of retries is
+then not the same. A task that needs fewer tries passes over its recorded
+retries, and a task that needs more makes them without a turn. After the
+last recorded dispatch no order applies.
+
+The task that the log names next can fail to come. When its process has
+ended, the kernel abandons the order at once: every kept call goes on, no
+order applies from there, and that task is the first that diverged. The
+kernel cannot tell that a task which computes in its program never makes
+the call, nor that a thread ended in a process that lives. The copy then
+waits, and the embedder decides: `abandonReplicationOrder()` on either
+host abandons the order in the same way.
+
+A copy that follows an order can be frozen. The freeze ends the wait for
+a turn of each kept call with `EINTR`, as it ends a blocked call, and libc
+makes the call again after the thaw. A request that defers its signals
+reads no freeze request: the clock read inside `ppoll`, and the mappings
+that the Worker of a thread makes for a `fork` or after a thaw. A freeze
+could not end its wait for a turn, so such a request has no dispatch in
+the log and waits for no turn.
+
+Limits:
+
+- The log holds no host event. Input, timer expiry and network bytes come
+  from the host of the copy. A task whose reads follow from those
+  diverges.
+- The log holds the dispatch of a call and of its retry, and no other
+  entry of the host into the kernel: the end of a futex wait, of a sleep
+  or of a wait for a child, the steps of a `fork`, a `clone` or an `exec`,
+  an alarm and a vblank tick happen where the host of the copy runs them.
+- The threads of a memory group follow no recorded order.
+- Two threads of one process race in the memory they share, and the log
+  holds no access to memory. Their calls can differ between the machine
+  and the copy, and the copy then leaves the order.
+- A call that waits reads the clock once for each time the kernel runs
+  it. A copy makes the recorded runs, and can make more.
+- One dispatch is 9 bytes of log. A busy machine reaches the limit below
+  in seconds, so its host must drain often.
+- The realtime read that decides the timeout of `mq_timedsend` and
+  `mq_timedreceive` does not pass through the log.
+- A recording holds at most 16 MiB between two drains. A recording that
+  passes the limit drops its log, and each later drain fails.
+- A copy that is restored without a log, by a host without
+  `replication: "record"`, reads its own host: the restore turns the mode
+  of the copy off.
+
 ## Multi-Process Model
 
 ### Task identity allocation

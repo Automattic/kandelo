@@ -526,8 +526,9 @@ install_local_binary() {
     case "$declared_policy" in
         auto)
             local artifact_role=executable role_status=0 imports_kernel_fork=0
-            local maps_modules=0 continuations=0
+            local maps_modules=0 continuations=0 imports_checkpoint_entry=0
             wasm_imports_kernel_fork "$src" && imports_kernel_fork=1
+            wasm_imports_checkpoint_entry "$src" && imports_checkpoint_entry=1
             # `dylink.0` is an exact Wasm custom-section name, so it is present
             # as plain bytes. Use that only as a cheap prefilter: structural
             # role classification remains authoritative for every candidate.
@@ -562,8 +563,8 @@ install_local_binary() {
                 && wasm_links_local_continuations "$src"; then
                 continuations=1
             fi
-            if { [ "$imports_kernel_fork" = 1 ] || [ "$maps_modules" = 1 ] \
-                    || [ "$continuations" = 1 ] \
+            if { [ "$imports_kernel_fork" = 1 ] || [ "$imports_checkpoint_entry" = 1 ] \
+                    || [ "$maps_modules" = 1 ] || [ "$continuations" = 1 ] \
                     || [ "$artifact_role" = side-module ]; } \
                 && ! wasm_has_complete_fork_instrumentation "$src"; then
                 # WHY reject every partial ABI marker before reinstrumenting:

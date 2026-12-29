@@ -1,6 +1,6 @@
-//! What a link does with a fork-capable program, by link target
-//! (`kandelo_cc::driver::LinkTarget`). A fake clang "links" a fixed module
-//! and schedules the real Binaryen `wasm-opt` (on PATH, as in
+//! What a link does with a program that imports an instrumentation seed,
+//! by link target (`kandelo_cc::driver::LinkTarget`). A fake clang "links" a
+//! fixed module and schedules the real Binaryen `wasm-opt` (on PATH, as in
 //! scripts/dev-shell.sh).
 #![cfg(unix)]
 
@@ -22,6 +22,17 @@ const FORK_WAT: &str = r#"
     (drop (call $helper (i32.const 7)))))
 "#;
 
+/// A program that never forks, as wasm-ld writes it: libc's syscall glue
+/// imports the checkpoint entry.
+const CHECKPOINT_WAT: &str = r#"
+(module
+  (import "kandelo.checkpoint.v1" "__kandelo_checkpoint_unwind_v1" (func $unwind))
+  (import "kandelo.checkpoint.v1" "__kandelo_checkpoint_covered_v1" (func $covered (result i32)))
+  (memory 1)
+  (func $syscall (if (call $covered) (then (call $unwind))))
+  (func (export "_start") (call $syscall)))
+"#;
+
 const PLAIN_WAT: &str = r#"
 (module
   (memory 1)
@@ -32,6 +43,14 @@ const ABI_CONTRACT: [u8; 32] = [7; 32];
 
 const GUEST: LinkTarget = LinkTarget::Guest {
     defer_fork_executables: false,
+};
+
+const CROSS: LinkTarget = LinkTarget::Cross {
+    defer_checkpoint_executables: false,
+};
+
+const DEFERRED_CROSS: LinkTarget = LinkTarget::Cross {
+    defer_checkpoint_executables: true,
 };
 
 fn real_wasm_opt() -> PathBuf {
@@ -127,13 +146,13 @@ fn has_custom_section(bytes: &[u8], name: &str) -> bool {
 
 const CAPABILITIES: &str = "kandelo.wpk_fork.capabilities";
 
-/// What a guest link writes is what wasm-fork-instrument, with its default
-/// options, makes of what the cross link writes (the library pipeline the
+/// What a guest link writes is what scripts/run-wasm-fork-instrument.sh
+/// makes of what the deferring cross link writes (the library pipeline the
 /// CLI runs; crates/fork-instrument/tests/cli_post_optimize.rs checks the
 /// CLI writes the same bytes as it).
-fn assert_guest_link_is_the_instrumented_cross_link(optimized: bool) {
-    let fixture = Fixture::new(FORK_WAT, optimized);
-    let cross = fixture.link(LinkTarget::Cross);
+fn assert_guest_link_is_the_instrumented_cross_link(module: &str, optimized: bool) {
+    let fixture = Fixture::new(module, optimized);
+    let cross = fixture.link(DEFERRED_CROSS);
     assert!(!has_custom_section(&cross, CAPABILITIES));
     assert_eq!(fixture.wasm_opt_runs(), 0, "a cross link leaves the program unoptimized");
     let guest = fixture.link(GUEST);
@@ -147,12 +166,28 @@ fn assert_guest_link_is_the_instrumented_cross_link(optimized: bool) {
 
 #[test]
 fn a_guest_link_instruments_an_optimized_fork_capable_program() {
-    assert_guest_link_is_the_instrumented_cross_link(true);
+    assert_guest_link_is_the_instrumented_cross_link(FORK_WAT, true);
 }
 
 #[test]
 fn a_guest_link_instruments_an_unoptimized_fork_capable_program() {
-    assert_guest_link_is_the_instrumented_cross_link(false);
+    assert_guest_link_is_the_instrumented_cross_link(FORK_WAT, false);
+}
+
+#[test]
+fn a_guest_link_instruments_a_program_that_imports_only_the_checkpoint_entry() {
+    assert_guest_link_is_the_instrumented_cross_link(CHECKPOINT_WAT, true);
+}
+
+#[test]
+fn a_cross_link_instruments_a_program_that_imports_only_the_checkpoint_entry() {
+    for optimized in [false, true] {
+        let fixture = Fixture::new(CHECKPOINT_WAT, optimized);
+        let cross = fixture.link(CROSS);
+        assert!(has_custom_section(&cross, CAPABILITIES), "optimized: {optimized}");
+        assert_eq!(fixture.wasm_opt_runs(), 0, "optimized: {optimized}");
+        assert_eq!(fixture.link(GUEST), cross, "optimized: {optimized}");
+    }
 }
 
 /// The provider's link symbols trap until the instrumenter replaces them, so
@@ -167,7 +202,7 @@ fn a_guest_link_instruments_a_program_with_continuations_that_cannot_fork() {
         (param i32 i32 i32 i32 i32 i32) (result i32) unreachable)
       (func (export "_start")))"#;
     let fixture = Fixture::new(module, true);
-    fixture.link(LinkTarget::Cross);
+    fixture.link(DEFERRED_CROSS);
     assert_eq!(fixture.wasm_opt_runs(), 0, "the placeholders stay out of Binaryen's reach");
     let output = fixture.path("out.wasm");
     let error = run_compiler_driver(
@@ -185,7 +220,7 @@ fn a_guest_link_instruments_a_program_with_continuations_that_cannot_fork() {
 #[test]
 fn a_cross_link_leaves_a_fork_capable_program_for_the_package_installer() {
     let fixture = Fixture::new(FORK_WAT, true);
-    let cross = fixture.link(LinkTarget::Cross);
+    let cross = fixture.link(CROSS);
     let linked = std::fs::read(fixture.path("linked.wasm")).unwrap();
     let hashed = kandelo_cc::wasm::with_code_hash_section(&linked).unwrap().unwrap();
     let stamped = kandelo_cc::wasm::with_abi_contract_section(&hashed, &ABI_CONTRACT)
@@ -196,13 +231,15 @@ fn a_cross_link_leaves_a_fork_capable_program_for_the_package_installer() {
 
 #[test]
 fn deferring_leaves_a_guest_link_as_the_cross_link_leaves_it() {
-    let fixture = Fixture::new(FORK_WAT, true);
-    let cross = fixture.link(LinkTarget::Cross);
-    let deferred = fixture.link(LinkTarget::Guest {
-        defer_fork_executables: true,
-    });
-    assert_eq!(deferred, cross);
-    assert_eq!(fixture.wasm_opt_runs(), 0);
+    for module in [FORK_WAT, CHECKPOINT_WAT] {
+        let fixture = Fixture::new(module, true);
+        let cross = fixture.link(DEFERRED_CROSS);
+        let deferred = fixture.link(LinkTarget::Guest {
+            defer_fork_executables: true,
+        });
+        assert_eq!(deferred, cross);
+        assert_eq!(fixture.wasm_opt_runs(), 0);
+    }
 }
 
 /// A program that loads plugins is instrumented for them in a guest link even
@@ -243,7 +280,7 @@ fn a_guest_link_optimizes_a_plugin_host_that_cannot_fork_before_preparing_it() {
 fn a_guest_link_of_a_program_that_cannot_fork_is_the_cross_link() {
     for optimized in [false, true] {
         let fixture = Fixture::new(PLAIN_WAT, optimized);
-        let cross = fixture.link(LinkTarget::Cross);
+        let cross = fixture.link(CROSS);
         let runs = fixture.wasm_opt_runs();
         let guest = fixture.link(GUEST);
         assert_eq!(guest, cross, "optimized: {optimized}");
@@ -255,17 +292,12 @@ fn a_guest_link_of_a_program_that_cannot_fork_is_the_cross_link() {
 
 #[test]
 fn the_defer_setting_is_1_or_unset() {
-    use kandelo_cc::driver::guest_link_target;
-    assert_eq!(guest_link_target(None).unwrap(), GUEST);
-    assert_eq!(guest_link_target(Some("")).unwrap(), GUEST);
-    assert_eq!(
-        guest_link_target(Some("1")).unwrap(),
-        LinkTarget::Guest {
-            defer_fork_executables: true
-        }
-    );
+    use kandelo_cc::driver::defers_instrumentation;
+    assert!(!defers_instrumentation(None).unwrap());
+    assert!(!defers_instrumentation(Some("")).unwrap());
+    assert!(defers_instrumentation(Some("1")).unwrap());
     for value in ["0", "yes", "true"] {
-        let error = guest_link_target(Some(value)).unwrap_err();
+        let error = defers_instrumentation(Some(value)).unwrap_err();
         assert!(error.contains("KANDELO_CC_DEFER_FORK_INSTRUMENTATION"), "{error}");
     }
 }

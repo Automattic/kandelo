@@ -5,6 +5,7 @@ export type { ProcessGenerationEvent } from "./process-generation-observation";
 import { DEFAULT_KERNEL_MAX_PAGES } from "./constants";
 import { exchangeByteLimit } from "./exchange-controller";
 import { MachineHost, type MachineHostOptions } from "./machine-host";
+import type { RestoreInit } from "./kernel-protocol-shared";
 import { HostFileTable } from "./vfs/host-file-table";
 /**
  * NodeKernelHost — Main-thread proxy that communicates with a dedicated
@@ -179,6 +180,19 @@ export interface NodeKernelHostOptions extends MachineHostOptions {
    *     to a VFS-only world yet.
    */
   rootfsImage?: "default" | ArrayBuffer | Uint8Array;
+  /**
+   * Run the machine a `checkpoint()` of another host holds, in place of a
+   * new one. `init` resolves once every restored thread has parked, or
+   * rejects after `timeoutMs`; the machine then stays frozen until `thaw`.
+   */
+  restore?: RestoreInit;
+  /**
+   * Record the machine's replication log: the clock readings and random
+   * bytes its tasks receive, for a copy of the machine to receive again
+   * (`drainReplicationLog`, `restore.replicationLog`). Mirrors
+   * `BrowserKernelOptions.replication`.
+   */
+  replication?: "record";
   /**
    * Run the listed guest SDK programs (compiler, linker, archiver, symbol
    * lister) as the build machine's native SDK tool when every path they use
@@ -526,6 +540,7 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
           this.options.maxProcessMemoryBytes
           ?? maxWorkers * maxPages * WASM_PAGE_SIZE;
         this.maxVfsFileReadBytes = selectVfsFileReadBytes(this.options.maxVfsFileReadBytes, this.options.kernelMaxPages);
+        if (this.options.restore) this.countRequestsAbove(this.options.restore.checkpoint);
         const initMsg: MainToKernelMessage = {
           type: "init",
           observeProcessGenerations: typeof this.options.onProcessGenerationEvent === "function",
@@ -551,6 +566,7 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
             defaultThreadSlots: this.options.defaultThreadSlots,
             dataBufferSize: this.options.dataBufferSize ?? 65536,
             useSharedMemory: true,
+            replication: this.options.replication,
             imageBuildDeterminism: validImageBuildDeterminism(
               this.options.imageBuildDeterminism,
             ),
@@ -562,6 +578,7 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
             exchangeActivation: this.options.exchange?.activation ?? "on-demand",
           },
           rootfsImage: rootfsImage ?? undefined,
+          restore: this.options.restore,
           rootfsImageFile: this.options.rootfsImageFile,
           rootfsImageIntegrity: this.options.rootfsImageIntegrity,
           rootfsNosuid: this.options.rootfsNosuid,

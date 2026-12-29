@@ -2395,6 +2395,15 @@ impl ProcessTable {
         coming
     }
 
+    /// The machine runs in a new host: the GPU worker ended with the frozen
+    /// host (`KgpuDevice::restored`).
+    pub fn kgpu_restored(&mut self, host: &dyn HostIO, now_ns: u64) {
+        let (device, groups) = self.kgpu_parts();
+        device.restored(groups, now_ns);
+        self.kgpu_apply_retirements();
+        self.kgpu_kick_for_orders(host);
+    }
+
     /// `KgpuDevice::is_worker`.
     pub fn kgpu_is_worker(&mut self, generation: u32) -> bool {
         self.kgpu_parts().0.is_worker(generation)

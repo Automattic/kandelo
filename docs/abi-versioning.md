@@ -5662,3 +5662,54 @@ version 6). An instance for the whole computer does this in the generator Worker
 The packets are as before.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Machine checkpoint extension and host adapter 178
+
+`kandelo.checkpoint.v1` is a new
+[program extension](program-extensions.md#machine-checkpoint-version-1). A
+program that follows it sets channel request flag bit 4 and reads a request
+from the handler word of a completion's signal record when that record
+holds no caught signal. The base channel layout, `request_flags.known_mask`
+and every other program-surface section stay byte-identical: the flag and
+the request bits belong to the extension, and the kernel and both hosts
+accept the flag beside the base mask. A program built before the extension
+never sets the flag, so no call of its own is ended early. The program
+digest is unchanged.
+
+The kernel exports `kernel_freeze_arm`, `_disarm`, `_pending` and
+`_pending_reason`. `kernel_freeze_complete` says whether every task has
+parked, so that a host may copy the machine, and `kernel_freeze_restored`
+tells a kernel whose memory is such a copy that it runs in a new host
+([machine checkpoint and restore](architecture.md#machine-checkpoint-and-restore)).
+`kernel_serve_call` takes the option
+`serve_call::CHECKPOINT` for a request that carries the flag, and serves
+channel request 416 (`PARK_SYSCALL`), which a process Worker submits and no
+program does. `kernel_serve_call` and `kernel_dequeue_signal` answer
+`serve_call::REQUEST` (128) when the signal record they left holds a
+checkpoint request and no signal.
+
+The SDK's syscall glue imports the extension, so libc and every program
+that links it rebuild, and each rebuilt program is fork instrumented,
+because a freeze unwinds its stacks.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Replication log and host adapter 179
+
+The kernel exports `kernel_replication_set`, `_drain`, `_feed` and
+`_diverged` for the
+[replication log](architecture.md#replication-log) of a machine, and both
+hosts require them. No program-surface section changes.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Order of dispatches and host adapter 180
+
+The replication log also holds the order in which the kernel runs the
+calls of its tasks, and a replay follows it. The kernel exports
+`kernel_replication_abandon`, which ends that order, and both hosts
+require it. A log of host adapter 179 holds no order, and a kernel of
+host adapter 180 replays it as before. No program-surface section
+changes.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

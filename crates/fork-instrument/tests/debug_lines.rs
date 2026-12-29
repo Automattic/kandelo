@@ -378,11 +378,16 @@ fn source_locations_survive_the_shadow_stack_guard() {
     assert_eq!(guarded.dwarf_removed, None);
     assert_eq!(stack_checks(&guarded.module), (sets, sets));
     fs::write(&sdk_linked, &guarded.module).unwrap();
-    // A program that cannot fork is copied, then guarded; a fork-capable one
-    // is instrumented and optimized first. Both must keep their lines and
-    // end with one check per assignment, whether or not the link guarded it.
+    // A program that imports no seed is copied, then guarded; one that
+    // imports the fork or the checkpoint seed is instrumented and optimized
+    // first. All must keep their lines and end with one check per
+    // assignment, whether or not the link guarded it.
     for linked in [&module, &sdk_linked] {
-    for entry in ["kernel.kernel_fork", "env.capture"] {
+    for (seed, entry) in [
+        ("--entry", "kernel.kernel_fork"),
+        ("--entry", "env.capture"),
+        ("--checkpoint-entry", "env.capture"),
+    ] {
         for optimize in ["none", "O1"] {
             let prepared = directory.path().join("prepared.wasm");
             output(
@@ -391,7 +396,7 @@ fn source_locations_survive_the_shadow_stack_guard() {
                     .arg("-o")
                     .arg(&prepared)
                     .args([
-                        "--entry",
+                        seed,
                         entry,
                         "--no-sinks",
                         "--keep-names",
@@ -407,7 +412,7 @@ fn source_locations_survive_the_shadow_stack_guard() {
             let (sets, calls) = stack_checks(&bytes);
             assert!(
                 sets > 0 && calls == sets,
-                "{} {entry} {optimize}: {sets} sets, {calls} checks",
+                "{} {seed} {entry} {optimize}: {sets} sets, {calls} checks",
                 linked.display()
             );
             let map = fork_instrument::debug_info::embedded_map(&bytes, Default::default())
@@ -552,22 +557,28 @@ fn rust_source_locations_survive_the_full_optimized_cli() {
         );
         assert_eq!((location.line + 1, location.column + 1), (line, column));
     }
+    // The second form is the one the Rust compiler entry points run through
+    // scripts/run-wasm-fork-instrument.sh (`prepare` in crates/kandelo-rustc).
+    for arguments in [
+        &[
+            "--entry",
+            "env.capture",
+            "--no-sinks",
+            "--debug-map",
+            "--resume",
+            "replay",
+            "--post-optimize",
+            "O1",
+        ][..],
+        &["--checkpoint-entry", "env.capture", "--debug-map-if-present"],
+    ] {
     output(
         Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))
             .arg(&module)
             .arg("-o")
             .arg(&prepared)
-            .args([
-                "--entry",
-                "env.capture",
-                "--no-sinks",
-                "--keep-names",
-                "--debug-map",
-                "--resume",
-                "replay",
-                "--post-optimize",
-                "O1",
-            ]),
+            .arg("--keep-names")
+            .args(arguments),
     );
     let bytes = fs::read(&prepared).unwrap();
     let map = fork_instrument::debug_info::embedded_map(&bytes, Default::default())
@@ -583,13 +594,15 @@ fn rust_source_locations_survive_the_full_optimized_cli() {
         let location = map.lookup(frame["pc"].as_u64().unwrap()).unwrap();
         assert_eq!(
             map.files[location.file as usize],
-            "/kandelo-debug-fixture/frames.rs"
+            "/kandelo-debug-fixture/frames.rs",
+            "{arguments:?}"
         );
         assert_eq!(
             (location.line + 1, location.column + 1),
             (line, column),
-            "{frame}"
+            "{arguments:?} {frame}"
         );
+    }
     }
 }
 

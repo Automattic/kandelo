@@ -18,6 +18,7 @@ import { sharedMemoryProgramPath, MemoryGroupSourceDigests } from './shared-memo
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import { readRecordFields } from "./kernel-record";
 import { decodeThreadLaunch, type KernelThreadLaunch, type KernelThreadSlot } from './thread-slots';
+import type { GroupMemoryCheckpoint, HostInputCheckpoint, MachineCheckpoint, ThreadCheckpoint } from './migration/checkpoint';
 import { decodeProcessLayout, type ProcessLayout, type ProcessMemoryLimits } from './process-layout';
 import { retryKernelEntryResult } from './kernel-entry-retry';
 import { GroupProcessAddressSpace, ProcessAddressFault, type NativeI32Observation } from "./process-address-space";
@@ -38,6 +39,7 @@ import { validateMemoryGroupLedgerUsage, type MemoryGroupLedgerUsage } from './m
 import { GroupMemoryTransport, GroupMemoryStorageRefusal, type GroupReplicaLaunch,
   type PreparedGroupReplica, type GroupCompletionEffect } from "./group-memory-transport";
 import { decodeReservedPlace, GroupPlace, type OpenGroupPlace, type PlacedProgram } from "./group-place";
+import { CHECKPOINT_REQUEST_FLAG } from "./generated/program-extensions";
 import { hostFilePositionToSafeNumber } from "./file-offset";
 /**
  * CentralizedKernelWorker — Manages a single kernel Wasm instance that
@@ -80,7 +82,8 @@ import {
   type StagedRootfsImageStorage, type StagedRootfsImageProgress, type TemporaryImageStorage,
 } from "./vfs/staged-rootfs-image";
 import {
-  encodeMachineRequest, isAbsent, MACHINE_REQUEST, MachineRequestError, readFileAnswer, type MachineAnswerListener,
+  encodeMachineRequest, isAbsent, MACHINE_REQUEST, MachineRequestError, readFileAnswer, WORKER_REQUEST_IDS,
+  type MachineAnswerListener,
 } from "./machine-request";
 
 import { LongTimeouts } from "./long-timeout";
@@ -450,6 +453,10 @@ const SYS_SPAWN = HOST_INTERCEPTED_SYSCALLS.SYS_SPAWN;
 const SYS_CLONE = ABI_SYSCALLS.Clone;
 const SYS_EXIT = ABI_SYSCALLS.Exit;
 const SYS_EXIT_GROUP = ABI_SYSCALLS.ExitGroup;
+/** `runtime_core::freeze::Pending`, by its value. */
+const FREEZE_PENDING_REASONS = [
+  "running", "its process is stopped", "its process borrows its vfork parent's memory",
+] as const;
 /** With its own number, a thread is told that its wait is over. */
 const SYS_THREAD_CANCEL = ABI_SYSCALLS.ThreadCancel;
 
@@ -499,6 +506,10 @@ const SCRATCH_SIZE = CH_TOTAL_SIZE;
 
 /** Bytes leased to read a program's last system calls. */
 const SYSCALL_HISTORY_BYTES = 16 * 1024;
+/** The modes of `kernel_replication_set` (crates/runtime-core/src/replication.rs). */
+const REPLICATION_OFF = 0;
+const REPLICATION_RECORD = 1;
+const REPLICATION_REPLAY = 2;
 
 /** Syscall number → name mapping for logging */
 export const SYSCALL_NAMES: Record<number, string> = ABI_SYSCALL_NAMES;
@@ -768,6 +779,12 @@ function createThreadChannelAttachment(
   return { attachment, pending };
 }
 
+interface RestoredGroupTask {
+  readonly store: GroupMemoryTransport;
+  readonly receipt: MemoryGroupTaskReceipt;
+  readonly descriptor: Uint8Array;
+  readonly launch: GroupReplicaLaunch;
+}
 /** Callbacks for fork/exec/exit handling. */
 export interface CentralizedKernelCallbacks {
   /**
@@ -2836,13 +2853,26 @@ export class CentralizedKernelWorker {
    * There is no host-walked fallback. The host no longer builds a tree, so a
    * failure here has no second opinion to fall back to and must not silently
    * become a `/`-less boot: it throws, and the boot fails at the real cause.
+   *
+   * With `restored`, the kernel memory is a copy from a frozen machine and
+   * holds the loaded tree, its clock, its budgets and its set-ID policy. A
+   * second load would replace that tree, so the host installs only its own
+   * half: the byte reader and the resolution of deferred files. An image
+   * with a digest is still checked.
    */
-  #maybeLoadKernelRootfs(instance: WebAssembly.Instance): Error | undefined {
+  #maybeLoadKernelRootfs(instance: WebAssembly.Instance, restored: boolean): Error | undefined {
     this.#statLeaseSupported = false;
     this.#rootfsFormatVersion = undefined;
     if (this.#rootfsImageLength === 0 || this.#rootfsResolution === null) return;
     const memory = this.#kernelMemory;
     if (memory === null) return;
+    if (restored) {
+      const damaged = this.#checkRootfsImage(instance);
+      if (damaged !== undefined) return damaged;
+      this.#kernel.setRootfsResolution(this.#rootfsResolution.resolution, this.#rootfsResolution.store);
+      this.#adoptRootfs(instance);
+      return;
+    }
 
     const enable = instance.exports.kernel_set_rootfs_enabled as
       | ((enabled: number) => number)
@@ -2869,21 +2899,12 @@ export class CentralizedKernelWorker {
     // The positioned reader remains installed for image-backed files.
   }
 
-  /** Give the kernel the image's bytes. It loads the image, or only checks it for a disk. */
-  #readRootfsImage(instance: WebAssembly.Instance, forDisk: boolean): Error | undefined {
+  /** Give the kernel the reader of the image's bytes, and have it check an
+   * image that has a digest. */
+  #checkRootfsImage(instance: WebAssembly.Instance): Error | undefined {
     const imageLength = this.#rootfsImageLength;
     const imageRead = this.#rootfsImageRead;
     if (imageRead === null) throw new Error("rootfs image has no byte reader");
-    const loadImage = instance.exports.kernel_rootfs_load_image as
-      | ((lenLo: number, lenHi: number) => number)
-      | undefined;
-    const checkDiskImage = instance.exports.kernel_disk_check_image as
-      | ((lenLo: number, lenHi: number) => number)
-      | undefined;
-    if (typeof loadImage !== "function" || typeof checkDiskImage !== "function") {
-      throw new Error("kernel wasm is missing the exports that read the `/` image");
-    }
-
     // The image byte window is installed FIRST, because the kernel calls
     // straight back out through it.
     this.#kernel.setRootfsImageProvider((offset, dest) => {
@@ -2906,6 +2927,24 @@ export class CentralizedKernelWorker {
       if (intact < 0) return Object.assign(new Error(`rootfs image could not be verified (errno ${-intact})`), { errno: -intact });
       if (intact !== 1) return Object.assign(new Error("rootfs image is damaged; refusing to boot"), { errno: ERRNO.EIO });
     }
+  }
+
+  /** Give the kernel the image's bytes. It loads the image, or only checks it for a disk. */
+  #readRootfsImage(instance: WebAssembly.Instance, forDisk: boolean): Error | undefined {
+    const imageLength = this.#rootfsImageLength;
+    const loadImage = instance.exports.kernel_rootfs_load_image as
+      | ((lenLo: number, lenHi: number) => number)
+      | undefined;
+    const checkDiskImage = instance.exports.kernel_disk_check_image as
+      | ((lenLo: number, lenHi: number) => number)
+      | undefined;
+    if (typeof loadImage !== "function" || typeof checkDiskImage !== "function") {
+      throw new Error("kernel wasm is missing the exports that read the `/` image");
+    }
+    const damaged = this.#checkRootfsImage(instance);
+    if (damaged !== undefined) return damaged;
+    const imageLenLo = imageLength >>> 0;
+    const imageLenHi = Math.floor(imageLength / 0x1_0000_0000);
     const loaded = forDisk
       ? checkDiskImage(imageLenLo, imageLenHi)
       : loadImage(imageLenLo, imageLenHi);
@@ -3094,8 +3133,7 @@ export class CentralizedKernelWorker {
 
   /** Ask for this Worker what the machine's owner could ask. */
   askMachine(kind: number, name: string, values?: readonly number[], body?: Uint8Array): Promise<Uint8Array[]> {
-    // The owner counts from 1 and does not come this far.
-    const id = 0x8000_0000 + (this.#ownMachineRequests++ & 0x7fff_ffff);
+    const id = WORKER_REQUEST_IDS + (this.#ownMachineRequests++ & 0x7fff_ffff);
     const all: Uint8Array[] = [];
     return new Promise((resolve, reject) => {
       this.machineRequest(id, encodeMachineRequest(kind, name, values, body), (pieces, end) => {
@@ -3249,7 +3287,10 @@ export class CentralizedKernelWorker {
    * Initialize the kernel.
    * Loads kernel Wasm and validates the host adapter ABI.
    */
-  async init(kernelWasmBytes: BufferSource, deferRootfsMount = false): Promise<void> {
+  async init(
+    kernelWasmBytes: BufferSource, deferRootfsMount = false,
+    frozen?: Pick<MachineCheckpoint, "kernelMemory" | "groupMemories">,
+  ): Promise<void> {
     if (this.#kernelFatalError !== null) {
       throw new Error("cannot reinitialize a failed kernel worker");
     }
@@ -3268,7 +3309,10 @@ export class CentralizedKernelWorker {
       kernelWasmBuffer,
       ABI_CONTRACT_SECTION,
     )?.slice() ?? null;
-    await this.#kernel.init(kernelWasmBytes);
+    if (frozen !== undefined && deferRootfsMount) {
+      throw new Error("restoring a machine whose / is a persistent volume is not supported");
+    }
+    await this.#kernel.init(kernelWasmBytes, frozen?.kernelMemory, frozen?.groupMemories);
     // WHY: these capabilities belong only to the worker that owns the gate.
     // Public kernel accessors expose neither mutable Memory nor raw callables.
     const runtimeAccess = getWasmPosixKernelRuntimeAccess(this.#kernel);
@@ -3361,6 +3405,12 @@ export class CentralizedKernelWorker {
           }
         }
 
+        // A machine that records its replication log records from its first
+        // process (`KernelConfig.replication`).
+        if (this.config.replication === "record") {
+          (instance.exports.kernel_replication_set as (mode: number) => number)(REPLICATION_RECORD);
+        }
+
         // Report the host's processors before any guest can ask how many
         // there are. An older kernel without the export keeps one.
         const cpuCount = this.config.cpuCount;
@@ -3376,9 +3426,13 @@ export class CentralizedKernelWorker {
         // Hand scratch-mount ownership to the in-kernel tmpfs, and the `/`
         // tree to the in-kernel rootfs, before any guest filesystem op runs.
         enableKernelTmpfs(instance);
-        if (!deferRootfsMount) rootfsLoadFailure = this.#maybeLoadKernelRootfs(instance);
+        if (!deferRootfsMount) {
+          rootfsLoadFailure = this.#maybeLoadKernelRootfs(instance, frozen !== undefined);
+        }
         if (rootfsLoadFailure !== undefined) return undefined;
-        this.#initExchange(instance);
+        // A restored kernel holds its exchange state, the issuer of its
+        // identifiers included.
+        this.#initExchange(instance, frozen !== undefined);
 
         // Blocking-wait deadlines are kernel state on CLOCK_MONOTONIC, not
         // host wall-clock arithmetic. Hand that authority over before any
@@ -4118,6 +4172,350 @@ export class CentralizedKernelWorker {
    * reached; this is the embedder's manual restart. */
   restartKgpu(): Promise<void> {
     return this.#kgpuHost?.restart() ?? Promise.resolve();
+  }
+
+  /**
+   * Freeze the machine: every guest thread stores its call stack in its own
+   * memory and parks. Resolves once every live thread has parked; the machine
+   * then stays frozen until `thaw`. Rejects, and thaws, when a thread has not
+   * parked within `timeoutMs`; the error names each such thread and what the
+   * kernel knows about it.
+   *
+   * The kernel owns the freeze (crates/runtime-core/src/freeze.rs). This
+   * Worker keeps the embedder's call and its time limit.
+   */
+  freeze(timeoutMs: number): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      this.#runOrDeferKernelEntry("machine freeze arm", (entry) => {
+        const arm = this.#kernelInstanceForEntry(entry).exports.kernel_freeze_arm as () => number;
+        if (arm() < 0) {
+          reject(new Error("a machine freeze is already in progress"));
+          return undefined;
+        }
+        this.#freeze = {
+          settle: (failure) => failure === undefined ? resolve() : reject(failure),
+          timeout: this.#registerTimeout(() => this.#abandonFreeze(), timeoutMs),
+        };
+        // The kernel ended the waits that take a request. Publish them.
+        this.#settleKernelWaitsWithinKernelEntry(entry);
+        this.#settleCompleteFreeze(entry);
+        return undefined;
+      });
+    });
+  }
+
+  /**
+   * Hold the freeze of a machine restored from `checkpointKernelMemory`:
+   * its kernel is armed, and no thread of this host has parked. Resolves
+   * once the Worker of every live thread is rebuilt and has parked; the
+   * machine then stays frozen until `thaw`. Rejects, and thaws, after
+   * `timeoutMs`, as `freeze` does.
+   */
+  holdRestoredFreeze(timeoutMs: number): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      this.#runOrDeferKernelEntry("machine restore", (entry) => {
+        const restored = this.#kernelInstanceForEntry(entry).exports.kernel_freeze_restored as () => number;
+        const status = restored();
+        if (status === -ERRNO.EINVAL) {
+          reject(new Error("the kernel memory was not copied from a frozen machine"));
+          return undefined;
+        }
+        if (status < 0) {
+          reject(new Error(`the kernel did not continue the clock, open the host files again or restore the memory groups (errno ${-status})`));
+          return undefined;
+        }
+        // The copy holds the replication mode of the frozen machine; this
+        // host decides its own. The kernel has made its restore reads of this
+        // host's clock, so a replay starts at the first read of a task.
+        if (this.#restoreReplicationWithinKernelEntry(entry) < 0) {
+          reject(new Error("the replication log of the restore is not a log this kernel reads"));
+          return undefined;
+        }
+        this.#freeze = {
+          settle: (failure) => failure === undefined ? resolve() : reject(failure),
+          timeout: this.#registerTimeout(() => this.#abandonFreeze(), timeoutMs),
+          restored: true,
+        };
+        this.#settleCompleteFreeze(entry);
+        return undefined;
+      });
+    });
+  }
+
+  /** Which PTY this host created for which process, and what it had yet to
+   * give the kernel of each open request, for a copy of the frozen machine. */
+  checkpointHostInput(): HostInputCheckpoint {
+    return {
+      ptys: [...this.ptyIndexByPid],
+      requests: [...this.#machineAnswers].map(([id, { unsent }]) => [id, unsent?.slice() ?? new Uint8Array()]),
+    };
+  }
+
+  #restoreReplicationWithinKernelEntry(entry: KernelWorkerEntryContext): number {
+    const replication = this.config.replication;
+    const set = this.#kernelInstanceForEntry(entry).exports.kernel_replication_set as (mode: number) => number;
+    if (replication === undefined || replication === "record") {
+      return set(replication === undefined ? REPLICATION_OFF : REPLICATION_RECORD);
+    }
+    set(REPLICATION_REPLAY);
+    const log = replication.replay;
+    const scratch = this.#requireMainScratchRegion();
+    return scratch.withLease((lease) => {
+      for (let offset = 0; offset < log.byteLength; offset += scratch.capacity) {
+        const length = Math.min(log.byteLength - offset, scratch.capacity);
+        lease.copyFrom(log, 0, offset, length);
+        const status = this.#invokeEntryScratchExport(
+          entry,
+          lease,
+          "kernel_replication_feed",
+          [lease.exportPointer(0, length), length],
+        );
+        if (status < 0) return status;
+      }
+      return 0;
+    });
+  }
+
+  /**
+   * The bytes the machine recorded in its replication log since the last
+   * drain. A drain of a frozen machine ends at the freeze, so the next drain
+   * holds what the machine reads after a checkpoint of that freeze: the log
+   * to give with that checkpoint (`RestoreInit.replicationLog`). Rejects
+   * when the machine does not record, and when the recording passed the
+   * kernel's limit before a drain.
+   */
+  drainReplicationLog(): Promise<Uint8Array> {
+    return new Promise<Uint8Array>((resolve, reject) => {
+      this.#runOrDeferKernelEntry("replication log drain", (entry) => {
+        const scratch = this.#requireMainScratchRegion();
+        const pieces: Uint8Array[] = [];
+        for (;;) {
+          const piece = scratch.withLease((lease) => {
+            const count = this.#invokeEntryScratchExport(
+              entry,
+              lease,
+              "kernel_replication_drain",
+              [lease.exportPointer(0, scratch.capacity), scratch.capacity],
+            );
+            return count < 0 ? count : lease.copyOut(0, count);
+          });
+          if (typeof piece === "number") {
+            reject(new Error(piece === -EINVAL
+              ? "the machine does not record a replication log"
+              : "the replication log passed the kernel's limit before it was drained"));
+            return undefined;
+          }
+          if (piece.byteLength === 0) break;
+          pieces.push(piece);
+        }
+        const log = new Uint8Array(pieces.reduce((length, piece) => length + piece.byteLength, 0));
+        let offset = 0;
+        for (const piece of pieces) {
+          log.set(piece, offset);
+          offset += piece.byteLength;
+        }
+        resolve(log);
+        return undefined;
+      });
+    });
+  }
+
+  /**
+   * The first task of a replaying machine that asked for a reading its
+   * replication log did not hold next, or null when no task has. That
+   * task's read failed with EIO.
+   */
+  replicationDivergence(): Promise<{ pid: number; tid: number } | null> {
+    return new Promise((resolve) => {
+      this.#runOrDeferKernelEntry("replication divergence", (entry) => {
+        const task = (this.#kernelInstanceForEntry(entry).exports.kernel_replication_diverged as () => bigint)();
+        resolve(task < 0n ? null : { pid: Number(task >> 32n), tid: Number(task & 0xffff_ffffn) });
+        return undefined;
+      });
+    });
+  }
+
+  /**
+   * Stop following the order of dispatches that the replication log of a
+   * replaying machine holds: every call the kernel held for its turn goes
+   * on, and the task the log named next is the first that diverged, unless
+   * another was. The kernel does this itself when the process of that task
+   * ended. It cannot tell that a task which computes never makes the call:
+   * the embedder decides that.
+   */
+  abandonReplicationOrder(): Promise<void> {
+    return new Promise((resolve) => {
+      this.#runOrDeferKernelEntry("replication order abandon", (entry) => {
+        (this.#kernelInstanceForEntry(entry).exports.kernel_replication_abandon as () => void)();
+        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+        resolve();
+        return undefined;
+      });
+    });
+  }
+
+  /**
+   * Route the PTYs of a restored machine as the frozen host did, and go on
+   * with the requests that the kernel kept. `onPtyOutput` receives the
+   * output of each PTY with the pid the host created it for. Nobody waits
+   * for the answer to a request of the frozen host. The kernel knows none
+   * that it ended (`kernel_freeze_restored`), and this forgets it then.
+   */
+  restoreHostInput(checkpoint: HostInputCheckpoint, onPtyOutput: (pid: number, data: Uint8Array) => void): void {
+    for (const [pid, ptyIndex] of checkpoint.ptys) {
+      this.ptyIndexByPid.set(pid, ptyIndex);
+      this.activePtyIndices.add(ptyIndex);
+      this.onPtyOutput(ptyIndex, (data) => onPtyOutput(pid, data));
+    }
+    this.#runOrDeferKernelEntry("restored machine requests", (entry) => {
+      for (const [id, unsent] of checkpoint.requests) {
+        if (id >= WORKER_REQUEST_IDS) this.#ownMachineRequests = Math.max(this.#ownMachineRequests, id - WORKER_REQUEST_IDS + 1);
+        this.#machineAnswers.set(id, { listener: () => {}, unsent: unsent.byteLength > 0 ? unsent : undefined });
+        this.#goOnWithMachineRequestWithinKernelEntry(id, entry);
+      }
+      return undefined;
+    });
+  }
+
+  /**
+   * The attachment of one thread of a restored machine. No clone ran in
+   * this host, so none made an attachment; the kernel memory holds the
+   * task, and `attachThreadChannel` has the kernel validate it. Only the
+   * restore that `holdRestoredFreeze` waits for may ask.
+   */
+  restoredThreadAttachment(pid: number, thread: ThreadCheckpoint): ThreadChannelAttachment {
+    const registration = this.processes.get(pid);
+    if (this.#freeze?.restored !== true || !registration) {
+      throw new Error(`no restore waits for a thread of process ${pid}`);
+    }
+    const place = registration.grouped && this.#describeRestoredGroupTask(pid, thread.tid).launch;
+    return createThreadChannelAttachment(
+      this, pid, thread.tid, { ...thread, parentTidPtr: 0 }, place,
+      registration.memory, registration.source, registration.channels[0]!, undefined,
+    ).attachment;
+  }
+
+  /**
+   * The place of one process of a restored machine in the memory of its
+   * group. The kernel memory holds the place and no launch ran in this
+   * host, so the kernel describes the place it has: the place is open.
+   */
+  restoredGroupPlace(pid: number, layout: ProcessLayout): GroupPlace {
+    if (this.#freeze?.restored !== true) throw new Error(`no restore waits for process ${pid}`);
+    const { store, receipt, descriptor, launch } = this.#describeRestoredGroupTask(pid, pid);
+    const handle = store.adoptProgram(descriptor, receipt);
+    this.#memoryGroupReplicas.set(handle, store);
+    const { memory, source: space } = store.processRegistration(handle);
+    return new GroupPlace(this, pid, receipt.generation, store, memory, layout, { handle, launch, space });
+  }
+
+  /** What the kernel memory of a restored machine holds of task `tid` of
+   * grouped process `pid`, and what the task's Worker needs to find its pages. */
+  #describeRestoredGroupTask(pid: number, tid: number): RestoredGroupTask {
+    let described: RestoredGroupTask | Error = new Error(`task ${tid} of process ${pid} is in no memory group`);
+    this.#runImmediateKernelEntry(`restored memory group task pid=${pid}`, (entry) => {
+      const generation = this.#processExecGenerationWithinKernelEntry(pid, entry);
+      if (generation instanceof Error) return undefined;
+      const receipt = this.#readMemoryGroupReceiptWithinKernelEntry(pid, tid, generation, entry);
+      if (typeof receipt === "number") return undefined;
+      if (!this.#memoryGroupStores.has(receipt.group)) this.#adoptMemoryGroupStore(receipt.group, entry);
+      const store = this.#memoryGroupStores.get(receipt.group)!;
+      const { status, bytes: descriptor } = store.action(receipt, MEMORY_GROUP_PROTOCOL.storage.actions.describe, entry);
+      described = status < 0
+        ? new Error(`the kernel did not describe task ${tid} of process ${pid} (errno ${-status})`)
+        : { store, receipt, descriptor, launch: store.workerLaunch(descriptor, receipt) };
+      return undefined;
+    });
+    if (described instanceof Error) throw described;
+    return described;
+  }
+
+  /** Copy the memory of each memory group of a frozen machine. */
+  checkpointGroupMemories(): GroupMemoryCheckpoint[] {
+    return getWasmPosixKernelRuntimeAccess(this.#kernel).checkpointGroupMemories();
+  }
+
+  /**
+   * Copy the kernel memory of a frozen machine. With the memory of each
+   * process it is the machine's whole state: `init` of another kernel
+   * Worker takes the copy, and `holdRestoredFreeze` waits for the threads.
+   */
+  async checkpointKernelMemory(): Promise<Uint8Array> {
+    await new Promise<void>((resolve, reject) => {
+      this.#runOrDeferKernelEntry("machine checkpoint", (entry) => {
+        const complete = this.#kernelInstanceForEntry(entry).exports.kernel_freeze_complete as () => number;
+        if (complete() === 0) reject(new Error("the machine is not frozen"));
+        else resolve();
+        return undefined;
+      });
+    });
+    // The entry above has returned and every thread is parked, so no kernel
+    // call is in progress: the copy holds the kernel lock free.
+    return new Uint8Array(this.#kernelMemory!.buffer).slice();
+  }
+
+  /**
+   * End the freeze: every parked thread restores its stack and runs on.
+   * A `freeze` call that has not settled rejects.
+   */
+  thaw(): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      this.#runOrDeferKernelEntry("machine thaw", (entry) => {
+        if (this.#thawWithinKernelEntry(entry, "the machine was thawed before every thread had parked")) resolve();
+        else reject(new Error("the machine is not frozen"));
+        return undefined;
+      });
+    });
+  }
+
+  /**
+   * Disarm the kernel and publish the answer to each park request. Returns
+   * whether a freeze was armed. `unsettled` rejects a `freeze` call that has
+   * not settled.
+   */
+  #thawWithinKernelEntry(entry: KernelWorkerEntryContext, unsettled: string): boolean {
+    const disarm = this.#kernelInstanceForEntry(entry).exports.kernel_freeze_disarm as () => number;
+    if (disarm() < 0) return false;
+    const freeze = this.#freeze;
+    this.#freeze = null;
+    if (freeze) {
+      this.#cancelRegisteredTimeout(freeze.timeout);
+      freeze.settle(new Error(unsettled));
+    }
+    this.#settleKernelWaitsWithinKernelEntry(entry);
+    return true;
+  }
+
+  /** The freeze did not complete in time: thaw, and report who held it. */
+  #abandonFreeze(): void {
+    this.#runOrDeferKernelEntry("machine freeze timeout", (entry) => {
+      if (this.#freeze === null) return undefined;
+      const exports = this.#kernelInstanceForEntry(entry).exports;
+      const pending = exports.kernel_freeze_pending as (index: number) => bigint;
+      const reason = exports.kernel_freeze_pending_reason as (index: number) => number;
+      const tasks: string[] = [];
+      for (let index = 0; ; index += 1) {
+        const task = pending(index);
+        if (task < 0n) break;
+        tasks.push(`pid=${task >> 32n} tid=${task & 0xffff_ffffn} (${FREEZE_PENDING_REASONS[reason(index)]})`);
+      }
+      this.#thawWithinKernelEntry(
+        entry, `machine freeze timed out; threads that did not park: ${tasks.join(", ")}`,
+      );
+      return undefined;
+    });
+  }
+
+  /** Settle the `freeze` call once the kernel reports no thread left to park. */
+  #settleCompleteFreeze(entry: KernelWorkerEntryContext): void {
+    const freeze = this.#freeze;
+    if (freeze === null) return;
+    const pending = this.#kernelInstanceForEntry(entry).exports.kernel_freeze_pending as
+      (index: number) => bigint;
+    if (pending(0) >= 0n) return;
+    this.#freeze = null;
+    this.#cancelRegisteredTimeout(freeze.timeout);
+    freeze.settle();
   }
 
   /** Copied counters of the GPU worker host, or null without one. */
@@ -6802,7 +7200,7 @@ export class CentralizedKernelWorker {
     // (interception, memory growth, blocking retry); answer it like any other
     // contradictory flag set instead of stopping the shared kernel.
     if (!groupRequest && (
-      (requestFlags & ~CHANNEL_REQUEST_FLAGS_KNOWN_MASK) !== 0
+      (requestFlags & ~(CHANNEL_REQUEST_FLAGS_KNOWN_MASK | CHECKPOINT_REQUEST_FLAG)) !== 0
       || (cancellationWakeAllowed && !cancellationPoint)
       || (
         (requestFlags & CHANNEL_REQUEST_FLAG_OPAQUE_RECORD) !== 0
@@ -7817,6 +8215,14 @@ export class CentralizedKernelWorker {
    * which it does before each answer. Spares a kernel call or two for every
    * system call of a machine without stopped processes. */
   #someoneStopped = false;
+
+  /** The `freeze` call that has not settled: the kernel still waits for threads. */
+  #freeze: {
+    readonly settle: (failure?: Error) => void;
+    readonly timeout: ReturnType<typeof setTimeout>;
+    /** `holdRestoredFreeze` made it: the threads it waits for are rebuilt. */
+    readonly restored?: true;
+  } | null = null;
 
   /** What `kernel_serve_call` said of what the call changed for others, until
    * the host acts on it or changes something itself. */
@@ -8891,6 +9297,8 @@ export class CentralizedKernelWorker {
       completion.errVal = EIO;
     }
     this.#someoneStopped = (settled & WAKEUP_SETTLED_STOPPED) !== 0;
+    // The last thread a freeze waited for may have ended.
+    this.#settleCompleteFreeze(entry);
     const queued = settled & ~(WAKEUP_SETTLED_STOPPED | WAKEUP_SETTLED_NOT_SHARED);
 
     const MAX_EVENTS = 256;
@@ -9035,7 +9443,8 @@ export class CentralizedKernelWorker {
         rawArgs.forEach((word, index) => header.setBigInt64(CH_ARGS + index * CH_ARG_SIZE, word, true));
         if (record) lease.copyFrom(record, CH_DATA, 0, record.byteLength);
         const options = (record ? SERVE_CALL.record : 0) | (signals ? SERVE_CALL.signals : 0) | (grouped ? 0 : SERVE_CALL.settle)
-          | ((requestFlags & CANCEL_WAKES) === CANCEL_WAKES ? SERVE_CALL.cancel_wakes : 0);
+          | ((requestFlags & CANCEL_WAKES) === CANCEL_WAKES ? SERVE_CALL.cancel_wakes : 0)
+          | ((requestFlags & CHECKPOINT_REQUEST_FLAG) !== 0 ? SERVE_CALL.checkpoint : 0);
         served = this.#invokeEntryScratchExport(entry, lease, "kernel_serve_call",
           [lease.exportPointer(0, CH_TOTAL_SIZE), CH_TOTAL_SIZE, channel.pid, tid, options]) as number;
         if (served < 0 || served >= SERVE_CALL.ended) return;
@@ -9111,6 +9520,7 @@ export class CentralizedKernelWorker {
     // deadline timer.
     if (nextTimeout === -2n) this.#settleKernelWaitsWithinKernelEntry(entry);
     else this.#armKernelWaitTimer(nextTimeout);
+    this.#settleCompleteFreeze(entry);
   }
 
   /**
@@ -10724,16 +11134,18 @@ export class CentralizedKernelWorker {
     this.#exchangeByteLimit = bytes;
   }
 
-  #initExchange(instance: WebAssembly.Instance): void {
+  #initExchange(instance: WebAssembly.Instance, restored: boolean): void {
     const init = instance.exports.kernel_exchange_init as
       | ((lo: number, hi: number) => number)
       | undefined;
     if (typeof init !== "function") {
       throw new Error("kernel lacks kernel_exchange_init; rebuild the kernel for this ABI");
     }
-    const nonce = new Uint32Array(2);
-    globalThis.crypto.getRandomValues(nonce);
-    init(nonce[0]!, nonce[1]!);
+    if (!restored) {
+      const nonce = new Uint32Array(2);
+      globalThis.crypto.getRandomValues(nonce);
+      init(nonce[0]!, nonce[1]!);
+    }
     if (this.#exchangeByteLimit !== null) {
       const configure = instance.exports.kernel_exchange_configure as
         (lo: number, hi: number) => number;
@@ -11051,7 +11463,9 @@ export class CentralizedKernelWorker {
   }
 
   getWorkerRealtimeClock(): PlatformIO["workerRealtimeClock"] {
-    return this.config.imageBuildDeterminism ? undefined : this.io.workerRealtimeClock;
+    // A task of a recording or replaying machine reads the wall clock in the
+    // kernel, where the replication log holds the reading.
+    return this.config.imageBuildDeterminism || this.config.replication ? undefined : this.io.workerRealtimeClock;
   }
 
   /** The kernel's reader of Wasm files (crates/wasm-artifact). */

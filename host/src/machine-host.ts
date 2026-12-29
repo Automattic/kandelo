@@ -26,10 +26,11 @@ import {
 import {
   AnswerReader, buffersToTransfer, encodeMachineRequest, halves, isAbsent, isGone, joinPieces, MACHINE_REQUEST,
   MachineRequestError, readChanges, readDescription,
-  readFileAnswer, readListing,
+  readFileAnswer, readListing, WORKER_REQUEST_IDS,
 } from "./machine-request";
 import type { MemoryGroupMachineOptions } from "./memory-group-launch";
 import { validateMemoryGroupUsageList, type MemoryGroupUsage } from "./memory-group-usage";
+import type { MachineCheckpoint } from "./migration/checkpoint";
 import {
   embedderConnection, HostTcpServiceEndpoint, parseHostTcpServiceAddress, SharedPorts, validHostTcpServicePort,
   type GuestTcpConnection, type HostTcpConnection, type HostTcpService,
@@ -168,6 +169,15 @@ export abstract class MachineHost<Own extends { type: string }> {
   protected exitSequence = 0;
 
   protected nextRequestId = 1;
+
+  /** The kernel of a restored machine keeps requests of the frozen owner
+   * under their numbers. Count above them. */
+  protected countRequestsAbove({ hostInput }: MachineCheckpoint): void {
+    for (const [id] of hostInput.requests) {
+      if (id < WORKER_REQUEST_IDS) this.nextRequestId = Math.max(this.nextRequestId, id + 1);
+    }
+  }
+
   protected readonly pendingRequests = new Map<number, { resolve: (val: any) => void; reject: (err: Error) => void }>();
   /** The answers of which more is to come. */
   readonly #pieces = new Map<number, Uint8Array[]>();
@@ -977,5 +987,63 @@ export abstract class MachineHost<Own extends { type: string }> {
    *  on a machine without one. For diagnosis only. */
   getGpuStatus(): Promise<KgpuHostStatus | null> {
     return this.ask({ type: "get_gpu_status" });
+  }
+
+  /**
+   * Freeze the machine: every guest thread stores its call stack in its own
+   * memory and parks, so the machine's memories hold its whole state.
+   * Resolves once every thread has parked; the machine stays frozen until
+   * `thaw`. Rejects, and thaws, when a thread has not parked within
+   * `timeoutMs`: a thread that makes no syscall, a stopped process, a
+   * vfork child that has not called exec, or a program built without
+   * checkpoint support.
+   */
+  async freeze(timeoutMs: number): Promise<void> {
+    await this.ask({ type: "freeze", timeoutMs });
+  }
+
+  /**
+   * Copy the state of the frozen machine: its kernel memory and the memory
+   * of each process and of each memory group. `restore` in the options of
+   * another host runs it again. Rejects when the machine is not frozen.
+   */
+  checkpoint(): Promise<MachineCheckpoint> {
+    return this.ask({ type: "checkpoint" });
+  }
+
+  /**
+   * The bytes the machine recorded in its replication log since the last
+   * drain (`replication: "record"`). Drain a frozen machine before its
+   * `checkpoint()`: the next drain then holds what the machine reads after
+   * that checkpoint, the `replicationLog` to restore it with. Rejects when
+   * the machine does not record, and when the recording passed the kernel's
+   * limit before a drain.
+   */
+  drainReplicationLog(): Promise<Uint8Array> {
+    return this.ask({ type: "drain_replication_log" });
+  }
+
+  /**
+   * The first task of a machine restored with a `replicationLog` that asked
+   * for a reading the log did not hold next, or null when no task has. That
+   * task's read failed with EIO.
+   */
+  replicationDivergence(): Promise<{ pid: number; tid: number } | null> {
+    return this.ask({ type: "replication_divergence" });
+  }
+
+  /**
+   * Stop following the order of dispatches in the `replicationLog` of a
+   * restored machine: every call held for its turn goes on, and
+   * `replicationDivergence` names the task the log named next. For a copy
+   * whose next task computes and never makes the call.
+   */
+  async abandonReplicationOrder(): Promise<void> {
+    await this.ask({ type: "abandon_replication_order" });
+  }
+
+  /** End the freeze: every parked thread runs on. */
+  async thaw(): Promise<void> {
+    await this.ask({ type: "thaw" });
   }
 }

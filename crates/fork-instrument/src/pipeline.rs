@@ -1,13 +1,13 @@
-//! Preparing a program for fork: what `wasm-fork-instrument <in> -o <out>`
-//! does, as a library.
+//! Preparing a program for fork and for a machine checkpoint: what
+//! `wasm-fork-instrument <in> -o <out>` does, as a library.
 //!
 //! The pipeline is: remove the link step's shadow-stack checks from a module
-//! that participates in fork, instrument it, run `wasm-opt` over a replay
+//! that participates, instrument it, run `wasm-opt` over a replay
 //! result, validate it, insert the checks once more, and attach the resume
 //! map of an on-demand result. The CLI (`src/main.rs`)
 //! runs it with its options; the SDK driver (`crates/kandelo-cc`) runs
-//! [`prepare_executable`] when it links a fork-capable program for a Kandelo
-//! guest. Both call this one implementation, so a program the driver
+//! [`prepare_executable`] when it links a program that imports a seed for a
+//! Kandelo guest. Both call this one implementation, so a program the driver
 //! prepares is byte-identical to the CLI's output for the same input.
 use anyhow::{Context, Result};
 use crate::{
@@ -17,6 +17,7 @@ use crate::{
     native,
     original_artifact::{OriginalReference, attach_original_reference},
 };
+use wasm_posix_program_abi::program_extensions::checkpoint_v1;
 use std::ffi::{OsStr, OsString};
 
 mod optimize;
@@ -40,15 +41,35 @@ pub fn default_wasm_opt() -> OsString {
     std::env::var_os("WASM_OPT").unwrap_or_else(|| "wasm-opt".into())
 }
 
-/// Prepare a linked executable as `wasm-fork-instrument <input> -o <output>`
-/// does with its default options, which run no optimizer.
+/// The checkpoint seed of an instrumentation run, as `--checkpoint-entry`
+/// takes it. `scripts/run-wasm-fork-instrument.sh` passes the same name.
+pub fn checkpoint_entry() -> String {
+    format!("{}.{}", checkpoint_v1::MODULE, checkpoint_v1::UNWIND)
+}
+
+/// Prepare a linked executable as `wasm-fork-instrument --checkpoint-entry
+/// <checkpoint_entry()> <input> -o <output>` does with its other options at
+/// their defaults, which run no optimizer. That is the command
+/// `scripts/run-wasm-fork-instrument.sh <input> -o <output>` runs.
 ///
 /// The CLI's only other input is `$WASM_POSIX_BUILD_ORIGINAL_STORE`, which
-/// this never reads: it retains no original program. A module that does not
-/// participate in fork comes back unchanged.
+/// this never reads: it retains no original program. A module that imports
+/// neither seed and maps no modules comes back unchanged.
 pub fn prepare_executable(input: &[u8]) -> Result<Vec<u8>> {
-    let options = Options::default();
-    let unguarded = unguard(input, &options.entry_import, "the linked program", DEFAULT_ARTIFACT_BYTES)?;
+    let options = Options {
+        checkpoint_import: Some(checkpoint_entry()),
+        ..Default::default()
+    };
+    if is_prepared(input, &options.entry_import, options.checkpoint_import.as_deref())? {
+        return Ok(input.to_vec());
+    }
+    let unguarded = unguard(
+        input,
+        &options.entry_import,
+        options.checkpoint_import.as_deref(),
+        "the linked program",
+        DEFAULT_ARTIFACT_BYTES,
+    )?;
     let input = unguarded.as_ref().map_or(input, |artifact| artifact.bytes());
     let artifact = run(
         input,
@@ -67,8 +88,30 @@ pub fn prepare_executable(input: &[u8]) -> Result<Vec<u8>> {
     Ok(artifact.bytes().to_vec())
 }
 
+/// Whether `input` takes part through `checkpoint` alone.
+///
+/// The SDK link finishes such a program itself (`crates/kandelo-cc`), where
+/// one that takes part through `entry` or maps modules waits for this tool.
+pub fn checkpoint_only(input: &[u8], entry: &str, checkpoint: Option<&str>) -> Result<bool> {
+    Ok(!native::participates(input, entry, None)?
+        && native::participates(input, entry, checkpoint)?)
+}
+
+/// Whether `input` is a finished program that took part through `checkpoint`
+/// alone: nothing is left to do, and it comes back unchanged.
+///
+/// WHY: the SDK link instruments such a program, and build scripts run this
+/// tool on every program they link, as they could while a program that
+/// cannot fork came back unchanged. A finished program that takes part
+/// through `entry` or maps modules is still refused (`native::analyze`): its
+/// recipe may have asked for settings only its raw link output can honor.
+pub fn is_prepared(input: &[u8], entry: &str, checkpoint: Option<&str>) -> Result<bool> {
+    Ok(checkpoint_only(input, entry, checkpoint)?
+        && wasm_artifact::fork_contract::has_complete_fork_instrumentation(input))
+}
+
 /// Remove the link step's shadow-stack checks from a module that takes part
-/// in fork through `entry`; `None` when it does not or has none.
+/// through `entry` or `checkpoint`; `None` when it does not or has none.
 ///
 /// The SDK link step guards a program it does not expect to be
 /// instrumented, such as one that maps side modules, or a side module.
@@ -77,8 +120,14 @@ pub fn prepare_executable(input: &[u8]) -> Result<Vec<u8>> {
 /// Remove them first; [`run`] adds them back once, last. Removing them moves
 /// code, and DWARF with it, so a source map built from that DWARF stays
 /// right. `name` names the input in diagnostics.
-pub fn unguard(input: &[u8], entry: &str, name: &str, limit: u64) -> Result<Option<MappedArtifact>> {
-    if !native::participates(input, entry)? {
+pub fn unguard(
+    input: &[u8],
+    entry: &str,
+    checkpoint: Option<&str>,
+    name: &str,
+    limit: u64,
+) -> Result<Option<MappedArtifact>> {
+    if !native::participates(input, entry, checkpoint)? {
         return Ok(None);
     }
     stack_check::unguard(input)

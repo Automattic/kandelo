@@ -11,7 +11,7 @@ use wasm_posix_program_abi::program_extensions::{
     syscall_submit_v2 as syscall_submit2,
     fork_resume_v1 as fork_resume, continuation_resume_v1 as continuation_resume,
     continuation_resume_v2 as continuation_resume2, continuation_resume_v3 as continuation_resume3,
-    continuation_library_v1 as continuation_library, resume_map_v1 as resume_map,
+    continuation_library_v1 as continuation_library, resume_map_v1 as resume_map, checkpoint_v1 as checkpoint,
     ABI56_LOADER_IMPORTS,
     RESERVED_MODULE_PREFIX,
 };
@@ -41,6 +41,7 @@ pub const IMPLEMENTED: &[&str] = &[
     continuation_resume3::MODULE,
     continuation_library::MODULE,
     resume_map::MODULE,
+    checkpoint::MODULE,
     memgroup::MODULE,
     syscall_submit::MODULE,
     syscall_submit2::MODULE,
@@ -443,6 +444,8 @@ pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<Strin
             Some(continuation_library::function)
         } else if import.module == resume_map::MODULE {
             Some(resume_map::function)
+        } else if import.module == checkpoint::MODULE {
+            Some(checkpoint::function)
         } else {
             None
         };
@@ -604,6 +607,48 @@ mod tests {
             format!(r#"(import "env" "{}" (func (param i32) (result i32)))"#, fork_tables::RESUME_PEEK),
         ] {
             assert!(!fork_tables_module(&refused).is_empty(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn checkpoint_extension_requires_no_export() {
+        let module = checkpoint::MODULE;
+        let check = |body: &str, supported: &[&str]| {
+            let bytes = wat::parse_str(format!("(module {body} (memory 1))")).unwrap();
+            describe_failures(&read_artifact_facts(&bytes).unwrap(), supported)
+        };
+        let imports = format!(
+            r#"(import "{module}" "{}" (func))
+               (import "{module}" "{}" (func (result i32)))"#,
+            checkpoint::UNWIND, checkpoint::COVERED,
+        );
+        let cover = format!(r#"(global (export "{}") (mut i32) (i32.const 0))"#, checkpoint::COVER_EXPORT);
+        // The coverage global is optional, and a module imports only the
+        // functions it calls.
+        for accepted in [
+            imports.clone(),
+            format!("{imports} {cover}"),
+            format!(r#"(import "{module}" "{}" (func))"#, checkpoint::UNWIND),
+            format!(r#"(import "{module}" "{}" (func (result i32)))"#, checkpoint::COVERED),
+        ] {
+            assert!(check(&accepted, IMPLEMENTED).is_empty(), "{accepted}");
+            // A host without the extension refuses the module.
+            assert!(!check(&accepted, &[]).is_empty(), "{accepted}");
+        }
+
+        for refused in [
+            // Unknown names, kinds and signatures.
+            format!(r#"(import "{module}" "__kandelo_checkpoint_unknown_v1" (func))"#),
+            format!(r#"(import "{module}" "{}" (global i32))"#, checkpoint::COVERED),
+            format!(r#"(import "{module}" "{}" (func (param i32)))"#, checkpoint::UNWIND),
+            format!(r#"(import "{module}" "{}" (func (result i32)))"#, checkpoint::UNWIND),
+            format!(r#"(import "{module}" "{}" (func))"#, checkpoint::COVERED),
+            format!(r#"(import "{module}" "{}" (func (result i64)))"#, checkpoint::COVERED),
+            format!(r#"(import "kandelo.checkpoint.v2" "{}" (func))"#, checkpoint::UNWIND),
+            format!(r#"(import "env" "{}" (func))"#, checkpoint::UNWIND),
+            format!(r#"(import "env" "{}" (func (result i32)))"#, checkpoint::COVERED),
+        ] {
+            assert!(!check(&refused, IMPLEMENTED).is_empty(), "{refused}");
         }
     }
 

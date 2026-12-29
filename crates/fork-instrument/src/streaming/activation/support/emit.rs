@@ -234,11 +234,6 @@ impl FrozenActivationSupport {
         // The local holds the replayed callee's resume slot.
         let mut output =
             Function::new_with_locals_types(runtime.resume_peek.map(|_| ValType::I32));
-        if let ActivationCallTarget::Indirect { table, .. } = operation.target {
-            if let Some(&guard) = self.table_guards.get(&table) {
-                output.instruction(&Instruction::Call(guard));
-            }
-        }
         // Replay re-enters the callee through its resume thunk. On-demand
         // output has no resume peek: generated code resumes the frames, so
         // the helper only makes the call and starts the unwind.
@@ -260,6 +255,11 @@ impl FrozenActivationSupport {
             output.instruction(&Instruction::Return);
             output.instruction(&Instruction::End);
             output.instruction(&Instruction::End);
+        }
+        if let ActivationCallTarget::Indirect { table, .. } = operation.target {
+            if let Some(&guard) = self.table_guards.get(&table) {
+                output.instruction(&Instruction::Call(guard));
+            }
         }
         for argument in 0..resume_slot_local {
             output.instruction(&Instruction::LocalGet(argument));

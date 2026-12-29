@@ -89,6 +89,8 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_process_metadata_stage",
   "kernel_pty_master_read",
   "kernel_recv",
+  "kernel_replication_drain",
+  "kernel_replication_feed",
   "kernel_resolve_data",
   "kernel_rootfs_set_foreign_mount_roots",
   "kernel_rootfs_storage_digest",
@@ -202,6 +204,10 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_drain_wakeup_events":
     // Rust copies the decoded trace records into the lent bytes and keeps no
     // pointer.
+    // Rust moves the log bytes into, or parses them out of, the lent bytes
+    // and keeps no pointer.
+    case "kernel_replication_drain":
+    case "kernel_replication_feed":
     case "kernel_take_device_notices":
     case "kernel_handle_channel":
     case "kernel_serve_call":
@@ -335,6 +341,8 @@ function isKernelScratchExportName(
     case "kernel_process_metadata_stage":
     case "kernel_pty_master_read":
     case "kernel_recv":
+    case "kernel_replication_drain":
+    case "kernel_replication_feed":
     case "kernel_disk_name":
     case "kernel_resolve_data":
     case "kernel_rootfs_set_foreign_mount_roots":

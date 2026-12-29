@@ -69,6 +69,13 @@ export interface KernelConfig {
    */
   imageBuildDeterminism?: ImageBuildDeterminism;
   /**
+   * The machine's replication log, the clock readings and random bytes its
+   * tasks receive: `"record"` writes them to the log, `{ replay }` gives the
+   * tasks of a restored machine the readings of that log in place of this
+   * host's. See `crates/runtime-core/src/replication.rs`.
+   */
+  replication?: "record" | { replay: Uint8Array };
+  /**
    * Processors the machine reports to its programs through `sysconf` and
    * `sched_getaffinity`, so `nproc` and `make -j$(nproc)` see them: the
    * processors the host can run guest workers on. The kernel clamps it to

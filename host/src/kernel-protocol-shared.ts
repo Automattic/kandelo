@@ -19,6 +19,7 @@ import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
 import type { DiskStorage } from "./vfs/disk-files";
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
 import type { GpuDeviceState } from "./kgpu/kgpu-host";
+import type { MachineCheckpoint } from "./migration/checkpoint";
 import type { RemoteSegmentPeer, SegmentPort } from "./networking/remote-segment-port";
 
 import type {
@@ -67,6 +68,62 @@ export interface GpuDeviceStateMessage {
 export interface GetGpuStatusRequestMessage {
   type: "get_gpu_status";
   requestId: number;
+}
+
+/** Freeze the machine (`freeze`): every guest thread stores its call stack
+ * in its own memory and parks. Answered once every thread has parked, or
+ * with an error after `timeoutMs`. */
+export interface FreezeRequestMessage {
+  type: "freeze";
+  requestId: number;
+  timeoutMs: number;
+}
+
+/** End the freeze (`thaw`): every parked thread runs on. */
+export interface ThawRequestMessage {
+  type: "thaw";
+  requestId: number;
+}
+
+/** Copy the state of a frozen machine (`checkpoint`). Answered with a
+ * `MachineCheckpoint`, or with an error when the machine is not frozen. */
+export interface CheckpointRequestMessage {
+  type: "checkpoint";
+  requestId: number;
+}
+
+/** Drain the replication log (`drainReplicationLog`). Answered with its
+ * bytes, or with an error when the machine does not record. */
+export interface DrainReplicationLogRequestMessage {
+  type: "drain_replication_log";
+  requestId: number;
+}
+
+/** Ask which task of a replay diverged first (`replicationDivergence`).
+ * Answered with its pid and tid, or with null. */
+export interface ReplicationDivergenceRequestMessage {
+  type: "replication_divergence";
+  requestId: number;
+}
+
+/** Stop following the recorded order of dispatches of a replay
+ * (`abandonReplicationOrder`). */
+export interface AbandonReplicationOrderRequestMessage {
+  type: "abandon_replication_order";
+  requestId: number;
+}
+
+/** Start a machine from a `MachineCheckpoint` in place of a new one. `init`
+ * answers once every restored thread has parked, or fails after
+ * `timeoutMs`; the machine then stays frozen until `thaw`.
+ *
+ * With `replicationLog`, the log the frozen machine recorded after the
+ * checkpoint, each task receives the clock readings and random bytes of
+ * that log in place of this host's. */
+export interface RestoreInit {
+  checkpoint: MachineCheckpoint;
+  timeoutMs: number;
+  replicationLog?: Uint8Array;
 }
 
 /** Register a stats SAB for a CRTC (`CentralizedKernelWorker.attachKmsStats`
@@ -308,6 +365,12 @@ export type SharedToWorker =
   | GetWasmModuleCacheStatsRequestMessage
   | RestartGpuRequestMessage
   | GetGpuStatusRequestMessage
+  | FreezeRequestMessage
+  | ThawRequestMessage
+  | CheckpointRequestMessage
+  | DrainReplicationLogRequestMessage
+  | ReplicationDivergenceRequestMessage
+  | AbandonReplicationOrderRequestMessage
   | HttpRequestMessage
   | KmsAttachStatsMessage;
 
