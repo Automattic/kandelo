@@ -1048,31 +1048,6 @@ describe("KernelEntryGate", () => {
     report.mockRestore();
   });
 
-  it("runs an ownership handoff without lending it an export permit", () => {
-    const gate = new KernelEntryGate();
-    const order: string[] = [];
-    const implementation = vi.fn(() => { order.push("export"); return 7; });
-    const { gated } = testInstance(4, gate, { kernel_commit_process_exit: implementation });
-    let staleScope!: Parameters<typeof invokeKernelEntryScopedOperation>[0];
-    gate.runImmediateVoidIngress("ownership handoff", (scope) => {
-      staleScope = scope;
-      const scoped = createKernelEntryScopedInstance(gated, scope);
-      const ordinaryCall = gated.exports.kernel_commit_process_exit as (status: number) => number;
-      const scopedCall = scoped.exports.kernel_commit_process_exit as (status: number) => number;
-      expect(invokeKernelEntryScopedOperation(scope, gated, () => ordinaryCall(1), () => {
-        order.push("handoff");
-        expect(() => ordinaryCall(2)).toThrow(KernelReentrantEntryError);
-        expect(() => scopedCall(3)).toThrow(KernelReentrantEntryError);
-      })).toBe(7);
-      return undefined;
-    });
-    expect(order).toEqual(["handoff", "export"]);
-    expect(implementation).toHaveBeenCalledOnce();
-    const marker = vi.fn();
-    expect(() => invokeKernelEntryScopedOperation(staleScope, gated, () => 0, marker)).toThrow(/scope is no longer active/);
-    expect(marker).not.toHaveBeenCalled();
-  });
-
   it("takes the kernel lock blocking for a run-or-defer and a run-or-reject ingress", () => {
     // A process Worker holds the lock only while one syscall runs in its own
     // kernel instance, and a holder that fails there poisons it; so the

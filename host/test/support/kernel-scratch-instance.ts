@@ -142,14 +142,6 @@ function signatures(
       parameters: [i32,pointer,i32],
       result:i32,
     },
-    kernel_getrusage: {
-      parameters: [i32, pointer, i32],
-      result: i32,
-    },
-    kernel_getsockopt: {
-      parameters: [i32, i32, i32, pointer, i32, pointer, i32],
-      result: i32,
-    },
     kernel_setsockopt: {
       parameters: [i32, i32, i32, pointer, i32],
       result: i32,
@@ -168,10 +160,6 @@ function signatures(
     },
     kernel_give_back_thread_slot: {
       parameters: [i32, i32, i32],
-      result: i32,
-    },
-    kernel_ioctl: {
-      parameters: [i32, i32, pointer, i32, i32],
       result: i32,
     },
     kernel_is_fd_nonblock: {
@@ -203,10 +191,6 @@ function signatures(
       parameters: [i32],
       result: i64,
     },
-    kernel_pipe2: {
-      parameters: [i32, pointer, i32],
-      result: i32,
-    },
     kernel_pcm_reconcile: {
       parameters: [],
       result: i32,
@@ -217,10 +201,6 @@ function signatures(
     },
     kernel_pcm_transport_ptr: {
       parameters: [],
-      result: i32,
-    },
-    kernel_poll: {
-      parameters: [pointer, i32, i32, i32],
       result: i32,
     },
     kernel_program_report: { parameters: [pointer, i32, pointer, i32], result: i32 },
@@ -244,24 +224,6 @@ function signatures(
       parameters: [i32],
       result: i32,
     },
-    kernel_recv: {
-      parameters: [i32, pointer, i32, i32],
-      result: i32,
-    },
-    kernel_select: {
-      parameters: [
-        i32,
-        pointer, i32,
-        pointer, i32,
-        pointer, i32,
-        i32,
-      ],
-      result: i32,
-    },
-    kernel_send: {
-      parameters: [i32, pointer, i32, i32],
-      result: i32,
-    },
     kernel_set_current_tid: {
       parameters: [i32, i32],
       result: i32,
@@ -272,18 +234,6 @@ function signatures(
     },
     kernel_signal_suppress_restart: {
       parameters: [i32, i32],
-      result: i32,
-    },
-    kernel_socketpair: {
-      parameters: [i32, i32, i32, pointer, i32],
-      result: i32,
-    },
-    kernel_tcgetattr: {
-      parameters: [i32, pointer, i32],
-      result: i32,
-    },
-    kernel_tcsetattr: {
-      parameters: [i32, i32, pointer, i32],
       result: i32,
     },
     kernel_wait_next_timeout_ns: {
@@ -317,14 +267,6 @@ function signatures(
       result: i32,
     },
     kernel_take_device_notices: {
-      parameters: [pointer, i32],
-      result: i32,
-    },
-    kernel_truncate: {
-      parameters: [pointer, i32, i64],
-      result: i32,
-    },
-    kernel_uname: {
       parameters: [pointer, i32],
       result: i32,
     },

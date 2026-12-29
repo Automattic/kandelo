@@ -25,21 +25,15 @@ export type WasmPointerWidth = 4 | 8;
 const WASM32_MAX_POINTER = 0xffff_ffff;
 const HOST_MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
 /**
- * Kernel exports whose execution may borrow one active scratch lease.
+ * Kernel exports that may borrow one active scratch lease.
  *
- * WHY: this is deliberately a narrow lifetime allowlist, not a list of every
- * kernel export. Each Rust implementation was reviewed to consume or copy its
- * borrowed bytes before returning. `kernel_handle_channel`
- * scopes its raw mailbox view to decoding/publishing and clears the active task
- * binding;
- * both executable-target prepare exports copy the path before returning. Executable admission, executable content
- * identity, and process metadata reads write only their record into the lease.
- * Adding a name requires the same lifetime review and a pointer-
- * position update below.
+ * WHY: not every export that takes a pointer may use a lease. Each of these was
+ * read: it uses or copies the bytes before it returns, and keeps no pointer.
+ * Adding a name requires the same review and an entry in the table below.
+ *
+ * @internal Exported only for the Rust/host semantic-role drift contract.
  */
-/** @internal Exported only for the Rust/host semantic-role drift contract. */
 export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
-  "kernel_dequeue_signal",
   "kernel_disk_name",
   "kernel_drain_wait_completions",
   "kernel_exec_linked_libraries",
@@ -50,9 +44,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_exec_target_read",
   "kernel_fork_launch",
   "kernel_get_process_exec_generation",
-  "kernel_getrusage",
-  "kernel_getsockopt",
-  "kernel_handle_channel",
   "kernel_channel_request",
   "kernel_rootfs_stat_lease",
   "kernel_host_program_layout",
@@ -63,7 +54,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_link_closed",
   "kernel_link_frame",
   "kernel_inject_datagram",
-  "kernel_ioctl",
   "kernel_kgpu_complete",
   "kernel_kgpu_drain",
   "kernel_kgpu_readback",
@@ -74,30 +64,19 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_program_report",
   "kernel_start",
   "kernel_memory_group_storage_snapshot",
-  "kernel_pipe2",
-  "kernel_poll",
   "kernel_process_attach_exe_handle",
   "kernel_process_attach_exe_path",
   "kernel_program_take_memory",
   "kernel_pty_master_read",
   "kernel_reap_job",
-  "kernel_recv",
   "kernel_resolve_data",
   "kernel_rootfs_set_foreign_mount_roots",
   "kernel_rootfs_storage_digest",
   "kernel_rootfs_inspect_file_version",
   "kernel_library_variant_admit",
-  "kernel_select",
-  "kernel_send",
   "kernel_session_snapshot",
-  "kernel_setsockopt",
-  "kernel_socketpair",
   "kernel_syscall_history",
   "kernel_take_device_notices",
-  "kernel_tcgetattr",
-  "kernel_tcsetattr",
-  "kernel_truncate",
-  "kernel_uname",
 ] as const);
 
 export type KernelScratchExportName =
@@ -113,12 +92,12 @@ export interface KernelScratchExportPointer {
   readonly [kernelScratchExportPointerBrand]: never;
 }
 
+export type KernelScratchExportArguments = readonly (number | bigint | KernelScratchExportPointer)[];
+
 interface KernelScratchExportPointerRecord {
   readonly lease: ActiveKernelScratchLease;
   readonly offset: number;
   readonly length: number;
-  readonly token: object;
-  readonly previous: KernelScratchExportPointerRecord | null;
 }
 
 const kernelScratchExportPointers = new WeakMap<
@@ -136,206 +115,57 @@ type KernelScratchExportSnapshot = Readonly<
   Partial<Record<KernelScratchExportName, KernelScratchExportBinding>>
 >;
 
-const REQUIRED_POINTER_0_5 = Object.freeze([0, 5] as const);
-const REQUIRED_POINTER_0 = Object.freeze([0] as const);
-const REQUIRED_POINTER_1 = Object.freeze([1] as const);
-const REQUIRED_POINTER_2 = Object.freeze([2] as const);
-const REQUIRED_POINTER_3 = Object.freeze([3] as const);
-const REQUIRED_POINTER_5 = Object.freeze([5] as const);
-const REQUIRED_POINTER_3_5 = Object.freeze([3, 5] as const);
-const REQUIRED_POINTER_0_2 = Object.freeze([0, 2] as const);
-const REQUIRED_POINTER_4 = Object.freeze([4] as const);
-const REQUIRED_POINTER_7 = Object.freeze([7] as const);
-const REQUIRED_POINTER_11 = Object.freeze([11] as const);
-const NULLABLE_POINTER_1_3_5 = Object.freeze([1, 3, 5] as const);
-
-/** @internal Exported only for the Rust/host semantic-role drift contract. */
-export function kernelScratchRequiredPointerArguments(
-  name: KernelScratchExportName,
-): readonly number[] {
-  switch (name) {
-    case "kernel_program_report":
-      return REQUIRED_POINTER_0_2;
-    case "kernel_group_place_open":
-      return REQUIRED_POINTER_1;
-    case "kernel_group_place_reserve":
-      return REQUIRED_POINTER_5;
-    case "kernel_memory_group_storage_snapshot":
-      return REQUIRED_POINTER_1;
-    case "kernel_link_closed":
-    case "kernel_host_request_read":
-    case "kernel_host_request_write":
-    case "kernel_machine_answer":
-    // Rust writes over the record only why the computer does not start.
-    case "kernel_start":
-      return REQUIRED_POINTER_1;
-    case "kernel_link_frame":
-    case "kernel_machine_request":
-      return REQUIRED_POINTER_2;
-    case "kernel_session_snapshot":
-      return REQUIRED_POINTER_0;
-    case "kernel_memory_group_storage_action":
-      return REQUIRED_POINTER_0_5;
-    case "kernel_kgpu_readback":
-      return REQUIRED_POINTER_7;
-    case "kernel_memory_group_snapshot":
-    // Rust copies the drained records into, or decodes the completion batch
-    // out of, the lent bytes before returning and keeps no pointer.
-    case "kernel_kgpu_drain":
-    case "kernel_kgpu_complete":
-      return REQUIRED_POINTER_1;
-    case "kernel_drain_wait_completions":
-    // Rust copies the decoded trace records into the lent bytes and keeps no
-    // pointer.
-    case "kernel_take_device_notices":
-    case "kernel_handle_channel":
-    case "kernel_channel_request":
-    case "kernel_rootfs_stat_lease":
-    case "kernel_poll":
-    case "kernel_reap_job":
-    case "kernel_rootfs_set_foreign_mount_roots":
-    case "kernel_rootfs_inspect_file_version":
-    case "kernel_library_variant_admit":
-    case "kernel_truncate":
-    case "kernel_uname":
-      return REQUIRED_POINTER_0;
-    case "kernel_rootfs_storage_digest":
-      // the slot at arg 0, the digest out at arg 1.
-      return REQUIRED_POINTER_1;
-    case "kernel_disk_name":
-      // request at arg 0, the name at arg 1.
-      return REQUIRED_POINTER_1;
-    case "kernel_resolve_data":
-      // request at arg 0, the resolved bytes at arg 1.
-      return REQUIRED_POINTER_1;
-    case "kernel_syscall_history":
-      // the pid at arg 0, the history text out at arg 1.
-      return REQUIRED_POINTER_1;
-    case "kernel_fork_launch":
-    case "kernel_get_process_exec_generation":
-    case "kernel_getrusage":
-    case "kernel_pipe2":
-    case "kernel_process_attach_exe_path":
-    case "kernel_pty_master_read":
-    case "kernel_recv":
-    case "kernel_send":
-    case "kernel_tcgetattr":
-      return REQUIRED_POINTER_1;
-    case "kernel_dequeue_signal":
-    case "kernel_exec_request_resolve_image":
-    case "kernel_exec_target_content_identity":
-    case "kernel_ioctl":
-    case "kernel_process_attach_exe_handle":
-    case "kernel_tcsetattr":
-      return REQUIRED_POINTER_2;
-    case "kernel_exec_linked_libraries":
-    case "kernel_exec_target_read":
-    case "kernel_setsockopt":
-    case "kernel_host_program_layout":
-    case "kernel_socketpair":
-      return REQUIRED_POINTER_3;
-    case "kernel_exec_request_read":
-    case "kernel_exec_target_layout":
-    case "kernel_program_take_memory":
-      return REQUIRED_POINTER_4;
-    case "kernel_getsockopt":
-      return REQUIRED_POINTER_3_5;
-    case "kernel_inject_datagram":
-      return REQUIRED_POINTER_11;
-    case "kernel_select":
-      return [];
-  }
-}
-
-/** @internal Exported only for the Rust/host semantic-role drift contract. */
-export function kernelScratchNullablePointerArguments(
-  name: KernelScratchExportName,
-): readonly number[] {
-  return name === "kernel_select" ? NULLABLE_POINTER_1_3_5 : [];
-}
-
-function kernelScratchPointerAlignment(
-  name: KernelScratchExportName,
-  pointerIndex: number,
-): number {
-  if (
-    (name === "kernel_pipe2" && pointerIndex === 1)
-    || (name === "kernel_poll" && pointerIndex === 0)
-    || (name === "kernel_socketpair" && pointerIndex === 3)
-  ) {
-    return 4;
-  }
-  return 1;
-}
-
-function isKernelScratchExportName(
-  value: string,
-): value is KernelScratchExportName {
-  switch (value) {
-    case "kernel_program_report":
-    case "kernel_group_place_open":
-    case "kernel_group_place_reserve":
-    case "kernel_memory_group_storage_snapshot":
-    case "kernel_memory_group_storage_action":
-    case "kernel_memory_group_snapshot":
-    case "kernel_dequeue_signal":
-    case "kernel_drain_wait_completions":
-    case "kernel_exec_request_resolve_image":
-    case "kernel_exec_linked_libraries":
-    case "kernel_exec_request_read":
-    case "kernel_exec_target_read":
-    case "kernel_exec_target_layout":
-    case "kernel_host_program_layout":
-    case "kernel_exec_target_content_identity":
-    case "kernel_fork_launch":
-    case "kernel_get_process_exec_generation":
-    case "kernel_getrusage":
-    case "kernel_getsockopt":
-    case "kernel_handle_channel":
-    case "kernel_channel_request":
-    case "kernel_rootfs_stat_lease":
-    case "kernel_inject_datagram":
-    case "kernel_ioctl":
-    case "kernel_kgpu_complete":
-    case "kernel_kgpu_drain":
-    case "kernel_kgpu_readback":
-    case "kernel_program_take_memory":
-    case "kernel_pipe2":
-    case "kernel_poll":
-    case "kernel_reap_job":
-    case "kernel_process_attach_exe_handle":
-    case "kernel_process_attach_exe_path":
-    case "kernel_pty_master_read":
-    case "kernel_recv":
-    case "kernel_disk_name":
-    case "kernel_resolve_data":
-    case "kernel_rootfs_set_foreign_mount_roots":
-    case "kernel_rootfs_storage_digest":
-    case "kernel_rootfs_inspect_file_version":
-    case "kernel_library_variant_admit":
-    case "kernel_select":
-    case "kernel_send":
-    case "kernel_setsockopt":
-    case "kernel_socketpair":
-    case "kernel_syscall_history":
-    case "kernel_take_device_notices":
-    case "kernel_link_closed":
-    case "kernel_link_frame":
-    case "kernel_session_snapshot":
-    case "kernel_host_request_read":
-    case "kernel_host_request_write":
-    case "kernel_machine_answer":
-    case "kernel_machine_request":
-    case "kernel_start":
-    case "kernel_tcgetattr":
-    case "kernel_tcsetattr":
-    case "kernel_truncate":
-    case "kernel_uname":
-      return true;
-    default:
-      return false;
-  }
-}
+/**
+ * Where each export takes a pointer. The number of bytes it may use follows as
+ * the next argument.
+ *
+ * @internal Exported only for the Rust/host semantic-role drift contract.
+ */
+export const KERNEL_SCRATCH_POINTER_ARGUMENTS: Readonly<Record<KernelScratchExportName, readonly number[]>> = {
+  kernel_disk_name: [1],
+  kernel_drain_wait_completions: [0],
+  kernel_exec_linked_libraries: [3],
+  kernel_exec_request_read: [4],
+  kernel_exec_request_resolve_image: [2],
+  kernel_exec_target_content_identity: [2],
+  kernel_exec_target_layout: [4],
+  kernel_exec_target_read: [3],
+  kernel_fork_launch: [1],
+  kernel_get_process_exec_generation: [1],
+  kernel_channel_request: [0],
+  kernel_rootfs_stat_lease: [0],
+  kernel_host_program_layout: [3],
+  kernel_host_request_read: [1],
+  kernel_host_request_write: [1],
+  kernel_machine_answer: [1],
+  kernel_machine_request: [2],
+  kernel_link_closed: [1],
+  kernel_link_frame: [2],
+  kernel_inject_datagram: [11],
+  kernel_kgpu_complete: [1],
+  kernel_kgpu_drain: [1],
+  kernel_kgpu_readback: [7],
+  kernel_memory_group_snapshot: [1],
+  kernel_memory_group_storage_action: [0, 5],
+  kernel_group_place_open: [1],
+  kernel_group_place_reserve: [5],
+  kernel_program_report: [0, 2],
+  kernel_start: [1],
+  kernel_memory_group_storage_snapshot: [1],
+  kernel_process_attach_exe_handle: [2],
+  kernel_process_attach_exe_path: [1],
+  kernel_program_take_memory: [4],
+  kernel_pty_master_read: [1],
+  kernel_reap_job: [0],
+  kernel_resolve_data: [1],
+  kernel_rootfs_set_foreign_mount_roots: [0],
+  kernel_rootfs_storage_digest: [1],
+  kernel_rootfs_inspect_file_version: [0],
+  kernel_library_variant_admit: [0],
+  kernel_session_snapshot: [0],
+  kernel_syscall_history: [1],
+  kernel_take_device_notices: [0],
+};
 
 function snapshotKernelScratchExports(
   instance: WebAssembly.Instance,
@@ -403,309 +233,6 @@ export function plainUint8Array(value: Uint8Array, field: string): Uint8Array {
   if (!ArrayBuffer.isView(value)) throw new KernelScratchError(`${field} is not a Uint8Array`);
   return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
 }
-
-export interface KernelScratchDataView {
-  readonly byteLength: number;
-  getBigInt64(byteOffset: number, littleEndian?: boolean): bigint;
-  getBigUint64(byteOffset: number, littleEndian?: boolean): bigint;
-  getFloat32(byteOffset: number, littleEndian?: boolean): number;
-  getFloat64(byteOffset: number, littleEndian?: boolean): number;
-  getInt8(byteOffset: number): number;
-  getInt16(byteOffset: number, littleEndian?: boolean): number;
-  getInt32(byteOffset: number, littleEndian?: boolean): number;
-  getUint8(byteOffset: number): number;
-  getUint16(byteOffset: number, littleEndian?: boolean): number;
-  getUint32(byteOffset: number, littleEndian?: boolean): number;
-  setBigInt64(
-    byteOffset: number,
-    value: bigint,
-    littleEndian?: boolean,
-  ): void;
-  setBigUint64(
-    byteOffset: number,
-    value: bigint,
-    littleEndian?: boolean,
-  ): void;
-  setFloat32(
-    byteOffset: number,
-    value: number,
-    littleEndian?: boolean,
-  ): void;
-  setFloat64(
-    byteOffset: number,
-    value: number,
-    littleEndian?: boolean,
-  ): void;
-  setInt8(byteOffset: number, value: number): void;
-  setInt16(
-    byteOffset: number,
-    value: number,
-    littleEndian?: boolean,
-  ): void;
-  setInt32(
-    byteOffset: number,
-    value: number,
-    littleEndian?: boolean,
-  ): void;
-  setUint8(byteOffset: number, value: number): void;
-  setUint16(
-    byteOffset: number,
-    value: number,
-    littleEndian?: boolean,
-  ): void;
-  setUint32(
-    byteOffset: number,
-    value: number,
-    littleEndian?: boolean,
-  ): void;
-}
-
-/**
- * DataView-shaped access that remains tied to one active scratch lease.
- *
- * A native DataView cannot be revoked after it escapes a callback, so it stays
- * private behind methods that assert the lease on every access. Reuse is safe
- * only while WebAssembly.Memory exposes the same buffer; memory.grow() replaces
- * that buffer and forces a checked refresh before the next access.
- */
-const activeKernelScratchDataViewConstructorKey =
-  Object.freeze(Object.create(null) as object);
-
-class ActiveKernelScratchDataView implements KernelScratchDataView {
-  #activeMemoryBuffer: () => ArrayBufferLike;
-  #assertReadable: (byteOffset: number, byteLength: number) => void;
-  #assertWritable: (byteOffset: number, byteLength: number) => void;
-  #refreshView: () => {
-    buffer: ArrayBufferLike;
-    view: DataView;
-  };
-  #cachedBuffer: ArrayBufferLike;
-  #cachedView: DataView;
-
-  constructor(
-    constructorKey: object,
-    activeMemoryBuffer: () => ArrayBufferLike,
-    assertReadable: (
-      byteOffset: number,
-      byteLength: number,
-    ) => void,
-    assertWritable: (
-      byteOffset: number,
-      byteLength: number,
-    ) => void,
-    refreshView: () => {
-      buffer: ArrayBufferLike;
-      view: DataView;
-    },
-  ) {
-    if (constructorKey !== activeKernelScratchDataViewConstructorKey) {
-      throw new KernelScratchError(
-        "kernel scratch DataView cannot be constructed outside its lease",
-      );
-    }
-    this.#activeMemoryBuffer = activeMemoryBuffer;
-    this.#assertReadable = assertReadable;
-    this.#assertWritable = assertWritable;
-    this.#refreshView = refreshView;
-    const initial = refreshView();
-    this.#cachedBuffer = initial.buffer;
-    this.#cachedView = initial.view;
-    Object.freeze(this);
-  }
-
-  #currentView(): DataView {
-    // WHY: checking the lease even on a cache hit is what makes an escaped
-    // wrapper revocable. Returning the cached native view directly would let
-    // callers use scratch bytes after a later operation had replaced them.
-    const buffer = this.#activeMemoryBuffer();
-    if (buffer !== this.#cachedBuffer) {
-      // WHY: WebAssembly memory growth replaces the exposed buffer. Repeat the
-      // full allocation-capacity and current-memory proof before caching a view
-      // over the replacement instead of assuming total memory size is enough.
-      const refreshed = this.#refreshView();
-      this.#cachedBuffer = refreshed.buffer;
-      this.#cachedView = refreshed.view;
-    }
-    return this.#cachedView;
-  }
-
-  #readableView(byteOffset: number, byteLength: number): DataView {
-    this.#assertReadable(byteOffset, byteLength);
-    return this.#currentView();
-  }
-
-  #writableView(byteOffset: number, byteLength: number): DataView {
-    this.#assertWritable(byteOffset, byteLength);
-    return this.#currentView();
-  }
-
-  get byteLength(): number {
-    return this.#currentView().byteLength as number;
-  }
-
-  getBigInt64(byteOffset: number, littleEndian?: boolean): bigint {
-    return this.#readableView(byteOffset, 8).getBigInt64(byteOffset, littleEndian) as bigint;
-  }
-
-  getBigUint64(byteOffset: number, littleEndian?: boolean): bigint {
-    return this.#readableView(byteOffset, 8).getBigUint64(byteOffset, littleEndian) as bigint;
-  }
-
-  getFloat32(byteOffset: number, littleEndian?: boolean): number {
-    return this.#readableView(byteOffset, 4).getFloat32(byteOffset, littleEndian) as number;
-  }
-
-  getFloat64(byteOffset: number, littleEndian?: boolean): number {
-    return this.#readableView(byteOffset, 8).getFloat64(byteOffset, littleEndian) as number;
-  }
-
-  getInt8(byteOffset: number): number {
-    return this.#readableView(byteOffset, 1).getInt8(byteOffset) as number;
-  }
-
-  getInt16(byteOffset: number, littleEndian?: boolean): number {
-    return this.#readableView(byteOffset, 2).getInt16(byteOffset, littleEndian) as number;
-  }
-
-  getInt32(byteOffset: number, littleEndian?: boolean): number {
-    return this.#readableView(byteOffset, 4).getInt32(byteOffset, littleEndian) as number;
-  }
-
-  getUint8(byteOffset: number): number {
-    return this.#readableView(byteOffset, 1).getUint8(byteOffset) as number;
-  }
-
-  getUint16(byteOffset: number, littleEndian?: boolean): number {
-    return this.#readableView(byteOffset, 2).getUint16(byteOffset, littleEndian) as number;
-  }
-
-  getUint32(byteOffset: number, littleEndian?: boolean): number {
-    return this.#readableView(byteOffset, 4).getUint32(byteOffset, littleEndian) as number;
-  }
-
-  setBigInt64(
-    byteOffset: number,
-    value: bigint,
-    littleEndian?: boolean,
-  ): void {
-    if (typeof value !== "bigint") {
-      throw new KernelScratchError(
-        "kernel scratch DataView bigint value must be a primitive bigint",
-      );
-    }
-    this.#writableView(byteOffset, 8).setBigInt64(byteOffset, value, littleEndian);
-  }
-
-  setBigUint64(
-    byteOffset: number,
-    value: bigint,
-    littleEndian?: boolean,
-  ): void {
-    if (typeof value !== "bigint") {
-      throw new KernelScratchError(
-        "kernel scratch DataView bigint value must be a primitive bigint",
-      );
-    }
-    this.#writableView(byteOffset, 8).setBigUint64(byteOffset, value, littleEndian);
-  }
-
-  setFloat32(
-    byteOffset: number,
-    value: number,
-    littleEndian?: boolean,
-  ): void {
-    if (typeof value !== "number") {
-      throw new KernelScratchError(
-        "kernel scratch DataView number value must be a primitive number",
-      );
-    }
-    this.#writableView(byteOffset, 4).setFloat32(byteOffset, value, littleEndian);
-  }
-
-  setFloat64(
-    byteOffset: number,
-    value: number,
-    littleEndian?: boolean,
-  ): void {
-    if (typeof value !== "number") {
-      throw new KernelScratchError(
-        "kernel scratch DataView number value must be a primitive number",
-      );
-    }
-    this.#writableView(byteOffset, 8).setFloat64(byteOffset, value, littleEndian);
-  }
-
-  setInt8(byteOffset: number, value: number): void {
-    if (typeof value !== "number") {
-      throw new KernelScratchError(
-        "kernel scratch DataView number value must be a primitive number",
-      );
-    }
-    this.#writableView(byteOffset, 1).setInt8(byteOffset, value);
-  }
-
-  setInt16(
-    byteOffset: number,
-    value: number,
-    littleEndian?: boolean,
-  ): void {
-    if (typeof value !== "number") {
-      throw new KernelScratchError(
-        "kernel scratch DataView number value must be a primitive number",
-      );
-    }
-    this.#writableView(byteOffset, 2).setInt16(byteOffset, value, littleEndian);
-  }
-
-  setInt32(
-    byteOffset: number,
-    value: number,
-    littleEndian?: boolean,
-  ): void {
-    if (typeof value !== "number") {
-      throw new KernelScratchError(
-        "kernel scratch DataView number value must be a primitive number",
-      );
-    }
-    this.#writableView(byteOffset, 4).setInt32(byteOffset, value, littleEndian);
-  }
-
-  setUint8(byteOffset: number, value: number): void {
-    if (typeof value !== "number") {
-      throw new KernelScratchError(
-        "kernel scratch DataView number value must be a primitive number",
-      );
-    }
-    this.#writableView(byteOffset, 1).setUint8(byteOffset, value);
-  }
-
-  setUint16(
-    byteOffset: number,
-    value: number,
-    littleEndian?: boolean,
-  ): void {
-    if (typeof value !== "number") {
-      throw new KernelScratchError(
-        "kernel scratch DataView number value must be a primitive number",
-      );
-    }
-    this.#writableView(byteOffset, 2).setUint16(byteOffset, value, littleEndian);
-  }
-
-  setUint32(
-    byteOffset: number,
-    value: number,
-    littleEndian?: boolean,
-  ): void {
-    if (typeof value !== "number") {
-      throw new KernelScratchError(
-        "kernel scratch DataView number value must be a primitive number",
-      );
-    }
-    this.#writableView(byteOffset, 4).setUint32(byteOffset, value, littleEndian);
-  }
-}
-
 
 function exactNonNegativeInteger(
   value: number | bigint,
@@ -910,20 +437,8 @@ export function checkedWasmImportMemoryRange(
 }
 
 export type KernelScratchAllocator = (capacity: number) => WasmPointer;
-export interface KernelScratchReservation {
-  pointer: WasmPointer;
-  capacity: number | bigint;
-}
-export type KernelScratchReserver = (
-  minimumCapacity: number,
-) => KernelScratchReservation;
 
 export interface KernelScratchLease {
-  /**
-   * Prove that one range belongs to this allocation without exposing its
-   * primitive address.
-   */
-  assertRange(offset: number, length: number): void;
   /**
    * Describe one owned range for substitution into a reviewed kernel export.
    *
@@ -937,11 +452,7 @@ export interface KernelScratchLease {
    */
   invokeKernelExport(
     name: KernelScratchExportName,
-    args: readonly (
-      | number
-      | bigint
-      | KernelScratchExportPointer
-    )[],
+    args: KernelScratchExportArguments,
   ): number;
   /**
    * Invoke after validating every argument, then consume one exact opaque
@@ -950,772 +461,168 @@ export interface KernelScratchLease {
   invokeKernelExportScoped(
     scope: KernelVoidIngressScope,
     name: KernelScratchExportName,
-    args: readonly (
-      | number
-      | bigint
-      | KernelScratchExportPointer
-    )[],
-    beforeInvoke?: () => void,
+    args: KernelScratchExportArguments,
   ): number;
-  /**
-   * Encode the checked address of one source range into another owned range.
-   *
-   * WHY: writing a primitive address through a general readable DataView lets
-   * the host read it back and retain it after this lease is revoked. This
-   * operation never returns the primitive and marks the encoded bytes
-   * unreadable and immutable for the remainder of the lease. Immutability is
-   * what prevents later scalar writes from replacing an owned address with an
-   * arbitrary pointer before Rust consumes it.
-   */
-  writeAddress(
-    destinationOffset: number,
-    sourceOffset: number,
-    sourceLength: number,
-    encoding: "u32-le" | "u64-le" | "u32-to-u64-le",
-  ): void;
-  dataView(offset: number, length: number): KernelScratchDataView;
   copyFrom(
     source: Uint8Array,
     destinationOffset?: number,
     sourceOffset?: number,
     length?: number,
   ): void;
-  copyTo(
-    destination: Uint8Array,
-    sourceOffset?: number,
-    destinationOffset?: number,
-    length?: number,
-  ): void;
   copyOut(sourceOffset: number, length: number): Uint8Array<ArrayBuffer>;
-  fill(value: number, offset: number, length: number): void;
+}
+
+/** What a region lends to a lease. All of it throws once the lease has ended. */
+interface LentScratch {
+  readonly label: string;
+  readonly pointerWidth: WasmPointerWidth;
+  readonly kernelExports: KernelScratchExportSnapshot | null;
+  /** The tokens that the lease gave out. They end with it. */
+  readonly pointers: KernelScratchExportPointer[];
+  assertActive(): void;
+  /** A range of the allocation, which also lies in the memory as it is now. */
+  ownedRange(offset: number, length: number): CheckedMemoryRange;
+  currentMemoryBuffer(): ArrayBufferLike;
 }
 
 /**
- * A synchronous lease is the only way to read or write the allocation.
- * Transfers check both allocation capacity and the current memory buffer.
- * Guarded scalar views retain that proof only while the grow-only memory keeps
- * the same buffer identity, and repeat it when growth replaces the buffer.
+ * A synchronous lease is the only way to read or write the allocation. Every
+ * transfer is a copy, so nothing that a caller keeps reaches these bytes later.
  */
-const activeKernelScratchLeaseConstructorKey =
-  Object.freeze(Object.create(null) as object);
-const activeKernelScratchLeaseInvalidators =
-  new WeakMap<object, () => void>();
-
-function invalidateActiveKernelScratchLease(
-  lease: ActiveKernelScratchLease,
-): void {
-  const invalidate = activeKernelScratchLeaseInvalidators.get(lease) as (() => void) | undefined;
-  if (invalidate === undefined) {
-    throw new KernelScratchError("kernel scratch lease has no revocation state");
-  }
-  try {
-    invalidate();
-  } finally {
-    // WHY: revocation is one-shot. Remove its closure once the private valid
-    // flag has been cleared instead of leaving thousands of dead lease/closure
-    // cycles in the weak table for the collector to discover. Escaped views
-    // still consult that permanently revoked lease state on every access.
-    activeKernelScratchLeaseInvalidators.delete(lease);
-  }
-}
-
 class ActiveKernelScratchLease implements KernelScratchLease {
-  #valid = true;
+  readonly #lent: LentScratch;
   #invokingKernelExport = false;
-  #exportPointers: KernelScratchExportPointerRecord | null = null;
-  #writeOnlyAddressRanges: Record<number, {
-    start: number;
-    end: number;
-  }> | null = null;
-  #writeOnlyAddressRangeCount = 0;
-  readonly #label: string;
-  readonly #rangeForLease: (
-    offset: number,
-    length: number,
-  ) => CheckedMemoryRange;
-  readonly #currentMemoryBuffer: () => ArrayBufferLike;
-  readonly #pointerWidth: WasmPointerWidth;
-  readonly #kernelExports: KernelScratchExportSnapshot | null;
 
-  constructor(
-    constructorKey: object,
-    label: string,
-    rangeForLease: (
-      offset: number,
-      length: number,
-    ) => CheckedMemoryRange,
-    currentMemoryBuffer: () => ArrayBufferLike,
-    pointerWidth: WasmPointerWidth,
-    kernelExports: KernelScratchExportSnapshot | null,
-  ) {
-    if (constructorKey !== activeKernelScratchLeaseConstructorKey) {
-      throw new KernelScratchError(
-        "kernel scratch lease cannot be constructed outside its region",
-      );
-    }
-    this.#label = label;
-    this.#rangeForLease = rangeForLease;
-    this.#currentMemoryBuffer = currentMemoryBuffer;
-    this.#pointerWidth = pointerWidth;
-    this.#kernelExports = kernelExports;
-    activeKernelScratchLeaseInvalidators.set(this, () => this.#invalidate());
+  constructor(lent: LentScratch) {
+    this.#lent = lent;
     Object.freeze(this);
   }
 
-  #invalidate(): void {
-    try {
-      if (this.#writeOnlyAddressRangeCount > 0) {
-        const buffer = this.#currentMemoryBuffer();
-        for (
-          let index = 0;
-          index < this.#writeOnlyAddressRangeCount;
-          index++
-        ) {
-          const range = this.#writeOnlyAddressRanges![index];
-          const encodedAddress = new Uint8Array(
-            buffer,
-            range.start,
-            range.end - range.start,
-          );
-          encodedAddress.fill(0);
-        }
-      }
-    } finally {
-      // WHY: a later lease must never inherit either a readable primitive
-      // address or stale sensitivity state, including when the operation
-      // throws. Scrub while this lease still owns the allocation, then revoke
-      // every escaped wrapper even if the scrub itself reports an error.
-      this.#writeOnlyAddressRanges = null;
-      this.#writeOnlyAddressRangeCount = 0;
-      this.#valid = false;
-      // WHY: retired opaque tokens have no authority. Remove their private
-      // records immediately so the weak table does not retain dead lease
-      // graphs until collection; an escaped token is now an invalid token.
-      let pointerRecord = this.#exportPointers;
-      this.#exportPointers = null;
-      while (pointerRecord !== null) {
-        kernelScratchExportPointers.delete(pointerRecord.token);
-        pointerRecord = pointerRecord.previous;
-      }
-    }
-  }
-
-  #assertActive(): void {
-    if (!this.#valid) {
-      throw new KernelScratchError(
-        `${this.#label} lease is no longer active`,
-      );
-    }
-  }
-
-  #assertValid(): void {
-    this.#assertActive();
+  #assertUsable(): void {
+    this.#lent.assertActive();
     if (this.#invokingKernelExport) {
       // WHY: WebAssembly exports can call back into JavaScript imports before
       // returning. Sealing every escaped lease wrapper prevents reentrant host
       // code from observing or replacing the bytes Rust is currently
       // borrowing.
-      throw new KernelScratchError(
-        `${this.#label} lease is sealed during its kernel export`,
-      );
+      throw new KernelScratchError(`${this.#lent.label} lease is sealed during its kernel export`);
     }
   }
 
-  #ownedRange(offsetValue: number, lengthValue: number): CheckedMemoryRange {
-    this.#assertValid();
-    return this.#checkedOwnedRange(offsetValue, lengthValue);
+  /** The bytes of a range, only of it. */
+  #view(offset: number, length: number): Uint8Array {
+    this.#assertUsable();
+    const range = this.#lent.ownedRange(offset, length);
+    return new Uint8Array(this.#lent.currentMemoryBuffer(), range.pointer, range.length);
   }
 
-  #ownedRangeForKernelExport(
-    offsetValue: number,
-    lengthValue: number,
-  ): CheckedMemoryRange {
-    this.#assertActive();
-    return this.#checkedOwnedRange(offsetValue, lengthValue);
-  }
-
-  #checkedOwnedRange(
-    offsetValue: number,
-    lengthValue: number,
-  ): CheckedMemoryRange {
-    const offset = exactNonNegativeInteger(
-      offsetValue,
-      this.#label,
-      " offset",
-    );
-    const length = exactNonNegativeInteger(
-      lengthValue,
-      this.#label,
-      " length",
-    );
-    return this.#rangeForLease(offset, length);
-  }
-
-  #readableRange(
-    offsetValue: number,
-    lengthValue: number,
-  ): CheckedMemoryRange {
-    const range = this.#ownedRange(offsetValue, lengthValue);
-    const insertionIndex = this.#writeOnlyAddressInsertionIndex(range);
-    if (this.#writeOnlyAddressRangeOverlaps(range, insertionIndex)) {
-      throw new KernelScratchError(
-        `${this.#label} address bytes are write-only for this lease`,
-      );
-    }
-    return range;
-  }
-
-  #writableRange(
-    offsetValue: number,
-    lengthValue: number,
-  ): CheckedMemoryRange {
-    const range = this.#ownedRange(offsetValue, lengthValue);
-    const insertionIndex = this.#writeOnlyAddressInsertionIndex(range);
-    if (this.#writeOnlyAddressRangeOverlaps(range, insertionIndex)) {
-      throw new KernelScratchError(
-        `${this.#label} encoded address bytes are immutable for this lease`,
-      );
-    }
-    return range;
-  }
-
-  /**
-   * Return the sorted insertion point for an encoded-address interval.
-   *
-   * WHY: one readv/writev lease can contain IOV_MAX encoded pointers. Keeping
-   * the non-overlapping intervals sorted lets the neighboring-range check make
-   * every scalar/read/write proof O(log IOV_MAX), instead of turning ordinary
-   * vector setup into quadratic taint scanning.
-   */
-  #writeOnlyAddressInsertionIndex(range: CheckedMemoryRange): number {
-    let low = 0;
-    let high = this.#writeOnlyAddressRangeCount;
-    while (low < high) {
-      const middle = low + Math.floor((high - low) / 2);
-      if (this.#writeOnlyAddressRanges![middle].start < range.pointer) {
-        low = middle + 1;
-      } else {
-        high = middle;
-      }
-    }
-    return low;
-  }
-
-  #writeOnlyAddressRangeOverlaps(
-    range: CheckedMemoryRange,
-    insertionIndex: number,
-  ): boolean {
-    if (range.length === 0) return false;
-    const previous = insertionIndex > 0
-      ? this.#writeOnlyAddressRanges![insertionIndex - 1]
-      : undefined;
-    const next = insertionIndex < this.#writeOnlyAddressRangeCount
-      ? this.#writeOnlyAddressRanges![insertionIndex]
-      : undefined;
-    return (
-      (previous !== undefined && previous.end > range.pointer)
-      || (next !== undefined && next.start < range.end)
-    );
-  }
-
-  #recordWriteOnlyAddressRange(range: CheckedMemoryRange): void {
-    const insertionIndex = this.#writeOnlyAddressInsertionIndex(range);
-    if (this.#writeOnlyAddressRangeOverlaps(range, insertionIndex)) {
-      throw new KernelScratchError(
-        `${this.#label} encoded address bytes are immutable for this lease`,
-      );
-    }
-    // WHY: scalar outputs and signal/wakeup transfers encode no addresses.
-    // Allocate their private interval index only if an address is written.
-    const ranges = this.#writeOnlyAddressRanges ??=
-      Object.create(null) as Record<number, {
-        start: number;
-        end: number;
-      }>;
-    for (
-      let index = this.#writeOnlyAddressRangeCount;
-      index > insertionIndex;
-      index--
-    ) {
-      ranges[index] = ranges[index - 1];
-    }
-    ranges[insertionIndex] = { start: range.pointer, end: range.end };
-    this.#writeOnlyAddressRangeCount++;
-  }
-
-  assertRange(offset: number, length: number): void {
-    this.#ownedRange(offset, length);
-  }
-
-  exportPointer(
-    offset: number,
-    length: number,
-  ): KernelScratchExportPointer {
-    const checkedOffset = exactNonNegativeInteger(
-      offset,
-      this.#label,
-      " offset",
-    );
-    const range = this.#ownedRange(checkedOffset, length);
-    const pointer = Object.freeze(
-      Object.create(null) as object,
-    ) as KernelScratchExportPointer;
-    const record: KernelScratchExportPointerRecord = {
-      lease: this,
-      offset: checkedOffset,
-      length: range.length,
-      token: pointer,
-      previous: this.#exportPointers,
-    };
-    this.#exportPointers = record;
-    kernelScratchExportPointers.set(pointer, record);
+  exportPointer(offset: number, length: number): KernelScratchExportPointer {
+    this.#assertUsable();
+    this.#lent.ownedRange(offset, length);
+    const pointer = Object.freeze(Object.create(null) as object) as KernelScratchExportPointer;
+    kernelScratchExportPointers.set(pointer, { lease: this, offset, length });
+    this.#lent.pointers.push(pointer);
     return pointer;
   }
 
-  invokeKernelExport(
-    name: KernelScratchExportName,
-    args: readonly (
-      | number
-      | bigint
-      | KernelScratchExportPointer
-    )[],
-  ): number {
+  invokeKernelExport(name: KernelScratchExportName, args: KernelScratchExportArguments): number {
     return this.#invokeKernelExport(undefined, name, args);
   }
 
   invokeKernelExportScoped(
     scope: KernelVoidIngressScope,
     name: KernelScratchExportName,
-    args: readonly (
-      | number
-      | bigint
-      | KernelScratchExportPointer
-    )[],
-    beforeInvoke?: () => void,
+    args: KernelScratchExportArguments,
   ): number {
-    return this.#invokeKernelExport(scope, name, args, beforeInvoke);
+    return this.#invokeKernelExport(scope, name, args);
   }
 
   #invokeKernelExport(
     scope: KernelVoidIngressScope | undefined,
     name: KernelScratchExportName,
-    args: readonly (
-      | number
-      | bigint
-      | KernelScratchExportPointer
-    )[],
-    beforeInvoke?: () => void,
+    args: KernelScratchExportArguments,
   ): number {
-    this.#assertValid();
-    if (typeof name !== "string" || !isKernelScratchExportName(name)) {
-      throw new KernelScratchError(
-        `${this.#label} kernel export is not approved for scratch borrowing`,
-      );
+    this.#assertUsable();
+    const { label, pointerWidth, kernelExports } = this.#lent;
+    if (!Object.hasOwn(KERNEL_SCRATCH_POINTER_ARGUMENTS, name)) {
+      throw new KernelScratchError(`${label} kernel export is not approved for scratch borrowing`);
     }
-    const kernelExport = this.#kernelExports?.[name];
+    const pointers = KERNEL_SCRATCH_POINTER_ARGUMENTS[name];
+    const kernelExport = kernelExports?.[name];
     if (kernelExport === undefined) {
-      throw new KernelScratchError(
-        `${this.#label} kernel export ${name} is unavailable`,
-      );
+      throw new KernelScratchError(`${label} kernel export ${name} is unavailable`);
     }
-
-    const requiredPointers = kernelScratchRequiredPointerArguments(name);
-    const nullablePointers = kernelScratchNullablePointerArguments(name);
-    // WHY: `args` is caller-owned and can be a Proxy. Seal before its first
-    // property read so getters cannot recursively use this lease while pointer
-    // primitives are being prepared. All range checks below use a private path
-    // that preserves the active-token proof without reopening the public lease.
+    const what = `${label} kernel export ${name}`;
     this.#invokingKernelExport = true;
     try {
-      const argumentCount = exactNonNegativeInteger(
-        args.length,
-        `${this.#label} kernel export argument count`,
-      );
-      if (argumentCount !== kernelExport.argumentCount) {
+      if (args.length !== kernelExport.argumentCount) {
         throw new KernelScratchError(
-          `${this.#label} kernel export ${name} expects ` +
-            `${kernelExport.argumentCount} arguments, received ${argumentCount}`,
-        );
+          `${what} expects ${kernelExport.argumentCount} arguments, received ${args.length}`);
       }
-      for (
-        let pointerListIndex = 0;
-        pointerListIndex < requiredPointers.length;
-        pointerListIndex++
-      ) {
-        const pointerIndex = requiredPointers[pointerListIndex];
-        if (pointerIndex + 1 >= argumentCount) {
+      const borrowed: { index: number; range: CheckedMemoryRange }[] = [];
+      const converted = args.map((argument, index): number | bigint => {
+        if (!pointers.includes(index)) {
+          if (typeof argument === "object") {
+            throw new KernelScratchError(`${what} argument ${index} must be a primitive scalar`);
+          }
+          return argument;
+        }
+        const record = typeof argument === "object" ? kernelScratchExportPointers.get(argument) : undefined;
+        if (record === undefined) {
+          throw new KernelScratchError(`${what} pointer argument ${index} must be an owned range token`);
+        }
+        if (record.lease !== this) {
+          throw new KernelScratchError(`${label} kernel export received a pointer from another lease`);
+        }
+        const range = this.#lent.ownedRange(record.offset, record.length);
+        if (borrowed.some(({ range: prior }) => range.length !== 0 && prior.length !== 0
+          && range.pointer < prior.end && prior.pointer < range.end)) {
+          throw new KernelScratchError(`${what} has overlapping borrowed pointer ranges`);
+        }
+        borrowed.push({ index, range });
+        return pointerWidth === 4 ? range.pointer : BigInt(range.pointer);
+      });
+      // WHY: every approved export takes the number of bytes right after the
+      // pointer. A borrow of one byte must not become a longer Rust slice.
+      for (const { index, range } of borrowed) {
+        const declared = Number(converted[index + 1]);
+        if (declared !== range.length) {
           throw new KernelScratchError(
-            `${this.#label} kernel export ${name} is missing pointer/capacity ` +
-              `arguments at ${pointerIndex}/${pointerIndex + 1}`,
-          );
+            `${what} pointer argument ${index} declares ${declared} bytes but borrows ${range.length}`);
         }
       }
-      for (
-        let pointerListIndex = 0;
-        pointerListIndex < nullablePointers.length;
-        pointerListIndex++
-      ) {
-        const pointerIndex = nullablePointers[pointerListIndex];
-        if (pointerIndex + 1 >= argumentCount) {
-          throw new KernelScratchError(
-            `${this.#label} kernel export ${name} is missing pointer/capacity ` +
-              `arguments at ${pointerIndex}/${pointerIndex + 1}`,
-          );
-        }
-      }
-
-      const convertedArgs: (number | bigint)[] = [];
-      const borrowedRanges: (CheckedMemoryRange | undefined)[] = [];
-      for (let index = 0; index < argumentCount; index++) {
-        const argument = args[index];
-        let pointerKind: "required" | "nullable" | null = null;
-        for (
-          let pointerListIndex = 0;
-          pointerListIndex < requiredPointers.length;
-          pointerListIndex++
-        ) {
-          if (requiredPointers[pointerListIndex] === index) {
-            pointerKind = "required";
-            break;
-          }
-        }
-        if (pointerKind === null) {
-          for (
-            let pointerListIndex = 0;
-            pointerListIndex < nullablePointers.length;
-            pointerListIndex++
-          ) {
-            if (nullablePointers[pointerListIndex] === index) {
-              pointerKind = "nullable";
-              break;
-            }
-          }
-        }
-
-        let convertedArgument: number | bigint;
-        if (pointerKind !== null) {
-          const record = (
-            typeof argument === "object"
-            && argument !== null
-          )
-            ? kernelScratchExportPointers.get(argument) as KernelScratchExportPointerRecord | undefined
-            : undefined;
-          if (record !== undefined) {
-            if (record.lease !== this) {
-              throw new KernelScratchError(
-                `${this.#label} kernel export received a pointer from another lease`,
-              );
-            }
-            const range = this.#ownedRangeForKernelExport(
-              record.offset,
-              record.length,
-            );
-            const alignment = kernelScratchPointerAlignment(name, index);
-            if (range.pointer % alignment !== 0) {
-              throw new KernelScratchError(
-                `${this.#label} kernel export ${name} pointer argument ${index} ` +
-                  `is not ${alignment}-byte aligned`,
-              );
-            }
-            for (
-              let borrowedIndex = 0;
-              borrowedIndex < index;
-              borrowedIndex++
-            ) {
-              // WHY: the capacity proof already retains every prior borrow
-              // by argument position. Reuse that private record for overlap
-              // checks instead of allocating a second index for every export.
-              const prior = borrowedRanges[borrowedIndex];
-              if (
-                prior !== undefined
-                && range.length > 0
-                && prior.length > 0
-                && range.pointer < prior.end
-                && range.end > prior.pointer
-              ) {
-                throw new KernelScratchError(
-                  `${this.#label} kernel export ${name} has overlapping ` +
-                    "borrowed pointer ranges",
-                );
-              }
-            }
-            borrowedRanges[index] = range;
-            convertedArgument = this.#pointerWidth === 4
-              ? range.pointer
-              : BigInt(range.pointer);
-          } else {
-            const nullPointer = this.#pointerWidth === 4 ? 0 : 0n;
-            if (pointerKind !== "nullable" || argument !== nullPointer) {
-              throw new KernelScratchError(
-                `${this.#label} kernel export ${name} pointer argument ${index} ` +
-                  "must be an owned range token" +
-                  (pointerKind === "nullable"
-                    ? " or an exact null pointer"
-                    : ""),
-              );
-            }
-            convertedArgument = nullPointer;
-          }
-        } else {
-          if (typeof argument !== "number" && typeof argument !== "bigint") {
-            throw new KernelScratchError(
-              `${this.#label} kernel export ${name} argument ${index} ` +
-                "must be a primitive scalar",
-            );
-          }
-          convertedArgument = argument;
-        }
-        convertedArgs[index] = convertedArgument;
-      }
-
-      // WHY: every approved pointer-bearing export places an explicit byte
-      // capacity immediately after its pointer. Couple that scalar to the
-      // opaque token here so a one-byte borrow can never be paired with a
-      // larger Rust slice length. Exact equality also prevents a stale larger
-      // token from silently authorizing a different call shape.
-      const validatePointerCapacities = (
-        pointerIndexes: readonly number[],
-      ): void => {
-        for (
-          let pointerListIndex = 0;
-          pointerListIndex < pointerIndexes.length;
-          pointerListIndex++
-        ) {
-          const pointerIndex = pointerIndexes[pointerListIndex];
-          const declaredCapacity = exactNonNegativeInteger(
-            convertedArgs[pointerIndex + 1],
-            `${this.#label} kernel export ${name} pointer ` +
-              `${pointerIndex} capacity`,
-          );
-          const borrowed = borrowedRanges[pointerIndex];
-          const ownedCapacity = borrowed?.length ?? 0;
-          if (declaredCapacity !== ownedCapacity) {
-            throw new KernelScratchError(
-              `${this.#label} kernel export ${name} pointer argument ` +
-                `${pointerIndex} declares ${declaredCapacity} bytes but ` +
-                `borrows ${ownedCapacity}`,
-            );
-          }
-        }
-      };
-      validatePointerCapacities(requiredPointers);
-      validatePointerCapacities(nullablePointers);
-
       // WHY: the snapshot retains either the genuine raw Wasm function or the
       // exact registered façade wrapper. The latter re-enters through its
       // private gate without exposing that gate or a raw invocation closure
       // to the scratch layer.
-      const invoke = () => (kernelExport.call as (...args: unknown[]) => unknown)(...convertedArgs);
+      const invoke = () => (kernelExport.call as (...args: unknown[]) => unknown)(...converted);
       const result = scope === undefined
         ? invoke()
-        : invokeKernelEntryScopedOperation(
-          scope,
-          kernelExport.instance,
-          invoke,
-          beforeInvoke,
-        );
-      if (typeof result !== "number") {
-        throw new KernelScratchError(
-          `${this.#label} kernel export ${name} returned a non-number`,
-        );
-      }
+        : invokeKernelEntryScopedOperation(scope, kernelExport.instance, invoke);
+      if (typeof result !== "number") throw new KernelScratchError(`${what} returned a non-number`);
       return result;
     } finally {
       this.#invokingKernelExport = false;
     }
   }
 
-  writeAddress(
-    destinationOffset: number,
-    sourceOffset: number,
-    sourceLength: number,
-    encoding: "u32-le" | "u64-le" | "u32-to-u64-le",
-  ): void {
-    if (
-      encoding !== "u32-le"
-      && encoding !== "u64-le"
-      && encoding !== "u32-to-u64-le"
-    ) {
-      throw new KernelScratchError(
-        `${this.#label} address encoding must be u32-le, u64-le, or u32-to-u64-le`,
-      );
-    }
-    const source = this.#ownedRange(sourceOffset, sourceLength);
-    const encodedLength = encoding === "u32-le" ? 4 : 8;
-    const destination = this.#ownedRange(
-      destinationOffset,
-      encodedLength,
-    );
-    if (
-      encoding !== "u64-le"
-      && source.pointer > WASM32_MAX_POINTER
-    ) {
-      throw new KernelScratchError(
-        `${this.#label} address does not fit the ${encoding} encoding`,
-      );
-    }
-
-    // WHY: once an address is materialized as bytes, a general getter or copy
-    // could turn it back into an irrevocable primitive, while a later setter
-    // could replace the checked owned address with an arbitrary kernel-memory
-    // pointer. Record the exact bytes before writing so every overlapping read
-    // or later mutation is rejected for this lease.
-    this.#recordWriteOnlyAddressRange(destination);
-    const destinationView = new DataView(
-      this.#currentMemoryBuffer(),
-      destination.pointer,
-      destination.length,
-    );
-    if (encoding === "u32-le") {
-      destinationView.setUint32(0, source.pointer, true);
-    } else {
-      destinationView.setBigUint64(0, BigInt(source.pointer), true);
-    }
-  }
-
-  dataView(offset: number, length: number): KernelScratchDataView {
-    const refreshView = () => {
-      const range = this.#ownedRange(offset, length);
-      const buffer = this.#currentMemoryBuffer();
-      return {
-        buffer,
-        view: new DataView(
-          buffer,
-          range.pointer,
-          range.length,
-        ),
-      };
-    };
-    return new ActiveKernelScratchDataView(
-      activeKernelScratchDataViewConstructorKey,
-      () => {
-        this.#assertValid();
-        return this.#currentMemoryBuffer();
-      },
-      (viewOffset, viewLength) => {
-        const checkedViewOffset = exactNonNegativeInteger(
-          viewOffset,
-          this.#label,
-          " DataView offset",
-        );
-        this.#readableRange(offset + checkedViewOffset, viewLength);
-      },
-      (viewOffset, viewLength) => {
-        const checkedViewOffset = exactNonNegativeInteger(
-          viewOffset,
-          this.#label,
-          " DataView offset",
-        );
-        this.#writableRange(offset + checkedViewOffset, viewLength);
-      },
-      refreshView,
-    );
-  }
-
-  copyFrom(
-    source: Uint8Array,
-    destinationOffset = 0,
-    sourceOffset = 0,
-    length?: number,
-  ): void {
-    const checkedSourceOffset = exactNonNegativeInteger(
-      sourceOffset,
-      `${this.#label} source offset`,
-    );
-    const checkedLength = exactNonNegativeInteger(
-      length ?? source.byteLength - checkedSourceOffset,
-      `${this.#label} copy length`,
-    );
-    checkedRange(
-      checkedSourceOffset,
-      checkedLength,
-      source.byteLength,
-      `${this.#label} source`,
-    );
-    const destination = this.#writableRange(
-      destinationOffset,
-      checkedLength,
-    );
-    const exactSource = new Uint8Array(
-      source.buffer,
-      source.byteOffset + checkedSourceOffset,
-      checkedLength,
-    );
-    // WHY: make the native receiver itself cover only the owned allocation
-    // range. The capacity proof is therefore structural even if this helper is
-    // later refactored and an absolute full-memory offset is accidentally lost.
-    const exactDestination = new Uint8Array(
-      this.#currentMemoryBuffer(),
-      destination.pointer,
-      destination.length,
-    );
-    exactDestination.set(exactSource);
-  }
-
-  copyTo(
-    destination: Uint8Array,
-    sourceOffset = 0,
-    destinationOffset = 0,
-    length?: number,
-  ): void {
-    const checkedDestinationOffset = exactNonNegativeInteger(
-      destinationOffset,
-      `${this.#label} destination offset`,
-    );
-    const checkedLength = exactNonNegativeInteger(
-      length ?? destination.byteLength - checkedDestinationOffset,
-      `${this.#label} copy length`,
-    );
-    checkedRange(
-      checkedDestinationOffset,
-      checkedLength,
-      destination.byteLength,
-      `${this.#label} destination`,
-    );
-    const source = this.#readableRange(sourceOffset, checkedLength);
-    const kernelSource = new Uint8Array(
-      this.#currentMemoryBuffer(),
-      source.pointer,
-      source.length,
-    );
-    const detached = new Uint8Array(source.length);
-    detached.set(kernelSource);
-    destination.set(detached, checkedDestinationOffset);
+  copyFrom(source: Uint8Array, destinationOffset = 0, sourceOffset = 0, length?: number): void {
+    const { label } = this.#lent;
+    const from = exactNonNegativeInteger(sourceOffset, `${label} source offset`);
+    const count = exactNonNegativeInteger(length ?? source.byteLength - from, `${label} copy length`);
+    checkedRange(from, count, source.byteLength, `${label} source`);
+    this.#view(destinationOffset, count).set(new Uint8Array(source.buffer, source.byteOffset + from, count));
   }
 
   copyOut(sourceOffset: number, length: number): Uint8Array<ArrayBuffer> {
-    const source = this.#readableRange(sourceOffset, length);
-    const kernelSource = new Uint8Array(
-      this.#currentMemoryBuffer(),
-      source.pointer,
-      source.length,
-    );
-    const detached = new Uint8Array(source.length);
-    detached.set(kernelSource);
-    return detached;
-  }
-
-  fill(value: number, offset: number, length: number): void {
-    if (typeof value !== "number") {
-      throw new KernelScratchError(
-        `${this.#label} fill value must be a primitive number`,
-      );
-    }
-    const destination = this.#writableRange(offset, length);
-    const exactDestination = new Uint8Array(
-      this.#currentMemoryBuffer(),
-      destination.pointer,
-      destination.length,
-    );
-    exactDestination.fill(value);
+    // Not `slice`, which would copy into memory that is shared, too.
+    return new Uint8Array(this.#view(sourceOffset, length));
   }
 }
-
 
 export interface KernelScratchRegion {
   readonly capacity: number;
   withLease<T>(operation: (scratch: KernelScratchLease) => T): T;
-  revoke(): void;
 }
 
 interface OwnedKernelScratchRegionOwnership {
@@ -1728,246 +635,86 @@ const ownedKernelScratchRegionOwnerships =
   new WeakMap<object, OwnedKernelScratchRegionOwnership>();
 
 /**
- * Pointer plus declared capacity for one kernel-owned allocation.
- *
- * The constructor is private: production callers obtain regions only by
- * passing the kernel allocator to allocateKernelScratchRegion.
+ * Pointer plus declared capacity for one kernel-owned allocation. Only
+ * {@link allocateKernelScratchRegion} makes one, from the kernel's allocator.
  */
-const ownedKernelScratchRegionConstructorKey =
-  Object.freeze(Object.create(null) as object);
-
 class OwnedKernelScratchRegion implements KernelScratchRegion {
-  declare readonly capacity: number;
   #activeLeaseToken: object | null = null;
-  #revoked = false;
-  #singleUseConsumed = false;
   readonly #memory: WebAssembly.Memory;
   readonly #pointer: number;
   readonly #capacity: number;
   readonly #pointerWidth: WasmPointerWidth;
   readonly #label: string;
-  readonly #leaseMode: "reusable" | "single-use";
   readonly #kernelExports: KernelScratchExportSnapshot | null;
 
-  private constructor(
-    constructorKey: object,
+  constructor(
     memory: WebAssembly.Memory,
     pointer: number,
     capacity: number,
     pointerWidth: WasmPointerWidth,
     label: string,
-    leaseMode: "reusable" | "single-use",
     kernelExports: KernelScratchExportSnapshot | null,
   ) {
-    if (constructorKey !== ownedKernelScratchRegionConstructorKey) {
-      throw new KernelScratchError(
-        "kernel scratch region cannot be constructed outside its factory",
-      );
-    }
     this.#memory = memory;
     this.#pointer = pointer;
     this.#capacity = capacity;
     this.#pointerWidth = pointerWidth;
     this.#label = label;
-    this.#leaseMode = leaseMode;
     this.#kernelExports = kernelExports;
-    // WHY: callers need the numeric capacity for planning, but an ordinary
-    // TypeScript readonly field is writable at runtime. Publish a frozen own
-    // value while all authority-bearing state remains in true private slots.
-    Object.defineProperty(this, "capacity", {
-      value: capacity,
-      enumerable: true,
-      writable: false,
-      configurable: false,
-    });
     Object.freeze(this);
   }
 
-  static allocate(
-    constructorKey: object,
-    memory: WebAssembly.Memory,
-    allocator: KernelScratchAllocator,
-    capacityValue: number,
-    pointerWidth: WasmPointerWidth,
-    label: string,
-    kernelInstance?: WebAssembly.Instance,
-    allocatorInstance?: WebAssembly.Instance,
-  ): OwnedKernelScratchRegion {
-    if (constructorKey !== ownedKernelScratchRegionConstructorKey) {
-      throw new KernelScratchError(
-        "kernel scratch allocation factory is not authorized",
-      );
-    }
-    if (pointerWidth !== 4 && pointerWidth !== 8) {
-      throw new KernelScratchError(
-        `${label} pointer width must be exactly 4 or 8`,
-      );
-    }
-    const kernelExports = kernelInstance === undefined
-      ? null
-      : snapshotKernelScratchExports(
-        kernelInstance,
-        memory,
-        label,
-        allocator,
-        allocatorInstance,
-      );
-    const capacity = exactNonNegativeInteger(
-      capacityValue,
-      `${label} capacity`,
-    );
-    if (capacity === 0) {
-      throw new KernelScratchError(`${label} capacity must be positive`);
-    }
-    if (capacity > 0xffff_ffff) {
-      throw new KernelScratchError(
-        `${label} capacity does not fit kernel_alloc_scratch's u32 size`,
-      );
-    }
-    const pointer = checkedKernelExportPointer(
-      allocator(capacity),
-      pointerWidth,
-      `${label} allocation`,
-    );
-    if (pointer === 0) {
-      throw new KernelScratchError(`${label} allocation failed`);
-    }
-    checkedMemoryRange(memory, pointer, capacity, pointerWidth, label);
-    const region = new OwnedKernelScratchRegion(
-      ownedKernelScratchRegionConstructorKey,
-      memory,
-      pointer,
-      capacity,
-      pointerWidth,
-      label,
-      "reusable",
-      kernelExports,
-    );
-    ownedKernelScratchRegionOwnerships.set(region, Object.freeze({
-          memory,
-          pointerWidth,
-          instance: kernelInstance ?? null,
-        }));
-    return region;
-  }
-
-  #assertActiveLease(token: object): void {
-    if (this.#activeLeaseToken !== token) {
-      throw new KernelScratchError(
-        `${this.#label} lease is no longer active`,
-      );
-    }
-  }
-
-  #ownedRangeForLease(
-    token: object,
-    offset: number,
-    length: number,
-  ): CheckedMemoryRange {
-    this.#assertActiveLease(token);
-    // The capacity proof needs no retained range; the current-memory proof
-    // below supplies the range consumed by this access.
-    checkedRangeEnd(offset, length, this.#capacity, this.#label);
-    return checkedMemoryRange(
-      this.#memory,
-      this.#pointer + offset,
-      length,
-      this.#pointerWidth,
-      this.#label,
-    );
+  get capacity(): number {
+    return this.#capacity;
   }
 
   withLease<T>(operation: (scratch: KernelScratchLease) => T): T {
-    if (this.#revoked) {
-      throw new KernelScratchError(`${this.#label} is no longer valid`);
-    }
-    if (this.#leaseMode === "single-use" && this.#singleUseConsumed) {
-      throw new KernelScratchError(
-        `${this.#label} reservation is single-use`,
-      );
-    }
     if (this.#activeLeaseToken !== null) {
       throw new KernelScratchError(`${this.#label} is already in use`);
     }
-    // WHY: a reservation-derived pointer can move on the next Rust reserve.
-    // Consume its one lease before any fallible range/view work so retrying a
-    // partially failed attempt cannot revive a stale pointer.
-    if (this.#leaseMode === "single-use") {
-      this.#singleUseConsumed = true;
-    }
-    // Recheck the whole allocation because memory replacement/growth changes
-    // the backing buffer independently of the allocator's original result.
-    checkedMemoryRange(
-      this.#memory,
-      this.#pointer,
-      this.#capacity,
-      this.#pointerWidth,
-      this.#label,
-    );
-    const token = Object.freeze(Object.create(null) as object);
+    const token = {};
+    const pointers: KernelScratchExportPointer[] = [];
     this.#activeLeaseToken = token;
-    const lease = new ActiveKernelScratchLease(
-      activeKernelScratchLeaseConstructorKey,
-      this.#label,
-      (offset, length) =>
-        this.#ownedRangeForLease(token, offset, length),
-      () => {
-        this.#assertActiveLease(token);
-        return this.#memory.buffer;
-      },
-      this.#pointerWidth,
-      this.#kernelExports,
-    );
-    let result!: T;
+    const assertActive = () => {
+      if (this.#activeLeaseToken !== token) {
+        throw new KernelScratchError(`${this.#label} lease is no longer active`);
+      }
+    };
+    let result: T;
     try {
-      result = operation(lease);
+      result = operation(new ActiveKernelScratchLease({
+        label: this.#label,
+        pointerWidth: this.#pointerWidth,
+        kernelExports: this.#kernelExports,
+        pointers,
+        assertActive,
+        ownedRange: (offsetValue, lengthValue) => {
+          assertActive();
+          const offset = exactNonNegativeInteger(offsetValue, this.#label, " offset");
+          const length = exactNonNegativeInteger(lengthValue, this.#label, " length");
+          checkedRangeEnd(offset, length, this.#capacity, this.#label);
+          // Growth replaces the buffer, so the memory is looked at each time.
+          return checkedMemoryRange(this.#memory, this.#pointer + offset, length, this.#pointerWidth, this.#label);
+        },
+        currentMemoryBuffer: () => {
+          assertActive();
+          return this.#memory.buffer;
+        },
+      }));
     } finally {
-      // WHY: revoke the lease before inspecting an arbitrary return value.
-      // A hostile `then` getter must not retain scratch access for even the
-      // property lookup used to reject asynchronous operations.
-      try {
-        invalidateActiveKernelScratchLease(lease);
-      } catch (error) {
-        // WHY: if sensitive encoded addresses cannot be scrubbed, no later
-        // operation may treat this allocation as clean reusable scratch.
-        this.#revoked = true;
-        throw error;
-      } finally {
-        this.#activeLeaseToken = null;
-      }
+      this.#activeLeaseToken = null;
+      // WHY: a system call or more can need a lease. Do not leave thousands of
+      // dead records in the weak map for the collector to find.
+      for (const pointer of pointers) kernelScratchExportPointers.delete(pointer);
     }
-    if (
-      (
-        typeof result === "object" &&
-        result !== null
-      ) ||
-      typeof result === "function"
-    ) {
-      if (typeof (result as { then?: unknown }).then === "function") {
-        // WHY: a retained view or callback could otherwise resume after a
-        // second operation has replaced the shared bytes.
-        throw new KernelScratchError(
-          `${this.#label} leases must remain synchronous`,
-        );
-      }
+    if (typeof (result as { then?: unknown } | null | undefined)?.then === "function") {
+      // WHY: what waits could go on after a second operation has replaced the
+      // shared bytes.
+      throw new KernelScratchError(`${this.#label} leases must remain synchronous`);
     }
     return result;
   }
-
-  /**
-   * Permanently invalidate a reservation-derived region when its matching
-   * kernel token is consumed or cancelled.
-   */
-  revoke(): void {
-    if (this.#activeLeaseToken !== null) {
-      throw new KernelScratchError(
-        `${this.#label} cannot be revoked while in use`,
-      );
-    }
-    this.#revoked = true;
-  }
 }
-
 
 export function allocateKernelScratchRegion(
   memory: WebAssembly.Memory,
@@ -1978,16 +725,27 @@ export function allocateKernelScratchRegion(
   kernelInstance?: WebAssembly.Instance,
   allocatorInstance?: WebAssembly.Instance,
 ): KernelScratchRegion {
-  return OwnedKernelScratchRegion.allocate(
-    ownedKernelScratchRegionConstructorKey,
-    memory,
-    allocator,
-    capacity,
-    pointerWidth,
-    label,
-    kernelInstance,
-    allocatorInstance,
-  );
+  if (pointerWidth !== 4 && pointerWidth !== 8) {
+    throw new KernelScratchError(`${label} pointer width must be exactly 4 or 8`);
+  }
+  const kernelExports = kernelInstance === undefined
+    ? null
+    : snapshotKernelScratchExports(kernelInstance, memory, label, allocator, allocatorInstance);
+  exactNonNegativeInteger(capacity, `${label} capacity`);
+  if (capacity === 0) {
+    throw new KernelScratchError(`${label} capacity must be positive`);
+  }
+  if (capacity > 0xffff_ffff) {
+    throw new KernelScratchError(`${label} capacity does not fit kernel_alloc_scratch's u32 size`);
+  }
+  const pointer = checkedKernelExportPointer(allocator(capacity), pointerWidth, `${label} allocation`);
+  if (pointer === 0) {
+    throw new KernelScratchError(`${label} allocation failed`);
+  }
+  checkedMemoryRange(memory, pointer, capacity, pointerWidth, label);
+  const region = new OwnedKernelScratchRegion(memory, pointer, capacity, pointerWidth, label, kernelExports);
+  ownedKernelScratchRegionOwnerships.set(region, { memory, pointerWidth, instance: kernelInstance ?? null });
+  return region;
 }
 
 /**

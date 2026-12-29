@@ -214,11 +214,11 @@ host record rather than forking the function again.
 A scratch lease permits one synchronous operation to use temporary kernel
 memory. Every access must still prove its owner, allocation capacity, live
 memory range and lease validity, including after memory growth. Do not retain
-a lease or its memory views across an `await`; copy data that must survive a
-blocking retry into host-owned storage.
+a lease across an `await`. A lease gives out copies only, so what a caller
+keeps is its own.
 
-When a lease ends, revoke its authority and remove its private pointer-token
-and invalidator registrations. A weak map allows eventual collection; it
+When a lease ends, revoke its authority and remove the registrations of its
+pointer tokens. A weak map allows eventual collection; it
 does not guarantee prompt cleanup of an expired registration. Reduce
 temporary bookkeeping without removing the checks that prevent stale or
 out-of-range access. Measure both hosts before claiming a benefit.

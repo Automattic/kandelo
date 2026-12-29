@@ -40,7 +40,7 @@ async function harness() {
   const pid = await join();
   expect(worker.attachProgram(pid, { bytes: program, name: 'echo' })).toBeGreaterThanOrEqual(0);
   const reserve = () => worker.memoryGroups.reserve(pid, 0, group, { maximumPages: 512, threads: 0 });
-  return { kernel, access, instance, scratch, worker, group, join, pid, reserve };
+  return { kernel, access, instance, worker, group, join, pid, reserve };
 }
 
 /** One whose program could start now. */
@@ -72,36 +72,30 @@ const EMPTY = { images: 0, replicas: 0, allocatedPages: 1, nativeObservers: 0 };
 
 it('gives a program its place, and takes it back once', async () => {
   const h = await started();
-  try {
-    expect(h.space.byteLength).toBe(h.place.layout.initialPages * 65536);
-    expect(h.registration.source).toBe(h.space);
-    expect(h.place.memory).toBe(h.launch.envelope.memory);
-    expect(inspectBacking(h)).toMatchObject({ images: 1, replicas: 1, exposedReplicas: 1 });
-    await h.end();
-    expect(inspectBacking(h)).toMatchObject(EMPTY);
-    expect(() => h.space.readBytes(0, 1)).toThrow('retired');
-    await h.place.release();
-    expect(inspectBacking(h)).toMatchObject(EMPTY);
-  } finally { h.scratch.revoke(); }
+  expect(h.space.byteLength).toBe(h.place.layout.initialPages * 65536);
+  expect(h.registration.source).toBe(h.space);
+  expect(h.place.memory).toBe(h.launch.envelope.memory);
+  expect(inspectBacking(h)).toMatchObject({ images: 1, replicas: 1, exposedReplicas: 1 });
+  await h.end();
+  expect(inspectBacking(h)).toMatchObject(EMPTY);
+  expect(() => h.space.readBytes(0, 1)).toThrow('retired');
+  await h.place.release();
+  expect(inspectBacking(h)).toMatchObject(EMPTY);
 }, 30_000);
 
 it('takes back a place that no program got', async () => {
   const h = await harness();
-  try {
-    const place = await h.reserve();
-    expect(inspectBacking(h)).toMatchObject({ images: 1, exposedReplicas: 0 });
-    await place.release();
-    expect(inspectBacking(h)).toMatchObject(EMPTY);
-  } finally { h.scratch.revoke(); }
+  const place = await h.reserve();
+  expect(inspectBacking(h)).toMatchObject({ images: 1, exposedReplicas: 0 });
+  await place.release();
+  expect(inspectBacking(h)).toMatchObject(EMPTY);
 }, 30_000);
 
 it('never hands out pages again that a Worker may still use', async () => {
   const h = await started();
-  try {
-    const { allocatedPages } = inspectBacking(h);
-    await h.end(false);
-    expect(inspectBacking(h)).toMatchObject({ images: 1, quarantinedReplicas: 1, allocatedPages });
-  } finally { h.scratch.revoke(); }
+  const { allocatedPages } = inspectBacking(h);
+  await h.end(false);
+  expect(inspectBacking(h)).toMatchObject({ images: 1, quarantinedReplicas: 1, allocatedPages });
 }, 30_000);
 
 it('waits while another program of the group takes pages or waits', async () => {
@@ -116,49 +110,43 @@ it('waits while another program of the group takes pages or waits', async () => 
     Atomics.store(words, at / 4, 0);
     return pending;
   };
-  try {
-    const other = await h.join();
-    expect(h.worker.attachProgram(other, { bytes: program, name: 'echo' })).toBeGreaterThanOrEqual(0);
-    const place = await busy(G.MEMORY_GROUP_CONTROL,
-      () => h.worker.memoryGroups.reserve(other, 0, h.group, { maximumPages: 512, threads: 0 })) as GroupPlace;
-    expect(inspectBacking(h)).toMatchObject({ images: 2 });
-    await busy(G.MEMORY_GROUP_CONTROL, () => place.release());
-    await busy(G.MEMORY_GROUP_WAIT_HEADER, () => h.end());
-    expect(inspectBacking(h)).toMatchObject(EMPTY);
-  } finally { h.scratch.revoke(); }
+  const other = await h.join();
+  expect(h.worker.attachProgram(other, { bytes: program, name: 'echo' })).toBeGreaterThanOrEqual(0);
+  const place = await busy(G.MEMORY_GROUP_CONTROL,
+    () => h.worker.memoryGroups.reserve(other, 0, h.group, { maximumPages: 512, threads: 0 })) as GroupPlace;
+  expect(inspectBacking(h)).toMatchObject({ images: 2 });
+  await busy(G.MEMORY_GROUP_CONTROL, () => place.release());
+  await busy(G.MEMORY_GROUP_WAIT_HEADER, () => h.end());
+  expect(inspectBacking(h)).toMatchObject(EMPTY);
 }, 30_000);
 
 it('balances a late channel observation refused by Rust without failing the kernel or releasing custody', async () => {
   const h = await started();
   const worker = h.worker as any;
-  try {
-    // Inject only the scalar refusal at the platform marshalling boundary.
-    const before = inspectBacking(h);
-    const refuse = vi.spyOn(h.registration.grouped.store, 'prepareChannelObservation')
-      .mockReturnValueOnce(undefined);
-    expect(() => worker.channelListeners.listen(h.channel)).not.toThrow();
-    expect(refuse).toHaveBeenCalledOnce(); refuse.mockRestore();
-    expect(worker.channelListeners.isWaiting(h.channel)).toBe(false);
-    expect(inspectBacking(h)).toEqual(before);
-  } finally { h.scratch.revoke(); }
+  // Inject only the scalar refusal at the platform marshalling boundary.
+  const before = inspectBacking(h);
+  const refuse = vi.spyOn(h.registration.grouped.store, 'prepareChannelObservation')
+    .mockReturnValueOnce(undefined);
+  expect(() => worker.channelListeners.listen(h.channel)).not.toThrow();
+  expect(refuse).toHaveBeenCalledOnce(); refuse.mockRestore();
+  expect(worker.channelListeners.isWaiting(h.channel)).toBe(false);
+  expect(inspectBacking(h)).toEqual(before);
 }, 30_000);
 
 it('returns scalar diagnostics and refuses actual allocator contention without blocking admission inspection', async () => {
   const h = await started();
+  const before = h.worker.memoryGroups.ledger(h.group);
+  if (typeof before === 'number') throw Error(`Inspection refused: ${before}`);
+  expect(Object.values(before.backing!).every(value => typeof value === 'number')).toBe(true);
+  expect(Object.isFrozen(before) && Object.isFrozen(before.backing)).toBe(true);
+  const lock = new Int32Array(h.launch.envelope.memory.buffer, G.MEMORY_GROUP_CONTROL, 1);
+  expect(Atomics.compareExchange(lock, 0, 0, 1)).toBe(0);
   try {
-    const before = h.worker.memoryGroups.ledger(h.group);
-    if (typeof before === 'number') throw Error(`Inspection refused: ${before}`);
-    expect(Object.values(before.backing!).every(value => typeof value === 'number')).toBe(true);
-    expect(Object.isFrozen(before) && Object.isFrozen(before.backing)).toBe(true);
-    const lock = new Int32Array(h.launch.envelope.memory.buffer, G.MEMORY_GROUP_CONTROL, 1);
-    expect(Atomics.compareExchange(lock, 0, 0, 1)).toBe(0);
-    try {
-      expect(h.worker.memoryGroups.ledger(h.group)).toBe(-11);
-      expect(h.worker.memoryGroups.snapshot(h.group)).toMatchObject({ group: h.group, tasks: 1 });
-      expect(Atomics.load(lock, 0)).toBe(1);
-    } finally { Atomics.store(lock, 0, 0); Atomics.notify(lock, 0); }
-    expect(h.worker.memoryGroups.ledger(h.group)).toEqual(before);
-  } finally { h.scratch.revoke(); }
+    expect(h.worker.memoryGroups.ledger(h.group)).toBe(-11);
+    expect(h.worker.memoryGroups.snapshot(h.group)).toMatchObject({ group: h.group, tasks: 1 });
+    expect(Atomics.load(lock, 0)).toBe(1);
+  } finally { Atomics.store(lock, 0, 0); Atomics.notify(lock, 0); }
+  expect(h.worker.memoryGroups.ledger(h.group)).toEqual(before);
 }, 30_000);
 
 for (const wake of ['notify', 'timeout'] as const) {
@@ -186,7 +174,6 @@ for (const wake of ['notify', 'timeout'] as const) {
       expect(inspectBacking(h)).toMatchObject(EMPTY);
     } finally {
       Atomics.store(queue, 0, 0); Atomics.notify(queue, 0);
-      h.scratch.revoke();
     }
   }, 30_000);
 }
