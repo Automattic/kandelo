@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  CAPTURED_STDIO,
   createCentralizedKernelWorkerTestDouble,
   type CentralizedKernelWorker,
 } from "../src/kernel-worker";
@@ -21,14 +20,13 @@ import {
 import { createKernelScratchTestInstance, writeProgramStart } from "./support/kernel-scratch-instance";
 
 const KERNEL_EXPORT_NAMES = [
-  "kernel_create_process_with_stdio",
+  "kernel_create_process",
   "kernel_get_process_state",
   "kernel_process_metadata_begin",
   "kernel_process_metadata_cancel",
   "kernel_process_metadata_commit",
   "kernel_process_metadata_stage",
-  "kernel_set_max_addr",
-  "kernel_program_take_memory",
+    "kernel_program_take_memory",
   "kernel_kgpu_state",
 ] as const;
 
@@ -163,7 +161,7 @@ describe("kernel process registration entry authority", () => {
       return 0;
     });
     harness = makeHarness({
-      kernel_create_process_with_stdio: createProcess,
+      kernel_create_process: createProcess,
       kernel_process_metadata_begin: begin,
       kernel_process_metadata_cancel: cancel,
       kernel_process_metadata_commit: commit,
@@ -171,7 +169,7 @@ describe("kernel process registration entry authority", () => {
       kernel_kgpu_state: () => 0,
     }, pointerWidth);
 
-    const pid = harness.worker.createProcess(CAPTURED_STDIO);
+    const pid = harness.worker.createProcess();
     const memory = processMemory();
     harness.worker.registerProcess(pid, memory, [65_536], {
       argv,
@@ -179,7 +177,7 @@ describe("kernel process registration entry authority", () => {
       ptrWidth: pointerWidth,
     });
 
-    expect(createProcess).toHaveBeenCalledWith(0, 0, 0);
+    expect(createProcess).toHaveBeenCalledOnce();
     expect(begin).toHaveBeenCalledWith(pid);
     expect(commit).toHaveBeenCalledWith(pid, 41);
     expect(cancel).not.toHaveBeenCalled();
@@ -208,7 +206,7 @@ describe("kernel process registration entry authority", () => {
     let harness!: ProcessEntryHarness;
     const guestMemory = processMemory();
     harness = makeHarness({
-      kernel_create_process_with_stdio: exportCalls.create,
+      kernel_create_process: exportCalls.create,
       kernel_get_process_state: exportCalls.getState,
       kernel_process_metadata_begin: exportCalls.metadataBegin,
       kernel_process_metadata_cancel: exportCalls.metadataCancel,
@@ -216,14 +214,13 @@ describe("kernel process registration entry authority", () => {
       kernel_process_metadata_stage: exportCalls.metadataStage,
       kernel_kgpu_state: () => {
         const attempts: Array<() => unknown> = [
-          () => harness.worker.createProcess(CAPTURED_STDIO),
+          () => harness.worker.createProcess(),
           () => harness.worker.registerProcess(
             51,
             guestMemory,
             [65_536],
             { argv: ["program"], env: [] },
           ),
-          () => harness.worker.setMaxAddr(51, 130_000),
         ];
         for (const attempt of attempts) {
           try {
@@ -241,7 +238,7 @@ describe("kernel process registration entry authority", () => {
     )();
     await Promise.resolve();
 
-    expect(caught).toHaveLength(3);
+    expect(caught).toHaveLength(2);
     for (const error of caught) {
       expect(error).toBeInstanceOf(KernelReentrantEntryError);
     }
@@ -326,7 +323,7 @@ describe("kernel process registration entry authority", () => {
         return 0;
       });
       harness = makeHarness({
-        kernel_create_process_with_stdio: () => 63,
+        kernel_create_process: () => 63,
         kernel_get_process_state: () => PROCESS_STATE_RUNNING,
         kernel_process_metadata_begin: begin,
         kernel_process_metadata_cancel: cancel,
@@ -373,7 +370,7 @@ describe("kernel process registration entry authority", () => {
   it("does not enter cancellation after a metadata-stage Wasm trap", () => {
     const cancel = vi.fn(() => 0);
     const harness = makeHarness({
-      kernel_create_process_with_stdio: () => 64,
+      kernel_create_process: () => 64,
       kernel_get_process_state: () => PROCESS_STATE_RUNNING,
       kernel_process_metadata_begin: () => 90,
       kernel_process_metadata_cancel: cancel,

@@ -4,6 +4,7 @@ import type { CentralizedKernelWorker } from "../../src/kernel-worker";
 import type { PreparedProgram } from "../../src/exec-target";
 import type { ProcessLayout } from "../../src/process-layout";
 import type { LaunchedImage } from "../../src/program-launcher";
+import { PreparedExecTargetError } from "../../src/exec-target";
 import { decodeProgramRecords, type ProgramRecord } from "../../src/program-records";
 import { ProgramRuntime, type ProgramMessage } from "../../src/program-runtime";
 import { SharedLibraries } from "../../src/shared-libraries";
@@ -214,18 +215,28 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     async first(errno = 0, reason = "", stage: "find" | "commit" = "find"): Promise<Extract<ProgramMessage, { type: "response" }>> {
       const program = nextLaunch++;
       Object.assign(kernel, {
-        createProcess: () => note("create", FIRST),
-        setCredentials: () => {},
-        installHostStdinPipe: () => {},
-        removeProcessFromKernelTable: (pid) => note(`remove ${pid}`, undefined),
-        execRequestRefusal: () => reason,
-        launchFirst(pid) {
-          launches.set(program, { pid, exec: false, stays: true, prepared() { launches.delete(program); } });
+        async runProgram(_path, _image, _body, made) {
+          made(note("create", FIRST));
+          const refused = errno !== 0;
+          const answered = new Promise<void>((resolve, reject) => {
+            launches.set(program, { pid: FIRST, exec: false, stays: true, prepared(failed) {
+              launches.delete(program);
+              if (failed === 0) resolve(); else reject(refusal(failed));
+            } });
+          });
+          const refusal = (failed: number) => {
+            note(`refuse ${FIRST}`, undefined);
+            return reason === ""
+              ? new PreparedExecTargetError("the kernel could not start the program", failed, false)
+              : new PreparedExecTargetError(`the program is not runnable: ${reason}`, failed);
+          };
           answers.commit = stage === "commit" ? errno : 0;
-          if (stage === "find" && errno !== 0) tell(EFFECT.drop, { program, task: pid, a: DROP.stays, b: errno });
-          else tell(EFFECT.prepare, { program, task: pid });
-          return 5;
+          if (stage === "find" && refused) throw refusal(errno);
+          tell(EFFECT.prepare, { program, task: FIRST });
+          callbacks.onLaunch!();
+          return answered;
         },
+        removeProcessFromKernelTable: (pid) => note(`remove ${pid}`, undefined),
       } satisfies Partial<CentralizedKernelWorker>);
       await runtime.spawn({ requestId: 9, programPath: "/bin/first", argv: ["first"] }, []);
       return messages.find((message) => message.type === "response")!;

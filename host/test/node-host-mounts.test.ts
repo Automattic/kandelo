@@ -388,7 +388,7 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
         host.spawn(programBytes, ["mount_probe_test", "rootfs", "/etc/services"], {
           cwd: "/no/such/cwd",
         }),
-      ).rejects.toThrow(/setCwd failed for pid \d+: errno 2/);
+      ).rejects.toThrow(/it cannot start in the directory \/no\/such\/cwd \(errno 2\)/);
       expect(await host.enumProcs()).toEqual(before);
 
       await expect(
@@ -397,7 +397,7 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
           uid: 1000,
           gid: 1000,
         }),
-      ).rejects.toThrow(/setCwd failed for pid \d+: errno 13/);
+      ).rejects.toThrow(/it cannot start in the directory \/root \(errno 13\)/);
       expect(await host.enumProcs()).toEqual(before);
     } finally {
       await host.destroy();

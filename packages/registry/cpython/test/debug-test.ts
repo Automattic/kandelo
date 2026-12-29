@@ -5,7 +5,7 @@
 import { readFileSync } from "fs";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
-import { CAPTURED_STDIO, CentralizedKernelWorker } from "../../../../host/src/kernel-worker";
+import { CentralizedKernelWorker } from "../../../../host/src/kernel-worker";
 import { NodePlatformIO } from "../../../../host/src/vfs/host-directories";
 import { NodeWorkerAdapter } from "../../../../host/src/worker-adapter";
 import { resolveBinary } from "../../../../host/src/binary-resolver";
@@ -80,7 +80,7 @@ async function main() {
   memory.grow(MAX_PAGES - 17);
   new Uint8Array(memory.buffer, channelOffset, CH_TOTAL_SIZE).fill(0);
 
-  const pid = kernelWorker.createProcess(CAPTURED_STDIO);
+  const pid = kernelWorker.createProcess();
   kernelWorker.registerProcess(pid, memory, [channelOffset]);
 
   const initData: CentralizedWorkerInitMessage = {

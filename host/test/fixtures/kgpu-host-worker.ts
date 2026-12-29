@@ -151,7 +151,7 @@ async function execute() {
   });
   programs.open();
   // The group the GPU serves, for every program a scenario starts.
-  const { group } = await fixtureMemoryGroup(kernel,
+  const { group } = await fixtureMemoryGroup(kernel, programs,
     { name: 'display', memoryBytes: 2048 * 65536, maximumProcesses: 8, maximumTasks: 16, gpu: true });
 
   const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -179,7 +179,8 @@ async function execute() {
   const pinned = () => retry(() => kernel.devicePinnedFrames());
   const imagesNow = async () => {
     const snapshot = await retry(() => kernel.inspectMemoryGroup(group));
-    return typeof snapshot === 'number' ? snapshot : snapshot.images;
+    // Without the one that holds the group.
+    return typeof snapshot === 'number' ? snapshot : snapshot.images - 1;
   };
   const images = async () => {
     // Programs give back their pages after their exit; wait for it.

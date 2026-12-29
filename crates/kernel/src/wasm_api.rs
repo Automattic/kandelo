@@ -2150,40 +2150,6 @@ pub extern "C" fn kernel_start(record_len: u32, record_ptr: *mut u8, capacity: u
     -(refusal.errno as i32)
 }
 
-/// Create a new process with explicit stdio wiring.
-///
-/// Stdio kind values are per-fd:
-/// - 0: host-backed pipe semantics (`isatty` false, FIFO stat mode)
-/// - 1: host-backed terminal/char-device semantics
-///
-/// Returns the kernel-allocated pid on success, -EINVAL for an unknown stdio
-/// kind, or another negative errno on allocation failure.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_create_process_with_stdio(
-    stdin_kind: u32,
-    stdout_kind: u32,
-    stderr_kind: u32,
-) -> i32 {
-    let stdio = match (
-        StdioKind::from_abi(stdin_kind),
-        StdioKind::from_abi(stdout_kind),
-        StdioKind::from_abi(stderr_kind),
-    ) {
-        (Some(stdin), Some(stdout), Some(stderr)) => StdioConfig {
-            stdin,
-            stdout,
-            stderr,
-        },
-        _ => return -(Errno::EINVAL as i32),
-    };
-
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match table.create_process_with_stdio(stdio) {
-        Ok(pid) => pid as i32,
-        Err(e) => -(e as i32),
-    }
-}
-
 /// Make descriptor 0 of `pid` the read end of a new pipe, which the owner of
 /// the machine fills (`machine_request_wire::KIND_GIVE_INPUT`). It is an
 /// ordinary open file description, so it is shared across fork, dup and exec
@@ -2737,20 +2703,6 @@ pub extern "C" fn kernel_rootfs_storage_digest(handle: u32, out_ptr: *mut u8, ou
     }
 }
 
-/// Set the mmap address space upper bound for a process.
-/// Used to prevent mmap from overlapping the channel region.
-/// Returns 0 on success, -ESRCH if pid not found.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_set_max_addr(pid: u32, max_addr: usize) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    if let Some(proc) = table.get_mut(pid) {
-        proc.memory.set_max_addr(max_addr);
-        0
-    } else {
-        -(Errno::ESRCH as i32)
-    }
-}
-
 /// Do what a `clone` asks for in the channel of task `caller_tid`, up to the
 /// thread's Worker (`thread_create`). Writes what the host needs to start
 /// that Worker to `out` (`thread_slot_contract`), and answers 0. In a memory
@@ -2808,41 +2760,6 @@ pub extern "C" fn kernel_give_back_thread_slot(pid: u32, slot: u32, surely: u32)
     match crate::thread_slots::give_back(table, &mut WasmHostIO, pid, slot, gone) {
         Ok(()) => 0,
         Err(error) => -(error as i32),
-    }
-}
-
-/// Set the working directory for a process.
-/// Called by host to set the initial cwd before the process starts.
-/// Returns 0 on success or a negative errno if the process/path is invalid.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_set_cwd(pid: u32, path_ptr: *const u8, path_len: u32) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    if let Some(proc) = table.get_mut(pid) {
-        let path = unsafe { core::slice::from_raw_parts(path_ptr, path_len as usize) };
-        let mut host = WasmHostIO;
-        match syscalls::sys_chdir(proc, &mut host, path) {
-            Ok(()) => 0,
-            Err(error) => -(error as i32),
-        }
-    } else {
-        -(Errno::ESRCH as i32)
-    }
-}
-
-/// Set a process's initial real/effective uid and gid.
-/// The host calls this after creating the process but before user code starts.
-/// Pass `u32::MAX` for either uid or gid to leave that side unchanged.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_set_process_credentials(pid: u32, uid: u32, gid: u32) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    if let Some(proc) = table.get_mut(pid) {
-        proc.configure_ids(
-            (uid != u32::MAX).then_some(uid),
-            (gid != u32::MAX).then_some(gid),
-        );
-        0
-    } else {
-        -(Errno::ESRCH as i32)
     }
 }
 
@@ -3168,23 +3085,6 @@ pub extern "C" fn kernel_memory_group_storage_snapshot(group: u32, out_ptr: *mut
         .map(|()| SNAPSHOT_BYTES as i32).unwrap_or_else(|error| -(error as i32))
 }
 
-/// Where the next image of `pid` belongs: 0 for no group, otherwise the
-/// group's id in the low 32 bits, with bit 32 set when the process asked for
-/// it (its exec memory group) and clear when it only inherits it. A negated
-/// errno on failure. The host uses this to know whether a grouped build is
-/// worth looking for; the decision itself is `kernel_exec_target_backend`'s.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_launch_target(pid: u32) -> i64 {
-    use runtime_core::memgroup::LaunchTarget;
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    match table.launch_memory_group(pid) {
-        Ok(LaunchTarget::None) => 0,
-        Ok(LaunchTarget::Inherited(group)) => i64::from(group.as_raw()),
-        Ok(LaunchTarget::Requested(group)) => i64::from(group.as_raw()) | (1 << 32),
-        Err(error) => -(error as i64),
-    }
-}
-
 /// Bind the SDK-prepared grouped build `image` to the retained target, for
 /// the group the launch decision names. The host supplies no group.
 #[unsafe(no_mangle)]
@@ -3218,63 +3118,6 @@ pub extern "C" fn kernel_memory_group_next(after: u32) -> i32 {
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     table.memory_groups().next_group(after).map_or(0, |group| group.as_raw() as i32)
-}
-
-/// Create a group for the root `pid` that the host is about to launch and
-/// make it that root's exec memory group. `record` is a
-/// `memgroup::MemgroupCreate`; its descriptor flags are ignored because no
-/// descriptor is made. The group belongs to the root's own credentials.
-/// Returns the group's id or a negated errno.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_launch_create(pid: u32, record_ptr: *const u8, record_len: u32) -> i32 {
-    use wasm_posix_shared::memgroup::MemgroupCreate;
-    if record_ptr.is_null() {
-        return -(Errno::EFAULT as i32);
-    }
-    if record_len as usize != core::mem::size_of::<MemgroupCreate>() {
-        return -(Errno::EINVAL as i32);
-    }
-    // SAFETY: the host staged exactly one record at `record_ptr`.
-    let request: MemgroupCreate = unsafe { core::ptr::read_unaligned(record_ptr.cast()) };
-    if request.options & !wasm_posix_shared::memgroup::MEMGROUP_CREATE_OPTIONS != 0 || request.fd_flags != 0 {
-        return -(Errno::EINVAL as i32);
-    }
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    table
-        .launch_create_memory_group(&mut WasmHostIO, pid, runtime_core::memory_group::MemoryGroupAttributes {
-            memory_bytes: request.memory_bytes,
-            maximum_processes: request.maximum_processes,
-            maximum_tasks: request.maximum_tasks,
-            flags: request.flags,
-            mode: request.mode,
-            uid: 0,
-            gid: 0,
-            name: request.name,
-        }, request.options & wasm_posix_shared::memgroup::MEMGROUP_JOIN_EXISTING != 0)
-        .map(|group| group.as_raw() as i32)
-        .unwrap_or_else(|error| -(error as i32))
-}
-
-/// Make the live group called `name` the exec memory group of the root
-/// `pid` that the host is about to launch, if the root's credentials may
-/// join it. Returns the group's id or a negated errno.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_launch_join(pid: u32, name_ptr: *const u8, name_len: u32) -> i32 {
-    if name_ptr.is_null() {
-        return -(Errno::EFAULT as i32);
-    }
-    if name_len as usize > wasm_posix_shared::memgroup::MEMGROUP_NAME_MAX {
-        return -(Errno::EINVAL as i32);
-    }
-    // SAFETY: the host staged `name_len` bytes at `name_ptr`.
-    let name = unsafe { core::slice::from_raw_parts(name_ptr, name_len as usize) };
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    table
-        .launch_join_memory_group(pid, name)
-        .map(|group| group.as_raw() as i32)
-        .unwrap_or_else(|error| -(error as i32))
 }
 
 /// Stop one actual group member and return its native-notification identity.
@@ -3857,18 +3700,16 @@ pub extern "C" fn kernel_exec_target_read(
     if buffer_ptr == 0 || buffer_ptr.checked_add(buffer_len).is_none() {
         return -(Errno::EFAULT as i32);
     }
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let Some(proc) = table.get(owner_pid) else {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let Some(proc) = table.get_mut(owner_pid) else {
         return -(Errno::ESRCH as i32);
     };
-    let bytes = match crate::exec_target::artifact_bytes(proc, owner_pid, target) {
-        Ok(bytes) => bytes,
-        Err(error) => return -(error as i32),
-    };
-    let rest = usize::try_from(offset).ok().and_then(|offset| bytes.get(offset..)).unwrap_or(&[]);
-    let count = rest.len().min(buffer_len).min(i32::MAX as usize);
-    unsafe { core::ptr::copy_nonoverlapping(rest.as_ptr(), buffer_ptr as *mut u8, count) };
-    count as i32
+    let length = buffer_len.min(i32::MAX as usize);
+    let buffer = unsafe { core::slice::from_raw_parts_mut(buffer_ptr as *mut u8, length) };
+    match crate::exec_target::copy_out(proc, &mut WasmHostIO, owner_pid, target, offset, buffer) {
+        Ok(count) => count as i32,
+        Err(error) => -(error as i32),
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -14469,116 +14310,13 @@ pub extern "C" fn kernel_epoll_wake_indices(
 // These exports allow the host to create and drive PTY pairs from outside
 // the kernel's syscall channel (e.g. for browser xterm.js integration).
 
-/// Create a PTY pair and wire fds 0/1/2 of `pid` to the slave side.
-/// Returns the PTY index on success, or negative errno on failure.
-///
-/// This replaces the current stdin/stdout/stderr OFDs with a PtySlave so that
-/// `isatty()` returns true and the process gets a real terminal.
+/// Take the next output of the terminal that `pid` was started with. Returns how
+/// many bytes, 0 if there are none, or `-ENOENT` if the terminal is gone.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_pty_create(pid: u32) -> i32 {
-    use crate::fd::OpenFileDescRef;
-    use crate::ofd::FileType;
-    use wasm_posix_shared::flags::O_RDWR;
-
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let (proc, advisory_locks) = match table.process_and_advisory_locks(pid) {
-        Some(fields) => fields,
-        None => return -(Errno::ESRCH as i32),
+pub extern "C" fn kernel_pty_master_read(pid: u32, buf_ptr: *mut u8, buf_len: u32) -> i32 {
+    let Some(pty) = crate::pty::started_with(pid).and_then(crate::pty::get_pty) else {
+        return -(Errno::ENOENT as i32);
     };
-
-    // Allocate a new PTY pair
-    let pty_idx = match crate::pty::alloc_pty(proc.effective_uid(), proc.effective_gid()) {
-        Some(idx) => idx,
-        None => return -(Errno::ENOSPC as i32),
-    };
-
-    // Configure the PTY pair
-    {
-        let pty = crate::pty::get_pty(pty_idx).unwrap();
-        pty.locked = false; // unlockpt equivalent
-        pty.slave_refs = 1; // one OFD references the slave
-        pty.master_refs = 1; // host holds the master side
-
-        // Set controlling terminal
-        pty.terminal.session_id = pid as i32;
-        pty.terminal.foreground_pgid = pid as i32;
-        pty.started_with = pid;
-    }
-
-    // Create a PtySlave OFD. host_handle stores pty_idx for the kernel's
-    // read/write handlers to find the right PTY pair.
-    let path = {
-        extern crate alloc;
-        use alloc::format;
-        format!("/dev/pts/{}", pty_idx).into_bytes()
-    };
-    let prepared = match proc.ofd_table.prepare(FileType::PtySlave, O_RDWR, &path) {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            crate::pty::free_pty(pty_idx);
-            return -(error as i32);
-        }
-    };
-    let ofd_idx = proc.ofd_table.publish(prepared, pty_idx as i64);
-
-    // Close the existing stdio descriptors through the normal machine path.
-    // Directly replacing fd-table entries would bypass POSIX close-any-fd
-    // cleanup, final-OFD/flock cleanup, and host/backing release.
-    let mut host = WasmHostIO;
-    for fd in 0..3i32 {
-        if proc.fd_table.get(fd).is_ok() {
-            if let Err(err) = syscalls::sys_close_with_locks(proc, advisory_locks, &mut host, fd) {
-                // The close operation may already have consumed the old fd,
-                // just as close(2) may report a late I/O failure. Drop the
-                // not-yet-installed PTY OFD and its resource references.
-                proc.ofd_table.dec_ref(ofd_idx);
-                let should_free = if let Some(pty) = crate::pty::get_pty(pty_idx) {
-                    if pty.slave_refs > 0 {
-                        pty.slave_refs -= 1;
-                    }
-                    if pty.master_refs > 0 {
-                        pty.master_refs -= 1;
-                    }
-                    !pty.is_alive()
-                } else {
-                    false
-                };
-                if should_free {
-                    crate::pty::free_pty(pty_idx);
-                }
-                return -(err as i32);
-            }
-        }
-    }
-
-    // Point fds 0, 1, 2 to the shared PtySlave OFD (ref_count = 3)
-    // The OFD was created with ref_count=1, so inc_ref twice more
-    proc.ofd_table.inc_ref(ofd_idx);
-    proc.ofd_table.inc_ref(ofd_idx);
-    let _ = proc.fd_table.set_at(0, OpenFileDescRef(ofd_idx), 0);
-    let _ = proc.fd_table.set_at(1, OpenFileDescRef(ofd_idx), 0);
-    let _ = proc.fd_table.set_at(2, OpenFileDescRef(ofd_idx), 0);
-
-    // Set the session ID on the process itself. kernel_pty_create implicitly
-    // claims a new session (equivalent to setsid() + TIOCSCTTY in POSIX), so
-    // mark the process as a session leader — this is what gates the setpgid
-    // EPERM check and what forked children correctly DON'T inherit.
-    proc.sid = pid;
-    proc.is_session_leader = true;
-
-    pty_idx as i32
-}
-
-/// Read data from the PTY output buffer (master side reads slave's output).
-/// Returns bytes read, or 0 if the output buffer is empty.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_pty_master_read(pty_idx: u32, buf_ptr: *mut u8, buf_len: u32) -> i32 {
-    let pty = match crate::pty::get_pty(pty_idx as usize) {
-        Some(p) => p,
-        None => return -(Errno::ENOENT as i32),
-    };
-
     let buf = unsafe { core::slice::from_raw_parts_mut(buf_ptr, buf_len as usize) };
     pty.master_read(buf) as i32
 }
@@ -15124,4 +14862,5 @@ mod channel_request;
 mod guest_call;
 mod machine_request;
 mod program_launch;
+mod run_program;
 mod shared_memory;

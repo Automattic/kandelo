@@ -28,10 +28,7 @@ import type { ImageIntegrity } from "./vfs/image-integrity";
 import { type HostDiagnostic, type HostDiagnosticMessage } from "./host-diagnostic";
 import type { ProcessMemoryLease } from "./process-memories";
 import type { VmInterruptTimerManager } from "./vm-interrupt-timer";
-import type { PtyOutputMessage } from "./kernel-protocol-shared";
 import type { CentralizedKernelWorker } from "./kernel-worker";
-import { retryKernelEntryResult } from "./kernel-entry-retry";
-import { MACHINE_REQUEST } from "./machine-request";
 import type { LazyFetch } from "./vfs/lazy-download-event";
 import { resolveLazyUrl } from "./vfs/lazy-url";
 import { resolveImageOwnedLazyAsset } from "./vfs/vfs-asset-group-reference";
@@ -86,20 +83,6 @@ export interface ProcessLifecycleHost<Info extends ProcessLifecycleInfo> {
 }
 
 // ── Host-independent helpers ────────────────────────────────────────────────
-
-/** Attach the kernel PTY and start forwarding its output before guest launch. */
-export async function prepareProcessPty(
-  kernel: CentralizedKernelWorker,
-  pid: number,
-  { ptyRows, ptyCols }: { ptyRows?: number; ptyCols?: number },
-  post: (message: PtyOutputMessage) => void,
-): Promise<void> {
-  const index = await retryKernelEntryResult(() => kernel.setupPty(pid));
-  if (ptyRows != null && ptyCols != null) {
-    await kernel.askMachine(MACHINE_REQUEST.resizeTerminal, "", [pid, ptyRows, ptyCols]);
-  }
-  kernel.onPtyOutput(index, data => post({ type: "pty_output", pid, data }));
-}
 
 /**
  * The signal encoded in a shell-style wait status, or null for a plain exit.

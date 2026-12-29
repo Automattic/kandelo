@@ -567,6 +567,7 @@ impl ProcessTable {
         };
         commit(proc, locks, host)?;
         proc.exec_memory_group = None;
+        proc.first_limits = [0; 2];
         if let Some(generation) = outgoing {
             // The address space goes with the program that leaves the group.
             // The host gives its pages back once its Workers are gone.
@@ -659,8 +660,9 @@ impl ProcessTable {
 
     /// Create a group for a root the host is about to launch and make it
     /// that root's exec memory group, with the root's own credentials. The
-    /// same operations a guest performs with `CREATE` and `SET_EXEC`. `EINTR`
-    /// when it must wait for a group that is ending: ask again.
+    /// same operations a guest performs with `CREATE` and `SET_EXEC`. `EAGAIN`
+    /// when it must wait for a group that is ending
+    /// (`crate::owner_program::group_ended`).
     pub fn launch_create_memory_group(
         &mut self,
         host: &mut dyn HostIO,
@@ -681,7 +683,7 @@ impl ProcessTable {
         let proc = self.get(pid).ok_or(Errno::ESRCH)?;
         attributes.uid = proc.effective_uid();
         attributes.gid = proc.effective_gid();
-        let group = self.create_memory_group(attributes, host).map_err(crate::group_place::ask_again)?;
+        let group = self.create_memory_group(attributes, host)?;
         let hold = self.memory_groups().hold(group)?;
         self.get_mut(pid).ok_or(Errno::ESRCH)?.exec_memory_group = Some(hold);
         Ok(group)
@@ -1241,8 +1243,16 @@ mod tests {
             assert_eq!(request(&mut f, other, MEMGROUP_OP_CREATE, claim).0, Err(refusal));
         }
         crate::syscalls::sys_exit(f.table.get_mut(pid).unwrap(), &mut NoopHost, 0);
+        // So does the first program of a new group.
+        let launch = |f: &mut Fixture, pid, host: &mut dyn HostIO, claim: MemgroupCreate| {
+            let MemgroupCreate { memory_bytes, maximum_processes, maximum_tasks, flags, mode, name, .. } = claim;
+            let attributes =
+                MemoryGroupAttributes { memory_bytes, maximum_processes, maximum_tasks, flags, mode, uid: 0, gid: 0, name };
+            f.table.launch_create_memory_group(host, pid, attributes, false)
+        };
         for (claim, _) in claims {
             assert_eq!(request(&mut f, other, MEMGROUP_OP_CREATE, claim).0, Err(Errno::EAGAIN));
+            assert_eq!(launch(&mut f, other, &mut NoopHost, claim), Err(Errno::EAGAIN));
         }
         let larger = wanted(b"other", 8192 * GRANULE_BYTES, 0);
         assert_eq!(request(&mut f, other, MEMGROUP_OP_CREATE, larger).0, Err(Errno::ENOMEM), "no machine has room for it");

@@ -996,6 +996,51 @@ impl ProcessTable {
         }
     }
 
+    /// Start `pid` on a new terminal whose master side the host has:
+    /// descriptors 0 to 2 are its slave side, and the process leads a session
+    /// that it controls, as after `setsid` and `TIOCSCTTY`. A child inherits
+    /// the descriptors but does not lead the session. Returns the terminal's
+    /// number.
+    pub fn start_on_terminal(&mut self, pid: u32, host: &mut dyn crate::process::HostIO) -> Result<usize, Errno> {
+        use crate::fd::OpenFileDescRef;
+        use crate::pty::{alloc_pty, free_pty, get_pty};
+        let (proc, locks) = self.process_and_advisory_locks(pid).ok_or(Errno::ESRCH)?;
+        let number = alloc_pty(proc.effective_uid(), proc.effective_gid()).ok_or(Errno::ENOSPC)?;
+        let pty = get_pty(number).ok_or(Errno::EIO)?;
+        pty.locked = false;
+        pty.slave_refs = 1;
+        pty.master_refs = 1;
+        pty.terminal.session_id = pid as i32;
+        pty.terminal.foreground_pgid = pid as i32;
+        pty.started_with = pid;
+        let path = alloc::format!("/dev/pts/{number}").into_bytes();
+        let prepared = proc
+            .ofd_table
+            .prepare(FileType::PtySlave, wasm_posix_shared::flags::O_RDWR, &path)
+            .inspect_err(|_| free_pty(number))?;
+        let slave = proc.ofd_table.publish(prepared, number as i64);
+        for fd in 0..3 {
+            if proc.fd_table.get(fd).is_err() {
+                continue;
+            }
+            // As `close` does it, which lets go of locks and of what the host has.
+            if let Err(error) = crate::syscalls::sys_close_with_locks(proc, locks, host, fd) {
+                proc.ofd_table.dec_ref(slave);
+                free_pty(number);
+                return Err(error);
+            }
+        }
+        // One description, which `publish` counted once.
+        proc.ofd_table.inc_ref(slave);
+        proc.ofd_table.inc_ref(slave);
+        for fd in 0..3 {
+            let _ = proc.fd_table.set_at(fd, OpenFileDescRef(slave), 0);
+        }
+        proc.sid = pid;
+        proc.is_session_leader = true;
+        Ok(number)
+    }
+
     /// Create a new process with explicit stdio wiring and add it to the table.
     pub fn create_process_with_stdio(&mut self, stdio: StdioConfig) -> Result<u32, Errno> {
         self.ensure_init()?;

@@ -1,13 +1,14 @@
 //! A small copy of a module that answers every question of this crate as the
 //! module itself does.
 //!
-//! WHY: the readers here take a module as one slice. The kernel has that; a
-//! module beside it has not, and copying a program of 50 MB to look at its
-//! names would cost more than the reading. Code, data and debug information
-//! are nearly all of a program, and this crate reads hardly any of them. The
-//! copy keeps the numbering, so it is a module of its own that the same
-//! readers take: a function that nobody reads has an empty body, a data
-//! segment no bytes, and a custom section that nobody reads no contents.
+//! WHY: the readers here take a module as one slice. Neither the kernel nor a
+//! module beside it has a program of the host as one, and copying 50 MB to look
+//! at its names would cost more than the reading. Code, data and debug
+//! information are nearly all of a program, and this crate reads hardly any of
+//! them. The copy keeps the numbering, so it is a module of its own that the
+//! same readers take: a function that nobody reads has an empty body, a data
+//! segment that nobody reads no bytes, and a custom section that nobody reads
+//! no contents.
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -65,6 +66,7 @@ fn is_read(name: &[u8]) -> bool {
         wasm_posix_program_abi::program_extensions::memory_group_v3::SECTION,
         crate::ABI_CONTRACT_SECTION,
         crate::original_program::ORIGINAL_REFERENCE_SECTION,
+        crate::library::LINKED_LIBRARIES,
     ]
     .iter()
     .any(|read| read.as_bytes() == name)
@@ -368,10 +370,19 @@ fn data(cursor: &mut Cursor<'_, impl Source + ?Sized>, end: usize) -> Result<Vec
         }
         let length = cursor.var_u32()?;
         cursor.skip(length)?;
-        if cursor.at > end {
+        let after = cursor.at;
+        if after > end {
             return Err(malformed());
         }
-        section.push(0);
+        // The one that says where the program looks for its libraries.
+        cursor.at = after - length as usize;
+        if cursor.peek(length.min(4) as usize)? == crate::library::PROGRAM_LIBRARIES_MAGIC {
+            put_var_u32(length, &mut section);
+            cursor.append(length, &mut section)?;
+        } else {
+            section.push(0);
+            cursor.at = after;
+        }
     }
     Ok(section)
 }

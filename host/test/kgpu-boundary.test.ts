@@ -27,6 +27,7 @@ import {
   KGPU_SUBMISSION_SUBMIT,
 } from '../src/generated/abi';
 import { compileSdkFixture } from './support/compile-sdk-fixture';
+import { writeGroupHolder } from './support/group-holder';
 import { buildDlopenImports } from '../src/worker-main';
 import { GroupProcessAddressSpace } from '../src/process-address-space';
 import { processDataView } from '../src/process-memory-views';
@@ -51,6 +52,7 @@ beforeAll(async () => {
     execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url)),
       [fixture.programPath, '-o', grouped], { stdio: 'pipe' });
     fs.mkdir('/tmp', 0o1777); fs.mkdir('/bin', 0o755);
+    writeGroupHolder(fs);
     fs.writeFile('/bin/kgpu-boundary', new Uint8Array(readFileSync(grouped)), 0o755);
     writeFileSync(image, await fs.saveImage());
   } finally { fs.reset(); fixture.cleanup(); }

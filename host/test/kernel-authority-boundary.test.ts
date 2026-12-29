@@ -107,7 +107,7 @@ describe("kernel authority boundary", () => {
 
   it("ignores properties set on the kernel and its worker from outside", () => {
     const fakeMemory = new WebAssembly.Memory({ initial: 1, maximum: 1 });
-    const fakeInstance = { exports: { kernel_set_cwd: vi.fn(() => 0) } };
+    const fakeInstance = { exports: { kernel_create_process: vi.fn(() => 0) } };
     const kernel = new WasmPosixKernel({}, {});
     const worker = new CentralizedKernelWorker({}, {});
 
@@ -118,8 +118,8 @@ describe("kernel authority boundary", () => {
     Reflect.set(worker, "kernelInstance", fakeInstance);
 
     expect(kernel.getMemoryPageCount()).toBeNull();
-    expect(() => worker.setCwd(1, "/")).toThrow("Kernel not initialized");
-    expect(fakeInstance.exports.kernel_set_cwd).not.toHaveBeenCalled();
+    expect(() => worker.createProcess()).toThrow("Kernel not initialized");
+    expect(fakeInstance.exports.kernel_create_process).not.toHaveBeenCalled();
   });
 
   it("rejects subclass prototypes that could override entry-taking methods", () => {

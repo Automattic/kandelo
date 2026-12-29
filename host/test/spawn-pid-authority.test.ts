@@ -6,7 +6,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   type CentralizedKernelCallbacks,
   createCentralizedKernelWorkerTestDouble,
-  CAPTURED_STDIO,
 } from "../src/kernel-worker";
 import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import { OwnedJobs } from "../src/owned-jobs";
@@ -137,12 +136,12 @@ describe("kernel task-ID authority", () => {
     const createProcess = vi.fn(() => 912);
     const harness = createTaskAuthorityHarness({
       kernelExports: {
-        kernel_create_process_with_stdio: createProcess,
+        kernel_create_process: createProcess,
       },
     });
 
-    expect(harness.worker.createProcess(CAPTURED_STDIO)).toBe(912);
-    expect(createProcess).toHaveBeenCalledWith(0, 0, 0);
+    expect(harness.worker.createProcess()).toBe(912);
+    expect(createProcess).toHaveBeenCalledOnce();
   });
 
   it("accepts ESRCH as idempotent success when Rust already removed a process", () => {
@@ -198,7 +197,7 @@ describe("kernel task-ID authority", () => {
       });
       const harness = createTaskAuthorityHarness({
         kernelExports: {
-          kernel_create_process_with_stdio: createProcess,
+          kernel_create_process: createProcess,
         },
       });
       const hostileRegistrationWitness = new Proxy(
@@ -225,7 +224,7 @@ describe("kernel task-ID authority", () => {
           hostileArgs,
         );
 
-      expect(harness.worker.createProcess(CAPTURED_STDIO)).toBe(912);
+      expect(harness.worker.createProcess()).toBe(912);
       expect(nestedError).toBeInstanceOf(KernelReentrantEntryError);
       expect(callerRead).not.toHaveBeenCalled();
       await drainTaskAuthorityGate();
@@ -243,7 +242,7 @@ describe("kernel task-ID authority", () => {
         kernelExports: {
           kernel_launch_exec: launch,
           kernel_launch_fork: launch,
-          kernel_create_process_with_stdio: createProcess,
+          kernel_create_process: createProcess,
         },
       });
       const staleRegistrationWitness = harness.channel;
@@ -271,7 +270,7 @@ describe("kernel task-ID authority", () => {
       expect(launch).not.toHaveBeenCalled();
       expect(harness.completeChannel).not.toHaveBeenCalled();
       await drainTaskAuthorityGate();
-      expect(harness.worker.createProcess(CAPTURED_STDIO)).toBe(912);
+      expect(harness.worker.createProcess()).toBe(912);
       expect(createProcess).toHaveBeenCalledOnce();
     },
   );
@@ -294,7 +293,7 @@ describe("kernel task-ID authority", () => {
     )?.[0];
 
     const launcher = readFileSync(join(repoRoot, "host", "src", "program-launcher.ts"), "utf8");
-    expect(launcher).toContain("kernel.createProcess(");
+    expect(launcher).toContain("kernel.runProgram(");
     expect(nodeEntry).not.toMatch(/next(?:Child|Spawn)Pid/);
     expect(browserEntry).not.toMatch(/next(?:Child|Spawn)Pid/);
     expect(launcher).not.toMatch(/next(?:Child|Spawn)Pid/);
@@ -305,7 +304,6 @@ describe("kernel task-ID authority", () => {
   it("requires every kernel child-allocation path in the host adapter ABI", () => {
     const requiredAuthorityExports = [
       "kernel_launch_exec",
-      "kernel_launch_first",
       "kernel_launch_fork",
       "kernel_launch_spawn",
       "kernel_thread_exit",

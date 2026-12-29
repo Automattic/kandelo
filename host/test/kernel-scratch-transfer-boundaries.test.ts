@@ -540,65 +540,6 @@ describe("kernel scratch transfer capacity regressions", () => {
     expectScratchTailUntouched(harness);
   });
 
-  it("accepts PATH_MAX minus one cwd bytes and rejects PATH_MAX before copying", () => {
-    const exact = makeScratchHarness();
-    const exactPath = "x".repeat(POSIX_PATH_MAX_BYTES - 1);
-    const exactSetCwd = vi.fn(
-      (pid: number, pointer: number, length: number) => {
-        expect(pid).toBe(41);
-        expect(pointer).toBe(exact.scratchOffset);
-        expect(length).toBe(POSIX_PATH_MAX_BYTES - 1);
-        expect(exact.kernelBytes.slice(pointer, pointer + length)).toEqual(
-          new TextEncoder().encode(exactPath),
-        );
-        return 0;
-      },
-    );
-    exact.kernelExports.kernel_set_cwd = exactSetCwd;
-
-    exact.worker.setCwd(41, exactPath);
-
-    expect(exactSetCwd).toHaveBeenCalledOnce();
-    expectScratchTailUntouched(exact);
-
-    const oversized = makeScratchHarness();
-    const oversizedSetCwd = vi.fn(() => -36);
-    oversized.kernelExports.kernel_set_cwd = oversizedSetCwd;
-    const scratchBeforeRejection = oversized.kernelBytes.slice(
-      oversized.scratchOffset,
-      oversized.scratchEnd,
-    );
-
-    expect(() =>
-      oversized.worker.setCwd(41, "x".repeat(POSIX_PATH_MAX_BYTES)),
-    ).toThrow(/cwd|PATH_MAX|too long/i);
-
-    expect(oversizedSetCwd).not.toHaveBeenCalled();
-    expect(
-      oversized.kernelBytes.slice(
-        oversized.scratchOffset,
-        oversized.scratchEnd,
-      ),
-    ).toEqual(scratchBeforeRejection);
-    expectScratchTailUntouched(oversized);
-  });
-
-  it("fails loudly when the required bounded cwd export is absent", () => {
-    const harness = makeScratchHarness(4, ["kernel_set_cwd"]);
-    const scratchBefore = harness.kernelBytes.slice(
-      harness.scratchOffset,
-      harness.scratchEnd,
-    );
-
-    expect(() => harness.worker.setCwd(41, "/tmp")).toThrow(
-      "Kernel missing required kernel_set_cwd export",
-    );
-    expect(
-      harness.kernelBytes.slice(harness.scratchOffset, harness.scratchEnd),
-    ).toEqual(scratchBefore);
-    expectScratchTailUntouched(harness);
-  });
-
   it("generates the logical getgroups return bound", () => {
     expect(SYSCALL_ARGS[ABI_SYSCALLS.Getgroups][0]?.copyOutLength).toEqual({
       type: "return-value",

@@ -602,7 +602,7 @@ The simplest way to run a Wasm program is with `examples/run-example.ts`. For cu
 
 ```typescript
 import { readFileSync } from "fs";
-import { CAPTURED_STDIO, CentralizedKernelWorker } from "../host/src/kernel-worker";
+import { CentralizedKernelWorker } from "../host/src/kernel-worker";
 import { NodePlatformIO } from "../host/src/vfs/host-directories";
 import { NodeWorkerAdapter } from "../host/src/worker-adapter";
 
@@ -652,7 +652,7 @@ const channelOffset = (MAX_PAGES - 2) * 65536;
 new Uint8Array(memory.buffer, channelOffset, CH_TOTAL_SIZE).fill(0);
 
 // Ask Rust to create the process, then attach its host memory and channel.
-const pid = kernelWorker.createProcess(CAPTURED_STDIO);
+const pid = kernelWorker.createProcess();
 kernelWorker.registerProcess(pid, memory, [channelOffset]);
 ```
 
@@ -665,19 +665,13 @@ For a complete example with fork/exec/clone support, see `examples/run-example.t
 await kernelWorker.init(kernelWasmBytes: ArrayBuffer)
 
 // Create a kernel Process and receive its assigned PID
-const pid = kernelWorker.createProcess(CAPTURED_STDIO)
+const pid = kernelWorker.createProcess()
 
 // Attach host memory and channels to that existing Process
 kernelWorker.registerProcess(pid, memory, channelOffsets, options?)
 
-// Set process working directory
-kernelWorker.setCwd(pid, path)
-
-// Give a spawned (non-PTY) process host-supplied stdin: fd 0 becomes the
-// read end of a pipe whose write end the kernel keeps for the owner's requests
-kernelWorker.installHostStdinPipe(pid)
-
-// Write into that pipe. With 1 as the last number it ends after the bytes, so
+// Write into the pipe that is descriptor 0 of a program started without a
+// terminal. With 1 as the last number it ends after the bytes, so
 // readers see EOF; with 0 it stays open for more. Resolves when all is written.
 await kernelWorker.askMachine(MACHINE_REQUEST.giveInput, "", [pid, data.byteLength, 0], data)
 

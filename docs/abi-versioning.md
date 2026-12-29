@@ -5757,3 +5757,20 @@ run in the program's Worker.
 saved computer.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 183
+
+`KIND_RUN_PROGRAM` in `machine_request_wire` starts a program for the machine's
+owner, a file or bytes that the host has. It says all of what the program gets
+(`run_program`), and the kernel checks that before it makes the process. A
+handle of program bytes is `run_program::FIRST_IMAGE_HANDLE` or higher.
+
+`kernel_pty_master_read` takes the process that the terminal was started with,
+and no longer the terminal's number.
+
+These are gone: `kernel_launch_first`, `kernel_create_process_with_stdio`,
+`kernel_pty_create`, `kernel_set_cwd`, `kernel_set_process_credentials`,
+`kernel_set_max_addr`, `kernel_memory_group_launch_create`,
+`kernel_memory_group_launch_join` and `kernel_memory_group_launch_target`.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

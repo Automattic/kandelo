@@ -54,6 +54,7 @@ import {
   CH_ERRNO, CH_RETURN, CH_STATUS, CHANNEL_STATUS_COMPLETE,
   DRI_CLEANUP_COMPLETE,
   PROCESS_MEMORY_ACCESS_READ, PROCESS_MEMORY_ACCESS_WRITE,
+  MACHINE_REQUEST_WIRE,
 } from "./generated/abi";
 import { DriCleanupFault } from "./dri/cleanup-fault.js";
 import { isKernelExportFailure } from "./kernel-entry-gate.js";
@@ -125,11 +126,11 @@ export function getWasmPosixKernelRuntimeAccess(
 }
 
 /**
- * The first host handle a program image is held by (see `#programImages`):
- * far above any handle a `PlatformIO` backend allocates, and still a safe
- * integer.
+ * The first host handle of a program image (see `#programImages`): far above any
+ * that a `PlatformIO` backend allocates, and still a safe integer. The kernel
+ * takes no other for a program.
  */
-const PROGRAM_IMAGE_HANDLE_BASE = 2 ** 48;
+const PROGRAM_IMAGE_HANDLE_BASE = Number(MACHINE_REQUEST_WIRE.runProgram.firstImageHandle);
 
 const wasmPosixKernelTestCapability = {};
 
@@ -597,6 +598,9 @@ export class WasmPosixKernel {
     this.#programImages.set(handle, bytes);
     return BigInt(handle);
   }
+
+  /** Forget a program image that the kernel did not take. */
+  dropProgramImage(handle: bigint): void { this.#programImages.delete(Number(handle)); }
 
   /** How many program images the kernel still holds (tests only). */
   get heldProgramImageCount(): number {

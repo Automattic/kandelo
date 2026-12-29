@@ -16,6 +16,7 @@ import { Worker } from 'node:worker_threads';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
 import { resolveBinary } from '../src/binary-resolver';
 import { compileSdkFixture } from './support/compile-sdk-fixture';
+import { writeGroupHolder } from './support/group-holder';
 import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';
 
 const root = resolve(import.meta.dirname, '../..');
@@ -54,6 +55,7 @@ beforeAll(async () => {
   const fs = KandeloImageFs.create();
   try {
     fs.mkdir('/tmp', 0o1777); fs.mkdir('/bin', 0o755);
+    writeGroupHolder(fs);
     fs.writeFile('/bin/kgpu-gl-link', linked, 0o755);
     fs.writeFile('/bin/kgpu-gl-stack', stack, 0o755);
     fs.writeFile('/bin/kgpu-gl-program', program, 0o755);

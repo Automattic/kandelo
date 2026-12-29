@@ -3536,7 +3536,7 @@ export class LiveKernelHost implements KernelHost {
    * A program that this computer starts with, its init or the program of its
    * terminal, did not start with `error`. Returns whether that was because it
    * was built for another version of Kandelo, which the kernel says with
-   * `EPROTO` (`kernel_launch_first`).
+   * `EPROTO` (`KIND_RUN_PROGRAM`).
    */
   noteFailedStart(error: unknown): boolean {
     const is = error instanceof Error && "errno" in error && error.errno === ERRNO.EPROTO;
