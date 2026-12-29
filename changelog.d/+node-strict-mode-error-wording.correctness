@@ -1,0 +1,1 @@
+**What strict mode refuses is reported in Kandelo's Node as it is in Node.** An assignment to `eval` or `arguments` is now marked in the source line. A function in the place of a statement, a binding called `yield`, and a `"use strict"` in a function with default parameters now have Node's text.

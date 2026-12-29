@@ -1,0 +1,27 @@
+# Purpose: say in a compile error's diagnostic whether the code was in strict
+# mode (js/src/frontend/Parser.cpp).
+#
+# Reason: SpiderMonkey has one text for a function in the place of a statement,
+# and one for a binding called yield. V8 has two for each, by whether the code
+# is in strict mode. The diagnostic already has a field for this, but only the
+# errors that name a token set it.
+#
+# Justification: only the parser knows the mode of the code it is reading; a
+# report's line may not have the directive. Neither the message nor the
+# position changes, and an embedding that does not read the field sees no
+# difference.
+#
+# Exit: drop when upstream's compile errors say whether the code is strict.
+--- a/js/src/frontend/Parser.cpp
++++ b/js/src/frontend/Parser.cpp
+@@ -10993,6 +10993,10 @@ bool GeneralParser<ParseHandler, Unit>::computeErrorMetadata(
+        (offset.is<uint32_t>() && offset.as<uint32_t>() == pos().begin))) {
+     fillParserTokenExtent(pos(), &err->parserDiagnostic);
+   }
++  // The parser words some errors alike in strict and sloppy mode code.
++  if (err->parserDiagnostic.origin == JS::ParserDiagnostic::Origin::None) {
++    err->parserDiagnostic.strict = pc_ && pc_->sc()->strict();
++  }
+   if (offset.is<ErrorReportMixin::Current>()) {
+     return tokenStream.computeErrorMetadata(err, AsVariant(pos().begin));
+   }

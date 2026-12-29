@@ -245,6 +245,13 @@ inline constexpr char kInvalidPrivateFieldResolution[] =
 inline constexpr char kUnexpectedSuper[] = "'super' keyword unexpected here";
 inline constexpr char kUnexpectedNewTarget[] = "new.target expression is not allowed here";
 inline constexpr char kYieldInParameter[] = "Yield expression not allowed in formal parameter";
+inline constexpr char kStrictFunction[] =
+    "In strict mode code, functions can only be declared at top level or inside a block.";
+inline constexpr char kSloppyFunction[] =
+    "In non-strict mode code, functions can only be declared at top level, inside a block, "
+    "or as the body of an if statement.";
+inline constexpr char kIllegalUseStrict[] =
+    "Illegal 'use strict' directive in function with non-simple parameter list";
 inline constexpr char kStrictWith[] = "Strict mode code may not include a with statement";
 inline constexpr char kStrictDelete[] = "Delete of an unqualified identifier in strict mode.";
 inline constexpr char kStrictOctalLiteral[] = "Octal literals are not allowed in strict mode.";
