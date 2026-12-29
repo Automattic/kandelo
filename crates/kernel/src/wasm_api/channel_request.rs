@@ -70,8 +70,7 @@ pub extern "C" fn kernel_channel_retire(pid: u32, tid: u32, channel: u64, genera
             kernel_mark_process_failed(pid, abi::HostProcessFailure::HostTeardown as u32, 0);
         }
         let told = grouped::retire(receipt, reason);
-        let listens = told && reason != left::IMAGE_REPLACED;
-        return if told { left::TOLD } else { 0 } | if listens { left::LISTEN } else { 0 };
+        return if told { left::TOLD | left::LISTEN } else { 0 };
     }
     if reason == left::CHANNEL_CLOSED {
         return 0;
@@ -102,11 +101,7 @@ pub extern "C" fn kernel_channel_retire(pid: u32, tid: u32, channel: u64, genera
         crate::wait_park::retire_task(pid, tid);
     }
     retire(pid, channel, nr, why);
-    // It may ask once more: libc follows a returning exit_group with exit, and
-    // an import can make a call before libc sees the signal. After exit nobody
-    // may listen: that would take the first wake of a thread that gets the
-    // channel next.
-    left::TOLD | if nr == Syscall::Exit as u32 || why == left::IMAGE_REPLACED { 0 } else { left::LISTEN }
+    left::TOLD | if asks_again(nr) { left::LISTEN } else { 0 }
 }
 
 /// Let a thread leave that asks for nothing now.
@@ -123,6 +118,14 @@ fn leave_unasked(pid: u32, tid: u32, channel: u64, status: u32, reason: u32, end
         }
     }
     if asleep { left::TOLD } else { 0 }
+}
+
+/// Whether a thread that hears that it is to leave may ask once more: libc
+/// follows a returning exit_group with exit, and an import can make a call
+/// before libc sees the signal. After exit nobody may listen: that would take
+/// the first wake of a thread that gets the channel next.
+fn asks_again(nr: u32) -> bool {
+    nr != Syscall::Exit as u32
 }
 
 fn exits(nr: u32) -> bool {
@@ -164,12 +167,11 @@ fn request(scratch: usize, pid: u32, tid: u32, channel: u64, generation: u64) ->
     // can still ask, and leave with the answer.
     if !table.get(pid).is_some_and(is_running) {
         retire(pid, channel, nr, left::PROCESS_ENDED);
-        // After `exit` there is no next request to look for.
-        return Ok(if nr == Syscall::Exit as u32 { 0 } else { left::ANSWERED });
+        return Ok(if asks_again(nr) { left::ANSWERED } else { 0 });
     }
     if table.image_request(pid, generation)? == ImageRequest::ExecRetired {
         retire(pid, channel, nr, left::IMAGE_REPLACED);
-        return Ok(left::ANSWERED);
+        return Ok(if asks_again(nr) { left::ANSWERED } else { 0 });
     }
     if leaves(pid) && !exits(nr) {
         crate::wait_park::retire_task(pid, tid);

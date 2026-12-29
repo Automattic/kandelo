@@ -5895,3 +5895,12 @@ number is `EPERM`: a page asks the host to run a program, and the host sees it
 through.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 194
+
+`kernel_channel_retire` also returns `LISTEN` for `IMAGE_REPLACED`, unless the
+thread asked to exit. A host therefore keeps serving the channels of a program
+that `exec` replaced until its threads are gone, and passes the generation of
+that program with each request.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

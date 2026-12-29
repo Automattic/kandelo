@@ -70,6 +70,7 @@ export type ProgramDriverKernel = Pick<
   | "deactivateProcess"
   | "unregisterProcess"
   | "settleRetiredChannelListeners"
+  | "retireChannels"
   | "direct"
   | "reapHostOwnedExitedProcess"
 >;
@@ -280,13 +281,10 @@ export class ProgramDriver<Info extends ProgramImage> {
    */
   async replaced(pid: number, image: Info, mainLeaves: boolean): Promise<void> {
     await this.#begin(pid, image, { kind: FACT.ended, a: REASON.replaced }, mainLeaves).stopped;
-    // The new image's channel is often at the same address. Threads settled
-    // their own listeners when they ended.
-    if (image.space) {
-      // Those of the threads keep pages in use as well.
-      await this.#host.kernel().settleRetiredChannelListeners(pid, image.space);
-    } else if (image.workerAbsence?.proven || image.workerQuiescence?.settled) {
-      await this.#host.kernel().settleRetiredChannelListeners(pid, image.memory, image.channelOffset);
+    // Its threads gave up their channels when they ended. That of the main one
+    // may keep a page of its memory group in use.
+    if (image.space || image.workerAbsence?.proven || image.workerQuiescence?.settled) {
+      await this.#host.kernel().retireChannels(pid, addressSpaceOf(image));
     }
   }
 

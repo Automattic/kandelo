@@ -4005,7 +4005,9 @@ pub mod abi {
     ///     host close an idle channel (`host_close_channel`).
     /// 193: the host's own requests have numbers of their own
     ///     (`machine_request_wire::FIRST_HOST_REQUEST`).
-    pub const HOST_ADAPTER_VERSION: u32 = 193;
+    /// 194: a thread of a replaced program may ask once more after it was told to
+    ///     leave (`channel_request::LISTEN`).
+    pub const HOST_ADAPTER_VERSION: u32 = 194;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

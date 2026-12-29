@@ -81,7 +81,7 @@ export function mockChannels(
         const exits = nr === ABI_SYSCALLS.Exit || nr === ABI_SYSCALLS.ExitGroup;
         if (reason === retire.host_stops && exits) return retired.listen;
         waiting.delete(`${pid}:${tid}`);
-        const listens = nr === ABI_SYSCALLS.Exit || reason === retire.image_replaced ? 0 : retired.listen;
+        const listens = nr === ABI_SYSCALLS.Exit ? 0 : retired.listen;
         if (reason === retire.process_ended && exits) {
           publish(pid, Number(channel), 0, 0);
           return retired.told | listens;
