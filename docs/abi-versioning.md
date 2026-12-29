@@ -5943,3 +5943,12 @@ Programs keep ABI 56. Rebuild the kernel and host together.
   for a process that runs or is stopped, and `-ESRCH` for one that is gone.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 198
+
+The device notice `KIND_TERMINAL` says that the terminal that a process was
+started with has output, or that no program can write there any more. A host reads
+with `kernel_pty_master_read` until that answers 0, or `-ENOENT` for a terminal
+that is gone. It does not have to look after each call.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

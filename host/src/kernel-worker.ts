@@ -243,6 +243,8 @@ const GROUP_PLACE_PATIENCE_MS = 5000;
 
 /** Errno values */
 const ESRCH = 3;
+/** How much of a terminal's output is passed on at once. */
+const TERMINAL_OUTPUT_BYTES = 4096;
 const EAGAIN = 11;
 const EADDRNOTAVAIL = 99;
 const ENETUNREACH = 101;
@@ -2700,86 +2702,33 @@ export class CentralizedKernelWorker {
 
   // ── PTY management ──
 
-  #readPtyMasterWithinKernelEntry(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-  ): Uint8Array | null {
-    const kernelPtyMasterRead = this.#kernelInstanceForEntry(entry).exports.kernel_pty_master_read as
-      ((pid: number, bufPtr: KernelPointer, bufLen: number) => number) | undefined;
-    if (!kernelPtyMasterRead) return null;
-    const scratch = this.#requireMainScratchRegion();
-    const request = Math.min(4096, scratch.capacity);
-    return scratch.withLease((lease) => {
-      const args = [
-        pid,
-        lease.exportPointer(0, request),
-        request,
-      ] as const;
-      const n = this.#invokeEntryScratchExport(
-        entry,
-        lease,
-        "kernel_pty_master_read",
-        args,
-      );
-      if (n <= 0) return null;
-      if (!Number.isSafeInteger(n) || n > request) {
-        throw new KernelScratchError(
-          "kernel PTY read exceeded its requested scratch capacity",
-          EIO,
-        );
-      }
-      return lease.copyOut(0, n);
+  /** Pass on what programs write to the terminal that `pid` was started with. */
+  onPtyOutput(pid: number, callback: (data: Uint8Array) => void): void {
+    this.ptyOutputCallbacks.set(pid, callback);
+    this.#runOrDeferKernelEntry("terminal output", (entry) => {
+      this.#passOnTerminalOutputWithinKernelEntry(pid, entry);
+      return undefined;
     });
   }
 
-  /** Pass on what is written to the terminal that `pid` was started with. */
-  onPtyOutput(pid: number, callback: (data: Uint8Array) => void): void {
-    this.ptyOutputCallbacks.set(pid, callback);
-    this.#queuePtyOutputDrain(pid);
-  }
-
-  #queuePtyOutputDrain(pid: number): void {
-    this.#runOrDeferKernelEntry(
-      "PTY output drain",
-      (entry) => {
-        if (!this.ptyOutputCallbacks.has(pid)) return;
-        const data = this.#readPtyMasterWithinKernelEntry(pid, entry);
-        if (data === null) return;
-        entry.deferObserverEffect(() => {
-          const callback = this.ptyOutputCallbacks.get(pid);
-          if (callback) callback(data);
-        });
-        entry.deferProtocolEffect(() => {
-          this.#queuePtyOutputDrain(pid);
-        });
-      },
-    );
-  }
-
-  /**
-   * Drain all active PTY outputs. Called after each syscall completion
-   * to flush any program output produced during the syscall.
-   */
-  private drainAllPtyOutputs(entry?: KernelWorkerEntryContext): void {
-    if (this.ptyOutputCallbacks.size === 0) return;
-    for (const pid of this.ptyOutputCallbacks.keys()) {
-      if (!entry) {
-        this.#queuePtyOutputDrain(pid);
-        continue;
+  #passOnTerminalOutputWithinKernelEntry(pid: number, entry: KernelWorkerEntryContext): void {
+    const callback = this.ptyOutputCallbacks.get(pid);
+    // It reads when it comes.
+    if (!callback) return;
+    for (;;) {
+      const data = this.#requireMainScratchRegion().withLease((lease) => {
+        const count = this.#invokeEntryScratchExport(entry, lease, "kernel_pty_master_read", [
+          pid, lease.exportPointer(0, TERMINAL_OUTPUT_BYTES), TERMINAL_OUTPUT_BYTES,
+        ]);
+        if (count > TERMINAL_OUTPUT_BYTES) throw new KernelScratchError(`${count} bytes of terminal output`, EIO);
+        return count > 0 ? lease.copyOut(0, count) : count;
+      });
+      if (typeof data === "number") {
+        // No program can write there any more.
+        if (data !== 0) this.ptyOutputCallbacks.delete(pid);
+        return;
       }
-      for (;;) {
-        const data = this.#readPtyMasterWithinKernelEntry(pid, entry);
-        if (data === null) break;
-        // WHY: own every byte while this exact kernel entry remains live, but
-        // invoke the untrusted terminal observer only after scope revocation.
-        // Register these effects before channel publication so a guest cannot
-        // resume before all output caused by its syscall reaches the host.
-        const ownedData = data;
-        entry.deferObserverEffect(() => {
-          const callback = this.ptyOutputCallbacks.get(pid);
-          if (callback) callback(ownedData);
-        });
-      }
+      entry.deferObserverEffect(() => { callback(data); });
     }
   }
 
@@ -2840,7 +2789,6 @@ export class CentralizedKernelWorker {
       else (this.#kernelInstanceForEntry(entry).exports.kernel_process_detached as (pid: number) => void)(pid);
       this.processes.delete(pid);
       this.#cleanupProcessNetworkWithinKernelEntry(pid, entry);
-      if (remove) this.ptyOutputCallbacks.delete(pid);
       return undefined;
     });
     return result;
@@ -3841,7 +3789,6 @@ export class CentralizedKernelWorker {
     }
     if ((left & bits.programs) !== 0) this.#askAboutProgramsAfterKernelEntry(entry);
     if ((left & bits.thread_ended) !== 0) this.#removeChannelWithinKernelEntry(pid, channel.channelOffset, entry);
-    this.drainAllPtyOutputs(entry);
     if ((left & bits.events) !== 0) this.#settleWithinKernelEntry(entry);
     if ((left & bits.timer) !== 0) this.#armKernelWaitTimer((exports.kernel_wait_next_timeout_ns as () => bigint)());
     if ((left & bits.answered) !== 0) entry.deferProtocolEffect(() => { this.relistenChannel(channel); });
@@ -4782,6 +4729,8 @@ export class CentralizedKernelWorker {
         } else if (kind === kinds.session) {
           const session = this.#sessionSnapshotWithinKernelEntry(entry);
           entry.deferProtocolEffect(() => { this.sessionLinks.changed(session); return undefined; });
+        } else if (kind === kinds.terminal) {
+          this.#passOnTerminalOutputWithinKernelEntry(id, entry);
         } else if (kind === kinds.displaySize) {
           // The GPU worker draws the first CRTC.
           if (id === 1) entry.deferObserverEffect(() => { this.#kgpuHost?.setDisplaySize(status >>> 16, status & 0xffff); });
@@ -4832,8 +4781,6 @@ export class CentralizedKernelWorker {
     setImmediate(() => {
       this.#kernelWaitSettleScheduled = false;
       this.#runOrDeferKernelEntry("kernel wait settle", (entry) => {
-        // A terminal echoes what is typed.
-        this.drainAllPtyOutputs(entry);
         this.#settleWithinKernelEntry(entry);
         return undefined;
       });

@@ -2339,7 +2339,10 @@ Node and browser workers attach the host's PTY output forwarding before an
 ordinary or grouped process starts. When a child inherits a PTY slave across
 fork, its writes reach the same master as the parent's writes. The kernel
 owns the descriptor and PTY buffers, and the host forwards bytes from the
-master.
+master: a notice (`KIND_TERMINAL`) says that there are some, and the host reads
+until none are left. The terminal is gone once its first process has ended, no
+process has its slave side open and the host has read the last output
+(`pty::read_for_host`).
 
 ### Activity terminal ownership
 
