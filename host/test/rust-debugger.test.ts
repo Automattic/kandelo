@@ -6,12 +6,15 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { resolveBinary } from "../src/binary-resolver";
 import { buildRustBacktraceFixture } from "./fixtures/rust-backtrace-build";
+import { prepareRuntimeMetadataXtask } from "../../scripts/package-runtime-file";
 
 const repo = resolve(import.meta.dirname, "../..");
-let directory: string, program: string, image: string, kernel: string;
+let directory: string, program: string, image: string, kernel: string, xtask: string;
 beforeAll(async () => {
   directory = mkdtempSync(join(process.env.KANDELO_AGENT_SCRATCH_DIR ?? tmpdir(), "kandelo-rust-debugger-"));
   program = buildRustBacktraceFixture(directory);
+  // The command would build it otherwise, within its time limit.
+  xtask = prepareRuntimeMetadataXtask(repo);
   kernel = resolveBinary("kernel.wasm");
   const fs = KandeloImageFs.create();
   fs.mkdir("/usr"); fs.mkdir("/usr/bin");
@@ -23,7 +26,7 @@ function run(commands: string, mode = "capture") {
   const result = spawnSync(process.execPath, ["--import", "tsx/esm", "scripts/debug-rust.ts", program,
     "--break", "programs/rust/backtrace/src/main.rs:5", "--commands", commands,
     "--image", image, "--kernel", kernel, "--", mode], {
-    cwd: repo, env: { ...process.env, RUST_BACKTRACE: "0" }, encoding: "utf8", timeout: 60_000, maxBuffer: 8 * 1024 ** 2,
+    cwd: repo, env: { ...process.env, RUST_BACKTRACE: "0", WASM_POSIX_XTASK_BIN: xtask }, encoding: "utf8", timeout: 60_000, maxBuffer: 8 * 1024 ** 2,
   });
   expect(result.error).toBeUndefined();
   expect(result.stderr).not.toMatch(/destroy drain timed out|force-terminating/);

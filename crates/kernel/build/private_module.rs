@@ -86,7 +86,7 @@ pub const NET_GATEWAY: Module = Module {
 
 pub const WASM_READER: Module = Module {
     package: "wasm-reader",
-    inputs: &["crates/wasm-artifact", "crates/program-abi/src", "crates/shared/src"],
+    inputs: &["crates/wasm-artifact", "crates/wasm-debug-info", "crates/program-abi/src", "crates/shared/src"],
     optimize: "s",
     import_module: reader::IMPORT_MODULE,
     memory: reader::IMPORT_MEMORY,

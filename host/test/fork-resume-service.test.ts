@@ -22,7 +22,7 @@ import {
 } from "../src/fork-resume-service";
 import { ForkResumeGenerator } from "../src/fork-resume-generator";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
-import { kernelForkResumeModule, kernelRetirementChecksModule } from "./support/syscall-submit-module";
+import { kernelForkResumeModule, kernelRetirementChecksModule, kernelWasmReader } from "./support/syscall-submit-module";
 import { RETIREMENT_IMPORT_MODULE } from "../src/generated/abi";
 import { useRetirementChecks } from "../src/retirement-checks";
 
@@ -31,6 +31,7 @@ const BUILD_TIMEOUT_MS = 120_000;
 const EMPTY_MODULE = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
 
 let generator: WebAssembly.Module;
+let reader: WebAssembly.Module;
 let retirementChecks: WebAssembly.Module;
 let program: ForkResumeClientProgram;
 /** One whose `main` forks in a loop. */
@@ -51,6 +52,7 @@ function onDemandProgram(key: string, source: string): ForkResumeClientProgram {
 
 beforeAll(async () => {
   generator = await kernelForkResumeModule();
+  reader = (await kernelWasmReader()).module;
   retirementChecks = await kernelRetirementChecksModule();
   program = onDemandProgram("p01", "programs/p_01_fork_main_thread.c");
   looping = onDemandProgram("churn", "host/test/fixtures/fork-churn.c");
@@ -68,6 +70,7 @@ function host(create: (() => ForkResumeServiceWorker) | null = createNodeForkRes
       return worker;
     }),
     () => generator,
+    () => reader,
   );
   return { service, workers };
 }
@@ -127,7 +130,7 @@ describe("fork resume generator Worker", () => {
     // On JavaScriptCore the generator has the rewriter, and serves programs in
     // memory groups too, whose Workers use no checks and supply no import.
     const service = new ForkResumeServiceHost(
-      createNodeForkResumeServiceWorker, () => generator, () => retirementChecks,
+      createNodeForkResumeServiceWorker, () => generator, () => reader, () => retirementChecks,
     );
     // `main` and the two libc functions under it. The checks go in `main`'s
     // loop: code with no loop or unknown call gets none.

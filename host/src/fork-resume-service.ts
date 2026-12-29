@@ -23,10 +23,15 @@
  * then works while the kernel starts the child's Worker, and keeps the
  * bytes, so the parent's own resume and the child's find them.
  *
+ * The same Worker names the frames of a stack that a program captures of itself
+ * (`wasm-stack-capture.ts`), which is the same need: the program waits, no other
+ * process must, and one Wasm memory serves the whole computer.
+ *
  * WHY TypeScript: this file only carries stacks and bytes between Workers.
  * Generation is the Rust generator's (`fork-resume-generator.ts`); what to
  * resume is decided by the program's frames.
  */
+import type { ProgramBytes } from "./program-bytes.ts";
 import { resumeCodeChecks } from "./retirement-checks.ts";
 import type {
   ForkResumeGeneratorProgram,
@@ -76,11 +81,27 @@ export type ForkResumeServiceControl =
   | {
       readonly type: "init";
       readonly generator: WebAssembly.Module;
+      /** The kernel's reader of Wasm files (`wasm-reader.ts`). */
+      readonly reader: WebAssembly.Module;
       /** [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Adds retirement
        * checks to generated code (`retirement-checks.ts`). */
       readonly retirementChecks?: WebAssembly.Module;
     }
   | { readonly type: "connect"; readonly port: MessagePort; readonly response: SharedArrayBuffer };
+
+/** A stack that a program captured, to make a packet of. */
+export interface CapturedStack {
+  /** Names the program, of which `program` is the bytes. */
+  readonly key: string;
+  /** What the engine says of the stack. */
+  readonly text: string;
+  /** Whether each frame of Wasm is the program's, and no library's. */
+  readonly known: boolean;
+  readonly version: 1 | 2;
+  /** At most as many bytes as the response window has. */
+  readonly capacity: number;
+  readonly maximumFrames: number;
+}
 
 /** What a process or thread Worker sends the generator over its channel. */
 export type ForkResumeClientMessage =
@@ -106,6 +127,13 @@ export type ForkResumeClientMessage =
       readonly sites: readonly ForkResumeGeneratorSite[];
       readonly checks: { readonly wide: boolean } | undefined;
       readonly label: string;
+    }
+  | {
+      readonly type: "stack";
+      readonly sequence: number;
+      readonly stack: CapturedStack;
+      /** Left out at first: the service often knows the program. */
+      readonly program: ProgramBytes | undefined;
     }
   | { readonly type: "fetch"; readonly sequence: number; readonly buffer: SharedArrayBuffer };
 
@@ -311,6 +339,21 @@ export class ForkResumeServiceClient {
     throw new Error(`${label}: the fork resume generator kept asking for programs`);
   }
 
+  /** The packet of `kandelo.stack.v1` or `.v2` for a captured stack. */
+  namedStack(stack: CapturedStack, program: () => ProgramBytes): Uint8Array {
+    for (const bytes of [undefined, program]) {
+      const channel = this.#open();
+      const status = this.#request(channel, (sequence) => ({
+        type: "stack", sequence, stack, program: bytes?.(),
+      }), "stack capture");
+      if (status === FORK_RESUME_STATUS_MODULE) {
+        return channel.window.slice(0, Atomics.load(channel.words, FORK_RESUME_LENGTH));
+      }
+      if (status !== FORK_RESUME_STATUS_NEED) throw new Error(this.#text(channel));
+    }
+    throw new Error("stack capture: the generator Worker asked twice for the program");
+  }
+
   /** Close the channel; a later request connects again. */
   close(): void {
     this.#channel?.port.close();
@@ -335,6 +378,7 @@ export interface ForkResumeServiceWorker {
 export class ForkResumeServiceHost {
   readonly #create: (() => ForkResumeServiceWorker) | undefined;
   readonly #generator: () => WebAssembly.Module;
+  readonly #reader: () => WebAssembly.Module;
   readonly #retirementChecks: () => WebAssembly.Module | undefined;
   readonly #status = new SharedArrayBuffer(FORK_RESUME_STATUS_BYTES);
   #worker: ForkResumeServiceWorker | undefined;
@@ -342,15 +386,18 @@ export class ForkResumeServiceHost {
   /**
    * `create` starts a generator Worker; undefined on a host that has none,
    * whose connections fail. `generator` is the kernel's generator module,
+   * `reader` its reader of Wasm files,
    * and `retirementChecks` its rewriter where the engine needs one.
    */
   constructor(
     create: (() => ForkResumeServiceWorker) | undefined,
     generator: () => WebAssembly.Module,
+    reader: () => WebAssembly.Module,
     retirementChecks: () => WebAssembly.Module | undefined = () => undefined,
   ) {
     this.#create = create;
     this.#generator = generator;
+    this.#reader = reader;
     this.#retirementChecks = retirementChecks;
   }
 
@@ -386,6 +433,7 @@ export class ForkResumeServiceHost {
       started.postMessage({
         type: "init",
         generator: this.#generator(),
+        reader: this.#reader(),
         retirementChecks: this.#retirementChecks(),
       });
       this.#worker = worker;

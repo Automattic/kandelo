@@ -24,6 +24,7 @@ path = "src/main.rs"
 [dependencies]
 wasm-posix-shared = { path = "../../crates/shared" }
 wasm-artifact = { path = "../../crates/wasm-artifact" }
+wasm-debug-info = { path = "../../crates/wasm-debug-info" }
 artifact-resolver = { path = "../../crates/artifact-resolver" }
 kgpu-stream = { path = "../../crates/kgpu-stream" }
 # The VFS image reader and writer the kernel itself uses. `vfs-image` (and the

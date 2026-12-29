@@ -31,7 +31,7 @@ let cancel!: (error: Error) => void;
 const cancelled = new Promise<never>((_resolve, reject) => { cancel = reject; });
 void cancelled.catch(() => {});
 const stop = () => { quitting = true; cancel(new Error("debug session cancelled")); };
-const debug = createRustDebugSession(bytes, breakpoint, commands, stop);
+const debug = await createRustDebugSession(program, bytes, breakpoint, commands, stop);
 const transport = new NodeWorkerDebugger(debug.callbacks);
 const log = (text: string) => process.stderr.write(text + "\n");
 const host = new NodeKernelHost({

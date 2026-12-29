@@ -37,7 +37,7 @@ let quitting = false, cancel!: (error: Error) => void;
 const cancelled = new Promise<never>((_resolve, reject) => { cancel = reject; });
 void cancelled.catch(() => {});
 const stop = () => { quitting = true; cancel(new Error('debug session cancelled')); };
-const debug = createRustDebugSession(bytes, breakpoint, commands, stop);
+const debug = await createRustDebugSession(program, bytes, breakpoint, commands, stop);
 // Serve only the artifacts explicitly selected on this command line. Source
 // names in debug metadata never select files on the embedding computer.
 const files = new Map<string,string>([['/program.wasm', resolve(program)]]);

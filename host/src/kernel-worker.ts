@@ -1533,6 +1533,7 @@ export class CentralizedKernelWorker {
     this.#forkResumeService = new ForkResumeServiceHost(
       config.forkResumeServiceWorker,
       () => this.forkResumeModule(),
+      () => this.wasmReader().module,
       () => this.retirementChecksModule(),
     );
     this.#kgpuHost = config.kgpu === undefined ? null : new KgpuHost({

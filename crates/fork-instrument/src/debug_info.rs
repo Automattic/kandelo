@@ -7,55 +7,14 @@ use wasmparser::{Encoding, Parser, Payload};
 
 mod scopes;
 mod source_map;
-pub use scopes::{Context as InlineContext, Frame, Inlining};
 pub(crate) use source_map::Recorder;
-pub use source_map::SourceMap;
-
-/// Optional, additive diagnostic metadata. Appended after Code, so embedding
-/// it cannot move the instruction offsets described by the map.
-pub const SECTION: &str = "kandelo.debug.lines";
-/// Version 1 is a flat map. Version 2 adds inlined call stacks in the
-/// scopes proposal's `scopes` and `ranges` (the 2026-11-10 shape); a map
-/// without inlined code keeps version 1, so older readers still use it.
-const MAP_MAGIC: &[u8; 8] = b"KDBG\x01\0\0\0";
-const MAP_MAGIC_STACKS: &[u8; 8] = b"KDBG\x02\0\0\0";
-
-pub fn embedded_map(input: &[u8], limits: Limits) -> Result<Option<SourceMap>> {
-    ensure!(
-        input.starts_with(b"\0asm\x01\0\0\0"),
-        "debug locations require a core Wasm module"
-    );
-    let mut map = None;
-    let mut code = None;
-    for payload in Parser::new(0).parse_all(input) {
-        if let Payload::CustomSection(section) = payload? {
-            if section.name() == SECTION {
-                ensure!(map.is_none(), "duplicate embedded source map");
-                use sha2::{Digest, Sha256};
-                let data = section.data();
-                ensure!(
-                    data.len() >= 48 && (&data[..8] == MAP_MAGIC || &data[..8] == MAP_MAGIC_STACKS),
-                    "unsupported embedded source-map format"
-                );
-                let range = code_range(input)?;
-                ensure!(
-                    u64::from_le_bytes(data[8..16].try_into().unwrap()) == range.start as u64,
-                    "stale embedded source map: Code section moved"
-                );
-                ensure!(
-                    data[16..48] == Sha256::digest(&input[range.clone()])[..],
-                    "stale embedded source map: executable code changed"
-                );
-                map = Some(SourceMap::read(&data[48..], limits)?);
-                code = Some(range);
-            }
-        }
-    }
-    if let Some(map) = &mut map {
-        map.check_offsets(code.unwrap())?;
-    }
-    Ok(map)
-}
+pub use source_map::Rewrite;
+// The reader is a crate of its own: a JavaScript host names the frames of a
+// program's stack with it.
+pub use wasm_debug_info::{
+    Frame, InlinedStack, Inlining, Limits, Location, MAP_MAGIC, MAP_MAGIC_STACKS, SECTION, SourceMap, code_range,
+    embedded_map,
+};
 
 pub fn attach_map(
     input: &crate::artifact_io::MappedArtifact,
@@ -101,37 +60,6 @@ pub fn attach_map(
 
 type DwarfReader<'a> = EndianSlice<'a, LittleEndian>;
 
-#[derive(Clone, Copy, Debug)]
-pub struct Limits {
-    pub section_bytes: usize,
-    pub rows: usize,
-    pub files: usize,
-    pub path_bytes: usize,
-    pub total_path_bytes: usize,
-}
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            section_bytes: 64 * 1024 * 1024,
-            rows: 1_000_000,
-            files: 4096,
-            path_bytes: 16 * 1024,
-            total_path_bytes: 4 * 1024 * 1024,
-        }
-    }
-}
-
-/// File indices refer to `LineTable::files`; line and column are zero-based.
-/// A zero column also represents DWARF's left-edge location. A nonzero
-/// `context` names the inlined call stack the location is in
-/// ([`Inlining::contexts`]); 0 is code that was not inlined.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Location {
-    pub file: u32,
-    pub line: u32,
-    pub column: u32,
-    pub context: u32,
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Span {
     start: u64,
@@ -318,15 +246,6 @@ pub(crate) fn code_offset(input: &[u8]) -> Result<u64> {
     Ok(code_range(input)?.start as u64)
 }
 
-fn code_range(input: &[u8]) -> Result<Range<usize>> {
-    for payload in Parser::new(0).parse_all(input) {
-        if let Payload::CodeSectionStart { range, .. } = payload? {
-            return Ok(range);
-        }
-    }
-    anyhow::bail!("debug locations require a Code section")
-}
-
 fn code_span(code: &Range<usize>, start: u64, end: u64) -> Option<Range<u64>> {
     let length = (code.end - code.start) as u64;
     if start >= length || end <= start {
@@ -418,18 +337,18 @@ fn read_inlined(
                 .iter()
                 .map(|enclosing| enclosing.call_site)
                 .chain(std::iter::once(call_site));
-            let callers: Option<Vec<scopes::Frame>> = chain
+            let callers: Option<Vec<Frame>> = chain
                 .iter()
                 .zip(sites)
                 .map(|(enclosing, site)| {
-                    site.map(|location| scopes::Frame {
+                    site.map(|location| Frame {
                         name: enclosing.name,
                         location,
                     })
                 })
                 .collect();
             if let Some(callers) = callers {
-                let context = inlining.context(scopes::Context { callers, name }, limits)?;
+                let context = inlining.context(InlinedStack { callers, name }, limits)?;
                 let mut ranges = dwarf.die_ranges(unit, entry).context("reading inlined ranges")?;
                 while let Some(range) = ranges.next().context("reading inlined ranges")? {
                     if let Some(span) = code_span(code, range.begin, range.end) {

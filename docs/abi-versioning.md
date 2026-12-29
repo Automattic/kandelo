@@ -5652,3 +5652,13 @@ settles, and waits on its own timer after a failure. It reports the launch with
 `_activate`, `_take_pending` and `_drain_notifications` are gone.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 177
+
+The reader of Wasm files also reads a program's function names and debug map
+(`wr_debug`), and makes the packet of `kandelo.stack.v1` and `.v2` from an engine's
+text of the stack (`wr_text`, `wr_stack`; `wasm_posix_shared::wasm_reader`,
+version 6). An instance for the whole computer does this in the generator Worker.
+The packets are as before.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

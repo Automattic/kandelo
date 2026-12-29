@@ -23,6 +23,19 @@
 //!   `{"error":"why it is no library"}`.
 //! - `wr_record()` and `wr_record_length()`: the record that libc reads of it.
 //!   The length is a negative errno for a library that libc cannot map.
+//!
+//! For programs that capture their own stack (`kandelo.stack.v1`, `.v2`), in an
+//! instance that serves the whole computer:
+//!
+//! - `wr_debug(length)`: read what a program of `length` bytes says of its
+//!   functions and lines, and keep it instead of the last program's. 0, or -1 if it cannot be read.
+//! - `wr_text(length)`: where the host puts that many bytes of UTF-8, the
+//!   engine's text of the stack.
+//! - `wr_stack(length, known, version, capacity, maximum)`: make the packet of
+//!   that text for the program, in `version` 1 or 2, of at most `capacity` bytes
+//!   and `maximum` frames. `known` is 0 while a frame can be of a library.
+//!   Returns the packet's length, or 0 if the text is no UTF-8; the packet is at
+//!   `wr_record()`.
 #![cfg_attr(target_arch = "wasm32", no_std)]
 #![cfg_attr(target_arch = "wasm32", no_main)]
 
@@ -41,6 +54,7 @@ mod module {
     };
     use alloc::vec::Vec;
     use wasm_artifact::{FactsError, condense::{Source, condense}, host_facts, library};
+    use wasm_debug_info::{Capture, DebugInfo, Limits, capture};
     use wasm_posix_shared::{Errno, wasm_reader as abi};
 
     // The name must equal `abi::IMPORT_READ`; the kernel build checks it.
@@ -54,17 +68,32 @@ mod module {
         length: usize,
     }
 
+    const UNREADABLE: &str = "the host could not read the file";
+
+    impl Host {
+        fn fill(&self, offset: usize, out: &mut [u8]) -> bool {
+            // SAFETY: the host writes exactly `out.len()` bytes into `out`.
+            unsafe { host_read(offset as u32, out.len() as u32, out.as_mut_ptr()) == 0 }
+        }
+    }
+
     impl Source for Host {
         fn len(&self) -> usize {
             self.length
         }
 
         fn read(&self, offset: usize, out: &mut [u8]) -> Result<(), FactsError> {
-            // SAFETY: the host writes exactly `out.len()` bytes into `out`.
-            match unsafe { host_read(offset as u32, out.len() as u32, out.as_mut_ptr()) } {
-                0 => Ok(()),
-                _ => Err(FactsError("the host could not read the file".into())),
-            }
+            self.fill(offset, out).then_some(()).ok_or_else(|| FactsError(UNREADABLE.into()))
+        }
+    }
+
+    impl wasm_debug_info::Source for Host {
+        fn len(&self) -> usize {
+            self.length
+        }
+
+        fn read(&self, offset: usize, out: &mut [u8]) -> anyhow::Result<()> {
+            self.fill(offset, out).then_some(()).ok_or_else(|| anyhow::anyhow!(UNREADABLE))
         }
     }
 
@@ -82,6 +111,9 @@ mod module {
     static CONTRACT: State<[u8; 32]> = State(UnsafeCell::new([0; 32]));
     static FACTS: State<String> = State(UnsafeCell::new(String::new()));
     static RECORD: State<Result<Vec<u8>, library::Refusal>> = State(UnsafeCell::new(Ok(Vec::new())));
+
+    static DEBUG: State<Option<DebugInfo>> = State(UnsafeCell::new(None));
+    static TEXT: State<Vec<u8>> = State(UnsafeCell::new(Vec::new()));
 
     struct Allocator(UnsafeCell<dlmalloc::Dlmalloc>);
     unsafe impl Sync for Allocator {}
@@ -146,6 +178,36 @@ mod module {
             Err(library::Refusal::Invalid) => -(Errno::EINVAL as i32),
             Err(library::Refusal::NotExecutable) => -(Errno::ENOEXEC as i32),
         }
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn wr_debug(length: usize) -> i32 {
+        // First free what there is of the last program.
+        *DEBUG.get() = None;
+        *DEBUG.get() = DebugInfo::read(&Host { length }, Limits::default()).ok();
+        if DEBUG.get().is_some() { 0 } else { -1 }
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn wr_text(length: usize) -> usize {
+        TEXT.get().clear();
+        TEXT.get().resize(length, 0);
+        TEXT.get().as_ptr() as usize
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn wr_stack(length: usize, known: u32, version: u32, capacity: usize, maximum: usize) -> usize {
+        let Some(Ok(text)) = TEXT.get().get(..length).map(core::str::from_utf8) else { return 0 };
+        let packet = capture(Capture {
+            text,
+            module: DEBUG.get().as_ref().filter(|_| known != 0),
+            inlined: version != 1,
+            capacity,
+            maximum_frames: maximum,
+        });
+        let length = packet.len();
+        *RECORD.get() = Ok(packet);
+        length
     }
 
     #[unsafe(no_mangle)]

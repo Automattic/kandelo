@@ -59,15 +59,14 @@ describe('explicit process views and copies', () => {
   it('writes stack packets through split virtual pages and checks authority before formatting', () => {
     const { group, words, pte } = fixture();
     let calls = 0;
-    const capture = createStackCaptureImport(group, 4, new ArrayBuffer(0), () => false,
-      () => { calls++; return 'at inner (wasm://wasm/a:wasm-function[1]:0x32)'; });
+    const made = Uint8Array.from({ length: 100 }, (_, index) => index);
+    const capture = createStackCaptureImport(group, 4, () => made, () => false,
+      () => { calls++; return ''; });
     const address = P - 17, capacity = 256;
     fillProcessBytes(group, address, capacity, 0xa5);
     const length = capture(address, capacity, 8);
-    expect(length).toBeGreaterThan(stack.STACK_HEADER_BYTES);
-    const packet = processDataView(group, address, length);
-    expect(packet.getUint32(0, true)).toBe(stack.STACK_MAGIC);
-    expect(packet.getUint32(stack.STACK_COUNT_OFFSET, true)).toBe(1);
+    expect(length).toBe(made.length);
+    expect(readProcessBytes(group, address, length)).toEqual(made);
     expect(calls).toBe(1);
     fillProcessBytes(group, address, capacity, 0xa5);
     words[pte + 1] &= ~2;
@@ -78,7 +77,7 @@ describe('explicit process views and copies', () => {
   it('rechecks stack output authority after a synchronous callback changes mappings', () => {
     const { group, words, pte } = fixture(), address = P - 17, capacity = 256;
     fillProcessBytes(group, address, capacity, 0xa5);
-    const capture = createStackCaptureImport(group, 4, new ArrayBuffer(0), () => false,
+    const capture = createStackCaptureImport(group, 4, () => new Uint8Array(100), () => false,
       () => { words[pte + 1] &= ~2; return ''; });
     expect(capture(address, capacity, 8)).toBe(stack.STACK_INVALID_ADDRESS);
     expect(readProcessBytes(group, address, capacity)).toEqual(new Uint8Array(capacity).fill(0xa5));

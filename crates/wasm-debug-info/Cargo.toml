@@ -1,0 +1,20 @@
+[package]
+name = "wasm-debug-info"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Function names and source lines of a WebAssembly module, for stack traces and debuggers"
+publish = false
+
+# no_std + alloc: the fork instrumenter reads and rewrites source maps with it on
+# the build machine, and the reader of Wasm files (crates/wasm-reader) names the
+# frames of a program's stack with it in the JavaScript hosts.
+[dependencies]
+anyhow = { version = "1", default-features = false }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+sha2 = { version = "0.10", default-features = false }
+wasm-posix-program-abi = { path = "../program-abi" }
+wasmparser = { version = "0.247", default-features = false }
+
+[dev-dependencies]
+wat = "1"

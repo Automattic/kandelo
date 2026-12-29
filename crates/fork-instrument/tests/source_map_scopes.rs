@@ -5,7 +5,7 @@
 //! Binaryen wrote. Kandelo re-encodes each map, and Binaryen must read the
 //! same stacks from that as from its own. Requires the dev shell's wasm-opt
 //! (Binaryen 134 or later).
-use fork_instrument::debug_info::{Limits, SourceMap};
+use fork_instrument::debug_info::{Limits, Rewrite as _, SourceMap};
 use std::process::Command;
 
 type Stack = Vec<(Option<String>, String)>;
