@@ -15,4 +15,4 @@ runtime-core = { path = "../runtime-core" }
 sha2 = "0.10"
 wasm-artifact = { path = "../wasm-artifact" }
 wasm-posix-shared = { path = "../shared" }
-wasmtime = { version = "48", default-features = false, features = ["anyhow", "cranelift", "runtime", "std", "threads", "gc", "gc-drc"] }
+wasmtime = { version = "48", default-features = false, features = ["anyhow", "cranelift", "runtime", "std", "threads", "gc", "gc-drc", "parallel-compilation"] }
