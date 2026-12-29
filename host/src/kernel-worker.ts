@@ -156,7 +156,7 @@ import {
 } from "./exchange-host";
 import { type KernelExecContentIdentity, WasmModuleCache } from "./wasm-module-cache";
 import { RetirementChecksService } from "./retirement-checks-service";
-import { SharedLibraries } from "./shared-libraries";
+import { SharedLibraries, type LinkedLibrary } from "./shared-libraries";
 import {
   describeHttpRequest,
   httpRequestFailure,
@@ -5362,6 +5362,28 @@ export class CentralizedKernelWorker {
     return refusal;
   }
 
+  /** The libraries that the program found for a request was linked against,
+   * and theirs, as `crates/runtime-core/src/linked_libraries.rs` finds them. */
+  linkedLibraries(pid: number, request: number, target: number): readonly LinkedLibrary[] {
+    const found: LinkedLibrary[] = [];
+    const region = this.#requireMainScratchRegion();
+    this.#execRequestEntry("linked libraries", pid, (entry) => region.withLease((lease) => {
+      const length = this.#invokeEntryScratchExport(entry, lease, "kernel_exec_linked_libraries", [
+        pid, request, target, lease.exportPointer(0, region.capacity), region.capacity,
+      ]);
+      if (length < 0) return length;
+      const bytes = lease.copyOut(0, length);
+      const view = new DataView(bytes.buffer, bytes.byteOffset, length);
+      for (let at = 0; at < length;) {
+        const end = at + 8 + view.getUint32(at + 4, true);
+        found.push({ version: view.getInt32(at, true), path: new TextDecoder().decode(bytes.subarray(at + 8, end)) });
+        at = end;
+      }
+      return 0;
+    }));
+    return found;
+  }
+
   /**
    * Tell the kernel what a host-launched process runs, before it runs
    * (`Process::exe` in the kernel): the open file `/proc/<pid>/exe` names and
@@ -9449,7 +9471,8 @@ export class CentralizedKernelWorker {
       request,
       limits,
       compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
-      prepareLibraries: (...launch) => this.sharedLibraries.prepare(...launch),
+      prepareLibraries: (module, grouped) => this.sharedLibraries.prepare(
+        module, grouped, () => retryKernelEntryResult(() => this.linkedLibraries(pid, request, target))),
       shareProgramImage: (bytes) => this.wasmModules.sharedProgramImage(bytes),
       sharedImageOf: (contentId, byteLength) => this.wasmModules.sharedImageOf(contentId, byteLength),
     }, target, grouped);

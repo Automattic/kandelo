@@ -2483,7 +2483,7 @@ pub mod retirement {
 /// `src/module_abi.rs`), which the kernel embeds and the JavaScript hosts
 /// instantiate on a private memory. Its functions take and return i32.
 pub mod wasm_reader {
-    pub const VERSION: u32 = 4;
+    pub const VERSION: u32 = 5;
     pub const IMPORT_MODULE: &str = "env";
     pub const IMPORT_MEMORY: &str = "memory";
     pub const IMPORT_READ: &str = "wr_read";
@@ -3759,7 +3759,10 @@ pub mod abi {
     /// 169: the reader of Wasm files also says which libraries a program may load.
     /// 170: so are events at the owner's keyboard and pointer, the size of the
     ///     display, and text for and from the clipboard.
-    pub const HOST_ADAPTER_VERSION: u32 = 170;
+    /// 171: the kernel finds the libraries that a program was linked against
+    ///     (`kernel_exec_linked_libraries`), and the reader of Wasm files no
+    ///     longer says which they are.
+    pub const HOST_ADAPTER_VERSION: u32 = 171;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -3932,6 +3935,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_exchange_stream_read"),
         HostAdapterKernelExport::required("kernel_exchange_stream_start"),
         HostAdapterKernelExport::required("kernel_exchange_take_pending"),
+        HostAdapterKernelExport::required("kernel_exec_linked_libraries"),
         HostAdapterKernelExport::required("kernel_exec_request_read"),
         HostAdapterKernelExport::required("kernel_exec_request_resolve_image"),
         HostAdapterKernelExport::required("kernel_exec_target_cancel"),

@@ -1072,10 +1072,16 @@ static const char program_file[] = "/proc/self/exe";
 /*
  * The run path directory of `length` bytes at `directory`, with $ORIGIN and
  * ${ORIGIN} replaced by the directory of `holder`, the file with that run
- * path, as in musl (fixup_rpath). Build tools use it for programs that find
- * their libraries beside them. Null when that directory is not known, or for a
- * set-ID program, whose file another user may have linked elsewhere. The
+ * path, as in musl (fixup_rpath). Null when that directory is not known, or for
+ * a set-ID program, whose file another user may have linked elsewhere. The
  * caller frees it.
+ *
+ * WHY: POSIX has neither run paths nor $ORIGIN. The System V ABI defines both
+ * for ELF; Linux, the BSDs and illumos support them, and macOS calls the same
+ * thing @loader_path. Projects such as LLVM and Rust write $ORIGIN into
+ * programs whose libraries lie beside them, so that the directory can be moved,
+ * and CMake has settings for it. Without it each such project would need a
+ * patch to find its libraries on Kandelo.
  */
 static char *run_path_directory(const char *directory, size_t length, const char *holder)
 {

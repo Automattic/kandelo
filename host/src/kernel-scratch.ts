@@ -58,6 +58,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_exchange_stream_read",
   "kernel_exchange_stream_start",
   "kernel_launch_first",
+  "kernel_exec_linked_libraries",
   "kernel_exec_request_read",
   "kernel_exec_request_resolve_image",
   "kernel_exec_target_content_identity",
@@ -278,6 +279,7 @@ export function kernelScratchRequiredPointerArguments(
       return REQUIRED_POINTER_2;
     case "kernel_epoll_wake_indices":
     case "kernel_process_metadata_stage":
+    case "kernel_exec_linked_libraries":
     case "kernel_exec_target_read":
     case "kernel_setsockopt":
     case "kernel_host_program_layout":
@@ -346,6 +348,7 @@ function isKernelScratchExportName(
     case "kernel_exchange_stream_start":
     case "kernel_launch_first":
     case "kernel_exec_request_resolve_image":
+    case "kernel_exec_linked_libraries":
     case "kernel_exec_request_read":
     case "kernel_exec_target_read":
     case "kernel_exec_target_layout":

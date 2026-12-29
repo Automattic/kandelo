@@ -2758,6 +2758,36 @@ fn rootfs_bytes(host: &mut dyn HostIO) -> impl FnMut(crate::rootfs::ByteReq, &mu
     }
 }
 
+/// Open the regular file at `path` for `read`, which gets its handle and
+/// length. `None` for any other file.
+fn inspect_open_file<T>(
+    proc: &Process,
+    host: &mut dyn HostIO,
+    path: &[u8],
+    read: impl FnOnce(&mut dyn HostIO, i64, usize) -> T,
+) -> Result<Option<T>, Errno> {
+    let resolved = resolve_namespace_path_from(proc, host, path, b"/", PathResolveOptions::FOLLOW)?;
+    let path = &resolved.path;
+    let stat = resolved.stat.ok_or(Errno::ENOENT)?;
+    if stat.st_mode & S_IFMT != S_IFREG || crate::procfs::match_procfs(path, proc.pid).is_some() {
+        return Ok(None);
+    }
+    let length = usize::try_from(stat.st_size).map_err(|_| Errno::EFBIG)?;
+    let (handle, release): (i64, fn(i64)) = if crate::tmpfs::claims_path(path) {
+        (crate::tmpfs::open(path, O_RDONLY, 0, 0, 0)?, |handle| { crate::tmpfs::release_handle(handle); })
+    } else if crate::rootfs::claims_path(path) {
+        (crate::rootfs::open(path, O_RDONLY, 0, 0, 0)?, |handle| { crate::rootfs::release_handle(handle); })
+    } else {
+        let handle = crate::hostdir::open(host, path, O_RDONLY, 0)?;
+        let answer = read(host, handle, length);
+        host.host_close(handle)?;
+        return Ok(Some(answer));
+    };
+    let answer = read(host, handle, length);
+    release(handle);
+    Ok(Some(answer))
+}
+
 /// The version of a file's content ([`shareable_file_version`]), or zero when
 /// it has none to give.
 pub fn inspect_namespace_file_version(
@@ -2765,26 +2795,47 @@ pub fn inspect_namespace_file_version(
     host: &mut dyn HostIO,
     path: &[u8],
 ) -> Result<i32, Errno> {
-    let resolved = resolve_namespace_path_from(proc, host, path, b"/", PathResolveOptions::FOLLOW)?;
-    let path = &resolved.path;
-    if resolved.stat.ok_or(Errno::ENOENT)?.st_mode & S_IFMT != S_IFREG
-        || crate::procfs::match_procfs(path, proc.pid).is_some()
-    {
-        return Ok(0);
+    let version = inspect_open_file(proc, host, path, |host, handle, _| shareable_file_version(host, handle))?;
+    Ok(version.flatten().unwrap_or(0))
+}
+
+/// The same of a library, with what it needs. That is nothing for a file
+/// without a version, whose bytes may still have to be fetched, and for a file
+/// that is no library. `None` when there is no regular file.
+pub fn inspect_namespace_library(
+    proc: &Process,
+    host: &mut dyn HostIO,
+    path: &[u8],
+) -> Result<Option<(i32, wasm_artifact::library::Needs)>, Errno> {
+    struct Library<'a> {
+        host: core::cell::RefCell<&'a mut dyn HostIO>,
+        handle: i64,
+        length: usize,
     }
-    let (handle, release): (i64, fn(i64)) = if crate::tmpfs::claims_path(path) {
-        (crate::tmpfs::open(path, O_RDONLY, 0, 0, 0)?, |handle| { crate::tmpfs::release_handle(handle); })
-    } else if crate::rootfs::claims_path(path) {
-        (crate::rootfs::open(path, O_RDONLY, 0, 0, 0)?, |handle| { crate::rootfs::release_handle(handle); })
-    } else {
-        let handle = crate::hostdir::open(host, path, O_RDONLY, 0)?;
-        let version = shareable_file_version(host, handle);
-        host.host_close(handle)?;
-        return Ok(version.unwrap_or(0));
-    };
-    let version = shareable_file_version(host, handle);
-    release(handle);
-    Ok(version.unwrap_or(0))
+    impl wasm_artifact::condense::Source for Library<'_> {
+        fn len(&self) -> usize {
+            self.length
+        }
+
+        fn read(&self, mut offset: usize, mut out: &mut [u8]) -> Result<(), wasm_artifact::facts::FactsError> {
+            while !out.is_empty() {
+                let host = &mut **self.host.borrow_mut();
+                let read = crate::exec_target::target_pread(host, self.handle, out, offset as i64, None);
+                let read = read.ok().filter(|read| *read != 0)
+                    .ok_or_else(|| wasm_artifact::facts::FactsError("cannot read the library".into()))?;
+                offset += read;
+                out = &mut out[read..];
+            }
+            Ok(())
+        }
+    }
+    inspect_open_file(proc, host, path, |host, handle, length| {
+        let Some(version) = shareable_file_version(host, handle) else {
+            return (0, Default::default());
+        };
+        let library = Library { host: core::cell::RefCell::new(host), handle, length };
+        (version, wasm_artifact::library::needs(&library).unwrap_or_default())
+    })
 }
 
 /// One directory snapshot, including current ownership and final symlink data.

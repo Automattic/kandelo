@@ -7,8 +7,7 @@
 //! are nearly all of a program, and this crate reads hardly any of them. The
 //! copy keeps the numbering, so it is a module of its own that the same
 //! readers take: a function that nobody reads has an empty body, a data
-//! segment no bytes, and a custom section that nobody reads no contents. The
-//! data segment about the libraries of a program is kept.
+//! segment no bytes, and a custom section that nobody reads no contents.
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -66,7 +65,6 @@ fn is_read(name: &[u8]) -> bool {
         wasm_posix_program_abi::program_extensions::memory_group_v3::SECTION,
         crate::ABI_CONTRACT_SECTION,
         crate::original_program::ORIGINAL_REFERENCE_SECTION,
-        crate::library::LINKED_LIBRARIES,
     ]
     .iter()
     .any(|read| read.as_bytes() == name)
@@ -77,7 +75,7 @@ fn malformed() -> FactsError {
 }
 
 /// Reads forward through a source, a window at a time.
-struct Cursor<'s, S: ?Sized> {
+pub(crate) struct Cursor<'s, S: ?Sized> {
     source: &'s S,
     at: usize,
     window: Vec<u8>,
@@ -86,7 +84,31 @@ struct Cursor<'s, S: ?Sized> {
 
 const WINDOW: usize = 4096;
 
-impl<S: Source + ?Sized> Cursor<'_, S> {
+impl<'s, S: Source + ?Sized> Cursor<'s, S> {
+    /// At the first section.
+    pub fn after_header(source: &'s S) -> Self {
+        Self { source, at: 8, window: Vec::new(), window_at: 0 }
+    }
+
+    pub fn at(&self) -> usize {
+        self.at
+    }
+
+    pub fn byte(&mut self) -> Result<u8, FactsError> {
+        Ok(self.take(1)?[0])
+    }
+
+    /// The next `length` bytes, which must be there.
+    pub fn take(&mut self, length: u32) -> Result<&[u8], FactsError> {
+        let from = self.at;
+        self.skip(length)?;
+        self.at = from;
+        self.peek(length as usize)?;
+        self.at += length as usize;
+        let start = from - self.window_at;
+        Ok(&self.window[start..start + length as usize])
+    }
+
     /// The next bytes, at most `wanted` of them and fewer at the end.
     fn peek(&mut self, wanted: usize) -> Result<&[u8], FactsError> {
         let wanted = wanted.min(self.source.len().saturating_sub(self.at));
@@ -101,14 +123,14 @@ impl<S: Source + ?Sized> Cursor<'_, S> {
         Ok(&self.window[start..start + wanted])
     }
 
-    fn var_u32(&mut self) -> Result<u32, FactsError> {
+    pub fn var_u32(&mut self) -> Result<u32, FactsError> {
         let mut reader = BinaryReader::new(self.peek(5)?, 0);
         let value = reader.read_var_u32().map_err(|_| malformed())?;
         self.at += reader.current_position();
         Ok(value)
     }
 
-    fn skip(&mut self, length: u32) -> Result<(), FactsError> {
+    pub fn skip(&mut self, length: u32) -> Result<(), FactsError> {
         self.at = self.at.checked_add(length as usize).filter(|at| *at <= self.source.len()).ok_or_else(malformed)?;
         Ok(())
     }
@@ -345,19 +367,11 @@ fn data(cursor: &mut Cursor<'_, impl Source + ?Sized>, end: usize) -> Result<Vec
             cursor.append(length, &mut section)?;
         }
         let length = cursor.var_u32()?;
-        let contents = cursor.at;
         cursor.skip(length)?;
         if cursor.at > end {
             return Err(malformed());
         }
-        cursor.at = contents;
-        if cursor.peek(length.min(4) as usize)? == crate::library::PROGRAM_LIBRARIES_MAGIC {
-            put_var_u32(length, &mut section);
-            cursor.append(length, &mut section)?;
-        } else {
-            cursor.skip(length)?;
-            section.push(0);
-        }
+        section.push(0);
     }
     Ok(section)
 }

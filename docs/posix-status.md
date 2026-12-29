@@ -1157,7 +1157,10 @@ These PHP needs are well-handled by the current kernel:
   library and so on, and of the program, then
   `/lib:/usr/local/lib:/usr/lib`; the first directory holding the file wins, and a directory where it is missing, not a directory or not
   searchable is skipped (`libc/glue/dlopen.c`). In a run path, `$ORIGIN` is the
-  directory of the file that has it (not in a set-ID process). As in musl, a
+  directory of the file that has it (not in a set-ID process). Run paths and
+  `$ORIGIN` are extensions: POSIX has neither, the System V ABI defines them for
+  ELF, and Kandelo has them because build systems write them into programs
+  ([why](sdk-guide.md#programs-that-share-libraries)). As in musl, a
   `dlopen` call uses the program's run path, not that of the library that
   makes the call. Not read: musl's `/etc/ld-musl-<arch>.path`. Covered by
   `host/test/dlopen-e2e.test.ts` and `host/test/shared-libraries.test.ts`.

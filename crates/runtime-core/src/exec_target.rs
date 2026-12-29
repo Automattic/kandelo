@@ -217,6 +217,11 @@ impl PreparedExecTarget {
         self.observed_bytes.len()
     }
 
+    /// The path the target was opened by.
+    pub(crate) fn path(&self) -> &[u8] {
+        &self.diagnostic_path
+    }
+
     pub fn is_fully_observed(&self) -> bool {
         self.observed_bytes.is_empty()
             || (self.observed_ranges.len() == 1
@@ -661,7 +666,7 @@ fn target_fstat(host: &mut dyn HostIO, host_handle: i64) -> Result<WasmStat, Err
 
 /// Positioned read of the retained exec target, honoring overlay handles: base
 /// bytes come from the blob provider, copy-on-written bytes from the overlay.
-fn target_pread(
+pub(crate) fn target_pread(
     host: &mut dyn HostIO,
     host_handle: i64,
     buf: &mut [u8],
