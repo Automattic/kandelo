@@ -1,0 +1,1 @@
+**The stack trace of an async function in Kandelo's Node lists what resumed it, as in Node.** The line `at process.processTicksAndRejections` was missing before the `at async` lines. `Error.captureStackTrace` in a resumed async function also lists its callers when it leaves that function out.
