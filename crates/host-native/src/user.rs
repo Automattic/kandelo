@@ -3,9 +3,10 @@
 use std::collections::VecDeque;
 use std::io::Write;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use wasm_posix_shared::machine_request_wire::LAST;
 use wasm_posix_shared::{Errno, WasmStat, channel::MIN_CHANNEL_SIZE, device_notice_wire, host_input_wire, machine_request_wire};
+use wasm_posix_shared::machine_request_wire::run_program;
 use wasmtime::{Instance, SharedMemory, Store};
 
 use crate::machine::call;
@@ -74,10 +75,15 @@ pub struct User {
     pub actions: VecDeque<Action>,
     /// What becomes of the kernel's answer to a request, as long as it goes on.
     asked: Option<Answer>,
+    /// What the kernel has said so far against the first program, until that
+    /// runs.
+    program: Option<Vec<u8>>,
 }
 
 /// The only request of this kind at a time.
 const REQUEST: u32 = 1;
+/// The one for the first program, which only a host may ask for.
+const PROGRAM: u32 = machine_request_wire::FIRST_HOST_REQUEST;
 
 /// The kernel, with memory for one request to it.
 pub struct Kernel<'a> {
@@ -87,7 +93,86 @@ pub struct Kernel<'a> {
     pub scratch: u32,
 }
 
+impl Kernel<'_> {
+    /// Ask for something, about the file `path` if it is about one. Returns
+    /// what `kernel_machine_request` answered last.
+    fn ask(&mut self, id: u32, kind: u32, path: &str, values: [u64; 4], body: &[u8]) -> Result<i32> {
+        let words = [kind, path.len() as u32].into_iter().flat_map(u32::to_le_bytes);
+        let mut record: Vec<u8> = words.chain(values.into_iter().flat_map(u64::to_le_bytes)).collect();
+        record.extend_from_slice(path.as_bytes());
+        record.extend_from_slice(body);
+        let mut result = 0;
+        for piece in record.chunks(MIN_CHANNEL_SIZE) {
+            check("ask the machine", result)?;
+            write(self.memory, self.scratch.into(), piece)?;
+            let request = (id, piece.len() as u32, self.scratch, MIN_CHANNEL_SIZE as u32);
+            result = call(self.store, self.instance, "kernel_machine_request", request)?;
+        }
+        Ok(result)
+    }
+
+    /// More of the answer to request `id`.
+    fn answer(&mut self, id: u32) -> Result<i32> {
+        call(self.store, self.instance, "kernel_machine_answer", (id, self.scratch, MIN_CHANNEL_SIZE as u32))
+    }
+}
+
 impl User {
+    /// Have the program behind `handle` run, with pipes for its streams. The
+    /// kernel makes its process, which this returns, and then launches it.
+    pub fn run(&mut self, mut kernel: Kernel, handle: u64, argv: &[Vec<u8>], env: &[Vec<u8>]) -> Result<u32> {
+        // Neither a group nor a directory: it starts where every process does.
+        let texts = [&[][..], &[]].into_iter().chain(argv.iter().chain(env).map(Vec::as_slice));
+        let mut body = vec![0; run_program::TEXTS_OFFSET];
+        for (offset, count) in [(run_program::ARGUMENTS_OFFSET, argv.len()), (run_program::VARIABLES_OFFSET, env.len())] {
+            body[offset..][..4].copy_from_slice(&(count as u32).to_le_bytes());
+        }
+        for text in texts {
+            body.extend((text.len() as u32).to_le_bytes());
+            body.extend(text);
+        }
+        let values = [handle, body.len() as u64, 0, 0];
+        let given = kernel.ask(PROGRAM, machine_request_wire::KIND_RUN_PROGRAM, "", values, &body)?;
+        ensure!(given == 4, "the kernel made no process ({given})");
+        let pid = u32_at(&read(kernel.memory, kernel.scratch.into(), 4)?, 0);
+        self.program = Some(Vec::new());
+        if !self.actions.iter().any(|action| matches!(action, Action::Input(..))) {
+            // It reads nothing.
+            let values = [pid.into(), 0, 1, 0];
+            self.request(kernel, machine_request_wire::KIND_GIVE_INPUT, "", values, b"", Answer::Print(0))?;
+        }
+        Ok(pid)
+    }
+
+    /// Whether the first program runs.
+    pub fn has_program(&self) -> bool {
+        self.program.is_none()
+    }
+
+    /// Hear whether the first program runs, or why not.
+    fn take_program(&mut self, mut kernel: Kernel) -> Result<()> {
+        while let Some(reason) = &mut self.program {
+            let count = kernel.answer(PROGRAM)?;
+            if count == -(Errno::EAGAIN as i32) {
+                break;
+            }
+            if count < 0 {
+                // The kernel gives a reason where the errno does not say it.
+                let why = match String::from_utf8_lossy(reason) {
+                    reason if !reason.is_empty() => format!("the program does not start: {reason}"),
+                    _ if count == -(Errno::ENOMEM as i32) => "no memory for the program".into(),
+                    _ => "the program does not start".into(),
+                };
+                bail!("{why} (errno {})", -count);
+            }
+            reason.extend(read(kernel.memory, kernel.scratch.into(), (count & !LAST) as usize)?);
+            if count & LAST != 0 {
+                self.program = None;
+            }
+        }
+        Ok(())
+    }
+
     pub fn is_done(&self) -> bool {
         self.actions.is_empty() && self.asked.is_none()
     }
@@ -145,21 +230,11 @@ impl User {
         self.request(kernel, machine_request_wire::KIND_REPORT_INPUT, "", values, &records[..length], Answer::Print(0))
     }
 
-    /// Ask for something, about the file `path` if it is about one.
+    /// [`Kernel::ask`], for something the user does.
     fn request(
-        &mut self, kernel: Kernel, kind: u32, path: &str, values: [u64; 4], body: &[u8], answer: Answer,
+        &mut self, mut kernel: Kernel, kind: u32, path: &str, values: [u64; 4], body: &[u8], answer: Answer,
     ) -> Result<()> {
-        let words = [kind, path.len() as u32].into_iter().flat_map(u32::to_le_bytes);
-        let mut record: Vec<u8> = words.chain(values.into_iter().flat_map(u64::to_le_bytes)).collect();
-        record.extend_from_slice(path.as_bytes());
-        record.extend_from_slice(body);
-        let mut result = 0;
-        for piece in record.chunks(MIN_CHANNEL_SIZE) {
-            check("ask the machine", result)?;
-            write(kernel.memory, kernel.scratch.into(), piece)?;
-            let request = (REQUEST, piece.len() as u32, kernel.scratch, MIN_CHANNEL_SIZE as u32);
-            result = call(kernel.store, kernel.instance, "kernel_machine_request", request)?;
-        }
+        let result = kernel.ask(REQUEST, kind, path, values, body)?;
         if let Answer::Pasted = answer && result == -(Errno::ENXIO as i32) {
             // No agent holds the clipboard yet.
             self.actions.push_front(Action::Paste(String::from_utf8(body.to_vec())?));
@@ -171,11 +246,10 @@ impl User {
 
     /// Take what there is of the answer, of which `count` is what the kernel
     /// returned last. A notice says when there is more.
-    fn take_answer(&mut self, kernel: Kernel, mut count: i32) -> Result<()> {
-        let Kernel { store, instance, memory, scratch } = kernel;
+    fn take_answer(&mut self, mut kernel: Kernel, mut count: i32) -> Result<()> {
         while let Some(answer) = self.asked && count != -(Errno::EAGAIN as i32) {
             let given = check("ask the machine", count)?;
-            let bytes = read(memory, scratch.into(), (given & !LAST) as usize)?;
+            let bytes = read(kernel.memory, kernel.scratch.into(), (given & !LAST) as usize)?;
             match answer {
                 Answer::Print(skip) => std::io::stdout().write_all(&bytes[skip..])?,
                 Answer::Pasted => ensure!(u32_at(&bytes, 4) == 0, "the guest did not take the pasted text"),
@@ -183,7 +257,7 @@ impl User {
             // Only the first piece describes the file.
             self.asked = (given & LAST == 0).then_some(Answer::Print(0));
             if self.asked.is_some() {
-                count = call(store, instance, "kernel_machine_answer", (REQUEST, scratch, MIN_CHANNEL_SIZE as u32))?;
+                count = kernel.answer(REQUEST)?;
             }
         }
         Ok(())
@@ -206,8 +280,13 @@ impl User {
                 field(device_notice_wire::KIND_OFFSET) == device_notice_wire::KIND_MACHINE_REQUEST,
                 "a notice nobody asked for"
             );
-            let count = call(store, instance, "kernel_machine_answer", (REQUEST, scratch, MIN_CHANNEL_SIZE as u32))?;
-            self.take_answer(Kernel { store: &mut *store, instance, memory, scratch }, count)?;
+            let mut kernel = Kernel { store: &mut *store, instance, memory, scratch };
+            if field(device_notice_wire::ID_OFFSET) == PROGRAM {
+                self.take_program(kernel)?;
+                continue;
+            }
+            let count = kernel.answer(REQUEST)?;
+            self.take_answer(kernel, count)?;
         }
         Ok(())
     }
