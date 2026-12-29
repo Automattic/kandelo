@@ -14,7 +14,9 @@ import {
   forkResumeStack,
   forkResumeStackPrograms,
   forkResumeStackShape,
+  isForkResumeShapeCode,
   type ForkResumeFrame,
+  type ForkResumeModuleEntry,
   type ForkResumeProgram,
   type ForkResumeSite,
   type ForkResumeSource,
@@ -45,7 +47,7 @@ function counting(): ForkResumeSource & { generated: string[]; prepared: string[
   const source = {
     generated: [] as string[],
     prepared: [] as string[],
-    generate: (stack: ForkResumeClientStack) => {
+    generate: (stack: ForkResumeClientStack): Uint8Array<ArrayBuffer> | readonly number[] => {
       source.generated.push(shape(stack));
       return new Uint8Array(EMPTY_MODULE);
     },
@@ -56,38 +58,46 @@ function counting(): ForkResumeSource & { generated: string[]; prepared: string[
   return source;
 }
 
+/** The one module that resumes `stack`, which is not cut. */
+function module(code: ForkResumeCode, stack: ForkResumeFrame[], label: string): WebAssembly.Module {
+  const parts = code.parts(stack, label);
+  expect(parts).toHaveLength(1);
+  expect(parts[0]!.frames).toBe(stack);
+  return parts[0]!.module;
+}
+
 describe("ForkResumeCode", () => {
   it("generates a stack shape once, whatever its payload addresses", () => {
     const source = counting();
     const code = new ForkResumeCode(source);
-    const first = code.module(frames([3, 1], [7, 0]), "test");
+    const first = module(code, frames([3, 1], [7, 0]), "test");
     const moved = frames([3, 1], [7, 0]).map((frame) => ({ ...frame, payload: frame.payload + 4096 }));
-    expect(code.module(moved, "test")).toBe(first);
+    expect(module(code, moved, "test")).toBe(first);
     expect(source.generated).toEqual(["main|0:3.1 0:7.0"]);
   });
 
   it("generates each new shape", () => {
     const source = counting();
     const code = new ForkResumeCode(source);
-    const shallow = code.module(frames([3, 1]), "test");
-    const deep = code.module(frames([3, 1], [3, 1]), "test");
+    const shallow = module(code, frames([3, 1]), "test");
+    const deep = module(code, frames([3, 1], [3, 1]), "test");
     expect(deep).not.toBe(shallow);
     expect(source.generated).toEqual(["main|0:3.1", "main|0:3.1 0:3.1"]);
   });
 
   it("resumes a seeded shape without asking the generator", () => {
     const parent = counting();
-    const reported: [string, WebAssembly.Module][] = [];
-    const parentCode = new ForkResumeCode(parent, [], (shape, module) => reported.push([shape, module]));
-    const module = parentCode.module(frames([3, 1], [7, 0]), "parent");
-    expect(reported).toEqual([["main|0:3.1 0:7.0", module]]);
+    const reported: ForkResumeModuleEntry[] = [];
+    const parentCode = new ForkResumeCode(parent, [], (shape, code) => reported.push([shape, code]));
+    const compiled = module(parentCode, frames([3, 1], [7, 0]), "parent");
+    expect(reported).toEqual([["main|0:3.1 0:7.0", compiled]]);
     // The kernel worker collects what the parent reported and seeds the child.
     const child = counting();
     const childCode = new ForkResumeCode(child, new ForkResumeModuleCache(reported).entries());
-    expect(childCode.module(frames([3, 1], [7, 0]), "child")).toBe(module);
+    expect(module(childCode, frames([3, 1], [7, 0]), "child")).toBe(compiled);
     expect(child.generated).toEqual([]);
     // A shape the parent never compiled is generated, and reported, here.
-    childCode.module(frames([3, 2]), "child");
+    module(childCode, frames([3, 2]), "child");
     expect(child.generated).toEqual(["main|0:3.2"]);
   });
 
@@ -97,7 +107,7 @@ describe("ForkResumeCode", () => {
     const sites: ForkResumeSite[] = frames([3, 1], [7, 0]).map(({ program, ordinal, call }) => ({ program, ordinal, call }));
     code.prepare(sites, "test");
     expect(source.prepared).toEqual(["main|0:3.1 0:7.0"]);
-    code.module(frames([3, 1], [7, 0]), "test");
+    module(code, frames([3, 1], [7, 0]), "test");
     code.prepare(sites, "test");
     code.prepare([], "test");
     expect(source.prepared).toHaveLength(1);
@@ -106,18 +116,84 @@ describe("ForkResumeCode", () => {
   it("keeps the most recently used shapes within its limit", () => {
     const source = counting();
     const code = new ForkResumeCode(source);
-    const kept = code.module(frames([0, 0]), "test");
+    const kept = module(code, frames([0, 0]), "test");
     for (let depth = 1; depth < ForkResumeModuleCache.LIMIT; depth++) {
-      code.module(frames([depth, 0]), "test");
+      module(code, frames([depth, 0]), "test");
     }
     // Using the oldest shape again makes the next oldest the one dropped.
-    expect(code.module(frames([0, 0]), "test")).toBe(kept);
-    code.module(frames([99, 0]), "test");
+    expect(module(code, frames([0, 0]), "test")).toBe(kept);
+    module(code, frames([99, 0]), "test");
     expect(code.size).toBe(ForkResumeModuleCache.LIMIT);
-    expect(code.module(frames([0, 0]), "test")).toBe(kept);
+    expect(module(code, frames([0, 0]), "test")).toBe(kept);
     source.generated.length = 0;
-    code.module(frames([1, 0]), "test");
+    module(code, frames([1, 0]), "test");
     expect(source.generated).toEqual(["main|0:1.0"]);
+  });
+});
+
+describe("ForkResumeCode of a stack the generator cuts", () => {
+  const side = program("side");
+
+  /** Cuts at each frame of activation 9, as the generator does at a large function's. */
+  function cutting(): ReturnType<typeof counting> {
+    const source = counting();
+    const whole = source.generate;
+    source.generate = (stack) => {
+      const starts = stack.sites.flatMap(({ ordinal }, index) =>
+        (index === 0 || ordinal === 9 || stack.sites[index - 1]!.ordinal === 9 ? [index] : []));
+      const bytes = whole(stack, "test");
+      return starts.length > 1 ? starts : bytes;
+    };
+    return source;
+  }
+
+  it("resumes each part with a module that other stacks share", () => {
+    const source = cutting();
+    const reported: ForkResumeModuleEntry[] = [];
+    const code = new ForkResumeCode(source, [], (shape, code) => reported.push([shape, code]));
+    const stack = frames([1, 0], [2, 0], [9, 4], [3, 0, side], [9, 4], [5, 0]);
+    const parts = code.parts(stack, "test");
+    expect(parts.map((part) => part.frames)).toEqual(
+      [[0, 2], [2, 3], [3, 4], [4, 5], [5, 6]].map(([start, end]) => stack.slice(start, end)));
+    expect(parts[3]!.module).toBe(parts[1]!.module);
+    // A part numbers its programs from zero.
+    expect(source.generated).toEqual([
+      "main,side|0:1.0 0:2.0 0:9.4 1:3.0 0:9.4 0:5.0",
+      "main|0:1.0 0:2.0", "main|0:9.4", "side|0:3.0", "main|0:5.0",
+    ]);
+
+    source.generated.length = 0;
+    const other = code.parts(frames([7, 0], [9, 4], [5, 0]), "test");
+    expect(other.slice(1).map(({ module }) => module)).toEqual([parts[1]!.module, parts[4]!.module]);
+    expect(source.generated).toEqual(["main|0:7.0 0:9.4 0:5.0", "main|0:7.0"]);
+
+    // A fork child gets the cuts too, and need not ask.
+    const child = cutting();
+    const childCode = new ForkResumeCode(child, new ForkResumeModuleCache(reported).entries());
+    expect(childCode.parts(stack, "child").map(({ module }) => module)).toEqual(parts.map(({ module }) => module));
+    expect(child.generated).toEqual([]);
+  });
+
+  it("asks the generator ahead for the parts it does not have", () => {
+    const source = cutting();
+    const cut: ForkResumeModuleEntry = ["main|0:1.0 0:9.4 0:5.0", [0, 1, 2]];
+    const have: ForkResumeModuleEntry = ["main|0:9.4", new WebAssembly.Module(new Uint8Array(EMPTY_MODULE))];
+    const code = new ForkResumeCode(source, [cut, have]);
+    code.prepare(frames([1, 0], [9, 4], [5, 0]), "test");
+    expect(source.prepared).toEqual(["main|0:1.0", "main|0:5.0"]);
+  });
+
+  it("refuses a part cut again", () => {
+    const code = new ForkResumeCode({ generate: () => [0, 1] });
+    expect(() => code.parts(frames([1, 0], [2, 0]), "test")).toThrow(/cut part of a stack again/);
+  });
+
+  it("takes only a module or cuts from another Worker", () => {
+    expect(isForkResumeShapeCode(new WebAssembly.Module(new Uint8Array(EMPTY_MODULE)))).toBe(true);
+    expect(isForkResumeShapeCode([0, 2, 3])).toBe(true);
+    for (const wrong of [undefined, {}, [], [0], [1, 2], [0, 2, 2], [0, 1.5], [0, "1"]]) {
+      expect(isForkResumeShapeCode(wrong)).toBe(false);
+    }
   });
 });
 
@@ -145,19 +221,19 @@ describe("ForkResumeCode across side modules", () => {
     const source = counting();
     const reported: string[] = [];
     const code = new ForkResumeCode(source, [], (shape) => reported.push(shape));
-    code.module(frames([1, 0], [4, 2, side]), "test");
-    code.module(frames([1, 0]), "test");
+    module(code, frames([1, 0], [4, 2, side]), "test");
+    module(code, frames([1, 0]), "test");
     expect(reported).toEqual(["main,side|0:1.0 1:4.2", "main|0:1.0"]);
   });
 
   it("forgets the shapes that cross a closed program", () => {
     const source = counting();
     const code = new ForkResumeCode(source);
-    const crossing = code.module(frames([1, 0], [4, 2, side]), "test");
-    const own = code.module(frames([1, 0]), "test");
+    const crossing = module(code, frames([1, 0], [4, 2, side]), "test");
+    const own = module(code, frames([1, 0]), "test");
     code.forget("side");
-    expect(code.module(frames([1, 0]), "test")).toBe(own);
-    expect(code.module(frames([1, 0], [4, 2, side]), "test")).not.toBe(crossing);
+    expect(module(code, frames([1, 0]), "test")).toBe(own);
+    expect(module(code, frames([1, 0], [4, 2, side]), "test")).not.toBe(crossing);
   });
 });
 

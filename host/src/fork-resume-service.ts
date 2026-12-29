@@ -67,6 +67,9 @@ export const FORK_RESUME_STATUS_NEED = 1;
 export const FORK_RESUME_STATUS_ERROR = 2;
 /** The module is `FORK_RESUME_LENGTH` bytes, more than the window holds. */
 export const FORK_RESUME_STATUS_LARGE = 3;
+/** The window holds the place of the first site of each part the generator
+ * cuts the stack into, `FORK_RESUME_LENGTH` bytes of u32. */
+export const FORK_RESUME_STATUS_SPLIT = 4;
 
 /** How long a waiting Worker sleeps before it checks the generator is alive. */
 const LIVENESS_MS = 1000;
@@ -159,6 +162,24 @@ export function forkResumeShapeKey(
 ): string {
   const kind = continuationSites ? "sites " : "";
   return `${stack.join(",")}|${kind}${sites.map(({ program, ordinal, call }) => `${program}:${ordinal}.${call}`).join(" ")}`;
+}
+
+/**
+ * The part of a stack from site `start` up to `end`, as a stack of its own:
+ * its sites name their programs by the order the part reaches them.
+ */
+export function forkResumePart<Program>(
+  programs: readonly Program[],
+  sites: readonly ForkResumeGeneratorSite[],
+  start: number,
+  end: number | undefined,
+): { readonly programs: readonly Program[]; readonly sites: readonly ForkResumeGeneratorSite[] } {
+  const reached: number[] = [];
+  const own = sites.slice(start, end).map(({ program, ordinal, call }) => {
+    if (!reached.includes(program)) reached.push(program);
+    return { program: reached.indexOf(program), ordinal, call };
+  });
+  return { programs: reached.map((program) => programs[program]!), sites: own };
 }
 
 /** A program a stack crosses, as a client holds it. */
@@ -296,8 +317,11 @@ export class ForkResumeServiceClient {
   }
 
 
-  /** The module that resumes `stack`, generated or from the generator's cache. */
-  generate(stack: ForkResumeClientStack, label: string): Uint8Array<ArrayBuffer> {
+  /**
+   * The module that resumes `stack`, generated or from the generator's cache,
+   * or the places where the generator cuts the stack into parts to ask for.
+   */
+  generate(stack: ForkResumeClientStack, label: string): Uint8Array<ArrayBuffer> | readonly number[] {
     const keys = stack.programs.map(({ key }) => key);
     // Each program may be asked for once, after which the generator holds it.
     for (let asked = 0; asked <= stack.programs.length; asked += 1) {
@@ -313,6 +337,10 @@ export class ForkResumeServiceClient {
       }), label);
       if (status === FORK_RESUME_STATUS_MODULE) {
         return channel.window.slice(0, Atomics.load(channel.words, FORK_RESUME_LENGTH));
+      }
+      if (status === FORK_RESUME_STATUS_SPLIT) {
+        const bytes = channel.window.slice(0, Atomics.load(channel.words, FORK_RESUME_LENGTH));
+        return [...new Uint32Array(bytes.buffer)];
       }
       if (status === FORK_RESUME_STATUS_ERROR) throw new Error(this.#text(channel));
       if (status === FORK_RESUME_STATUS_NEED) {

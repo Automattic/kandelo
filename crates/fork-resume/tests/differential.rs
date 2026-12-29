@@ -719,6 +719,9 @@ fn capture(engine: &Engine, module: &Module, schedule: &[Fork]) -> Result<Captur
 /// Resume `capture` in a fresh instance through generated code. The leaf
 /// returns `leaf`; later forks follow `schedule`. Returns the outcome, or
 /// the capture of a further unwind.
+///
+/// Resumes twice, with code for the whole stack and with code for each frame
+/// apart, which must do the same.
 fn resume(
     engine: &Engine,
     bytes: &[u8],
@@ -726,6 +729,29 @@ fn resume(
     capture: &Capture,
     leaf: i32,
     schedule: &[Fork],
+) -> Result<std::result::Result<Outcome, Capture>> {
+    let resume = |part| resume_in_parts(engine, bytes, module, capture, leaf, schedule, part);
+    let whole = resume(capture.frames.len())?;
+    match (&whole, resume(1)?) {
+        (Ok(whole), Ok(apart)) => assert_eq!(*whole, apart),
+        (Err(whole), Err(apart)) => {
+            assert_eq!(whole.sites(), apart.sites());
+            assert_eq!(whole.payloads(), apart.payloads());
+        }
+        _ => bail!("only one resume unwound"),
+    }
+    Ok(whole)
+}
+
+/// [`resume`] with one generated module for every `part` frames.
+fn resume_in_parts(
+    engine: &Engine,
+    bytes: &[u8],
+    module: &Module,
+    capture: &Capture,
+    leaf: i32,
+    schedule: &[Fork],
+    part: usize,
 ) -> Result<std::result::Result<Outcome, Capture>> {
     let mut store = new_store(engine, schedule);
     store.data_mut().leaf = leaf;
@@ -744,11 +770,6 @@ fn resume(
     // A small window makes indexing read the program in many pieces.
     let program = Program::parse(bytes, 61).map_err(Error::from_anyhow)?;
     let sites = capture.sites();
-    let generated = fork_resume::generate(&[(&program, bytes)], &sites).map_err(Error::from_anyhow)?;
-    wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
-        .validate_all(&generated.bytes)
-        .context("generated module does not validate")?;
-    let resume_module = Module::new(engine, &generated.bytes)?;
 
     let functions = child
         .get_table(&mut store, abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT)
@@ -759,50 +780,59 @@ fn resume(
         GlobalType::new(ValType::I32, Mutability::Var),
         Val::I32((capture.frames[0].0 - NODE_HEADER) as i32),
     )?;
-    let depth = Global::new(
-        &mut store,
-        GlobalType::new(ValType::I32, Mutability::Var),
-        Val::I32(0),
-    )?;
     let leaf_type = FuncType::new(engine, [], [ValType::I32]);
-    let leaf_func = Func::new(&mut store, leaf_type, |caller, _, results| {
+    let mut entry = Func::new(&mut store, leaf_type, |caller, _, results| {
         results[0] = Val::I32(caller.data().leaf);
         Ok(())
     });
-    let mut imports: Vec<Extern> = Vec::new();
     let program_module = fork_resume::program_module(0);
     let cursor_import = fork_resume::cursor_import(0);
-    for import in resume_module.imports() {
-        imports.push(match (import.module(), import.name()) {
-            (abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE, name) if name == cursor_import => {
-                cursor.into()
-            }
-            (
-                abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
-                abi::WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT,
-            ) => depth.into(),
-            (
-                abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
-                abi::WPK_FORK_RESUME_GENERATED_LEAF_IMPORT,
-            ) => leaf_func.into(),
-            (module, name) if module == program_module => {
-                if let Some(index) = name.strip_prefix(abi::WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX)
-                {
-                    let index: u64 = index.parse()?;
-                    let element = functions.get(&mut store, index).context("function index")?;
-                    Extern::Func(*element.unwrap_func().context("null function")?)
-                } else {
-                    child
-                        .get_export(&mut store, name)
-                        .with_context(|| format!("program does not export {name}"))?
+    // Innermost first: each part is the leaf of the one before it.
+    for sites in sites.chunks(part).rev() {
+        let generated = fork_resume::generate(&[(&program, bytes)], sites).map_err(Error::from_anyhow)?;
+        wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+            .validate_all(&generated.bytes)
+            .context("generated module does not validate")?;
+        let resume_module = Module::new(engine, &generated.bytes)?;
+        let depth = Global::new(
+            &mut store,
+            GlobalType::new(ValType::I32, Mutability::Var),
+            Val::I32(0),
+        )?;
+        let mut imports: Vec<Extern> = Vec::new();
+        for import in resume_module.imports() {
+            imports.push(match (import.module(), import.name()) {
+                (abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE, name) if name == cursor_import => {
+                    cursor.into()
                 }
-            }
-            (module, name) => bail!("unexpected generated import {module}.{name}"),
-        });
+                (
+                    abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
+                    abi::WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT,
+                ) => depth.into(),
+                (
+                    abi::WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
+                    abi::WPK_FORK_RESUME_GENERATED_LEAF_IMPORT,
+                ) => entry.into(),
+                (module, name) if module == program_module => {
+                    if let Some(index) = name.strip_prefix(abi::WPK_FORK_RESUME_FUNCTION_IMPORT_PREFIX)
+                    {
+                        let index: u64 = index.parse()?;
+                        let element = functions.get(&mut store, index).context("function index")?;
+                        Extern::Func(*element.unwrap_func().context("null function")?)
+                    } else {
+                        child
+                            .get_export(&mut store, name)
+                            .with_context(|| format!("program does not export {name}"))?
+                    }
+                }
+                (module, name) => bail!("unexpected generated import {module}.{name}"),
+            });
+        }
+        entry = Instance::new(&mut store, &resume_module, &imports)?
+            .get_func(&mut store, abi::WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT)
+            .context("generated module exports no entry")?;
     }
-    let generated_instance = Instance::new(&mut store, &resume_module, &imports)?;
-    let outer = generated_instance
-        .get_typed_func::<(), i32>(&mut store, abi::WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT)?;
+    let outer = entry.typed::<(), i32>(&store)?;
     match outer.call(&mut store, ()) {
         Ok(result) => {
             ensure!(
@@ -1292,5 +1322,45 @@ fn code_for_several_programs_imports_their_memory_once() -> Result<()> {
         wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all().difference(wasmparser::WasmFeatures::MULTI_MEMORY))
             .validate_all(&generated.bytes)?;
     }
+    Ok(())
+}
+
+/// `$small` and `$large` call each other, and each forks.
+fn split_fixture() -> String {
+    let padding = "(local.set $x (i32.xor (i32.mul (local.get $x) (i32.const 123456789)) (i32.const 987654321)))".repeat(2000);
+    format!(
+        r#"(module
+             (import "kernel" "kernel_fork" (func $fork (result i32)))
+             (memory (export "memory") 1)
+             (global (export "__stack_pointer") (mut i32) (i32.const 0x8000))
+             (func $small (export "small") (param $x i32) (result i32)
+               (if (local.get $x) (then (return (call $large (local.get $x)))))
+               (call $fork))
+             (func $large (param $x i32) (result i32)
+               (local.set $x (call $small (local.get $x)))
+               {padding}
+               local.get $x))"#
+    )
+}
+
+#[test]
+fn a_stack_is_cut_at_its_large_functions() -> Result<()> {
+    let bytes = instrument(&wat::parse_str(split_fixture())?)?;
+    let program = Program::parse(&bytes[..], 61).map_err(Error::from_anyhow)?;
+    let split = |sites: &[Site]| fork_resume::split(&[(&program, &bytes[..])], sites).map_err(Error::from_anyhow);
+    // The sites by activation, then call: `$small` calls `$large` and the
+    // fork, and `$large` calls `$small`.
+    let all: Vec<Site> = program.sites().collect();
+    let [calls, forks, large] = all[..] else { bail!("{all:?}") };
+    ensure!(calls.ordinal == forks.ordinal && large.ordinal != calls.ordinal, "{all:?}");
+
+    ensure!(split(&[forks])? == [0]);
+    ensure!(split(&[large])? == [0]);
+    ensure!(split(&[calls, forks])? == [0], "small frames stay together");
+    ensure!(split(&[calls, calls, large, calls, large, forks, forks])? == [0, 2, 3, 4, 5]);
+    ensure!(split(&[large, large, forks])? == [0, 1, 2]);
+    // Every large frame takes an instance, so a deep recursion is not cut.
+    ensure!(split(&vec![large; 32])?.len() == 32);
+    ensure!(split(&vec![large; 33])? == [0]);
     Ok(())
 }

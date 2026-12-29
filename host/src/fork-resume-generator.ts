@@ -23,6 +23,7 @@ import {
   WPK_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH,
   WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT,
   WPK_FORK_RESUME_MODULE_EXPORT_SITES,
+  WPK_FORK_RESUME_MODULE_EXPORT_SPLIT,
   WPK_FORK_RESUME_MODULE_EXPORT_STACK,
   WPK_FORK_RESUME_MODULE_EXPORT_UNLOAD,
   WPK_FORK_RESUME_MODULE_EXPORT_VERSION,
@@ -66,6 +67,7 @@ type GeneratorExports = {
   [WPK_FORK_RESUME_MODULE_EXPORT_UNLOAD]: (program: number) => void;
   [WPK_FORK_RESUME_MODULE_EXPORT_STACK]: (count: number) => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_SITES]: (count: number) => number;
+  [WPK_FORK_RESUME_MODULE_EXPORT_SPLIT]: (count: number) => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_GENERATE]: (count: number) => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES]: (count: number) => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT]: () => number;
@@ -319,7 +321,9 @@ export class ForkResumeGenerator {
   /**
    * Generate the module that resumes `sites`, outermost first, whose
    * programs are `stack` in the order the sites first reach them. One key
-   * may appear twice in `stack`: two instances of the same bytes.
+   * may appear twice in `stack`: two instances of the same bytes. If the
+   * generator cuts the stack into parts instead, this returns the place of
+   * each part's first site, and each part is generated as a stack of its own.
    * `continuationSites` instead generates one function per site for the site
    * table of `stack`'s one program.
    */
@@ -328,7 +332,7 @@ export class ForkResumeGenerator {
     sites: readonly ForkResumeGeneratorSite[],
     label: string,
     continuationSites = false,
-  ): Uint8Array<ArrayBuffer> {
+  ): Uint8Array<ArrayBuffer> | readonly number[] {
     const instance = this.#ensure(new Set(stack), label);
     const exports = instance.exports;
     const programs = exports[WPK_FORK_RESUME_MODULE_EXPORT_STACK](stack.length);
@@ -345,20 +349,24 @@ export class ForkResumeGenerator {
       view.setUint32(at + index * 12 + 4, site.ordinal, true);
       view.setUint32(at + index * 12 + 8, site.call, true);
     });
-    const length = instance.run(
-      label,
-      `generating code for ${sites.length} frames`,
-      () => exports[
-        continuationSites
-          ? WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES
-          : WPK_FORK_RESUME_MODULE_EXPORT_GENERATE
-      ](sites.length),
-    );
-    if (length < 0) {
-      throw new Error(`${label}: generating fork resume code failed: ${instance.error()}`);
+    // What `work` left at `fr_output`, `size` bytes for each it counts. It
+    // may have grown the memory, so this views it afresh.
+    const run = (work: (count: number) => number, size: number): ArrayBuffer => {
+      const count = instance.run(label, `generating code for ${sites.length} frames`, () => work(sites.length));
+      if (count < 0) {
+        throw new Error(`${label}: generating fork resume code failed: ${instance.error()}`);
+      }
+      const output = exports[WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT]();
+      return (instance.memory.buffer as ArrayBuffer).slice(output, output + count * size);
+    };
+    if (!continuationSites) {
+      const starts = new Uint32Array(run(exports[WPK_FORK_RESUME_MODULE_EXPORT_SPLIT], 4));
+      if (starts.length > 1) return [...starts];
     }
-    // Generation may have grown the memory, so view it afresh.
-    const output = exports[WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT]();
-    return new Uint8Array(instance.memory.buffer, output, length).slice();
+    return new Uint8Array(run(exports[
+      continuationSites
+        ? WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES
+        : WPK_FORK_RESUME_MODULE_EXPORT_GENERATE
+    ], 1));
   }
 }

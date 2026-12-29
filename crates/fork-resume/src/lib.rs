@@ -56,6 +56,6 @@ mod program;
 pub mod validate;
 
 pub use landing::Landings;
-pub use module::{Generated, Site, cursor_import, generate, generate_sites, program_module};
+pub use module::{Generated, Site, cursor_import, generate, generate_sites, program_module, split};
 pub use program::{Program, Sections, Source};
 pub use wasmparser::ValType;

@@ -219,64 +219,89 @@ function shapeKeys(shape: string): string[] {
 
 /** The kernel's generator, as far as {@link ForkResumeCode} uses it. */
 export interface ForkResumeSource {
-  /** The module bytes that resume `stack`; waits for them. */
-  generate(stack: ForkResumeClientStack, label: string): Uint8Array<ArrayBuffer>;
+  /** The module bytes that resume `stack`, or the place of the first site of
+   * each part the generator cuts it into; waits for them. */
+  generate(stack: ForkResumeClientStack, label: string): Uint8Array<ArrayBuffer> | readonly number[];
   /** Ask for `stack`'s module without waiting for it. */
   prepare?(stack: ForkResumeClientStack, label: string): void;
 }
 
-/** A compiled resume module and the stack shape it resumes. */
-export type ForkResumeModuleEntry = readonly [shape: string, module: WebAssembly.Module];
+/**
+ * What resumes a stack shape: a compiled module, or the places where the
+ * generator cuts the stack into parts, each a shape of its own.
+ */
+export type ForkResumeShapeCode = WebAssembly.Module | readonly number[];
+
+/** A stack shape and what resumes it. */
+export type ForkResumeModuleEntry = readonly [shape: string, code: ForkResumeShapeCode];
+
+/** Whether `value` can come from a Worker as {@link ForkResumeShapeCode}. */
+export function isForkResumeShapeCode(value: unknown): value is ForkResumeShapeCode {
+  if (value instanceof WebAssembly.Module) return true;
+  return Array.isArray(value) && value.length > 1 && value[0] === 0
+    && value.every((start, index) => Number.isSafeInteger(start) && (index === 0 || start > value[index - 1]));
+}
 
 /**
- * Compiled resume modules of one program by stack shape, keeping the
- * {@link ForkResumeModuleCache.LIMIT} most recently used, because WebKit
- * charges compiled code against the page's budget. Dropping a module is
- * always safe: an engine keeps an instance's code alive while it is on a
- * stack.
+ * What resumes each stack shape of one program, keeping the
+ * {@link ForkResumeModuleCache.LIMIT} most recently used modules, because
+ * WebKit charges compiled code against the page's budget, and the
+ * {@link ForkResumeModuleCache.CUTS} most recently used cuts, which are a few
+ * numbers each. Dropping a module is always safe: an engine keeps an
+ * instance's code alive while it is on a stack.
  */
 export class ForkResumeModuleCache {
-  static readonly LIMIT = 16;
-  /** Least recently used first. */
+  static readonly LIMIT = 32;
+  static readonly CUTS = 64;
+  /** Both least recently used first. */
   readonly #modules = new Map<string, WebAssembly.Module>();
+  readonly #cuts = new Map<string, readonly number[]>();
 
   constructor(entries: Iterable<ForkResumeModuleEntry> = []) {
-    for (const [shape, module] of entries) this.set(shape, module);
+    for (const [shape, code] of entries) this.set(shape, code);
   }
 
-  /** The module for `shape`, now the most recently used. */
-  get(shape: string): WebAssembly.Module | undefined {
-    const module = this.#modules.get(shape);
-    if (module !== undefined) {
-      this.#modules.delete(shape);
-      this.#modules.set(shape, module);
-    }
-    return module;
+  /** What resumes `shape`, now the most recently used. */
+  get(shape: string): ForkResumeShapeCode | undefined {
+    const code = this.#modules.get(shape) ?? this.#cuts.get(shape);
+    if (code !== undefined) this.set(shape, code);
+    return code;
   }
 
-  set(shape: string, module: WebAssembly.Module): void {
-    this.#modules.delete(shape);
-    if (this.#modules.size >= ForkResumeModuleCache.LIMIT) {
-      this.#modules.delete(this.#modules.keys().next().value!);
-    }
-    this.#modules.set(shape, module);
+  set(shape: string, code: ForkResumeShapeCode): void {
+    const use = <Code>(map: Map<string, Code>, code: Code, limit: number): void => {
+      map.delete(shape);
+      if (map.size >= limit) map.delete(map.keys().next().value!);
+      map.set(shape, code);
+    };
+    if (code instanceof WebAssembly.Module) use(this.#modules, code, ForkResumeModuleCache.LIMIT);
+    else use(this.#cuts, code, ForkResumeModuleCache.CUTS);
   }
 
-  /** Every cached module, least recently used first. */
+  /** Everything cached, each kind least recently used first. */
   entries(): ForkResumeModuleEntry[] {
-    return [...this.#modules];
+    return [...this.#cuts, ...this.#modules];
   }
 
-  /** Drop every module whose shape includes a frame of program `key`. */
+  /** Drop what resumes every shape that includes a frame of program `key`. */
   forget(key: string): void {
-    for (const shape of [...this.#modules.keys()]) {
-      if (shapeKeys(shape).includes(key)) this.#modules.delete(shape);
+    for (const map of [this.#modules, this.#cuts]) {
+      for (const shape of [...map.keys()]) {
+        if (shapeKeys(shape).includes(key)) map.delete(shape);
+      }
     }
   }
 
+  /** How many modules it holds. */
   get size(): number {
     return this.#modules.size;
   }
+}
+
+/** Consecutive frames of a saved stack and the module that resumes them. */
+export interface ForkResumePart {
+  readonly module: WebAssembly.Module;
+  readonly frames: readonly ForkResumeFrame[];
 }
 
 /**
@@ -286,6 +311,8 @@ export class ForkResumeModuleCache {
  * subshells does, resumes the same shape each time, so the module is
  * generated and compiled once. Reusing it also lets an engine tier the
  * continuations up across forks instead of starting from new code each time.
+ * The generator cuts a stack at the frames of large functions, such as an
+ * interpreter's loop, so that their code is reused by other stacks too.
  * The Worker starts with the modules the kernel worker has collected for
  * the program (a fork child gets what its parent compiled), and reports
  * each module it compiles itself with `compiled`. Only a miss asks the
@@ -293,22 +320,30 @@ export class ForkResumeModuleCache {
  */
 export class ForkResumeCode {
   readonly #source: ForkResumeSource;
-  readonly #compiled: ((shape: string, module: WebAssembly.Module) => void) | undefined;
+  readonly #compiled: ((shape: string, code: ForkResumeShapeCode) => void) | undefined;
   readonly #modules: ForkResumeModuleCache;
 
   constructor(
     source: ForkResumeSource,
     seed: Iterable<ForkResumeModuleEntry> = [],
-    compiled?: (shape: string, module: WebAssembly.Module) => void,
+    compiled?: (shape: string, code: ForkResumeShapeCode) => void,
   ) {
     this.#source = source;
     this.#compiled = compiled;
     this.#modules = new ForkResumeModuleCache(seed);
   }
 
-  /** The module resuming `frames`, compiled for its shape if not cached. */
-  module(frames: readonly ForkResumeFrame[], label: string): WebAssembly.Module {
-    return this.#compile(forkResumeStack(frames), label);
+  /**
+   * The modules resuming `frames`, outermost first, each compiled for its
+   * shape if not cached. The entry of each is what the one before it calls.
+   */
+  parts(frames: readonly ForkResumeFrame[], label: string): ForkResumePart[] {
+    const code = this.#compile(forkResumeStack(frames), label);
+    if (code instanceof WebAssembly.Module) return [{ module: code, frames }];
+    return code.map((start, index) => {
+      const own = frames.slice(start, code[index + 1]);
+      return { module: this.#module(forkResumeStack(own), label), frames: own };
+    });
   }
 
   /** The module holding one function per site of `program`'s continuations. */
@@ -317,14 +352,21 @@ export class ForkResumeCode {
     sites: readonly { readonly ordinal: number; readonly call: number }[],
     label: string,
   ): WebAssembly.Module {
-    return this.#compile({
+    return this.#module({
       programs: [program],
       sites: sites.map(({ ordinal, call }) => ({ program: 0, ordinal, call })),
       continuationSites: true,
     }, label);
   }
 
-  #compile(stack: ForkResumeClientStack, label: string): WebAssembly.Module {
+  /** The module of a stack the generator does not cut. */
+  #module(stack: ForkResumeClientStack, label: string): WebAssembly.Module {
+    const code = this.#compile(stack, label);
+    if (code instanceof WebAssembly.Module) return code;
+    throw new Error(`${label}: the fork resume generator cut part of a stack again`);
+  }
+
+  #compile(stack: ForkResumeClientStack, label: string): ForkResumeShapeCode {
     const shape = forkResumeShapeKey(
       stack.programs.map(({ key }) => key),
       stack.sites,
@@ -332,20 +374,29 @@ export class ForkResumeCode {
     );
     const cached = this.#modules.get(shape);
     if (cached !== undefined) return cached;
-    const module = new WebAssembly.Module(this.#source.generate(stack, label));
-    this.#modules.set(shape, module);
-    this.#compiled?.(shape, module);
-    return module;
+    const generated = this.#source.generate(stack, label);
+    const code = generated instanceof Uint8Array ? new WebAssembly.Module(generated) : generated;
+    this.#modules.set(shape, code);
+    this.#compiled?.(shape, code);
+    return code;
   }
 
   /**
    * A forking parent's captured stack, before its fork syscall: unless this
-   * Worker has the module, ask the generator to start on it, so that it is
-   * ready, or nearly, when this parent and its child resume.
+   * Worker has its modules, ask the generator to start on them, so that they
+   * are ready, or nearly, when this parent and its child resume.
    */
   prepare(sites: readonly ForkResumeSite[], label: string): void {
-    if (sites.length === 0 || this.#modules.get(forkResumeStackShape(sites)) !== undefined) return;
-    this.#source.prepare?.(forkResumeStack(sites), label);
+    if (sites.length === 0) return;
+    const code = this.#modules.get(forkResumeStackShape(sites));
+    if (code === undefined) this.#source.prepare?.(forkResumeStack(sites), label);
+    if (!Array.isArray(code)) return;
+    code.forEach((start, index) => {
+      const own = sites.slice(start, code[index + 1]);
+      if (this.#modules.get(forkResumeStackShape(own)) === undefined) {
+        this.#source.prepare?.(forkResumeStack(own), label);
+      }
+    });
   }
 
   /**
@@ -456,18 +507,6 @@ function programImports(
 export function prepareOnDemandResume(options: OnDemandResumeOptions): () => unknown {
   const { label, frames } = options;
   if (frames.length === 0) throw new Error(`${label}: no frames to resume`);
-  const module = options.code.module(frames, label);
-  const programs = forkResumeStackPrograms(frames);
-  const known = new Set(programs.map((_, index) => programModuleName(index)));
-  // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Checked code
-  // also imports its channel.
-  const retirement = retirementImports();
-  for (const entry of wasmModuleImports(module)) {
-    if (entry.module !== WPK_FORK_RESUME_GENERATED_RESUME_MODULE && !known.has(entry.module)
-      && !Object.hasOwn(retirement, entry.module)) {
-      throw new Error(`${label}: generated resume code imports ${entry.module}.${entry.name}`);
-    }
-  }
   const view = processDataView(options.memory);
   const wide = options.ptrWidth === 8;
   const payloadOffset = wide ? WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET_64 : WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET;
@@ -479,14 +518,8 @@ export function prepareOnDemandResume(options: OnDemandResumeOptions): () => unk
     }
     return Number(value);
   };
-  const resume: Record<string, WebAssembly.ImportValue> = {};
-  const imports: WebAssembly.Imports = {
-    ...retirement,
-    [WPK_FORK_RESUME_GENERATED_RESUME_MODULE]: resume,
-  };
-  programs.forEach((program, index) => {
-    const name = programModuleName(index);
-    imports[name] = programImports(program, module, name, label);
+  const cursors = new Map<ForkResumeProgram, WebAssembly.Global>();
+  for (const program of forkResumeStackPrograms(frames)) {
     // The continuations follow each program's node links, not this list, so
     // the program's frames here must be exactly the chain they will walk.
     const own = frames.filter((frame) => frame.program === program);
@@ -506,20 +539,53 @@ export function prepareOnDemandResume(options: OnDemandResumeOptions): () => unk
     // and moves that cursor to the next node inward. It is a pointer of
     // the memory's width.
     const outermost = own[0]!.payload - payloadOffset;
-    resume[`${WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT}.${index}`] = wide
+    cursors.set(program, wide
       ? new WebAssembly.Global({ value: "i64", mutable: true }, BigInt(outermost))
-      : new WebAssembly.Global({ value: "i32", mutable: true }, outermost);
+      : new WebAssembly.Global({ value: "i32", mutable: true }, outermost));
+  }
+  // Each part calls the next one inward as its leaf.
+  return options.code.parts(frames, label)
+    .reduceRight<() => unknown>((leaf, part) => instantiatePart(options, part, cursors, leaf), options.leaf);
+}
+
+/** The entry of `part`, whose innermost frame's in-flight call returns what `leaf` does. */
+function instantiatePart(
+  { label, memory, ptrWidth }: OnDemandResumeOptions,
+  { module, frames }: ForkResumePart,
+  cursors: ReadonlyMap<ForkResumeProgram, WebAssembly.Global>,
+  leaf: () => unknown,
+): () => unknown {
+  const programs = forkResumeStackPrograms(frames);
+  const known = new Set(programs.map((_, index) => programModuleName(index)));
+  // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Checked code
+  // also imports its channel.
+  const retirement = retirementImports();
+  for (const entry of wasmModuleImports(module)) {
+    if (entry.module !== WPK_FORK_RESUME_GENERATED_RESUME_MODULE && !known.has(entry.module)
+      && !Object.hasOwn(retirement, entry.module)) {
+      throw new Error(`${label}: generated resume code imports ${entry.module}.${entry.name}`);
+    }
+  }
+  const resume: Record<string, WebAssembly.ImportValue> = {
+    [WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT]: new WebAssembly.Global({ value: "i32", mutable: true }, 0),
+    [WPK_FORK_RESUME_GENERATED_LEAF_IMPORT]: leaf as WebAssembly.ImportValue,
+    [WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT]: hostExceptionTag(),
+  };
+  const imports: WebAssembly.Imports = {
+    ...retirement,
+    [WPK_FORK_RESUME_GENERATED_RESUME_MODULE]: resume,
+  };
+  programs.forEach((program, index) => {
+    const name = programModuleName(index);
+    imports[name] = programImports(program, module, name, label);
+    resume[`${WPK_FORK_RESUME_GENERATED_CURSOR_IMPORT}.${index}`] = cursors.get(program)!;
   });
-  resume[WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT] = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
-  resume[WPK_FORK_RESUME_GENERATED_LEAF_IMPORT] = options.leaf as WebAssembly.ImportValue;
-  resume[WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT] = hostExceptionTag();
-  const instance = instantiateResumeCode(options.memory, options.ptrWidth, module,
+  const instance = instantiateResumeCode(memory, ptrWidth, module,
     () => new WebAssembly.Instance(module, imports));
   const entry = instance.exports[WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT];
   if (typeof entry !== "function") {
     throw new Error(`${label}: generated resume code exports no ${WPK_FORK_RESUME_GENERATED_ENTRY_EXPORT}`);
   }
-
   return entry as () => unknown;
 }
 

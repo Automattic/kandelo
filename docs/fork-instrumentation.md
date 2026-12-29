@@ -2295,6 +2295,14 @@ A module whose map is written this way imports
 A library that never reaches fork is still instrumented, because a fork
 copies its state; its header and map are present and list no activations.
 
+The generator cuts a saved stack at each frame of a function of 16 KiB or
+more and generates that frame's code as a module of its own
+(`fork_resume::split`). Each part's entry is the function the part outside it
+calls as its leaf. An interpreter's loop is one large function on most of its
+program's stacks, so its code is compiled and optimized once for each place it
+can stop at, not once for each stack. A stack with more than 32 such frames is
+not cut, because every part is a module instance.
+
 Shared-memory translation (`wasm32posix-shared-memory`, which derives a
 package's grouped variant from the instrumented executable) rewrites every
 body, shifts defined function indices past its growth import and appends

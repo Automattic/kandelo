@@ -1305,7 +1305,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "The network gateway (crates/kandelo-net, embedded in the kernel) imports only its private memory above and functions that start, read and cancel web requests and give random bytes; the kernel build check forbids any other import. It never sees kernel or program memory.",
   },
   {
-    key: "host/src/fork-on-demand-resume.ts::prepareOnDemandResume::wasm-instance-authority::new WebAssembly.Instance(module, imports)",
+    key: "host/src/fork-on-demand-resume.ts::instantiatePart::wasm-instance-authority::new WebAssembly.Instance(module, imports)",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "Generated resume code is a continuation of the programs' own functions: from each program on the stack (the main program and any loaded on-demand side module) under program.<k>, it imports only entities that program exports (its memory, globals, tables, tags and function catalog), plus this Worker's cursors, depth and leaf under resume, and on JavaScriptCore this thread's channel address and the process memory for its retirement checks. Imports from any other module are refused before instantiation, so it receives exactly the programs' own memory, never kernel memory.",

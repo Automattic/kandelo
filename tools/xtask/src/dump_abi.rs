@@ -2468,6 +2468,10 @@ pub(crate) fn render_ts_module() -> String {
             shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_SITES,
         ),
         (
+            "WPK_FORK_RESUME_MODULE_EXPORT_SPLIT",
+            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_SPLIT,
+        ),
+        (
             "WPK_FORK_RESUME_MODULE_EXPORT_GENERATE",
             shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_GENERATE,
         ),

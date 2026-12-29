@@ -421,6 +421,43 @@ impl Program {
         Self::open(bytes, window)
     }
 
+    /// The length of the function body of activation `ordinal`.
+    pub(crate) fn body_length(&self, ordinal: u32) -> Result<usize> {
+        Ok(self.entry(ordinal)?.body[1] as usize)
+    }
+
+    /// Whether the call `site` stopped at may be the continuation
+    /// dispatcher's call to the frame below it.
+    ///
+    /// This reads the call's bytes backwards from its end, which another
+    /// instruction's operand could resemble, so it may say yes too often.
+    pub(crate) fn enters_continuation<S: Source + ?Sized>(&self, source: &S, site: crate::Site) -> Result<bool> {
+        let Some(dispatcher) = self.named.continuations.and_then(|named| named.dispatcher) else {
+            return Ok(false);
+        };
+        let (_, body) = self.read_body(source, site.ordinal)?;
+        let end = *self
+            .activation(site.ordinal)?
+            .calls
+            .get(site.call as usize)
+            .context("call ordinal is outside the activation")?;
+        let call = body
+            .get(..end as usize)
+            .context("resume map call ends outside its function")?;
+        // `call` is 0x10 and a function index of at most five bytes.
+        Ok((1..=5).any(|length| {
+            let Some((&0x10, index)) = call
+                .len()
+                .checked_sub(length + 1)
+                .and_then(|at| call[at..].split_first())
+            else {
+                return false;
+            };
+            let mut index = BinaryReader::new(index, 0);
+            index.read_var_u32().is_ok_and(|index| index == dispatcher.enter) && index.eof()
+        }))
+    }
+
     /// Read the function body of activation `ordinal` from `source`, the
     /// program this was loaded from. Returns its offset in the program and
     /// its bytes.

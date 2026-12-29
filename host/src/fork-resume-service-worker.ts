@@ -16,6 +16,8 @@ import {
   FORK_RESUME_STATUS_LARGE,
   FORK_RESUME_STATUS_MODULE,
   FORK_RESUME_STATUS_NEED,
+  FORK_RESUME_STATUS_SPLIT,
+  forkResumePart,
   forkResumeShapeKey,
   type CapturedStack,
   type ForkResumeClientMessage,
@@ -26,7 +28,9 @@ import { startReader, type Reader } from "./wasm-reader.ts";
 import { RetirementChecksRewriter } from "./retirement-checks.ts";
 import { ForkResumeGenerator, type ForkResumeGeneratorSite } from "./fork-resume-generator.ts";
 
-type Answer = Uint8Array<ArrayBuffer> | Error | { readonly need: string };
+/** A module, or where the generator cuts the stack, or why it failed. */
+type Generated = Uint8Array<ArrayBuffer> | readonly number[] | Error;
+type Answer = Generated | { readonly need: string };
 
 /** One connected Worker, as the generator Worker serves it. */
 interface Client {
@@ -50,7 +54,7 @@ export class ForkResumeService {
    * that needs retirement checks. */
   #retirementChecks: RetirementChecksRewriter | undefined;
   /** Generated modules, or the failure generating them, least recently used first. */
-  readonly #modules = new Map<string, Uint8Array<ArrayBuffer> | Error>();
+  readonly #modules = new Map<string, Generated>();
   #moduleBytes = 0;
 
   #readerModule: WebAssembly.Module | undefined;
@@ -106,8 +110,8 @@ export class ForkResumeService {
     Atomics.notify(client.words, FORK_RESUME_STATE);
   }
 
-  #keep(shape: string, module: Uint8Array<ArrayBuffer> | Error): void {
-    const size = (value: Uint8Array | Error | undefined) => (value instanceof Uint8Array ? value.byteLength : 0);
+  #keep(shape: string, module: Generated): void {
+    const size = (value: Generated | undefined) => (value instanceof Uint8Array ? value.byteLength : 0);
     this.#moduleBytes -= size(this.#modules.get(shape));
     this.#modules.delete(shape);
     this.#modules.set(shape, module);
@@ -121,7 +125,7 @@ export class ForkResumeService {
   }
 
   /**
-   * The module for a stack, from the cache or generated now; a missing
+   * What the generator makes of a stack, from the cache or now; a missing
    * program's key when the generator does not hold one the stack crosses.
    */
   #module(
@@ -143,7 +147,7 @@ export class ForkResumeService {
     for (const key of stack) {
       if (!generator.has(key)) return { need: key };
     }
-    let module: Uint8Array<ArrayBuffer> | Error;
+    let module: Generated;
     try {
       module = generator.generate(stack, sites, label, continuationSites);
       // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
@@ -152,7 +156,7 @@ export class ForkResumeService {
       // process of the program and imports its channel's address. A failure
       // is a defect in the rewriter or the generator, and the resume that
       // asked reports it.
-      if (checks !== undefined) {
+      if (checks !== undefined && module instanceof Uint8Array) {
         if (this.#retirementChecks === undefined) {
           throw new Error(`${label}: the fork resume generator has no retirement checks rewriter`);
         }
@@ -200,7 +204,14 @@ export class ForkResumeService {
       // resume asks, and generates then.
       const generator = this.#generator;
       if (generator !== undefined && message.stack.every((key) => generator.has(key))) {
-        this.#module(message.stack, message.sites, message.label, message.checks);
+        const { stack, sites, label, checks } = message;
+        const starts = this.#module(stack, sites, label, checks);
+        if (Array.isArray(starts)) {
+          starts.forEach((start, index) => {
+            const part = forkResumePart(stack, sites, start, starts[index + 1]);
+            this.#module(part.programs, part.sites, label, checks);
+          });
+        }
       }
     } else if (message.type === "generate") {
       let module: Answer;
@@ -214,7 +225,11 @@ export class ForkResumeService {
       if (module instanceof Error) {
         this.#answer(client, message.sequence, FORK_RESUME_STATUS_ERROR, new TextEncoder().encode(module.message));
       } else if (!(module instanceof Uint8Array)) {
-        this.#answer(client, message.sequence, FORK_RESUME_STATUS_NEED, new TextEncoder().encode(module.need));
+        if ("need" in module) {
+          this.#answer(client, message.sequence, FORK_RESUME_STATUS_NEED, new TextEncoder().encode(module.need));
+        } else {
+          this.#answer(client, message.sequence, FORK_RESUME_STATUS_SPLIT, new Uint8Array(new Uint32Array(module).buffer));
+        }
       } else if (module.byteLength <= client.window.byteLength) {
         client.large = undefined;
         this.#answer(client, message.sequence, FORK_RESUME_STATUS_MODULE, module);
