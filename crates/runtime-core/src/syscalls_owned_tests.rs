@@ -181,7 +181,7 @@ fn owned_resource_bo_proof_survives_external_gem_close_and_ordinary_map_is_refus
     // The proof admits the BO, but an ordinary process has no storage to
     // map it into (`dri::kgpu::refuse_ordinary_dumb`), with no host bind.
     assert_eq!(call(&mut proc, &mut host, map).result, -(Errno::EOPNOTSUPP as i32));
-    assert!(proc.dri_bindings.is_empty());
+    assert!(proc.memory.dri_bindings.is_empty());
     release_process_dri_mappings(&mut proc, &mut host);
     assert_eq!(
         release(&mut proc, &mut host, captured.source_token, 1, true).result,
@@ -1273,7 +1273,7 @@ fn grouped_cpu_mmap_uses_one_object_across_alias_fork_close_and_fixed_retirement
     let first = table.prepare_group_memory_change_with_io(pid, pid, Syscall::Mmap as u32, args, 4, &mut host).unwrap();
     assert_eq!((first.population_length, first.shared_length, first.shared_offset), (0, 65536, 0));
     assert_ne!(first.shared_object, 0);
-    assert!(table.get(pid).unwrap().dri_bindings.is_empty());
+    assert!(table.get(pid).unwrap().memory.dri_bindings.is_empty());
     table.cancel_group_memory_change(pid, pid, first.token).unwrap();
     assert!(table.get(pid).unwrap().memory.mappings().is_empty());
     let next = table.prepare_group_memory_change_with_io(pid, pid, Syscall::Mmap as u32, args, 4, &mut host).unwrap();
@@ -1285,14 +1285,14 @@ fn grouped_cpu_mmap_uses_one_object_across_alias_fork_close_and_fixed_retirement
     assert_eq!(crate::dri::with_registry(|r| r.group_storage(bo).map(|s| s.group())), Some(group));
     let receipt = table.memory_group_task(pid, pid).unwrap().unwrap().record();
     let child = table.fork_group_memory_process(receipt, 6).unwrap();
-    assert_eq!(table.get(child).unwrap().dri_bindings.len(), 2);
+    assert_eq!(table.get(child).unwrap().memory.dri_bindings.len(), 2);
     sys_close(table.get_mut(pid).unwrap(), &mut host, fd).unwrap();
     let fixed = [next.result(), 65536, 3, (MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS) as u64, u64::MAX, 0];
     let replacement = table.prepare_group_memory_change_with_io(pid, pid, Syscall::Mmap as u32, fixed, 6, &mut host).unwrap();
     table.commit_group_memory_change_with_io(pid, pid, replacement.token, &mut host).unwrap();
-    assert_eq!(table.get(pid).unwrap().dri_bindings.len(), 1);
-    assert!(table.get(pid).unwrap().dri_bindings.iter().all(|b| b.addr != next.result() as usize));
-    assert_eq!(table.get(child).unwrap().dri_bindings.len(), 2);
+    assert_eq!(table.get(pid).unwrap().memory.dri_bindings.len(), 1);
+    assert!(table.get(pid).unwrap().memory.dri_bindings.iter().all(|b| b.addr != next.result() as usize));
+    assert_eq!(table.get(child).unwrap().memory.dri_bindings.len(), 2);
     sys_exit(table.get_mut(child).unwrap(), &mut host, 0);
     sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
     assert!(!crate::dri::with_registry(|r| r.group_storage_alive(group, next.shared_object)));
@@ -1320,7 +1320,7 @@ fn grouped_cpu_owned_mapping_retains_exact_unmap_identity_and_shared_object() {
     let removal = table.prepare_group_owned_mapping(pid, pid, 5, &mut bytes, &mut host).unwrap().unwrap();
     assert!(matches!(removal.effect, crate::group_memory_change::Effect::Unmap { .. }));
     assert_eq!(table.finish_group_owned_mapping(pid, pid, token, 2, 0, &mut host), Ok(0));
-    assert!(table.get(pid).unwrap().dri_bindings.is_empty());
+    assert!(table.get(pid).unwrap().memory.dri_bindings.is_empty());
     assert!(table.get(pid).unwrap().memory.mappings().is_empty());
     sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
 }
@@ -1338,7 +1338,7 @@ fn grouped_cpu_fixed_bo_mapping_reserves_its_slot_in_the_replacement_table() {
     let fixed = [first.result(), 65536, 3, (MAP_SHARED | MAP_FIXED) as u64, fd as u64, bo as u64];
     let next = table.prepare_group_memory_change_with_io(pid, pid, Syscall::Mmap as u32, fixed, 6, &mut host).unwrap();
     table.commit_group_memory_change_with_io(pid, pid, next.token, &mut host).unwrap();
-    assert_eq!(table.get(pid).unwrap().dri_bindings.len(), 2);
+    assert_eq!(table.get(pid).unwrap().memory.dri_bindings.len(), 2);
     sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
 }
 
@@ -1505,7 +1505,7 @@ fn mapped_pages(table: &crate::process_table::ProcessTable, pid: u32) -> Vec<(us
     table.get(pid).unwrap().memory.mappings().iter().map(|m| (m.addr, m.len)).collect()
 }
 fn binding_spans(table: &crate::process_table::ProcessTable, pid: u32) -> Vec<(usize, usize, u64)> {
-    let mut spans: Vec<_> = table.get(pid).unwrap().dri_bindings.iter().map(|b| (b.addr, b.len, b.bo_offset)).collect();
+    let mut spans: Vec<_> = table.get(pid).unwrap().memory.dri_bindings.iter().map(|b| (b.addr, b.len, b.bo_offset)).collect();
     spans.sort();
     spans
 }
@@ -1532,7 +1532,7 @@ fn grouped_exact_unmap_retires_what_survives_a_head_middle_or_tail_munmap() {
         let first = survivors[0].0;
         let end = survivors.last().unwrap().0 + GP;
         assert_eq!(plan.unwrap().effect, crate::group_memory_change::Effect::Unmap { addr: first, len: end - first });
-        assert!(table.get(pid).unwrap().dri_bindings.is_empty(), "page {page}");
+        assert!(table.get(pid).unwrap().memory.dri_bindings.is_empty(), "page {page}");
         assert!(mapped_pages(&table, pid).is_empty(), "page {page}");
         assert!(bo_live(bo), "the GEM name still holds the BO");
         sys_close(table.get_mut(pid).unwrap(), &mut host, fd).unwrap();
@@ -1551,7 +1551,7 @@ fn grouped_exact_unmap_keeps_a_fixed_anonymous_replacement_of_the_middle() {
     assert_eq!(binding_spans(&table, pid), vec![(base, GP, 0), (base + 2 * GP, GP, 2 * GP as u64)]);
     let (_, result) = grouped_exact_unmap(&mut table, pid, &mut host, token, 2, id);
     assert_eq!(result, 0);
-    assert!(table.get(pid).unwrap().dri_bindings.is_empty());
+    assert!(table.get(pid).unwrap().memory.dri_bindings.is_empty());
     let survivors = table.get(pid).unwrap().memory.mappings();
     assert_eq!(survivors.len(), 1, "only the replacement survives");
     assert_eq!((survivors[0].addr, survivors[0].len), (base + GP, GP));
@@ -1595,7 +1595,7 @@ fn grouped_exact_fragments_unmap_in_either_order_and_release_the_bo_with_the_las
         assert_eq!(binding_spans(&table, pid), vec![(base + order[1] * GP, GP, (order[1] * GP) as u64)]);
         assert!(bo_live(bo), "{order:?}: one fragment still holds the BO");
         grouped_syscall(&mut table, pid, &mut host, Syscall::Munmap, unmap_args(base + order[1] * GP, GP)).unwrap();
-        assert!(table.get(pid).unwrap().dri_bindings.is_empty());
+        assert!(table.get(pid).unwrap().memory.dri_bindings.is_empty());
         assert!(!bo_live(bo), "{order:?}: the last fragment released the BO");
         assert_eq!(mapped_pages(&table, pid), vec![(base + GP, GP)]);
         let _ = id;
@@ -1608,7 +1608,7 @@ fn grouped_exact_fragments_unmap_in_either_order_and_release_the_bo_with_the_las
         grouped_syscall(&mut table, pid, &mut host, Syscall::Munmap, unmap_args(base + GP, GP)).unwrap();
         grouped_syscall(&mut table, pid, &mut host, Syscall::Munmap, unmap_args(base + first * GP, GP)).unwrap();
         assert_eq!(grouped_exact_unmap(&mut table, pid, &mut host, token, 2, id).1, 0);
-        assert!(table.get(pid).unwrap().dri_bindings.is_empty() && mapped_pages(&table, pid).is_empty());
+        assert!(table.get(pid).unwrap().memory.dri_bindings.is_empty() && mapped_pages(&table, pid).is_empty());
         sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
         assert!(!bo_live(bo));
     }
@@ -1626,7 +1626,7 @@ fn grouped_mprotect_of_an_exact_fragment_keeps_it_retirable() {
     assert_eq!(protections, vec![(base, 3, Some(id)), (base + GP, 1, Some(id)), (base + 2 * GP, 3, None)]);
     let (_, result) = grouped_exact_unmap(&mut table, pid, &mut host, token, 2, id);
     assert_eq!(result, 0);
-    assert!(table.get(pid).unwrap().dri_bindings.is_empty());
+    assert!(table.get(pid).unwrap().memory.dri_bindings.is_empty());
     assert_eq!(mapped_pages(&table, pid), vec![(base + 2 * GP, GP)]);
     sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
     assert!(!bo_live(bo));
@@ -1646,13 +1646,13 @@ fn grouped_fork_inherits_exact_fragments_that_each_process_retires_alone() {
     assert_eq!(binding_spans(&table, child), fragments);
     let (_, result) = grouped_exact_unmap(&mut table, child, &mut host, token, 2, id);
     assert_eq!(result, 0, "the child retires its inherited fragments");
-    assert!(table.get(child).unwrap().dri_bindings.is_empty());
+    assert!(table.get(child).unwrap().memory.dri_bindings.is_empty());
     assert_eq!(mapped_pages(&table, child), vec![(base + GP, GP)]);
     assert_eq!(binding_spans(&table, pid), fragments, "the parent's fragments are its own");
     sys_exit(table.get_mut(child).unwrap(), &mut host, 0);
     let (_, result) = grouped_exact_unmap(&mut table, pid, &mut host, token, 2, id);
     assert_eq!(result, 0);
-    assert!(table.get(pid).unwrap().dri_bindings.is_empty());
+    assert!(table.get(pid).unwrap().memory.dri_bindings.is_empty());
     assert_eq!(mapped_pages(&table, pid), vec![(base + GP, GP)]);
     sys_close(table.get_mut(pid).unwrap(), &mut host, fd).unwrap();
     release(table.get_mut(pid).unwrap(), &mut host, token, 3, false);

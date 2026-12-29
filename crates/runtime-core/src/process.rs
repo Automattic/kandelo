@@ -7,7 +7,7 @@ use wasm_posix_shared::{Errno, KernelRusage, WasmStat, WasmStatfs};
 use crate::credentials::Credentials;
 use crate::exec_target::PreparedExecLedger;
 use crate::fd::FdTable;
-use crate::memory::MemoryManager;
+use crate::memory::ProcessMemory;
 use crate::ofd::{FileType, OfdTable};
 use crate::pipe::PipeBuffer;
 use crate::signal::{PerThreadSignalState, SignalState};
@@ -1132,7 +1132,8 @@ pub struct Process {
     /// save slot remain in the historical Process fields; this state owns the
     /// directed pending bits and siginfo queue only.
     pub main_thread_signals: PerThreadSignalState,
-    pub memory: MemoryManager,
+    /// Its own, or its parent's for a `vfork` child.
+    pub memory: ProcessMemory,
     pub terminal: TerminalState,
     pub environ: ProcessStrings,
     pub argv: ProcessStrings,
@@ -1183,10 +1184,6 @@ pub struct Process {
     /// Live mmap of `/dev/fb0`, if any. `Some` between successful
     /// `mmap` and the matching `munmap`/process-exit/exec.
     pub fb_binding: Option<FbBinding>,
-    /// Active mmaps of DRI buffer objects. Each entry pairs a wasm
-    /// memory region with the bo currently bound there so `sys_munmap`
-    /// can drop the mapping's BO reference.
-    pub dri_bindings: crate::IoBuffer<DriBoBinding>,
     /// Driver-owned exact resources belong to this image, not inherited fd
     /// numbers. Exec/exit explicitly consume these real OFD/BO references.
     pub(crate) owned_resources: crate::owned_resource::State,
@@ -1204,9 +1201,6 @@ pub struct Process {
     /// The most pages and threads that whoever starts the first program gives
     /// it, each 0 for what the machine gives. It ends with that launch.
     pub first_limits: [u32; 2],
-    /// SysV shared-memory attachments keyed by the process virtual address
-    /// returned from `shmat`.
-    pub shm_mappings: crate::IoBuffer<ShmMapping>,
     /// Counts how many times this process has called fork() (parent side, on success).
     /// Read-only from outside the kernel (`machine_request_wire::KIND_FORK_COUNT`).
     /// Used as a regression guardrail by the spawn test suite to confirm
@@ -1504,7 +1498,7 @@ impl Process {
             dir_streams: crate::IoBuffer::new(),
             signals: SignalState::new(),
             main_thread_signals: PerThreadSignalState::new(),
-            memory: MemoryManager::new(),
+            memory: ProcessMemory::new(),
             terminal,
             environ: ProcessStrings::new(),
             argv: ProcessStrings::new(),
@@ -1527,13 +1521,11 @@ impl Process {
             fork_pipe_replay: crate::io_buffer::IoBuffer::new(),
             has_exec: false,
             fb_binding: None,
-            dri_bindings: crate::IoBuffer::new(),
             owned_resources: crate::owned_resource::State::default(),
             pending_group_memory_change: None,
             group_place: None,
             exec_memory_group: None,
             first_limits: [0; 2],
-            shm_mappings: crate::IoBuffer::new(),
             fork_count: 0,
             cpu: crate::cpu_time::ProcessCpu::default(),
         }
@@ -1740,6 +1732,7 @@ impl Process {
         self.state = ProcessState::Exited;
         // The image is gone; no parked thread of it may ever be completed.
         crate::wait_park::retire_process(self.pid);
+        self.leave_shared_memory();
         self.memory.retire_psync();
         self.libraries = Default::default();
         self.exit_status = status;
@@ -1764,6 +1757,7 @@ impl Process {
         let signum = signum & 0x7f;
         self.state = ProcessState::Exited;
         crate::wait_park::retire_process(self.pid);
+        self.leave_shared_memory();
         self.memory.retire_psync();
         self.libraries = Default::default();
         self.exit_status = 0;
@@ -1970,22 +1964,39 @@ impl Process {
                 Err(Errno::EINVAL)
             };
         }
-        if self.shm_mappings.len() >= MAX_SYSV_SHM_MAPPINGS_PER_PROCESS {
+        if self.memory.shm_mappings.len() >= MAX_SYSV_SHM_MAPPINGS_PER_PROCESS {
             return Err(Errno::ENOMEM);
         }
-        self.shm_mappings.try_reserve(1)?;
-        self.shm_mappings.push(ShmMapping { addr, shmid, size });
+        self.memory.shm_mappings.try_reserve(1)?;
+        self.memory.shm_mappings.push(ShmMapping { addr, shmid, size });
         Ok(())
+    }
+
+    /// The process whose memory this one works in: its parent for a `vfork`
+    /// child while the parent is there, and itself otherwise. Records of shared
+    /// memory name that one.
+    pub fn memory_pid(&self) -> u32 {
+        self.memory.owner(self.pid)
+    }
+
+    /// The process executes another program or ends. If it shares its memory
+    /// with a `vfork` child or its parent, that one works on there, and all
+    /// that is mapped, attached or shared stays with it. This process has an
+    /// empty memory then, so what it releases next is none of that.
+    pub(crate) fn leave_shared_memory(&mut self) {
+        if let Some(heir) = self.memory.leave_to_other(self.pid) {
+            unsafe { crate::memory::global_shared_mapping_table() }.hand_over(self.pid, heir);
+        }
     }
 
     /// Find a SysV shared-memory attachment by its process address.
     pub fn shm_mapping_at(&self, addr: usize) -> Option<ShmMapping> {
-        self.shm_mappings.iter().copied().find(|m| m.addr == addr)
+        self.memory.shm_mappings.iter().copied().find(|m| m.addr == addr)
     }
 
     pub fn rebase_shm_mapping(&mut self, old: usize, new: usize) {
         assert!(self.shm_mapping_at(new).is_none(), "remap target is still attached");
-        self.shm_mappings.iter_mut().find(|mapping| mapping.addr == old)
+        self.memory.shm_mappings.iter_mut().find(|mapping| mapping.addr == old)
             .expect("moved SysV mirror has an attachment record").addr = new;
     }
 
@@ -2018,7 +2029,7 @@ impl Process {
         mirrors: &crate::memory::SharedMappingTable,
         address: usize,
     ) -> Result<crate::memory::PsyncKey, Errno> {
-        if let Some((shmid, offset)) = mirrors.sysv_backing_at(self.pid, address as u64) {
+        if let Some((shmid, offset)) = mirrors.sysv_backing_at(self.memory_pid(), address as u64) {
             let generation = ipc.shm_generation(shmid).ok_or(Errno::EINVAL)?;
             return Ok(crate::memory::PsyncKey::Sysv { shmid, generation, offset });
         }
@@ -2027,13 +2038,13 @@ impl Process {
 
     /// Remove and return a SysV shared-memory attachment by its process address.
     pub fn remove_shm_mapping(&mut self, addr: usize) -> Option<ShmMapping> {
-        let idx = self.shm_mappings.iter().position(|m| m.addr == addr)?;
-        Some(self.shm_mappings.swap_remove(idx))
+        let idx = self.memory.shm_mappings.iter().position(|m| m.addr == addr)?;
+        Some(self.memory.shm_mappings.swap_remove(idx))
     }
 
     /// Drain every SysV attachment owned by the discarded address space.
     pub fn take_shm_mappings(&mut self) -> crate::IoBuffer<ShmMapping> {
-        core::mem::take(&mut self.shm_mappings)
+        core::mem::take(&mut self.memory.shm_mappings)
     }
 
     pub fn alloc_posix_timer(&mut self, timer: PosixTimerState) -> Result<usize, Errno> {
@@ -3577,7 +3588,7 @@ mod tests {
             proc.record_shm_mapping(0x30000, 8, i32::MAX as usize + 1),
             Err(Errno::EOVERFLOW)
         );
-        assert_eq!(proc.shm_mappings.len(), 1);
+        assert_eq!(proc.memory.shm_mappings.len(), 1);
         assert_eq!(
             proc.remove_shm_mapping(0x20000),
             Some(ShmMapping {
@@ -3596,7 +3607,7 @@ mod tests {
         {
             let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
             assert_eq!(proc.record_shm_mapping(0x20000, 7, 4096), Err(Errno::ENOMEM));
-            assert!(proc.shm_mappings.is_empty());
+            assert!(proc.memory.shm_mappings.is_empty());
         }
         proc.record_shm_mapping(0x20000, 7, 4096).unwrap();
         {
@@ -3604,7 +3615,7 @@ mod tests {
             let _limit = crate::io_buffer::test_budget(held);
             proc.record_shm_mapping(0x20000, 7, 4096).unwrap();
             let drained = proc.take_shm_mappings();
-            assert!(proc.shm_mappings.is_empty());
+            assert!(proc.memory.shm_mappings.is_empty());
             assert_eq!(drained.len(), 1);
             assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, held);
             drop(drained);

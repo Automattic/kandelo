@@ -697,7 +697,7 @@ impl OwnedMappingPlan {
                 // grouped plan commits; the host holds nothing of it.
                 allocation.commit(proc, host);
                 if let Some(identity) = identity { proc.memory.publish_exact_mapping(mapped, identity); }
-                proc.dri_bindings.push(crate::process::DriBoBinding {
+                proc.memory.dri_bindings.push(crate::process::DriBoBinding {
                     addr: mapped,
                     len,
                     bo_id: bo,
@@ -738,7 +738,7 @@ impl GroupBoMap {
         let valid = crate::dri::with_registry(|r| r.get(bo).is_some_and(|b|
             b.tier == crate::dri::BoTier::CpuShared && b.size.checked_add(65535).is_some_and(|size| len as u64 <= (size & !65535))));
         if !valid { return Err(Errno::EINVAL); }
-        proc.dri_bindings.try_reserve(1)?;
+        proc.memory.dri_bindings.try_reserve(1)?;
         crate::dri::with_registry(|r| r.incref(bo)).ok_or(Errno::ENOMEM)?;
         Ok(Some(Self { hold: DriMappingHold(Some(bo)), bo, len }))
     }
@@ -750,13 +750,13 @@ impl GroupBoMap {
         (crate::dri::with_registry(|r| r.decref(bo)) == Some(0)).then_some(DriReleaseEffect::DestroyBo(bo))
     }
     pub(crate) fn publish(mut self, proc: &mut Process, addr: usize) {
-        proc.dri_bindings.push(crate::process::DriBoBinding { addr, len: self.len, bo_id: self.bo, bo_offset: 0 });
+        proc.memory.dri_bindings.push(crate::process::DriBoBinding { addr, len: self.len, bo_id: self.bo, bo_offset: 0 });
         self.hold.0 = None;
     }
 }
 
 pub(crate) fn group_dri_bindings_supported(proc: &Process, group: u32) -> bool {
-    crate::dri::with_registry(|r| proc.dri_bindings.iter().all(|b|
+    crate::dri::with_registry(|r| proc.memory.dri_bindings.iter().all(|b|
         r.group_storage(b.bo_id).is_some_and(|s| s.group() == group)))
 }
 

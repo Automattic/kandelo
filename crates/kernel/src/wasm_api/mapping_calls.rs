@@ -24,6 +24,11 @@ fn caller() -> u32 {
     crate::process_table::current_pid()
 }
 
+/// The process whose memory the caller works in, which the table knows.
+fn mapper() -> u32 {
+    shared_memory::memory_pid(caller())
+}
+
 /// `len` in whole pages, or `None` where the call itself refuses the range.
 fn pages(addr: usize, len: usize) -> Option<u64> {
     let end = len.checked_add(0xFFFF)? & !0xFFFF;
@@ -34,16 +39,16 @@ fn pages(addr: usize, len: usize) -> Option<u64> {
 /// files, while its memory and the mappings are still there.
 fn publish(addr: usize, len: u64) -> Result<(), Errno> {
     with_table(|table, io| {
-        if !table.maps(caller()) {
+        if !table.maps(mapper()) {
             return Ok(());
         }
-        table.flush_mappings(caller(), addr as u64, len, io)
+        table.flush_mappings(mapper(), addr as u64, len, io)
     })
 }
 
 /// The shared mappings in a range that the caller no longer has mapped.
 fn forget(addr: usize, len: u64) {
-    with_table(|table, io| table.cleanup_mappings(caller(), addr as u64, len, io))
+    with_table(|table, io| table.cleanup_mappings(mapper(), addr as u64, len, io))
         .expect("the call that removed the range staged this");
 }
 
@@ -102,7 +107,7 @@ pub(super) fn mmap(args: &[i64; 6], scratch_region: ChannelScratchRegion) -> Res
     let file = if shared && flags & MAP_ANONYMOUS == 0 { shared_file(fd, writable)? } else { None };
     if let Some((handle, key, write_allowed)) = &file {
         with_table(|table, io| {
-            table.prepare_file_mapping(caller(), fd, key, *handle, offset as u64, len, writable, *write_allowed, io)
+            table.prepare_file_mapping(mapper(), fd, key, *handle, offset as u64, len, writable, *write_allowed, io)
         })?;
     }
     let mapped = {
@@ -118,9 +123,9 @@ pub(super) fn mmap(args: &[i64; 6], scratch_region: ChannelScratchRegion) -> Res
         }
         with_table(|table, io| {
             if file.is_some() {
-                table.commit_file_mapping(caller(), at as u64, io)
+                table.commit_file_mapping(mapper(), at as u64, io)
             } else if flags & MAP_ANONYMOUS != 0 {
-                table.track_anonymous_mapping(caller(), at as u64, len, writable, io)
+                table.track_anonymous_mapping(mapper(), at as u64, len, writable, io)
             } else {
                 Ok(())
             }
@@ -173,7 +178,7 @@ pub(super) fn mremap(args: &[i64; 6], scratch_region: ChannelScratchRegion) -> R
     if let Some(replaced) = replaced {
         publish(new_addr, replaced)?;
     }
-    with_table(|table, io| table.prepare_remap_mapping(caller(), old_addr as u64, new_len, io))?;
+    with_table(|table, io| table.prepare_remap_mapping(mapper(), old_addr as u64, new_len, io))?;
     let moved = {
         let (_gkl, proc) = unsafe { get_process() };
         syscalls::sys_mremap(proc, &mut WasmHostIO, old_addr, old_len, new_len, flags, new_addr)
@@ -183,7 +188,7 @@ pub(super) fn mremap(args: &[i64; 6], scratch_region: ChannelScratchRegion) -> R
             if let Some(replaced) = replaced {
                 forget(at, replaced);
             }
-            with_table(|table, io| table.remap_mapping(caller(), old_addr as u64, at as u64, new_len, io)).map(|()| at)
+            with_table(|table, io| table.remap_mapping(mapper(), old_addr as u64, at as u64, new_len, io)).map(|()| at)
         }
         Err(error) => {
             with_table(|table, _| table.cancel_remap_mapping());
@@ -198,7 +203,7 @@ pub(super) fn mprotect(addr: usize, len: usize, prot: u32) -> i32 {
     let range = (prot & PROT_WRITE != 0).then(|| len.saturating_add(0xFFFF) as u64 & !0xFFFF);
     if let Some(range) = range {
         // A mapping may become writable if its descriptor was opened so.
-        if let Err(error) = with_table(|table, io| table.prepare_file_mappings_for_write(caller(), addr as u64, range, io)) {
+        if let Err(error) = with_table(|table, io| table.prepare_file_mappings_for_write(mapper(), addr as u64, range, io)) {
             return -(error as i32);
         }
     }
@@ -217,7 +222,7 @@ pub(super) fn mprotect(addr: usize, len: usize, prot: u32) -> i32 {
         result
     };
     if let (Ok(()), Some(range)) = (result, range) {
-        with_table(|table, _| table.update_mapping_protection(caller(), addr as u64, range, true));
+        with_table(|table, _| table.update_mapping_protection(mapper(), addr as u64, range, true));
     }
     deliver_signals();
     shared_mapping_errno(result)

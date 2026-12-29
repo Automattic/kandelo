@@ -1378,7 +1378,7 @@ fn committed_memory_floor(proc: &Process) -> u64 {
     for region in proc.memory.mappings() {
         floor = floor.max((region.addr as u64).saturating_add(region.len as u64));
     }
-    for attachment in &proc.shm_mappings {
+    for attachment in &proc.memory.shm_mappings {
         floor = floor.max((attachment.addr as u64).saturating_add(attachment.size as u64));
     }
     floor
@@ -13177,8 +13177,8 @@ fn publish_directly(pid: u32, tid: u32, value: i32) -> u32 {
         || !proc.is_live_explicit_tid(tid)
         || crate::wait_park::signal_targets_task(proc, tid)
         || proc.memory.has_shared_mapping()
-        || !proc.dri_bindings.is_empty()
-        || unsafe { crate::memory::global_shared_mapping_table() }.sysv_mapping_count_for(pid) != 0
+        || !proc.memory.dri_bindings.is_empty()
+        || unsafe { crate::memory::global_shared_mapping_table() }.sysv_mapping_count_for(proc.memory_pid()) != 0
     {
         return 0;
     }
