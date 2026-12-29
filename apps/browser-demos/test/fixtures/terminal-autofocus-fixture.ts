@@ -50,6 +50,9 @@ export function mountDelayedPtyShell(
     // kernel backs this fixture, so give it an exchange attached to none (no
     // consumer) rather than omitting the method.
     getExchange: () => exchange,
+    // Shell asks for this while rendering, too.
+    subscribeProgramsOfOtherVersion: () => () => {},
+    getProgramsOfOtherVersion: () => false,
   } as unknown as KernelHost;
 
   const root = ReactDOM.createRoot(container);
