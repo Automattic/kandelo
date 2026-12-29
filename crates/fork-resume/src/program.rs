@@ -13,12 +13,13 @@
 //! memory must not grow with the program.
 //!
 //! The fork capabilities and the resume map are custom sections after the
-//! code, behind the name section, so the caller passes their contents
-//! instead of the generator reading the rest of the program to find them.
+//! code, behind the name section. [`Sections::find`] reads only the start of
+//! each section to find them.
 use crate::map::{self, Activation};
 use crate::validate::ModuleValidator;
 use alloc::{vec, vec::Vec};
 use anyhow::{Context, Result, bail, ensure};
+use core::ops::Range;
 use wasm_posix_program_abi::{abi, program_extensions::fork_resume_v1};
 use wasmparser::{
     BinaryReader, Chunk, CompositeInnerType, FuncToValidate, FuncType, FuncValidator, FunctionBody,
@@ -49,6 +50,71 @@ impl Source for [u8] {
     }
 }
 
+/// Where an on-demand program's own custom sections have their contents.
+pub struct Sections {
+    /// `WPK_FORK_CAPABILITIES_SECTION`; empty for a program that cannot fork.
+    capabilities: Range<usize>,
+    /// `WPK_FORK_RESUME_HEADER_SECTION`.
+    header: Range<usize>,
+    /// `WPK_FORK_RESUME_MAP_SECTION`.
+    map: Range<usize>,
+}
+
+impl Sections {
+    /// Find them in `source`, reading the first bytes of each section.
+    pub fn find<S: Source + ?Sized>(source: &S) -> Result<Self> {
+        const NAMES: [&str; 3] = [
+            abi::WPK_FORK_CAPABILITIES_SECTION,
+            abi::WPK_FORK_RESUME_HEADER_SECTION,
+            abi::WPK_FORK_RESUME_MAP_SECTION,
+        ];
+        /// Room for a section's id, its size, its name's length and the
+        /// longest of `NAMES`.
+        const START: usize = 1 + 5 + 5 + 64;
+        const { assert!(NAMES[0].len() <= 64 && NAMES[1].len() <= 64 && NAMES[2].len() <= 64) };
+        let mut found: [Option<Range<usize>>; 3] = [None, None, None];
+        let mut start = [0; START];
+        // Sections follow the 8-byte header.
+        let mut at = 8;
+        while at < source.len() {
+            let start = &mut start[..START.min(source.len() - at)];
+            source.read(at, start)?;
+            let mut reader = BinaryReader::new(start, at);
+            let id = reader.read_u8()?;
+            let size = reader.read_var_u32()? as usize;
+            let contents = reader.original_position();
+            let end = contents
+                .checked_add(size)
+                .filter(|&end| end <= source.len())
+                .context("a section ends past the end of the program")?;
+            if id == 0 {
+                let length = reader.read_var_u32()? as usize;
+                // A name that does not fit in `start` is none of these.
+                if let Ok(name) = reader.read_bytes(length)
+                    && let Some(index) = NAMES.iter().position(|known| known.as_bytes() == name)
+                {
+                    let contents = reader.original_position();
+                    ensure!(contents <= end, "a section's name ends past the section");
+                    ensure!(found[index].is_none(), "duplicate {} section", NAMES[index]);
+                    found[index] = Some(contents..end);
+                }
+            }
+            at = end;
+        }
+        let [capabilities, header, map] = found;
+        // A program without any of them is reported by its map.
+        let map = map.with_context(|| alloc::format!("program has no {} section", NAMES[2]))?;
+        let header = header.with_context(|| alloc::format!("program has no {} section", NAMES[1]))?;
+        Ok(Self { capabilities: capabilities.unwrap_or_default(), header, map })
+    }
+
+    /// The resume map's length, which bounds the memory indexing the
+    /// program takes.
+    pub fn map_length(&self) -> usize {
+        self.map.len()
+    }
+}
+
 /// An indexed on-demand program: its index spaces, where its Code section
 /// is, and its resume map.
 pub struct Program {
@@ -64,7 +130,7 @@ pub struct Program {
     /// (`fork_resume_v1::RESUME_IN_PLACE`).
     pub(crate) resume_in_place: Option<u32>,
     /// Where the Code section's contents start and end.
-    code: core::ops::Range<usize>,
+    code: Range<usize>,
     /// What every function's validator shares.
     resources: Option<FuncToValidate<ValidatorResources>>,
     pub(crate) globals: Vec<GlobalType>,
@@ -95,6 +161,20 @@ struct Entry {
 }
 
 impl Program {
+    /// Index the on-demand program `source`, finding its sections and
+    /// reading `window` bytes at a time as [`Program::load`] does.
+    pub fn open<S: Source + ?Sized>(source: &S, window: usize) -> Result<Self> {
+        let sections = Sections::find(source)?;
+        let contents = |range: Range<usize>| -> Result<Vec<u8>> {
+            let mut bytes = vec![0; range.len()];
+            source.read(range.start, &mut bytes)?;
+            Ok(bytes)
+        };
+        let capabilities = contents(sections.capabilities)?;
+        let header = contents(sections.header)?;
+        Self::load(source, &capabilities, &header, contents(sections.map)?, window)
+    }
+
     /// Index the on-demand program `source`, given the contents of its
     /// `WPK_FORK_CAPABILITIES_SECTION`, `WPK_FORK_RESUME_HEADER_SECTION` and
     /// `WPK_FORK_RESUME_MAP_SECTION`. `capabilities` is empty for a program
@@ -106,9 +186,10 @@ impl Program {
         source: &S,
         capabilities: &[u8],
         resume_header: &[u8],
-        resume_map: &[u8],
+        resume_map: impl Into<Vec<u8>>,
         window: usize,
     ) -> Result<Self> {
+        let resume_map = resume_map.into();
         let forks = match capabilities {
             [] => false,
             [abi::WPK_FORK_CAPABILITIES_VERSION, flags]
@@ -257,7 +338,7 @@ impl Program {
         let declared_payload = map::header_largest_payload(resume_header)?;
         let mut largest_payload = 0;
         let mut entries = Vec::new();
-        let named = map::decode_each(resume_map, |activation, offset, base| {
+        let named = map::decode_each(&resume_map, |activation, offset, base| {
             largest_payload = largest_payload.max(activation.payload_size);
             let body = activation
                 .function
@@ -323,7 +404,7 @@ impl Program {
         );
         program.named = named;
         program.entries = entries;
-        program.map = resume_map.to_vec();
+        program.map = resume_map;
         Ok(program)
     }
 
@@ -335,31 +416,9 @@ impl Program {
             .is_some_and(|c| matches!(c.resume, crate::map::ContinuationResume::Frame { .. }))
     }
 
-    /// Index an on-demand program held whole in memory, reading `window`
-    /// bytes at a time as [`Program::load`] does.
+    /// [`Program::open`] for a program held whole in memory.
     pub fn parse(bytes: &[u8], window: usize) -> Result<Self> {
-        let mut capabilities = None;
-        let mut resume_header = None;
-        let mut resume_map = None;
-        for payload in Parser::new(0).parse_all(bytes) {
-            if let Payload::CustomSection(section) = payload? {
-                let slot = match section.name() {
-                    abi::WPK_FORK_CAPABILITIES_SECTION => &mut capabilities,
-                    abi::WPK_FORK_RESUME_HEADER_SECTION => &mut resume_header,
-                    abi::WPK_FORK_RESUME_MAP_SECTION => &mut resume_map,
-                    _ => continue,
-                };
-                ensure!(slot.is_none(), "duplicate {} section", section.name());
-                *slot = Some(section.data());
-            }
-        }
-        Self::load(
-            bytes,
-            capabilities.unwrap_or_default(),
-            resume_header.context("on-demand program has no resume header")?,
-            resume_map.context("on-demand program has no resume map")?,
-            window,
-        )
+        Self::open(bytes, window)
     }
 
     /// Read the function body of activation `ordinal` from `source`, the
@@ -423,7 +482,7 @@ impl Program {
 
     /// The recursion group type `index` belongs to, and whether it was
     /// written as one. A type can refer to its own group and earlier ones.
-    pub(crate) fn type_group(&self, index: u32) -> Result<(core::ops::Range<u32>, bool)> {
+    pub(crate) fn type_group(&self, index: u32) -> Result<(Range<u32>, bool)> {
         ensure!((index as usize) < self.types.len(), "type index out of range");
         let after = self.type_groups.partition_point(|&(first, _)| first <= index);
         let (first, explicit) = self.type_groups[after - 1];
@@ -522,7 +581,7 @@ fn body_ranges<S: Source + ?Sized>(
     source: &S,
     first: usize,
     mut held: Vec<u8>,
-    code: core::ops::Range<usize>,
+    code: Range<usize>,
     window: usize,
 ) -> Result<Vec<[u32; 2]>> {
     let mut bodies = Vec::new();

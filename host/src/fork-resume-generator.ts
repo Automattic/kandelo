@@ -4,7 +4,7 @@
  * (`fork-resume-service.ts`).
  *
  * The generator does not copy a program. It reads it through `fr_read`:
- * the sections before the code, once, to index it, and then only the
+ * its own sections and those before the code, once, to index it, and then only the
  * bodies of the functions on each saved stack, which the resume map
  * locates. Its memory and its indexing time therefore do not grow with the
  * program's code, which can be hundreds of megabytes. Main programs reach
@@ -15,16 +15,13 @@
  * only moves bytes into it and out of it.
  */
 import {
-  WPK_FORK_CAPABILITIES_SECTION,
-  WPK_FORK_RESUME_HEADER_SECTION,
-  WPK_FORK_RESUME_MAP_SECTION,
   WPK_FORK_RESUME_MODULE_EXPORT_ERROR,
   WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH,
   WPK_FORK_RESUME_MODULE_EXPORT_GENERATE,
   WPK_FORK_RESUME_MODULE_EXPORT_GENERATE_SITES,
   WPK_FORK_RESUME_MODULE_EXPORT_LOAD,
+  WPK_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH,
   WPK_FORK_RESUME_MODULE_EXPORT_OUTPUT,
-  WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS,
   WPK_FORK_RESUME_MODULE_EXPORT_SITES,
   WPK_FORK_RESUME_MODULE_EXPORT_STACK,
   WPK_FORK_RESUME_MODULE_EXPORT_UNLOAD,
@@ -65,7 +62,7 @@ export interface ForkResumeGeneratorSite {
 
 type GeneratorExports = {
   [WPK_FORK_RESUME_MODULE_EXPORT_VERSION]: () => number;
-  [WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS]: (capabilities: number, header: number, map: number) => number;
+  [WPK_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH]: (program: number, length: number) => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_LOAD]: (program: number, length: number) => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_UNLOAD]: (program: number) => void;
   [WPK_FORK_RESUME_MODULE_EXPORT_STACK]: (count: number) => number;
@@ -76,53 +73,6 @@ type GeneratorExports = {
   [WPK_FORK_RESUME_MODULE_EXPORT_ERROR]: () => number;
   [WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH]: () => number;
 };
-
-/** The parts of a program the generator takes at once, as views of its bytes. */
-interface Sections {
-  /** Empty for a program that cannot fork; the generator then requires its
-   * map to name guest-local continuations. */
-  readonly capabilities: Uint8Array;
-  readonly header: Uint8Array;
-  readonly map: Uint8Array;
-}
-
-/** Find the generator's custom sections in a program's bytes, which compiled. */
-function programSections(bytes: Uint8Array, label: string): Sections {
-  let at = 8;
-  const length = (): number => {
-    let value = 0;
-    for (let shift = 0; ; shift += 7) {
-      const byte = bytes[at++]!;
-      value += (byte & 0x7f) * 2 ** shift;
-      if (byte < 0x80) return value;
-    }
-  };
-  const names = [WPK_FORK_CAPABILITIES_SECTION, WPK_FORK_RESUME_HEADER_SECTION, WPK_FORK_RESUME_MAP_SECTION];
-  const encoded = names.map((name) => new TextEncoder().encode(name));
-  const found: Uint8Array[][] = names.map(() => []);
-  while (at < bytes.byteLength) {
-    const id = bytes[at++];
-    const size = length();
-    const end = at + size;
-    if (id === 0) {
-      const nameLength = length();
-      const name = bytes.subarray(at, at + nameLength);
-      const index = encoded.findIndex((candidate) =>
-        candidate.byteLength === nameLength && candidate.every((byte, place) => byte === name[place]));
-      if (index >= 0) found[index]!.push(bytes.subarray(at + nameLength, end));
-    }
-    at = end;
-  }
-  const one = (index: number): Uint8Array => {
-    if (found[index]!.length !== 1) {
-      throw new Error(`${label}: on-demand program has ${found[index]!.length} ${names[index]} sections, expected one`);
-    }
-    return found[index]![0]!;
-  };
-  // A program without the generator's sections is reported by its map.
-  const map = one(2);
-  return { capabilities: found[0]!.length === 0 ? new Uint8Array() : one(0), header: one(1), map };
-}
 
 /** The generator module instance and the programs it has indexed. */
 class GeneratorInstance {
@@ -194,35 +144,36 @@ class GeneratorInstance {
     ));
   }
 
-  /** Index `program`, whose custom sections are `sections`. */
-  index(program: ForkResumeGeneratorProgram, sections: Sections, label: string): void {
-    const { capabilities, header, map } = sections;
-    const at = this.exports[WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS](
-      capabilities.byteLength,
-      header.byteLength,
-      map.byteLength,
-    );
-    if (at === 0) {
-      throw new Error(`${label}: fork resume generator cannot hold a ${map.byteLength}-byte resume map`);
-    }
-    let offset = at;
-    for (const section of [capabilities, header, map]) {
-      new Uint8Array(this.memory.buffer, offset, section.byteLength).set(section);
-      offset += section.byteLength;
-    }
+  /** Let the generator read `program` while it runs `call`, under a number
+   * the program keeps when the result is not negative and `keep` is set. */
+  #read(
+    program: ForkResumeGeneratorProgram,
+    label: string,
+    what: string,
+    keep: boolean,
+    call: (number: number, length: number) => number,
+  ): { readonly number: number; readonly result: number } {
     const free = this.#bytes.indexOf(undefined);
     const number = free === -1 ? this.#bytes.length : free;
     this.#bytes[number] = program.bytes;
-    const loaded = this.run(
-      label,
-      `indexing program ${program.key}`,
-      () => this.exports[WPK_FORK_RESUME_MODULE_EXPORT_LOAD](number, program.bytes.byteLength),
-    );
-    if (loaded < 0) {
-      this.#bytes[number] = undefined;
+    const result = this.run(label, `${what} program ${program.key}`, () => call(number, program.bytes.byteLength));
+    if (result < 0 || !keep) this.#bytes[number] = undefined;
+    if (result < 0) {
       throw new Error(`${label}: fork resume generator rejected program ${program.key}: ${this.error()}`);
     }
-    this.loaded.set(program.key, number);
+    return { number, result };
+  }
+
+  /** The length of `program`'s resume map. */
+  mapLength(program: ForkResumeGeneratorProgram, label: string): number {
+    return this.#read(program, label, "measuring", false,
+      this.exports[WPK_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH]).result;
+  }
+
+  /** Index `program`. */
+  index(program: ForkResumeGeneratorProgram, label: string): void {
+    this.loaded.set(program.key, this.#read(program, label, "indexing", true,
+      this.exports[WPK_FORK_RESUME_MODULE_EXPORT_LOAD]).number);
   }
 
   /** Forget the program with `key` and free its index. */
@@ -238,7 +189,8 @@ class GeneratorInstance {
 /** A program the generator holds, indexed or not yet. */
 interface Held {
   readonly program: ForkResumeGeneratorProgram;
-  readonly sections: Sections;
+  /** Its resume map's length, once a stack has reached it. */
+  mapLength?: number;
 }
 
 /**
@@ -284,17 +236,9 @@ export class ForkResumeGenerator {
    * Hold `program`, which a stack may reach. Its bytes must not change
    * while the generator holds it. Holding a program does not index it.
    */
-  add(program: ForkResumeGeneratorProgram, label: string): void {
+  add(program: ForkResumeGeneratorProgram): void {
     if (this.#held.has(program.key)) return;
-    const sections = programSections(program.bytes, label);
-    const mapLength = sections.map.byteLength;
-    if (FORK_RESUME_GENERATOR_BASE_BYTES + 4 * mapLength > WPK_FORK_RESUME_MODULE_MAX_PAGES * WASM_PAGE) {
-      throw new Error(
-        `${label}: program ${program.key}'s ${mapLength}-byte resume map does not fit the `
-        + `generator's ${WPK_FORK_RESUME_MODULE_MAX_PAGES}-page memory`,
-      );
-    }
-    this.#held.set(program.key, { program, sections });
+    this.#held.set(program.key, { program });
     this.#trim(new Set([program.key]));
   }
 
@@ -342,12 +286,22 @@ export class ForkResumeGenerator {
       bytes -= program.bytes.byteLength;
     }
     if (this.#instance?.trapped) this.#instance = undefined;
-    const current = this.#instance;
-    const missing = [...keys].filter((key) => current?.loaded.get(key) === undefined);
-    if (current !== undefined && missing.length === 0) return current;
-    const indexed = (key: string) => keys.has(key) || current?.loaded.has(key) === true;
+    const current = this.#instance ??= new GeneratorInstance(this.#module, forkResumeGeneratorMaxPages(0), label);
+    const missing = [...keys].filter((key) => !current.loaded.has(key));
+    if (missing.length === 0) return current;
+    for (const key of missing) {
+      const held = this.#held.get(key)!;
+      held.mapLength ??= current.mapLength(held.program, label);
+      if (FORK_RESUME_GENERATOR_BASE_BYTES + 4 * held.mapLength > WPK_FORK_RESUME_MODULE_MAX_PAGES * WASM_PAGE) {
+        throw new Error(
+          `${label}: program ${key}'s ${held.mapLength}-byte resume map does not fit the `
+          + `generator's ${WPK_FORK_RESUME_MODULE_MAX_PAGES}-page memory`,
+        );
+      }
+    }
+    const indexed = (key: string) => keys.has(key) || current.loaded.has(key);
     const mapBytes = () => [...this.#held]
-      .reduce((total, [key, held]) => total + (indexed(key) ? held.sections.map.byteLength : 0), 0);
+      .reduce((total, [key, held]) => total + (indexed(key) ? held.mapLength! : 0), 0);
     // Drop the least recently used indexed programs the stack does not
     // cross until the rest fit under the cap.
     for (const key of [...this.#held.keys()]) {
@@ -355,19 +309,16 @@ export class ForkResumeGenerator {
       if (!keys.has(key) && indexed(key)) this.#drop(key);
     }
     const maximum = forkResumeGeneratorMaxPages(mapBytes());
-    let instance = this.#instance;
-    if (instance === undefined || maximum > instance.maximum) {
+    let instance = current;
+    if (maximum > instance.maximum) {
       const kept = [...this.#held.values()].filter(({ program }) => indexed(program.key));
       // Drop the old instance, its memory and its reservation first.
       this.#instance = undefined;
       instance = new GeneratorInstance(this.#module, maximum, label);
-      for (const { program, sections } of kept) instance.index(program, sections, label);
+      for (const { program } of kept) instance.index(program, label);
       this.#instance = instance;
     } else {
-      for (const key of missing) {
-        const { program, sections } = this.#held.get(key)!;
-        instance.index(program, sections, label);
-      }
+      for (const key of missing) instance.index(this.#held.get(key)!.program, label);
     }
     return instance;
   }

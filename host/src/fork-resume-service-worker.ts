@@ -49,8 +49,6 @@ export class ForkResumeService {
   /** Generated modules, or the failure generating them, least recently used first. */
   readonly #modules = new Map<string, Uint8Array<ArrayBuffer> | Error>();
   #moduleBytes = 0;
-  /** Programs the generator refused, with why. */
-  readonly #refused = new Map<string, string>();
 
   /** Handle a message from the kernel worker. */
   control(message: ForkResumeServiceControl): void {
@@ -131,8 +129,6 @@ export class ForkResumeService {
     }
     const generator = this.#require();
     for (const key of stack) {
-      const refused = this.#refused.get(key);
-      if (refused !== undefined) return new Error(refused);
       if (!generator.has(key)) return { need: key };
     }
     let module: Uint8Array<ArrayBuffer> | Error;
@@ -159,15 +155,7 @@ export class ForkResumeService {
 
   #serve(client: Client, message: ForkResumeClientMessage): void {
     if (message.type === "program") {
-      try {
-        this.#require().add(
-          { key: message.key, bytes: message.bytes },
-          `fork resume generator`,
-        );
-        this.#refused.delete(message.key);
-      } catch (error) {
-        this.#refused.set(message.key, error instanceof Error ? error.message : String(error));
-      }
+      this.#generator?.add({ key: message.key, bytes: message.bytes });
     } else if (message.type === "prepare") {
       // Generate now if the generator holds every program; otherwise the
       // resume asks, and generates then.

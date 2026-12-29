@@ -6,14 +6,14 @@
 //! been asked about: the main program and the side modules it loaded.
 //!
 //! The generator does not hold the programs: it reads them from the host
-//! through `env.fr_read`, the sections before the code to index each and
-//! then the bodies on each saved stack, so its memory does not grow with
+//! through `env.fr_read`, its own sections and those before the code to index
+//! each and then the bodies on each saved stack, so its memory does not grow with
 //! the programs.
 //!
 //! The kernel builds and embeds this module (`crates/kernel/build/
 //! fork_resume.rs`); the names and limits are
 //! `wasm_posix_program_abi::abi::WPK_FORK_RESUME_MODULE_*`. Interface
-//! version 7, all integers little-endian. It imports:
+//! version 8, all integers little-endian. It imports:
 //!
 //! - `env.memory`: its private memory.
 //! - `env.fr_read(program, offset, length, destination) -> i32`: copy
@@ -23,15 +23,14 @@
 //! It exports:
 //!
 //! - `fr_version() -> u32`: the interface version.
-//! - `fr_sections(capabilities_length, header_length, map_length) ->
-//!   pointer`: room for the contents of the program's
-//!   `WPK_FORK_CAPABILITIES_SECTION`, followed by those of its
-//!   `WPK_FORK_RESUME_HEADER_SECTION` and its `WPK_FORK_RESUME_MAP_SECTION`;
-//!   0 on failure.
-//! - `fr_load(program, length) -> i32`: index a program of `length` bytes,
-//!   through `fr_read`, with the sections written there, as number
-//!   `program`: one that is not in use, at most the count of those that have
-//!   been. The activation count, or negative on failure.
+//! - `fr_map_length(program, length) -> i32`: the length of the resume map
+//!   of a program of `length` bytes, which the host reads as number
+//!   `program`, a free one as for `fr_load`; negative on failure. Indexing
+//!   the program takes memory in proportion, and a memory's maximum is fixed
+//!   when it is created, so the host asks before it indexes the program.
+//! - `fr_load(program, length) -> i32`: index a program of `length` bytes as
+//!   number `program`: one that is not in use, at most the count of those
+//!   that have been. The activation count, or negative on failure.
 //! - `fr_unload(program)`: forget the program and free its index. Its number
 //!   may be used again.
 //! - `fr_stack(count) -> pointer`: room for the stack's `count` programs,
@@ -68,14 +67,12 @@ mod module {
         alloc::{GlobalAlloc, Layout},
         cell::UnsafeCell,
     };
-    use fork_resume::{Program, Site, Source, generate, generate_sites};
+    use fork_resume::{Program, Sections, Site, Source, generate, generate_sites};
     use wasm_posix_program_abi::abi;
 
     const VERSION: u32 = abi::WPK_FORK_RESUME_MODULE_VERSION;
     /// Bytes indexing reads at a time.
     const WINDOW: usize = 1 << 20;
-    /// Larger than any resume map Kandelo ships.
-    const MAX_SECTIONS: usize = 256 * 1024 * 1024;
     /// A saved stack deeper than this is not a real fork.
     const MAX_SITES: usize = 1 << 20;
     /// Bytes per site: stack program, activation ordinal, call ordinal.
@@ -128,8 +125,6 @@ mod module {
         }
     }
 
-    /// The sections' bytes, and where the header and the map start.
-    static SECTIONS: State<(Vec<u8>, [usize; 2])> = State(UnsafeCell::new((Vec::new(), [0; 2])));
     /// By program number; `None` where the program was unloaded.
     static PROGRAMS: State<Vec<Option<(Host, Program)>>> = State(UnsafeCell::new(Vec::new()));
     static STACK: State<Vec<u8>> = State(UnsafeCell::new(Vec::new()));
@@ -165,38 +160,35 @@ mod module {
         VERSION
     }
 
-    #[unsafe(no_mangle)]
-    pub extern "C" fn fr_sections(capabilities: usize, header: usize, map: usize) -> usize {
-        let Some(total) = capabilities
-            .checked_add(header)
-            .and_then(|total| total.checked_add(map))
-            .filter(|&total| total <= MAX_SECTIONS)
-        else {
-            return 0;
-        };
-        let (bytes, split) = SECTIONS.get();
-        bytes.clear();
-        if bytes.try_reserve_exact(total).is_err() {
-            return 0;
+    /// Whether `program` is a number `fr_load` may give a program.
+    fn free(program: u32) -> bool {
+        match PROGRAMS.get().get(program as usize) {
+            Some(slot) => slot.is_none(),
+            None => program as usize == PROGRAMS.get().len(),
         }
-        bytes.resize(total, 0);
-        *split = [capabilities, capabilities + header];
-        bytes.as_mut_ptr() as usize
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn fr_map_length(program: u32, length: usize) -> i32 {
+        if !free(program) {
+            return fail(format!("program number {program} is not free"));
+        }
+        match Sections::find(&Host { program, length }) {
+            Ok(sections) => i32::try_from(sections.map_length())
+                .unwrap_or_else(|_| fail(String::from("the resume map is too large"))),
+            Err(error) => fail(format!("{error:#}")),
+        }
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn fr_load(program: u32, length: usize) -> i32 {
-        let programs = PROGRAMS.get();
-        let number = program as usize;
-        if number > programs.len() || matches!(programs.get(number), Some(Some(_))) {
+        if !free(program) {
             return fail(format!("program number {program} is not free"));
         }
+        let programs = PROGRAMS.get();
+        let number = program as usize;
         let host = Host { program, length };
-        let (sections, split) = SECTIONS.get();
-        let (capabilities, rest) = sections.split_at(split[0]);
-        let (header, map) = rest.split_at(split[1] - split[0]);
-        let loaded = Program::load(&host, capabilities, header, map, WINDOW);
-        *sections = Vec::new();
+        let loaded = Program::open(&host, WINDOW);
         match loaded {
             Ok(program) => {
                 let count = program.activation_count();

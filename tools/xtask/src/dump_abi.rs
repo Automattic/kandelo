@@ -2448,8 +2448,8 @@ pub(crate) fn render_ts_module() -> String {
             shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_VERSION,
         ),
         (
-            "WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS",
-            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS,
+            "WPK_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH",
+            shared::abi::WPK_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH,
         ),
         (
             "WPK_FORK_RESUME_MODULE_EXPORT_LOAD",
