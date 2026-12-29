@@ -1,0 +1,1 @@
+**Go can build itself inside Kandelo.** Its build script dropped the WebAssembly rules from the first compiler it makes, because it did not know that `wasm32` shares them with `wasm`. The `go` command now also finishes each compile before it starts the packages that need it, so `-p` limits memory.
