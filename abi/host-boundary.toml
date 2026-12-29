@@ -226,12 +226,10 @@ host_link_close = { signature = "(i32,i32,i32) -> ()", why = "Ends a link." }
 [[group]]
 name = "Display and GPU"
 needs = "Only the host can show pixels or reach a GPU."
-without = "Ignores the calls; `host_kms_drop_master` answers 0. Programs run and nothing is shown, and a program that asks for a GPU gets ENODEV."
+without = "Ignores the calls. Programs run and nothing is shown, and a program that asks for a GPU gets ENODEV."
 
 [group.imports]
 host_bind_framebuffer = { signature = "(i32,i32,i32,i32,i32,i32,i32) -> ()", why = "Says where in a program's memory the pixels of /dev/fb0 are." }
 host_unbind_framebuffer = { signature = "(i32) -> ()", why = "Says that they are gone." }
 host_fb_write = { signature = "(i32,i32,i32,i32) -> ()", why = "Hands over pixels that a program wrote with `write`." }
-host_kms_set_master = { signature = "(i32,i64,i64) -> ()", why = "Says which program owns the display." }
-host_kms_drop_master = { signature = "(i32,i64,i64) -> (i32)", why = "Says that it no longer does." }
 host_kgpu_kick = { signature = "() -> ()", why = "Says that work for the GPU is waiting." }

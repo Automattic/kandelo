@@ -7,7 +7,6 @@
       "channel_request_wire",
       "computer_start_wire",
       "device_notice_wire",
-      "dri_cleanup_status",
       "export_deny",
       "extension_requests",
       "host_adapter",
@@ -1467,6 +1466,7 @@
     "kinds": {
       "audioState": 3,
       "displaySize": 9,
+      "displayStatus": 11,
       "gpuState": 5,
       "gpuWorker": 4,
       "hostRequest": 6,
@@ -1480,15 +1480,6 @@
       "status": 8
     },
     "record_size": 12
-  },
-  "dri_cleanup_status": {
-    "any_other_value": "contract-violation-kernel-traps",
-    "complete": 0,
-    "delivery": "synchronous-in-kernel-worker-no-retry-kernel-identity-never-reused",
-    "host_fault": "host-throws-from-the-import-and-the-kernel-instance-stops",
-    "imports": [
-      "host_kms_drop_master"
-    ]
   },
   "dri_owned_exact_mappings": {
     "actions": {
@@ -2670,7 +2661,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 204,
+      "required_host_adapter_version": 205,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2957,7 +2948,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 204,
+    "version": 205,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5037,6 +5028,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_kms_owner_pid",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_launch_exec",
       "signature": "(i32,i32,i32,i64,i64,i64,i32) -> (i64)"
     },
@@ -5841,18 +5837,6 @@
       "module": "env",
       "name": "host_kgpu_kick",
       "signature": "() -> ()"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_kms_drop_master",
-      "signature": "(i32,i64,i64) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_kms_set_master",
-      "signature": "(i32,i64,i64) -> ()"
     },
     {
       "kind": "func",

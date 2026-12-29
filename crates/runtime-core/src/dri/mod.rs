@@ -209,7 +209,6 @@ pub fn drain_pending_flips_for_process(proc: &mut crate::process::Process, seq: 
 /// that comes while the device is up neither counts nor completes anything.
 #[cfg(test)]
 pub fn retire_vblank_over<'a>(
-    host: &mut dyn crate::process::HostIO,
     procs: impl IntoIterator<Item = &'a mut crate::process::Process>,
     tv_sec: u32,
     tv_usec: u32,
@@ -217,7 +216,7 @@ pub fn retire_vblank_over<'a>(
     if kgpu::display_attached() && !kgpu::device_down() {
         return vblank_count();
     }
-    retire_kgpu_vblank(host, None, tv_sec, tv_usec, |visit| procs.into_iter().for_each(|proc| visit(proc)))
+    retire_kgpu_vblank(None, tv_sec, tv_usec, |visit| procs.into_iter().for_each(|proc| visit(proc)))
 }
 
 /// One vblank: advance the counter, complete the CRTC's pending flip, and
@@ -234,7 +233,6 @@ pub fn retire_vblank_over<'a>(
 /// have signaled latches here, and its out-fence signals with this vblank's
 /// time, as `drm_crtc_send_vblank_event` signals `e->base.fence`.
 pub fn retire_kgpu_vblank(
-    host: &mut dyn crate::process::HostIO,
     applied: Option<u64>,
     tv_sec: u32,
     tv_usec: u32,
@@ -242,7 +240,7 @@ pub fn retire_kgpu_vblank(
 ) -> u64 {
     let seq = vblank_tick(tv_sec, tv_usec);
     let now_ns = i64::from(tv_sec) * 1_000_000_000 + i64::from(tv_usec) * 1000;
-    let completed = atomic::retire_pending_commit(host, now_ns, applied);
+    let completed = atomic::retire_pending_commit(now_ns, applied);
     let mut wake = completed;
     each(&mut |proc| wake |= retire_vblank_for_process(proc, seq, tv_sec, tv_usec, completed));
     if wake {
@@ -271,10 +269,15 @@ static KMS_CRTC1_COMMITS: AtomicU64 = AtomicU64::new(0);
 static KMS_CRTC1_LAST_FLIP_US: AtomicU64 = AtomicU64::new(0);
 static KMS_CRTC1_LAST_FRAME_US: AtomicU64 = AtomicU64::new(0);
 
+/// Tell the host that what an embedder shows of the display changed: its
+/// owner, whether it scans out, or how many frames were committed.
+pub(crate) fn note_display_status() {
+    crate::device_notice::push_once(wasm_posix_shared::device_notice_wire::KIND_DISPLAY_STATUS, kms::CRTC_ID);
+}
+
 /// Record a successful DRM_IOCTL_MODE_PAGE_FLIP queue: bump the
-/// commit counter, then store the gap since the previous flip so the
-/// host can poll a real wasm-side frame rate independent of the
-/// 60 Hz vblank pump.
+/// commit counter, then store the gap since the previous flip, which
+/// gives a real wasm-side frame rate independent of the 60 Hz vblanks.
 pub fn record_kms_commit(crtc_id: u32, now_us: u64) {
     if crtc_id != 1 { return; }
     let prev = KMS_CRTC1_LAST_FLIP_US.swap(now_us, Ordering::Relaxed);
@@ -282,6 +285,7 @@ pub fn record_kms_commit(crtc_id: u32, now_us: u64) {
         KMS_CRTC1_LAST_FRAME_US.store(now_us - prev, Ordering::Relaxed);
     }
     KMS_CRTC1_COMMITS.fetch_add(1, Ordering::Relaxed);
+    note_display_status();
 }
 
 pub fn kms_commit_count(crtc_id: u32) -> u64 {

@@ -6004,3 +6004,32 @@ and `host_udp_send`.
 - `host_getaddrinfo` is asked only for names that can exist, not for addresses.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+
+### Host adapter 204
+
+The first argument of `host_udp_bind(outside, port)` and
+`host_udp_unbind(outside)` is a number that the kernel gives to a bound socket,
+and no longer the socket's place in its process. The kernel calls
+`host_udp_unbind` when no process has the socket any more, and not when the one
+that bound it closes it or ends. A host keeps nothing by process.
+
+`kernel_inject_datagram(outside, from, from_port, data, length)` names the socket
+by the same number. `from` is the sender's IPv4 address in network order. It
+answers `EBADF` if the socket is gone, and `ECONNREFUSED` if it is connected to
+another sender.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 205
+
+The kernel says when what an embedder shows of the display changed, with a
+`KIND_DISPLAY_STATUS` device notice. The host then reads the commit count, the
+last frame interval, the new `kernel_kms_owner_pid` and the scanout state again.
+It keeps no DRM master of its own: `host_kms_set_master`, `host_kms_drop_master`
+and `dri_cleanup_status` are gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

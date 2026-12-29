@@ -5,17 +5,15 @@
  */
 import { DEFAULT_KERNEL_MAX_PAGES, readImportedMemoryLimits } from "./constants";
 import { readImportSignatures, type ImportSignature } from "./direct/wasm-import-signatures";
-import { DriCleanupFault } from "./dri/cleanup-fault.js";
-import { KmsRegistry } from "./dri/kms-registry";
 import { FramebufferRegistry } from "./framebuffer/registry";
-import { DRI_CLEANUP_COMPLETE, ERRNO, ST_RDONLY } from "./generated/abi";
+import { ERRNO, ST_RDONLY } from "./generated/abi";
 import { groupMemoryImports } from "./group-memory-imports";
 import { GroupMemoryResources } from "./group-memory-resources";
 import { createHeapSafepointImport } from "./heap-safepoint";
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import { HostFileImports } from "./host-file-imports";
 import { negErrno } from "./host-file-records";
-import { createKernelEntryGatedInstance, isKernelExportFailure, KernelEntryGate } from "./kernel-entry-gate";
+import { createKernelEntryGatedInstance, KernelEntryGate } from "./kernel-entry-gate";
 import { allocateKernelScratchRegion, checkedWasmPointer, KernelScratchError, type KernelScratchRegion } from "./kernel-scratch";
 import { LentMemory, type KernelPointer } from "./lent-memory";
 import { networkImports } from "./network-imports";
@@ -336,68 +334,12 @@ export class WasmPosixKernel {
    * Node) read this on each frame.
    */
   readonly framebuffers = new FramebufferRegistry();
-  readonly kms = new KmsRegistry();
   /**
    * Merge additional callbacks into the existing set.
    * Existing callbacks not specified in the argument are preserved.
    */
   mergeCallbacks(callbacks: Partial<KernelCallbacks>): void {
     this.callbacks = { ...this.callbacks, ...callbacks };
-  }
-
-  /**
-   * Run the steps of one DRI/GL release the kernel has already committed.
-   * A step that faults leaves host state the kernel can no longer release,
-   * so it is a fatal host fault (see DriCleanupFault): latched through
-   * onHostFault and thrown with the operation, object, pid and reason. A
-   * kernel export failure, or a fault a registry already reported, passes
-   * through unchanged.
-   */
-  private runDriCleanup(pid: number, operation: string, object: string, steps: readonly (() => unknown)[]): void {
-    for (const step of steps) {
-      try { step(); }
-      catch (error) { this.driCleanupFailed(error, pid, operation, object); }
-    }
-  }
-
-  /** Turn an error caught during a committed DRI/GL release into the fatal
-   * host fault described at runDriCleanup. */
-  private driCleanupFailed(error: unknown, pid: number, operation: string, object: string): never {
-    if (isKernelExportFailure(error) || error instanceof DriCleanupFault) throw error;
-    const fault = new DriCleanupFault(operation, pid, object, String((error as Error | null)?.message ?? error), error);
-    try { this.callbacks.onHostFault?.(fault); }
-    catch (callbackError) { if (isKernelExportFailure(callbackError)) throw callbackError; }
-    throw fault;
-  }
-
-  #kernelIdentity(value: bigint, label: string): bigint {
-    // Wasm i64 imports use signed JS BigInts; preserve unsigned Rust IDs
-    // without narrowing through Number or wrapping out-of-range inputs.
-    if (typeof value !== "bigint" || value < -0x8000_0000_0000_0000n
-        || value > 0xffff_ffff_ffff_ffffn) throw new Error(`Invalid ${label}`);
-    const identity = BigInt.asUintN(64, value);
-    if (identity === 0n) throw new Error(`Missing ${label}`);
-    return identity;
-  }
-
-  /**
-   * Release every device-side alias owned by one process generation.
-   *
-   * Normal guest close/unmap paths remain authoritative for device semantics;
-   * exec retires address-space aliases while retaining open DRI resources.
-   * The exit backstop also releases ownership for traps or forced termination
-   * where guest cleanup hooks may never run.
-   */
-  releaseProcessViews(pid: number, transition: "exit" | "exec" = "exit"): void {
-    const operation = `${transition} device-view release`;
-    const object = "every framebuffer";
-    // This backstop runs exactly when the guest-side release hooks did not:
-    // exec, traps, forced termination. The address space is gone either
-    // way, so a release that cannot finish is a fatal host fault.
-    this.runDriCleanup(pid, operation, object, [
-      () => this.framebuffers.unbind(pid),
-      () => { if (transition === "exit") this.kms.retirePresenter(pid); },
-    ]);
   }
 
   /**
@@ -1017,21 +959,6 @@ export class WasmPosixKernel {
             this.#checkedKernelIndex(offset, "host_fb_write offset"),
             kernel.read(srcPtr, len)!,
           );
-        },
-        host_kms_set_master: (pid: number, fileId: bigint, leaseId: bigint): void => {
-          this.kms.setMaster(pid, this.#kernelIdentity(fileId, "DRM file identity"),
-            this.#kernelIdentity(leaseId, "DRM master grant identity"));
-        },
-        host_kms_drop_master: (pid: number, fileId: bigint, leaseId: bigint): number => {
-          // The kernel never issues identity 0 or one outside u64, so such a
-          // release is a broken host/kernel contract and fatal. dropMaster's
-          // false means the host already holds a newer grant, so this one is
-          // retired either way.
-          this.runDriCleanup(pid, "kms_drop_master", `master grant ${leaseId} (file ${fileId})`, [() => {
-            this.kms.dropMaster(this.#kernelIdentity(fileId, "DRM release file identity"),
-              this.#kernelIdentity(leaseId, "DRM release grant identity"));
-          }]);
-          return DRI_CLEANUP_COMPLETE;
         },
         host_kgpu_kick: (): void => {
           this.callbacks.onKgpuKick?.();

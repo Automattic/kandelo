@@ -233,6 +233,11 @@ describe('kgpu display machine', () => {
     expect(r.flipsWhenDown).toBeLessThan(240);
     expect(r.status.resets).toBe(4);
     expect(r.status.state).toBe('down');
+    // What the pane shows goes on too: the later commits count, and the
+    // program that ended no longer owns the display.
+    expect(r.stats[5]).toBeGreaterThanOrEqual(240);
+    expect(r.commitsWhenDown).toBeLessThan(r.stats[5]);
+    expect(r.stats[8]).toBe(0);
   }, 240_000);
 });
 
