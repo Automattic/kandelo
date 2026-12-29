@@ -1,0 +1,1 @@
+**UDP sockets can share a port with `SO_REUSEPORT`.** Kandelo stored the option but still refused the second `bind`. Sockets of the same user that all set it now share the port, as on macOS, Linux and the BSDs. Node's `reuseAddr` option for UDP sockets relies on it.

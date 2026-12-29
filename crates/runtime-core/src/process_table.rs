@@ -6183,12 +6183,12 @@ mod tests {
             sock_idx
         };
         let socket = table.processes[&pid].sockets.endpoint(sock_idx).unwrap();
-        crate::ports::hold(crate::ports::Transport::Udp, socket, [127, 0, 0, 1], port, false).unwrap();
+        crate::ports::hold(crate::ports::Transport::Udp, socket, [127, 0, 0, 1], port, Default::default()).unwrap();
         sock_idx
     }
 
     fn udp_port_is_free(port: u16) -> bool {
-        crate::ports::is_free(crate::ports::Transport::Udp, [127, 0, 0, 1], port, false)
+        crate::ports::is_free(crate::ports::Transport::Udp, [127, 0, 0, 1], port, Default::default())
     }
 
     #[test]
