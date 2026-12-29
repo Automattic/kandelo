@@ -1,0 +1,1 @@
+**The computer goes on when a program ends while it starts a thread.** If the program ended, or started another one with `exec`, at just that moment, the whole computer stopped with "Kernel worker failed".

@@ -91,7 +91,7 @@ function makeCloneHarness(
   const notifyThreadExit = vi.fn(() => 0);
   const onExit = vi.fn();
   const markProcessSignaled = vi.fn(() => 0);
-  let refusal = 0;
+  let refusal = 0, exitSignal = -1;
   let execGeneration = 0n;
   const getExecGeneration = vi.fn((_pid: number, pointer: number | bigint) => {
     new DataView(kernelMemory.buffer).setBigUint64(Number(pointer), execGeneration, true);
@@ -134,7 +134,7 @@ function makeCloneHarness(
   const kernelExports: Record<string, unknown> = {
     ...threads,
     kernel_drain_wakeup_events: vi.fn(() => 0),
-    kernel_get_process_exit_signal: vi.fn(() => -1),
+    kernel_get_process_exit_signal: vi.fn(() => exitSignal),
     kernel_get_process_state: vi.fn(() => 0),
     kernel_get_process_exec_generation: getExecGeneration,
     kernel_get_parent_pid: vi.fn(() => 1),
@@ -158,6 +158,8 @@ function makeCloneHarness(
   return {
     channel,
     setGeneration(value: bigint) { execGeneration = value; },
+    /** The process ends normally. */
+    end() { exitSignal = 0; },
     setKernelTid(value: number) { kernelTid = value; },
     dispatch(args: readonly number[] = CLONE_ARGS) {
       writeCloneRequest(channel, args);
@@ -439,6 +441,28 @@ describe("kernel TID authority", () => {
       expect((h.worker as any).activeChannels).toEqual([h.channel]);
       expect((h.worker as any).channelTids.size).toBe(0);
       expect(consoleError).toHaveBeenCalledWith(expect.stringContaining("changed exec generation"));
+    } finally { consoleError.mockRestore(); }
+  });
+
+  it.each([
+    ["ends", (h: ReturnType<typeof makeCloneHarness>) => h.end(), "is not running"],
+    ["runs another program", (h: ReturnType<typeof makeCloneHarness>) => {
+      vi.spyOn(h.worker, "isExecHandoffActive").mockReturnValue(true);
+    }, "is replacing its image"],
+  ] as const)("goes on when a process %s while its thread is prepared", async (_, happens, why) => {
+    const onClone = vi.fn(async () => {});
+    let h!: ReturnType<typeof makeCloneHarness>;
+    h = makeCloneHarness(onClone, KERNEL_TID, true, () => happens(h));
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      h.dispatch();
+      await flushCloneContinuation();
+      expect(onClone).not.toHaveBeenCalled();
+      expect(h.notifyThreadExit.mock.calls).toEqual([[PID, KERNEL_TID, 0]]);
+      expect((h.worker as any).channelTids.size).toBe(0);
+      expect(consoleError).toHaveBeenCalledWith(expect.stringContaining(why));
+      // A kernel that stopped would answer with why it stopped.
+      expect(() => h.worker.attachThreadChannel({} as never, 0)).toThrow("Unknown, expired");
     } finally { consoleError.mockRestore(); }
   });
 
