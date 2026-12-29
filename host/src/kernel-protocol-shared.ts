@@ -30,31 +30,6 @@ import type { SharedPortMessage } from "./networking/host-tcp-service";
 
 export type { HttpRequest, HttpResponse };
 
-/** Deliver `signum` to `pid`. Responds `true` when the process existed. */
-export interface SignalProcessMessage {
-  type: "signal_process";
-  requestId: number;
-  pid: number;
-  signum: number;
-}
-
-/** Read kernel-side per-process fork counter. Mirrors the Node host's
- * `get_fork_count` request in node-kernel-protocol.ts. The kernel-worker
- * forwards to `kernel_get_fork_count` and posts a `response` whose
- * `result` is a `bigint`. Used by the spawn regression tests to assert
- * SYS_SPAWN didn't fall back to fork. */
-export interface GetForkCountRequestMessage {
-  type: "get_fork_count";
-  requestId: number;
-  pid: number;
-}
-
-/** Read the kernel Wasm instance's current 64 KiB linear-memory page count. */
-export interface GetKernelMemoryPagesRequestMessage {
-  type: "get_kernel_memory_pages";
-  requestId: number;
-}
-
 /** Read scalar group accounting without creating a group or exposing memory. */
 export interface GetMemoryGroupUsageRequestMessage {
   type: "get_memory_group_usage";
@@ -91,52 +66,6 @@ export interface GpuDeviceStateMessage {
  * Inspection only. */
 export interface GetGpuStatusRequestMessage {
   type: "get_gpu_status";
-  requestId: number;
-}
-
-/** Read the in-thread kernel's per-syscall counters
- * (`getDirectSyscallCounts`): for each syscall with at least one offer, how
- * many calls ran directly and how many went back to the channel. `null`
- * without a direct-entry kernel. Inspection only. */
-export interface GetDirectSyscallCountsRequestMessage {
-  type: "get_direct_syscall_counts";
-  requestId: number;
-}
-
-/** One syscall's in-thread kernel counters. */
-export interface DirectSyscallCount {
-  nr: number;
-  direct: number;
-  fallback: number;
-}
-
-/** Snapshot the kernel's process table. The kernel-worker forwards to
- * `CentralizedKernelWorker.enumProcs()`; the response carries `ProcessSnapshot[]`.
- * Used by Kandelo's Inspector → Procs tab. */
-export interface EnumProcsRequestMessage {
-  type: "enum_procs";
-  requestId: number;
-}
-
-/** Read `/proc/[pid]/maps` for a foreign process via the host. The kernel-
- * worker forwards to `CentralizedKernelWorker.readProcMaps(pid)`; response
- * carries a string (Linux smaps-ish text) or `null` if the pid is gone. */
-export interface ReadProcMapsRequestMessage {
-  type: "read_proc_maps";
-  requestId: number;
-  pid: number;
-}
-
-/** Enable / disable the syscall trace ring buffer. Off by default — flip
- * on when a subscriber attaches, off when the last one detaches. */
-export interface SetSyscallTraceMessage {
-  type: "set_syscall_trace";
-  enabled: boolean;
-}
-
-/** Drain pending syscall trace events. Response carries SyscallTraceEvent[]. */
-export interface DrainSyscallTraceMessage {
-  type: "drain_syscall_trace";
   requestId: number;
 }
 
@@ -453,21 +382,13 @@ export type SharedToWorker =
   | SetStdinDataMessage
   | PtyWriteMessage
   | PtyResizeMessage
-  | SignalProcessMessage
   | DestroyMessage
-  | GetForkCountRequestMessage
-  | GetKernelMemoryPagesRequestMessage
   | GetMemoryGroupUsageRequestMessage
   | GetStorageMetadataMemoryUsageRequestMessage
   | GetWasmModuleCacheStatsRequestMessage
   | RestartGpuRequestMessage
   | GetGpuStatusRequestMessage
-  | GetDirectSyscallCountsRequestMessage
   | InputReportMessage
-  | EnumProcsRequestMessage
-  | ReadProcMapsRequestMessage
-  | SetSyscallTraceMessage
-  | DrainSyscallTraceMessage
   | HttpRequestMessage
   | KmsAttachStatsMessage
   | KmsSetDisplaySizeMessage;

@@ -209,7 +209,6 @@ describe("kernel authority boundary", () => {
       "replaceKernelForScratchBoundaryTest",
       "replaceProcessRegistrationForLifecycleTest",
       "replaceTcpScratchForScratchBoundaryTest",
-      "sendSignalForTest",
     ];
 
     expect("testAuthority" in production).toBe(false);

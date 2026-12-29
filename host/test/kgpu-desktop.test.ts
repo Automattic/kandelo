@@ -43,7 +43,7 @@ import { fileURLToPath } from 'node:url';
 import { BroadcastChannel, MessageChannel, type MessagePort as NodeMessagePort } from 'node:worker_threads';
 import { resolveBinary } from '../src/binary-resolver';
 import { NodeKernelHost } from '../src/node-kernel-host';
-import type { SyscallTraceEvent } from '../src/kernel-worker';
+import type { SyscallTraceEvent } from '../src/process-answers';
 import { sharedMemoryProgramPath } from '../src/shared-memory-program';
 import { extractZipEntry, parseZipCentralDirectory } from '../../images/vfs/lib/zip';
 import { packagePrefixForBinary } from './package-prefix';

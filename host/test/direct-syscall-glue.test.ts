@@ -8,7 +8,7 @@ import {
   SYSCALL_SUBMIT2_MODULE,
   SYSCALL_SUBMIT_MODULE,
 } from "../src/generated/program-extensions";
-import type { DirectSyscallCount } from "../src/kernel-protocol-shared";
+import type { DirectSyscallCount } from "../src/process-answers";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { runCentralizedProgram } from "./centralized-test-helper";

@@ -37,7 +37,7 @@ const KERNEL_EXPORT_NAMES = [
   "kernel_dequeue_signal",
   "kernel_drain_wait_completions",
   "kernel_drain_wakeup_events",
-  "kernel_get_memory_pages",
+  "kernel_process_secure_exec",
   "kernel_get_parent_pid",
   "kernel_get_process_exit_signal",
   "kernel_get_process_exec_generation",
@@ -113,7 +113,7 @@ function makeHarness(
     kernel_commit_process_exit: (status: number) => status & 0xff,
     kernel_dequeue_signal: () => 0,
     kernel_drain_wakeup_events: () => 0,
-    kernel_get_memory_pages: () => 256,
+    kernel_process_secure_exec: () => 1,
     kernel_get_parent_pid: () => 0,
     kernel_get_process_exit_signal: () => -1,
     kernel_get_process_state: () => PROCESS_STATE_EXITED,
@@ -350,16 +350,16 @@ describe("clone and exit entry authority", () => {
       const order: string[] = [];
       let rollbackReentryError: unknown;
       let harness!: LifecycleHarness;
-      const getMemoryPages = vi.fn(() => {
+      const secureExec = vi.fn(() => {
         order.push("fresh callback query");
-        return 256;
+        return 1;
       });
       const threadExit = vi.fn((pid: number, removedTid: number) => {
         order.push("Rust rollback");
         expect(pid).toBe(harness.channel.pid);
         expect(removedTid).toBe(tid);
         try {
-          harness.worker.getKernelMemoryPages();
+          harness.worker.processSecureExec(1);
         } catch (error) {
           rollbackReentryError = error;
         }
@@ -377,7 +377,7 @@ describe("clone and exit entry authority", () => {
         ).toBe(tid);
         // The callback runs after the allocating scope was revoked. A
         // synchronous query therefore receives a wholly fresh entry.
-        expect(harness.worker.getKernelMemoryPages()).toBe(256);
+        expect(harness.worker.processSecureExec(1)).toBe(true);
         return Promise.resolve();
       });
       vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -385,7 +385,7 @@ describe("clone and exit entry authority", () => {
         pointerWidth,
         { onClone },
         {
-          kernel_get_memory_pages: getMemoryPages,
+          kernel_process_secure_exec: secureExec,
           kernel_thread_exit: threadExit,
         },
       );
@@ -424,7 +424,7 @@ describe("clone and exit entry authority", () => {
       expect(rollbackReentryError).toBeInstanceOf(
         KernelReentrantEntryError,
       );
-      expect(getMemoryPages).toHaveBeenCalledOnce();
+      expect(secureExec).toHaveBeenCalledOnce();
       expect(threadExit).toHaveBeenCalledOnce();
       expect(processView.getInt32(parentTidPointer, true)).toBe(0);
       expect(channelResult(harness.channel)).toEqual({
@@ -446,7 +446,7 @@ describe("clone and exit entry authority", () => {
         order.push("queued input ingress");
         return 0;
       });
-      const getMemoryPages = vi.fn(() => 512);
+      const secureExec = vi.fn(() => 1);
       let callbackReentryError: unknown;
       let orderAtCallback: string[] = [];
       let harness!: LifecycleHarness;
@@ -460,7 +460,7 @@ describe("clone and exit entry authority", () => {
           CHANNEL_STATUS_COMPLETE,
         );
         try {
-          harness.worker.getKernelMemoryPages();
+          harness.worker.processSecureExec(1);
         } catch (error) {
           callbackReentryError = error;
         }
@@ -479,7 +479,7 @@ describe("clone and exit entry authority", () => {
             order.push("Rust wake drain");
             return 0;
           },
-          kernel_get_memory_pages: getMemoryPages,
+          kernel_process_secure_exec: secureExec,
           kernel_get_parent_pid: () => {
             order.push("Rust parent query");
             return 0;
@@ -505,7 +505,7 @@ describe("clone and exit entry authority", () => {
       expect(callbackReentryError).toBeInstanceOf(
         KernelReentrantEntryError,
       );
-      expect(getMemoryPages).not.toHaveBeenCalled();
+      expect(secureExec).not.toHaveBeenCalled();
 
       await flushLifecycleContinuations();
 

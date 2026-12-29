@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { resolveBinary } from "../src/binary-resolver";
 import { ABI_SYSCALLS } from "../src/generated/abi";
-import type { DirectSyscallCount } from "../src/kernel-protocol-shared";
+import type { DirectSyscallCount } from "../src/process-answers";
 import { NodeKernelHost, type NodeKernelHostOptions } from "../src/node-kernel-host";
 import {
   DIRECT_FILE_READS_SOURCE, LAZY_FILE, buildDirectFileReadsStorage, fillDirectFileReadsImage,

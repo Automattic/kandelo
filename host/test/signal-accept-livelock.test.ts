@@ -110,7 +110,6 @@ function createWorkerHarness(
     view.setUint32(CH_ERRNO, 0, true);
     return 0;
   };
-  implementations.kernel_generate_host_signal = () => 0;
   implementations.kernel_get_process_exit_signal = () => -1;
   implementations.kernel_get_process_exit_status = () => -1;
   implementations.kernel_get_parent_pid = () => 0;
@@ -328,95 +327,15 @@ describe("signal delivery to a process blocked in accept()", () => {
     const channel = createChannel(pid);
     registerProcess(harness, pid, [channel]);
     let exited = false;
-    harness.implementations.kernel_generate_host_signal = () => {
-      exited = true;
-      harness.end(pid, 128 + SIGTERM);
-      return 0;
-    };
     harness.implementations.kernel_get_process_exit_signal = () => {
       // A parent that waited has reaped it.
       return exited ? -ESRCH : -1;
     };
 
-    harness.worker.testAuthority.sendSignalForTest(pid, SIGTERM);
+    exited = true;
+    harness.end(pid, 128 + SIGTERM);
+    harness.worker.testAuthority.drainWakeupEventsForTest();
 
     expect(harness.onExit).toHaveBeenCalledWith(pid, 128 + SIGTERM);
-  });
-
-  it("does not wake blocked channels when queuing the signal traps", async () => {
-    const harness = createWorkerHarness();
-    const pid = 53;
-    const channel = createChannel(pid);
-    registerProcess(harness, pid, [channel]);
-    harness.implementations.kernel_generate_host_signal = () => {
-      throw new Error("synthetic kernel trap");
-    };
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      expect(() => {
-        harness.worker.testAuthority.sendSignalForTest(pid, SIGTERM);
-      }).toThrow(/kernel_generate_host_signal failed/);
-      await Promise.resolve();
-
-      expect(harness.onExit).not.toHaveBeenCalled();
-      expect(harness.onKernelFatal).toHaveBeenCalledOnce();
-    } finally {
-      error.mockRestore();
-    }
-  });
-
-  it("fails the kernel generation when host-signal generation is absent", async () => {
-    const harness = createWorkerHarness({
-      excludedExports: ["kernel_generate_host_signal"],
-    });
-
-    expect(() => {
-      harness.worker.testAuthority.sendSignalForTest(53, SIGTERM);
-    }).toThrow(/kernel host-signal generation export is unavailable/);
-    await Promise.resolve();
-
-    expect(harness.onKernelFatal).toHaveBeenCalledOnce();
-  });
-
-  it("fails the kernel generation when host-signal generation is rejected", async () => {
-    const harness = createWorkerHarness();
-    harness.implementations.kernel_generate_host_signal = () => -16;
-
-    expect(() => {
-      harness.worker.testAuthority.sendSignalForTest(54, SIGTERM);
-    }).toThrow(/kernel rejected host signal 15 for pid 54: -16/);
-    await Promise.resolve();
-
-    expect(harness.onKernelFatal).toHaveBeenCalledOnce();
-  });
-
-  it("treats ESRCH from host-signal generation as retired target proof", () => {
-    const harness = createWorkerHarness();
-    harness.implementations.kernel_generate_host_signal = () => -ESRCH;
-
-    harness.worker.testAuthority.sendSignalForTest(55, SIGTERM);
-
-    expect(harness.onKernelFatal).not.toHaveBeenCalled();
-  });
-
-  it("generates a host signal without consuming task-channel authority", () => {
-    const harness = createWorkerHarness();
-    const state = mutableState(harness);
-    const targetPid = 54;
-    const priorPid = 91;
-    const generateHostSignal = vi.fn(() => 0);
-    const setCurrentTid = vi.fn(() => 0);
-    const handleChannel = vi.fn();
-    state.currentHandlePid = priorPid;
-    harness.implementations.kernel_generate_host_signal = generateHostSignal;
-    harness.implementations.kernel_set_current_tid = setCurrentTid;
-    harness.implementations.kernel_handle_channel = handleChannel;
-
-    harness.worker.testAuthority.sendSignalForTest(targetPid, SIGTERM);
-
-    expect(generateHostSignal).toHaveBeenCalledWith(targetPid, SIGTERM);
-    expect(setCurrentTid).not.toHaveBeenCalled();
-    expect(handleChannel).not.toHaveBeenCalled();
-    expect(state.currentHandlePid).toBe(priorPid);
   });
 });

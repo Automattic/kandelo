@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { ABI_SYSCALLS } from "../../../host/src/generated/abi";
-import type { DirectSyscallCount } from "../../../host/src/kernel-protocol-shared";
+import type { DirectSyscallCount } from "../../../host/src/process-answers";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 

@@ -12,7 +12,7 @@
 //! has all or nothing of what a request changes if the host hands over all of
 //! the request without doing something else in between.
 //!
-//! The owner may do with files what root may. Still, a page can be wrong or
+//! The owner may do with files and processes what root may. Still, a page can be wrong or
 //! taken over, so nothing in a record is trusted.
 
 use alloc::collections::BTreeMap;
@@ -24,7 +24,8 @@ use wasm_posix_shared::{Errno, WasmStat};
 
 use crate::IoBuffer;
 use crate::process::{HostIO, Process};
-use crate::{fs_changes, rootfs, syscalls};
+use crate::process_table::{ProcessTable, SYNTHETIC_INIT_PID};
+use crate::{fs_changes, machine_report, rootfs, syscall_counts, syscall_trace, syscalls};
 
 /// Requests that wait at one time.
 const MAX_REQUESTS: usize = 1024;
@@ -43,6 +44,23 @@ enum Kind {
     PrepareDirectory { mode: u32, uid: u32, gid: u32, lasting: bool },
     RemoveFile,
     Watch,
+    ListProcesses,
+    ProcessMaps(u32),
+    ForkCount(u32),
+    Signal { pid: u32, signum: u32 },
+    KernelMemory,
+    SyscallCounts,
+    TraceSyscalls { on: bool },
+}
+
+impl Kind {
+    fn is_about_a_file(self) -> bool {
+        use Kind::*;
+        matches!(
+            self,
+            DescribeFile | ListDirectory | ReadFile { .. } | WriteFile { .. } | PrepareDirectory { .. } | RemoveFile
+        )
+    }
 }
 
 /// How far the answer is.
@@ -136,12 +154,19 @@ impl Request {
             },
             wire::KIND_REMOVE_FILE if unused(0) => Kind::RemoveFile,
             wire::KIND_WATCH if unused(0) => Kind::Watch,
+            wire::KIND_LIST_PROCESSES if unused(0) => Kind::ListProcesses,
+            wire::KIND_PROCESS_MAPS if unused(1) => Kind::ProcessMaps(number(values[0])?),
+            wire::KIND_FORK_COUNT if unused(1) => Kind::ForkCount(number(values[0])?),
+            wire::KIND_SIGNAL if unused(2) => Kind::Signal { pid: number(values[0])?, signum: number(values[1])? },
+            wire::KIND_KERNEL_MEMORY if unused(0) => Kind::KernelMemory,
+            wire::KIND_SYSCALL_COUNTS if unused(0) => Kind::SyscallCounts,
+            wire::KIND_TRACE_SYSCALLS if unused(1) => Kind::TraceSyscalls { on: flag(values[0])? },
             _ => return Err(Errno::EINVAL),
         };
         let length = word(record, wire::NAME_LENGTH_OFFSET) as usize;
         let (name, rest) = record[wire::HEADER_BYTES..].split_at_checked(length).ok_or(Errno::EINVAL)?;
         let writes = matches!(kind, Kind::WriteFile { .. });
-        let named = kind != Kind::RetryDownloads;
+        let named = kind.is_about_a_file() || kind == Kind::Watch;
         if name.contains(&0) || (!writes && !rest.is_empty()) || (!named && !name.is_empty()) {
             return Err(Errno::EINVAL);
         }
@@ -169,7 +194,7 @@ impl Request {
             return Ok(false);
         }
         keep(lasting)?;
-        self.progress = Progress::Ready { bytes: IoBuffer::new(), given: 0 };
+        self.progress = ready(IoBuffer::new());
         Ok(true)
     }
 
@@ -178,17 +203,17 @@ impl Request {
     fn answer(
         &mut self,
         id: u32,
-        proc: &Process,
+        table: &mut ProcessTable,
         host: &mut dyn HostIO,
         out: &mut [u8],
     ) -> Result<(usize, bool), Errno> {
-        // A machine without an image has scratch files, which can change.
-        if self.kind != Kind::Watch {
+        // Without an image there still are scratch files that can change.
+        if self.kind.is_about_a_file() {
             check_own_files()?;
         }
         let mut filled = 0;
         while filled < out.len() {
-            match self.next(id, proc, host, &mut out[filled..]) {
+            match self.next(id, table, host, &mut out[filled..]) {
                 Ok(0) => return Ok((filled, true)),
                 Ok(count) => filled += count,
                 // It comes up again when the host asks for more.
@@ -200,21 +225,27 @@ impl Request {
     }
 
     /// Some of the next bytes of the answer, or 0 after its end.
-    fn next(&mut self, id: u32, proc: &Process, host: &mut dyn HostIO, out: &mut [u8]) -> Result<usize, Errno> {
+    fn next(
+        &mut self,
+        id: u32,
+        table: &mut ProcessTable,
+        host: &mut dyn HostIO,
+        out: &mut [u8],
+    ) -> Result<usize, Errno> {
         if let Progress::NotBegun = self.progress {
             self.progress = match self.kind {
                 Kind::DescribeFile => {
                     let mut bytes = IoBuffer::new();
-                    append_description(&mut bytes, &self.describe(proc, host)?)?;
-                    Progress::Ready { bytes, given: 0 }
+                    append_description(&mut bytes, &self.describe(init(table)?, host)?)?;
+                    ready(bytes)
                 }
-                Kind::ListDirectory => Progress::Ready { bytes: self.list(proc, host)?, given: 0 },
+                Kind::ListDirectory => ready(self.list(init(table)?, host)?),
                 Kind::RetryDownloads => {
                     crate::resolved::renew_all();
                     return Ok(0);
                 }
                 Kind::ReadFile { from, most, whole, renew } => {
-                    let stat = self.describe(proc, host)?;
+                    let stat = self.describe(init(table)?, host)?;
                     match stat.st_mode & S_IFMT {
                         S_IFREG => {}
                         S_IFDIR => return Err(Errno::EISDIR),
@@ -224,7 +255,7 @@ impl Request {
                         return Err(Errno::EFBIG);
                     }
                     if renew {
-                        syscalls::inspect_namespace_renew_download(proc, host, &self.name)?;
+                        syscalls::inspect_namespace_renew_download(init(table)?, host, &self.name)?;
                     }
                     let mut description = IoBuffer::new();
                     append_description(&mut description, &stat)?;
@@ -241,10 +272,36 @@ impl Request {
                     return Ok(0);
                 }
                 Kind::RemoveFile => {
-                    syscalls::remove_kernel_file(proc, host, &self.name).map_err(cannot_wait)?;
+                    syscalls::remove_kernel_file(init(table)?, host, &self.name).map_err(cannot_wait)?;
                     return Ok(0);
                 }
                 Kind::Watch => return fs_changes::take(id, out),
+                Kind::ListProcesses => ready(machine_report::processes(table, host)?),
+                Kind::ProcessMaps(pid) => {
+                    ready(crate::procfs::generate_maps(table.get(pid).ok_or(Errno::ESRCH)?)?)
+                }
+                Kind::ForkCount(pid) => {
+                    let count = table.get(pid).ok_or(Errno::ESRCH)?.fork_count();
+                    ready(IoBuffer::copy_from(&count.to_le_bytes())?)
+                }
+                Kind::Signal { pid, signum } => {
+                    machine_report::signal(table, host, pid, signum)?;
+                    return Ok(0);
+                }
+                Kind::KernelMemory => ready(IoBuffer::copy_from(&kernel_memory().to_le_bytes())?),
+                Kind::SyscallCounts => {
+                    let mut bytes = IoBuffer::new();
+                    for counts in syscall_counts::all() {
+                        machine_report::append_words(&mut bytes, &counts)?;
+                    }
+                    ready(bytes)
+                }
+                Kind::TraceSyscalls { on } => return syscall_trace::with(|trace| {
+                    if trace.enabled() != on {
+                        trace.set_enabled(on);
+                    }
+                    trace.take(out)
+                }),
                 Kind::WriteFile { .. } => unreachable!("it takes bytes first"),
             };
         }
@@ -255,7 +312,7 @@ impl Request {
             Progress::File { left: 0, whole, .. } => if *whole { Err(Errno::EFBIG) } else { Ok(0) },
             Progress::File { at, left, .. } => {
                 let room = usize::try_from(*left).unwrap_or(usize::MAX).min(out.len());
-                let count = syscalls::inspect_namespace_read_file(proc, host, &self.name, *at, &mut out[..room])?;
+                let count = syscalls::inspect_namespace_read_file(init(table)?, host, &self.name, *at, &mut out[..room])?;
                 *at = at.checked_add(count as i64).ok_or(Errno::EOVERFLOW)?;
                 *left -= count as u64;
                 Ok(count)
@@ -295,12 +352,12 @@ impl MachineRequests {
     pub fn take(
         &mut self,
         id: u32,
-        proc: &Process,
+        table: &ProcessTable,
         host: &mut dyn HostIO,
         piece: &[u8],
     ) -> Result<bool, Errno> {
         if let Some(request) = self.requests.get_mut(&id) {
-            let result = request.take(proc, host, piece);
+            let result = request.take(init(table)?, host, piece);
             // A second request with this number does not end the first.
             if result.is_err() && matches!(request.progress, Progress::Taking { .. }) {
                 self.end(id);
@@ -312,7 +369,7 @@ impl MachineRequests {
         }
         let (mut request, bytes) = Request::read(piece)?;
         let complete = match request.kind {
-            Kind::WriteFile { .. } => request.take(proc, host, bytes).map_err(cannot_wait)?,
+            Kind::WriteFile { .. } => request.take(init(table)?, host, bytes).map_err(cannot_wait)?,
             Kind::Watch => fs_changes::watch(id, &request.name).map(|()| true)?,
             _ => true,
         };
@@ -333,7 +390,7 @@ impl MachineRequests {
     pub fn answer(
         &mut self,
         id: u32,
-        proc: &Process,
+        table: &mut ProcessTable,
         host: &mut dyn HostIO,
         out: &mut [u8],
     ) -> Result<(usize, bool), Errno> {
@@ -341,7 +398,7 @@ impl MachineRequests {
             return Err(Errno::EINVAL);
         }
         let request = self.requests.get_mut(&id).ok_or(Errno::ESRCH)?;
-        let result = request.answer(id, proc, host, out);
+        let result = request.answer(id, table, host, out);
         request.waits = result == Err(Errno::EAGAIN);
         if !request.waits && !matches!(result, Ok((_, false))) {
             self.end(id);
@@ -357,6 +414,25 @@ impl MachineRequests {
             }
         }
     }
+}
+
+fn ready(bytes: IoBuffer<u8>) -> Progress {
+    Progress::Ready { bytes, given: 0 }
+}
+
+/// The process with whose rights the owner uses files.
+fn init(table: &ProcessTable) -> Result<&Process, Errno> {
+    table.get(SYNTHETIC_INIT_PID).ok_or(Errno::ESRCH)
+}
+
+/// The size of the kernel's own memory, which never shrinks.
+fn kernel_memory() -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    return core::arch::wasm32::memory_size(0) as u64 * 65536;
+    #[cfg(target_arch = "wasm64")]
+    return core::arch::wasm64::memory_size(0) as u64 * 65536;
+    #[cfg(not(any(target_arch = "wasm32", target_arch = "wasm64")))]
+    0
 }
 
 /// `EAGAIN` would promise a notice.
@@ -411,7 +487,6 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use crate::process_table::{ProcessTable, SYNTHETIC_INIT_PID};
     use crate::syscalls::tests::MockHostIO;
     use alloc::vec::Vec;
 
@@ -456,8 +531,7 @@ mod tests {
         /// The next piece of an answer, for a host with room for `room` bytes.
         fn piece(&mut self, id: u32, room: usize) -> Result<(Vec<u8>, bool), Errno> {
             let mut out = alloc::vec![0; room];
-            let init = self.table.get(SYNTHETIC_INIT_PID).unwrap();
-            let (count, last) = self.requests.answer(id, init, &mut self.host, &mut out)?;
+            let (count, last) = self.requests.answer(id, &mut self.table, &mut self.host, &mut out)?;
             assert!(last || count > 0, "a piece brings something");
             out.truncate(count);
             Ok((out, last))
@@ -465,7 +539,7 @@ mod tests {
 
         /// Hand over a request or a part of one. Returns whether it is complete.
         fn begin(&mut self, id: u32, piece: &[u8]) -> Result<bool, Errno> {
-            self.requests.take(id, self.table.get(SYNTHETIC_INIT_PID).unwrap(), &mut self.host, piece)
+            self.requests.take(id, &self.table, &mut self.host, piece)
         }
 
         fn ask(&mut self, record: &[u8], room: usize) -> Result<Vec<u8>, Errno> {
@@ -695,6 +769,69 @@ mod tests {
     }
 
     #[test]
+    fn processes_are_listed_and_get_signals() {
+        use crate::process::ProcessState;
+        let mut machine = Machine::new();
+        // No file is involved.
+        crate::rootfs::set_enabled(false);
+        let pid = machine.table.create_process().unwrap();
+        let process = machine.table.get_mut(pid).unwrap();
+        process.argv = crate::process::ProcessStrings::copy_from(&[&b"/bin/sh"[..], b"-c", b"x y"]).unwrap();
+        let list = record(wire::KIND_LIST_PROCESSES, b"", [0; 4]);
+        let listed = machine.ask(&list, DESCRIPTION).unwrap();
+        // Init comes first. Each has five numbers and two sizes.
+        let texts = |record: &[u8]| {
+            let name = 40 + word(record, 36) as usize;
+            let end = name + 4 + word(record, name) as usize;
+            (record[40..name].to_vec(), record[name + 4..end].to_vec(), end)
+        };
+        assert_eq!(word(&listed, 0), SYNTHETIC_INIT_PID);
+        let second = &listed[texts(&listed).2..];
+        assert_eq!((word(second, 0), word(second, 16)), (pid, b'R'.into()));
+        assert_eq!(texts(second), (b"sh".to_vec(), b"/bin/sh\0-c\0x y\0".to_vec(), second.len()));
+
+        let signal = |pid: u32, signum: u64| record(wire::KIND_SIGNAL, b"", [pid.into(), signum, 0, 0]);
+        crate::wait_park::with(|parks| parks.begin_settle());
+        assert_eq!(machine.ask(&signal(pid, 0), 4096), Ok(Vec::new()));
+        assert!(!crate::wait_park::with(|parks| parks.awaits_settle()), "nothing has changed");
+        assert_eq!(machine.ask(&signal(pid, 65), 4096), Err(Errno::EINVAL));
+        for absent in [0, SYNTHETIC_INIT_PID, 999] {
+            assert_eq!(machine.ask(&signal(absent, 15), 4096), Err(Errno::ESRCH));
+        }
+        assert_eq!(machine.ask(&signal(pid, 19), 4096), Ok(Vec::new()));
+        assert_eq!(machine.table.get(pid).unwrap().state, ProcessState::Stopped);
+        assert!(crate::wait_park::with(|parks| parks.awaits_settle()), "the host has to look after it");
+        crate::wait_park::with(|parks| parks.begin_settle());
+        let forks = record(wire::KIND_FORK_COUNT, b"", [pid.into(), 0, 0, 0]);
+        assert_eq!(machine.ask(&forks, 4096), Ok(0u64.to_le_bytes().to_vec()));
+        for kind in [wire::KIND_PROCESS_MAPS, wire::KIND_FORK_COUNT] {
+            assert_eq!(machine.ask(&record(kind, b"", [999, 0, 0, 0]), 4096), Err(Errno::ESRCH));
+        }
+        assert!(machine.requests.requests.is_empty());
+    }
+
+    #[test]
+    fn system_calls_are_traced_while_the_owner_wants_it() {
+        let mut machine = Machine::new();
+        let trace = |on| record(wire::KIND_TRACE_SYSCALLS, b"", [on, 0, 0, 0]);
+        let call = |machine: &mut Machine| crate::syscall_trace::note(&mut machine.host, 7, 7, 24, [0; 6]);
+        call(&mut machine);
+        assert_eq!(machine.ask(&trace(1), 4096), Ok(Vec::new()), "from now on");
+        call(&mut machine);
+        call(&mut machine);
+        // In pieces with room for one.
+        let traced = machine.ask(&trace(1), DESCRIPTION).unwrap();
+        assert_eq!(traced.len() % 2, 0);
+        assert_eq!(traced[8..16], [7, 0, 0, 0, 24, 0, 0, 0]);
+        assert_eq!(traced[..traced.len() / 2][8..], traced[traced.len() / 2..][8..]);
+        call(&mut machine);
+        assert_eq!(machine.ask(&trace(0), 4096), Ok(Vec::new()));
+        assert_eq!(machine.ask(&trace(1), 4096), Ok(Vec::new()));
+        machine.ask(&trace(0), 4096).unwrap();
+        crate::syscall_trace::forget_process(7);
+    }
+
+    #[test]
     fn a_damaged_record_is_refused() {
         let mut machine = Machine::new();
         let good = record(wire::KIND_READ_FILE, b"/file", [0, 11, 1, 0]);
@@ -702,7 +839,7 @@ mod tests {
             assert_eq!(machine.ask(&good[..length], 4096), Err(Errno::EINVAL), "cut to {length}");
         }
         assert_eq!(machine.ask(&[&good[..], b"x"].concat(), 4096), Err(Errno::EINVAL));
-        for kind in [0, wire::KIND_RETRY_DOWNLOADS, 9, 256, u32::MAX] {
+        for kind in [0, wire::KIND_RETRY_DOWNLOADS, 16, 256, u32::MAX] {
             assert_eq!(machine.ask(&record(kind, b"/file", [0; 4]), 4096), Err(Errno::EINVAL));
         }
         for values in [[1 << 63, 1, 0, 0], [0, 1, 2, 0], [0, 1, u64::MAX, 0], [0, 1, 0, 2]] {
@@ -723,8 +860,23 @@ mod tests {
             (wire::KIND_PREPARE_DIRECTORY, [0, 0, 0, 2]),
             (wire::KIND_REMOVE_FILE, [0, 0, 0, 1]),
             (wire::KIND_WATCH, [1, 0, 0, 0]),
+            // These say nothing of a file.
+            (wire::KIND_LIST_PROCESSES, [0; 4]),
+            (wire::KIND_KERNEL_MEMORY, [0; 4]),
         ] {
             assert_eq!(machine.ask(&record(kind, b"/file", values), 4096), Err(Errno::EINVAL), "{kind} {values:?}");
+        }
+        for (kind, values) in [
+            (wire::KIND_LIST_PROCESSES, [1, 0, 0, 0]),
+            (wire::KIND_PROCESS_MAPS, [1 << 32, 0, 0, 0]),
+            (wire::KIND_FORK_COUNT, [1, 1, 0, 0]),
+            (wire::KIND_SIGNAL, [1, 1 << 32, 0, 0]),
+            (wire::KIND_SIGNAL, [1 << 32, 1, 0, 0]),
+            (wire::KIND_KERNEL_MEMORY, [0, 0, 0, 1]),
+            (wire::KIND_SYSCALL_COUNTS, [0, 1, 0, 0]),
+            (wire::KIND_TRACE_SYSCALLS, [2, 0, 0, 0]),
+        ] {
+            assert_eq!(machine.ask(&record(kind, b"", values), 4096), Err(Errno::EINVAL), "{kind} {values:?}");
         }
         // Any byte of a good record may be anything: that ends in an answer or
         // an error, and leaves nothing behind.
@@ -734,6 +886,9 @@ mod tests {
             record(wire::KIND_PREPARE_DIRECTORY, b"/made", [0o700, 1, 2, 1]),
             record(wire::KIND_REMOVE_FILE, b"/link", [0; 4]),
             record(wire::KIND_WATCH, b"/file", [0; 4]),
+            record(wire::KIND_LIST_PROCESSES, b"", [0; 4]),
+            record(wire::KIND_SIGNAL, b"", [100, 15, 0, 0]),
+            record(wire::KIND_TRACE_SYSCALLS, b"", [1, 0, 0, 0]),
         ] {
             for at in 0..good.len() {
                 for byte in 0..=u8::MAX {

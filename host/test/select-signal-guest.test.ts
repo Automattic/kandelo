@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { runCentralizedProgram } from "./centralized-test-helper";
+import { signalProcess } from "./support/machine-requests";
 import { ensureWasm64ExampleFixture } from "./wasm64-example-fixture";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -69,9 +70,9 @@ describe.skipIf(!existsSync(programs[0][1]))("select signal guest", () => {
                   markerBuffer = markerBuffer.slice(
                     nextAt + blockedMarker.length,
                   );
-                  setTimeout(() => {
+                  setTimeout(async () => {
                     try {
-                      if (!kernelWorker.signalProcess(pid, sigalrm)) {
+                      if (!await signalProcess(kernelWorker, pid, sigalrm)) {
                         throw new Error("host rejected blocked-case SIGALRM");
                       }
                       blockedSignals++;
@@ -96,7 +97,7 @@ describe.skipIf(!existsSync(programs[0][1]))("select signal guest", () => {
                   lineEnd,
                 );
                 markerBuffer = markerBuffer.slice(lineEnd + 1);
-                const releaseGate = () => {
+                const releaseGate = async () => {
                   try {
                     const address = Number.parseInt(rawAddress, 10);
                     const memory = kernelWorker.getProcessMemory(pid);
@@ -115,7 +116,7 @@ describe.skipIf(!existsSync(programs[0][1]))("select signal guest", () => {
                     const signal = kind === "restart" ? sigterm : sigalrm;
                     if (
                       kind !== "timeout" &&
-                      !kernelWorker.signalProcess(pid, signal)
+                      !await signalProcess(kernelWorker, pid, signal)
                     ) {
                       throw new Error(
                         `host rejected ${kind} signal ${signal}`,

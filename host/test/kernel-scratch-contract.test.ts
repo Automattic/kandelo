@@ -688,11 +688,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "kernel_direct_stat is (i32)->i32: a diagnostic counter selector in, its value out. No pointer or scratch authority crosses the call.",
   },
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directSyscallCounts::kernel-export-direct-use::counts(nr)",
-    disposition: "kernel-control",
-    why: "kernel_direct_syscall_counts is (i32)->i64: a syscall number in, its direct and fallback counts packed in one integer out, within the existing kernel entry. No pointer or scratch authority crosses the call.",
-  },
-  {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#endInThreadSleep::kernel-export-direct-use::teardownTask?.(channel.pid, this.guestTidForChannel(channel))",
     disposition: "kernel-control",
     why: "kernel_direct_teardown_task is (i32,i32)->i32: a pid and tid in, within the existing kernel entry; Rust marks that task's descriptor, wakes it if it sleeps in a direct syscall, and returns 0 or 1 for whether it did. No pointer or scratch authority crosses the call.",
@@ -716,12 +711,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#prepareMemoryGroupProgram::kernel-export-direct-use::(bind as CallableFunction)(ownerPid, target, image)",
     disposition: "kernel-control", count: 1,
     why: "kernel_launch_exec_target_bind_image takes three i32 control identities: owner PID, retained source target and retained implementation target. Rust reads the group from its own launch decision for that owner, and validates the same live owner, source digest and implementation admission before binding descriptors. No kernel pointer, byte range or scratch reservation crosses this exact synchronous lexical kernel entry; the return is an i32 status.",
-  },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#applySyscallTraceSwitch::kernel-export-direct-use::set(wanted ? 1 : 0)",
-    disposition: "kernel-control",
-    count: 1,
-    why: "kernel_syscall_trace_set is (i32)->() and takes one boolean scalar inside a run-or-deferred entry; turning the trace off clears Rust's ring. No kernel pointer, borrowed range or scratch authority crosses it.",
   },
   {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#traceChannelSyscallWithinKernelEntry::kernel-export-direct-use::trace( channel.pid, this.guestTidForChannel(channel), syscallNr, lo(args[0]), hi(args[0]), lo(args[1]), hi(args[1]), lo(args[2]), hi(args[2]), lo(args[3]), hi(args[3]), lo(args[4]), hi(args[4]), lo(args[5]), hi(args[5]), )",
@@ -834,9 +823,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#answerReplacedImageRequestWithinKernelEntry::kernel-export-direct-use::decide(channel.pid, generation)",
     1,
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#generateHostSignalWithinKernelEntry::kernel-export-direct-use::generateHostSignal(targetPid, signum)",
   ),
   // Two pids in, an errno out.
   reviewedScalarKernelExportCall(
@@ -984,9 +970,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.stopMemoryGroup::kernel-export-direct-use::stop(group)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.getForkCount::kernel-export-direct-use::fn(pid)",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#processSecureExecWithinKernelEntry::kernel-export-direct-use::query(pid)",
   ),
   // The spawn request's path and blob are caller-address-space values the
@@ -997,9 +980,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // An exec request's path and lists are such addresses too.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#handleExec::kernel-export-direct-use::launch( channel.pid, this.guestTidForChannel(channel), Number(BigInt.asIntN(32, dirfd)), path, argv, envp, Number(BigInt.asIntN(32, flags)), )",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.getKernelMemoryPages::kernel-export-direct-use::fn()",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.getParentPid::kernel-export-direct-use::getParentPid(pid)",
@@ -3026,7 +3006,7 @@ describe("kernel scratch static contract", () => {
   it("keeps variable-transfer parsing private and allocation-region-bearing", () => {
     const prefixOnlyFixture = kernelExportNamesFromSnapshot(
       JSON.stringify({
-        kernel_exports: [{ name: "kernel_read_proc_maps" }],
+        kernel_exports: [{ name: "kernel_pty_master_read" }],
       }),
     );
     const exactFixture = kernelExportNamesFromSnapshot(
@@ -3113,7 +3093,7 @@ describe("kernel scratch static contract", () => {
         new RegExp(`\\b${obsoleteRawExport}\\b`),
       );
       // Parse the authoritative export list and compare the complete property
-      // value. Prefix-related live exports such as kernel_read_proc_maps must
+      // value. Prefix-related live exports such as kernel_pty_master_read must
       // neither trigger a false failure nor suppress an exact obsolete name.
       expect(abiKernelExportNames.has(obsoleteRawExport)).toBe(false);
     }

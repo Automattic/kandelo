@@ -58,7 +58,7 @@ async function main() {
   await kw.init(kernelWasm);
 
   console.log(
-    `memPages=${kw.getKernelMemoryPages()}`,
+    `memPages=${kw.kernelMemoryBytes / 65_536}`,
   );
 
   // Register a fake process
@@ -186,7 +186,7 @@ async function main() {
     } catch (error) {
       console.error(`CRASHED: ${error}`);
       console.log(
-        `memPages=${kw.getKernelMemoryPages()}`,
+        `memPages=${kw.kernelMemoryBytes / 65_536}`,
       );
     }
   }

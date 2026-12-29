@@ -3,6 +3,8 @@ import { releaseBytes } from "./program-bytes";
 import { type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
 import { getHeapStatistics } from "node:v8";
 import { ServiceNetwork } from "./networking/service-network";
+import { readSyscallCounts } from "./process-answers";
+import { MACHINE_REQUEST } from "./machine-request";
 import { machineRequests, type ServedRequest } from "./machine-requests";
 /**
  * Node.js kernel worker entry point — general-purpose, message-based.
@@ -662,7 +664,8 @@ async function handleDestroy(msg: { requestId: number }) {
   if (process.env.KANDELO_MEMORY_REPORT === "1" && kernelWorker) {
     console.error(`[memory] kernel-linear-bytes=${kernelWorker.kernelMemoryBytes} kernel-worker-heap-peak-bytes=${kernelWorkerHeapPeak}`);
     const direct = kernelWorker.directStats();
-    for (const { nr, direct: served, fallback } of kernelWorker.directSyscallCounts() ?? []) {
+    const counts = readSyscallCounts(await kernelWorker.askMachine(MACHINE_REQUEST.syscallCounts, ""));
+    for (const { nr, direct: served, fallback } of counts) {
       console.error(`[direct] syscall=${nr} direct=${served} fallback=${fallback}`);
     }
     if (direct) console.error(`[memory] direct-max-stack-bytes=${direct.maxStackBytes} direct-shared-stack-bytes=${direct.sharedStackBytes} direct-live-threads=${direct.liveThreads}`);

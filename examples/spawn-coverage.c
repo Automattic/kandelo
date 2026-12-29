@@ -23,7 +23,7 @@
  * The vitest harness asserts:
  *   * exit code 0
  *   * one "OK <name>" line per subtest
- *   * parent's kernel_get_fork_count remains 0 after this program runs
+ *   * parent's fork count remains 0 after this program runs
  */
 
 #define _GNU_SOURCE

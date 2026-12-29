@@ -5,11 +5,10 @@ export type { KernelCallbacks } from "./kernel";
 export { CentralizedKernelWorker } from "./kernel-worker";
 export type {
   CentralizedKernelCallbacks,
-  ProcessSnapshot,
-  SyscallTraceEvent,
   ThreadChannelAttachment,
 } from "./kernel-worker";
 export { SYSCALL_NAMES } from "./kernel-worker";
+export type { DirectSyscallCount, ProcessSnapshot, SyscallTraceEvent } from "./process-answers";
 export { BrowserWorkerAdapter } from "./worker-adapter-browser";
 export { patchWasmForThread } from "./worker-main";
 export type {

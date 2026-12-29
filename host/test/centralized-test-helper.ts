@@ -10,7 +10,6 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CentralizedKernelWorker } from "../src/kernel-worker";
 import { resolveBinary } from "../src/binary-resolver";
-import { retryKernelEntryResult } from "../src/kernel-entry-retry";
 import { NodePlatformIO } from "../src/vfs/host-directories";
 import { NodeWorkerAdapter } from "../src/worker-adapter";
 import { WASM_PAGE_SIZE } from "../src/constants";
@@ -38,10 +37,10 @@ import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from "../src/memory
 import { nodeKgpuConfig } from "../src/kgpu-node";
 import { createNodeForkResumeServiceWorker } from "../src/fork-resume-service-node";
 import type { KgpuHostStatus } from "../src/kgpu/kgpu-host";
-import type { DirectSyscallCount } from "../src/kernel-protocol-shared";
-import type { SyscallTraceEvent } from "../src/kernel-worker";
+import type { DirectSyscallCount, SyscallTraceEvent } from "../src/process-answers";
 import { ABI_SYSCALLS } from "../src/generated/abi";
 import { groupedFixture, writeGroupedFixtureVariant } from "./support/grouped-fixture";
+import { forkCount, kernelMemoryPages as memoryPagesOf } from "./support/machine-requests";
 
 export { groupedFixture } from "./support/grouped-fixture";
 
@@ -147,7 +146,7 @@ export interface RunProgramOptions {
    * access to `CentralizedKernelWorker`.
    */
   onKernelReady?: (kernelWorker: CentralizedKernelWorker) => void | Promise<void>;
-  /** If `true`, the helper queries `kernel_get_fork_count(pid)` whenever
+  /** If `true`, the helper asks for the fork count of the program whenever
    *  the running program creates a guest child and surfaces those live-parent
    *  snapshots on `RunProgramResult.forkCountSamples`. Used by the
    *  non-forking-spawn regression tests. */
@@ -561,7 +560,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
       hostDiagnostics.push(message);
     } else if (message.type === "proc_event" && message.kind === "spawn" && options.captureForkCount && pid !== undefined) {
       const parent = pid;
-      forkCountSamples.push(retryKernelEntryResult(() => kernelWorker.getForkCount(parent)));
+      forkCountSamples.push(forkCount(kernelWorker, parent));
     }
   };
   const runtime: ProgramRuntime = new ProgramRuntime({
@@ -675,7 +674,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
       stdoutBytes,
       ...(options.captureForkCount ? { forkCountSamples: await Promise.all(forkCountSamples) } : {}),
       ...(options.captureSpawnScratchStats
-        ? { kernelMemoryPages: await retryKernelEntryResult(() => kernelWorker.getKernelMemoryPages()) } : {}),
+        ? { kernelMemoryPages: await memoryPagesOf(kernelWorker) } : {}),
     };
   } finally {
     clearTimeout(timer);

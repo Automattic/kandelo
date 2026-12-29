@@ -63,10 +63,6 @@ function signatures(
       result: i32,
     },
     kernel_settle_wakeup_events: { parameters: [i32], result: i32 },
-    kernel_enum_procs: {
-      parameters: [pointer, i32],
-      result: i32,
-    },
     kernel_exec_target_layout: {
       parameters: [i32, i32, i32, i32, pointer, i32],
       result: i32,
@@ -111,10 +107,6 @@ function signatures(
       parameters: [i32, i64],
       result: i32,
     },
-    kernel_get_fork_count: {
-      parameters: [i32],
-      result: i64,
-    },
     kernel_rootfs_storage_digest: {
       parameters: [i32, pointer, i32],
       result: i32,
@@ -137,10 +129,6 @@ function signatures(
     },
     kernel_rootfs_lazy_resource_limits: {
       parameters: [i32, pointer, i32],
-      result: i32,
-    },
-    kernel_get_memory_pages: {
-      parameters: [],
       result: i32,
     },
     kernel_get_parent_pid: {
@@ -192,10 +180,6 @@ function signatures(
     },
     kernel_get_process_state: {
       parameters: [i32],
-      result: i32,
-    },
-    kernel_generate_host_signal: {
-      parameters: [i32, i32],
       result: i32,
     },
     kernel_getrusage: {
@@ -341,10 +325,6 @@ function signatures(
       result: i32,
     },
     kernel_pty_master_write: {
-      parameters: [i32, pointer, i32],
-      result: i32,
-    },
-    kernel_read_proc_maps: {
       parameters: [i32, pointer, i32],
       result: i32,
     },

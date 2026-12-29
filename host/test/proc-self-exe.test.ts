@@ -331,7 +331,7 @@ describe.skipIf(artifactsMissing)("/proc/self/exe", () => {
       const path = join(buildDir, `proc-self-exe-${padding}.wasm`);
       writeFileSync(path, padded(new Uint8Array(readFileSync(programPath)), padding));
       let kernel: CentralizedKernelWorker | undefined;
-      let pagesAtLaunch = 0;
+      let bytesAtLaunch = 0;
       const result = await runCentralizedProgram({
         programPath: path,
         argv: ["proc-self-exe-big", "fork"],
@@ -339,15 +339,15 @@ describe.skipIf(artifactsMissing)("/proc/self/exe", () => {
         io: new NodePlatformIO(),
         onKernelReady: (readyKernel) => {
           kernel = readyKernel;
-          pagesAtLaunch = readyKernel.getKernelMemoryPages();
+          bytesAtLaunch = readyKernel.kernelMemoryBytes;
         },
       });
       const out = `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`;
       expect(result.exitCode, out).toBe(0);
       expect(result.stdout, out).toContain("host-launched exe=proc-self-exe-big (deleted) magic=wasm");
       expect(result.stdout, out).toContain("fork-child exe=proc-self-exe-big (deleted) magic=wasm");
-      const pages = kernel!.getKernelMemoryPages();
-      return { kernelBytes: pages * 65_536, grownBytes: (pages - pagesAtLaunch) * 65_536 };
+      const kernelBytes = kernel!.kernelMemoryBytes;
+      return { kernelBytes, grownBytes: kernelBytes - bytesAtLaunch };
     };
     const big = 96 * 1024 * 1024;
     const small = await run(1024 * 1024);

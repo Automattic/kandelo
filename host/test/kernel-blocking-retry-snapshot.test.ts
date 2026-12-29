@@ -140,7 +140,6 @@ function createRetryHarness(
     kernel_get_process_exit_signal: () => -1,
     kernel_get_process_state: () => 0,
     kernel_get_socket_timeout_ms: vi.fn(() => 0n),
-    kernel_generate_host_signal: () => 0,
     kernel_handle_channel: () => 0,
     kernel_is_fd_nonblock: () => 0,
     kernel_hold_if_stopped: () => 0n,

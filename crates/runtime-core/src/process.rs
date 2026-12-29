@@ -1208,7 +1208,7 @@ pub struct Process {
     /// returned from `shmat`.
     pub shm_mappings: crate::IoBuffer<ShmMapping>,
     /// Counts how many times this process has called fork() (parent side, on success).
-    /// Read-only from outside the kernel via `kernel_get_fork_count`.
+    /// Read-only from outside the kernel (`machine_request_wire::KIND_FORK_COUNT`).
     /// Used as a regression guardrail by the spawn test suite to confirm
     /// non-forking spawn doesn't sneak through the fork path.
     pub fork_count: u64,

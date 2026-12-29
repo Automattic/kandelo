@@ -343,6 +343,8 @@ pub struct Parks {
     calls_missed: bool,
     /// A decision was made that no drain has seen.
     undrained: bool,
+    /// See [`Self::owe_settle`].
+    settle_owed: bool,
     /// Parks whose thread sleeps in a direct syscall (the in-thread kernel)
     /// instead of on a channel, by generation: the task, and its result once
     /// decided. Finishing one stores the result and wakes the sleeper; no
@@ -396,6 +398,7 @@ impl Parks {
             next_turn: false,
             calls_missed: false,
             undrained: false,
+            settle_owed: false,
             direct: BTreeMap::new(),
             direct_deadlines_changed: false,
         }
@@ -1183,10 +1186,21 @@ impl Parks {
     /// host settles right after a channel call parks, and an in-thread call
     /// looks for its own pending signal before it sleeps.
     pub fn awaits_settle(&self) -> bool {
-        self.undrained || !self.queue.is_empty()
+        self.undrained || self.settle_owed || !self.queue.is_empty()
             && (!self.dirty_sources.is_empty()
                 || self.signals_dirty
                 || self.children_dirty)
+    }
+
+    /// The host has to settle after this entry, whoever waits: a signal came
+    /// that can stop, continue or end a process.
+    pub fn owe_settle(&mut self) {
+        self.settle_owed = true;
+    }
+
+    /// The host settles now.
+    pub fn begin_settle(&mut self) {
+        self.settle_owed = false;
     }
 
     /// Decide the re-executed call `id` of `(pid, tid)`.

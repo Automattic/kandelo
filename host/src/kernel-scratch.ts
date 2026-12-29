@@ -47,7 +47,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_disk_name",
   "kernel_drain_wait_completions",
   "kernel_drain_wakeup_events",
-  "kernel_enum_procs",
   "kernel_epoll_wake_indices",
   "kernel_exchange_add_entry",
   "kernel_exchange_begin",
@@ -104,7 +103,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_process_metadata_stage",
   "kernel_pty_master_read",
   "kernel_pty_master_write",
-  "kernel_read_proc_maps",
   "kernel_recv",
   "kernel_resolve_data",
   "kernel_rootfs_set_foreign_mount_roots",
@@ -119,7 +117,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_setsockopt",
   "kernel_socketpair",
   "kernel_syscall_history",
-  "kernel_syscall_trace_drain",
   "kernel_take_device_notices",
   "kernel_tcgetattr",
   "kernel_tcsetattr",
@@ -221,10 +218,8 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_clipboard_stage":
     case "kernel_drain_wait_completions":
     case "kernel_drain_wakeup_events":
-    case "kernel_enum_procs":
     // Rust copies the decoded trace records into the lent bytes and keeps no
     // pointer.
-    case "kernel_syscall_trace_drain":
     case "kernel_take_device_notices":
     case "kernel_input_report":
     case "kernel_handle_channel":
@@ -278,7 +273,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_process_attach_exe_path":
     case "kernel_pty_master_read":
     case "kernel_pty_master_write":
-    case "kernel_read_proc_maps":
     case "kernel_recv":
     case "kernel_send":
     case "kernel_set_cwd":
@@ -350,7 +344,6 @@ function isKernelScratchExportName(
     case "kernel_dequeue_signal":
     case "kernel_drain_wait_completions":
     case "kernel_drain_wakeup_events":
-    case "kernel_enum_procs":
     case "kernel_epoll_wake_indices":
     case "kernel_exchange_add_entry":
     case "kernel_exchange_begin":
@@ -392,7 +385,6 @@ function isKernelScratchExportName(
     case "kernel_process_metadata_stage":
     case "kernel_pty_master_read":
     case "kernel_pty_master_write":
-    case "kernel_read_proc_maps":
     case "kernel_recv":
     case "kernel_disk_name":
     case "kernel_resolve_data":
@@ -408,7 +400,6 @@ function isKernelScratchExportName(
     case "kernel_socketpair":
     case "kernel_thread_create":
     case "kernel_syscall_history":
-    case "kernel_syscall_trace_drain":
     case "kernel_take_device_notices":
     case "kernel_link_closed":
     case "kernel_link_frame":

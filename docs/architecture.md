@@ -194,7 +194,6 @@ kernel_give_back_thread_slot(pid, slot, surely) → 0 | -errno
 kernel_alloc_scratch(size) → kernel_owned_pointer | 0
 
 kernel_serve_call(scratch_ptr, capacity, pid, tid, options) → 0 | caught_signum | 256 + ending_signum | -errno (a whole request, as the program made it)
-kernel_enum_procs(buf, capacity) → complete_snapshot_bytes | -errno
 kernel_process_metadata_begin(pid) → transaction_token | -errno
 kernel_process_metadata_stage(pid, transaction_token, kind, buf, len) → 0 | -errno
 kernel_process_metadata_commit(pid, transaction_token) → 0 | -errno
@@ -946,21 +945,6 @@ caller byte extent, and padding is caller data; neither may be used to guess
 the process data model. The public five-argument `kernel_setsockopt` export
 keeps its signature and uses the kernel's native width for direct calls, while
 the channel path uses the calling process's width.
-
-Process enumeration uses a separate complete-output rule on the fixed main
-region. `kernel_enum_procs` first computes the entire snapshot with checked
-arithmetic: one four-byte count, one exact packed 36-byte header per live
-process, and the variable `comm` and command-line bytes. The packed header is
-not a native `repr(C)` structure (which would be 40 bytes after alignment);
-`wasm_posix_shared::process_snapshot_wire` owns every offset and generates the
-TypeScript consumer plus ABI snapshot evidence. If the complete total exceeds
-the supplied capacity Rust returns `ENOSPC` before touching the destination.
-On success Rust preflights each complete header-plus-payload record and creates
-only the exact required output slice. The host rejects an over-reported byte
-count or any malformed count, truncated record, unsafe numeric field, or
-trailing byte before returning a process list. Total Wasm memory beyond the
-supplied allocation is irrelevant, and neither a short buffer nor a malformed
-later record exposes a partial list.
 
 ### Kernel heap lifetime
 
@@ -2195,8 +2179,8 @@ PATH search lives in libc (`posix_spawnp.c`); the kernel never sees
 PATH-relative names.
 
 The implementation is regression-guarded by a per-process counter:
-`kernel_get_fork_count(pid)` returns the number of times that pid has
-called `fork()`. The vitest harness snapshots this monotonic
+`getForkCount(pid)` of `NodeKernelHost` and `BrowserKernel` returns the number of
+times that pid has called `fork()`. The vitest harness snapshots this monotonic
 counter after each guest child-creation event, while the parent still exists,
 and asserts every sample is 0. Any non-zero value means the path silently fell
 back to fork. Sampling before parent exit is required because the host reaps a
@@ -2204,10 +2188,6 @@ completed top-level process after consuming its exit status.
 
 **Browser parity:**
 
-* `BrowserKernel.getForkCount(pid)` mirrors `NodeKernelHost.getForkCount`
-  — round-trips a `get_fork_count` message to the kernel-worker entry,
-  which calls `kernel_get_fork_count`. Exposed via the public
-  `BrowserKernel` API.
 * `BrowserKernel.spawn(...)` accepts an `onStarted(pid)` option for
   capturing the spawned pid before awaiting exit (same shape as
   `NodeKernelHost.spawn`).
@@ -4619,11 +4599,12 @@ nothing in between. A copy of the filesystem for an image is one kernel call,
 so it has all or nothing of such a write. The page decides whether a saved
 computer must have a change on its disk before the answer.
 
-The owner may do with files what root may. Still, a page can be wrong or taken
+The owner may do with files and processes what root may. Still, a page can be wrong or taken
 over, so Rust checks each field of a record and refuses what it does not know.
 
-Reading, changing and watching files are in this form. The other requests still
-are messages of their own (`kernel-protocol-shared.ts`) with an export each.
+These requests are in this form: to read, change and watch files, to list the
+processes, look at one and send it a signal, and for the trace and the counts of
+system calls. The other requests still are messages of their own (`kernel-protocol-shared.ts`) with an export each.
 
 `NodeKernelHost` and `BrowserKernel` have a common base, `MachineHost`
 (`machine-host.ts`). A request that both hosts serve belongs there. The two

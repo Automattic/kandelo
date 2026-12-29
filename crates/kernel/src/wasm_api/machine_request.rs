@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::machine_request::with;
+use crate::process_table::ProcessTable;
 use wasm_posix_shared::machine_request_wire::LAST;
 
 /// Take on request `id`, which the first `record_len` bytes of the buffer
@@ -19,7 +20,8 @@ pub extern "C" fn kernel_machine_request(id: u32, record_len: u32, buffer_ptr: *
         // What programs stored through mappings before this must not go over
         // the bytes that it writes.
         fence(id)?;
-        let complete = with(|requests| requests.take(id, inspection_init()?, &mut WasmHostIO, piece))?;
+        let _gkl = GklGuard::acquire();
+        let complete = with(|requests| requests.take(id, table()?, &mut WasmHostIO, piece))?;
         if complete { answer(id, bytes) } else { Ok((0, false)) }
     });
     returned(result)
@@ -33,6 +35,7 @@ pub extern "C" fn kernel_machine_answer(id: u32, buffer_ptr: *mut u8, buffer_len
     returned(lent(buffer_ptr, buffer_len).and_then(|out| {
         // A read observes stores already made through a mapping.
         fence(id)?;
+        let _gkl = GklGuard::acquire();
         answer(id, out)
     }))
 }
@@ -50,8 +53,14 @@ fn fence(id: u32) -> Result<(), Errno> {
 }
 
 fn answer(id: u32, out: &mut [u8]) -> Result<(usize, bool), Errno> {
-    let process = inspection_init()?;
-    with(|requests| requests.answer(id, process, &mut WasmHostIO, out))
+    with(|requests| requests.answer(id, table()?, &mut WasmHostIO, out))
+}
+
+/// The processes, of which there is always the first.
+fn table() -> Result<&'static mut ProcessTable, Errno> {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.ensure_init()?;
+    Ok(table)
 }
 
 fn returned(result: Result<(usize, bool), Errno>) -> i32 {

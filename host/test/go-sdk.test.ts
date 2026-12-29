@@ -3,7 +3,7 @@ import { availableParallelism } from "node:os";
 import { expect, it } from "vitest";
 import { goRuntimeEnv } from "../../sdk/go-runtime-env.js";
 import { ABI_SYSCALLS } from "../src/generated/abi";
-import type { DirectSyscallCount } from "../src/kernel-protocol-shared";
+import type { DirectSyscallCount } from "../src/process-answers";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { createGoSdkImage, goSdkProbeOutput, goSdkProbeParallelism, goSdkProbePath } from "./fixtures/go-sdk-image";
 

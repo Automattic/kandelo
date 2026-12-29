@@ -31,6 +31,7 @@ use crate::socket::StreamPipes;
 use runtime_core::direct_sleep::{DirectSleep, SleepStep};
 use runtime_core::memory::{descriptor_fence_for, DescriptorFence};
 use runtime_core::sleepq::{self, WaitChannel};
+use runtime_core::syscall_counts::{self, COUNTED_SYSCALLS};
 use wasm_posix_shared::direct_entry::{
     HOST_FILES_END, HOST_FILES_OF_PROGRAMS, HOST_FILES_OF_WORKER,
 };
@@ -125,29 +126,6 @@ impl TimedFutex for KernelFutex {
 
 /// The big kernel lock. Lives in kernel memory, so every instance shares it.
 pub(super) static BKL: KernelLock = KernelLock::new();
-
-/// Per syscall number: calls served in this thread, and calls refused back
-/// to the channel after the syscall number was known. Diagnostics for how
-/// much the direct path covers (`kernel_direct_syscall_counts`).
-const COUNTED_SYSCALLS: usize = 512;
-static SERVED_BY_NR: [AtomicU32; COUNTED_SYSCALLS] = [const { AtomicU32::new(0) }; COUNTED_SYSCALLS];
-static FALLBACK_BY_NR: [AtomicU32; COUNTED_SYSCALLS] = [const { AtomicU32::new(0) }; COUNTED_SYSCALLS];
-
-fn count_syscall(table: &[AtomicU32; COUNTED_SYSCALLS], nr: u32) {
-    if let Some(slot) = table.get(nr as usize) {
-        slot.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-/// Calls of syscall `nr` served directly (low 32 bits) and refused to the
-/// channel (high 32 bits), across every thread since the kernel started.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_direct_syscall_counts(nr: u32) -> u64 {
-    let load = |table: &[AtomicU32; COUNTED_SYSCALLS]| {
-        table.get(nr as usize).map_or(0, |slot| slot.load(Ordering::Relaxed)) as u64
-    };
-    load(&SERVED_BY_NR) | (load(&FALLBACK_BY_NR) << 32)
-}
 
 /// Bumped (and notified) when a direct entry leaves work for the kernel
 /// Worker: queued wake events or wait completions it must settle.
@@ -2108,7 +2086,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
     t.calls.fetch_add(1, Ordering::Relaxed);
     let fallback_nr = |nr: u32| {
         t.fallbacks.fetch_add(1, Ordering::Relaxed);
-        count_syscall(&FALLBACK_BY_NR, nr);
+        syscall_counts::handed_over(nr);
         DIRECT_FALLBACK
     };
     // 1. Copy the header out of guest memory (no lock: scratch is ours).
@@ -2259,7 +2237,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         }
     }
     let (ret, errno) = (step.ret, step.errno);
-    count_syscall(&SERVED_BY_NR, nr);
+    syscall_counts::served(nr);
     let sig = t.sig.0.get() as usize;
     bkl.0 = me();
     drop(bkl);

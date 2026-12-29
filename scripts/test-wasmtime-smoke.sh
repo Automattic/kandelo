@@ -142,6 +142,14 @@ if [ "$(cat "$work/stdout")" != 'written 1:30:1 1:30:0 3:0:65535 1:272:1 1:272:0
     exit 1
 fi
 echo "Wasmtime host wrote a file, and the guest read a key press and a click"
+status=0
+"$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" --signal 100,15 -- \
+    input-guest /dev/input/event0 || status=$?
+if [ "$status" -ne 143 ]; then
+    echo "Wasmtime guest did not end by its host's signal (status $status)" >&2
+    exit 1
+fi
+echo "Wasmtime guest ended by a signal of its host"
 "$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" -- sound-guest
 echo "Wasmtime guest played sound in real time"
 "$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" -- flip-guest

@@ -621,27 +621,6 @@ pub mod direct_entry {
     }
 }
 
-/// One record of the kernel's live syscall trace (`kernel_syscall_trace_drain`):
-/// a fixed header, then the decoded call's UTF-8 text, padded to 8 bytes.
-pub mod syscall_trace_wire {
-    /// `CLOCK_MONOTONIC` nanoseconds, `u64`.
-    pub const T_NS_OFFSET: usize = 0;
-    pub const PID_OFFSET: usize = 8;
-    pub const TID_OFFSET: usize = 12;
-    /// The syscall number, `u32`.
-    pub const NR_OFFSET: usize = 16;
-    /// Bytes of text after the header, `u32`.
-    pub const TEXT_LEN_OFFSET: usize = 20;
-    /// Six `i64` arguments as the program passed them.
-    pub const ARGS_OFFSET: usize = 24;
-    pub const HEADER_BYTES: usize = 72;
-
-    /// Bytes one record with `text_len` bytes of text occupies.
-    pub const fn record_len(text_len: usize) -> usize {
-        (HEADER_BYTES + text_len + 7) & !7
-    }
-}
-
 /// The syscall submit module (`crates/syscall-submit`): how a host
 /// instantiates it and which export it hands a program as the
 /// `kandelo.syscall-submit.v1` or `.v2` import. The program-visible side of
@@ -709,30 +688,6 @@ pub mod wasi {
     pub const HOST_SUBMIT: &str = "submit";
     /// `()`: opens the directory that the program's paths start at.
     pub const EXPORT_START: &str = "kandelo_wasi_start";
-}
-
-/// Packed host/kernel wire layout for one process-table snapshot record.
-///
-/// This record is not a native Rust or C structure: the `u64` field is
-/// deliberately packed at byte 16, so a native `repr(C)` structure would add
-/// tail padding and report 40 bytes instead of the 36 bytes actually written.
-/// Keep every producer and consumer on these generated offsets.
-pub mod process_snapshot_wire {
-    use core::mem::size_of;
-
-    pub const COUNT_OFFSET: usize = 0;
-    pub const COUNT_BYTES: usize = size_of::<u32>();
-    pub const RECORDS_OFFSET: usize = COUNT_OFFSET + COUNT_BYTES;
-
-    pub const PID_OFFSET: usize = 0;
-    pub const PPID_OFFSET: usize = PID_OFFSET + size_of::<u32>();
-    pub const UID_OFFSET: usize = PPID_OFFSET + size_of::<u32>();
-    pub const GID_OFFSET: usize = UID_OFFSET + size_of::<u32>();
-    pub const VSIZE_OFFSET: usize = GID_OFFSET + size_of::<u32>();
-    pub const STATE_OFFSET: usize = VSIZE_OFFSET + size_of::<u64>();
-    pub const COMM_LEN_OFFSET: usize = STATE_OFFSET + size_of::<u32>();
-    pub const CMDLINE_LEN_OFFSET: usize = COMM_LEN_OFFSET + size_of::<u32>();
-    pub const HEADER_BYTES: usize = CMDLINE_LEN_OFFSET + size_of::<u32>();
 }
 
 /// Packed kernel/host wire layout for one readiness or lifecycle wake event.
@@ -840,8 +795,9 @@ pub mod device_notice_wire {
 /// A request of whoever owns the machine: a page, or the program that embeds it
 /// (`kernel_machine_request`, `kernel_machine_answer`).
 ///
-/// Every kind has the same little-endian header, and the name follows it. What
-/// the values mean, and what the answer is, says each kind. An answer's
+/// Every kind has the same little-endian header, and the name follows it; it is
+/// empty if a kind says nothing of one. What the values mean, and what the
+/// answer is, says each kind. An answer's
 /// descriptions of files are `WasmStat` records.
 pub mod machine_request_wire {
     pub const KIND_OFFSET: usize = 0;
@@ -890,6 +846,33 @@ pub mod machine_request_wire {
     /// path. It goes on until the host ends it. If there were too many changes
     /// to keep, `name` itself has changed.
     pub const KIND_WATCH: u32 = 8;
+
+    /// The processes that have not ended. The answer has for each, one after
+    /// the other: its number, its parent's, its effective user and group, and
+    /// `R` for one that runs or `T` for one that is stopped (`u32`); how many
+    /// bytes it has mapped, and how many its WebAssembly memory has, or 0 if
+    /// the kernel cannot say (`u64`); and a `u32` length and the bytes of its
+    /// name and of its arguments, which end with a zero byte each.
+    pub const KIND_LIST_PROCESSES: u32 = 9;
+    /// `/proc/PID/maps` of the process in value 0.
+    pub const KIND_PROCESS_MAPS: u32 = 10;
+    /// How often the process in value 0 forked, a `u64`.
+    pub const KIND_FORK_COUNT: u32 = 11;
+    /// Send the process in value 0 the signal in value 1, or only check that
+    /// it is there if that is 0.
+    pub const KIND_SIGNAL: u32 = 12;
+    /// How many bytes the kernel's own memory has, a `u64`.
+    pub const KIND_KERNEL_MEMORY: u32 = 13;
+    /// Three `u32` for each system call that programs made in their own
+    /// threads: its number, how many were served there, and how many the kernel
+    /// Worker had to serve.
+    pub const KIND_SYSCALL_COUNTS: u32 = 14;
+    /// Record the system calls of all programs from now on if value 0 is 1, and
+    /// no more if it is 0. The answer has those recorded since the last request
+    /// of this kind: the time in nanoseconds (`u64`), the process and the
+    /// call's number (`u32`), six arguments (`i64`), and a `u32` length and the
+    /// call as text.
+    pub const KIND_TRACE_SYSCALLS: u32 = 15;
 
     pub const CHANGED: u8 = 1;
     pub const REMOVED: u8 = 2;
@@ -3725,7 +3708,9 @@ pub mod abi {
     /// 164: a port of the computer can be open to the computer itself only
     ///     (`host_net_port`).
     /// 165: the kernel alone checks addresses, lengths and scalar arguments.
-    pub const HOST_ADAPTER_VERSION: u32 = 165;
+    /// 166: requests to look at processes, to send one a signal, and for the
+    ///     trace and the counts of system calls are records too.
+    pub const HOST_ADAPTER_VERSION: u32 = 166;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -4013,8 +3998,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_syscall_submit_module32_ptr"),
         HostAdapterKernelExport::required("kernel_syscall_submit_module64_len"),
         HostAdapterKernelExport::required("kernel_syscall_submit_module64_ptr"),
-        HostAdapterKernelExport::required("kernel_syscall_trace_drain"),
-        HostAdapterKernelExport::required("kernel_syscall_trace_set"),
         HostAdapterKernelExport::required("kernel_take_device_notices"),
         HostAdapterKernelExport::required("kernel_thread_create"),
         HostAdapterKernelExport::required("kernel_thread_exit"),

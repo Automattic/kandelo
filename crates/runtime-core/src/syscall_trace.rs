@@ -12,8 +12,8 @@
 //!   read on the syscall path; [`history`] decodes it when a report asks, so
 //!   a string or buffer argument shows what guest memory holds then;
 //! - a live trace ring of up to [`RING_LEN`] calls, kept only while a
-//!   subscriber has turned it on ([`set_enabled`]) and drained by the host
-//!   ([`drain`]) in the `syscall_trace_wire` record format. These are
+//!   the computer's owner wants it (`machine_request_wire::KIND_TRACE_SYSCALLS`).
+//!   These are
 //!   timestamped and decoded at the call, while guest memory holds what the
 //!   call saw.
 //!
@@ -27,8 +27,7 @@ use core::cell::UnsafeCell;
 use core::fmt::Write;
 
 use wasm_posix_shared::abi::{extended_syscalls, host_intercepted};
-use wasm_posix_shared::syscall_trace_wire as wire;
-use wasm_posix_shared::Syscall;
+use wasm_posix_shared::{Errno, Syscall};
 
 use crate::process::HostIO;
 
@@ -37,6 +36,8 @@ pub const HISTORY_LEN: usize = 30;
 /// Calls the live trace keeps before dropping the oldest, so a subscriber
 /// that stops draining cannot grow kernel memory without bound.
 pub const RING_LEN: usize = 4096;
+/// A call in the answer to the computer's owner, without its text.
+const RECORD_BYTES: usize = 8 + 2 * 4 + 6 * 8 + 4;
 /// Longest string argument decoded, as the host did before.
 const CSTRING_MAX: usize = 256;
 /// Longest `write` buffer previewed.
@@ -144,35 +145,30 @@ impl SyscallTrace {
         self.history.remove(&pid);
     }
 
-    /// Move as many whole trace records as fit into `out`, oldest first;
-    /// returns how many and the bytes written. The rest stay queued.
-    pub fn drain(&mut self, out: &mut [u8]) -> (u32, usize) {
-        let mut count = 0;
+    /// Move the oldest calls to `out`, as many as it has room for, in the form
+    /// of `machine_request_wire::KIND_TRACE_SYSCALLS`. Returns how many bytes.
+    pub fn take(&mut self, out: &mut [u8]) -> Result<usize, Errno> {
         let mut used = 0;
         while let Some(entry) = self.ring.front() {
             let text = entry.text.as_bytes();
-            let len = wire::record_len(text.len());
-            if used + len > out.len() {
+            let end = used + RECORD_BYTES + text.len();
+            let Some(record) = out.get_mut(used..end) else {
+                if used == 0 {
+                    return Err(Errno::EOVERFLOW);
+                }
                 break;
+            };
+            let numbers = [entry.pid, entry.nr].into_iter().flat_map(u32::to_le_bytes);
+            let args = entry.args.into_iter().flat_map(i64::to_le_bytes);
+            let length = (text.len() as u32).to_le_bytes();
+            let bytes = entry.t_ns.to_le_bytes().into_iter().chain(numbers).chain(args).chain(length);
+            for (place, byte) in record.iter_mut().zip(bytes.chain(text.iter().copied())) {
+                *place = byte;
             }
-            let record = &mut out[used..used + len];
-            record[wire::T_NS_OFFSET..wire::T_NS_OFFSET + 8].copy_from_slice(&entry.t_ns.to_le_bytes());
-            record[wire::PID_OFFSET..wire::PID_OFFSET + 4].copy_from_slice(&entry.pid.to_le_bytes());
-            record[wire::TID_OFFSET..wire::TID_OFFSET + 4].copy_from_slice(&entry.tid.to_le_bytes());
-            record[wire::NR_OFFSET..wire::NR_OFFSET + 4].copy_from_slice(&entry.nr.to_le_bytes());
-            record[wire::TEXT_LEN_OFFSET..wire::TEXT_LEN_OFFSET + 4]
-                .copy_from_slice(&(text.len() as u32).to_le_bytes());
-            for (i, arg) in entry.args.iter().enumerate() {
-                let at = wire::ARGS_OFFSET + i * 8;
-                record[at..at + 8].copy_from_slice(&arg.to_le_bytes());
-            }
-            record[wire::HEADER_BYTES..wire::HEADER_BYTES + text.len()].copy_from_slice(text);
-            record[wire::HEADER_BYTES + text.len()..].fill(0);
-            used += len;
-            count += 1;
+            used = end;
             self.ring.pop_front();
         }
-        (count, used)
+        Ok(used)
     }
 }
 
@@ -240,10 +236,6 @@ pub fn history(host: &mut dyn HostIO, pid: u32) -> String {
 
 pub fn forget_process(pid: u32) {
     with(|trace| trace.forget_process(pid));
-}
-
-pub fn drain(out: &mut [u8]) -> (u32, usize) {
-    with(|trace| trace.drain(out))
 }
 
 /// The name a syscall number is logged under: the snake-case form of its
@@ -584,10 +576,8 @@ mod tests {
         note(&mut host, 8, 8, Syscall::Open as u32, [0x100, 0, 0, 0, 0, 0]);
         assert_eq!(host.clock_gettime_calls, before + 1);
         let mut out = [0u8; 1024];
-        let (count, _) = drain(&mut out);
-        assert_eq!(count, 1);
-        let text_len = u32::from_le_bytes(out[wire::TEXT_LEN_OFFSET..wire::TEXT_LEN_OFFSET + 4].try_into().unwrap()) as usize;
-        assert_eq!(&out[wire::HEADER_BYTES..wire::HEADER_BYTES + text_len], b"[8] open(\"/tmp/a\", 0x0, 0o0)");
+        let count = with(|trace| trace.take(&mut out)).unwrap();
+        assert_eq!(&out[RECORD_BYTES..count], b"[8] open(\"/tmp/a\", 0x0, 0o0)");
         set_enabled(false);
         forget_process(8);
     }
@@ -598,30 +588,27 @@ mod tests {
         trace.record(entry(1, 2, "before"));
         assert!(trace.history_calls(1).is_empty(), "the live trace is not the history");
         let mut out = [0u8; 4096];
-        assert_eq!(trace.drain(&mut out), (0, 0), "off by default");
+        assert_eq!(trace.take(&mut out), Ok(0), "off by default");
 
         trace.set_enabled(true);
         trace.record(entry(1, 2, "close(3)"));
         trace.record(entry(1, 3, "read(0, 10)"));
         // Room for one record only: the second stays queued.
-        let first_len = wire::record_len("close(3)".len());
-        let (count, used) = trace.drain(&mut out[..first_len + 8]);
-        assert_eq!((count, used), (1, first_len));
-        let read_u32 = |o: usize| u32::from_le_bytes(out[o..o + 4].try_into().unwrap());
+        let first = RECORD_BYTES + "close(3)".len();
+        assert_eq!(trace.take(&mut out[..first - 1]), Err(Errno::EOVERFLOW));
+        assert_eq!(trace.take(&mut out[..first + 8]), Ok(first));
         assert_eq!(u64::from_le_bytes(out[0..8].try_into().unwrap()), 5);
-        assert_eq!(read_u32(wire::PID_OFFSET), 1);
-        assert_eq!(read_u32(wire::NR_OFFSET), 2);
-        assert_eq!(read_u32(wire::TEXT_LEN_OFFSET), 8);
-        let arg1 = i64::from_le_bytes(out[wire::ARGS_OFFSET + 8..wire::ARGS_OFFSET + 16].try_into().unwrap());
-        assert_eq!(arg1, -2);
-        assert_eq!(&out[wire::HEADER_BYTES..wire::HEADER_BYTES + 8], b"close(3)");
-        assert_eq!(trace.drain(&mut out).0, 1);
-        assert_eq!(trace.drain(&mut out).0, 0);
+        assert_eq!(out[8..16], [1, 0, 0, 0, 2, 0, 0, 0]);
+        assert_eq!(i64::from_le_bytes(out[24..32].try_into().unwrap()), -2);
+        assert_eq!(out[64..68], [8, 0, 0, 0]);
+        assert_eq!(&out[RECORD_BYTES..first], b"close(3)");
+        assert_eq!(trace.take(&mut out), Ok(RECORD_BYTES + "read(0, 10)".len()));
+        assert_eq!(trace.take(&mut out), Ok(0));
 
         for i in 0..RING_LEN + 10 {
             trace.record(entry(1, i as u32, "x"));
         }
         trace.set_enabled(false);
-        assert_eq!(trace.drain(&mut out).0, 0, "turning it off drops the ring");
+        assert_eq!(trace.take(&mut out), Ok(0), "turning it off drops the ring");
     }
 }
