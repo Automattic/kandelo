@@ -55,22 +55,18 @@ impl Export {
     }
 }
 
-/// What happens to references to functions, exceptions and objects, which only
-/// the engine can hold. A host without them has nothing to do.
+/// What the host does with references to functions, exceptions and objects,
+/// which only the engine can hold. A host without them has nothing to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum References {
-    /// From now on the program's exports give references to be saved.
+    /// From now on the program saves references ([`Forks::add_reference`]).
     Begin,
-    /// Add the records that hold them.
-    Save,
-    /// The thread that saved them reads them back.
-    Resume,
-    /// Another thread makes them again from the records.
-    Restore,
-    /// The program has all of them back.
+    /// Make all of them again ([`Forks::make_reference`]).
+    Make,
+    /// The program has them back: hold them no longer.
     Finish,
-    /// Forget them.
+    /// The same after a failure.
     Abort,
 }
 
@@ -264,6 +260,7 @@ impl Forks {
             Stage::Identities(0) if !self.records.is_active() => {
                 (self.sequence.borrowed, self.sequence.aborting) = (false, false);
                 self.records.create(program)?;
+                self.references.begin(program, &mut self.records)?;
                 next = Stage::Identities(0);
                 step = Some(Step::References(References::Begin));
             }
@@ -320,8 +317,11 @@ impl Forks {
                 next = Stage::SaveReferences;
             }
             Stage::SaveReferences => {
+                match self.sequence.operation {
+                    Operation::ResumeExhausted => self.references.complete(program)?,
+                    _ => self.references.save(program, &mut self.records)?,
+                }
                 next = Stage::SealRecords;
-                step = Some(Step::References(References::Save));
             }
             Stage::SealRecords => {
                 self.records.seal(program)?;
@@ -341,7 +341,6 @@ impl Forks {
                 let exhausted = self.sequence.operation == Operation::ResumeExhausted;
                 self.sequence.aborting = exhausted || self.sequence.operation == Operation::Resume { failed: true };
                 next = if exhausted { Stage::BeginStacks(0) } else { Stage::RestoreModules(0) };
-                step = Some(Step::References(References::Resume));
             }
             Stage::CheckIdentities(0) if !self.records.is_active() => {
                 self.open_records(program)?;
@@ -365,8 +364,17 @@ impl Forks {
                 next = Stage::CheckIdentities(at + 1);
             }
             Stage::RestoreReferences => {
+                match self.sequence.operation {
+                    // It may have opened them before its modules existed.
+                    Operation::ResumeChild { .. } if self.references.is_open() => {}
+                    Operation::ResumeChild { own, .. } => {
+                        self.read_references(program, self.records.root(), own.map(|_| (0, 0)))?;
+                    }
+                    // Another thread's, which others read, too.
+                    _ => self.read_references(program, self.records.root(), Some((0, 0)))?,
+                }
                 next = Stage::RestoreModules(0);
-                step = Some(Step::References(References::Restore));
+                step = Some(Step::References(References::Make));
             }
             Stage::RestoreModules(at) if at < count => {
                 let export = if tables_only { Export::RestoreTables } else { Export::RestoreState };
@@ -408,6 +416,9 @@ impl Forks {
                 step = Some(self.call(at, Export::RewindEnd, 0));
             }
             Stage::BeginStacks(_) => {
+                if self.sequence.borrowed {
+                    self.references.leave_own_scratch(program)?;
+                }
                 self.order.rewind();
                 self.phase = Phase::Resuming;
             }
@@ -432,7 +443,11 @@ impl Forks {
                 step = Some(Step::References(References::Finish));
             }
             Stage::Release => {
-                if self.sequence.operation != Operation::SaveTables {
+                if self.sequence.operation == Operation::SaveTables {
+                    // The caller takes the records, which name the references.
+                    self.references.leave();
+                    self.references.close(program)?;
+                } else {
                     self.release(program)?;
                 }
                 next = Stage::Idle;
@@ -596,14 +611,7 @@ impl Forks {
         let left = room.checked_sub(start - own).and_then(|room| room.checked_sub(prefix));
         let left = left.ok_or(fault("a vfork child has too little memory of its own", own, room))?;
         ensure(start != 0, "a vfork child has no memory of its own", own, room)?;
-        let mut buffer = [0; 128];
-        let mut done = 0;
-        while done < prefix {
-            let part = (prefix - done).min(buffer.len() as u64);
-            program.read(crate::end(globals, done)?, &mut buffer[..part as usize])?;
-            program.write(crate::end(start, done)?, &buffer[..part as usize])?;
-            done += part;
-        }
+        crate::copy(program, globals, start, prefix)?;
         self.sequence.own = (crate::end(start, prefix)?, left);
         Ok(start)
     }
@@ -629,7 +637,7 @@ impl Forks {
         }
         self.reset();
         self.sequence.borrowed = false;
-        result.and(self.records.close(program))
+        result.and(self.references.close(program)).and(self.records.close(program))
     }
 
     /// The records of [`Operation::SaveTables`]: their first chunk, which now

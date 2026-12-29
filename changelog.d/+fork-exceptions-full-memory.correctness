@@ -1,0 +1,1 @@
+**`fork` no longer ends a C++ program that has run out of memory while it handles exceptions.** If destructors that run because of an exception call `fork` and there is no memory left to copy those exceptions, `fork` now returns `ENOMEM` and the program goes on, as POSIX describes. Before, the program itself was ended.

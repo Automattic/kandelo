@@ -801,9 +801,10 @@ JavaScript host it is part of the kernel module and runs in the thread's own
 instance. `crates/kernel/src/wasm_api/fork_core.rs` exports it
 (`kernel_fork_core_*`) and `host/src/fork-core.ts` calls it. It keeps the saved
 frames and their order, the records of each module's globals and tables, the
-list of changed table pages, and the sequence of steps. JavaScript still does
-what needs the engine: references to functions, exceptions and objects
-(`host/src/fork-reference-*.ts`), and resuming the stack.
+list of changed table pages, how each saved reference is made again, and the
+sequence of steps. JavaScript still does what needs the engine: it tells
+whether two references are the same, calls the module that makes one
+(`host/src/fork-references.ts`), and resumes the stack.
 
 - A step that only the engine can do, such as calling an export of the program,
   is returned to JavaScript, which does it and asks for the next one.

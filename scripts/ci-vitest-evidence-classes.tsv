@@ -152,12 +152,10 @@ host/test/fork-churn-guest.test.ts	prepared-product
 host/test/fork-continuation.test.ts	source-only
 host/test/fork-dlopen-replay-e2e.test.ts	prepared-product
 host/test/fork-dlsym-facts-e2e.test.ts	prepared-product
-host/test/fork-early-reference-provider.test.ts	source-only
 host/test/fork-exception-provider.test.ts	source-only
 host/test/fork-from-dlopen-side-module-e2e.test.ts	prepared-product
 host/test/fork-from-thread.test.ts	prepared-product
 host/test/fork-function-catalog.test.ts	source-only
-host/test/fork-gc-codec.test.ts	source-only
 host/test/fork-imported-globals.test.ts	source-only
 host/test/fork-instrument-coverage.test.ts	prepared-product
 host/test/fork-memory-clone-guest.test.ts	prepared-product
@@ -166,8 +164,7 @@ host/test/fork-native-file-pipeline.test.ts	source-only
 host/test/fork-native-process.test.ts	prepared-product
 host/test/fork-on-demand-resume.test.ts	prepared-product
 host/test/fork-on-demand-side-module.test.ts	prepared-product
-host/test/fork-reference-segments.test.ts	source-only
-host/test/fork-reference-transaction.test.ts	source-only
+host/test/fork-references.test.ts	source-only
 host/test/fork-replay-events.test.ts	source-only
 host/test/fork-replay-gate.test.ts	source-only
 host/test/fork-resume-catalog.test.ts	source-only
@@ -637,7 +634,6 @@ host/test/vfork-lifecycle-guest.test.ts	prepared-product
 host/test/vfork-mechanism-trace.test.ts	source-only
 host/test/vfork-production-mechanism.test.ts	prepared-product
 host/test/vfork-side-module-fixture.test.ts	source-only
-host/test/vfork-workspace.test.ts	source-only
 host/test/vfs-changes.test.ts	prepared-product
 host/test/vfs-image-helpers.test.ts	prepared-product
 host/test/vfs-image-lazy-references.test.ts	prepared-product

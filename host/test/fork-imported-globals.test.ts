@@ -335,7 +335,7 @@ describe("fork imported-global provider planning", () => {
     const planner = new ForkImportedGlobalPlanner(
       arena.records(),
       new Map([[1, module]]),
-      { ownerActivation: () => null, materialize: () => null },
+      { materialize: () => null },
       "saved base-import scalars",
     );
 
@@ -397,7 +397,7 @@ describe("fork imported-global provider planning", () => {
     const planner = new ForkImportedGlobalPlanner(
       arena.records(),
       new Map([[1, module]]),
-      { ownerActivation: () => null, materialize: () => null },
+      { materialize: () => null },
       "conflicting base-import scalars",
     );
 
@@ -508,9 +508,6 @@ describe("fork imported-global provider planning", () => {
     const childInstances = new Map<number, WebAssembly.Instance>();
     const childToken = Object.freeze({ generation: "child" });
     const references: ForkImportedReferenceProvider = {
-      ownerActivation(recipeId) {
-        return recipeId === 1 ? 1 : null;
-      },
       materialize(recipeId) {
         if (recipeId === 1) return childInstances.get(1)!.exports.callback;
         if (recipeId === 2) return childToken;
@@ -628,7 +625,6 @@ describe("fork imported-global provider planning", () => {
       arena.records(),
       new Map([[1, providerModule], [2, consumerModule]]),
       {
-        ownerActivation: () => null,
         materialize: () => null,
       },
       "child imported tables",
@@ -719,7 +715,7 @@ describe("fork imported-global provider planning", () => {
     const planner = new ForkImportedGlobalPlanner(
       arena.records(),
       new Map([[1, module], [2, module]]),
-      { ownerActivation: () => null, materialize: () => null },
+      { materialize: () => null },
       "base table child",
     );
     const childTable = new WebAssembly.Table({
@@ -794,85 +790,11 @@ describe("fork imported-global provider planning", () => {
       arena.records(),
       new Map([[1, cycleModule], [2, cycleModule]]),
       {
-        ownerActivation: () => null,
         materialize: () => null,
       },
       "cycle",
     );
     expect(() => planner.instantiationOrder())
       .toThrow("provider cycle among activations 1, 2");
-  });
-
-  it("orders the complete typed-reference provider closure before its consumer", () => {
-    const emptyModule = compileModule(
-      `(module)`,
-      importedGlobalsSection([]),
-    );
-    const consumerModule = compileModule(
-      `(module
-        (import "env" "token" (global $token externref))
-        (export "token" (global $token)))`,
-      importedGlobalsSection([{
-        module: "env",
-        name: "token",
-        ownerId: 1,
-        typeCode: WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
-      }]),
-    );
-    const memory = new WebAssembly.Memory({ initial: 3 });
-    const arena = new ForkRecordList();
-    for (const activationId of [1, 2, 3]) {
-      arena.appendModule(activationId);
-    }
-    arena.appendImportedGlobalBindings([{
-      consumerActivation: 3,
-      consumerOwner: 1,
-      sourceActivation: 0,
-      sourceOwner: 0,
-      reserved: 0,
-      recipeId: 1,
-      rawBits: 0n,
-      kind: ForkImportedGlobalBindingKind.RawReference,
-      mutable: false,
-      shared: false,
-      typeCode: WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
-    }]);
-    arena.appendImportedTableBindings([]);
-
-    const registered = new Set<number>();
-    const token = Object.freeze({ child: true });
-    const planner = new ForkImportedGlobalPlanner(
-      arena.records(),
-      new Map([
-        [1, emptyModule],
-        [2, emptyModule],
-        [3, consumerModule],
-      ]),
-      {
-        ownerActivation: () => 1,
-        activationDependencies: () => [2, 1],
-        materialize: () => {
-          expect([...registered].sort()).toEqual([1, 2]);
-          return token;
-        },
-      },
-      "typed reference dependency closure",
-    );
-    expect(planner.instantiationOrder()).toEqual([1, 2, 3]);
-    // An order that puts both providers first is kept, and another is mended.
-    expect(planner.instantiationOrder([2, 1, 3])).toEqual([2, 1, 3]);
-    expect(planner.instantiationOrder([3, 2, 1])).toEqual([2, 1, 3]);
-    for (const activationId of planner.instantiationOrder()) {
-      const module = activationId === 3 ? consumerModule : emptyModule;
-      const instance = new WebAssembly.Instance(
-        module,
-        planner.importsForActivation(
-          activationId,
-          activationId === 3 ? { env: {} } : {},
-        ) as WebAssembly.Imports,
-      );
-      planner.registerInstance(activationId, instance);
-      registered.add(activationId);
-    }
   });
 });

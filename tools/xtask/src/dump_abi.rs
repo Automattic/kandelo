@@ -1644,11 +1644,12 @@ pub(crate) fn render_ts_module() -> String {
              export const FORK_CORE_FRAMES = {} as const;\n\
              export const FORK_CORE_NO_FRAME = {}n;\n\
              export const ForkCoreOperation = {{ Cancel: {}, SaveTables: {}, RestoreTables: {}, Save: {}, Seal: {}, Resume: {}, ResumeExhausted: {}, ResumeChild: {}, Finish: {} }} as const;\n\
-             export const ForkCoreStep = {{ Done: {}, Call: {}, WriteIdentity: {}, CheckIdentity: {}, References: {}, AddRecords: {} }} as const;\n\n",
+             export const ForkCoreStep = {{ Done: {}, Call: {}, WriteIdentity: {}, CheckIdentity: {}, References: {}, AddRecords: {} }} as const;\n\
+             export const ForkCoreMake = {{ Publish: {}, Allocate: {}, Fill: {}, Exception: {} }} as const;\n\n",
             f::FAULT, f::FRAMES, f::NO_FRAME, f::CANCEL, f::SAVE_TABLES, f::RESTORE_TABLES,
             f::SAVE, f::SEAL, f::RESUME, f::RESUME_EXHAUSTED, f::RESUME_CHILD, f::FINISH,
             f::STEP_DONE, f::STEP_CALL, f::STEP_WRITE_IDENTITY, f::STEP_CHECK_IDENTITY, f::STEP_REFERENCES,
-            f::STEP_ADD_RECORDS,
+            f::STEP_ADD_RECORDS, f::MAKE_PUBLISH, f::MAKE_ALLOCATE, f::MAKE_FILL, f::MAKE_EXCEPTION,
         ));
     }
     {
@@ -1937,76 +1938,6 @@ pub(crate) fn render_ts_module() -> String {
         "export const WPK_FORK_MODULE_STATE_REPLAY_EVENTS_MAGIC = {:?} as const;\n",
         shared::abi::WPK_FORK_MODULE_STATE_REPLAY_EVENTS_MAGIC,
     ));
-    out.push_str(&format!(
-        "export const WPK_FORK_REFERENCE_TRANSACTION_MAGIC = {:?} as const;\n",
-        shared::abi::WPK_FORK_REFERENCE_TRANSACTION_MAGIC,
-    ));
-    out.push_str(&format!(
-        "export const WPK_FORK_REFERENCE_SEGMENT_MAGIC = {:?} as const;\n",
-        shared::abi::WPK_FORK_REFERENCE_SEGMENT_MAGIC,
-    ));
-    for (name, value) in [
-        (
-            "TRANSACTION_OWNER",
-            shared::abi::WPK_FORK_REFERENCE_TRANSACTION_OWNER,
-        ),
-        (
-            "TRANSACTION_VERSION",
-            u32::from(shared::abi::WPK_FORK_REFERENCE_TRANSACTION_VERSION),
-        ),
-        (
-            "TRANSACTION_MANIFEST_SIZE",
-            u32::from(shared::abi::WPK_FORK_REFERENCE_TRANSACTION_MANIFEST_SIZE),
-        ),
-        (
-            "TRANSACTION_FLAG_SEALED",
-            shared::abi::WPK_FORK_REFERENCE_TRANSACTION_FLAG_SEALED,
-        ),
-        (
-            "TRANSACTION_KNOWN_FLAGS",
-            shared::abi::WPK_FORK_REFERENCE_TRANSACTION_KNOWN_FLAGS,
-        ),
-        (
-            "SEGMENT_HEADER_SIZE",
-            u32::from(shared::abi::WPK_FORK_REFERENCE_SEGMENT_HEADER_SIZE),
-        ),
-        (
-            "SEGMENT_KNOWN_FLAGS",
-            u32::from(shared::abi::WPK_FORK_REFERENCE_SEGMENT_KNOWN_FLAGS),
-        ),
-        (
-            "NODE_RECORD_SIZE",
-            u32::from(shared::abi::WPK_FORK_REFERENCE_NODE_RECORD_SIZE),
-        ),
-        (
-            "VECTOR_INDEX_SIZE",
-            u32::from(shared::abi::WPK_FORK_REFERENCE_VECTOR_INDEX_SIZE),
-        ),
-        (
-            "SECTION_NODES",
-            u32::from(shared::abi::WPK_FORK_REFERENCE_SECTION_NODES),
-        ),
-        (
-            "SECTION_EDGES",
-            u32::from(shared::abi::WPK_FORK_REFERENCE_SECTION_EDGES),
-        ),
-        (
-            "SECTION_SCALARS",
-            u32::from(shared::abi::WPK_FORK_REFERENCE_SECTION_SCALARS),
-        ),
-        (
-            "SECTION_VECTOR_INDEX",
-            u32::from(shared::abi::WPK_FORK_REFERENCE_SECTION_VECTOR_INDEX),
-        ),
-        (
-            "SECTION_VECTOR_ENTRIES",
-            u32::from(shared::abi::WPK_FORK_REFERENCE_SECTION_VECTOR_ENTRIES),
-        ),
-    ] {
-        out.push_str(&format!(
-            "export const WPK_FORK_REFERENCE_{name} = {value} as const;\n"
-        ));
-    }
     for (name, value) in [
         (
             "MODULE_TEMPLATE_ID_SIZE",

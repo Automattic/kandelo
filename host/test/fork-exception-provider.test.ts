@@ -9,8 +9,6 @@ import {
   ForkExceptionBroker,
 } from "../src/fork-exception-provider";
 
-const PAGE_SIZE = 65_536;
-
 function emptyCatalog(): WebAssembly.Table {
   return new WebAssembly.Table({
     element: "anyfunc",
@@ -42,19 +40,9 @@ function registration(
 function activeRegistry(
   providers: readonly [number, ForkActivationExceptionProvider][],
 ): ForkActivationRegistry {
-  const memory = new WebAssembly.Memory({ initial: 16 });
-  let next = PAGE_SIZE;
-  const allocate = (size: number): number => {
-    const address = next;
-    next += size;
-    return address;
-  };
   const registry = new ForkActivationRegistry(
-    memory,
     "exception broker test",
-    forkCoreWithoutKernel(memory),
-    allocate,
-    () => {},
+    forkCoreWithoutKernel(new WebAssembly.Memory({ initial: 16 })),
   );
   for (const [activationId, provider] of providers) {
     registry.registerActivation(registration(activationId, provider), { prefix: 8 });
@@ -75,6 +63,7 @@ function provider(options: {
       throw options.throwValue;
     },
     encodeIngress: options.encodeIngress ?? (() => 0),
+    materialize: () => {},
     clear: () => {},
     abort: () => {},
   };
@@ -112,7 +101,7 @@ describe("ForkExceptionBroker", () => {
 
     expect(broker.encodeFromSlot(0, 0)).toBe(17);
     expect(order).toEqual([1, 2]);
-    registry.abort();
+    registry.steps({}).references("abort");
   });
 
   it("refuses to fork with a caught JavaScript error", () => {
@@ -120,6 +109,6 @@ describe("ForkExceptionBroker", () => {
     const broker = new ForkExceptionBroker(registry, "caught error broker");
     expect(() => broker.encodeFromSlot(0, 0))
       .toThrow("fork: the program holds a caught error of its host, which a child cannot have");
-    registry.abort();
+    registry.steps({}).references("abort");
   });
 });

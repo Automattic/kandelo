@@ -12,6 +12,10 @@ const ENOMEM = 12n;
 const [CANCEL, SAVE_TABLES, RESTORE_TABLES, SAVE, SEAL, RESUME, , RESUME_CHILD, FINISH] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
 const [DONE, CALL, WRITE_IDENTITY, CHECK_IDENTITY, REFERENCES, ADD_RECORDS] = [0, 1, 2, 3, 4, 5];
 const [TABLE, TABLE_PAGE] = [4, 5];
+const [FUNCTION, STRUCT] = [1, 4];
+const ALLOCATE = 2;
+/** In crates/kernel/src/wasm_api/fork_core.rs. */
+const STACK_BYTES = 6040;
 const REPORT_BYTES = 40;
 const FRAME_BYTES = 24, FRAMES = 64;
 /** The word that names a saved stack: `channel - FORK_SAVE_BUFFER_SIZE`. */
@@ -83,8 +87,9 @@ class Thread {
     return this.states.get(id);
   }
   /** Fork as a program does whose stack has `depth` frames of its two modules. */
-  saveStack(depth) {
+  saveStack(depth, references = 0) {
     this.run(SAVE);
+    if (references !== 0) this.lastObject = this.saveReferences(references);
     const { k, guest } = this;
     for (let frame = 0; frame < depth; frame++) {
       const id = frame % 3 === 0 ? 7 : 0;
@@ -156,10 +161,43 @@ class Thread {
       else if (kind !== ADD_RECORDS) throw new Error(`step ${kind}`);
     }
   }
+  /** Save `count` functions, each in a list, and objects that refer to each other. */
+  saveReferences(count) {
+    const { k, guest } = this;
+    const add = (source, detail) => Number(this.check(k.kernel_fork_core_add_reference(source, 7, detail)));
+    const list = (...ids) => {
+      const at = Number(this.check(k.kernel_fork_core_begin_list(ids.length)));
+      for (const id of ids) this.check(k.kernel_fork_core_append_to_list(at, id));
+      return Number(this.check(k.kernel_fork_core_finish_list(at)));
+    };
+    for (let detail = 0; detail < count; detail++) { const id = add(FUNCTION, detail); list(id, 0, id); }
+    // One layout: a structure of 4 bytes and a reference that it can only be made with.
+    const words = [0x4347464b, 1 | 16 << 16, 1, 2, 1, 9, 1, 4, 0, 2, -1, 1, 0, 0, 0, 3, 0, -1, 8 | 12 << 8, -1, 0];
+    const at = Number(this.check(k.kernel_fork_core_add_layouts(7, words.length * 4)));
+    words.forEach((word, index) => new DataView(guest.memory.buffer).setInt32(at + index * 4, word, true));
+    let last = add(FUNCTION, 0);
+    for (let index = 0; index < 100; index++) {
+      const id = add(STRUCT, 0);
+      this.check(k.kernel_fork_core_define_object(id, 7, 9, 1, 0, 64n, 4, list(last), 0, 0n, 0n, 0));
+      last = id;
+    }
+    const scratch = this.check(k.kernel_fork_core_take_scratch(100_000n));
+    this.check(k.kernel_fork_core_give_back_scratch(scratch, 100_000n));
+    return last;
+  }
+  /** The numbers of the objects that the host has to make, in order. */
+  makeReferences() {
+    const made = [];
+    while (this.check(this.k.kernel_fork_core_make_reference(0)) === 1n) {
+      const view = this.view();
+      if (view.getUint32(0, true) === ALLOCATE) made.push(view.getUint32(8, true));
+    }
+    return made;
+  }
   /** Bytes of the block's own stack ever used; it starts zeroed. */
   stackUsed() {
     const start = this.report + REPORT_BYTES + FRAMES * FRAME_BYTES;
-    const stack = new Uint8Array(this.kmem.buffer, start, 6400);
+    const stack = new Uint8Array(this.kmem.buffer, start, STACK_BYTES);
     return stack.length - stack.findIndex((byte) => byte !== 0);
   }
 }
@@ -178,7 +216,7 @@ for (const width of [4, 8]) {
   const records = one.check(one.k.kernel_fork_core_take_records());
   let listed = 0;
   for (let first = records; two.k.kernel_fork_core_next_record(width, first) === 1n; first = 0n) listed++;
-  expect(listed === 6, `${width * 8} bit: all records are listed (got ${listed})`);
+  expect(listed === 8, `${width * 8} bit: all records are listed (got ${listed})`);
   two.run(RESTORE_TABLES, records);
   expect(two.tables.get(0).get(3) === 30 && two.tables.get(7).get(9) === 90,
     `${width * 8} bit: a thread takes over another's tables`);
@@ -217,7 +255,7 @@ for (const width of [4, 8]) {
   one.run(RESUME);
   one.run(FINISH);
   const shallow = kmem.buffer.byteLength;
-  one.saveStack(30000);
+  one.saveStack(30000, 20000);
   expect(one.hasStack(30000), `${width * 8} bit: 30,000 frames of two modules are saved in order`);
   const childGuest = new Guest();
   childGuest.memory = guest.memory.slice();
@@ -227,15 +265,19 @@ for (const width of [4, 8]) {
   const stack = new DataView(childGuest.memory.buffer)[width === 8 ? "getBigUint64" : "getUint32"](ANCHOR, true);
   child.run(RESUME_CHILD, BigInt(stack));
   expect(child.hasStack(30000), `${width * 8} bit: the child finds all of them`);
+  const made = child.makeReferences();
+  expect(made.length === 100 && made.every((id, index) => index === 0 || id > made[index - 1]) && made.at(-1) === one.lastObject,
+    `${width * 8} bit: and makes 100 objects, each after the one it refers to (${made.length})`);
   child.run(FINISH);
   one.run(RESUME);
   one.run(FINISH);
   expect(guest.mapped.size === 0 && childGuest.mapped.size === 0, `${width * 8} bit: both give their memory back`);
   // One block for the child, and nothing for the depth.
-  expect(kmem.buffer.byteLength - shallow <= PAGE, `${width * 8} bit: a deep fork costs the kernel no more memory than a shallow one`);
+  expect(kmem.buffer.byteLength - shallow <= PAGE, `${width * 8} bit: a deep fork with many references costs the kernel no more memory than a shallow one`);
+  const childStack = child.stackUsed();
   expect(kernel.kernel_direct_release_owner(103) === 1, `${width * 8} bit: the child's thread is released`);
 
-  const used = Math.max(one.stackUsed(), two.stackUsed());
+  const used = Math.max(one.stackUsed(), two.stackUsed(), childStack);
   expect(used < 3200, `${width * 8} bit: at most half of the block's stack is used (${used} bytes)`);
   expect(kernel.kernel_direct_lock_holder() === 0, `${width * 8} bit: no call kept the kernel lock`);
   expect(kernel.kernel_direct_release_owner(101) + kernel.kernel_direct_release_owner(102) === 2,

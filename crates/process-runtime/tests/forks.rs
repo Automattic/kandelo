@@ -56,7 +56,7 @@ fn a_parent_goes_on_from_its_saved_stack() {
         host.run(&mut forks, Operation::Finish).unwrap();
         assert_eq!((forks.phase(), stack(&host)), (Phase::Idle, 0));
         assert!(host.memory.mapped.is_empty());
-        assert_eq!(host.references, [References::Begin, References::Save, References::Resume, References::Finish]);
+        assert_eq!(host.references, [References::Begin, References::Finish]);
         assert!(host.instances.values().all(|instance| instance.state == 0));
     }
 }
@@ -111,7 +111,7 @@ fn a_child_finds_everything_in_its_copy_of_the_memory() {
             }
             child.run(&mut its, Operation::Finish).unwrap();
             assert!(child.memory.mapped.is_empty());
-            assert_eq!(child.references, [References::Restore, References::Finish]);
+            assert_eq!(child.references, [References::Make, References::Finish]);
 
             // It can fork, too.
             child.run(&mut its, Operation::Save).unwrap();
@@ -483,9 +483,9 @@ fn records_are_listed_in_the_order_they_were_saved() {
     }
     use Kind::*;
     let expected = [
-        (Module, 0, 0), (Module, 7, 0), (Global, 0, 1), (Global, 0, 2), (Table, 0, 1), (Global, 7, 1), (Table, 7, 1),
+        (ReferencesPart, 0, 1), (Module, 0, 0), (Module, 7, 0), (Global, 0, 1), (Global, 0, 2), (Table, 0, 1), (Global, 7, 1), (Table, 7, 1),
         (TablePage, 7, 1), (TablePage, 7, 1), (TablePage, 7, 1), (ImportedGlobals, 0, 2), (OrderPart, 0, 1),
-        (Order, 0, 1), (Stacks, 0, 3),
+        (Order, 0, 1), (Stacks, 0, 3), (References, 0, 1),
     ];
     assert_eq!(all, expected);
 }

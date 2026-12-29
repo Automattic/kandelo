@@ -1642,9 +1642,9 @@ apply the same policy.
    inherited with the process state. The worker creates a fresh Wasm instance:
    mutable globals, tables, exception references, and Store-owned references
    are not copied and are not evidence that replay state survived.
-7. The child validates the copied KFRV/KFMS arena, instantiates every required
-   main/side activation, materializes static roots, typed GC objects, opaque
-   owner tokens, and complete exceptions, then restores reference globals,
+7. The child checks the copied records, instantiates every required
+   main/side activation, makes static roots, typed GC objects and exceptions
+   again ([how references are saved](fork-instrumentation.md#how-references-are-saved)), then restores reference globals,
    table contents/length, and segment lifetime. Only after those owners are
    ready does it call `wpk_fork_rewind_begin(buf)` to restore scalar globals.
    Typed object allocation also installs the child's own weak constructor

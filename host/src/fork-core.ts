@@ -8,7 +8,9 @@
 import { ContinuationAllocationError } from "./fork-continuation";
 import type { ForkCoreCall, ThreadKernel } from "./direct/direct-kernel-instance";
 import type { ForkModuleStateRecord, ForkModuleStateRecordKind, ForkModuleStateRecordView } from "./fork-module-state";
-import { FORK_CORE_FAULT, FORK_CORE_NO_FRAME, ForkCoreOperation, ForkCoreStep } from "./generated/abi";
+import {
+  FORK_CORE_FAULT, FORK_CORE_NO_FRAME, ForkCoreMake, ForkCoreOperation, ForkCoreStep,
+} from "./generated/abi";
 import {
   borrowOrCopyProcessBytes, readProcessBytes, writeProcessBytes, type ProcessMemorySource,
 } from "./process-memory-views";
@@ -17,7 +19,31 @@ import {
 type GuestNumber = number | bigint;
 
 /** `References` in crates/process-runtime/src/sequence.rs, by number. */
-export const ForkCoreReferences = ["begin", "save", "resume", "restore", "finish", "abort"] as const;
+export const ForkCoreReferences = ["begin", "make", "finish", "abort"] as const;
+
+/** `Source` in crates/process-runtime/src/references.rs. */
+export const ForkReferenceSource = {
+  Function: 1, Root: 2, Number: 3, Struct: 4, Array: 5, Exception: 6,
+} as const;
+
+/** What a saved reference is made from: its place in a module's list, a number, or the layout of its contents. */
+export interface ForkSavedReference {
+  readonly source: number;
+  readonly module: number;
+  readonly detail: number;
+}
+
+/** What to do next to make the reference `id` again. */
+export interface ForkMakeStep {
+  readonly make: (typeof ForkCoreMake)[keyof typeof ForkCoreMake];
+  readonly module: number;
+  readonly id: number;
+  /** For `Publish`, the place in the module's list. */
+  readonly ordinal: number;
+}
+
+/** Bytes in the program's memory: where they are and how many. */
+type GuestRange = readonly [at: GuestNumber, count: number];
 
 /** What only the engine can do during a fork. */
 export interface ForkCoreSteps {
@@ -130,11 +156,6 @@ export class ForkCore {
 
   #pointer(value: bigint): GuestNumber {
     return this.ptrWidth === 8 ? value : Number(value);
-  }
-
-  /** WebAssembly passes a 32-bit address from 2 GiB up as a negative number. */
-  #address(value: GuestNumber): bigint {
-    return BigInt.asUintN(this.ptrWidth * 8, BigInt(value));
   }
 
   /** Tell the kernel of the modules that came since the last fork. */
@@ -254,6 +275,116 @@ export class ForkCore {
 
   releaseRecords(root: number): void {
     this.#call("release_records", this.ptrWidth, BigInt(root));
+  }
+
+  addReference(source: number, module: number, detail: number): number {
+    return Number(this.#call("add_reference", source, module, detail));
+  }
+
+  reference(id: number): ForkSavedReference {
+    const found = this.#call("reference", id);
+    const high = Number(found >> 32n);
+    return { source: high >>> 28, module: high & 0xfff_ffff, detail: Number(found & 0xffff_ffffn) };
+  }
+
+  beginList(length: number): number {
+    return Number(this.#call("begin_list", length));
+  }
+
+  appendToList(list: number, id: number): void {
+    this.#call("append_to_list", list, id);
+  }
+
+  finishList(list: number): number {
+    return Number(this.#call("finish_list", list));
+  }
+
+  inList(list: number, index: number): number {
+    return Number(this.#call("in_list", list, index));
+  }
+
+  hasLayouts(module: number): boolean {
+    return this.#call("has_layouts", module) !== 0n;
+  }
+
+  addLayouts(module: number, section: Uint8Array): void {
+    writeProcessBytes(this.memory, Number(this.#call("add_layouts", module, section.byteLength)), section);
+  }
+
+  /** `made` says how an object was made that its contents alone cannot make again. */
+  defineObject(
+    id: number, module: number, type: number, layout: number, isArray: boolean, values: GuestRange, references: number,
+    made?: { readonly layout: number; readonly low: bigint; readonly high: bigint; readonly references: number },
+  ): void {
+    this.#call("define_object", id, module, type, layout, Number(isArray), ...this.#range(values), references,
+      made?.layout ?? 0, made?.low ?? 0n, made?.high ?? 0n, made?.references ?? 0);
+  }
+
+  valueBytes(id: number, module: number, layout: number): number {
+    return Number(this.#call("value_bytes", id, module, layout));
+  }
+
+  /** Returns the list of the object's references. */
+  loadObject(id: number, module: number, type: number, layout: number, isArray: boolean, values: GuestRange): number {
+    return Number(this.#call("load_object", id, module, type, layout, Number(isArray), ...this.#range(values)));
+  }
+
+  defineException(
+    id: number, module: number, tag: number, layout: number, values: GuestRange, references: GuestRange,
+  ): void {
+    this.#call("define_exception", id, module, tag, layout, ...this.#range(values), ...this.#range(references));
+  }
+
+  loadException(
+    id: number, module: number, tag: number, layout: number, values: GuestRange, references: GuestRange,
+  ): void {
+    this.#call("load_exception", id, module, tag, layout, ...this.#range(values), ...this.#range(references));
+  }
+
+  exceptionIndex(id: number): number {
+    return Number(this.#call("exception_index", id));
+  }
+
+  takeScratch(bytes: GuestNumber): GuestNumber {
+    return this.#pointer(this.#call("take_scratch", this.#address(bytes)));
+  }
+
+  giveBackScratch(at: GuestNumber, bytes: GuestNumber): void {
+    this.#call("give_back_scratch", this.#address(at), this.#address(bytes));
+  }
+
+  /** The scratch memory that a `vfork` child needs of its own. */
+  scratchBytes(): number {
+    return Number(this.#call("scratch_bytes"));
+  }
+
+  /**
+   * Read a parent's references among its records at `root`, before the
+   * modules exist that make them. A `vfork` child has scratch memory in `own`.
+   */
+  openReferences(root: number, own?: { readonly address: number; readonly bytes: number }): void {
+    this.#call("open_references", BigInt(root), Number(own !== undefined), BigInt(own?.address ?? 0), BigInt(own?.bytes ?? 0));
+  }
+
+  /** The next step to make the reference `root` again, or all of them for 0. */
+  makeReference(root: number): ForkMakeStep | null {
+    if (this.#call("make_reference", root) === 0n) return null;
+    const report = this.#view();
+    return {
+      make: report.getUint32(0, true) as ForkMakeStep["make"],
+      module: report.getUint32(4, true),
+      id: report.getUint32(8, true),
+      ordinal: Number(report.getBigUint64(24, true)),
+    };
+  }
+
+  /** A pointer or size, which a 32-bit program passes as a signed number. */
+  #address(value: GuestNumber): bigint {
+    return BigInt.asUintN(this.ptrWidth * 8, BigInt(value));
+  }
+
+  #range([at, count]: GuestRange): [bigint, number] {
+    return [this.#address(at), count];
   }
 
   markTable(activationId: number, ownerId: number, firstPage: GuestNumber, pageCount: GuestNumber): void {

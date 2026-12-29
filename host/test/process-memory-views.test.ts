@@ -1,11 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { GroupProcessAddressSpace, ProcessAddressFault } from '../src/process-address-space';
 import { captureProcessRead, processDataView, processMemoryByteLength, readProcessBytes, writeProcessBytes, fillProcessBytes, borrowOrCopyProcessBytes } from '../src/process-memory-views';
-import { ForkFunctionCatalog } from '../src/fork-function-catalog';
-import { ForkReferenceTransaction } from '../src/fork-reference-transaction';
 import { createStackCaptureImport } from '../src/wasm-stack-capture';
 import * as stack from '../src/generated/program-extensions';
-import { ForkRecordList } from './support/fork-record-list';
 const P = 65536;
 function fixture() {
   const memory = new WebAssembly.Memory({ initial: 24, maximum: 32, shared: true }), root = P;
@@ -87,46 +84,6 @@ describe('explicit process views and copies', () => {
     expect(readProcessBytes(group, address, capacity)).toEqual(new Uint8Array(capacity).fill(0xa5));
     group.detachHostAccess();
     expect(capture(address, capacity, 8)).toBe(stack.STACK_INVALID_ADDRESS);
-  });
-  it('captures and replays split reference payloads and zeroes scattered scratch', () => {
-    const { group } = fixture(), released: number[] = [];
-    const parent = new ForkReferenceTransaction(new ForkFunctionCatalog(), group,
-      () => P, address => { released.push(address); }, 'virtual references');
-    parent.beginCapture();
-    const scratch = parent.reserveScratch(70000);
-    fillProcessBytes(group, scratch, 70000, 0x77);
-    parent.releaseScratch(scratch, 70000);
-    expect(readProcessBytes(group, scratch, 70000).every(value => value === 0)).toBe(true);
-    const token = {};
-    parent.setExceptionSlotProvider({ throwSlot: () => { throw token; }, clearSlots: () => {} });
-    const exception = parent.claimExceptionSlot(1), payload = exception;
-    const scalars = new Uint8Array(70000).fill(0x92);
-    writeProcessBytes(group, P - 2, scalars);
-    const ids = processDataView(group, 3 * P - 2, 8);
-    ids.setUint32(0, 0, true); ids.setUint32(4, payload, true);
-    parent.defineException(exception, 0, 1, 1, P - 2, scalars.length, 3 * P - 2, 2);
-    const list = new ForkRecordList();
-    list.appendModule(0); parent.sealInto(list); const records = list.records();
-    const child = new ForkReferenceTransaction(new ForkFunctionCatalog(), group);
-    child.attachChild(records);
-    expect(child.loadException(exception, 0, 1, 1, 32, scalars.length, 3 * P - 2, 2)).toBe(1);
-    expect(readProcessBytes(group, 32, scalars.length)).toEqual(scalars);
-    expect(ids.getUint32(0, true)).toBe(0); expect(ids.getUint32(4, true)).toBe(payload);
-    child.finishReplay(); parent.abort(); expect(released).toEqual([P]);
-    expect(readProcessBytes(group, P, 2 * P).every(value => value === 0)).toBe(true);
-  });
-  it('refuses a split reference-vector store before changing its writable prefix', () => {
-    const { group, words, pte } = fixture();
-    const transaction = new ForkReferenceTransaction(new ForkFunctionCatalog(), group);
-    transaction.beginCapture();
-    transaction.setExceptionSlotProvider({ throwSlot: () => { throw {}; }, clearSlots: () => {} });
-    const id = transaction.claimExceptionSlot(0);
-    fillProcessBytes(group, 32, 8, 0);
-    transaction.defineException(id, 0, 1, 1, 0, 0, 32, 2);
-    fillProcessBytes(group, P - 2, 8, 0xa5); words[pte + 1] &= ~2;
-    expect(() => transaction.loadException(id, 0, 1, 1, 0, 0, P - 2, 2)).toThrow(ProcessAddressFault);
-    expect(readProcessBytes(group, P - 2, 8)).toEqual(new Uint8Array(8).fill(0xa5));
-    words[pte + 1] |= 2; transaction.abort();
   });
   it('refuses a buffer-shaped substitute for genuine native Memory', () => {
     const fake = { buffer: new ArrayBuffer(P) } as unknown as WebAssembly.Memory;

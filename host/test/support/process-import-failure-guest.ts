@@ -1,9 +1,10 @@
-import { ForkActivationRegistry } from "../../src/fork-activation-registry";
+import type { ForkActivationRegistry } from "../../src/fork-activation-registry";
 import {
   buildForkExceptionImports,
   FORK_EXCEPTION_BROKER_THROW_RECIPE_IMPORT,
   ForkExceptionBroker,
 } from "../../src/fork-exception-provider";
+import type { ForkCore } from "../../src/fork-core";
 import { routeImportObject } from "../../src/process-imports";
 import { CH_RETURN, CH_SIG_SIGNUM, CH_SIG_SI_CODE, CH_SYSCALL } from "../../src/generated/abi";
 import { ProcessImportFailures } from "../../src/process-import-failure";
@@ -97,15 +98,11 @@ export function runExceptionReplayGuest(recipeId: number) {
   const replayed = new WebAssembly.RuntimeError("deliberate replay");
   const registry = {
     getActivation: () => ({ exceptionProvider: { throwRecipe() { throw replayed; } } }),
+    references: { exception: (id: number) => id === 1 ? { module: 0, layout: 0 } : null },
   } as unknown as ForkActivationRegistry;
-  const broker = new ForkExceptionBroker(registry, "test broker", () => ({
-    exceptionOwner(id) {
-      if (id !== 1) throw new Error(`unknown exception recipe ${id}`);
-      return 0;
-    },
-  }));
   const env = buildForkExceptionImports({
-    activationId: 0, ptrWidth: 4, registry, broker, onFailure: failures.trap,
+    activationId: 0, registry, core: undefined as unknown as ForkCore,
+    broker: new ForkExceptionBroker(registry, "test broker"), onFailure: failures.trap,
     provider: () => { throw new Error("this recipe does not use an activation provider"); },
   });
   const bytes = guestBytes("env", FORK_EXCEPTION_BROKER_THROW_RECIPE_IMPORT, [recipeId], { returnsCatchResult: true });

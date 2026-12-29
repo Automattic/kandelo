@@ -12,7 +12,7 @@ pub const TABLES: usize = 288;
 /// Runs of changed pages in all tables. When there is no room for one more,
 /// the two nearest runs of a table become one: some unchanged pages are saved,
 /// and none that changed is missed.
-pub const RANGES: usize = 320;
+pub const RANGES: usize = 296;
 
 /// A table as one module names it.
 #[derive(Clone, Copy, PartialEq, Eq)]

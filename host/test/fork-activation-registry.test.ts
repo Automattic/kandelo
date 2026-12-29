@@ -3,17 +3,13 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
-  buildForkActivationStateImports,
   ForkActivationRegistry,
   type ForkActivationRegistration,
   FORK_MODULE_TABLE_STATE_RESTORE_EXPORT,
   FORK_MODULE_TABLE_STATE_SAVE_EXPORT,
 } from "../src/fork-activation-registry";
-import {
-  WPK_FORK_REFERENCE_IMPORT_GC_CAPTURE_LAYOUT,
-} from "../src/generated/abi";
 
 const PAGE_SIZE = 65_536;
 
@@ -82,7 +78,11 @@ function registration(
     staticRootCatalog: emptyStaticRootCatalog(),
     staticRootHarvest: () => {},
     bootstrap: () => { calls.push(`bootstrap:${activationId}`); },
-    typedReferenceProvider: {
+    exceptionProvider: {
+      throwSlot: () => {},
+      throwRecipe: () => { throw new Error("no exception was saved"); },
+      encodeIngress: () => 0,
+      materialize: () => {},
       clear: options.clear ?? (() => { calls.push(`clear:${activationId}`); }),
       abort: options.abort ?? (() => { calls.push(`abort:${activationId}`); }),
     },
@@ -98,7 +98,7 @@ function registry(memory: WebAssembly.Memory, label: string): ForkActivationRegi
     allocate: (bytes: number) => memory.grow(bytes / PAGE_SIZE) * PAGE_SIZE,
     deallocate: () => {},
   };
-  return new ForkActivationRegistry(memory, label, machine.thread(memory, label, { mappings }));
+  return new ForkActivationRegistry(label, machine.thread(memory, label, { mappings }));
 }
 
 /** The changed pages of a table, as a module's own code asks for them. */
@@ -109,22 +109,6 @@ function changedPages(owner: ForkActivationRegistry, activationId: number, table
 }
 
 describe("ForkActivationRegistry", () => {
-  it("binds GC layout capture in the generated slot/activation/layout order", () => {
-    const memory = new WebAssembly.Memory({ initial: 2 });
-    const owner = registry(memory, "GC capture import");
-    const capture = vi.spyOn(owner, "captureGcLayout").mockReturnValue(23);
-    const imports = buildForkActivationStateImports(7, owner);
-    const captureLayout = imports[
-      WPK_FORK_REFERENCE_IMPORT_GC_CAPTURE_LAYOUT
-    ] as CallableFunction;
-
-    expect(captureLayout(5, 7, 11)).toBe(23);
-    expect(capture).toHaveBeenCalledWith(7, 5, 11);
-    expect(() => captureLayout(7, 5, 11)).toThrow(
-      "activation 7 cannot select GC layout for activation 5",
-    );
-  });
-
   it("saves and restores the tables of every activation in the order of their ids", () => {
     const memory = new WebAssembly.Memory({ initial: 8 });
     const calls: string[] = [];
@@ -161,41 +145,10 @@ describe("ForkActivationRegistry", () => {
     owner.registerActivation(registration(1, calls), MODULE);
     owner.steps({}).references("begin");
 
-    expect(() => owner.abort()).toThrow("first cleanup failed");
+    expect(() => owner.steps({}).references("abort")).toThrow("first cleanup failed");
     expect(calls.slice(-2)).toEqual(["abort:0", "abort:1"]);
     // Only an idle registry does this.
     owner.unregisterActivation(1);
-  });
-
-  it("keeps weak static identity across later forks and forgets it on unregister", () => {
-    const memory = new WebAssembly.Memory({ initial: 8 });
-    const root = Object.freeze({ segment: "already dropped" });
-    const harvest = new WebAssembly.Table({
-      element: "externref",
-      initial: 1,
-      maximum: 1,
-    });
-    harvest.set(0, root);
-    const owner = registry(memory, "static roots");
-    owner.registerActivation({
-      ...registration(0, []),
-      staticRootCatalog: harvest,
-      staticRootHarvest: () => {},
-    }, MODULE);
-    expect(harvest.get(0)).toBeNull();
-
-    for (let fork = 0; fork < 2; fork++) {
-      owner.steps({}).references("begin");
-      expect(owner.currentReferences().encodeExternref(root)).toBe(1);
-      owner.abort();
-    }
-
-    owner.unregisterActivation(0);
-    owner.steps({}).references("begin");
-    expect(() => owner.currentReferences().encodeExternref(root)).toThrow(
-      "fork: the program holds a value of its host",
-    );
-    owner.abort();
   });
 
   it("keeps table owner ordinals activation-local", () => {

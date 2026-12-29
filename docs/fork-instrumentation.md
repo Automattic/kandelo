@@ -1730,14 +1730,13 @@ the prefix they actually use. Import/export names, descriptor fields, and host
 parsing semantics are unchanged.
 
 After sealing a vfork capture, the process Worker sums the aligned
-`fixed_prefix_size` values for exactly the active activations. The reference
-transaction separately reports the page-rounded scratch-capacity high-water
-observed while the same generated codecs encoded the graph. `SYS_VFORK` carries those values in arguments 0 and 1. The kernel
-accepts at most one control slot: 61,440 prefix bytes and one 65,536-byte
+`fixed_prefix_size` values for exactly the active activations. The fork core
+also says how much scratch memory the generated code had taken at one time while
+it saved references. `SYS_VFORK` carries those values in arguments 0 and 1. The
+kernel accepts at most one control slot: 61,440 prefix bytes and one 65,536-byte
 scratch page. It returns `EAGAIN` before it makes the child when either does
-not fit. This is host transaction metadata, not a new linked-frame field, and
-the admitted storage remains host-reserved rather than a copied child address
-space.
+not fit. The child takes its scratch memory from there until all references are
+made again, and maps its own after that.
 
 At the first fork call, the host maps one page-rounded root large enough for
 the chunk header and fixed prefix. Each postamble already knows its own exact
@@ -1769,10 +1768,10 @@ internal pointers or relocate the chain in the child.
 
 Mutable reference globals (`funcref`, `externref`, `exnref`, and typed GC
 references) are not stored in the scalar linear-memory header. Generated
-module-state helpers encode them into the process reference graph during
-capture and restore them in the fresh activation before any continuation frame
-executes. Immutable imported references use the same activation/template
-catalog during early instantiation. A global outside the fork closure remains
+module-state helpers save them as
+[numbers of references](#how-references-are-saved) during capture and restore
+them in the fresh activation before any continuation frame executes. Immutable
+imported references are made before the module that imports them. A global outside the fork closure remains
 ordinary Wasm state and does not pay activation-frame overhead.
 
 ## Frame format
@@ -2878,6 +2877,37 @@ frames. Capture, successful replay, abort replay, process-image replacement,
 and worker teardown clear transaction-local tables so
 instrumentation does not retain stale GC roots.
 
+### How references are saved
+
+A child cannot have its parent's references, which belong to the engine of one
+thread. So the parent saves how each is made again, and everything that refers
+to it (a frame, a global, a table entry, an object) saves a number. 0 is null.
+The list is Rust: `crates/process-runtime/src/references.rs`. A host adds what
+only an engine knows: whether two references are the same one.
+
+- **Where it is.** In the program's memory from the first reference on. A child
+  reads it at the same addresses, so nothing is encoded or copied for it. The
+  record of kind `reference_recipe` says where it is. Each fork has 16 KiB for it
+  among its records, which is enough for most programs. Beyond that it takes
+  mappings of 64 KiB.
+- **What it holds.** For a function, its place in a module's catalog. For an
+  object or an exception, its module, type, values and the numbers it refers to.
+  Frames name a list of numbers. A deep recursion saves the same list for every
+  frame, so the last ones are kept in mind and used again.
+- **How a child makes them.** The core gives the host one step at a time: publish
+  a static root, allocate an object, make an exception, fill an object. Each
+  comes after what it needs. The parent notes that need when it saves an object,
+  because it has the module's layouts. Objects that need each other to be made
+  are refused.
+- **References that a module imports** as immutable globals are made before that
+  module exists, by the same steps, for only what they refer to.
+- **A full memory.** Once the first 16 KiB run low, one page is kept in reserve.
+  If none can be mapped, the next frame is the last one, and `fork` returns
+  `ENOMEM` in a program that goes on.
+- **Nothing in it is trusted.** The program can write to it. An unknown number,
+  source, module or size ends the child. It can only get a function that one of
+  its own modules declares.
+
 Constructor provenance is recreated as part of typed GC materialization.
 Immutable arrays and mutable aggregates with non-defaultable reference seeds
 cannot always be allocated from their final field snapshot alone, so the
@@ -2895,7 +2925,7 @@ pages, element/data segment lifetime, and typed entries. Static initialization
 is recreated by instantiation; runtime `table.set`, `table.fill`, `table.copy`,
 `table.init`, and `table.grow` effects are restored from the process-owned
 state. The list of changed pages is Rust (`crates/process-runtime`). It has room
-for 288 tables that are changed or shared, and 320 runs of changed pages; beyond
+for 288 tables that are changed or shared, and 296 runs of changed pages; beyond
 that it joins the two nearest runs of a table, which saves some unchanged pages
 too. A generation-published table journal brings pthread replicas to the
 same state before indirect/table-reference use. The dynamic-link archive first

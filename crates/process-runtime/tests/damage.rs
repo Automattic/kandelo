@@ -325,11 +325,14 @@ fn where_the_stacks_are() {
         ("one module twice", MODULE, &|s, m| m.store(s.record(Kind::Stacks).at + 24 + 16, &[0])),
         ("no frames", "a module's stack has no frames", &|s, m| put(s, m, s.other, LAST, 0)),
         ("too short", "a fork did not save where its stacks are", &|s, m| {
-            // It is the last record, so the chunk ends with it.
+            // The record of the references follows, and is the last one.
             let record = s.record(Kind::Stacks);
+            let mut last = [0; 24];
+            m.read(record.at + u64::from(record.bytes), &mut last).unwrap();
+            m.store(record.at + 16, &last);
             m.store(record.at - 16, &40u32.to_le_bytes());
             m.store(record.at - 12, &16u32.to_le_bytes());
-            put(s, m, s.records[1], USED, record.at + 16 - s.records[1]);
+            put(s, m, s.records[1], USED, record.at + 40 - s.records[1]);
         }),
     ]);
 }
