@@ -45,11 +45,7 @@ import {
 import {
   createLibraryImage, installCompiledImage, installLibraryImages, libraryImageByVersion, libraryImageOf, type LibraryImage,
 } from "./library-image";
-import {
-  DylinkForkArchive,
-  DylinkForkTableReplica,
-  type DylinkForkArchiveSnapshot,
-} from "./dylink-fork-archive";
+import { LibraryReplica, ProcessLibraries, type LibraryList, type PublishedLibraries } from "./process-libraries";
 import {
   readWasmImportDescriptors,
   WASM_PAGE_SIZE,
@@ -91,8 +87,6 @@ import {
   type ProcessForkMode,
   PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM32,
   PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM64,
-  PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM32,
-  PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM64,
   PROCESS_MEMORY_DLOPEN_LOCK_OFFSET_WASM32,
   PROCESS_MEMORY_DLOPEN_LOCK_OFFSET_WASM64,
   PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM32,
@@ -958,7 +952,7 @@ export interface DlopenSupport {
   adoptForkingThreadTls: () => void;
   /** Clear a fork parent's copied archive lock in ordinary child memory. */
   resetForkChildLock: () => void;
-  readonly archive: DylinkForkArchive;
+  readonly libraries: ProcessLibraries;
   /** Acquire one reentrant process-archive writer depth, blocking if needed. */
   acquireArchiveWriter(): void;
   /** Release exactly one writer depth acquired by this Worker. */
@@ -976,7 +970,7 @@ export interface DlopenSupport {
   setOperationAbortObserver(observer: () => void): void;
   setCommitObserver(
     observer: (
-      linkerPublication: DylinkForkArchiveSnapshot | undefined,
+      linkerPublication: PublishedLibraries | undefined,
       tableMutationCommitted: boolean,
     ) => void,
   ): void;
@@ -1666,8 +1660,6 @@ export function buildDlopenImports(
     }
   };
 
-  const headOffset =
-    ptrWidth === 8 ? DLOPEN_HEAD_OFFSET_WASM64 : DLOPEN_HEAD_OFFSET_WASM32;
   const lockOffset =
     ptrWidth === 8 ? DLOPEN_LOCK_OFFSET_WASM64 : DLOPEN_LOCK_OFFSET_WASM32;
   const generationOffset =
@@ -1676,14 +1668,10 @@ export function buildDlopenImports(
       : DLOPEN_GENERATION_OFFSET_WASM32;
   const ownerOffset =
     ptrWidth === 8 ? DLOPEN_OWNER_OFFSET_WASM64 : DLOPEN_OWNER_OFFSET_WASM32;
-  const headSlot = archiveControlAddr - headOffset;
   const archiveLock = new ProcessAtomicI32(memory, archiveControlAddr - lockOffset, groupedWait32);
   const loaderOwner = new ProcessAtomicI32(memory, archiveControlAddr - ownerOffset, groupedWait32);
   const generationSlot = archiveControlAddr - generationOffset;
   const generationWord = new ProcessAtomicU64(memory, generationSlot);
-  const headWord = ptrWidth === 8
-    ? new ProcessAtomicU64(memory, headSlot)
-    : new ProcessAtomicI32(memory, headSlot, groupedWait32);
   const readGenerationFence = (): number => {
     const value = generationWord.load();
     if (value > BigInt(Number.MAX_SAFE_INTEGER)) {
@@ -1698,19 +1686,6 @@ export function buildDlopenImports(
     }
     generationWord.store(BigInt(generation));
   };
-  const readArchiveHead = (): number => {
-    const value = headWord.load();
-    if (typeof value === "number") return value >>> 0;
-    if (value > BigInt(Number.MAX_SAFE_INTEGER)) {
-      throw new RangeError("dlopen archive head exceeds exact host integers");
-    }
-    return Number(value);
-  };
-  const writeArchiveHead = (value: number): void => {
-    requireOwnedMemory("replace the dynamic-loader archive");
-    if (headWord instanceof ProcessAtomicU64) headWord.store(BigInt(value));
-    else headWord.store(value);
-  };
   const linkerAllocations = new Map<
     number,
     { rawAddr: number; length: number }
@@ -1722,7 +1697,7 @@ export function buildDlopenImports(
   let tableMutationPending = false;
   let commitObserver:
     | ((
-        linkerPublication: DylinkForkArchiveSnapshot | undefined,
+        linkerPublication: PublishedLibraries | undefined,
         tableMutationCommitted: boolean,
       ) => void)
     | null = null;
@@ -1891,7 +1866,7 @@ export function buildDlopenImports(
     }
   };
   const notifyCommit = (
-    publication: DylinkForkArchiveSnapshot | undefined,
+    publication: PublishedLibraries | undefined,
   ): void => {
     const mutated = tableMutationPending;
     tableMutationPending = false;
@@ -2486,7 +2461,7 @@ export function buildDlopenImports(
       }
       if (action === LOADER_RETIRE) {
         const retired = linker.retireGuestMapping(guestMappingName(readField(0)));
-        if (retired) notifyCommit(forkArchive.sync(linker.forkState()));
+        if (retired) notifyCommit(processLibraries.sync(linker.forkState()));
         return retired ? 0 : -22;
       }
       if (action === LOADER_MAP) {
@@ -2526,7 +2501,7 @@ export function buildDlopenImports(
       const result = processDataView(memory, packet.offset, packet.length);
       writeGuestWord(result, 3, linker.guestTableHighWater());
       if (entry > 0) {
-        notifyCommit(forkArchive.sync(linker.forkState()));
+        notifyCommit(processLibraries.sync(linker.forkState()));
         return entry;
       }
       const mapped = entry === 0 ? linker.finishGuestMapping(transaction) : undefined;
@@ -2537,7 +2512,14 @@ export function buildDlopenImports(
       }
       ownedDlopenTransactions.delete(transaction);
       releaseLoaderOwnershipIfIdle();
-      notifyCommit(forkArchive.sync(linker.forkState()));
+      try {
+        notifyCommit(processLibraries.sync(linker.forkState()));
+      } catch (error) {
+        // The kernel refused a longer list, so this thread may not keep it.
+        if (mapped) linker.retireGuestMapping(mapped.name);
+        recordGuestRefusal(error instanceof Error ? error.message : String(error));
+        return -22;
+      }
       if (!mapped) return -22;
       writeGuestWord(result, 1, mapped.tableBase);
       writeGuestWord(result, 2, mapped.memoryBase);
@@ -2548,7 +2530,7 @@ export function buildDlopenImports(
         getLinker().abortDlopenTransaction(transaction, error);
         recordGuestRefusal(getLinker().dlerror());
         releaseLoaderOwnershipIfIdle();
-        notifyCommit(forkArchive.sync(getLinker().forkState()));
+        notifyCommit(processLibraries.sync(getLinker().forkState()));
       }
       return -22;
     } finally {
@@ -2824,26 +2806,21 @@ export function buildDlopenImports(
     return linker;
   };
 
-  const forkArchive = new DylinkForkArchive(
+  const processLibraries = new ProcessLibraries({
     memory,
-    ptrWidth,
-    readArchiveHead,
-    writeArchiveHead,
-    (size) => ({
-      address: allocateMemory(size, 1),
-      size,
-    }),
-    ({ address, size }) => {
-      deallocateMemory(address, size, true);
+    buffer: channelOffset + CH_DATA,
+    request: invokeChannelSyscall,
+    allocate: (bytes) => {
+      const address = allocateMemory(bytes, 1);
+      // Any Worker of the process may free it, so it is not in this one's index.
+      linkerAllocations.delete(address);
+      return address;
     },
-    "process dylink archive",
-    {
-      read: readGenerationFence,
-      write: writeGenerationFence,
-    },
-  );
+    deallocate: (address, bytes) => deallocateMemory(address, bytes, true),
+    published: { read: readGenerationFence, write: writeGenerationFence },
+  });
 
-  const readForkState = (): DylinkForkState => forkArchive.read();
+  const readForkState = (): DylinkForkState => processLibraries.read();
 
   const replayDlopens = (
     validatedState?: DylinkForkState,
@@ -3012,7 +2989,7 @@ export function buildDlopenImports(
           // the atomic finish path below.
           const entry = linker.nextDlopenInitialization(transaction);
           if (entry !== 0) {
-            notifyCommit(forkArchive.sync(linker.forkState()));
+            notifyCommit(processLibraries.sync(linker.forkState()));
           }
           if (entry < 0) {
             ownedDlopenTransactions.delete(transaction);
@@ -3034,12 +3011,12 @@ export function buildDlopenImports(
           // Publish the exact provisional activation/stage before libc can
           // enter it. A fork from that table call can therefore reconstruct
           // both the fresh side instance and the stopped loader generator.
-          notifyCommit(forkArchive.sync(linker.forkState()));
+          notifyCommit(processLibraries.sync(linker.forkState()));
         } else {
           // Completion opens the public handle and removes the private
           // transaction in this same host transition. Rollback likewise
           // removes the issued entry before control returns to Wasm.
-          notifyCommit(forkArchive.sync(linker.forkState()));
+          notifyCommit(processLibraries.sync(linker.forkState()));
           ownedDlopenTransactions.delete(transaction);
           releaseLoaderOwnershipIfIdle();
         }
@@ -3061,7 +3038,7 @@ export function buildDlopenImports(
       try {
         const linker = getLinker();
         const handle = linker.commitDlopenSync(transaction);
-        notifyCommit(forkArchive.sync(linker.forkState()));
+        notifyCommit(processLibraries.sync(linker.forkState()));
         // WHY: commit deliberately returns zero without destroying a
         // transaction whose initializer is still outstanding. Retaining the
         // process lease keeps another pthread from interleaving loader state
@@ -3140,7 +3117,7 @@ export function buildDlopenImports(
           (flags & RTLD_GLOBAL) !== 0,
         );
         if (handle > 0) {
-          notifyCommit(forkArchive.sync(lk.forkState()));
+          notifyCommit(processLibraries.sync(lk.forkState()));
         } else {
           abortLinkerOperation();
         }
@@ -3192,7 +3169,7 @@ export function buildDlopenImports(
         const lk = getLinker();
         const result = lk.dlclose(handle);
         if (result === 0) {
-          notifyCommit(forkArchive.sync(lk.forkState()));
+          notifyCommit(processLibraries.sync(lk.forkState()));
         } else {
           abortLinkerOperation();
         }
@@ -3247,7 +3224,7 @@ export function buildDlopenImports(
     releaseThreadLocalStorage,
     adoptForkingThreadTls,
     resetForkChildLock,
-    archive: forkArchive,
+    libraries: processLibraries,
     acquireArchiveWriter,
     releaseArchiveWriter: releaseMainDlopenLock,
     acquireArchiveReader,
@@ -3528,12 +3505,8 @@ export function forkSaveBufferOverrun(
 
 // Control slots below the process main channel's fork buffer, which this
 // loader owns (crates/shared process_memory::DLOPEN_*_OFFSET_*, generated).
-// Fork's memcpy carries the parent's dlopen archive into the child intact;
-// the child walks it to replay each module before wpk_fork rewind. These are
-// intentionally not relative to a pthread's rewind buffer: a child runs on the
-// main channel, whichever thread forked.
-const DLOPEN_HEAD_OFFSET_WASM32 = PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM32;
-const DLOPEN_HEAD_OFFSET_WASM64 = PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM64;
+// These are intentionally not relative to a pthread's rewind buffer: a child
+// runs on the main channel, whichever thread forked.
 // Atomic host-private reader/writer arbitration between process-main dlopen
 // and pthread fork. A negative value is the exclusive main-worker dlopen
 // writer; a positive value counts concurrent pthread forks from their
@@ -3551,12 +3524,10 @@ const DLOPEN_OWNER_OFFSET_WASM32 = PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM32;
 const DLOPEN_OWNER_OFFSET_WASM64 = PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM64;
 // One fixed, naturally aligned u64 fence lets instrumented Wasm detect a
 // newer process table snapshot without crossing into JavaScript on the steady
-// state path. The archive header remains the authoritative validated value.
+// state path. It repeats the generation of the kernel's list.
 const DLOPEN_GENERATION_OFFSET_WASM32 = PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM32;
 const DLOPEN_GENERATION_OFFSET_WASM64 = PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM64;
 const DLOPEN_MAX_CONTROL_OFFSET = Math.max(
-  DLOPEN_HEAD_OFFSET_WASM32,
-  DLOPEN_HEAD_OFFSET_WASM64,
   DLOPEN_LOCK_OFFSET_WASM32,
   DLOPEN_LOCK_OFFSET_WASM64,
   DLOPEN_OWNER_OFFSET_WASM32,
@@ -3591,7 +3562,7 @@ function createProcessTableReplicationOwner(options: {
   readonly registry: ForkActivationRegistry;
   readonly dlopen: DlopenSupport;
   readonly releaseTableState: (root: number) => void;
-  readonly materializeModules: (snapshot: DylinkForkArchiveSnapshot) => void;
+  readonly materializeModules: (snapshot: LibraryList) => void;
   readonly restoreSnapshots: boolean;
   /**
    * The vfork parent holds the archive reader from capture until its parked
@@ -3611,8 +3582,8 @@ function createProcessTableReplicationOwner(options: {
   let suppressInitialSnapshotRestore = !options.restoreSnapshots;
   const mutationContexts: Array<{ readonly deferPublication: boolean }> = [];
 
-  const replica = new DylinkForkTableReplica(
-    options.dlopen.archive,
+  const replica = new LibraryReplica(
+    options.dlopen.libraries,
     (snapshot, previousGeneration) => {
       options.materializeModules(snapshot);
       if (suppressInitialSnapshotRestore) {
@@ -3625,26 +3596,25 @@ function createProcessTableReplicationOwner(options: {
       }
       let patchFloor = previousGeneration;
       if (
-        snapshot.tableStateRoot !== 0 &&
-        snapshot.tableCheckpointGeneration > previousGeneration
+        snapshot.savedTable !== 0 &&
+        snapshot.savedTableGeneration > previousGeneration
       ) {
-        options.registry.restoreTableState(snapshot.tableStateRoot);
-        patchFloor = snapshot.tableCheckpointGeneration;
+        options.registry.restoreTableState(snapshot.savedTable);
+        patchFloor = snapshot.savedTableGeneration;
       }
-      for (const patch of snapshot.tablePatches) {
-        if (patch.generation! > patchFloor) {
+      for (const patch of snapshot.tableChanges) {
+        if (patch.generation > patchFloor) {
           options.registry.applyFuncrefTablePatch(patch);
         }
       }
     },
-    `${options.label}: table replica`,
   );
   if (options.borrowedImmutableSnapshot) {
     // Capture holds the parent's process-archive reader until the parked
     // syscall returns. Adopt the exact immutable generation the child has
     // already materialized so side-module guards report truthful state
     // without attempting to mutate either archive lock word.
-    replica.adoptPublishedGeneration(options.dlopen.archive.generation());
+    replica.adopt(options.dlopen.libraries.generation());
   }
 
   const reconcileLocked = (): number => {
@@ -3668,35 +3638,26 @@ function createProcessTableReplicationOwner(options: {
     }
   };
 
-  const publishLocked = (): DylinkForkArchiveSnapshot => {
+  const publishLocked = (): void => {
     const root = options.registry.captureTableState();
-    let publication;
+    let before;
     try {
-      publication = options.dlopen.archive.publishTableState(root);
+      before = options.dlopen.libraries.tableSaved(root);
     } catch (error) {
       options.releaseTableState(root);
       throw error;
     }
-    replica.adoptPublishedGeneration(publication.snapshot.generation);
-    if (
-      publication.previousTableStateRoot !== 0 &&
-      publication.previousTableStateRoot !== root
-    ) {
-      options.releaseTableState(publication.previousTableStateRoot);
-    }
+    replica.adopt(options.dlopen.libraries.generation());
+    if (before !== 0) options.releaseTableState(before);
     deferredPublication = false;
-    return publication.snapshot;
   };
 
   options.dlopen.setCommitObserver(
     (linkerPublication, tableMutationCommitted) => {
       if (linkerPublication) {
-        replica.adoptPublishedGeneration(linkerPublication.generation);
+        replica.adopt(linkerPublication.generation);
       }
-      const hasPriorGuestOverlay =
-        linkerPublication?.tableStateRoot !== undefined &&
-        (linkerPublication.tableStateRoot !== 0 ||
-          linkerPublication.tablePatches.length !== 0);
+      const hasPriorGuestOverlay = linkerPublication?.tableChanged === true;
       // Loader-owned table entries are already deterministic module recipes in
       // the dylink archive. Until a guest/dlsym overlay exists, publishing the
       // same entries again as a typed KFMS snapshot would turn ordinary dlopen
@@ -3761,12 +3722,8 @@ function createProcessTableReplicationOwner(options: {
             firstIndex,
             length,
           );
-          if (
-            patch !== null &&
-            options.dlopen.archive.canPublishTablePatch(patch)
-          ) {
-            const publication = options.dlopen.archive.publishTablePatch(patch);
-            replica.adoptPublishedGeneration(publication.snapshot.generation);
+          if (patch !== null && options.dlopen.libraries.addTableChange(patch)) {
+            replica.adopt(options.dlopen.libraries.generation());
           } else {
             // Typed/opaque entries stay on the Wasm codec path. The same full
             // checkpoint transparently compacts a bounded patch journal; no
@@ -3789,7 +3746,7 @@ function createProcessTableReplicationOwner(options: {
     },
     reconcileNow,
     isCurrentUnderLock: () =>
-      replica.generation() === options.dlopen.archive.generation(),
+      replica.generation() === options.dlopen.libraries.generation(),
     abortActiveMutations,
   };
 }
@@ -3993,7 +3950,6 @@ export async function centralizedWorkerMain(
       const moduleImports = new ForkModuleImports(`pid=${pid}: imports`);
       /** A child's modules get what its parent's had, until all of them exist. */
       let restoresImports = Boolean(initData.isForkChild);
-      let childDylinkState: DylinkForkState | null = null;
       let childDylinkReplayed = false;
       const processContinuation = new ForkProcessContinuationCoordinator(
         forkCore,
@@ -4314,7 +4270,6 @@ export async function centralizedWorkerMain(
           // any loader state. A borrower must leave the parent's lock intact.
           dlopenSupport.resetForkChildLock();
         }
-        childDylinkState = dlopenSupport.readForkState();
         // A module's imports may need some of them before every module exists.
         forkCore.openReferences(childRecords, borrowedScratch);
         moduleImports.openSaved(forkCore, childRecords, activationRegistry.references);
@@ -4446,16 +4401,13 @@ export async function centralizedWorkerMain(
         // attached: module/reference recipes name activation coordinates, not
         // whichever instance happens to load first in the child.
         try {
-          if (!childDylinkState) {
-            throw new Error("inherited dynamic-linker state was not prepared");
-          }
           // Side modules bind executable symbols through the executable's
           // table slots (sdk/lld --kandelo-table-bound-dynsym). The fork
           // restore applies that baseline only after they are mapped, so
           // apply it now; the restore's own call is then a no-op.
           const tableBaseline = instance.exports[WPK_FORK_EXPORT_MODULE_TABLE_BASELINE];
           if (typeof tableBaseline === "function") (tableBaseline as () => void)();
-          dlopenSupport.replayDlopens(childDylinkState, {
+          dlopenSupport.replayDlopens(dlopenSupport.readForkState(), {
             memoryOwnership: forkMemoryOwnership,
             threadLocalStorage: "inherit",
             resumeLoaderTransactions: !borrowedForkChild,
@@ -5449,10 +5401,6 @@ export async function centralizedThreadWorkerMain(
       : null;
     let threadExceptionProvider: ForkActivationExceptionProvider | null = null;
     threadProcessContinuation?.prepareActivation(0);
-    const processArchiveHeadOffset =
-      ptrWidth === 8 ? DLOPEN_HEAD_OFFSET_WASM64 : DLOPEN_HEAD_OFFSET_WASM32;
-    const processArchiveHeadAddr =
-      processChannelOffset - FORK_BUF_SIZE - processArchiveHeadOffset;
     const processArchiveLockOffset =
       ptrWidth === 8 ? DLOPEN_LOCK_OFFSET_WASM64 : DLOPEN_LOCK_OFFSET_WASM32;
     const processArchiveLockAddr =
@@ -5462,9 +5410,6 @@ export async function centralizedThreadWorkerMain(
     const processArchiveOwnerAddr =
       processChannelOffset - FORK_BUF_SIZE - processArchiveOwnerOffset;
     if (
-      !Number.isSafeInteger(processArchiveHeadAddr) ||
-      processArchiveHeadAddr <= 0 ||
-      processArchiveHeadAddr + ptrWidth > processMemoryByteLength(memory) ||
       !Number.isSafeInteger(processArchiveLockAddr) ||
       processArchiveLockAddr <= 0 ||
       processArchiveLockAddr + 4 > processMemoryByteLength(memory) ||
@@ -5474,7 +5419,7 @@ export async function centralizedThreadWorkerMain(
     ) {
       throw new Error(
         `pid=${pid} tid=${tid}: invalid process dlopen archive anchor ` +
-          `${String(processArchiveHeadAddr)}`,
+          `${String(processArchiveLockAddr)}`,
       );
     }
     processDlopenLock = new ProcessAtomicI32(memory, processArchiveLockAddr, grouped?.wait32);
@@ -5919,7 +5864,7 @@ export async function centralizedThreadWorkerMain(
       WebAssembly.Global | undefined;
     if (
       (!threadTable || !threadStackPointer) &&
-      threadDlopenSupport.archive.generation() !== 0
+      threadDlopenSupport.libraries.generation() !== 0
     ) {
       throw new Error(
         `pid=${pid} tid=${tid}: process has dlopen table recipes but ` +

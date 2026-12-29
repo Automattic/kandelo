@@ -1394,6 +1394,7 @@ fn finish_commit(
     proc.main_channel_addr = 0;
     proc.thread_slots = Default::default();
     proc.thread_root = None;
+    proc.libraries = Default::default();
     if let Some(layout) = target.layout {
         layout.install(proc);
     }

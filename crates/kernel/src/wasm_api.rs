@@ -5168,6 +5168,9 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         wasm_posix_shared::extension_requests::MEMGROUP_V1 => {
             channel_memgroup(channel_mut_ptr!(0, u8), a2, a3)
         }
+        wasm_posix_shared::extension_requests::LIBRARIES => {
+            channel_libraries(channel_mut_ptr!(0, u8), a2, a3, args[3] as u64, args[4] as u64)
+        }
         // Grouped `dlopen`: admit the translated variant read from `fd`
         // (`runtime_core::side_module_variant`), issued by the process worker.
         wasm_posix_shared::extension_requests::GROUPED_SIDE_MODULE_V1 => {
@@ -13106,6 +13109,37 @@ fn channel_kgpu(arg: *mut u8, size: i32, op: i32) -> i32 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     result
+}
+
+/// One request about the process's list of shared libraries
+/// (`runtime_core::libraries`).
+fn channel_libraries(buffer: *mut u8, size: i32, op: i32, argument: u64, after: u64) -> i32 {
+    use wasm_posix_shared::libraries::{CHUNK_BYTES, op as ops};
+    let Some(size) = usize::try_from(size).ok().filter(|size| (8..=CHUNK_BYTES).contains(size)) else {
+        return -(Errno::EINVAL as i32);
+    };
+    // SAFETY: the descriptor validator proved `size` staged bytes at `buffer`
+    // for this request, and nothing else borrows them during the call.
+    let buffer = unsafe { slice::from_raw_parts_mut(buffer, size) };
+    let (_gkl, proc) = unsafe { get_process() };
+    let libraries = &mut proc.libraries;
+    let result = match op as u32 {
+        ops::READ => usize::try_from(argument).map_err(|_| Errno::EINVAL).map(|from| libraries.read(from, after, buffer)),
+        ops::PUT => libraries.put(after, buffer).map(|()| 0),
+        ops::COMMIT if size >= 16 => libraries.commit(after, buffer, argument).map(|generation| {
+            buffer[..8].copy_from_slice(&generation.to_le_bytes());
+            buffer[8..16].copy_from_slice(&u64::from(libraries.table_changed()).to_le_bytes());
+            0
+        }),
+        ops::CHANGE => libraries.change(buffer).map(|_| 0),
+        ops::SAVE if size >= 16 => libraries.save(argument).map(|(generation, before)| {
+            buffer[..8].copy_from_slice(&generation.to_le_bytes());
+            buffer[8..16].copy_from_slice(&before.to_le_bytes());
+            0
+        }),
+        _ => Err(Errno::EINVAL),
+    };
+    result.map_or_else(|error| -(error as i32), |bytes| bytes as i32)
 }
 
 /// One `kandelo.memgroup.v1` op from the calling process

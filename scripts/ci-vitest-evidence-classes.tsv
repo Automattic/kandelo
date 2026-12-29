@@ -114,7 +114,6 @@ host/test/dri-kms-registry.test.ts	source-only
 host/test/dri-libdrm-kms.test.ts	prepared-product
 host/test/dri-mapping-fork.test.ts	prepared-product
 host/test/dri-modeset.test.ts	prepared-product
-host/test/dylink-fork-archive.test.ts	source-only
 host/test/dylink.test.ts	prepared-product
 host/test/egress-link.test.ts	prepared-product
 host/test/enosys-report.test.ts	prepared-product
@@ -326,6 +325,7 @@ host/test/libffi-full-unit.test.ts	prepared-product
 host/test/libffi-shim-unit.test.ts	source-only
 host/test/libinput-smoke.test.ts	prepared-product
 host/test/libkwl-smoke.test.ts	prepared-product
+host/test/library-history.test.ts	prepared-product
 host/test/libudev-input-id-smoke.test.ts	prepared-product
 host/test/libwayland-smoke.test.ts	prepared-product
 host/test/libxkbcommon-smoke.test.ts	prepared-product
@@ -442,6 +442,7 @@ host/test/process-generation-observation.test.ts	source-only
 host/test/process-generation-proxy-observation.test.ts	prepared-product
 host/test/process-group-leader-timer.test.ts	prepared-product
 host/test/process-import-failure.test.ts	source-only
+host/test/process-libraries.test.ts	source-only
 host/test/process-memories.test.ts	prepared-product
 host/test/process-memory-creator-gate.test.ts	source-only
 host/test/process-memory-descriptor.test.ts	source-only

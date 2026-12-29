@@ -1063,6 +1063,8 @@ pub struct Process {
     pub psync_admitted: bool,
     pub(crate) psync_main_head: Option<crate::psync::HeldHead>,
     pub(crate) grouped_artifact: Option<crate::group_layout::Artifact>,
+    /// The shared libraries that this image has loaded.
+    pub libraries: crate::libraries::Libraries,
     pub entropy_reads: crate::entropy_read::EntropyReads,
     /// The memory this image sets aside for its threads.
     pub thread_slots: crate::thread_slots::ThreadSlots,
@@ -1550,6 +1552,7 @@ impl Process {
             psync_admitted: false,
             psync_main_head: None,
             grouped_artifact: None,
+            libraries: Default::default(),
             entropy_reads: crate::entropy_read::EntropyReads::default(),
             thread_slots: crate::thread_slots::ThreadSlots::default(),
             thread_root: None,
@@ -1818,6 +1821,7 @@ impl Process {
         // The image is gone; no parked thread of it may ever be completed.
         crate::wait_park::retire_process(self.pid);
         self.memory.retire_psync();
+        self.libraries = Default::default();
         self.exit_status = status;
         self.exit_signal = 0;
         self.set_wait_event(
@@ -1840,6 +1844,7 @@ impl Process {
         self.state = ProcessState::Exited;
         crate::wait_park::retire_process(self.pid);
         self.memory.retire_psync();
+        self.libraries = Default::default();
         self.exit_status = 0;
         self.exit_signal = signum;
         self.set_wait_event(

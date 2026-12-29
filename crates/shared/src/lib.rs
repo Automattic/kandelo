@@ -10,6 +10,7 @@ pub mod host_abi;
 pub mod host_raw_syscalls;
 pub mod ioctl_contract;
 pub mod memory_group;
+pub mod libraries;
 pub mod memgroup;
 pub mod group_storage;
 pub mod group_completion;
@@ -119,6 +120,11 @@ pub mod extension_requests {
     /// record staged by the kernel; the op number is the request's third
     /// argument.
     pub const MEMGROUP_V1: u32 = 607;
+
+    /// Read or change the list of the shared libraries that the process has
+    /// loaded (`crate::libraries`). The process's Workers issue it for
+    /// themselves; no program extension stands for it.
+    pub const LIBRARIES: u32 = 608;
 
     /// Size of the kernel message ring, and so the largest count a klog
     /// request can return. The ring lives in `runtime_core::kmsg`; the bound is
@@ -3367,13 +3373,10 @@ pub mod process_memory {
     /// The host dynamic loader's control words in the control prefix of a
     /// process main channel's fork save page, each named by its distance in
     /// bytes below the save buffer (`channel - FORK_SAVE_BUFFER_SIZE`):
-    /// the archive head (a pointer), the archive writer lock, the staged
-    /// load's owner (u32 each) and the generation fence (u64). Fork's copy
-    /// carries them to the child, which walks the archive to replay each
-    /// loaded module. The host loader owns their meaning
+    /// the lock for the list of libraries, the staged load's owner (u32 each)
+    /// and the generation of that list (u64, `crate::libraries`). Fork's copy
+    /// carries them to the child. The host loader owns their meaning
     /// (host/src/worker-main.ts).
-    pub const DLOPEN_HEAD_OFFSET_WASM32: u32 = 12;
-    pub const DLOPEN_HEAD_OFFSET_WASM64: u32 = 24;
     pub const DLOPEN_LOCK_OFFSET_WASM32: u32 = 20;
     pub const DLOPEN_LOCK_OFFSET_WASM64: u32 = 40;
     pub const DLOPEN_OWNER_OFFSET_WASM32: u32 = 24;
@@ -3943,7 +3946,9 @@ pub mod abi {
     ///     are gone. The kernel says in words why a computer does not start.
     /// 179: a process gets the memory of its next program with one call
     ///     (`kernel_program_take_memory`).
-    pub const HOST_ADAPTER_VERSION: u32 = 179;
+    /// 180: the kernel keeps the list of the libraries that a process has loaded
+    ///     (`crate::libraries`, `extension_requests::LIBRARIES`).
+    pub const HOST_ADAPTER_VERSION: u32 = 180;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

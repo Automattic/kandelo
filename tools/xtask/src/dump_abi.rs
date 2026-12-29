@@ -3799,14 +3799,6 @@ pub(crate) fn render_ts_module() -> String {
         shared::process_memory::FORK_SAVE_BUFFER_SIZE
     ));
     out.push_str(&format!(
-        "export const PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM32 = {} as const;\n",
-        shared::process_memory::DLOPEN_HEAD_OFFSET_WASM32
-    ));
-    out.push_str(&format!(
-        "export const PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM64 = {} as const;\n",
-        shared::process_memory::DLOPEN_HEAD_OFFSET_WASM64
-    ));
-    out.push_str(&format!(
         "export const PROCESS_MEMORY_DLOPEN_LOCK_OFFSET_WASM32 = {} as const;\n",
         shared::process_memory::DLOPEN_LOCK_OFFSET_WASM32
     ));
@@ -4289,6 +4281,7 @@ fixedSize: {}, maxCallerSize: {} }},\n",
         shared::extension_requests::GROUPED_SIDE_MODULE_V1));
     out.push_str(&render_ts_kgpu());
     out.push_str(&render_ts_memgroup());
+    out.push_str(&render_ts_libraries());
     out.push_str(&format!("export const EXTENSION_REQUEST_PSYNC_V1 = {} as const;\n\n",
         shared::extension_requests::PSYNC_V1));
     out.push_str(&format!("export const EXTENSION_REQUEST_STACK_FAULT_V1 = {} as const;\n\n",
@@ -7016,6 +7009,36 @@ fn render_kgpu_stream_header() -> String {
     out
 }
 
+/// The request and the records of the process's list of shared libraries
+/// (`shared::libraries`), for `host/src/process-libraries.ts`.
+fn render_ts_libraries() -> String {
+    use shared::libraries::*;
+    let mut out = format!(
+        "/* The kernel's list of a process's shared libraries (shared::libraries). */\n\
+         export const EXTENSION_REQUEST_LIBRARIES = {} as const;\n\
+         export const LIBRARIES_CHUNK_BYTES = {CHUNK_BYTES} as const;\n",
+        shared::extension_requests::LIBRARIES
+    );
+    macro_rules! constants {
+        ($module:ident: $($name:ident)*) => {
+            out.push_str(&format!("export const LIBRARIES_{} = {{\n", stringify!($module).to_uppercase()));
+            $(out.push_str(&format!("  {}: {},\n", stringify!($name), $module::$name));)*
+            out.push_str("} as const;\n");
+        };
+    }
+    constants!(op: READ PUT COMMIT CHANGE SAVE);
+    constants!(kind: LIBRARY OPENING CHANGE);
+    constants!(header: GENERATION NEXT_HANDLE TABLE TABLE_GENERATION RECORDS CHANGES BYTES);
+    constants!(library:
+        NAME_BYTES PROVIDERS_BYTES MAPPINGS FLAGS ACTIVATION HANDLE REFERENCES OPENING STAGE ENTRY
+        MEMORY TABLE TLS STORED STORED_BYTES IMAGE BYTES FLAG_GLOBAL FLAG_GLOBAL_ROOT
+        FLAGS_KNOWN);
+    constants!(opening: NAME_BYTES TOKEN FLAGS STORED STORED_BYTES IMAGE BYTES);
+    constants!(change: GENERATION ACTIVATION OWNER START TABLE_LENGTH BYTES RUN_BYTES);
+    out.push('\n');
+    out
+}
+
 /// The memgroup kernel-host constants a host needs: the request serving the
 /// extension and the import's record-size precheck.
 fn render_ts_memgroup() -> String {
@@ -8198,6 +8221,7 @@ fn extension_requests() -> Value {
     requests.insert("MEMORY_GROUP_GROW_V1".into(), json!(shared::extension_requests::MEMORY_GROUP_GROW_V1));
     requests.insert("GROUPED_SIDE_MODULE_V1".into(), json!(shared::extension_requests::GROUPED_SIDE_MODULE_V1));
     requests.insert("PSYNC_V1".into(), json!(shared::extension_requests::PSYNC_V1));
+    requests.insert("LIBRARIES".into(), json!(shared::extension_requests::LIBRARIES));
     requests.insert("STACK_FAULT_V1".into(), json!(shared::extension_requests::STACK_FAULT_V1));
     requests.insert(
         "KMSG_CAPACITY_BYTES".into(),
