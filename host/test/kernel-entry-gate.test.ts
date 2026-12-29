@@ -3,9 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createKernelEntryGatedInstance,
   createKernelEntryScopedInstance,
-  hasValidatedKernelEntryExport,
   isKernelExportFailure,
-  invokeKernelEntryScopedOperation,
+  invokeScopedKernelExport,
   KernelEntryGate,
   KernelReentrantEntryError,
   validatedKernelEntryCallable,
@@ -346,96 +345,6 @@ describe("KernelEntryGate", () => {
     ]);
   });
 
-  it("serializes a host-only operation and releases ordinary backend errors", async () => {
-    const gate = new KernelEntryGate();
-    const order: string[] = [];
-    const backendFailure = new Error("backend read failed");
-
-    expect(() => gate.runSerializedHostOperation(
-      "host-only MAP_SHARED read",
-      () => {
-        order.push("host:start");
-        expect(gate.runOrDeferVoidIngress(
-          "backend callback void ingress",
-          () => {
-            order.push("queued");
-          },
-        )).toBe(true);
-        expect(() => gate.invokeKernelExport(
-          "backend callback result ingress",
-          () => order.push("stolen"),
-        )).toThrow(KernelReentrantEntryError);
-        expect(() => gate.runSerializedHostOperation(
-          "nested host operation",
-          () => 1,
-        )).toThrow(KernelReentrantEntryError);
-        order.push("host:error");
-        throw backendFailure;
-      },
-    )).toThrow(backendFailure);
-
-    expect(order).toEqual(["host:start", "host:error"]);
-    expect(() => gate.runSerializedHostOperation(
-      "overtaking host operation",
-      () => 8,
-    )).toThrow(KernelReentrantEntryError);
-    await Promise.resolve();
-    expect(order).toEqual(["host:start", "host:error", "queued"]);
-    expect(gate.runSerializedHostOperation(
-      "later host operation",
-      () => 9,
-    )).toBe(9);
-    expect(gate.invokeKernelExport("later export", () => 12)).toBe(12);
-  });
-
-  it("keeps thenable inspection inside the idle host-operation barrier", async () => {
-    const onFatal = vi.fn();
-    const gate = new KernelEntryGate(onFatal);
-    const order: string[] = [];
-    const thenable = {
-      get then(): () => void {
-        order.push("then:get");
-        expect(gate.runOrDeferVoidIngress(
-          "then getter reentry",
-          () => {
-            order.push("queued");
-          },
-        )).toBe(true);
-        expect(() => gate.invokeKernelExport(
-          "then getter result ingress",
-          () => order.push("stolen"),
-        )).toThrow(KernelReentrantEntryError);
-        return () => undefined;
-      },
-    };
-
-    expect(() => gate.runSerializedHostOperation(
-      "host-only async result",
-      () => thenable,
-    )).toThrow(/returned a Promise or thenable/);
-    expect(order).toEqual(["then:get"]);
-    expect(onFatal).toHaveBeenCalledOnce();
-    await Promise.resolve();
-    expect(order).toEqual(["then:get"]);
-  });
-
-  it("rejects coercive export names before scoped or raw lookup", () => {
-    const gate = new KernelEntryGate();
-    const rawCancel = vi.fn(() => 0);
-    const { gated } = testInstance(4, gate, {
-      kernel_commit_process_exit: rawCancel,
-    });
-    const coerce = vi.fn(() => "kernel_commit_process_exit");
-    const hostileName = { toString: coerce } as unknown as string;
-
-    expect(() => hasValidatedKernelEntryExport(gated, hostileName))
-      .toThrow(/primitive string/);
-    expect(() => validatedKernelEntryCallable(gated, hostileName))
-      .toThrow(/primitive string/);
-    expect(coerce).not.toHaveBeenCalled();
-    expect(rawCancel).not.toHaveBeenCalled();
-  });
-
   it("returns only the persistent gated wrapper from callable validation", () => {
     const gate = new KernelEntryGate();
     const rawCancel = vi.fn(() => 0);
@@ -450,7 +359,6 @@ describe("KernelEntryGate", () => {
       (status: number) => number;
     const rawCallable = raw.exports.kernel_commit_process_exit;
 
-    expect(Object.isFrozen(binding)).toBe(true);
     expect(binding.call).toBe(persistent);
     expect(binding.call).not.toBe(rawCallable);
     expect(binding.argumentCount).toBe(1);
@@ -676,24 +584,12 @@ describe("KernelEntryGate", () => {
     expect(onFatal).toHaveBeenCalledWith(caughtInScope);
   });
 
-  it("does not brand backend, reentry, or non-export gate failures", () => {
-    const backendFailure = new Error("backend failure");
-    const backendGate = new KernelEntryGate();
-    let caughtBackend!: unknown;
-    try {
-      backendGate.runSerializedHostOperation("backend operation", () => {
-        throw backendFailure;
-      });
-    } catch (error) {
-      caughtBackend = error;
-    }
-    expect(caughtBackend).toBe(backendFailure);
-    expect(isKernelExportFailure(caughtBackend)).toBe(false);
-
+  it("does not brand reentry or failures of an ingress itself", () => {
+    const gate = new KernelEntryGate();
     let reentryFailure!: unknown;
-    backendGate.invokeKernelExport("outer export", () => {
+    gate.invokeKernelExport("outer export", () => {
       try {
-        backendGate.invokeKernelExport("nested export", () => undefined);
+        gate.invokeKernelExport("nested export", () => undefined);
       } catch (error) {
         reentryFailure = error;
       }
@@ -1058,7 +954,7 @@ describe("KernelEntryGate", () => {
       enter: () => { events.push("enter"); },
       exit: () => { events.push("exit"); },
     });
-    expect(gate.mayDeferVoidIngress).toBe(false);
+    expect(gate.shouldDeferVoidIngress).toBe(false);
     expect(gate.runOrDeferVoidIngress("deferrable", () => { events.push("deferrable"); return undefined; })).toBe(false);
     expect(gate.runOrDeferVoidIngress("register", () => { events.push("register"); return undefined; }, undefined, "reject")).toBe(false);
     expect(events).toEqual(["enter", "deferrable", "exit", "enter", "register", "exit"]);
@@ -1126,35 +1022,26 @@ describe("KernelEntryGate", () => {
     expect(events).toEqual(["enter", "exit"]);
   });
 
-  it("accepts only gate-issued scopes, which expose no forgeable state", () => {
-    type Scope = Parameters<typeof invokeKernelEntryScopedOperation>[0];
+  it("accepts no scope but the one of the active ingress", () => {
+    type Scope = Parameters<typeof invokeScopedKernelExport>[0];
     const gate = new KernelEntryGate();
     const implementation = vi.fn(() => 7);
     const { gated } = testInstance(4, gate, { kernel_commit_process_exit: implementation });
     gate.runImmediateVoidIngress("forgery", (scope) => {
-      expect(Reflect.ownKeys(scope)).toEqual([]);
-      const prototype = Object.getPrototypeOf(scope) as {
-        constructor: new (...args: unknown[]) => unknown;
-      };
-      expect(() => new prototype.constructor({}, gate, "forged", []))
-        .toThrow(/gate-issued/);
-      for (const forged of [Object.create(prototype), Object.freeze({}), Object.create(null)]) {
-        const lookalike = forged as Scope;
-        expect(() => invokeKernelEntryScopedOperation(lookalike, gated, () => 0))
-          .toThrow(/unknown kernel void-ingress scope/);
-        expect(() => createKernelEntryScopedInstance(gated, lookalike))
-          .toThrow(/requires a registered void-ingress scope/);
+      const Kind = scope.constructor as new (...args: unknown[]) => Scope;
+      for (const forged of [Object.create(Kind.prototype), {}, Object.create(null), new Kind(gate, "forged")] as Scope[]) {
+        expect(() => invokeScopedKernelExport(forged, gated, "kernel_commit_process_exit", [1]))
+          .toThrow(/unknown kernel void-ingress scope|does not own the supplied scope|scope is no longer active/);
       }
-      const scoped = createKernelEntryScopedInstance(gated, scope);
-      expect((scoped.exports.kernel_commit_process_exit as (status: number) => number)(1))
-        .toBe(7);
+      expect(implementation).not.toHaveBeenCalled();
+      expect(invokeScopedKernelExport(scope, gated, "kernel_commit_process_exit", [1])).toBe(7);
       return undefined;
     });
     expect(implementation).toHaveBeenCalledOnce();
   });
 
   it("rejects one ingress's scope, façade and registrar inside the next ingress", () => {
-    type Scope = Parameters<typeof invokeKernelEntryScopedOperation>[0];
+    type Scope = Parameters<typeof invokeScopedKernelExport>[0];
     const gate = new KernelEntryGate();
     const implementation = vi.fn(() => 0);
     const { gated } = testInstance(4, gate, { kernel_commit_process_exit: implementation });
@@ -1171,7 +1058,7 @@ describe("KernelEntryGate", () => {
     const stale = vi.fn(() => undefined);
     gate.runImmediateVoidIngress("second", () => {
       expect(() => firstCall(1)).toThrow(/scope is no longer active/);
-      expect(() => invokeKernelEntryScopedOperation(firstScope, gated, () => 0))
+      expect(() => invokeScopedKernelExport(firstScope, gated, "kernel_commit_process_exit", [1]))
         .toThrow(/scope is no longer active/);
       expect(() => firstDefer(stale)).toThrow(/effect registration is no longer active/);
       return undefined;

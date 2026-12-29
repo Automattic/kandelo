@@ -72,7 +72,7 @@ const hiddenPackageSymbols = [
   "createCentralizedKernelWorkerTestDouble",
   "createKernelEntryGatedInstance",
   "createKernelEntryScopedInstance",
-  "invokeKernelEntryScopedOperation",
+  "invokeScopedKernelExport",
   "unwrapKernelEntryGatedInstance",
   "unwrapKernelEntryGatedExport",
   "kernelEntryInvokerForInstance",
