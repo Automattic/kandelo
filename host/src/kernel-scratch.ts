@@ -94,7 +94,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_rootfs_storage_digest",
   "kernel_rootfs_inspect_file_version",
   "kernel_library_variant_admit",
-  "kernel_rootfs_lazy_resource_limits",
   "kernel_select",
   "kernel_send",
   "kernel_session_snapshot",
@@ -227,8 +226,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_syscall_history":
       // the pid at arg 0, the history text out at arg 1.
       return REQUIRED_POINTER_1;
-    case "kernel_rootfs_lazy_resource_limits":
-      return REQUIRED_POINTER_1;
     case "kernel_fork_launch":
     case "kernel_get_process_exec_generation":
     case "kernel_getrusage":
@@ -339,7 +336,6 @@ function isKernelScratchExportName(
     case "kernel_rootfs_storage_digest":
     case "kernel_rootfs_inspect_file_version":
     case "kernel_library_variant_admit":
-    case "kernel_rootfs_lazy_resource_limits":
     case "kernel_select":
     case "kernel_send":
     case "kernel_setsockopt":

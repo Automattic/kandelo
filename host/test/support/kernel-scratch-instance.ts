@@ -131,10 +131,6 @@ function signatures(
       parameters: [],
       result: i32,
     },
-    kernel_rootfs_lazy_resource_limits: {
-      parameters: [i32, pointer, i32],
-      result: i32,
-    },
     kernel_get_parent_pid: {
       parameters: [i32],
       result: i32,

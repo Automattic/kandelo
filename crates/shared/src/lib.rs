@@ -1092,6 +1092,10 @@ pub mod machine_request_wire {
         pub const MEMORY_GROUP_CREATE: u32 = 2;
     }
 
+    /// The addresses from which files of the image are fetched when a program
+    /// first reads them: for each, once, a `u32` length and its bytes.
+    pub const KIND_LIST_DOWNLOADS: u32 = 34;
+
     /// Files into and out of a machine. All numbers are little-endian, and a
     /// text has a `u32` length before it.
     pub mod exchange {
@@ -4018,7 +4022,9 @@ pub mod abi {
     /// 185: a mount can be read-only.
     /// 186: the kernel decides when it writes a saved computer's disk
     ///     (`kernel_disk_maintain` is gone).
-    pub const HOST_ADAPTER_VERSION: u32 = 186;
+    /// 187: the addresses of files that are still to be fetched are the answer
+    ///     to a request (`kernel_rootfs_lazy_resource_limits` is gone).
+    pub const HOST_ADAPTER_VERSION: u32 = 187;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

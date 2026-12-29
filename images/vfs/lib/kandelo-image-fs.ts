@@ -5,8 +5,6 @@ import type { FilesystemLayoutScope, VfsImageMetadata } from "./vfs-image-filesy
 import type { ZipEntry } from "./zip";
 import { sha256Words } from "../../../host/src/vfs/image-integrity";
 import { PositionedImageTargets, type PositionedImageTarget } from "./positioned-image-targets";
-import { ImageManifestMemoryScope, imageJsonOperationMemory } from "../../../host/src/vfs/image-manifest-memory";
-import { storageMetadataError } from "../../../host/src/vfs/storage-memory-budget";
 import {
   normalizeLazyArchiveMountPrefix,
   planLazyArchiveEntries,
@@ -1516,46 +1514,37 @@ export class KandeloImageFs {
       "",
     );
     if (size === 0) return null;
-    const scope = new ImageManifestMemoryScope(imageJsonOperationMemory);
+    const buf = this.exports.sm_alloc(size);
+    if (buf === 0) throw new KandeloImageError(ERRNO.ENOMEM, "getImageMetadata", "");
     try {
-      scope.retain(size);
-      const buf = this.exports.sm_alloc(size);
-      if (buf === 0) throw storageMetadataError();
-      try {
-        const n = this.check(
-          this.exports.sm_image_metadata(buf, size),
-          "getImageMetadata",
-          "",
-        );
-        return JSON.parse(decoder.decode(this.mem.subarray(buf, buf + n))) as VfsImageMetadata;
-      } finally { this.exports.sm_free(buf, size); }
-    } finally {
-      scope.dispose();
-    }
+      const n = this.check(
+        this.exports.sm_image_metadata(buf, size),
+        "getImageMetadata",
+        "",
+      );
+      return JSON.parse(decoder.decode(this.mem.subarray(buf, buf + n))) as VfsImageMetadata;
+    } finally { this.exports.sm_free(buf, size); }
   }
 
   setImageMetadata(metadata: unknown | null): void {
-    const scope = new ImageManifestMemoryScope(imageJsonOperationMemory);
-    try {
-      const bytes = metadata === null
-        ? new Uint8Array(0)
-        : encoder.encode(scope.encode(metadata));
-      this.withBytes(bytes, (pointer, length) =>
-        this.check(
-          this.exports.sm_set_image_options(
-            BigInt(this.requestedCapacityBytes),
-            bytes.byteLength === 0 ? 0 : pointer,
-            length,
-            // Negative means "each inode keeps its own times". There is no such
-            // instant, so the whole negative range is free to mean unset without
-            // stealing a representable value.
-            BigInt(this.normalizeTimestampsMs ?? -1),
-          ),
-          "setImageMetadata",
-          "",
-        ));
-      this.lastMetadata = metadata;
-    } finally { scope.dispose(); }
+    const bytes = metadata === null
+      ? new Uint8Array(0)
+      : encoder.encode(JSON.stringify(metadata));
+    this.withBytes(bytes, (pointer, length) =>
+      this.check(
+        this.exports.sm_set_image_options(
+          BigInt(this.requestedCapacityBytes),
+          bytes.byteLength === 0 ? 0 : pointer,
+          length,
+          // Negative means "each inode keeps its own times". There is no such
+          // instant, so the whole negative range is free to mean unset without
+          // stealing a representable value.
+          BigInt(this.normalizeTimestampsMs ?? -1),
+        ),
+        "setImageMetadata",
+        "",
+      ));
+    this.lastMetadata = metadata;
   }
 
   /**

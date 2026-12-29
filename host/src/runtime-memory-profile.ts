@@ -120,10 +120,6 @@ export function selectKernelMaxPages(requested: number | undefined, ceiling = DE
   return requested;
 }
 
-export function selectRootfsHostMetadataBytes(kernelMaxPages?: number): number {
-  return Math.min(16 * 1024 * 1024, Math.floor(selectKernelMaxPages(kernelMaxPages) * WASM_PAGE_SIZE / 8));
-}
-
 export function selectVfsFileReadBytes(requested?: number, kernelMaxPages?: number): number {
   const ceiling = Math.min(MAX_REPORTABLE_TRANSFER_BYTES, selectKernelMaxPages(kernelMaxPages) * WASM_PAGE_SIZE);
   if (requested === undefined) return Math.min(64 * 1024 * 1024, Math.floor(ceiling / 4));

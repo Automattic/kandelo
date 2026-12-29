@@ -2664,7 +2664,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 186,
+      "required_host_adapter_version": 187,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2962,7 +2962,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 186,
+    "version": 187,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5397,11 +5397,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_rootfs_lazy_resource_limits",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_rootfs_metadata_used_bytes",
       "signature": "() -> (i32)"
     },
@@ -6393,6 +6388,7 @@
       "giveInput": 16,
       "kernelMemory": 13,
       "listDirectory": 2,
+      "listDownloads": 34,
       "listProcesses": 9,
       "nextSelection": 22,
       "offerFiles": 24,

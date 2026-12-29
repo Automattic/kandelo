@@ -5804,3 +5804,11 @@ of `kernel_wait_next_timeout_ns`, and `kernel_drain_wait_completions` does the
 work. A failed write is reported once with `host_disk_note`, not every 2 seconds.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 187
+
+The addresses from which an image's files are still to be fetched are the
+answer to a machine request, `KIND_LIST_DOWNLOADS`.
+`kernel_rootfs_lazy_resource_limits` is gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
