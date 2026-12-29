@@ -6,6 +6,7 @@ import { networkInterfaces } from "node:os";
 import { buildTerminalCommand, parseTerminalCommandResult } from "./support/terminal-command";
 import { canvasPosition, kmsDisplaySettled, kmsGeometry, modeBox, modePixels, modePixelToClient, sinkCanvas, type ClientRect } from "./support/kms-geometry";
 import { armReplayCapture, markReplayCapture } from "./support/kgpu-replay-capture";
+import { installGuestPointerTrace, traceGuestPointer } from "./support/guest-pointer";
 
 const running = (page: Page) => expect(page.locator(".kdock-status-text"))
   .toHaveAttribute("data-status", "running", { timeout: 180_000 });
@@ -464,41 +465,36 @@ test("Freeciv's SDL2 client renders its main menu", async ({ page }) => {
 test("overlapping mouse buttons produce distinct kernel input records", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "trusted mouse chord regression targets Chromium");
   test.setTimeout(120_000);
-  await page.addInitScript(() => {
-    (globalThis as any).__mouseButtonTrace = [];
-    const post = Worker.prototype.postMessage;
-    Worker.prototype.postMessage = function (message: any, ...rest: any[]) {
-      const records = message?.type === "input_event_batch_inject" ? message.records
-        : message?.type === "input_event_inject" ? [message] : [];
-      for (const event of records) {
-        if (event.device === 1 && event.ev_type === 1) {
-          (globalThis as any).__mouseButtonTrace.push([event.code, event.value]);
-        }
-      }
-      return Reflect.apply(post, this, [message, ...rest]);
-    };
-  });
+  await installGuestPointerTrace(page);
   await gotoMachine(page, "freeciv");
   await running(page);
+  const pointer = await traceGuestPointer(page, command => guestCommand(page, command));
   await showGame(page);
   const box = await modeBox(page);
+  const { mode } = await kmsGeometry(page);
   await waitForPanel(page, box.width - 60, box.height - 60);
+  /** The machine has read the pointer at `dx` CSS pixels from the mode's
+   * left, and so everything the page sent before. */
+  const pointerAt = (dx: number) => expect.poll(async () => {
+    const x = (await pointer.position())[0];
+    return x === undefined ? Infinity : Math.abs(x * (mode.width - 1) / 65535 - dx * mode.width / box.width);
+  }).toBeLessThanOrEqual(1);
   await page.mouse.move(box.x + 300, box.y + 180);
-  await page.evaluate(() => { (globalThis as any).__mouseButtonTrace = []; });
+  await pointerAt(300);
   // Pointer Events use pointermove for the second press and first release.
-  // Observe the real worker messages without replacing their dispatch.
   await page.mouse.down({ button: "left" });
   await page.mouse.down({ button: "right" });
   await page.mouse.up({ button: "left" });
   await page.mouse.up({ button: "right" });
   await page.mouse.move(box.x + 310, box.y + 180);
-  const events = await page.evaluate(() => (globalThis as any).__mouseButtonTrace);
+  await pointerAt(310);
+  const events = await pointer.buttons();
   writeFileSync(test.info().outputPath("freeciv-mouse-chord-events.json"), JSON.stringify(events));
-  expect(events).toEqual([[272, 1], [273, 1], [272, 0], [273, 0]]);
+  const expected = [[272, 1], [273, 1], [272, 0], [273, 0]];
+  expect(events).toEqual(expected);
   // Simulate an OS/browser transition that loses both release notifications.
   // The next trusted movement reports buttons=0 and must end the old press.
   await page.evaluate(() => {
-    (globalThis as any).__mouseButtonTrace = [];
     const block = (e: Event) => e.stopImmediatePropagation();
     window.addEventListener("pointerup", block, true);
     window.addEventListener("lostpointercapture", block, true);
@@ -514,29 +510,33 @@ test("overlapping mouse buttons produce distinct kernel input records", async ({
   } finally {
     await page.evaluate(() => (globalThis as any).__unblockPointerRelease());
   }
-  expect(await page.evaluate(() => (globalThis as any).__mouseButtonTrace))
-    .toEqual([[272, 1], [272, 0]]);
+  await pointerAt(330);
+  expected.push([272, 1], [272, 0]);
+  expect(await pointer.buttons()).toEqual(expected);
   const input = await page.context().newCDPSession(page);
   await input.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 2 });
-  await page.evaluate(() => { (globalThis as any).__mouseButtonTrace = []; });
   try {
     await input.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [
       { id: 1, x: box.x + 300, y: box.y + 180 },
     ] });
-    await expect.poll(() => page.evaluate(() => (globalThis as any).__mouseButtonTrace))
-      .toEqual([[272, 1]]);
+    expected.push([272, 1]);
+    await expect.poll(pointer.buttons).toEqual(expected);
     // A hovering mouse is a different pointer; its buttons=0 must not
-    // release the finger that owns the guest's current drag.
+    // release the finger that owns the guest's current drag. The finger
+    // moves after it, so its position shows that the mouse has had its turn.
     await page.mouse.move(box.x + 350, box.y + 180);
-    expect(await page.evaluate(() => (globalThis as any).__mouseButtonTrace))
-      .toEqual([[272, 1]]);
+    await input.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [
+      { id: 1, x: box.x + 270, y: box.y + 180 },
+    ] });
+    await pointerAt(270);
+    expect(await pointer.buttons()).toEqual(expected);
   } finally {
     await input.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await input.send("Emulation.setTouchEmulationEnabled", { enabled: false });
     await input.detach();
   }
-  expect(await page.evaluate(() => (globalThis as any).__mouseButtonTrace))
-    .toEqual([[272, 1], [272, 0]]);
+  expected.push([272, 0]);
+  await expect.poll(pointer.buttons).toEqual(expected);
   // Require real native buttons to accept subsequent clicks, twice.
   for (let i = 0; i < 2; i++) {
     await clickMode(page, { position: await menuPosition(page, "options") });
@@ -1370,18 +1370,7 @@ for (const density of [1, 2]) {
     test("pointer lock pans the map and preserves clicks", async ({ page, browserName }) => {
       test.skip(browserName !== "chromium", "trusted pointer lock regression targets Chromium");
       test.setTimeout(240_000);
-      await page.addInitScript(() => {
-        (globalThis as any).__pointerTrace = [];
-        const post = Worker.prototype.postMessage;
-        Worker.prototype.postMessage = function (message: any, ...rest: any[]) {
-          const records = message?.type === "input_event_batch_inject" ? message.records
-            : message?.type === "input_event_inject" ? [message] : [];
-          for (const event of records) {
-            if (event.device === 1) (globalThis as any).__pointerTrace.push(event);
-          }
-          return Reflect.apply(post, this, [message, ...rest]);
-        };
-      });
+      await installGuestPointerTrace(page);
       await gotoMachine(page, "freeciv");
       await running(page);
       await showGame(page);
@@ -1415,6 +1404,7 @@ for (const density of [1, 2]) {
         }, png.toString("base64"));
       };
       await expect.poll(terrain).toBeGreaterThan(5_000);
+      const pointer = await traceGuestPointer(page, command => guestCommand(page, command));
       await showGame(page, { pointerLock: true });
       // Capture on empty terrain: clicking the starting unit stack opens
       // Freeciv's unit picker, whose modal correctly disables edge scrolling.
@@ -1434,15 +1424,13 @@ for (const density of [1, 2]) {
       };
       const status = await page.getByText(/\d+×\d+ · \d+ flips/).innerText();
       const [, width, height] = status.match(/(\d+)×(\d+)/)!.map(Number);
-      const position = () => page.evaluate(({ width, height }) => {
-        const events = (globalThis as any).__pointerTrace as { ev_type: number; code: number; value: number }[];
-        // Decode the stable absolute-device range into the current scanout,
-        // as the guest's cached evdev bounds do after a display mode change.
-        return [width, height].map((extent, code) => {
-          const value = events.filter(e => e.ev_type === 3 && e.code === code).at(-1)?.value;
-          return value === undefined ? undefined : Math.floor(value * (extent - 1) / 65535);
-        });
-      }, { width, height });
+      // Decode the stable absolute-device range into the current scanout,
+      // as the guest's cached evdev bounds do after a display mode change.
+      const position = async () => {
+        const at = await pointer.position();
+        return [width, height].map((extent, axis) => at[axis] === undefined ? undefined
+          : Math.floor(at[axis]! * (extent - 1) / 65535));
+      };
       const scale = Math.min(box.width / width, box.height / height);
       // Native relative events must reach the last valid pixel, stay there
       // through overshoot, and reverse immediately in the same guest grid.
@@ -1476,14 +1464,17 @@ for (const density of [1, 2]) {
       await waitForOptions(page, false);
       await capture();
       await expect.poll(captured).toBe("CANVAS");
+      // The machine has had each click above, and nothing else: the capture,
+      // the one while locked, the one on Options, and the second capture.
+      const clicks = (count: number) => Array.from({ length: count }, () => [[272, 1], [272, 0]]).flat();
+      await expect.poll(pointer.buttons).toEqual(clicks(4));
       await page.mouse.down();
+      await expect.poll(pointer.buttons).toEqual([...clicks(4), [272, 1]]);
       // Leaving the pane must release capture and the guest's held button.
       await page.getByRole("button", { name: "Terminal", exact: true }).evaluate((button: HTMLButtonElement) => button.click());
       await expect.poll(captured).toBeNull();
+      await expect.poll(pointer.buttons).toEqual(clicks(5));
       await page.mouse.up();
-      await expect.poll(() => page.evaluate(() => (globalThis as any).__pointerTrace
-        .filter((e: any) => e.ev_type === 1 && e.code === 272).map((e: any) => e.value).slice(-2)))
-        .toEqual([1, 0]);
       await showGame(page, { pointerLock: true });
       await capture();
       await expect.poll(captured).toBe("CANVAS");
@@ -1758,15 +1749,18 @@ for (const density of [1, 2]) {
           return use.call(this, program);
         };
         const vec4 = proto.uniform4iv;
-        proto.uniform4iv = function (this: WebGL2RenderingContext, ...args: unknown[]) {
+        // The Rust renderer passes its whole memory with the values' offset
+        // and count (host/src/kgpu/gl-imports.ts).
+        proto.uniform4iv = function (this: WebGL2RenderingContext, location: WebGLUniformLocation | null,
+          data: Int32List, offset = 0, length = 0) {
+          let values = Array.from({ length: length || data.length - offset }, (_, i) => data[offset + i]!);
           if (presenter !== null && current === presenter && ++vec4Calls === 3 && throttleMs > 0) {
-            const rect = Array.from(args[1] as Int32Array);
             const now = performance.now();
-            if (shown === null || now - shownAt >= throttleMs) { shown = [rect[0]!, rect[1]!]; shownAt = now; }
-            args[1] = Int32Array.of(shown[0], shown[1], rect[2]!, rect[3]!);
+            if (shown === null || now - shownAt >= throttleMs) { shown = [values[0]!, values[1]!]; shownAt = now; }
+            values = [shown[0], shown[1], values[2]!, values[3]!];
           }
-          lastVec4 = Array.from(args[1] as Int32Array);
-          return Reflect.apply(vec4, this, args);
+          lastVec4 = values;
+          return vec4.call(this, location, values);
         };
         const take = OffscreenCanvas.prototype.transferToImageBitmap;
         OffscreenCanvas.prototype.transferToImageBitmap = function (this: OffscreenCanvas) {
