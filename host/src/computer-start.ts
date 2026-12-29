@@ -60,7 +60,6 @@ export function encodeComputerStart(start: ComputerStart): Uint8Array<ArrayBuffe
   words.forEach((word, index) => view.setUint32(8 * FIELD.imageDigest + 4 * index, word, true));
   if (build !== undefined) set(FIELD.buildSeed, build.seed, build.epochSeconds);
   globalThis.crypto.getRandomValues(record.subarray(8 * FIELD.exchangeNonce, 8 * FIELD.exchangeNonce + 8));
-  set(FIELD.exchangeBytes, exchange?.byteLimit ?? 0);
   if (memoryGroups !== undefined) set(FIELD.groupBytes, memoryGroups.totalBytes, memoryGroups.maximumGroups);
   set(FIELD.sound, config.sound ?? PcmTransportMode.Silent);
   if (contract !== null) record.set(contract, 8 * FIELD.programContract);

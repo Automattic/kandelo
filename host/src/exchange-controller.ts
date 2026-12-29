@@ -127,13 +127,6 @@ export interface ExchangeTransport {
 const READ_CHUNK_BYTES = 64 * 1024;
 const { goesOn: GOES_ON, ends: ENDS, fails: FAILS } = MACHINE_REQUEST_WIRE.exchange;
 
-/**
- * The exchange quota for `work/` and `outbox/`: the smaller of 256 MiB and a
- * quarter of the kernel's memory, since those bytes live in kernel memory.
- */
-export function exchangeByteLimit(kernelMaxPages: number): number {
-  return Math.min(256 * 1024 * 1024, Math.floor((kernelMaxPages * 65536) / 4));
-}
 const DEFAULT_CONSUMER_TIMEOUT_MS = 30_000;
 
 /**

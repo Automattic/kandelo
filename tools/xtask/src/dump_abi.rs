@@ -5477,7 +5477,6 @@ fn computer_start_wire() -> Value {
             "buildSeed": wire::BUILD_SEED,
             "buildEpoch": wire::BUILD_EPOCH,
             "exchangeNonce": wire::EXCHANGE_NONCE,
-            "exchangeBytes": wire::EXCHANGE_BYTES,
             "groupBytes": wire::GROUP_BYTES,
             "groups": wire::GROUPS,
             "sound": wire::SOUND,

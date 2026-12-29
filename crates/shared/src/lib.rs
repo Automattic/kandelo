@@ -798,20 +798,18 @@ pub mod computer_start_wire {
     pub const BUILD_EPOCH: usize = 10;
     /// A number that no earlier computer had.
     pub const EXCHANGE_NONCE: usize = 11;
-    /// The most bytes in the exchange. 0 leaves it to the kernel.
-    pub const EXCHANGE_BYTES: usize = 12;
     /// The memory for all memory groups, and how many there can be. 0 if there
     /// are none.
-    pub const GROUP_BYTES: usize = 13;
-    pub const GROUPS: usize = 14;
+    pub const GROUP_BYTES: usize = 12;
+    pub const GROUPS: usize = 13;
     /// `PCM_TRANSPORT_*` of [`crate::pcm`]: who plays the sound.
-    pub const SOUND: usize = 15;
+    pub const SOUND: usize = 14;
     /// With [`HAS_CONTRACT`]: the ABI contract that this kernel was built with,
     /// 32 bytes. A program built with another one is refused. The host tells it
     /// because it is stamped on the finished kernel file, so no code in it can
     /// know its own.
-    pub const PROGRAM_CONTRACT: usize = 16;
-    pub const FIELDS: usize = 20;
+    pub const PROGRAM_CONTRACT: usize = 15;
+    pub const FIELDS: usize = 19;
     pub const RECORD_BYTES: usize = 8 * FIELDS;
 
     pub const HAS_IMAGE_DIGEST: u64 = 1 << 0;
@@ -4015,7 +4013,9 @@ pub mod abi {
     ///     (`kernel_set_interrupt_timer`).
     /// 200: one call stops all memory groups (`kernel_memory_groups_stop`). What
     ///     told their protocol and the resource of one's memory is gone.
-    pub const HOST_ADAPTER_VERSION: u32 = 200;
+    /// 201: the kernel knows how much the exchange may hold
+    ///     (`computer_start_wire::EXCHANGE_BYTES` is gone).
+    pub const HOST_ADAPTER_VERSION: u32 = 201;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

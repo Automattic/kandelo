@@ -5970,3 +5970,11 @@ host called for each member of each group.
 and `kernel_group_place_reserve` names the group's memory.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 201
+
+The start record has no `EXCHANGE_BYTES`, and what follows it moved by one field.
+The kernel limits the files of the exchange to 256 MiB, or to a quarter of its
+own memory if that is less, as both hosts asked before.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
