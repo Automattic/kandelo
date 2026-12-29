@@ -16,6 +16,7 @@ import {
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 import {
   ABI_SYSCALLS,
+  HOST_INTERCEPTED_SYSCALLS,
   MACHINE_REQUEST_WIRE,
   CH_ARGS,
   CH_ARG_SIZE,
@@ -340,11 +341,12 @@ it("tells the kernel's trace of a call that the host takes part in, and forgets 
   harness.kernelExports.kernel_process_detached = forgotten;
   // The kernel notes a call that it serves itself. It gets the words as the
   // program passed them.
-  dispatchScratchBoundarySyscallWithArgs(harness, ABI_SYSCALLS.ThreadCancel, [-65536, 1, 0x1_0000_0002]);
+  harness.kernelExports.kernel_launch_spawn = vi.fn(() => -22n);
+  dispatchScratchBoundarySyscallWithArgs(harness, HOST_INTERCEPTED_SYSCALLS.SYS_SPAWN, [-65536, 1, 0x1_0000_0002]);
 
   expect(traced).toHaveBeenCalledTimes(1);
   const [pid, , nr, a0lo, a0hi, a1lo, a1hi, a2lo, a2hi] = traced.mock.calls[0];
-  expect([pid, nr]).toEqual([channel.pid, ABI_SYSCALLS.ThreadCancel]);
+  expect([pid, nr]).toEqual([channel.pid, HOST_INTERCEPTED_SYSCALLS.SYS_SPAWN]);
   expect([a0lo | 0, a0hi | 0]).toEqual([-65536, -1]);
   expect([a1lo, a1hi]).toEqual([1, 0]);
   expect([a2lo, a2hi]).toEqual([2, 1]);

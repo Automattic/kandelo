@@ -212,20 +212,18 @@ describe("Rust-owned process wait lifecycle", () => {
     expect(signalSent).toHaveBeenCalledOnce();
   });
 
-  it("retires cancel state with an exact thread channel", () => {
+  it("removes an exact thread channel", () => {
     const memory = createSharedMemory();
     const channel = createChannel(7, memory, 256);
     const worker = createWorkerHarness({});
     worker.processes = new Map([[7, { channels: [channel], memory, source: memory }]]);
     worker.activeChannels = [channel];
-    worker.pendingCancels = new Set([channel]);
     worker.pendingSelectRetries = new Map();
     worker.socketTimeoutTimers = new Map();
     worker.channelTids = new Map([["7:256", 99]]);
 
     worker.removeChannel(7, 256);
 
-    expect(worker.pendingCancels.size).toBe(0);
     expect(worker.processes.get(7).channels).toEqual([]);
     expect(worker.activeChannels).toEqual([]);
     expect(worker.channelTids.has("7:256")).toBe(false);
@@ -955,7 +953,6 @@ function createWorkerHarness(
   const worker = Object.assign(createCentralizedKernelWorkerTestDouble(), {
     processes: new Map(),
     channelTids: new Map(),
-    pendingCancels: new Set(),
   });
   installKernelWorkerTestScratch(
     worker,

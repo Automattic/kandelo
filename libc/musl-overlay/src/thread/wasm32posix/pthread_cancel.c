@@ -17,12 +17,12 @@
  *   so a second pending flag would be redundant bookkeeping. The channel's
  *   generated one-shot request flags carry only transport authority: whether
  *   this request came through __syscall_cp, and whether the target's frozen
- *   cancellation state allows the host to wake that request.
+ *   cancellation state allows the kernel to wake that request.
  *
  * Flow:
  *   1. pthread_cancel(t) atomically sets `t->cancel = 1` and invokes
  *      SYS_thread_cancel(t->tid).
- *   2. The host intercepts SYS_thread_cancel. It interrupts an in-flight
+ *   2. The kernel serves SYS_thread_cancel. It interrupts an in-flight
  *      cancellation point with EINTR only when that exact request also
  *      advertised cancellation-wake authority. PTHREAD_CANCEL_DISABLE omits
  *      that authority, so the operation and any finite deadline remain live
@@ -87,12 +87,11 @@ int pthread_cancel(pthread_t t)
 	}
 
 	/* Wake the target if it is currently blocked in a cancel-point
-	 * syscall (Atomics.wait on the channel).  The host is responsible
-	 * for completing any in-flight cancel-point syscall with -EINTR so
-	 * the target drops out of the wait and runs the post-syscall
-	 * __syscall_cp_check in libc/glue/channel_syscall.c.
+	 * syscall.  The kernel completes any in-flight cancel-point syscall
+	 * that allows it with -EINTR so the target drops out of the wait and
+	 * runs the post-syscall __syscall_cp_check in libc/glue/channel_syscall.c.
 	 *
-	 * If the target is not blocked the host treats this as a no-op and
+	 * If the target is not blocked the kernel remembers the cancel and
 	 * returns 0; the target will observe self->cancel on its next
 	 * cancel-point entry. */
 	if (t->tid > 0) {

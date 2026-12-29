@@ -7237,14 +7237,28 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
             channel_legacy_pshared(nr, a1 as u32, a2 as u32)
         }
         syscall_numbers::SYS_THREAD_CANCEL => {
-            // SYS_THREAD_CANCEL: (target_tid). Host-owned wait state is woken
-            // in kernel-worker.ts; release FIFO reservations and restore a
-            // ppoll/pselect temporary mask before the interrupted target can
-            // leave kernel-owned state behind.
+            // SYS_THREAD_CANCEL: (target_tid). The program has set the
+            // target's cancel flag already, which counts for all but a thread
+            // that waits. A wait ends only where the program allows it.
             let (_gkl, proc) = unsafe { get_process() };
             let Ok(target_tid) = u32::try_from(a1) else {
                 return -(Errno::ESRCH as i32);
             };
+            // A thread names itself when a signal handler ended its wait and
+            // it needs its signal mask back, and a host does so for a thread
+            // that it ends. Either way the thread's wait is over.
+            if target_tid != syscalls::current_tid_for_process(proc) {
+                // libc does not look at the answer: a thread that is gone
+                // needs no cancel.
+                if !proc.is_live_explicit_tid(target_tid) {
+                    return 0;
+                }
+                #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+                direct::cancel_task(proc.pid, target_tid);
+                if !crate::wait_park::request_cancel(proc.pid, target_tid) {
+                    return 0;
+                }
+            }
             match syscalls::cancel_host_owned_wait_for_live_tid(proc, target_tid) {
                 Ok(()) => 0,
                 Err(error) => -(error as i32),
@@ -13899,10 +13913,8 @@ fn settle_retry_waits(mut now: Option<i64>) {
 ///   (SYS_THREAD_CANCEL on the target's channel), in the cancel's own entry,
 ///   so the park is gone (`FLAG_CANCELLED`) before any completion can exist.
 ///   Any other cancel -- a plain syscall, or cancellation disabled -- stays
-///   pending in the host for the thread's next cancellation point, and the
-///   queued path does nothing with it at completion either: the host acts
-///   on a pending cancel only when a request parks (`#parkInKernel`) and in
-///   that cleanup.
+///   pending (`wait_park::request_cancel`) for the thread's next cancellation
+///   point, and the queued path does nothing with it at completion either.
 ///   Publishing here therefore gives the same result and leaves the cancel
 ///   armed exactly as the queued path does.
 /// - The park is the authority. The completion being decided belongs to

@@ -24,7 +24,6 @@ SYS_EXECVEAT = "As SYS_EXECVE."
 SYS_CLONE = "Starts a thread."
 SYS_EXIT = "Ends a thread."
 SYS_EXIT_GROUP = "Ends a process with all its threads."
-SYS_THREAD_CANCEL = "The JavaScript host still ends some waits of a cancelled thread itself. The Wasmtime host leaves the call to the kernel."
 
 [[group]]
 name = "The kernel's own memory and threads"

@@ -17,15 +17,14 @@ import {
   CHANNEL_REQUEST_FLAG_CANCELLATION_POINT,
   CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED,
   KERNEL_WAIT_PARKED_ERRNO,
+  SERVE_CALL,
   WAIT_COMPLETION_FIELDS,
-  WAIT_COMPLETION_FLAGS,
   WAKEUP_EVENT_FIELDS,
   WAKEUP_EVENT_TYPES,
 } from "../src/generated/abi";
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
 
 const EAGAIN = 11;
-const EINTR = 4;
 const ESRCH = 3;
 const SIGUSR1 = 10;
 const WIDTHS = [
@@ -324,7 +323,7 @@ describe("blocking retry snapshot contract", () => {
       "  #captureChannelRequest(\n    channel: ChannelInfo,",
     );
     const hostCaptureEnd = KERNEL_WORKER_SOURCE.indexOf(
-      "\n  /** Fail closed",
+      "\n  #finishChannelRequest(",
       hostCaptureStart,
     );
     expect(hostCaptureStart, "host request-identity capture start")
@@ -586,114 +585,24 @@ describe("remaining pointer-bearing blocking retry snapshots", () => {
   );
 
   it.each(WIDTHS)(
-    "%s cancellation ends an exact kernel sleep and leaves rem alone",
+    "%s tells the kernel which waits pthread_cancel may end",
     (_name, pointerWidth) => {
-      const harness = createRetryHarness(pointerWidth, {
-        channelOffsets: [4 * 65_536, 6 * 65_536],
-      });
-      const [callerChannel, targetChannel] = harness.channels;
-      const targetTid = 77;
-      harness.worker.channelTids.set(
-        `${targetChannel.pid}:${targetChannel.channelOffset}`,
-        targetTid,
-      );
-      const remainderPointer = 0x1100;
-      harness.processBytes.fill(
-        0x5a,
-        remainderPointer,
-        remainderPointer + 16,
-      );
-      writeRequest(
-        harness,
-        ABI_SYSCALLS.Nanosleep,
-        [0x1000n, BigInt(remainderPointer)],
-        targetChannel,
-        true,
-      );
-      const generation = 12;
-      let decided = false;
-      const syscalls: number[] = [];
-      harness.kernelExports.kernel_handle_channel = vi.fn(
-        (rawPointer: number | bigint) => {
-          const view = kernelView(harness, rawPointer);
-          const syscall = view.getUint32(CH_SYSCALL, true);
-          syscalls.push(syscall);
-          if (syscall === ABI_SYSCALLS.Nanosleep) {
-            publishKernelResult(view, generation, KERNEL_WAIT_PARKED_ERRNO);
-          } else {
-            // The exact-task cleanup: the kernel ends the park with EINTR.
-            decided = true;
-            publishKernelResult(view, 0, 0);
-          }
+      const harness = createRetryHarness(pointerWidth);
+      const options: number[] = [];
+      harness.kernelExports.kernel_serve_call = vi.fn(
+        (rawPointer: number | bigint, _capacity: number, _pid: number, _tid: number, given: number) => {
+          options.push(given & SERVE_CALL.cancel_wakes);
+          publishKernelResult(kernelView(harness, rawPointer), 0, 0);
           return 0;
         },
       );
-      harness.kernelExports.kernel_drain_wait_completions = vi.fn(
-        (rawPointer: number | bigint) => {
-          if (!decided) return 0;
-          decided = false;
-          const view = kernelView(harness, rawPointer);
-          const F = WAIT_COMPLETION_FIELDS;
-          view.setBigUint64(F.generation.offset, BigInt(generation), true);
-          view.setUint32(F.pid.offset, targetChannel.pid, true);
-          view.setUint32(F.tid.offset, targetTid, true);
-          view.setInt32(F.value.offset, -EINTR, true);
-          view.setUint32(F.flags.offset, WAIT_COMPLETION_FLAGS.cancelled, true);
-          return 1;
-        },
-      );
-      harness.kernelExports.kernel_drain_wakeup_events = vi.fn(
-        (rawPointer: number | bigint) => {
-          if (!decided) return 0;
-          const view = kernelView(harness, rawPointer);
-          view.setUint32(WAKEUP_EVENT_FIELDS.idx.offset, 0, true);
-          view.setUint16(
-            WAKEUP_EVENT_FIELDS.wakeType.offset,
-            WAKEUP_EVENT_TYPES.waitComplete,
-            true,
-          );
-          return 1;
-        },
-      );
-      harness.kernelExports.kernel_wait_next_timeout_ns = vi.fn(() => -1n);
-
-      harness.worker.handleSyscall(targetChannel);
-      expect(targetChannel.kernelWaitGeneration).toBe(generation);
-
-      writeRequest(
-        harness,
-        ABI_SYSCALLS.ThreadCancel,
-        [BigInt(targetTid)],
-        callerChannel,
-      );
-      harness.worker.handleSyscall(callerChannel);
-
-      expect(requestResult(harness, callerChannel)).toEqual({
-        status: CHANNEL_STATUS_COMPLETE,
-        returnValue: 0,
-        errno: 0,
-      });
-      expect(requestResult(harness, targetChannel)).toEqual({
-        status: CHANNEL_STATUS_COMPLETE,
-        returnValue: -EINTR,
-        errno: EINTR,
-      });
-      expect(targetChannel.kernelWaitGeneration).toBeUndefined();
-      expect(harness.worker.pendingCancels.has(targetChannel)).toBe(false);
-      // POSIX leaves rem unspecified for cancellation; the kernel writes it
-      // only for a signal interruption, and the host never writes it.
-      expect(
-        Array.from(
-          harness.processBytes.slice(
-            remainderPointer,
-            remainderPointer + 16,
-          ),
-        ),
-      ).toEqual(new Array(16).fill(0x5a));
-      expect(syscalls).toEqual([
-        ABI_SYSCALLS.Nanosleep,
-        ABI_SYSCALLS.ThreadCancel,
-      ]);
+      // A plain call, one made with cancellation disabled, and one that lets
+      // itself be cancelled.
+      for (const [point, wakeAllowed] of [[false, false], [true, false], [true, true]] as const) {
+        writeRequest(harness, ABI_SYSCALLS.Nanosleep, [0x1000n, 0n], harness.channel, point, wakeAllowed);
+        harness.worker.handleSyscall(harness.channel);
+      }
+      expect(options).toEqual([0, 0, SERVE_CALL.cancel_wakes]);
     },
   );
 });

@@ -31,7 +31,7 @@ function harness(settle: (completing: number) => number = () => 0) {
     return [pid, { pid, memory, source: memory, channels: [{ pid, memory, source: memory, channelOffset: 0 }] }];
   }));
   const kw = Object.assign(createCentralizedKernelWorkerTestDouble(), {
-    config: {}, currentHandlePid: 0, channelTids: new Map(), pendingCancels: new Set(), processes,
+    config: {}, currentHandlePid: 0, channelTids: new Map(), processes,
   });
   const exports = {
     kernel_drain_wakeup_events: () => 0,
