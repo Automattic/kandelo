@@ -69,6 +69,7 @@ host/test/compiled-worker-entry.test.ts	prepared-product
 host/test/compiler-builtins-guest.test.ts	prepared-product
 host/test/compiler-inputs.test.ts	prepared-product
 host/test/composer-file.test.ts	prepared-product
+host/test/computer-worker.test.ts	source-only
 host/test/concurrent-launch.test.ts	prepared-product
 host/test/connected-names-kernel.test.ts	prepared-product
 host/test/continuation-library.test.ts	prepared-product

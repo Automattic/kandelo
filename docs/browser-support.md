@@ -169,12 +169,12 @@ Service Worker ──MessagePort──> Main Thread         │
 | Component | Location | Purpose |
 |-----------|----------|---------|
 | `BrowserKernel` | `host/src/browser-kernel-host.ts` | Main-thread proxy that sends messages to the browser kernel worker |
-| Browser kernel worker entry | `host/src/browser-kernel-worker-entry.ts` | Hosts CentralizedKernelWorker and owns process lifecycle |
+| Kernel worker | `host/src/computer-worker.ts`, started from `host/src/browser-kernel-worker-entry.ts` | Hosts CentralizedKernelWorker, runs its programs and serves the page. The entry has what only a browser needs |
 | `CentralizedKernelWorker` | Kernel worker | Kernel instance, handles all syscalls |
 | Worker supervisor | `host/src/worker-supervisor.ts`, started from the process worker entry | Sibling of the kernel worker that owns every process and thread Worker ([in-thread kernel](in-thread-kernel.md#the-worker-supervisor)) |
 | Process Workers | Sub-workers of the Worker supervisor | One per process, communicates via SharedArrayBuffer + Atomics |
 | Service Worker | `apps/browser-demos/public/service-worker.js` | Intercepts HTTP for nginx/WordPress demos |
-| Connection pump | `host/src/browser-kernel-worker-entry.ts` | Bridges HTTP requests to kernel TCP pipes |
+| HTTP requests | `sendHttpRequest` in `host/src/kernel-worker.ts` | Passes a page's HTTP request to the server in the computer |
 
 Production worker bundles are minified and hold only ASCII characters. Every
 guest process and thread loads the worker entry, and V8 stores a script with

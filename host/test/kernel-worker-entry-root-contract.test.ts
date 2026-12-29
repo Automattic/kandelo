@@ -47,7 +47,7 @@ const REVIEWED_KERNEL_WORKER_CALLS = new Set([
   ...REVIEWED_KERNEL_WORKER_HELPERS,
   "installBrowserCa",
   "forwardFramebuffers",
-  "platform.kernelStarted",
+  "platform.made",
   "platform.filesReady",
 ]);
 
@@ -72,7 +72,8 @@ function unwrapExpression(expression: ts.Expression): ts.Expression {
 
 function isKernelWorker(expression: ts.Expression): boolean {
   const unwrapped = unwrapExpression(expression);
-  return ts.isIdentifier(unwrapped) && ["kernelWorker", "kernel"].includes(unwrapped.text);
+  const name = ts.isPropertyAccessExpression(unwrapped) ? unwrapped.name : unwrapped;
+  return ts.isIdentifier(name) && ["kernelWorker", "kernel"].includes(name.text);
 }
 
 function memberName(
@@ -236,7 +237,7 @@ function kernelCallbackNames(sourceText: string, fileName: string): string[] {
 }
 
 describe("kernel worker entry-root authority contract", () => {
-  it.each([...ENTRY_SOURCES, "../src/start-computer.ts"])(
+  it.each([...ENTRY_SOURCES, "../src/start-computer.ts", "../src/computer-worker.ts"])(
     "%s uses only the reviewed worker surface",
     (relativePath) => {
       const url = new URL(relativePath, import.meta.url);
