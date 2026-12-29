@@ -222,6 +222,8 @@ cp "$ICU_SRC/config/mh-linux" "$ICU_SRC/config/mh-unknown"
 # with `-shared --experimental-pic`. wasm-ld requires EVERY input object to be
 # position-independent; a non-PIC ICU object triggers "R_WASM_MEMORY_ADDR_SLEB
 # cannot be used against symbol ...; recompile with -fPIC" at the intl.so link.
+# --disable-dyload: ICU calls dlopen() only for its plugins, which are off by
+# default. The call alone makes every program with ICU carry Kandelo's loader.
 CXXFLAGS="-O2 -std=c++17 -fPIC" \
 CFLAGS="-O2 -fPIC" \
 LDFLAGS="-lc++ -lc++abi" \
@@ -229,7 +231,7 @@ wasm32posix-configure \
     --with-cross-build="$HOST_BUILD" \
     --enable-static --disable-shared \
     --disable-tools --disable-tests --disable-samples --disable-extras \
-    --disable-layoutex --disable-icu-config \
+    --disable-layoutex --disable-icu-config --disable-dyload \
     --with-data-packaging=archive \
     --prefix="$INSTALL_DIR"
 
