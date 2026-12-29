@@ -228,7 +228,7 @@ import {
   checkedWasmGuestPointerOffset,
   type WasmGuestPointer,
 } from "./wasm-guest-pointer";
-import { assertWasiProgramCanRun, wasiProgram, type WasiProgram } from "./wasi";
+import { wasiProgram, type WasiProgram } from "./wasi";
 import { workerFailure, type WorkerFailure } from "./worker-failure";
 import { synchronizeReceivedSharedWasmMemory } from "./shared-wasm-memory-growth";
 import { noteProcessMemoryInstance } from "./wasm-instance-retention";
@@ -3763,7 +3763,6 @@ export async function centralizedWorkerMain(
     bindProgramFacts(module, initData.programFacts);
     grouped?.validate(module, facts, pid, pid);
     if (grouped && ptrWidth !== 4) throw new Error("Grouped execution requires memory32");
-    if (initData.wasi) assertWasiProgramCanRun(module, grouped !== undefined);
     const processLongjmpTag = createLongjmpTag(ptrWidth);
     const processCppExceptionTag = createCppExceptionTag(ptrWidth);
     const processForkUnwindTag = createForkUnwindTag();

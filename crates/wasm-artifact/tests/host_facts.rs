@@ -74,6 +74,19 @@ fn a_program_may_import_from_env_only_what_a_host_supplies() {
 }
 
 #[test]
+fn the_kernel_reaches_the_memory_of_a_wasi_program() {
+    let failures = |rest: &str| facts(&format!(
+        r#"(module (import "wasi_snapshot_preview1" "proc_exit" (func (param i32))) {rest})"#))["failures"].clone();
+    for accepted in ["", r#"(import "env" "memory" (memory 1 2 shared))"#] {
+        assert_eq!(failures(accepted), json!([]), "{accepted}");
+    }
+    for refused in ["(memory 1)", r#"(memory (export "memory") 1)"#] {
+        assert_eq!(failures(refused), json!(["the program is a WASI program with a memory of its own, which the \
+            kernel cannot reach. Build it again with --import-memory."]));
+    }
+}
+
+#[test]
 fn a_host_learns_what_to_prepare() {
     let of = |imports: &str| facts(&format!("(module {imports})"));
     assert_eq!(of("")["loader"], Value::Null);

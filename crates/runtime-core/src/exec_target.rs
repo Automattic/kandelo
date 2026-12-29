@@ -1168,7 +1168,7 @@ fn admit_profile(
                 wasm_artifact::policy::describe_facts_policy_failures(bytes, &facts, &policy)
             };
             let mut failures = report.failures;
-            failures.extend(wasm_artifact::host_imports::needs(&facts).map(|needs| alloc::format!("the program {needs}")));
+            failures.extend(wasm_artifact::host_imports::refusal(&facts).map(|why| alloc::format!("the program {why}")));
             failures
         }
         Err(error) => alloc::vec![error.0],
