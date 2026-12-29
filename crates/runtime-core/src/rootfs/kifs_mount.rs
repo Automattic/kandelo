@@ -313,7 +313,16 @@ impl MountedKifs {
         if let Some(id) = self.exec_content_ids.get(&inode.ino) {
             return Some(*id);
         }
-        if !matches!(inode.kind, InodeKind::Regular) && !inode.has_verified_deferred_bytes() {
+        // A file in a lazy archive is as stable as the archive, whose digest is
+        // checked before anything is read from it. Without a digest a deferred
+        // read cannot attest stable bytes.
+        let stable = match &inode.kind {
+            InodeKind::Regular => true,
+            InodeKind::LazyMember { archive_id, .. } => self.archive(*archive_id)
+                .is_ok_and(|(_, digest, _)| digest != crate::sdef::DIGEST_NONE),
+            _ => inode.has_verified_deferred_bytes(),
+        };
+        if !stable {
             return None;
         }
         let id = crate::exec_target::allocate_exec_content_id()?;

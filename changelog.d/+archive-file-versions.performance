@@ -1,0 +1,1 @@
+**Programs and libraries that an image fetches in an archive now share their compiled code, like other files.** Each process compiled and copied every such library itself, so PHP with 50 shared libraries took 46 seconds to start, every time. It now takes under half a second once they are compiled.

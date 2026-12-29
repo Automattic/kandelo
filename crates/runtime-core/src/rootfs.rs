@@ -5968,6 +5968,28 @@ pub(crate) mod tests {
         assert!(release_handle(handle));
     }
 
+    /// Without a version, a library or program in a lazy archive is compiled
+    /// again by every process that uses it.
+    #[test]
+    fn a_file_of_a_verified_archive_has_a_version_until_it_changes() {
+        let _guard = TestGuard::acquire();
+        build_lazy_tree();
+        let handle = open(b"/lazy/f", O_RDONLY, 0, 0, 0).unwrap();
+        assert_eq!(exec_content_id(handle), None, "nothing vouches for the archive's content");
+        assert!(release_handle(handle));
+
+        replace_archive_source(7, &archive_uri(7), &crate::sdef::digest_of(TINY_ZIP)).unwrap();
+        let handle = open(b"/lazy/f", O_RDWR, 0, 0, 0).unwrap();
+        let version = exec_content_id(handle).unwrap();
+        let (mut source, _) = make_byte_source(Vec::new(), vec![(7, TINY_ZIP.to_vec())]);
+        let mut bytes = [0; 32];
+        assert_eq!(read(handle, 0, &mut bytes, &mut source), Ok(32));
+        assert_eq!(exec_content_id(handle), Some(version));
+        assert_eq!(write(handle, 0, b"XYZ", &mut source), Ok(3));
+        assert_ne!(exec_content_id(handle), Some(version));
+        assert!(release_handle(handle));
+    }
+
     #[cfg(feature = "vfs-events")]
     #[test]
     fn kifs_directory_watch_tracks_hard_links_and_rename() {
