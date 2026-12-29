@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { NodeKernelHost } from '../src/node-kernel-host';
 import { resolveBinary } from '../src/binary-resolver';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
@@ -196,19 +196,21 @@ it('inspects independent group counters without allocation or double-counting sh
     for (let read = 0; read < 3; read++) expect(await host.getMemoryGroupUsage()).toEqual([]);
     const child = await host.spawnFromVfs('/bin/inspection', ['inspection'], { memoryGroup: INSPECTION_GROUP, onStarted: () => {} });
     await expect.poll(() => stdout, { timeout: 30_000 }).toContain('inspection-ready');
-    // The program goes on after its output, and then waits for input: one call
-    // of it has yet to complete, and nothing changes any more.
-    let usage = await host.getMemoryGroupUsage();
-    await expect.poll(async () => {
+    // Reading the counters must not change them: two readings in a row are equal.
+    // But the program changes them, too. After printing "inspection-ready" it still
+    // goes from write() to its next call, read(), and that can happen between our two
+    // readings. In read() it blocks until we send it a byte, further down. So try
+    // again until a pair is equal. If reading did change a counter, none ever would be.
+    let usage: Awaited<ReturnType<NodeKernelHost['getMemoryGroupUsage']>> = [];
+    await vi.waitFor(async () => {
       usage = await host!.getMemoryGroupUsage();
-      return usage[0]?.backing;
-    }, { timeout: 30_000 }).toMatchObject({ pendingCompletions: 1, nativeObservers: 0 });
+      expect(await host!.getMemoryGroupUsage()).toEqual(usage);
+    }, { timeout: 30_000 });
     expect(usage).toHaveLength(1);
     const live = usage[0];
     expect(live?.admission).toMatchObject({ maximumBytes: 2048 * 65536, maximumProcesses: 4, maximumTasks: 8,
       processes: 1, tasks: 1, images: 1, quarantinedTasks: 0 });
     expect(live?.backing).toMatchObject({ images: 1, replicas: 1, sharedObjects: 1, sharedBytes: 2 * 65536, sharedImageReferences: 1 });
-    expect(await host.getMemoryGroupUsage()).toEqual(usage);
     expect(Object.isFrozen(usage) && Object.isFrozen(live) && Object.isFrozen(live!.admission)).toBe(true);
     host.appendStdinData(child.pid, new TextEncoder().encode('x'));
     expect(await child.exit, stderr).toBe(0);
