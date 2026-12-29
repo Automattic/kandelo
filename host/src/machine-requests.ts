@@ -92,7 +92,6 @@ export function machineRequests<Program extends LaunchedImage>(
     remote_network_leave: () => kernel().sessionLinks.leave(),
 
     get_memory_group_usage: () => runtime.memoryGroupUsage(),
-    get_storage_metadata_memory_usage: () => kernel().rootfsTransportMetadataBudget().snapshot(),
     get_wasm_module_cache_stats: () =>
       ({ ...kernel().wasmModules.stats(), libraries: kernel().sharedLibraries.stats() }),
     get_gpu_status: () => kernel().kgpuStatus(),

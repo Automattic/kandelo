@@ -4,7 +4,7 @@ import { type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
 import { getHeapStatistics } from "node:v8";
 import type { ServiceNetwork } from "./networking/service-network";
 import { readSyscallCounts } from "./process-answers";
-import { MACHINE_REQUEST } from "./machine-request";
+import { MACHINE_REQUEST, readTexts } from "./machine-request";
 import { machineRequests, type ServedRequest } from "./machine-requests";
 /**
  * Node.js kernel worker entry point — general-purpose, message-based.
@@ -397,17 +397,14 @@ async function handleInit(msg: InitMessage) {
       persistentOverlayLock = await acquireRootfsStorageLock(savedComputer!.name);
       return nodeDiskDirectory(savedComputer!.name, storageCloseLedger);
     },
-    filesReady: (kernel) => {
+    filesReady: async (kernel) => {
       kernel.pcmTransport();
       if (!fromRepository) return;
-      // Read metadata after native validation, outside a Wasm import callback.
       // Freshness checking still starts only on the first lazy read, off-thread.
       // A volume's own names are resolved one by one, as they are read.
-      const names = savedComputer === undefined ? kernel.rootfsLazyResourceLimits() : undefined;
-      repoLazyAssetResolver = new NodeLazyAssetResolver(
-        [...(names?.keys() ?? [])].filter((url) => !/^[a-z][a-z0-9+.-]*:/i.test(url)),
-      );
-      names?.dispose();
+      const names = savedComputer !== undefined ? []
+        : readTexts(await kernel.askMachine(MACHINE_REQUEST.listDownloads, ""));
+      repoLazyAssetResolver = new NodeLazyAssetResolver(names.filter((url) => !/^[a-z][a-z0-9+.-]*:/i.test(url)));
     },
     fatal: terminatePoisonedKernelWorker,
     post,

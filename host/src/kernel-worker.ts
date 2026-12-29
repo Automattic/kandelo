@@ -68,13 +68,10 @@ import { ERRNO, KGPU_OUTBOX_CAPACITY } from "./generated/abi";
 import type { KgpuReadback } from "./kgpu/protocol";
 import { KgpuHost, type GpuDeviceState, type KgpuFrameStats, type KgpuHostStatus } from "./kgpu/kgpu-host";
 import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-gate";
-import { selectRootfsHostMetadataBytes } from "./runtime-memory-profile";
 import { encodeComputerStart } from "./computer-start";
-import { StorageMemoryBudget, type StorageMetadataMap } from "./vfs/storage-memory-budget";
 import { isImageIntegrity, type ImageIntegrity } from "./vfs/image-integrity";
 import { NoValidOverlayGenerationError, OlderComputerError, type SavedComputerOptions, UnconfirmedDiskError, UnfinishedDiskError } from "./vfs/saved-computer";
 import { DiskFiles } from "./vfs/disk-files";
-import { decodeInspectionResourceLimits } from "./vfs/rootfs-inspection";
 import {
   materializeTemporaryImage, memoryImageStorage, reportImageHashing, reportImageWrites,
   type StagedRootfsImageStorage, type StagedRootfsImageProgress, type TemporaryImageStorage,
@@ -1034,7 +1031,6 @@ export class CentralizedKernelWorker {
    *    (`host_resolve_resource`) because the image does not carry them.
    */
   #rootfsImageRead: ((offset: number, dest: Uint8Array) => number) | null = null;
-  readonly #rootfsTransportMetadata: StorageMemoryBudget;
   #rootfsTransportDispose: (() => void) | undefined;
   #scratchBoundaryTestHooks: ScratchBoundaryTestHooks | null = null;
   private processes = new Map<number, ProcessRegistration>();
@@ -1344,7 +1340,6 @@ export class CentralizedKernelWorker {
         "CentralizedKernelWorker does not permit subclass dispatch overrides",
       );
     }
-    this.#rootfsTransportMetadata = new StorageMemoryBudget(selectRootfsHostMetadataBytes(config.kernelMaxPages));
     this.#forkResumeService = new ForkResumeServiceHost(
       config.forkResumeServiceWorker,
       () => this.forkResumeModule(),
@@ -2218,10 +2213,6 @@ export class CentralizedKernelWorker {
     for (const settle of [...this.#deferredWaiters]) settle();
   }
 
-  rootfsTransportMetadataBudget(): StorageMemoryBudget {
-    return this.#rootfsTransportMetadata;
-  }
-
   /** Whether the kernel keeps `/` in the files of a saved computer. */
   get hasSavedDisk(): boolean {
     return this.#savedDisk !== null;
@@ -2679,54 +2670,6 @@ export class CentralizedKernelWorker {
       return undefined;
     });
     return admitted;
-  }
-
-  rootfsLazyResourceLimits(budget = this.#rootfsTransportMetadata): StorageMetadataMap<string, number> {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const chunks: Uint8Array[] = [];
-    const admission = budget.reserve(0);
-    let offset = 0;
-    let failErrno = 0;
-    let admissionFailure: Error | undefined;
-    // All chunks are read in one serialized entry: another inspection cannot
-    // replace the native snapshot between chunks, and no guest can mutate it.
-    try {
-      this.#runImmediateKernelEntry("inspect filesystem metadata", (entry) => {
-        const region = this.#requireMainScratchRegion();
-        const { capacity } = region;
-        region.withLease((lease) => {
-          for (;;) {
-            const output = lease.exportPointer(0, capacity);
-            const result = this.#invokeEntryScratchExport(entry, lease, "kernel_rootfs_lazy_resource_limits", [offset, output, capacity]);
-            if (!Number.isSafeInteger(result) || result < 0 || result > capacity) {
-              failErrno = Number.isSafeInteger(result) && result < 0 ? -result : EIO;
-              break;
-            }
-            if (result === 0) break;
-            try { admission.resize((offset + result) * 2); }
-            catch (error) {
-              if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOMEM"
-                || !("errno" in error) || error.errno !== ENOMEM) throw error;
-              const cancelOutput = lease.exportPointer(0, capacity);
-              const cancelled = this.#invokeEntryScratchExport(entry, lease, "kernel_rootfs_lazy_resource_limits", [0xffff_ffff, cancelOutput, capacity]);
-              if (cancelled !== 0) throw new Error(`Filesystem inspection cancellation failed: ${cancelled}`);
-              admissionFailure = error;
-              break;
-            }
-            chunks.push(lease.copyOut(0, result));
-            offset += result;
-            if (offset > 0xffff_ffff) { failErrno = ERRNO.EOVERFLOW; break; }
-          }
-        });
-        return undefined;
-      });
-      if (admissionFailure !== undefined) throw admissionFailure;
-      if (failErrno !== 0) throw new KernelScratchError("Filesystem inspection failed", failErrno);
-      const bytes = new Uint8Array(offset);
-      let at = 0;
-      for (const chunk of chunks) { bytes.set(chunk, at); at += chunk.length; }
-      return decodeInspectionResourceLimits(bytes, budget);
-    } finally { admission.release(); }
   }
 
   /**

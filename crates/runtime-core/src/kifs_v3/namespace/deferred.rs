@@ -142,8 +142,8 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         self.descriptor(file_key(inode), false, true)
     }
 
-    /// Every address that the volume names, with the size it gives.
-    pub(crate) fn addresses(&mut self) -> Result<IoBuffer<(IoBuffer<u8>, u64)>, Errno> {
+    /// Every address that the volume names.
+    pub(crate) fn addresses(&mut self) -> Result<IoBuffer<IoBuffer<u8>>, Errno> {
         let (mut files, mut archives) = (IoBuffer::new(), IoBuffer::new());
         self.volume.visit_range(&[4], &[6], |key, _| {
             match key {
@@ -157,14 +157,13 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         for &inode in files.iter() {
             let file = self.deferred_file(inode)?.ok_or(Errno::EIO)?;
             if file.reference == 0 && !file.address.is_empty() {
-                let size = self.inode(inode)?.ok_or(Errno::EIO)?.size;
-                addresses.try_push((file.address, size))?;
+                addresses.try_push(file.address)?;
             }
         }
         for &id in archives.iter() {
             let archive = self.archive(id)?;
             if !archive.address.is_empty() {
-                addresses.try_push((archive.address, archive.reference))?;
+                addresses.try_push(archive.address)?;
             }
         }
         Ok(addresses)

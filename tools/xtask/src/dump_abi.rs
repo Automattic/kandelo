@@ -5685,6 +5685,7 @@ fn machine_request_wire() -> Value {
             "consumer": wire::KIND_CONSUMER,
             "watchExchange": wire::KIND_WATCH_EXCHANGE,
             "runProgram": wire::KIND_RUN_PROGRAM,
+            "listDownloads": wire::KIND_LIST_DOWNLOADS,
         },
         "runProgram": {
             "firstImageHandle": run_program::FIRST_IMAGE_HANDLE,

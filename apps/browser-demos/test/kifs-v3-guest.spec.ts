@@ -190,7 +190,7 @@ test("creates small files on a 1 GiB staged package shell and reopens it", async
                 'test -s "$1" && test -s /home/capacity-test/entry-00000000 && echo restart-passed', "bash", last])).exit;
             if (status !== 0) throw new Error(`Guest exited ${status}: ${output}`);
             rounds.push({ round, output, bootMs, bootPages, workloadMs: performance.now() - running,
-              finalPages: await host.getKernelMemoryPages(), transportMemory: await host.getStorageMetadataMemoryUsage() });
+              finalPages: await host.getKernelMemoryPages() });
           } finally {
             await host.destroy();
           }

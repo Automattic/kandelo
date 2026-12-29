@@ -2484,26 +2484,10 @@ pub extern "C" fn kernel_set_mount_root_attributes(handle: i64, mode: u32, uid: 
     }
 }
 
-// The host reads the snapshot in one kernel entry. It holds only copied
-// metadata, and its lock covers only that.
-static INSPECTION_URLS: spin::Mutex<crate::IoBuffer<u8>> = spin::Mutex::new(crate::IoBuffer::new());
-
 fn inspection_init() -> Result<&'static Process, Errno> {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     table.ensure_init()?;
     table.get(crate::process_table::SYNTHETIC_INIT_PID).ok_or(Errno::ESRCH)
-}
-
-fn read_inspection_chunk(cache: &spin::Mutex<crate::IoBuffer<u8>>, offset: u32, out: &mut [u8]) -> i32 {
-    let mut bytes = cache.lock();
-    let offset = offset as usize;
-    if offset >= bytes.len() {
-        *bytes = crate::IoBuffer::new();
-        return 0;
-    }
-    let count = out.len().min(bytes.len() - offset);
-    out[..count].copy_from_slice(&bytes[offset..offset + count]);
-    count as i32
 }
 
 /// The version of a regular file's content, or zero when it has none a host may
@@ -2581,37 +2565,6 @@ pub extern "C" fn kernel_library_variant_admit(digest_ptr: *mut u8, digest_len: 
         }
         Err(error) => -(error as i32),
     }
-}
-
-/// Enumerate the whole validated image's lazy transport cohort on first use.
-/// Paths are served by Node's asynchronous resolver, outside the syscall worker.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_lazy_resource_limits(
-    offset: u32,
-    out_ptr: *mut u8,
-    out_len: u32,
-) -> i32 {
-    if out_ptr.is_null() || out_len == 0 || out_len > i32::MAX as u32 {
-        return -(Errno::EINVAL as i32);
-    }
-    if offset == 0 {
-        *INSPECTION_URLS.lock() = crate::IoBuffer::new();
-        let mut bytes = crate::IoBuffer::new();
-        let resources = match crate::rootfs::lazy_resource_limits() {
-            Ok(resources) => resources,
-            Err(error) => return -(error as i32),
-        };
-        for (url, size) in resources {
-            if let Err(error) = crate::machine_request::append_blob(&mut bytes, &url) {
-                return -(error as i32);
-            }
-            if let Err(error) = bytes.try_reserve(size_of::<u64>()) { return -(error as i32); }
-            bytes.extend_from_slice(&size.to_le_bytes());
-        }
-        *INSPECTION_URLS.lock() = bytes;
-    }
-    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
-    read_inspection_chunk(&INSPECTION_URLS, offset, out)
 }
 
 /// Write the published `/` as a KIFS v3 volume that another computer can start

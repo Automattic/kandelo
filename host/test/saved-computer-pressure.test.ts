@@ -5,7 +5,6 @@ import { expect, it } from "vitest";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 import { parseFilesystemMemory, validateFilesystemMemoryBounds } from "./fixtures/filesystem-memory";
-import type { StorageMemoryUsage } from "../src/vfs/storage-memory-budget";
 import { pressureImage, PRESSURE_COLD_BYTES, PRESSURE_SAMPLE_OFFSETS, PRESSURE_SEED_FILES, pressureColdByte, pressureSeedPath }
   from "./fixtures/pressure-image";
 
@@ -15,7 +14,7 @@ it("a small kernel keeps a large namespace, mappings, writeback and streamed sna
   const directory = mkdtempSync(join(tmpdir(), "kandelo-checked-pressure-"));
   let active: NodeKernelHost | undefined;
   const phases: Array<{ phase: string; kernelMaxPages: number; pages: number; elapsedMs: number; output: string }> = [];
-  const memory: Array<{ phase: string; stage: string; admission: ReturnType<typeof parseFilesystemMemory>; host: StorageMemoryUsage; pages: number }> = [];
+  const memory: Array<{ phase: string; stage: string; admission: ReturnType<typeof parseFilesystemMemory>; pages: number }> = [];
   try {
     const original = pressureImage(directory);
     const snapshot = join(directory, "snapshot.kandelo-disk");
@@ -41,10 +40,9 @@ it("a small kernel keeps a large namespace, mappings, writeback and streamed sna
         const admission = parseFilesystemMemory(output);
         validateFilesystemMemoryBounds(admission);
         output = previousOutput;
-        const host = await active!.getStorageMetadataMemoryUsage();
         const pages = await active!.getKernelMemoryPages();
         expect(pages).toBeLessThanOrEqual(kernelMaxPages);
-        memory.push({ phase, stage, admission, host, pages });
+        memory.push({ phase, stage, admission, pages });
       };
       await observeMemory("initialized");
       const process = await active.spawnFromVfs("/bin/pressure", ["pressure", phase === "write" ? "write" : "verify"]);

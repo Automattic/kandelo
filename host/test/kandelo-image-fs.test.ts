@@ -9,7 +9,6 @@ import { ensureDirRecursive, writeVfsBinary } from "../../images/vfs/lib/image-h
 import { ABI_VERSION, ERRNO, OPEN_FLAGS } from "../src/generated/abi";
 import type { ZipEntry } from "../../images/vfs/lib/zip";
 import { wideDirectoryImage } from "./fixtures/wide-directory-image";
-import { imageJsonOperationMemory } from "../src/vfs/image-manifest-memory";
 import { nodeStorage } from "../src/vfs/node-overlay-storage";
 import { OverlayStorageFile, overlayStorageReader } from "../src/vfs/overlay-storage";
 import { readImageFileBytes } from "../../benchmarks/read-image-file";
@@ -79,41 +78,7 @@ describe("KandeloImageFs", () => {
     try {
       expect(filesystem.getImageMetadata()).toEqual(metadata);
       expect(filesystem.transientBuffer.byteLength).toBe(before);
-      expect(imageJsonOperationMemory.used).toBe(0);
     } finally { filesystem.reset(); }
-  });
-
-  it("refuses metadata decoding before allocating and allows retry after shared credits return", () => {
-    const filesystem = KandeloImageFs.create();
-    const metadata = { version: 1, kernelAbi: ABI_VERSION, note: "x".repeat(1024 * 1024) };
-    filesystem.setImageMetadata(metadata);
-    const held = imageJsonOperationMemory.reserve(imageJsonOperationMemory.limit);
-    const before = filesystem.transientBuffer.byteLength;
-    try {
-      expect(() => filesystem.getImageMetadata()).toThrow(expect.objectContaining({ errno: ERRNO.ENOMEM }));
-      expect(filesystem.transientBuffer.byteLength).toBe(before);
-    } finally { held.release(); }
-    try { expect(filesystem.getImageMetadata()).toEqual(metadata); }
-    finally { filesystem.reset(); }
-  });
-
-  it("does not free an adopted image when metadata decoding is refused", async () => {
-    const source = KandeloImageFs.create();
-    const target = KandeloImageFs.create();
-    const metadata = { version: 1, kernelAbi: ABI_VERSION, note: "x".repeat(1024 * 1024) };
-    const content = new Uint8Array(256 * 1024).fill(37);
-    try {
-      source.setImageMetadata(metadata);
-      source.writeFile("/source", content);
-      const image = await source.saveImage();
-      const held = imageJsonOperationMemory.reserve(imageJsonOperationMemory.limit);
-      try {
-        expect(() => target.loadImage(image)).toThrow(expect.objectContaining({ errno: ERRNO.ENOMEM }));
-      } finally { held.release(); }
-      target.writeFile("/pressure", new Uint8Array(image.length).fill(53));
-      expect(target.getImageMetadata()).toEqual(metadata);
-      expect(target.readFile("/source")).toEqual(content);
-    } finally { target.reset(); source.reset(); }
   });
 
   it("does not publish capacity changes when native metadata admission refuses them", async () => {
@@ -149,10 +114,7 @@ describe("KandeloImageFs", () => {
       target.setImageCapacity(32 * 1024 * 1024);
       target.setImageMetadata({ version: 1, kernelAbi: ABI_VERSION, note: "old target" });
       const image = await source.saveImage();
-      const held = imageJsonOperationMemory.reserve(imageJsonOperationMemory.limit);
-      try {
-        expect(() => target.loadImage(image)).toThrow(expect.objectContaining({ errno: ERRNO.ENOMEM }));
-      } finally { held.release(); }
+      target.loadImage(image);
       const appendedArchive = target.registerLazyArchive({
         url: "https://example.invalid/appended.zip", mountPrefix: "/appended",
         entries: [zipEntry({ fileName: "next", uncompressedSize: 23 })],

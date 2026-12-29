@@ -169,8 +169,7 @@ it.skipIf(count === undefined)("creates small files on a 1 GiB staged package sh
         expect(status, output).toBe(0);
         expect(output).toContain(initial ? `capacity entries=${count} ` : "restart-passed");
         console.info("KIFS shell capacity", { round, source: fixture.source, initialBytes, output: output.trim(),
-          bootMs, bootPages, workloadMs: performance.now() - running, finalPages: await host.getKernelMemoryPages(),
-          transportMemory: await host.getStorageMetadataMemoryUsage() });
+          bootMs, bootPages, workloadMs: performance.now() - running, finalPages: await host.getKernelMemoryPages() });
       } finally {
         await host.destroy();
       }

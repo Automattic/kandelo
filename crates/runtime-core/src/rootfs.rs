@@ -3692,18 +3692,15 @@ pub fn serialize_lazy_entries(output: Option<&mut [u8]>) -> Result<usize, Errno>
     metadata_export::serialize_lazy(output)
 }
 
-/// The deduplicated transport cohort of the loaded filesystem, without
-/// fetching bodies, rewriting identities, or interpreting opaque descriptors.
-/// Each limit is the largest declared resource size for that URI; a read still
-/// checks each individual file/archive and its digest.
-pub fn lazy_resource_limits() -> Result<crate::IoBuffer<(crate::IoBuffer<u8>, u64)>, Errno> {
-    let mut resources = ROOTFS.with(|state| state.mounted().mount.namespace.addresses())?;
-    resources.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-    let mut output: crate::IoBuffer<(crate::IoBuffer<u8>, u64)> = crate::IoBuffer::new();
-    for (uri, size) in resources {
-        match output.last_mut() {
-            Some((last, largest)) if *last == uri => *largest = size.max(*largest),
-            _ => output.try_push((uri, size))?,
+/// Every address from which files or archives are still to be fetched, once.
+/// Nothing is fetched for this.
+pub fn download_addresses() -> Result<crate::IoBuffer<crate::IoBuffer<u8>>, Errno> {
+    let mut all = ROOTFS.with(|state| state.mounted().mount.namespace.addresses())?;
+    all.sort_unstable_by(|left, right| left.cmp(right));
+    let mut output: crate::IoBuffer<crate::IoBuffer<u8>> = crate::IoBuffer::new();
+    for uri in all {
+        if output.last() != Some(&uri) {
+            output.try_push(uri)?;
         }
     }
     Ok(output)
@@ -4328,7 +4325,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn lazy_resource_limits_deduplicate_files_and_archives_without_fetching() {
+    fn each_address_of_a_file_or_an_archive_is_listed_once() {
         let _guard = TestGuard::acquire();
         insert_deferred_file(b"/first", 4, 0o755, 0, 0).unwrap();
         insert_deferred_file(b"/second", 4, 0o755, 0, 0).unwrap();
@@ -4340,15 +4337,12 @@ pub(crate) mod tests {
         let baseline = crate::io_buffer::IO_MEMORY.usage().0;
         {
             let _limit = crate::io_buffer::test_budget(baseline);
-            assert_eq!(lazy_resource_limits(), Err(Errno::ENOMEM));
+            assert_eq!(download_addresses(), Err(Errno::ENOMEM));
             assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
         }
         assert_eq!(
-            lazy_resource_limits().unwrap(),
-            alloc::vec![
-                (crate::IoBuffer::copy_from(b"archives/data.zip").unwrap(), 20),
-                (crate::IoBuffer::copy_from(b"binaries/programs/tool.wasm").unwrap(), 4),
-            ]
+            download_addresses().unwrap().iter().map(|address| address.to_vec()).collect::<Vec<_>>(),
+            [&b"archives/data.zip"[..], b"binaries/programs/tool.wasm"]
         );
         assert_eq!(
             deferred_source(b"/first").unwrap().0,
