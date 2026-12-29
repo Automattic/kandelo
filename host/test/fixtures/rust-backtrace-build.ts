@@ -10,10 +10,13 @@ const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 export function buildRustBacktraceFixture(directory: string): string {
   const target = join(directory, "target");
   const program = join(target, "wasm32-unknown-kandelo-std/debug/kandelo-backtrace.wasm");
+  // CARGO_PROFILE_DEV_DEBUG=0, which saves disk space, would build the program
+  // without the source lines that its Cargo.toml asks for and the tests expect.
+  const environment = Object.entries(process.env).filter(([name]) => !name.startsWith("CARGO_PROFILE_"));
   const options = {
     cwd: join(repo, "programs/rust/backtrace"),
     env: {
-      ...process.env,
+      ...Object.fromEntries(environment),
       KANDELO_RUST_DIR: join(directory, "sysroot"),
       CARGO_TARGET_DIR: target,
       RUSTFLAGS: `--remap-path-prefix=${repo}=/usr/src/kandelo --remap-path-prefix=${directory}=/usr/src/kandelo-test`,
