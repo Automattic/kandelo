@@ -114,7 +114,16 @@ pub fn finish(store: &mut Store<KernelHost>, kernel: &Instance, scratch: u32) ->
     Ok(())
 }
 
-/// Answer the kernel until it asks nothing more. Called between its entries.
+/// Answer what the kernel asks while it looks after the disk by itself. Called
+/// between its entries.
+pub fn tend(store: &mut Store<KernelHost>, kernel: &Instance, scratch: u32) -> Result<()> {
+    pump(store, kernel, scratch)?;
+    // Nobody waits for the end of this compaction.
+    store.data_mut().disk.ended = None;
+    Ok(())
+}
+
+/// Answer the kernel until it asks nothing more.
 pub fn pump(store: &mut Store<KernelHost>, kernel: &Instance, scratch: u32) -> Result<()> {
     let reply = kernel.get_typed_func::<(u32, i32), i32>(&mut *store, "kernel_disk_reply")?;
     while let Some((request, ask)) = store.data_mut().disk.asked.pop_front() {

@@ -992,7 +992,6 @@ export class CentralizedKernelWorker {
   #rootfsFormatVersion: number | undefined;
   /** What the image must be. The kernel checks it before it loads the image. */
   #rootfsImageIntegrity: ImageIntegrity | null = null;
-  #rootfsWritebackTimer?: ReturnType<typeof setInterval>;
   /**
    * [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] Every channel
    * listener is an unbounded `Atomics.waitAsync`, and WebKit can strand its
@@ -1999,7 +1998,6 @@ export class CentralizedKernelWorker {
     if (this.#kernelFatalError !== null) return;
     this.#kernelEntryGate.fail(error);
     this.#kernelFatalError = error;
-    this.stopRootfsWriteback();
     // [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] A failed
     // instance dispatches nothing, so no listener needs bounded delivery.
     this.#waitAsyncDeliveryBound.stop();
@@ -2246,7 +2244,11 @@ export class CentralizedKernelWorker {
       reply: (request, answer) => this.#resolutionEntry("disk file answer", (entry) => {
         const reply = this.#kernelInstanceForEntry(entry).exports.kernel_disk_reply as
           (request: number, answer: number) => number;
-        return reply(request, answer);
+        const status = reply(request, answer);
+        // It can have ended an operation, and with it the kernel sets when it
+        // looks at the disk again. No program may make a call before that.
+        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+        return status;
       }),
     }, storageErrno);
     this.#kernel.setDisk({
@@ -2322,27 +2324,6 @@ export class CentralizedKernelWorker {
 
   getRootfsJournalEnabled(): boolean {
     return this.#savedDisk?.journaled === true;
-  }
-
-  startRootfsWriteback(): void {
-    if (!this.#volumeMounted || this.#rootfsWritebackTimer !== undefined) return;
-    this.#rootfsWritebackTimer = setInterval(() => {
-      let status = 0;
-      try {
-        this.#runImmediateKernelEntry("write the disk's changes back", (entry) => {
-          const maintain = this.#kernelInstanceForEntry(entry).exports.kernel_disk_maintain as () => number;
-          status = maintain();
-        });
-        if (status !== 0) throw new Error(`errno ${-status}`);
-      } catch (error) {
-        this.callbacks.onHostDiagnostic?.({ pid: 0, source: "Persistent rootfs", message: `rootfs writeback failed: ${error}` });
-      }
-    }, 2_000);
-  }
-
-  stopRootfsWriteback(): void {
-    if (this.#rootfsWritebackTimer !== undefined) clearInterval(this.#rootfsWritebackTimer);
-    this.#rootfsWritebackTimer = undefined;
   }
 
   disposeRootfsDeferredTransport(): void {

@@ -40,6 +40,10 @@ use volumes::Disk;
 /// before asking again whether there is room.
 const REST_MS: u64 = 30_000;
 
+/// How long a change may be only in memory, when no program asks for more. After
+/// each operation on the disk, the kernel looks at its size as soon.
+const WRITE_BACK_MS: u64 = 1_000;
+
 /// What a disk may grow before the host is asked again whether there is room.
 const GROWTH: u64 = 16 << 20;
 
@@ -164,6 +168,12 @@ pub struct SavedComputer<H: DiskHost> {
     /// is under way.
     wanted: Arc<AtomicBool>,
     rest_until: u64,
+    /// When to write back changes that are only in memory.
+    write_at: Option<u64>,
+    /// When to look at the disk's size though nothing changed.
+    look_at: Option<u64>,
+    /// Why the last write failed. A person hears of it once.
+    write_error: Option<Errno>,
     storage: Storage,
     /// The size of the disk's file when the host was asked about room.
     asked_at: Option<u64>,
@@ -190,6 +200,9 @@ impl<H: DiskHost> SavedComputer<H> {
             stopped: Arc::default(),
             wanted: Arc::default(),
             rest_until: 0,
+            write_at: None,
+            look_at: None,
+            write_error: None,
             storage: Storage::Enough,
             asked_at: None,
         }
@@ -230,8 +243,50 @@ impl<H: DiskHost> SavedComputer<H> {
         if self.runner.is_running() { Ok(()) } else { self.look_after_disk(false) }
     }
 
+    /// How many milliseconds from now [`Self::tend`] has something to do.
+    pub fn due_in(&mut self) -> Option<u64> {
+        self.due().map(|(due, now)| due.saturating_sub(now))
+    }
+
+    /// When there is something to do, and the time now.
+    fn due(&mut self) -> Option<(u64, u64)> {
+        if !rootfs::has_unwritten_changes() {
+            self.write_at = None;
+        }
+        let changed = self.write_at.is_none() && rootfs::has_unwritten_changes();
+        if (!changed && self.write_at.is_none() && self.look_at.is_none()) || !self.is_open() {
+            return None;
+        }
+        let now = self.runner.files.host.now_ms();
+        if changed {
+            self.write_at = Some(now.saturating_add(WRITE_BACK_MS));
+        }
+        self.write_at.into_iter().chain(self.look_at).min().map(|due| (due, now))
+    }
+
+    /// The disk is mounted. While an operation runs, that has the disk.
+    fn is_open(&self) -> bool {
+        self.saved.lock().is_some() || (self.runner.is_running() && self.operation == Operation::Compact)
+    }
+
+    /// Write the disk's changes back and look after its size, if it is time.
+    pub fn tend(&mut self) {
+        let Some((due, now)) = self.due() else { return };
+        if due > now {
+            return;
+        }
+        (self.write_at, self.look_at) = (None, None);
+        // A failed write is tried again, as long as the disk takes changes.
+        let failed = rootfs::write_back_volume().err();
+        if let Some(error) = failed && self.write_error != failed {
+            self.runner.files.host.note(&format!("rootfs writeback failed: errno {}", error as u32));
+        }
+        self.write_error = failed;
+        self.maintain();
+    }
+
     /// Compact when the disk has grown enough, and see that there is room for
-    /// it. The host calls this after it wrote the disk's changes back.
+    /// it.
     pub fn maintain(&mut self) {
         if self.runner.is_running() || self.stopped.load(Ordering::Relaxed) || self.saved.lock().is_none() {
             return;
@@ -242,8 +297,11 @@ impl<H: DiskHost> SavedComputer<H> {
         let ask = grown
             || self.runner.files.has_refused()
             || (rested && self.storage != Storage::Enough);
-        if ask || (rested && rootfs::kifs_compaction_needed() == Ok(true)) {
+        let compact = rootfs::kifs_compaction_needed() == Ok(true);
+        if ask || (rested && compact) {
             let _ = self.look_after_disk(ask);
+        } else if compact || self.storage != Storage::Enough {
+            self.look_at = Some(self.rest_until);
         }
     }
 
@@ -297,9 +355,12 @@ impl<H: DiskHost> SavedComputer<H> {
             self.storage = storage;
             host.storage(storage);
         }
+        let now = host.now_ms();
         if matches!(result, Some(Err(_))) || self.storage != Storage::Enough {
-            self.rest_until = host.now_ms().saturating_add(REST_MS);
+            self.rest_until = now.saturating_add(REST_MS);
         }
+        self.look_at = Some(self.rest_until.max(now.saturating_add(WRITE_BACK_MS)));
+        crate::wakeup::push_timer_deadline_changed();
         let Some(result) = result else { return };
         if matches!(result, Err(Refusal::Unconfirmed(_))) {
             self.stopped.store(true, Ordering::Relaxed);

@@ -22,6 +22,25 @@ pub(super) struct MountedKifs {
     fenced: Option<Errno>,
 }
 
+/// Whether the disk has changes that are only in memory.
+static UNWRITTEN_CHANGES: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn has_unwritten_changes() -> bool {
+    UNWRITTEN_CHANGES.load(Ordering::Relaxed)
+}
+
+pub(super) fn forget_unwritten_changes() {
+    UNWRITTEN_CHANGES.store(false, Ordering::Relaxed);
+}
+
+/// The first one starts the time after which the disk is written back.
+fn note_unwritten_change() {
+    if !UNWRITTEN_CHANGES.load(Ordering::Relaxed) {
+        UNWRITTEN_CHANGES.store(true, Ordering::Relaxed);
+        crate::wakeup::push_timer_deadline_changed();
+    }
+}
+
 pub(super) enum OpenTarget<'a> {
     Existing(u64, InodeRecord),
     Create { parent: u64, name: &'a [u8] },
@@ -154,6 +173,16 @@ impl MountedKifs {
         self.fenced.map_or(Ok(()), Err)
     }
 
+    /// [`Self::admit_journal_mutation`] for a change, which a disk then has to
+    /// write back.
+    fn admit_change(&self) -> Result<(), Errno> {
+        self.admit_journal_mutation()?;
+        if !self.in_memory {
+            note_unwritten_change();
+        }
+        Ok(())
+    }
+
     pub(super) fn is_in_memory(&self) -> bool {
         self.in_memory
     }
@@ -207,9 +236,7 @@ impl MountedKifs {
         mutation: Mutation<'_>,
         mut apply: impl FnMut(&mut KifsNamespace<MountStorage>) -> Result<R, Errno>,
     ) -> Result<R, Errno> {
-        if self.in_memory {
-            return apply(&mut self.namespace);
-        }
+        self.admit_change()?;
         if self.journal.is_none() {
             return apply(&mut self.namespace);
         }
@@ -225,13 +252,20 @@ impl MountedKifs {
         match &mut self.journal {
             Some(journal) => {
                 if let Some(error) = self.fenced {
+                    // Nothing can be written before the computer starts again.
+                    forget_unwritten_changes();
                     return Err(error);
                 }
                 journal.sync()?;
+                forget_unwritten_changes();
                 self.orphan_error.map_or(Ok(()), Err)
             }
             None if self.in_memory => Ok(()),
-            None => self.namespace.sync(),
+            None => {
+                self.namespace.sync()?;
+                forget_unwritten_changes();
+                Ok(())
+            }
         }
     }
 
@@ -261,6 +295,7 @@ impl MountedKifs {
             return self.namespace.reclaim_unlinked(inode);
         }
         if !self.is_journaled() {
+            note_unwritten_change();
             return self.namespace.release_orphan(inode);
         }
         let result = self.mutate(Mutation::Reclaim { inode }, |namespace| {
@@ -365,10 +400,10 @@ impl MountedKifs {
         buf: &[u8],
     ) -> Result<usize, Errno> {
         let inode = pins.get_mut(index as usize).and_then(Option::as_mut).ok_or(Errno::EBADF)?;
-        self.admit_journal_mutation()?;
         if buf.is_empty() {
-            return Ok(0);
+            return self.admit_journal_mutation().map(|()| 0);
         }
+        self.admit_change()?;
         let time = now_timestamp();
         let number = inode.ino;
         let buf = if buf.len() > MAX_BATCH_WRITE_BYTES && self.journal.is_some() {
@@ -495,6 +530,7 @@ impl MountedKifs {
             }
             Ok(())
         };
+        self.admit_change()?;
         if !self.is_journaled() {
             return self.namespace.update_inode(number, apply);
         }
@@ -547,6 +583,7 @@ impl MountedKifs {
         let (parent, name) = self.parent(path)?;
         let time = now_timestamp();
         let mut pin = None;
+        self.admit_change()?;
         let (_, links) = if self.is_journaled() {
             let (inode, _) = self.namespace.lookup(parent, name)?.ok_or(Errno::ENOENT)?;
             pin = pins.iter().position(|slot| slot.as_ref().is_some_and(|entry| entry.ino == inode));

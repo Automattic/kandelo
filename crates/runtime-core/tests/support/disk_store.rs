@@ -67,6 +67,8 @@ pub struct State {
     pub told: Vec<Storage>,
     /// Storage refuses to write.
     pub full: bool,
+    /// What a person is told.
+    pub notes: Vec<String>,
 }
 
 /// What a host tells the kernel.
@@ -299,6 +301,7 @@ impl FileHost for Store {
     }
     fn note(&self, text: &str) {
         println!("{text}");
+        self.state().notes.push(text.to_string());
     }
 }
 

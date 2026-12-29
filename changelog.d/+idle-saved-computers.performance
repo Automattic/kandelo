@@ -1,0 +1,4 @@
+**A saved computer that does nothing no longer wakes up every two seconds.** The
+kernel writes changes back a second after the first one, and sleeps when
+there are none. A disk that cannot be written is reported once, not every two
+seconds.

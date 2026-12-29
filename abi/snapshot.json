@@ -2664,7 +2664,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 185,
+      "required_host_adapter_version": 186,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2860,7 +2860,6 @@
       "kernel_dequeue_signal",
       "kernel_device_pinned_frames",
       "kernel_disk_compact",
-      "kernel_disk_maintain",
       "kernel_disk_name",
       "kernel_disk_reply",
       "kernel_disk_stop",
@@ -2963,7 +2962,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 185,
+    "version": 186,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4494,11 +4493,6 @@
     {
       "kind": "func",
       "name": "kernel_disk_compact",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_disk_maintain",
       "signature": "() -> (i32)"
     },
     {
