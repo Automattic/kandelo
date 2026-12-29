@@ -4447,11 +4447,18 @@ pub(crate) fn exec_content_id(handle: i64) -> Option<core::num::NonZeroU64> {
         if let Some(kifs) = &mut state.kifs {
             return kifs.exec_content_id(inode);
         }
-        // A verified standalone lazy file keeps its version when it becomes
-        // resident. A length-only deferred read cannot attest stable bytes.
-        if !matches!(inode.kind, InodeKind::Regular(_) | InodeKind::VolumeRegular |
-            InodeKind::BaseRegular { source: BaseSource::Image, .. }) && !inode.has_verified_deferred_bytes()
-        {
+        // A verified lazy file keeps its version when it becomes resident. A
+        // length-only deferred read cannot attest stable bytes. A file in a
+        // lazy archive is as stable as the archive, whose digest is checked
+        // before anything is read from it.
+        let stable = match &inode.kind {
+            InodeKind::Regular(_) | InodeKind::VolumeRegular
+            | InodeKind::BaseRegular { source: BaseSource::Image, .. } => true,
+            InodeKind::LazyMember { archive_id, .. } => state.archives.get(archive_id)
+                .is_some_and(|archive| archive.digest != crate::sdef::DIGEST_NONE),
+            _ => inode.has_verified_deferred_bytes(),
+        };
+        if !stable {
             return None;
         }
         if inode.exec_content_id.is_none() {
@@ -5370,7 +5377,14 @@ pub fn set_archive_source(archive_id: u32, uri: &[u8], digest: &[u8]) -> Result<
         state.invalidate_verified_uri(&old_uri);
         let entry = state.archives.get_mut(&archive_id).ok_or(Errno::ENOENT)?;
         entry.uri = next_uri;
-        entry.digest = digest;
+        if core::mem::replace(&mut entry.digest, digest) != digest {
+            // The archive's files may have other content now.
+            for inode in state.inodes.iter_mut().flatten() {
+                if matches!(inode.kind, InodeKind::LazyMember { archive_id: of, .. } if of == archive_id) {
+                    inode.exec_content_id = None;
+                }
+            }
+        }
         Ok(())
     })
 }
@@ -7748,6 +7762,39 @@ pub(crate) mod tests {
         assert_eq!(read(handle, 0, &mut bytes, &mut source), Ok(3));
         assert_eq!(&bytes, b"abc");
         assert_eq!(exec_content_id(handle), Some(verified));
+        assert!(release_handle(handle));
+    }
+
+    /// Without a version, a library or program in a lazy archive is compiled
+    /// again by every process that uses it.
+    #[test]
+    fn a_file_of_a_verified_archive_has_a_version_until_it_changes() {
+        let read_first = |handle: i64| {
+            let (mut source, _) = make_byte_source(Vec::new(), vec![(7, TINY_ZIP.to_vec())]);
+            let version = exec_content_id(handle).unwrap();
+            let mut bytes = [0; 32];
+            assert_eq!(read(handle, 0, &mut bytes, &mut source), Ok(32));
+            assert_eq!(exec_content_id(handle), Some(version));
+            version
+        };
+        let _guard = TestGuard::acquire();
+        build_lazy_tree();
+        let handle = open(b"/lazy/f", O_RDWR, 0, 0, 0).unwrap();
+        assert_eq!(exec_content_id(handle), None, "nothing vouches for the archive's content");
+        set_archive_source(7, &archive_uri(7), &crate::sdef::digest_of(TINY_ZIP)).unwrap();
+        let version = read_first(handle);
+        assert_eq!(write(handle, 0, b"XYZ", &mut no_bytes()), Ok(3));
+        assert_ne!(exec_content_id(handle), Some(version));
+        assert!(release_handle(handle));
+
+        reset();
+        build_lazy_tree();
+        set_archive_source(7, &archive_uri(7), &crate::sdef::digest_of(TINY_ZIP)).unwrap();
+        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+        stage_kifs_v3(storage.clone(), crate::kifs_v3::DEFAULT_VOLUME_BLOCKS, [18; 32], no_bytes()).unwrap();
+        mount_kifs_v3(Box::new(storage), [18; 32]).unwrap();
+        let handle = open(b"/lazy/f", O_RDONLY, 0, 0, 0).unwrap();
+        read_first(handle);
         assert!(release_handle(handle));
     }
 

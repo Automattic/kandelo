@@ -236,7 +236,14 @@ impl MountedKifs {
         if let Some(id) = self.exec_content_ids.get(&inode.ino) {
             return Some(*id);
         }
-        if !matches!(inode.kind, InodeKind::VolumeRegular) && !inode.has_verified_deferred_bytes() {
+        // As in `super::exec_content_id`.
+        let stable = match &inode.kind {
+            InodeKind::VolumeRegular => true,
+            InodeKind::LazyMember { archive_id, .. } => self.archive(*archive_id)
+                .is_ok_and(|(_, digest, _)| digest != crate::sdef::DIGEST_NONE),
+            _ => inode.has_verified_deferred_bytes(),
+        };
+        if !stable {
             return None;
         }
         let id = crate::exec_target::allocate_exec_content_id()?;
