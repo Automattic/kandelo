@@ -68,8 +68,8 @@ import type { PcmOutputState } from "./audio/pcm-driver";
 // Cutting cleanup short can strand Atomics.wait-blocked children on runtimes
 // whose terminate() cannot reclaim them (older WebKit and Safari builds).
 const DESTROY_REQUEST_TIMEOUT_MS = 15_000;
-const MAX_PENDING_PTY_OUTPUT_BYTES = 64 * 1024;
-const MAX_PENDING_PTY_OUTPUT_CHUNKS = 4_096;
+const MAX_EARLY_PTY_OUTPUT_BYTES = 64 * 1024;
+const MAX_EARLY_PTY_OUTPUT_CHUNKS = 4_096;
 const defaultPcmWorkletUrl = new URL(
   "./audio/pcm-audio-worklet.js",
   import.meta.url,
@@ -383,10 +383,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
   /** PTY output that arrived before the main thread registered a callback —
    * happens when `boot()` is awaited (process is running) before
    * PtyTerminal calls onPtyOutput. Drained when a callback registers. */
-  private pendingPtyOutput = new Map<number, Uint8Array[]>();
-  private pendingPtyOutputBytes = 0;
-  private pendingPtyOutputChunks = 0;
-  private pendingPtyOutputFailure: Error | undefined;
+  private earlyPtyOutput = new Map<number, { chunks: Uint8Array[]; bytes: number; overflowed: boolean }>();
   private rootfsExportProgress = new Map<number, (progress: StagedRootfsImageProgress) => void>();
   private pcmPort: MessagePort | null = null;
   private pcmDriver: BrowserPcmDriver | null = null;
@@ -1195,34 +1192,34 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
    * output that arrived before this call (e.g., when boot() returns the
    * process is already running). */
   onPtyOutput(pid: number, callback: (data: Uint8Array) => void): void {
-    if (this.pendingPtyOutputFailure) {
-      throw this.pendingPtyOutputFailure;
+    const early = this.earlyPtyOutput.get(pid);
+    if (early?.overflowed) {
+      throw new Error(`PTY output of process ${pid} exceeded ${MAX_EARLY_PTY_OUTPUT_BYTES} bytes or ${
+        MAX_EARLY_PTY_OUTPUT_CHUNKS} chunks before anybody listened`);
     }
     this.ptyOutputCallbacks.set(pid, callback);
-    const pending = this.pendingPtyOutput.get(pid);
-    if (pending) {
-      this.pendingPtyOutput.delete(pid);
-      this.pendingPtyOutputChunks -= pending.length;
-      this.pendingPtyOutputBytes -= pending.reduce(
-        (total, chunk) => total + chunk.byteLength,
-        0,
-      );
-      for (const chunk of pending) callback(chunk);
+    this.earlyPtyOutput.delete(pid);
+    for (const chunk of early?.chunks ?? []) callback(chunk);
+  }
+
+  /** Keep output for `onPtyOutput`. Of a terminal that nobody listens to for too
+   * long, nothing is kept, and `onPtyOutput` says so. */
+  private keepEarlyPtyOutput(pid: number, data: Uint8Array): void {
+    let early = this.earlyPtyOutput.get(pid);
+    if (early === undefined) this.earlyPtyOutput.set(pid, early = { chunks: [], bytes: 0, overflowed: false });
+    if (early.overflowed || data.byteLength === 0) return;
+    early.bytes += data.byteLength;
+    early.chunks.push(data);
+    if (early.bytes > MAX_EARLY_PTY_OUTPUT_BYTES || early.chunks.length > MAX_EARLY_PTY_OUTPUT_CHUNKS) {
+      early.chunks = [];
+      early.overflowed = true;
     }
   }
 
   /** Remove any registered or buffered PTY output for a process. */
   clearPtyOutput(pid: number): void {
     this.ptyOutputCallbacks.delete(pid);
-    const pending = this.pendingPtyOutput.get(pid);
-    if (pending) {
-      this.pendingPtyOutput.delete(pid);
-      this.pendingPtyOutputChunks -= pending.length;
-      this.pendingPtyOutputBytes -= pending.reduce(
-        (total, chunk) => total + chunk.byteLength,
-        0,
-      );
-    }
+    this.earlyPtyOutput.delete(pid);
   }
 
   /** Write a quiescent snapshot to an empty OPFS staging file without buffering it in JS. */
@@ -1342,10 +1339,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
     this.fbBindingGenerationByPid.clear();
     this.fbGenerationByPid.clear();
     this.framebuffers.clear();
-    this.pendingPtyOutput.clear();
-    this.pendingPtyOutputBytes = 0;
-    this.pendingPtyOutputChunks = 0;
-    this.pendingPtyOutputFailure = undefined;
+    this.earlyPtyOutput.clear();
     this.reportDestroyFailure(gracefulDetachFailure, realmTerminationFailure, "terminated the kernel worker realm");
   }
 
@@ -1439,53 +1433,8 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
         break;
       case "pty_output": {
         const cb = this.ptyOutputCallbacks.get(msg.pid);
-        if (cb) {
-          cb(msg.data);
-        } else if (!this.pendingPtyOutputFailure) {
-          // Buffer until onPtyOutput registers a callback (race window
-          // between worker starting the process and main thread wiring
-          // the handler in boot()).
-          if (
-            !Number.isSafeInteger(msg.pid) ||
-            msg.pid < 0 ||
-            !(msg.data instanceof Uint8Array)
-          ) {
-            this.pendingPtyOutput.clear();
-            this.pendingPtyOutputBytes = 0;
-            this.pendingPtyOutputChunks = 0;
-            this.pendingPtyOutputFailure = new Error(
-              "kernel worker emitted malformed pre-listener PTY output",
-            );
-            break;
-          }
-          if (msg.data.byteLength === 0) break;
-          if (
-            this.pendingPtyOutputBytes + msg.data.byteLength >
-              MAX_PENDING_PTY_OUTPUT_BYTES ||
-            this.pendingPtyOutputChunks + 1 > MAX_PENDING_PTY_OUTPUT_CHUNKS
-          ) {
-            const limit =
-              this.pendingPtyOutputBytes + msg.data.byteLength >
-              MAX_PENDING_PTY_OUTPUT_BYTES
-                ? `${MAX_PENDING_PTY_OUTPUT_BYTES}-byte`
-                : `${MAX_PENDING_PTY_OUTPUT_CHUNKS}-chunk`;
-            this.pendingPtyOutput.clear();
-            this.pendingPtyOutputBytes = 0;
-            this.pendingPtyOutputChunks = 0;
-            this.pendingPtyOutputFailure = new Error(
-              `PTY output exceeded the ${limit} pre-listener limit`,
-            );
-            break;
-          }
-          let buf = this.pendingPtyOutput.get(msg.pid);
-          if (!buf) {
-            buf = [];
-            this.pendingPtyOutput.set(msg.pid, buf);
-          }
-          buf.push(msg.data);
-          this.pendingPtyOutputBytes += msg.data.byteLength;
-          this.pendingPtyOutputChunks += 1;
-        }
+        if (cb) cb(msg.data);
+        else this.keepEarlyPtyOutput(msg.pid, msg.data);
         break;
       }
       case "listen_tcp":
