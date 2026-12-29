@@ -139,8 +139,8 @@ does not manufacture object-specific notifications where a producer lacks them.
 The kernel rechecks parked epoll calls when an indexed notification reaches
 an instance with a waiter, including nested, sibling-only, and empty-set
 waits, and decides anew what the call waits for each time it goes on waiting
-(`epoll::wake_sources`). The `kernel_epoll_wake_indices` export remains available for
-introspection. Host adapters also deliver deadlines through the existing
+(`epoll::wake_sources`).
+Host adapters also deliver deadlines through the existing
 kernel wait timer.
 
 A parked call pins the epoll description and its backing independently of the

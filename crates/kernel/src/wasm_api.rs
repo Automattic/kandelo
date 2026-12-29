@@ -12820,8 +12820,8 @@ fn settle_kgpu_waits() {
 // after a `host_kgpu_kick`; the executor's answers come back through
 // `kernel_kgpu_complete`. The kernel also decides when a worker runs, and tells
 // the host in device notices (`KIND_GPU_WORKER`). Both may wake parked guests or free outbox room for
-// a request that waits, so the host drains wake events
-// (`kernel_drain_wakeup_events`) after either, in the same kernel entry.
+// a request that waits, so the host has the kernel settle
+// (`kernel_settle`) after either, in the same kernel entry.
 
 /// Host monotonic time in ns, or 0 where the host has no such clock.
 fn kgpu_now_ns() -> u64 {
@@ -13105,12 +13105,13 @@ fn announce_exits() {
 }
 
 /// Revisit child waits if the signal sweep recorded a new stop, or an exit.
+/// Returns whether there are answers to collect.
 fn settle_parks() -> bool {
     let stopped = crate::wait_park::settle_signals(unsafe { &mut *PROCESS_TABLE.0.get() });
     if stopped || crate::wait_park::with(|parks| parks.exits_unannounced()) {
         settle_child_waits();
     }
-    crate::wait_park::with(|parks| parks.pending_completions() != 0)
+    crate::wait_park::with(|parks| parks.has_answers(&is_stopped))
 }
 
 /// Re-decide every parked `wait4`/`waitid` once a child's waitable state has
@@ -13914,201 +13915,6 @@ pub extern "C" fn kernel_inject_datagram(
     )
 }
 
-/// The `index`-th fd watched by a live epoll registration of `pid` (across
-/// all its epoll instances), or -1 past the end. A parked epoll_wait
-/// registers targeted wakeups on these fds; the host reads them from the
-/// kernel's registrations instead of mirroring epoll_ctl.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_epoll_watched_fd(pid: u32, index: u32) -> i32 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let Some(proc) = table.get(pid) else { return -1 };
-    syscalls::epoll_watched_fd(proc, index as usize).unwrap_or(-1)
-}
-
-/// Look up the recv pipe index for a socket fd.
-/// Returns the recv_buf_idx or -1 if the fd is not a connected socket.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_get_socket_recv_pipe(pid: u32, fd: i32) -> i32 {
-    use crate::ofd::FileType;
-
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let proc = match table.get(pid) {
-        Some(p) => p,
-        None => return -1,
-    };
-    let entry = match proc.fd_table.get(fd) {
-        Ok(e) => e,
-        Err(_) => return -1,
-    };
-    let ofd = match proc.ofd_table.get(entry.ofd_ref.0) {
-        Some(o) => o,
-        None => return -1,
-    };
-    if ofd.file_type != FileType::Socket {
-        return -1;
-    }
-    let sock_idx = (-(ofd.host_handle + 1)) as usize;
-    let sock = match proc.sockets.get(sock_idx) {
-        Some(s) => s,
-        None => return -1,
-    };
-    match sock.recv_buf_idx {
-        Some(idx) => idx as i32,
-        None => -1,
-    }
-}
-
-/// Look up the pipe/buffer index for a fd (for reading).
-/// For pipe fds: returns the pipe index.
-/// For socket fds: returns recv_buf_idx.
-/// Returns -1 if the fd is not a pipe or connected socket.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_get_fd_pipe_idx(pid: u32, fd: i32) -> i32 {
-    use crate::ofd::FileType;
-
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let proc = match table.get(pid) {
-        Some(p) => p,
-        None => return -1,
-    };
-    let entry = match proc.fd_table.get(fd) {
-        Ok(e) => e,
-        Err(_) => return -1,
-    };
-    let ofd = match proc.ofd_table.get(entry.ofd_ref.0) {
-        Some(o) => o,
-        None => return -1,
-    };
-    match ofd.file_type {
-        FileType::Pipe if ofd.host_handle < 0 => (-(ofd.host_handle + 1)) as i32,
-        FileType::Socket => {
-            let sock_idx = (-(ofd.host_handle + 1)) as usize;
-            match proc.sockets.get(sock_idx) {
-                Some(sock) => match sock.recv_buf_idx {
-                    Some(idx) => idx as i32,
-                    None => -1,
-                },
-                None => -1,
-            }
-        }
-        _ => -1,
-    }
-}
-
-/// Look up the accept-readiness wake token for a listening socket fd.
-/// Returns -1 if the fd is not a listening socket with a wake token.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_get_fd_accept_wake_idx(pid: u32, fd: i32) -> i32 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let Some(proc) = table.get(pid) else {
-        return -1;
-    };
-    let Ok(entry) = proc.fd_table.get(fd) else {
-        return -1;
-    };
-    syscalls::listener_accept_wake_for_entry(proc, entry)
-        .map(|idx| idx as i32)
-        .unwrap_or(-1)
-}
-
-/// Collect the targeted wake tokens an `epoll_pwait` on `epfd` should register
-/// against, resolved from the kernel's own interest list.
-///
-/// # Why this is a kernel export and not a host loop
-///
-/// The host used to keep a `"pid:epfd"` -> interest-array mirror in
-/// TypeScript, seeded from `epoll_create1` and replayed from every
-/// `epoll_ctl`, purely so it could call `kernel_get_socket_recv_pipe` and
-/// `kernel_get_fd_accept_wake_idx` once per interest. Since the epoll instance
-/// became owned by the open file description rather than the process
-/// (`descriptor_backing::with_epolls`), that mirror was not merely redundant
-/// but a *weaker model*: it was per-process and keyed on numeric descriptors,
-/// where an interest is shared across `fork` and keyed on `(fd, OfdId)`. The
-/// join belongs where the interest list lives.
-///
-/// `kind` selects the token family, because the two are separate host wake
-/// domains and the caller keys them separately:
-///
-/// * `0` — pipe/socket receive-buffer indices, for every interest.
-/// * `1` — listener accept-wake tokens, for interests that asked for
-///   `EPOLLIN`.
-///
-/// Writes up to `out_len` bytes as little-endian `i32` values at `out_ptr` and
-/// returns the number of values written, or a negative errno. A buffer too
-/// small for the whole set is `-E2BIG`: a truncated wake set would silently
-/// lose a wakeup, which is a hang, so it must be a loud failure rather than a
-/// partial answer.
-///
-/// The tokens are an optimization, not a correctness requirement — the caller
-/// also re-checks readiness on a timer — but an interest resolved here is one
-/// the *calling* process can currently reach, matching what `sys_epoll_pwait`
-/// itself will evaluate.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_epoll_wake_indices(
-    pid: u32,
-    epfd: i32,
-    kind: u32,
-    out_ptr: *mut u8,
-    out_len: u32,
-) -> i32 {
-    use wasm_posix_shared::epoll::EPOLLIN;
-
-    const KIND_PIPE: u32 = 0;
-    const KIND_ACCEPT: u32 = 1;
-    // Validated before any work, so an unknown `kind` is EINVAL even when the
-    // interest list is empty and the loop below would never see it.
-    if kind != KIND_PIPE && kind != KIND_ACCEPT {
-        return -(Errno::EINVAL as i32);
-    }
-
-    // The borrow ends with this block: the resolved interests are owned, and
-    // the per-fd lookups below re-derive their own process reference.
-    let interests = {
-        let table = unsafe { &*PROCESS_TABLE.0.get() };
-        let Some(proc) = table.get(pid) else {
-            return -(Errno::ESRCH as i32);
-        };
-        match syscalls::epoll_wait_resolved_interests(proc, epfd) {
-            Ok(interests) => interests,
-            Err(e) => return -(e as i32),
-        }
-    };
-
-    let index_for = |fd: i32, events: u32| {
-        if kind == KIND_PIPE {
-            kernel_get_socket_recv_pipe(pid, fd)
-        } else if events & EPOLLIN != 0 {
-            kernel_get_fd_accept_wake_idx(pid, fd)
-        } else {
-            -1
-        }
-    };
-    let count = interests.iter().filter(|(fd, interest)| index_for(*fd, interest.events) >= 0).count();
-
-    let needed = match count.checked_mul(core::mem::size_of::<i32>()) {
-        Some(needed) => needed,
-        None => return -(Errno::EOVERFLOW as i32),
-    };
-    if needed > out_len as usize {
-        return -(Errno::E2BIG as i32);
-    }
-    if count != 0 {
-        if out_ptr.is_null() {
-            return -(Errno::EFAULT as i32);
-        }
-        let mut offset = 0;
-        for (fd, interest) in &interests {
-            let index = index_for(*fd, interest.events);
-            if index >= 0 {
-                let bytes = index.to_le_bytes();
-                unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out_ptr.add(offset), bytes.len()); }
-                offset += bytes.len();
-            }
-        }
-    }
-    count as i32
-}
-
 // ── PTY host exports ──
 // These exports allow the host to create and drive PTY pairs from outside
 // the kernel's syscall channel (e.g. for browser xterm.js integration).
@@ -14146,60 +13952,32 @@ pub extern "C" fn kernel_pcm_reconcile() -> i32 {
 }
 
 // ---------------------------------------------------------------------------
-// Wakeup event drain
+// What is left for the host
 // ---------------------------------------------------------------------------
 
-/// Drain pending wakeup events into the output buffer.
-///
-/// Each event is `wakeup_event_wire::RECORD_BYTES`: wake index (u32 LE) +
-/// wake_type (u8). Returns the number of events written.
-///
-/// Before draining, kernel-owned parks are settled: if a signal was generated
-/// since the last settle, the parked set is swept, and if any parked task's
-/// result has been decided a `TYPE_WAIT_COMPLETE` event tells the host to
-/// collect it with [`kernel_drain_wait_completions`]. With no park and no
-/// signal this costs two field reads. After each syscall the host first calls
-/// [`kernel_settle_wakeup_events`], which settles without leasing scratch, and
-/// drains only when that reports queued records.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_drain_wakeup_events(
-    out_ptr: *mut u8,
-    out_len: u32,
-    max_events: u32,
-) -> u32 {
-    settle_wakeup_sources();
-    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
-    crate::wakeup::drain(out, max_events)
-}
-
-/// Settle every parked wait, exactly as a drain would, and report how many
-/// wake records are queued without draining them. The host calls this after
-/// each syscall and leases scratch for `kernel_drain_wakeup_events` only when
-/// the count is nonzero. `SETTLED_STOPPED` is added while a process is stopped,
-/// so that the host asks `kernel_hold_if_stopped` only then.
+/// Settle every wait in the kernel, and answer what is left for the host
+/// (`wasm_posix_shared::settled`). A host calls this after an entry that can
+/// have changed something for others, does what it says, and calls it again
+/// until nothing is left.
 ///
 /// `completing` is the process that a call was just answered for, or 0: all
 /// that the call wrote to its memory is there, and the process does not go on
 /// yet. First it exchanges what it shares with others. If that fails, the call
-/// fails with `EIO` (`SETTLED_NOT_SHARED`).
+/// fails with `EIO` (`NOT_SHARED`).
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_settle_wakeup_events(completing: u32) -> u32 {
+pub extern "C" fn kernel_settle(completing: u32) -> u32 {
+    let settled = settle(completing);
+    crate::wakeup::take_host_work();
+    settled
+}
+
+/// [`kernel_settle`] for an entry whose answer makes the host call that next.
+fn settle(completing: u32) -> u32 {
+    use wasm_posix_shared::settled::NOT_SHARED;
     crate::wait_park::with(|parks| parks.begin_settle());
     let shared = completing == 0 || shared_memory::exchange_at_completion(completing).is_ok();
     settle_wakeup_sources();
-    let mut settled = crate::wakeup::pending();
-    if !shared {
-        settled |= wasm_posix_shared::wakeup_event_wire::SETTLED_NOT_SHARED;
-    }
-    if crate::wakeup::maybe_stopped() {
-        let table = unsafe { &*PROCESS_TABLE.0.get() };
-        let stopped = table.iter().any(|proc| proc.state == crate::process::ProcessState::Stopped);
-        crate::wakeup::set_maybe_stopped(stopped);
-        if stopped {
-            settled |= wasm_posix_shared::wakeup_event_wire::SETTLED_STOPPED;
-        }
-    }
-    settled
+    crate::wakeup::host_work() | if shared { 0 } else { NOT_SHARED }
 }
 
 /// Note one syscall the host is about to run from a channel, with the
@@ -14285,7 +14063,7 @@ fn settle_wakeup_sources() {
     // So does a call that changes the memory of a group.
     let group_calls = unsafe { &mut *PROCESS_TABLE.0.get() }.group_call_is_sooner();
     if settle_parks() || direct_deadlines || group_calls {
-        crate::wakeup::push(0, wasm_posix_shared::wakeup_event_wire::TYPE_WAIT_COMPLETE);
+        crate::wakeup::push_completions();
     }
     // A notice asks for this very step. The host need not come back for it if
     // nothing is left.
@@ -14317,7 +14095,7 @@ fn release_finished_epoll_waits() {
 /// once, in `wait_park::now_ns`), sweeps for signals, then writes whole
 /// `wait_completion_wire::RECORD_BYTES` records -- at most `max_records` and
 /// as many as fit in `out_len` -- and returns how many. Records that do not
-/// fit stay queued in order. Hosts call this on `TYPE_WAIT_COMPLETE` and when
+/// fit stay queued in order. Hosts call this when `kernel_settle` says so and when
 /// the timer armed from [`kernel_wait_next_timeout_ns`] fires; the native
 /// host calls it once per pump iteration.
 #[unsafe(no_mangle)]
@@ -14436,9 +14214,8 @@ fn drain_wait_completions(out: &mut [u8], max_records: u32) -> Result<(usize, bo
 
 /// Nanoseconds until the earliest kernel-owned park deadline, device
 /// deadline, armed timerfd expiry, process timer or work on a saved computer's
-/// disk, `0` if one has already passed (or, once, if an accounted
-/// expiry's wake record is queued and undrained), or `-1` if nothing is
-/// timed.
+/// disk, `0` if one has already passed (or, once, if a timer expired or a
+/// notice came and nobody settled since), or `-1` if nothing is timed.
 ///
 /// Relative on purpose: a host sleeps this long and re-enters through
 /// [`kernel_drain_wait_completions`], and never computes in the kernel's clock
@@ -14447,9 +14224,8 @@ fn drain_wait_completions(out: &mut [u8], max_records: u32) -> Result<(usize, bo
 /// readiness event: the drain accounts it and wakes its waiters.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_wait_next_timeout_ns() -> i64 {
-    // An expiry already accounted, whose wake record the host has not
-    // drained yet, is due now: the host must re-enter to deliver it. Reported
-    // once (see take_unreported_timer_expiry).
+    // Who waits for a timer that expired is due now: the host must enter again
+    // to settle. Reported once (see take_unreported_timer_expiry).
     if crate::wakeup::take_unreported_timer_expiry() {
         return 0;
     }

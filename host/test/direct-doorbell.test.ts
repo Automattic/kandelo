@@ -23,14 +23,13 @@ function listening(drains: ((gate: KernelEntryGate) => void)[]) {
     8, memory,
     () => ({
       // A drain begins with this call.
-      kernel_settle_wakeup_events: () => {
+      kernel_settle: () => {
         drains[drained++]?.(gate);
         if (drained === drains.length) finish();
         return 0;
       },
-      kernel_drain_wakeup_events: () => 0,
     }),
-    () => 4_096n, 4, ["kernel_settle_wakeup_events", "kernel_drain_wakeup_events"],
+    () => 4_096n, 4, ["kernel_settle"],
   ), gate);
   const scratch = allocateKernelScratchRegion(
     memory, instance.exports.kernel_alloc_scratch as (capacity: number) => bigint,

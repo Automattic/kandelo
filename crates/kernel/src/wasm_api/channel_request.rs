@@ -458,10 +458,9 @@ fn over(pid: u32) -> bool {
 
 /// What an entry led to for others.
 fn news() -> u32 {
-    events(kernel_settle_wakeup_events(0))
+    events(settle(0))
 }
 
 fn events(settled: u32) -> u32 {
-    use wasm_posix_shared::wakeup_event_wire::{SETTLED_NOT_SHARED, SETTLED_STOPPED};
-    if settled & !(SETTLED_NOT_SHARED | SETTLED_STOPPED) != 0 { left::EVENTS } else { 0 }
+    if settled & !wasm_posix_shared::settled::NOT_SHARED != 0 { left::EVENTS } else { 0 }
 }

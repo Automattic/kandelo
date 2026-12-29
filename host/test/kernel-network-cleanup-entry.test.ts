@@ -13,7 +13,7 @@ import { CH_TOTAL_SIZE } from "../src/generated/abi";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 
 const KERNEL_EXPORT_NAMES = [
-  "kernel_drain_wakeup_events",
+  "kernel_settle",
   "kernel_get_process_exit_status",
   "kernel_inject_datagram",
   "kernel_remove_process",
@@ -51,7 +51,7 @@ function makeHarness(
     maximum: 4,
   });
   const implementations: Record<string, unknown> = {
-    kernel_drain_wakeup_events: () => 0,
+    kernel_settle: () => 0,
     kernel_get_process_exit_status: () => 1,
     kernel_inject_datagram: () => 0,
     kernel_remove_process: () => 0,

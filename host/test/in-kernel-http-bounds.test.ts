@@ -3,7 +3,7 @@ import { createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
 import { createKernelEntryGatedInstance, KernelEntryGate } from "../src/kernel-entry-gate";
 import { allocateKernelScratchRegion } from "../src/kernel-scratch";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
-import { DEVICE_NOTICE_WIRE, ERRNO, WAKEUP_EVENT_FIELDS, WAKEUP_EVENT_RESERVED_INDICES, WAKEUP_EVENT_TYPES } from "../src/generated/abi";
+import { DEVICE_NOTICE_WIRE, ERRNO, SETTLED } from "../src/generated/abi";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -36,13 +36,7 @@ describe("the host's side of a request to a server in the machine", () => {
         return count;
       },
       kernel_host_request_close: kernel.close,
-      kernel_drain_wakeup_events: (pointer: number) => {
-        if (!kernel.noticed) return 0;
-        const view = new DataView(memory.buffer, pointer);
-        view.setUint32(WAKEUP_EVENT_FIELDS.idx.offset, WAKEUP_EVENT_RESERVED_INDICES.deviceNotice, true);
-        view.setUint8(WAKEUP_EVENT_FIELDS.wakeType.offset, WAKEUP_EVENT_TYPES.readable);
-        return 1;
-      },
+      kernel_settle: () => (kernel.noticed ? SETTLED.notices : 0),
       kernel_take_device_notices: (pointer: number) => {
         kernel.noticed = false;
         const view = new DataView(memory.buffer, pointer, size);
@@ -60,7 +54,7 @@ describe("the host's side of a request to a server in the machine", () => {
     worker.testAuthority.initializeKernelForTest({ instance, gate, mainScratch: scratch, tcpScratch: scratch });
     const notice = async () => {
       kernel.noticed = true;
-      worker.testAuthority.drainWakeupEventsForTest();
+      worker.testAuthority.settleForTest();
       await Promise.resolve();
     };
     const send = (options = {}) => worker.sendHttpRequest(80,

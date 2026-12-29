@@ -2,9 +2,8 @@
 //!
 //! A host asks a device for something that ends later, such as an offer of
 //! clipboard text, or acts on a device's state, such as sound that starts. The
-//! kernel queues one notice and raises a wake record, so the host collects it in the kernel entry
-//! that is already draining records, without polling and without an extra
-//! call per syscall. Layout: [`wasm_posix_shared::device_notice_wire`].
+//! kernel queues one notice, and `kernel_settle` says so, which the host asks
+//! after each entry anyway: nothing polls. Layout: [`wasm_posix_shared::device_notice_wire`].
 
 extern crate alloc;
 

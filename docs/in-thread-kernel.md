@@ -438,8 +438,8 @@ past the deadline reports it when continued.
    every 100 ms, so a garbage collection its VM began can finish
    ([`JSC-BLOCKED-WAIT-GC-STARVATION`](../tests/runtime-workarounds/JSC-BLOCKED-WAIT-GC-STARVATION/entry.md),
    suspected). Other engines answer the first timeout with an unbounded wait.
-3. Every pipe readiness change already pushes a wake record through
-   `wakeup::push`; that now also wakes matching sleepers. Every change to an
+3. Every pipe readiness change goes through `wakeup::push`, which also
+   wakes matching sleepers. Every change to an
    eventfd's counter that a reader or writer can observe, a DRM sync object's
    signal included, goes through `wakeup::push_eventfd_changed`, which wakes
    that eventfd's sleepers. Generating any signal wakes every sleeper in the
@@ -601,20 +601,15 @@ a thread that was blocked on the channel, and the program runs its cooperative
 exit. The host leaves the status of that channel alone, because `Teardown`
 would end the thread without an exit.
 
-The doorbell is also rung when a direct call produced wake records that a
-request the kernel Worker parked on the channel path may be waiting for. The
-kernel Worker publishes whether it holds such requests
-(`kernel_direct_set_host_interest`) as the last step of each of its entries,
-under the lock. When it holds none and no kernel park waits for what changed
-(`Parks::awaits_settle`), pipe readiness and advisory-lock records have no
-consumer, and the direct call drops them instead of waking the kernel Worker
-for every transfer or lock release. A park that waits for something else, such
-as an idle thread's futex wait, does not keep them. A direct `FUTEX_WAKE` that ends waits the kernel parked
-(`wait_park`) also rings it, so the kernel Worker publishes each waiter's
-result to its channel. So does a direct call that leaves a report for the host
-(`wakeup::take_unannounced_reports`): a Kandelo exchange notification, such as
-a reader opening a stream the host must fill, or a change to a file the host
-watches.
+The doorbell is also rung when a direct call leaves something for the kernel
+Worker: a call that waits in the kernel and can go on (`Parks::awaits_settle`),
+or that is over (a direct `FUTEX_WAKE` ends such waits), and the Worker answers
+it in its channel; a process that ended; or a notice for the host, such as a
+reader opening a stream that the host must fill, or a change to a file that the
+host watches (`wakeup::host_work`). A pipe transfer or a lock release that nobody
+waits for rings nothing, and neither does an idle thread's futex wait. After its
+own entries the kernel Worker asks the same (`kernel_direct_owes_settle`), under
+the lock.
 
 ## Failure rules
 

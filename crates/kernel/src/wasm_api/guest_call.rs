@@ -25,7 +25,7 @@ pub(super) fn serve_call(scratch_ptr: usize, capacity: u32, pid: u32, tid: u32, 
     use wasm_posix_shared::abi::serve_call::*;
     use wasm_posix_shared::channel::*;
     use wasm_posix_shared::wait_completion_wire::PARKED_ERRNO;
-    use wasm_posix_shared::wakeup_event_wire::SETTLED_NOT_SHARED as NOT_SHARED;
+    use wasm_posix_shared::settled::NOT_SHARED;
     if scratch_ptr == 0 || capacity as usize != MIN_CHANNEL_SIZE {
         return -(Errno::EINVAL as i32);
     }
@@ -83,7 +83,7 @@ pub(super) fn serve_call(scratch_ptr: usize, capacity: u32, pid: u32, tid: u32, 
     }
     if options & SETTLE != 0 && caught >= 0 {
         // The program goes on with all that it shares with others, or not at all.
-        let mut settled = kernel_settle_wakeup_events(pid) | SETTLED;
+        let mut settled = settle(pid) | SETTLED;
         if settled & NOT_SHARED != 0 {
             settled &= !NOT_SHARED;
             let failed = refuse(Errno::EIO);

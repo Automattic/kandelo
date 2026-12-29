@@ -196,7 +196,6 @@ kernel_channel_answer(pid, tid, channel, value, errno) → what is left for the 
 kernel_channel_retire(pid, tid, channel, reason)
 kernel_serve_call(scratch_ptr, capacity, pid, tid, options) → 0 | caught_signum | 256 + ending_signum | -errno (a whole request, as the program made it)
 kernel_set_max_addr(pid, addr) → 0
-kernel_epoll_wake_indices(pid, epfd, kind, out_ptr, out_capacity) → count | -errno
 kernel_set_wait_queue_enabled(enabled) → previous | -errno
 kernel_wait_retire_process(pid) → dropped_waits
 ```
@@ -1379,19 +1378,18 @@ wait for: those on connections to a network outside the machine, and
 deadline, and so is the time given to `mq_timedreceive`; a `connect` that runs
 out of time leaves the connection to go on (`EINPROGRESS`). The calls of a
 stopped process are run when it goes on. The host learns the answer from
-`kernel_drain_wait_completions`; `kernel_direct_set_host_interest`, the last act
-of each of its kernel entries, says whether to drain soon.
+`kernel_drain_wait_completions`; `kernel_direct_owes_settle`, the last act of
+each of its kernel entries, says whether to settle soon.
 
 Calls about mappings are no exception: the kernel copies between shared
 memories itself, and a mapping waits for a file that is being fetched like a
 `read` does.
 
-Rust serializes readiness and lifecycle changes through one packed wake-event
-stream. `crates/shared::wakeup_event_wire` owns its five-byte record layout and
-every reason bit; generated bindings give the shared Node/browser host the
-same offsets and values. The host owns a complete copied batch before acting
-on any event, because process stop/continue handling can synchronously reenter
-kernel operations that reuse scratch.
+Nothing that becomes ready is the host's business: whoever waits for it waits in
+the kernel (`runtime_core::wakeup`). After an entry that can have changed
+something for others, the host asks `kernel_settle` what is left for it
+(`wasm_posix_shared::settled`): to collect wait completions, or to take device
+notices. It does that and asks again, until nothing is left.
 
 No readiness wake is delayed because the waiter swapped its signal mask.
 POSIX requires `pselect()` and `ppoll()` to install the mask and wait as one
@@ -1454,7 +1452,7 @@ interfaces, event bits, ownership details and explicit compatibility limits.
 earliest of the park deadlines and every armed timerfd's next expiry, each
 measured on the timer's own clock (`CLOCK_MONOTONIC`, `CLOCK_REALTIME`,
 absolute or relative), so the host's single kernel timer fires then. Arming a
-timerfd queues `TYPE_WAIT_COMPLETE`, which makes the host re-read that answer,
+timerfd makes `kernel_settle` ask the host to read that answer again,
 so a waiter that blocked before another thread armed the timer is woken on
 time. `kernel_drain_wait_completions` accounts every due timerfd (expiration
 count, epoll candidates) exactly as a read or poll of it would, and then looks
@@ -2796,7 +2794,7 @@ copying bytes and reading and writing files at a position. `mmap`, `munmap`,
 (`crates/kernel/src/wasm_api/mapping_calls.rs`). So do `fork`, `exec` and the
 end of a process, and the kernel publishes at the start of every channel call
 of a process that shares something. When the host has written the output of a
-call, it names the process to `kernel_settle_wakeup_events`, which exchanges
+call, it names the process to `kernel_settle`, which exchanges
 what the process shares before it wakes anybody
 (`crates/kernel/src/wasm_api/shared_memory.rs`). A fork child gets its parent's
 mappings with its memory (`kernel_program_take_memory`).
@@ -5589,7 +5587,7 @@ device and agent (below).
   text, the agent's own errno, superseded, or a 2 s timeout. The kernel
   decides which. The [request](#requests-of-the-machines-owner) with the text
   waits meanwhile, and a *device notice* (`runtime_core::device_notice`) says
-  when it can go on. A notice is announced by a wake record, which the host drains after a system
+  when it can go on. `kernel_settle` announces a notice, and the host asks that after a system
   call anyway, so nothing polls and an idle machine pays nothing. The timeout
   is one of the deadlines behind `kernel_wait_next_timeout_ns`. Only the paste
   gesture is browser-only: Node has no DOM `paste` event.
@@ -6412,10 +6410,9 @@ signal is a kernel invariant violation and stops the kernel. Sources:
   the GPU hang watchdog (ruling F17, "Loss, status and restart") bounds a
   hung worker that is not detected as down.
 
-**Waking waiters.** A signal (or a sync object gaining a fence) queues one
-coalesced `TYPE_READABLE` wake record with the reserved index
-`IDX_FENCE_READY`, which names no pipe; the host's existing broad retry then
-re-runs parked sync-object waits and poll/select/epoll calls. It also
+**Waking waiters.** After a signal (or when a sync object gains a fence) the
+kernel runs the parked sync-object waits and poll/select/epoll calls again
+(`wakeup::push_fence_ready`). It also
 notifies epoll interests on `sync_file` and dma-buf descriptions and fires
 armed sync-object eventfds. Nothing here runs while no fence changes.
 
@@ -10570,7 +10567,7 @@ host-free default signal consumer fail closed if they bypass that ordering.
 
 PTY input follows the same completion path as other signal ingress on both
 Node and browser hosts. After the line discipline queues an ISIG signal to
-the foreground process group, the host drains kernel wakeup events and
+the foreground process group, the host has the kernel settle and
 retires signal-killed workers before notifying terminal observers. This also
 collects interrupted kernel-owned sleeps immediately; a nanosleep parked on
 the channel has no host retry callback that keyboard input could otherwise
@@ -10684,16 +10681,15 @@ peeks. Stopped and continued reports never reap; consuming termination status
 does. The host validates every guest output range before asking the kernel to
 consume a record, so an `EFAULT` cannot lose child status or reap a zombie.
 
-Default stop actions park execution cooperatively at the syscall boundary. While
-`kernel_settle_wakeup_events` reports a stopped process, the host asks
-`kernel_hold_if_stopped` when a thread's request comes in and when an answer is
-ready for it. If the process is stopped, the kernel keeps the thread
-waiting and the host keeps the request or the answer. What the thread was
+Default stop actions park execution cooperatively at the syscall boundary. If a
+process is stopped when a thread's request comes in, or when an answer is ready
+for it, the kernel keeps the thread waiting, with the request or the answer
+(`wait_park::Request`). What the thread was
 blocked in can end meanwhile; the kernel keeps that result too. Once the process
 goes on, the kernel first applies the signals that came meanwhile to all of its
 held threads, as one of them can end the process or stop it again. Then it ends
-their waits with `FLAG_CONTINUED`, and the host serves the request or gives the
-answer. A Worker that starts for a stopped process waits at its first system
+their waits with `FLAG_CONTINUED` and gives the answers; a request that nobody
+has served yet the host brings again. A Worker that starts for a stopped process waits at its first system
 call. SIGCONT changes state immediately even when blocked,
 ignored, or caught; SIGKILL can terminate a stopped process. Current Wasm
 workers do not provide arbitrary-instruction preemption, so CPU-bound code that
@@ -10818,7 +10814,7 @@ The following "optimizations" in `kernel-worker.ts` were benchmarked and **all m
 
 1. **Syscall argument count tables** (`SYSCALL_ARG_COUNTS`): Reading fewer BigInt args per syscall based on a lookup table. Saved ~nanoseconds per syscall but added branch overhead and a critical correctness risk — if the table uses wrong syscall numbers, args are silently zeroed, breaking networking and other subsystems.
 
-2. **I/O syscall classification** (`IO_SYSCALLS`): Skipping `drainAndProcessWakeupEvents()` for non-I/O syscalls. The drain is cheap when there are no events, and skipping it risks missing wakeups in edge cases.
+2. **I/O syscall classification** (`IO_SYSCALLS`): Skipping the settle after a non-I/O syscall. It is cheap when nothing changed, and skipping it risks missing wakeups in edge cases.
 
 3. **Cached TypedArray views**: Caching `DataView` and `Int32Array` on channel structs to avoid re-creation. V8 already optimizes `new DataView()` to near-zero cost; the cache adds memory overhead and invalidation complexity for no measurable gain.
 

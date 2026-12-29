@@ -52,7 +52,7 @@ describe("kernel task-ID authority", () => {
     const harness = createTaskAuthorityHarness({
       kernelExports: {
         kernel_remove_process: removeProcess,
-        kernel_drain_wakeup_events: drainWakeups,
+        kernel_settle: drainWakeups,
       },
     });
 
@@ -69,7 +69,7 @@ describe("kernel task-ID authority", () => {
     const harness = createTaskAuthorityHarness({
       kernelExports: {
         kernel_remove_process: removeProcess,
-        kernel_drain_wakeup_events: drainWakeups,
+        kernel_settle: drainWakeups,
       },
     });
 
@@ -160,7 +160,7 @@ function createTaskAuthorityHarness(
     maximum: 2,
   });
   const implementations: Record<string, unknown> = {
-    kernel_drain_wakeup_events: vi.fn(() => 0),
+    kernel_settle: vi.fn(() => 0),
     kernel_get_parent_pid: vi.fn(() => -1),
     kernel_get_process_exec_generation: initialProcessExecGeneration(kernelMemory),
     kernel_get_process_exit_signal: vi.fn(() => -1),

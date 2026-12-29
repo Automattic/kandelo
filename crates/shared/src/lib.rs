@@ -711,59 +711,22 @@ pub mod wasi {
     pub const EXPORT_START: &str = "kandelo_wasi_start";
 }
 
-/// Packed kernel/host wire layout for one readiness or lifecycle wake event.
-///
-/// The event type is a bitset because one kernel transition may make several
-/// host-owned retry classes eligible at once. Keep both producers and the
-/// shared Node/browser consumer on these generated values.
-pub mod wakeup_event_wire {
-    use core::mem::size_of;
-
-    pub const IDX_OFFSET: usize = 0;
-    pub const IDX_BYTES: usize = size_of::<u32>();
-    pub const TYPE_OFFSET: usize = IDX_OFFSET + IDX_BYTES;
-    pub const TYPE_BYTES: usize = size_of::<u8>();
-    pub const RECORD_BYTES: usize = TYPE_OFFSET + TYPE_BYTES;
-
-    pub const TYPE_READABLE: u8 = 1;
-    pub const TYPE_WRITABLE: u8 = 2;
-    pub const TYPE_ACCEPT: u8 = 4;
-    pub const TYPE_DATAGRAM_WRITABLE: u8 = 8;
-    pub const TYPE_PROCESS_STOPPED: u8 = 16;
-    pub const TYPE_PROCESS_CONTINUED: u8 = 32;
-    pub const TYPE_ADVISORY_LOCK: u8 = 64;
-    /// A kernel-owned wait decided a parked task's result (see
-    /// `wait_completion_wire`), or a timer was armed whose deadline the
-    /// host's kernel timer must now honour. `idx` is 0. The host drains
-    /// `kernel_drain_wait_completions` when it sees this bit, which ends by
-    /// re-reading `kernel_wait_next_timeout_ns`, so a machine with no
-    /// kernel-parked task pays no extra export call per syscall.
-    pub const TYPE_WAIT_COMPLETE: u8 = 128;
-
-    /// `idx` of a [`TYPE_READABLE`] record that names no pipe: a fence
-    /// signaled, a DRM sync object gained a fence, a sync-object eventfd
-    /// fired, an eventfd's counter changed, or a timerfd expired. Parked
-    /// waits on sync objects, `sync_file`/dma-buf/eventfd/timerfd readiness
-    /// may now finish, so hosts apply their broad retry. Pipe indices never
-    /// reach the reserved top of the `u32` range.
-    pub const IDX_FENCE_READY: u32 = u32::MAX;
-
-    /// Added to the count of records that `kernel_settle_wakeup_events`
-    /// returns while a process is stopped.
-    pub const SETTLED_STOPPED: u32 = 1 << 30;
-
-    /// Added to it when the process that a call was answered for could not
-    /// exchange what it shares with others, so that the call failed.
-    pub const SETTLED_NOT_SHARED: u32 = 1 << 29;
-
-    /// `idx` of a [`TYPE_READABLE`] record that names no pipe: the host has
-    /// [`crate::device_notice_wire`] records to take.
-    pub const IDX_DEVICE_NOTICE: u32 = u32::MAX - 1;
+/// What `kernel_settle` leaves for the host.
+pub mod settled {
+    /// Collect wait completions (`kernel_drain_wait_completions`), and arm the
+    /// kernel's timer anew (`kernel_wait_next_timeout_ns`).
+    pub const COMPLETIONS: u32 = 1;
+    /// Take device notices (`kernel_take_device_notices`).
+    pub const NOTICES: u32 = 2;
+    /// The process that a call was answered for could not exchange what it
+    /// shares with others, so the call failed.
+    pub const NOT_SHARED: u32 = 4;
+    pub const FIELDS: &[(&str, u32)] = &[("completions", COMPLETIONS), ("notices", NOTICES), ("not_shared", NOT_SHARED)];
 }
 
 /// What the kernel tells the host about a device, one packed little-endian
-/// record each, taken with `kernel_take_device_notices` when a wake record
-/// names [`wakeup_event_wire::IDX_DEVICE_NOTICE`].
+/// record each, taken with `kernel_take_device_notices` when `kernel_settle`
+/// says so ([`settled::NOTICES`]).
 pub mod device_notice_wire {
     pub const KIND_OFFSET: usize = 0;
     /// The number the kernel gave the host when it asked for something.
@@ -1399,9 +1362,7 @@ pub mod host_input_wire {
 ///    never-reused identity for this one park. A host must not publish this
 ///    result; the guest stays parked.
 /// 2. Later, inside any kernel entry, the kernel decides the result, queues
-///    one completion record, and raises
-///    [`crate::wakeup_event_wire::TYPE_WAIT_COMPLETE`] on the wake-event
-///    stream.
+///    one completion record, and says so with [`crate::settled::COMPLETIONS`].
 /// 3. The host drains the records with `kernel_drain_wait_completions` and
 ///    publishes each into the channel of `(pid, tid)` **only if** that channel
 ///    is still parked under the same generation. A record for a channel that
@@ -3138,11 +3099,6 @@ pub mod wait {
     pub const PROCESS_STATE_RUNNING: i32 = 0;
     pub const PROCESS_STATE_STOPPED: i32 = 1;
     pub const PROCESS_STATE_EXITED: i32 = 2;
-
-    /// Host retry wake reason: the process entered a stopped state.
-    pub const WAKE_PROCESS_STOPPED: u8 = super::wakeup_event_wire::TYPE_PROCESS_STOPPED;
-    /// Host retry wake reason: the process resumed from a stopped state.
-    pub const WAKE_PROCESS_CONTINUED: u8 = super::wakeup_event_wire::TYPE_PROCESS_CONTINUED;
 }
 
 /// Fixed-width kernel/musl resource-usage wire record.
@@ -4039,7 +3995,9 @@ pub mod abi {
     ///     `kernel_group_completion` and `kernel_image_request` are gone.
     /// 190: the listing of a directory says which entries the computer changed
     ///     (`KIND_LIST_DIRECTORY`).
-    pub const HOST_ADAPTER_VERSION: u32 = 190;
+    /// 191: `kernel_settle` says what is left for the host. The records about what
+    ///     became ready are gone (`kernel_drain_wakeup_events`).
+    pub const HOST_ADAPTER_VERSION: u32 = 191;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;
@@ -4155,7 +4113,7 @@ pub mod abi {
         pub const SIGNALS: u32 = 2;
         /// Go on to what the call changed for others, which the host does itself
         /// for a memory group. The status word then holds what
-        /// `kernel_settle_wakeup_events` answers for the program, plus
+        /// `kernel_settle` answers for the program, plus
         /// `SETTLED`. A call after which the program cannot see what others
         /// share with it fails with `EIO`.
         pub const SETTLE: u32 = 4;
@@ -4185,7 +4143,7 @@ pub mod abi {
         pub const THREAD_ENDED: u32 = 8;
         /// A program is to be launched: ask what to do (`kernel_program_report`).
         pub const PROGRAMS: u32 = 16;
-        /// Something happened to others: `kernel_drain_wakeup_events`.
+        /// Something happened to others: `kernel_settle`.
         pub const EVENTS: u32 = 32;
         /// A wait has a new deadline: `kernel_wait_next_timeout_ns`.
         pub const TIMER: u32 = 64;
@@ -4311,7 +4269,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_session_publish_names"),
         HostAdapterKernelExport::required("kernel_session_snapshot"),
         HostAdapterKernelExport::required("kernel_set_current_tid"),
-        HostAdapterKernelExport::optional("kernel_settle_wakeup_events"),
+        HostAdapterKernelExport::required("kernel_settle"),
         HostAdapterKernelExport::optional("kernel_signal_dequeue_has_work"),
         HostAdapterKernelExport::required("kernel_signal_suppress_restart"),
         HostAdapterKernelExport::required("kernel_start"),

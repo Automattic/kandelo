@@ -30,10 +30,9 @@ function harness(settle: (completing: number) => number = () => 0) {
     config: {}, currentHandlePid: 0, channelTids: new Map(), processes,
   });
   const exports = {
-    kernel_drain_wakeup_events: () => 0,
     kernel_get_process_exit_signal: () => 0,
     kernel_set_current_tid: () => 0,
-    kernel_settle_wakeup_events: settled,
+    kernel_settle: settled,
     kernel_validate_task: () => 0,
   };
   installKernelWorkerTestScratch(

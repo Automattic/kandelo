@@ -50,7 +50,7 @@ for (const pointerWidth of [4, 8] as const) {
       new DataView(memory.buffer).setUint32(CH_SYSCALL, ABI_SYSCALLS.Getpid, true);
       installKernelWorkerTestScratch(host, kernelMemory, 128, pointerWidth, { kernelExports: {
         ...mockChannels(() => memory, () => { dispatch.resolve(); return [pid, 0]; }).exports,
-        kernel_drain_wakeup_events: () => 0,
+        kernel_settle: () => 0,
       } });
       const waits: Array<{ expected: number; done: Promise<string> }> = [];
       vi.spyOn(Atomics, "waitAsync").mockImplementation(((view: Int32Array, at: number, expected: number, timeout?: number) => {

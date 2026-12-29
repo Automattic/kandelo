@@ -55,15 +55,11 @@ function signatures(
       parameters: [i32, i32, pointer, i32],
       result: i32,
     },
-    kernel_drain_wakeup_events: {
-      parameters: [pointer, i32, i32],
-      result: i32,
-    },
     kernel_drain_wait_completions: {
       parameters: [pointer, i32, i32],
       result: i32,
     },
-    kernel_settle_wakeup_events: { parameters: [i32], result: i32 },
+    kernel_settle: { parameters: [i32], result: i32 },
     kernel_channel_request: { parameters: [pointer, i32, i32, i32, i64, i64], result: i32 },
     kernel_channel_answer: { parameters: [i32, i32, i64, i64, i32], result: i32 },
     kernel_channel_retire: { parameters: [i32, i32, i64, i64, i32] },
@@ -82,10 +78,6 @@ function signatures(
     kernel_exec_target_size: {
       parameters: [i32, i32],
       result: i64,
-    },
-    kernel_epoll_wake_indices: {
-      parameters: [i32, i32, i32, pointer, i32],
-      result: i32,
     },
     kernel_epoll_wait_token: {
       parameters: [i32, i32],
@@ -141,14 +133,6 @@ function signatures(
     },
     kernel_get_process_exit_status: {
       parameters: [i32],
-      result: i32,
-    },
-    kernel_get_fd_accept_wake_idx: {
-      parameters: [i32, i32],
-      result: i32,
-    },
-    kernel_get_fd_pipe_idx: {
-      parameters: [i32, i32],
       result: i32,
     },
     kernel_get_socket_timeout_ms: {
@@ -547,9 +531,6 @@ export function createKernelScratchTestInstance(
       if (name === "kernel_program_take_memory" && implementation === undefined) {
         return writeProgramStart(memory, args[4] as number | bigint, {});
       }
-      // Have the host drain the records after every call, as it did before it
-      // could ask how many there are, unless a test counts them.
-      if (name === "kernel_settle_wakeup_events" && implementation === undefined) return 1;
       // A fixture that does not model an exit has only live processes.
       if (name === "kernel_get_process_exit_status" && implementation === undefined) return -1;
       // No process of a fixture that does not model stopping is stopped.
