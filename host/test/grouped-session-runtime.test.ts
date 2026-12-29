@@ -196,7 +196,13 @@ it('inspects independent group counters without allocation or double-counting sh
     for (let read = 0; read < 3; read++) expect(await host.getMemoryGroupUsage()).toEqual([]);
     const child = await host.spawnFromVfs('/bin/inspection', ['inspection'], { memoryGroup: INSPECTION_GROUP, onStarted: () => {} });
     await expect.poll(() => stdout, { timeout: 30_000 }).toContain('inspection-ready');
-    const usage = await host.getMemoryGroupUsage();
+    // The program goes on after its output, and then waits for input: one call
+    // of it has yet to complete, and nothing changes any more.
+    let usage = await host.getMemoryGroupUsage();
+    await expect.poll(async () => {
+      usage = await host!.getMemoryGroupUsage();
+      return usage[0]?.backing;
+    }, { timeout: 30_000 }).toMatchObject({ pendingCompletions: 1, nativeObservers: 0 });
     expect(usage).toHaveLength(1);
     const live = usage[0];
     expect(live?.admission).toMatchObject({ maximumBytes: 2048 * 65536, maximumProcesses: 4, maximumTasks: 8,
