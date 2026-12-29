@@ -38,8 +38,10 @@ main(void)
 
     /* The bound must be the one that applies: the whole space cannot be
      * allocated (this program, its stack, and the host's control pages are
-     * already inside it), while a small fraction of it can. */
-    void *whole = malloc((size_t)address_space.rlim_cur);
+     * already inside it), while a small fraction of it can.
+     * Volatile, because a compiler may leave out an allocation that is only
+     * compared and freed, and take it as made. */
+    void *volatile whole = malloc((size_t)address_space.rlim_cur);
     if (whole != NULL) {
         printf("RLIMIT_AS_FAIL: allocated the entire reported address space\n");
         free(whole);
@@ -47,7 +49,7 @@ main(void)
     }
 
     size_t eighth = (size_t)(address_space.rlim_cur / 8);
-    void *part = malloc(eighth);
+    void *volatile part = malloc(eighth);
     if (part == NULL) {
         printf("RLIMIT_AS_FAIL: could not allocate %zu bytes, an eighth of "
                "the reported address space\n", eighth);
