@@ -688,11 +688,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "kernel_direct_stat is (i32)->i32: a diagnostic counter selector in, its value out. No pointer or scratch authority crosses the call.",
   },
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#endInThreadSleep::kernel-export-direct-use::teardownTask?.(channel.pid, this.guestTidForChannel(channel))",
-    disposition: "kernel-control",
-    why: "kernel_direct_teardown_task is (i32,i32)->i32: a pid and tid in, within the existing kernel entry; Rust marks that task's descriptor, wakes it if it sleeps in a direct syscall, and returns 0 or 1 for whether it did. No pointer or scratch authority crosses the call.",
-  },
-  {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.rootfsResolutionKernel::kernel-export-direct-use::end(request, status, retryAfter)",
     disposition: "kernel-control", count: 1,
     why: "Host49 kernel_resolve_end takes a Rust-issued request id and an i32 outcome (0 or a negated errno) and how long the source asked to wait; Rust decides what the outcome means for the resource. It returns 0 or an errno; no pointer or scratch authority crosses the call.",
@@ -793,16 +788,10 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.syncRootfsPersistence::kernel-export-direct-use::sync()",
   ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#killAllBlockedForTeardownWithinKernelEntry::kernel-export-direct-use::getExitStatus(registration.pid)",
-  ),
   // Same read as the sibling above, from the single-process teardown path
   // added with the Safari/iOS machine-switch fix (PR #1410): a pid in, an
   // exit-status scalar out, so the kernel can skip a process it already
   // marked Exited.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#killBlockedProcessForTeardownWithinKernelEntry::kernel-export-direct-use::getExitStatus(pid)",
-  ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#notifyThreadExitWithinKernelEntry::kernel-export-direct-use::threadExit(pid, tid, threadRan ? 1 : 0)",
   ),

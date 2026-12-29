@@ -160,6 +160,10 @@
       "host_stops": 2,
       "image_replaced": 1,
       "process_ended": 0
+    },
+    "retired": {
+      "listen": 2,
+      "told": 1
     }
   },
   "channel_scalar_contract": {
@@ -2664,7 +2668,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 191,
+      "required_host_adapter_version": 192,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2957,7 +2961,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 191,
+    "version": 192,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4472,11 +4476,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_direct_teardown_task",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_direct_thread_stack_top",
       "signature": "(i32) -> (i32)"
     },
@@ -5634,6 +5633,12 @@
       "module": "env",
       "name": "host_close",
       "signature": "(i64) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_close_channel",
+      "signature": "(i32,i64) -> ()"
     },
     {
       "kind": "func",

@@ -62,7 +62,7 @@ function signatures(
     kernel_settle: { parameters: [i32], result: i32 },
     kernel_channel_request: { parameters: [pointer, i32, i32, i32, i64, i64], result: i32 },
     kernel_channel_answer: { parameters: [i32, i32, i64, i64, i32], result: i32 },
-    kernel_channel_retire: { parameters: [i32, i32, i64, i64, i32] },
+    kernel_channel_retire: { parameters: [i32, i32, i64, i64, i32], result: i32 },
     kernel_exec_target_layout: {
       parameters: [i32, i32, i32, i32, pointer, i32],
       result: i32,

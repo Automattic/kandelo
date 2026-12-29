@@ -157,8 +157,6 @@ import {
   ABI_SYSCALL_NAMES,
   ABI_SYSCALLS,
   CHANNEL_STATUS_PENDING,
-  CHANNEL_STATUS_IDLE,
-  CHANNEL_STATUS_TEARDOWN,
   CH_ARG_SIZE,
   CHANNEL_REQUEST,
   CH_ARGS,
@@ -166,10 +164,8 @@ import {
   CH_STATUS,
   CH_SYSCALL,
   CH_TOTAL_SIZE,
-  RETIREMENT_WORD_OFFSET,
   SETTLED,
   WORKER_LEFT,
-  HOST_INTERCEPTED_SYSCALLS,
   POSIX_PATH_MAX_BYTES,
   MAX_REPORTABLE_TRANSFER_BYTES,
   PROCESS_METADATA_KIND_ARGV,
@@ -261,7 +257,6 @@ const CH_PENDING = CHANNEL_STATUS_PENDING;
 /** How long the kernel gets to take a group's program out of its memory while
  * something still uses it. A place is worth a wait: nobody else gets it. */
 const GROUP_PLACE_PATIENCE_MS = 5000;
-const CH_IDLE = CHANNEL_STATUS_IDLE;
 
 /** Errno values */
 const ESRCH = 3;
@@ -297,11 +292,8 @@ const KERNEL_WAKE_QUIET = 4;
 
 
 /** Syscall numbers for fork/exec/clone */
-const SYS_EXECVE = HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE;
-const SYS_EXECVEAT = HOST_INTERCEPTED_SYSCALLS.SYS_EXECVEAT;
 const SYS_CLONE = ABI_SYSCALLS.Clone;
 const SYS_EXIT = ABI_SYSCALLS.Exit;
-const SYS_EXIT_GROUP = ABI_SYSCALLS.ExitGroup;
 
 
 /** Scratch area layout in kernel Memory for kernel_handle_channel.
@@ -371,12 +363,6 @@ interface ProcessRegistration {
   borrowedAddressSpace: boolean;
   /** Pointer width: 4 for wasm32, 8 for wasm64. */
   ptrWidth: 4 | 8;
-  /**
-   * The host is ending this process and woke a thread of it that slept in an
-   * in-thread call. The thread makes the call again on its channel, where it
-   * is answered by ending the program (`#completeTerminalTeardownChannel`).
-   */
-  endingInThreadSleep?: boolean;
 }
 
 interface RegisterProcessOptions {
@@ -878,7 +864,6 @@ export class CentralizedKernelWorker {
   /** Capacity travels with the allocator-owned pointer. */
   #scratchRegion: KernelScratchRegion | null = null;
   #pcmTransportDescriptor: PcmTransportDescriptor | null = null;
-  #terminalProcessTeardown = false;
   #pcmWakeObserverGeneration = 0;
   /**
    * A fatal latch is stronger than throwing from one waitAsync continuation.
@@ -4638,7 +4623,6 @@ export class CentralizedKernelWorker {
 
   /** Have the kernel serve the request in `channel`. It answers there itself. */
   #requestWithinKernelEntry(channel: ChannelInfo, entry: KernelWorkerEntryContext): void {
-    if (this.#completeTerminalTeardownChannel(channel, entry)) return;
     const { pid } = channel;
     let tid: number;
     try {
@@ -4711,23 +4695,15 @@ export class CentralizedKernelWorker {
   ): boolean {
     const retire = this.#kernelInstanceForEntry(entry).exports.kernel_channel_retire as
       (pid: number, tid: number, channel: bigint, generation: bigint, reason: number) => number;
-    const { channel_closed, image_replaced } = CHANNEL_REQUEST.retire;
-    const nr = reason === channel_closed ? SYS_EXIT
-      : processDataView(channel.source, channel.channelOffset).getUint32(CH_SYSCALL, true);
-    // A `clone` that this host still works on has no caller any more.
-    this.activeChannelRequests.delete(channel);
+    const { told, listen } = CHANNEL_REQUEST.retired;
     // A channel can outlive the number of its thread. 0 is no thread.
     const tid = channel.grouped?.receipt.tid ?? this.channelTids.get(`${channel.pid}:${channel.channelOffset}`)
       ?? (this.isMainProcessChannel(channel) ? channel.pid : 0);
-    const told = retire(channel.pid, tid, BigInt(channel.channelOffset), generation, reason) !== 0;
-    // It may ask once more: libc follows a returning exit_group with exit, and
-    // an import can make a call before libc sees the signal. After exit no
-    // listener may stay: it would take the first wake of a thread that gets the
-    // channel next.
-    if (told && nr !== SYS_EXIT && reason !== image_replaced) {
-      entry.deferProtocolEffect(() => { this.relistenChannel(channel); });
-    }
-    return told;
+    const left = retire(channel.pid, tid, BigInt(channel.channelOffset), generation, reason);
+    // A `clone` that this host still works on has no caller any more.
+    if ((left & told) !== 0) this.activeChannelRequests.delete(channel);
+    if ((left & listen) !== 0) entry.deferProtocolEffect(() => { this.relistenChannel(channel); });
+    return (left & told) !== 0;
   }
 
   /** `stat` found a file: publish its certificate, so that the next `stat` of it needs no call. */
@@ -4943,230 +4919,51 @@ export class CentralizedKernelWorker {
     this.#notifyHostProcessCrashedWithinKernelEntry(channel.pid, "protocolFailure", entry);
   }
 
-  /** Answer a request of a program that has ended, so that its thread leaves. */
-  private handleExitedProcessChannel(channel: ChannelInfo, entry: KernelWorkerEntryContext): boolean {
-    if (!this.#hasEnded(channel.pid)) return false;
-    this.activeChannelRequests.delete(channel);
-    this.#retireChannelWithinKernelEntry(channel, CHANNEL_REQUEST.retire.process_ended, entry);
-    return true;
-  }
-
-  /** Answer what the threads of an ended process ask, so that they leave. */
-  #retireExitedProcessChannels(registration: ProcessRegistration, entry: KernelWorkerEntryContext): void {
-    for (const channel of registration.channels) {
-      const status = this.loadChannelStatus(channel);
-      if (status === CH_PENDING) this.handleExitedProcessChannel(channel, entry);
-    }
+  /** The machine ends: every thread is to leave its program. */
+  beginKernelTeardown(): Promise<void> {
+    return this.#letThreadsLeave("the machine", () => [...this.processes.values()]);
   }
 
   /**
-   * Host-teardown reclamation.
+   * Have the threads of `pid` leave, before their Workers are ended. The kernel
+   * says how (`kernel_channel_retire`): it answers one that waits, wakes one
+   * that sleeps in an in-thread call, and refuses what they ask later.
    *
    * [RUNTIME-WORKAROUND: JSC-TERMINATE-ATOMICS-WAIT-LEAK]
-   * WORKAROUND, remove when the engine bug is fixed; see
-   * docs/jsc-terminate-atomics-wait-workaround.md.
-   *
-   * Where the defect is present (Bun today; older WebKit and Safari builds, see
-   * the registry entry), `Worker.terminate()` cannot kill (or free the memory
-   * of) a worker parked in `Atomics.wait` on its syscall channel — which is
-   * where every idle/blocked process worker sits (accept, read, poll, select,
-   * sleep, futex, the channel round-trip). Terminating them directly leaks
-   * their threads + committed working set, so each image switch accumulates a
-   * whole machine and the tab OOMs. V8 (Chrome, Node) interrupts the wait on
-   * terminate and reclaims, so this is a no-op cost there and is invoked
-   * unconditionally by both host entries for parity.
-   *
-   * For every worker currently parked at CH_PENDING we complete its syscall
-   * with EINTR AND queue a SIGKILL into the channel signal slot. The glue's
-   * `__deliver_pending_signal` (run right after the syscall returns) sees
-   * SIGKILL and calls the `kernel_exit` import directly (NOT musl `_exit()`,
-   * which would re-park the worker in the SYS_exit spin loop) → the `unreachable`
-   * trap that worker-main catches → the worker posts `{exit}` and returns to its
-   * JS event loop, where the host's `terminate()` (or the `{exit}` handler) can
-   * finally reclaim it.
-   *
-   * SIGKILL is never delivered to the guest in normal operation (it is
-   * uncatchable — the kernel enforces the default terminate action itself), so
-   * the glue treats a queued SIGKILL unambiguously as "exit now".
+   * WHY not end the Workers at once: on JavaScriptCore a Worker that is ended
+   * while it waits in `Atomics.wait` keeps its program's whole memory for as
+   * long as the page lives; see docs/jsc-terminate-atomics-wait-workaround.md.
    */
-  killAllBlockedForTeardown(): Promise<Set<number>> {
-    return this.#beginProcessTeardown(false);
-  }
-
-  beginKernelTeardown(): Promise<Set<number>> {
-    return this.#beginProcessTeardown(true);
-  }
-
-  #beginProcessTeardown(terminal: boolean): Promise<Set<number>> {
-    // 2026-12-02: A boot rejected before Wasm instantiation has no guest
-    // processes to wake. Let the owner close storage and release its lease.
-    if (this.#kernelInstance === null || this.#kernelFatalError !== null) {
-      return Promise.resolve(new Set<number>());
-    }
-    return new Promise<Set<number>>((resolve, reject) => {
-      try {
-        this.#runOrDeferKernelEntry(
-          "blocked-process teardown wake",
-          (entry) => {
-            if (terminal) this.#terminalProcessTeardown = true;
-            const woken =
-              this.#killAllBlockedForTeardownWithinKernelEntry(entry, terminal);
-            entry.deferProtocolEffect(() => {
-              // WHY: register every wake before destroy starts its bounded
-              // drain. A busy grouped queue can still retain a completion;
-              // only the actual Worker/wait fences prove retirement.
-              // Promise resolution itself retains no entry token.
-              resolve(woken);
-              return undefined;
-            });
-            return undefined;
-          },
-        );
-      } catch (cause) {
-        this.#rethrowKernelEntryFatal(cause);
-        reject(cause);
-      }
-    });
-  }
-
-  #killAllBlockedForTeardownWithinKernelEntry(
-    entry: KernelWorkerEntryContext,
-    includeRunning: boolean,
-  ): Set<number> {
-    // Drop all pending-retry bookkeeping first so nothing tries to re-arm a
-    // syscall behind the teardown. The actual wake is driven off the channels'
-    // CH_STATUS below, not off these maps — a worker parked on accept(),
-    // epoll_pwait(), a socket read, or a futex may not appear in any of these
-    // maps, but it is always sitting at CH_PENDING on its channel.
-    // Wake every channel (process main threads + pthreads) that is parked in
-    // Atomics.wait — i.e. status CH_PENDING — completing its syscall with
-    // -EINTR and queueing SIGKILL so the guest glue runs its cooperative exit.
-    // Returns the set of pids we actually woke so the caller can drain only for
-    // those (a not-woken straggler never posts {exit} and must be terminated
-    // directly, not waited on).
-    const woken = new Set<number>();
-    const getExitStatus = this.#kernelInstanceIfAvailableForEntry(entry)?.exports
-      .kernel_get_process_exit_status as ((pid: number) => number) | undefined;
-    for (const registration of this.processes.values()) {
-      const alreadyExited = this.#hasEnded(registration.pid)
-        || (getExitStatus !== undefined && getExitStatus(registration.pid) !== -1);
-      // Exited processes can still own parked Workers. Their duplicate exit
-      // transport preserves Rust's recorded status while those Workers unwind.
-      if (includeRunning) woken.add(registration.pid);
-      for (const channel of registration.channels) {
-        let status: number;
-        try {
-          status = this.loadChannelStatus(channel);
-        } catch { continue; }
-        if (status === CH_IDLE && this.#endInThreadSleep(registration, channel, entry)) {
-          woken.add(registration.pid);
-          if (alreadyExited) this.#retireIdleChannelForTeardown(channel);
-          continue;
-        }
-        if (status === CH_IDLE && (includeRunning || alreadyExited)) {
-          this.#retireIdleChannelForTeardown(channel);
-          continue;
-        }
-        if (status !== CH_PENDING) {
-          if (includeRunning || alreadyExited) this.#retireRunningChannel(channel);
-          continue;
-        }
-        if (includeRunning) {
-          const syscall = processDataView(channel.source, channel.channelOffset).getUint32(CH_SYSCALL, true);
-          if (syscall === SYS_EXIT || syscall === SYS_EXIT_GROUP) {
-            entry.deferProtocolEffect(() => {
-              this.relistenChannel(channel);
-            });
-            continue;
-          }
-        }
-        try {
-          if (this.wakeChannelForTeardownExit(channel, entry, alreadyExited)) {
-            woken.add(channel.pid);
-          }
-        } catch (err) {
-          this.#rethrowKernelEntryFatal(err);
-          console.error(`[killAllBlockedForTeardown] wake failed for pid=${channel.pid} off=${channel.channelOffset}: ${err}`);
-        }
-      }
-    }
-    return woken;
-  }
-
-  #completeTerminalTeardownChannel(
-    channel: ChannelInfo,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    if (!this.#terminalProcessTeardown
-      && this.processes.get(channel.pid)?.endingInThreadSleep !== true) return false;
-    if (!this.isRegisteredChannel(channel)) return true;
-    const status = this.loadChannelStatus(channel);
-    if (status !== CH_PENDING) return true;
-    if (this.handleExitedProcessChannel(channel, entry)) return true;
-    const syscall = processDataView(channel.source, channel.channelOffset).getUint32(CH_SYSCALL, true);
-    if (syscall === SYS_EXIT || syscall === SYS_EXIT_GROUP) return false;
-    this.wakeChannelForTeardownExit(channel, entry);
-    return true;
-  }
-
-  /**
-   * Per-pid counterpart of {@link killAllBlockedForTeardown}: wake exactly one
-   * process (all its threads) parked in `Atomics.wait` on its syscall channel
-   * so it runs the guest glue's cooperative `kernel_exit` and returns to its JS
-   * event loop, where a subsequent `Worker.terminate()` can actually reclaim it.
-   *
-   * [RUNTIME-WORKAROUND: JSC-TERMINATE-ATOMICS-WAIT-LEAK]
-   * `terminate_process` (host force-kill; how a terminal session's process is
-   * torn down on every machine switch) used to hard-terminate the worker while
-   * it was still parked in `Atomics.wait`. On Playwright webkit-2336
-   * (2026-09) the app then leaked one `WebCore: Worker` thread per switch,
-   * sampled in `operationMemoryAtomicWait32`, until this per-process wake was
-   * added. The standalone reduction was flat on that same build, so whether
-   * that leak was this engine defect or had another cause is unresolved (see
-   * the entry). Bun 1.3.3 reproduces the reduction today.
-   * `killAllBlockedForTeardown` fixes the same class at whole-machine destroy,
-   * but is unusable for a single `kill(pid)` because it wakes (and thus exits)
-   * *every* live process. This variant is scoped so sibling processes keep
-   * running (e.g. tearing down one of several servers). Delivering SIGKILL
-   * through the ordinary signal path is not sufficient: it only wakes
-   * *registered* blockers (signal-waits, futex, wait4, pipe readers), never a
-   * channel merely parked at `CH_PENDING` on a blocked `read`/`accept`. The
-   * wake must be driven off `CH_STATUS`, exactly as the global method does. See
-   * docs/jsc-terminate-atomics-wait-workaround.md.
-   */
-  killBlockedProcessForTeardown(
+  async killBlockedProcessForTeardown(
     pid: number,
     /** Leave the process alone if it runs another image by now. */
     space?: ProcessMemorySource,
-  ): Promise<Set<number>> {
-    if (this.#kernelFatalError !== null) {
-      return Promise.resolve(new Set<number>());
-    }
+  ): Promise<void> {
     const registration = this.processes.get(pid);
-    const woken = this.#wakeBlockedProcessForTeardown(pid, space);
-    if (!registration?.grouped || (space && registration.source !== space)) return woken;
+    const mine = (it: ProcessRegistration | undefined) => it !== undefined && (!space || it.source === space);
+    await this.#letThreadsLeave(`pid=${pid}`, () => {
+      const now = this.processes.get(pid);
+      return mine(now) ? [now!] : [];
+    });
     // Its threads also wait where only their group can wake them.
-    return this.#stopGroupProgram(registration).then(() => woken, () => woken);
+    if (mine(registration) && registration!.grouped) await this.#stopGroupProgram(registration!).catch(() => {});
   }
 
-  #wakeBlockedProcessForTeardown(pid: number, space?: ProcessMemorySource): Promise<Set<number>> {
-    return new Promise<Set<number>>((resolve, reject) => {
+  #letThreadsLeave(whose: string, programs: () => ProcessRegistration[]): Promise<void> {
+    // A boot can fail before the kernel exists. Then there are no programs.
+    if (this.#kernelInstance === null || this.#kernelFatalError !== null) return Promise.resolve();
+    return new Promise((resolve, reject) => {
       try {
-        this.#runOrDeferKernelEntry(
-          `blocked-process teardown wake pid=${pid}`,
-          (entry) => {
-            const woken = this.#killBlockedProcessForTeardownWithinKernelEntry(
-              pid,
-              entry,
-              space,
-            );
-            entry.deferProtocolEffect(() => {
-              resolve(woken);
-              return undefined;
-            });
-            return undefined;
-          },
-        );
+        this.#runOrDeferKernelEntry(`threads of ${whose} leave`, (entry) => {
+          for (const { channels } of programs()) {
+            for (const channel of [...channels]) {
+              this.#retireChannelWithinKernelEntry(channel, CHANNEL_REQUEST.retire.host_stops, entry);
+            }
+          }
+          this.#settleWithinKernelEntry(entry);
+          entry.deferProtocolEffect(() => { resolve(); });
+          return undefined;
+        });
       } catch (cause) {
         this.#rethrowKernelEntryFatal(cause);
         reject(cause);
@@ -5174,155 +4971,25 @@ export class CentralizedKernelWorker {
     });
   }
 
-  #killBlockedProcessForTeardownWithinKernelEntry(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-    space?: ProcessMemorySource,
-  ): Set<number> {
-    const woken = new Set<number>();
-    const registration = this.processes.get(pid);
-    if (!registration) return woken;
-    if (space && registration.source !== space) return woken;
-
-    // Drop this pid's pending-retry bookkeeping so a timer cannot re-arm a
-    // syscall behind the wake. Scoped to the target's channels — sibling
-    // processes' entries are left untouched. The wake itself is driven off
-    // CH_STATUS below, not these maps (a blocked read/accept may not appear in
-    // any of them, but always sits at CH_PENDING). Mirrors the global method's
-    // pre-wake sweep, filtered by pid.
-
-    const getExitStatus = this.#kernelInstanceIfAvailableForEntry(entry)?.exports
-      .kernel_get_process_exit_status as ((pid: number) => number) | undefined;
-    const alreadyExited = this.#hasEnded(pid)
-      || (getExitStatus !== undefined && getExitStatus(pid) !== -1);
-
-    for (const channel of registration.channels) {
-      let status: number;
-      try {
-        status = this.loadChannelStatus(channel);
-      } catch { continue; }
-      if (status === CH_IDLE) {
-        const asleep = this.#endInThreadSleep(registration, channel, entry);
-        if (asleep) woken.add(pid);
-        if (!asleep || alreadyExited) this.#retireIdleChannelForTeardown(channel);
-        continue;
-      }
-      if (status !== CH_PENDING) {
-        this.#retireRunningChannel(channel);
-        continue;
-      }
-      try {
-        if (this.wakeChannelForTeardownExit(channel, entry, alreadyExited)) {
-          woken.add(channel.pid);
-        }
-      } catch (err) {
-        this.#rethrowKernelEntryFatal(err);
-        console.error(`[killBlockedProcessForTeardown] wake failed for pid=${channel.pid} off=${channel.channelOffset}: ${err}`);
-      }
-    }
-    return woken;
-  }
-
   /**
-   * Cooperatively unwind the exact browser Worker generation discarded by
-   * exec without exiting the persistent kernel Process.
-   *
-   * Every parked channel receives an internal SIGKILL marker plus EINTR. The
-   * guest glue enters its existing non-returning kernel_exit import; worker-main
-   * recognizes the exec marker, skips SYS_EXIT, and returns so the browser
-   * wrapper can publish an exact memory_quiescent ownership fence.
+   * `exec` replaced the image of `pid`. Tell its threads to leave: one that
+   * waits hears now, and one that computes with its next request, which still
+   * comes from the old image (`#watchReplacedImageChannel`). Returns the
+   * channels of those that heard, before their Workers are joined.
    */
-  wakeProcessWorkersForExecRetirement(
-    pid: number,
-    space: ProcessMemorySource,
+  #retireThreadsOfReplacedImageWithinKernelEntry(
+    pid: number, space: ProcessMemorySource, entry: KernelWorkerEntryContext,
   ): Set<number> {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError(
-        `exec generation retirement pid=${pid}`,
-      );
-    }
-    const registration = this.processes.get(pid);
-    if (!registration) return new Set<number>();
-    if (registration.source !== space) {
-      // A stale entry adapter request is an ordinary generation mismatch, not
-      // a kernel failure. Reject it before opening an entry scope so it cannot
-      // poison the current kernel generation.
-      throw new Error(`Exec retirement generation changed for pid ${pid}`);
-    }
-    let result: Set<number> | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `exec generation retirement pid=${pid}`,
-      (entry) => {
-        result = this.#wakeProcessWorkersForExecRetirementWithinKernelEntry(
-          pid,
-          space,
-          entry,
-        );
-        return undefined;
-      },
-    );
-    if (deferred || result === undefined) {
-      throw new KernelReentrantEntryError(
-        `exec generation retirement pid=${pid}`,
-      );
-    }
-    return result;
-  }
-
-  #wakeProcessWorkersForExecRetirementWithinKernelEntry(
-    pid: number,
-    space: ProcessMemorySource,
-    entry: KernelWorkerEntryContext,
-  ): Set<number> {
-    const wokenOffsets = new Set<number>();
-    const registration = this.processes.get(pid);
-    if (!registration) return wokenOffsets;
-    if (registration.source !== space) {
-      throw new Error(
-        `Exec retirement generation changed for pid ${pid}`,
-      );
-    }
-    if (registration.source instanceof GroupProcessAddressSpace) {
-      for (const channel of registration.channels) {
-        if (this.#retireChannelWithinKernelEntry(channel, CHANNEL_REQUEST.retire.image_replaced, entry)) {
-          wokenOffsets.add(channel.channelOffset);
-        }
-      }
-      return wokenOffsets;
-    }
-    const execCallers = registration.channels.filter((channel) => {
-      if (channel.source !== space) return false;
-      const view = processDataView(channel.source, channel.channelOffset);
-      const syscall = view.getUint32(CH_SYSCALL, true);
-      const status = this.loadChannelStatus(channel);
-      return status === CH_PENDING
-        && (syscall === SYS_EXECVE || syscall === SYS_EXECVEAT);
-    });
-    if (execCallers.length !== 1) {
-      throw new Error(
-        `Exec retirement expected exactly one execve/execveat caller for pid ${pid}, found ${execCallers.length}`,
-      );
-    }
+    const told = new Set<number>(), registration = this.processes.get(pid);
+    if (!registration) return told;
+    if (registration.source !== space) throw new Error(`Exec retirement generation changed for pid ${pid}`);
     for (const channel of registration.channels) {
-      if (channel.source !== space) {
-        throw new Error(
-          `Exec retirement found a mixed memory generation for pid ${pid}`,
-        );
-      }
-      if (this.loadChannelStatus(channel) !== CH_PENDING) {
-        // WHY: this thread is running guest code. Its next request comes from
-        // the replaced image and must still reach the kernel; dropping it
-        // would leave the thread waiting until its Worker is terminated.
-        channel.replacedImageGeneration = registration.execGeneration;
-        // It may also make none, so tell it to leave.
-        this.#retireRunningChannel(channel);
-        continue;
-      }
-      this.#retireChannelWithinKernelEntry(channel, CHANNEL_REQUEST.retire.image_replaced, entry, registration.execGeneration);
-      wokenOffsets.add(channel.channelOffset);
+      const { execGeneration } = registration;
+      if (this.#retireChannelWithinKernelEntry(channel, CHANNEL_REQUEST.retire.image_replaced, entry, execGeneration)) {
+        told.add(channel.channelOffset);
+      } else if (!channel.grouped) channel.replacedImageGeneration = execGeneration;
     }
-    return wokenOffsets;
+    return told;
   }
 
   /**
@@ -5356,97 +5023,6 @@ export class CentralizedKernelWorker {
       });
       return undefined;
     });
-  }
-
-  /** Complete a blocked channel with EINTR and queue SIGKILL so the guest glue
-   *  runs its cooperative exit. See {@link killAllBlockedForTeardown}.
-   *  [RUNTIME-WORKAROUND: JSC-TERMINATE-ATOMICS-WAIT-LEAK] — see
-   *  docs/jsc-terminate-atomics-wait-workaround.md. */
-  /**
-   * End the in-thread call that the thread of an idle channel sleeps in, if
-   * it does, for a process being torn down. Returns whether it did.
-   *
-   * The channel stays idle: the thread makes its call again there and gets
-   * the answer a thread blocked on the channel gets, which runs the program's
-   * cooperative exit. `Teardown` in the status would instead make it leave
-   * Wasm with no exit reported.
-   */
-  #endInThreadSleep(
-    registration: ProcessRegistration,
-    channel: ChannelInfo,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    // A thread of a memory group never sleeps in an in-thread call.
-    if (channel.source instanceof GroupProcessAddressSpace) return false;
-    const teardownTask = this.#kernelInstanceForEntry(entry).exports.kernel_direct_teardown_task as
-      ((pid: number, tid: number) => number) | undefined;
-    if (teardownTask?.(channel.pid, this.guestTidForChannel(channel)) !== 1) return false;
-    registration.endingInThreadSleep = true;
-    return true;
-  }
-
-  /**
-   * Retire an idle channel of a process being torn down.
-   *
-   * WHY also for a thread that still counts as asleep in an in-thread call
-   * once its process has exited: that exit already woke it, and it will find
-   * the process dead and wait on this channel, not make its call here.
-   *
-   * A thread whose in-thread kernel call found its process killed by a
-   * signal waits on its idle channel until the host changes it
-   * (crates/syscall-submit, `park_exited`); a pending-channel wake never
-   * reaches it. `Teardown` tells it to leave Wasm, so its Worker returns and
-   * publishes its quiescence fence, as a woken channel wait does, instead of
-   * being terminated. A thread running guest code finds it at its next call.
-   * A thread that set the channel pending first is answered by the pending
-   * path; one that overwrites `Teardown` with a request is served by this
-   * channel's listener, as any request after exit is.
-   *
-   * A thread of a memory group waits in the same way, but the stop of its
-   * program (`#stopGroupProgram`) ends that wait.
-   */
-  #retireIdleChannelForTeardown(channel: ChannelInfo): void {
-    if (channel.source instanceof GroupProcessAddressSpace) return;
-    this.#retireRunningChannel(channel);
-    const words = new Int32Array(channel.source.buffer, channel.channelOffset);
-    const index = CH_STATUS / Int32Array.BYTES_PER_ELEMENT;
-    if (Atomics.compareExchange(words, index, CH_IDLE, CHANNEL_STATUS_TEARDOWN) === CH_IDLE) {
-      Atomics.notify(words, index);
-    }
-  }
-
-  /**
-   * [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Clear the retirement
-   * word of a thread that is not waiting for a system call: it runs guest
-   * code, and may never make another call. On JavaScriptCore the program's
-   * retirement checks (retirement-checks.ts) find the word clear and leave
-   * Wasm. Elsewhere nothing reads it and `terminate()` stops the thread.
-   *
-   * WHY not only `Teardown` in the status: a thread whose call just completed
-   * stores `Idle` over it, and exec does not end the channel, whose next
-   * request the kernel still answers.
-   */
-  #retireRunningChannel(channel: ChannelInfo): void {
-    if (channel.source instanceof GroupProcessAddressSpace) return;
-    const { buffer } = channel.source;
-    Atomics.store(new BigInt64Array(buffer, channel.channelOffset + RETIREMENT_WORD_OFFSET, 1), 0, 0n);
-  }
-
-  private wakeChannelForTeardownExit(
-    channel: ChannelInfo,
-    entry: KernelWorkerEntryContext,
-    alreadyExited = false,
-  ): boolean {
-    if (channel.source instanceof GroupProcessAddressSpace && !alreadyExited && !this.#hasEnded(channel.pid)) {
-      const mark = entry.instance.exports.kernel_mark_process_failed as (pid: number, cause: number, trap: number) => number;
-      const status = mark(channel.pid, hostProcessFailureCode("hostTeardown"), 0);
-      if (status !== 0) throw new MemoryGroupProtocolFault(`Kernel refused grouped teardown: ${status}`);
-      this.#settleWithinKernelEntry(entry);
-      alreadyExited = true;
-    }
-    const { process_ended, host_stops } = CHANNEL_REQUEST.retire;
-    this.#retireChannelWithinKernelEntry(channel, alreadyExited || this.#hasEnded(channel.pid) ? process_ended : host_stops, entry);
-    return true;
   }
 
   /**
@@ -5862,7 +5438,6 @@ export class CentralizedKernelWorker {
 
   /** A logical completion revokes the existing frozen request identity. */
   #isCurrentCloneRequest(channel: ChannelInfo, state: CloneRollbackState): boolean {
-    if (this.#terminalProcessTeardown) return false;
     const registration = state.registration;
     if (
       !registration || !state.request || state.request.syscallNr !== SYS_CLONE
@@ -6012,7 +5587,11 @@ export class CentralizedKernelWorker {
     if (registration?.ended !== undefined) return;
     if (registration) registration.ended = status;
     const running = registration !== undefined && registration.channels.length > 0;
-    if (running) this.#retireExitedProcessChannels(registration, entry);
+    if (running) {
+      for (const channel of registration.channels) {
+        this.#retireChannelWithinKernelEntry(channel, CHANNEL_REQUEST.retire.process_ended, entry);
+      }
+    }
     entry.deferProtocolEffect(() => {
       this.callbacks.onExit?.(pid, status);
       return undefined;
@@ -7216,7 +6795,7 @@ export class CentralizedKernelWorker {
     const registration = this.processes.get(pid);
     if (!registration) throw new Error(`exec commit has no registered old image for pid=${pid}`);
     const { source: space } = registration;
-    const retiredChannelOffsets = this.#wakeProcessWorkersForExecRetirementWithinKernelEntry(
+    const retiredChannelOffsets = this.#retireThreadsOfReplacedImageWithinKernelEntry(
       pid, space, entry,
     );
     this.committedExecTransitions.set(pid, { secureExec, space, retiredChannelOffsets });

@@ -373,6 +373,8 @@ pub struct Parks {
     finished_epoll: Vec<(u32, u32, u64, bool)>,
     /// The requests that wait for an answer, by the threads that made them.
     requests: BTreeMap<(u32, u32), Request>,
+    /// Processes that the host ends although their programs would go on.
+    leaving: alloc::collections::BTreeSet<u32>,
     /// The last wait of each thread that `pthread_cancel` may end, by its
     /// generation.
     cancel_points: BTreeMap<(u32, u32), u64>,
@@ -438,6 +440,7 @@ impl Parks {
             psync_conditions: 0,
             finished_epoll: Vec::new(),
             requests: BTreeMap::new(),
+            leaving: alloc::collections::BTreeSet::new(),
             cancel_points: BTreeMap::new(),
             cancels: Vec::new(),
             next_turn: false,
@@ -1416,6 +1419,15 @@ impl Parks {
         self.requests.insert((pid, tid), request);
     }
 
+    /// The threads of `pid` get no more answers but one: to leave.
+    pub fn let_leave(&mut self, pid: u32) {
+        self.leaving.insert(pid);
+    }
+
+    pub fn leaves(&self, pid: u32) -> bool {
+        self.leaving.contains(&pid)
+    }
+
     /// The request of a thread that still waits for its answer.
     pub fn request(&self, pid: u32, tid: u32) -> Option<Request> {
         self.requests.get(&(pid, tid)).copied()
@@ -1463,6 +1475,7 @@ impl Parks {
     /// without a completion, so no decision can reach a successor image.
     pub fn retire_process(&mut self, pid: u32) {
         self.requests.retain(|&(p, _), _| p != pid);
+        self.leaving.remove(&pid);
         self.cancel_points.retain(|&(p, _), _| p != pid);
         self.cancels.retain(|&(p, _)| p != pid);
         for wakeup in self.queue.retire_process(pid) {

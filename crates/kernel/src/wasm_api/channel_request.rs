@@ -13,7 +13,7 @@ use wasm_posix_shared::abi::{channel_request as left, extended_syscalls as ext, 
 use wasm_posix_shared::channel::*;
 use wasm_posix_shared::channel_record::{RECORD_HEADER_BYTES, RECORD_INLINE_BUDGET, RECORD_LEN_OFFSET};
 use wasm_posix_shared::kernel_scratch_wire as signal_wire;
-use wasm_posix_shared::Syscall;
+use wasm_posix_shared::{ChannelStatus, Syscall};
 
 const SIGNAL_BYTES: usize = signal_wire::SIGNAL_DELIVERY_BYTES as usize;
 const CANCEL: u32 = REQUEST_FLAG_CANCELLATION_POINT | REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED;
@@ -51,36 +51,86 @@ pub extern "C" fn kernel_channel_attach(pid: u32, tid: u32, channel: u64) -> i32
     grouped::attach(pid, tid, channel).map_or_else(|error| -(error as i32), |()| 0)
 }
 
-/// End the request of a thread that is to leave its program, which is image
-/// `generation` of the process, for `reason` (`channel_request::PROCESS_ENDED`,
-/// `IMAGE_REPLACED` or `HOST_STOPS`). `CHANNEL_CLOSED`: the thread has left.
-/// It writes where `pid` has its memory: a host changes that only after the
-/// threads of a replaced image have left. Returns whether the thread was told to
-/// leave.
+/// Thread `tid` of `pid` is to leave its program, which is image `generation`
+/// of the process, for `reason` (`channel_request`):
+/// - `PROCESS_ENDED`: answer the request that it waits with, if there is one;
+/// - `IMAGE_REPLACED`: that too, or let it leave when it comes to look;
+/// - `HOST_STOPS`: also end its sleep in an in-thread call, and refuse what it
+///   asks from now on;
+/// - `CHANNEL_CLOSED`: it has left.
+///
+/// Returns `TOLD` and `LISTEN`. It writes where `pid` has its memory: a host
+/// changes that only after the threads of a replaced image have left.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_channel_retire(pid: u32, tid: u32, channel: u64, generation: u64, reason: u32) -> u32 {
     use crate::process_table::ImageRequest;
     if let Some(receipt) = grouped::receipt(pid, tid, generation) {
-        return grouped::retire(receipt, reason).into();
+        if reason == left::HOST_STOPS && !over(pid) {
+            // Its group lets a thread go only with its program.
+            kernel_mark_process_failed(pid, abi::HostProcessFailure::HostTeardown as u32, 0);
+        }
+        let told = grouped::retire(receipt, reason);
+        let listens = told && reason != left::IMAGE_REPLACED;
+        return if told { left::TOLD } else { 0 } | if listens { left::LISTEN } else { 0 };
     }
     if reason == left::CHANNEL_CLOSED {
         return 0;
     }
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let ended = !table.get(pid).is_some_and(is_running) || over(pid);
+    if reason == left::HOST_STOPS && !ended {
+        crate::wait_park::with(|parks| parks.let_leave(pid));
+    }
+    let status = read_u32(pid, channel, STATUS_OFFSET).unwrap_or(ChannelStatus::Error as u32);
+    if status != ChannelStatus::Pending as u32 {
+        return if reason == left::PROCESS_ENDED { 0 } else { leave_unasked(pid, tid, channel, status, reason, ended) };
+    }
+    let nr = read_u32(pid, channel, SYSCALL_OFFSET).unwrap_or(0);
+    if reason == left::HOST_STOPS && !ended && exits(nr) {
+        // It leaves by itself, once the host brings the request.
+        return left::LISTEN;
+    }
     // A thread of the program that runs now can have the same number.
     let replaced = matches!(table.image_request(pid, generation), Ok(ImageRequest::ExecRetired));
-    let reason = if replaced { left::IMAGE_REPLACED } else { reason };
-    if reason != left::IMAGE_REPLACED {
+    let why = if replaced { left::IMAGE_REPLACED } else if ended { left::PROCESS_ENDED } else { reason };
+    if why != left::IMAGE_REPLACED {
         if let Some(proc) = table.get_mut(pid) {
             // What it waits for forgets it. A thread that is gone waits for nothing.
             let _ = syscalls::cancel_host_owned_wait_for_live_tid(proc, tid);
         }
         crate::wait_park::retire_task(pid, tid);
     }
-    let nr = read_u32(pid, channel, SYSCALL_OFFSET).unwrap_or(0);
-    retire(pid, channel, nr, reason);
-    1
+    retire(pid, channel, nr, why);
+    // It may ask once more: libc follows a returning exit_group with exit, and
+    // an import can make a call before libc sees the signal. After exit nobody
+    // may listen: that would take the first wake of a thread that gets the
+    // channel next.
+    left::TOLD | if nr == Syscall::Exit as u32 || why == left::IMAGE_REPLACED { 0 } else { left::LISTEN }
+}
+
+/// Let a thread leave that asks for nothing now.
+fn leave_unasked(pid: u32, tid: u32, channel: u64, status: u32, reason: u32, ended: bool) -> u32 {
+    let stops = reason == left::HOST_STOPS && status == ChannelStatus::Idle as u32;
+    // Asleep in an in-thread call, it makes that call again on its channel.
+    let asleep = stops && direct::end_sleep(pid, tid);
+    if !asleep || ended {
+        // One that computes leaves at its next look at this word.
+        WasmHostIO.proc_write_bytes(pid as i32, channel + wasm_posix_shared::retirement::WORD_OFFSET as u64, &[0; 8]);
+        if stops {
+            // SAFETY: a host import without pointers.
+            unsafe { host_close_channel(pid as i32, channel) };
+        }
+    }
+    if asleep { left::TOLD } else { 0 }
+}
+
+fn exits(nr: u32) -> bool {
+    nr == Syscall::Exit as u32 || nr == ext::SYS_EXIT_GROUP
+}
+
+fn is_running(proc: &crate::process::Process) -> bool {
+    matches!(proc.state, crate::process::ProcessState::Running | crate::process::ProcessState::Stopped)
 }
 
 /// Log the last call of thread `tid`, which ended with `answer` or waits.
@@ -112,16 +162,18 @@ fn request(scratch: usize, pid: u32, tid: u32, channel: u64, generation: u64) ->
     let nr = header_word(&header, SYSCALL_OFFSET);
     // The program may be over, or another may run in its place. Its threads
     // can still ask, and leave with the answer.
-    let running = |proc: &crate::process::Process| {
-        matches!(proc.state, crate::process::ProcessState::Running | crate::process::ProcessState::Stopped)
-    };
-    if !table.get(pid).is_some_and(running) {
+    if !table.get(pid).is_some_and(is_running) {
         retire(pid, channel, nr, left::PROCESS_ENDED);
         // After `exit` there is no next request to look for.
         return Ok(if nr == Syscall::Exit as u32 { 0 } else { left::ANSWERED });
     }
     if table.image_request(pid, generation)? == ImageRequest::ExecRetired {
         retire(pid, channel, nr, left::IMAGE_REPLACED);
+        return Ok(left::ANSWERED);
+    }
+    if leaves(pid) && !exits(nr) {
+        crate::wait_park::retire_task(pid, tid);
+        retire(pid, channel, nr, left::HOST_STOPS);
         return Ok(left::ANSWERED);
     }
     let kept = crate::wait_park::request(pid, tid);
@@ -425,8 +477,7 @@ fn has_answer(left: Result<u32, Errno>) -> bool {
 /// call if that was `exit`, and otherwise with a signal that no handler gets.
 fn retire(pid: u32, channel: u64, nr: u32, reason: u32) {
     use wasm_posix_shared::group_completion::{RETIRE_EXEC_CODE, RETIRE_EXIT_CODE};
-    let exits = nr == Syscall::Exit as u32 || nr == ext::SYS_EXIT_GROUP;
-    if reason == left::PROCESS_ENDED && exits {
+    if reason == left::PROCESS_ENDED && exits(nr) {
         return publish(pid, channel, 0, 0);
     }
     let code = match reason {
@@ -449,6 +500,13 @@ fn publish(pid: u32, channel: u64, value: i64, errno: u32) {
 fn read_u32(pid: u32, channel: u64, at: usize) -> Option<u32> {
     let mut word = [0; 4];
     (WasmHostIO.proc_read_bytes(pid as i32, channel + at as u64, &mut word) == 0).then(|| u32::from_le_bytes(word))
+}
+
+/// Whether the host ends `pid`, alone or with the machine, although its program
+/// would go on.
+fn leaves(pid: u32) -> bool {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.program_control().is_shutting_down() || crate::wait_park::with(|parks| parks.leaves(pid))
 }
 
 /// Whether a signal or a call has ended `pid`.

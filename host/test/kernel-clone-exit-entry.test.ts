@@ -327,7 +327,7 @@ describe("clone and exit entry authority", () => {
     const onExit = vi.fn();
     const harness = makeHarness(width, { onExit }, { kernel_commit_process_exit: commit });
     writeSyscall(harness.channel, syscall, [7n]);
-    expect(await harness.worker.beginKernelTeardown()).toEqual(new Set([harness.channel.pid]));
+    await harness.worker.beginKernelTeardown();
     expect(commit).not.toHaveBeenCalled();
     harness.worker.handleSyscall(harness.channel);
     harness.worker.handleSyscall(harness.channel);

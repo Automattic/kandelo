@@ -512,6 +512,8 @@ fn link_kernel(
         },
     )?;
     // This host answers every call through `kernel_drain_wait_completions`.
+    // This host ends no program that still runs.
+    linker.func_wrap("env", "host_close_channel", |_: i32, _: u64| {})?;
     linker.func_wrap("env", "host_publish_wait_completion", |_: i32, _: u64, _: i64, _: u32| -> i32 {
         -(Errno::ENOSYS as i32)
     })?;

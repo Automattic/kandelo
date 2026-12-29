@@ -206,6 +206,11 @@ impl ProgramControl {
         self.advance_shutdown(out);
     }
 
+    /// Whether the machine as a whole ends.
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutdown.is_some()
+    }
+
     fn begin_shutdown(&mut self, out: &mut Vec<Record>) {
         if self.shutdown.is_some() {
             return;

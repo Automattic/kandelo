@@ -55,7 +55,7 @@ its own exit path, so it returns to an idle JavaScript event loop that
 `EINTR` and queues `SIGKILL` in the channel; the syscall glue treats that
 as "exit now" and calls the `kernel_exit` import directly; the worker posts
 its exit and is then terminated. Whole-machine destroy wakes every process
-(`killAllBlockedForTeardown`); `terminate_process` wakes one
+(`beginKernelTeardown`); `terminate_process` wakes one
 (`killBlockedProcessForTeardown`). The kernel decides when to wake and how
 long to wait (`crates/runtime-core/src/program_control/`). The mechanism, the participating code
 and its interaction with exec retirement are described in
@@ -207,8 +207,8 @@ dev shell pins. Check with this entry's reproduction first; a
 1. Decide whether shutdown still gives programs time to leave. If not, remove
    the `LeavingWithMachine` phase and `COOPERATIVE_EXIT_MS` from
    `crates/runtime-core/src/program_control/`.
-2. Remove the guest-channel wake helpers (`killAllBlockedForTeardown`,
-   `killBlockedProcessForTeardown`, `wakeChannelForTeardownExit`) only
+2. Remove the guest-channel wake helpers (`beginKernelTeardown`,
+   `killBlockedProcessForTeardown`, `HOST_STOPS` in `kernel_channel_retire`) only
    after keeping cancellation of asynchronous futex waits in the ordinary
    teardown path. Do not delete futex retirement, real Wasm exit traps, or
    exact-generation terminal fences: those enforce portable resource and
