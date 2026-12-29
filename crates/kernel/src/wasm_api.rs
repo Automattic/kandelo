@@ -5294,7 +5294,7 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         // SYS_SYSLOG (304) is not a base syscall and reaches the
         // unimplemented arm, which answers ENOSYS.
         wasm_posix_shared::extension_requests::KLOG_V1 => {
-            kernel_syslog(a1 as i32, channel_mut_ptr!(1, u8), a3 as i32)
+            channel_klogctl(args)
         }
         wasm_posix_shared::extension_requests::PSYNC_V1 => channel_psync(args),
         wasm_posix_shared::extension_requests::STACK_FAULT_V1 => {
@@ -11663,29 +11663,15 @@ pub fn kernel_admit_side_module_variant(fd: i32, source_ptr: *const u8, out_ptr:
     result
 }
 
-pub fn kernel_syslog(action: i32, buf_ptr: *mut u8, len: i32) -> i32 {
+/// `kandelo.klog.v1`: `klogctl(action, buffer, length)`. The buffer is an
+/// address in the program, which the kernel writes itself.
+fn channel_klogctl(args: &[i64; 6]) -> i32 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    // `None` means the caller supplied no usable buffer: a negative length,
-    // which is not a size, or a null pointer for an argument it left out. The
-    // read actions refuse that; the size and clear actions never look.
-    // A zero length gets a valid empty slice instead of a null pointer,
-    // because Rust requires a non-null aligned address even for an empty
-    // borrow, and because the channel canonicalizes an empty borrow to the
-    // scratch allocation's start rather than passing the caller's own null.
-    let mut empty: [u8; 0] = [];
-    let buf = if len < 0 || buf_ptr.is_null() {
-        None
-    } else if len == 0 {
-        Some(&mut empty[..])
-    } else {
-        Some(unsafe { core::slice::from_raw_parts_mut(buf_ptr, len as usize) })
-    };
-    let uid = syscalls::sys_geteuid(proc);
-    let result = match syscalls::sys_syslog(action, buf, uid) {
-        Ok(value) => value,
-        Err(e) => -(e as i32),
-    };
     let mut host = WasmHostIO;
+    let uid = syscalls::sys_geteuid(proc);
+    let result = checked_channel_pointer_bits(args[1], u32::from(proc.pointer_width) * 8)
+        .and_then(|address| syscalls::sys_syslog(&mut host, proc.pid as i32, args[0] as i32, address, args[2] as i32, uid))
+        .unwrap_or_else(|e| -(e as i32));
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     result
 }

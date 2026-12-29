@@ -48,6 +48,8 @@
 /* KMSG_CAPACITY_BYTES, the fixed size of the kernel message ring. */
 #define KMSG_CAPACITY_BYTES (128 * 1024)
 
+static char whole_log[KMSG_CAPACITY_BYTES];
+
 static int failures;
 
 static void fail(const char *message)
@@ -118,6 +120,16 @@ int main(void)
 	errno = 0;
 	if (klogctl(KLOG_READ_ALL, buffer, (int)sizeof buffer) != read_all) {
 		fail("READ_ALL consumed records");
+	}
+
+	/* A program sizes its buffer from SIZE_BUFFER, as util-linux's dmesg does. */
+	errno = 0;
+	if (klogctl(KLOG_READ_ALL, whole_log, (int)sizeof whole_log) < read_all) {
+		fail("READ_ALL with a buffer for the whole ring");
+	}
+	errno = 0;
+	if (klogctl(KLOG_READ_ALL, (char *)-4096, (int)sizeof buffer) > 0) {
+		fail("READ_ALL into memory the program does not have");
 	}
 
 	errno = 0;

@@ -21485,9 +21485,17 @@ pub fn sys_sysconf(name: i32) -> Result<i64, Errno> {
 }
 
 /// `klogctl`: read or discard kernel log records. The handler lives in
-/// [`crate::klogctl`]; this is the entry the syscall table calls.
-pub fn sys_syslog(action: i32, buf: Option<&mut [u8]>, uid: u32) -> Result<i32, Errno> {
-    crate::klogctl::sys_klogctl(action, buf, uid)
+/// [`crate::klogctl`]; this is the entry the syscall table calls. `address` is
+/// the buffer in the memory of process `pid`.
+pub fn sys_syslog(
+    host: &mut dyn HostIO,
+    pid: i32,
+    action: i32,
+    address: u64,
+    len: i32,
+    uid: u32,
+) -> Result<i32, Errno> {
+    crate::klogctl::sys_klogctl(host, pid, action, address, len, uid)
 }
 
 fn validate_pathconf_name(name: i32) -> Result<(), Errno> {
@@ -66450,15 +66458,14 @@ impl HostIO for RelSymlinkMock {
                 format!("4,{seq},2250000,-;process 5 killed by signal 11 (SIGSEGV)\n").into_bytes()
             );
 
-            let mut out = vec![0u8; 4096];
-            let n = sys_syslog(3, Some(&mut out), 0).unwrap() as usize; // SYSLOG_ACTION_READ_ALL
+            let n = sys_syslog(&mut host, 1, 3, 1024, 4096, 0).unwrap() as usize; // SYSLOG_ACTION_READ_ALL
             // The same record, in the other surface's shape: klogctl renders
             // Linux's printk_time form, `<pri>[seconds.microseconds] text`.
             // Clients parse it -- toybox's `dmesg` requires the bracketed
             // timestamp and drops any line without it -- and the two surfaces
             // must agree on the record, not merely both return something.
             assert_eq!(
-                &out[..n],
+                &host.proc_memory[1024..1024 + n],
                 b"<4>[    2.250000] process 5 killed by signal 11 (SIGSEGV)\n"
             );
         }

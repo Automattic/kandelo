@@ -259,18 +259,11 @@ pub const EXTENSION_REQUEST_DESCRIPTORS: &[SyscallArgDescriptor] = &[
     entry!(
         // klogctl(action, buf, len). The size and clear actions take no buffer
         // at all, so the pointer is nullable; the kernel decides from the
-        // action whether a buffer is needed, permitted, or neither. The return
-        // value is a byte count for the read actions but a ring-size count for
-        // the size actions, which write nothing, so the copy-back bound is the
-        // ring size. The kernel refuses a non-empty buffer for the actions
-        // that produce no bytes, so a claimed transfer never exceeds the
-        // staged capacity.
+        // action whether a buffer is needed, permitted, or neither. The kernel
+        // writes the records into the program itself, because a buffer for the
+        // whole ring is larger than the scratch that a request can stage.
         crate::extension_requests::KLOG_V1,
-        [desc!(1, Out, arg!(2), nullable)
-            .with_copy_out_return_value(
-                1,
-                crate::extension_requests::KMSG_CAPACITY_BYTES as u32,
-            )]
+        [desc!(1, Out, kernel_dereferenced!(), nullable)]
     ),
     entry!(
         crate::extension_requests::PSYNC_V1,

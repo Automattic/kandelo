@@ -1589,16 +1589,10 @@
       "600": [
         {
           "argIndex": 1,
-          "copyOutLength": {
-            "maxValue": 131072,
-            "multiplier": 1,
-            "type": "return-value"
-          },
           "direction": "out",
           "nullable": true,
           "size": {
-            "argIndex": 2,
-            "type": "arg"
+            "type": "kernel-dereferenced"
           }
         }
       ],
@@ -2602,7 +2596,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 172,
+      "required_host_adapter_version": 173,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2930,7 +2924,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 172,
+    "version": 173,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1

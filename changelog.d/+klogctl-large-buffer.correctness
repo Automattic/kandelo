@@ -1,0 +1,1 @@
+**`klogctl()` accepts a buffer for the whole kernel log.** With a buffer over 64 KiB it failed with `EFAULT`, so util-linux's `dmesg --syslog`, which asks for 128 KiB, printed nothing. See the [program extension's documentation](https://github.com/Automattic/kandelo/blob/main/docs/program-extensions.md).

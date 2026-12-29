@@ -3764,7 +3764,8 @@ pub mod abi {
     ///     longer says which they are.
     /// 172: the kernel asks the host for the machine's memory and load
     ///     (`host_machine_usage`). `kernel_set_machine_usage` is gone.
-    pub const HOST_ADAPTER_VERSION: u32 = 172;
+    /// 173: the kernel writes `klogctl()`'s buffer itself.
+    pub const HOST_ADAPTER_VERSION: u32 = 173;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
