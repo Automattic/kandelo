@@ -8,7 +8,7 @@ import type { KernelPointer, LentMemory } from "./lent-memory";
 import type { GuestTcpPeer, NetworkAddress, NetworkIO, NetworkStreams } from "./types";
 
 const {
-  EADDRNOTAVAIL, ECONNREFUSED, EFAULT, EINVAL, EIO, ENETUNREACH, ENOENT, ENOTCONN, EOPNOTSUPP,
+  ECONNREFUSED, EFAULT, EINVAL, EIO, ENETUNREACH, ENOENT, ENOTCONN, EOPNOTSUPP,
 } = ERRNO;
 
 /** The errno that a backend put on an error, or `otherwise`. */
@@ -122,19 +122,7 @@ export function networkImports(
       callbacks().onLinkClose?.(link, kernel.text(reason, length));
     },
 
-    // The address of this machine and the netmask of its link are the only
-    // part of an interface that the kernel cannot know (runtime_core::netif).
-    host_network_interface: (to: KernelPointer): number => {
-      const { localAddress, localNetmask } = network() ?? {};
-      if (localAddress?.length !== 4) return 0;
-      // WHY no guess: an address alone is an incomplete adapter, not a /32.
-      if (localNetmask?.length !== 4) throw new Error("the network adapter reports an address without its netmask");
-      return kernel.write(to, Uint8Array.of(...localAddress, ...localNetmask)) ? 1 : 0;
-    },
-    host_udp_bind: (handle: number, a: number, b: number, c: number, d: number, port: number): number =>
-      callbacks().onUdpBind?.(handle, [a, b, c, d], port) ?? ((a | b | c | d) === 0 ? 0 : -EADDRNOTAVAIL),
-    host_udp_source_address: (a: number, b: number, c: number, d: number): bigint =>
-      BigInt(callbacks().onUdpSourceAddress?.([a, b, c, d]) ?? -ENETUNREACH),
+    host_udp_bind: (handle: number, port: number): number => callbacks().onUdpBind?.(handle, port) ?? 0,
     host_udp_unbind: (handle: number): number => callbacks().onUdpUnbind?.(handle) ?? 0,
     host_udp_send: (
       sourceA: number, sourceB: number, sourceC: number, sourceD: number, srcPort: number,
@@ -144,9 +132,8 @@ export function networkImports(
       if (!backend?.sendDatagram) return -ENETUNREACH;
       const data = kernel.read(from, length);
       if (data === undefined) return -EFAULT;
-      const source = [sourceA, sourceB, sourceC, sourceD];
-      const srcAddr = source.some(Boolean) ? Uint8Array.from(source) : backend.localAddress?.slice() ?? new Uint8Array(4);
       try {
+        const srcAddr = Uint8Array.of(sourceA, sourceB, sourceC, sourceD);
         const errno = backend.sendDatagram({ srcAddr, srcPort, dstAddr: Uint8Array.of(a, b, c, d), dstPort, data });
         return errno === 0 ? length : -errno;
       } catch (error) {

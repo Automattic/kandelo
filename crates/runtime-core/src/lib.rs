@@ -89,6 +89,7 @@ pub mod side_module_variant;
 pub mod linked_libraries;
 pub mod lock;
 pub mod host_input;
+pub mod host_names;
 pub mod machine_report;
 pub mod machine_request;
 pub mod memory;

@@ -173,9 +173,7 @@ export interface KernelCallbacks {
   /** Hand a frame to a link of the session. `false` if the link is full. */
   onLinkSend?: (link: number, kind: number, frame: Uint8Array) => boolean;
   onLinkClose?: (link: number, reason: string) => void;
-  /** Packed IPv4 source in network byte order, or a negative errno. */
-  onUdpSourceAddress?: (destination: [number, number, number, number]) => number;
-  onUdpBind?: (handle: number, addr: [number, number, number, number], port: number) => number;
+  onUdpBind?: (handle: number, port: number) => number;
   onUdpUnbind?: (handle: number) => number;
   onStdout?: (data: Uint8Array) => void;
   onStderr?: (data: Uint8Array) => void;

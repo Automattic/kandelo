@@ -117,7 +117,6 @@ host/test/dri-libdrm-kms.test.ts	prepared-product
 host/test/dri-mapping-fork.test.ts	prepared-product
 host/test/dri-modeset.test.ts	prepared-product
 host/test/dylink.test.ts	prepared-product
-host/test/egress-link.test.ts	prepared-product
 host/test/embedded-modules.test.ts	source-only
 host/test/enosys-report.test.ts	prepared-product
 host/test/environment-lifecycle.test.ts	prepared-product

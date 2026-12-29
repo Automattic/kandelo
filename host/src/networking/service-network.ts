@@ -67,8 +67,8 @@ export class ServiceNetwork implements NetworkIO {
     return this.#handles.get(handle) ?? this.outside ?? fail(ERRNO.ENOTCONN);
   }
 
-  get localAddress(): Uint8Array | undefined { return this.outside?.localAddress; }
-  get localNetmask(): Uint8Array | undefined { return this.outside?.localNetmask; }
+  get leadsOut(): boolean { return this.outside !== undefined && this.outside.leadsOut !== false; }
+  get takesUdp(): boolean { return this.outside?.takesUdp === true; }
 
   connect(handle: number, addr: Uint8Array, port: number, source?: NetworkAddress, peer?: GuestTcpPeer): void {
     const service = this.#serviceFor(addr, port);
@@ -88,7 +88,7 @@ export class ServiceNetwork implements NetworkIO {
   send(handle: number, data: Uint8Array): number { return this.#carrier(handle).send(handle, data); }
   recv(handle: number, maxLen: number): Uint8Array { return this.#carrier(handle).recv(handle, maxLen); }
   localEndpoint(handle: number): NetworkAddress {
-    return this.#carrier(handle).localEndpoint?.(handle) ?? fail(ERRNO.EOPNOTSUPP);
+    return this.#carrier(handle).localEndpoint?.(handle) ?? { addr: new Uint8Array(4), port: 0 };
   }
   shutdown(handle: number, how: number): void {
     const carrier = this.#carrier(handle);
@@ -106,17 +106,7 @@ export class ServiceNetwork implements NetworkIO {
 
   get keepsPorts(): boolean { return this.outside?.keepsPorts === true; }
 
-  udpSourceAddress(destination: Uint8Array): Uint8Array | number {
-    return this.outside?.udpSourceAddress?.(destination) ?? ERRNO.ENETUNREACH;
-  }
-
-  bindUdp(id: string, addr: Uint8Array, port: number, target: UdpReceiveTarget): number {
-    if (this.outside?.bindUdp) return this.outside.bindUdp(id, addr, port, target);
-    // A socket for every address is the kernel's own. Another address is not
-    // this machine's.
-    return addr.every((octet) => octet === 0) ? 0 : ERRNO.EADDRNOTAVAIL;
-  }
-
+  bindUdp(id: string, port: number, target: UdpReceiveTarget): void { this.outside?.bindUdp?.(id, port, target); }
   unbindUdp(id: string): void { this.outside?.unbindUdp?.(id); }
 
   sendDatagram(datagram: UdpDatagram): number {

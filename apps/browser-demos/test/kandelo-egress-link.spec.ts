@@ -4,7 +4,7 @@ import { gotoMachine, waitForMachineBootInput } from "./support/kandelo-machine"
 import { runTerminalCommand } from "./support/terminal-command";
 
 // The browser's internet egress is a NAT link of its own
-// (host/src/networking/egress-link.ts): the guest is 10.0.2.15, names
+// (crates/runtime-core/src/netif.rs): the guest is 10.0.2.15, names
 // resolve to made-up 198.18.0.0/15 addresses, and UDP beyond the machine
 // fails with EHOSTUNREACH. Inside the guest 127.0.0.1 is the guest itself,
 // so the dev server is reached by a name that resolves to it.
