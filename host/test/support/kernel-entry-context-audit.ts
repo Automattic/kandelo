@@ -84,6 +84,8 @@ interface MethodInfo extends ScopeScan {
 
 const ROOT_INGRESS_METHODS = new Map([
   ["#runImmediateKernelEntry", 1],
+  // The same, for an operation with an answer.
+  ["#ask", 1],
   ["#runOrDeferKernelEntry", 1],
   // Same canonical construction as #runOrDeferKernelEntry, in run-or-reject
   // mode: it never retains the operation, so callers may retry it.

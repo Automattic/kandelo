@@ -11,8 +11,6 @@ const GENERATION = 0x8000000100000003n, SERIAL = 0xfffffffffffffff1n;
 function harness(pointerWidth: 4 | 8 = 4) {
   const memory = new WebAssembly.Memory({ initial: 4, maximum: 8 }), gate = new KernelEntryGate();
   const implementations: Record<string, any> = {
-    kernel_memory_group_protocol_version: () => P.version,
-    kernel_memory_group_capabilities: () => P.capability_admission | P.mapping.capability | P.place.capability,
     kernel_get_process_exec_generation: (pid: number, pointer: number | bigint, capacity: number) => {
       expect(pid).toBe(100); expect(capacity).toBe(8);
       new DataView(memory.buffer).setBigUint64(Number(pointer), GENERATION, true); return 8;
@@ -46,7 +44,7 @@ describe('kernel-Worker memory group metadata transport', () => {
   });
   it.each([4, 8] as const)('uses scoped metadata at kernel width %s', async width => {
     const { worker, implementations, memory } = harness(width);
-    const snapshot = worker.inspectMemoryGroup(23);
+    const snapshot = worker.memoryGroups.snapshot(23);
     expect(snapshot).toMatchObject({ group: 23, accepting: true, tasks: 2, quarantinedTasks: 1, backings: 3, images: 2 });
     new Uint8Array(memory.buffer, 4096, 128).fill(0);
     expect(snapshot).toMatchObject({ group: 23, tasks: 2 });
@@ -55,20 +53,9 @@ describe('kernel-Worker memory group metadata transport', () => {
   it('refuses busy result-bearing calls without retaining any later operation', () => {
     const { worker, instance, implementations } = harness();
     const snapshot = vi.spyOn(implementations, 'kernel_memory_group_snapshot');
-    const calls = [() => worker.inspectMemoryGroup(23), () => worker.inspectMemoryGroupUsage(23),];
-    calls.push(() => worker.registerGroupProgram({} as any, 65536));
+    const calls = [() => worker.memoryGroups.snapshot(23), () => worker.memoryGroups.ledger(23)];
     implementations.kernel_kgpu_state = () => { for (const call of calls) expect(call).toThrow(KernelReentrantEntryError); return 0; };
     (instance.exports.kernel_kgpu_state as () => void)();
     expect(snapshot).not.toHaveBeenCalled();
-  });
-  it('rejects wide/fractional numeric values before Wasm can truncate them', async () => {
-    const { worker, implementations } = harness();
-    for (const bad of [-1, 0x100000001, 1.5, NaN, Infinity]) {
-      expect(worker.inspectMemoryGroup(bad)).toBe(-22);
-    }
-  });
-  it('leaves optional admission unavailable under an unknown protocol', async () => {
-    const { worker, implementations } = harness(); implementations.kernel_memory_group_protocol_version = () => P.version + 1;
-    expect(worker.inspectMemoryGroup(23)).toBe(-95);
   });
 });

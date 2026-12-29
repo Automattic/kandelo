@@ -10,6 +10,7 @@ import {
   type ForkResumeConnectMessage,
 } from "./fork-resume-service";
 import { CERT_BYTES, importsStatCache, StatLeasePublisher, type StatLeaseBinding } from "./stat-lease";
+import { MemoryGroups } from "./memory-groups";
 import { sharedMemoryProgramPath, MemoryGroupSourceDigests } from './shared-memory-program';
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import { readRecordFields } from "./kernel-record";
@@ -18,19 +19,16 @@ import { decodeProcessLayout, type ProcessLayout, type ProcessMemoryLimits } fro
 import { retryKernelEntryResult } from './kernel-entry-retry';
 import { GroupProcessAddressSpace, type NativeI32Observation } from "./process-address-space";
 import { processDataView, readProcessBytes, checkProcessWriteRange, prepareProcessNativeObservationI32, type ProcessMemorySource } from "./process-memory-views";
-import {
-  decodeMemoryGroupSnapshot, MemoryGroupProtocolFault, memoryGroupU32, type MemoryGroupSnapshot, type MemoryGroupTaskReceipt,
-} from "./memory-group-protocol";
-import { MEMORY_GROUP_PROTOCOL, PROGRAM_CONTROL, PROGRAM_START } from "./generated/abi";
+import { MemoryGroupProtocolFault, type MemoryGroupTaskReceipt } from "./memory-group-protocol";
+import { PROGRAM_CONTROL, PROGRAM_START } from "./generated/abi";
 import {
   hostProcessFailureCode,
   type HostProcessFailureCause,
   type WasmIndirectCallTrap,
 } from "./trap-signals";
-import { validateMemoryGroupLedgerUsage, type MemoryGroupLedgerUsage } from './memory-group-usage';
 import { GroupMemoryTransport, GroupMemoryStorageRefusal, type GroupReplicaLaunch,
   type PreparedGroupReplica } from "./group-memory-transport";
-import { decodeReservedPlace, GroupPlace, type OpenGroupPlace, type PlacedProgram } from "./group-place";
+import type { GroupPlace } from "./group-place";
 import { hostFilePositionToSafeNumber } from "./file-offset";
 /**
  * CentralizedKernelWorker — Manages a single kernel Wasm instance that
@@ -237,9 +235,6 @@ export function isCurrentProcessGeneration<T extends { memory: WebAssembly.Memor
 
 /** Channel status values */
 const CH_PENDING = CHANNEL_STATUS_PENDING;
-/** How long the kernel gets to take a group's program out of its memory while
- * something still uses it. A place is worth a wait: nobody else gets it. */
-const GROUP_PLACE_PATIENCE_MS = 5000;
 
 /** Errno values */
 const ESRCH = 3;
@@ -255,7 +250,6 @@ const ENOMEM = 12;
 const ENAMETOOLONG = 36;
 const ENOSYS = 38;
 const ENOTSUP = 95;
-const EINTR_ERRNO = 4;
 const MAX_KERNEL_TASK_ID = 0x7fff_ffff;
 
 class KernelTaskBindingError extends Error {
@@ -723,9 +717,6 @@ export class CentralizedKernelWorker {
    */
   #kernelFatalError: Error | null = null;
   #initialized = false;
-  // Dedicated kernel-Worker custody. Public proxies never receive these
-  // stores, their capabilities, or their complete physical guest backings.
-  #memoryGroupStores = new Map<number, GroupMemoryTransport>();
   #memoryGroupSourceDigests = new MemoryGroupSourceDigests();
   async #prepareMemoryGroupProgram(ownerPid: number, request: number, target: number,
     bytes: ArrayBuffer): Promise<Uint8Array<ArrayBuffer> | null> {
@@ -748,8 +739,6 @@ export class CentralizedKernelWorker {
     });
   }
 
-  #memoryGroupReplicas = new WeakMap<PreparedGroupReplica, GroupMemoryTransport>();
-  #registeredMemoryGroupReplicas = new WeakSet<PreparedGroupReplica>();
   /** What this host allows a process. */
   processLimits: Readonly<ProcessMemoryLimits>;
   /** Tracks the pid currently being serviced by kernel_handle_channel */
@@ -969,7 +958,7 @@ export class CentralizedKernelWorker {
     });
     runtimeAccess.setDirectLockHolderName((owner) => this.direct.nameOf(owner));
     runtimeAccess.onGroupMemoryDropped((resource, bytes) => {
-      this.#forgetDroppedMemoryGroupStore(resource);
+      this.memoryGroups.dropped(resource);
       this.callbacks.onGroupMemoryDropped?.(bytes);
     });
 
@@ -1233,7 +1222,7 @@ export class CentralizedKernelWorker {
     this.#httpRequests.clear();
     this.#initialized = false;
     for (const { reject } of this.#diskWaiters.splice(0)) reject(error);
-    for (const store of this.#memoryGroupStores.values()) store.close();
+    this.memoryGroups.close();
     // The GPU worker may still hold views of group memory; stop it. No
     // device reset follows: the kernel generation is gone.
     void this.#kgpuHost?.terminate().catch(() => {});
@@ -1392,7 +1381,7 @@ export class CentralizedKernelWorker {
       const woken = this.#kernelInstanceForEntry(entry).exports.kernel_group_memory_woken as
         (resource: bigint, token: bigint) => number;
       const status = woken(resource, token);
-      if (status !== 0) this.#memoryGroupProtocolError(`The kernel does not know group memory wait ${token}: errno ${-status}`);
+      if (status !== 0) throw new MemoryGroupProtocolFault(`The kernel does not know group memory wait ${token}: errno ${-status}`);
       this.#collectWaitCompletionsWithinKernelEntry(entry);
       this.#settleWithinKernelEntry(entry);
       return undefined;
@@ -1738,7 +1727,16 @@ export class CentralizedKernelWorker {
   readonly #entries: KernelEntries = {
     run: (label, operation) => { this.#runOrDeferKernelEntry(label, operation); },
     memory: () => ({ scratch: this.#requireMainScratchRegion(), instance: this.#kernelInstance! }),
+    ask: (label, ask) => this.#ask(label, ask),
   };
+
+  readonly memoryGroups = new MemoryGroups({
+    entries: this.#entries,
+    settle: (entry) => this.#settleWithinKernelEntry(entry),
+    failed: () => this.#kernelFatalError !== null,
+    after: (operation, milliseconds) => { this.#registerTimeout(operation, milliseconds); },
+    memory: (resource) => getWasmPosixKernelRuntimeAccess(this.#kernel).groupMemory(resource),
+  });
 
   /** The requests of the machine's owner. */
   readonly requests = new OwnerRequests(this.#entries, () => this.#kernel.hostFiles);
@@ -2013,242 +2011,6 @@ export class CentralizedKernelWorker {
     return createdPid;
   }
 
-  /** Every live group's id, in id order, as the kernel's ledger has them. */
-  listMemoryGroups(): number[] {
-    const groups: number[] = [];
-    this.#runImmediateKernelEntry("list memory groups", entry => {
-      if (!this.#memoryGroupAdmissionAvailable(entry)) return undefined;
-      const next = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_next;
-      if (typeof next !== "function") this.#memoryGroupProtocolError("Missing memory-group enumeration export");
-      for (let after = 0;;) {
-        const group = (next as CallableFunction)(after) as number;
-        if (group === 0) break;
-        if (!Number.isSafeInteger(group) || group <= after || group > 0x7fff_ffff) this.#memoryGroupProtocolError("Invalid memory-group enumeration");
-        groups.push(group); after = group;
-      }
-      return undefined;
-    });
-    return groups;
-  }
-
-  /** Rust selects and signals each member. JS only transports its requested
-   * wake/stop notification through the existing process adapters. */
-  stopMemoryGroup(group: number): number {
-    if (!memoryGroupU32(group)) return -EINVAL;
-    let result = -ERRNO.EOPNOTSUPP;
-    this.#runImmediateKernelEntry('stop kernel-owned memory group', entry => {
-      if (!this.#memoryGroupAdmissionAvailable(entry)) return undefined;
-      const stop = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_stop_next;
-      if (typeof stop !== 'function') this.#memoryGroupProtocolError('Missing memory-group stop export');
-      for (;;) {
-        const pid = stop(group);
-        if (pid <= 0) { result = this.#checkedMemoryGroupStatus(pid); return undefined; }
-        if (!Number.isSafeInteger(pid) || pid <= 1 || pid > MAX_KERNEL_TASK_ID) this.#memoryGroupProtocolError('Invalid kernel-selected group member');
-        this.#settleWithinKernelEntry(entry);
-      }
-    });
-    return result;
-  }
-
-  inspectMemoryGroup(group: number): MemoryGroupSnapshot | number {
-    if (!memoryGroupU32(group)) return -EINVAL;
-    let result: MemoryGroupSnapshot | number = -ERRNO.EOPNOTSUPP;
-    this.#runImmediateKernelEntry("inspect memory group", entry => {
-      if (!this.#memoryGroupAdmissionAvailable(entry)) return undefined;
-      result = this.#inspectMemoryGroupWithinKernelEntry(group, entry);
-      return undefined;
-    });
-    return result;
-  }
-
-  #inspectMemoryGroupWithinKernelEntry(group: number, entry: KernelWorkerEntryContext): MemoryGroupSnapshot | number {
-    return this.#requireMainScratchRegion().withLease(lease => {
-      const size = MEMORY_GROUP_PROTOCOL.snapshot_bytes;
-      const status = this.#invokeEntryScratchExport(entry, lease, "kernel_memory_group_snapshot",
-        [group, lease.exportPointer(0, size), size]);
-      if (status < 0) return this.#checkedMemoryGroupStatus(status);
-      if (status !== size) this.#memoryGroupProtocolError("Invalid group snapshot byte count");
-      try { return decodeMemoryGroupSnapshot(lease.copyOut(0, size), group); }
-      catch (error) { return this.#memoryGroupProtocolError("Invalid kernel group snapshot", error); }
-    });
-  }
-
-  /** `ask` the kernel something about memory groups, and again while a program
-   * is just changing what the call needs, or is about to leave a group that is
-   * full (`-EINTR`). `patience` limits how long. Returns what the kernel
-   * answered last. */
-  async #askMemoryGroups(ask: () => number, patience = Infinity): Promise<number> {
-    for (let delay = 1, waited = 0;; waited += delay, delay = Math.min(delay * 2, 16)) {
-      const status = await retryKernelEntryResult(ask);
-      if (status !== -EINTR_ERRNO || waited >= patience) return status;
-      const pause = delay;
-      await new Promise<void>((resolve) => { this.#registerTimeout(resolve, pause); });
-    }
-  }
-
-  /** Reserve a place in memory group `group` for exec target `target` of `pid`,
-   * or for the program attached to it if `target` is 0. */
-  async reserveGroupPlace(
-    pid: number, target: number, group: number, limits: ProcessMemoryLimits = this.processLimits,
-  ): Promise<GroupPlace> {
-    let place: GroupPlace | undefined, status = 0;
-    await this.#askMemoryGroups(() => {
-      this.#runImmediateKernelEntry(`memory group place pid=${pid}`, (entry) => {
-        const { reserved_bytes: bytes } = MEMORY_GROUP_PROTOCOL.place;
-        const previousPid = this.currentHandlePid;
-        this.currentHandlePid = pid;
-        try {
-          this.#requireMainScratchRegion().withLease((lease) => {
-            status = this.#invokeEntryScratchExport(entry, lease, "kernel_group_place_reserve", [
-              pid, target, group, limits.maximumPages, limits.threads, lease.exportPointer(0, bytes), bytes,
-            ]);
-            if (status < 0) return;
-            const { generation, resource, layout } = decodeReservedPlace(lease.copyOut(0, bytes));
-            if (!this.#memoryGroupStores.has(group)) this.#adoptMemoryGroupStore(group, entry);
-            const memory = getWasmPosixKernelRuntimeAccess(this.#kernel).groupMemory(resource);
-            place = new GroupPlace(this, pid, generation, this.#memoryGroupStores.get(group)!, memory, layout);
-          });
-        } finally {
-          this.currentHandlePid = previousPid;
-        }
-        return undefined;
-      });
-      return status;
-    });
-    if (place === undefined) throw new PreparedExecTargetError("the memory group has no place for the program", -status);
-    return place;
-  }
-
-  openGroupPlace({ pid, generation, store }: GroupPlace): OpenGroupPlace {
-    let opened: OpenGroupPlace | undefined, status = 0;
-    this.#runImmediateKernelEntry(`memory group place opening pid=${pid}`, (entry) => {
-      const { reply_bytes: bytes } = MEMORY_GROUP_PROTOCOL.storage;
-      this.#requireMainScratchRegion().withLease((lease) => {
-        status = this.#invokeEntryScratchExport(
-          entry, lease, "kernel_group_place_open", [pid, lease.exportPointer(0, bytes), bytes]);
-        if (status < 0) return;
-        const descriptor = lease.copyOut(0, bytes);
-        const task = { group: store.group, pid, tid: pid, generation };
-        const handle = store.adoptProgram(descriptor, task);
-        this.#memoryGroupReplicas.set(handle, store);
-        opened = { handle, launch: store.workerLaunch(descriptor, task), space: store.imageSource(handle) };
-      });
-      return undefined;
-    });
-    if (opened === undefined) throw new PreparedExecTargetError("the memory group has given up the program's place", -status);
-    return opened;
-  }
-
-  async releaseGroupPlace(
-    { pid, generation, store, opened }: Pick<GroupPlace, "pid" | "generation" | "store"> & { readonly opened?: PlacedProgram },
-    surely: boolean,
-  ): Promise<void> {
-    if (this.#kernelFatalError !== null) return;
-    if (opened) {
-      await retryKernelEntryResult(() => this.#runImmediateKernelEntry("memory group place detachment", () => {
-        store.detachRetiringImage(opened.handle);
-        return undefined;
-      }));
-    }
-    const release = (surely: boolean): number => {
-      let status = 0;
-      this.#runImmediateKernelEntry(`memory group place release pid=${pid}`, (entry) => {
-        const release = this.#kernelInstanceForEntry(entry).exports.kernel_group_place_release as
-          (pid: number, generation: bigint, surely: number) => number;
-        status = release(pid, generation, surely ? 1 : 0);
-        return undefined;
-      });
-      return status;
-    };
-    let status = await this.#askMemoryGroups(() => release(surely), GROUP_PLACE_PATIENCE_MS);
-    if (status === -EINTR_ERRNO) {
-      console.warn(`[kernel-worker] pid=${pid}: something still uses its pages, so its memory group loses them`);
-      status = await this.#askMemoryGroups(() => release(false));
-    }
-    if (status < 0) throw new Error(`The kernel did not take back the place of pid ${pid}: errno ${-status}`);
-    if (!opened) return;
-    store.forgetProgram(opened.handle);
-    this.#memoryGroupReplicas.delete(opened.handle);
-  }
-
-  /** Tell every Worker of a memory group's program to leave. */
-  async #stopGroupProgram({ pid, execGeneration, grouped }: ProcessRegistration): Promise<void> {
-    if (!grouped) return;
-    const status = await this.#askMemoryGroups(() => {
-      let status = 0;
-      this.#runImmediateKernelEntry(`memory group program stop pid=${pid}`, (entry) => {
-        const stop = this.#kernelInstanceForEntry(entry).exports.kernel_group_place_stop as
-          (pid: number, generation: bigint) => number;
-        status = stop(pid, execGeneration);
-        return undefined;
-      });
-      return status;
-    }, GROUP_PLACE_PATIENCE_MS);
-    if (status < 0) console.warn(`[kernel-worker] pid=${pid}: its Workers were not all told to leave: errno ${-status}`);
-  }
-
-  /** Resources of the backings this adapter keeps a transport for. The
-   * kernel drops a backing by resource when its group ends. */
-  readonly #memoryGroupStoreResources = new Map<bigint, number>();
-
-  #adoptMemoryGroupStore(group: number, entry: KernelWorkerEntryContext): void {
-    const read = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_storage_resource;
-    if (typeof read !== 'function') this.#memoryGroupProtocolError('Missing kernel storage resource export');
-    const resource = BigInt((read as CallableFunction)(group) as bigint | number);
-    if (resource <= 0n) this.#memoryGroupProtocolError('Kernel named no resource for an existing backing');
-    this.#memoryGroupStoreResources.set(resource, group);
-    this.#memoryGroupStores.set(group, this.#createMemoryGroupTransport(group));
-  }
-
-  /** The kernel dropped a backing it owned (`host_group_memory_drop`): its
-   * group ended. Detach this adapter's transport; nothing here decides it. */
-  #forgetDroppedMemoryGroupStore(resource: bigint): void {
-    const group = this.#memoryGroupStoreResources.get(resource);
-    if (group === undefined) return;
-    this.#memoryGroupStoreResources.delete(resource);
-    this.#memoryGroupStores.get(group)?.close();
-    this.#memoryGroupStores.delete(group);
-  }
-
-  #createMemoryGroupTransport(group: number): GroupMemoryTransport {
-    return new GroupMemoryTransport(group, {
-      memory: resource => getWasmPosixKernelRuntimeAccess(this.#kernel).groupMemory(resource),
-      settleNative: (receipt, token) => {
-        if (this.#kernelFatalError !== null) return; // retain Rust charges under fatal containment
-        this.#runOrDeferKernelEntry('settle exact grouped native observation', next => {
-          const store = this.#memoryGroupStores.get(receipt.group);
-          const settled = store?.action(receipt, MEMORY_GROUP_PROTOCOL.storage.actions.settleNative, next, token);
-          if (!settled || settled.status !== 0) this.#memoryGroupProtocolError('Cannot settle exact Rust native observation');
-          return undefined;
-        });
-      },
-    }, this.#requireMainScratchRegion(), this.#kernelInstance!);
-  }
-
-  /** Copy both ledgers under one kernel entry. Inspection grants no authority
-   * to admit a participant or reuse pages and never constructs backing. */
-  inspectMemoryGroupUsage(group: number): MemoryGroupLedgerUsage | number {
-    if (!memoryGroupU32(group)) return -EINVAL;
-    let result: MemoryGroupLedgerUsage | number = -ERRNO.EOPNOTSUPP;
-    this.#runImmediateKernelEntry('inspect memory-group usage', entry => {
-      if (!this.#memoryGroupAdmissionAvailable(entry)) return undefined;
-      const admission = this.#inspectMemoryGroupWithinKernelEntry(group, entry);
-      if (typeof admission === 'number') { result = admission; return undefined; }
-      const snapshot = this.#memoryGroupStores.get(group)?.trySnapshot(entry) ?? null;
-      // Frames a device may still touch, from the same entry. The kernel
-      // counts over every group; only the group that has the GPU pins any.
-      const pinned = this.#kernelInstanceForEntry(entry).exports.kernel_device_pinned_frames as (() => number) | undefined;
-      if (typeof pinned !== 'function') this.#memoryGroupProtocolError('Missing device pinned-frames export');
-      const backing = snapshot === null || snapshot === 'busy' ? snapshot
-        : { ...snapshot, devicePinnedFrames: pinned() >>> 0 };
-      // WHY: select public scalar fields before any RPC can reach a persistent
-      // browser realm. A future internal snapshot field must not export a view.
-      result = backing === 'busy' ? -EAGAIN : validateMemoryGroupLedgerUsage({ admission, backing });
-      return undefined;
-    });
-    return result;
-  }
-
   // --- kgpu host adapter boundary -------------------------------------------
   //
   // The kernel owns the GPU device (`crates/runtime-core/src/dri/kgpu`); a
@@ -2430,20 +2192,6 @@ export class CentralizedKernelWorker {
     return this.#kgpuHost?.terminate() ?? Promise.resolve();
   }
 
-  /** Distinct group-memory frames device pins hold, over every memory group:
-   * frames a device may still touch. Inspection only. */
-  devicePinnedFrames(): number {
-    let frames = 0;
-    this.#runImmediateKernelEntry("inspect device-pinned frames", entry => {
-      const count = this.#kernelInstanceForEntry(entry).exports.kernel_device_pinned_frames as
-        (() => number) | undefined;
-      if (typeof count !== "function") throw new Error("kernel has no kernel_device_pinned_frames export");
-      frames = count() >>> 0;
-      return undefined;
-    });
-    return frames;
-  }
-
   #requireKgpuScratchRegion(entry: KernelWorkerEntryContext): KernelScratchRegion {
     if (this.#kgpuScratchRegion) return this.#kgpuScratchRegion;
     // As at initialization: allocate through this entry's scoped facade, but
@@ -2459,28 +2207,6 @@ export class CentralizedKernelWorker {
       instance,
     );
     return this.#kgpuScratchRegion;
-  }
-
-  #memoryGroupAdmissionAvailable(entry: KernelWorkerEntryContext, required: number = MEMORY_GROUP_PROTOCOL.capability_admission): boolean {
-    const exports = this.#kernelInstanceForEntry(entry).exports;
-    const protocol = exports.kernel_memory_group_protocol_version, capabilities = exports.kernel_memory_group_capabilities;
-    if (typeof protocol !== "function" || typeof capabilities !== "function") return false;
-    const version = protocol(), caps = capabilities();
-    return version === MEMORY_GROUP_PROTOCOL.version && memoryGroupU32(caps)
-      && (caps & required) === required;
-  }
-
-  #checkedMemoryGroupStatus(status: number): number {
-    if (!Number.isSafeInteger(status) || status > 0 || status < -0x80000000) {
-      this.#memoryGroupProtocolError("Invalid memory-group operation status");
-    }
-    return status;
-  }
-
-  #memoryGroupProtocolError(message: string, cause?: unknown): never {
-    const error = new MemoryGroupProtocolFault(message, { cause });
-    this.#failKernelInstance(error);
-    throw error;
   }
 
   /**
@@ -2499,21 +2225,11 @@ export class CentralizedKernelWorker {
 
   /** The same for a program in a memory group. */
   registerGroupProgram(
-    handle: PreparedGroupReplica,
-    channelOffset: number,
+    { pid, memory, store, layout, opened }: GroupPlace,
     options?: RegisterProcessOptions,
   ): ProgramStart {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("grouped process registration");
-    }
-    const store = this.#memoryGroupReplicas.get(handle);
-    if (!store) throw new Error("Unknown grouped process replica handle");
-    if (this.#registeredMemoryGroupReplicas.has(handle)) {
-      throw new Error("Grouped main replica has already installed its process image");
-    }
-    const image = store.processRegistration(handle);
-    return this.#registerProcess(image.receipt.pid, image.memory, [channelOffset], options, { store, handle, ...image });
+    const { handle } = opened!;
+    return this.#registerProcess(pid, memory, [layout.channelOffset], options, { store, handle, ...store.processRegistration(handle) });
   }
 
   /** The memory that `pid` has for the kernel: that of its program, or of the
@@ -2612,7 +2328,6 @@ export class CentralizedKernelWorker {
         value: execGeneration, writable: false, configurable: false, enumerable: true,
       });
       this.#noteGuestMayRun(source);
-      if (grouped) this.#registeredMemoryGroupReplicas.add(grouped.handle);
       entry.deferProtocolEffect(() => {
         // WHY: publish the replacement channel generation only after every
         // Rust mutation has completed and the entry scope is revoked. Host
@@ -3894,6 +3609,13 @@ export class CentralizedKernelWorker {
     );
   }
 
+  /** The result of `ask` in a kernel entry of its own. */
+  #ask<T>(label: string, ask: (entry: KernelWorkerEntryContext) => T): T {
+    let answer: T;
+    this.#runImmediateKernelEntry(label, (entry) => { answer = ask(entry); return undefined; });
+    return answer!;
+  }
+
   /** Run one worker ingress. */
   #runKernelEntryOperation(
     scope: KernelVoidIngressScope,
@@ -4053,7 +3775,9 @@ export class CentralizedKernelWorker {
       return mine(now) ? [now!] : [];
     });
     // Its threads also wait where only their group can wake them.
-    if (mine(registration) && registration!.grouped) await this.#stopGroupProgram(registration!).catch(() => {});
+    if (mine(registration) && registration!.grouped) {
+      await this.memoryGroups.stopProgram(pid, registration!.execGeneration).catch(() => {});
+    }
   }
 
   #letThreadsLeave(whose: string, programs: () => ProcessRegistration[]): Promise<void> {
@@ -4533,21 +4257,11 @@ export class CentralizedKernelWorker {
    * program that ended or was replaced took its slots with it. */
   async giveBackThreadSlot(pid: number, slot: number, surely: boolean): Promise<boolean> {
     if (this.#kernelFatalError !== null) return true;
-    const giveBack = (surely: boolean): number => {
-      let status = 0;
-      this.#runImmediateKernelEntry(`give back thread slot pid=${pid}`, (entry) => {
-        const giveBack = this.#kernelInstanceForEntry(entry).exports.kernel_give_back_thread_slot as
-          (pid: number, slot: number, surely: number) => number;
-        status = giveBack(pid, slot, surely ? 1 : 0);
-        return undefined;
-      });
-      return status;
-    };
-    let status = await this.#askMemoryGroups(() => giveBack(surely), GROUP_PLACE_PATIENCE_MS);
-    if (status === -EINTR_ERRNO) {
-      console.warn(`[kernel-worker] pid=${pid}: something still uses the pages of thread slot ${slot}, so its memory group loses them`);
-      status = await this.#askMemoryGroups(() => giveBack(false));
-    }
+    const status = await this.memoryGroups.giveBack((surely) => this.#ask(`give back thread slot pid=${pid}`, (entry) => {
+      const giveBack = this.#kernelInstanceForEntry(entry).exports.kernel_give_back_thread_slot as
+        (pid: number, slot: number, surely: number) => number;
+      return giveBack(pid, slot, surely ? 1 : 0);
+    }), surely, `pid=${pid}, thread slot ${slot}`);
     return status !== -ERRNO.EOWNERDEAD;
   }
 
@@ -5138,7 +4852,7 @@ export class CentralizedKernelWorker {
     this.#revokeStatLeaseBinding(pid, registration.memory);
     this.releaseProcessViews(pid, registration.source, "exec");
     if (registration.grouped) {
-      entry.deferProtocolEffect(() => { void this.#stopGroupProgram(registration); return undefined; });
+      entry.deferProtocolEffect(() => { void this.memoryGroups.stopProgram(pid, registration.execGeneration); return undefined; });
     }
   }
 

@@ -327,13 +327,10 @@ and performs only existing kernel-requested foreign-memory effects.
 
 ## Kernel-selected grouped shutdown
 
-Host-adapter 36 adds optional `kernel_memory_group_stop_next(group) -> i32`.
-It seals actual admission, selects one current running or stopped member and
-applies normal Rust SIGKILL delivery. A positive result requests the normal
-native notification for that PID; zero means no live member remains, not that
-its Workers or storage have retired. Errors remain negative errno values.
-The host repeats the operation and transports the selected notifications;
-it does not choose group membership from native maps.
+`kernel_memory_groups_stop() -> i32` seals every group there is and ends its
+running and stopped members with a normal SIGKILL. It returns before their
+Workers and storage have retired. The host passes on what the kernel then tells
+it, and never chooses group members.
 
 The retained root owner also issues `cancelPreparedWorker` for an exited
 current image whose Worker was constructed but has not received guest memory.
@@ -5959,5 +5956,17 @@ Programs keep ABI 56. Rebuild the kernel and host together.
 that a program asks for with the import `__wasm_posix_vm_interrupt_after`, or stops
 it if `seconds` is not over 0. When the time is up, the kernel sets the bytes at the
 two addresses to 1. A host kept this timer itself before.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 200
+
+`kernel_memory_groups_stop()` lets no program into a memory group any more and
+ends those in one. It takes the place of `kernel_memory_group_stop_next`, which a
+host called for each member of each group.
+
+`kernel_memory_group_protocol_version`, `kernel_memory_group_capabilities` and
+`kernel_memory_group_storage_resource` are gone. A host checks the adapter version,
+and `kernel_group_place_reserve` names the group's memory.
 
 Programs keep ABI 56. Rebuild the kernel and host together.

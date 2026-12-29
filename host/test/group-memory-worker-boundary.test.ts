@@ -40,7 +40,7 @@ async function harness() {
     { name: 'boundary', memoryBytes: 512 * 65536, maximumProcesses: 8, maximumTasks: 16 });
   const pid = await join();
   expect(worker.attachProgram(pid, { bytes: program, name: 'echo' })).toBeGreaterThanOrEqual(0);
-  const reserve = () => worker.reserveGroupPlace(pid, 0, group, { maximumPages: 512, threads: 0 });
+  const reserve = () => worker.memoryGroups.reserve(pid, 0, group, { maximumPages: 512, threads: 0 });
   return { kernel, access, instance, scratch, worker, group, join, pid, reserve };
 }
 
@@ -50,7 +50,7 @@ async function started() {
   // No Worker comes, so nothing may listen to its channel.
   worker.listenOnChannel = () => {};
   const place = await h.reserve(), { handle, launch, space } = place.open();
-  h.worker.registerGroupProgram(handle, place.layout.channelOffset);
+  h.worker.registerGroupProgram(place);
   delete worker.listenOnChannel;
   const registration = worker.processes.get(h.pid);
   return { ...h, place, handle, launch, space, registration, channel: registration.channels[0], receipt: launch.expectation.receipt,
@@ -63,7 +63,7 @@ async function started() {
 }
 
 function inspectBacking(h: Awaited<ReturnType<typeof harness>>) {
-  const usage = h.worker.inspectMemoryGroupUsage(h.group);
+  const usage = h.worker.memoryGroups.ledger(h.group);
   if (typeof usage === 'number') throw Error(`Inspection refused: errno ${-usage}`);
   if (!usage.backing) throw Error('Missing admitted backing');
   return usage.backing;
@@ -121,7 +121,7 @@ it('waits while another program of the group takes pages or waits', async () => 
     const other = await h.join();
     expect(h.worker.attachProgram(other, { bytes: program, name: 'echo' })).toBeGreaterThanOrEqual(0);
     const place = await busy(G.MEMORY_GROUP_CONTROL,
-      () => h.worker.reserveGroupPlace(other, 0, h.group, { maximumPages: 512, threads: 0 })) as GroupPlace;
+      () => h.worker.memoryGroups.reserve(other, 0, h.group, { maximumPages: 512, threads: 0 })) as GroupPlace;
     expect(inspectBacking(h)).toMatchObject({ images: 2 });
     await busy(G.MEMORY_GROUP_CONTROL, () => place.release());
     await busy(G.MEMORY_GROUP_WAIT_HEADER, () => h.end());
@@ -148,18 +148,18 @@ it('balances a late channel observation refused by Rust without failing the kern
 it('returns scalar diagnostics and refuses actual allocator contention without blocking admission inspection', async () => {
   const h = await started();
   try {
-    const before = h.worker.inspectMemoryGroupUsage(h.group);
+    const before = h.worker.memoryGroups.ledger(h.group);
     if (typeof before === 'number') throw Error(`Inspection refused: ${before}`);
     expect(Object.values(before.backing!).every(value => typeof value === 'number')).toBe(true);
     expect(Object.isFrozen(before) && Object.isFrozen(before.backing)).toBe(true);
     const lock = new Int32Array(h.launch.envelope.memory.buffer, G.MEMORY_GROUP_CONTROL, 1);
     expect(Atomics.compareExchange(lock, 0, 0, 1)).toBe(0);
     try {
-      expect(h.worker.inspectMemoryGroupUsage(h.group)).toBe(-11);
-      expect(h.worker.inspectMemoryGroup(h.group)).toMatchObject({ group: h.group, tasks: 1 });
+      expect(h.worker.memoryGroups.ledger(h.group)).toBe(-11);
+      expect(h.worker.memoryGroups.snapshot(h.group)).toMatchObject({ group: h.group, tasks: 1 });
       expect(Atomics.load(lock, 0)).toBe(1);
     } finally { Atomics.store(lock, 0, 0); Atomics.notify(lock, 0); }
-    expect(h.worker.inspectMemoryGroupUsage(h.group)).toEqual(before);
+    expect(h.worker.memoryGroups.ledger(h.group)).toEqual(before);
   } finally { h.scratch.revoke(); }
 }, 30_000);
 

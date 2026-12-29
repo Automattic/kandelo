@@ -2759,20 +2759,6 @@ fn kernel_get_process_exit_signal(pid: u32) -> i32 {
     }
 }
 
-/// Memory-group admission metadata is an independent kernel-host capability.
-/// These exports do not advertise a ready execution/stop backend. Fixed output
-/// records belong to kernel scratch leases, never guest address-space pointers.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_protocol_version() -> u32 {
-    wasm_posix_shared::memory_group::PROTOCOL_VERSION
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_capabilities() -> u32 {
-    wasm_posix_shared::memory_group::CAPABILITY_ADMISSION | wasm_posix_shared::group_memory_change::CAPABILITY
-        | wasm_posix_shared::group_exec::CAPABILITY
-}
-
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_memory_group_storage_action(receipt_ptr: *const u8, receipt_len: u32,
     action: u32, token: u64, argument: u32, out_ptr: *mut u8, capacity: u32,
@@ -2821,22 +2807,8 @@ pub extern "C" fn kernel_launch_exec_target_bind_image(owner_pid: u32, target: u
     }
 }
 
-/// The resource the kernel issued for `group`'s backing, or a negated
-/// errno (`ENOENT` before the backing exists).
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_storage_resource(group: u32) -> i64 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let groups = table.memory_groups();
-    groups
-        .resolve_group(group)
-        .and_then(|id| groups.storage_resource(id))
-        .map(|resource| resource as i64)
-        .unwrap_or_else(|error| -(error as i64))
-}
-
 /// The next live group after `after` in id order, or 0 when there is none.
-/// Inspection and shutdown enumerate the ledger with this.
+/// Inspection enumerates the ledger with this.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_memory_group_next(after: u32) -> i32 {
     let _gkl = GklGuard::acquire();
@@ -2844,17 +2816,13 @@ pub extern "C" fn kernel_memory_group_next(after: u32) -> i32 {
     table.memory_groups().next_group(after).map_or(0, |group| group.as_raw() as i32)
 }
 
-/// Stop one actual group member and return its native-notification identity.
-/// Zero means no live member remains; physical owners may still be retiring.
+/// Let no program into a memory group any more, and end those in one. The host
+/// is stopping the machine. Returns 0 or a negated errno.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_stop_next(group: u32) -> i32 {
+pub extern "C" fn kernel_memory_groups_stop() -> i32 {
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let mut host = WasmHostIO;
-    table.memory_groups().resolve_group(group)
-        .and_then(|id| table.stop_next_memory_group_member(id, &mut host))
-        .map(|pid| pid.unwrap_or(0) as i32)
-        .unwrap_or_else(|error| -(error as i32))
+    table.stop_memory_groups(&mut WasmHostIO).map_or_else(|error| -(error as i32), |()| 0)
 }
 
 #[unsafe(no_mangle)]

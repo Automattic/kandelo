@@ -2669,7 +2669,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 199,
+      "required_host_adapter_version": 200,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2737,10 +2737,6 @@
       "kernel_group_place_reserve",
       "kernel_group_place_stop",
       "kernel_library_variant_admit",
-      "kernel_memory_group_capabilities",
-      "kernel_memory_group_protocol_version",
-      "kernel_memory_group_snapshot",
-      "kernel_memory_group_stop_next",
       "kernel_memory_group_storage_action",
       "kernel_memory_group_storage_snapshot",
       "kernel_owned_mapping_finish",
@@ -2902,6 +2898,9 @@
       "kernel_link_frame",
       "kernel_link_writable",
       "kernel_mark_process_failed",
+      "kernel_memory_group_next",
+      "kernel_memory_group_snapshot",
+      "kernel_memory_groups_stop",
       "kernel_net_accept",
       "kernel_net_changed",
       "kernel_net_gateway_module32_len",
@@ -2952,7 +2951,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 199,
+    "version": 200,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5092,18 +5091,8 @@
     },
     {
       "kind": "func",
-      "name": "kernel_memory_group_capabilities",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_memory_group_next",
       "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_memory_group_protocol_version",
-      "signature": "() -> (i32)"
     },
     {
       "kind": "func",
@@ -5112,23 +5101,18 @@
     },
     {
       "kind": "func",
-      "name": "kernel_memory_group_stop_next",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_memory_group_storage_action",
       "signature": "(i32,i32,i32,i64,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
-      "name": "kernel_memory_group_storage_resource",
-      "signature": "(i32) -> (i64)"
+      "name": "kernel_memory_group_storage_snapshot",
+      "signature": "(i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
-      "name": "kernel_memory_group_storage_snapshot",
-      "signature": "(i32,i32,i32) -> (i32)"
+      "name": "kernel_memory_groups_stop",
+      "signature": "() -> (i32)"
     },
     {
       "kind": "func",
@@ -8391,7 +8375,6 @@
       "publicationFailed": -5,
       "version": 2
     },
-    "capability_admission": 1,
     "completion": {
       "retirement_codes": {
         "exec": 1262835794,
@@ -8399,7 +8382,6 @@
       }
     },
     "mapping": {
-      "capability": 2,
       "description_bytes": 136,
       "description_fields": {
         "address": 48,
@@ -8437,7 +8419,6 @@
       "version": 6
     },
     "place": {
-      "capability": 8,
       "layout_offset": 16,
       "reserved_bytes": 48
     },
@@ -8553,8 +8534,7 @@
       "quarantine": 4,
       "retireQuiescent": 3,
       "start": 1
-    },
-    "version": 1
+    }
   },
   "oss_source_abi": {
     "capabilities": {
