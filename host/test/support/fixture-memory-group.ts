@@ -2,6 +2,7 @@ import { type CentralizedKernelWorker } from '../../src/kernel-worker';
 import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
 import type { MemoryGroupAttributes, MemoryGroupLaunch } from '../../src/memory-group-launch';
 import { isJavaScriptCoreUserAgent } from '../../src/user-agent';
+import { ERRNO } from '../../src/generated/abi';
 import { orderTestProcess } from './test-process';
 
 /** `KernelConfig.memoryGroups` for one group of `memoryBytes`. */
@@ -48,10 +49,21 @@ export async function fixtureMemoryGroup(
   return { group: await madeBy(kernel, () => programs.launch({ path: GROUP_HOLDER_PATH, memoryGroup: { create: attributes } })) };
 }
 
+/** How many frames of `group` a device may still touch. */
+export async function pinnedFrames(kernel: CentralizedKernelWorker, group: number): Promise<number> {
+  for (;;) {
+    const ledger = await retry(() => kernel.memoryGroups.ledger(group));
+    if (typeof ledger !== 'number') return ledger.backing?.devicePinnedFrames ?? 0;
+    // Another program changes the group's memory just now.
+    if (ledger !== -ERRNO.EAGAIN) throw new Error(`The group cannot be inspected: errno ${-ledger}`);
+    await new Promise((resolve) => setTimeout(resolve));
+  }
+}
+
 async function madeBy(kernel: CentralizedKernelWorker, start: () => Promise<unknown>): Promise<number> {
-  const known = kernel.listMemoryGroups();
+  const known = kernel.memoryGroups.list();
   await start();
-  const group = kernel.listMemoryGroups().find((id) => !known.includes(id));
+  const group = kernel.memoryGroups.list().find((id) => !known.includes(id));
   if (group === undefined) throw new Error('The kernel made no memory group');
   return group;
 }

@@ -394,6 +394,11 @@ const ownershipSeeds: OwnershipSeed[] = [
     why: 'The bridge receives the same lexical entry and scoped kernel instance as KernelWorker helpers. It never retains this per-call instance or sends it into detached effects.',
   },
   {
+    declaration: "host/src/memory-groups.ts::MemoryGroups.#scratchRegion",
+    target: "value", owner: "kernel", form: "scratch-region",
+    why: "The kernel worker's main scratch region, as the allocator ownership validator returned it for the gated kernel generation.",
+  },
+  {
     declaration: "host/src/kernel.ts::WasmPosixKernel.#memory",
     target: "value",
     owner: "kernel",
@@ -691,13 +696,7 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "kernel_process_detached is (i32)->() inside the deactivating entry: before the registration goes, Rust gives up what one PID shares and drops its syscall history. No kernel pointer, borrowed range or scratch authority crosses it.",
   },
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.devicePinnedFrames::kernel-export-direct-use::count()",
-    disposition: "kernel-control",
-    count: 1,
-    why: "kernel_device_pinned_frames is ()->i32 and returns one inspection count inside an immediate entry. No kernel pointer, borrowed range or scratch authority crosses it.",
-  },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.inspectMemoryGroupUsage::kernel-export-direct-use::pinned()",
+    key: "host/src/memory-groups.ts::MemoryGroups.ledger::kernel-export-direct-use::pinned()",
     disposition: "kernel-control",
     count: 1,
     why: "kernel_device_pinned_frames is ()->i32; usage inspection reads its one count in the same immediate entry as the storage snapshot. No kernel pointer, borrowed range or scratch authority crosses it.",
@@ -783,7 +782,7 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#removeProcessWithinKernelEntry::kernel-export-direct-use::remove(pid)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.giveBackThreadSlot.giveBack::kernel-export-direct-use::giveBack(pid, slot, surely ? 1 : 0)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.giveBackThreadSlot::kernel-export-direct-use::giveBack(pid, slot, surely ? 1 : 0)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.setInterruptTimer::kernel-export-direct-use::set(pid, BigInt(timedOutPtr), BigInt(vmInterruptPtr), seconds)",
@@ -797,41 +796,26 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.createProcess::kernel-export-direct-use::(this.#kernelInstanceForEntry(entry).exports.kernel_create_process as () => number)()",
   ),
-  // Group admission uses only u32 budgets/identities and exact generation
-  // halves. These calls lend no kernel pointers; record-bearing exports
-  // remain scoped KernelScratchLease calls with their own capacity proofs.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#memoryGroupAdmissionAvailable::kernel-export-direct-use::capabilities()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#memoryGroupAdmissionAvailable::kernel-export-direct-use::protocol()",
-  ),
   // A wait on a group's memory is over: its resource and number, both i64.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#onGroupMemoryWoken::kernel-export-direct-use::woken(resource, token)",
   ),
-  // Enumeration of Rust's ledger by scalar group id.
+  // Memory groups by number, and the place of a program in one by pid and image
+  // generation. No kernel pointer crosses these.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.listMemoryGroups::kernel-export-direct-use::(next as CallableFunction)(after)",
-  ),
-  // Rust issues the resource of a group's backing and says whether the GPU
-  // serves the group, each from a scalar group id. The host constructs the
-  // Memory Rust asks for through `host_group_memory_create`.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#adoptMemoryGroupStore::kernel-export-direct-use::(read as CallableFunction)(group)",
-  ),
-  // Rust finds a program's place in its group by pid and image generation.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.releaseGroupPlace.release::kernel-export-direct-use::release(pid, generation, surely ? 1 : 0)",
+    "host/src/memory-groups.ts::MemoryGroups.list::kernel-export-direct-use::next(0)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#stopGroupProgram::kernel-export-direct-use::stop(pid, execGeneration)",
+    "host/src/memory-groups.ts::MemoryGroups.list::kernel-export-direct-use::next(group)",
   ),
-  // Rust selects/signals the next member from a scalar group identity and
-  // returns a PID or status. The host borrows no memory and only transports
-  // the selected native notification.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.stopMemoryGroup::kernel-export-direct-use::stop(group)",
+    "host/src/memory-groups.ts::MemoryGroups.#stop::kernel-export-direct-use::(entry.instance.exports.kernel_memory_groups_stop as () => number)()",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/memory-groups.ts::MemoryGroups.releaseGroupPlace::kernel-export-direct-use::release(pid, generation, surely ? 1 : 0)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/memory-groups.ts::MemoryGroups.stopProgram::kernel-export-direct-use::stop(pid, generation)",
   ),
   // An exec request's path and lists are such addresses too.
   reviewedScalarKernelExportCall(
@@ -2246,6 +2230,11 @@ const auditAllowances: AuditAllowance[] = [
     key: "host/src/kernel-scratch.ts::OwnedKernelScratchRegion.allocate::kernel-memory-escape::Object.freeze({ memory, pointerWidth, instance: kernelInstance ?? null, })",
     disposition: "scratch-core",
     why: "This frozen allocation-ownership record stays reachable only through the module-private WeakMap and is compared against the exact gated generation before any test region is accepted.",
+  },
+  {
+    key: "host/src/memory-groups.ts::MemoryGroups.#scratch::scratch-address-contract::scratch",
+    disposition: "scratch-core", count: 1,
+    why: "The region goes only to validateKernelScratchRegionOwnership, whose validated result enters the private slot. It makes no lease or pointer from the region it is given.",
   },
   {
     key: 'host/src/group-memory-transport.ts::GroupMemoryTransport.constructor::scratch-address-contract::scratch',

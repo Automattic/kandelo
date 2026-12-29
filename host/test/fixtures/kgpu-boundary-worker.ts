@@ -8,7 +8,7 @@ import { giveInput } from "../support/machine-requests.ts";
 import { parentPort, workerData } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
 import { CentralizedKernelWorker } from '../../src/kernel-worker';
-import { fixtureGroupBudget, fixtureMemoryGroup } from '../support/fixture-memory-group';
+import { fixtureGroupBudget, fixtureMemoryGroup, pinnedFrames } from '../support/fixture-memory-group';
 import { fixturePrograms } from '../support/fixture-programs';
 import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
 import { NodePlatformIO } from '../../src/vfs/host-directories';
@@ -136,9 +136,9 @@ async function execute() {
   const afterLoss = await drainAll();
   // R16: the loss released the drained work's pins; the late Retired is
   // accepted and ignored.
-  const pinnedBeforeRetire = await retry(() => kernel.devicePinnedFrames());
+  const pinnedBeforeRetire = await pinnedFrames(kernel, group);
   const finalRetireStatus = await complete(completion(KGPU_COMPLETION_RETIRED, context!, heldSeqno!));
-  const pinnedAfterRetire = await retry(() => kernel.devicePinnedFrames());
+  const pinnedAfterRetire = await pinnedFrames(kernel, group);
   const result = {
     stdout, stderr, fatal, diagnostics, kicks, kicksAfterSubmit,
     badSize: lines('bad-size')[0], badOp: lines('bad-op')[0],
@@ -149,7 +149,7 @@ async function execute() {
   };
   note('exit');
   debug = () => ({ ...result, stdout, stderr, diagnostics, fatal, kicks,
-    pinned: kernel.devicePinnedFrames(), group: kernel.inspectMemoryGroup(group) });
+    group: kernel.memoryGroups.ledger(group) });
   go();
   const code = await programs.exited(pid);
   // Exit destroys the process's contexts through the device.

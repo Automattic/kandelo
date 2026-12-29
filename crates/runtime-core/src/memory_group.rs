@@ -1156,7 +1156,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn group_shutdown_selects_current_members_and_retains_native_custody() {
+    fn stopping_a_group_ends_its_members_and_leaves_them_their_places() {
         use crate::process::{ProcessState, test_host::NoopHost};
         use wasm_posix_shared::signal::{SIGKILL, SIGSTOP};
         let (mut table, group, main) = grouped_table();
@@ -1170,13 +1170,11 @@ mod tests {
         table.prepare_process_memory_group(other_group, other).unwrap();
         assert!(table.get_mut(main.execution.pid).unwrap().record_stop(SIGSTOP));
         let before = table.memory_groups().snapshot(group).unwrap();
-        let mut stopped = Vec::new();
-        while let Some(pid) = table.stop_next_memory_group_member(group, &mut NoopHost).unwrap() {
-            stopped.push(pid);
+        table.stop_memory_group(group, &mut NoopHost).unwrap();
+        for pid in [main.execution.pid, pending] {
             assert_eq!(table.get(pid).unwrap().state, ProcessState::Exited);
             assert_eq!(table.get(pid).unwrap().exit_signal, SIGKILL);
         }
-        assert_eq!(stopped, [main.execution.pid, pending]);
         let after = table.memory_groups().snapshot(group).unwrap();
         assert!(!after.accepting);
         assert_eq!(after.tasks, before.tasks);
@@ -1189,7 +1187,12 @@ mod tests {
         let late = table.create_process().unwrap();
         table.join_memory_group_for_test(group, late);
         assert_eq!(table.prepare_process_memory_group(group, late), Err(Errno::EBUSY));
-        assert_eq!(table.stop_next_memory_group_member(group, &mut NoopHost).unwrap(), None);
+        // The whole machine stops.
+        table.stop_memory_groups(&mut NoopHost).unwrap();
+        assert_eq!(table.get(other).unwrap().state, ProcessState::Exited);
+        assert_eq!(table.get(ordinary).unwrap().state, ProcessState::Running);
+        assert_eq!(table.get(late).unwrap().state, ProcessState::Running);
+        assert!(!table.memory_groups().snapshot(other_group).unwrap().accepting);
     }
 
     #[test]
@@ -1198,7 +1201,7 @@ mod tests {
         let (mut table, group, main) = grouped_table();
         // Retained predecessor custody does not identify the current image.
         table.get_mut(main.execution.pid).unwrap().exec_generation += 1;
-        assert_eq!(table.stop_next_memory_group_member(group, &mut NoopHost).unwrap(), None);
+        table.stop_memory_groups(&mut NoopHost).unwrap();
         assert_eq!(table.get(main.execution.pid).unwrap().state, ProcessState::Running);
         assert!(!table.memory_groups().snapshot(group).unwrap().accepting);
         assert_eq!(table.memory_groups().snapshot(group).unwrap().tasks, 1);

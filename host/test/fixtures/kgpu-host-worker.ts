@@ -14,7 +14,7 @@ import { giveInput, reportDisplay } from "../support/machine-requests.ts";
 import { parentPort, workerData } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
 import { CentralizedKernelWorker } from '../../src/kernel-worker';
-import { fixtureGroupBudget, fixtureMemoryGroup } from '../support/fixture-memory-group';
+import { fixtureGroupBudget, fixtureMemoryGroup, pinnedFrames } from '../support/fixture-memory-group';
 import { fixturePrograms } from '../support/fixture-programs';
 import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
 import { NodePlatformIO } from '../../src/vfs/host-directories';
@@ -176,9 +176,9 @@ async function execute() {
   };
   const within = <T>(promise: Promise<T>, ms: number, what: string) => Promise.race([promise,
     sleep(ms).then(() => { throw Error(`${what} did not happen within ${ms} ms: ${JSON.stringify(debug())}`); })]);
-  const pinned = () => retry(() => kernel.devicePinnedFrames());
+  const pinned = () => pinnedFrames(kernel, group);
   const imagesNow = async () => {
-    const snapshot = await retry(() => kernel.inspectMemoryGroup(group));
+    const snapshot = await retry(() => kernel.memoryGroups.snapshot(group));
     // Without the one that holds the group.
     return typeof snapshot === 'number' ? snapshot : snapshot.images - 1;
   };

@@ -1,9 +1,6 @@
 //! Kernel-host memory-group metadata. No guest syscall or program ABI fields.
 use crate::Errno;
 
-pub const PROTOCOL_VERSION: u32 = 1;
-/// Admission is available before the execution backend/stop protocol is wired.
-pub const CAPABILITY_ADMISSION: u32 = 1;
 pub const RECEIPT_BYTES: usize = 32;
 pub const SNAPSHOT_BYTES: usize = 40;
 

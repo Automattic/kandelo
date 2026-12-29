@@ -9,7 +9,7 @@ import type { WorkerHandle } from "./worker-adapter";
 import { DeferredWorkerHandle } from "./deferred-worker-handle";
 import { PreparedExecTargetError, spawnFailureMessage } from "./exec-target";
 import { retireForkReplayWorker } from "./fork-replay-gate";
-import { GroupedSessionRuntime } from "./grouped-session-runtime";
+import type { MemoryGroupUsage } from "./memory-group-usage";
 import type { HostDiagnostic } from "./host-diagnostic";
 import { formatHostErrorDiagnostic } from "./host-diagnostic";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
@@ -85,7 +85,6 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
   readonly threads: ThreadWorkers<Image>;
   readonly jobs: OwnedJobs;
   readonly #launcher: ProgramLauncher<Image>;
-  readonly #groups: GroupedSessionRuntime;
   readonly #platform: ProgramPlatform<Image>;
   #observing = false;
 
@@ -156,12 +155,10 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
       traceVfork: lifecycle.traceVforkMechanism,
       failureContext: platform.failureContext && ((pid) => platform.failureContext!(pid)),
     });
-    this.#groups = new GroupedSessionRuntime(kernel);
     this.#launcher = new ProgramLauncher<Image>({
       kernel,
       images,
       memories: () => platform.memories(),
-      grouped: () => platform.hasMemoryGroups() ? this.#groups : undefined,
       programs: this.programs,
       threads: this.threads,
       lifecycle,
@@ -258,14 +255,14 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
   }
 
   /** What the memory groups of the machine use. */
-  memoryGroupUsage(): ReturnType<GroupedSessionRuntime["usage"]> {
-    return this.#platform.hasMemoryGroups() ? this.#groups.usage() : Promise.resolve([]);
+  memoryGroupUsage(): Promise<MemoryGroupUsage[]> {
+    return this.#platform.hasMemoryGroups() ? this.#platform.kernel().memoryGroups.usage() : Promise.resolve([]);
   }
 
   /** Let no program into a memory group any more, and end those in one. Comes
    * before `shutdown`, so that no launch goes on waiting for a place. */
   async closeMemoryGroups(): Promise<void> {
-    if (this.#platform.hasMemoryGroups()) await this.#groups.stop();
+    if (this.#platform.hasMemoryGroups()) await this.#platform.kernel().memoryGroups.stop();
   }
 
   /** End every program. Resolves to whether nothing is left of any. */
