@@ -770,7 +770,9 @@ fn reconcile_and(mix: bool) -> i32 {
     let advanced = now > *previous;
     *previous = (*previous).max(now);
     with_mixer(|mixer| {
-        if mixer.is_empty() && queued_bytes() == 0 {
+        // The tail of a program that has ended belongs to no voice, so the
+        // state changes after the last voice has gone.
+        if mixer.is_empty() && TRANSPORT.control.state.load(Ordering::Acquire) == pcm::PCM_STATE_CLOSED {
             return;
         }
         let changed = mixer.observe_clock(clock());
@@ -796,6 +798,7 @@ fn reconcile_and(mix: bool) -> i32 {
                 }
             }
             publish_discard(producer());
+            publish_device_state(mixer);
         }
     });
     if advanced { 1 } else { 0 }
@@ -1303,6 +1306,29 @@ mod tests {
         assert_eq!(played(), 480);
         play_silently(9_006 * MS);
         assert_eq!(played(), 480 + 288);
+    }
+
+    /// The tail of a program that has ended belongs to no stream.
+    #[test]
+    fn the_device_rests_once_the_last_programs_tail_has_played() {
+        let (_guard, handle) = fresh();
+        claim_transport(pcm::PCM_TRANSPORT_SILENT).unwrap();
+        write(handle, &[1; 480 * 4], false).unwrap();
+        release(handle);
+        play_silently(100 * MS);
+        assert!(next_deadline().is_some());
+        play_silently(150 * MS);
+        assert_eq!((played(), pending_bytes()), (480, 0));
+        assert_eq!(TRANSPORT.control.state.load(Ordering::Acquire), pcm::PCM_STATE_CLOSED);
+        assert_eq!(next_deadline(), None);
+
+        // A sink that fails has nothing left to play either.
+        let handle = open_stream().unwrap();
+        write(handle, &[1; 480 * 4], false).unwrap();
+        release(handle);
+        mark_fatal_error_for_test();
+        reconcile();
+        assert_eq!(TRANSPORT.control.state.load(Ordering::Acquire), pcm::PCM_STATE_CLOSED);
     }
 
     /// Device frames the clock has consumed.
