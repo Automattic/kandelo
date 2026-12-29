@@ -2003,6 +2003,16 @@ lists the report format names; some of those fields come from V8 today and
 need SpiderMonkey or bridge equivalents. Implement them once Node core
 compatibility is close, then drop the refusal in patch 0012.
 
+### Build Node.js startup snapshots
+
+Node on SpiderMonkey cannot build a startup snapshot: a snapshot is V8's
+serialized heap, and SpiderMonkey has no equivalent. `node --build-snapshot`
+exits with status 9 and "startup snapshots are deferred in this runtime"
+before it runs the script, and a single-executable configuration with
+`"useSnapshot": true` is refused with the same words (spidermonkey-node
+patch 0026). Supporting snapshots needs an engine format that can save and
+restore a realm's heap. Then drop patch 0026.
+
 ### Share a native addon's memory with JavaScript
 
 `node_api_create_external_sharedarraybuffer` returns

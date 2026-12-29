@@ -1,0 +1,1 @@
+**`node --build-snapshot` says at startup that it is not available.** Startup snapshots are V8's serialized heap, which SpiderMonkey cannot produce. The option used to abort the process; Node now exits with status 9 and a clear message before it runs the script. A single-executable configuration with `useSnapshot` is refused the same way.
