@@ -15,6 +15,9 @@ const RED = 0x1903, R8 = 0x8229, RG = 0x8227, RG8 = 0x822b, RGB = 0x1907, RGBA =
 const RGB565 = 0x8d62, RENDERBUFFER = 0x8d41, COLOR_ATTACHMENT0 = 0x8ce0;
 const ALPHA = 0x1906, LUMINANCE = 0x1909, LUMINANCE_ALPHA = 0x190a;
 const SHORT_4_4_4_4 = 0x8033, SHORT_5_5_5_1 = 0x8034, SHORT_5_6_5 = 0x8363;
+const TEXTURE = 0x1702, DEPTH_BIT = 0x100, STENCIL_BIT = 0x400, DEPTH_ATTACHMENT = 0x8d00, STENCIL_ATTACHMENT = 0x8d20, NEAREST = 0x2600;
+const DEPTH_COMPONENT = 0x1902, DEPTH_COMPONENT16 = 0x81a5, DEPTH_COMPONENT24 = 0x81a6, UNSIGNED_SHORT = 0x1403;
+const UNSIGNED_INT = 0x1405, DEPTH_STENCIL = 0x84f9, DEPTH24_STENCIL8 = 0x88f0, UNSIGNED_INT_24_8 = 0x84fa;
 
 /** A renderer whose context 1 draws into BO `bo` (4x2), the frame of window
  * surface 1. */
@@ -110,6 +113,52 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
     expect(b.kept().map(run => Array.from(run))).toEqual([drawn]);
     expect(read(), 'a read for a checkpoint leaves the renderbuffer as it was').toEqual(drawn);
     expect(b.renderbufferRead(1, 9, 4, 2), 'no such renderbuffer').toBe(-ENOENT);
+    expect(gl.getError()).toBe(0);
+  });
+
+  it.each([
+    ['16 bits of depth', DEPTH_COMPONENT16, DEPTH_COMPONENT, UNSIGNED_SHORT, [[0x00, 0x40], [0xff, 0xff]]],
+    ['24 bits of depth', DEPTH_COMPONENT24, DEPTH_COMPONENT, UNSIGNED_INT, [[0x40, 0x00, 0x00, 0x40], [0xff, 0xff, 0xff, 0xff]]],
+    ['24 bits of depth and 8 of stencil', DEPTH24_STENCIL8, DEPTH_STENCIL, UNSIGNED_INT_24_8,
+      [[0xa5, 0x00, 0x00, 0x40], [0x0f, 0xff, 0xff, 0xff]]],
+  ])('gives a renderbuffer of %s of a second renderer the depth and stencil of the first one', (_name, internal, format, type, [most, corner]) => {
+    const stencil = format === DEPTH_STENCIL;
+    const points = stencil ? [DEPTH_ATTACHMENT, STENCIL_ATTACHMENT] : [DEPTH_ATTACHMENT];
+    const mask = stencil ? DEPTH_BIT | STENCIL_BIT : DEPTH_BIT;
+    const made = (b: ReturnType<typeof renderer>['b']) => {
+      expect(b.createRenderbuffer(1, 2)).toBe(0);
+      expect(b.renderbufferStorage(1, 2, internal, 4, 2)).toBe(0);
+      expect(b.createFramebuffer(1, 3)).toBe(0);
+      for (const point of points) expect(b.framebufferAttach(1, 3, point, RENDERBUFFER, 2, RENDERBUFFER, 0)).toBe(0);
+    };
+    const frozen = renderer(3, false);
+    made(frozen.b);
+    frozen.b.bindFramebuffer(1, 3);
+    for (const [rect, depth, index] of [[[0, 0, 4, 2], 0.25, 0xa5], [[3, 0, 1, 1], 1, 0x0f]] as const) {
+      frozen.b.setEnabled(1, SCISSOR_TEST, true);
+      frozen.b.scissor(1, ...rect);
+      frozen.b.clearDepth(1, depth);
+      frozen.b.clearStencil(1, index);
+      expect(frozen.b.clear(1, mask)).toBe(0);
+    }
+    const texels = [most, most, most, corner, most, most, most, most].flat();
+    expect(frozen.b.renderbufferDepthRead(1, 2, 4, 2, internal, format, type)).toBe(0);
+    expect(frozen.b.renderbufferDepthRead(1, 2, 4, 2, internal, format, type), 'a read leaves the renderbuffer as it was')
+      .toBe(texels.length);
+    expect(frozen.b.kept().map(run => Array.from(run))).toEqual([texels, texels]);
+    expect(frozen.b.renderbufferDepthRead(1, 9, 4, 2, internal, format, type), 'no such renderbuffer').toBe(-ENOENT);
+    expect(frozen.gl.getError()).toBe(0);
+    // The streams of the checkpoint (crates/gpu-executor/src/carry.rs)
+    // upload the texels into a texture and blit it into the renderbuffer.
+    const { b, gl } = renderer(3, false);
+    made(b);
+    expect(b.createTexture(1, 5, TEXTURE_2D)).toBe(0);
+    expect(b.textureImage(1, 5, TEXTURE_2D, 0, internal, 4, 2, format, type, new Uint8Array(texels))).toBe(0);
+    expect(b.createFramebuffer(1, 6)).toBe(0);
+    for (const point of points) expect(b.framebufferAttach(1, 6, point, TEXTURE, 5, TEXTURE_2D, 0)).toBe(0);
+    expect(b.blitFramebuffer(1, 6, 3, 0, 0, 4, 2, 0, 0, 4, 2, mask, NEAREST, 0, 0, 0, 0, 0)).toBe(0);
+    expect(b.renderbufferDepthRead(1, 2, 4, 2, internal, format, type)).toBe(0);
+    expect(b.kept().map(run => Array.from(run))).toEqual([texels]);
     expect(gl.getError()).toBe(0);
   });
 

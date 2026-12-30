@@ -3148,7 +3148,13 @@ impl<B: Backend> Executor<B> {
         }
         for (renderbuffer, storage) in live.carried.storages().filter(|(_, storage)| !storage.size.contains(&0)) {
             let size = storage.size.map(|side| side as u32);
-            contents.renderbuffers.insert(renderbuffer, self.backend.renderbuffer_read(context, renderbuffer, size)?);
+            let at = match storage.texels() {
+                Some(texels) => {
+                    self.backend.renderbuffer_depth_read(context, renderbuffer, size, storage.internalformat, texels)?
+                }
+                None => self.backend.renderbuffer_read(context, renderbuffer, size)?,
+            };
+            contents.renderbuffers.insert(renderbuffer, at);
         }
         let streams = live.carried.streams(live, &contents);
         let mut kept = Vec::new();

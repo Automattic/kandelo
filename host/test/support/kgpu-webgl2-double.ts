@@ -210,6 +210,36 @@ export const SIZED_PAIRS: readonly (readonly [internalformat: number, format: nu
   [0x81a5, D, US, 2], [0x81a6, D, UI, 4], [0x81a5, D, UI, 4], [0x8cac, D, FL, 4],
   [0x88f0, DS, UI_248, 4], [0x8cad, DS, F32_UI248, 8],
 ];
+/** The depth or the stencil of each pixel of a buffer. */
+interface PixelValues { get(i: number): number; set(i: number, value: number): void }
+/** The depth or the stencil of each texel of a depth or depth-stencil
+ * image of unsigned normalized depth, read from and written into its
+ * texels: the nearest of its 16 bits (UNSIGNED_SHORT) or 24 bits
+ * (UNSIGNED_INT of DEPTH_COMPONENT24, and UNSIGNED_INT_24_8). The double
+ * models no blit of floating-point depth. */
+function depthTexels(image: DoubleImage, kind: 'depth' | 'stencil'): PixelValues | null {
+  if (image.format !== D && image.format !== DS) return null;
+  const view = new DataView(image.data.buffer, image.data.byteOffset);
+  if (kind === 'stencil') {
+    // Little-endian: the low byte of the word that holds the stencil.
+    return image.format === DS ? { get: i => view.getUint8(i * 4), set: (i, value) => view.setUint8(i * 4, value) } : null;
+  }
+  const clamp = (value: number) => Math.min(1, Math.max(0, value));
+  if (image.type === US) {
+    return {
+      get: i => Math.fround(view.getUint16(i * 2, true) / 0xffff),
+      set: (i, value) => view.setUint16(i * 2, Math.round(clamp(value) * 0xffff), true),
+    };
+  }
+  return {
+    get: i => Math.fround((view.getUint32(i * 4, true) >>> 8) / 0xffffff),
+    set: (i, value) => {
+      const bits = Math.round(clamp(value) * 0xffffff);
+      const low = image.type === UI_248 ? view.getUint8(i * 4) : bits >>> 16;
+      view.setUint32(i * 4, ((bits << 8) | low) >>> 0, true);
+    },
+  };
+}
 /** The bytes per pixel of Table 3.2 row (internalformat, format, type). */
 const sizedPair = (internalformat: number, format: number, type: number): number | undefined =>
   SIZED_PAIRS.find(([i, f, t]) => i === internalformat && f === format && t === type)?.[3];
@@ -437,6 +467,9 @@ interface Framebuffer {
   color: Attached | null; depth: Attached | null; stencil: Attached | null; deleted: boolean; drawn?: boolean; read?: boolean;
 }
 const isImageRef = (a: Attached | null): a is TextureImageRef => !!a && 'texture' in a;
+/** Whether two attachments are one image. */
+const sameImage = (a: Attached | null, b: Attached | null): boolean =>
+  a === b || (isImageRef(a) && isImageRef(b) && a.texture === b.texture && a.face === b.face && a.level === b.level);
 
 /** `v` (a byte) as a component of `bits` bits reads back (Table 4.4's round
  * to nearest both ways); a component the format lacks reads as 1.0 (alpha)
@@ -689,6 +722,8 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
   let scissor: [number, number, number, number] = [0, 0, 0, 0];
   let colorMask = [true, true, true, true];
   let depthMask = true;
+  let depthFunc = 0x0201;
+  let depthRange = [0, 1];
   const stencilMask = { [FRONT]: 0xffffffff, [BACK]: 0xffffffff } as Record<number, number>;
   let error = NO_ERROR;
   let lost = false;
@@ -891,7 +926,7 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       if (images.some(i => !i.ok || i.width === 0 || i.height === 0)) return FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
       if (images.some(i => i.width !== images[0]!.width || i.height !== images[0]!.height)) return FRAMEBUFFER_INCOMPLETE_DIMENSIONS;
       // WebGL 2: depth and stencil attachments must be the same image.
-      if (framebuffer.depth && framebuffer.stencil && framebuffer.depth !== framebuffer.stencil) return FRAMEBUFFER_UNSUPPORTED;
+      if (framebuffer.depth && framebuffer.stencil && !sameImage(framebuffer.depth, framebuffer.stencil)) return FRAMEBUFFER_UNSUPPORTED;
       return FRAMEBUFFER_COMPLETE;
     },
     /** A framebuffer's color buffer (the read framebuffer's by default),
@@ -945,9 +980,16 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
         },
       };
     },
-    /** A renderbuffer's depth or stencil values, if `a` has them. */
-    values(a: Attached | null, kind: 'depth' | 'stencil') {
-      return a && !isImageRef(a) ? a[kind] : null;
+    /** The depth or stencil values of `a`, if it has them: those of a
+     * renderbuffer, or the texels of a depth or depth-stencil image. */
+    values(a: Attached | null, kind: 'depth' | 'stencil'): PixelValues | null {
+      if (!a) return null;
+      if (isImageRef(a)) {
+        const image = a.texture.images.get(`${a.face}:${a.level}`);
+        return image ? depthTexels(image, kind) : null;
+      }
+      const values = a[kind];
+      return values && { get: i => values[i]!, set: (i, value) => { values[i] = value; } };
     },
     // The 1x1 default framebuffer is not modelled: the backend must render
     // into its own framebuffers. Clears ignore the viewport.
@@ -1462,7 +1504,9 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
         || gl.checkFramebufferStatus(DRAW_FRAMEBUFFER) !== FRAMEBUFFER_COMPLETE) return fail(INVALID_FRAMEBUFFER_OPERATION);
       const samples = (fb: Framebuffer | null) =>
         Math.max(0, ...[fb?.color, fb?.depth, fb?.stencil].map(a => (a && !isImageRef(a) ? a.samples ?? 0 : 0)));
-      const format = (a: Attached | null | undefined) => (a && !isImageRef(a) ? a.format : -1);
+      const format = (a: Attached | null | undefined) =>
+        (isImageRef(a ?? null) ? (a as TextureImageRef).texture.images.get(`${(a as TextureImageRef).face}:${(a as TextureImageRef).level}`)?.sized
+          : a?.format) ?? -1;
       // A texture image's sized format, for the multisample rule: kgpu BO
       // storage is RGB8 or RGBA8 given with its unsized pair.
       const colorFormat = (a: Attached | null | undefined) => {
@@ -1488,9 +1532,7 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       // the double has no integer formats: fixed and floating point blit
       // to each other (half-float review I1).
       const a = readFramebuffer?.color ?? null, b = drawFramebuffer?.color ?? null;
-      const same = a === b
-        || (isImageRef(a) && isImageRef(b) && a.texture === b.texture && a.face === b.face && a.level === b.level);
-      if (src && dst && same) return fail(INVALID_OPERATION);
+      if (src && dst && sameImage(a, b)) return fail(INVALID_OPERATION);
       const values = (point: 'depth' | 'stencil', bit: number) => {
         const from = gl.values(readFramebuffer?.[point] ?? null, point);
         const to = gl.values(drawFramebuffer?.[point] ?? null, point);
@@ -1518,7 +1560,7 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
               ? texel.map(v => Math.round(Math.min(Math.max(v, 0), 1) * 255)) : texel.map(v => v / 255);
             dst.set(x, y, value, [true, true, true, true]);
           }
-          for (const v of [depth, stencil]) if (v) v.to[y * draw.width + x] = v.from[sy * read.width + sx]!;
+          for (const v of [depth, stencil]) if (v) v.to.set(y * draw.width + x, v.from.get(sy * read.width + sx));
         }
       }
     },
@@ -1643,13 +1685,13 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       }
       const depth = gl.values(fb.depth, 'depth');
       if (mask & DEPTH_BUFFER_BIT && depth && depthMask) {
-        each(i => { depth[i] = clearDepth; });
+        each(i => depth.set(i, clearDepth));
       }
       const stencil = gl.values(fb.stencil, 'stencil');
       if (mask & STENCIL_BUFFER_BIT && stencil) {
         // Masked to the buffer's 8 bits, through the front writemask.
         const write = stencilMask[FRONT]! & 0xff, value = clearStencil & 0xff;
-        each(i => { stencil[i] = (stencil[i]! & ~write) | (value & write); });
+        each(i => stencil.set(i, (stencil.get(i) & ~write) | (value & write)));
       }
     },
     drawBuffers(buffers: number[]) {
@@ -1942,10 +1984,11 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       if (mix(srcRgb, dstRgb) || mix(dstRgb, srcRgb)) fail(INVALID_OPERATION);
     },
     blendColor(_r: number, _g: number, _b: number, _a: number) {},
-    depthFunc(_func: number) {},
+    depthFunc(func: number) { depthFunc = func; },
     depthRange(near: number, far: number) {
       // WebGL 1.0 §6.12, kept by WebGL 2.
-      if (near > far) fail(INVALID_OPERATION);
+      if (near > far) return fail(INVALID_OPERATION);
+      depthRange = [near, far];
     },
     stencilFuncSeparate(face: number, func: number, ref: number, mask: number) {
       for (const f of face === 0x0408 ? [FRONT, BACK] : [face]) stencilFunc[f] = [func, ref, mask >>> 0];
@@ -2052,17 +2095,47 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
      * one vec4 uniform, one vec4 varying the vertex shader copies from
      * a vec4 input, interpolated, or `texture(<sampler2D>, vec2(...))`,
      * which reads texel (0, 0) of level 0 of an image of bytes or packed
-     * shorts ((0, 0, 0, 1) for no texture or half floats). Only the scissor test and color mask
-     * apply; with blending, depth or stencil tests or culling enabled, or
+     * shorts ((0, 0, 0, 1) for no texture or half floats). Only the scissor test, the depth
+     * test and the color and depth masks apply; with blending, the stencil test or culling enabled, or
      * any other program, the draw is checked and recorded but writes no
-     * pixels. A pixel is written when its center is inside the triangle
+     * pixels. The executor's read of depth and stencil is the exception:
+     * its stencil draws pass the test and add as it sets them. A pixel is written when its center is inside the triangle
      * or on an edge. Each instance draws in turn, an array with a divisor
      * reading element floor(instance / divisor). */
     rasterize(program: DoubleProgram, mode: number, first: number, count: number, type: number | null, offset: number,
       fb: Framebuffer, textures: Map<string, DoubleTexture | null> = new Map(), instances = 1): boolean {
-      if (mode !== 4 || [BLEND, DEPTH_TEST, STENCIL_TEST, CULL_FACE].some(c => caps.has(c))) return false;
       const vs = program.executable?.vertex ?? '';
       const fs = program.executable?.fragment ?? '';
+      // The executor's read of depth and stencil for a checkpoint
+      // (crates/gpu-executor/src/webgl/copies.rs `depth_stencil_read`):
+      // each pixel takes the bytes of the depth of its texel, or adds one
+      // bit where the stencil test finds that bit set.
+      if (mode === 4 && fs.includes('floatBitsToUint(texelFetch(uDepth')) {
+        const target = gl.colorTarget(fb), bit = program.values.get('uBit')?.[0] ?? 0;
+        if (!target || target.float) return false;
+        const pixels = (write: (i: number, x: number, y: number) => void) => {
+          for (let y = 0; y < target.height; y++) for (let x = 0; x < target.width; x++) write(y * target.width + x, x, y);
+        };
+        if (bit < 0) {
+          const sampled = textures.get('uDepth');
+          const image = sampled?.images.get(`${TEXTURE_2D}:${sampled.params.get(TEXTURE_BASE_LEVEL) ?? 0}`);
+          const depth = image && depthTexels(image, 'depth');
+          if (!depth || [BLEND, DEPTH_TEST, STENCIL_TEST].some(c => caps.has(c))) return false;
+          pixels((i, x, y) => {
+            target.set(x, y, Array.from(new Uint8Array(new Float32Array([depth.get(i)]).buffer)), colorMask);
+          });
+          return true;
+        }
+        const stencil = gl.values(fb.stencil, 'stencil'), [func, ref, mask] = stencilFunc[FRONT]!;
+        const tested = caps.has(BLEND) && caps.has(STENCIL_TEST) && !caps.has(DEPTH_TEST) && func === 0x0202;
+        if (!stencil || !tested) return false;
+        pixels((i, x, y) => {
+          if ((stencil.get(i) & mask!) !== (ref! & mask!)) return;
+          target.set(x, y, target.get(x, y).map(v => Math.min(255, v + (1 << bit))), colorMask);
+        });
+        return true;
+      }
+      if (mode !== 4 || [BLEND, STENCIL_TEST, CULL_FACE].some(c => caps.has(c))) return false;
       // The executor's copy of a level of a 2D texture
       // (crates/gpu-executor/src/webgl/copies.rs `level_by_draw`): each
       // pixel takes the texel at its position in the base level.
@@ -2121,10 +2194,12 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       // Floating-point targets are checked and recorded, not rasterized.
       if (!color || color.float) return false;
       const [vx, vy, vw, vh] = viewportBox;
+      const tested = caps.has(DEPTH_TEST) ? gl.values(fb.depth, 'depth') : null;
       for (let instance = 0; instance < instances; instance++) for (let t = 0; t + 2 < count; t += 3) {
         const verts = [0, 1, 2].map(k => {
           const v = index(t + k), p = fetch(positionAt, v, instance);
           return { x: vx + (p[0]! / p[3]! + 1) * vw / 2, y: vy + (p[1]! / p[3]! + 1) * vh / 2,
+            z: depthRange[0]! + (p[2]! / p[3]! + 1) * (depthRange[1]! - depthRange[0]!) / 2,
             c: uniform ?? fetch(colorAt!, v, instance) };
         });
         const [a, b, c] = verts as [typeof verts[0], typeof verts[0], typeof verts[0]];
@@ -2137,6 +2212,13 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
           const w1 = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / area;
           const w2 = 1 - w0 - w1;
           if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+          // A framebuffer with no depth buffer passes every fragment.
+          if (tested) {
+            const z = Math.fround(w0 * a.z + w1 * b.z + w2 * c.z), held = tested.get(y * color.width + x);
+            const passes = [false, z < held, z === held, z <= held, z > held, z !== held, z >= held, true][depthFunc - 0x0200];
+            if (!passes) continue;
+            if (depthMask) tested.set(y * color.width + x, z);
+          }
           const rgba = [0, 1, 2, 3].map(k => unorm(w0 * a.c[k]! + w1 * b.c[k]! + w2 * c.c[k]!));
           samplesPassed++;
           color.set(x, y, rgba, colorMask);

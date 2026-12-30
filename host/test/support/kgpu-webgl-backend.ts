@@ -82,7 +82,8 @@ export interface TestBackend {
   isLost(): boolean;
   extension(name: string): boolean;
   /** The runs of contents that `boRead`, `surfaceRead`, `storeRead`,
-   * `textureRead` and `renderbufferRead` have appended, in order. */
+   * `textureRead`, `renderbufferRead` and `renderbufferDepthRead` have
+   * appended, in order. */
   kept(): Uint8Array[];
 }
 

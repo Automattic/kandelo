@@ -1738,7 +1738,7 @@ with its color, a window with the buffer objects it names), GL buffers
 with their stores, programs with the value of each uniform, which program
 is in use, 2D and cube map textures and samplers with their parameters,
 renderbuffers that are siblings of a buffer object or have a storage of
-color, framebuffer objects with their attachments, their draw buffers and
+color or of depth, framebuffer objects with their attachments, their draw buffers and
 their read buffer, the vertex array state, the texture and the sampler
 that each texture unit holds, the viewport, the clear color, the
 clear-time and draw-time state, and which surface and framebuffer object
@@ -1762,6 +1762,20 @@ with one sample. The executor reads its pixels back as RGBA bytes. No
 record writes the pixels of a renderbuffer, so the streams give them to a
 texture and blit that into the renderbuffer, which converts each pixel to
 the format of the renderbuffer.
+A renderbuffer is also carried when its storage is `DEPTH_COMPONENT16`,
+`DEPTH_COMPONENT24`, `DEPTH_COMPONENT32F`, `DEPTH24_STENCIL8` or
+`DEPTH32F_STENCIL8` with one sample. WebGL 2 reads no depth and no stencil
+with `readPixels`. The WebGL backend blits the depth into a texture of the
+same format and draws the bits of each depth, as the float that a shader
+samples, into an RGBA8 texture. No WebGL 2 shader samples a stencil index,
+so the backend draws once for each of its 8 bits through a stencil test
+that passes where the bit is set, and a blend adds the bits. The executor
+packs each depth and stencil index into a texel of the type that OpenGL ES
+3.0 uploads into the format (`depth_stencil::join_texel`), and rounds an
+unsigned normalized depth to the nearest of its 16 or 24 bits. The streams
+upload the texels into a texture of the format of the renderbuffer and
+blit depth and stencil into the renderbuffer. No texture has stencil
+alone, so a renderbuffer with a storage of `STENCIL_INDEX8` is not carried.
 The new executor compiles and links each program again from its sources,
 so a renderer that refuses them loses the context. A context that holds a
 3D or 2D array texture, a texture with an image of another format or from

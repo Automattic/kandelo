@@ -5722,10 +5722,73 @@ fn a_restored_context_gets_its_renderbuffers_with_their_color() {
     assert_eq!(made(&again), state);
     // A storage that no checkpoint writes loses its context while its
     // renderbuffer has it.
-    let depth = [rb_create(9), rb_storage(9, fb::DEPTH_COMPONENT16, 4, 4)];
+    let stencil = [rb_create(9), rb_storage(9, fb::STENCIL_INDEX8, 4, 4)];
     for after in [rb_storage(9, fb::RGBA4, 4, 4), Command::RenderbufferDestroy { renderbuffer: 9 }] {
-        let mut exec = restored_from(&mut frozen_with(&[depth[0], depth[1], after]));
+        let mut exec = restored_from(&mut frozen_with(&[stencil[0], stencil[1], after]));
         assert_eq!(exec.handle_record(&restore, &[]), ready, "{after:?}");
+    }
+}
+
+#[test]
+fn a_restored_context_gets_its_renderbuffers_with_their_depth_and_stencil() {
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
+    for (internalformat, format, type_, texel, mask) in [
+        (fb::DEPTH_COMPONENT16, tex::DEPTH_COMPONENT, tex::UNSIGNED_SHORT, 2, CLEAR_DEPTH_BIT),
+        (tex::DEPTH_COMPONENT24, tex::DEPTH_COMPONENT, tex::UNSIGNED_INT, 4, CLEAR_DEPTH_BIT),
+        (tex::DEPTH_COMPONENT32F, tex::DEPTH_COMPONENT, tex::FLOAT, 4, CLEAR_DEPTH_BIT),
+        (tex::DEPTH24_STENCIL8, tex::DEPTH_STENCIL, tex::UNSIGNED_INT_24_8, 4, CLEAR_DEPTH_BIT | CLEAR_STENCIL_BIT),
+        (
+            tex::DEPTH32F_STENCIL8,
+            tex::DEPTH_STENCIL,
+            tex::FLOAT_32_UNSIGNED_INT_24_8_REV,
+            8,
+            CLEAR_DEPTH_BIT | CLEAR_STENCIL_BIT,
+        ),
+    ] {
+        let mut frozen = frozen_with(&[rb_create(9), rb_storage(9, internalformat, 4, 2)]);
+        let mut exec = restored_from(&mut frozen);
+        let read = Call::RenderbufferDepthRead {
+            context: 1, renderbuffer: 9, width: 4, height: 2, internalformat, texels: (format, type_),
+        };
+        assert!(frozen.backend().calls.contains(&read), "{internalformat:#x}");
+        assert_eq!(exec.handle_record(&restore, &[]), ready, "{internalformat:#x}");
+        // The texels come through texture 1, which the context does not
+        // have, in the format of the renderbuffer, and through framebuffer
+        // objects 1 and 2.
+        let calls = &exec.backend().calls;
+        let uploaded = calls.iter().any(|call| match call {
+            Call::TextureImage { image, src, .. } => {
+                (image.texture, image.internalformat, image.format, image.type_) == (1, internalformat, format, type_)
+                    && src.as_ref().is_some_and(|src| src.iter().map(|extent| extent.len).sum::<u32>() == 4 * 2 * texel)
+            }
+            Call::DepthStencilSubImage { .. } => type_ == tex::FLOAT_32_UNSIGNED_INT_24_8_REV,
+            _ => false,
+        });
+        assert!(uploaded, "{internalformat:#x}");
+        let points = |framebuffer, kind, name| {
+            let attached = calls.iter().filter_map(move |call| match call {
+                Call::FramebufferAttach { attach, .. }
+                    if (attach.framebuffer, attach.kind, attach.name) == (framebuffer, kind, name) =>
+                {
+                    Some(attach.attachment)
+                }
+                _ => None,
+            });
+            // The color of the pbuffer came through the same names.
+            attached.fold(0, |mask, attachment| match attachment {
+                fb::DEPTH_ATTACHMENT => mask | CLEAR_DEPTH_BIT,
+                fb::STENCIL_ATTACHMENT => mask | CLEAR_STENCIL_BIT,
+                _ => mask,
+            })
+        };
+        assert_eq!(points(1, fb::TEXTURE, 1), mask, "{internalformat:#x}");
+        assert_eq!(points(2, fb::RENDERBUFFER, 9), mask, "{internalformat:#x}");
+        let blit = kgpu_stream::BlitFramebuffer {
+            read: 1, draw: 2, src: [0, 0, 4, 2], dst: [0, 0, 4, 2], mask, filter: tex::NEAREST,
+            resolve: kgpu_stream::BlitResolve::default(),
+        };
+        assert!(calls.contains(&Call::BlitFramebuffer { context: 1, blit }), "{internalformat:#x}");
     }
 }
 
@@ -5828,7 +5891,7 @@ fn a_context_that_holds_what_no_checkpoint_carries_is_lost_in_the_new_host() {
     let restore = control(SubmissionKind::ContextRestore, 1);
     for uncarried in [
         Command::TextureCreate { texture: 9, target: tex::TEXTURE_3D },
-        rb_storage(6, fb::DEPTH_COMPONENT16, 4, 4),
+        rb_storage(6, fb::STENCIL_INDEX8, 4, 4),
         Command::RenderbufferStorageMultisample(kgpu_stream::RenderbufferStorageMultisample {
             renderbuffer: 6, samples: 4, internalformat: fb::RGBA8, width: 4, height: 4,
         }),

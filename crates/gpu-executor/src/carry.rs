@@ -28,8 +28,8 @@
 //! their parameters (one that is a BO sibling, and one whose every image
 //! `Image::of` takes, with the texels) and samplers with their parameters,
 //! up to `TEXTURE_RECORDS` for one context, renderbuffers that are BO
-//! siblings, have no storage, or have a storage of unsigned normalized
-//! color that is not multisampled, with the pixels, framebuffer objects with their attachments,
+//! siblings, have no storage, or have a storage that `Storage::of` takes,
+//! with the pixels, framebuffer objects with their attachments,
 //! their draw buffers and their read buffer, the vertex array state, the
 //! texture and the sampler that each texture unit holds, the viewport, the
 //! clear color, the clear-time and draw-time state, and which surface and
@@ -51,7 +51,8 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use kgpu_stream::{
-    AttribIPointer, AttribPointer, BlitFramebuffer, BlitResolve, CLEAR_COLOR_BIT, Command, DrawState, FramebufferAttach,
+    AttribIPointer, AttribPointer, BlitFramebuffer, BlitResolve, CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT,
+    Command, DrawState, FramebufferAttach,
     MAX_PAYLOAD_SIZE, ProgramCreate, RECORD_HEADER_SIZE, RenderbufferStorageMultisample, STREAM_HEADER_SIZE, StateBlock,
     TexImage, TexStorage,
     TexSubImage, TextureImage, TextureKeep, UniformData, buf, draw, fb, tex, uni, vtx,
@@ -106,8 +107,10 @@ pub(crate) struct Program {
 /// `Carried::pbuffers`, in that order, the store of each buffer that has
 /// one, by its name, each program, by its name, the
 /// tight rows of each image of `Carried::images` that is not empty, by its
-/// texture, face and level, and the `width * height * 4` RGBA8 bytes of each
-/// storage of `Carried::storages` that is not empty, by its renderbuffer.
+/// texture, face and level, and the pixels of each storage of
+/// `Carried::storages` that is not empty, by its renderbuffer: the
+/// `width * height * 4` RGBA8 bytes of a color, or the tight rows of the
+/// texels of `Storage::texels`.
 #[derive(Debug, Default)]
 pub(crate) struct Contents {
     pub pbuffers: Vec<u32>,
@@ -233,12 +236,42 @@ impl Image {
     }
 }
 
-/// The storage of unsigned normalized color that a `RenderbufferStorage`
-/// gave a renderbuffer: its internal format, its width and its height.
+/// The storage that a `RenderbufferStorage` gave a renderbuffer: its
+/// internal format, its width and its height.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Storage {
-    internalformat: u32,
+    pub internalformat: u32,
     pub size: [i32; 2],
+}
+
+impl Storage {
+    /// The storage of `internalformat` that a record made: unsigned
+    /// normalized color, depth, or depth and stencil. `None` for a storage
+    /// that `streams` does not write. No texture has stencil alone, so no
+    /// record writes a storage of `STENCIL_INDEX8`.
+    fn of(internalformat: u32, size: [i32; 2]) -> Option<Storage> {
+        let color =
+            matches!(internalformat, fb::RGBA4 | fb::RGB5_A1 | fb::RGB565 | fb::RGB8 | fb::RGBA8 | fb::R8 | fb::RG8);
+        (color || fb::has_depth(internalformat)).then_some(Storage { internalformat, size })
+    }
+
+    /// The row that ES 3.0.6 Table 3.2 gives first for the internal format
+    /// of a storage of depth. `None` for a color.
+    fn pair(&self) -> Option<&'static (u32, u32, u32, u32)> {
+        tex::SIZED_PAIRS.iter().find(|pair| pair.0 == self.internalformat && fb::has_depth(pair.0))
+    }
+
+    /// The format and the type of its texels in the snapshot bytes, for a
+    /// storage of depth. `None` for a color, which is RGBA8 bytes there.
+    pub fn texels(&self) -> Option<(u32, u32)> {
+        self.pair().map(|&(_, format, type_, _)| (format, type_))
+    }
+
+    /// The bytes of its pixels in the snapshot bytes.
+    fn bytes(&self) -> u64 {
+        let [width, height] = self.size;
+        width as u64 * height as u64 * self.pair().map_or(4, |pair| u64::from(pair.3))
+    }
 }
 
 /// What the records of a context gave a texture.
@@ -596,9 +629,7 @@ impl Carried {
                 self.buffers.remove(&framebuffer);
             }
             Command::RenderbufferStorage { renderbuffer, internalformat, width, height } => {
-                let color =
-                    matches!(internalformat, fb::RGBA4 | fb::RGB5_A1 | fb::RGB565 | fb::RGB8 | fb::RGBA8 | fb::R8 | fb::RG8);
-                self.storages.insert(renderbuffer, color.then_some(Storage { internalformat, size: [width, height] }));
+                self.storages.insert(renderbuffer, Storage::of(internalformat, [width, height]));
             }
             Command::RenderbufferStorageMultisample(RenderbufferStorageMultisample { renderbuffer, .. })
             | Command::RenderbufferFromImage { renderbuffer, .. } => {
@@ -658,9 +689,9 @@ impl Carried {
     pub fn carries(&self, live: &Live) -> bool {
         let stores = live.stores.values().map(|store| u64::from(store.size));
         let texels = self.images().map(|(_, _, _, image)| image.bytes());
-        let pixels = self.storages().map(|(_, Storage { size: [width, height], .. })| width as u64 * height as u64 * 4);
+        let pixels = self.storages().map(|(_, storage)| storage.bytes());
         // The color of a pbuffer comes back through a framebuffer object,
-        // and the color of a renderbuffer through two.
+        // and the pixels of a renderbuffer through two.
         let scratch = if self.storages().next().is_some() { 2 } else { usize::from(self.pbuffer_count != 0) };
         !self.unknown
             && self.unwritten.is_empty()
@@ -843,61 +874,68 @@ impl Carried {
                 let buffer = out.entry(Entry::Bo { bo, access: KGPU_ACCESS_READ });
                 out.command(Command::RenderbufferFromBo { renderbuffer, buffer });
             }
-            let Some(&Some(Storage { internalformat, size: [width, height] })) = self.storages.get(&renderbuffer) else {
-                continue;
-            };
+            let Some(&Some(storage)) = self.storages.get(&renderbuffer) else { continue };
+            let Storage { internalformat, size: [width, height] } = storage;
             out.command(Command::RenderbufferStorage { renderbuffer, internalformat, width, height });
             let Some(&at) = contents.renderbuffers.get(&renderbuffer) else { continue };
             // No record writes the pixels of a renderbuffer, so they come
-            // from a texture through a blit, which converts each to the
-            // format of the renderbuffer.
-            out.room(10, 1);
-            let buffer = out.entry(Entry::Data { at, len: (width * height * 4) as u32 });
-            for command in [
-                Command::TextureCreate { texture, target: tex::TEXTURE_2D },
-                Command::TextureImage(TextureImage {
-                    texture,
-                    face: tex::TEXTURE_2D,
-                    level: 0,
-                    internalformat: tex::RGBA,
-                    width,
-                    height,
-                    format: tex::RGBA,
-                    type_: tex::UNSIGNED_BYTE,
-                    buffer,
-                    buffer_offset: 0,
-                }),
-                Command::FramebufferCreate { framebuffer },
-                Command::FramebufferAttach(FramebufferAttach {
-                    framebuffer,
-                    attachment: fb::COLOR_ATTACHMENT0,
-                    kind: fb::TEXTURE,
-                    name: texture,
-                    target: tex::TEXTURE_2D,
-                    level: 0,
-                }),
-                Command::FramebufferCreate { framebuffer: target },
-                Command::FramebufferAttach(FramebufferAttach {
-                    framebuffer: target,
-                    attachment: fb::COLOR_ATTACHMENT0,
-                    kind: fb::RENDERBUFFER,
-                    name: renderbuffer,
-                    target: fb::RENDERBUFFER,
-                    level: 0,
-                }),
-                Command::BlitFramebuffer(BlitFramebuffer {
-                    read: framebuffer,
-                    draw: target,
-                    src: [0, 0, width, height],
-                    dst: [0, 0, width, height],
-                    mask: CLEAR_COLOR_BIT,
-                    filter: tex::NEAREST,
-                    resolve: BlitResolve::default(),
-                }),
-                Command::FramebufferDestroy { framebuffer: target },
-                Command::FramebufferDestroy { framebuffer },
-                Command::TextureDestroy { texture },
-            ] {
+            // from a texture through a blit. A blit converts a color to the
+            // format of the renderbuffer, and takes depth and stencil only
+            // from a texture of the same format.
+            out.room(12, 1);
+            let buffer = out.entry(Entry::Data { at, len: storage.bytes() as u32 });
+            let (level, buffer_offset) = (0, 0);
+            let upload = match storage.texels() {
+                Some((format, type_)) => {
+                    let (target, depth) = (tex::TEXTURE_2D, 1);
+                    Command::TexImage(TexImage {
+                        texture, target, level, internalformat, width, height, depth, format, type_, buffer,
+                        buffer_offset,
+                    })
+                }
+                None => {
+                    let (face, internalformat) = (tex::TEXTURE_2D, tex::RGBA);
+                    let (format, type_) = (tex::RGBA, tex::UNSIGNED_BYTE);
+                    Command::TextureImage(TextureImage {
+                        texture, face, level, internalformat, width, height, format, type_, buffer, buffer_offset,
+                    })
+                }
+            };
+            let points: Vec<(u32, u32)> = [
+                (fb::COLOR_ATTACHMENT0, CLEAR_COLOR_BIT, storage.texels().is_none()),
+                (fb::DEPTH_ATTACHMENT, CLEAR_DEPTH_BIT, fb::has_depth(internalformat)),
+                (fb::STENCIL_ATTACHMENT, CLEAR_STENCIL_BIT, fb::has_stencil(internalformat)),
+            ]
+            .into_iter()
+            .filter_map(|(attachment, bit, held)| held.then_some((attachment, bit)))
+            .collect();
+            let attach = |framebuffer, kind, name, target| {
+                points.iter().map(move |&(attachment, _)| {
+                    Command::FramebufferAttach(FramebufferAttach { framebuffer, attachment, kind, name, target, level })
+                })
+            };
+            let blit = BlitFramebuffer {
+                read: framebuffer,
+                draw: target,
+                src: [0, 0, width, height],
+                dst: [0, 0, width, height],
+                mask: points.iter().fold(0, |mask, &(_, bit)| mask | bit),
+                filter: tex::NEAREST,
+                resolve: BlitResolve::default(),
+            };
+            let commands = [Command::TextureCreate { texture, target: tex::TEXTURE_2D }, upload]
+                .into_iter()
+                .chain([Command::FramebufferCreate { framebuffer }])
+                .chain(attach(framebuffer, fb::TEXTURE, texture, tex::TEXTURE_2D))
+                .chain([Command::FramebufferCreate { framebuffer: target }])
+                .chain(attach(target, fb::RENDERBUFFER, renderbuffer, fb::RENDERBUFFER))
+                .chain([
+                    Command::BlitFramebuffer(blit),
+                    Command::FramebufferDestroy { framebuffer: target },
+                    Command::FramebufferDestroy { framebuffer },
+                    Command::TextureDestroy { texture },
+                ]);
+            for command in commands {
                 out.command(command);
             }
         }
