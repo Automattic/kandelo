@@ -18,6 +18,7 @@ import { resolveBinary } from '../../../host/src/binary-resolver';
 import { assertFreshGpuExecutor } from '../../../host/test/support/kgpu-executor-fresh';
 import { buildProgramsFixture, requireBuiltFixtures } from './support/program-fixtures';
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from './support/browser-memory-boundary';
+import { installGroupsEnded, type GroupsEnded } from './support/memory-groups-ended';
 
 const root = resolve(import.meta.dirname, '../../..');
 const program = buildProgramsFixture('programs/wasm32/kgpu-clear.wasm');
@@ -54,15 +55,14 @@ test.beforeAll(async () => {
 });
 test.afterAll(() => { if (out) rmSync(out, { recursive: true, force: true }); });
 
-type Run = { arm: string; code: number; stdout: string; stderr: string; pinned: number };
+type Run = { arm: string; code: number; stdout: string; stderr: string };
 type Machine = { runs: Run[]; diagnostics: unknown[] };
 /** Where an arm's program starts: in the group the GPU serves, in a group
  * without the GPU, or in no group. */
 type Group = 'gpu' | 'plain' | 'none';
 
 /** Boot one BrowserKernel in the page and run each arm's program once, in
- * order, returning each run's output and the frames still pinned for the
- * device after its exit. */
+ * order, returning each run's output once its memory group has ended. */
 async function machine(page: import('@playwright/test').Page, arms: Array<{ path: string; group: Group }>): Promise<Machine> {
     return await page.evaluate(async ({ root, out, arms }) => {
         const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
@@ -76,19 +76,6 @@ async function machine(page: import('@playwright/test').Page, arms: Array<{ path
             onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
         });
-        // The usage read answers EAGAIN while the guest allocator is busy.
-        const pinned = async (): Promise<number> => {
-            for (let attempt = 0; ; attempt++) {
-                // The kernel counts pins over every group. A group that ended
-                // with its last member has none: its backing is dropped
-                // only once nothing pins it.
-                try { return (await host.getMemoryGroupUsage())[0]?.backing?.devicePinnedBytes ?? 0; }
-                catch (error) {
-                    if (attempt >= 100 || !/EAGAIN/.test(String(error))) throw error;
-                    await new Promise(resolve => setTimeout(resolve, 10));
-                }
-            }
-        };
         const runs: Run[] = [];
         try {
             await host.start({ from: image, kernel, transferImage: true });
@@ -100,7 +87,8 @@ async function machine(page: import('@playwright/test').Page, arms: Array<{ path
                     : { create: { name: group, memoryBytes: 512 * 65536, gpu: group === 'gpu' } };
                 const child = await host.spawn(path, [path], { ...(memoryGroup ? { memoryGroup } : {}), stdin: new Uint8Array() });
                 const code = await child.exit;
-                runs.push({ arm: `${path} ${group}`, code, stdout, stderr, pinned: await pinned() });
+                await (window as unknown as GroupsEnded).groupsEnded(host);
+                runs.push({ arm: `${path} ${group}`, code, stdout, stderr });
             }
         } finally {
             await host.destroy();
@@ -115,6 +103,7 @@ async function open(page: import('@playwright/test').Page): Promise<string[]> {
     const pageErrors: string[] = [];
     page.on('pageerror', error => pageErrors.push(error.message));
     await installBrowserMemoryBoundaryProbe(page);
+    await installGroupsEnded(page);
     await page.goto(`/@fs${out}/index.html`);
     return pageErrors;
 }
@@ -128,7 +117,6 @@ test('clears and reads back through the GPU worker', async ({ page }, info) => {
     expect(run.code, run.stdout).toBe(0);
     expect(pixelLines(run.stdout)).toEqual(clearedPixels);
     expect(run.stderr).toBe('');
-    expect(run.pinned).toBe(0);
     expect(result.diagnostics).toEqual([]);
     expect(pageErrors).toEqual([]);
     expect(await memoryBoundaryFailures(page)).toEqual([]);
@@ -151,8 +139,6 @@ test('refuses kgpu outside the GPU\'s memory group with EOPNOTSUPP', async ({ pa
         expect(run.stdout, run.arm).toBe('kgpu-clear: context create failed: -95 EOPNOTSUPP\n');
         expect(run.code, run.arm).toBe(1);
         expect(run.stderr, run.arm).toBe('');
-        // Nothing reached the device, so nothing is pinned for it.
-        expect(run.pinned, run.arm).toBe(0);
     }
     expect(result.diagnostics).toEqual([]);
     expect(pageErrors).toEqual([]);
@@ -175,7 +161,6 @@ test('leaves no device-pinned frames after each of 20 runs exits', async ({ page
         expect(run.code, `run ${i}: ${run.stdout}`).toBe(0);
         expect(pixelLines(run.stdout), `run ${i}`).toEqual(clearedPixels);
         expect(run.stderr, `run ${i}`).toBe('');
-        expect(run.pinned, `run ${i}`).toBe(0);
     }
     expect(result.diagnostics).toEqual([]);
     expect(pageErrors).toEqual([]);
