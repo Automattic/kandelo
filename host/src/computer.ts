@@ -13,6 +13,20 @@ export interface ComputerOptions {
   /** How many programs of the largest size may run at once (default: 4). What
    * they may use together follows from it. */
   maxWorkers?: number;
+  /**
+   * How large one program may become, in WebAssembly pages of 64 KiB. A program
+   * gets what it declares, 1 GiB by the SDK's default, up to this. Its memory
+   * starts smaller and grows on demand.
+   *
+   * The default is 65,535 on Node.js, just under 4 GiB. In a browser it is what
+   * the engine can bear: 1 GiB, or 256 MiB in WebKit, which reserves all of it
+   * at once. More than that is cut to it, and `onHostDiagnostic` hears of it.
+   */
+  maxPages?: number;
+  /** Called when a process writes to its standard output. */
+  onStdout?: (pid: number, data: Uint8Array) => void;
+  /** Called when a process writes to its standard error. */
+  onStderr?: (pid: number, data: Uint8Array) => void;
   /** Called for messages of Kandelo itself that are no output of a program. */
   onHostDiagnostic?: (diagnostic: HostDiagnostic) => void;
 }
@@ -41,7 +55,9 @@ export interface SpawnOptions {
 /** All names of `Options`, which the compiler checks. */
 export type Names<Options> = Readonly<Record<keyof Options, true>>;
 
-export const COMPUTER_OPTIONS: Names<ComputerOptions> = { maxWorkers: true, onHostDiagnostic: true };
+export const COMPUTER_OPTIONS: Names<ComputerOptions> = {
+  maxWorkers: true, maxPages: true, onStdout: true, onStderr: true, onHostDiagnostic: true,
+};
 export const SPAWN_OPTIONS: Names<SpawnOptions> = {
   env: true, cwd: true, uid: true, gid: true, stdin: true, pty: true, ptyCols: true, ptyRows: true,
 };
@@ -107,6 +123,10 @@ export abstract class Computer {
   ptyWrite(pid: number, data: Uint8Array): void { internals(this).ptyWrite(pid, data); }
 
   ptyResize(pid: number, rows: number, cols: number): void { internals(this).ptyResize(pid, rows, cols); }
+
+  /** Hear what the program on the terminal of `pid` writes, also what it wrote
+   * since it started. */
+  onPtyOutput(pid: number, callback: (data: Uint8Array) => void): void { internals(this).onPtyOutput(pid, callback); }
 
   // ── Files ──
 

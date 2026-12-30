@@ -162,14 +162,14 @@ test("BrowserKernel runs the ppoll/pselect signal matrix and wait4 rejection", a
 
         const kernel = new BrowserKernel({
           maxWorkers: 4,
-          onStdout: (data: Uint8Array) => {
+          onStdout: (_pid: number, data: Uint8Array) => {
             const text = decoder.decode(data, { stream: true });
             console.info(`select-signal ${arch}: stdout ${JSON.stringify(text)}`);
             stdout += text;
             markerBuffer += text;
             parseMarkers();
           },
-          onStderr: (data: Uint8Array) => {
+          onStderr: (_pid: number, data: Uint8Array) => {
             const text = decoder.decode(data, { stream: true });
             console.error(`select-signal ${arch}: stderr ${JSON.stringify(text)}`);
             stderr += text;

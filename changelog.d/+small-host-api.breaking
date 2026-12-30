@@ -1,4 +1,4 @@
-**The host package gives only what an application needs to run Kandelo.** `NodeKernelHost` and `BrowserKernel` had 53 methods in common and exported much of Kandelo's own interface. Now they have 17 in common, and [one list](https://github.com/Automattic/kandelo/blob/main/docs/porting-guide.md#what-the-host-package-gives) names all that you can use.
+**The host package gives only what an application needs to run Kandelo.** `NodeKernelHost` and `BrowserKernel` had 53 methods in common and exported much of Kandelo's own interface. Now they have 18 in common, and [one list](https://github.com/Automattic/kandelo/blob/main/docs/porting-guide.md#what-the-host-package-gives) names all that you can use.
 
 **A page can use the package now:** `wasm-posix-host/browser` exports `BrowserKernel`, with the kernel, an image and its Workers. It did not export it before. The browser's part is only a module; `require` does not load it.
 

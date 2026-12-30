@@ -31,7 +31,7 @@ test("runs each program in a Worker of its own", async ({ page, baseURL }) => {
     const { BrowserKernel } = await import(/* @vite-ignore */ url);
     let stdout = "";
     const kernel = new BrowserKernel({
-      onStdout: (data: Uint8Array) => { stdout += new TextDecoder().decode(data); },
+      onStdout: (_pid: number, data: Uint8Array) => { stdout += new TextDecoder().decode(data); },
     });
     try {
       await kernel.start({

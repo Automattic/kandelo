@@ -18,9 +18,9 @@ async function run(
     maxPages: 2048,
     onStdout: (_pid, bytes) => { if (!pty) stdout += decoder.decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += decoder.decode(bytes); },
-    onPtyOutput: (_pid, bytes) => { if (pty) stdout += decoder.decode(bytes); },
     onHostDiagnostic: event => diagnostics.push(event.message),
   }, {
+    onPtyOutput: (_pid, bytes) => { if (pty) stdout += decoder.decode(bytes); },
     memoryGroups: TEST_MEMORY_GROUPS,
   });
   let deadline: ReturnType<typeof setTimeout> | undefined;

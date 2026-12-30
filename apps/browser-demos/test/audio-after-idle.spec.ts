@@ -38,7 +38,7 @@ test("sounds play at their real length after a machine has been silent", async (
     const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
     const state = (window as any).__idleAudio = { output: "", activity: [] as boolean[], internals } as any;
     const append = (data: Uint8Array) => { state.output += new TextDecoder().decode(data); };
-    const kernel = state.kernel = new BrowserKernel({ onStdout: append, onStderr: append });
+    const kernel = state.kernel = new BrowserKernel({ onStdout: (_pid: number, data: Uint8Array) => append(data), onStderr: (_pid: number, data: Uint8Array) => append(data) });
     await kernel.start({
       from: new Uint8Array(await (await fetch("/__idle_image")).arrayBuffer()),
       kernel: await (await fetch("/__idle_kernel")).arrayBuffer(),

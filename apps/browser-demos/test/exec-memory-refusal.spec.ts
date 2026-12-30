@@ -15,8 +15,8 @@ test("exec ENOMEM preserves PID and CLOEXEC descriptors and permits a later spaw
     const decoder = new TextDecoder();
     const kernel = new BrowserKernel(...browserOptions({
       ...limits,
-      onStdout: (bytes: Uint8Array) => { stdout += decoder.decode(bytes); },
-      onStderr: (bytes: Uint8Array) => { stderr += decoder.decode(bytes); },
+      onStdout: (_pid: number, bytes: Uint8Array) => { stdout += decoder.decode(bytes); },
+      onStderr: (_pid: number, bytes: Uint8Array) => { stderr += decoder.decode(bytes); },
     }));
     try {
       await kernel.start({ from: new Uint8Array(image) });

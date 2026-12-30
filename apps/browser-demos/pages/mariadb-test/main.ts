@@ -189,10 +189,10 @@ async function init() {
 
   kernel = new BrowserKernel({
     maxWorkers: 12,
-    onStdout: (_data) => {
+    onStdout: (_pid, _data) => {
       // Server stdout — mostly noise, ignore for tests.
     },
-    onStderr: (data) => {
+    onStderr: (_pid, data) => {
       testStderr += decoder.decode(data);
     },
   }, {

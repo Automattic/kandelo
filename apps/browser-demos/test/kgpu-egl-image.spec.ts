@@ -64,8 +64,8 @@ test('egl_image_shares_a_kgpu_bo_between_processes', async ({ page }, info) => {
         // is presented yet (slice 5 Task 8b), so the sink end stays idle.
         const display = new MessageChannel();
         const host = new BrowserKernel({
-            onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
-            onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
+            onStdout: (_pid: number, bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
+            onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
         }, {
             gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,

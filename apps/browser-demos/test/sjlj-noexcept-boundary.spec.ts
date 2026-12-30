@@ -50,10 +50,10 @@ test("Chromium preserves the SjLj controls and positive SIGCHLD path", async ({
       let stderr = "";
       const kernel = new BrowserKernel({
         maxWorkers: 4,
-        onStdout: (data: Uint8Array) => {
+        onStdout: (_pid: number, data: Uint8Array) => {
           stdout += decoder.decode(data);
         },
-        onStderr: (data: Uint8Array) => {
+        onStderr: (_pid: number, data: Uint8Array) => {
           stderr += decoder.decode(data);
         },
       });

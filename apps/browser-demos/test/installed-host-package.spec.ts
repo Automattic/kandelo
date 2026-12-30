@@ -14,7 +14,7 @@ const run = (host: string) => `
   import { BrowserKernel } from "${host}";
   import { use } from "./use.js";
   let output = "";
-  const computer = new BrowserKernel({ onStdout: (bytes) => { output += new TextDecoder().decode(bytes); } });
+  const computer = new BrowserKernel({ onStdout: (_pid, bytes) => { output += new TextDecoder().decode(bytes); } });
   const program = await (await fetch(new URL("./greeting.wasm", import.meta.url))).arrayBuffer();
   window.result = use(computer, program).then((result) => ({ ...result, output }), (error) => String(error));
   window.running = true;

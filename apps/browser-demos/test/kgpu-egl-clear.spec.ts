@@ -84,8 +84,8 @@ async function machine(page: import('@playwright/test').Page, count: number, pat
         let stdout = '', stderr = '';
         const diagnostics: unknown[] = [];
         const host = new BrowserKernel({
-            onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
-            onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
+            onStdout: (_pid: number, bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
+            onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
         }, {
             gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,

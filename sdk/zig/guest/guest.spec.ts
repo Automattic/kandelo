@@ -98,8 +98,8 @@ test("browser compiles and runs Zig inside Kandelo", async ({ page }) => {
     let stderr = "";
     const diagnostics: HostDiagnostic[] = [];
     const host = new BrowserKernel({
-      onStdout: data => { stdout += decoder.decode(data); },
-      onStderr: data => { stderr += decoder.decode(data); },
+      onStdout: (_pid, data) => { stdout += decoder.decode(data); },
+      onStderr: (_pid, data) => { stderr += decoder.decode(data); },
       onHostDiagnostic: diagnostic => diagnostics.push(diagnostic),
     });
     async function fetchFixture(url: string) {

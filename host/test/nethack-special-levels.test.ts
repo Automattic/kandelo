@@ -77,6 +77,7 @@ describe.skipIf(!available)("NetHack special levels (Node host, shell product)",
     const host = new NodeKernelHost({
       onStdout: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
+    }, {
       onPtyOutput: (_pid, bytes) => { pty += new TextDecoder().decode(bytes); },
     });
     try {

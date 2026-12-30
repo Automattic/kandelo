@@ -19,7 +19,7 @@ import {
   NoValidOverlayGenerationError, OlderComputerError, UnconfirmedDiskError, UnfinishedDiskError,
 } from "./vfs/saved-computer";
 
-type ToOwner = SharedToOwner | StdoutMessage | StderrMessage | ProgramMessage;
+type ToOwner = SharedToOwner | ProgramMessage;
 
 /** What a host gives a computer. */
 export type ComputerParts = Omit<ComputerPlatform, "made" | "openedMemories" | "fatal" | "post">;

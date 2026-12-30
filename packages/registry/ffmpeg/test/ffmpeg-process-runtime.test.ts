@@ -58,6 +58,7 @@ async function interactive(
     maxWorkers: 4,
     onStdout: append,
     onStderr: append,
+  }, {
     onPtyOutput: append,
   });
   await host.start({ from: "host" });

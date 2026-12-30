@@ -133,10 +133,10 @@ async function runBrowserVforkFixture(
       const processEvents: string[] = [];
       const kernel = new BrowserKernel({
         maxWorkers: 4,
-        onStdout: (data: Uint8Array) => {
+        onStdout: (_pid: number, data: Uint8Array) => {
           stdout += decoder.decode(data);
         },
-        onStderr: (data: Uint8Array) => {
+        onStderr: (_pid: number, data: Uint8Array) => {
           stderr += decoder.decode(data);
         },
         onHostDiagnostic: (diagnostic: {

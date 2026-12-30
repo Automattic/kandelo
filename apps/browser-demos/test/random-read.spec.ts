@@ -46,7 +46,7 @@ test("keeps kernel memory flat during increasing and repeated entropy reads", as
     const pages: number[] = [];
     let checks = Promise.resolve();
     const kernel = new BrowserKernel({
-      onStdout: (bytes: Uint8Array) => {
+      onStdout: (_pid: number, bytes: Uint8Array) => {
         stdout += new TextDecoder().decode(bytes);
         const phases = [...stdout.matchAll(/RANDOM_MEMORY_PHASE (\d+)\n/g)].length;
         while (pages.length < phases) {
@@ -58,7 +58,7 @@ test("keeps kernel memory flat during increasing and repeated entropy reads", as
           });
         }
       },
-      onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
+      onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
     });
     try {
       await kernel.start({ from: "default" });

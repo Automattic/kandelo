@@ -7,7 +7,7 @@ for (const name of ["web-stack-vfs", "wordpress-family-vfs"]) {
   it(`${name} preserves maker's login, sudo access, and dynamic Bash prompt`, async () => {
     let transcript = "";
     let notify = () => {};
-    const host = new NodeKernelHost({
+    const host = new NodeKernelHost({}, {
       onPtyOutput: (_pid, bytes) => { transcript += new TextDecoder().decode(bytes); notify(); },
     });
     const waitFor = (pattern: RegExp) => new Promise<void>((resolve, reject) => {

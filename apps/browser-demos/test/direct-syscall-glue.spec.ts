@@ -100,8 +100,8 @@ for (const kind of ["on", "off"] as const) {
         const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
         const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
         const kernel = new BrowserKernel({
-          onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
-          onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
+          onStdout: (_pid: number, data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
+          onStderr: (_pid: number, data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
           onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
         }, {
           directSyscalls,
@@ -300,9 +300,9 @@ for (const probe of groupedProbes) for (const kind of ["on", "off"] as const) {
         const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
         const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
         const kernel = new BrowserKernel({
-          maxMemoryPages: 2048,
-          onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
-          onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
+          maxPages: 2048,
+          onStdout: (_pid: number, data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
+          onStderr: (_pid: number, data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
           onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
         }, {
           kernelMaxPages: 1024,
@@ -364,9 +364,9 @@ for (const kind of ["on", "off"] as const) {
         const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
         const state = { stdout: "", stderr: "", sizes: [] as number[] };
         const kernel = new BrowserKernel({
-          maxMemoryPages: 2048,
-          onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
-          onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
+          maxPages: 2048,
+          onStdout: (_pid: number, data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
+          onStderr: (_pid: number, data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
         }, {
           kernelMaxPages: 1024,
           directSyscalls,

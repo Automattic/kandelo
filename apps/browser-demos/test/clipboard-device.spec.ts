@@ -30,7 +30,7 @@ test("clipboard offers and copies end in the browser", async ({ page, baseURL })
     const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
     let output = "";
     const append = (bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
-    const kernel = new BrowserKernel({ onStdout: append, onStderr: append });
+    const kernel = new BrowserKernel({ onStdout: (_pid: number, data: Uint8Array) => append(data), onStderr: (_pid: number, data: Uint8Array) => append(data) });
     const printed = async (marker: string) => {
       for (const start = performance.now(); !output.includes(marker);) {
         if (performance.now() - start > 20_000) throw new Error(`no ${marker} in: ${output}`);

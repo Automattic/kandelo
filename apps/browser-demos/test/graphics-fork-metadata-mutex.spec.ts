@@ -43,8 +43,8 @@ test(`normal ${arch} metadata mutex ${name}`, async ({ page, baseURL, browser })
       const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
       const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
       const kernel = new BrowserKernel({
-        onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
-        onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
+        onStdout: (_pid: number, data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
+        onStderr: (_pid: number, data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
         onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
       });
       (globalThis as any).__metadataMutexProbe = { kernel, state };

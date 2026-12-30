@@ -76,7 +76,7 @@ test("programs in a memory group share them", async ({ page }) => {
     const diagnostics: unknown[] = [];
     const append = (bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
     const host = new BrowserKernel({
-      onStdout: append, onStderr: append, onHostDiagnostic: (event: unknown) => diagnostics.push(event),
+      onStdout: (_pid: number, data: Uint8Array) => append(data), onStderr: (_pid: number, data: Uint8Array) => append(data), onHostDiagnostic: (event: unknown) => diagnostics.push(event),
     });
     try {
       await internals(host).start({ from: vfsImage, kernel: kernelWasm, transferImage: true });
