@@ -671,8 +671,8 @@ static struct guest_module *existing_module(struct guest_module *module, const c
     return 0;
 }
 
-/* The host's reason for refusing a MAP or ADVANCE, which leads with the
- * boundary (a grouped process's missing variant, a variant naming other
+/* The host's reason for refusing an INSPECT, MAP or ADVANCE, which leads with
+ * the boundary (a grouped process's missing variant, a variant naming other
  * bytes, a link on the variant's path). A grouped refusal ends with the
  * module's path; a reason that does not name it (an engine's link error)
  * gets ": <path>" appended, so dlerror always says which library failed.
@@ -806,7 +806,7 @@ static int inspect_library(struct library_file *file)
         return -1;
     }
     if (size < 12 || (uint32_t)size > metadata_limit) {
-        __kandelo_loader_set_error("side module inspection failed: ", path);
+        set_refusal("side module inspection failed: ", path);
         return -1;
     }
     /* Offer the module to other programs, unless the file changed during the

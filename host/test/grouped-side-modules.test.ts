@@ -445,7 +445,7 @@ describe.skipIf(kernelPath === null)('grouped side modules', () => {
     expect(grouped.status).toBe(0);
     // Since the develop merge the guest-owned loader refuses it first, at
     // inspection (a program has no dylink.0), before any variant lookup.
-    expect(grouped.stdout).toContain(`no-variant side module inspection failed: ${GUEST_MAIN}\n`);
+    expect(grouped.stdout).toContain(refusal(GUEST_MAIN, 'no-variant not a shared library (no dylink.0 section)'));
     expect(grouped.stdout).toContain('grouped-side-module PASS\n');
   }, 300_000);
 
