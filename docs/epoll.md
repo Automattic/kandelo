@@ -47,7 +47,7 @@ separately and must not be inferred from that label.
 |---|---|---|
 | Level triggering | implemented, with a fixed-order scan | implemented; successive bounded batches rotate through ready interests |
 | Register an already-ready object | implemented | implemented; ADD and MOD enqueue an initial candidate |
-| `EPOLLET` | missing; ignored | implemented from backing mutation notifications and transport/signal/audio notification history; delivery rechecks current state |
+| `EPOLLET` | missing; ignored | implemented from the notification that an object sends with each change; delivery rechecks current state |
 | Arrival while still readable; drain/refill between waits | incorrect for an edge consumer | notifications survive between waits; no previous-ready-bit approximation |
 | `EPOLLONESHOT` | missing; ignored | delivered interest disables until MOD; MOD replaces data and rearms even if still ready |
 | Requested event mask | only IN/OUT mapped | pollable object determines supported bits; output is intersected with the interest mask plus unconditional ERR/HUP |
@@ -65,7 +65,7 @@ separately and must not be inferred from that label.
 | Duplicate descriptor registrations | implemented `(fd, OFD)` key | retained; duplicates can carry distinct masks and data |
 | Original target fd closes, alias survives | implemented within caller | retained; the registered number is not the lifetime identity |
 | Only a sibling process retains the target | incorrect; interest skipped | delivery resolves the original OFD in disjoint live process records; a reused number cannot substitute for it |
-| Forked datagram and KMS mutable readiness state | process-local object state | still incomplete: datagram queues and KMS sidecars are not shared like Linux open descriptions; resolving an OFD identity alone does not repair these underlying object gaps |
+| Forked datagram and KMS mutable readiness state | process-local object state | shared: parent and child have the same live socket, its datagram queue included, and the same DRM file, its queued events included |
 | Last target description closes | stale entries pruned opportunistically | shared OFD lifetime removes registrations, without an epoll-owned reference keeping the target alive |
 | Epoll fd duplicated, forked, or retained over exec | implemented shared backing | retained; non-CLOEXEC keeps interests and delivery state |
 | Epoll fd closed/reused during a parked wait | retry could follow the new fd | a kernel wait lease pins the exact description and backing |
@@ -100,14 +100,13 @@ A notification can propagate to an ET parent even when a level child already
 occupies its queue.
 
 Only sampling-dependent registrations occupy the separate sampler list:
-host-network history, timerfd clock/error observations, task-specific signalfd,
+timerfd clock/error observations, task-specific signalfd,
 PCM, asynchronous character devices, host-delegated pipes, and sockets without a pipe/listener source
-(including process-local datagram queues). Nested sampler membership follows only
+(datagram sockets are among them). Nested sampler membership follows only
 indexed ancestors when those providers are added, removed or change sources.
 Ordinary idle pipes, eventfds, pipe-backed streams and listeners are absent.
 Sampling preserves existing provider behavior; it is not a periodic scan of the
-whole interest list. Network adapters lacking history still reject ET/exclusive
-with EOPNOTSUPP.
+whole interest list.
 
 Registration prepares every new index node and required vector capacity before
 publication. DEL allocates no source snapshot, so it remains available under
@@ -156,15 +155,13 @@ can run and the signal-return path can restore the original mask.
 Pipe-backed stream shutdown marks the connection half in the shared pipe
 backing before dropping the calling process's reference. Inherited stream
 read/write operations and readiness therefore observe the same shutdown.
-This does not turn the existing process-local datagram and socket-option
-state into shared socket state.
 
 Epoll's Linux socket mask is applied after the common object readiness
 decision. It retains writable events for shutdown/error returns that cannot
 block, including OUT with HUP, and distinguishes Unix/datagram write-band
 aliases from TCP. This does not change the separate POSIX poll policy.
-Datagram capacity subscriptions use the receiver's OFD identity; its final
-owner notifies waiting writers before retiring registrations.
+Datagram capacity subscriptions use the identity of the receiver's socket,
+which is the same in every process; its final owner notifies waiting writers.
 
 A TCP connection to the outside has kernel pipes, too, so edge-triggered and
 exclusive waits get its notifications like those of a pipe.
@@ -181,7 +178,7 @@ host realms.
 |---|---|
 | Pipes and pipe-backed streams | Read/write/close/shutdown mutations notify directional kernel pipe sources; current backing state is rechecked. The standard output streams a host captures are always ready, so nothing has to report them. |
 | Listeners | Accept-queue mutations notify the shared accept token; connection/source changes also refresh description subscriptions. |
-| Datagrams | Arrival/association/shutdown notify description state; receiver dequeue and final close notify capacity subscribers. Process-local queues and cross-process capacity identity remain existing gaps; these sockets retain sampling. |
+| Datagrams | Arrival/association/shutdown notify description state; receiver dequeue and final close notify capacity subscribers. These sockets are still sampled, too. |
 | Connections outside the machine | Each is a pair of kernel pipes, which notify as others do. The host says when a connection has changed, and the kernel then moves its data and settles a pending connect (`net_stream`). |
 | PTYs | Translated input, output and hangup notify the correct master/slave source. Existing coalesced PTY wakes also remain. |
 | Eventfd | Successful writes notify readable subscribers; successful reads notify writable subscribers. Counter state remains shared. |
@@ -202,15 +199,10 @@ suspend controller, Linux capability service, `/proc/sys/fs/epoll` quota
 controls, or epoll busy-poll ioctl API. `epoll_pwait2` is not exposed. Those
 interfaces must not be inferred from the existence of epoll.
 
-Existing socket limitations still apply: datagram queues and several mutable
-socket properties are process-local across fork, cross-process AF_UNIX
-socket transfer is unsupported, and raw external networking depends on the
-host backend. KMS sidecars, including the card event ring, also remain
-process-local on fork (`fork::read_kms_fd_state` reconstructs an empty ring).
-These fork-state issues are applicable platform gaps, not inherent browser
-boundaries or completed Linux epoll semantics. `/dev/random` aliases `/dev/urandom`; it does not expose Linux's
-entropy-pool polling behavior. Custom network adapters without notification
-history cannot use edge/exclusive epoll. These are visible limitations,
+Existing socket limitations still apply: `SCM_RIGHTS` carries Unix sockets,
+but not INET or netlink sockets or epoll instances, and networking beyond the
+machine depends on the host. `/dev/random` aliases `/dev/urandom`; it does not
+expose Linux's entropy-pool polling behavior. These are visible limitations,
 not evidence of Linux equivalence.
 
 The regression sources are `crates/runtime-core/src/epoll_tests.rs`,
@@ -250,4 +242,4 @@ backend. Persistent indexed subscriptions and coalesced candidates reduce
 kernel work for sparse readiness while preserving actual readiness checks,
 ET/one-shot rearming and OFD lifetime. Libuv target selection, build changes
 and backend integration remain separate work. Consumers must still account
-for the provider and fork-state gaps above; an index does not close them.
+for the provider gaps above; an index does not close them.

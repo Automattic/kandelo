@@ -73,37 +73,13 @@ alone would not protect against origin eviction or device loss.
 
 ## ABI modeling and package provenance
 
-### Keep program build inputs separate from kernel-host changes
-
-Program ABI 55 and its exact supported digest remain unchanged across the
-adapter-4 launch work, but normal package resolution still selected new build
-generations for the canonical rootfs dependencies. Investigate which shared
-SDK, resolver and generated-metadata inputs cause that invalidation. Preserve
-all real compiler, libc, instrumentation and program-admission inputs; do not
-drop verifier code or accept a stale projection merely to obtain cache hits.
-Prove a kernel-host-only change leaves eligible program keys unchanged while
-a program-contract or relevant build-tool change still invalidates them.
-This is build reuse work, not evidence that existing program bytes became
-incompatible or permission to restamp old artifacts.
-
-### Advisory closure memo selection authority
-
-The artifact preflight memo now includes retained originals and file metadata,
-but remains an advisory build optimization, not execution authority. Audit
-reuse when a different provenance tier, registry context or canonical package
-generation becomes selected while old immutable files remain available.
-Unchanged stamps on those old files do not by themselves establish the current
-selection or its ownership receipts. Bind any stronger memo to the complete
-native selection authority and cover retargeting, replacement and corrupted
-receipts. Fresh native product resolution remains required for acceptance.
-
 ### Stable userspace ABI and durable computer upgrades
 
 The product direction is to prioritize a supported stable userspace ABI so
 saved computers, including user-compiled programs, can survive application
 releases without an archive of every previous kernel and host build. The
-initial ABI-55 baseline and frozen-program test gates are implemented; the
-complete supported upgrade path is not.
+baseline of the current program ABI and the tests with frozen programs are
+implemented; the complete supported upgrade path is not.
 The user approved shipping persistence and its UX first with a prominent
 release-bound storage warning. Transactional upgrades and long-lived executable
 compatibility are follow-up work, not implemented first-release guarantees.
@@ -231,20 +207,16 @@ differential and conformance tests should remain supporting evidence. Moving
 code into Rust makes ownership and typed modeling easier; Rust by itself does
 not provide the proof.
 
-### Ship ABI-matched POSIX and Kandelo manual pages
+### Ship manual pages for the POSIX interfaces
 
-Provide user-space manual pages for the POSIX interfaces Kandelo implements,
-the explicit boundaries it does not yet implement, and Kandelo-specific tools
-and runtime configuration. Generate or select the pages through the same
-ABI-qualified product inputs used to build VFS images so documentation cannot
-silently describe a different kernel contract. Package the pages as normal
-VFS software with content-addressed provenance rather than embedding a
-browser-only help copy.
+Images have `man` (mandoc), and packages bring the pages of their programs,
+Kandelo's own tools included. There are no pages yet for the POSIX interfaces
+that Kandelo implements, the gaps it still has, and its runtime configuration.
+Generate or select them from the same ABI-qualified inputs as the images, so
+that they cannot describe another kernel.
 
-This is separate from the ABI-staging MVP. The initial work should inventory
-upstream POSIX/man-page licensing and source roles, decide which pages are
-generated versus imported, and add a basic `man` smoke test in Node and the
-browser product that ships them.
+First find out what the licenses of the upstream POSIX and man-page sources
+allow, and decide which pages are generated and which are imported.
 
 ### Separate source-only contracts from artifact resolution
 
@@ -258,12 +230,10 @@ Extract artifact-independent types/models and repository-path helpers
 from artifact-resolution modules where appropriate. Reclassify only after
 the canonical import guard and isolated source-only run pass; do not weaken
 the guard or treat a mocked call as removal of an imported dependency.
-Current examples include destroy-progress subscriptions, kernel-realm
-destruction, and session demo-config/gallery/tracked-demo contracts.
-The WebMCP launch test also retains a stale erased type import from the
-removed session `gallery` module. Prepared classification keeps that test
-enabled but does not repair the type path; resolve it during contract/test
-maintenance before restoring source-only admission.
+Current examples are `destroy-progress-subscription.test.ts` (it needs only
+types of the two hosts), `kernel-realm-destroy.test.ts`, and the session tests
+`demo-config`, `gallery-roster` and `tracked-demo-parity`, which take only
+`findRepoRoot` from `host/src/shared/binary-resolver.ts`.
 
 ### Detect source and ABI changes during long build plans earlier
 
@@ -274,7 +244,12 @@ invalidate a documentation package's kernel prerequisite. A plan that was
 valid when started can therefore finish substantial independent compilation
 before rejecting its prerequisite or final program-authority receipts.
 
-Consider an explicit immutable input snapshot or an early input-change check
+Each package of a local build now checks before and after its own build that the
+package graph is still the planned one (`require_current_graph_authority` in
+`tools/xtask/src/local_build.rs`). That covers manifests, products and the
+supported set, not source files or the ABI snapshot.
+
+Consider an explicit immutable input snapshot or an early check of those inputs
 before scheduling further nodes and publishing the projection. Report the
 changed contract and preserve valid completed cache entries for a fresh plan.
 Do not bypass provenance checks, restamp stale sealed packages or silently
@@ -288,13 +263,17 @@ replacement.
 
 ### Serve the rest of the system-wide figures
 
-`/proc` has no `/proc/vmstat` and no `/proc/sys`, and the memory sizes in
-`/proc/<pid>/stat` read 0. `/proc/<pid>/maps` lists only part of a process's
-mappings, and the user and system times `wait4()` reports for a child can
-exceed its wall time. So `vmstat`, `pmap` and `sysctl` fail or print wrong
-figures. Serve these from kernel-owned state. The toybox package could now
-ship `uptime`, `free` and `w`. `setpriority()` also changes only the calling
-process, so `renice -p` on any other process fails with `ESRCH`.
+`/proc` has no `/proc/vmstat` and no `/proc/sys`, so `vmstat` and `sysctl`
+fail. The memory sizes in `/proc/<pid>/stat` read 0. `/proc/<pid>/maps` leaves
+out the program's data and its main stack, because the kernel does not record
+them as regions, so `pmap` prints too little. Serve these from kernel-owned
+state. The kernel serves what `uptime`, `free` and `w` read, so the toybox
+package could ship them. `setpriority()` changes only the calling process, so
+`renice -p` on any other process fails with `ESRCH`.
+
+**Files:** `crates/runtime-core/src/procfs.rs`,
+`crates/runtime-core/src/syscalls.rs` (`sys_setpriority`),
+`packages/registry/toybox/package.toml`
 
 ### Define generic noexec mount policy before exposing it
 
@@ -312,50 +291,26 @@ as an explicit supported-ABI decision, not a paired-executable workaround.
 
 ### Close the remaining epoll completeness gaps
 
-Completeness is a core Kandelo feature and a platform advantage. Exposed
-interfaces should provide faithful semantics across processes, guest widths,
-and Node/browser hosts. Track missing behavior as platform work with explicit
-completion criteria. Passing a port's exercised paths is supporting evidence;
-the full supported interface contract remains the goal. Epoll is a Linux
-extension, alongside Kandelo's broader POSIX conformance work.
-
-The [epoll contract and behavior matrix](epoll.md) records the implemented
-semantics and current gaps. Complete the following work:
+Epoll is an interface that came from Linux. The
+[epoll contract and behavior matrix](epoll.md) records what Kandelo implements.
+What is missing:
 
 - **Expose `epoll_pwait2` through the normal platform path.** Add both SDK
   targets' headers and libc wrappers, syscall assignment and metadata,
-  marshalling, kernel dispatch, and Node/browser wait handling. Validate
+  marshalling and kernel dispatch. Validate
   timespec precision, invalid arguments, null/infinite and zero timeouts,
   monotonic deadlines, interruption, cancellation, and atomic signal-mask
   restoration. Account for semantic and structural ABI changes normally.
-- **Share inherited datagram and display-device readiness state correctly.**
-  Move datagram queues and the mutable socket state that belongs to an open
-  file description into shared backing. Give inherited Kernel Mode Setting
-  (KMS) descriptors the correct shared event state instead of reconstructing
-  an empty event ring on fork. Preserve process-owned state
-  separately. Parent and child must observe the same queue mutations,
-  shutdowns, readiness notifications, and final-owner cleanup through aliases
-  and sibling-only retained descriptors. These are platform correctness gaps
-  to fix, including their effects on poll and epoll.
-- **Complete notification history for supported network adapters.** Define
-  and validate the adapter contract for real receive/send notifications,
-  including arrivals while an object remains ready and drain/refill between
-  waits. Provide reusable adapter conformance tests and add history wherever
-  the backend can support faithful edge/exclusive delivery. Keep explicit
-  `EOPNOTSUPP` for adapters that cannot provide it until that gap is closed.
-
-Audit the remaining Linux facilities separately: suspend/capability behavior,
-watch quotas, busy-poll controls, and entropy-pool readiness. Record which need
-implementation and which have a demonstrated host boundary, with accurate
-observable behavior. The current unprivileged no-effect `EPOLLWAKEUP` behavior
-does not establish support for system suspend control.
+- **Decide about the remaining Linux facilities**, each separately: suspend and
+  capability behavior, watch quotas, busy-poll controls, and entropy-pool
+  readiness. Record which need
+  implementation and which have a demonstrated host boundary, with accurate
+  observable behavior. The current unprivileged no-effect `EPOLLWAKEUP` behavior
+  does not establish support for system suspend control.
 
 Completion requires kernel and guest regressions, relevant conformance
 coverage, Linux reference comparisons, and wasm32/wasm64 execution on Node
-and Chromium, Firefox, and WebKit. Exercise cross-process queue consumption,
-capacity edges, close/shutdown, one-shot rearming, exclusive waits, and cleanup.
-Also validate an actual mio consumer once Kandelo target selection is added;
-direct syscall probes alone do not establish that integration. Update the
+and Chromium, Firefox, and WebKit. Update the
 behavior matrix and support status only after the corresponding evidence.
 
 ### Finish general resource admission and lifecycle hardening
@@ -367,68 +322,28 @@ whole-system memory acceptance gate in [the durability contract](persistence-dur
 This inventory records unfinished work, not demonstrated failures in every
 listed path or a claim that existing admission limits bound total memory.
 
-- **Packaged sudo versus demo account policy.** An ABI-54 in-memory WordPress
-  control reaches a normal maker shell, but upstream sudo reports that maker
-  is not in sudoers after stdin authentication. Inspect the actual passwd,
-  group, sudoers and effective/supplementary credentials before attributing
-  this to the image, libc or kernel. The sudo-lite fixture is a different
-  program and cannot establish the upstream package's behavior. Do not grant
-  passwordless access or change guest policy just to collect test logs; use
-  the existing read-only Internals VFS inspector for diagnostics. This is an
-  independent follow-up, not evidence of OPFS corruption or an established
-  security vulnerability.
-- **WebKit native memory reservation recovery.** The mixed persistent
-  WordPress workload reached native constructor exhaustion even with the
-  host's byte admission enabled. A final synchronous allocation attempt in
-  the kernel realm then stopped independent worker-message delivery; private
-  instrumentation placed the stall inside that attempt, after completed
-  filesystem operations. Keep native construction in disposable workers and
-  propagate refusal instead of retrying in the kernel realm. Investigate
-  retired shared-memory wrappers and engine reservation accounting separately:
-  modeled live bytes do not prove that JavaScriptCore can construct another
-  memory. Do not raise ceilings, rely on finalizers for correctness, or report
-  an allocation refusal as an OPFS corruption failure. After removing the
-  fallback, normal three-engine post/upload recovery passes, but both larger
-  WebKit workloads fail during guest mutations with process allocation errors.
-  Sustained application acceptance is still open; returning a failure instead
-  of stalling does not close native reservation recovery.
-  The [native construction controls](measurements/2026-10-23-webkit-memory-construction.md)
-  now reproduce reservation refusal without OPFS or substantial resident
-  payload. Direct owner allocation passes that control and two real WebKit
-  application workloads. The 1.33 source candidate removes factory selection
-  after a separate read-only ownership review. Its rebuilt three-engine mixed
-  workloads and both constrained-profile WebKit workloads pass, along with
-  600 fork/exec churn cycles. Public 1.32 still uses the factory; 1.33 uses
-  canonical construction. These scoped results do not promise a portable
-  native allocation or collection deadline. Review
-  earlier native-collection stalls and ownership before release; smaller
-  ceilings merely postpone the synthetic failure.
-  The [ABI 54 follow-up](measurements/2026-10-25-abi54-persistence-acceptance.md#liveness-follow-up-and-remaining-scope)
-  captures a different post-maintenance HTTP failure while the latest memory
-  constructor has completed and the kernel still answers independent echoes.
-  Correlate guest-worker launch/exit and request progress before attributing
-  a later stall to the earlier constructor hypothesis. Keep browser process
-  ownership checks strict when native stack sampling cannot identify its target.
-- **Resident nonpersistent file data.** Rootfs `Regular(Vec<u8>)` payloads
-  grow through fallible `try_reserve` in `grow_file_bytes`, but are not charged
-  to the shared storage-I/O ledger used by persistent caches and export plans.
-  Include their retained capacity and growth overlap in the general resource
-  accounting audit. This applies to nonpersistent roots and private image
-  builder modifications, not persistent journal-backed file payloads. The
-  composer now bounds patch-text inputs and configured-asset intake; those
-  host intake limits do not establish native-wide file-data admission or
-  aggregate process-memory acceptance. Preserve the distinction between an
-  input limit, a memory budget and logical filesystem capacity.
+- **WebKit native memory reservation recovery.** WebKit refuses a new memory
+  while the memories of ended programs still count against its limit
+  ([measurements](measurements/2026-10-23-webkit-memory-construction.md)).
+  `fork`, `exec` and `posix_spawn` now wait up to 5 seconds for them, then
+  fail with `EAGAIN`
+  ([process memory reclamation](browser-support.md#process-memory-reclamation)).
+  That depends on when the engine collects, which nothing promises. Do not
+  raise ceilings, rely on finalizers for correctness, or report such a refusal
+  as a storage failure. A WordPress run on WebKit also stopped answering HTTP
+  after its memory had been constructed
+  ([ABI 54 follow-up](measurements/2026-10-25-abi54-persistence-acceptance.md#liveness-follow-up-and-remaining-scope)).
+  Its cause was not found. Several causes of hanging WebKit Workers have been
+  repaired since; repeat that run before looking further.
 - **Artifact metadata admission.** ABI marker reads no longer copy every
   function body; focused allocation regressions cover that removal. Full
   artifact-fact catalogs still retain signature, import/export and name
   collections. Shared signatures cloned for many imports can amplify a small
   input, so input/output byte caps are not an aggregate heap bound. Audit
   fallible metadata admission across ordinary artifact consumers separately
-  from filesystem cache bounds. The new automatic-preparation service must
-  use bounded checks or impose metadata admission before exposure; that is
-  part of its release gate, not permission to defer its own work budget.
-  Preparation binding now has a bounded scalar/index reader, including nested
+  from filesystem cache bounds. If Kandelo ever prepares programs by itself,
+  that service must use bounded checks or impose metadata admission first.
+  Its reader, which runs in no host yet, is bounded, including nested
   type-count, compact-import and ABI-operator quotas. Native tests deny every
   valid-input catalog allocation and check scalar refusal. The pinned parser's
   malformed-input diagnostics still construct an infallible String/Box; the
@@ -448,16 +363,12 @@ listed path or a claim that existing admission limits bound total memory.
   real-time signal ordering and timer notification ownership. Trace each
   caller's refusal/retry behavior rather than treating allocation failure as
   successful delivery or a silently dropped signal.
-- **Epoll allocation admission after main convergence.** Main's ABI 51/52
-  epoll engine adds nested interests, source snapshots, fairness and parked
-  wait leases. Persistence retains that implementation and its existing heap
-  allocation model rather than substituting the prototype's older bounded
-  epoll engine. Filesystem-cache pressure must not change its readiness or
-  signal-mask semantics. Audit these new collections, deep-copy overlap and
-  failure ordering separately before claiming whole-system memory bounds;
-  the earlier prototype's allocation-refusal test is not proof for main's
-  different engine. Preserve main's full epoll behavior matrix during that
-  audit. Persistent block-cache bounds do not establish epoll memory bounds.
+- **Epoll allocation admission.** Subscriptions are counted but have no limit
+  (`INDEX_MEMORY` in `epoll.rs`), and interests, their source lists and
+  prepared batches are ordinary vectors. Filesystem-cache pressure must not
+  change readiness or signal-mask semantics. Audit these collections, their
+  copies and the order of failures before claiming memory bounds for the whole
+  system, and keep the full [epoll behavior matrix](epoll.md) during that audit.
 - **Wait and wake delivery.** Wait-source arrays, sleeper records and returned
   wake/cancellation cohorts need an ownership and allocation-order audit.
   Cancellation, process teardown and readiness delivery should consume already
@@ -466,8 +377,8 @@ listed path or a claim that existing admission limits bound total memory.
   identity, exactly-once completion and retry-target pin release across exec,
   exit, timeout and cancellation. This is distinct from moving host parking
   policy into Rust; neither change should hide or lose a wakeup.
-  Main's ABI-54 native wait engine adds `wait_park` maps, completion storage
-  and retirement cohorts that still need that broader accounting review.
+  The kernel's wait engine (`wait_park.rs`, `wait_queue.rs`) keeps maps,
+  completion storage and retirement cohorts that still need that review.
   Its Rust ownership does not itself establish aggregate memory admission.
   Preserve native generation checks and process retirement while auditing
   those collections; filesystem payload admission is a separate contract.
@@ -475,9 +386,7 @@ listed path or a claim that existing admission limits bound total memory.
   promise against a timeout does not remove the losing promise reactions.
   A slow but healthy operation can therefore retain one callback cohort for
   every timed retry until it finally settles. Audit other long-lived retry
-  and cancellation paths for this ownership pattern. Persistent deferred reads
-  now use a shared settlement signal with admitted, removable wait listeners;
-  that fix does not prove other queues are bounded. Require actual listener
+  and cancellation paths for this ownership pattern. Require actual listener
   removal and timer cleanup on timeout as well as successful completion, and
   test many retries against an operation that intentionally stays pending.
 - **Terminal input.** Canonical line and cooked-input buffers still use ordinary
@@ -487,11 +396,9 @@ listed path or a claim that existing admission limits bound total memory.
 - **Host retention and retirement.** Inventory worker/channel registries,
   pending callbacks, timers, transport buffers and retained typed-array views.
   Tie release to the actual last owner and execution generation, including
-  partial startup and failed shutdown. A view or AudioWorklet can retain an
-  entire Wasm backing after the nominal machine owner is gone; a missing detach
-  acknowledgement must not be mistaken for successful retirement. Demand-driven
-  audio setup is a candidate to avoid unused owners, not proof that detach or
-  same-page reboot is correct.
+  partial startup and failed shutdown. A view can retain an entire Wasm
+  backing after the nominal machine owner is gone; a missing detach
+  acknowledgement must not be mistaken for successful retirement.
   Audit suspended async activations too: clearing an owner's descriptor field
   does not establish release if a pending function still holds its argument
   or local view across an unresolved await. Defer acquiring a backing until
@@ -499,15 +406,6 @@ listed path or a claim that existing admission limits bound total memory.
   when they can directly return an owned promise. Preserve synchronous
   activation/error semantics and terminal late-completion checks; do not use
   presumed engine optimization of dead locals as the release proof.
-- **Stage VM growth before authoritative mutation.** The storage-mapping
-  work adds rollback for nonfixed `mmap` when process-memory growth fails.
-  Audit `brk` and `mremap` for the same ordering: a host allocation failure
-  after a Rust VM change must not leave the guest observing an error while
-  authoritative address-space state has changed. Fixed-map pre-growth also
-  cannot undo the physical memory growth when later preparation refuses.
-  Prefer explicit preparation/commit ownership and test genuine engine
-  allocation failure, not only logical-budget rejection. These are remaining
-  audit questions, not evidence that generic VM rollback is complete.
 - **Aggregate evidence.** Shared admission credits are not measured resident
   memory. Count retained capacity, old/new growth overlap, nested payloads,
   allocator overhead and host/engine reservations without double-counting
@@ -525,8 +423,10 @@ plan rather than being deferred by this general-hardening inventory.
 
 **Files:** `crates/runtime-core/src/signal.rs`,
 `crates/runtime-core/src/process.rs`, `crates/runtime-core/src/terminal.rs`,
-`crates/runtime-core/src/wait_queue.rs`, `host/src/kernel/driver.ts`,
-`host/src/program/main.ts`, `host/src/shared/runtime-memory-profile.ts`
+`crates/runtime-core/src/wait_queue.rs`, `crates/runtime-core/src/wait_park.rs`,
+`crates/runtime-core/src/epoll.rs`, `crates/wasm-artifact/src/facts.rs`,
+`host/src/kernel/driver.ts`, `host/src/program/main.ts`,
+`host/src/shared/runtime-memory-profile.ts`
 
 ### Apply partial-failure lessons across kernel subsystems
 
@@ -596,40 +496,27 @@ and `apps/browser-demos/test/saved-computer.spec.ts`. Use them as
 starting points for the broader audit, not as evidence that unrelated
 subsystems already satisfy these rules.
 
-### Separate durable host installs from ordinary filesystem writeback
+### Publish files from the host atomically
 
-Completed `writeFileToVfs` calls on both hosts sync through Rust before their
-success response. This fixes cached suffixes disappearing on immediate refresh,
-but it is a rootfs-wide durability fence and not atomic replacement. A worker
-interrupted before acknowledgment can leave a partial destination. An asset
-installer that trusts existence alone can subsequently mistake it for a complete
-install. Audit profile assets, activity dependencies, exchanges, editor uploads,
-and other host-fed file publication boundaries separately from guest POSIX
-`write`/`close` semantics.
+`writeFileToVfs` on both hosts resolves once the kernel has the file on a saved
+computer's disk. It writes into the destination (`rootfs::write_file_at`), so a
+worker that is interrupted can leave a part of the file. An installer that
+trusts existence alone can then mistake it for a complete install. Audit
+profile assets, activity dependencies, exchanges, editor uploads and other
+files that a host supplies. Guest `write` and `close` are a separate matter.
 
-Prefer a Rust-owned atomic publication path: bounded writes to an unpublished
-inode or same-filesystem staging file, a data durability fence, atomic rename,
-and durable namespace publication before acknowledgment. Failed or cancelled
-installs must not replace a good destination; restart must distinguish unfinished
-staging from published data. Group related installs behind an explicit batch
-fence instead of removing the final fence or syncing every guest write. Preserve
-Node/browser parity, error propagation, quota admission and bounded staging.
-
-Ordinary writeback still needs evaluation of bounded dirty-age/group-commit
-policy so idle dirty files do not depend solely on eviction or application
-sync. Such a policy bounds the loss window, not absolute durability for every
-successful `write`; `fsync`/`fdatasync`/`sync` must remain explicit fences.
-Measure journal transaction counts, flush latency, foreground syscall stalls,
-and complete application throughput before changing batching or cache budgets.
+Prefer a publication in the kernel that is atomic: bounded writes to an
+unpublished inode or a staging file on the same filesystem, a data durability
+fence, a rename, and a durable name before the answer. A failed or cancelled
+install must not replace a good destination, and a restart must tell unfinished
+staging from published data. Group related installs behind one fence instead of
+removing the final one.
 
 Dedicated host storage workers are an experiment, not an assumed speedup.
-They may own positioned byte I/O, but Rust must retain cache, journal, recovery
-and commit-order authority; process workers must not open OPFS. Forwarding a
-synchronous read to another worker still stalls its calling kernel unless the
-pipeline changes, and adds queue/wakeup costs. Any asynchronous design needs
-bounded in-flight buffers, ordered durable acknowledgments, cancellation and
-shutdown fences, and fault tests across worker death and quota exhaustion.
-Profile first to separate I/O wait from Rust bookkeeping and transaction cost.
+They may do positioned byte I/O, but Rust must keep the cache, the journal,
+recovery and the commit order. Forwarding a synchronous read to another worker
+still stalls the kernel that asked. Profile first, to separate waiting for I/O
+from Rust's own work.
 
 ### Bound long kernel entries that starve audio
 
@@ -638,7 +525,9 @@ relay or the mixer. In the measurements behind
 [OSS virtual channels](superpowers/specs/2026-12-04-oss-virtual-channels-design.md),
 91 % of underruns under load were late producers, each behind one kernel
 entry of 190 ms–1.6 s: `read` over many `/usr` files, `getdents64` over
-large directories, and process launch. No guest can `write()` and nothing is
+large directories, and process launch. Directory listings, file reads and
+launches have changed since those measurements (2026-12-04), so measure again
+first. No guest can `write()` and nothing is
 relayed during such an entry, and it outlasts any reasonable audio lead.
 Trace which part of those paths takes the time (a lazy image file is a
 suspect, not established), then bound or split the work so the kernel Worker
@@ -660,76 +549,19 @@ The mixed device stream is fixed at 48 kHz. A browser context running at
 another rate resamples it a second time in the worklet. A host-advertised
 device rate (a kernel-host interface change) would make that one conversion.
 
-### Separate audio activation from kernel-memory attachment
+### Repeat the check that WebKit lets go of sound
 
-The browser eagerly prepares an AudioWorklet with the kernel's shared PCM
-memory even when no guest opens `/dev/dsp`; global user gestures resume it.
-Checkpoint 1.16 shell traces confirm zero stream generation and empty cursors
-on transports whose retirement later fails. Consider separating a trusted
-gesture's audio-context unlock from attaching the kernel buffer on actual
-guest audio demand. Preserve automatic later playback and explicit audio API
-behavior; an unused guest stream is not evidence that an already-attached
-worklet released its memory.
+The page attaches its audio worklet only once a program makes sound, and gives
+it a small buffer of its own, not the kernel's memory. At the end the worklet
+has one second to confirm that it has let go. Without that, the page plays no
+more sound until it is reloaded. In October 2026 a worklet in WebKit that was
+attached but never rendered missed that second in the shell. Nobody has
+repeated that since the sound code changed. Repeat it before looking for a
+cause, and keep a missing confirmation visible: elapsed time or a suspended
+context does not replace it.
 
-In five repeated WebKit shell checkpoints, the context reports running while
-its clock remains zero. An immediate real-suspension diagnostic also fails
-all five checkpoints, so changing suspension order alone is not a proven fix.
-Fresh-context worklet lifecycle cases pass on Chromium and WebKit and do not
-explain the full application failure. Trace actual processor construction,
-message delivery and memory release before changing retirement policy. Keep
-missing detach acknowledgements visible; do not replace them with elapsed
-time, a suspended context, or an assumed absence of audio activity.
-
-A private actual-module diagnostic narrows this further: the processor is
-constructed, but its render callback never runs and its shared detach witness
-remains unset at 50, 500 and 900 ms. The real detach handler eventually runs
-near the existing one-second deadline. Suspending the context before posting
-detach also fails all three repetitions. This is not merely a late main-thread
-acknowledgement, and neither suspension ordering nor a small shared witness
-is a proven retirement fix. These observations concern the existing eager
-attachment in the real shell application; they do not establish a general
-WebKit audio limit or justify changing the filesystem's durability contract.
-
-The checkpoint 1.18 combined application run reproduces the shell detach
-failure after it did not occur in 1.17. Do not count the intervening passing
-run as a diagnosed fix. Its separate WebKit mixed WordPress workload stalls
-after content and alias comparison, before completing the inode `stat`
-command substitutions. The new failure capture includes the active journal
-and its activation controls, not just the checkpoint base. Strict native
-recovery and real Bash metadata commands succeed against those captured
-bytes on Node without changing the original capture. This narrows the
-investigation but does not prove WebKit process execution correct or connect
-that stall to PCM retirement. Keep both failures visible in release evidence.
-An isolated WebKit kernel subsequently runs the captured current state and
-the actual metadata commands successfully too, using the application's normal
-lazy-asset mapping. Investigate the full application's services, concurrent
-work and lifecycle history rather than assuming that this passing isolated
-run diagnoses the stall or establishes correct release behavior.
-
-The subsequent demand-driven host candidate separates context activation from
-worklet transport attachment. It avoids creating an unused kernel-memory owner,
-but does not establish reliable detach for an already attached, nonprocessing
-WebKit worklet. Retain that distinction in future audio work. Pending module
-preparation now has bounded shutdown and terminal late completion; that targeted
-ownership fix does not prove all other host promises or queues are bounded.
-
-### Exercise synchronous process-worker construction failure
-
-A private boot-measurement fixture accidentally changes a kernel worker's URL
-base to a blob URL. Its process-worker constructor then rejects the normal
-root-relative asset URL before the guest starts. The subsequent cleanup logs
-that it retains pid 100's exact process-memory registration because unregister
-would re-enter an active kernel export. The fixture is corrected to preserve
-the original worker URL; no production persistence change is needed for that
-measurement error, and no escaping registration leak is established.
-
-Keep the general failure path as future lifecycle hardening: inject a
-synchronous process-worker constructor exception, prove terminal spawn failure,
-and verify deferred unregister and exact inherited-resource reclamation after
-the original kernel entry closes. Exercise both hosts where applicable. Retain
-ownership until that proof exists rather than declaring a reentrant cleanup
-successful. This is not an OPFS persistence prerequisite or a diagnosis of the
-earlier WordPress failures.
+**Files:** `host/src/audio/browser-pcm-driver.ts`,
+`host/src/audio/pcm-audio-worklet.js`
 
 ### Propagate worker message-deserialization failures
 
@@ -756,44 +588,37 @@ from storage-format work unless a reproduction reaches that path.
 `host/src/kernel/browser/kernel-worker.ts`
 
 ### `sys_openat` duplicates `sys_open` logic
-`sys_openat` reimplements umask application, file type determination, creation flag stripping, and O_CLOEXEC handling rather than sharing code with `sys_open`. Consider extracting a shared internal helper or implementing `sys_open` as `sys_openat(proc, host, AT_FDCWD, path, oflags, mode)`.
 
-**Files:** `crates/kernel/src/syscalls.rs` — `sys_open`, `sys_openat`
+`sys_openat` repeats most of `sys_open`: the symlink rules, `/dev/fd`, device
+nodes, umask, creation flags and `O_CLOEXEC`. They differ in how they resolve
+the path (`resolve_at_path` and `resolve_namespace_path`). Consider a shared
+helper after that step, or `sys_open` as
+`sys_openat(proc, host, AT_FDCWD, path, oflags, mode)`.
 
-### Fork deserialization lacks bounds checks on variable-length fields
-`deserialize_fork_state` and `deserialize_exec_state` read length-prefixed fields (env vars, cwd, OFD paths) without capping the length. A malformed buffer could request a multi-GB allocation via `to_vec()`, causing OOM abort in `no_std`. Consider adding `if len > MAX_LEN { return Err(Errno::EINVAL); }` guards.
-
-**Files:** `crates/kernel/src/fork.rs` — `deserialize_fork_state`, `deserialize_exec_state`
-
-### `deliver_pending_signals` silently discards handler call errors
-When `host_call_signal_handler` fails (invalid function table index, handler throws), the error is discarded via `let _ =` and the signal is consumed (already dequeued). Consider falling back to the default action on handler failure, or re-raising the signal.
-
-**Files:** `crates/kernel/src/wasm_api.rs` — `deliver_pending_signals`
+**Files:** `crates/runtime-core/src/syscalls.rs` — `sys_open`, `sys_openat`
 
 ### Make cross-process shared memory immediate and futex-addressable
 
-Anonymous `MAP_SHARED` inherits one backing across fork; SysV SHM and mappings
-of files with a stable identity
-share backings across separately attached or mapped processes. Because each
-PID still owns a different WebAssembly `Memory`, coherence happens only at
-syscall boundaries: the kernel (`SharedMappingTable`) merges bytes changed
-relative to a process's
-snapshot and then imports peer changes, for files when a peer's
-syscall completes. A direct store does not immediately change another
-PID's memory, and futex WAIT/WAKE cannot target the peer's separate
-`SharedArrayBuffer`.
+Programs of one [shared-memory group](shared-memory-groups.md) share one
+physical memory, so a store is visible to the others at once and a futex wakes
+them. This entry is about ordinary processes. Each has a WebAssembly `Memory`
+of its own, also when they share a mapping: an anonymous `MAP_SHARED` region,
+SysV shared memory, or a file with a stable identity. They become coherent only
+at syscall boundaries: the kernel (`SharedMappingTable`) merges the bytes that
+a process changed since its snapshot and then imports the changes of its peers,
+for files when a peer's syscall completes. A store does not change another
+process's memory at once, and futex WAIT/WAKE cannot target it.
 
-Closing this gap requires a memory architecture or host protocol that supports
-both immediate observation and wakeups, not just periodic byte merging. Any
-design must preserve independent process address spaces, fork continuation,
-Node/browser parity, and signal/cancellation behavior. It also needs explicit
-performance evidence: the current boundary coordinator runs in the syscall hot
-path, and its cost has not yet been established by before/after micro and full
-application benchmarks on both hosts.
+Closing this gap needs a memory architecture or host protocol that supports
+both immediate observation and wakeups, not just periodic merging. Any
+design must preserve independent address spaces, fork continuation,
+Node/browser parity, and signal and cancellation behavior. It also needs
+performance evidence: the current merging runs in the syscall hot path, and
+its cost has not been measured on micro and application benchmarks on both
+hosts.
 
-**Files:** `host/src/kernel/driver.ts`, `host/src/program/main.ts`,
-`host/src/kernel/browser/kernel-worker.ts`,
-`host/src/kernel/node/kernel-worker.ts`, `crates/runtime-core/src/memory.rs`
+**Files:** `crates/runtime-core/src/memory.rs`,
+`crates/kernel/src/wasm_api/shared_memory.rs`
 
 ### Close the remaining regular-file `MAP_SHARED` gaps
 
@@ -809,9 +634,9 @@ rather than a semantic gap, in order of expected value:
 
 - the quiescence query is one host import per pulled process; a completion
   that pulls many processes could ask once for all of them;
-- kernel-direct wait completions (`publish_directly`) are refused
-  for any process with a shared mapping and could run the completion pull
-  in the kernel instead;
+- kernel-direct wait completions (`publish_directly` in
+  `crates/kernel/src/wasm_api.rs`) are refused for any process with a shared
+  mapping and could run the completion pull first;
 - a file mapping that can be written to keeps a second copy of its bytes in the
   kernel, which limits its size;
 - SysV attachments, anonymous regions, and DRI
@@ -871,30 +696,48 @@ its loopback source. Linux refuses that route with EINVAL once a route exists
 Since PR #1600 the Node and browser Sortix runners share their expected failures, so these gaps are listed once, with recorded reasons:
 
 - **`pathconf(_PC_FILESIZEBITS)` is indeterminate.** `filesystem_pathconf_value` returns -1 for it on every filesystem (`basic/unistd/pathconf`, `fpathconf`). Each filesystem should report the bit width it can actually address. Check that file offsets beyond that width fail with EFBIG rather than wrapping; a 64-bit offset narrowed to `usize` in the 32-bit kernel is a suspected case, not yet verified.
-- **Thread CPU-time clocks are not recognized.** musl encodes a thread's CPU clock from `pthread_getcpuclockid()` as `(-tid-1)*8+6`; `host_clock_id` only recognizes the process encoding, so `clock_gettime` returns EINVAL (`basic/pthread/pthread_getcpuclockid`). More broadly, the CPU-time clocks report elapsed monotonic time rather than CPU usage (`docs/posix-status.md`).
-- **There is no `/dev/log` receiver.** `openlog`/`syslog` find nothing to connect to (`basic/syslog/closelog`, `syslog`). A kernel-owned datagram receiver with a bounded, readable log would close it.
+- **`syslog()` has no receiver there.** A daemon can bind `/dev/log`, and the `sysklogd` package does, but the conformance machine runs none, so `openlog`/`syslog` find nothing to connect to (`basic/syslog/closelog`, `syslog`). Decide whether that machine should run the daemon or the two failures stay.
 
 Remove each entry from `scripts/sortix-expectations.sh` when its gap closes; a pass on an expected failure fails the run on both hosts.
 
-**Files:** `crates/runtime-core/src/syscalls.rs` — `filesystem_pathconf_value`, `host_clock_id`, `is_encoded_process_cpu_clock_id`; `scripts/sortix-expectations.sh`
+**Files:** `crates/runtime-core/src/syscalls.rs` — `filesystem_pathconf_value`; `scripts/sortix-expectations.sh`
 
 ### Read `PR_SET_NAME` names only up to the terminating NUL
 
-The `prctl` marshalling in `libc/glue/channel_syscall.c` always copies 16
+The `prctl` marshalling in `libc/glue/channel_syscall.c`, and the kernel's own
+(`crates/runtime-core/src/guest_request.rs`), always copy 16
 bytes for `PR_SET_NAME`, whatever the name's length. Linux reads the
 name only up to its NUL, at most 16 bytes, so a short name at the end of
 readable memory succeeds there. Check and fix this before enabling thread
 names in the generic Qt build (row 5 of the table in "Build Qt as a
 generic POSIX Unix instead of Linux").
 
-**Files:** `libc/glue/channel_syscall.c`
+**Files:** `libc/glue/channel_syscall.c`,
+`crates/runtime-core/src/guest_request.rs`
+
+### Use process and thread numbers again
+
+One counter gives numbers up to 2,147,483,647 and never starts again
+([#2914](https://github.com/Automattic/kandelo/issues/2914)). Other Unix systems
+start again and skip the numbers in use. Before Kandelo can, every place that
+trusts a number alone has to compare something that is never used again. A test
+mode that uses numbers again very soon would show which places these are.
+
+### Hear of changes that outside programs make to host directories
+
+Nobody in Kandelo is told when an editor or `git` on the host changes a mounted
+host directory
+([architecture](architecture.md#changes-that-outside-programs-make-are-not-reported)).
+A host could watch the native directory and tell the kernel, which would pass it
+to those who watch. Native watching differs between systems and may lose events,
+so it can only be a hint to look again, as `subscribeVfsChanges` is today.
 
 ## Graphics
 
 Graphics run on the Rust GPU stack
 ([design](plans/2026-11-27-rust-gpu-driver-design.md),
 [architecture](architecture.md#kernel-gpu-execution-kgpu)): the guest's
-EGL and GLES2 driver owns GL state and validation, the kernel owns
+EGL and GLES driver owns GL state and validation, the kernel owns
 submission and fences, and a kernel-owned GPU worker runs the commands on
 WebGL 2. That stack replaced the earlier plan here to move GL authority
 out of the host bridge and into a GPU worker, and the Rust GPU switch
@@ -913,12 +756,11 @@ is not a security boundary
 ([shared memory groups](shared-memory-groups.md#purpose-and-trust),
 [kgpu security model](architecture.md#security-model)).
 
-Group admission also ignores guest credentials, so the exposure crosses
-guest user IDs. A member running as an ordinary user can change the
-memory of a root member, and a setuid program that joins the group can
-be tampered with by its peers. Guest processes run as uid 0 by default,
-so nothing separates them today, but as it stands a graphical machine
-can never separate its users, however its images are set up.
+A group has an owner and mode bits that decide who may join it, a set-user-ID
+bit has no effect on a member, and browser desktops run as the ordinary user
+`maker`. But only one live group can have the GPU, so whoever opens it to a
+second user gives that user the memory of all its members. Two users cannot
+both run GL programs on one machine and stay separate.
 
 **What to explore.** Find a way to make group membership grant no more
 than processes could already do to one another under POSIX credentials.
@@ -927,15 +769,8 @@ These are starting points, not a decision:
 - **Remove the need.** Let programs outside a group use kgpu, with the
   kernel copying their submissions in, so only programs that need shared
   memory join a group.
-- **Tie admission to credentials,** as Linux's `ptrace` access check
-  does. A group would belong to one set of user and group IDs, a process
-  with different ones could not join, and exec of a setuid or setgid
-  program would leave the group or be refused.
-- **Narrow a group's scope.** One group per user or per session instead
-  of one per machine.
-- **Run desktops as an ordinary user.** Images would start the
-  compositor and GL programs without root and keep root for system
-  services, so a credential rule has something to separate.
+- **Narrow the GPU group.** Let several groups use the GPU, one per user or
+  per session instead of one per machine.
 - **Device permissions.** A `render` or `video` group on `/dev/dri`, as
   Linux uses, decides who may use the GPU, not who may read whose
   memory, so on its own it would not close this gap.
@@ -949,55 +784,38 @@ combination, it turns out to be.
 
 ### Fix wrong-window input after Firefox releases pointer lock
 
-On Firefox, `kandelo-sfwbar.spec.ts` (the task-tooltip step) fails because
-text typed for the second Foot lands in the first: SFWBar's task button
-then reads "foot", and the check never finds its tooltip. Hover delivery
-and GTK's tooltip work. Kandelo already drops unchanged absolute pointer
-values and empty input frames, as Linux does, which fixed the focus steps
-before it. The remaining lead is that Firefox reports canvas
-`pointerenter`/`pointerleave` at the stale pre-lock position after pointer
-lock is released, and the page forwards that position, so Sway moves
-focus to the window under it. Bound the source step in the page's input
-path, fix it there, and pin it with a test at that layer.
+On Firefox, `kandelo-sfwbar.spec.ts` ("native Start") fails often. On
+2026-12-30 it failed in 6 of 13 runs with the host and kernel of develop
+(dde2999672), and in 4 of 4 runs beside them with the host changes that were
+then in review. Either typed text did not arrive in one of the two terminals,
+or the Start menu was not painted within 60 seconds. It fails more often on a
+quick machine. Chromium and WebKit pass.
 
-### Benchmark the Rust GPU branch against develop
+Earlier, text typed for the second Foot landed in the first. The lead from then
+is that Firefox reports canvas
+`pointerenter` at the stale position from before the lock after pointer
+lock is released, and that the page forwards that position
+(`apps/browser-demos/pages/kandelo/panes/Modeset.tsx`), so Sway moves
+focus to the window under it. Whether it also explains the menu is not known.
+Bound the source step in the page's input path, fix
+it there, and pin it with a test at that layer.
 
-The general benchmark suites (`benchmarks/run.ts`) have not been run on
-the Rust GPU branch against develop, on Node or in the browser. The
-footprint was compared, but
-syscall-heavy and CPU-heavy suites may move with the grouped translator
-and the new kernel paths. Run every suite on both hosts against the
-develop commit the branch merged, alternating the order, record the
-artifact hashes, and report any regression above the run-to-run spread.
+### Rerun dEQP since the kernel runs the GPU device
 
-### Rerun dEQP on the final stack
+The last dEQP runs ([kgpu conformance](graphics/kgpu-conformance.md)) are from
+2026-12-09 and 2026-12-10: all conformance groups of GLES3, GLES2 and EGL on
+Chromium, Firefox and WebKit. Since then the kernel runs the GPU device, places
+readbacks and finds records and vblanks, and the driver also exists as a shared
+library. Run the same groups again and triage every new Fail against that
+record.
 
-The last full dEQP-GLES2 and dEQP-EGL runs
-([kgpu conformance](graphics/kgpu-conformance.md)) predate the switch,
-which moved the driver into the SDK sysroot, retired the first kgpu
-interface and added errors and a submit flag to the second. Rerun
-dEQP-GLES2 `all` and the dEQP-EGL families on Firefox, WebKit and
-Chromium from the world-rebuilt `graphics-cts`, and triage every new Fail
-against the slice 7 record.
+### Run every runtime-workaround reproduction again
 
-### Run the full conformance suites on the switched tree
-
-The switch changed the kernel's DRI paths, the sysroot and libc glue, but
-libc-test, Open POSIX, Sortix and the runtime-workaround suite have not run
-on that tree. The last libc-test run (Rust GPU slice 7) had 306 passes,
-17 expected failures and none unexpected. Run them after the world
-rebuild, and reproduce any new failure on develop before calling it
-pre-existing.
-
-### Find the WebKit dock delay
-
-Replacing a game from the dock takes about 1.4 s on WebKit. The slow phase
-is the new process Worker's start: about 1.05 s between the kernel's
-module compile and the Worker's first message, against 0.04–0.08 s on
-Chromium and Firefox. It was constant in four replacements and appeared
-in one of nine later launches. Find what WebKit does in that time
-(module transfer, Worker script fetch or instantiation) and fix it at the
-owning layer.
+Since the Rust GPU switch, changes ran only single reproductions of
+`tests/runtime-workarounds/`, and no run of all of them is recorded. Run
+`bash scripts/ci-run-test-suite.sh runtime-workarounds` with the current
+engines, record each new observation, and remove the workarounds that are no
+longer needed.
 
 ### Soak the WebKit Service Worker with kgpu machines
 
@@ -1042,53 +860,41 @@ across threads.
 ### Remove the inert DestroyBo release effect
 
 Since the host BO registry was deleted, `DriReleaseEffect::DestroyBo`
-reaches no host: applying it does nothing. Removal paths (pipes, the
-process table, atomic commits, KMS ioctls, owned resources) and about
-eight tests still use it as the record of a final release. Replace it
+reaches no host: applying it does nothing. Removal paths (pipes, process
+exit, KMS ioctls, owned resources) and about nine tests in
+`crates/runtime-core` still use it as the record of a final release. Replace it
 with what those callers actually need, or remove it with its tests'
 assertions moved to the kernel's BO registry.
 
 ### Run the wlcompositor smokes grouped
 
-Twenty-one `wlcompositor`-family Node smokes and `kandelo-wayland.spec.ts`
-are skipped: their compositor and clients make dumb buffers, which a
+Twenty-one Node smokes and `kandelo-wayland.spec.ts` are skipped: sixteen of
+the `wlcompositor` family, and those of mako, Waybar, Quickshell, qtgallery and
+kclipd. Their compositor and clients make dumb buffers, which a
 display machine gives only to memory-group processes, and `wayland-demo`
 has no grouped output. Add grouped outputs to `wayland-demo` and the
 `scripts/build-programs.sh` fixtures they run, then convert the smokes to
 grouped launches as the Cage and Sway smokes were (`groupedProgram`, and a
-`memoryGroup` launch attribute naming the display group). mako, Waybar, Quickshell, qtgallery
-and kclipd need the same.
+`memoryGroup` launch attribute naming the display group). mako, Waybar,
+Quickshell and qtgallery need grouped outputs of their own.
 
 ### Reduce per-Worker memory
 
-Each process runs in its own Worker, and each Worker costs about 33 MiB
-of engine state on Chromium beyond its guest pages: its JavaScript VM,
+Each process runs in its own Worker, and each Worker cost about 33 MiB
+of engine state on Chromium beyond its guest pages (measured 2026-12-02 with
+the development server): its JavaScript VM,
 its copy of the host module graph and its instances. A
 Sway desktop with one Foot runs 10 to 12 Workers. Fewer Workers per guest
 task, or lighter ones (production bundles instead of the development
 server's per-Worker module graph), would cut every computer's footprint,
 ordinary ones included.
 
-### Rework the CI browser job
+### Run the browser specs with images in CI
 
-The CI browser path now calls the supported `./run.sh prepare-browser`, a full
-local build that may exceed the job's time limit on a cold cache. CI does not
-run today and will be reworked before it resumes; budget the build then.
-
-### Implement OpenGL ES 3.0 contexts
-
-Deferred because Cage and Sway (through the wlroots GLES2 renderer),
-SFWBar, ScummVM and Kandelo's own wlcompositor all use GLES 2, so ES 3.0 was not on the
-desktop's critical path and would roughly double conformance-testing time.
-WebGL 2 is close to ES 3.0, so most executor operations map directly; the
-driver work is ES 3.0 state, GLSL ES 3.00 input in the front end, and
-where WebGL 2 falls short: `glMapBufferRange` (a guest-side shadow with
-write-back), ETC2/EAC texture formats (CPU decode where the browser lacks
-them), texture swizzle state (applied by the emitted shaders), primitive restart that cannot
-be disabled, and sync timeouts that must be polled. EGL needs ES3 configs and
-contexts, and dEQP-GLES3 must be packaged and inventoried. A full design and
-work breakdown is in the 2026-11-01 expansion plan (units G0-G13 and GC).
-Today an ES 3 context request fails with `EGL_BAD_MATCH`.
+`browser-demos-ci.yml` runs unit tests and browser smokes that need no built
+products. The browser specs that boot images need `./run.sh prepare-browser`, a
+full local build that may exceed a job's time limit on a cold cache, and no
+workflow runs them. Budget that build before adding them.
 
 ### Render GL on the Node host
 
@@ -1223,49 +1029,22 @@ and open it again, in all three browsers.
 `crates/runtime-core/src/kifs_v3/`, `host/src/vfs/deferred-fetch.ts`,
 `images/vfs/manifests/shell/shell.kandelo-manifest`
 
-### Investigate the WebKit fbDOOM WAD-drop failure
-The test that is now `apps/browser-demos/test/kandelo-doom-exchange.spec.ts`
-"dropping a WAD on the framebuffer loads it" failed in WebKit in three of three local runs on
-2026-09-28, each at a different step: the 90 s wait for the restarted
-fbDOOM to render, and a locator that never became visible. The drop itself
-works — the screenshot shows the shell running
-`/usr/local/bin/fbdoom -iwad /user.wad`, and the new fbDOOM initializing
-through `HU_Init` before it stops making visible progress. Chromium passes
-the same test, and WebKit passes the Load WAD button path, which uses the
-same restart command.
+### Make an owned relay the default CORS proxy
 
-That demo's keyboard input goes through the PTY (`ptyWrite`), not the host
-stdin pipe that ABI 47 changed, and no old-code baseline was available
-locally to compare against, so the failure is recorded here rather than
-attributed. The investigation should: run the test on main in WebKit to
-establish whether it predates ABI 47; compare what the drop path does
-differently from the button path (synthetic `DataTransfer` drop, focus,
-pane switching to the terminal); and capture the kernel's view of the
-restarted fbDOOM (blocked syscall, fb0 ownership) when it stalls.
+Kandelo has a relay of its own, `apps/spacefast-cors-proxy`, with an origin
+policy, checks of the destination, rate limits and response limits. A
+deployment chooses it with `--cors-proxy` or `VITE_CORS_PROXY_URL`. The
+default is still the public `wordpress-playground-cors-proxy.net`, with its
+six allowed request headers and anonymous GET omission mode.
 
-On 2026-10-21 the test passed in local Playwright WebKit on main at
-`050922f79` (6 of 6 runs), and again with `/dev/fb0` released at exit
-rather than at reap (6 of 6). Neither run reproduced the stall, so the
-cause remains unknown; the entry stays open until a failing run can be
-captured as described above.
+Make an owned relay the default, and settle who operates it. Then remove
+omission mode (`allowAnonymousGetHeaderOmission`), and evaluate Node/browser
+transport parity without presenting the browser boundary as complete POSIX
+socket or HTTP fidelity.
 
-On 2026-10-22 profile `ingest` was replaced by Kandelo exchange: the drop
-now reaches the machine's agent, and DOOM's launch wrapper restarts fbDOOM
-on SIGHUP instead of the browser typing a restart command. Re-run the drop
-test in WebKit against the new path; if it does not stall, close this
-entry.
-
-### Replace the constrained public CORS proxy with an owned relay
-
-The current public proxy has a narrow six-name request-header profile. A
-Kandelo-owned authenticated relay should add explicit origin policy, private
-network controls, rate limiting, abuse prevention, response limits, and
-operational ownership. Once that capability exists, remove anonymous GET
-omission mode and evaluate Node/browser transport parity without presenting the
-current browser boundary as complete POSIX socket or HTTP fidelity.
-
-**Files:** `host/src/networking/`, `apps/browser-demos/public/service-worker.js`,
-deployment infrastructure and browser acceptance
+**Files:** `apps/browser-demos/lib/browser-cors-proxy.ts`,
+`apps/browser-demos/public/service-worker.js`, `apps/spacefast-cors-proxy/`,
+`crates/kandelo-net/src/proxy.rs`
 
 ### Technical debt: drop the `X-Cors-Proxy-Range` workaround and its preflights
 
@@ -1316,9 +1095,10 @@ the meantime.
 The constrained proxy rejects explicit credential headers, but a
 service-worker `Request` can also carry a credential mode independently of its
 visible header list. Before the proxy path is used for authenticated browser
-traffic, reject `credentials: "include"` and other credential-bearing modes
-instead of rebuilding them as anonymous requests. Add a real service-worker
-test that proves rejection happens before dispatch.
+traffic, reject `credentials: "include"` and other credential-bearing modes.
+Today the service worker does not look at the request's mode: it sends
+`omit`, or `same-origin` when the proxy is on the deployment's own origin. Add
+a real service-worker test that proves rejection happens before dispatch.
 
 **Files:** `apps/browser-demos/public/service-worker.js`,
 `apps/browser-demos/test/browser-cors-proxy.spec.ts`
@@ -1342,30 +1122,20 @@ compatibility shim.
 `apps/browser-demos/public/service-worker.js`,
 `apps/browser-demos/vite/dev-cors-proxy.ts`, upstream CORS proxy deployment
 
-### Provide a real CA bundle at the shared `SSL_CERT_FILE` path on Node
-
-Both hosts export `SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt`, but the
-rootfs ships only `/etc/ssl/cert.pem`. The browser worker creates
-`ca-certificates.crt` at runtime holding the per-session MITM CA; the Node host
-creates nothing, so `SSL_CERT_FILE`-honoring clients (curl, openssl) find no CA
-file on Node and external HTTPS from those clients cannot verify. git's remote
-helper happens to fall back to libcurl's compiled-in real-root bundle, so the
-gap is masked today and the Node git test only exercises plain HTTP. The Node
-host should populate `ca-certificates.crt` with real roots (or the image should
-ship it), so the same VFS image verifies real certificates on Node and MITM
-certificates in the browser.
-
-**Files:** `host/src/owner/node/computer.ts`,
-`host/src/kernel/node/kernel-worker.ts`, `images/rootfs/etc/ssl/`
-
-### PTY terminal integration with xterm.js
-The kernel has full PTY support (PR #181), and browser UI surfaces should use xterm.js-backed PTYs rather than plain `<div>` output with `appendStdinData`. Connecting PTY pairs to xterm.js gives proper terminal rendering (ANSI escapes, cursor, scrollback) and real terminal behavior (isatty=true, proper termios).
-
 ### Make the Internals Syscalls tab show live syscalls, with an end-to-end test
 
-Reported on 2026-10-30: the Syscalls tab of the Internals panel shows nothing on a running machine. Not yet investigated. Trace it through the normal path before changing the UI: `SyscallsTab` subscribes with `host.subscribeSyscalls`, which depends on the kernel worker publishing syscall trace events. Add a Playwright spec that boots a machine, opens Internals → Syscalls, and requires live records to appear, so the tab cannot silently go blank again.
+Reported on 2026-10-30: the Syscalls tab of the Internals panel shows nothing on a running machine. The trace has moved into the kernel since then (PR #2078), and nobody has checked the tab again. Trace it through the normal path before changing the UI: `SyscallsTab` subscribes with `host.subscribeSyscalls`, which depends on the kernel worker publishing syscall trace events. Add a Playwright spec that boots a machine, opens Internals → Syscalls, and requires live records to appear, so the tab cannot silently go blank again.
 
 **Files:** `apps/browser-demos/pages/kandelo/panes/Inspector.tsx` — `SyscallsTab`; `web-libs/kandelo-session/src/kernel-host.ts`; `crates/runtime-core/src/syscall_trace.rs` (the kernel's trace ring); `host/src/owner/machine.ts` (`subscribeSyscalls`)
+
+### Find what one renderer of Chromium keeps between computers
+
+Switching through seven to nine computers again and again makes one of Chromium's
+renderer processes gain up to 100 MiB with each round: from 416 to 1,041 MiB in
+eight rounds on 30 December 2026. The process with the page stays level, and the
+number of processes does not grow. Develop did the same before the host moved to
+Rust (434 to 1,079 MiB), so it is older. Firefox and WebKit do not grow. What the
+process holds is not known; a memory dump after rounds 1 and 4 should tell.
 
 ## Package artifacts
 
@@ -1410,7 +1180,7 @@ in deterministic image-build mode and each machine rotates its secrets on
 first boot ("Reproducible VFS image packages" in
 `docs/package-management.md`, which describes this gap in full). The
 `lamp` image is not. Two builds under one key still differ in between 2
-and about 76 files under `/data` (the count varies from pair to pair), all
+and about 76 files under `/var/lib/mysql` (the count varies from pair to pair), all
 from the MariaDB bootstrap, and all from the order in which the server's
 threads run:
 
@@ -1438,92 +1208,53 @@ token, and a build-time watchdog that fails the build loudly if a thread
 spins without making syscalls. Same security boundary as the deterministic
 mode: no syscall, set once before any task, Node image builders only.
 
-**It waits on moving blocking waits into Rust.** The scheduler needs the
-kernel to know which threads are blocked and to decide every wakeup, and
-today it does not: `futex` wait/wake is handled entirely in
-`host/src/kernel/driver.ts` (`Atomics.waitAsync` on guest memory; the Rust
-`kernel_futex` is bypassed), and sleeps, `waitpid`, `rt_sigtimedwait` and
-the poll/select/accept/advisory-lock retries are parked in host lists and
-resumed by host timers, several polling every 10, 50 or 500 ms of real
-time. A scheduler layered on those would still order threads by host
-timing, and writing it in TypeScript would put kernel scheduling policy in
-the host. Moving futex, sleep, timed-wait and `waitpid` parking into the
-Rust wait queue (`crates/runtime-core/src/wait_queue.rs`, which already
-owns the deadlines) comes first; the scheduler follows it. The rejected alternatives: a pinned,
-content-addressed pre-bootstrapped `/data` as a build input (fixes one
-package, and hides a still non-reproducible step behind a checked-in
-artifact), or accepting `lamp` as non-reproducible.
+The kernel has what the scheduler needs: futex waits, sleeps, `waitpid`,
+signal waits and the retries of `poll`, `select`, `accept` and locks are
+parked and woken in Rust (`crates/runtime-core/src/wait_queue.rs` and the
+`wait_*.rs` files beside it). The scheduler itself is not written. The
+rejected alternatives: a pinned, content-addressed pre-bootstrapped
+`/var/lib/mysql` as a build input (fixes one package, and hides a still
+non-reproducible step behind a checked-in artifact), or accepting `lamp` as
+non-reproducible.
 
 **Files:** `images/vfs/scripts/wordpress-preinstall.ts`,
 `crates/runtime-core/src/image_build_determinism.rs`,
-`crates/runtime-core/src/wait_queue.rs`, `host/src/kernel/driver.ts`
+`crates/runtime-core/src/wait_queue.rs`
 
 ### `check-determinism run` cannot fetch sources under its fake clock
 
 `xtask check-determinism run` gives each of its two builds a fresh source
-cache and, when `faketime` is on `PATH` (the Nix dev shell provides it),
-runs them at fixed wall clocks in 2001 and 2029. Source downloads then
-fail TLS verification ("certificate not valid yet: verification time
-981191313") after eight attempts, so on a cold source cache the first
-build fails dozens of packages and blocks what depends on them (observed
-2026-09-26 with `--product browser-nginx-php`: 61 FAILED, shell and
-nginx-php-vfs BLOCKED). The clock the check varies should reach the build
-steps, not the source fetcher: fetch outside `faketime` (or seed both
-variations from one verified source cache, which the source digests
-already pin) and apply the fake clock only to the builds.
+cache and, when `faketime` is on `PATH` (the Nix dev shell provides it), runs
+them at fixed wall clocks in 2001 and 2029. Source downloads then fail TLS
+verification ("certificate not valid yet: verification time 981191313") after
+eight attempts, so on a cold source cache the first build fails dozens of
+packages and blocks what depends on them (observed 2026-09-26 with the product
+that was then `browser-nginx-php`: 61 FAILED, shell and nginx-php-vfs
+BLOCKED). The clock the check varies should reach the build steps, not the
+source fetcher: fetch outside `faketime` (or seed both variations from one
+verified source cache, which the source digests already pin) and apply the
+fake clock only to the builds.
 
 **Files:** `tools/xtask/src/determinism_check.rs`
 
-### PHP-FPM workers cannot add opcache entries under prewarmed directories
+### Define compatibility for deferred files on older disks
 
-`opcache-prewarm.ts` writes the cache tree it dumps
-(`/var/cache/opcache/<system-id>/var/www/...`) as root-owned `0755`
-directories. The nginx-php image's FPM workers run as `nobody` (uid
-65534), so a worker that compiles a PHP file the build did not prewarm (a
-file added or edited from the demo terminal, or a replacement for an entry
-it rejected) cannot store it: on the Node host, `file_put_contents` into
-`/var/cache/opcache/<system-id>/var/www/html` fails with `EACCES`, and a
-new script's entry never appears. The prewarmed entries themselves are
-read and used. (The kernel enforces the parent-directory permission check
-on its own filesystems, so the store fails at `mkdir` rather than at the
-file.) The same applies to
-the WordPress and LAMP images, whose build deliberately does not prewarm
-`wp-config.php`; PHP recompiles it on every request. The fix belongs in the image builders: give the cache tree
-the ownership and mode the runtime writer needs, as the WordPress builder
-already does for its database directory.
+A saved computer's disk and an exported image can hold deferred files: only
+their address, size and SHA-256 are on the disk, and the bytes come from the
+deployment when a program first opens the file. The kernel refuses an image
+for another ABI, and refuses bytes with another digest. But an address names
+a file of the deployment, not its bytes. When a later release rebuilds that
+file, an older disk that never opened it still boots, and the first open
+fails with `EIO`.
 
-**Files:** `images/vfs/scripts/opcache-prewarm.ts`, the PHP image builders
+Decide what a disk from an older release may rely on. For example, the
+deployment keeps serving the bodies of earlier releases by digest, or the
+page names the missing files before the computer starts.
+[Keep downloaded deferred files across restarts](#keep-downloaded-deferred-files-across-restarts)
+helps only with files that were opened once.
 
-### Compare WordPress REST upload request paths
-
-Checkpoint 1.34 profiling observes a valid browser-generated PNG submitted
-as REST multipart form data returning HTTP 400 with
-`rest_upload_image_type_not_supported`, while the existing tested raw
-`image/png` POST with `Content-Disposition` succeeds. Real media-library UI
-uploads also have passing coverage. This is an observed request-path
-discrepancy, not evidence of filesystem corruption or a diagnosed parser bug.
-Retain a comparison of multipart and raw REST uploads before changing PHP,
-HTTP transport or file-type policy; do not weaken image validation to hide it.
-See the [profiling evidence](measurements/2026-10-23-wordpress-persisted-navigation.md).
-
-### Define compatibility for restored lazy VFS images
-
-Kandelo currently rebuilds and publishes canonical VFS images for the current
-runtime; it does not persist a machine image for restoration across releases.
-Old lazy images can describe deferred files whose authenticated bytes
-depend on the producer's guest prefix and relocation inputs. If a later host
-uses different relocation defaults, allowing the image to boot and consulting
-those defaults on first access can produce bytes that no longer match the
-image's registered size and digest.
-
-Before downloaded, shared, historical, or persisted lazy images become a
-supported cross-release contract, image admission needs an explicit strategy:
-carry and authenticate every relocation input needed to reproduce the
-producer's deferred bytes, or reject an incompatible image before boot. The
-runtime must not silently reinterpret authenticated image content through
-mutable host defaults and fail only when a deferred file is first opened.
-
-**Files:** `host/src/vfs/`, `images/vfs/`, package image builders and metadata
+**Files:** `host/src/vfs/deferred-fetch.ts`, `crates/runtime-core/src/kifs_v3/`,
+`apps/browser-demos/public/service-worker.js`, `images/vfs/`
 
 ### PHP builds differ between checkouts
 
@@ -1589,7 +1320,7 @@ That means:
 | 8 | UDP pending-datagram size | `MSG_TRUNC` | generic sizing | accept generic path |
 | 9 | file watching | inotify, `ENOSYS` today, so polling | polling | Qt's inotify feature test applies if Kandelo implements inotify |
 | 10 | QMutex | futex-free dummy (`QT_LINUXBASE`) | generic Unix mutex | accept; benchmark |
-| 11 | QML JS memory (bundled WTF) | memfd-backed pages; relies on Linux `MADV_DONTNEED` zeroing that Kandelo does not provide | plain `mmap`, zeroed by WTF | accept |
+| 11 | QML JS memory (bundled WTF) | memfd-backed pages; relies on `MADV_DONTNEED` zeroing, which Kandelo provides for private anonymous pages only | plain `mmap`, zeroed by WTF | accept |
 | 12 | Wayland plugin, `--gc-sections` | built | silently dropped | widen the CMake gates; compare configure summaries |
 
 Visible changes: `Qt.platform.os` becomes `"unix"`, the default Qt Quick
@@ -1637,7 +1368,7 @@ again. Do it with an ABI change, which already needs that.
 out of the build machine's shared sysroot. Paths in musl's output receipt
 (`.kandelo-musl.outputs.json`, written by `scripts/musl-output-state.mjs`)
 are checked against their recorded digests after copying, but the receipt
-covers only five `lib/` files plus `include/`. The rest of musl's `lib/`
+covers only six `lib/` files plus `include/`. The rest of musl's `lib/`
 output is listed by hand in `MUSL_LIBRARY_FILES`, and the graphics libraries in
 `GRAPHICS_FILES` and `GRAPHICS_TREES`. Those files are checked only for
 existence: a stale archive is copied as it is, and a file that a build
@@ -1739,23 +1470,6 @@ static archives.
 
 ## Performance
 
-### Shorten the grouped syscall round trip
-
-A syscall from a memory-group process costs about 35–40 µs on Chromium,
-far more than an ordinary process's. LÖVE's 1 KiB reads made that cost
-about 2.3 s of SNKRX's startup before its audio reads were fixed. Measure
-where the round trip goes on each engine (the channel wake, the kernel
-entry, the grouped memory copy) and shorten it at the owning layer.
-
-### Grow libc's default stdio read buffer
-
-musl's stdio buffer for a regular file is 1 KiB, so a program that reads
-through `fread` (stb_vorbis, for one) makes one syscall per KiB. On
-Kandelo each syscall crosses Workers, so that pattern is far costlier
-than on Linux. A larger default buffer for regular files, sized from
-`st_blksize`, would help every such program; measure its memory cost
-against the syscalls saved.
-
 ### Cut the grouped translator's CPU cost
 
 Grouped code runs slower than the same ordinary code: on Chromium about
@@ -1800,15 +1514,16 @@ the copy.
 
 ### Revisit Binaryen's constraint-analysis pass
 
-**Decision (2026-11-15): Kandelo skips Binaryen's `constraint-analysis`
-pass. This is a deliberate, temporary choice; revisit it when a trigger
-below fires.** Every `wasm-opt` run Kandelo makes at a level that schedules
-the pass (`-O3`, `-O4`, `-Os`, `-Oz`) passes
-`--skip-pass=constraint-analysis`: the fork instrumenter's post-instrumentation
-`-Os`, the SDK driver's post-link job for modules that do not fork, and the
-`-Oz` steps of the image-module and GPU executor builds. The sites carry
-the `[RUNTIME-WORKAROUND: BINARYEN-133-CONSTRAINT-ANALYSIS]` tag; the
-registry entry
+**Decision (2026-11-15): Kandelo skips Binaryen's `constraint-analysis` pass.
+This is a deliberate, temporary choice. Both triggers below have fired, so the
+re-measurement is due.** Every `wasm-opt` run Kandelo makes at a level that
+schedules the pass (`-O3`, `-O4`, `-Os`, `-Oz`) passes
+`--skip-pass=constraint-analysis`: the fork instrumenter's
+post-instrumentation `-Os`, the SDK driver's post-link job for modules that do
+not fork, the `-Oz` steps of the image-module and GPU executor builds, and
+the D runtime's build (`sdk/d/lib.sh`). The sites carry the
+`[RUNTIME-WORKAROUND: BINARYEN-133-CONSTRAINT-ANALYSIS]` tag; the registry
+entry
 [`BINARYEN-133-CONSTRAINT-ANALYSIS`](../tests/runtime-workarounds/BINARYEN-133-CONSTRAINT-ANALYSIS/entry.md)
 lists them.
 
@@ -1848,24 +1563,25 @@ fast-math) and a hang fix
 pass in 133 can take quadratic or cubic time on consecutive loops, and 133
 aborts on FFmpeg (next paragraph).
 
-**The abort.** On FFmpeg's `ff_spatial_dwt` built by LLVM 23, 133's pass
-fails `!constraints.provesEverything()` at `-O3`, `-Os` and `-Oz`, so
-`ffplay` could not be built. The fix is
-[#9258](https://github.com/WebAssembly/binaryen/pull/9258), merged
-2026-10-13 and in no release yet. The registry entry has a standalone
-reproduction that the runtime-workarounds suite runs.
+**The abort.** On FFmpeg's `ff_spatial_dwt` built by LLVM 23, 133's pass fails
+`!constraints.provesEverything()` at `-O3`, `-Os` and `-Oz`, so `ffplay` could
+not be built. The fix is
+[#9258](https://github.com/WebAssembly/binaryen/pull/9258), merged 2026-10-13
+and first released in 134. The registry entry has a standalone reproduction
+that the runtime-workarounds suite runs.
 
-**Revisit triggers.** Re-measure when either happens:
+**Revisit triggers.** Binaryen 134 (2026-12-03), which Kandelo has pinned
+since 2026-12-13, contains both changes that were waited for. The pass has not
+been measured again with it:
 
-- a released Binaryen contains #9258 (the abort is fixed; the registry run
-  of the entry's reproduction reports `not-reproduced` on it);
-- a released Binaryen contains
-  [#9136](https://github.com/WebAssembly/binaryen/pull/9136)
-  ("ConstraintAnalysis: Optimize `local.get`"), which makes the pass find
-  more (and run about 30% slower). Its broader analysis is the most likely
-  source of a real win and has not been measured on Kandelo; it postdates 133.
+- #9258 fixes the abort. The registry run of the entry's reproduction reports
+  `not-reproduced`.
+- [#9136](https://github.com/WebAssembly/binaryen/pull/9136)
+  ("ConstraintAnalysis: Optimize `local.get`") makes the pass find more (and
+  run about 30% slower). Its broader analysis is the most likely source of a
+  real win.
 
-**Re-measurement procedure.** With the candidate Binaryen in the dev shell:
+**Re-measurement procedure.** In the dev shell:
 
 1. Collect the inputs `wasm-opt` sees in real builds: raw links of programs
    that do not fork (`wasm32posix-cc ... --no-wasm-opt`), instrumenter
@@ -1892,66 +1608,30 @@ retire the entry):
   Binaryen being pinned;
 - the registry reproduction reports `not-reproduced` on that release.
 
-If the triggers fire and the re-measurement still shows no win, keep the
-skip, record the new numbers here, and retire the registry entry as
-described in its removal criteria (the skip is then a measured choice, not
-a workaround).
+If the re-measurement still shows no win, keep the skip, record the new
+numbers here, and retire the registry entry as described in its removal
+criteria (the skip is then a measured choice, not a workaround).
 
-### Revisit an optional wasm32 kernel build for IPC-heavy workloads
-A May 6, 2026 prototype found that the Rust kernel can likely be built as
-`wasm32-unknown-unknown` while keeping user-process pointer width independent
-through the host's existing `ptrWidth` handling. The ABI 7 syscall channel
-layout remained unchanged (72-byte header, 6 x i64 args, i64 return, i32
-errno, 64KiB data buffer), and focused local tests covered wasm32 users,
-wasm64 users, pipe IPC, and fork/exec on a wasm32 kernel.
+### Copy the bytes of channel calls through the memory bridge too
 
-The performance result was not stable enough to justify changing the default.
-The first Node benchmark pass showed modest wins in some syscall and process
-lifecycle paths, but the rerun was noisy: wasm32 process-lifecycle results
-stayed close to the first run, while wasm32 syscall latency and wasm64 process
-lifecycle numbers varied widely. Treat `kernel32.wasm` as a possible optional
-artifact to investigate, not a replacement for the current wasm64 kernel path.
+A call that the in-thread kernel runs copies directly between the program's
+memory and the kernel's, through a small Wasm module that imports both
+(`host/src/direct/bridge32.wat`, `bridge64.wat` and `groupbridge32.wat`; see
+[in-thread kernel](in-thread-kernel.md)). A call that takes the channel does
+not: a call that sleeps or needs the host, and every call in an engine without
+multi-memory. The kernel Worker's JavaScript copies its bytes between the
+process's memory and a scratch area of the kernel.
 
-Any follow-up should:
+Use the same bridge in the kernel Worker for those calls. The split must stay
+mechanism versus policy: the host supplies the bridge the way it supplies the
+memory, and the kernel alone decides pid, addresses, lengths and ordering. Any
+follow-up should:
 
-- keep ABI 7 and wasm64 user-program support intact;
-- keep the wasm64 kernel as the default until broader benchmark evidence exists;
-- run all benchmark suites on both Node and browser hosts with repeated,
-  alternating wasm32/wasm64 runs;
-- check whether IPC time is dominated by host-side copying, wakeup scheduling,
-  or retry logic rather than kernel pointer width;
-- if the approach still looks useful, expose it as a separate `kernel32.wasm`
-  build option.
-
-### Copy between kernel and process memories with a multi-memory bridge module
-Every byte that moves between a process and the kernel crosses two separate
-`WebAssembly.Memory` objects. Wasm code can address only the memories it was
-instantiated with, so today the kernel worker's JavaScript makes that hop, and
-a pipe read travels pipe buffer → kernel scratch → the reader's syscall
-channel area. Host-supplied stdin adds host → kernel scratch → pipe buffer in
-front of that (ABI 47 made host stdin a kernel pipe so a forked child shares
-fd 0 with its parent; see `docs/abi-versioning.md`).
-
-A small reusable Wasm module could remove the JavaScript hop and the scratch
-copies. It would import two memories (the kernel's and one process's, or a
-pipe arena and a process's) and export only fixed-shape copies built on
-cross-memory `memory.copy`. The host instantiates one per registered process
-and places its exports in a table the kernel owns, and the kernel calls
-through `call_indirect`, so no JavaScript sits on the copy path. A pipe read
-then becomes one copy from the pipe buffer into the reader's destination, for
-every pipe and socket, not only stdin. Importing existing memories reserves
-no new memory, so this adds no declared ceiling for JavaScriptCore to charge.
-
-The split must stay mechanism versus policy: the host supplies the bridge the
-way it supplies the memory, and the kernel alone decides pid, addresses,
-lengths, and ordering. Any follow-up should:
-
-- verify multi-memory support in every shipped engine, JavaScriptCore first
-  (V8 and SpiderMonkey ship it); without it the gain is not available on
-  Safari/iOS;
-- keep exactly one copy interface: if an engine lacks multi-memory, a
-  JavaScript fallback (`Uint8Array.set`) implements the same interface and
-  bounds, selected once at startup, never a second transfer implementation;
+- measure first how many bytes still take this path, with the
+  `stdin-throughput` and `syscall-io` suites on Node and in the browsers;
+- keep exactly one copy interface: in an engine without multi-memory, a
+  JavaScript fallback implements the same interface and bounds, selected once
+  at startup;
 - rebuild a process's bridge when `exec` replaces its memory and create a new
   one for each `fork` child;
 - keep bytes in kernel-owned buffers. Considered and rejected, 2026-09-28:
@@ -1960,9 +1640,10 @@ lengths, and ordering. Any follow-up should:
   writers), a shared pipe arena imported by every process (any process could
   read every pipe, and C cannot address a second memory), and a host-backed
   stdin stream that keeps all bytes in host memory (a second read path and
-  more host surface to save one copy through a 64 KiB window);
-- measure with the `stdin-throughput` and `syscall-io` suites on Node and
-  browser, before and after.
+  more host surface to save one copy through a 64 KiB window).
+
+**Files:** `host/src/kernel/driver.ts`, `host/src/direct/`,
+`crates/kernel/src/wasm_api.rs`
 
 ### Close the Node gap in host stdin throughput
 The `stdin-throughput` suite (24 MiB of host-supplied stdin read by one
@@ -1974,7 +1655,10 @@ buffer it replaced on 2026-09-28, alternating runs at load average 6–10:
 | Node | 818, 796, 793 MiB/s | 691, 705, 679 MiB/s |
 | Chromium | 727, 774 MiB/s | 800, 828 MiB/s |
 
-Node is about 13–16% slower; Chromium is no worse (its runs take 30–33 ms and
+These numbers are older than the in-thread kernel and the move of host input
+into Rust (PR #2671), so measure again first.
+
+Node was about 13–16% slower; Chromium was no worse (its runs take 30–33 ms and
 the guest clock has 1 ms granularity there). The likely cause, not yet
 profiled: the pipe holds 64 KiB, so 24 MiB takes about 384 refills, and if the
 reader drains the pipe before the host refills it, each refill costs a
@@ -1982,18 +1666,18 @@ parked-worker wake. The follow-up should profile Node first; if wakes
 dominate, refill within the kernel entry that drained the pipe so the reader
 never observes it empty. A larger host-stdin pipe would also cut refills,
 at a kernel-memory cost per spawned process. Copies are the less likely cause;
-the bridge module above addresses them.
+the bridge entry above addresses them.
 
 ### Building small fork-instrumented SDL test programs takes minutes
 
-The DRI resize and SDL2 evdev tests each build a small SDL2 program through the SDK, link it against the resolved SDL2, Wayland, xkbcommon and libffi packages, fork-instrument it and stamp it. On 2026-10-30 that took about 153 and 155 s, while the programs themselves ran in about 1 s. PR #1600 moved those builds out of the tests' time limits but did not make them faster. The split between compiling, linking and instrumentation was not measured; measure it first, then decide whether the instrumenter (for example its baseline when compiler facts are unavailable) or the link is the cost.
+The DRI resize and SDL2 evdev tests each build a small SDL2 program through the SDK, link it against the resolved SDL2, Wayland, xkbcommon and libffi packages, fork-instrument it and stamp it. On 2026-10-30 that took about 153 and 155 s, while the programs themselves ran in about 1 s. PR #1600 moved those builds out of the tests' time limits but did not make them faster. Those two tests are gone since 2026-12-07, and the time has not been measured for another program since. The split between compiling, linking and instrumentation was not measured; measure it first, then decide whether the instrumenter (for example its baseline when compiler facts are unavailable) or the link is the cost.
 
 **Files:** `host/test/support/compile-sdk-fixture.ts`, `scripts/run-wasm-fork-instrument.sh`, `crates/fork-instrument/`
 
 ## Kernel — regressions
 
 ### wasm64 musl: missing `__NR_pselect6_time64` alias forces select() through SYS_select
-`libc/musl-overlay/arch/wasm32posix/bits/syscall.h.in:109` defines `__NR_pselect6_time64 = __NR_pselect6`, so musl's `select.c` routes wasm32 through SYS_pselect6 (252). The wasm64 overlay omits that alias; musl falls through to `#ifdef SYS_select` and uses **SYS_select (103)** instead. The host gained a SYS_SELECT timeout-aware handler (kernel/driver.ts `handleSelect`) so this works correctly today, but as defense-in-depth the wasm64 overlay should mirror wasm32 — fewer code paths, single canonical entry point. Doing this requires rebuilding the cached wasm64 binaries (the libc.a baked into them changes), so it's a coordinated rebuild task.
+`libc/musl-overlay/arch/wasm32posix/bits/syscall.h.in` defines `__NR_pselect6_time64 = __NR_pselect6`, so musl's `select.c` routes wasm32 through SYS_pselect6 (252). The wasm64 overlay omits that alias; musl falls through to `#ifdef SYS_select` and uses **SYS_select (103)** instead. The kernel handles SYS_SELECT with its timeout, so this works correctly today, but as defense-in-depth the wasm64 overlay should mirror wasm32 — fewer code paths, single canonical entry point. Doing this requires rebuilding the cached wasm64 binaries (the libc.a baked into them changes), so it's a coordinated rebuild task.
 
 **Files:** `libc/musl-overlay/arch/wasm64posix/bits/syscall.h.in`
 
@@ -2008,7 +1692,14 @@ and staging-file inventory/identities when deferring, and include the retained
 root in the warning, so a later no-browser/no-open-descriptor pass can safely
 reclaim it. Do not infer ownership solely from a filename prefix or age, and
 do not turn missing receipts into permission to sweep global WebKit storage.
+The PID ownership guard rightly keeps a new process from claiming a home
+whose runner has exited, so the hand-over needs a record of its own, checked
+against process death, file identity and closed descriptors. Do not rewrite
+ownership records.
 This is test-runner housekeeping, not a filesystem durability guarantee.
+
+**Files:** `apps/browser-demos/playwright-storage-setup.ts`,
+`apps/browser-demos/playwright-storage.ts`
 
 ### Honor listener backlog and define accept preparation headroom
 
@@ -2024,65 +1715,6 @@ failure tests. Do not hide the problem by globally raising I/O limits or
 adding a guessed reserve. This is broader socket hardening, not another
 requirement for the OPFS byte adapter or permission to lose accepted ownership.
 
-### Complete SpiderMonkey nonblocking TLS cancellation and write ordering
-
-The native Node compatibility layer now retries OpenSSL `WANT_READ` and
-`WANT_WRITE` through the existing readiness dispatcher, which is sufficient
-for ordinary HTTPS and npm traffic. Two lifecycle edges remain to harden:
-
-- serialize concurrent writes per TLS handle so a later write cannot enter
-  OpenSSL while an earlier write is waiting to retry; and
-- retain a cancellation handle for a handshake that has not produced a socket
-  object yet, so destroying the JavaScript socket can unlink its readiness
-  watch and release the file descriptor, `SSL`, and context exactly once.
-
-Add focused cases for two writes where the first returns `WANT_WRITE`, and for
-socket destruction while a handshake remains pending.
-
-**Files:** `packages/registry/node-compat/bootstrap.js`,
-`packages/registry/spidermonkey/patches/0012-kandelo-node-compat-shell-entry.patch`
-
-### Resolve main-script relative imports in SpiderMonkey Node compatibility
-
-The installed cowsay package works through its public module API, but directly
-executing its CLI currently fails to resolve `./index` relative to the package
-entry script. Fix the main-script module base so normal installed bin shims can
-run without an API-level invocation, then restore browser acceptance to execute
-`./node_modules/.bin/cowsay Kandelo` through the ordinary shell path.
-
-**Files:** `packages/registry/node-compat/bootstrap.js`,
-`apps/browser-demos/test/kandelo-node.spec.ts`
-
-### Match Node's exit status and timer order in spidermonkey-node
-
-These differences from Node were observed on the Node host with the
-current `spidermonkey-node`:
-
-- A CommonJS main that throws an uncaught error, or leaves a promise
-  rejection unhandled, exits with status 3; Node exits with 1.
-- An ES module main runs through `_runEsmMain`
-  (`packages/registry/node-compat/bootstrap.js`), which rewrites static
-  imports and `import.meta.url` with regular expressions and evaluates
-  the result as an async function body, not through the native module
-  loader. Other `import.meta` properties fail: `import.meta.dirname`
-  raises "import.meta may only appear in a module".
-- `setTimeout(fn, 0)` and `setImmediate(fn)` queue microtasks
-  (`packages/registry/spidermonkey/node-compat/adapter.js`), so they run
-  before promise callbacks queued after them. Node runs those promise
-  callbacks first.
-- An exception thrown by a delayed timer callback is discarded:
-  `KandeloRunDueTimers` in
-  `packages/registry/spidermonkey/patches/0022-kandelo-async-subprocess.patch`
-  clears it, and the process exits 0. Node reports an uncaught exception
-  and exits with 1.
-
-The node-compat inventory in `docs/posix-status.md` does not list these
-yet.
-
-**Files:** `packages/registry/node-compat/bootstrap.js`,
-`packages/registry/spidermonkey/node-compat/adapter.js`,
-`packages/registry/spidermonkey/patches/0022-kandelo-async-subprocess.patch`
-
 ### Runtime tuning for the default pthread limit
 Kernel worker creation currently accepts `defaultThreadSlots`, and processes
 that declare `__wasm_posix_thread_slots = -1` use that boot-time default.
@@ -2090,16 +1722,17 @@ The next step is a runtime control surface, likely under `/sys` or `/proc`,
 so an integration can tune the host default pthread concurrency limit without
 rebuilding the SDK output or recreating the worker.
 
-**Files:** `host/src/kernel/browser/kernel-worker.ts`,
-`host/src/kernel/node/kernel-worker.ts`, `host/src/program/process-memory.ts`
+**Files:** `crates/runtime-core/src/thread_slots.rs`,
+`host/src/kernel/start-computer.ts`, `host/src/kernel/driver.ts`
 
 ### Move pthread control channels to a separate Wasm control memory
 WebAssembly multi-memory can eventually split guest process memory from
 host/kernel communication memory. That would let pthread syscall channels,
 spill buffers, and fork-save scratch storage grow in a separate per-process
 control memory instead of being statically reserved in the guest process memory
-prefix. Safari/iOS Safari support is not sufficient for this to be the only
-browser ABI yet, so this remains future work with a single-memory fallback.
+prefix. Safari has multi-memory only since 27.3
+([browser support](browser-support.md)), so this cannot be the only browser ABI
+yet, and remains future work with a single-memory fallback.
 
 **Plan:** `docs/plans/2026-06-04-pthread-control-memory-multimemory-plan.md`
 
@@ -2237,9 +1870,7 @@ never touches `__stack_pointer`, so it can still exhaust the engine stack.
 PR #423 (PHP opcache) is why the 8 MiB default exists. `zend_build_ssa`
 recursed until the shadow stack wrote into `alloc_globals`. That overflow now
 raises `SIGSEGV` instead of corrupting the heap. Packages that go through the
-SDK driver keep the 8 MiB default unless they ask for another size. MariaDB
-still passes an explicit size because it links with raw clang, which does not
-apply the SDK default or this check.
+SDK driver keep the 8 MiB default unless they ask for another size.
 
 **Related:** PR #423 (commit `fa9f579f6`) for the original root-cause analysis.
 
@@ -2370,54 +2001,6 @@ reference, still fails with `EXDEV` and can resume on its own thread.
 
 ## Testing
 
-### Restore the Doom network-invitation smoke test
-
-The persistence follow-up's Chromium smoke test
-`kandelo-network-session.spec.ts` ("Doom's package offer acquires a WAD from
-bare shell and sends it to the player over WebRTC") currently fails before
-joining. The host link decodes to a complete `fbdoom` offer, but after the
-recipient opens the link, closes the invitation to inspect its terminal, and
-reopens the network dialog, the dialog says "Shared network · no activity
-selected" instead of showing the Deathmatch/E1M2 metadata. A fresh run with an
-explicit decoded-offer publication barrier reproduces it. File transfer and
-multiplayer startup are therefore not validated by that case.
-
-Trace invitation ownership across computer creation, terminal inspection and
-dialog reopening; establish whether the test's navigation sequence still
-matches the intended UI contract before changing production behavior. Keep
-the real guest-process, settings and peer-transfer assertions rather than
-removing them or treating a plain network invitation as an activity invite.
-The separate persistent Doom save/load, WAD recovery and WAD exchange tests
-pass in Chromium, Firefox and WebKit; they do not cover this invitation flow.
-
-Evidence: `.context/persistent-homes-network-final-output` and agent job
-`persistent-homes-final-validation-1029-154717-c4f4`. This observation is not
-attributed to a browser engine or the storage backend.
-
-### Avoid repeated unrelated program-index regeneration on source-checkout boot
-
-The ABI-55 persistence comparison finds a real developer-workflow cost in
-Node's automatic default-rootfs selection. Preferring the current registry
-rootfs over a possibly stale packaged alias enters `withFreshProgramIndexes`,
-which regenerates/checks the complete source program projection on every
-lookup. Three phase observations spend 2.05–2.52 seconds resolving that image;
-explicit-image initialization takes 252–265 ms instead of 2.22–2.32 seconds.
-Guest hello execution remains about 90–97 ms. This is not OPFS read latency,
-but it must not be called a neutral default-boot change.
-
-Teach resolution to prove the selected current generation without repeatedly
-rebuilding unrelated registry context. Preserve ordered-registry precedence,
-complete package closures, source/ABI identity, member hashes and refusals of
-present-but-invalid artifacts. Reverting to the older alias, caching a path
-forever, suppressing provenance checks or bypassing the normal resolver in
-benchmarks is not an acceptable fix. Existing synchronous freshness boundaries
-can batch callers, but an asynchronous operation must not borrow a global
-boundary after its scope has ended. Add mutation, replacement and stale-index
-controls before accepting any memoization. The current persistent-image paths
-use explicit installed images and do not require this development-only source
-projection step. See the ABI-55 persistence acceptance record for retained
-full-suite comparisons and phase attribution.
-
 ### Freeze prepared product projections during acceptance
 
 The ABI-55 persistence batch overlaps its Node/conformance consumers with
@@ -2439,44 +2022,25 @@ generations, accepting stale metadata or retrying guest operations. Source
 and artifact receipts must distinguish declaration-only host checking from
 `npm run build`, which actually replaces the JavaScript worker bundles.
 
-### Avoid redundant native debug builds in prepared-product setup
-
-The host global setup still invokes `cargo run -p xtask` even when a matching
-release tool is already supplied through `WASM_POSIX_XTASK_BIN`. During a
-persistence acceptance run, default debug information and incremental outputs
-exhausted the remaining disk before tests started. Prefer a verified prepared
-tool and retain a canonical build fallback with an explicit resource profile.
-Environment exports in a child builder do not propagate back to the parent
-validation script; the resource profile must cover the actual setup process.
-This is build/test hardening, not an OPFS filesystem completion prerequisite.
-
-### Reclaim deferred run-owned WebKit storage safely
-
-Current teardown deliberately skips cleanup while any Playwright WebKit is
-alive. Concurrent runs can therefore leave an owned home after its original
-runner exits, and the PID ownership guard correctly prevents a new process
-from claiming it. Add a recorded deferred-cleanup handoff with process-death,
-file-identity and closed-descriptor checks, without weakening live-run or
-global-store protections. Do not rewrite ownership records or sweep the user's
-existing WebKit store to compensate for a skipped teardown.
-
 ### Type-check browser and host test fixtures before running them
 
-The browser app TypeScript project includes `lib` and `pages`, not Playwright
-tests; the host project similarly includes `src`, not Vitest fixtures.
-Transpilation alone can therefore admit a test that calls a nonexistent
-runtime method. A persistence recovery fixture exposed this with a misspelled
-shutdown-ownership query, wasting a browser cohort and masking earlier errors
-inside cleanup. Add dedicated no-emit test projects with the appropriate
-Node/browser/test-runner types and run their checks before expensive suites.
-Keep production emit roots separate and retain real browser validation;
-type checking cannot prove storage closure or recovery behavior.
+Playwright specs (`apps/browser-demos/test/*.spec.ts`) and the host's tests
+(`host/test/`) are transpiled and never type-checked, so a test can call a
+method that does not exist and fail only after an expensive run has started.
+The browser app's `*.test.ts` files are checked
+(`apps/browser-demos/tsconfig.node-tests.json`, run by
+`apps/browser-demos/scripts/typecheck.mjs`). Add projects without output for
+the other two, with the types of Node, the browser and the test runner, and
+run them before the expensive suites. Keep the projects that emit code
+separate.
+
+**Files:** `apps/browser-demos/scripts/typecheck.mjs`, `host/tsconfig.json`,
+`host/package.json`
 
 ### Browser-host vitest parity via `@vitest/browser`
-Today's host test coverage is asymmetric: `host/test/*.test.ts` runs 56 vitest files against the Node host (kernel worker, NodeComputer, NodePlatformIO, syscall behavior, dlopen, mmap, fork via worker_threads), but the browser host is exercised only by:
+Today's host test coverage is asymmetric: `host/test/*.test.ts` runs about 700 vitest files against the Node host (kernel worker, NodeComputer, NodePlatformIO, syscall behavior, dlopen, mmap, fork via worker_threads), but the browser host is exercised only by:
 
 - `host/test/browser-worker-adapter.test.ts` — single vitest file using mocked Web Workers in Node; does not run real browser code.
-- `host/test/php-browser.spec.ts` — Playwright, one fixture.
 - `apps/browser-demos/test/*.spec.ts` - Playwright over the Kandelo UI and retained browser labs.
 
 Real-browser regressions land here repeatedly because the Node vitest suite is the de-facto fast feedback loop, and Playwright tests are slow and often `@slow`-tagged in CI. The dual-host-parity requirement (`CLAUDE.md` -> *Two hosts: Browser AND Node.js*) is enforced by review prompts, not by tests - which has already failed twice (PRs #388 and #410 shipped Node-only fixes that broke browser behavior with no test signal).
@@ -2485,7 +2049,7 @@ The structural fix is to stand up `@vitest/browser` (Vitest's official browser p
 
 Approximate scope:
 
-- `host/vitest.config.ts`: add a `browser` workspace project (Vitest 3.x supports per-project provider config).
+- `host/vitest.config.ts`: add a `browser` workspace project (Vitest supports per-project provider config).
 - Per-test audit: most fork/exec/pipe/socket tests should run unchanged once `node:fs`/`node:worker_threads` imports are routed through host adapters. File-resolution helpers (e.g., `tryResolveBinary`, `centralized-test-helper.ts`) need a browser-side equivalent that fetches `.wasm` via `import.meta.glob` or a vite-served URL.
 - CI: a new daily validation job runs the browser vitest project. Should run in headless Chromium against pre-built kernel + fixtures, not require a full demo page.
 - Migration is incremental: light up the browser project, run it with `--bail=0`, audit failures, tag genuinely Node-only tests, refactor the rest.
@@ -2497,31 +2061,35 @@ End state: a regression that shows up only on the browser host (signal delivery 
 **Related:** `CLAUDE.md` § *Two hosts: Browser AND Node.js — DUAL-HOST PARITY IS LOAD-BEARING*; PR #388 (brk-base) and PR #410 (a_crash trap) as the failure-mode precedents this would close.
 
 ### Fork-instrument callback discovery broadening
-PR #307's C3/C4 fixtures pass through the existing direct + table/`call_indirect`
-closure, so the originally proposed "instrument every address-taken function"
-rule was not added. If a future port registers a fork-calling callback that is
-not discovered by that closure, implement a targeted callback-root rule rather
-than broad full address-taken expansion. Two approaches:
 
-- **Inter-procedural analysis:** identify `sigaction()` / `signal()` / `pthread_cleanup_push()` callers and propagate the function-pointer argument to determine which functions are actually registered as callbacks. Requires constant-propagation through the wasm bytecode. Complex but tool-internal.
-- **Libc-hook approach:** intercept `sigaction()` / `signal()` / `pthread_cleanup_push()` at the libc layer (a wpk-specific override in musl-overlay) and surface the registered callbacks to the kernel at runtime. The fork-instrument tool then doesn't need to discover them statically — it instruments only the call graph from `kernel_fork`, and the kernel rejects fork attempts from un-instrumented callbacks at delivery time. Simpler to implement but breaks the "fork from anywhere works statically" property.
+The instrumenter finds functions that can fork through direct calls and
+through calls by table. With compiler facts it also knows which functions a
+program registers as callbacks, for a fixed list of registration calls such
+as `signal()`, `pthread_cleanup_push()`, `atexit()`, `pthread_atfork()`,
+`pthread_key_create()` and `qsort()` (`REG_APIS` and `HUBS` in the file
+below; [fork instrumentation](fork-instrumentation.md)).
 
-Any targeted rule must cover the callback-registration entry points proven by
-the current regression matrix:
+Trigger: a shipping port reaches `fork()` from a registered callback that is
+absent from `wasm-fork-instrument --discover-only` output, and fails because
+the callback's callers were not instrumented. Then add that registration call
+to the list. Do not instrument every function whose address is taken.
 
-- `sigaction()` / `signal()` — signal handlers (C3).
-- `pthread_cleanup_push()` — pthread cancellation cleanup handlers (C4).
-- Any future address-taken host callback (`atexit`, `pthread_atfork`, `pthread_key_create` destructors, `qsort` comparators if they ever fork — pathological but possible).
+**Files:** `crates/fork-instrument/src/facts/side.rs`,
+`crates/fork-instrument/src/call_graph.rs`
 
-Trigger criterion: a shipping port reaches `fork()` from a registered callback
-that is absent from `wasm-fork-instrument --discover-only` output and fails at
-runtime because the callback's call chain was not instrumented.
+### Key baseline test results on what each suite reads
 
-**Files:** `crates/fork-instrument/src/call_graph.rs` plus a possible
-`instrument::analyze_callback_registrations` pass.
+`tests/baselines/` records the failures last observed on main, one record per
+suite and host, with the commit they were seen on. A record does not say
+whether it is still current: any later commit may have changed what the suite
+reads, so a batch PR still rebuilds main in a second checkout and runs the full
+suites there, which takes hours.
 
-### Commit baseline test results keyed on what each suite reads
+Give each record a digest of what the suite consumes: the built artifacts it
+used, the source paths it was measured to read, and the browser and Node
+versions. A README change then leaves every record current. Add an xtask command
+that records, checks and classifies: it compares a run with a record and
+refuses a stale one. A record never turns a failing run green.
 
-Batch PRs classify every failure against main by rebuilding main in a second checkout and rerunning the full suites there, which takes hours and was thrown away each time. Main's known Vitest and Playwright failures lived only in run logs. Commit a small per-suite record of every result other than a plain pass (failure, expected failure, timeout, error, skip, intermittent, each with a one-line reason), plus totals and provenance. Key it not on the commit but on a digest of what the suite actually consumes: the built artifacts it used, the source paths it was measured to read, and the browser and Node versions. A README change then leaves every baseline current, and a reviewer sees a PR's change in results as a diff. A baseline records reality: it never turns a failing run green, and a stale one is never used for classification.
-
-**Files:** new `tests/baselines/`, an xtask command to record, check and classify, `docs/agent-guidance/validation.md`
+**Files:** `tests/baselines/`, a new xtask command,
+`docs/agent-guidance/validation.md`
