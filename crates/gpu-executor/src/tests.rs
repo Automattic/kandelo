@@ -5433,6 +5433,13 @@ fn a_restored_context_gets_its_samplers_with_their_parameters() {
     assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
 }
 
+fn copied(texture: u32) -> TextureCopy {
+    TextureCopy {
+        texture, face: tex::TEXTURE_2D, level: 0, internalformat: tex::RGBA, x: 0, y: 0, width: 1, height: 1,
+        flip_y: false,
+    }
+}
+
 fn storage_2d(texture: u32, levels: i32, internalformat: u32, size: i32) -> kgpu_stream::TexStorage {
     kgpu_stream::TexStorage {
         texture, target: tex::TEXTURE_2D, levels, internalformat, width: size, height: size, depth: 1,
@@ -5465,6 +5472,12 @@ fn a_restored_context_gets_its_sized_images_and_its_storage() {
         Command::TexImage(TexImage { level: 1, ..sized(12, tex::RGBA8, 2, 2) }),
         Command::TextureParam { texture: 12, pname: tex::TEXTURE_BASE_LEVEL, value: 1 },
         Command::GenerateMipmap { texture: 12 },
+        // A copy into an image of RGBA8, and one of RGBA from a window.
+        texture_2d(13),
+        Command::TextureCopy(TextureCopy { internalformat: tex::RGBA8, ..copied(13) }),
+        Command::FramebufferBind { framebuffer: 0 },
+        texture_2d(14),
+        Command::TextureCopy(TextureCopy { flip_y: true, ..copied(14) }),
     ]);
     let restore = control(SubmissionKind::ContextRestore, 1);
     let made = |exec: &Executor<RecordingBackend>| -> Vec<Call> {
@@ -5523,6 +5536,10 @@ fn a_restored_context_gets_its_sized_images_and_its_storage() {
         image(12, 1, tex::RGBA8, 2, 2, 8, 124),
         image(12, 2, tex::RGBA8, 1, 1, 9, 140),
         Call::TextureParam { context: 1, texture: 12, pname: tex::TEXTURE_BASE_LEVEL, value: 1 },
+        create(13),
+        image(13, 0, tex::RGBA8, 1, 1, 10, 144),
+        create(14),
+        image(14, 0, tex::RGBA, 1, 1, 11, 148),
     ];
     let mut exec = restored_from(&mut frozen);
     assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
@@ -5538,10 +5555,7 @@ fn a_texture_that_no_checkpoint_writes_loses_its_context_while_it_lives() {
     let lost = Some(completion(CompletionKind::ContextLost, 1, 0, EIO));
     let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
     let restore = control(SubmissionKind::ContextRestore, 1);
-    let copy = TextureCopy {
-        texture: 9, face: tex::TEXTURE_2D, level: 0, internalformat: tex::RGBA, x: 0, y: 0, width: 1, height: 1,
-        flip_y: false,
-    };
+    let copy = copied(9);
     let rgb8 = tex_image(9, tex::TEXTURE_2D, tex::RGB8, tex::RGB, tex::UNSIGNED_BYTE, tex::NO_BUFFER);
     let storage = storage_2d(9, 1, tex::RGB8, 1);
     for unwritten in [

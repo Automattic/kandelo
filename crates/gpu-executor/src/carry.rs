@@ -26,9 +26,10 @@
 //! programs with the value of each uniform, up to `TABLE_BYTES` for one
 //! context, and which program is in use, 2D textures with their parameters
 //! (one that is a BO sibling, and one whose every image a `TextureImage`
-//! or a `TexImage` of RGBA bytes or a `TexStorage` of RGBA8 made, with the
-//! texels) and samplers with their parameters, up to `TEXTURE_RECORDS` for
-//! one context, renderbuffers that are BO siblings or have no storage,
+//! or a `TexImage` of RGBA bytes, a `TexStorage` of RGBA8, or a
+//! `TextureCopy` that gives unsigned bytes made, with the texels) and
+//! samplers with their parameters, up to `TEXTURE_RECORDS` for one
+//! context, renderbuffers that are BO siblings or have no storage,
 //! framebuffer objects and their attachments, the vertex array state, the
 //! texture and the sampler that each texture unit holds, the viewport, the
 //! clear color, the clear-time and draw-time state, and which surface and
@@ -52,7 +53,7 @@ use alloc::vec::Vec;
 use kgpu_stream::{
     AttribIPointer, AttribPointer, BlitFramebuffer, BlitResolve, CLEAR_COLOR_BIT, Command, DrawState, FramebufferAttach,
     MAX_PAYLOAD_SIZE, ProgramCreate, RECORD_HEADER_SIZE, STREAM_HEADER_SIZE, StateBlock, TexImage, TexStorage,
-    TexSubImage, TextureCopy, TextureImage, TextureKeep, UniformData, buf, draw, fb, tex, uni, vtx,
+    TexSubImage, TextureImage, TextureKeep, UniformData, buf, draw, fb, tex, uni, vtx,
 };
 use wasm_posix_shared::kgpu::{KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_MAX_BUFFERS};
 
@@ -500,8 +501,18 @@ impl Carried {
             }
             // The storage of a BO takes the place of every image.
             Command::TextureFromBo { texture, .. } => self.empty(texture),
-            Command::TextureCopy(TextureCopy { texture, .. })
-            | Command::TextureFromImage { texture, .. }
+            // A copy into an image of RGBA8, and a copy into one of RGBA
+            // from a window, give unsigned bytes. Any other copy into an
+            // image of RGBA gives the components of its source.
+            Command::TextureCopy(t) => {
+                let bytes = t.internalformat == tex::RGBA8 || (t.flip_y && t.internalformat == tex::RGBA);
+                if t.face == tex::TEXTURE_2D && bytes {
+                    self.image(t.texture, t.level, [t.width, t.height], t.internalformat);
+                } else {
+                    self.unwritten(t.texture);
+                }
+            }
+            Command::TextureFromImage { texture, .. }
             | Command::TextureOrphan { texture }
             | Command::TextureKeep(TextureKeep { texture, .. }) => self.unwritten(texture),
             Command::TextureBind { unit, target, texture } => {
