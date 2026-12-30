@@ -9,10 +9,11 @@ import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { sdkTool } from "./support/sdk-tool";
 
 const sdkBin = join(dirname(fileURLToPath(import.meta.url)), "../../sdk/bin");
-const check = (arch: string, source: string) => execFileSync(
-  join(sdkBin, `${arch}posix-cc`), ["-D_GNU_SOURCE", "-Wall", "-Werror", "-fsyntax-only", "-x", "c", "-"],
+const check = (arch: "wasm32" | "wasm64", source: string) => execFileSync(
+  join(sdkBin, sdkTool(arch, "cc")), ["-D_GNU_SOURCE", "-Wall", "-Werror", "-fsyntax-only", "-x", "c", "-"],
   { input: source, stdio: "pipe" },
 );
 
@@ -20,7 +21,7 @@ const check = (arch: string, source: string) => execFileSync(
 const FLAGS = `O_RDONLY O_WRONLY O_RDWR O_CREAT O_EXCL O_NOCTTY O_TRUNC O_APPEND O_NONBLOCK O_DSYNC O_SYNC O_RSYNC
   O_DIRECTORY O_NOFOLLOW O_CLOEXEC O_CLOFORK O_ASYNC O_DIRECT O_LARGEFILE O_NOATIME O_PATH O_TMPFILE O_NDELAY O_ACCMODE`.split(/\s+/);
 
-describe.each(["wasm32", "wasm64"])("%s headers", (arch) => {
+describe.each(["wasm32", "wasm64"] as const)("%s headers", (arch) => {
   describe.each([
     ["stdlib.h", "O_APPEND O_CLOEXEC O_CLOFORK O_DSYNC O_NOCTTY O_RDWR O_RSYNC O_SYNC"],
     ["unistd.h", "O_CLOEXEC O_CLOFORK"],

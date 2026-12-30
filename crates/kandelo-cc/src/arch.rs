@@ -38,11 +38,7 @@ pub enum Language {
 /// ending in `++` selects C++.
 pub fn detect(invoked_as: &str) -> (WasmArch, Language) {
     let name = invoked_as.rsplit('/').next().unwrap_or(invoked_as);
-    let arch = if name.starts_with("wasm64posix-") {
-        WasmArch::Wasm64
-    } else {
-        WasmArch::Wasm32
-    };
+    let arch = split_tool_name(name).map_or(WasmArch::Wasm32, |(arch, _)| arch);
     let language = if name.ends_with("++") {
         Language::Cxx
     } else {
@@ -55,8 +51,21 @@ pub fn target_triple(arch: WasmArch) -> String {
     format!("{}-unknown-unknown", arch.as_str())
 }
 
-pub fn tool_prefix(arch: WasmArch) -> String {
-    format!("{}posix", arch.as_str())
+/// What the names of the SDK's commands for `arch` begin with, before the
+/// hyphen.
+pub fn tool_prefix(arch: WasmArch) -> &'static str {
+    match arch {
+        WasmArch::Wasm32 => "wasm32posix",
+        WasmArch::Wasm64 => "wasm64posix",
+    }
+}
+
+/// The architecture and the tool in a name such as `wasm64posix-c++`.
+pub fn split_tool_name(name: &str) -> Option<(WasmArch, &str)> {
+    [WasmArch::Wasm32, WasmArch::Wasm64].into_iter().find_map(|arch| {
+        let tool = name.strip_prefix(tool_prefix(arch))?.strip_prefix('-')?;
+        Some((arch, tool))
+    })
 }
 
 pub fn sysroot_dir(arch: WasmArch) -> &'static str {

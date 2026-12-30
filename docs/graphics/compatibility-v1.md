@@ -3193,9 +3193,8 @@ succeeds, wlroots compiles `render/dmabuf_linux.c`, which includes
 `LINUX_VERSION_CODE` (6.0) names the Linux uAPI release the overlay
 headers mirror, not the running system. Only wlroots' Vulkan renderer,
 which Kandelo does not build, calls those helpers. Their runtime check
-also requires `uname()` to report `Linux`, which Kandelo does not
-(`wasm-posix`). So the header changes what compiles, not what wlroots
-does at runtime.
+also requires `uname()` to report `Linux`; here it reports `Kandelo`. So
+the header changes what compiles, not what wlroots does at runtime.
 
 ## Landing scope
 

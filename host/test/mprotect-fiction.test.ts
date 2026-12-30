@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readWasmCustomSectionPayload } from "../src/shared/constants";
 import { runCentralizedProgram } from "./centralized-test-helper";
+import { sdkTool } from "./support/sdk-tool";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const source = join(repoRoot, "examples/mprotect_fiction_test.c");
@@ -22,7 +23,7 @@ function compile(
   const out = join(mkdtempSync(join(tmpdir(), "mprotect-fiction-")), "t.wasm");
   const childEnv: NodeJS.ProcessEnv = { ...process.env, ...env };
   if (!("KANDELO_FICTIONS" in env)) delete childEnv.KANDELO_FICTIONS;
-  const result = spawnSync(join(repoRoot, `sdk/bin/${arch}posix-cc`),
+  const result = spawnSync(join(repoRoot, "sdk/bin", sdkTool(arch, "cc")),
     [input, "-o", out, ...args], { encoding: "utf8", env: childEnv });
   return { out, ...result };
 }

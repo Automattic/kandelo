@@ -201,6 +201,14 @@ impl Arch {
             Arch::Wasm64 => "wasm64",
         }
     }
+    /// An SDK command for this architecture.
+    fn tool(self, name: &str) -> String {
+        let prefix = match self {
+            Arch::Wasm32 => "wasm32posix",
+            Arch::Wasm64 => "wasm64posix",
+        };
+        format!("{prefix}-{name}")
+    }
 }
 
 pub fn run(args: Vec<String>) -> Result<(), String> {
@@ -580,7 +588,7 @@ fn measure_package(
     // build: it runs its test programs (through the probe server) instead of
     // guessing. Any other spelling, even one config.sub canonicalizes to the
     // same system, makes Autoconf assume a cross build.
-    let configure = format!("{}posix-configure", arch.name());
+    let configure = arch.tool("configure");
     let host = Command::new(&configure).arg("--print-host").output().map_err(|e| format!("run {configure}: {e}"))?;
     if !host.status.success() {
         return Err(format!("{configure} --print-host failed ({})", host.status));
@@ -599,7 +607,7 @@ fn measure_package(
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
         .stderr(log)
         .status()
-        .map_err(|e| format!("run {}posix-configure: {e}", arch.name()))?;
+        .map_err(|e| format!("run {configure}: {e}"))?;
     if !status.success() {
         return Err(format!(
             "{} configure failed ({status}); see {}",
@@ -913,7 +921,7 @@ struct SdkView {
 
 impl SdkView {
     fn load(arch: Arch, work: &Path, functions: &BTreeSet<String>) -> Result<Self, String> {
-        let cc = format!("{}posix-cc", arch.name());
+        let cc = arch.tool("cc");
         let output = Command::new(&cc)
             .args(["-E", "-v", "-x", "c", "/dev/null", "-o", "/dev/null"])
             .output()
@@ -1551,18 +1559,27 @@ fn check_no_recipe_overrides(vars: &BTreeSet<String>) -> Result<(), String> {
 }
 
 /// Whether a build script runs configure with config.site loaded: through
-/// the `{arch}posix-configure` wrapper (which sets CONFIG_SITE) or by naming
+/// the SDK's configure wrapper (which sets CONFIG_SITE) or by naming
 /// CONFIG_SITE itself. Scripts that only ask the wrapper for `--print-host`
 /// and call configure directly never read config.site, so their exports
 /// override nothing.
 fn loads_config_site(text: &str) -> bool {
+    // The wrapper by name, or through scripts/package-build-roots.sh.
+    let wrappers = [
+        Arch::Wasm32.tool("configure"),
+        Arch::Wasm64.tool("configure"),
+        "$KANDELO_PACKAGE_SDK_TARGET-configure\"".to_string(),
+        "${KANDELO_PACKAGE_SDK_TARGET}-configure\"".to_string(),
+    ];
     text.lines().any(|line| {
         let line = line.trim_start();
         if line.starts_with('#') {
             return false;
         }
         line.contains("CONFIG_SITE")
-            || line.match_indices("posix-configure").any(|(at, _)| !line[at + "posix-configure".len()..].trim_start().starts_with("--print-host"))
+            || wrappers.iter().any(|wrapper| {
+                line.split(wrapper.as_str()).skip(1).any(|rest| !rest.trim_start().starts_with("--print-host"))
+            })
     })
 }
 
@@ -1956,6 +1973,8 @@ fi
     fn recipe_override_check_skips_scripts_without_config_site() {
         assert!(loads_config_site("wasm32posix-configure --prefix=/x\n"));
         assert!(loads_config_site("CONFIG_SITE=/x ./configure\n"));
+        assert!(loads_config_site("\"$KANDELO_PACKAGE_SDK_TARGET-configure\" --prefix=/x\n"));
+        assert!(!loads_config_site("./configure --host=\"$(\"$KANDELO_PACKAGE_SDK_TARGET-configure\" --print-host)\"\n"));
         assert!(!loads_config_site("./configure --host=\"$(wasm32posix-configure --print-host)\"\n"));
         assert!(!loads_config_site("# wasm32posix-configure sets CONFIG_SITE\n./configure\n"));
     }

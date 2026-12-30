@@ -41,7 +41,7 @@ export interface VfsImageMetadata {
   version: 1;
   /**
    * Exact kernel ABI this image expects when it carries ABI-bound artifacts
-   * such as wasm-posix user programs. Omit for data-only images.
+   * such as programs. Omit for data-only images.
    */
   kernelAbi?: number;
   /** Free-form builder id, e.g. "mkrootfs build" or a package script name. */

@@ -24,7 +24,7 @@ kandelo_libevent_configure "$SRC_DIR" "$ARCH"
 make -j4 test/regress TESTPROGRAMS= \
     "test_regress_DEPENDENCIES=$WASM_POSIX_DEP_LIBEVENT_DIR/lib/libevent_pthreads.a $WASM_POSIX_DEP_LIBEVENT_DIR/lib/libevent.a" \
     "test_regress_LDADD=$WASM_POSIX_DEP_LIBEVENT_DIR/lib/libevent_pthreads.a $WASM_POSIX_DEP_LIBEVENT_DIR/lib/libevent.a -pthread -L$WASM_POSIX_DEP_ZLIB_DIR/lib -lz"
-"${ARCH}posix-cc" -O2 "$SCRIPT_DIR/backend.c" \
+"$KANDELO_PACKAGE_SDK_TARGET-cc" -O2 "$SCRIPT_DIR/backend.c" \
     -I"$WASM_POSIX_DEP_LIBEVENT_DIR/include" \
     "$WASM_POSIX_DEP_LIBEVENT_DIR/lib/libevent_core.a" -o "$WORK_DIR/backend.wasm"
 export WASM_POSIX_INSTALL_LOCAL_MIRROR=0

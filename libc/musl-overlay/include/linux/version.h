@@ -15,7 +15,7 @@
  * uAPI first contains every definition the overlay mirrors. The newest is
  * DMA_BUF_IOCTL_{EXPORT,IMPORT}_SYNC_FILE (Linux 6.0). It describes these
  * headers, not the running system. Kandelo is not Linux: uname() reports
- * the sysname "wasm-posix" and Kandelo's own release, and code that decides
+ * the sysname "Kandelo" and Kandelo's own release, and code that decides
  * at runtime from the uname() of a "Linux" system (as wlroots does) takes
  * its non-Linux path. Raise the value only when an overlay header gains a
  * definition from a newer Linux release.

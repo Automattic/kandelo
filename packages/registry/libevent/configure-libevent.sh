@@ -9,7 +9,7 @@ kandelo_libevent_configure() {
     export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
     if [ "$arch" = wasm64 ]; then export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot64"; fi
     cd "$source_dir"
-    CFLAGS="${CFLAGS:--O2}" "${arch}posix-configure" \
+    CFLAGS="${CFLAGS:--O2}" "$KANDELO_PACKAGE_SDK_TARGET-configure" \
         --prefix=/usr --enable-static --disable-shared \
         --disable-openssl --disable-samples
     make include/event2/event-config.h

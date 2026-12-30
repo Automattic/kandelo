@@ -308,11 +308,11 @@ TERMINFO_PREFIX="$BUILD_STATE_ROOT/terminfo-install"
 mkdir -p "$TERMINFO_BUILD_DIR"
 (
     cd "$TERMINFO_BUILD_DIR"
-    CC="${WASM_ARCH}posix-cc" CXX="${WASM_ARCH}posix-c++" \
-        AR="${WASM_ARCH}posix-ar" RANLIB="${WASM_ARCH}posix-ranlib" \
+    CC="$KANDELO_PACKAGE_SDK_TARGET-cc" CXX="$KANDELO_PACKAGE_SDK_TARGET-c++" \
+        AR="$KANDELO_PACKAGE_SDK_TARGET-ar" RANLIB="$KANDELO_PACKAGE_SDK_TARGET-ranlib" \
         CFLAGS=-O2 cf_cv_working_poll=yes cf_cv_ar_flags=-curvD \
         "$TERMINFO_SOURCE_DIR/configure" \
-        --host="$("${WASM_ARCH}posix-configure" --print-host)" \
+        --host="$("$KANDELO_PACKAGE_SDK_TARGET-configure" --print-host)" \
         --prefix="$TERMINFO_PREFIX" \
         --without-cxx --without-cxx-binding --without-ada --without-tests \
         --without-progs --without-manpages --without-shared --without-debug \

@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { runCentralizedProgram } from "./centralized-test-helper";
+import { sdkTool } from "./support/sdk-tool";
 
 // Clang lowers __int128 multiply and shifts and every long double (fp128)
 // operation to compiler builtins that the SDK compiles into each executable
@@ -17,7 +18,7 @@ const compilerRt = join(repoRoot, "libc/glue/compiler_rt.c");
 // Absolute path, never a bare `wasm32posix-cc`: a bare name resolves through
 // PATH and can pick up a different worktree's SDK.
 const sdkCc = (arch: "wasm32" | "wasm64") =>
-  join(repoRoot, "sdk", "bin", `${arch}posix-cc`);
+  join(repoRoot, "sdk", "bin", sdkTool(arch, "cc"));
 // The SDK driver compiles the glue at -O2; the other levels guard packages
 // that compile compiler_rt.c themselves and future driver changes.
 const optLevels = ["-O1", "-O2", "-O3", "-Os", "-Oz"] as const;

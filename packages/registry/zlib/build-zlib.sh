@@ -22,9 +22,11 @@ TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
 
 case "$TARGET_ARCH" in
     wasm32)
+        SDK_TARGET=wasm32posix
         SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
         ;;
     wasm64)
+        SDK_TARGET=wasm64posix
         SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot64}"
         ;;
     *)
@@ -34,9 +36,9 @@ case "$TARGET_ARCH" in
 esac
 export WASM_POSIX_SYSROOT="$SYSROOT"
 
-CC="${TARGET_ARCH}posix-cc"
-AR="${TARGET_ARCH}posix-ar"
-RANLIB="${TARGET_ARCH}posix-ranlib"
+CC="$SDK_TARGET-cc"
+AR="$SDK_TARGET-ar"
+RANLIB="$SDK_TARGET-ranlib"
 for tool in "$CC" "$AR" "$RANLIB"; do
     command -v "$tool" >/dev/null || {
         echo "ERROR: $tool not found after sourcing sdk/activate.sh" >&2

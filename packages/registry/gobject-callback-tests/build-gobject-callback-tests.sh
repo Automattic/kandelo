@@ -38,9 +38,9 @@ libs=(-Wl,--start-group "$WASM_POSIX_DEP_GLIB_DIR/lib/libgobject-2.0.a" \
     "$WASM_POSIX_DEP_ZLIB_DIR/lib/libz.a" -lm -ldl -Wl,--end-group)
 # Both the actual installed library and callbacks remain separate translation
 # units; do not use LTO or synthetic copies of GObject/ffi implementation.
-"${ARCH}posix-cc" "${cc_flags[@]}" -I"$SCRIPT_DIR" -c "$SCRIPT_DIR/callbacks.c" -o "$WORK_DIR/callbacks.o"
-"${ARCH}posix-cc" "${cc_flags[@]}" -I"$SCRIPT_DIR" -c "$SCRIPT_DIR/contract.c" -o "$WORK_DIR/contract.o"
-"${ARCH}posix-cc" -pthread "$WORK_DIR/contract.o" "$WORK_DIR/callbacks.o" "${libs[@]}" -o "$WORK_DIR/gobject-contract.wasm"
+"$KANDELO_PACKAGE_SDK_TARGET-cc" "${cc_flags[@]}" -I"$SCRIPT_DIR" -c "$SCRIPT_DIR/callbacks.c" -o "$WORK_DIR/callbacks.o"
+"$KANDELO_PACKAGE_SDK_TARGET-cc" "${cc_flags[@]}" -I"$SCRIPT_DIR" -c "$SCRIPT_DIR/contract.c" -o "$WORK_DIR/contract.o"
+"$KANDELO_PACKAGE_SDK_TARGET-cc" -pthread "$WORK_DIR/contract.o" "$WORK_DIR/callbacks.o" "${libs[@]}" -o "$WORK_DIR/gobject-contract.wasm"
 export WASM_POSIX_INSTALL_LOCAL_MIRROR=0 WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 install_local_binary gobject-callback-tests "$WORK_DIR/gobject-contract.wasm" gobject-contract.wasm
@@ -48,19 +48,19 @@ install_local_binary gobject-callback-tests "$WORK_DIR/gobject-contract.wasm" go
 # keep callback definitions in a separate translation unit and retain all
 # ordinary upstream targets below, including their currently failing cases.
 for name in binding-contract binding-callbacks; do
-    "${ARCH}posix-cc" "${cc_flags[@]}" -std=gnu11 -Wall -Wextra -Werror \
+    "$KANDELO_PACKAGE_SDK_TARGET-cc" "${cc_flags[@]}" -std=gnu11 -Wall -Wextra -Werror \
         -I"$SCRIPT_DIR" -c "$SCRIPT_DIR/$name.c" -o "$WORK_DIR/$name.o"
 done
-"${ARCH}posix-cc" -pthread "$WORK_DIR/binding-contract.o" "$WORK_DIR/binding-callbacks.o" \
+"$KANDELO_PACKAGE_SDK_TARGET-cc" -pthread "$WORK_DIR/binding-contract.o" "$WORK_DIR/binding-callbacks.o" \
     "${libs[@]}" -o "$WORK_DIR/gobject-binding-lifecycle.wasm"
 install_local_binary gobject-callback-tests "$WORK_DIR/gobject-binding-lifecycle.wasm" gobject-binding-lifecycle.wasm
 # The same reference case also runs against Kandelo's real installed GLib:
 # direct class handlers, chained overrides, ordinary userdata and cleanup.
-"${ARCH}posix-cc" "${cc_flags[@]}" \
+"$KANDELO_PACKAGE_SDK_TARGET-cc" "${cc_flags[@]}" \
     "$REPO_ROOT/packages/registry/glib/tests/class-handler/native-gobject.c" \
     "${libs[@]}" -o "$WORK_DIR/gobject-class-handler-contract.wasm"
 install_local_binary gobject-callback-tests "$WORK_DIR/gobject-class-handler-contract.wasm" gobject-class-handler-contract.wasm
-"${ARCH}posix-cc" "${cc_flags[@]}" "$SCRIPT_DIR/child-watch-contract.c" \
+"$KANDELO_PACKAGE_SDK_TARGET-cc" "${cc_flags[@]}" "$SCRIPT_DIR/child-watch-contract.c" \
     "${libs[@]}" -o "$WORK_DIR/gobject-child-watch-contract.wasm"
 install_local_binary gobject-callback-tests "$WORK_DIR/gobject-child-watch-contract.wasm" gobject-child-watch-contract.wasm
 # Use the pinned GObject Meson test flags so expected diagnostics keep their
@@ -72,6 +72,6 @@ for name in type basic-signals signals closure defaultiface dynamictype accumula
         defaultiface|dynamictype) sources+=("$TEST_DIR/testmodule.c");;
         signals|accumulator) sources+=("$GEN_DIR/marshalers.c");;
     esac
-    "${ARCH}posix-cc" "${cc_flags[@]}" "${upstream_flags[@]}" "${sources[@]}" "${libs[@]}" -o "$WORK_DIR/gobject-$name.wasm"
+    "$KANDELO_PACKAGE_SDK_TARGET-cc" "${cc_flags[@]}" "${upstream_flags[@]}" "${sources[@]}" "${libs[@]}" -o "$WORK_DIR/gobject-$name.wasm"
     install_local_binary gobject-callback-tests "$WORK_DIR/gobject-$name.wasm" "gobject-$name.wasm"
 done

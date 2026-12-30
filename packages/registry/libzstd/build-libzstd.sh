@@ -30,9 +30,9 @@ case "$TARGET_ARCH" in
 esac
 export WASM_POSIX_SYSROOT="$SYSROOT"
 
-CC="${TARGET_ARCH}posix-cc"
-AR="${TARGET_ARCH}posix-ar"
-RANLIB="${TARGET_ARCH}posix-ranlib"
+CC="$KANDELO_PACKAGE_SDK_TARGET-cc"
+AR="$KANDELO_PACKAGE_SDK_TARGET-ar"
+RANLIB="$KANDELO_PACKAGE_SDK_TARGET-ranlib"
 for tool in "$CC" "$AR" "$RANLIB"; do
     command -v "$tool" >/dev/null || { echo "ERROR: $tool not found after sdk/activate.sh" >&2; exit 1; }
 done

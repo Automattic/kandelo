@@ -5,13 +5,14 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runCentralizedProgram } from "./centralized-test-helper";
+import { sdkTool } from "./support/sdk-tool";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const source = join(repoRoot, "examples/mprotect_opt_in_test.c");
 
 function compile(arch: "wasm32" | "wasm64", extra: string[]) {
   const out = join(mkdtempSync(join(tmpdir(), "mprotect-")), "t.wasm");
-  const result = spawnSync(join(repoRoot, `sdk/bin/${arch}posix-cc`),
+  const result = spawnSync(join(repoRoot, "sdk/bin", sdkTool(arch, "cc")),
     [source, "-o", out, ...extra], { encoding: "utf8" });
   return { out, ...result };
 }
