@@ -1158,7 +1158,9 @@ function forkActivationUnavailableMessage(
  * Functions that live as long as a library. WHY they are created here and not
  * in `instantiateSharedLibrarySteps`: a closure keeps the variables of the
  * function it is created in. For LLVM's libraries, that function's import and
- * export lists are hundreds of megabytes in every thread of a program.
+ * export lists are hundreds of megabytes in every thread of a program. A
+ * bundler that moves a function into its only caller undoes this, so the app's
+ * build does not (`terserOptions` in apps/browser-demos/vite.config.ts).
  */
 
 /** Release a prepared activation the first time it is called. */
