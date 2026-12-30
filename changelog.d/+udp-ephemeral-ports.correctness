@@ -1,0 +1,1 @@
+**UDP sockets that ask for any free port each get their own.** When a program binds a UDP socket to port 0, the kernel now skips ports that another socket has, also when both set `SO_REUSEADDR`. Before, such servers in different processes were given the same port, and datagrams for one reached another; OpenSSL's DTLS tests failed when they ran in parallel.
