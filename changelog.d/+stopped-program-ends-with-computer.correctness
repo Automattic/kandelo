@@ -1,0 +1,1 @@
+**A stopped program ends with its computer like any other.** If you closed a computer while a program was stopped, for example with Ctrl-Z, Kandelo waited for the program in vain and then ended it by force, and nobody heard of its end. Now it ends at once and its exit is reported, on Node.js and in browsers.
