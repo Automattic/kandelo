@@ -46,6 +46,9 @@ export WASM_POSIX_SYSROOT="$SYSROOT"
 
 echo "==> Staging verified Binaryen ${WASM_POSIX_DEP_VERSION} source..."
 kandelo_package_stage_primary_source binaryen "$SRC_DIR" "$WORK_DIR"
+# [RUNTIME-WORKAROUND: BINARYEN-THREAD-POOL-DEADLOCK] wasm-opt hangs when the system
+# refuses it a thread. The patch says more.
+patch --fuzz=0 -p1 -d "$SRC_DIR" < "$SCRIPT_DIR/patches/0001-end-threads-without-the-pool-lock.patch"
 
 # Binaryen reports malformed input by throwing (its parsers and validator
 # use C++ exceptions), so exceptions stay on and are lowered to wasm-EH.

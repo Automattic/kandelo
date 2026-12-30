@@ -1172,6 +1172,11 @@ and [Revisit Binaryen's constraint-analysis pass](future-improvements.md#revisit
 A recipe that runs `wasm-opt` itself at one of those levels must pass the
 same flag.
 
+The guest's `wasm-opt` carries one patch. Unpatched, it hangs when a program may
+use so little memory that a later one of its threads finds no room for a stack;
+patched, it goes on with one thread. See the registry entry
+[`BINARYEN-THREAD-POOL-DEADLOCK`](../tests/runtime-workarounds/BINARYEN-THREAD-POOL-DEADLOCK/entry.md).
+
 Last, the SDK stamps every executable it links (not shared libraries)
 with the `kandelo.abi.contract` digest from the glue
 directory's `kandelo-abi-contract.txt`, which the host compares with the

@@ -1,0 +1,30 @@
+id = "BINARYEN-THREAD-POOL-DEADLOCK"
+kind = "bug"
+status = "confirmed"
+runtimes = ["wasm-opt"]
+summary = "wasm-opt deadlocks at startup when the system refuses it a thread after it has made others: ThreadPool::initialize joins them while it holds the lock they need"
+reports = "human-only"
+
+[[repro]]
+kind = "script"
+entry = "run.sh"
+targets = ["wasm-opt"]
+self_judging = true
+timeout_seconds = 60
+
+[[observed]]
+runtime = "wasm-opt"
+version = "wasm-opt version 134"
+os = "macos"
+reproduced = true
+date = 2026-12-30
+source = "suite"
+released = true
+
+[[sites_without_tags]]
+path = "packages/registry/binaryen/build.toml"
+note = "Lists the patch as an input of the recipe."
+
+[[sites_without_tags]]
+path = "docs/sdk-guide.md"
+note = "Prose: the guest's wasm-opt carries the patch; links this entry."

@@ -1,0 +1,36 @@
+# Go on with one thread when the system refuses another
+#
+# [RUNTIME-WORKAROUND: BINARYEN-THREAD-POOL-DEADLOCK]
+# The entry in tests/runtime-workarounds has the reproduction and the draft of a
+# report to Binaryen.
+#
+# Purpose: ThreadPool::initialize (src/support/threads.cpp) catches a refused
+# std::thread, ends the threads that it made so far, and goes on with one
+# thread. The patch gives up the pool's lock before it waits for their end.
+#
+# Reason: each of those threads takes the same lock (notifyThreadIsReady) before
+# it can end, so wasm-opt waited for ever if at least one thread was made before
+# the refused one. The guest's cc runs wasm-opt after linking. On a computer
+# that is short of memory or of Workers, a compile hung instead of going on.
+#
+# Justification: Kandelo answers pthread_create with EAGAIN, as POSIX has it.
+# The fault is upstream's on every system: its threads.cpp, compiled natively on
+# macOS with a pthread_create that refuses the second thread, hangs the same
+# way. test/refused-thread.test.ts runs wasm-opt with little memory. What
+# wasm-opt writes is the same, so it still matches the one of the build machine
+# (flake.nix), which is not patched.
+#
+# Exit: drop it with a Binaryen release that ends these threads without holding
+# threadMutex, and retire the entry.
+#
+# @suggest-upstream
+--- a/src/support/threads.cpp
++++ b/src/support/threads.cpp
+@@ -142,6 +142,7 @@
+       // failed to create a thread - don't use multithreading, as if num cores
+       // == 1
+       DEBUG_POOL("could not create thread\n");
++      lock.unlock(); // they need it to end
+       threads.clear();
+       return;
+     }
