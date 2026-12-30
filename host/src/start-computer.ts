@@ -166,8 +166,7 @@ export async function startComputer<Image extends LaunchedImage>(
   });
   if (image !== undefined) {
     configureRootfsOverlayFromImage(kernel, {
-      ...(image === null ? { standaloneVolume: true as const }
-        : { imageRead: image.read, imageLength: image.length, integrity: image.integrity }),
+      image: image ?? undefined,
       onLazyProgress: (event) => post({ type: "lazy_download", event }),
       nosuid: message.rootfsNosuid === true,
       lazyFetcher: platform.fetchLazyFile,

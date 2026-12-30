@@ -619,8 +619,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
           : new Uint8Array(options.rootfsImage),
     );
     configureRootfsOverlayFromImage(kernelWorker, {
-      imageRead: imageReadFromContainer(container),
-      imageLength: container.byteLength,
+      image: { read: imageReadFromContainer(container), length: container.byteLength },
       nosuid: options.rootfsNosuid ?? false,
     });
   }

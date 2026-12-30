@@ -189,7 +189,7 @@ function openProcessMemories(limits: ProcessLimits): void {
  * would otherwise fail later with a confusing certificate error.
  */
 async function installBrowserCa(kernel: CentralizedKernelWorker, caCertPem: string, saved: boolean): Promise<void> {
-  if (!kernel.servesRoot) return;
+  if (!kernel.root.inKernel) return;
   try {
     if (saved) {
       await kernel.requests.ask(MACHINE_REQUEST.removeFile, BROWSER_MITM_CA_BUNDLE_PATH)
@@ -208,7 +208,7 @@ async function installBrowserCa(kernel: CentralizedKernelWorker, caCertPem: stri
     if (saved) {
       if (!(error instanceof MachineRequestError)
         || (error.errno !== ERRNO.ENOMEM && error.errno !== ERRNO.ENOSPC)) throw error;
-      try { kernel.syncRootfsPersistence(); }
+      try { kernel.root.sync(); }
       catch { throw error; }
       computer.post({ type: "host_diagnostic", pid: 0, source: "Browser TLS",
         message: `TLS bundle unavailable after a clean persistence sync; guest HTTPS may fail: ${formatHostErrorDiagnostic(error)}` });
@@ -495,8 +495,8 @@ const computer: ComputerWorker<ProcessInfo, InitMessage, KernelToMainMessage> = 
   started() {
     const pcmPort = connectSound();
     computer.post({
-      type: "ready", pcmPort, rootfsFormatVersion: computer.kernel.getRootfsFormatVersion(),
-      rootfsJournalEnabled: computer.kernel.getRootfsJournalEnabled(),
+      type: "ready", pcmPort, rootfsFormatVersion: computer.kernel.root.formatVersion,
+      rootfsJournalEnabled: computer.kernel.root.journaled,
     }, [pcmPort]);
   },
   openTemporary: () => openOpfsDeferredByteStorage(),

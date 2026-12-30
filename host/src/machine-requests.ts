@@ -33,7 +33,7 @@ export interface MachineRequestPlatform<Program extends LaunchedImage> {
   readonly runtime: ProgramRuntime<Program>;
   post(message: SharedToOwner, transfer?: ArrayBuffer[]): void;
   /** A place for an image while it is made. */
-  readonly openTemporary: Parameters<CentralizedKernelWorker["exportRootfsImageBytes"]>[0];
+  readonly openTemporary: Parameters<CentralizedKernelWorker["root"]["exportBytes"]>[0];
   /** Open the file that a message names, which must be new, for `write`. If that
    * fails, nothing of it stays. */
   writeFile<Result>(
@@ -80,28 +80,28 @@ export function machineRequests<Program extends LaunchedImage>(
     },
 
     export_rootfs_image() {
-      if (!kernel().hasRootfs()) throw new Error("rootfs export requires a VFS-backed kernel");
+      if (!kernel().root.inKernel) throw new Error("rootfs export requires a VFS-backed kernel");
       return snapshotGate.runSnapshot(async () => {
         runtime.assertIdle();
-        return kernel().exportRootfsImageBytes(platform.openTemporary);
+        return kernel().root.exportBytes(platform.openTemporary);
       });
     },
 
     export_rootfs_image_to_file(message) {
       const { requestId, portable, reportProgress } = message;
-      if (!kernel().hasRootfs()) throw new Error("rootfs export requires a VFS-backed kernel");
+      if (!kernel().root.inKernel) throw new Error("rootfs export requires a VFS-backed kernel");
       const onProgress = reportProgress
         ? (progress: StagedRootfsImageProgress) => post({ type: "rootfs_image_export_progress", requestId, progress })
         : undefined;
       if (portable) {
         return platform.writeFile(message, async (storage) => ({
           length: await snapshotGate.runSnapshot(() =>
-            retryKernelEntryResult(() => kernel().stageBootableRootfsImage(storage, onProgress))),
+            retryKernelEntryResult(() => kernel().root.exportPortable(storage, onProgress))),
         }));
       }
       return snapshotGate.runSnapshot(async () => {
         runtime.assertIdle();
-        return platform.writeFile(message, async (storage) => kernel().writeRootfsImageTo(storage, onProgress));
+        return platform.writeFile(message, async (storage) => kernel().root.exportTo(storage, onProgress));
       });
     },
 

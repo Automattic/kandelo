@@ -655,14 +655,13 @@ test("OPFS deferred resolution isolates deployment aliases", async ({ page, base
           let calls = 0;
           const addresses = [];
           const native = {
-            configureRootfsOverlay(value) {
-              resolution = value;
+            root: {
+              use(source) { resolution = source.resolution; },
+              fetched: kernel,
             },
-            setRootfsExportLazyResolver() {},
-            rootfsResolutionKernel: () => kernel,
           };
           configureRootfsOverlayFromImage(native, {
-            imageRead: () => 0, imageLength: 0, nosuid: true,
+            nosuid: true,
             resolvedStore: store,
             lazyUrlMap: { first: "https://same.invalid/data", second: "https://same.invalid/data" },
             lazyFetcher: async address => {

@@ -18,6 +18,7 @@ import {
 } from "../src/generated/abi";
 import { createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
 import { NodeKernelHost, type NodeKernelHostOptions, type NodeStartOptions } from "../src/node-kernel-host";
+import { imageReadFromContainer } from "../src/vfs/deferred-fetch";
 import { configureRootfsOverlayFromImage } from "../src/process-lifecycle";
 import type { DiskDirectory, DiskStorage } from "../src/vfs/disk-files";
 import { NodePlatformIO } from "../src/vfs/host-directories";
@@ -373,12 +374,7 @@ describe("a program's writes on a disk that fails", () => {
       config: {}, io: new NodePlatformIO(),
     });
     configureRootfsOverlayFromImage(worker, {
-      imageLength: image.length,
-      imageRead: (offset, destination) => {
-        const bytes = image.subarray(offset, offset + destination.length);
-        destination.set(bytes);
-        return bytes.length;
-      },
+      image: { length: image.length, read: imageReadFromContainer(image) },
       nosuid: false,
     });
     await worker.init(kernel.slice(0), { directory: disk, report: () => {}, onStorage });
