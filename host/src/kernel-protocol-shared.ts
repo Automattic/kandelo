@@ -137,6 +137,22 @@ export interface ReplicationLogMessage {
   error?: string;
 }
 
+/** End the replication log of a frozen machine with a seal
+ * (`sealReplicationLog`). Answered with the last bytes of the log. */
+export interface SealReplicationLogRequestMessage {
+  type: "seal_replication_log";
+  requestId: number;
+}
+
+/** Make a copy that reached the seal of its log the machine itself
+ * (`takeOverReplication`). */
+export interface TakeOverReplicationRequestMessage {
+  type: "take_over_replication";
+  requestId: number;
+  timeoutMs: number;
+  record: boolean;
+}
+
 /** Start a machine from a `MachineCheckpoint` in place of a new one. `init`
  * answers once every restored thread has parked, or fails after
  * `timeoutMs`; the machine then stays frozen until `thaw`.
@@ -400,6 +416,8 @@ export type SharedToWorker =
   | AbandonReplicationOrderRequestMessage
   | StreamReplicationLogRequestMessage
   | FeedReplicationLogRequestMessage
+  | SealReplicationLogRequestMessage
+  | TakeOverReplicationRequestMessage
   | HttpRequestMessage
   | KmsAttachStatsMessage;
 

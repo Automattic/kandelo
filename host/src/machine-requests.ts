@@ -107,6 +107,8 @@ export function machineRequests<Program extends LaunchedImage>(
       ? (log) => post({ type: "replication_log", log }, [log.buffer])
       : undefined, (error) => post({ type: "replication_log", error: error.message })),
     feed_replication_log: ({ log }) => kernel().feedReplicationLog(log),
+    seal_replication_log: () => kernel().sealReplicationLog(),
+    take_over_replication: ({ timeoutMs, record }) => kernel().takeOverReplication(timeoutMs, record),
   };
 
   return (message) => {

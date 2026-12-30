@@ -737,6 +737,16 @@ impl MachineRequests {
         }
     }
 
+    /// The host of a copy takes the machine over
+    /// (`replication::Replication::take_over`). Every request ends: the
+    /// owner that made them is that of the recording machine, and the new
+    /// host has no bytes of an input that was not all given.
+    pub fn taken_over(&mut self) {
+        while let Some(id) = self.requests.keys().next().copied() {
+            self.end(id);
+        }
+    }
+
     /// Put the next bytes of the answer to request `id` in `out`. Returns how
     /// many, and whether the answer ends with them. The request ends then, and
     /// with any error but `EAGAIN`: a notice says when to ask again.
@@ -1277,6 +1287,22 @@ mod tests {
         read.extend(drain(pipe, usize::MAX >> 40));
         assert_eq!(read, bytes);
         assert!(machine.requests.requests.is_empty());
+    }
+
+    #[test]
+    fn a_take_over_ends_every_request_and_leaves_the_input_open() {
+        let mut machine = Machine::new();
+        let (pid, pipe) = reader(&mut machine);
+        let bytes = alloc::vec![7; crate::pipe::DEFAULT_PIPE_CAPACITY + 5];
+        assert_eq!(machine.begin(1, &give(pid, &bytes, true)), Err(Errno::EAGAIN));
+        assert_eq!(machine.begin(2, &record(wire::KIND_WATCH, b"/", [0; 4])), Ok(true));
+
+        machine.requests.taken_over();
+
+        assert!(machine.requests.requests.is_empty());
+        assert_eq!(drain(pipe, usize::MAX >> 40).len(), crate::pipe::DEFAULT_PIPE_CAPACITY, "what the kernel took");
+        assert_eq!(machine.ask(&give(pid, b"next", false), 4096), Ok(Vec::new()), "the new owner gives input");
+        assert_eq!(drain(pipe, 100), b"next");
     }
 
     #[test]

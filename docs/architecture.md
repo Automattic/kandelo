@@ -1817,6 +1817,38 @@ order and those events, so a copy can repeat them.
 11. `abandonReplicationOrder()` ends the log of a copy that follows: the
     copy takes no later bytes into its order, and every call that waited
     goes on. With nothing named next, no task has diverged.
+12. The freezes of the host are in the log. The machine writes an entry
+    when its host arms a freeze (`kernel_freeze_arm`) and when it ends
+    one (`kernel_freeze_disarm`). A copy that follows arms a freeze of
+    its own when it runs the first entry, and ends it when it runs the
+    second. Its tasks then park where the tasks of the machine parked.
+    Such a freeze ends no wait for a turn: the log names the dispatch of
+    each call that the machine ran before its tasks parked. A copy that
+    its own host froze runs no recorded freeze.
+13. `sealReplicationLog()` ends the log of a frozen machine. The kernel
+    writes a seal as the last entry (`kernel_replication_seal`), and the
+    host gets the last bytes of the log. The machine records nothing
+    after the seal. A log with a seal has an end: the copy that reaches
+    it waits for no more bytes.
+14. `takeOverReplication()` makes that copy the machine
+    (`kernel_replication_take_over`). The kernel accepts when the copy
+    has run every entry before the seal and each of its tasks has parked
+    in a freeze. The kernel then leaves the replay, for no log or for a
+    recording of its own. Its tasks read the clock, the entropy source
+    and the events of the host of the copy from there. The monotonic
+    clock continues from the last monotonic reading of the log. The
+    freeze becomes that of the host of the copy, and the machine stays
+    frozen until that host thaws it. Every request that the owner of the
+    recording machine made ends: the new owner makes its own.
+15. Before the copy runs on, the two hosts can compare their machines.
+    `machineDigest(checkpoint)` (`host/src/migration/digest.ts`) gives
+    the SHA-256 of each process memory and each group memory of a
+    checkpoint, and `differingRegions` names the memories that two such
+    lists do not hold alike. Each host takes a checkpoint of its frozen
+    machine and digests it, and the embedder carries the digests and
+    decides. The kernel memory is not in the digest: it holds what
+    belongs to one host, such as the shift of its clock and the log
+    itself.
 
 A reading enters the log when the kernel makes it for a task or for
 itself inside an event of the host. The clock that deadlines of waits are
@@ -1866,6 +1898,14 @@ that the Worker of a thread makes for a `fork` or after a thaw. A freeze
 could not end its wait for a turn, so such a request has no dispatch in
 the log and waits for no turn.
 
+The sequence of a take-over is: the host of the machine calls `freeze()`,
+`sealReplicationLog()` and `checkpoint()`, and digests the checkpoint.
+The host of the copy gives the last bytes to `feedReplicationLog`, then
+calls `takeOverReplication()` and `checkpoint()`, and digests that
+checkpoint. When no memory differs, the host of the copy calls `thaw()`.
+The host of the sealed machine can thaw it as well: that machine then
+runs on without a log, and the embedder decides which of the two runs.
+
 Limits:
 
 - The log holds no name lookup, no datagram that a program sends, no
@@ -1896,9 +1936,13 @@ Limits:
   in seconds, so its host must drain often.
 - The realtime read that decides the timeout of `mq_timedsend` and
   `mq_timedreceive` does not pass through the log.
-- A copy that follows a log has no clock of its own after the log: a
-  task that reads the clock after `abandonReplicationOrder()` gets `EIO`.
-  No host takes over the machine yet.
+- A copy that leaves its log without a take-over has no clock of its
+  own: a task that reads the clock after `abandonReplicationOrder()` gets
+  `EIO`. Only a copy that reached the seal of its log takes over.
+- A take-over ends the requests of the owner of the recording machine.
+  Input that the kernel had not taken from such a request is lost.
+- The digest of a machine holds no kernel memory, so it does not show a
+  difference in the state of the kernel.
 - A copy that waits for a reading of its log (point 10) cannot be frozen
   before a feed brings that reading: its request reads no freeze request.
 - The threads of a memory group follow no order, so one can ask for a
