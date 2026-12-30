@@ -306,6 +306,8 @@ pub mod program_start_contract {
     pub const RUNS: i32 = 0;
     /// The process ended first.
     pub const ENDED: i32 = 1;
+    /// It ended first, and was reaped: nobody knows its status here any more.
+    pub const REAPED: i32 = 2;
 }
 
 /// What the kernel and its host say about a saved computer
@@ -4036,7 +4038,9 @@ pub mod abi {
     ///     it changed (`host_kms_set_master` and `host_kms_drop_master` are
     ///     gone).
     /// 206: a request waits for the end of all sound (`KIND_SOUND_END`).
-    pub const HOST_ADAPTER_VERSION: u32 = 206;
+    /// 207: `kernel_program_take_memory` tells a reaped process (`REAPED`) from
+    ///     one that never was.
+    pub const HOST_ADAPTER_VERSION: u32 = 207;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;

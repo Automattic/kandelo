@@ -289,8 +289,9 @@ interface RegisterProcessOptions {
 /** What the kernel says of a process that got the memory of its next program. */
 export type ProgramStart =
   | { readonly secureExec: boolean }
-  /** The process ended first, with this status. */
-  | { readonly ended: number };
+  /** The process ended first, with this status, unless it was reaped and
+   * nobody here heard of its end. */
+  | { readonly ended: number | undefined };
 
 
 /** What the kernel says about a `fork` child (`fork_launch_contract`). */
@@ -1590,7 +1591,7 @@ export class KernelDriver {
     let refused: Error | null = null;
     this.#runImmediateKernelEntry(operation, (entry) => {
       const taken = this.#requireMainScratchRegion().withLease((lease) => {
-        const { record_bytes: bytes, fields, ended } = PROGRAM_START;
+        const { record_bytes: bytes, fields, ended, reaped } = PROGRAM_START;
         // The kernel writes to it in this call: what a forked child shares with
         // its parent.
         this.#memoryBeingGiven = { pid, source };
@@ -1603,13 +1604,14 @@ export class KernelDriver {
           this.#memoryBeingGiven = undefined;
         }
         if (answer < 0) return answer;
+        if (answer === reaped) return { ended: this.processes.get(pid)?.ended };
         const record = new DataView(lease.copyOut(0, bytes).buffer);
         return answer === ended
           ? { ended: record.getInt32(fields.status, true) }
           : { generation: record.getBigUint64(fields.generation, true), secureExec: record.getUint32(fields.secure, true) === 1 };
       });
       if (typeof taken === "number") {
-        refused = new KernelTaskBindingError(pid, pid, -taken, "The kernel did not take the memory of a program");
+        refused = new KernelTaskBindingError(pid, pid, -taken, `The kernel did not take the memory of a program: errno ${-taken}`);
         return undefined;
       }
       if ("ended" in taken) {

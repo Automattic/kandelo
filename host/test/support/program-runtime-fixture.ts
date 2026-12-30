@@ -44,7 +44,7 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
   const exits: [number, number][] = [];
   const workers: { init: CentralizedWorkerInitMessage; handle: WorkerHandle }[] = [];
   /** What the kernel answers. */
-  const answers = { lives: true, ended: undefined as number | undefined, handoff: false, commit: 0 };
+  const answers = { lives: true, ended: undefined as number | undefined, reaped: false, handoff: false, commit: 0 };
   const note = <T>(line: string, value: T): T => { log.push(line); return value; };
   let startAsked = Promise.withResolvers<void>();
   const program: PreparedProgram = {
@@ -73,7 +73,7 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
             if (a === 0) tell(EFFECT.contain, { program, task, a: PARENT });
             fork.over(a === 1 ? 0 : "contained");
           } else if (a !== 0) tell(EFFECT.drop, { program, task, a: DROP.removed, b: a });
-          else if ((!answers.lives || answers.ended !== undefined) && fork.mode === PROCESS_FORK_MODE_FORK) tell(EFFECT.drop, { program, task, a: DROP.ended });
+          else if ((!answers.lives || answers.reaped || answers.ended !== undefined) && fork.mode === PROCESS_FORK_MODE_FORK) tell(EFFECT.drop, { program, task, a: DROP.ended });
           else tell(EFFECT.start, { program, task });
           if (kind === FACT.prepared && (a !== 0 || fork.mode === PROCESS_FORK_MODE_FORK)) fork.over(a);
           continue;
@@ -106,10 +106,10 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     registerProcess(pid) {
       // The launch goes on in the same turn.
       setTimeout(startAsked.resolve);
-      return note(`register ${pid}`, answers.lives && answers.ended === undefined ? { secureExec: false } : { ended: answers.ended ?? 137 });
+      return note(`register ${pid}`, answers.reaped ? { ended: undefined } : answers.lives && answers.ended === undefined ? { secureExec: false } : { ended: answers.ended ?? 137 });
     },
     replacedMainWasTold: (pid) => note(`replaced ${pid}`, true),
-    programState: (pid) => note(`state of ${pid}`, answers.ended ?? (answers.lives ? "runs" : "gone")),
+    programState: (pid) => note(`state of ${pid}`, answers.ended ?? (answers.lives && !answers.reaped ? "runs" : "gone")),
     forkLaunch: (program) => ({
       continuation: 3 * PAGE + 32,
       ...(forks.get(program)!.mode === PROCESS_FORK_MODE_VFORK

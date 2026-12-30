@@ -6038,3 +6038,13 @@ consumer's position; nothing watches `wake_seq` of the kernel's control block
 for it anymore.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 207
+
+`kernel_program_take_memory` answers `REAPED` for a process that ended and that
+its parent has already waited for, so its status is unknown. The host gives the
+memory back, as after `ENDED`. Only a number that no process has had is still
+`ESRCH`. A process can end this way in the middle of an exec, while the host
+waits for the threads of the old program to leave.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
