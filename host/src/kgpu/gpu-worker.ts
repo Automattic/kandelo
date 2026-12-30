@@ -156,7 +156,7 @@ function validInit(message: unknown): message is GpuWorkerInit {
  * shell decides nothing from them.
  *
  * WHY a factory export and not a patch of this module's classes: Node may
- * run this worker from tsup's bundle (dist/kgpu), whose classes are not
+ * run this worker from tsup's bundle, whose classes are not
  * the source modules a test imports. */
 interface KgpuObserver {
   record?(record: Uint8Array): void;

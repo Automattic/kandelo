@@ -1,10 +1,5 @@
-import { pathToFileURL } from "node:url";
 import { findRepoRoot, type LazyAssetResolution } from "./binary-resolver";
 import { NodeWorkerAdapter, type WorkerAdapter, type WorkerHandle } from "./worker-adapter";
-
-function currentModuleUrl(): string {
-  return typeof __filename === "undefined" ? import.meta.url : pathToFileURL(__filename).href;
-}
 
 /** Own one asynchronous freshness checkpoint for the image's whole URL cohort.
  * The first lazy read starts it; unused assets require no resolver preparation.
@@ -21,7 +16,7 @@ export class NodeLazyAssetResolver {
   constructor(
     urls: readonly string[],
     private readonly adapter: WorkerAdapter = new NodeWorkerAdapter(
-      new URL("./node-lazy-asset-resolver-entry.ts", currentModuleUrl()),
+      "node-lazy-asset-resolver-entry",
       // The canonical checker authenticates source-owned module locations.
       // A temporary bundle would lose that provenance and skip source checks.
       { bundleSource: false },
