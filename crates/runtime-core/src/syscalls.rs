@@ -26607,6 +26607,11 @@ pub(crate) mod tests {
             self.net_connect_calls.push((handle, addr.to_vec(), port));
             self.net_connect_result
         }
+        fn host_net_connect_from(
+            &mut self, handle: i32, addr: &[u8], port: u16, _: [u8; 4], _: u16, peer: crate::socket::PeerCred,
+        ) -> Result<(), Errno> {
+            self.host_net_connect(handle, addr, port, peer)
+        }
         fn host_net_connect_status(&mut self, _handle: i32) -> Result<(), Errno> {
             self.net_connect_status_result
         }
@@ -38058,6 +38063,31 @@ pub(crate) mod tests {
         sys_close(&mut proc, &mut host, fd).unwrap();
         host.pump();
         assert_eq!(host.net_close_calls, [(handle, false)]);
+    }
+
+    #[test]
+    fn a_connection_leaves_the_machine_from_its_own_address_only() {
+        use wasm_posix_shared::socket::*;
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        host.net_connect_result = Ok(());
+        host.net_connect_status_result = Ok(());
+        let own = [10, 89, 0, 3];
+        host.network_interface = Some(crate::netif::InterfaceConfig { address: own, netmask: [255, 255, 255, 0] });
+        let to = [2, 0, 0, 80, 93, 184, 216, 34, 0, 0, 0, 0, 0, 0, 0, 0];
+        for (address, result) in [([127, 0, 0, 1], Err(Errno::EADDRNOTAVAIL)), (own, Ok(()))] {
+            let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+            let mut from = [0u8; 16];
+            from[0] = AF_INET as u8;
+            from[4..8].copy_from_slice(&address);
+            sys_bind(&mut proc, &mut host, fd, &from).unwrap();
+            assert_eq!(sys_connect(&mut proc, &mut host, fd, &to), result, "{address:?}");
+            assert_eq!(host.net_connect_calls.len(), usize::from(result.is_ok()));
+            let mut name = [0u8; 16];
+            sys_getsockname(&proc, fd, &mut name).unwrap();
+            assert_eq!(name[4..8], address);
+            sys_close(&mut proc, &mut host, fd).unwrap();
+        }
     }
 
     #[test]

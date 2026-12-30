@@ -5298,7 +5298,8 @@ registered endpoints before the machine's way to the internet. Services are
 private to the registering machine, and no session knows of them. TCP connects
 to `192.0.2.1` (TEST-NET-1) return `ECONNREFUSED` unless a service is
 registered for the destination port. The guest end of a service connection
-uses `192.0.2.2`. Registration rejects wildcard, loopback, multicast and
+uses the address that the program bound, or `192.0.2.2` if it bound none.
+Registration rejects wildcard, loopback, multicast and
 broadcast addresses, addresses in the session subnet, and duplicate endpoints.
 
 The host runtime uses two services of its own on `192.0.2.1`: linux-run

@@ -21,7 +21,7 @@ import { EagainError } from "./eagain-error";
 import type { SegmentPort } from "./remote-segment-port";
 
 /**
- * The guest side of every service link, as getsockname() reports it. A
+ * The guest side of a service link whose program bound no address. A
  * TEST-NET-1 address (RFC 5737): it never routes anywhere, so it cannot be
  * mistaken for a real interface.
  */
@@ -73,7 +73,7 @@ type StreamMessage =
   | { type: "end" | "stop" | "reset"; id: number };
 type ServiceMessage =
   | StreamMessage
-  | { type: "open"; id: number; port: number; peer: GuestTcpPeer }
+  | { type: "open"; id: number; from: NetworkAddress; peer: GuestTcpPeer }
   | { type: "close"; reason: string };
 
 /** One end of a connection to a service. */
@@ -183,7 +183,7 @@ class ServicePort {
 
   constructor(
     private readonly port: SegmentPort,
-    private readonly onOpen?: (id: number, port: number, peer: GuestTcpPeer) => void,
+    private readonly onOpen?: (id: number, from: NetworkAddress, peer: GuestTcpPeer) => void,
   ) {
     this.closed = new Promise((resolve) => { this.#closed = resolve; });
     port.addEventListener("message", this.#take);
@@ -199,7 +199,7 @@ class ServicePort {
   readonly #gone = () => this.close("the service's port closed");
   readonly #take = ({ data }: { data: ServiceMessage }) => {
     if (data.type === "close") return this.close(data.reason);
-    if (data.type === "open") return this.onOpen?.(data.id, data.port, data.peer);
+    if (data.type === "open") return this.onOpen?.(data.id, data.from, data.peer);
     const stream = this.streams.get(data.id);
     stream?.take(data);
     this.settle(stream);
@@ -258,17 +258,16 @@ export class HostTcpServiceLink implements NetworkStreams {
     return this.#port.isOpen && port === this.port && sameAddress(addr, this.address);
   }
 
+  /** `source` is what the program bound. The kernel checked the address. */
   connect(handle: number, peer: GuestTcpPeer, source?: NetworkAddress): void {
-    if (source && !sameAddress(source.addr, [0, 0, 0, 0]) && !sameAddress(source.addr, HOST_TCP_SERVICE_CLIENT_ADDRESS)) {
-      fail(ERRNO.EADDRNOTAVAIL);
-    }
     let port = source?.port ?? 0;
     if (port === 0) {
       port = HostTcpServiceLink.#nextClientPort;
       HostTcpServiceLink.#nextClientPort = port === 65535 ? 49152 : port + 1;
     }
-    this.#port.post({ type: "open", id: handle, port, peer });
-    const local = { addr: new Uint8Array(HOST_TCP_SERVICE_CLIENT_ADDRESS), port };
+    const chosen = source?.addr.some((byte) => byte !== 0) ? source.addr : HOST_TCP_SERVICE_CLIENT_ADDRESS;
+    const local = { addr: new Uint8Array(chosen), port };
+    this.#port.post({ type: "open", id: handle, from: local, peer });
     this.#streams.set(handle, { stream: this.#port.stream(handle, () => this.changed(handle)), local });
   }
 
@@ -457,15 +456,15 @@ export class HostTcpServiceEndpoint implements HostTcpService {
     onConnection: (connection: HostTcpConnection) => void,
   ) {
     this.address = Array.from(address).join(".");
-    this.#port = new ServicePort(servicePort, (id, clientPort, peer) => onConnection(this.#expose(id, clientPort, peer)));
+    this.#port = new ServicePort(servicePort, (id, from, peer) => onConnection(this.#expose(id, from, peer)));
     this.#port.start();
   }
 
   get closed(): Promise<string> { return this.#port.closed; }
   close(): void { this.#port.close("the host closed the TCP service"); }
 
-  #expose(id: number, clientPort: number, peer: GuestTcpPeer): HostTcpConnection {
-    const remote = { address: HOST_TCP_SERVICE_CLIENT_ADDRESS.join("."), port: clientPort };
+  #expose(id: number, from: NetworkAddress, peer: GuestTcpPeer): HostTcpConnection {
+    const remote = { address: Array.from(from.addr).join("."), port: from.port };
     return { remote, peer, ...webStreams(this.#port, id, () => {}) };
   }
 }

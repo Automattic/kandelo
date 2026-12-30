@@ -170,6 +170,9 @@ describe("a guest program reaching a host TCP service (Node host)", () => {
           .toEqual({ exitCode: 0, stdout: "connect: Connection refused (111)\n", stderr: "" });
       }
       expect((await room.run(0, program, [...serviceArgs, "300000"])).exitCode).toBe(0);
+      // In a session the machine's own address is the session's.
+      expect(await room.run(0, program, [...serviceArgs, "1", "from", room.address(0)]))
+        .toMatchObject({ exitCode: 0, stdout: expect.stringContaining(`local ${room.address(0)}:`), stderr: "" });
       await Promise.all(echoes);
     } finally { await room.close(); }
   }, 60_000);
@@ -200,9 +203,11 @@ describe("a guest program reaching a host TCP service (Node host)", () => {
       stdout = "";
 
       const peers: HostTcpConnection["peer"][] = [];
+      const remotes: HostTcpConnection["remote"][] = [];
       let echo: Promise<void> | undefined;
       const service = await host.serveHostTcp("192.0.2.1", 7022, (connection) => {
         peers.push(connection.peer);
+        remotes.push(connection.remote);
         echo = echoUppercase(connection);
       });
       const status = await (await host.spawn(bytes, [...serviceArgs, "300000"], { uid: 1000, gid: 1001 })).exit;
@@ -223,6 +228,20 @@ describe("a guest program reaching a host TCP service (Node host)", () => {
       expect(peers[1]).toEqual({ pid: expect.any(Number), uid: 1234, gid: 2345 });
       expect(stdout).toContain("local 192.0.2.2:31523");
       expect(stdout).toContain(`peer ${peers[1]!.pid} 1234 2345 real 0 0`);
+
+      // From the machine's own address, but not from the loopback one.
+      stdout = "";
+      expect(await (await host.spawn(bytes, [...serviceArgs, "1", "from", "127.0.0.1"])).exit).toBe(1);
+      expect(stdout).toBe("connect: Address not available (99)\n");
+      stdout = "";
+      expect(await (await host.spawn(bytes, [...serviceArgs, "1", "from", "10.0.2.15"])).exit, stdout).toBe(0);
+      await echo;
+      const [, port] = stdout.match(/^local 10\.0\.2\.15:(\d+)$/m)!;
+      expect(remotes).toEqual([
+        { address: "192.0.2.2", port: expect.any(Number) },
+        { address: "192.0.2.2", port: 31523 },
+        { address: "10.0.2.15", port: Number(port) },
+      ]);
 
       service.close();
       await service.closed;
