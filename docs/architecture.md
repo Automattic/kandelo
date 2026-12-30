@@ -1011,9 +1011,8 @@ queue entry. Publication is atomic: a full queue or failed descriptor retain
 publishes neither bytes nor rights. Zero-length datagrams remain real messages,
 so `recvmsg()` with no iovecs can consume one and receive its control records;
 ordinary `read(fd, ..., 0)` remains a no-op and cannot consume it. Addressed
-and connected same-process AF_UNIX datagram sends use this same ownership
-path. Cross-process AF_UNIX datagram routing remains unsupported as documented
-in the networking section.
+and connected AF_UNIX datagram sends use this same ownership path, whether the
+receiver is in the same process or another one.
 
 `fcntl`, OFD locks and `flock` reach the Rust manager directly. A host keeps no
 locks and has no part in them, so every host has the same implementation.
@@ -4885,8 +4884,9 @@ their separate result categories.
 
 `BrowserComputer.start({ from })` takes a VFS image
 (per-demo `.kandelo-disk`, typically built on top of the canonical rootfs as a base
-layer). The main thread zstd-decodes it and transfers the bytes to the kernel
-worker, which hands them to the kernel; the main thread holds no filesystem.
+layer). The main thread transfers its bytes to the kernel worker, which
+zstd-decodes them and hands them to the kernel; the main thread holds no
+filesystem.
 Once the kernel exists and before any guest process launches, browser
 networking writes its generated per-session MITM root to
 `/etc/ssl/certs/ca-certificates.crt` with a
