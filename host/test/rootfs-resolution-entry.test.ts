@@ -72,7 +72,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("deferred resolution kernel entries", () => {
   it("run on a later task, in order behind ingress already queued", async () => {
     const { worker, order, tasks, queueOtherIngress } = resolutionHarness();
-    const kernel = worker.rootfsResolutionKernel();
+    const kernel = worker.root.fetched;
     const data = kernel.resolveData(3, new Uint8Array([7, 8, 9]));
     const busy = kernel.resolveEnd(3, -11, 250);
     const end = kernel.resolveEnd(3, 0);
@@ -98,7 +98,7 @@ describe("deferred resolution kernel entries", () => {
 
   it("settles with the kernel's refusal", async () => {
     const { worker, tasks } = resolutionHarness();
-    const data = worker.rootfsResolutionKernel().resolveData(9, new Uint8Array([1]));
+    const data = worker.root.fetched.resolveData(9, new Uint8Array([1]));
     tasks.shift()!();
     await expect(data).resolves.toBe(-2);
   });

@@ -616,7 +616,7 @@ describe("a machine without a root filesystem", () => {
       {},
     );
     await worker.init(loadKernelWasm());
-    const { limit } = worker.rootfsIoMemory();
+    const { limit } = worker.root.ioMemory();
     expect(limit).toBe(128 * 1024 * 1024);
 
     // `(module (import "env" "memory" (memory 18 1024 shared)))` and an

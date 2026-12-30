@@ -672,12 +672,12 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "kernel_direct_stat is (i32)->i32: a diagnostic counter selector in, its value out. No pointer or scratch authority crosses the call.",
   },
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.rootfsResolutionKernel::kernel-export-direct-use::end(request, status, retryAfter)",
+    key: "host/src/vfs/root-files.ts::<module>::kernel-export-direct-use::(instance.exports.kernel_resolve_end as (request: number, status: number, retryAfterMs: number) => number)( request, status, retryAfterMs ?? 0xffff_ffff)",
     disposition: "kernel-control", count: 1,
     why: "Host49 kernel_resolve_end takes a Rust-issued request id and an i32 outcome (0 or a negated errno) and how long the source asked to wait; Rust decides what the outcome means for the resource. It returns 0 or an errno; no pointer or scratch authority crosses the call.",
   },
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#scheduleBackgroundStep::kernel-export-direct-use::step()",
+    key: "host/src/vfs/root-files.ts::RootFiles.#scheduleStep::kernel-export-direct-use::(instance.exports.kernel_background_step as () => number)()",
     disposition: "kernel-control", count: 1,
     why: "Host49 kernel_background_step takes no arguments and runs one bounded step of Rust-owned background work, returning i32 flags. No pointer or scratch authority crosses the call.",
   },
@@ -761,19 +761,19 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#retireChannelWithinKernelEntry::kernel-export-direct-use::retire(channel.pid, channel.tid, BigInt(channel.channelOffset), generation, reason)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#adoptRootfs::kernel-export-direct-use::supportsStatLease()",
+    "host/src/vfs/root-files.ts::RootFiles.mounted::kernel-export-direct-use::(exports.kernel_rootfs_supports_stat_lease as () => number)()",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#adoptRootfs::kernel-export-direct-use::rootfsFormatVersion()",
+    "host/src/vfs/root-files.ts::RootFiles.mounted::kernel-export-direct-use::(exports.kernel_rootfs_format_version as () => number)()",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.rootfsIoMemory::kernel-export-direct-use::used()",
+    "host/src/vfs/root-files.ts::RootFiles.ioMemory::kernel-export-direct-use::(instance.exports.kernel_rootfs_io_used_bytes as () => number)()",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.rootfsIoMemory::kernel-export-direct-use::limit()",
+    "host/src/vfs/root-files.ts::RootFiles.ioMemory::kernel-export-direct-use::(instance.exports.kernel_rootfs_io_limit_bytes as () => number)()",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.syncRootfsPersistence::kernel-export-direct-use::sync()",
+    "host/src/vfs/root-files.ts::RootFiles.sync::kernel-export-direct-use::(instance.exports.kernel_rootfs_sync_persistence as () => number)()",
   ),
   // Same read as the sibling above, from the single-process teardown path
   // added with the Safari/iOS machine-switch fix (PR #1410): a pid in, an
@@ -842,15 +842,15 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   // A saved computer's exports take a request number and its answer. File bytes cross only the `host_disk_*` imports.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#provideDisk::kernel-export-direct-use::reply(request, answer)",
+    "host/src/vfs/root-files.ts::RootFiles.#lendDisk::kernel-export-direct-use::reply(request, answer)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.stopSavedDisk::kernel-export-direct-use::stop()",
+    "host/src/vfs/root-files.ts::RootFiles.stopCompacting::kernel-export-direct-use::(instance.exports.kernel_disk_stop as () => number)()",
   ),
   // The image export takes a storage slot and a flag. Its bytes cross only the
   // positioned-storage imports.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#writeRootfsImage::kernel-export-direct-use::write(handle, portable ? 1 : 0)",
+    "host/src/vfs/root-files.ts::RootFiles.#writeImage::kernel-export-direct-use::write(handle, portable ? 1 : 0)",
   ),
   // What the parts of the kernel worker ask in an entry of theirs. Numbers in,
   // numbers out; the Rust side of each was read.
@@ -954,6 +954,8 @@ const auditAllowances: AuditAllowance[] = [
   ]),
   ...reviewed("scratch-core", "Goes only to the function that proves who made the region, and the result of that is what is used.", [
     "host/src/owner-requests.ts::OwnerRequests.#goOn::scratch-address-contract::scratch",
+    "host/src/vfs/root-files.ts::RootFiles.#withBytes::scratch-address-contract::scratch",
+    "host/src/vfs/root-files.ts::RootFiles.#writeImage::scratch-address-contract::memory.scratch",
   ]),
   {
     key: "host/src/kernel.ts::WasmPosixKernel.#directLockEntryFailure::kernel-export-direct-use::this.#directLockHolder?.()",

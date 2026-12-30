@@ -3543,7 +3543,7 @@ Rust decides which files are a saved computer and in what order they change
 same. The worker entries provide storage handles.
 
 For a computer that is not saved, the worker entry hands the kernel worker the
-decoded image bytes (`configureRootfsOverlay`), and `init` calls
+decoded image bytes (`RootFiles.use`, `host/src/vfs/root-files.ts`), and `init` calls
 `kernel_start`. The kernel checks the image's tree
 (`crates/runtime-core/src/rootfs/image_check.rs`) and mounts it where it is.
 An image whose metadata declares a different `kernelAbi`, and one in a format
@@ -4271,7 +4271,7 @@ that blocks the worker's event loop.
 
 Every resolution therefore ends, and host-side readers that retry `EAGAIN`
 keep no clock while one is under way. That covers inspection, prepared exec
-and spawn: `deferredFetchSettled` resolves at the kernel's next settlement
+and spawn: `RootFiles.nextFetched` resolves at the kernel's next settlement
 (`host_kernel_wake` bit 2), and they read again. Their 30-second budgets count
 only `EAGAIN` with nothing under way.
 Shutdown closes creator admission and cancels deferred work before waiting for

@@ -140,7 +140,7 @@ async function execute() {
   });
   const image: Uint8Array = readFileSync(workerData.image);
   configureRootfsOverlayFromImage(kernel, {
-    imageLength: image.byteLength, imageRead: imageReadFromContainer(image),
+    image: { length: image.byteLength, read: imageReadFromContainer(image) },
     nosuid: false, lazyFetcher: createClosedLazyAssetFetcher([]),
   });
   note('init');
