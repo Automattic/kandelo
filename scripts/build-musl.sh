@@ -387,6 +387,19 @@ static int start(void *p)
         "static int start_c11(void *p)\n{\n\tstruct start_args *args = p;\n\tint (*start)(void*) = (int(*)(void*)) args->start_func;",
         "static int start_c11(void *p)\n{\n\tstruct start_args *args = p;\n\t__kandelo_note_thread_stack();\n\tint (*start)(void*) = (int(*)(void*)) args->start_func;",
     ),
+    # Give back the thread's free memory (src/malloc/mallocng/thread_cache.c).
+    (
+        "\t__pthread_tsd_run_dtors();\n",
+        "\t__pthread_tsd_run_dtors();\n\t__malloc_thread_exit();\n",
+    ),
+    (
+        "_Noreturn void __pthread_exit(void *result)\n{",
+        """static void no_thread_cache(void) {}
+weak_alias(no_thread_cache, __malloc_thread_exit);
+void __malloc_thread_exit(void);
+
+_Noreturn void __pthread_exit(void *result)\n{""",
+    ),
 ]
 for upstream, kandelo in replacements:
     if text.count(upstream) != 1:
@@ -395,6 +408,16 @@ for upstream, kandelo in replacements:
 
 path.write_text(text)
 PY
+
+# malloc and free are in src/malloc/mallocng/thread_cache.c, which keeps free
+# memory for each thread and gets it from upstream's functions.
+sed -i.orig 's/^void \*malloc(size_t n)$/hidden void *__malloc_shared(size_t n)/' "$MUSL_DIR/src/malloc/mallocng/malloc.c"
+sed -i.orig 's/^void free(void \*p)$/hidden void __free_shared(void *p)/' "$MUSL_DIR/src/malloc/mallocng/free.c"
+if ! grep -q '^hidden void \*__malloc_shared' "$MUSL_DIR/src/malloc/mallocng/malloc.c" ||
+    ! grep -q '^hidden void __free_shared' "$MUSL_DIR/src/malloc/mallocng/free.c"; then
+    echo "build-musl: could not rename mallocng's malloc and free" >&2
+    exit 1
+fi
 
 # Call the .fini_array functions through the type exit.c declares for them.
 # WHY: upstream writes the call with the unprototyped type `void (*)()`,

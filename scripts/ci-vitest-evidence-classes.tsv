@@ -345,6 +345,7 @@ host/test/main-envp.test.ts	prepared-product
 host/test/main-worker-absence.test.ts	prepared-product
 host/test/main-worker-fence-identity.test.ts	source-only
 host/test/mako-smoke.test.ts	prepared-product
+host/test/malloc-threads.test.ts	prepared-product
 host/test/man-shell-lazy-archive.test.ts	prepared-product
 host/test/mapping-memory.test.ts	prepared-product
 host/test/mariadb-image-helpers.test.ts	prepared-product
