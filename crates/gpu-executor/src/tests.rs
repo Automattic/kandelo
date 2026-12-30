@@ -5681,6 +5681,55 @@ fn a_restored_context_gets_the_draw_and_read_buffers_of_its_framebuffer_objects(
 }
 
 #[test]
+fn a_restored_context_gets_its_renderbuffers_with_their_color() {
+    let mut frozen = frozen_with(&[
+        rb_create(9),
+        rb_storage(9, fb::RGB565, 4, 2),
+        // A storage of no pixels has nothing to read.
+        rb_create(10),
+        rb_storage(10, fb::RGBA8, 0, 4),
+    ]);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
+    // The pixels come through framebuffer objects 1 and 2, which the
+    // context does not have.
+    let made = |exec: &Executor<RecordingBackend>| -> Vec<Call> {
+        let renderbuffer = |call: &&Call| match call {
+            Call::RenderbufferStorage { .. } => true,
+            Call::BlitFramebuffer { blit, .. } => blit.draw != 0,
+            _ => false,
+        };
+        exec.backend().calls.iter().filter(renderbuffer).cloned().collect()
+    };
+    let blit = kgpu_stream::BlitFramebuffer {
+        read: 1, draw: 2, src: [0, 0, 4, 2], dst: [0, 0, 4, 2], mask: CLEAR_COLOR_BIT, filter: tex::NEAREST,
+        resolve: kgpu_stream::BlitResolve::default(),
+    };
+    let state = [
+        Call::RenderbufferStorage { context: 1, renderbuffer: 9, internalformat: fb::RGB565, width: 4, height: 2 },
+        Call::BlitFramebuffer { context: 1, blit },
+        Call::RenderbufferStorage { context: 1, renderbuffer: 10, internalformat: fb::RGBA8, width: 0, height: 4 },
+    ];
+    let mut exec = restored_from(&mut frozen);
+    let read = Call::RenderbufferRead { context: 1, renderbuffer: 9, width: 4, height: 2 };
+    assert_eq!(frozen.backend().calls.iter().filter(|call| matches!(call, Call::RenderbufferRead { .. })).count(), 1);
+    assert!(frozen.backend().calls.contains(&read));
+    assert_eq!(exec.handle_record(&restore, &[]), ready);
+    assert_eq!(made(&exec), state);
+    // The next checkpoint carries them again.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), ready);
+    assert_eq!(made(&again), state);
+    // A storage that no checkpoint writes loses its context while its
+    // renderbuffer has it.
+    let depth = [rb_create(9), rb_storage(9, fb::DEPTH_COMPONENT16, 4, 4)];
+    for after in [rb_storage(9, fb::RGBA4, 4, 4), Command::RenderbufferDestroy { renderbuffer: 9 }] {
+        let mut exec = restored_from(&mut frozen_with(&[depth[0], depth[1], after]));
+        assert_eq!(exec.handle_record(&restore, &[]), ready, "{after:?}");
+    }
+}
+
+#[test]
 fn a_restored_context_gets_the_faces_of_its_cube_maps() {
     let (first, last) = (tex::CUBE_MAP_POSITIVE_X, tex::CUBE_MAP_NEGATIVE_Z);
     let face = |face, level, size, buffer| TextureImage {
@@ -5779,7 +5828,10 @@ fn a_context_that_holds_what_no_checkpoint_carries_is_lost_in_the_new_host() {
     let restore = control(SubmissionKind::ContextRestore, 1);
     for uncarried in [
         Command::TextureCreate { texture: 9, target: tex::TEXTURE_3D },
-        rb_storage(6, fb::RGBA4, 4, 4),
+        rb_storage(6, fb::DEPTH_COMPONENT16, 4, 4),
+        Command::RenderbufferStorageMultisample(kgpu_stream::RenderbufferStorageMultisample {
+            renderbuffer: 6, samples: 4, internalformat: fb::RGBA8, width: 4, height: 4,
+        }),
         Command::SurfaceCreate { surface: 9, width: 4, height: 4, depth_bits: 24, stencil_bits: 0, format: 0 },
         Command::SurfaceBo { surface: 9, anchor: 1, depth_bits: 24, stencil_bits: 8, samples: 0 },
     ] {

@@ -8,12 +8,13 @@
  * covers the target, links a program, sets its color uniform and uses it,
  * sets its vertex array to the buffer, draws the triangle and clears. It
  * prints "drawn r g b a", the pixel it reads back, sets another clear
- * color, gives a texture, each face of a cube map texture, a texture of
- * RGB bytes, a texture of RGB 5-6-5 shorts and a texture of
- * luminance-alpha bytes one texel, prints "ready", and waits for a byte
- * on its standard input. The test freezes the machine there and restores
- * it in a new host. With the argument "half-float" the context also holds
- * a texture of half floats, which a machine checkpoint does not carry.
+ * color, clears an RGBA4 renderbuffer of one pixel with it, gives a
+ * texture, each face of a cube map texture, a texture of RGB bytes, a
+ * texture of RGB 5-6-5 shorts and a texture of luminance-alpha bytes one
+ * texel, prints "ready", and waits for a byte on its standard input. The
+ * test freezes the machine there and restores it in a new host. With the
+ * argument "half-float" the context also holds a texture of half floats,
+ * which a machine checkpoint does not carry.
  *
  * With the byte it reads a pixel with its context and prints
  * "status 0x...", the error of that read: GL_CONTEXT_LOST_KHR when the new
@@ -26,7 +27,8 @@
  * does the same with the last face of the cube map and prints
  * "face r g b a", with the texture of RGB bytes and prints
  * "rgb r g b a", and with the texture of 5-6-5 shorts and prints
- * "packed r g b a". No framebuffer object takes a luminance-alpha
+ * "packed r g b a", and with the renderbuffer and prints
+ * "renderbuffer r g b a". No framebuffer object takes a luminance-alpha
  * texture, so it draws the triangle into the first texture with a program
  * that samples the luminance-alpha texture, and prints "sampled r g b a".
  * The program then makes a second context,
@@ -150,6 +152,18 @@ int main(int argc, char **argv) {
   glFinish();
   if (print_pixel("drawn")) return 1;
   glClearColor(0.4f, 0.6f, 0.8f, 1.0f);
+  GLint bound;
+  glGetIntegerv(GL_FRAMEBUFFER_BINDING, &bound);
+  GLuint renderbuffer, scratch;
+  glGenRenderbuffers(1, &renderbuffer);
+  glBindRenderbuffer(GL_RENDERBUFFER, renderbuffer);
+  glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA4, 1, 1);
+  glGenFramebuffers(1, &scratch);
+  glBindFramebuffer(GL_FRAMEBUFFER, scratch);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, renderbuffer);
+  glClear(GL_COLOR_BUFFER_BIT);
+  glBindFramebuffer(GL_FRAMEBUFFER, bound);
+  glDeleteFramebuffers(1, &scratch);
   const unsigned char texel[4] = {10, 20, 30, 40};
   GLuint texture;
   glGenTextures(1, &texture);
@@ -212,6 +226,8 @@ int main(int argc, char **argv) {
     if (print_pixel("rgb")) return 1;
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, packed, 0);
     if (print_pixel("packed")) return 1;
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, renderbuffer);
+    if (print_pixel("renderbuffer")) return 1;
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
     glUseProgram(program_of("precision mediump float; uniform sampler2D gray; void main() { gl_FragColor = texture2D(gray, vec2(0.5)); }"));
     glBindTexture(GL_TEXTURE_2D, gray);

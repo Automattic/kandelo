@@ -1737,8 +1737,9 @@ context holds. It carries surfaces with no depth and no stencil (a pbuffer
 with its color, a window with the buffer objects it names), GL buffers
 with their stores, programs with the value of each uniform, which program
 is in use, 2D and cube map textures and samplers with their parameters,
-renderbuffers that are siblings of a buffer object, framebuffer objects
-and their attachments, the vertex array state, the texture and the sampler
+renderbuffers that are siblings of a buffer object or have a storage of
+color, framebuffer objects with their attachments, their draw buffers and
+their read buffer, the vertex array state, the texture and the sampler
 that each texture unit holds, the viewport, the clear color, the
 clear-time and draw-time state, and which surface and framebuffer object
 are bound. A texture is carried when it is a sibling of a buffer object,
@@ -1755,12 +1756,17 @@ of its source. The executor reads each image back from the renderer as
 RGBA bytes and packs them into texels of the type of the image, which is
 exact. WebGL 2 attaches no luminance or alpha image to a framebuffer
 object, so the WebGL backend first draws such an image into an RGBA8
-texture. A texture with a storage gets a storage again.
+texture. A texture with a storage gets a storage again. A renderbuffer is
+carried when its storage is RGBA4, RGB5_A1, RGB565, RGB8, RGBA8, R8 or RG8
+with one sample. The executor reads its pixels back as RGBA bytes. No
+record writes the pixels of a renderbuffer, so the streams give them to a
+texture and blit that into the renderbuffer, which converts each pixel to
+the format of the renderbuffer.
 The new executor compiles and links each program again from its sources,
 so a renderer that refuses them loses the context. A context that holds a
 3D or 2D array texture, a texture with an image of another format or from
-another record, an image of a GL object, a renderbuffer with its own
-storage, a surface with depth or stencil, an active query, GL buffer stores
+another record, an image of a GL object, a renderbuffer with a storage of
+another format or of several samples, a surface with depth or stencil, an active query, GL buffer stores
 and texels that pass 256 MiB together, programs whose interface tables
 pass 256 KiB together, or more than 8192 images and parameters of textures
 and samplers is not in the checkpoint, and is lost in the new host.

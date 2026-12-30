@@ -3146,6 +3146,10 @@ impl<B: Backend> Executor<B> {
             let at = self.backend.texture_read(context, texture, face, level, [width, height], texels)?;
             contents.images.insert((texture, face, level), at);
         }
+        for (renderbuffer, storage) in live.carried.storages().filter(|(_, storage)| !storage.size.contains(&0)) {
+            let size = storage.size.map(|side| side as u32);
+            contents.renderbuffers.insert(renderbuffer, self.backend.renderbuffer_read(context, renderbuffer, size)?);
+        }
         let streams = live.carried.streams(live, &contents);
         let mut kept = Vec::new();
         let mut bytes = alloc::vec![0; carry::STREAM_BYTES];

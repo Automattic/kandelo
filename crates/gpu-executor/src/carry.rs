@@ -28,12 +28,13 @@
 //! their parameters (one that is a BO sibling, and one whose every image
 //! `Image::of` takes, with the texels) and samplers with their parameters,
 //! up to `TEXTURE_RECORDS` for one context, renderbuffers that are BO
-//! siblings or have no storage, framebuffer objects with their attachments,
+//! siblings, have no storage, or have a storage of unsigned normalized
+//! color that is not multisampled, with the pixels, framebuffer objects with their attachments,
 //! their draw buffers and their read buffer, the vertex array state, the
 //! texture and the sampler that each texture unit holds, the viewport, the
 //! clear color, the clear-time and draw-time state, and which surface and
-//! framebuffer object are bound. The stores and the texels of one context
-//! are at most `CONTENT_BYTES` together.
+//! framebuffer object are bound. The stores, the texels and the pixels of
+//! the renderbuffers of one context are at most `CONTENT_BYTES` together.
 //!
 //! A program is made again from three things. The renderer keeps the two
 //! sources, on the shaders that stay attached to the program, and the
@@ -51,7 +52,8 @@ use alloc::vec::Vec;
 
 use kgpu_stream::{
     AttribIPointer, AttribPointer, BlitFramebuffer, BlitResolve, CLEAR_COLOR_BIT, Command, DrawState, FramebufferAttach,
-    MAX_PAYLOAD_SIZE, ProgramCreate, RECORD_HEADER_SIZE, STREAM_HEADER_SIZE, StateBlock, TexImage, TexStorage,
+    MAX_PAYLOAD_SIZE, ProgramCreate, RECORD_HEADER_SIZE, RenderbufferStorageMultisample, STREAM_HEADER_SIZE, StateBlock,
+    TexImage, TexStorage,
     TexSubImage, TextureImage, TextureKeep, UniformData, buf, draw, fb, tex, uni, vtx,
 };
 use wasm_posix_shared::kgpu::{KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_MAX_BUFFERS};
@@ -66,8 +68,8 @@ const STREAM_RECORDS: usize = 1024;
 pub(crate) const STREAM_BYTES: usize =
     STREAM_HEADER_SIZE + STREAM_RECORDS * (RECORD_HEADER_SIZE + MAX_PAYLOAD_SIZE as usize);
 
-/// The most bytes the stores of the buffers and the texels of the textures
-/// of one carried context hold together. The shell keeps at most 2 GiB of
+/// The most bytes the stores of the buffers, the texels of the textures and
+/// the pixels of the renderbuffers of one carried context hold together. The shell keeps at most 2 GiB of
 /// snapshot bytes for the device, and a context past this budget is not
 /// carried.
 const CONTENT_BYTES: u64 = 256 << 20;
@@ -102,15 +104,17 @@ pub(crate) struct Program {
 /// Where the contents that the renderer read back at the checkpoint begin
 /// in the snapshot bytes: the `width * height * 4` RGBA8 bytes of each of
 /// `Carried::pbuffers`, in that order, the store of each buffer that has
-/// one, by its name, each program, by its name, and the
+/// one, by its name, each program, by its name, the
 /// tight rows of each image of `Carried::images` that is not empty, by its
-/// texture, face and level.
+/// texture, face and level, and the `width * height * 4` RGBA8 bytes of each
+/// storage of `Carried::storages` that is not empty, by its renderbuffer.
 #[derive(Debug, Default)]
 pub(crate) struct Contents {
     pub pbuffers: Vec<u32>,
     pub stores: BTreeMap<u32, u32>,
     pub programs: BTreeMap<u32, Program>,
     pub images: BTreeMap<(u32, u32, i32), u32>,
+    pub renderbuffers: BTreeMap<u32, u32>,
 }
 
 /// A surface that `SurfaceCreate` made, as the record gave it.
@@ -229,6 +233,14 @@ impl Image {
     }
 }
 
+/// The storage of unsigned normalized color that a `RenderbufferStorage`
+/// gave a renderbuffer: its internal format, its width and its height.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Storage {
+    internalformat: u32,
+    pub size: [i32; 2],
+}
+
 /// What the records of a context gave a texture.
 #[derive(Clone, Debug, Default)]
 struct Texture {
@@ -281,6 +293,9 @@ pub(crate) struct Carried {
     /// The draw buffers and the read buffer that a `FramebufferBuffers` set,
     /// by its framebuffer object.
     buffers: BTreeMap<u32, (u32, u32)>,
+    /// The storage of each renderbuffer that has one of its own: `None` for
+    /// a storage that `streams` does not write.
+    storages: BTreeMap<u32, Option<Storage>>,
 }
 
 impl Carried {
@@ -314,6 +329,7 @@ impl Carried {
             samplers: BTreeMap::new(),
             unit_samplers: [0; draw::UNITS as usize],
             buffers: BTreeMap::new(),
+            storages: BTreeMap::new(),
         }
     }
 
@@ -344,6 +360,11 @@ impl Carried {
         self.textures.iter().flat_map(|(&texture, recorded)| {
             recorded.images.iter().map(move |(&(face, level), &image)| (texture, face, level, image))
         })
+    }
+
+    /// Each storage that `streams` writes, with its renderbuffer.
+    pub fn storages(&self) -> impl Iterator<Item = (u32, Storage)> {
+        self.storages.iter().filter_map(|(&renderbuffer, storage)| Some((renderbuffer, (*storage)?)))
     }
 
     fn forget(&mut self, texture: u32) {
@@ -574,6 +595,19 @@ impl Carried {
             Command::FramebufferDestroy { framebuffer } => {
                 self.buffers.remove(&framebuffer);
             }
+            Command::RenderbufferStorage { renderbuffer, internalformat, width, height } => {
+                let color =
+                    matches!(internalformat, fb::RGBA4 | fb::RGB5_A1 | fb::RGB565 | fb::RGB8 | fb::RGBA8 | fb::R8 | fb::RG8);
+                self.storages.insert(renderbuffer, color.then_some(Storage { internalformat, size: [width, height] }));
+            }
+            Command::RenderbufferStorageMultisample(RenderbufferStorageMultisample { renderbuffer, .. })
+            | Command::RenderbufferFromImage { renderbuffer, .. } => {
+                self.storages.insert(renderbuffer, None);
+            }
+            // The storage of a BO takes the place of its own.
+            Command::RenderbufferFromBo { renderbuffer, .. } | Command::RenderbufferDestroy { renderbuffer } => {
+                self.storages.remove(&renderbuffer);
+            }
 
             Command::SurfaceColor { .. }
             | Command::SurfaceBind { .. }
@@ -594,8 +628,6 @@ impl Carried {
             | Command::UniformData(_)
             | Command::SamplerCreate { .. }
             | Command::RenderbufferCreate { .. }
-            | Command::RenderbufferDestroy { .. }
-            | Command::RenderbufferFromBo { .. }
             | Command::FramebufferCreate { .. }
             | Command::FramebufferAttach(_)
             | Command::FramebufferAttachLayer(_)
@@ -619,10 +651,6 @@ impl Carried {
             | Command::UniformBufferBind { .. }
             | Command::QueryBegin { .. }
             | Command::QueryEnd { .. } => {}
-
-            Command::RenderbufferStorage { .. }
-            | Command::RenderbufferStorageMultisample(_)
-            | Command::RenderbufferFromImage { .. } => self.unknown = true,
         }
     }
 
@@ -630,16 +658,21 @@ impl Carried {
     pub fn carries(&self, live: &Live) -> bool {
         let stores = live.stores.values().map(|store| u64::from(store.size));
         let texels = self.images().map(|(_, _, _, image)| image.bytes());
+        let pixels = self.storages().map(|(_, Storage { size: [width, height], .. })| width as u64 * height as u64 * 4);
+        // The color of a pbuffer comes back through a framebuffer object,
+        // and the color of a renderbuffer through two.
+        let scratch = if self.storages().next().is_some() { 2 } else { usize::from(self.pbuffer_count != 0) };
         !self.unknown
             && self.unwritten.is_empty()
+            && self.storages.values().all(Option::is_some)
             && live.textures.values().all(|&target| matches!(target, tex::TEXTURE_2D | tex::TEXTURE_CUBE_MAP))
-            && stores.chain(texels).sum::<u64>() <= CONTENT_BYTES
+            && stores.chain(texels).chain(pixels).sum::<u64>() <= CONTENT_BYTES
             && live.images.len() == 0
             && live.queries.iter().all(Option::is_none)
             && live.bo_surfaces.values().all(|window| window.samples == 0)
             && self.pbuffers().iter().all(|p| (p.depth_bits | p.stencil_bits) == 0)
-            && (self.pbuffer_count == 0
-                || (live.framebuffers.objects.len() < MAX_FRAMEBUFFERS_PER_CONTEXT
+            && (scratch == 0
+                || (live.framebuffers.objects.len() + scratch <= MAX_FRAMEBUFFERS_PER_CONTEXT
                     && live.textures.len() < MAX_TEXTURES_PER_CONTEXT))
     }
 
@@ -652,9 +685,11 @@ impl Carried {
             out.command(Command::RequireEs3Limits);
         }
         // No object of the context has these names, so the texture and the
-        // framebuffer object that carry the color of a pbuffer take them.
+        // framebuffer objects that carry the color of a pbuffer or of a
+        // renderbuffer take them.
         let texture = (1..).find(|name| !live.textures.contains_key(name)).unwrap_or(0);
-        let framebuffer = (1..).find(|name| !live.framebuffers.objects.contains_key(name)).unwrap_or(0);
+        let mut free = (1..).filter(|name| !live.framebuffers.objects.contains_key(name));
+        let [framebuffer, target] = [free.next().unwrap_or(0), free.next().unwrap_or(0)];
         for (p, &at) in self.pbuffers().iter().zip(&contents.pbuffers) {
             let (width, height) = (p.width as i32, p.height as i32);
             out.room(9, 1);
@@ -807,6 +842,63 @@ impl Carried {
             if let Some(&bo) = live.siblings.renderbuffers.get(&renderbuffer) {
                 let buffer = out.entry(Entry::Bo { bo, access: KGPU_ACCESS_READ });
                 out.command(Command::RenderbufferFromBo { renderbuffer, buffer });
+            }
+            let Some(&Some(Storage { internalformat, size: [width, height] })) = self.storages.get(&renderbuffer) else {
+                continue;
+            };
+            out.command(Command::RenderbufferStorage { renderbuffer, internalformat, width, height });
+            let Some(&at) = contents.renderbuffers.get(&renderbuffer) else { continue };
+            // No record writes the pixels of a renderbuffer, so they come
+            // from a texture through a blit, which converts each to the
+            // format of the renderbuffer.
+            out.room(10, 1);
+            let buffer = out.entry(Entry::Data { at, len: (width * height * 4) as u32 });
+            for command in [
+                Command::TextureCreate { texture, target: tex::TEXTURE_2D },
+                Command::TextureImage(TextureImage {
+                    texture,
+                    face: tex::TEXTURE_2D,
+                    level: 0,
+                    internalformat: tex::RGBA,
+                    width,
+                    height,
+                    format: tex::RGBA,
+                    type_: tex::UNSIGNED_BYTE,
+                    buffer,
+                    buffer_offset: 0,
+                }),
+                Command::FramebufferCreate { framebuffer },
+                Command::FramebufferAttach(FramebufferAttach {
+                    framebuffer,
+                    attachment: fb::COLOR_ATTACHMENT0,
+                    kind: fb::TEXTURE,
+                    name: texture,
+                    target: tex::TEXTURE_2D,
+                    level: 0,
+                }),
+                Command::FramebufferCreate { framebuffer: target },
+                Command::FramebufferAttach(FramebufferAttach {
+                    framebuffer: target,
+                    attachment: fb::COLOR_ATTACHMENT0,
+                    kind: fb::RENDERBUFFER,
+                    name: renderbuffer,
+                    target: fb::RENDERBUFFER,
+                    level: 0,
+                }),
+                Command::BlitFramebuffer(BlitFramebuffer {
+                    read: framebuffer,
+                    draw: target,
+                    src: [0, 0, width, height],
+                    dst: [0, 0, width, height],
+                    mask: CLEAR_COLOR_BIT,
+                    filter: tex::NEAREST,
+                    resolve: BlitResolve::default(),
+                }),
+                Command::FramebufferDestroy { framebuffer: target },
+                Command::FramebufferDestroy { framebuffer },
+                Command::TextureDestroy { texture },
+            ] {
+                out.command(command);
             }
         }
         let sibling = |point: &Point| match point.kind {

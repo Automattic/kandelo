@@ -12,6 +12,7 @@ import { createWebGL2Context } from './support/kgpu-webgl2-double';
 const COLOR_BIT = 0x4000, SCISSOR_TEST = 0x0c11, STATIC_DRAW = 0x88e4;
 const TEXTURE_2D = 0x0de1, TEXTURE_CUBE_MAP = 0x8513, CUBE_MAP_POSITIVE_X = 0x8515, TEXTURE_BASE_LEVEL = 0x813c;
 const RED = 0x1903, R8 = 0x8229, RG = 0x8227, RG8 = 0x822b, RGB = 0x1907, RGBA = 0x1908, RGBA8 = 0x8058, UNSIGNED_BYTE = 0x1401;
+const RGB565 = 0x8d62, RENDERBUFFER = 0x8d41, COLOR_ATTACHMENT0 = 0x8ce0;
 const ALPHA = 0x1906, LUMINANCE = 0x1909, LUMINANCE_ALPHA = 0x190a;
 const SHORT_4_4_4_4 = 0x8033, SHORT_5_5_5_1 = 0x8034, SHORT_5_6_5 = 0x8363;
 
@@ -92,6 +93,23 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
     expect(b.kept().map(run => Array.from(run))).toEqual([drawn]);
     expect(read(), 'a read for a checkpoint leaves the pbuffer as it was, and bound').toEqual(drawn);
     expect(b.surfaceRead(1, 9, 4, 2), 'no such surface').toBe(-ENOENT);
+    expect(gl.getError()).toBe(0);
+  });
+
+  it('reads the color of a renderbuffer into snapshot bytes', () => {
+    const { b, read, gl } = renderer(3, false);
+    expect(b.createRenderbuffer(1, 2)).toBe(0);
+    expect(b.renderbufferStorage(1, 2, RGB565, 4, 2)).toBe(0);
+    expect(b.createFramebuffer(1, 3)).toBe(0);
+    expect(b.framebufferAttach(1, 3, COLOR_ATTACHMENT0, RENDERBUFFER, 2, RENDERBUFFER, 0)).toBe(0);
+    b.bindFramebuffer(1, 3);
+    paint(b, [1, 0, 0, 1], [0, 0, 1, 0.5]);
+    const drawn = read();
+    expect(drawn.slice(0, 4)).toEqual([255, 0, 0, 255]);
+    expect(b.renderbufferRead(1, 2, 4, 2)).toBe(0);
+    expect(b.kept().map(run => Array.from(run))).toEqual([drawn]);
+    expect(read(), 'a read for a checkpoint leaves the renderbuffer as it was').toEqual(drawn);
+    expect(b.renderbufferRead(1, 9, 4, 2), 'no such renderbuffer').toBe(-ENOENT);
     expect(gl.getError()).toBe(0);
   });
 

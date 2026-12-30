@@ -1806,6 +1806,24 @@ impl Backend for WebglBackend {
         at
     }
 
+    fn renderbuffer_read(&mut self, context: u32, name: u32, size: [u32; 2]) -> Result<u32, i32> {
+        let [width, height] = size.map(|side| side as i32);
+        self.alive()?;
+        let framebuffer = scratch_framebuffer(&mut self.zero_target)?;
+        let (state, held) = self.context(context)?;
+        let object = state.renderbuffers.get(name).ok_or(ENOENT)?.object;
+        if !held.bind_framebuffer(READ_FRAMEBUFFER, framebuffer) {
+            return Err(EIO);
+        }
+        gl::framebufferRenderbuffer(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, RENDERBUFFER, object);
+        gl::readBuffer(COLOR_ATTACHMENT0);
+        gl::pixelStorei(PACK_ALIGNMENT, 4);
+        let at = gl::readPixelsToSnapshot(0, 0, width, height);
+        gl::framebufferRenderbuffer(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, RENDERBUFFER, 0);
+        held.bind_sentinel();
+        u32::try_from(at).map_err(|_| at)
+    }
+
     fn source_read(&mut self, context: u32, program: u32, fragment: bool) -> Result<(u32, u32), i32> {
         self.alive()?;
         let (state, _) = self.context(context)?;

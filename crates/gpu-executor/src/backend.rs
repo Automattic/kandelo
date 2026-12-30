@@ -831,14 +831,20 @@ pub trait Backend {
     /// the snapshot bytes the shell keeps: where they begin there.
     fn texture_read(&mut self, context: u32, texture: u32, face: u32, level: i32, size: [u32; 2], texels: (u32, u32))
     -> Result<u32, i32>;
+    /// Append the `size[0] * size[1] * 4` RGBA8 bytes of the pixels of
+    /// `renderbuffer` of `context`, whose storage is unsigned normalized
+    /// color with one sample, bottom row first, to the snapshot bytes the
+    /// shell keeps: where they begin there.
+    fn renderbuffer_read(&mut self, context: u32, renderbuffer: u32, size: [u32; 2]) -> Result<u32, i32>;
     /// Append `bytes` to the snapshot bytes the shell keeps: where they
     /// begin there.
     fn snapshot_keep(&mut self, bytes: &[u8]) -> Result<u32, i32>;
     /// While `on`, every extent names bytes of the snapshot the shell was
     /// started with, in place of the memory group's backing: an offset
     /// there that `bo_read`, `surface_read`, `store_read`, `source_read`,
-    /// `texture_read` or `snapshot_keep` answered, and at most the bytes that call appended. The executor
-    /// then runs the streams of a checkpoint (`crate::carry`).
+    /// `texture_read`, `renderbuffer_read` or `snapshot_keep` answered, and
+    /// at most the bytes that call appended. The executor then runs the
+    /// streams of a checkpoint (`crate::carry`).
     fn snapshot_source(&mut self, on: bool);
     /// Texture `texture` of `context` (2D) becomes a sibling of BO `bo`:
     /// its level 0 is the BO's storage, sampled with the texture's own
@@ -1405,6 +1411,12 @@ pub enum Call {
         width: u32,
         height: u32,
         texels: (u32, u32),
+    },
+    RenderbufferRead {
+        context: u32,
+        renderbuffer: u32,
+        width: u32,
+        height: u32,
     },
     SourceRead {
         context: u32,
@@ -2170,6 +2182,11 @@ impl Backend for RecordingBackend {
         self.record(Call::TextureRead { context, texture, face, level, width, height, texels })?;
         let texel = kgpu_stream::tex::bytes_per_pixel(texels.0, texels.1).ok_or(-(Errno::EINVAL as i32))?;
         self.snapshot_keep(&alloc::vec![0; (width * height * texel) as usize])
+    }
+    fn renderbuffer_read(&mut self, context: u32, renderbuffer: u32, size: [u32; 2]) -> Result<u32, i32> {
+        let [width, height] = size;
+        self.record(Call::RenderbufferRead { context, renderbuffer, width, height })?;
+        self.snapshot_keep(&alloc::vec![0; (width * height * 4) as usize])
     }
     fn snapshot_keep(&mut self, bytes: &[u8]) -> Result<u32, i32> {
         let at = self.snapshot.len() as u32;
