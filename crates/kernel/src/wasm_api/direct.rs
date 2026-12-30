@@ -305,18 +305,16 @@ const BOOT_TLS_BYTES: usize = 256;
 
 /// The boot area a new instance runs on before it has a stack of its own.
 /// Its address is exported (`KANDELO_DIRECT_BOOT`), so host code can claim
-/// `lock` with JavaScript `Atomics` (0 free, 1 held), point the instance's
+/// `lock` with JavaScript `Atomics` (0 free, else the owner id of the Worker
+/// that has the area, so that host code can give it back for a Worker that has
+/// ended), point the instance's
 /// `__stack_pointer` at the top of `stack`, initialize TLS in `tls`, and call
 /// [`kernel_direct_self_attach`] without running any kernel code on the
 /// kernel Worker's linker-assigned stack.
 #[repr(C, align(16))]
 pub struct DirectBoot {
     lock: AtomicU32,
-    /// The owner id of the Worker booting on this area, which holds the
-    /// kernel lock under that id while it creates its descriptor; read by
-    /// [`kernel_direct_poison_if_held`] after a trap during attach.
-    booting: AtomicU32,
-    _pad: [u32; 2],
+    _pad: [u32; 3],
     tls: core::cell::UnsafeCell<[u8; BOOT_TLS_BYTES]>,
     stack: core::cell::UnsafeCell<[u8; BOOT_STACK_BYTES]>,
 }
@@ -328,8 +326,7 @@ unsafe impl Sync for DirectBoot {}
 #[unsafe(no_mangle)]
 pub static KANDELO_DIRECT_BOOT: DirectBoot = DirectBoot {
     lock: AtomicU32::new(0),
-    booting: AtomicU32::new(0),
-    _pad: [0; 2],
+    _pad: [0; 3],
     tls: core::cell::UnsafeCell::new([0; BOOT_TLS_BYTES]),
     stack: core::cell::UnsafeCell::new([0; BOOT_STACK_BYTES]),
 };
@@ -456,7 +453,6 @@ pub extern "C" fn kernel_direct_self_attach(
     if !valid_owner(owner) {
         return 0;
     }
-    KANDELO_DIRECT_BOOT.booting.store(owner, Ordering::Relaxed);
     lock_order::acquire(lock_order::BKL_CLASS);
     BKL.acquire::<KernelFutex>(owner, DEFAULT_SPINS);
     let desc = (|| {
@@ -511,9 +507,6 @@ pub extern "C" fn kernel_direct_self_attach(
     })()
     .unwrap_or(0);
     BKL.release::<KernelFutex>(owner);
-    // A later boot that traps before it records itself must not find this
-    // Worker's id here: this Worker may hold the lock again by then.
-    KANDELO_DIRECT_BOOT.booting.store(0, Ordering::Relaxed);
     lock_order::release(lock_order::BKL_CLASS);
     desc
 }
@@ -639,15 +632,14 @@ pub extern "C" fn kernel_direct_bkl_exit() {
 /// Only an attached thread's own id counts. Before attach, `me()` falls back
 /// to the kernel Worker's id, which must never be mistaken for this thread.
 /// `booting` covers a trap during attach, which holds the lock as the owner
-/// recorded in the boot area (one booting instance at a time, under the
-/// boot-area word).
+/// that the boot area's lock word names: the caller still has that area.
 /// Called after a trap, so it must not need this thread's stack: it only
 /// reads its TLS pointer and touches the lock's atomics.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_direct_poison_if_held(booting: u32) -> u32 {
     let held = match current_thread() {
         Some(t) => BKL.held_by(t.owner),
-        None => booting != 0 && BKL.held_by(KANDELO_DIRECT_BOOT.booting.load(Ordering::Relaxed)),
+        None => booting != 0 && BKL.held_by(KANDELO_DIRECT_BOOT.lock.load(Ordering::Relaxed)),
     };
     if held {
         BKL.poison::<KernelFutex>();
