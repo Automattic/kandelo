@@ -586,7 +586,7 @@ then rings the doorbell and returns `DIRECT_EXITED`. The kernel Worker learns
 of the exit as of any other (`FLAG_ENDED`), and the submit module parks
 the thread on its idle channel until the host changes the channel's status.
 Process teardown sets every idle channel of the process to `Teardown` and
-notifies it (`CentralizedKernelWorker.#retireIdleChannelForTeardown`), as it
+notifies it (`kernel_channel_retire`), as it
 completes every pending one, so each such thread leaves Wasm with an
 `unreachable` trap and its Worker publishes its quiescence fence instead of
 being terminated. The Worker reports that trap as its retirement, not as a
