@@ -263,7 +263,8 @@ of files or symlinks. An explicit file with `src=` may override an eager
 archive file, with an audit message. Shared directories can be supplied by
 several archives. For an overlay on an existing image, supported shell
 entries use `replaces=` to name inherited paths they supersede. Those paths
-must belong to the replacement entry. Use `replaces_archive=kandelo-lazy:<address>`
+must belong to the replacement entry. An archive can also replace a file with a
+directory, and an empty directory with a symlink. Use `replaces_archive=kandelo-lazy:<address>`
 on an eager archive to supersede matching entries from that deferred archive.
 The overlay must replace the whole inherited archive. `id=` gives an entry a stable name for
 builder lookups, and `package=` controls whether the same entry is installed
@@ -273,6 +274,22 @@ when it needs those packages as well as its owner.
 The native builder accepts `remove /path [package=<owner>]` in an overlay.
 It requires a resident file or symlink at that path in the base image. A
 removal declaration collides with other declarations of the same path.
+
+`cargo xtask vfs-image lay-out-kegs --out DIR FORMULA...` makes such archives from
+installed Homebrew formulae and prints their `lazy-archive` lines. Homebrew keeps
+each formula's files in a directory of its own, its keg, and links them into
+`/usr/local`. In an image's base system they are ordinary files instead: a keg's
+`bin/git` is `/usr/bin/git`, its configuration is in `/etc` and its data in
+`/var`. `--private` names a formula that Homebrew doesn't link, because its files
+would hide another's; its files go in `/usr/lib/<formula>-<major version>`, such
+as `/usr/lib/llvm-23`. `--setuid /usr/bin/sudo` makes that program run as root, a
+permission that Homebrew removes from a keg's files; the program is then a file of
+its own beside the archive. `--without /etc/sudoers` leaves out a file that the
+image has its own version of. Programs record the paths they were built with, so
+the command changes those in the files too. In a binary file a string keeps its
+length, with extra slashes in the path: `/usr///////share/tool`. An archive
+depends only on its keg, on the formulae that one needs and on these options, so
+every image that has a formula in the same way has the same archive.
 
 Use `copy /target image=<artifact> src=/source type=f package=<owner>`
 to copy a resident regular file from another disk, or `type=d` to copy
