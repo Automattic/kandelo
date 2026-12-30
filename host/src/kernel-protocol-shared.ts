@@ -113,17 +113,44 @@ export interface AbandonReplicationOrderRequestMessage {
   requestId: number;
 }
 
+/** Send the replication log to the owner while the machine runs
+ * (`streamReplicationLog`), or stop. Each drain then comes as a
+ * `ReplicationLogMessage`. */
+export interface StreamReplicationLogRequestMessage {
+  type: "stream_replication_log";
+  requestId: number;
+  on: boolean;
+}
+
+/** Give a copy that follows a log the next bytes of that log
+ * (`feedReplicationLog`). */
+export interface FeedReplicationLogRequestMessage {
+  type: "feed_replication_log";
+  requestId: number;
+  log: Uint8Array;
+}
+
+/** The next bytes of a streamed replication log, or why the stream ended. */
+export interface ReplicationLogMessage {
+  type: "replication_log";
+  log?: Uint8Array;
+  error?: string;
+}
+
 /** Start a machine from a `MachineCheckpoint` in place of a new one. `init`
  * answers once every restored thread has parked, or fails after
  * `timeoutMs`; the machine then stays frozen until `thaw`.
  *
  * With `replicationLog`, the log the frozen machine recorded after the
  * checkpoint, each task receives the clock readings and random bytes of
- * that log in place of this host's. */
+ * that log in place of this host's. With `replicationFollows`, that log
+ * still grows: the copy waits at the end of the bytes it has, and
+ * `feedReplicationLog` gives the next. */
 export interface RestoreInit {
   checkpoint: MachineCheckpoint;
   timeoutMs: number;
   replicationLog?: Uint8Array;
+  replicationFollows?: true;
 }
 
 /** Register a stats SAB for a CRTC (`CentralizedKernelWorker.attachKmsStats`
@@ -371,6 +398,8 @@ export type SharedToWorker =
   | DrainReplicationLogRequestMessage
   | ReplicationDivergenceRequestMessage
   | AbandonReplicationOrderRequestMessage
+  | StreamReplicationLogRequestMessage
+  | FeedReplicationLogRequestMessage
   | HttpRequestMessage
   | KmsAttachStatsMessage;
 
@@ -386,4 +415,5 @@ export type SharedToOwner =
   | GpuDeviceStateMessage
   | LazyDownloadMessage
   | DiskStorageMessage
+  | ReplicationLogMessage
   | DestroyProgressMessage;

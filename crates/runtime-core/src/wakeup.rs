@@ -241,6 +241,12 @@ pub fn push_device_notice() {
     set_timer_expiry_unreported(true);
 }
 
+/// The replication log of a machine that records holds bytes again that the
+/// host did not drain (`crate::replication`).
+pub fn push_log_ready() {
+    append_coalesced(wakeup_event_wire::IDX_LOG_READY, WAKE_READABLE);
+}
+
 /// The kernel did itself all that [`push_device_notice`] asked for.
 pub fn withdraw_device_notice() {
     let withdraw = |events: &mut Vec<WakeupEvent>| {
@@ -375,12 +381,14 @@ pub fn push_advisory_lock() {
 /// the kernel holds no park). Their in-kernel effects (direct sleepers,
 /// kernel parks, epoll candidates) happened at push time; the records only
 /// drive retries of parked requests. Other records stay queued for the host,
-/// device notices among them: those are for the host itself, not for a wait.
+/// device notices and the word of a replication log among them: those are
+/// for the host itself, not for a wait.
 #[cfg(all(feature = "direct-entry", not(test)))]
 pub fn discard_unconsumed_wait_events() {
     let events = unsafe { &mut *WAKEUP_BUFFER.events.get() };
     events.retain(|e| {
         e.idx == wakeup_event_wire::IDX_DEVICE_NOTICE
+            || e.idx == wakeup_event_wire::IDX_LOG_READY
             || !matches!(e.wake_type, WAKE_READABLE | WAKE_WRITABLE | WAKE_ADVISORY_LOCK)
     });
 }

@@ -510,6 +510,7 @@ const SYSCALL_HISTORY_BYTES = 16 * 1024;
 const REPLICATION_OFF = 0;
 const REPLICATION_RECORD = 1;
 const REPLICATION_REPLAY = 2;
+const REPLICATION_FOLLOW = 3;
 
 /** Syscall number → name mapping for logging */
 export const SYSCALL_NAMES: Record<number, string> = ABI_SYSCALL_NAMES;
@@ -4257,8 +4258,11 @@ export class CentralizedKernelWorker {
     if (replication === undefined || replication === "record") {
       return set(replication === undefined ? REPLICATION_OFF : REPLICATION_RECORD);
     }
-    set(REPLICATION_REPLAY);
-    const log = replication.replay;
+    set(replication.follows ? REPLICATION_FOLLOW : REPLICATION_REPLAY);
+    return this.#feedReplicationWithinKernelEntry(entry, replication.replay);
+  }
+
+  #feedReplicationWithinKernelEntry(entry: KernelWorkerEntryContext, log: Uint8Array): number {
     const scratch = this.#requireMainScratchRegion();
     return scratch.withLease((lease) => {
       for (let offset = 0; offset < log.byteLength; offset += scratch.capacity) {
@@ -4284,8 +4288,8 @@ export class CentralizedKernelWorker {
    * when the machine does not record, and when the recording passed the
    * kernel's limit before a drain.
    */
-  drainReplicationLog(): Promise<Uint8Array> {
-    return new Promise<Uint8Array>((resolve, reject) => {
+  drainReplicationLog(): Promise<Uint8Array<ArrayBuffer>> {
+    return new Promise<Uint8Array<ArrayBuffer>>((resolve, reject) => {
       this.#runOrDeferKernelEntry("replication log drain", (entry) => {
         const scratch = this.#requireMainScratchRegion();
         const pieces: Uint8Array[] = [];
@@ -4315,6 +4319,66 @@ export class CentralizedKernelWorker {
           offset += piece.byteLength;
         }
         resolve(log);
+        return undefined;
+      });
+    });
+  }
+
+  /**
+   * Give `send` the bytes of the replication log each time the kernel says
+   * that the log holds some (`IDX_LOG_READY`), in the order of the log. One
+   * drain takes what a turn of this Worker recorded. `fail` gets why the
+   * stream ended when a drain failed. With no `send`, the stream stops.
+   * Rejects when the machine does not record.
+   */
+  async streamReplicationLog(
+    send: ((log: Uint8Array<ArrayBuffer>) => void) | undefined, fail: (error: Error) => void,
+  ): Promise<void> {
+    const stream = send && { send, fail };
+    this.#replicationStream = stream;
+    if (!stream) return;
+    try {
+      const log = await this.drainReplicationLog();
+      if (this.#replicationStream === stream && log.byteLength > 0) stream.send(log);
+    } catch (error) {
+      if (this.#replicationStream === stream) this.#replicationStream = undefined;
+      throw error;
+    }
+  }
+
+  /** Drain the log for its stream once this turn of the Worker is over. */
+  #streamReplicationLogSoon(): void {
+    if (!this.#replicationStream || this.#replicationStreamTimer !== undefined) return;
+    this.#replicationStreamTimer = this.#registerTimeout(() => {
+      this.#replicationStreamTimer = undefined;
+      const stream = this.#replicationStream;
+      if (!stream) return;
+      void this.drainReplicationLog().then(
+        (log) => { if (this.#replicationStream === stream && log.byteLength > 0) stream.send(log); },
+        (error: Error) => {
+          if (this.#replicationStream !== stream) return;
+          this.#replicationStream = undefined;
+          stream.fail(error);
+        },
+      );
+    }, 0);
+  }
+
+  /**
+   * Give a machine that follows a replication log which still grows the
+   * next bytes of that log. The calls go on that waited for them. Rejects
+   * when the bytes are not a log this kernel reads, and when the machine
+   * does not replay.
+   */
+  feedReplicationLog(log: Uint8Array): Promise<void> {
+    return new Promise((resolve, reject) => {
+      this.#runOrDeferKernelEntry("replication log feed", (entry) => {
+        if (this.#feedReplicationWithinKernelEntry(entry, log) < 0) {
+          reject(new Error("the machine does not replay, or the bytes are not a replication log this kernel reads"));
+          return undefined;
+        }
+        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+        resolve();
         return undefined;
       });
     });
@@ -8216,6 +8280,10 @@ export class CentralizedKernelWorker {
    * system call of a machine without stopped processes. */
   #someoneStopped = false;
 
+  /** Where the stream of the replication log goes (`streamReplicationLog`). */
+  #replicationStream: { send(log: Uint8Array<ArrayBuffer>): void; fail(error: Error): void } | undefined;
+  #replicationStreamTimer: ReturnType<typeof setTimeout> | undefined;
+
   /** The `freeze` call that has not settled: the kernel still waits for threads. */
   #freeze: {
     readonly settle: (failure?: Error) => void;
@@ -9364,6 +9432,10 @@ export class CentralizedKernelWorker {
       // A reserved index names no pipe.
       if (wakeIdx === WAKEUP_EVENT_RESERVED_INDICES.deviceNotice) {
         needDeviceNotices = true;
+        continue;
+      }
+      if (wakeIdx === WAKEUP_EVENT_RESERVED_INDICES.logReady) {
+        this.#streamReplicationLogSoon();
         continue;
       }
       if (wakeType & WAKEUP_EVENT_TYPES.waitComplete) {

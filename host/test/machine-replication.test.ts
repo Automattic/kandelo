@@ -11,12 +11,14 @@ let readings: ReturnType<typeof compileSdkFixture>;
 let order: ReturnType<typeof compileSdkFixture>;
 let timers: ReturnType<typeof compileSdkFixture>;
 let network: ReturnType<typeof compileSdkFixture>;
+let follow: ReturnType<typeof compileSdkFixture>;
 
 beforeAll(() => {
   readings = compileSdkFixture(new URL("./fixtures/machine-replication-readings.c", import.meta.url), [], { forkInstrument: true });
   order = compileSdkFixture(new URL("./fixtures/machine-replication-order.c", import.meta.url), [], { forkInstrument: true });
   timers = compileSdkFixture(new URL("./fixtures/machine-replication-timers.c", import.meta.url), [], { forkInstrument: true });
   network = compileSdkFixture(new URL("./fixtures/machine-replication-network.c", import.meta.url), [], { forkInstrument: true });
+  follow = compileSdkFixture(new URL("./fixtures/machine-replication-follow.c", import.meta.url), [], { forkInstrument: true });
 }, 600_000);
 
 afterAll(() => {
@@ -24,6 +26,7 @@ afterAll(() => {
   order?.cleanup();
   timers?.cleanup();
   network?.cleanup();
+  follow?.cleanup();
 });
 
 const line = new TextEncoder().encode("foo\n");
@@ -206,6 +209,90 @@ describe.each([
     }
   }, 120_000);
 
+  /** What a machine printed, and a promise of the moment it has printed `count` lines. */
+  function printed() {
+    let text = "";
+    let told = () => {};
+    return {
+      text: () => text,
+      add(data: Uint8Array) {
+        text += new TextDecoder().decode(data);
+        told();
+      },
+      async lines(count: number) {
+        while (text.split("\n").length <= count) await new Promise<void>((resolve) => { told = resolve; });
+      },
+    };
+  }
+
+  it("lets a second host follow the machine while it runs", async () => {
+    const [first, second] = [printed(), printed()];
+    let exited!: (status: number) => void;
+    const exit = new Promise<number>((resolve) => { exited = resolve; });
+    let ended!: (status: number) => void;
+    const end = new Promise<number>((resolve) => { ended = resolve; });
+    let pid!: number;
+    const source = new NodeKernelHost({
+      maxWorkers: 8, directSyscalls, replication: "record",
+      onStdout: (_pid, data) => first.add(data),
+      onProcessEvent: (event) => { if (event.kind === "exit" && event.pid === pid) exited(event.exitStatus!); },
+    });
+    await source.init();
+    let target: NodeKernelHost | undefined;
+    try {
+      const bytes = readFileSync(follow.programPath);
+      void source.spawn(
+        bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), [follow.programPath],
+        { onStarted: (started) => { pid = started; } },
+      ).catch(() => {});
+      await first.lines(1);
+      await source.freeze(20_000);
+      await source.drainReplicationLog();
+      const checkpoint = await source.checkpoint();
+      const kept: Uint8Array<ArrayBuffer>[] = [];
+      let give = (log: Uint8Array<ArrayBuffer>) => { kept.push(log); };
+      let failure: Error | undefined;
+      await source.streamReplicationLog((log) => give(log), (error) => { failure = error; });
+      await source.thaw();
+
+      target = new NodeKernelHost({
+        maxWorkers: 8, directSyscalls,
+        restore: { checkpoint, timeoutMs: 20_000, replicationFollows: true },
+        onStdout: (_pid, data) => second.add(data),
+        onProcessEvent: (event) => { if (event.kind === "exit" && event.pid === pid) ended(event.exitStatus!); },
+      });
+      const copy = target;
+      await copy.init();
+      await copy.thaw();
+      // The copy follows a log that names nothing yet.
+      await expect(copy.enumProcs()).rejects.toThrow("process list failed (errno 16)");
+
+      let fed = Promise.resolve();
+      give = (log) => { fed = fed.then(() => copy.feedReplicationLog(log)); };
+      kept.forEach(give);
+      for (let round = 1; round <= 4; round++) {
+        source.appendStdinData(pid, line);
+        await first.lines(round + 1);
+        await second.lines(round);
+        expect(second.text()).toBe(first.text().slice("ready\n".length));
+      }
+      expect(await exit).toBe(0);
+      expect(await end).toBe(0);
+      await fed;
+      expect(second.text()).toMatch(/^(\d+\.\d{9} [0-9a-f]{16} \d+\.\d{9}\n){4}$/);
+      expect(failure).toBeUndefined();
+      expect(await copy.replicationDivergence()).toBeNull();
+
+      await source.streamReplicationLog();
+      await copy.abandonReplicationOrder();
+      await expect(copy.enumProcs()).resolves.toBeDefined();
+      await expect(copy.feedReplicationLog(new Uint8Array([0]))).rejects.toThrow("the bytes are not a replication log");
+    } finally {
+      await target?.destroy();
+      await source.destroy();
+    }
+  }, 120_000);
+
   /** The log entry of a dispatch of the main thread of `pid`. */
   function dispatchOf(pid: number): Uint8Array {
     const entry = new Uint8Array(9);
@@ -255,6 +342,8 @@ describe.each([
     let checkpoint: MachineCheckpoint;
     try {
       await expect(source.drainReplicationLog()).rejects.toThrow("the machine does not record a replication log");
+      await expect(source.streamReplicationLog(() => {})).rejects.toThrow("the machine does not record a replication log");
+      await expect(source.feedReplicationLog(new Uint8Array([0]))).rejects.toThrow("the machine does not replay");
       await source.freeze(20_000);
       checkpoint = await source.checkpoint();
     } finally {
