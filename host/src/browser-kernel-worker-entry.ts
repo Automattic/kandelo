@@ -376,7 +376,9 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       enableSyscallLog: msg.config.enableSyscallLog,
       syscallLogPtrWidth: msg.config.syscallLogPtrWidth,
       directSyscalls: msg.config.directSyscalls,
-      replication: msg.restore?.replicationLog ? { replay: msg.restore.replicationLog } : msg.config.replication,
+      replication: msg.restore?.replicationLog || msg.restore?.replicationFollows
+        ? { replay: msg.restore.replicationLog ?? new Uint8Array(), follows: msg.restore.replicationFollows }
+        : msg.config.replication,
       // The logical processors the browser may run workers on.
       cpuCount: navigator.hardwareConcurrency || undefined,
       // The kgpu GPU worker: every machine is a kgpu display machine, with a

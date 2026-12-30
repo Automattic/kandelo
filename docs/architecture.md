@@ -1788,6 +1788,35 @@ order and those events, so a copy can repeat them.
    the bytes that the recording machine received, and what they send goes
    nowhere. A client or an HTTP request of the host of the copy is refused
    with `EBUSY`, and a datagram or a change that it reports is dropped.
+7. A second host can follow the machine while it runs. The host of the
+   machine freezes it, drains the log, takes a checkpoint, starts
+   `streamReplicationLog` and thaws. The kernel then tells that host each
+   time the log holds bytes again (`IDX_LOG_READY`), once for each drain
+   that emptied it, and the host drains when the current turn of its
+   kernel Worker is over. The second host restores the checkpoint with
+   `replicationFollows` and gives each part of the stream to
+   `feedReplicationLog`, in order. The hosts carry the bytes and decide
+   nothing: any transport that keeps the order serves.
+8. The kernel of that copy replays a log that still grows
+   (`kernel_replication_set` mode 3). Such a log has no end: where it
+   names nothing next, the kernel runs no call and takes no event of its
+   own host, and the copy waits. A feed that names a task lets its call
+   go on. The copy never passes the machine, and it is behind by the time
+   the bytes need to arrive.
+9. A drain happens between two entries of the kernel, so its bytes hold
+   each dispatch and each event with all its readings. The kernel ends
+   the bytes of a drain with a mark, and a copy that follows gives its
+   tasks the entries of a drain only at that mark. The transport can
+   then cut the bytes at any place: a task never finds its dispatch
+   without the readings of that dispatch.
+10. Three readings have no dispatch in front of them, and a drain can cut
+    them from what came before: the clock read inside `ppoll`, and the
+    clock read of a thread that wakes in its own Worker from a sleep or
+    from a timed wait for readiness. A copy that follows holds such a
+    read until a feed brings a reading for its task.
+11. `abandonReplicationOrder()` ends the log of a copy that follows: the
+    copy takes no later bytes into its order, and every call that waited
+    goes on. With nothing named next, no task has diverged.
 
 A reading enters the log when the kernel makes it for a task or for
 itself inside an event of the host. The clock that deadlines of waits are
@@ -1867,6 +1896,18 @@ Limits:
   in seconds, so its host must drain often.
 - The realtime read that decides the timeout of `mq_timedsend` and
   `mq_timedreceive` does not pass through the log.
+- A copy that follows a log has no clock of its own after the log: a
+  task that reads the clock after `abandonReplicationOrder()` gets `EIO`.
+  No host takes over the machine yet.
+- A copy that waits for a reading of its log (point 10) cannot be frozen
+  before a feed brings that reading: its request reads no freeze request.
+- The threads of a memory group follow no order, so one can ask for a
+  reading before the feed that holds it. That thread gets `EIO`.
+- The retry of a call waits while the log holds no step of its task. A
+  call that needed no retry in the machine, and whose task makes no later
+  call there, waits in the copy until the log ends.
+- No transport between two computers ships with the hosts: the embedder
+  carries the bytes of `streamReplicationLog` to `feedReplicationLog`.
 - A recording holds at most 16 MiB between two drains. A recording that
   passes the limit drops its log, and each later drain fails.
 - A copy that is restored without a log, by a host without

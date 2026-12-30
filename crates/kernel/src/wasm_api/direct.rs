@@ -2432,6 +2432,13 @@ fn locked_step(s: &mut LockedStep) {
             return;
         }
     }
+    // A thread that woke reads the clock without a dispatch. A copy that
+    // follows a log which still grows sleeps until a feed brings that
+    // reading (`replication::awaits_reading`), and then comes here again.
+    let reads_clock = s.sleep.is_some() || s.park == 0 && awaits_readiness(nr) && s.deadline.is_some();
+    if s.woke && reads_clock && crate::replication::awaits_reading(pid, tid) {
+        return sleep_on_channel(s, WaitChannel::Turn);
+    }
     if s.woke && s.sleep.is_some() {
         s.woke = false;
         return sleep_step(s, None);

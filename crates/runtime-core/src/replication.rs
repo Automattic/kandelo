@@ -46,6 +46,14 @@
 //! itself inside an event. The host of a copy carries none of those
 //! connections, and a replay does not ask it.
 //!
+//! A copy can follow the log while the recording machine still writes it
+//! ([`MODE_FOLLOW`]). Such a log has no end: where it names nothing next,
+//! no call runs and no event of the copy's host happens, until a feed
+//! brings the next entries. The recording ends each drain with a mark, and
+//! the copy takes the entries of a drain at that mark, so a dispatch never
+//! comes without its readings. A reading that a task makes outside a
+//! dispatch waits for its feed ([`Replication::awaits_reading`]).
+//!
 //! The count of retries is not always the same in a copy, because a host
 //! event that is not in the log (network bytes) decides whether a call
 //! waits. A task that needs fewer tries passes over its own
@@ -68,7 +76,7 @@
 //! answer about a connection has the question and the connection (`u32`),
 //! the answer (`i64`), then the count of the received bytes and those bytes.
 //! An event has pid 0 and tid 0, then the `u32` words of its variant; the
-//! bytes that the host gave follow their count.
+//! bytes that the host gave follow their count. A mark is a header alone.
 //!
 //! Every function here requires the caller to hold the kernel lock.
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -81,6 +89,9 @@ use wasm_posix_shared::Errno;
 pub const MODE_OFF: u32 = 0;
 pub const MODE_RECORD: u32 = 1;
 pub const MODE_REPLAY: u32 = 2;
+/// A replay of a log that still grows: the recording machine runs, and its
+/// host sends each drain to the host of this copy.
+pub const MODE_FOLLOW: u32 = 3;
 
 /// Most bytes a recording holds. The log lives in kernel memory until the
 /// host drains it; a host that does not drain must not cost the machine its
@@ -107,6 +118,7 @@ const HTTP_START: u8 = 16;
 const HTTP_WRITE: u8 = 17;
 const HTTP_READ: u8 = 18;
 const HTTP_CLOSE: u8 = 19;
+const MARK: u8 = 20;
 /// The task of an entry of the kernel's own: no process has pid 0.
 const KERNEL: (u32, u32) = (0, 0);
 /// The clock id, in the log, of the monotonic clock in nanoseconds that
@@ -209,11 +221,24 @@ enum Entry {
     Reading(Reading),
     Step(Step),
     Event(Event<Vec<u8>>),
+    /// The end of a drain: every entry before it is whole, with the
+    /// readings that its dispatch or its event made.
+    Mark,
 }
 
 struct Replay {
+    /// Whether the log still grows ([`MODE_FOLLOW`]). At the end of what was
+    /// fed, the copy then waits for the next bytes.
+    open: bool,
     /// Fed bytes that do not yet make a whole entry.
     partial: Vec<u8>,
+    /// The entries of a log that still grows, fed after its last mark.
+    staged: Vec<((u32, u32), Entry)>,
+    /// Tasks that waited for what a feed brought.
+    fed: Vec<(u32, u32)>,
+    /// Whether a feed brought what a task waited for, or named the first
+    /// step of an order.
+    fresh: bool,
     readings: BTreeMap<(u32, u32), VecDeque<Reading>>,
     /// The task of each recorded step that is still to come, in order.
     order: VecDeque<(u32, u32)>,
@@ -243,7 +268,17 @@ enum State {
     /// `in_event`: the kernel runs an event of its host. `settle_owed`:
     /// that event is a settle that read no clock yet, and has no entry.
     /// `moment`: the readings that the kernel made for itself in the event.
-    Recording { log: VecDeque<u8>, overflowed: bool, in_event: bool, settle_owed: bool, moment: Moment },
+    /// `marked`: the log ends with the mark of a drain. `told`: the host
+    /// heard that the log holds bytes it did not drain.
+    Recording {
+        log: VecDeque<u8>,
+        overflowed: bool,
+        in_event: bool,
+        settle_owed: bool,
+        moment: Moment,
+        marked: bool,
+        told: bool,
+    },
     Replaying(Replay),
 }
 
@@ -273,7 +308,7 @@ fn halves(value: i64) -> [u32; 2] {
 /// piece follows them. `EINVAL` for a kind this kernel does not know.
 fn shape(kind: u8) -> Result<(usize, bool), Errno> {
     Ok(match kind {
-        DISPATCH | RETRY | SIGNAL | SETTLE | NET_SETTLE => (0, false),
+        DISPATCH | RETRY | SIGNAL | SETTLE | NET_SETTLE | MARK => (0, false),
         RANDOM => (0, true),
         REQUEST_END | NET_CHANGED | HTTP_CLOSE => (1, false),
         HTTP_WRITE => (1, true),
@@ -340,6 +375,7 @@ fn parse(bytes: &[u8]) -> Result<Option<((u32, u32), Entry, usize)>, Errno> {
         }),
         HTTP_WRITE => Entry::Event(Event::HttpWrite { id: word(0), data: piece() }),
         HTTP_READ => Entry::Event(Event::HttpRead { id: word(0), room: word(1) }),
+        MARK => Entry::Mark,
         _ => Entry::Event(Event::HttpClose { id: word(0) }),
     };
     Ok(Some((task, entry, end)))
@@ -363,11 +399,18 @@ impl Replay {
         // A process that makes a call lives: its pid named one that ended.
         self.ended.remove(&task.0);
         let step = if retry { Step::Retry } else { Step::Call };
-        while let Some(&next) = self.order.front() {
+        loop {
             let recorded = self.steps.get(&task).and_then(|steps| steps.front().copied());
-            if retry && recorded != Some(Step::Retry) {
+            if retry && recorded.is_some_and(|recorded| recorded != Step::Retry) {
                 break;
             }
+            let Some(&next) = self.order.front().filter(|_| !retry || recorded.is_some()) else {
+                if self.open {
+                    self.waiting.insert(task);
+                    return false;
+                }
+                break;
+            };
             if next != task {
                 self.waiting.insert(task);
                 return false;
@@ -381,6 +424,43 @@ impl Replay {
         }
         self.waiting.remove(&task);
         true
+    }
+
+    /// Give the tasks the entries `staged` holds, and note those that waited
+    /// for one.
+    fn publish(&mut self) {
+        let named = self.order.front().copied();
+        for (task, entry) in core::mem::take(&mut self.staged) {
+            match entry {
+                Entry::Reading(Reading::Clock { clock_id, sec, nsec }) if task == KERNEL => {
+                    if let Some((_, moment, _)) = self.events.back_mut() {
+                        moment.insert(clock_id, (sec, nsec));
+                    }
+                    continue;
+                }
+                Entry::Reading(reading) if task == KERNEL => {
+                    if let Some((_, _, answers)) = self.events.back_mut() {
+                        answers.push_back(reading);
+                    }
+                    continue;
+                }
+                Entry::Reading(reading) => self.readings.entry(task).or_default().push_back(reading),
+                Entry::Step(step) => {
+                    self.order.push_back(task);
+                    self.steps.entry(task).or_default().push_back(step);
+                }
+                Entry::Event(event) => {
+                    self.order.push_back(KERNEL);
+                    self.events.push_back((event, Moment::new(), VecDeque::new()));
+                    continue;
+                }
+                Entry::Mark => continue,
+            }
+            if self.waiting.remove(&task) {
+                self.fed.push(task);
+            }
+        }
+        self.fresh |= !self.fed.is_empty() || named != self.order.front().copied();
     }
 
     /// `task` takes a signal. See [`Replication::signal`].
@@ -429,9 +509,21 @@ impl Replication {
     pub fn set(&mut self, mode: u32) -> Result<(), Errno> {
         self.0 = match mode {
             MODE_OFF => State::Off,
-            MODE_RECORD => State::Recording { log: VecDeque::new(), overflowed: false, in_event: false, settle_owed: false, moment: Moment::new() },
-            MODE_REPLAY => State::Replaying(Replay {
+            MODE_RECORD => State::Recording {
+                log: VecDeque::new(),
+                overflowed: false,
+                in_event: false,
+                settle_owed: false,
+                moment: Moment::new(),
+                marked: false,
+                told: false,
+            },
+            MODE_REPLAY | MODE_FOLLOW => State::Replaying(Replay {
+                open: mode == MODE_FOLLOW,
                 partial: Vec::new(),
+                staged: Vec::new(),
+                fed: Vec::new(),
+                fresh: false,
                 readings: BTreeMap::new(),
                 order: VecDeque::new(),
                 steps: BTreeMap::new(),
@@ -450,7 +542,7 @@ impl Replication {
     }
 
     fn record(&mut self, entry: Vec<u8>) {
-        let State::Recording { log, overflowed, .. } = &mut self.0 else {
+        let State::Recording { log, overflowed, marked, told, .. } = &mut self.0 else {
             return;
         };
         if *overflowed || log.len() + entry.len() > LOG_LIMIT {
@@ -459,19 +551,36 @@ impl Replication {
             return;
         }
         log.extend(entry);
+        *marked = false;
+        if core::mem::replace(told, true) {
+            return;
+        }
+        // The host that sends the log to a copy drains it when it comes.
+        crate::wakeup::push_log_ready();
+        #[cfg(feature = "direct-entry")]
+        WORKER_OWED.store(true, Ordering::Relaxed);
     }
 
     /// Move the oldest recorded bytes into `out`; returns how many. `EINVAL`
     /// when the machine does not record, `EOVERFLOW` when the recording
     /// passed [`LOG_LIMIT`].
+    ///
+    /// The kernel lock orders a drain between two entries of the kernel, so
+    /// the log holds each dispatch and each event with all its readings. A
+    /// mark says so to a copy that follows the log while it grows: the bytes
+    /// can reach that copy cut at any place.
     pub fn drain(&mut self, out: &mut [u8]) -> Result<usize, Errno> {
-        let State::Recording { log, overflowed, .. } = &mut self.0 else {
+        let State::Recording { log, overflowed, marked, told, .. } = &mut self.0 else {
             return Err(Errno::EINVAL);
         };
         if *overflowed {
             return Err(Errno::EOVERFLOW);
         }
+        if !log.is_empty() && !core::mem::replace(marked, true) {
+            log.extend(entry(MARK, KERNEL, &[], None));
+        }
         let count = out.len().min(log.len());
+        *told = count < log.len();
         for (to, from) in out.iter_mut().zip(log.drain(..count)) {
             *to = from;
         }
@@ -479,7 +588,9 @@ impl Replication {
     }
 
     /// Append `bytes` of a drained log, cut at any byte. `EINVAL` when the
-    /// machine does not replay or the bytes are not a log.
+    /// machine does not replay or the bytes are not a log. A log that still
+    /// grows gives its entries at each mark of a drain, so a task never
+    /// finds a dispatch without the readings of that dispatch.
     pub fn feed(&mut self, bytes: &[u8]) -> Result<(), Errno> {
         let State::Replaying(replay) = &mut self.0 else {
             return Err(Errno::EINVAL);
@@ -487,30 +598,17 @@ impl Replication {
         replay.partial.extend_from_slice(bytes);
         let mut parsed = 0;
         while let Some((task, entry, len)) = parse(&replay.partial[parsed..])? {
-            match entry {
-                Entry::Reading(Reading::Clock { clock_id, sec, nsec }) if task == KERNEL => {
-                    if let Some((_, moment, _)) = replay.events.back_mut() {
-                        moment.insert(clock_id, (sec, nsec));
-                    }
-                }
-                Entry::Reading(reading) if task == KERNEL => {
-                    if let Some((_, _, answers)) = replay.events.back_mut() {
-                        answers.push_back(reading);
-                    }
-                }
-                Entry::Reading(reading) => replay.readings.entry(task).or_default().push_back(reading),
-                Entry::Step(step) => {
-                    replay.order.push_back(task);
-                    replay.steps.entry(task).or_default().push_back(step);
-                }
-                Entry::Event(event) => {
-                    replay.order.push_back(KERNEL);
-                    replay.events.push_back((event, Moment::new(), VecDeque::new()));
-                }
+            let whole = matches!(entry, Entry::Mark);
+            replay.staged.push((task, entry));
+            if whole {
+                replay.publish();
             }
             parsed += len;
         }
         replay.partial.drain(..parsed);
+        if !replay.open {
+            replay.publish();
+        }
         Ok(())
     }
 
@@ -534,6 +632,11 @@ impl Replication {
     /// passes over the recorded retries of `task`: the call before it needed
     /// more tries there. After the last recorded dispatch, and after
     /// [`Replication::abandon`], every answer is true.
+    ///
+    /// A log that still grows ([`MODE_FOLLOW`]) has no last dispatch. Where
+    /// it names nothing next, the answer is false until a feed names `task`.
+    /// So is the answer for a retry while the log holds no step of `task`:
+    /// the next feed tells whether the recording machine ran the call again.
     pub fn dispatch(&mut self, task: (u32, u32), retry: bool) -> bool {
         match &mut self.0 {
             State::Off => true,
@@ -568,7 +671,7 @@ impl Replication {
     /// those of the recording machine. The kernel runs the events that the
     /// log names next instead ([`Replication::take_event`]). After the last
     /// recorded entry, and after [`Replication::abandon`], every answer is
-    /// true.
+    /// true. A log that still grows has no last entry.
     ///
     /// Until [`Replication::event_over`], the clock readings that the
     /// kernel makes for itself are those of this event. An event is one
@@ -586,7 +689,7 @@ impl Replication {
                 }
                 true
             }
-            State::Replaying(replay) => replay.order.is_empty(),
+            State::Replaying(replay) => replay.order.is_empty() && !replay.open,
         }
     }
 
@@ -624,9 +727,25 @@ impl Replication {
             && replay.steps.get(&task).and_then(VecDeque::front) == Some(&Step::Retry))
     }
 
-    /// Whether a replay follows a recorded order now.
+    /// Whether a replay follows a recorded order now: its log names a step
+    /// next, or still grows.
     pub fn follows_order(&self) -> bool {
-        matches!(&self.0, State::Replaying(replay) if !replay.order.is_empty())
+        matches!(&self.0, State::Replaying(replay) if replay.open || !replay.order.is_empty())
+    }
+
+    /// Whether `task` has to wait for a reading: the log still grows and
+    /// holds none for it. The next feed that brings an entry of `task` lets
+    /// it go on. For a reading that a task makes outside a dispatch, which
+    /// a drain can cut from the entries before it.
+    pub fn awaits_reading(&mut self, task: (u32, u32)) -> bool {
+        let State::Replaying(replay) = &mut self.0 else {
+            return false;
+        };
+        let waits = replay.open && replay.readings.get(&task).is_none_or(VecDeque::is_empty);
+        if waits {
+            replay.waiting.insert(task);
+        }
+        waits
     }
 
     /// The reading of `clock_id` for the kernel itself: from `read`, the
@@ -676,16 +795,29 @@ impl Replication {
         }
     }
 
+    /// Whether a feed changed which calls go on since the last answer.
+    fn take_fresh(&mut self) -> bool {
+        match &mut self.0 {
+            State::Replaying(replay) => core::mem::take(&mut replay.fresh),
+            _ => false,
+        }
+    }
+
     /// Stop following the recorded order: the task the log names next does
-    /// not come, and is the first that diverged unless another was.
+    /// not come, and is the first that diverged unless another was. A log
+    /// that still grows ends here: the copy takes no later bytes into its
+    /// order.
     pub fn abandon(&mut self) {
         let State::Replaying(replay) = &mut self.0 else {
             return;
         };
-        let Some(&task) = replay.order.front() else {
+        if !core::mem::take(&mut replay.open) && replay.order.is_empty() {
             return;
-        };
-        replay.diverged.get_or_insert(task);
+        }
+        if let Some(&task) = replay.order.front() {
+            replay.diverged.get_or_insert(task);
+        }
+        replay.staged.clear();
         replay.events.clear();
         replay.order.clear();
         replay.steps.clear();
@@ -698,7 +830,7 @@ impl Replication {
         let State::Replaying(replay) = &mut self.0 else {
             return;
         };
-        if replay.order.is_empty() {
+        if replay.order.is_empty() && !replay.open {
             return;
         }
         replay.ended.insert(pid);
@@ -707,9 +839,10 @@ impl Replication {
         }
     }
 
-    /// The tasks whose calls go on now: the one the log names next, or every
-    /// task that waits for a turn once no order applies. Abandons the order
-    /// first when the process of the task the log names next ended.
+    /// The tasks whose calls go on now: the one the log names next, those
+    /// that waited for what a feed brought, or every task that waits for a
+    /// turn once no order applies. Abandons the order first when the process
+    /// of the task the log names next ended.
     fn released(&mut self) -> Vec<(u32, u32)> {
         if matches!(&self.0, State::Replaying(replay) if replay.next_ended()) {
             self.abandon();
@@ -717,13 +850,16 @@ impl Replication {
         let State::Replaying(replay) = &mut self.0 else {
             return Vec::new();
         };
+        let mut released = core::mem::take(&mut replay.fed);
         match replay.order.front() {
-            Some(&task) => alloc::vec![task],
+            Some(&task) => released.push(task),
+            None if replay.open => {}
             None => {
                 replay.ended.clear();
-                core::mem::take(&mut replay.waiting).into_iter().collect()
+                released.extend(core::mem::take(&mut replay.waiting));
             }
         }
+        released
     }
 
     /// The reading of `clock_id` for `task`: from `read`, the host's clock,
@@ -870,7 +1006,8 @@ fn release(change: impl FnOnce(&mut Replication)) {
     let (released, order_ended) = with(|replication| {
         let (turn, followed) = (replication.turn(), replication.follows_order());
         change(replication);
-        let released = if replication.turn() == turn { Vec::new() } else { replication.released() };
+        let changed = replication.take_fresh() || replication.turn() != turn;
+        let released = if changed { replication.released() } else { Vec::new() };
         (released, followed && !replication.follows_order())
     });
     if order_ended {
@@ -919,16 +1056,18 @@ pub fn signal_taken(pid: u32, tid: u32) {
 }
 
 /// See [`Replication::feed`]. The host hears of the event that the log
-/// names first (`Parks::owe_event`).
+/// names first (`Parks::owe_event`), and the calls go on that waited for
+/// what these bytes hold.
 pub fn feed(bytes: &[u8]) -> Result<(), Errno> {
-    let event_next = with(|replication| {
-        replication.feed(bytes)?;
-        Ok(replication.event_is_next())
-    })?;
-    if event_next {
-        crate::wait_park::with(|parks| parks.owe_event());
-    }
-    Ok(())
+    let mut fed = Ok(());
+    release(|replication| fed = replication.feed(bytes));
+    fed
+}
+
+/// See [`Replication::awaits_reading`], for the task `tid` of `pid`.
+pub fn awaits_reading(pid: u32, tid: u32) -> bool {
+    let task = crate::image_build_determinism::task_key(pid, tid);
+    with(|replication| replication.awaits_reading(task))
 }
 
 /// See [`Replication::event`].
@@ -1073,7 +1212,8 @@ mod tests {
         assert_eq!(off.take_event(), None);
         assert_eq!(off.net(Some(FOO), 1, 2, &mut [], |_| 3), 3);
         assert!(!off.follows_order());
-        assert_eq!(off.set(3), Err(Errno::EINVAL));
+        assert!(!off.awaits_reading(FOO));
+        assert_eq!(off.set(4), Err(Errno::EINVAL));
     }
 
     #[test]
@@ -1405,6 +1545,55 @@ mod tests {
         assert!(replay.dispatch(FOO, false));
         assert_eq!(replay.released(), [BAZ]);
         assert_eq!(replay.diverged(), None);
+    }
+
+    #[test]
+    fn a_copy_that_follows_a_log_waits_where_the_log_ends_until_it_grows() {
+        let mut recording = Replication::new();
+        recording.set(MODE_RECORD).unwrap();
+        let mut follow = Replication::new();
+        follow.set(MODE_FOLLOW).unwrap();
+        assert!(follow.follows_order(), "a log that grows has no end");
+        assert!(!follow.event(Event::Settle), "no event of its own host");
+        assert!(!follow.dispatch(FOO, false), "the log names nothing yet");
+        assert!(follow.awaits_reading(BAR));
+
+        assert!(recording.dispatch(FOO, false));
+        assert_eq!(recording.clock(FOO, 1, || Ok((3, 4))), Ok((3, 4)));
+        let first = drained(&mut recording, 64);
+        assert!(recording.dispatch(BAR, false));
+        assert_eq!(recording.clock(BAR, 1, || Ok((5, 6))), Ok((5, 6)));
+        assert_eq!(recording.clock(BAR, 1, || Ok((7, 8))), Ok((7, 8)));
+        let second = drained(&mut recording, 64);
+        assert!(drained(&mut recording, 64).is_empty(), "an empty log gets no mark");
+
+        let cut = first.len() - 1;
+        follow.feed(&first[..cut]).unwrap();
+        assert!(!follow.take_fresh(), "a drain is whole at its mark");
+        assert!(!follow.dispatch(FOO, false));
+        follow.feed(&first[cut..]).unwrap();
+        assert!(follow.take_fresh());
+        assert_eq!(follow.released(), [FOO, FOO], "it waited, and the log names it next");
+        assert!(follow.dispatch(FOO, false));
+        assert_eq!(follow.clock(FOO, 1, no_clock), Ok((3, 4)));
+        assert!(!follow.dispatch(FOO, true), "the log does not yet tell whether the call ran again");
+
+        follow.feed(&second).unwrap();
+        assert!(follow.take_fresh());
+        assert_eq!(follow.released(), [BAR, BAR]);
+        assert!(follow.dispatch(BAR, false));
+        assert_eq!(follow.clock(BAR, 1, no_clock), Ok((5, 6)));
+        assert!(!follow.awaits_reading(BAR));
+        assert_eq!(follow.clock(BAR, 1, no_clock), Ok((7, 8)));
+        assert!(follow.awaits_reading(BAR));
+        assert_eq!(follow.diverged(), None);
+
+        follow.abandon();
+        assert!(!follow.follows_order(), "the log ends where its copy abandons it");
+        assert_eq!(follow.released(), [FOO, BAR]);
+        assert!(follow.dispatch(FOO, true));
+        assert!(!follow.awaits_reading(BAR));
+        assert_eq!(follow.diverged(), None, "the log named no task next");
     }
 
     #[test]

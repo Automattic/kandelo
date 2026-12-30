@@ -407,7 +407,9 @@ async function handleInit(msg: InitMessage) {
       // Node has no WebGL renderer (D-6), so the audit has no context to
       // instrument here; the option is still parsed for host parity.
       imageBuildDeterminism: msg.config.imageBuildDeterminism,
-      replication: msg.restore?.replicationLog ? { replay: msg.restore.replicationLog } : msg.config.replication,
+      replication: msg.restore?.replicationLog || msg.restore?.replicationFollows
+        ? { replay: msg.restore.replicationLog ?? new Uint8Array(), follows: msg.restore.replicationFollows }
+        : msg.config.replication,
       cpuCount: msg.config.cpuCount,
       machineUsage: nodeMachineUsage(msg.config.machineUsage),
       // The kgpu GPU worker: renderer "null" unless the embedder supplied a

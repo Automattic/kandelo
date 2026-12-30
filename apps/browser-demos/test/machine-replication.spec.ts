@@ -11,11 +11,13 @@ import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from "./sup
 // the tasks of the copy the recorded readings and serves them in the
 // recorded order, with the events of the recording host. The first two
 // programs also run in a copy with an empty log, and in a copy that
-// abandons an order whose next task does not exist.
+// abandons an order whose next task does not exist. In the last test a
+// second BrowserKernel follows the first while it runs.
 let readings: ReturnType<typeof compileSdkFixture>;
 let order: ReturnType<typeof compileSdkFixture>;
 let timers: ReturnType<typeof compileSdkFixture>;
 let network: ReturnType<typeof compileSdkFixture>;
+let follow: ReturnType<typeof compileSdkFixture>;
 test.use({ serviceWorkers: "block" });
 test.beforeAll(() => {
   test.setTimeout(600_000);
@@ -23,12 +25,14 @@ test.beforeAll(() => {
   order = compileSdkFixture(new URL("../../../host/test/fixtures/machine-replication-order.c", import.meta.url), [], { forkInstrument: true });
   timers = compileSdkFixture(new URL("../../../host/test/fixtures/machine-replication-timers.c", import.meta.url), [], { forkInstrument: true });
   network = compileSdkFixture(new URL("../../../host/test/fixtures/machine-replication-network.c", import.meta.url), [], { forkInstrument: true });
+  follow = compileSdkFixture(new URL("../../../host/test/fixtures/machine-replication-follow.c", import.meta.url), [], { forkInstrument: true });
 });
 test.afterAll(() => {
   readings?.cleanup();
   order?.cleanup();
   timers?.cleanup();
   network?.cleanup();
+  follow?.cleanup();
 });
 
 interface Program {
@@ -203,6 +207,108 @@ for (const program of programs) for (const kind of ["with direct syscalls on", "
           null, program.withEmptyLog.diverges ? { pid: result.pid, tid: result.pid } : null, { pid: 999, tid: 999 },
         ]);
       }
+    } finally {
+      await page.evaluate(async () => {
+        for (const kernel of (globalThis as any).__replicationProbe?.kernels ?? []) await kernel.destroy();
+      });
+    }
+    expect(errors).toEqual([]);
+    expect(await memoryBoundaryFailures(page)).toEqual([]);
+  });
+}
+
+for (const kind of ["with direct syscalls on", "with direct syscalls off"] as const) {
+  test(`let a second host follow the machine while it runs ${kind}`, async ({ page, baseURL }) => {
+    test.setTimeout(120_000);
+    const kernelBytes = readFileSync(resolveBinary("kernel.wasm"));
+    const image = KandeloImageFs.create();
+    image.mkdir("/bin", 0o755);
+    image.mkdir("/tmp", 0o1777);
+    image.writeFile("/bin/probe", readFileSync(follow.programPath), 0o755);
+    const imageBytes = await image.saveImage();
+    await page.route("**/__replication_kernel", route => route.fulfill({ body: Buffer.from(kernelBytes) }));
+    await page.route("**/__replication_image", route => route.fulfill({ body: Buffer.from(imageBytes) }));
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await installBrowserMemoryBoundaryProbe(page);
+    await page.goto(new URL("/trap-signal-test.html", baseURL).href);
+    const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+    try {
+      const result = await page.evaluate(async ({ url, directSyscalls }) => {
+        const { BrowserKernel } = await import(/* @vite-ignore */ url);
+        const state = {
+          first: "", second: "", stderr: "", rounds: [] as [string, string][], statuses: [] as number[],
+          busy: "", failure: "", divergence: undefined as unknown, diagnostics: [] as unknown[],
+        };
+        const probe: { kernels: { destroy(): Promise<void> }[] } = { kernels: [] };
+        (globalThis as any).__replicationProbe = probe;
+        const kernelWasm = await (await fetch("/__replication_kernel")).arrayBuffer();
+        const vfsImage = new Uint8Array(await (await fetch("/__replication_image")).arrayBuffer());
+        const line = new TextEncoder().encode("foo\n");
+        let pid = 0;
+        let told = () => {};
+        const lines = async (output: "first" | "second", count: number) => {
+          while (state[output].split("\n").length <= count) await new Promise<void>(resolve => { told = resolve; });
+        };
+        const start = async (output: "first" | "second", options: object) => {
+          let exited!: (status: number) => void;
+          const exit = new Promise<number>(resolve => { exited = resolve; });
+          const kernel = new BrowserKernel({ kernelOwnedFs: true, directSyscalls, ...options,
+            onStdout: (data: Uint8Array) => {
+              state[output] += new TextDecoder().decode(data);
+              told();
+            },
+            onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
+            onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
+            onProcessEvent: (event: { kind: string; pid: number; exitStatus?: number }) => {
+              if (event.kind === "exit" && event.pid === pid) exited(event.exitStatus!);
+            },
+          });
+          probe.kernels.push(kernel);
+          await kernel.initFromImage({ kernelWasm, vfsImage: vfsImage.slice() });
+          return { kernel, exit };
+        };
+        const source = await start("first", { replication: "record" });
+        ({ pid } = await source.kernel.spawnFromVfs("/bin/probe", ["probe"], { uid: 1000, gid: 1000 }));
+        await lines("first", 1);
+        await source.kernel.freeze(20_000);
+        await source.kernel.drainReplicationLog();
+        const checkpoint = await source.kernel.checkpoint();
+        const kept: Uint8Array[] = [];
+        let give = (log: Uint8Array) => { kept.push(log); };
+        await source.kernel.streamReplicationLog((log: Uint8Array) => give(log), (error: Error) => { state.failure = error.message; });
+        await source.kernel.thaw();
+
+        const target = await start("second", { restore: { checkpoint, timeoutMs: 20_000, replicationFollows: true } });
+        await target.kernel.thaw();
+        await target.kernel.enumProcs().catch((error: Error) => { state.busy = error.message; });
+        let fed = Promise.resolve();
+        give = (log) => { fed = fed.then(() => target.kernel.feedReplicationLog(log)); };
+        kept.forEach(give);
+        for (let round = 1; round <= 4; round++) {
+          source.kernel.appendStdinData(pid, line);
+          await lines("first", round + 1);
+          await lines("second", round);
+          state.rounds.push([state.first.slice("ready\n".length), state.second]);
+        }
+        state.statuses.push(await source.exit, await target.exit);
+        await fed;
+        state.divergence = await target.kernel.replicationDivergence();
+        await source.kernel.streamReplicationLog();
+        await target.kernel.destroy();
+        await source.kernel.destroy();
+        probe.kernels.length = 0;
+        return state;
+      }, { url: new URL(`/@fs${module}`, baseURL).href, directSyscalls: kind === "with direct syscalls on" });
+      expect(result.stderr).toBe("");
+      expect(result.diagnostics).toEqual([]);
+      expect(result.failure).toBe("");
+      expect(result.busy).toContain("errno 16");
+      expect(result.rounds).toHaveLength(4);
+      for (const [recorded, followed] of result.rounds) expect(followed).toBe(recorded);
+      expect(result.second).toMatch(/^(\d+\.\d{9} [0-9a-f]{16} \d+\.\d{9}\n){4}$/);
+      expect(result.statuses).toEqual([0, 0]);
+      expect(result.divergence).toBeNull();
     } finally {
       await page.evaluate(async () => {
         for (const kernel of (globalThis as any).__replicationProbe?.kernels ?? []) await kernel.destroy();

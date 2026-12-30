@@ -744,6 +744,12 @@ pub mod wakeup_event_wire {
     /// `idx` of a [`TYPE_READABLE`] record that names no pipe: the host has
     /// [`crate::device_notice_wire`] records to take.
     pub const IDX_DEVICE_NOTICE: u32 = u32::MAX - 1;
+
+    /// `idx` of a [`TYPE_READABLE`] record that names no pipe: the
+    /// replication log of a machine that records holds bytes that the host
+    /// did not drain (`kernel_replication_drain`). The kernel says so once
+    /// for each drain that emptied the log.
+    pub const IDX_LOG_READY: u32 = u32::MAX - 2;
 }
 
 /// What the kernel tells the host about a device, one packed little-endian
@@ -3875,7 +3881,10 @@ pub mod abi {
     ///     (`kernel_replication_set`, `_drain`, `_feed` and `_diverged`).
     /// 180: the replication log holds the order of dispatches, and a replay
     ///     follows it (`kernel_replication_abandon`).
-    pub const HOST_ADAPTER_VERSION: u32 = 180;
+    /// 181: a copy follows a replication log that still grows
+    ///     (`kernel_replication_set` takes mode 3), and the kernel tells the
+    ///     host that the log holds bytes (`wakeup_event_wire::IDX_LOG_READY`).
+    pub const HOST_ADAPTER_VERSION: u32 = 181;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

@@ -191,6 +191,8 @@ export abstract class MachineHost<Own extends { type: string }> {
   readonly #syscallListeners = new Set<(event: SyscallTraceEvent) => void>();
   #syscallPollTimer: ReturnType<typeof setInterval> | null = null;
   readonly #destroyProgress = createDestroyProgressFanout();
+  /** Where the stream of the replication log goes (`streamReplicationLog`). */
+  #replicationStream: { onLog(log: Uint8Array): void; onFailure(error: Error): void } | undefined;
   #diskStorage: DiskStorage = "enough";
   readonly #diskStorageListeners = new Set<(left: DiskStorage) => void>();
   #inputSource: InputSource | null = null;
@@ -320,6 +322,14 @@ export abstract class MachineHost<Own extends { type: string }> {
         this.#diskStorage = shared.left;
         tell(this.#diskStorageListeners, shared.left);
         return true;
+      case "replication_log": {
+        const stream = this.#replicationStream;
+        if (shared.log) stream?.onLog(shared.log);
+        if (shared.error === undefined) return true;
+        this.#replicationStream = undefined;
+        stream?.onFailure(new Error(shared.error));
+        return true;
+      }
       case "destroy_progress":
         this.#destroyProgress.emit(shared.event);
         return true;
@@ -1040,6 +1050,32 @@ export abstract class MachineHost<Own extends { type: string }> {
    */
   async abandonReplicationOrder(): Promise<void> {
     await this.ask({ type: "abandon_replication_order" });
+  }
+
+  /**
+   * Send the replication log to `onLog` while the machine runs: each time
+   * the machine records, its next bytes come, in order. Start it on a frozen
+   * machine after the `drainReplicationLog()` and the `checkpoint()` of a
+   * copy: the stream then holds what the machine does after that
+   * checkpoint, for `feedReplicationLog` of the copy. `onFailure` gets why
+   * the stream ended when the kernel could not give the log. With no
+   * function, the stream stops. Rejects when the machine does not record.
+   */
+  async streamReplicationLog(onLog?: (log: Uint8Array) => void, onFailure: (error: Error) => void = () => {}): Promise<void> {
+    this.#replicationStream = onLog && { onLog, onFailure };
+    await this.ask({ type: "stream_replication_log", on: onLog !== undefined });
+  }
+
+  /**
+   * Give a machine restored with `replicationFollows` the next bytes of the
+   * log that it follows, as `streamReplicationLog` of the recording machine
+   * gave them, in that order. The copy runs up to the end of what it has
+   * and waits there. `abandonReplicationOrder()` ends the log: the copy
+   * takes no more bytes into its order. Rejects when the bytes are not a
+   * log, and when the machine does not replay.
+   */
+  async feedReplicationLog(log: Uint8Array<ArrayBuffer>): Promise<void> {
+    await this.ask({ type: "feed_replication_log", log });
   }
 
   /** End the freeze: every parked thread runs on. */

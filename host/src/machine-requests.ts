@@ -103,6 +103,10 @@ export function machineRequests<Program extends LaunchedImage>(
     drain_replication_log: () => kernel().drainReplicationLog(),
     replication_divergence: () => kernel().replicationDivergence(),
     abandon_replication_order: () => kernel().abandonReplicationOrder(),
+    stream_replication_log: ({ on }) => kernel().streamReplicationLog(on
+      ? (log) => post({ type: "replication_log", log }, [log.buffer])
+      : undefined, (error) => post({ type: "replication_log", error: error.message })),
+    feed_replication_log: ({ log }) => kernel().feedReplicationLog(log),
   };
 
   return (message) => {

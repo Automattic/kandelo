@@ -38,8 +38,14 @@ pub extern "C" fn kernel_serve_call(scratch_ptr: usize, capacity: u32, pid: u32,
     let signals = options & SIGNALS != 0;
     // A request that defers its signals takes no checkpoint request either
     // (`libc/glue/channel_syscall.c`): a freeze could not end its wait for a
-    // turn, so it has none.
-    let waits_for_turn = signals && nr != checkpoint_v1::PARK_SYSCALL && !takes_turn(pid, tid, false);
+    // turn, so it has none. Its clock read has no dispatch that brings the
+    // reading: in a copy that follows a log which still grows, it waits for
+    // the feed that does.
+    let waits_for_turn = if signals {
+        nr != checkpoint_v1::PARK_SYSCALL && !takes_turn(pid, tid, false)
+    } else {
+        nr == wasm_posix_shared::Syscall::ClockGettime as u32 && crate::replication::awaits_reading(pid, tid)
+    };
     if !waits_for_turn {
         note_thread_at(pid, tid, At::Kernel);
         crate::syscall_trace::note(&mut WasmHostIO, pid, tid, nr, raw);

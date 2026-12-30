@@ -5713,3 +5713,16 @@ host adapter 180 replays it as before. No program-surface section
 changes.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Replication log that still grows and host adapter 181
+
+`kernel_replication_set` takes mode 3: a replay of a log that the
+recording machine still writes. `kernel_replication_feed` then gives
+that copy each next part of the log while the copy runs. A drain ends
+its bytes with a mark entry, so a log of host adapter 181 holds an entry
+kind that a kernel of host adapter 180 refuses. The kernel tells the
+host that a recording holds bytes again with a wake record of the
+reserved index `IDX_LOG_READY`. No export is added, and no
+program-surface section changes.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

@@ -2596,7 +2596,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 180,
+      "required_host_adapter_version": 181,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2916,7 +2916,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 180,
+    "version": 181,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -14585,7 +14585,8 @@
     "record_size": 5,
     "reserved_indices": {
       "deviceNotice": 4294967294,
-      "fenceReady": 4294967295
+      "fenceReady": 4294967295,
+      "logReady": 4294967293
     },
     "settled_not_shared": 536870912,
     "settled_stopped": 1073741824,
