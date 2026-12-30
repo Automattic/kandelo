@@ -111,6 +111,11 @@ fn errno(error: impl Into<std::io::Error>) -> Errno {
         ELOOP = LOOP,
         EOVERFLOW = OVERFLOW,
         EOPNOTSUPP = OPNOTSUPP,
+        EILSEQ = ILSEQ,
+        ESTALE = STALE,
+        ENOLCK = NOLCK,
+        // Kandelo has no quotas of its own: none left is no space left.
+        ENOSPC = DQUOT,
     )
 }
 
