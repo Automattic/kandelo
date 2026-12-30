@@ -15,7 +15,8 @@ first time a game is played, or after its catalog checksum changes,
 dos-play downloads it with curl(1), refuses it unless its size and SHA-256
 match the catalog, and installs it in $XDG_DATA_HOME/dos-play/GAME (by
 default ~/.local/share/dos-play/GAME): a ZIP is extracted with every file
-kept, licenses included, and a lone program is installed with its license.
+kept, licenses included, and so is the ZIP inside one that was made for a DOS
+installer. A lone program is installed with its license.
 While a game downloads, its lock directory, .GAME.lock beside it, makes
 another dos-play of the same game fail; a lock left by a download that was
 killed is removed. dos-play then runs the game's program with
@@ -103,6 +104,15 @@ if [ "$(cat "$DIR/.download-sha256" 2>/dev/null || true)" != "$SHA256" ] ||
             cp /usr/share/dos-play/DOSDEF-UNLICENSE.txt "$LOCK/unpacked/UNLICENSE.txt"
             ;;
         zip) unzip -q "$LOCK/download" -d "$LOCK/unpacked" ;;
+        zip:*)
+            # An archive for a DOS installer has the game in a second one, of
+            # this name. Unpack that to where the installer would: KEEN.1 to KEEN.
+            INNER=${FORMAT#zip:}
+            unzip -q "$LOCK/download" -d "$LOCK/unpacked"
+            unzip -q "$LOCK/unpacked/$INNER" -d "$LOCK/unpacked/${INNER%.*}"
+            # Old DOS packers left chance bits where unzip looks for permissions.
+            chmod -R go-w "$LOCK/unpacked"
+            ;;
         *) say "Unsupported catalog format: $FORMAT"; exit 1 ;;
     esac
     SOURCE="$LOCK/unpacked"

@@ -19,7 +19,13 @@ describe("dos-play in Kandelo", () => {
   beforeAll(async () => {
     kernel = Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer;
     const archive = zipSync({ "release/SMOKE.COM": dosSmokeCom(false), "release/LICENSE": new TextEncoder().encode("fixture notice") });
-    const digest = createHash("sha256").update(archive).digest("hex");
+    const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+    const digest = sha256(archive);
+    // As made for a DOS installer: the game is in a ZIP inside the ZIP.
+    const installer = zipSync({ "INSTALL.BAT": new TextEncoder().encode("DEICE"),
+      "SMOKE.1": zipSync({ "SMOKE.COM": dosSmokeCom(false),
+        // Attributes as PKZIP 2.0 for DOS left them: unzip takes 0673 from these.
+        "SMOKE.DOC": [new TextEncoder().encode("inner notice"), { os: 0, attrs: 0x9bbbf720 }] }) });
     const make = async (sha: string, staleLockPid?: string) => {
       const fs = KandeloImageFs.create();
       fs.setImageCapacity(64 * 1024 * 1024);
@@ -31,14 +37,16 @@ describe("dos-play in Kandelo", () => {
       install("/bin/bash", "programs/bash/bash.wasm");
       fs.symlink("/bin/bash", "/bin/sh");
       install("/bin/coreutils", "programs/coreutils/coreutils.wasm");
-      for (const name of ["cat", "mkdir", "mv", "rm", "cp", "wc", "cut", "sha256sum", "mktemp"])
+      for (const name of ["cat", "mkdir", "mv", "rm", "cp", "wc", "cut", "sha256sum", "mktemp", "chmod"])
         fs.symlink("/bin/coreutils", `/bin/${name}`);
       for (const name of ["grep", "curl", "unzip"])
         install(`/usr/bin/${name}`, `programs/wasm32/${name}/${name}.wasm`);
       install("/usr/bin/dosbox-pure", "programs/dosbox-pure/dosbox-pure.wasm");
       install("/usr/bin/dos-play", "programs/dosbox-pure/bin/dos-play");
       fs.writeFile("/usr/share/dos-play/games.tsv", new TextEncoder().encode(
-        `smoke\t${archive.length}\t${sha}\tfile:///fixtures/game.zip\tzip\trelease\tSMOKE.COM\tDOS smoke fixture\tCC0-1.0\n`), 0o644);
+        `smoke\t${archive.length}\t${sha}\tfile:///fixtures/game.zip\tzip\trelease\tSMOKE.COM\tDOS smoke fixture\tCC0-1.0\n`
+        + `installer\t${installer.length}\t${sha256(installer)}\tfile:///fixtures/installer.zip\tzip:SMOKE.1\t.\tSMOKE/SMOKE.COM\tDOS installer fixture\tCC0-1.0\n`), 0o644);
+      fs.writeFile("/fixtures/installer.zip", installer, 0o644);
       fs.writeFile("/fixtures/game.zip", archive, 0o644);
       if (staleLockPid !== undefined) {
         // The lock a download killed outright leaves behind.
@@ -90,6 +98,20 @@ describe("dos-play in Kandelo", () => {
       expect(await run("smoke", "--frames", "60"), log()).toBe(0);
       expect(log().match(/Downloading DOS smoke fixture/g)).toHaveLength(1);
       expect(log().match(/running x86 interpreter/g)).toHaveLength(2);
+    } finally { await host.destroy(); }
+  }, 120_000);
+
+  it("unpacks the game inside an archive for a DOS installer, and keeps the rest", async () => {
+    const { host, run, log } = await boot(goodImage);
+    const game = "/home/player/.local/share/dos-play/installer";
+    const read = async (path: string) => text.decode(await host.readFileFromVfs(`${game}/${path}`) ?? undefined);
+    try {
+      expect(await run("installer", "--frames", "120"), log()).toBe(0);
+      expect(await read("SMOKE/RESULT.TXT")).toBe("a");
+      expect([await read("SMOKE/SMOKE.DOC"), await read("INSTALL.BAT")]).toEqual(["inner notice", "DEICE"]);
+      const list = await host.spawn("/bin/coreutils", ["ls", "-l", `${game}/SMOKE/SMOKE.DOC`], { env });
+      expect(await list.exit).toBe(0);
+      expect(log()).toMatch(/^-rw-r-x--x .*SMOKE\.DOC$/m);
     } finally { await host.destroy(); }
   }, 120_000);
 
