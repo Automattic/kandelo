@@ -2064,13 +2064,7 @@ where
     let result = try_read_streamed_archive_member(
         archive, path, expected_size, offset, target, byte_source, identity.as_deref_mut(),
     );
-    let gave_up_room = result == Err(Errno::ENOMEM) && ROOTFS.with(|state| {
-        let some = !state.decoded_members.is_empty() || !state.archive_readers.is_empty();
-        state.decoded_members.clear();
-        state.archive_readers.clear();
-        some
-    });
-    if !gave_up_room { return result; }
+    if result != Err(Errno::ENOMEM) || !drop_unpacked() { return result; }
     try_read_streamed_archive_member(archive, path, expected_size, offset, target, byte_source, identity)
 }
 
@@ -2126,6 +2120,23 @@ where
     Ok(count)
 }
 
+/// Give up every unpacked file and decoder: the kernel can make them again.
+/// False if there were none.
+pub(crate) fn drop_unpacked() -> bool {
+    ROOTFS.with(|state| {
+        let some = !state.decoded_members.is_empty() || !state.archive_readers.is_empty();
+        state.decoded_members.clear();
+        state.archive_readers.clear();
+        some
+    })
+}
+
+/// What [`drop_unpacked`] would free, but for the decoders and members being
+/// read.
+pub(crate) fn decoded_member_bytes() -> u64 {
+    ROOTFS.with(|state| state.decoded_members.values().map(|member| member.bytes.len() as u64).sum())
+}
+
 /// Decode a whole member of an archive the resolver holds, through the same
 /// positioned reader persistent roots use. The buffer is allocated at the
 /// member's exact size: growing it as bytes arrive would leave up to half of
@@ -2144,10 +2155,8 @@ where
 {
     let length = usize::try_from(size).map_err(|_| Errno::ENOMEM)?;
     let mut data = Vec::new();
-    if data.try_reserve_exact(length).is_err() {
-        ROOTFS.with(|state| state.decoded_members.clear());
-        data.try_reserve_exact(length).map_err(|_| Errno::ENOMEM)?;
-    }
+    crate::kernel_memory::with_spare_memory(|| crate::kernel_memory::reserve(&mut data, length))
+        .map_err(|_| Errno::ENOMEM)?;
     data.resize(length, 0);
     let mut identity = None;
     let count = read_streamed_archive_member(
@@ -2381,29 +2390,20 @@ where
         return Ok(());
     }
     let Some(plan) = verified_file_read(index)? else { return Ok(()) };
+    let size = usize::try_from(plan.size).map_err(|_| Errno::ENOSPC)?;
     let mut bytes = Vec::new();
-    grow_file_bytes(&mut bytes, usize::try_from(plan.size).map_err(|_| Errno::ENOMEM)?, Errno::ENOMEM)?;
+    crate::kernel_memory::with_spare_memory(|| {
+        // This buffer, and the copy that the file system keeps.
+        if !crate::kernel_memory::has_room_for(size.saturating_mul(2)) {
+            return Err(Errno::ENOSPC);
+        }
+        crate::kernel_memory::reserve(&mut bytes, size)
+    })?;
+    bytes.resize(size, 0);
     if read_verified_plan(&plan, 0, &mut bytes, byte_source)? != bytes.len() {
         return Err(Errno::EIO);
     }
     ROOTFS.with(|state| state.own_contents(index, &bytes))
-}
-
-/// Grow a regular file's bytes to `new_len`, zero-filling, or report `err`
-/// when kernel memory cannot hold them.
-///
-/// The filesystem lives in the kernel's linear memory, which has a fixed
-/// ceiling (`kernelMaxPages` on the host). A plain `Vec::resize` past that
-/// ceiling aborts the kernel and takes every process in the machine with it;
-/// a full filesystem must instead fail the one call that filled it, as it does
-/// on any other system. `try_reserve` keeps `Vec`'s amortized growth, so a
-/// stream of appends stays linear.
-fn grow_file_bytes(data: &mut Vec<u8>, new_len: usize, err: Errno) -> Result<(), Errno> {
-    if new_len > data.len() {
-        data.try_reserve(new_len - data.len()).map_err(|_| err)?;
-    }
-    data.resize(new_len, 0);
-    Ok(())
 }
 
 /// Truncate an open rootfs regular file to `length`, zero-filling any growth.
@@ -4013,7 +4013,7 @@ pub(crate) mod tests {
         let before = lstat(b"/huge").unwrap();
         assert_eq!(write_file_at(b"/huge", 0, &[31], 0o600, false, |_request, _output| {
             panic!("resident admission must precede fetching file bytes");
-        }), Err(Errno::ENOMEM));
+        }), Err(Errno::ENOSPC));
         let after = lstat(b"/huge").unwrap();
         assert_eq!((after.st_size, after.st_mode, after.st_uid, after.st_gid),
             (before.st_size, before.st_mode, before.st_uid, before.st_gid));

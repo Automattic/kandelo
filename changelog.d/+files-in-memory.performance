@@ -1,0 +1,1 @@
+**Large files on `/tmp` and `/` are written faster when their computer keeps them in memory.** Writing 800 MB in blocks of 4 KiB took about 6 seconds and now takes 0.3 to 0.5. The kernel's memory grows by at least 1 MiB at a time instead of by what each write needs, and `/tmp` keeps files in pieces of up to 64 KiB.

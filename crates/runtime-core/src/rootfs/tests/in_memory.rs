@@ -414,3 +414,38 @@ fn a_change_that_cannot_read_the_image_does_nothing() {
         assert!(refused > 0, "{name} needed no page of the image");
     }
 }
+
+/// The kernel needs a part of its memory for itself.
+#[test]
+fn a_full_disk_refuses_new_contents_only() {
+    let _guard = TestGuard::acquire();
+    let block = [7; 16 * 1024];
+    let file = open(b"/large", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
+    write(file, 0, &block, no_bytes()).unwrap();
+    let before = statfs(b"/").unwrap();
+    crate::kernel_memory::with_test_room(64 * 1024, || {
+        let part = statfs(b"/").unwrap();
+        assert_eq!((part.f_bfree, part.f_bavail), (16, 16));
+        assert_eq!(part.f_blocks - part.f_bfree, before.f_blocks - before.f_bfree);
+        assert_eq!(part.f_files - part.f_ffree, before.f_files - before.f_ffree);
+        assert!(part.f_ffree < before.f_ffree / 1000);
+    });
+    crate::kernel_memory::with_test_room(1000, || {
+        assert_eq!(statfs(b"/").unwrap().f_bfree, 0);
+        assert_eq!(write(file, 10, &block, no_bytes()), Err(Errno::ENOSPC));
+        assert_eq!(fstat(file).unwrap().st_size, block.len() as u64);
+        for error in [
+            open(b"/other", O_CREAT | O_RDWR, 0o644, 0, 0).map(drop),
+            mkdir(b"/directory", 0o755, 0, 0),
+            symlink(b"large", b"/link", 0, 0),
+        ] {
+            assert_eq!(error, Err(Errno::ENOSPC));
+        }
+        // What is there can change, and go.
+        assert_eq!(write(file, 5, b"changed", no_bytes()), Ok(7));
+        rename(b"/large", b"/renamed").unwrap();
+        unlink(b"/renamed").unwrap();
+    });
+    release_handle(file);
+    open(b"/other", O_CREAT | O_RDWR, 0o644, 0, 0).map(release_handle).unwrap();
+}

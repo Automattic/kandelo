@@ -4,6 +4,7 @@ use super::{
     Inode, InodeMetadata, MetadataTarget, ROOTFS, RootfsState, StatStamp, image_build, kifs_mount,
     split_components,
 };
+use crate::kernel_memory::with_spare_memory;
 use crate::ofd::{DirectoryResume, OfdPath};
 use alloc::vec::Vec;
 use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK};
@@ -133,11 +134,13 @@ fn with<R>(run: impl FnOnce(Mounted<'_>) -> Result<R, Errno>) -> Result<R, Errno
 }
 
 pub(super) fn open(path: &[u8], flags: u32, mode: u32, uid: u32, gid: u32) -> Result<i64, Errno> {
-    ROOTFS.with(|state| kifs_mount::open_file(state, &split_components(path), flags, mode, uid, gid))
+    with_spare_memory(|| {
+        ROOTFS.with(|state| kifs_mount::open_file(state, &split_components(path), flags, mode, uid, gid))
+    })
 }
 
 pub(super) fn write(index: u32, offset: i64, buf: &[u8]) -> Result<usize, Errno> {
-    with(|Mounted { mount, pins }| mount.write_file(pins, index, offset as u64, buf))
+    with_spare_memory(|| with(|Mounted { mount, pins }| mount.write_file(pins, index, offset as u64, buf)))
 }
 
 pub(super) fn truncate(index: u32, length: i64) -> Result<(), Errno> {
@@ -161,11 +164,15 @@ pub(super) fn read_directory_entry(
     state.kifs.as_mut().ok_or(Errno::EIO)?.read_directory_entry(directory, iter, name_buf)
 }
 
+fn create_named(path: &[&[u8]], mode: u32, uid: u32, gid: u32, target: Option<&[u8]>) -> Result<(), Errno> {
+    with_spare_memory(|| with(|root| root.mount.create_named(path, mode, uid, gid, target)))
+}
+
 pub(super) fn mkdir(path: &[&[u8]], mode: u32, uid: u32, gid: u32) -> Result<(), Errno> {
-    with(|root| match path {
+    match path {
         [] => Err(Errno::EEXIST),
-        _ => root.mount.create_named(path, S_IFDIR | (mode & 0o7777), uid, gid, None),
-    })
+        _ => create_named(path, S_IFDIR | (mode & 0o7777), uid, gid, None),
+    }
 }
 
 pub(super) fn make_mount_directory(path: &[&[u8]]) -> Result<(), Errno> {
@@ -192,7 +199,7 @@ pub(super) fn link(old: &[&[u8]], new: &[&[u8]]) -> Result<(), Errno> {
 }
 
 pub(super) fn symlink(target: &[u8], path: &[&[u8]], uid: u32, gid: u32) -> Result<(), Errno> {
-    with(|root| root.mount.create_named(path, S_IFLNK | 0o777, uid, gid, Some(target)))
+    create_named(path, S_IFLNK | 0o777, uid, gid, Some(target))
 }
 
 pub(super) fn mknod_special(
@@ -202,7 +209,7 @@ pub(super) fn mknod_special(
     gid: u32,
     type_bits: u32,
 ) -> Result<(), Errno> {
-    with(|root| root.mount.create_named(path, type_bits | (mode & 0o7777), uid, gid, None))
+    create_named(path, type_bits | (mode & 0o7777), uid, gid, None)
 }
 
 pub(super) fn update_metadata(
@@ -217,5 +224,9 @@ pub(super) fn sync() -> Result<(), Errno> {
 }
 
 pub(super) fn statfs() -> Result<WasmStatfs, Errno> {
-    with(|root| Ok(root.mount.statfs()))
+    let (mut statfs, in_memory) = with(|root| Ok((root.mount.statfs(), root.mount.is_in_memory())))?;
+    if in_memory {
+        crate::kernel_memory::limit_free_space(&mut statfs);
+    }
+    Ok(statfs)
 }

@@ -183,6 +183,16 @@ impl MountedKifs {
         Ok(())
     }
 
+    /// Files in memory leave a part of it to the rest of the kernel.
+    fn admit_bytes(&mut self, inode: u64, offset: u64, length: usize) -> Result<(), Errno> {
+        if !self.in_memory || crate::kernel_memory::has_room_for(length) {
+            return Ok(());
+        }
+        let size = self.size(inode)? as u64;
+        let changes = offset.checked_add(length as u64).is_some_and(|end| end <= size);
+        if changes && crate::kernel_memory::has_room_to_change(length) { Ok(()) } else { Err(Errno::ENOSPC) }
+    }
+
     pub(super) fn is_in_memory(&self) -> bool {
         self.in_memory
     }
@@ -276,6 +286,10 @@ impl MountedKifs {
         record: InodeRecord,
         symlink: Option<&[u8]>,
     ) -> Result<u64, Errno> {
+        // The records of a file and its name take memory too.
+        if self.in_memory && !crate::kernel_memory::has_room_for(4096) {
+            return Err(Errno::ENOSPC);
+        }
         self.mutate(Mutation::Create { parent, name, record, symlink }, |namespace| {
             namespace.create(parent, name, record, symlink)
         })
@@ -413,6 +427,7 @@ impl MountedKifs {
             return self.admit_journal_mutation().map(|()| 0);
         }
         self.admit_change()?;
+        self.admit_bytes(inode.ino, offset, buf.len())?;
         let time = now_timestamp();
         let number = inode.ino;
         let buf = if buf.len() > MAX_BATCH_WRITE_BYTES && self.journal.is_some() {
