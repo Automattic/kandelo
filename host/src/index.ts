@@ -42,6 +42,8 @@ export type { ProcessMemoryLimits } from "./process-layout";
 export type { ForkAddressSpaceCopy } from "./process-memory";
 export { NodeKernelHost } from "./node-kernel-host";
 export type { NodeKernelHostOptions, SpawnOptions } from "./node-kernel-host";
+export { differingRegions, machineDigest } from "./migration/digest";
+export type { RegionDigest } from "./migration/digest";
 export type { SdkToolDecision, SdkToolDelegationOptions } from "./sdk-tool-delegation";
 export type {
   ClipboardOfferFailure,

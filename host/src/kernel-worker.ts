@@ -4291,37 +4291,115 @@ export class CentralizedKernelWorker {
   drainReplicationLog(): Promise<Uint8Array<ArrayBuffer>> {
     return new Promise<Uint8Array<ArrayBuffer>>((resolve, reject) => {
       this.#runOrDeferKernelEntry("replication log drain", (entry) => {
-        const scratch = this.#requireMainScratchRegion();
-        const pieces: Uint8Array[] = [];
-        for (;;) {
-          const piece = scratch.withLease((lease) => {
-            const count = this.#invokeEntryScratchExport(
-              entry,
-              lease,
-              "kernel_replication_drain",
-              [lease.exportPointer(0, scratch.capacity), scratch.capacity],
-            );
-            return count < 0 ? count : lease.copyOut(0, count);
-          });
-          if (typeof piece === "number") {
-            reject(new Error(piece === -EINVAL
-              ? "the machine does not record a replication log"
-              : "the replication log passed the kernel's limit before it was drained"));
-            return undefined;
-          }
-          if (piece.byteLength === 0) break;
-          pieces.push(piece);
-        }
-        const log = new Uint8Array(pieces.reduce((length, piece) => length + piece.byteLength, 0));
-        let offset = 0;
-        for (const piece of pieces) {
-          log.set(piece, offset);
-          offset += piece.byteLength;
-        }
-        resolve(log);
+        const log = this.#drainReplicationLogWithinKernelEntry(entry);
+        if (log instanceof Error) reject(log);
+        else resolve(log);
         return undefined;
       });
     });
+  }
+
+  #drainReplicationLogWithinKernelEntry(entry: KernelWorkerEntryContext): Uint8Array<ArrayBuffer> | Error {
+    const scratch = this.#requireMainScratchRegion();
+    const pieces: Uint8Array[] = [];
+    for (;;) {
+      const piece = scratch.withLease((lease) => {
+        const count = this.#invokeEntryScratchExport(
+          entry,
+          lease,
+          "kernel_replication_drain",
+          [lease.exportPointer(0, scratch.capacity), scratch.capacity],
+        );
+        return count < 0 ? count : lease.copyOut(0, count);
+      });
+      if (typeof piece === "number") {
+        return new Error(piece === -EINVAL
+          ? "the machine does not record a replication log"
+          : "the replication log passed the kernel's limit before it was drained");
+      }
+      if (piece.byteLength === 0) break;
+      pieces.push(piece);
+    }
+    const log = new Uint8Array(pieces.reduce((length, piece) => length + piece.byteLength, 0));
+    let offset = 0;
+    for (const piece of pieces) {
+      log.set(piece, offset);
+      offset += piece.byteLength;
+    }
+    return log;
+  }
+
+  /**
+   * End the replication log of a frozen machine: the kernel writes a seal
+   * as the last entry, and the machine records nothing after it. Returns
+   * the bytes recorded since the last drain, which end with the seal. A
+   * copy that follows the log and gets these bytes reaches the state of
+   * this machine, and can take its place (`takeOverReplication`). Rejects
+   * when the machine is not frozen, when it does not record, and when its
+   * log has ended.
+   */
+  sealReplicationLog(): Promise<Uint8Array<ArrayBuffer>> {
+    return new Promise<Uint8Array<ArrayBuffer>>((resolve, reject) => {
+      this.#runOrDeferKernelEntry("replication log seal", (entry) => {
+        const status = (this.#kernelInstanceForEntry(entry).exports.kernel_replication_seal as () => number)();
+        const log = status === 0
+          ? this.#drainReplicationLogWithinKernelEntry(entry)
+          : new Error(status === -ERRNO.EBUSY
+            ? "the machine is not frozen"
+            : "the machine does not record a replication log, or its log has ended");
+        if (log instanceof Error) reject(log);
+        else resolve(log);
+        return undefined;
+      });
+    });
+  }
+
+  /**
+   * Make a copy that follows a replication log the machine itself, once it
+   * has reached the seal of that log (`sealReplicationLog`) and is frozen
+   * as the recording machine is. The kernel leaves the replay: its tasks
+   * read this host from here, and with `record` the machine records a log
+   * of its own. The machine stays frozen until `thaw`. Rejects when the
+   * copy diverged, when the machine does not replay, and after `timeoutMs`
+   * when the copy has not reached the seal: it then still follows its log.
+   */
+  takeOverReplication(timeoutMs: number, record: boolean): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      this.#runOrDeferKernelEntry("replication take-over", (entry) => {
+        if (this.#takeOver) {
+          reject(new Error("a take-over is already in progress"));
+          return undefined;
+        }
+        this.#takeOver = {
+          mode: record ? REPLICATION_RECORD : REPLICATION_OFF,
+          settle: (failure) => failure === undefined ? resolve() : reject(failure),
+          timeout: this.#registerTimeout(() => {
+            const takeOver = this.#takeOver;
+            this.#takeOver = null;
+            takeOver?.settle(new Error("the copy did not reach the seal of its replication log in time"));
+          }, timeoutMs),
+        };
+        this.#settleTakeOver(entry);
+        return undefined;
+      });
+    });
+  }
+
+  /** Settle the `takeOverReplication` call once the kernel takes over. */
+  #settleTakeOver(entry: KernelWorkerEntryContext): void {
+    const takeOver = this.#takeOver;
+    if (takeOver === null) return;
+    const status = (this.#kernelInstanceForEntry(entry).exports.kernel_replication_take_over as
+      (mode: number) => number)(takeOver.mode);
+    if (status === -EAGAIN) return;
+    this.#takeOver = null;
+    this.#cancelRegisteredTimeout(takeOver.timeout);
+    if (status === 0) takeOver.settle();
+    else {
+      takeOver.settle(new Error(status === -ERRNO.EIO
+        ? "the copy diverged from its replication log"
+        : `the machine does not replay a replication log (errno ${-status})`));
+    }
   }
 
   /**
@@ -4378,6 +4456,7 @@ export class CentralizedKernelWorker {
           return undefined;
         }
         this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+        this.#settleTakeOver(entry);
         resolve();
         return undefined;
       });
@@ -4572,6 +4651,7 @@ export class CentralizedKernelWorker {
 
   /** Settle the `freeze` call once the kernel reports no thread left to park. */
   #settleCompleteFreeze(entry: KernelWorkerEntryContext): void {
+    this.#settleTakeOver(entry);
     const freeze = this.#freeze;
     if (freeze === null) return;
     const pending = this.#kernelInstanceForEntry(entry).exports.kernel_freeze_pending as
@@ -8290,6 +8370,14 @@ export class CentralizedKernelWorker {
     readonly timeout: ReturnType<typeof setTimeout>;
     /** `holdRestoredFreeze` made it: the threads it waits for are rebuilt. */
     readonly restored?: true;
+  } | null = null;
+
+  /** The `takeOverReplication` call that has not settled: the copy has not
+   * reached the seal of its log, or a thread has not parked. */
+  #takeOver: {
+    readonly mode: number;
+    readonly settle: (failure?: Error) => void;
+    readonly timeout: ReturnType<typeof setTimeout>;
   } | null = null;
 
   /** What `kernel_serve_call` said of what the call changed for others, until

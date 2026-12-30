@@ -624,8 +624,10 @@ impl Parks {
     /// A call that already moved data reports that and is complete. The
     /// caller of `posix_spawn` and a process-shared lock wait have no
     /// restart, and stay parked. A call that waits for its turn
-    /// ([`Parks::hold_for_turn`]) did not begin, and ends the same way.
-    pub fn interrupt_for_freeze(&mut self) -> Vec<(u32, u32)> {
+    /// ([`Parks::hold_for_turn`]) did not begin, and ends the same way,
+    /// unless the freeze is `logged` (`Freeze::is_logged`): that call gets
+    /// its turn from the log.
+    pub fn interrupt_for_freeze(&mut self, logged: bool) -> Vec<(u32, u32)> {
         let ids: Vec<WaiterId> = self
             .queue
             .iter()
@@ -648,7 +650,7 @@ impl Parks {
         }
         let (completions, freezable) = (&mut self.completions, &mut self.freezable);
         self.held.retain(|&Held { pid, tid, generation, hold }| {
-            let ends = hold == Hold::Turn && freezable.remove(&generation);
+            let ends = !logged && hold == Hold::Turn && freezable.remove(&generation);
             if ends {
                 let value = -(Errno::EINTR as i32);
                 completions.push_back(Completion { generation, pid, tid, value, flags: 0, remainder: None });
@@ -2223,10 +2225,10 @@ mod tests {
         let reads = futex(&mut parks, 1, 3, 0x10, None);
         futex(&mut parks, 1, 4, 0x10, None);
         parks.accept_freeze(reads);
-        assert_eq!(parks.interrupt_for_freeze(), [(1, 3)]);
+        assert_eq!(parks.interrupt_for_freeze(false), [(1, 3)]);
         let done = parks.take_completions();
         assert_eq!((done.len(), done[0].tid, done[0].value, done[0].flags), (1, 3, -(Errno::EINTR as i32), 0));
-        assert_eq!(parks.interrupt_for_freeze(), [], "a park is ended once");
+        assert_eq!(parks.interrupt_for_freeze(false), [], "a park is ended once");
         assert_eq!(parks.len(), 1);
     }
 
@@ -2258,10 +2260,11 @@ mod tests {
         let reads = parks.hold_for_turn(1, 3);
         parks.hold_for_turn(1, 4);
         parks.accept_freeze(reads);
-        assert_eq!(parks.interrupt_for_freeze(), [(1, 3)]);
+        assert_eq!(parks.interrupt_for_freeze(true), [], "the log of a copy gives the turn");
+        assert_eq!(parks.interrupt_for_freeze(false), [(1, 3)]);
         let done = parks.take_completions();
         assert_eq!((done.len(), done[0].generation, done[0].value, done[0].flags), (1, reads, -(Errno::EINTR as i32), 0));
-        assert_eq!(parks.interrupt_for_freeze(), [], "a wait is ended once");
+        assert_eq!(parks.interrupt_for_freeze(false), [], "a wait is ended once");
         parks.turn_came(1, 3);
         parks.turn_came(1, 4);
         assert_eq!(parks.take_completions().len(), 1, "the other thread still waits for its turn");

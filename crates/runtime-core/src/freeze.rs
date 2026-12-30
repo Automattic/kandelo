@@ -37,6 +37,9 @@ pub enum Pending {
 
 pub struct Freeze {
     armed: bool,
+    /// The replication log of a copy armed the freeze, not the host: the
+    /// recording machine froze there (`replication::Event::Freeze`).
+    logged: bool,
     parked: BTreeSet<(u32, u32)>,
     restart: BTreeSet<(u32, u32)>,
     /// The `CLOCK_MONOTONIC` reading, in nanoseconds, when the last task
@@ -46,7 +49,7 @@ pub struct Freeze {
 
 impl Freeze {
     pub const fn new() -> Self {
-        Self { armed: false, parked: BTreeSet::new(), restart: BTreeSet::new(), parked_at_ns: None }
+        Self { armed: false, logged: false, parked: BTreeSet::new(), restart: BTreeSet::new(), parked_at_ns: None }
     }
 
     pub fn is_armed(&self) -> bool {
@@ -59,12 +62,31 @@ impl Freeze {
         self.armed || !self.restart.is_empty()
     }
 
-    pub fn arm(&mut self) -> Result<(), Errno> {
+    /// Whether the replication log of a copy armed the freeze. Such a
+    /// freeze ends no wait for a turn: the log names the dispatch of each
+    /// call that the recording machine ran before it was frozen.
+    pub fn is_logged(&self) -> bool {
+        self.armed && self.logged
+    }
+
+    /// Arm the freeze: for the host, or `logged` for the replication log of
+    /// a copy.
+    pub fn arm(&mut self, logged: bool) -> Result<(), Errno> {
         if self.armed {
             return Err(Errno::EBUSY);
         }
-        self.armed = true;
+        (self.armed, self.logged) = (true, logged);
         Ok(())
+    }
+
+    /// The copy takes the place of the machine whose log froze it
+    /// (`replication::Replication::take_over`): the freeze is its host's
+    /// from here, and the clock of the machine continues from
+    /// `last_reading_ns`, the last monotonic reading of the log, if it gave
+    /// one.
+    pub fn taken_over(&mut self, last_reading_ns: Option<i64>) {
+        self.logged = false;
+        self.parked_at_ns = last_reading_ns.or(self.parked_at_ns);
     }
 
     /// End the freeze. A restart mark no completion has taken stays: the
@@ -73,7 +95,7 @@ impl Freeze {
         if !self.armed {
             return Err(Errno::EINVAL);
         }
-        self.armed = false;
+        (self.armed, self.logged) = (false, false);
         self.parked.clear();
         self.parked_at_ns = None;
         Ok(())
@@ -205,8 +227,8 @@ mod tests {
         let mut freeze = Freeze::new();
         assert_eq!(freeze.take_request(7, 7), 0);
         assert_eq!(freeze.disarm(), Err(Errno::EINVAL));
-        freeze.arm().unwrap();
-        assert_eq!(freeze.arm(), Err(Errno::EBUSY));
+        freeze.arm(false).unwrap();
+        assert_eq!(freeze.arm(false), Err(Errno::EBUSY));
         assert_eq!(freeze.take_request(7, 7), checkpoint_v1::REQUEST_UNWIND);
         freeze.disarm().unwrap();
         assert_eq!(freeze.take_request(7, 7), 0);
@@ -218,7 +240,7 @@ mod tests {
         let mut freeze = Freeze::new();
         assert_eq!(freeze.restored(), Err(Errno::EINVAL), "the copy was not taken from a frozen machine");
         assert!(!freeze.is_complete(&table), "no freeze is armed");
-        freeze.arm().unwrap();
+        freeze.arm(false).unwrap();
         assert!(!freeze.is_complete(&table));
         assert_eq!(freeze.restored(), Ok(None), "no task parked, so no reading to continue from");
         assert!(freeze.parked(pid, pid, 7));
@@ -226,16 +248,36 @@ mod tests {
         assert_eq!(freeze.restored(), Ok(Some(7)), "the clock continues from the last park");
         assert!(!freeze.is_complete(&table));
         assert_eq!(freeze.pending(&table), [(pid, pid, Pending::Running)]);
-        assert_eq!(freeze.arm(), Err(Errno::EBUSY), "a restored freeze stays armed");
+        assert_eq!(freeze.arm(false), Err(Errno::EBUSY), "a restored freeze stays armed");
         freeze.disarm().unwrap();
-        freeze.arm().unwrap();
+        freeze.arm(false).unwrap();
         assert_eq!(freeze.restored(), Ok(None), "a new freeze keeps no reading of the last one");
+    }
+
+    #[test]
+    fn a_freeze_of_the_log_becomes_that_of_the_host_at_the_take_over() {
+        let (_, pid) = table_with_process();
+        let mut freeze = Freeze::new();
+        assert!(!freeze.is_logged());
+        freeze.arm(true).unwrap();
+        assert!(freeze.is_logged());
+        assert!(freeze.parked(pid, pid, 7));
+        freeze.taken_over(Some(9));
+        assert!(!freeze.is_logged() && freeze.is_armed());
+        assert_eq!(freeze.restored(), Ok(Some(9)), "the clock continues from the last reading of the log");
+        freeze.taken_over(None);
+        assert_eq!(freeze.restored(), Ok(Some(9)), "a log without a reading changes none");
+        freeze.disarm().unwrap();
+        freeze.arm(true).unwrap();
+        freeze.disarm().unwrap();
+        freeze.arm(false).unwrap();
+        assert!(!freeze.is_logged(), "a thaw ends the freeze of the log");
     }
 
     #[test]
     fn an_interrupted_call_is_told_to_restart_exactly_once() {
         let mut freeze = Freeze::new();
-        freeze.arm().unwrap();
+        freeze.arm(false).unwrap();
         freeze.interrupted(7, 8);
         assert_eq!(freeze.take_request(7, 7), checkpoint_v1::REQUEST_UNWIND);
         assert_eq!(
@@ -251,7 +293,7 @@ mod tests {
     #[test]
     fn reading_a_request_keeps_the_restart_for_the_completion() {
         let mut freeze = Freeze::new();
-        freeze.arm().unwrap();
+        freeze.arm(false).unwrap();
         assert_eq!(freeze.request(7, 8), checkpoint_v1::REQUEST_UNWIND);
         freeze.interrupted(7, 8);
         let both = checkpoint_v1::REQUEST_UNWIND | checkpoint_v1::REQUEST_RESTART;
@@ -264,7 +306,7 @@ mod tests {
     #[test]
     fn a_process_that_ends_leaves_no_restart_behind() {
         let mut freeze = Freeze::new();
-        freeze.arm().unwrap();
+        freeze.arm(false).unwrap();
         freeze.interrupted(7, 8);
         freeze.interrupted(9, 9);
         freeze.disarm().unwrap();
@@ -278,7 +320,7 @@ mod tests {
     #[test]
     fn a_restart_outlives_the_freeze_until_its_completion() {
         let mut freeze = Freeze::new();
-        freeze.arm().unwrap();
+        freeze.arm(false).unwrap();
         freeze.interrupted(7, 8);
         freeze.disarm().unwrap();
         assert!(freeze.has_requests());
@@ -292,7 +334,7 @@ mod tests {
         table.get_mut(pid).unwrap().add_thread(ThreadInfo::new(99, 0, 0, 0));
         let mut freeze = Freeze::new();
         assert!(!freeze.parked(pid, pid, 0), "with no freeze armed the thread runs on");
-        freeze.arm().unwrap();
+        freeze.arm(false).unwrap();
         assert_eq!(
             freeze.pending(&table),
             [(pid, pid, Pending::Running), (pid, 99, Pending::Running)],
@@ -302,7 +344,7 @@ mod tests {
         assert!(freeze.parked(pid, pid, 0));
         assert!(freeze.pending(&table).is_empty());
         freeze.disarm().unwrap();
-        freeze.arm().unwrap();
+        freeze.arm(false).unwrap();
         assert_eq!(freeze.pending(&table).len(), 2, "a new freeze waits for every task again");
     }
 
@@ -310,7 +352,7 @@ mod tests {
     fn a_task_that_cannot_park_names_the_reason() {
         let (mut table, pid) = table_with_process();
         let mut freeze = Freeze::new();
-        freeze.arm().unwrap();
+        freeze.arm(false).unwrap();
         table.get_mut(pid).unwrap().vfork_child = true;
         assert_eq!(freeze.pending(&table), [(pid, pid, Pending::VforkChild)]);
         table.get_mut(pid).unwrap().state = ProcessState::Stopped;

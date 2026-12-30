@@ -54,6 +54,15 @@
 //! comes without its readings. A reading that a task makes outside a
 //! dispatch waits for its feed ([`Replication::awaits_reading`]).
 //!
+//! A copy can take the place of the machine that it follows. The freezes
+//! of the host are events of the log ([`Event::Freeze`], [`Event::Thaw`]),
+//! so the tasks of the copy park where the tasks of the machine parked. The
+//! host of a frozen machine ends its log with a seal
+//! ([`Replication::seal`]), and the machine records nothing after it. The
+//! copy that ran every entry before the seal and is frozen holds the state
+//! of the machine. It leaves the replay ([`Replication::take_over`]), and
+//! its tasks read its own host from there.
+//!
 //! The count of retries is not always the same in a copy, because a host
 //! event that is not in the log (network bytes) decides whether a call
 //! waits. A task that needs fewer tries passes over its own
@@ -76,7 +85,8 @@
 //! answer about a connection has the question and the connection (`u32`),
 //! the answer (`i64`), then the count of the received bytes and those bytes.
 //! An event has pid 0 and tid 0, then the `u32` words of its variant; the
-//! bytes that the host gave follow their count. A mark is a header alone.
+//! bytes that the host gave follow their count. A mark and a seal are a
+//! header alone.
 //!
 //! Every function here requires the caller to hold the kernel lock.
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -84,6 +94,7 @@ use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 #[cfg(feature = "direct-entry")]
 use core::sync::atomic::{AtomicBool, Ordering};
+use wasm_posix_shared::clock::{CLOCK_BOOTTIME, CLOCK_MONOTONIC};
 use wasm_posix_shared::Errno;
 
 pub const MODE_OFF: u32 = 0;
@@ -119,6 +130,9 @@ const HTTP_WRITE: u8 = 17;
 const HTTP_READ: u8 = 18;
 const HTTP_CLOSE: u8 = 19;
 const MARK: u8 = 20;
+const FREEZE: u8 = 21;
+const THAW: u8 = 22;
+const SEAL: u8 = 23;
 /// The task of an entry of the kernel's own: no process has pid 0.
 const KERNEL: (u32, u32) = (0, 0);
 /// The clock id, in the log, of the monotonic clock in nanoseconds that
@@ -181,6 +195,10 @@ pub enum Event<B> {
     HttpRead { id: u32, room: u32 },
     /// The host ends HTTP request `id` (`kernel_host_request_close`).
     HttpClose { id: u32 },
+    /// The host arms a machine freeze (`kernel_freeze_arm`).
+    Freeze,
+    /// The host ends the machine freeze (`kernel_freeze_disarm`).
+    Thaw,
 }
 
 impl Event<&[u8]> {
@@ -201,6 +219,8 @@ impl Event<&[u8]> {
             Event::HttpWrite { id, data } => (HTTP_WRITE, alloc::vec![id], Some(data)),
             Event::HttpRead { id, room } => (HTTP_READ, alloc::vec![id, room], None),
             Event::HttpClose { id } => (HTTP_CLOSE, alloc::vec![id], None),
+            Event::Freeze => (FREEZE, alloc::vec![], None),
+            Event::Thaw => (THAW, alloc::vec![], None),
         };
         entry(kind, KERNEL, &words, piece)
     }
@@ -224,6 +244,9 @@ enum Entry {
     /// The end of a drain: every entry before it is whole, with the
     /// readings that its dispatch or its event made.
     Mark,
+    /// The end of the log: the recording machine is frozen, and records
+    /// nothing after it.
+    Seal,
 }
 
 struct Replay {
@@ -236,9 +259,11 @@ struct Replay {
     staged: Vec<((u32, u32), Entry)>,
     /// Tasks that waited for what a feed brought.
     fed: Vec<(u32, u32)>,
-    /// Whether a feed brought what a task waited for, or named the first
-    /// step of an order.
+    /// Whether a feed brought what a task waited for, named the first step
+    /// of an order, or ended the log.
     fresh: bool,
+    /// Whether the log ended with the seal of its recording machine.
+    sealed: bool,
     readings: BTreeMap<(u32, u32), VecDeque<Reading>>,
     /// The task of each recorded step that is still to come, in order.
     order: VecDeque<(u32, u32)>,
@@ -269,7 +294,8 @@ enum State {
     /// that event is a settle that read no clock yet, and has no entry.
     /// `moment`: the readings that the kernel made for itself in the event.
     /// `marked`: the log ends with the mark of a drain. `told`: the host
-    /// heard that the log holds bytes it did not drain.
+    /// heard that the log holds bytes it did not drain. `sealed`: the log
+    /// ended ([`Replication::seal`]), and the machine records nothing more.
     Recording {
         log: VecDeque<u8>,
         overflowed: bool,
@@ -278,6 +304,7 @@ enum State {
         moment: Moment,
         marked: bool,
         told: bool,
+        sealed: bool,
     },
     Replaying(Replay),
 }
@@ -308,7 +335,7 @@ fn halves(value: i64) -> [u32; 2] {
 /// piece follows them. `EINVAL` for a kind this kernel does not know.
 fn shape(kind: u8) -> Result<(usize, bool), Errno> {
     Ok(match kind {
-        DISPATCH | RETRY | SIGNAL | SETTLE | NET_SETTLE | MARK => (0, false),
+        DISPATCH | RETRY | SIGNAL | SETTLE | NET_SETTLE | MARK | FREEZE | THAW | SEAL => (0, false),
         RANDOM => (0, true),
         REQUEST_END | NET_CHANGED | HTTP_CLOSE => (1, false),
         HTTP_WRITE => (1, true),
@@ -376,6 +403,9 @@ fn parse(bytes: &[u8]) -> Result<Option<((u32, u32), Entry, usize)>, Errno> {
         HTTP_WRITE => Entry::Event(Event::HttpWrite { id: word(0), data: piece() }),
         HTTP_READ => Entry::Event(Event::HttpRead { id: word(0), room: word(1) }),
         MARK => Entry::Mark,
+        FREEZE => Entry::Event(Event::Freeze),
+        THAW => Entry::Event(Event::Thaw),
+        SEAL => Entry::Seal,
         _ => Entry::Event(Event::HttpClose { id: word(0) }),
     };
     Ok(Some((task, entry, end)))
@@ -455,6 +485,10 @@ impl Replay {
                     continue;
                 }
                 Entry::Mark => continue,
+                Entry::Seal => {
+                    (self.sealed, self.open, self.fresh) = (true, false, true);
+                    break;
+                }
             }
             if self.waiting.remove(&task) {
                 self.fed.push(task);
@@ -517,6 +551,7 @@ impl Replication {
                 moment: Moment::new(),
                 marked: false,
                 told: false,
+                sealed: false,
             },
             MODE_REPLAY | MODE_FOLLOW => State::Replaying(Replay {
                 open: mode == MODE_FOLLOW,
@@ -524,6 +559,7 @@ impl Replication {
                 staged: Vec::new(),
                 fed: Vec::new(),
                 fresh: false,
+                sealed: false,
                 readings: BTreeMap::new(),
                 order: VecDeque::new(),
                 steps: BTreeMap::new(),
@@ -542,7 +578,7 @@ impl Replication {
     }
 
     fn record(&mut self, entry: Vec<u8>) {
-        let State::Recording { log, overflowed, marked, told, .. } = &mut self.0 else {
+        let State::Recording { log, overflowed, marked, told, sealed: false, .. } = &mut self.0 else {
             return;
         };
         if *overflowed || log.len() + entry.len() > LOG_LIMIT {
@@ -587,6 +623,56 @@ impl Replication {
         Ok(count)
     }
 
+    /// End the log of a machine that is frozen: the seal is its last entry,
+    /// and the machine records nothing after it. A copy that reaches the
+    /// seal holds the state of this machine, and can take its place
+    /// ([`Replication::take_over`]). `EINVAL` when the machine does not
+    /// record, or its log has ended.
+    pub fn seal(&mut self) -> Result<(), Errno> {
+        if !matches!(&self.0, State::Recording { sealed: false, .. }) {
+            return Err(Errno::EINVAL);
+        }
+        self.record(entry(SEAL, KERNEL, &[], None));
+        if let State::Recording { sealed, .. } = &mut self.0 {
+            *sealed = true;
+        }
+        Ok(())
+    }
+
+    /// A copy that reached the seal of its log leaves the replay and enters
+    /// `mode`, off or record: from here its tasks read its own host. Returns
+    /// the last monotonic reading that the log gave, in nanoseconds: the
+    /// clock of the machine continues from it. `frozen` says whether every
+    /// task of the copy has parked in the freeze of its log. `EINVAL` when
+    /// the machine does not replay or `mode` is another one, `EIO` when the
+    /// copy diverged, `EAGAIN` while the copy has not reached the seal or is
+    /// not frozen.
+    pub fn take_over(&mut self, mode: u32, frozen: bool) -> Result<Option<i64>, Errno> {
+        let State::Replaying(replay) = &self.0 else {
+            return Err(Errno::EINVAL);
+        };
+        if !matches!(mode, MODE_OFF | MODE_RECORD) {
+            return Err(Errno::EINVAL);
+        }
+        if replay.diverged.is_some() {
+            return Err(Errno::EIO);
+        }
+        if !replay.sealed || !replay.order.is_empty() || !frozen {
+            return Err(Errno::EAGAIN);
+        }
+        let last = replay
+            .last
+            .iter()
+            .filter_map(|(&clock_id, &(sec, nsec))| match clock_id {
+                PARK_CLOCK => Some(sec),
+                CLOCK_MONOTONIC | CLOCK_BOOTTIME => Some(sec * 1_000_000_000 + nsec),
+                _ => None,
+            })
+            .max();
+        self.set(mode)?;
+        Ok(last)
+    }
+
     /// Append `bytes` of a drained log, cut at any byte. `EINVAL` when the
     /// machine does not replay or the bytes are not a log. A log that still
     /// grows gives its entries at each mark of a drain, so a task never
@@ -598,7 +684,7 @@ impl Replication {
         replay.partial.extend_from_slice(bytes);
         let mut parsed = 0;
         while let Some((task, entry, len)) = parse(&replay.partial[parsed..])? {
-            let whole = matches!(entry, Entry::Mark);
+            let whole = matches!(entry, Entry::Mark | Entry::Seal);
             replay.staged.push((task, entry));
             if whole {
                 replay.publish();
@@ -1594,6 +1680,58 @@ mod tests {
         assert!(follow.dispatch(FOO, true));
         assert!(!follow.awaits_reading(BAR));
         assert_eq!(follow.diverged(), None, "the log named no task next");
+    }
+
+    #[test]
+    fn a_copy_takes_over_at_the_seal_of_its_log_once_it_is_frozen() {
+        let mut recording = Replication::new();
+        assert_eq!(recording.seal(), Err(Errno::EINVAL), "the machine does not record");
+        recording.set(MODE_RECORD).unwrap();
+        assert!(recording.dispatch(FOO, false));
+        assert_eq!(recording.clock(FOO, CLOCK_MONOTONIC, || Ok((3, 4))), Ok((3, 4)));
+        assert!(recording.event(Event::Freeze));
+        recording.event_over();
+        assert!(recording.event(Event::Settle));
+        assert_eq!(recording.own_clock(PARK_CLOCK, || Ok((5_000_000_000, 0))), Ok((5_000_000_000, 0)));
+        recording.event_over();
+        recording.seal().unwrap();
+        assert_eq!(recording.seal(), Err(Errno::EINVAL), "the log has ended");
+        assert!(recording.dispatch(BAR, false));
+        assert_eq!(recording.clock(BAR, 1, || Ok((9, 9))), Ok((9, 9)), "a sealed machine reads its host");
+        let log = drained(&mut recording, 64);
+        assert!(drained(&mut recording, 64).is_empty(), "and records nothing");
+
+        let mut follow = Replication::new();
+        assert_eq!(follow.take_over(MODE_OFF, true), Err(Errno::EINVAL), "the machine does not replay");
+        follow.set(MODE_FOLLOW).unwrap();
+        assert_eq!(follow.take_over(MODE_OFF, true), Err(Errno::EAGAIN), "the log has no seal yet");
+        follow.feed(&log).unwrap();
+        assert!(follow.take_fresh());
+        assert_eq!(follow.take_over(MODE_REPLAY, true), Err(Errno::EINVAL));
+        assert_eq!(follow.take_over(MODE_OFF, true), Err(Errno::EAGAIN), "the log names a dispatch next");
+        assert!(follow.dispatch(FOO, false));
+        assert_eq!(follow.clock(FOO, CLOCK_MONOTONIC, no_clock), Ok((3, 4)));
+        assert_eq!(follow.take_event(), Some(Event::Freeze));
+        follow.event_over();
+        assert_eq!(follow.take_event(), Some(Event::Settle));
+        follow.event_over();
+        assert!(!follow.follows_order(), "a sealed log has an end");
+        assert_eq!(follow.take_over(MODE_OFF, false), Err(Errno::EAGAIN), "a task has not parked");
+        assert_eq!(follow.take_over(MODE_RECORD, true), Ok(Some(5_000_000_000)), "the last monotonic reading");
+        assert_eq!(follow.clock(FOO, CLOCK_MONOTONIC, || Ok((6, 0))), Ok((6, 0)), "its own host from here");
+        assert_eq!(drained(&mut follow, 64).first(), Some(&CLOCK), "and it records");
+    }
+
+    #[test]
+    fn a_copy_that_diverged_does_not_take_over() {
+        let mut recording = Replication::new();
+        recording.set(MODE_RECORD).unwrap();
+        recording.seal().unwrap();
+        let mut follow = Replication::new();
+        follow.set(MODE_FOLLOW).unwrap();
+        follow.feed(&drained(&mut recording, 64)).unwrap();
+        assert_eq!(follow.clock(FOO, 1, no_clock), Err(Errno::EIO));
+        assert_eq!(follow.take_over(MODE_OFF, true), Err(Errno::EIO));
     }
 
     #[test]

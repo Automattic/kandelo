@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import type { MachineCheckpoint } from "../src/migration/checkpoint";
+import { differingRegions, machineDigest } from "../src/migration/digest";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 // A recording machine (crates/runtime-core/src/replication.rs) copied out
@@ -287,6 +288,91 @@ describe.each([
       await copy.abandonReplicationOrder();
       await expect(copy.enumProcs()).resolves.toBeDefined();
       await expect(copy.feedReplicationLog(new Uint8Array([0]))).rejects.toThrow("the bytes are not a replication log");
+    } finally {
+      await target?.destroy();
+      await source.destroy();
+    }
+  }, 120_000);
+
+  it("lets the copy take the place of the machine at the seal of its log", async () => {
+    const [first, second] = [printed(), printed()];
+    let ended!: (status: number) => void;
+    const end = new Promise<number>((resolve) => { ended = resolve; });
+    let pid!: number;
+    const source = new NodeKernelHost({
+      maxWorkers: 8, directSyscalls, replication: "record",
+      onStdout: (_pid, data) => first.add(data),
+    });
+    await source.init();
+    let target: NodeKernelHost | undefined;
+    try {
+      const bytes = readFileSync(follow.programPath);
+      void source.spawn(
+        bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), [follow.programPath],
+        { onStarted: (started) => { pid = started; } },
+      ).catch(() => {});
+      await first.lines(1);
+      await expect(source.sealReplicationLog()).rejects.toThrow("the machine is not frozen");
+      await source.freeze(20_000);
+      await source.drainReplicationLog();
+      const checkpoint = await source.checkpoint();
+      const kept: Uint8Array[] = [];
+      let give = (log: Uint8Array) => { kept.push(log); };
+      await source.streamReplicationLog((log) => give(log));
+      await source.thaw();
+
+      target = new NodeKernelHost({
+        maxWorkers: 8, directSyscalls,
+        restore: { checkpoint, timeoutMs: 20_000, replicationFollows: true },
+        onStdout: (_pid, data) => second.add(data),
+        onProcessEvent: (event) => { if (event.kind === "exit" && event.pid === pid) ended(event.exitStatus!); },
+      });
+      const copy = target;
+      await copy.init();
+      await copy.thaw();
+      let fed = Promise.resolve();
+      give = (log) => { fed = fed.then(() => copy.feedReplicationLog(log)); };
+      kept.forEach(give);
+      for (let round = 1; round <= 2; round++) {
+        source.appendStdinData(pid, line);
+        await first.lines(round + 1);
+        await second.lines(round);
+        // The copy freezes and thaws where the machine does.
+        await source.freeze(20_000);
+        await source.thaw();
+      }
+      await expect(copy.takeOverReplication(50))
+        .rejects.toThrow("the copy did not reach the seal of its replication log in time");
+
+      // The machine stops and ends its log. The copy reaches that state.
+      await source.freeze(20_000);
+      give(await source.sealReplicationLog());
+      await expect(source.sealReplicationLog()).rejects.toThrow("its log has ended");
+      const sealed = await machineDigest(await source.checkpoint());
+      await fed;
+      await copy.takeOverReplication(20_000, { record: directSyscalls });
+      expect(await copy.replicationDivergence()).toBeNull();
+      expect(differingRegions(sealed, await machineDigest(await copy.checkpoint()))).toEqual([]);
+      expect(sealed.map(({ region }) => region)).toEqual([`process:${pid}`]);
+      await expect(copy.takeOverReplication(20_000)).rejects.toThrow("the machine does not replay a replication log");
+
+      // The copy is the machine: its program reads the input and the clock
+      // of this host.
+      await copy.thaw();
+      for (let round = 3; round <= 4; round++) {
+        copy.appendStdinData(pid, line);
+        await second.lines(round);
+      }
+      expect(await end).toBe(0);
+      expect(second.text()).toMatch(/^(\d+\.\d{9} [0-9a-f]{16} \d+\.\d{9}\n){4}$/);
+      const lines = second.text().trimEnd().split("\n");
+      expect(lines.slice(0, 2).join("\n")).toBe(first.text().slice("ready\n".length).trimEnd());
+      const monotonic = lines.map((printed) => Number(printed.split(" ")[2]));
+      expect(monotonic[2]).toBeGreaterThan(monotonic[1]!);
+      expect(monotonic[3]).toBeGreaterThan(monotonic[2]!);
+      const own = copy.drainReplicationLog();
+      if (directSyscalls) expect((await own).byteLength).toBeGreaterThan(0);
+      else await expect(own).rejects.toThrow("the machine does not record a replication log");
     } finally {
       await target?.destroy();
       await source.destroy();

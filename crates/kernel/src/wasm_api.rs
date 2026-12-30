@@ -14132,19 +14132,31 @@ pub extern "C" fn kernel_hold_if_stopped(pid: u32, tid: u32) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_freeze_arm() -> i32 {
     let _gkl = GklGuard::acquire();
-    if let Err(error) = crate::freeze::with(|freeze| freeze.arm()) {
-        return -(error as i32);
+    match arm_freeze(false) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// Arm a freeze for the host, or `logged` for the replication log of a copy
+/// (`Freeze::is_logged`). A machine that records notes the freeze of its
+/// host in its log, so a copy that follows freezes at the same place.
+fn arm_freeze(logged: bool) -> Result<(), Errno> {
+    crate::freeze::with(|freeze| freeze.arm(logged))?;
+    if !logged && host_event(Event::Freeze) {
+        host_event_over();
     }
     interrupt_for_freeze();
     #[cfg(feature = "direct-entry")]
     crate::sleepq::wake_all();
-    0
+    Ok(())
 }
 
 /// End the waits a freeze may end, and mark each task whose call libc has to
 /// submit again.
 fn interrupt_for_freeze() {
-    for (pid, tid) in crate::wait_park::with(|parks| parks.interrupt_for_freeze()) {
+    let logged = crate::freeze::with(|freeze| freeze.is_logged());
+    for (pid, tid) in crate::wait_park::with(|parks| parks.interrupt_for_freeze(logged)) {
         crate::freeze::with(|freeze| freeze.interrupted(pid, tid));
     }
 }
@@ -14156,6 +14168,10 @@ pub extern "C" fn kernel_freeze_disarm() -> i32 {
     let _gkl = GklGuard::acquire();
     if let Err(error) = crate::freeze::with(|freeze| freeze.disarm()) {
         return -(error as i32);
+    }
+    // A copy that follows the log thaws where the recording machine did.
+    if host_event(Event::Thaw) {
+        host_event_over();
     }
     crate::wait_park::with(|parks| parks.thaw());
     0
@@ -14284,6 +14300,56 @@ pub extern "C" fn kernel_replication_feed(bytes_ptr: *const u8, bytes_len: u32) 
         Ok(()) => 0,
         Err(error) => -(error as i32),
     }
+}
+
+/// End the replication log of a frozen machine with a seal
+/// (`Replication::seal`): the machine records nothing after it, and a copy
+/// that reaches the seal can take the place of this machine
+/// ([`kernel_replication_take_over`]). Returns 0, `-EBUSY` when the machine
+/// is not frozen, or `-EINVAL` when it does not record or its log has ended.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_replication_seal() -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    if !crate::freeze::with(|freeze| freeze.is_complete(table)) {
+        return -(Errno::EBUSY as i32);
+    }
+    match crate::replication::with(|replication| replication.seal()) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// A copy that reached the seal of its log, and that is frozen as the
+/// recording machine is, takes the place of the recording machine
+/// (`Replication::take_over`). It leaves the replay for `mode`, off (0) or
+/// record (1), and its tasks read this host from here. The monotonic clock
+/// continues from the last reading that the log gave, the freeze becomes
+/// that of this host, and the requests of the owner of the recording machine
+/// end (`MachineRequests::taken_over`). The machine stays
+/// frozen until the host thaws it. Returns 0, `-EAGAIN` while the copy has
+/// not reached the seal or has not frozen, `-EIO` when the copy diverged,
+/// `-EINVAL` when the machine does not replay or for another mode, or the
+/// negative errno of the clock read.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_replication_take_over(mode: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    let frozen = crate::freeze::with(|freeze| freeze.is_complete(table));
+    let now_ns = match new_host_monotonic_ns() {
+        Ok(now_ns) => now_ns,
+        Err(error) => return -(error as i32),
+    };
+    let last_ns = match crate::replication::with(|replication| replication.take_over(mode, frozen)) {
+        Ok(last_ns) => last_ns,
+        Err(error) => return -(error as i32),
+    };
+    if let Some(last_ns) = last_ns {
+        MONOTONIC_SHIFT_NS.store(last_ns.wrapping_sub(now_ns), core::sync::atomic::Ordering::Relaxed);
+    }
+    crate::freeze::with(|freeze| freeze.taken_over(last_ns));
+    crate::machine_request::with(|requests| requests.taken_over());
+    0
 }
 
 /// The first task of a replay that asked for a reading the log did not hold
@@ -15293,6 +15359,17 @@ fn replay_host_events() -> Result<Option<i64>, Errno> {
             }
             Event::HttpClose { id } => {
                 host_request_close(id);
+                Ok(None)
+            }
+            Event::Freeze => {
+                // A copy that its own host froze does not freeze again.
+                let _ = arm_freeze(true);
+                Ok(None)
+            }
+            Event::Thaw => {
+                if crate::freeze::with(|freeze| freeze.is_logged() && freeze.disarm().is_ok()) {
+                    crate::wait_park::with(|parks| parks.thaw());
+                }
                 Ok(None)
             }
         };

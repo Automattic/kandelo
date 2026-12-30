@@ -3884,7 +3884,10 @@ pub mod abi {
     /// 181: a copy follows a replication log that still grows
     ///     (`kernel_replication_set` takes mode 3), and the kernel tells the
     ///     host that the log holds bytes (`wakeup_event_wire::IDX_LOG_READY`).
-    pub const HOST_ADAPTER_VERSION: u32 = 181;
+    /// 182: a copy takes the place of the machine that it follows
+    ///     (`kernel_replication_seal`, `kernel_replication_take_over`), and
+    ///     the log holds the freezes of the host.
+    pub const HOST_ADAPTER_VERSION: u32 = 182;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

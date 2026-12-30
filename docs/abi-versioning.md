@@ -5726,3 +5726,15 @@ reserved index `IDX_LOG_READY`. No export is added, and no
 program-surface section changes.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Take-over of a machine and host adapter 182
+
+The kernel exports `kernel_replication_seal`, which ends the
+[replication log](architecture.md#replication-log) of a frozen machine,
+and `kernel_replication_take_over`, which makes a copy that reached that
+end the machine. Both hosts require them. The log also holds the freezes
+and the thaws of the host and the seal, so a log of host adapter 182
+holds entry kinds that a kernel of host adapter 181 refuses. No
+program-surface section changes.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

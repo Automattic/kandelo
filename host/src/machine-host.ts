@@ -1074,8 +1074,35 @@ export abstract class MachineHost<Own extends { type: string }> {
    * takes no more bytes into its order. Rejects when the bytes are not a
    * log, and when the machine does not replay.
    */
-  async feedReplicationLog(log: Uint8Array<ArrayBuffer>): Promise<void> {
+  async feedReplicationLog(log: Uint8Array): Promise<void> {
     await this.ask({ type: "feed_replication_log", log });
+  }
+
+  /**
+   * End the replication log of a frozen machine: the machine records
+   * nothing after it. Returns the last bytes of the log, which end with a
+   * seal. Give them to `feedReplicationLog` of a copy that follows this
+   * machine, after the bytes of `streamReplicationLog`: the copy then
+   * reaches the state this machine is frozen in, and
+   * `takeOverReplication` makes it the machine. Rejects when the machine is
+   * not frozen, when it does not record, and when its log has ended.
+   */
+  sealReplicationLog(): Promise<Uint8Array> {
+    return this.ask({ type: "seal_replication_log" });
+  }
+
+  /**
+   * Make this copy the machine: it has followed a replication log to its
+   * seal and is frozen as the recording machine is. Its programs read the
+   * clock, the entropy source and the input of this host from here, and
+   * with `record` the machine records a log of its own. The machine stays
+   * frozen: `checkpoint()` gives its state, to compare with that of the
+   * recording machine (`machineDigest`), and `thaw()` runs it. Rejects when
+   * the copy diverged from its log, when the machine does not replay, and
+   * after `timeoutMs` when the copy has not reached the seal.
+   */
+  async takeOverReplication(timeoutMs: number, { record = false }: { record?: boolean } = {}): Promise<void> {
+    await this.ask({ type: "take_over_replication", timeoutMs, record });
   }
 
   /** End the freeze: every parked thread runs on. */
