@@ -14187,6 +14187,13 @@ fn bump_ephemeral_port(proc: &mut Process) {
     }
 }
 
+/// Choose the port for a bind that names none.
+///
+/// `is_free` must refuse every port in use, also one that the socket could
+/// share with SO_REUSEADDR or SO_REUSEPORT: the caller asked for a port of its
+/// own, and a datagram to a shared one reaches only one of its sockets. Linux
+/// and FreeBSD start this search at a random port, so sharing by accident is
+/// rare there. Kandelo's processes all start at the same port.
 fn allocate_ephemeral_bind_port(
     proc: &mut Process,
     is_free: impl Fn(u16) -> bool,
@@ -14222,7 +14229,7 @@ fn udp_bind_socket(
 
     let sharing = udp_port_sharing(proc, sock_idx)?;
     let assigned_port = if port == 0 {
-        allocate_ephemeral_bind_port(proc, |candidate| is_free(Transport::Udp, addr, candidate, sharing))?
+        allocate_ephemeral_bind_port(proc, |candidate| is_free(Transport::Udp, addr, candidate, Default::default()))?
     } else {
         port
     };
@@ -14843,7 +14850,7 @@ fn udp6_bind_socket(
 
     let sharing = udp_port_sharing(proc, sock_idx)?;
     let assigned_port = if port == 0 {
-        allocate_ephemeral_bind_port(proc, |candidate| is_free(Transport::Udp, addr, candidate, sharing))?
+        allocate_ephemeral_bind_port(proc, |candidate| is_free(Transport::Udp, addr, candidate, Default::default()))?
     } else {
         port
     };
@@ -48895,6 +48902,47 @@ impl HostIO for NetMock {
 
         sys_close(&mut first, &mut host, first_fd).unwrap();
         sys_close(&mut second, &mut host, second_fd).unwrap();
+    }
+
+    #[test]
+    fn udp_ephemeral_bind_skips_a_port_another_reuseaddr_socket_has() {
+        use wasm_posix_shared::socket::{AF_INET, AF_INET6, SO_REUSEADDR, SOCK_DGRAM, SOL_SOCKET};
+
+        for (family, len) in [(AF_INET, 16), (AF_INET6, 28)] {
+            let mut first = Process::new(9053);
+            let mut second = Process::new(9054);
+            let mut host = MockHostIO::new();
+            let mut any_port = [0u8; 28];
+            any_port[..2].copy_from_slice(&(family as u16).to_ne_bytes());
+            if family == AF_INET {
+                any_port[4..8].copy_from_slice(&[127, 0, 0, 1]);
+            } else {
+                any_port[23] = 1;
+            }
+            first.next_ephemeral_port = 59_971;
+            second.next_ephemeral_port = 59_971;
+
+            let mut bind = |proc: &mut Process, addr: &[u8]| {
+                let fd = sys_socket(proc, &mut host, family, SOCK_DGRAM, 0).unwrap();
+                sys_setsockopt(proc, fd, SOL_SOCKET, SO_REUSEADDR, 1).unwrap();
+                sys_bind(proc, &mut host, fd, addr).unwrap();
+                let mut bound = [0u8; 28];
+                sys_getsockname(proc, fd, &mut bound[..len]).unwrap();
+                (fd, bound)
+            };
+            let port = |addr: &[u8; 28]| u16::from_be_bytes([addr[2], addr[3]]);
+            let (first_fd, first_addr) = bind(&mut first, &any_port[..len]);
+            let (second_fd, second_addr) = bind(&mut second, &any_port[..len]);
+            assert_eq!((port(&first_addr), port(&second_addr)), (59_971, 59_972));
+
+            // Naming the port still shares it, as SO_REUSEADDR asks.
+            let (shared_fd, shared_addr) = bind(&mut second, &first_addr[..len]);
+            assert_eq!(port(&shared_addr), 59_971);
+
+            sys_close(&mut first, &mut host, first_fd).unwrap();
+            sys_close(&mut second, &mut host, second_fd).unwrap();
+            sys_close(&mut second, &mut host, shared_fd).unwrap();
+        }
     }
 
     #[test]
