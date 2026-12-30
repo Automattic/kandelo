@@ -23,8 +23,9 @@ test.beforeAll(() => {
 test.afterAll(() => probe?.cleanup());
 
 for (const ended of ["alone", "with its machine"] as const)
+for (const state of ["sleeping", "stopped"] as const)
 for (const directSyscalls of [true, false]) {
-  test(`a sleeping program ends at once ${ended}, with direct syscalls ${directSyscalls ? "on" : "off"}`, async ({ page, baseURL }) => {
+  test(`a ${state} program ends at once ${ended}, with direct syscalls ${directSyscalls ? "on" : "off"}`, async ({ page, baseURL }) => {
     test.setTimeout(120_000);
     const image = KandeloImageFs.create();
     image.mkdir("/bin", 0o755);
@@ -36,7 +37,7 @@ for (const directSyscalls of [true, false]) {
     page.on("console", message => { if (message.type() === "warning") warnings.push(message.text()); });
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
-    const result = await page.evaluate(async ({ url, directSyscalls, alone }) => {
+    const result = await page.evaluate(async ({ url, directSyscalls, alone, stopped }) => {
       const { BrowserKernel } = await import(/* @vite-ignore */ url);
       let stdout = "";
       const exits: (number | undefined)[] = [];
@@ -59,6 +60,11 @@ for (const directSyscalls of [true, false]) {
         while (!stdout.includes("asleep")) await new Promise(done => setTimeout(done, 5));
         await new Promise(done => setTimeout(done, 200));
         const asleep = await held();
+        if (stopped) {
+          await kernel.signalProcess(program.pid, 19);
+          const state = async () => (await kernel.enumProcs()).find((process: { pid: number }) => process.pid === program.pid)?.state;
+          while (await state() !== "T") await new Promise(done => setTimeout(done, 5));
+        }
         const start = performance.now();
         if (alone) await kernel.terminateProcess(program.pid);
         else { destroyed = true; await kernel.destroy(); }
@@ -73,11 +79,13 @@ for (const directSyscalls of [true, false]) {
       } finally {
         if (!destroyed) await kernel.destroy();
       }
-    }, { url: new URL(`/@fs${module}`, baseURL).href, directSyscalls, alone: ended === "alone" });
+    }, { url: new URL(`/@fs${module}`, baseURL).href, directSyscalls, alone: ended === "alone", stopped: state === "stopped" });
     // The main thread and eight others. Without direct syscalls, a Worker
     // still has a kernel instance of its own, for fork, and so a life lock.
     expect(result.asleep).toBe(9);
     expect(result.left, "Workers left asleep").toBe(0);
+    // From the program's own exit. A Worker ended by force reports none.
+    if (ended === "with its machine") expect(result.exits).toEqual([137]);
     // Under the time the host waits before it ends Workers by force.
     expect(result.took).toBeLessThan(1400);
     expect(warnings.filter(text => /cooperatively|force-terminating|still reachable/.test(text))).toEqual([]);
