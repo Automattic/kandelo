@@ -30,12 +30,12 @@ test("browser guests reach a registered host TCP service and get ECONNREFUSED wi
       onStdout: (bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
-    const run = async (bytes: number) => {
+    const run = async (bytes: number, ...from: string[]) => {
       stdout = "";
       stderr = "";
       let pid: number | undefined;
       const exitCode = await host.spawn(new Uint8Array(program).buffer,
-        ["host-tcp-service-client", "192.0.2.1", "7022", String(bytes)], {
+        ["host-tcp-service-client", "192.0.2.1", "7022", String(bytes), ...from], {
           uid: 1000, gid: 1001, stdin: "open",
         }).then(({ pid: started, exit }) => { pid = started; return exit; });
       return { exitCode, stdout, stderr, pid };
@@ -56,9 +56,11 @@ test("browser guests reach a registered host TCP service and get ECONNREFUSED wi
       });
       const connected = await run(300_000);
       await echo;
+      const own = await run(1, "from", "10.0.2.15");
+      await echo;
       service.close();
       await service.closed;
-      return { refused, connected, peers };
+      return { refused, connected, own, peers };
     } finally {
       await host.destroy();
     }
@@ -68,7 +70,8 @@ test("browser guests reach a registered host TCP service and get ECONNREFUSED wi
   expect(result.connected.exitCode, result.connected.stderr).toBe(0);
   expect(result.connected.stderr).toBe("");
   expect(result.connected.pid).toBeGreaterThan(0);
-  expect(result.peers).toEqual([{ pid: result.connected.pid, uid: 1000, gid: 1001 }]);
+  expect(result.peers).toEqual([result.connected, result.own].map(({ pid }) => ({ pid, uid: 1000, gid: 1001 })));
+  expect(result.own).toMatchObject({ exitCode: 0, stdout: expect.stringContaining("local 10.0.2.15:"), stderr: "" });
   expect(result.connected.stdout).toContain("local 192.0.2.2");
   expect(result.connected.stdout).toMatch(/sent 300000 received 300000 sum \d+ upper-cased/);
 });

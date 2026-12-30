@@ -1,0 +1,1 @@
+A program that binds the machine's own address can connect to the embedder's TCP services, and in a network session to the internet. Both failed with `EADDRNOTAVAIL`.
