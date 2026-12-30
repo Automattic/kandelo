@@ -139,13 +139,15 @@ The optional `kandelo-rust-sdk` package builds a ZIP mounted at `/usr`.
 It combines the C/C++ SDK and its linker with the pinned guest rustc,
 matching prebuilt standard library and libtest, Cargo, rustdoc, rustfmt,
 Clippy and `wasm-fork-instrument`.
-It is experimental and excluded from the default supported build set.
-Build it through the normal resolver from `scripts/dev-shell.sh`:
+It is experimental. No image has it, so only `./run.sh local-build --all`
+builds it. To build it alone, from `scripts/dev-shell.sh`:
 
 ```sh
-cargo xtask build-deps resolve kandelo-rust-sdk --arch wasm32
-cargo xtask build-deps output-path kandelo-rust-sdk kandelo-rust-sdk.zip
+cargo xtask bootstrap kandelo-rust-sdk
 ```
+
+The ZIP is then
+`local-binaries/source-only-v1/programs/wasm32/kandelo-rust-sdk.zip`.
 
 Register that ZIP as a verified lazy archive at `/usr` on a persistent
 computer, preserving archive symlinks and executable modes. The archive
@@ -391,13 +393,13 @@ Compiler symbols and the failing recursion path need further investigation.
 From the declared dev shell, prepare both optional artifacts:
 
 ```sh
-cargo xtask build-deps resolve kandelo-rust-sdk --arch wasm32
+cargo xtask bootstrap kandelo-rust-sdk
 cargo xtask build-deps resolve rust-native-fixtures --arch wasm32
 ```
 
-Set `KANDELO_GUEST_RUST_SDK_BUNDLE` to the first output root's
-`kandelo-rust-sdk.zip` and `KANDELO_GUEST_RUST_NATIVE_FIXTURES` to the second
-root's `share/kandelo/rust-native-fixtures.zip`. With
+The tests find the SDK themselves. Set `KANDELO_GUEST_RUST_NATIVE_FIXTURES`
+to `share/kandelo/rust-native-fixtures.zip` in the second command's output
+root. With
 `KANDELO_REQUIRE_GUEST_CARGO=1`, the Node and browser
 `rust-native-dependencies-in-guest` acceptance files fail when either input
 is missing. The `cc` parallel feature and arbitrary configure scripts

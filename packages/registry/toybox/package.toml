@@ -24,11 +24,12 @@ version = "0.8.15"
 #
 # The rest are commands the guest had no program for at all. Applets that
 # need hardware, kernel modules, mounts, network interfaces or login
-# accounting are not built. Nor are `top`, `uptime`, `free`, `vmstat`, `w`,
-# `pmap` and `time`: the kernel has no system-wide /proc/stat, /proc/meminfo,
-# /proc/uptime or /proc/loadavg, sysinfo() fails with ENOSYS, and
-# /proc/<pid>/maps and child resource usage are incomplete, so they would
-# print zeros or wrong figures, or fail (docs/future-improvements.md).
+# accounting are not built. Nor are `uptime`, `free` and `w`, which could work
+# with the kernel's /proc/stat, /proc/meminfo, /proc/uptime, /proc/loadavg and
+# sysinfo(), and `top`, `vmstat`, `pmap` and `time`, which would fail or print
+# zeros or wrong figures: the memory sizes in /proc/<pid>/stat read 0, there is
+# no /proc/vmstat, /proc/<pid>/maps is incomplete, and a child's CPU time can
+# exceed its wall time (docs/future-improvements.md).
 # `sysctl` needs /proc/sys, which the kernel does not serve, and `host`
 # needs DNS over UDP, which is not verified here. `netcat` is not built:
 # the netcat package already provides `nc` and `netcat`.
