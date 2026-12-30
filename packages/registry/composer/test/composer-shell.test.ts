@@ -18,7 +18,7 @@ describe.skipIf(!available)("Composer in the Node-host shell", () => {
   it("submits a character-by-character choice with carriage return", async () => {
     const [kernel, shell] = artifacts as Uint8Array[];
     let output = "";
-    const host = new NodeKernelHost({
+    const host = new NodeKernelHost({}, {
       onPtyOutput: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
     });
     try {

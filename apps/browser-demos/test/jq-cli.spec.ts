@@ -67,8 +67,8 @@ test("lazy jq filters JSON with regexes and decimal precision in a browser", asy
     let stderr = "";
     const downloads: any[] = [];
     const kernel = new BrowserKernel({
-      onStdout: (data: Uint8Array) => { stdout += new TextDecoder().decode(data); },
-      onStderr: (data: Uint8Array) => { stderr += new TextDecoder().decode(data); },
+      onStdout: (_pid: number, data: Uint8Array) => { stdout += new TextDecoder().decode(data); },
+      onStderr: (_pid: number, data: Uint8Array) => { stderr += new TextDecoder().decode(data); },
     });
     internals(kernel).subscribeLazyDownloads((event: any) => downloads.push(event));
     try {

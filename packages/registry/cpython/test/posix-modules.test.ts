@@ -268,8 +268,9 @@ describe("CPython POSIX modules on Kandelo", () => {
     host = new NodeKernelHost({
       onStdout: (pid, data) => stdout.set(pid, (stdout.get(pid) ?? "") + text.decode(data)),
       onStderr: (pid, data) => stderr.set(pid, (stderr.get(pid) ?? "") + text.decode(data)),
-      onPtyOutput: (pid, data) => stdout.set(pid, (stdout.get(pid) ?? "") + text.decode(data)),
       onHostDiagnostic: (value) => diagnostics.push(value),
+    }, {
+      onPtyOutput: (pid, data) => stdout.set(pid, (stdout.get(pid) ?? "") + text.decode(data)),
     });
     await host.start({ from: await pythonImage() });
   }, 300_000);

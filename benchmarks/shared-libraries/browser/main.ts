@@ -13,8 +13,8 @@ Object.assign(window, {
       const vfsImage = new Uint8Array(await (await fetch(imageUrl)).arrayBuffer());
       output = "";
       kernel = new BrowserKernel({
-        onStdout: machine.write,
-        onStderr: (data: Uint8Array) => { output += new TextDecoder().decode(data); },
+        onStdout: (_pid: number, data: Uint8Array) => machine.write(data),
+        onStderr: (_pid: number, data: Uint8Array) => { output += new TextDecoder().decode(data); },
         onHostDiagnostic: (diagnostic: unknown) => { output += JSON.stringify(diagnostic); },
       }, {
         ...(gpu ? { gpuExecutorUrl: "/kandelo_gpu_executor32.wasm" } : {}),

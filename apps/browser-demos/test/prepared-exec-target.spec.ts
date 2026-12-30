@@ -73,7 +73,7 @@ test("a replacement Worker failure after exact-target commit is fatal", async ({
     );
     const kernel = new BrowserKernel({
       maxWorkers: 4,
-      onStdout: (data: Uint8Array) => {
+      onStdout: (_pid: number, data: Uint8Array) => {
         stdout += decoder.decode(data);
       },
       onHostDiagnostic: (diagnostic: {

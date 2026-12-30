@@ -91,8 +91,8 @@ test("preserves guest file and directory identities across namespace changes and
         const decoder = new TextDecoder();
         let output = "";
         const kernel = new BrowserKernel({
-          onStdout: (bytes: Uint8Array) => { output += decoder.decode(bytes); },
-          onStderr: (bytes: Uint8Array) => { output += decoder.decode(bytes); },
+          onStdout: (_pid: number, bytes: Uint8Array) => { output += decoder.decode(bytes); },
+          onStderr: (_pid: number, bytes: Uint8Array) => { output += decoder.decode(bytes); },
         }, {
           memoryProfile: "constrained",
         });
@@ -179,7 +179,7 @@ test("creates small files on a 1 GiB staged package shell and reopens it", async
           let output = "";
           const decoder = new TextDecoder();
           const write = (bytes: Uint8Array) => { output += decoder.decode(bytes); };
-          const host = new BrowserKernel({ onStdout: write, onStderr: write }, { memoryProfile: "constrained" });
+          const host = new BrowserKernel({ onStdout: (_pid: number, data: Uint8Array) => write(data), onStderr: (_pid: number, data: Uint8Array) => write(data) }, { memoryProfile: "constrained" });
           try {
             const start = performance.now();
             await host.start({

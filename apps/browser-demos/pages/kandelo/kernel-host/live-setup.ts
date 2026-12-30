@@ -1579,7 +1579,7 @@ class RepeatDiskInstall extends Error {}
 function machineProcessLimits({ requests }: Pick<DemoRuntimeConfig, "requests">) {
   return {
     maxWorkers: clampRequest(requests.maxWorkers, HOST_MAX_WORKERS) ?? HOST_DEFAULT_WORKERS,
-    maxMemoryPages: clampRequest(requests.memoryPages, HOST_MAX_MEMORY_PAGES),
+    maxPages: clampRequest(requests.memoryPages, HOST_MAX_MEMORY_PAGES),
   };
 }
 
@@ -1871,8 +1871,8 @@ async function bootProfile(
       // deployment proxy or release-hosted lazy bottles bypass it under COEP.
       corsProxy: BROWSER_CORS_PROXY,
       ...machineProcessLimits(runtime),
-      onStdout: (data) => recordProcessOutput(data, "stdout"),
-      onStderr: (data) => recordProcessOutput(data, "stderr"),
+      onStdout: (_pid, data) => recordProcessOutput(data, "stdout"),
+      onStderr: (_pid, data) => recordProcessOutput(data, "stderr"),
       onHostDiagnostic: (diagnostic) => {
         if (!isCurrent()) return;
         host.pushDmesg({

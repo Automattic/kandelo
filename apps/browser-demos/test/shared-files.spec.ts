@@ -28,7 +28,7 @@ test("a shared mapping of a file agrees with descriptors and other processes", a
     const { BrowserKernel } = await import(/* @vite-ignore */ url);
     let output = "";
     const add = (data: Uint8Array) => { output += new TextDecoder().decode(data); };
-    const kernel = new BrowserKernel({ onStdout: add, onStderr: add });
+    const kernel = new BrowserKernel({ onStdout: (_pid: number, data: Uint8Array) => add(data), onStderr: (_pid: number, data: Uint8Array) => add(data) });
     try {
       await kernel.start({
         from: new Uint8Array(await (await fetch("/__shared_image")).arrayBuffer()),

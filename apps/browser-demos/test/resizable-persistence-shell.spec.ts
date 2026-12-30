@@ -62,8 +62,8 @@ test("guest df enumerates filesystems without persistence", async ({ page, baseU
     let output = "";
     const decoder = new TextDecoder();
     const kernel = new BrowserKernel({
-      onStdout: (bytes: Uint8Array) => { output += decoder.decode(bytes); },
-      onStderr: (bytes: Uint8Array) => { output += decoder.decode(bytes); },
+      onStdout: (_pid: number, bytes: Uint8Array) => { output += decoder.decode(bytes); },
+      onStderr: (_pid: number, bytes: Uint8Array) => { output += decoder.decode(bytes); },
     });
     try {
       // No persistence options: explicitly exercise the memory-backed root,

@@ -24,7 +24,7 @@ window.prepareProgramBenchmark = async count => {
 };
 window.runProgramBenchmark = (round, index, variant, workload) =>
   measureProgram(round, variant, workload, (onStdout, onStderr) => {
-    const host = new BrowserKernel({ onStdout, onStderr });
+    const host = new BrowserKernel({ onStdout: (_pid, data) => onStdout(data), onStderr: (_pid, data) => onStderr(data) });
     return {
       ready: host.start({ from: new Uint8Array(images[index]), kernel: kernel.slice(0) }),
       run: async () => (await host.spawn(workload.argv[0], workload.argv, {

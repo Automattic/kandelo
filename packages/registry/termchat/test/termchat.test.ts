@@ -10,9 +10,10 @@ describe("termchat over ordinary guest sockets and PTYs", () => {
     const diagnostics: unknown[] = [];
     const image = await termchatImage();
     const machines = outputs.map((_, i) => new NodeKernelHost({
-      onPtyOutput: (_pid, bytes) => { outputs[i] += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => errors.push(new TextDecoder().decode(bytes)),
       onHostDiagnostic: value => diagnostics.push(value),
+    }, {
+      onPtyOutput: (_pid, bytes) => { outputs[i] += new TextDecoder().decode(bytes); },
     }));
     const text = (i: number) => terminalText(outputs[i]);
     const send = (i: number, pid: number, value: string) => machines[i].ptyWrite(pid, new TextEncoder().encode(value + "\r"));

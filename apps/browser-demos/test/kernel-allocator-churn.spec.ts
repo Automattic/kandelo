@@ -86,10 +86,10 @@ test("kernel allocations and reusable exports remain bounded under churn in Chro
       const hostDiagnostics: Array<{ message: string }> = [];
       const decoder = new TextDecoder();
       const kernel = new BrowserKernel({
-        onStdout: (bytes: Uint8Array) => {
+        onStdout: (_pid: number, bytes: Uint8Array) => {
           stdout += decoder.decode(bytes);
         },
-        onStderr: (bytes: Uint8Array) => {
+        onStderr: (_pid: number, bytes: Uint8Array) => {
           stderr += decoder.decode(bytes);
         },
         onHostDiagnostic: (diagnostic: { message: string }) => {

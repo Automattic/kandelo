@@ -28,7 +28,7 @@ test("exec refuses a bad request with its errno and passes a good one on unchang
     const { BrowserKernel } = await import(/* @vite-ignore */ url);
     let stdout = "";
     const kernel = new BrowserKernel({
-      onStdout: (data: Uint8Array) => { stdout += new TextDecoder().decode(data); },
+      onStdout: (_pid: number, data: Uint8Array) => { stdout += new TextDecoder().decode(data); },
     });
     try {
       await kernel.start({

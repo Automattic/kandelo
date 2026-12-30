@@ -126,6 +126,8 @@ export interface InternalOptions {
    * restarted GPU worker serves. The kernel decides; this only reports.
    */
   onGpuDeviceState?: (state: GpuDeviceState) => void;
+  /** Hears all terminals, instead of `onPtyOutput(pid, ...)` for each. */
+  onPtyOutput?: (pid: number, data: Uint8Array) => void;
   /** Called as lazy VFS files or archives are fetched on demand. */
   onLazyDownload?: (event: LazyDownloadEvent) => void;
   /**
@@ -186,9 +188,15 @@ function startError({ error, recovery }: InitErrorMessage): Error {
   }
 }
 
+/** The most output of a terminal that is kept until somebody listens to it. */
+const MAX_EARLY_PTY_OUTPUT_BYTES = 64 * 1024;
+const MAX_EARLY_PTY_OUTPUT_CHUNKS = 4_096;
+
 /** `Own` are the messages that only this host sends. */
 export abstract class MachineHost<Own extends { type: string }> {
   protected abstract options: MachineOptions;
+  readonly #terminalListeners = new Map<number, (data: Uint8Array) => void>();
+  private readonly earlyPtyOutput = new Map<number, { chunks: Uint8Array[]; bytes: number; overflowed: boolean }>();
   /** For messages to a developer. A bundler may rename the class. */
   protected abstract readonly hostName: string;
   protected initialized = false;
@@ -329,6 +337,19 @@ export abstract class MachineHost<Own extends { type: string }> {
       case "shared_port":
         this.#guestConnections.take(shared);
         return true;
+      case "stdout":
+        options.onStdout?.(shared.pid, shared.data);
+        return true;
+      case "stderr":
+        options.onStderr?.(shared.pid, shared.data);
+        return true;
+      case "pty_output": {
+        const { pid, data } = shared, listener = this.#terminalListeners.get(pid);
+        if (options.onPtyOutput) options.onPtyOutput(pid, data);
+        else if (listener) listener(data);
+        else this.#keepEarlyTerminalOutput(pid, data);
+        return true;
+      }
       case "exchange_range_request":
         this.exchange.handleRangeRequest(shared.source, shared.offset, shared.length);
         return true;
@@ -562,6 +583,8 @@ export abstract class MachineHost<Own extends { type: string }> {
     this.#destroyProgress.clear();
     this.#following.clear();
     this.#vfsWatches.clear();
+    this.#terminalListeners.clear();
+    this.earlyPtyOutput.clear();
   }
 
   /** Say what went wrong while the machine ended, if anything did. */
@@ -925,6 +948,33 @@ export abstract class MachineHost<Own extends { type: string }> {
 
   ptyResize(pid: number, rows: number, cols: number): void {
     this.#tellKernel("terminal size", MACHINE_REQUEST.resizeTerminal, [pid, rows, cols]);
+  }
+
+  /** Hear what the program on the terminal of `pid` writes, also what it wrote
+   * before this call: it runs already when `spawn` says its number. */
+  onPtyOutput(pid: number, callback: (data: Uint8Array) => void): void {
+    const early = this.earlyPtyOutput.get(pid);
+    if (early?.overflowed) {
+      throw new Error(`PTY output of process ${pid} exceeded ${MAX_EARLY_PTY_OUTPUT_BYTES} bytes or ${
+        MAX_EARLY_PTY_OUTPUT_CHUNKS} chunks before anybody listened`);
+    }
+    this.#terminalListeners.set(pid, callback);
+    this.earlyPtyOutput.delete(pid);
+    for (const chunk of early?.chunks ?? []) callback(chunk);
+  }
+
+  /** Keep output for `onPtyOutput`. Of a terminal that nobody listens to for too
+   * long, nothing is kept, and `onPtyOutput` says so. */
+  #keepEarlyTerminalOutput(pid: number, data: Uint8Array): void {
+    let early = this.earlyPtyOutput.get(pid);
+    if (early === undefined) this.earlyPtyOutput.set(pid, early = { chunks: [], bytes: 0, overflowed: false });
+    if (early.overflowed || data.byteLength === 0) return;
+    early.bytes += data.byteLength;
+    early.chunks.push(data);
+    if (early.bytes > MAX_EARLY_PTY_OUTPUT_BYTES || early.chunks.length > MAX_EARLY_PTY_OUTPUT_CHUNKS) {
+      early.chunks = [];
+      early.overflowed = true;
+    }
   }
 
   /** Processes for which input was thrown away, and the page was told so. */

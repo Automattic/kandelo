@@ -32,8 +32,8 @@ for (const procs of goSdkProbeParallelism) test(`runs the Go SDK probe with para
     let stderr = "";
     const decoder = new TextDecoder();
     const host = new BrowserKernel({
-      onStdout: (bytes: Uint8Array) => { stdout += decoder.decode(bytes); },
-      onStderr: (bytes: Uint8Array) => { stderr += decoder.decode(bytes); },
+      onStdout: (_pid: number, bytes: Uint8Array) => { stdout += decoder.decode(bytes); },
+      onStderr: (_pid: number, bytes: Uint8Array) => { stderr += decoder.decode(bytes); },
     }, {
       memoryProfile: procs === 4 ? "constrained" : undefined,
     });

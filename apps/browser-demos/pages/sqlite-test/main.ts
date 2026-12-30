@@ -184,8 +184,8 @@ async function init() {
     const vfsImage = await finalizeKernelOwnedImage(buildFs);
     const kernel = new BrowserKernel({
       maxWorkers: 4,
-      onStdout: (data) => { appendStdout(new TextDecoder().decode(data)); },
-      onStderr: (data) => { stderr += new TextDecoder().decode(data); },
+      onStdout: (_pid, data) => { appendStdout(new TextDecoder().decode(data)); },
+      onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
     }, {
       enableSyscallLog: import.meta.env.VITE_SQLITE_BROWSER_SYSCALL_LOG === "1",
       syscallLogPtrWidth: sqliteSyscallLogPtrWidth(),

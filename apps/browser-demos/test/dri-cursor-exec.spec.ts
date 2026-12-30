@@ -37,8 +37,8 @@ test("cursor buffers retain their pixels across browser guest exec", async ({ pa
     const { BrowserKernel, internals } = await import(moduleUrl);
     let stdout = "", stderr = "";
     const kernel = new BrowserKernel({
-      onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
-      onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
+      onStdout: (_pid: number, bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
+      onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
     });
     try {
       await kernel.start({

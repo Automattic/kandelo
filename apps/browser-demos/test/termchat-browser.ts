@@ -22,8 +22,8 @@ export async function startTermchatBrowserTest(imageBytes: number[]) {
     const terminal = new Terminal({ cols: 90, rows: 30, fontSize: 13, theme: { background: "#141820" } });
     terminal.open(element); return terminal;
   });
-  const kernels = names.map(() => new BrowserKernel({ maxMemoryPages: 4096, maxWorkers: 12,
-    onStderr: bytes => stderr.push(new TextDecoder().decode(bytes)),
+  const kernels = names.map(() => new BrowserKernel({ maxPages: 4096, maxWorkers: 12,
+    onStderr: (_pid, bytes) => stderr.push(new TextDecoder().decode(bytes)),
     onHostDiagnostic: value => diagnostics.push(value),
   }));
   const processes: { pid: number; exit: Promise<number> }[] = [];

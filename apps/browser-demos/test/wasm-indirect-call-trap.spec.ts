@@ -18,7 +18,7 @@ test("records a terminal-only indirect call trap in guest dmesg", async ({ page,
       typeof import("../../../host/src/browser-kernel-host");
     let log = "";
     const kernel = new browserKernel.BrowserKernel({
-      onStdout: (bytes) => { log += new TextDecoder().decode(bytes); },
+      onStdout: (_pid, bytes) => { log += new TextDecoder().decode(bytes); },
     });
     try {
       await kernel.start({ from: new Uint8Array(image) });

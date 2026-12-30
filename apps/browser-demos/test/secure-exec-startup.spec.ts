@@ -64,10 +64,10 @@ test("ordinary startup receives the kernel-owned non-secure marker", async ({
     const hostDiagnostics: unknown[] = [];
     const kernel = new BrowserKernel({
       maxWorkers: 2,
-      onStdout: (data: Uint8Array) => {
+      onStdout: (_pid: number, data: Uint8Array) => {
         stdout += new TextDecoder().decode(data);
       },
-      onStderr: (data: Uint8Array) => {
+      onStderr: (_pid: number, data: Uint8Array) => {
         stderr += new TextDecoder().decode(data);
       },
       onHostDiagnostic: (diagnostic: unknown) => {
@@ -165,10 +165,10 @@ test("browser worker preserves postcommit secure-exec state", async ({
       const hostDiagnostics: unknown[] = [];
       const kernel = new BrowserKernel({
         maxWorkers: 4,
-        onStdout: (data: Uint8Array) => {
+        onStdout: (_pid: number, data: Uint8Array) => {
           stdout += new TextDecoder().decode(data);
         },
-        onStderr: (data: Uint8Array) => {
+        onStderr: (_pid: number, data: Uint8Array) => {
           stderr += new TextDecoder().decode(data);
         },
         onHostDiagnostic: (diagnostic: unknown) => {

@@ -143,13 +143,13 @@ async function ensureKernel(uid?: number, gid?: number): Promise<BrowserKernel> 
             pageUrl: window.location.href,
           })
         : undefined,
-      onStdout: (data) => {
+      onStdout: (_pid, data) => {
         if (!activeOutput) return;
         const text = bytesToBinaryString(data);
         activeOutput.stdout += text;
         activeOutput.output += text;
       },
-      onStderr: (data) => {
+      onStderr: (_pid, data) => {
         if (!activeOutput) return;
         const text = bytesToBinaryString(data);
         activeOutput.stderr += text;

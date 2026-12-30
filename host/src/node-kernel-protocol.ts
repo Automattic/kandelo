@@ -1,9 +1,6 @@
 import type {
-  PtyOutputMessage,
   SharedToOwner,
   SharedToWorker,
-  StderrMessage,
-  StdoutMessage,
 } from "./kernel-protocol-shared";
 import type { StartMessage } from "./start-computer";
 
@@ -100,9 +97,6 @@ export type KernelToMainMessage =
   | SharedToOwner
   | ReadyMessage
   | ExitMessage
-  | StdoutMessage
-  | StderrMessage
-  | PtyOutputMessage
   | CloseHostFileMessage;
 
 /** The kernel closed a file that a program's Worker opened (`ProgramFiles.close`). */

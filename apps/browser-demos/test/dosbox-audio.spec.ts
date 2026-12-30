@@ -78,7 +78,7 @@ test("DOSBox delivers a continuous PC-speaker tone without recurring playback ga
       const state = (window as any).__dosTone = { internals, kernel: null as any, child: null as any, url: "", stderr: "", exit: null as number | string | null };
       state.url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
       const kernel = state.kernel = new BrowserKernel({
-        onStderr: (bytes: Uint8Array) => { state.stderr += new TextDecoder().decode(bytes); },
+        onStderr: (_pid: number, bytes: Uint8Array) => { state.stderr += new TextDecoder().decode(bytes); },
       }, {
         audioWorkletUrl: state.url,
       });
