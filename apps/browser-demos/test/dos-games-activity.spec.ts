@@ -54,11 +54,11 @@ test("DOS games Activity plays Apogee shareware and switches games in the base c
   await quitDosAndCheck(page, "DOS_ACTIVITY");
 
   // Check the installed original bytes through the guest, including the
-  // distribution notice. Expected digests are from the pinned shareware ZIP.
+  // publisher's notice. Expected digests are from the pinned shareware ZIP.
   const result = await runTerminalCommand(page,
-    'sha256sum "$HOME/.local/share/dos-play/keen1/KEEN/VENDOR.DOC" "$HOME/.local/share/dos-play/keen1/KEEN/KEEN1.EXE"; ' +
+    'sha256sum "$HOME/.local/share/dos-play/keen1/KEEN/KEEN1.DOC" "$HOME/.local/share/dos-play/keen1/KEEN/KEEN1.EXE"; ' +
     `test ! -d /proc/${keenOwner}`);
   expect(result.exitCode).toBe(0);
-  expect(result.output).toContain("214abcbae7045291f78e08a1ee28194620c72c5326cfd9186f98f2c23ba38f51");
+  expect(result.output).toContain("272fd751cfd41d5ca64357ace9f7ed1f1aabfdf7f04b780167111c45bbcd6bdd");
   expect(result.output).toContain("8b3f829f7eeab18a7fbf9d539967e9ae9c856258aa78efc0531fa922df71c4a2");
 });
