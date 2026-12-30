@@ -404,6 +404,16 @@ describe.skipIf(process.platform === "win32")("modes", () => {
     expect(permissions("setuid")).toBe(0o4700);
   });
 
+  it("can still use a directory that the guest closed to everybody", () => {
+    const { io, dir } = mounted();
+    for (const [name, mode] of [["closed", 0o000], ["readable", 0o444], ["sticky", 0o1777]] as const) {
+      io.mkdirat(dir, name, mode);
+      // The kernel keeps the guest's mode. Natively its owner has access.
+      expect(permissions(name) & 0o7700, name).toBe(0o700);
+      writeFileSync(join(root, name, "file"), "x");
+    }
+  });
+
   it("leaves native modes alone by default", () => {
     const { io, dir } = mounted();
     writeFileSync(join(root, "existing"), "x", { mode: 0o600 });
