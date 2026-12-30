@@ -370,12 +370,24 @@ pub struct BlockedCall {
     pub missed: bool,
     /// It waits for nothing and goes on by itself, with so many bytes done.
     pub delivered: i32,
+    /// It waits for room for the rest of a write, with so many bytes written.
+    pub written: i32,
 }
 
 impl BlockedCall {
     /// The answer if a signal or a cancellation ends it.
     pub fn interrupted_value(&self) -> i32 {
-        if self.delivered > 0 { self.delivered } else { -(Errno::EINTR as i32) }
+        self.done().unwrap_or(-(Errno::EINTR as i32))
+    }
+
+    /// The answer if its time is up and it still would block.
+    pub fn timed_out_value(&self) -> i32 {
+        self.done().unwrap_or(self.timed_out)
+    }
+
+    /// The bytes it has transferred, if any: the answer however it ends early.
+    fn done(&self) -> Option<i32> {
+        Some(self.delivered.max(self.written)).filter(|&bytes| bytes > 0)
     }
 }
 
@@ -390,7 +402,7 @@ mod tests {
 
     fn blocked(token: i64) -> BlockedCall {
         let call = Call { nr: Syscall::Read as u32, arguments: Arguments::Buffer([3, 0x1000, 16, 0, 0, 0]) };
-        BlockedCall { call, token, timed_out: -(Errno::EAGAIN as i32), over: false, restartable: true, missed: false, delivered: 0 }
+        BlockedCall { call, token, timed_out: -(Errno::EAGAIN as i32), over: false, restartable: true, missed: false, delivered: 0, written: 0 }
     }
 
     fn wait(parks: &mut Parks, pid: u32, source: WakeSource, deadline: Option<i64>, call: BlockedCall) -> u64 {
@@ -423,6 +435,40 @@ mod tests {
         parks.keep_call(id, call);
         assert!(parks.cancel_task(5, 5));
         assert_eq!(parks.take_completions().pop().map(|end| end.value), Some(200));
+    }
+
+    #[test]
+    fn a_write_that_waits_for_more_room_ends_with_what_it_wrote() {
+        let mut parks = Parks::new();
+        let part = || BlockedCall {
+            written: 70_000,
+            ..blocked(9)
+        };
+        assert_eq!(
+            (part().interrupted_value(), part().timed_out_value()),
+            (70_000, 70_000)
+        );
+        assert_eq!(blocked(9).timed_out_value(), -(Errno::EAGAIN as i32));
+        wait(&mut parks, 5, WakeSource::Pipe(3), None, part());
+        assert!(
+            due(&mut parks, Some(MS), false).is_empty(),
+            "it does not go on by itself"
+        );
+        parks.note_source_ready(WakeSource::Pipe(3));
+        let (id, _, _, call) = due(&mut parks, None, false).pop().unwrap();
+        parks.keep_call(
+            id,
+            BlockedCall {
+                written: 80_000,
+                ..call
+            },
+        );
+        assert!(parks.cancel_task(5, 5));
+        assert_eq!(
+            parks.take_completions().pop().map(|end| end.value),
+            Some(80_000)
+        );
+        assert_eq!(parks.take_released_retry_bindings(), vec![(5, 5, 9)]);
     }
 
     #[test]

@@ -142,7 +142,10 @@ fn serve(pid: u32, nr: u32, raw: &[i64; 6]) -> ChannelDispatchOutcome {
     if !would_block(nr, outcome.channel_errno) {
         return ChannelDispatchOutcome { channel_errno: answer(outcome.channel_errno), ..outcome };
     }
+    let written = written_by(pid, tid);
     match park(pid, tid, call) {
+        // It cannot wait for the rest of its write.
+        Ok(None) | Err(_) if written > 0 => ChannelDispatchOutcome::narrow(written),
         Ok(None) => outcome,
         Ok(Some(generation)) => {
             let parked = wasm_posix_shared::wait_completion_wire::PARKED_ERRNO;
@@ -211,6 +214,14 @@ fn delivered_to(pid: u32, tid: u32) -> i32 {
     table.get(pid).and_then(|proc| proc.entropy_reads.delivered(tid)).unwrap_or(0)
 }
 
+/// How much `tid` has written of a write that waits for room for the rest, or 0.
+fn written_by(pid: u32, tid: u32) -> i32 {
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    table
+        .get(pid)
+        .map_or(0, |proc| proc.blocked_retries.written(tid))
+}
+
 fn release_pin(pid: u32, tid: u32, token: i64) {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     if let Some((proc, locks)) = table.process_and_advisory_locks(pid) {
@@ -240,7 +251,7 @@ fn park(pid: u32, tid: u32, call: Call) -> Result<Option<u64>, Errno> {
         let ends = crate::wait_park::take_wait_until();
         let now = if left.is_some() { crate::wait_park::now_ns(&mut WasmHostIO)? } else { 0 };
         let deadline = left.map(|left| now.saturating_add(left)).or(ends);
-        let delivered = delivered_to(pid, tid);
+        let (delivered, written) = (delivered_to(pid, tid), written_by(pid, tid));
         let readiness = asks_what_is_ready(&call);
         let kind = if readiness {
             WaitKind::Poll
@@ -250,7 +261,16 @@ fn park(pid: u32, tid: u32, call: Call) -> Result<Option<u64>, Errno> {
         };
         // `crate::syscall_restart` decides for a call that asks what is ready.
         let restartable = readiness || timeout_ns.is_none();
-        let call = BlockedCall { call, token, timed_out, over: false, restartable, missed: false, delivered };
+        let call = BlockedCall {
+            call,
+            token,
+            timed_out,
+            over: false,
+            restartable,
+            missed: false,
+            delivered,
+            written,
+        };
         crate::wait_park::with(|parks| {
             if delivered > 0 {
                 parks.go_on_next_turn();
@@ -316,6 +336,9 @@ pub(super) fn settle_waits(dirty: &[WakeSource], now: Option<i64>) -> bool {
         }
         let outcome = run(pid, &mut blocked.call, blocked.token, blocked.over);
         let blocks = would_block(blocked.call.nr, outcome.channel_errno);
+        if blocks {
+            blocked.written = written_by(pid, tid);
+        }
         if blocks && !blocked.over {
             blocked.token = pin_of(pid, tid);
             blocked.delivered = delivered_to(pid, tid);
@@ -336,7 +359,7 @@ pub(super) fn settle_waits(dirty: &[WakeSource], now: Option<i64>) -> bool {
             crate::image_build_determinism::credit_task_wait(pid, tid, request.timeout_ns.unwrap_or(0));
         }
         let value = match outcome.channel_errno {
-            _ if blocks => blocked.timed_out,
+            _ if blocks => blocked.timed_out_value(),
             0 => outcome.channel_result as i32,
             errno => -(answer(errno) as i32),
         };

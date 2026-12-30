@@ -5576,7 +5576,8 @@ pub fn take_active_vector_io(
     };
     let BlockingRetryTarget::Vector { pending, .. } = &mut binding.target else {
         // A scalar `read`/`write` blocked on this task retains no vector
-        // request. Report that plainly rather than inventing one.
+        // request, nor does a `sendmsg` that has sent nothing yet. Report
+        // that plainly rather than inventing one.
         return Ok(None);
     };
     Ok(pending.take())
@@ -5586,7 +5587,9 @@ pub fn take_active_vector_io(
 /// retain the exact request the caller presented.
 ///
 /// A first EAGAIN creates the binding; a later one stores the request back
-/// into the binding it already owns.
+/// into the binding it already owns. A `sendmsg` that had to wait before a
+/// stream took any of it holds its descriptors there; they are sent by now,
+/// and the rest of its bytes take their place.
 pub fn ensure_blocking_retry_vector_binding(
     proc: &mut Process,
     locks: &mut AdvisoryLockManager,
@@ -5605,17 +5608,19 @@ pub fn ensure_blocking_retry_vector_binding(
             .blocked_retries
             .binding_for_token_mut(token)
             .ok_or(Errno::ENOENT)?;
-        let BlockingRetryTarget::Vector {
-            pending: slot,
-            carrier,
-        } = &mut binding.target
+        let (BlockingRetryTarget::Vector { carrier, .. }
+        | BlockingRetryTarget::Sendmsg { carrier, .. }) = &binding.target
         else {
             return Err(Errno::EINVAL);
         };
+        let carrier = *carrier;
         if carrier.original_fd != fd {
             return Err(Errno::EINVAL);
         }
-        *slot = Some(pending);
+        binding.target = BlockingRetryTarget::Vector {
+            carrier,
+            pending: Some(pending),
+        };
         return Ok(token);
     }
     if proc.blocked_retries.has_binding_for_tid(tid) {
@@ -22199,19 +22204,89 @@ fn validate_guest_io_ranges(
     Ok(())
 }
 
-/// The kernel pipe that carries one direction of a Unix stream socket, or
-/// `None` for any other socket and a direction that is shut down.
-fn unix_stream_pipe(
+/// The kernel pipe that a Unix stream socket receives from, or `None` for any
+/// other socket and one whose receiving is shut down.
+fn unix_receive_pipe(
     proc: &Process,
     ofd: &crate::ofd::OpenFileDesc,
-    send: bool,
 ) -> Option<&'static crate::pipe::PipeBuffer> {
     let sock = proc.sockets.get((-(ofd.host_handle + 1)) as usize)?;
     if sock.domain != crate::socket::SocketDomain::Unix || sock.sock_type != crate::socket::SocketType::Stream {
         return None;
     }
-    let index = if send { sock.send_buf_idx } else { sock.recv_buf_idx }?;
+    unsafe { crate::pipe::global_pipe_table() }.get(sock.recv_buf_idx?)
+}
+
+/// The kernel pipe that takes what is written to `ofd`, a pipe, FIFO or
+/// connected stream socket, or `None` for anything else.
+fn written_pipe(
+    proc: &Process,
+    ofd: &crate::ofd::OpenFileDesc,
+) -> Option<&'static crate::pipe::PipeBuffer> {
+    let index = match ofd.file_type {
+        FileType::Pipe if ofd.host_handle < 0 => (-(ofd.host_handle + 1)) as usize,
+        FileType::Socket => {
+            proc.sockets
+                .get((-(ofd.host_handle + 1)) as usize)?
+                .stream_pipes()?
+                .send? as usize
+        }
+        _ => return None,
+    };
     unsafe { crate::pipe::global_pipe_table() }.get(index)
+}
+
+/// The pipe that `kind` writes to on `fd` if the call waits until all it was
+/// given is accepted: POSIX has a blocking `write` return the number of bytes
+/// asked for unless a signal or an error ends it, and Unix systems have
+/// `send` on a stream do the same. Urgent data keeps its own rules, because
+/// only the last byte of what is sent is urgent.
+fn waits_for_all_of(
+    proc: &Process,
+    fd: i32,
+    kind: VectorIoKind,
+) -> Option<&'static crate::pipe::PipeBuffer> {
+    use wasm_posix_shared::socket::{MSG_DONTWAIT, MSG_OOB};
+    match kind {
+        VectorIoKind::Write => {}
+        VectorIoKind::Send { flags } if flags & (MSG_DONTWAIT | MSG_OOB) == 0 => {}
+        _ => return None,
+    }
+    let ofd = proc.ofd_table.get(resolve_io_ofd(proc, fd).ok()?)?;
+    if ofd.status_flags() & O_NONBLOCK != 0 {
+        None
+    } else {
+        written_pipe(proc, ofd)
+    }
+}
+
+/// The time limit on sending of the socket `fd` names, in microseconds, or 0.
+fn send_timeout_us(proc: &Process, fd: i32) -> u64 {
+    let ofd = resolve_io_ofd(proc, fd)
+        .ok()
+        .and_then(|index| proc.ofd_table.get(index));
+    ofd.filter(|ofd| ofd.file_type == FileType::Socket)
+        .and_then(|ofd| proc.sockets.get((-(ofd.host_handle + 1)) as usize))
+        .map_or(0, |sock| sock.send_timeout_us)
+}
+
+/// Whether to refuse a write of `length` bytes before any is accepted: there is
+/// no room for all of it, and its caller cannot wait for more
+/// ([`HostIO::cannot_wait`]).
+#[inline]
+pub fn refuses_partial_write(
+    proc: &Process,
+    host: &dyn HostIO,
+    fd: i32,
+    kind: VectorIoKind,
+    length: usize,
+) -> bool {
+    host.cannot_wait(true) && {
+        let timed = send_timeout_us(proc, fd) > 0;
+        host.cannot_wait(timed)
+            && waits_for_all_of(proc, fd, kind)
+                .is_some_and(|pipe| pipe.is_read_end_open() && pipe.free_space() < length)
+    }
 }
 
 fn prepare_vector_io_request(
@@ -22223,6 +22298,7 @@ fn prepare_vector_io_request(
     requested: usize,
 ) -> Result<crate::blocked_retry::PendingVectorIo, Errno> {
     let ofd = proc.ofd_table.get(index).ok_or(Errno::EBADF)?;
+    let mut crowded = false;
     let total = match ofd.file_type {
         FileType::Regular | FileType::MemFd => {
             let available = crate::io_buffer::available_payload_bytes();
@@ -22237,7 +22313,8 @@ fn prepare_vector_io_request(
             let pipe_idx = (-(ofd.host_handle + 1)) as usize;
             let pipe = unsafe { crate::pipe::global_pipe_table().get(pipe_idx) }
                 .ok_or(Errno::EBADF)?;
-            // One operation can move at most one queue's worth of data. For
+            crowded = kind.is_write() && pipe.free_space() < requested;
+            // One attempt can move at most one queue's worth of data. For
             // writes, keep the original PIPE_BUF atomicity classification.
             let capacity = if kind.is_write() {
                 pipe.capacity().max(crate::pipe::PIPE_BUF + 1)
@@ -22247,10 +22324,19 @@ fn prepare_vector_io_request(
             requested.min(capacity)
         }
         // As for a pipe: a stream socket's direction is one kernel pipe.
-        // MSG_WAITALL waits for the whole request, so it keeps its length.
-        FileType::Socket if !matches!(kind, VectorIoKind::Recv { flags } if flags & MSG_WAITALL != 0) => {
-            unix_stream_pipe(proc, ofd, kind.is_write())
-                .map_or(requested, |pipe| requested.min(pipe.capacity()))
+        // MSG_WAITALL waits for the whole request, and the last byte of all
+        // is the urgent one with MSG_OOB, so these keep their length.
+        FileType::Socket => {
+            let pipe = match kind {
+                VectorIoKind::Recv { flags } if flags & MSG_WAITALL != 0 => None,
+                VectorIoKind::Send { flags } if flags & wasm_posix_shared::socket::MSG_OOB != 0 => {
+                    None
+                }
+                _ if kind.is_write() => written_pipe(proc, ofd),
+                _ => unix_receive_pipe(proc, ofd),
+            };
+            crowded = kind.is_write() && pipe.is_some_and(|pipe| pipe.free_space() < requested);
+            pipe.map_or(requested, |pipe| requested.min(pipe.capacity()))
         }
         _ => requested,
     };
@@ -22272,7 +22358,10 @@ fn prepare_vector_io_request(
     Ok(crate::blocked_retry::PendingVectorIo {
         entries,
         outgoing,
-        total,
+        total: if kind.is_write() { requested } else { total },
+        crowded,
+        sent: 0,
+        written: 0,
     })
 }
 
@@ -22389,16 +22478,22 @@ pub fn sys_vector_io(
 fn execute_vector_request(proc: &mut Process, host: &mut dyn HostIO,
     locks: &mut AdvisoryLockManager, tid: u32, syscall_nr: u32, fd: i32,
     kind: VectorIoKind, request: crate::blocked_retry::PendingVectorIo) -> Result<GuestIoOutcome, Errno> {
+    if request.written != 0 {
+        return go_on_writing(proc, host, locks, tid, syscall_nr, fd, kind, request);
+    }
     let pid = proc.pid as i32;
+    let writes = matches!(kind, VectorIoKind::Write | VectorIoKind::Send { .. });
     let outcome = match kind {
-        VectorIoKind::Write => sys_write(proc, host, fd, &request.outgoing),
-        VectorIoKind::Pwrite { offset } => sys_pwrite(proc, host, fd, &request.outgoing, offset),
-        // Without an address each is the other, but for the error of a socket
-        // that is not connected.
-        VectorIoKind::Send { flags } if syscall_nr == wasm_posix_shared::Syscall::Sendto as u32 => {
-            sys_sendto(proc, host, fd, &request.outgoing, flags, &[])
+        _ if request.crowded
+            && writes
+            && refuses_partial_write(proc, host, fd, kind, request.total) =>
+        {
+            Err(Errno::EAGAIN)
         }
-        VectorIoKind::Send { flags } => sys_send(proc, host, fd, &request.outgoing, flags),
+        VectorIoKind::Write | VectorIoKind::Send { .. } => {
+            write_part(proc, host, syscall_nr, fd, kind, &request.outgoing)
+        }
+        VectorIoKind::Pwrite { offset } => sys_pwrite(proc, host, fd, &request.outgoing, offset),
         VectorIoKind::Read | VectorIoKind::Pread { .. } | VectorIoKind::Recv { .. } => {
             // Include frozen retries: current permissions may have changed
             // while the exact OFD request was parked. Refuse before consuming
@@ -22440,14 +22535,197 @@ fn execute_vector_request(proc: &mut Process, host: &mut dyn HostIO,
     };
 
     match outcome {
-        // Nothing was transferred: `sys_write` returns a short count whenever
-        // any byte moved, so retaining and replaying the whole request can
-        // never move the same byte twice.
+        // Nothing was transferred, so retaining and replaying the whole
+        // request can never move the same byte twice.
         Err(Errno::EAGAIN) => {
             ensure_blocking_retry_vector_binding(proc, locks, host, tid, syscall_nr, fd, request)?;
             Err(Errno::EAGAIN)
         }
+        Ok(bytes) if writes && bytes < request.total => {
+            if bytes == 0 || waits_for_all_of(proc, fd, kind).is_none() {
+                return Ok(GuestIoOutcome::Complete(bytes));
+            }
+            let request = crate::blocked_retry::PendingVectorIo {
+                sent: bytes,
+                written: bytes,
+                ..request
+            };
+            go_on_writing(proc, host, locks, tid, syscall_nr, fd, kind, request)
+        }
         other => other.map(GuestIoOutcome::Complete),
+    }
+}
+
+#[inline(always)]
+fn write_part(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    syscall_nr: u32,
+    fd: i32,
+    kind: VectorIoKind,
+    part: &[u8],
+) -> Result<usize, Errno> {
+    match kind {
+        // Without an address each is the other, but for the error of a socket
+        // that is not connected.
+        VectorIoKind::Send { flags } if syscall_nr == wasm_posix_shared::Syscall::Sendto as u32 => {
+            sys_sendto(proc, host, fd, part, flags, &[])
+        }
+        VectorIoKind::Send { flags } => sys_send(proc, host, fd, part, flags),
+        _ => sys_write(proc, host, fd, part),
+    }
+}
+
+/// `write` or `send` what is left of `request`, a part of which was accepted. A
+/// blocking one on a pipe or stream ends once all of it is: until then its
+/// error is `EAGAIN`, the rest stays retained, and the call waits for room.
+/// Whatever else ends it, what was accepted is its answer. Another thread may
+/// change `O_NONBLOCK` meanwhile; what the call found when it started counts.
+/// It is apart from [`execute_vector_request`] to keep other writes fast.
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn go_on_writing(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    locks: &mut AdvisoryLockManager,
+    tid: u32,
+    syscall_nr: u32,
+    fd: i32,
+    kind: VectorIoKind,
+    mut request: crate::blocked_retry::PendingVectorIo,
+) -> Result<GuestIoOutcome, Errno> {
+    while request.written < request.total {
+        let attempt = next_part(proc, host, fd, &mut request).and_then(|()| {
+            write_part(
+                proc,
+                host,
+                syscall_nr,
+                fd,
+                kind,
+                &request.outgoing[request.sent..],
+            )
+        });
+        match attempt {
+            Ok(bytes) if bytes != 0 => {
+                request.sent += bytes;
+                request.written += bytes;
+            }
+            Err(Errno::EAGAIN) => {
+                let written = request.written;
+                return match ensure_blocking_retry_vector_binding(
+                    proc, locks, host, tid, syscall_nr, fd, request,
+                ) {
+                    Ok(_) => Err(Errno::EAGAIN),
+                    Err(_) => Ok(GuestIoOutcome::Complete(written)),
+                };
+            }
+            _ => break,
+        }
+    }
+    Ok(GuestIoOutcome::Complete(request.written))
+}
+
+/// Gather the next part of a long write once all of the one before it was
+/// accepted, no more than the pipe can hold.
+fn next_part(
+    proc: &Process,
+    host: &mut dyn HostIO,
+    fd: i32,
+    request: &mut crate::blocked_retry::PendingVectorIo,
+) -> Result<(), Errno> {
+    if request.sent < request.outgoing.len() {
+        return Ok(());
+    }
+    let ofd = proc
+        .ofd_table
+        .get(resolve_io_ofd(proc, fd)?)
+        .ok_or(Errno::EBADF)?;
+    let capacity = written_pipe(proc, ofd).ok_or(Errno::EPIPE)?.capacity();
+    let length = capacity.min(request.total - request.written);
+    // Its memory first, for the next part to use.
+    request.outgoing = crate::IoBuffer::new();
+    request.outgoing = crate::msghdr::gather_part(
+        host,
+        proc.pid as i32,
+        &request.entries,
+        request.written,
+        length,
+    )?;
+    request.sent = 0;
+    Ok(())
+}
+
+/// Go on with a `sendmsg` that sent `written` bytes of what `entries` name.
+/// Descriptors went with the first of them, so the rest is an ordinary `send`.
+#[allow(clippy::too_many_arguments)]
+pub fn send_rest_of_message(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    locks: &mut AdvisoryLockManager,
+    tid: u32,
+    fd: i32,
+    flags: u32,
+    entries: crate::IoBuffer<crate::msghdr::NativeIovec>,
+    requested: usize,
+    written: usize,
+) -> Result<usize, Errno> {
+    if written == 0
+        || written >= requested
+        || waits_for_all_of(proc, fd, VectorIoKind::Send { flags }).is_none()
+    {
+        return Ok(written);
+    }
+    let outgoing = crate::IoBuffer::new();
+    let request = crate::blocked_retry::PendingVectorIo {
+        entries,
+        outgoing,
+        total: requested,
+        crowded: true,
+        sent: 0,
+        written,
+    };
+    execute_message_request(proc, host, locks, tid, fd, flags, request)
+}
+
+/// The rest of a `sendmsg` that waited for room for it, or `None` if this is
+/// none.
+pub fn go_on_with_message(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    locks: &mut AdvisoryLockManager,
+    tid: u32,
+    fd: i32,
+    flags: u32,
+) -> Result<Option<usize>, Errno> {
+    let Some(request) = take_active_vector_io(proc, tid, BlockingRetryOperation::Sendmsg)? else {
+        return Ok(None);
+    };
+    execute_message_request(proc, host, locks, tid, fd, flags, request).map(Some)
+}
+
+fn execute_message_request(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    locks: &mut AdvisoryLockManager,
+    tid: u32,
+    fd: i32,
+    flags: u32,
+    request: crate::blocked_retry::PendingVectorIo,
+) -> Result<usize, Errno> {
+    let syscall = wasm_posix_shared::Syscall::Sendmsg as u32;
+    match go_on_writing(
+        proc,
+        host,
+        locks,
+        tid,
+        syscall,
+        fd,
+        VectorIoKind::Send { flags },
+        request,
+    )? {
+        GuestIoOutcome::Complete(bytes) => Ok(bytes),
+        GuestIoOutcome::Unfinished => unreachable!("only a read of random bytes goes on by itself"),
     }
 }
 
@@ -25659,6 +25937,8 @@ pub(crate) mod tests {
         pub(crate) image: Vec<u8>,
         /// Refuse opens of the host's devices, as a process Worker's kernel does.
         refuse_host_opens: bool,
+        /// What `HostIO::cannot_wait` answers.
+        cannot_wait: bool,
         /// Every directory this double was asked to open, in order.
         opendir_paths: Vec<Vec<u8>>,
         next_handle: i64,
@@ -25813,6 +26093,7 @@ pub(crate) mod tests {
             MockHostIO {
                 image: Vec::new(),
                 refuse_host_opens: false,
+                cannot_wait: false,
                 opendir_paths: Vec::new(),
                 next_handle: 100,
                 dir_entry_returned: false,
@@ -26288,6 +26569,10 @@ pub(crate) mod tests {
             let count = rest.len().min(bytes.len());
             bytes[..count].copy_from_slice(&rest[..count]);
             Ok(count)
+        }
+
+        fn cannot_wait(&self, _timed: bool) -> bool {
+            self.cannot_wait
         }
 
         fn kms_cursor_supported(&mut self) -> bool { self.cursor_supported }
@@ -43564,7 +43849,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn guest_pipe_io_progress_is_bounded_by_the_queue_capacity() {
+    fn nonblocking_guest_pipe_io_progress_is_bounded_by_the_queue_capacity() {
         use wasm_posix_shared::Syscall;
 
         let capacity = crate::pipe::DEFAULT_PIPE_CAPACITY;
@@ -43574,6 +43859,7 @@ pub(crate) mod tests {
             let mut host = MockHostIO::new();
             let mut locks = AdvisoryLockManager::new();
             let (reader, writer) = sys_pipe(&mut proc).unwrap();
+            set_nonblocking(&mut proc, writer, true);
             let mut input = vec![b'b'; requested];
             input[..32].fill(b'a');
             let start = IOV_BUFFERS_ADDR as usize;
@@ -43608,6 +43894,426 @@ pub(crate) mod tests {
             sys_close(&mut proc, &mut host, reader).unwrap();
             sys_close(&mut proc, &mut host, writer).unwrap();
         }
+    }
+
+    fn set_nonblocking(proc: &mut Process, fd: i32, on: bool) {
+        let index = proc.fd_table.get(fd).unwrap().ofd_ref.0;
+        proc.ofd_table
+            .set_status_flags(index, if on { O_NONBLOCK } else { 0 });
+    }
+
+    /// Every way to write to a pipe or stream, on the same bytes of the
+    /// program's: the call, its flags, and whether `reader` is a socket.
+    fn long_writes() -> [(wasm_posix_shared::Syscall, u32, bool); 5] {
+        use wasm_posix_shared::{Syscall, socket::MSG_NOSIGNAL};
+        [
+            (Syscall::Write, 0, false),
+            (Syscall::Writev, 0, false),
+            (Syscall::Write, 0, true),
+            (Syscall::Send, MSG_NOSIGNAL, true),
+            (Syscall::Sendto, 0, true),
+        ]
+    }
+
+    /// A blocking write of a program's that a queue cannot hold at once.
+    struct LongWrite {
+        proc: Process,
+        host: MockHostIO,
+        locks: AdvisoryLockManager,
+        call: (wasm_posix_shared::Syscall, u32, bool),
+        reader: i32,
+        writer: i32,
+        input: Vec<u8>,
+    }
+
+    impl LongWrite {
+        fn new(pid: u32, call: (wasm_posix_shared::Syscall, u32, bool), length: usize) -> Self {
+            use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM};
+            let (mut proc, mut host) = (Process::new(pid), MockHostIO::new());
+            let (reader, writer) = if call.2 {
+                sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap()
+            } else {
+                sys_pipe(&mut proc).unwrap()
+            };
+            let input: Vec<u8> = (0..length).map(|at| (at % 251) as u8).collect();
+            host.proc_memory
+                .resize(IOV_BUFFERS_ADDR as usize + length, 0);
+            stage_guest_iovecs(
+                &mut host,
+                IOV_TABLE_ADDR,
+                IOV_BUFFERS_ADDR,
+                &[&input[..70_001], &[], &input[70_001..]],
+                4,
+            );
+            Self {
+                proc,
+                host,
+                locks: AdvisoryLockManager::new(),
+                call,
+                reader,
+                writer,
+                input,
+            }
+        }
+
+        fn operation(&self) -> BlockingRetryOperation {
+            BlockingRetryOperation::from_syscall(self.call.0 as u32).unwrap()
+        }
+
+        /// Make the call, or make it again if it waits.
+        fn step(&mut self) -> Result<usize, Errno> {
+            let (nr, flags, _) = self.call;
+            let (tid, operation) = (self.proc.pid, self.operation());
+            if let Ok(token) = self.proc.blocked_retries.token_for(tid, operation) {
+                self.proc
+                    .blocked_retries
+                    .activate(tid, token, operation)
+                    .unwrap();
+            }
+            let result = if nr == wasm_posix_shared::Syscall::Writev {
+                sys_vector_io(
+                    &mut self.proc,
+                    &mut self.host,
+                    &mut self.locks,
+                    tid,
+                    nr as u32,
+                    self.writer,
+                    IOV_TABLE_ADDR,
+                    3,
+                    4,
+                    VectorIoKind::Write,
+                )
+            } else {
+                sys_guest_io(
+                    &mut self.proc,
+                    &mut self.host,
+                    &mut self.locks,
+                    tid,
+                    nr as u32,
+                    self.writer,
+                    IOV_BUFFERS_ADDR,
+                    self.input.len() as u64,
+                    flags.into(),
+                )
+            };
+            self.proc.blocked_retries.clear_active();
+            result.map(|outcome| match outcome {
+                GuestIoOutcome::Complete(bytes) => bytes,
+                GuestIoOutcome::Unfinished => panic!("a write does not go on by itself"),
+            })
+        }
+
+        fn written(&self) -> usize {
+            self.proc.blocked_retries.written(self.proc.pid) as usize
+        }
+
+        fn read(&mut self, length: usize) -> Vec<u8> {
+            let mut bytes = vec![0; length];
+            let count = sys_read(&mut self.proc, &mut self.host, self.reader, &mut bytes).unwrap();
+            bytes.truncate(count);
+            bytes
+        }
+
+        fn end(mut self) {
+            let tid = self.proc.pid;
+            release_blocking_retry_bindings_for_tid(
+                &mut self.proc,
+                &mut self.locks,
+                &mut self.host,
+                tid,
+            )
+            .unwrap();
+            for fd in [self.reader, self.writer] {
+                let _ = sys_close(&mut self.proc, &mut self.host, fd);
+            }
+        }
+    }
+
+    #[test]
+    fn a_blocking_write_waits_until_all_of_it_is_accepted() {
+        for call in long_writes() {
+            let mut write = LongWrite::new(81_160, call, 300_000);
+            assert_eq!(
+                (write.step(), write.written()),
+                (Err(Errno::EAGAIN), 65_536),
+                "{call:?}"
+            );
+            // What the call was asked is what counts, not the table there now.
+            write.host.proc_memory[IOV_TABLE_ADDR as usize..][..24].fill(0xff);
+            assert_eq!(
+                (write.step(), write.written()),
+                (Err(Errno::EAGAIN), 65_536),
+                "no room yet"
+            );
+            let mut received = Vec::new();
+            let result = loop {
+                received.extend(write.read(30_001));
+                match write.step() {
+                    Err(Errno::EAGAIN) => {
+                        assert_eq!(write.written(), received.len() + 65_536, "{call:?}")
+                    }
+                    result => break result,
+                }
+            };
+            assert_eq!(result, Ok(300_000), "{call:?}");
+            while received.len() < 300_000 {
+                received.extend(write.read(100_000));
+            }
+            assert!(
+                received == write.input,
+                "{call:?}: every byte once and in order"
+            );
+            write.end();
+        }
+    }
+
+    #[test]
+    fn a_long_write_that_cannot_go_on_answers_what_it_wrote() {
+        use wasm_posix_shared::signal::SIGPIPE;
+        for call in long_writes() {
+            let mut write = LongWrite::new(81_161, call, 300_000);
+            assert_eq!(write.step(), Err(Errno::EAGAIN));
+            write.read(1000);
+            assert_eq!(
+                (write.step(), write.written()),
+                (Err(Errno::EAGAIN), 66_536)
+            );
+            // The last reader leaves.
+            sys_close(&mut write.proc, &mut write.host, write.reader).unwrap();
+            assert_eq!(write.step(), Ok(66_536), "{call:?}");
+            assert_eq!(
+                write.proc.signals.is_pending(SIGPIPE),
+                call.1 == 0,
+                "{call:?}"
+            );
+            write.proc.signals.clear(SIGPIPE);
+            let tid = write.proc.pid;
+            release_blocking_retry_bindings_for_tid(
+                &mut write.proc,
+                &mut write.locks,
+                &mut write.host,
+                tid,
+            )
+            .unwrap();
+            assert_eq!(
+                write.step(),
+                Err(Errno::EPIPE),
+                "nothing was written this time"
+            );
+            write.proc.signals.clear(SIGPIPE);
+            write.end();
+
+            // The rest of the program's bytes are gone.
+            let mut write = LongWrite::new(81_162, call, 300_000);
+            assert_eq!(write.step(), Err(Errno::EAGAIN));
+            write.host.proc_read_denied =
+                Some(IOV_BUFFERS_ADDR + 200_000..IOV_BUFFERS_ADDR + 200_001);
+            let mut received = 0;
+            let result = loop {
+                received += write.read(65_536).len();
+                match write.step() {
+                    Err(Errno::EAGAIN) => {}
+                    result => break result,
+                }
+            };
+            let accepted = result.unwrap();
+            assert!(
+                accepted >= received && accepted <= 200_000 && accepted >= 65_536,
+                "{call:?}: {accepted}"
+            );
+            write.end();
+        }
+    }
+
+    /// `SO_SNDBUF` of the writer and `SO_RCVBUF` of the reader make room, also
+    /// for a write that waits.
+    #[test]
+    fn a_long_write_goes_on_when_a_socket_buffer_grows() {
+        use wasm_posix_shared::socket::{SOL_SOCKET, SO_RCVBUF, SO_SNDBUF};
+        for call in long_writes().into_iter().filter(|call| call.2) {
+            let mut write = LongWrite::new(81_164, call, 300_000);
+            assert_eq!((write.step(), write.written()), (Err(Errno::EAGAIN), 65_536));
+            let (reader, writer) = (write.reader, write.writer);
+            crate::wakeup::take_pushed();
+            sys_setsockopt(&mut write.proc, reader, SOL_SOCKET, SO_RCVBUF, 100_000).unwrap();
+            assert!(
+                crate::wakeup::take_pushed().iter().any(|&(_, kind)| kind == crate::wakeup::WAKE_WRITABLE),
+                "{call:?}: the waiting write hears of it",
+            );
+            assert_eq!((write.step(), write.written()), (Err(Errno::EAGAIN), 132_768), "{call:?}");
+            sys_setsockopt(&mut write.proc, writer, SOL_SOCKET, SO_SNDBUF, 300_000).unwrap();
+            assert_eq!(write.step(), Ok(300_000), "{call:?}");
+            let mut received = Vec::new();
+            while received.len() < 300_000 {
+                received.extend(write.read(100_000));
+            }
+            assert!(received == write.input, "{call:?}: every byte once and in order");
+            write.end();
+        }
+    }
+
+    #[test]
+    fn a_write_that_must_not_wait_answers_a_part() {
+        use wasm_posix_shared::{Syscall, socket::MSG_DONTWAIT};
+        for call in long_writes() {
+            let mut write = LongWrite::new(81_163, call, 300_000);
+            let writer = write.writer;
+            set_nonblocking(&mut write.proc, writer, true);
+            assert_eq!(write.step(), Ok(65_536), "{call:?}");
+            assert_eq!(write.step(), Err(Errno::EAGAIN), "{call:?}");
+            assert_eq!(write.written(), 0);
+            write.end();
+        }
+        let mut write = LongWrite::new(81_164, (Syscall::Send, MSG_DONTWAIT, true), 300_000);
+        assert_eq!(write.step(), Ok(65_536));
+        write.end();
+        // A call that has begun to wait does not stop for a new flag.
+        let mut write = LongWrite::new(81_165, long_writes()[0], 300_000);
+        assert_eq!(write.step(), Err(Errno::EAGAIN));
+        let writer = write.writer;
+        set_nonblocking(&mut write.proc, writer, true);
+        write.read(65_536);
+        assert_eq!(
+            (write.step(), write.written()),
+            (Err(Errno::EAGAIN), 131_072)
+        );
+        write.end();
+    }
+
+    #[test]
+    fn a_long_write_whose_caller_cannot_wait_writes_nothing() {
+        for call in long_writes() {
+            let mut write = LongWrite::new(81_166, call, 300_000);
+            write.host.cannot_wait = true;
+            assert_eq!(
+                (write.step(), write.written()),
+                (Err(Errno::EAGAIN), 0),
+                "{call:?}"
+            );
+            write.host.cannot_wait = false;
+            assert_eq!(
+                (write.step(), write.written()),
+                (Err(Errno::EAGAIN), 65_536),
+                "{call:?}"
+            );
+            write.end();
+        }
+    }
+
+    #[test]
+    fn a_write_of_pipe_buf_bytes_stays_whole() {
+        use wasm_posix_shared::Syscall;
+        let mut proc = Process::new(81_167);
+        let (mut host, mut locks, tid) = (MockHostIO::new(), AdvisoryLockManager::new(), proc.pid);
+        let (reader, writer) = sys_pipe(&mut proc).unwrap();
+        host.proc_memory.resize(IOV_BUFFERS_ADDR as usize + 4096, 7);
+        assert_eq!(
+            sys_write(&mut proc, &mut host, writer, &[1; 61_441]),
+            Ok(61_441)
+        );
+        assert_eq!(
+            sys_guest_io(
+                &mut proc,
+                &mut host,
+                &mut locks,
+                tid,
+                Syscall::Write as u32,
+                writer,
+                IOV_BUFFERS_ADDR,
+                4096,
+                0
+            ),
+            Err(Errno::EAGAIN),
+            "one byte of room is missing"
+        );
+        assert_eq!(proc.blocked_retries.written(tid), 0);
+        let mut bytes = vec![0; 65_536];
+        assert_eq!(
+            sys_read(&mut proc, &mut host, reader, &mut bytes),
+            Ok(61_441)
+        );
+        release_blocking_retry_bindings_for_tid(&mut proc, &mut locks, &mut host, tid).unwrap();
+        for fd in [reader, writer] {
+            sys_close(&mut proc, &mut host, fd).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_rest_of_a_stream_message_follows_the_part_its_descriptors_went_with() {
+        use wasm_posix_shared::Syscall;
+        let mut write = LongWrite::new(81_168, (Syscall::Sendmsg, 0, true), 300_000);
+        let tid = write.proc.pid;
+        let entries =
+            crate::msghdr::read_iovecs(&mut write.host, tid as i32, IOV_TABLE_ADDR, 3, 4).unwrap();
+        let first = write.input.clone();
+        let sent = sys_sendmsg(
+            &mut write.proc,
+            &mut write.host,
+            write.writer,
+            &first,
+            0,
+            None,
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(sent, 65_536);
+        // As a message that found no room at first, which holds its descriptors.
+        ensure_blocking_retry_ofd_binding(
+            &mut write.proc,
+            &mut write.locks,
+            &mut write.host,
+            tid,
+            Syscall::Sendmsg as u32,
+            write.writer,
+            Some(AncillaryFds::new()),
+        )
+        .unwrap();
+        assert_eq!(
+            send_rest_of_message(
+                &mut write.proc,
+                &mut write.host,
+                &mut write.locks,
+                tid,
+                write.writer,
+                0,
+                entries,
+                300_000,
+                sent
+            ),
+            Err(Errno::EAGAIN)
+        );
+        let token = write
+            .proc
+            .blocked_retries
+            .token_for(tid, BlockingRetryOperation::Sendmsg)
+            .unwrap();
+        let mut received = Vec::new();
+        let result = loop {
+            received.extend(write.read(50_000));
+            write
+                .proc
+                .blocked_retries
+                .activate(tid, token, BlockingRetryOperation::Sendmsg)
+                .unwrap();
+            let result = go_on_with_message(
+                &mut write.proc,
+                &mut write.host,
+                &mut write.locks,
+                tid,
+                write.writer,
+                0,
+            );
+            write.proc.blocked_retries.clear_active();
+            if result != Err(Errno::EAGAIN) {
+                break result;
+            }
+        };
+        assert_eq!(result, Ok(Some(300_000)));
+        while received.len() < 300_000 {
+            received.extend(write.read(100_000));
+        }
+        assert!(received == write.input);
+        write.end();
     }
 
     #[test]
