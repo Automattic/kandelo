@@ -1,0 +1,1 @@
+**libtool builds shared libraries from Objective-C on Kandelo.** It knew how to link them only for C, C++ and Fortran. For Objective-C, Go and Java it built a static library instead, without an error.
