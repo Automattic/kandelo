@@ -1754,9 +1754,11 @@ impl Backend for WebglBackend {
         u32::try_from(at).map_err(|_| at)
     }
 
-    fn texture_read(&mut self, context: u32, name: u32, face: u32, level: i32, size: [u32; 2], format: u32)
+    fn texture_read(&mut self, context: u32, name: u32, face: u32, level: i32, size: [u32; 2], texels: (u32, u32))
     -> Result<u32, i32> {
         let [width, height] = size.map(|side| side as i32);
+        let (format, type_) = texels;
+        let texel = kgpu_stream::tex::bytes_per_pixel(format, type_).ok_or(EINVAL)? as usize;
         self.alive()?;
         let framebuffer = scratch_framebuffer(&mut self.zero_target)?;
         let texture = self.bound_texture(context, name)?;
@@ -1773,15 +1775,19 @@ impl Backend for WebglBackend {
         gl::framebufferTexture2D(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, face, object, level);
         gl::readBuffer(COLOR_ATTACHMENT0);
         gl::pixelStorei(PACK_ALIGNMENT, 4);
-        // WebGL 2 reads every image of unsigned bytes as RGBA.
-        let at = if format == RGB {
-            let mut texels = alloc::vec![0; (width * height * 4) as usize];
-            gl::read_pixels_here(0, 0, width, height, RGBA, UNSIGNED_BYTE, &mut texels);
-            let rows: Vec<u8> = texels.chunks_exact(4).flat_map(|texel| &texel[..3]).copied().collect();
-            gl::snapshot_keep(&rows)
-        } else {
+        // WebGL 2 reads every image of unsigned normalized values as RGBA
+        // bytes, from which each texel of the image is exact.
+        let at = if texels == (RGBA, UNSIGNED_BYTE) {
             let at = gl::readPixelsToSnapshot(0, 0, width, height);
             u32::try_from(at).map_err(|_| at)
+        } else {
+            let mut read = alloc::vec![0; (width * height * 4) as usize];
+            gl::read_pixels_here(0, 0, width, height, RGBA, UNSIGNED_BYTE, &mut read);
+            let mut rows = alloc::vec![0; read.len() / 4 * texel];
+            for (rgba, out) in read.as_chunks().0.iter().zip(rows.chunks_exact_mut(texel)) {
+                kgpu_stream::tex::pack_rgba8(rgba, format, type_, out);
+            }
+            gl::snapshot_keep(&rows)
         };
         gl::framebufferTexture2D(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, 0, 0);
         gl::texParameteri(target, TEXTURE_BASE_LEVEL, base);

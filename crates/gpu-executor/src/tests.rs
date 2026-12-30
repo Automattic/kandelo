@@ -5325,7 +5325,7 @@ fn a_restored_context_gets_its_textures_with_their_texels_and_its_units() {
     let reads: Vec<Call> =
         frozen.backend().calls.iter().filter(|call| matches!(call, Call::TextureRead { .. })).cloned().collect();
     let read = |level, width, height| Call::TextureRead {
-        context: 1, texture: 9, face: tex::TEXTURE_2D, level, width, height, format: tex::RGBA,
+        context: 1, texture: 9, face: tex::TEXTURE_2D, level, width, height, texels: (tex::RGBA, tex::UNSIGNED_BYTE),
     };
     assert_eq!(reads, [
         read(0, 4, 2),
@@ -5580,6 +5580,70 @@ fn a_restored_context_gets_its_sized_images_and_its_storage() {
 }
 
 #[test]
+fn a_restored_context_gets_its_images_of_packed_red_and_red_green_texels() {
+    let (short_565, short_4444, short_5551) =
+        (tex::UNSIGNED_SHORT_5_6_5, tex::UNSIGNED_SHORT_4_4_4_4, tex::UNSIGNED_SHORT_5_5_5_1);
+    let mut frozen = frozen_with(&[
+        texture_2d(9),
+        Command::TextureImage(image_of(9, tex::RGB, short_565, 2, 1)),
+        texture_2d(10),
+        Command::TextureImage(image_of(10, tex::RGBA, short_4444, 2, 1)),
+        texture_2d(11),
+        Command::TextureImage(image_of(11, tex::RGBA, short_5551, 2, 1)),
+        texture_2d(12),
+        Command::TextureImage(image_of(12, tex::RED, tex::UNSIGNED_BYTE, 2, 1)),
+        texture_2d(13),
+        Command::TextureImage(image_of(13, tex::RG, tex::UNSIGNED_BYTE, 2, 1)),
+        // A sized image gets texels of the type of its own format, whatever
+        // the type of the texels that made it.
+        texture_2d(14),
+        Command::TexImage(tex_image(14, tex::TEXTURE_2D, tex::RGB565, tex::RGB, tex::UNSIGNED_BYTE, tex::NO_BUFFER)),
+        texture_2d(15),
+        Command::TexStorage(storage_2d(15, 1, tex::RG8, 1)),
+        texture_2d(16),
+        Command::TextureCopy(TextureCopy { internalformat: tex::RGB5_A1, ..copied(16) }),
+    ]);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    // The texture, the internal format (0 for a storage), the format, the
+    // type and the bytes of each image that a restore writes.
+    let written = |exec: &Executor<RecordingBackend>| -> Vec<(u32, u32, u32, u32, u32)> {
+        let image = |call: Call| match call {
+            Call::TextureImage { image: i, src: Some(src), .. } => {
+                Some((i.texture, i.internalformat, i.format, i.type_, src[0].len))
+            }
+            Call::TextureSubImage { image: i, src, .. } => Some((i.texture, 0, i.format, i.type_, src[0].len)),
+            _ => None,
+        };
+        textures_made(exec).into_iter().filter_map(image).collect()
+    };
+    let state = [
+        (9, tex::RGB, tex::RGB, short_565, 4),
+        (10, tex::RGBA, tex::RGBA, short_4444, 4),
+        (11, tex::RGBA, tex::RGBA, short_5551, 4),
+        // The executor gives the renderer a sized format for red and for
+        // red-green.
+        (12, tex::R8, tex::RED, tex::UNSIGNED_BYTE, 2),
+        (13, tex::RG8, tex::RG, tex::UNSIGNED_BYTE, 4),
+        (14, tex::RGB565, tex::RGB, short_565, 8),
+        (15, 0, tex::RG, tex::UNSIGNED_BYTE, 2),
+        (16, tex::RGB5_A1, tex::RGBA, short_5551, 2),
+    ];
+    let mut exec = restored_from(&mut frozen);
+    let read = |call: &Call| match *call {
+        Call::TextureRead { texture, texels, .. } => Some((texture, texels)),
+        _ => None,
+    };
+    let reads: Vec<(u32, (u32, u32))> = frozen.backend().calls.iter().filter_map(read).collect();
+    assert_eq!(reads, state.map(|(texture, _, format, type_, _)| (texture, (format, type_))));
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(written(&exec), state);
+    // The next checkpoint carries them again.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(written(&again), state);
+}
+
+#[test]
 fn a_restored_context_gets_the_faces_of_its_cube_maps() {
     let (first, last) = (tex::CUBE_MAP_POSITIVE_X, tex::CUBE_MAP_NEGATIVE_Z);
     let face = |face, level, size, buffer| TextureImage {
@@ -5641,9 +5705,10 @@ fn a_texture_that_no_checkpoint_writes_loses_its_context_while_it_lives() {
     let restore = control(SubmissionKind::ContextRestore, 1);
     let copy = copied(9);
     let luminance = tex_image(9, tex::TEXTURE_2D, tex::LUMINANCE, tex::LUMINANCE, tex::UNSIGNED_BYTE, tex::NO_BUFFER);
-    let storage = storage_2d(9, 1, tex::R8, 1);
+    let storage = storage_2d(9, 1, tex::RGBA16F, 1);
     for unwritten in [
         Command::TextureImage(texture_image(&luminance)),
+        Command::TextureImage(image_of(9, tex::RGBA, tex::HALF_FLOAT_OES, 1, 1)),
         Command::TexImage(luminance),
         Command::TexStorage(storage),
         Command::TextureCopy(copy),

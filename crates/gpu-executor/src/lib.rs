@@ -3142,7 +3142,8 @@ impl<B: Backend> Executor<B> {
         }
         for (texture, face, level, image) in live.carried.images().filter(|image| !image.3.size.contains(&0)) {
             let [width, height] = image.size.map(|side| side as u32);
-            let at = self.backend.texture_read(context, texture, face, level, [width, height], image.format())?;
+            let texels = (image.format, image.type_);
+            let at = self.backend.texture_read(context, texture, face, level, [width, height], texels)?;
             contents.images.insert((texture, face, level), at);
         }
         let streams = live.carried.streams(live, &contents);

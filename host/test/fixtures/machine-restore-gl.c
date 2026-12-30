@@ -8,8 +8,9 @@
  * covers the target, links a program, sets its color uniform and uses it,
  * sets its vertex array to the buffer, draws the triangle and clears. It
  * prints "drawn r g b a", the pixel it reads back, sets another clear
- * color, gives a texture, each face of a cube map texture and a texture
- * of RGB bytes one texel, prints "ready", and waits for a byte on its standard input. The test
+ * color, gives a texture, each face of a cube map texture, a texture of
+ * RGB bytes and a texture of RGB 5-6-5 shorts one texel, prints "ready",
+ * and waits for a byte on its standard input. The test
  * freezes the machine there and restores it in a new host. With the
  * argument "luminance" the context also holds a luminance texture, which
  * a machine checkpoint does not carry.
@@ -23,8 +24,9 @@
  * "drew r g b a": the color of the uniform. It attaches the texture to a
  * framebuffer object and prints "texel r g b a": the texel it gave. It
  * does the same with the last face of the cube map and prints
- * "face r g b a", and with the texture of RGB bytes and prints
- * "rgb r g b a".
+ * "face r g b a", with the texture of RGB bytes and prints
+ * "rgb r g b a", and with the texture of 5-6-5 shorts and prints
+ * "packed r g b a".
  * The program then makes a second context,
  * imports the same BO again, and prints "kept r g b a": the pixel that the
  * BO holds now.
@@ -164,6 +166,11 @@ int main(int argc, char **argv) {
   glGenTextures(1, &rgb);
   glBindTexture(GL_TEXTURE_2D, rgb);
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 1, 1, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb_texel);
+  const unsigned short packed_texel = 16 << 11 | 32 << 5 | 31;
+  GLuint packed;
+  glGenTextures(1, &packed);
+  glBindTexture(GL_TEXTURE_2D, packed);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 1, 1, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, &packed_texel);
   if (argc > 1 && strcmp(argv[1], "luminance") == 0) {
     GLuint luminance;
     glGenTextures(1, &luminance);
@@ -195,6 +202,8 @@ int main(int argc, char **argv) {
     if (print_pixel("face")) return 1;
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rgb, 0);
     if (print_pixel("rgb")) return 1;
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, packed, 0);
+    if (print_pixel("packed")) return 1;
   }
   if (context_on_bo(dpy, config, prime) || print_pixel("kept")) return 1;
   return 0;

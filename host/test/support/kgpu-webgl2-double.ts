@@ -506,6 +506,8 @@ function unpackPixel(bytes: Uint8Array, format: number, type: number): number[] 
   if (format === RGB) return [...bytes.subarray(0, 3), 255];
   if (format === LUMINANCE) return [bytes[0]!, bytes[0]!, bytes[0]!, 255];
   if (format === LUMINANCE_ALPHA) return [bytes[0]!, bytes[0]!, bytes[0]!, bytes[1]!];
+  if (format === R) return [bytes[0]!, 0, 0, 255];
+  if (format === RG_) return [bytes[0]!, bytes[1]!, 0, 255];
   return [0, 0, 0, bytes[0]!];
 }
 
@@ -522,7 +524,7 @@ const COPY_BITS: Record<string, number[]> = {
 };
 
 const RENDERABLE_TEXTURE = new Set([`${RGBA}/${UNSIGNED_BYTE}`, `${RGB}/${UNSIGNED_BYTE}`, `${RGBA}/${US_4444}`,
-  `${RGBA}/${US_5551}`, `${RGB}/${US_565}`]);
+  `${RGBA}/${US_5551}`, `${RGB}/${US_565}`, `${R}/${UNSIGNED_BYTE}`, `${RG_}/${UNSIGNED_BYTE}`]);
 
 const params = new URL(import.meta.url).searchParams;
 // `?lose=first-clear` on this module's URL loses the context during its
@@ -900,7 +902,7 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       if (isImageRef(color)) {
         const image = color.texture.images.get(`${color.face}:${color.level}`);
         if (!image) return null;
-        const bpp = PIXEL_FORMATS[`${image.format}/${image.type}`]!;
+        const bpp = uploadPixelSize(image.format, image.type)!;
         if (image.type === HALF_FLOAT) {
           // Floating point: values in and out, as floats.
           const at = (x: number, y: number) => (y * image.width + x) * bpp;

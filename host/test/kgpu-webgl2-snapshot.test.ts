@@ -11,7 +11,8 @@ import { createWebGL2Context } from './support/kgpu-webgl2-double';
 
 const COLOR_BIT = 0x4000, SCISSOR_TEST = 0x0c11, STATIC_DRAW = 0x88e4;
 const TEXTURE_2D = 0x0de1, TEXTURE_CUBE_MAP = 0x8513, CUBE_MAP_POSITIVE_X = 0x8515, TEXTURE_BASE_LEVEL = 0x813c;
-const RGB = 0x1907, RGBA = 0x1908, RGBA8 = 0x8058, UNSIGNED_BYTE = 0x1401;
+const RED = 0x1903, R8 = 0x8229, RG = 0x8227, RG8 = 0x822b, RGB = 0x1907, RGBA = 0x1908, RGBA8 = 0x8058, UNSIGNED_BYTE = 0x1401;
+const SHORT_4_4_4_4 = 0x8033, SHORT_5_5_5_1 = 0x8034, SHORT_5_6_5 = 0x8363;
 
 /** A renderer whose context 1 draws into BO `bo` (4x2), the frame of window
  * surface 1. */
@@ -117,13 +118,13 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
     for (const [level, texels] of images.entries()) {
       const width = texels.length / 4;
       expect(b.textureImage(1, 2, TEXTURE_2D, level, RGBA, width, 1, RGBA, UNSIGNED_BYTE, new Uint8Array(texels))).toBe(0);
-      expect(b.textureRead(1, 2, TEXTURE_2D, level, width, 1, RGBA)).toBe(level * 8);
+      expect(b.textureRead(1, 2, TEXTURE_2D, level, width, 1, RGBA, UNSIGNED_BYTE)).toBe(level * 8);
     }
     expect(b.kept().map(run => Array.from(run))).toEqual(images);
-    expect(b.textureRead(1, 9, TEXTURE_2D, 0, 2, 1, RGBA), 'no such texture').toBe(-ENOENT);
+    expect(b.textureRead(1, 9, TEXTURE_2D, 0, 2, 1, RGBA, UNSIGNED_BYTE), 'no such texture').toBe(-ENOENT);
     expect(gl.getError()).toBe(0);
     lose();
-    expect(b.textureRead(1, 2, TEXTURE_2D, 0, 2, 1, RGBA), 'a lost renderer holds no texels').toBe(-EIO);
+    expect(b.textureRead(1, 2, TEXTURE_2D, 0, 2, 1, RGBA, UNSIGNED_BYTE), 'a lost renderer holds no texels').toBe(-EIO);
   });
 
   it('reads the texels of each image of a storage into snapshot bytes', () => {
@@ -134,7 +135,7 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
     for (const [level, texels] of images.entries()) {
       const width = texels.length / 4;
       expect(b.textureSubImage(1, 2, TEXTURE_2D, level, 0, 0, width, 1, RGBA, UNSIGNED_BYTE, new Uint8Array(texels))).toBe(0);
-      expect(b.textureRead(1, 2, TEXTURE_2D, level, width, 1, RGBA)).toBe(level * 8);
+      expect(b.textureRead(1, 2, TEXTURE_2D, level, width, 1, RGBA, UNSIGNED_BYTE)).toBe(level * 8);
     }
     expect(b.kept().map(run => Array.from(run))).toEqual(images);
     expect(gl.getError()).toBe(0);
@@ -149,7 +150,7 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
       expect(b.textureImage(1, 2, target, 0, RGBA, 1, 1, RGBA, UNSIGNED_BYTE, new Uint8Array(texel))).toBe(0);
     }
     for (const face of faces.keys()) {
-      expect(b.textureRead(1, 2, CUBE_MAP_POSITIVE_X + face, 0, 1, 1, RGBA)).toBe(face * 4);
+      expect(b.textureRead(1, 2, CUBE_MAP_POSITIVE_X + face, 0, 1, 1, RGBA, UNSIGNED_BYTE)).toBe(face * 4);
     }
     expect(b.kept().map(run => Array.from(run))).toEqual(faces);
     expect(gl.getError()).toBe(0);
@@ -160,7 +161,22 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
     const texels = [1, 2, 3, 4, 5, 6];
     expect(b.createTexture(1, 2, TEXTURE_2D)).toBe(0);
     expect(b.textureImage(1, 2, TEXTURE_2D, 0, RGB, 2, 1, RGB, UNSIGNED_BYTE, new Uint8Array(texels))).toBe(0);
-    expect(b.textureRead(1, 2, TEXTURE_2D, 0, 2, 1, RGB)).toBe(0);
+    expect(b.textureRead(1, 2, TEXTURE_2D, 0, 2, 1, RGB, UNSIGNED_BYTE)).toBe(0);
+    expect(b.kept().map(run => Array.from(run))).toEqual([texels]);
+    expect(gl.getError()).toBe(0);
+  });
+
+  it.each([
+    ['RGB of 5-6-5 shorts', RGB, RGB, SHORT_5_6_5, [0x34, 0x12, 0xcd, 0xab]],
+    ['RGBA of 4-4-4-4 shorts', RGBA, RGBA, SHORT_4_4_4_4, [0x34, 0x12, 0xcd, 0xab]],
+    ['RGBA of 5-5-5-1 shorts', RGBA, RGBA, SHORT_5_5_5_1, [0x34, 0x12, 0xcd, 0xab]],
+    ['red bytes', R8, RED, UNSIGNED_BYTE, [7, 9]],
+    ['red-green bytes', RG8, RG, UNSIGNED_BYTE, [1, 2, 3, 4]],
+  ])('reads the texels of an image of %s into snapshot bytes as it took them', (_name, internal, format, type, texels) => {
+    const { b, gl } = renderer(3, false);
+    expect(b.createTexture(1, 2, TEXTURE_2D)).toBe(0);
+    expect(b.textureImage(1, 2, TEXTURE_2D, 0, internal, 2, 1, format, type, new Uint8Array(texels))).toBe(0);
+    expect(b.textureRead(1, 2, TEXTURE_2D, 0, 2, 1, format, type)).toBe(0);
     expect(b.kept().map(run => Array.from(run))).toEqual([texels]);
     expect(gl.getError()).toBe(0);
   });
