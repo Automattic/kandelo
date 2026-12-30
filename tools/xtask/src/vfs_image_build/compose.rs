@@ -705,7 +705,14 @@ fn check_stage<'a>(
     }
     for archive in archives {
         for path in archive.replacements() {
-            if !archive.paths().any(|(member, dir)| path == member && !dir) {
+            let names_member = |member: &str| {
+                let rest = member.strip_prefix(path.as_str());
+                rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            };
+            if !archive
+                .paths()
+                .any(|(member, dir)| !dir && names_member(member))
+            {
                 return Err(format!(
                     "{}: replaces= names an undeclared member {path:?}",
                     archive.location()
@@ -741,16 +748,45 @@ fn check_stage<'a>(
     let declared_paths: BTreeSet<_> = declared.iter().map(|(path, ..)| *path).collect();
     let mut materialized_inodes = BTreeSet::new();
     let mut to_unlink = Vec::new();
+    let mut to_rmdir = Vec::new();
     let mut reused = BTreeSet::new();
     let mut checked_parents = BTreeSet::new();
+    // Files of the base that become directories of a replacing archive.
+    let mut new_directories = BTreeSet::new();
     for (path, dir, node, location, replaced_archive) in declared {
         // Check from the root down. lstat does not follow the final component,
         // but it could follow an intermediate symlink if we started at the leaf.
         for (end, _) in path.match_indices('/').skip(1) {
             let parent = &path[..end];
+            if new_directories.contains(parent) {
+                break;
+            }
             if checked_parents.insert(parent) {
+                if replacements.contains(parent)
+                    && existing(parent, false, location).is_ok_and(|stat| stat.is_some())
+                {
+                    to_unlink.push(parent);
+                    new_directories.insert(parent);
+                    break;
+                }
                 existing(parent, true, location)?;
             }
+        }
+        if path
+            .match_indices('/')
+            .any(|(end, _)| new_directories.contains(&path[..end]))
+        {
+            if !dir && !installed.insert(path.into()) {
+                return Err(format!("{location}: {path:?} collides with another stage"));
+            }
+            continue;
+        }
+        if !dir && node.is_none() && replacements.contains(path) && is_empty_directory(path) {
+            if !installed.insert(path.into()) {
+                return Err(format!("{location}: {path:?} collides with another stage"));
+            }
+            to_rmdir.push(path);
+            continue;
         }
         if let Some(Entry {
             content: Content::ArchiveMemberMetadata { url },
@@ -851,6 +887,9 @@ fn check_stage<'a>(
     }
     for path in to_unlink {
         rootfs::unlink(path.as_bytes()).map_err(|error| format!("replace {path:?}: {error:?}"))?;
+    }
+    for path in to_rmdir {
+        rootfs::rmdir(path.as_bytes()).map_err(|error| format!("replace {path:?}: {error:?}"))?;
     }
     Ok(reused)
 }
@@ -984,6 +1023,18 @@ pub(super) fn materialize(entry: &Entry, bytes: &[u8]) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+fn is_empty_directory(path: &str) -> bool {
+    let Ok(handle) = rootfs::opendir(path.as_bytes()) else {
+        return false;
+    };
+    let mut name = [0; 256];
+    let mut empty = true;
+    while let Ok(Some((_, _, length))) = rootfs::readdir(handle, &mut name) {
+        empty &= matches!(&name[..length], b"." | b"..");
+    }
+    rootfs::closedir(handle).is_ok() && empty
 }
 
 fn existing(path: &str, directory: bool, location: &str) -> Result<Option<WasmStat>, String> {
@@ -2010,6 +2061,88 @@ mod tests {
         assert!(
             matches!(build(), Err(error) if error.contains("base image must provide /usr/bin/tool"))
         );
+    }
+
+    #[test]
+    fn an_archive_replaces_a_file_with_a_directory_and_an_empty_directory_with_a_link() {
+        let _image_state = super::super::lock_image_state_for_test();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().canonicalize().unwrap();
+        let mut zip = zip::ZipWriter::new(fs::File::create(repo.join("new.zip")).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for path in ["share/magic/elf", "share/magic/more/zip"] {
+            zip.start_file(path, options).unwrap();
+            zip.write_all(b"new").unwrap();
+        }
+        zip.add_symlink("share/keys", "magic/more", options)
+            .unwrap();
+        zip.finish().unwrap();
+        fs::write(repo.join("resident"), b"resident").unwrap();
+        let manifest = |name: &str, text: &str| {
+            fs::write(repo.join(name), text).unwrap();
+            repo.join(name)
+        };
+        let base = |text: &str| {
+            let manifest = manifest("base.kandelo-manifest", text);
+            let base = repo.join("base.kandelo-disk");
+            let entries = read_manifest(&[manifest.to_str().unwrap()]).unwrap();
+            let epoch = KANDELO_REFERENCE_EPOCH_MILLIS;
+            fs::write(
+                &base,
+                build(&entries, &repo, &repo, 4 << 20, epoch, b"").unwrap(),
+            )
+            .unwrap();
+            base
+        };
+        let output = repo.join("image");
+        let apply = |base: &Path, replaces: &str| {
+            let overlay = manifest(
+                "overlay.kandelo-manifest",
+                &format!("lazy-archive url=kandelo-lazy:new.zip base=/usr package=new{replaces}\n"),
+            );
+            run(
+                Some(base),
+                &[overlay.to_str().unwrap()],
+                Inputs {
+                    source_tree: &repo,
+                    repo: &repo,
+                    resolver_artifacts: false,
+                    resolver_handoffs: false,
+                    reuse_inherited: false,
+                    inherited_manifest: None,
+                    materialize_lazy: None,
+                },
+                Export {
+                    capacity: None,
+                    metadata: Metadata::Inherited,
+                    eager_budget: None,
+                    timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
+                    output: &output,
+                },
+                None,
+                &BTreeMap::new(),
+            )
+        };
+        let both = " replaces=/usr/share/magic,/usr/share/keys";
+        let file = "/usr d 0755\n/usr/share d 0755\n/usr/share/magic f 0644 src=resident\n";
+        let empty = base(&format!("{file}/usr/share/keys d 0755\n"));
+        assert!(apply(&empty, "").is_err());
+        assert!(apply(&empty, " replaces=/usr/share/keys").is_err());
+        let (image, _) = apply(&empty, both).unwrap();
+        let image = describe_container(&image, "image").unwrap();
+        let kind = |path: &str| {
+            let entry = image.entries.iter().find(|entry| entry.path == path);
+            entry.map(|entry| entry.kind)
+        };
+        assert_eq!(kind("/usr/share/magic"), Some("dir"));
+        assert_eq!(kind("/usr/share/magic/more/zip"), Some("file"));
+        assert_eq!(kind("/usr/share/keys"), Some("symlink"));
+
+        // A directory with something in it stays.
+        let full = base(&format!(
+            "{file}/usr/share/keys d 0755\n/usr/share/keys/mine f 0644 src=resident\n"
+        ));
+        assert!(apply(&full, both).is_err());
     }
 
     #[test]
