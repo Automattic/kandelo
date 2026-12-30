@@ -7,6 +7,8 @@
 
 extern char **environ;
 
+enum { MANY = 200000 };
+
 static int is(const char *name, const char *expected)
 {
 	const char *value = getenv(name);
@@ -18,7 +20,7 @@ static int is(const char *name, const char *expected)
 int main(int argc, char **argv)
 {
 	if (argc > 1) {
-		CHECK(argc == 20001 && !strcmp(argv[20000], "a-file") && !argv[argc]);
+		CHECK(argc == MANY + 1 && !strcmp(argv[MANY], "a-file") && !argv[argc]);
 		CHECK(is("SET", "child") && is("PUT", "in place") && is("HOME", NULL));
 		CHECK(getenv("LONG") && strlen(getenv("LONG")) == 1000000);
 		puts("ENVIRONMENT_PASS");
@@ -50,7 +52,6 @@ int main(int argc, char **argv)
 
 	/* Exec limits only all of it together (ARG_MAX): not one string, and not
 	 * how many there are, as for `rm *` in a large directory. */
-	enum { MANY = 20000 };
 	char **many = calloc(MANY + 2, sizeof *many);
 	CHECK(many);
 	for (int i = 1; i <= MANY; i++) many[i] = "a-file";

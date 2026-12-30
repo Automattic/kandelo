@@ -189,6 +189,42 @@ fn a_commit_installs_the_layout_the_host_made_the_memory_for() {
     assert_eq!(proc.memory.layout_metadata().max_addr, 300 * 65536);
 }
 
+#[test]
+fn a_program_without_room_for_its_arguments_does_not_replace_another() {
+    use crate::process_layout::Limits;
+    let mut computer = Computer::new();
+    let program = wat::parse_str(format!(
+        r#"(module
+            (import "env" "memory" (memory 20 16384 shared))
+            (global $heap i32 (i32.const 6553600))
+            (export "__heap_base" (global $heap))
+            (func (export "__abi_version") (result i32) i32.const {ABI_VERSION}))"#
+    ))
+    .unwrap();
+    computer.host.add_executable(b"/bin/small", 0o755, &program);
+    // `A=1`, the two lists' words and the four facts take 56 bytes beside it.
+    let fits = "x".repeat(2 * 65536 - 57);
+    for (argument, answer) in [(fits.clone() + "x", Err(Errno::E2BIG)), (fits, Ok(105))] {
+        let token = computer.ask("/bin/small", &[&argument]);
+        let target = computer.resolve(token).unwrap();
+        let proc = computer.table.get_mut(computer.pid).unwrap();
+        // The program and its control area end at page 103.
+        let limits = Limits { maximum_pages: 105, threads: 1 };
+        let layout = exec_target::lay_out(proc, computer.pid, target, limits);
+        assert_eq!(layout.map(|layout| layout.maximum_pages), answer);
+        if answer.is_err() {
+            assert!(proc.argv.is_empty());
+            computer.table.end_exec_request(&mut computer.host, computer.pid, token).unwrap();
+            computer.assert_nothing_left();
+            continue;
+        }
+        computer.commit(target).unwrap();
+        // It gets them where the check said.
+        let proc = computer.table.get(computer.pid).unwrap();
+        assert_eq!(crate::startup::sys_startup(proc, &mut computer.host, 0, 0), Ok(2 * 65536));
+    }
+}
+
 /// What is in the kernel's memory of a program that the host supplies, and what
 /// the host gets when it asks for the bytes.
 fn supplied(program: &[u8]) -> (Result<usize, (Errno, String)>, Vec<u8>) {

@@ -1233,60 +1233,117 @@ impl StdioConfig {
     }
 }
 
+/// The arguments or the environment of a program, as it gets them: every string
+/// with its zero byte, one after the other.
+///
+/// WHY no list of the strings: an entry for each takes more memory than a short
+/// string, and `ARG_MAX` allows hundreds of thousands of those.
 #[derive(Debug, Default, PartialEq, Eq)]
 #[cfg_attr(test, derive(Clone))]
-pub struct ProcessStrings(crate::IoBuffer<crate::IoBuffer<u8>>);
+pub struct ProcessStrings {
+    bytes: crate::IoBuffer<u8>,
+    count: usize,
+}
 
 impl ProcessStrings {
-    pub const fn new() -> Self { Self(crate::IoBuffer::new()) }
+    pub const fn new() -> Self { Self { bytes: crate::IoBuffer::new(), count: 0 } }
 
-    pub fn try_with_capacity(capacity: usize) -> Result<Self, Errno> {
-        Ok(Self(crate::IoBuffer::try_with_capacity(capacity)?))
+    /// Room for strings that take `bytes` with their zero bytes.
+    pub fn with_room(bytes: usize) -> Result<Self, Errno> {
+        Ok(Self { bytes: crate::IoBuffer::try_with_capacity(bytes)?, count: 0 })
     }
 
     pub fn copy_from(entries: &[impl AsRef<[u8]>]) -> Result<Self, Errno> {
-        let mut result = Self::try_with_capacity(entries.len())?;
+        let mut result = Self::with_room(entries.iter().map(|entry| entry.as_ref().len() + 1).sum())?;
         for entry in entries { result.try_push(entry.as_ref())?; }
         Ok(result)
     }
 
-    pub fn try_push(&mut self, entry: &[u8]) -> Result<(), Errno> {
-        self.try_push_owned(crate::IoBuffer::copy_from(entry)?)
+    pub fn try_clone(&self) -> Result<Self, Errno> {
+        Ok(Self { bytes: crate::IoBuffer::copy_from(&self.bytes)?, count: self.count })
     }
 
-    /// Drop everything after the first entry, which names the process.
-    pub fn keep_name(&mut self) { self.0.truncate(1); }
-
-    pub(crate) fn try_push_owned(&mut self, entry: crate::IoBuffer<u8>) -> Result<(), Errno> {
-        self.0.try_reserve(1)?;
-        self.0.push(entry);
+    /// `EINVAL` for a string with a zero byte in it: the program would see two.
+    pub fn try_push(&mut self, entry: &[u8]) -> Result<(), Errno> {
+        if entry.contains(&0) {
+            return Err(Errno::EINVAL);
+        }
+        let (held, room) = (self.bytes.len(), self.bytes.capacity());
+        let needed = held + entry.len() + 1;
+        if needed > room {
+            // Twice as much, so that many short strings are not copied for each
+            // of them, but no more than a program can get.
+            let room = needed.max((2 * room).min(wasm_posix_shared::platform_limits::ARG_MAX_BYTES));
+            self.bytes.try_reserve_exact(room - held)?;
+        }
+        self.bytes.extend_from_slice(entry);
+        self.bytes.push(0);
+        self.count += 1;
         Ok(())
     }
 
-    pub(crate) fn retain(&mut self, keep: impl FnMut(&crate::IoBuffer<u8>) -> bool) {
-        self.0.retain(keep);
+    pub fn len(&self) -> usize { self.count }
+    pub fn is_empty(&self) -> bool { self.count == 0 }
+    pub fn first(&self) -> Option<&[u8]> { self.iter().next() }
+
+    /// The strings without their zero bytes.
+    pub fn iter(&self) -> impl Iterator<Item = &[u8]> + Clone {
+        self.bytes.split_inclusive(|&byte| byte == 0).map(|string| &string[..string.len() - 1])
+    }
+
+    /// All strings with their zero bytes.
+    pub fn as_bytes(&self) -> &[u8] { &self.bytes }
+
+    /// Drop everything after the first string, which names the process.
+    pub fn keep_name(&mut self) {
+        if let Some(name) = self.first().map(<[u8]>::len) {
+            self.bytes.truncate(name + 1);
+            self.bytes.shrink_to_fit();
+            self.count = 1;
+        }
     }
 }
 
-impl Deref for ProcessStrings {
-    type Target = [crate::IoBuffer<u8>];
-    fn deref(&self) -> &Self::Target { &self.0 }
-}
+#[cfg(test)]
+mod process_strings_tests {
+    use super::ProcessStrings;
+    use crate::io_buffer::IO_MEMORY;
+    use wasm_posix_shared::Errno;
 
-impl core::ops::DerefMut for ProcessStrings {
-    fn deref_mut(&mut self) -> &mut Self::Target { &mut self.0 }
-}
+    #[test]
+    fn strings_come_out_as_they_went_in() {
+        let mut strings = ProcessStrings::new();
+        assert_eq!((strings.len(), strings.first(), strings.iter().next()), (0, None, None));
+        for string in [&b""[..], b"a", b"", b"bc", b""] {
+            strings.try_push(string).unwrap();
+        }
+        assert!(strings.iter().eq([&b""[..], b"a", b"", b"bc", b""]));
+        assert_eq!((strings.len(), strings.first()), (5, Some(&b""[..])));
+        assert_eq!(strings.as_bytes(), b"\0a\0\0bc\0\0");
+        assert_eq!(strings.try_push(b"d\0e"), Err(Errno::EINVAL));
+        assert_eq!(strings, strings.try_clone().unwrap());
+        assert_eq!(strings.len(), strings.iter().count());
+    }
 
-impl<'a> IntoIterator for &'a ProcessStrings {
-    type Item = &'a crate::IoBuffer<u8>;
-    type IntoIter = core::slice::Iter<'a, crate::IoBuffer<u8>>;
-    fn into_iter(self) -> Self::IntoIter { self.0.iter() }
+    #[test]
+    fn a_name_alone_keeps_no_room_for_the_rest() {
+        let held = IO_MEMORY.usage().0;
+        let mut strings = ProcessStrings::copy_from(&[&b"sh"[..], &[b'x'; 100_000]]).unwrap();
+        // None is left for a copy.
+        let _limit = crate::io_buffer::test_budget(IO_MEMORY.usage().0);
+        strings.keep_name();
+        assert_eq!((strings.len(), strings.as_bytes()), (1, &b"sh\0"[..]));
+        assert!(IO_MEMORY.usage().0 < held + 100);
+        let mut none = ProcessStrings::new();
+        none.keep_name();
+        assert!(none.is_empty());
+    }
 }
 
 #[cfg(test)]
 impl PartialEq<Vec<Vec<u8>>> for ProcessStrings {
     fn eq(&self, other: &Vec<Vec<u8>>) -> bool {
-        self.len() == other.len() && self.iter().zip(other).all(|(left, right)| left == right)
+        self.iter().eq(other.iter().map(|entry| &entry[..]))
     }
 }
 

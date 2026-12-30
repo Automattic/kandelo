@@ -110,7 +110,7 @@ impl<'a> Reader<'a> {
         if count as usize > self.0.len() / 4 {
             return Err(Errno::EINVAL);
         }
-        let mut texts = ProcessStrings::try_with_capacity(count as usize)?;
+        let mut texts = ProcessStrings::new();
         for _ in 0..count {
             let text = self.text()?;
             budget.add(text.len())?;

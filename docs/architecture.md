@@ -1937,9 +1937,9 @@ itself.
 1. A process calls `execve()` or `execveat()`. The kernel reads the pathname,
    `argv` and `envp` from the caller's memory once
    (`kernel_launch_exec`) and checks them: `EFAULT`, `ENAMETOOLONG`, and
-   `E2BIG` if all of it together takes more than 4 MiB. `ENOMEM` can
-   come first for more than about 100,000 strings, because the kernel keeps each
-   one apart. The host never sees the strings: the
+   `E2BIG` if all of it together takes more than 4 MiB. It keeps each list as
+   one run of bytes, every string with its NUL, so many short strings take no
+   more of its memory than one long one. The host never sees them: the
    kernel writes them to the new program when that starts
    (`crates/runtime-core/src/startup.rs`). The request also has the
    program's name: the pathname as given, or a full path when it was looked up
@@ -1976,7 +1976,9 @@ itself.
    those same bytes from the kernel worker's compiled module cache (see
    [Compiled module sharing](#compiled-module-sharing)), and completes replacement
    `WebAssembly.Memory` allocation/layout preflight before the irreversible
-   transition. The host reports the errno of any failure here. The kernel then
+   transition. The layout is the kernel's, which answers `E2BIG` if the
+   program's memory cannot become large enough for its arguments and
+   environment. The host reports the errno of any failure here. The kernel then
    gives up the retained target and its request, and the caller gets the errno
    in the old image.
 5. Last before the commit, the kernel publishes what the process stored to

@@ -153,6 +153,9 @@ impl ProcessTable {
         };
         let limits = crate::process_layout::Limits { maximum_pages, threads: thread_slots }.of_next(proc);
         let layout = Layout::configured(artifact, limits.maximum_pages, limits.threads)?;
+        if let Some(request) = proc.exec_requests.for_target(target) {
+            request.check_room(4, layout.0[8] - layout.0[7])?;
+        }
         let space = crate::IoBox::try_new(AddressSpace::new(&layout)?)?;
         self.provide_group_memory(id, host)?;
         if attached && artifact.psync {
@@ -462,6 +465,20 @@ mod tests {
         assert!(proc.prepared_exec_targets.get(target).is_err(), "a refusal consumes the target");
         m.release(generation, Gone::Surely).unwrap();
         assert_eq!(m.commit(other), Err(Errno::EBUSY));
+    }
+
+    #[test]
+    fn a_program_without_room_for_its_arguments_gets_no_place() {
+        let mut m = Computer::new();
+        let (pid, group) = (m.f.pid, m.group.as_raw());
+        let target = m.f.target(&grouped(3));
+        let proc = m.f.table.get_mut(pid).unwrap();
+        let argv = crate::process::ProcessStrings::copy_from(&[[b'x'; PAGE]]).unwrap();
+        proc.exec_requests.insert(crate::exec_request::ExecRequest::for_test(proc, target, argv));
+        // The program and its control area end at page 259.
+        let mut reserve = |pages| m.f.table.reserve_group_place(pid, target, group, pages, 8, &mut m.host).map(drop);
+        assert_eq!(reserve(260), Err(Errno::E2BIG));
+        assert_eq!(reserve(261), Ok(()));
     }
 
     #[test]

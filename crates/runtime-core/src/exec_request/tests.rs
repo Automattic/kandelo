@@ -155,13 +155,24 @@ fn only_all_strings_together_are_limited() {
         caller.list(ARGV, &[over]);
         assert_eq!(caller.read(ARGV, 0).err(), Some(Errno::E2BIG));
 
-        // Each one takes room in the kernel, too, so twice as many short ones
-        // get `ENOMEM`, although they would fit in `ARG_MAX`.
+        // Their number has no limit of its own.
         let empty = caller.string(b"");
-        caller.list(ARGV, &vec![empty; 100_000]);
-        assert_eq!(caller.read(ARGV, 0).unwrap().argv.len(), 100_000);
-        caller.list(ARGV, &vec![empty; 200_000]);
-        assert_eq!(caller.read(ARGV, 0).err(), Some(Errno::ENOMEM));
+        let most = (ARG_MAX_BYTES - 2 * usize::from(width)) / (usize::from(width) + 1);
+        let held = crate::io_buffer::IO_MEMORY.usage().0;
+        for environment in [false, true] {
+            let read = |caller: &mut Caller| {
+                if environment { caller.read(0, ARGV) } else { caller.read(ARGV, 0) }
+            };
+            caller.list(ARGV, &vec![empty; most]);
+            let request = read(&mut caller).unwrap();
+            assert_eq!(request.argv.len() + request.envp.len(), most);
+            // The kernel holds little more than the strings: two credits a byte.
+            assert!(crate::io_buffer::IO_MEMORY.usage().0 - held <= 4 * most + 1024);
+            drop(request);
+            assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, held);
+            caller.list(ARGV, &vec![empty; most + 1]);
+            assert_eq!(read(&mut caller).err(), Some(Errno::E2BIG));
+        }
     }
 }
 

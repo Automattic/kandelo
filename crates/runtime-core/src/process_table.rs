@@ -1874,7 +1874,10 @@ impl ProcessTable {
         child.memory.inherit_group_linear_memory(
             &self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.memory,
         )?;
-        child.libraries = self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.libraries.of_child();
+        let parent = self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?;
+        child.argv = parent.argv.try_clone()?;
+        child.environ = parent.environ.try_clone()?;
+        child.libraries = parent.libraries.of_child();
         // POSIX fork leaves one thread in the child, and that thread inherits
         // the mask of the task that called fork rather than the process
         // leader's mask.
@@ -1932,7 +1935,8 @@ impl ProcessTable {
         Ok(child_pid)
     }
 
-    /// Non-forking spawn on behalf of a kernel-validated task in the parent.
+    /// [`Self::spawn_child`] with a request made of these parts.
+    #[cfg(test)]
     pub fn spawn_child_for_caller(
         &mut self,
         parent_pid: u32,
@@ -1943,6 +1947,26 @@ impl ProcessTable {
         attrs: &crate::spawn::SpawnAttrs,
         host: &mut dyn crate::process::HostIO,
     ) -> Result<u32, Errno> {
+        let mut request = crate::spawn::ParsedBlob {
+            argv: crate::process::ProcessStrings::copy_from(argv)?,
+            envp: crate::process::ProcessStrings::copy_from(envp)?,
+            file_actions: file_actions.to_vec(),
+            attrs: *attrs,
+        };
+        self.spawn_child(parent_pid, caller_tid, &mut request, host)
+    }
+
+    /// Non-forking spawn on behalf of a kernel-validated task in the parent.
+    /// The child takes the arguments and the environment out of `request`. If
+    /// there is no child, they stay there, because the caller may ask again.
+    pub fn spawn_child(
+        &mut self,
+        parent_pid: u32,
+        caller_tid: u32,
+        request: &mut crate::spawn::ParsedBlob,
+        host: &mut dyn crate::process::HostIO,
+    ) -> Result<u32, Errno> {
+        let attrs = request.attrs;
         // Snapshot inheritable parent state under an immutable borrow.
         let inherit = {
             let parent = self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?;
@@ -1982,8 +2006,6 @@ impl ProcessTable {
             }
         };
 
-        let child_argv = crate::process::ProcessStrings::copy_from(argv)?;
-        let child_environment = crate::process::ProcessStrings::copy_from(envp)?;
         let slot = PreparedMapSlot::new_in(&crate::io_buffer::IO_MEMORY, 0)?;
         let child_task_id = self.allocate_task_id()?;
         let child_pid = child_task_id.as_raw();
@@ -1999,10 +2021,6 @@ impl ProcessTable {
         child.nice = inherit.nice;
         child.rlimits = inherit.rlimits;
         child.cwd = inherit.cwd;
-
-        // The new program's argv/envp come from the spawn caller.
-        child.argv = child_argv;
-        child.environ = child_environment;
 
         // Parent's fd state replaces the fresh process fd table; spawn
         // inherits the parent's open fds instead of creating new stdio.
@@ -2120,11 +2138,14 @@ impl ProcessTable {
         // rolls back the partial child via remove_process — which runs the
         // proper exit cleanup (decrements every refcount we bumped, drops
         // any newly-opened fds, queues last-ref host net handles for close).
-        if let Err(e) = self.apply_spawn_file_actions(child_pid, file_actions, host) {
+        if let Err(e) = self.apply_spawn_file_actions(child_pid, &request.file_actions, host) {
             self.remove_process_with_io(child_pid, host);
             return Err(e);
         }
 
+        let child = self.processes.get_mut(&child_pid).expect("made just now");
+        child.argv = core::mem::take(&mut request.argv);
+        child.environ = core::mem::take(&mut request.envp);
         Ok(child_pid)
     }
 
@@ -3934,7 +3955,7 @@ mod wait_tests {
             assert_eq!(table.next_task_id, next);
         }
         table.ensure_init().unwrap();
-        assert_eq!(table.get(SYNTHETIC_INIT_PID).unwrap().argv[0], b"init");
+        assert_eq!(table.get(SYNTHETIC_INIT_PID).unwrap().argv.as_bytes(), b"init\0");
         assert_eq!(table.create_process().unwrap(), next);
     }
 
@@ -3947,10 +3968,10 @@ mod wait_tests {
         process.ofd_table = crate::ofd::OfdTable::new();
         let next = table.next_task_id;
         let held = crate::io_buffer::IO_MEMORY.usage().0;
-        let slots = 2 * core::mem::size_of::<crate::IoBuffer<u8>>();
+        let argument = 2 * b"new\0".len();
         let mut host = crate::process::test_host::NoopHost;
         let attrs = crate::spawn::SpawnAttrs::empty();
-        for extra in [0, slots, slots + 6] {
+        for extra in [0, argument, argument + 2 * b"KEY=value\0".len()] {
             let _limit = crate::io_buffer::test_budget(held + extra);
             assert_eq!(table.spawn_child_for_caller(parent, parent, &[b"new"], &[b"KEY=value"],
                 &[crate::spawn::FileAction::Close { fd: 7 }], &attrs, &mut host), Err(Errno::ENOMEM));
@@ -3960,8 +3981,8 @@ mod wait_tests {
         }
         let child = table.spawn_child_for_caller(parent, parent, &[b"new"], &[b"KEY=value"], &[], &attrs, &mut host).unwrap();
         assert_eq!(child, next);
-        assert_eq!(table.get(child).unwrap().argv[0], b"new");
-        assert_eq!(table.get(child).unwrap().environ[0], b"KEY=value");
+        assert_eq!(table.get(child).unwrap().argv.as_bytes(), b"new\0");
+        assert_eq!(table.get(child).unwrap().environ.as_bytes(), b"KEY=value\0");
         table.remove_process(child).unwrap();
     }
 
@@ -4032,8 +4053,8 @@ mod wait_tests {
         process.argv = crate::process::ProcessStrings::copy_from(&[b"leader".as_slice()]).unwrap();
         process.environ = crate::process::ProcessStrings::copy_from(&[b"KEY=value".as_slice()]).unwrap();
         process.cwd = crate::ofd::OfdPath::copy_from(b"/tmp").unwrap();
-        let argv_pointer = process.argv[0].as_ptr();
-        let environment_pointer = process.environ[0].as_ptr();
+        let argv_pointer = process.argv.as_bytes().as_ptr();
+        let environment_pointer = process.environ.as_bytes().as_ptr();
         let cwd_pointer = process.cwd.as_ptr();
         let node_pointer = process as *const Process;
         {
@@ -4044,11 +4065,11 @@ mod wait_tests {
             let limbo = table.get(leader).unwrap();
             assert_eq!(limbo as *const Process, node_pointer);
             assert_eq!(limbo.state, ProcessState::Limbo);
-            assert_eq!(limbo.argv[0].as_ptr(), argv_pointer);
-            assert_eq!(limbo.environ[0].as_ptr(), environment_pointer);
+            assert_eq!(limbo.argv.as_bytes().as_ptr(), argv_pointer);
+            assert_eq!(limbo.environ.as_bytes().as_ptr(), environment_pointer);
             assert_eq!(limbo.cwd.as_ptr(), cwd_pointer);
-            assert_eq!(limbo.argv[0], b"leader");
-            assert_eq!(limbo.environ[0], b"KEY=value");
+            assert_eq!(limbo.argv.as_bytes(), b"leader\0");
+            assert_eq!(limbo.environ.as_bytes(), b"KEY=value\0");
             table.remove_process(member).unwrap();
             table.prune_empty_limbo_groups();
             assert!(table.get(leader).is_none());
@@ -4672,6 +4693,44 @@ mod tests {
                 .unwrap()
                 .signal_pending_anywhere(wasm_posix_shared::signal::SIGWINCH)
         );
+    }
+
+    #[test]
+    fn a_fork_child_has_the_strings_of_its_parent_however_long() {
+        use wasm_posix_shared::platform_limits::ARG_MAX_BYTES;
+        let held = crate::io_buffer::IO_MEMORY.usage().0;
+        let mut table = ProcessTable::new();
+        let parent = table.create_process().unwrap();
+        let long = alloc::vec![b'x'; ARG_MAX_BYTES - 64];
+        let process = table.get_mut(parent).unwrap();
+        process.argv = crate::process::ProcessStrings::copy_from(&[&long[..], b""]).unwrap();
+        process.environ = crate::process::ProcessStrings::copy_from(&[b"A=1"]).unwrap();
+        let child = table.fork_process_for_caller(parent, parent).unwrap();
+        let (parent, child) = (table.get(parent).unwrap(), table.get(child).unwrap());
+        assert_eq!((&child.argv, &child.environ), (&parent.argv, &parent.environ));
+        drop(table);
+        assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, held);
+    }
+
+    #[test]
+    fn a_child_that_was_not_made_leaves_its_strings_in_the_request() {
+        let mut table = ProcessTable::new();
+        let parent = table.create_process().unwrap();
+        let strings = |text: &[u8]| crate::process::ProcessStrings::copy_from(&[text]).unwrap();
+        let mut request = crate::spawn::ParsedBlob {
+            argv: strings(b"run"),
+            envp: strings(b"A=1"),
+            file_actions: alloc::vec![crate::spawn::FileAction::Dup2 { srcfd: 77, fd: 1 }],
+            attrs: crate::spawn::SpawnAttrs::empty(),
+        };
+        let mut host = crate::process::test_host::NoopHost;
+        assert_eq!(table.spawn_child(parent, parent, &mut request, &mut host), Err(Errno::EBADF));
+        assert_eq!((request.argv.as_bytes(), request.envp.as_bytes()), (&b"run\0"[..], &b"A=1\0"[..]));
+        request.file_actions.clear();
+        let child = table.spawn_child(parent, parent, &mut request, &mut host).unwrap();
+        assert!(request.argv.is_empty() && request.envp.is_empty());
+        let child = table.get(child).unwrap();
+        assert_eq!((child.argv.as_bytes(), child.environ.as_bytes()), (&b"run\0"[..], &b"A=1\0"[..]));
     }
 
     #[test]

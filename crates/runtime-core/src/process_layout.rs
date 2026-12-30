@@ -119,6 +119,11 @@ impl ProcessLayout {
         Ok(layout)
     }
 
+    /// The bytes that nothing uses when the program starts.
+    pub(crate) fn room(&self) -> u64 {
+        u64::from(self.maximum_pages) * PAGE - self.heap
+    }
+
     /// Give `proc`, which has just got a new and empty address space, this
     /// layout.
     pub(crate) fn install(&self, proc: &mut Process) {

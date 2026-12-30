@@ -243,6 +243,12 @@ impl<Value> IoBuffer<Value> {
     pub fn as_slice(&self) -> &[Value] { &self.values }
     pub(crate) fn clear(&mut self) { self.values.clear(); }
     pub fn truncate(&mut self, length: usize) { self.values.truncate(length); }
+    /// Give back the room that no value uses.
+    pub(crate) fn shrink_to_fit(&mut self) {
+        self.values.shrink_to_fit();
+        // If this fails, more stays charged than is held.
+        let _ = self.reconcile();
+    }
     pub(crate) fn pop(&mut self) -> Option<Value> { self.values.pop() }
     pub(crate) fn remove(&mut self, index: usize) -> Value { self.values.remove(index) }
     pub(crate) fn swap_remove(&mut self, index: usize) -> Value { self.values.swap_remove(index) }

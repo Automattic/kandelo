@@ -41,7 +41,16 @@ impl StartupBudget {
 
     /// Count one string of `length` bytes, or `E2BIG`.
     pub fn add(&mut self, length: usize) -> Result<(), Errno> {
-        self.used += self.pointer_width + length + 1;
+        self.count(1, length + 1)
+    }
+
+    /// Count a whole list, or `E2BIG`.
+    pub fn add_all(&mut self, list: &ProcessStrings) -> Result<(), Errno> {
+        self.count(list.len(), list.as_bytes().len())
+    }
+
+    fn count(&mut self, strings: usize, bytes: usize) -> Result<(), Errno> {
+        self.used += strings * self.pointer_width + bytes;
         if self.used > platform_limits::ARG_MAX_BYTES {
             return Err(Errno::E2BIG);
         }
@@ -103,8 +112,8 @@ impl ExecRequest {
             budget: StartupBudget::new(proc.pointer_width),
         };
         let path = reader.path(arguments.path)?;
-        let argv = reader.strings(arguments.argv, platform_limits::PROCESS_STARTUP_MAX_ARGV_COUNT)?;
-        let envp = reader.strings(arguments.envp, platform_limits::PROCESS_STARTUP_MAX_ENVP_COUNT)?;
+        let argv = reader.strings(arguments.argv)?;
+        let envp = reader.strings(arguments.envp)?;
         let ExecArguments { dirfd, flags, .. } = arguments;
         let owner = process_owner(proc, caller_tid);
         Self::new(proc, owner, dirfd, path, flags, argv, envp)
@@ -117,9 +126,16 @@ impl ExecRequest {
         owner: PreparedExecOwner,
         path: &[u8],
     ) -> Result<Self, Errno> {
-        let argv = ProcessStrings::copy_from(&proc.argv)?;
-        let envp = ProcessStrings::copy_from(&proc.environ)?;
+        let (argv, envp) = (proc.argv.try_clone()?, proc.environ.try_clone()?);
         Self::new(proc, owner, AT_FDCWD, path.to_vec(), 0, argv, envp)
+    }
+
+    /// One that has found `target` for `proc`.
+    #[cfg(test)]
+    pub(crate) fn for_test(proc: &Process, target: u32, argv: ProcessStrings) -> Self {
+        let owner = process_owner(proc, proc.pid);
+        let request = Self::new(proc, owner, AT_FDCWD, b"/program".to_vec(), 0, argv, ProcessStrings::new());
+        Self { target: Some(target), ..request.unwrap() }
     }
 
     /// The same, asked for by the host and not by a program.
@@ -149,7 +165,18 @@ impl ExecRequest {
     /// smallest.
     fn check_budget(&self, pointer_width: u8) -> Result<(), Errno> {
         let mut budget = StartupBudget::new(pointer_width);
-        self.argv.iter().chain(self.envp.iter()).try_for_each(|entry| budget.add(entry.len()))
+        budget.add_all(&self.argv)?;
+        budget.add_all(&self.envp)
+    }
+
+    /// `E2BIG` if a program whose memory has `room` left cannot take its
+    /// arguments and environment there. It could only stop once it runs, when
+    /// the program that asked for it is gone.
+    pub(crate) fn check_room(&self, pointer_width: u8, room: u64) -> Result<(), Errno> {
+        let needed = crate::startup::size(&self.argv, &self.envp, usize::from(pointer_width)) as u64;
+        // Memory comes in whole pages.
+        let page = wasm_posix_shared::process_memory::WASM_PAGE_SIZE as u64;
+        if needed.next_multiple_of(page) > room { Err(Errno::E2BIG) } else { Ok(()) }
     }
 
     /// Why the program cannot run, if the errno does not say it.
@@ -160,7 +187,10 @@ impl ExecRequest {
     /// and the caller's arguments after the first.
     fn follow(&mut self, script: &Shebang, pointer_width: u8) -> Result<(), Errno> {
         let interpreter = script.interpreter.as_bytes();
-        let mut argv = ProcessStrings::try_with_capacity(self.argv.len() + 3)?;
+        let mut argv = ProcessStrings::with_room(
+            interpreter.len() + script.argument.as_ref().map_or(0, |argument| argument.len() + 1)
+                + self.name.len() + self.argv.as_bytes().len() + 2,
+        )?;
         argv.try_push(interpreter)?;
         if let Some(argument) = &script.argument {
             argv.try_push(argument.as_bytes())?;
@@ -169,14 +199,8 @@ impl ExecRequest {
         for argument in self.argv.iter().skip(1) {
             argv.try_push(argument)?;
         }
-        if argv.len() > platform_limits::PROCESS_STARTUP_MAX_ARGV_COUNT {
-            return Err(Errno::E2BIG);
-        }
-        let mut budget = StartupBudget::new(pointer_width);
-        for entry in argv.iter().chain(self.envp.iter()) {
-            budget.add(entry.len())?;
-        }
         self.argv = argv;
+        self.check_budget(pointer_width)?;
         self.name = interpreter.to_vec();
         self.path = interpreter.to_vec();
         (self.dirfd, self.flags, self.interpreter) = (AT_FDCWD, 0, true);
@@ -206,7 +230,7 @@ impl ExecRequest {
             }
             _ => return Err(Errno::EINVAL),
         };
-        Ok(list.get(index).map(|entry| &entry[..]))
+        Ok(list.iter().nth(index))
     }
 }
 
@@ -235,7 +259,7 @@ impl Reader<'_> {
     }
 
     /// The strings of one null-terminated pointer list. A null list is empty.
-    fn strings(&mut self, list: u64, max_count: usize) -> Result<ProcessStrings, Errno> {
+    fn strings(&mut self, list: u64) -> Result<ProcessStrings, Errno> {
         let mut values = ProcessStrings::new();
         if list == 0 {
             return Ok(values);
@@ -248,9 +272,6 @@ impl Reader<'_> {
             let string = native_pointer(bytes, 0, self.pointer_width)?;
             if string == 0 {
                 return Ok(values);
-            }
-            if values.len() == max_count {
-                return Err(Errno::E2BIG);
             }
             let value = self
                 .strings
@@ -326,6 +347,10 @@ impl ExecRequests {
 
     fn get_mut(&mut self, token: u32) -> Result<&mut ExecRequest, Errno> {
         self.entries.get_mut(&token).ok_or(Errno::EINVAL)
+    }
+
+    pub(crate) fn for_target(&self, target: u32) -> Option<&ExecRequest> {
+        self.entries.values().find(|request| request.target == Some(target))
     }
 
     /// End the request that found `target`, and return what its program gets.
