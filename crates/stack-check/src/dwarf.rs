@@ -389,6 +389,18 @@ fn walk_info(inputs: Inputs<'_>, mapper: &Mapper<'_>) -> Result<Walk, String> {
             if unit_entry {
                 // The unit's own entry: read its bases before anything else.
                 let mut addr_base = None;
+                // A split unit has its code addresses here and the rest in a
+                // .dwo file. A unit that only names a precompiled Clang module,
+                // as Swift and -gmodules write, has no addresses to move.
+                let has_code = attributes.iter().any(|(name, ..)| {
+                    matches!(
+                        *name,
+                        dw::DW_AT_low_pc
+                            | dw::DW_AT_ranges
+                            | dw::DW_AT_addr_base
+                            | dw::DW_AT_GNU_addr_base
+                    )
+                });
                 for &(name, at, value) in &attributes {
                     match (name, value) {
                         (
@@ -403,7 +415,7 @@ fn walk_info(inputs: Inputs<'_>, mapper: &Mapper<'_>) -> Result<Walk, String> {
                             loclists_base = Some(offset);
                             walk.loclists.bases.push((at, offset));
                         }
-                        (dw::DW_AT_dwo_name | dw::DW_AT_GNU_dwo_name, _) => {
+                        (dw::DW_AT_dwo_name | dw::DW_AT_GNU_dwo_name, _) if has_code => {
                             return Err("split DWARF is not supported".into());
                         }
                         _ => {}
