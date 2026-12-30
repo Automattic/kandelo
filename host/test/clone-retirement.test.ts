@@ -18,7 +18,7 @@ import type {
   KernelDriver,
   ThreadLaunch,
 } from "../src/kernel/driver";
-import { MockWorkerAdapter } from "../src/shared/worker-adapter";
+import { MockWorkerAdapter, NodeWorkerHandle } from "../src/shared/worker-adapter";
 import {
   ABI_VERSION,
   WORKER_LEFT,
@@ -242,6 +242,26 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
       await r.retire(); expect(r.events.at(-1)).toMatchObject({ acknowledgedThreads: 1, absentThreads: 0,
         threadFences: "acknowledged", leaseDisposition: "quiescent" });
     } finally { await realm?.terminate(); }
+  });
+
+  it.each([
+    ["before it runs", ""], ["later", "parentPort.postMessage({type:'thread_ready',pid:41,tid:73});"],
+  ])(`${host} actual clone hears of a Worker that ends without a word (${ptrWidth}): %s`, async (_when, first) => {
+    const r = await actualCloneRetirementControl(host, ptrWidth, "started", () => new NodeWorkerHandle(new Worker(
+      `const {parentPort}=require('node:worker_threads');${first}parentPort.once('message',()=>process.exit(70));`, { eval: true })));
+    r.workerLeft.mockReturnValue(first ? WORKER_LEFT.failed : WORKER_LEFT.didNotStart);
+    await r.launched;
+    if (first) await r.pending;
+    r.admitted.worker.postMessage("end");
+    await r.pending;
+    expect(r.started).toEqual([first !== ""]);
+    await vi.waitFor(() => expect(r.admitted.termination).toBeDefined());
+    await r.admitted.termination;
+    expect(r.workerLeft).toHaveBeenCalledExactlyOnceWith(41, r.info.memory, 73, "workerLost");
+    expect(r.diagnostics).toEqual([expect.objectContaining({ message: expect.stringContaining("exit code 70") })]);
+    expect(r.failed.mock.calls.map(([pid, , cause]) => [pid, cause])).toEqual(first ? [[41, "workerLost"]] : []);
+    // Nothing is left of the thread, for its Worker is known to have ended.
+    if (host === "node") expect(r.slots.size).toBe(0);
   });
 
   it(`${host} actual clone sends what the kernel worker read of the program, so its Worker need not read it (${ptrWidth})`, async () => {
