@@ -3,6 +3,7 @@
  * host below a mount, and programs that the machine's owner gave as bytes.
  */
 import { directoryImports, nameReader, statWriter } from "./directory-imports";
+import { encodeName } from "./file-name";
 import {
   ERRNO, MACHINE_REQUEST_WIRE, ST_RDONLY, STATFS_FLAGS, STRUCT_SIZE_WASM_DIRENT,
   WASM_DIRENT_INO_OFFSET, WASM_DIRENT_NAME_LENGTH_OFFSET, WASM_DIRENT_TYPE_OFFSET,
@@ -163,7 +164,7 @@ export class HostFileImports {
             if (next === null) return 0;
             this.#entries.set(number, entry = next);
           }
-          const encoded = new TextEncoder().encode(entry.name);
+          const encoded = encodeName(entry.name);
           // The kernel can ask again with more room.
           if (encoded.length > nameLength) return -ERANGE;
           const record = new DataView(new ArrayBuffer(STRUCT_SIZE_WASM_DIRENT));

@@ -9,6 +9,7 @@
  * for calls that it serves, and a program's Worker for those that it runs
  * itself (direct/host-lookup-imports.ts).
  */
+import { decodeName, encodeName } from "./file-name";
 import { ERRNO, STRUCT_SIZE_WASM_STAT } from "./generated/abi";
 import { encodeComponentWalk, encodeWasmStat, negErrno } from "./host-file-records";
 import type { HostFiles, StatResult } from "./types";
@@ -32,12 +33,10 @@ type Directories = Pick<HostFiles,
  * Nothing may be thrown into the kernel: it holds its lock.
  */
 export function nameReader<Pointer>(kernel: LentKernelMemory<Pointer>) {
-  // Otherwise it leaves out a U+FEFF at the start of a name.
-  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   return (pointer: Pointer, length: number, use: (name: string) => number): number => {
     try {
       const name = kernel.read(pointer, length);
-      return name === undefined ? -EFAULT : use(decoder.decode(name));
+      return name === undefined ? -EFAULT : use(decodeName(name));
     } catch (error) {
       return negErrno(error);
     }
@@ -56,7 +55,6 @@ export function statWriter<Pointer>(kernel: LentKernelMemory<Pointer>) {
 
 export function directoryImports<Pointer>(kernel: LentKernelMemory<Pointer>, directories: Directories) {
   const withName = nameReader(kernel), writeStat = statWriter(kernel);
-  const encoder = new TextEncoder();
   const withTwo = (
     first: Pointer, firstLength: number, second: Pointer, secondLength: number,
     change: (first: string, second: string) => void,
@@ -75,7 +73,7 @@ export function directoryImports<Pointer>(kernel: LentKernelMemory<Pointer>, dir
     }),
     host_readlinkat: (dir: bigint, name: Pointer, nameLength: number, target: Pointer, targetLength: number): number =>
       withName(name, nameLength, (entry) => {
-        const bytes = encoder.encode(directories.readlinkat(Number(dir), entry)).subarray(0, targetLength);
+        const bytes = encodeName(directories.readlinkat(Number(dir), entry)).subarray(0, targetLength);
         return kernel.write(target, bytes) ? bytes.length : -EFAULT;
       }),
     host_mkdirat: (dir: bigint, name: Pointer, nameLength: number, mode: number): number =>

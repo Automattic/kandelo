@@ -13,12 +13,13 @@ vi.mock("node:fs", async (importOriginal) => {
 });
 
 const {
-  chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync,
+  chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync,
   renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync,
 } = await import("node:fs");
 const { tmpdir } = await import("node:os");
 const { join } = await import("node:path");
-const { AT_FLAGS, FILE_MODES, OPEN_FLAGS, PATHCONF_NAMES } = await import("../src/generated/abi");
+const { decodeName, encodeName, nativePath } = await import("../src/file-name");
+const { AT_FLAGS, ERRNO, FILE_MODES, OPEN_FLAGS, PATHCONF_NAMES } = await import("../src/generated/abi");
 const { directoryImports } = await import("../src/directory-imports");
 const { HostDirectories, NodePlatformIO, windowsDriveMounts } = await import("../src/vfs/host-directories");
 const { NodeTimeProvider } = await import("../src/vfs/time");
@@ -373,13 +374,82 @@ describe("times", () => {
   });
 });
 
-// TextDecoder leaves a leading U+FEFF out unless told otherwise.
-it("keeps a name's first character when it is a byte order mark", () => {
-  const { io, dir } = mounted();
-  const names = ["\uFEFFname", "name"].map(encode);
-  const imports = directoryImports<number>({ read: (which) => names[which], write: () => true }, io);
-  for (const which of [0, 1]) expect(imports.host_mkdirat(BigInt(dir), which, names[which]!.length, 0o755)).toBe(0);
-  expect(readdirSync(root).sort()).toEqual(["name", "\uFEFFname"]);
+describe("names as bytes", () => {
+  /** What the kernel asks and hears: `ask` puts names in its memory. */
+  function kernel({ io, dir }: ReturnType<typeof mounted>) {
+    let given: Uint8Array[] = [], got: Uint8Array | undefined;
+    const imports = directoryImports<number>({
+      read: (which) => given[which], write: (_to, bytes) => { got = bytes.slice(); return true; },
+    }, io);
+    return {
+      make: (name: Uint8Array) => { given = [name]; return imports.host_mkdirat(BigInt(dir), 0, name.length, 0o755); },
+      link(target: Uint8Array, name: Uint8Array) {
+        given = [target, name];
+        return imports.host_symlinkat(0, target.length, BigInt(dir), 1, name.length);
+      },
+      readLink(name: Uint8Array) {
+        given = [name];
+        expect(imports.host_readlinkat(BigInt(dir), 0, name.length, 0, 4096)).toBeGreaterThanOrEqual(0);
+        return got!;
+      },
+      /** Every name of the directory. Each can be opened again. */
+      names() {
+        const listing = io.openat(dir, ".", O_RDONLY | O_DIRECTORY, 0), names: string[] = [];
+        for (let entry; (entry = io.readdir(listing)) !== null;) {
+          expect(BigInt(entry.ino)).toBe(BigInt(io.fstatat(dir, entry.name, AT_SYMLINK_NOFOLLOW).ino));
+          names.push(Buffer.from(encodeName(entry.name)).toString("hex"));
+        }
+        io.close(listing);
+        return names.sort();
+      },
+    };
+  }
+  const bytes = (...values: number[]) => Uint8Array.from(values);
+
+  it.each([
+    ["ASCII", encode("name")],
+    ["more than ASCII", encode("n\u00e4me \u{1f600} \ufffd")],
+    ["a byte order mark", encode("\ufeffname")],
+    ["a lone byte", bytes(0x61, 0xff, 0x62)],
+    ["another lone byte", bytes(0x61, 0xfe, 0x62)],
+    ["a sequence that ends too early", bytes(0xe2, 0x82, 0x61, 0xf0, 0x9f)],
+    ["a sequence that is too long", bytes(0xc0, 0xaf, 0xe0, 0x80, 0x80)],
+    ["a surrogate in UTF-8", bytes(0xed, 0xb3, 0xbf)],
+    ["Latin-1 between UTF-8", bytes(0xe4, ...encode("\u00e4"), 0xe4)],
+  ])("come back as they were: %s", (_what, name) => {
+    const text = decodeName(name);
+    expect(encodeName(text)).toEqual(name);
+    // Text stays text, and what is none does not look like it.
+    const valid = Buffer.from(name.buffer).toString() === text;
+    expect(typeof nativePath(text)).toBe(valid ? "string" : "object");
+  });
+
+  it("keeps a name's first character when it is a byte order mark", () => {
+    const { make, names } = kernel(mounted());
+    for (const name of ["\ufeffname", "name"]) expect(make(encode(name))).toBe(0);
+    expect(names()).toEqual([encode("name"), encode("\ufeffname")].map((name) => Buffer.from(name).toString("hex")).sort());
+  });
+
+  // macOS and the BSDs take any bytes here too, whatever they do with names.
+  it.skipIf(process.platform === "win32")("keeps any bytes that a symbolic link has", () => {
+    const { link, readLink } = kernel(mounted());
+    const target = bytes(0x2f, 0x61, 0xff, 0x2f, 0xfe);
+    expect(link(target, encode("link"))).toBe(0);
+    expect(new Uint8Array(readlinkSync(join(root, "link"), "buffer"))).toEqual(target);
+    expect(readLink(encode("link"))).toEqual(target);
+  });
+
+  it("uses names that are not UTF-8, or hears that the file system takes none", ({ skip }) => {
+    const { make, names } = kernel(mounted());
+    const [one, two] = [bytes(0x61, 0xff), bytes(0x61, 0xfe)];
+    const first = make(one);
+    if (first !== 0) {
+      expect(first).toBe(-ERRNO.EILSEQ);
+      skip("this file system takes only UTF-8 names, as APFS does");
+    }
+    expect(make(two)).toBe(0);
+    expect(names()).toEqual(["61fe", "61ff"]);
+  });
 });
 
 describe.skipIf(process.platform === "win32")("modes", () => {
