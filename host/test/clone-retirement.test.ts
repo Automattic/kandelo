@@ -12,6 +12,7 @@ import { ProcessGenerationObservations, type ProcessGenerationEventData } from "
 import type { WorkerHandle } from "../src/shared/worker-adapter";
 import { grantedMemories } from "./support/granted-memories";
 import type { HostDiagnostic } from "../src/shared/host-diagnostic";
+import { KernelReentrantEntryError } from "../src/kernel/entry-gate";
 import { ProgramDriver } from "../src/kernel/program-driver";
 import { ThreadWorkers, type ThreadWorker } from "../src/kernel/thread-workers";
 import type {
@@ -71,6 +72,8 @@ async function actualCloneRetirementControl(
     admitted = thread as ThreadWorker; originalAdmission(generation, thread);
   };
   const cloneDone = vi.fn();
+  /** Whether the kernel still does what made the thread. It refuses an entry then. */
+  let inTheCallersTurn = false, refusedEntries = 0;
   // The rule is the kernel's (runtime_core::worker_left).
   const workerLeft = vi.fn<KernelDriver["workerLeft"]>(() => WORKER_LEFT.expected);
   const kernelWorker = Object.assign(await decidingKernel(), {
@@ -94,6 +97,10 @@ async function actualCloneRetirementControl(
     // This fixture has no platform clock transport.
     getWorkerRealtimeClock: () => undefined,
     programState() {
+      if (inTheCallersTurn) {
+        refusedEntries++;
+        throw new KernelReentrantEntryError("state", "the start of a thread");
+      }
       if (!asked) {
         asked = true;
         replaced ||= execDuringClone;
@@ -143,11 +150,17 @@ async function actualCloneRetirementControl(
     programs: { failed }, observations,
     reportDiagnostic: diagnostic => { diagnostics.push(diagnostic); },
   });
-  const pending = threads.launch({
-    pid, caller: pid, tid, fnPtr: 1, argPtr: 0, stackPtr: 0, tlsPtr: 0, ctidPtr: 0, memory, space: memory,
-    slot: { id: 1, ...threadSlotAt(0, 4 * 65536, { offset: 0, byteLength: 65536 }) },
-  } as ThreadLaunch, (start) => start());
-  return { pending, launched, info, programModule, programBytes, slots, threads, observations, events, createWorker, retireChannels,
+  const launch = (tid: number, id: number): Promise<void> => {
+    inTheCallersTurn = true;
+    try {
+      return threads.launch({
+        pid, caller: pid, tid, fnPtr: 1, argPtr: 0, stackPtr: 0, tlsPtr: 0, ctidPtr: 0, memory, space: memory,
+        slot: { id, ...threadSlotAt(0, 4 * 65536, { offset: 0, byteLength: 65536 }) },
+      } as ThreadLaunch, (start) => start());
+    } finally { inTheCallersTurn = false; }
+  };
+  const pending = launch(tid, 1);
+  return { pending, launch, get refusedEntries() { return refusedEntries; }, launched, info, programModule, programBytes, slots, threads, observations, events, createWorker, retireChannels,
     /** What the kernel heard of the clone. */
     get started() { return cloneDone.mock.calls.map(([thread, started]) => { expect(thread.tid).toBe(tid); return started; }); }, workerLeft, diagnostics, failed,
     get admitted() { return admitted; },
@@ -273,6 +286,18 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     r.createWorker.mock.results[0].value.simulateMessage({ type: "memory_quiescent", pid: 41, tid: 73 });
     await r.admitted.termination;
     await r.retire();
+  });
+
+  it(`${host} actual clone of a later thread asks the kernel only when it may answer (${ptrWidth})`, async () => {
+    const r = await actualCloneRetirementControl(host, ptrWidth, "started");
+    await r.launched;
+    const { simulateMessage } = r.createWorker.mock.results[0].value;
+    simulateMessage.call(r.createWorker.mock.results[0].value, { type: "thread_ready", pid: 41, tid: 73 });
+    await r.pending;
+    // The program's module for threads is there now, so nothing has to be waited for.
+    void r.launch(74, 2);
+    await vi.waitFor(() => expect(r.createWorker).toHaveBeenCalledTimes(2));
+    expect(r.refusedEntries).toBe(0);
   });
 
   it(`${host} actual batch cancels a starting pthread until its realm acknowledges retirement (${ptrWidth})`, async () => {
