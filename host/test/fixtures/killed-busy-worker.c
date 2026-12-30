@@ -19,6 +19,12 @@
  *   thread-exec  a pthread replaces the program, the main thread computes
  *   thread-exit  a pthread exits the process, the main thread computes
  *
+ * And one is killed just after exec has replaced its program, while exec waits
+ * for the thread that computes. The parent waits for it at once, so nothing of
+ * the process is left when its new program would start:
+ *
+ *   exec-killed  as `exec`
+ *
  * Built with -DFORKS it has only `fork`, with -DLOADS only `side-module`,
  * and with -DLIBRARY it is that library. With -DLINKED it has only
  * `shared-library`, the same as `side-module` for a program that is linked
@@ -40,6 +46,7 @@ void library_compute_forever(void (*ready)(void)) {
 #else
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
@@ -51,6 +58,9 @@ void library_compute_forever(void (*ready)(void)) {
 #include <unistd.h>
 
 extern char **environ;
+
+/* The child's end of a pipe that exec closes. */
+enum { REPLACED_FD = 9 };
 
 static int never_notified;
 
@@ -147,7 +157,9 @@ static int child(const char *mode) {
     } else if (strcmp(mode, "thread-loop") == 0) {
         if (pthread_create(&thread, NULL, compute_thread, NULL) != 0) return 2;
         for (;;) pause();
-    } else if (strcmp(mode, "exec") == 0) {
+    } else if (strcmp(mode, "exec") == 0 || strcmp(mode, "exec-killed") == 0) {
+        /* A child of the embedder has none. */
+        (void)fcntl(REPLACED_FD, F_SETFD, FD_CLOEXEC);
         if (pthread_create(&thread, NULL, compute_thread, NULL) != 0) return 2;
         usleep(300 * 1000);
         execl("/bin/probe", "probe", "child", "replaced", (char *)NULL);
@@ -171,13 +183,16 @@ int main(int argc, char **argv) {
     if (argc == 3 && strcmp(argv[1], "child") == 0) return child(argv[2]);
     if (argc != 2) return 2;
 
-    int ready[2];
-    if (pipe(ready) != 0) return 4;
+    int ready[2], replaced[2];
+    if (pipe(ready) != 0 || pipe(replaced) != 0) return 4;
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_adddup2(&actions, ready[1], 1);
+    posix_spawn_file_actions_adddup2(&actions, replaced[1], REPLACED_FD);
     posix_spawn_file_actions_addclose(&actions, ready[0]);
     posix_spawn_file_actions_addclose(&actions, ready[1]);
+    posix_spawn_file_actions_addclose(&actions, replaced[0]);
+    posix_spawn_file_actions_addclose(&actions, replaced[1]);
     /* The child's stdout is the pipe; the parent alone reports. */
     posix_spawnattr_t attributes;
     posix_spawnattr_init(&attributes);
@@ -191,12 +206,14 @@ int main(int argc, char **argv) {
         return 5;
     }
     close(ready[1]);
+    close(replaced[1]);
     char byte;
     if (read(ready[0], &byte, 1) != 1 || byte != 'r') return 6;
     /* The byte is written just before the child stops making calls. Give it
      * time to get there; a kill that arrives earlier only makes this test
      * easier to pass. */
-    usleep(300 * 1000);
+    if (strcmp(argv[1], "exec-killed") != 0) usleep(300 * 1000);
+    else if (read(replaced[0], &byte, 1) != 0) return 10;
     int ends = strcmp(argv[1], "exec") == 0 || strncmp(argv[1], "thread-ex", 9) == 0;
     if (!ends && kill(-pid, SIGKILL) != 0) return 7;
     int status;

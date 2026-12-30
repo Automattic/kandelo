@@ -1,0 +1,5 @@
+**Closing a terminal while a program starts no longer costs memory.** If a
+program was ended just as it replaced itself with another one, as `login` does
+with the shell, Kandelo reported a failed `exec` and kept the memory of the new
+program until the computer was shut down. It now gives the memory back and
+reports only how the program ended.

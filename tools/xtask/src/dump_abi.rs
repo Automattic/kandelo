@@ -5321,6 +5321,7 @@ fn program_start_contract() -> Value {
         "fields": fields,
         "runs": contract::RUNS,
         "ended": contract::ENDED,
+        "reaped": contract::REAPED,
     })
 }
 

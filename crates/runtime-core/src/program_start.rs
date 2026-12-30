@@ -3,9 +3,11 @@
 //! A launch decides which program that is (`crate::program_control`). Then a
 //! host makes the memory and a Worker, and comes back once, before anything
 //! of the program runs. The kernel takes the memory in, or says that the
-//! process has ended meanwhile, as one can at any time. After that the host
-//! need not ask again: whatever happens to the process happens to a program
-//! that is there, and ends it as it ends any other.
+//! process has ended meanwhile, as one can at any time: exec waits for the
+//! threads of the old program to leave, and somebody can end the process then
+//! and wait for it. After that the host need not ask again: whatever happens to
+//! the process happens to a program that is there, and ends it as it ends any
+//! other.
 
 use crate::process::ProcessState;
 use crate::process_table::{ProcessTable, SYNTHETIC_INIT_PID};
@@ -25,15 +27,23 @@ pub enum Taken {
     Runs(Image),
     /// The process ended with this status, as a shell reports it.
     Ended(i32),
+    /// It ended, and somebody waited for it already.
+    Reaped,
 }
 
 /// Take in the memory in which the main thread of `pid` has its channel at
 /// `channel`. `place` is the serial number of its place in a memory group, or
 /// 0 for a memory of its own. Changes nothing if it fails.
 pub fn take_memory(table: &mut ProcessTable, pid: u32, channel: u64, place: u64) -> Result<Taken, Errno> {
-    // Init is no program, and a process that was reaped is not there.
-    let is_there = |process: &&crate::process::Process| pid != SYNTHETIC_INIT_PID && process.state != ProcessState::Limbo;
-    let process = table.get(pid).filter(is_there).ok_or(Errno::ESRCH)?;
+    // Init is no program.
+    if pid <= SYNTHETIC_INIT_PID || pid > table.last_task_id() {
+        return Err(Errno::ESRCH);
+    }
+    // No other process ever gets the number of one that is gone
+    // (`ProcessTable::allocate_task_id`), so this is the one that was launched.
+    let Some(process) = table.get(pid).filter(|process| process.state != ProcessState::Limbo) else {
+        return Ok(Taken::Reaped);
+    };
     if process.state == ProcessState::Exited {
         let status = if process.exit_signal != 0 { 128 + process.exit_signal as i32 } else { process.exit_status };
         return Ok(Taken::Ended(status));
@@ -78,10 +88,24 @@ mod tests {
         table.get_mut(pid).unwrap().exit_signal = 9;
         assert_eq!(take_memory(&mut table, pid, 0x2_0000, 0), Ok(Taken::Ended(137)));
         assert_eq!(table.get(pid).unwrap().main_channel_addr, 1);
-        table.get_mut(pid).unwrap().state = ProcessState::Limbo;
-        assert_eq!(take_memory(&mut table, pid, 0x2_0000, 0), Err(Errno::ESRCH));
-        assert_eq!(take_memory(&mut table, u32::MAX, 0x2_0000, 0), Err(Errno::ESRCH));
-        assert_eq!(take_memory(&mut table, SYNTHETIC_INIT_PID, 0x2_0000, 0), Err(Errno::ESRCH));
+    }
+
+    #[test]
+    fn a_process_that_was_reaped_is_told_from_one_that_never_was() {
+        let mut table = ProcessTable::new();
+        let (leader, other) = (table.create_process().unwrap(), table.create_process().unwrap());
+        table.get_mut(leader).unwrap().state = ProcessState::Limbo;
+        table.remove_process(other).unwrap();
+        // Whichever memory was made for it.
+        for (pid, place) in [(leader, 0), (other, 0), (other, 5)] {
+            assert_eq!(take_memory(&mut table, pid, 0x2_0000, place), Ok(Taken::Reaped));
+        }
+        let next = table.create_process().unwrap();
+        assert!(next > other);
+        for pid in [0, SYNTHETIC_INIT_PID, next + 1, u32::MAX] {
+            assert_eq!(take_memory(&mut table, pid, 0x2_0000, 0), Err(Errno::ESRCH));
+        }
+        assert_eq!(table.get(next).unwrap().main_channel_addr, 0);
     }
 
     #[test]

@@ -185,6 +185,18 @@ describe("kernel process registration entry authority", () => {
     expect(worker.getProcessMemory(72)).toBeUndefined();
   });
 
+  it("knows the end of a reaped process only if the kernel told of it before", () => {
+    let answer: {} | { ended: "reaped" } = { ended: "reaped" };
+    const { worker, processes } = takingMemory(() => answer);
+    expect(worker.registerProcess(77, processMemory(), [65_536])).toEqual({ ended: undefined });
+    expect(worker.getProcessMemory(77)).toBeUndefined();
+    answer = {};
+    worker.registerProcess(78, processMemory(), [65_536]);
+    Object.assign(processes.get(78), { replaced: { mainTold: true }, ended: 143 });
+    answer = { ended: "reaped" };
+    expect(worker.registerProcess(78, processMemory(), [65_536], { preserveProcessState: true })).toEqual({ ended: 143 });
+  });
+
   it("can try again after the kernel refused", () => {
     let answer: {} | number = -3;
     const { worker } = takingMemory(() => answer);

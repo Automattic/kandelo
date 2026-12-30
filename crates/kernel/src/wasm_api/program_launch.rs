@@ -467,8 +467,8 @@ pub extern "C" fn kernel_fork_launch(program: u64, out_ptr: *mut u8, out_len: u3
 /// receipt), or its own if that is 0. A forked child, which `parent` is for (0
 /// for others), then shares with it what the parent shares.
 ///
-/// Returns `RUNS` or `ENDED` of `program_start_contract` with a record in
-/// `out`, or a negated errno; then the process has no other memory than before.
+/// Returns `RUNS`, `ENDED` or `REAPED` of `program_start_contract` with a record
+/// in `out`, or a negated errno; then the process has no other memory than before.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_program_take_memory(
     pid: u32, channel: u64, place: u64, parent: u32, out_ptr: *mut u8, out_len: u32,
@@ -483,6 +483,7 @@ pub extern "C" fn kernel_program_take_memory(
     let (answer, generation, secure, status) = match take_memory(table, pid, channel, place) {
         Ok(Taken::Runs(image)) => (contract::RUNS, image.generation, u32::from(image.secure), 0),
         Ok(Taken::Ended(status)) => (contract::ENDED, 0, 0, status),
+        Ok(Taken::Reaped) => (contract::REAPED, 0, 0, 0),
         Err(error) => return -(error as i32),
     };
     // The kernel answers in the channels of a group by the group's own books.
