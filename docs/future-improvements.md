@@ -673,6 +673,15 @@ afterward.
 **Files:** `packages/registry/{tyrquake,dosbox-pure,retro-emulators}`,
 `crates/runtime-core/src/input/console.rs`
 
+### Let a long write to a terminal wait in the middle
+
+A terminal with less than 64 KiB of unread output takes the next write whole, so
+its buffer can grow by one write (less than 15 MiB). On macOS, the BSDs and Linux
+such a write goes on as the reader makes room. #2853 does this for pipes and
+stream sockets; a terminal can wait in the same way once that is merged.
+
+**Files:** `crates/runtime-core/src/pty.rs`, `crates/runtime-core/src/syscalls.rs`
+
 ### Give games in a terminal key releases through the kitty protocol
 
 A program inside a terminal window gets characters only. The

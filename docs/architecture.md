@@ -2336,14 +2336,18 @@ Owned jobs are a host primitive, not a browser feature. `BrowserMachine` and
 
 ### Host PTY output
 
-Node and browser workers attach the host's PTY output forwarding before an
-ordinary or grouped process starts. When a child inherits a PTY slave across
-fork, its writes reach the same master as the parent's writes. The kernel
-owns the descriptor and PTY buffers, and the host forwards bytes from the
-master: a notice (`KIND_TERMINAL`) says that there are some, and the host reads
-until none are left. The terminal is gone once its first process has ended, no
-process has its slave side open and the host has read the last output
-(`pty::read_for_host`).
+When a child inherits a PTY slave across fork, its writes reach the same
+master as the parent's writes. The kernel owns the descriptor and PTY buffers,
+and the host forwards bytes from the master: a notice (`KIND_TERMINAL`) says
+that there are some, and the host reads until none are left. It does so once
+somebody listens: from the start if the computer has the option `onPtyOutput`,
+else from `onPtyOutput(pid, ...)` on. Until then the terminal keeps the output.
+With 64 KiB in it that nobody has read, a program that writes there waits.
+
+The terminal is gone once its first process has ended, no process has its slave
+side open and the host has read the last output (`pty::read_for_host`). Of
+terminals that nobody listened to, the one whose program ended first goes when a
+new one finds no place.
 
 ### Activity terminal ownership
 

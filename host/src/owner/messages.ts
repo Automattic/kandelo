@@ -172,12 +172,20 @@ export interface RunProgramMessage {
   program: string | ArrayBuffer;
   /** How to run it, for the kernel (`encodeOwnerProgram`). */
   order: Uint8Array;
-  /** Report the output of its terminal. */
-  terminal: boolean;
+  /** Report the output of its terminal from the start (`HearTerminalMessage`). */
+  hear: boolean;
   /** All of its input, which is there before it runs. */
   stdin?: Uint8Array;
   /** Own this process and its descendants as one cancellable command family. */
   ownedJob?: { id: string; timeoutMs: number };
+}
+
+/** Report what is written to the terminal that `pid` was started with. The
+ * answer comes after what is there already. */
+export interface HearTerminalMessage {
+  type: "hear_terminal";
+  requestId: number;
+  pid: number;
 }
 
 /** Send an HTTP request to a server running in the kernel and wait for the
@@ -332,6 +340,7 @@ export type SharedToWorker =
   | NetGatewayModuleMessage
   | OwnedJobMessage
   | RunProgramMessage
+  | HearTerminalMessage
   | TerminateProcessMessage
   | ExportRootfsImageMessage
   | ExportRootfsImageToFileMessage

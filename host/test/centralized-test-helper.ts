@@ -638,7 +638,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
   )), timeout);
   try {
     void runtime.spawn({
-      type: "run_program", requestId: 1, program: loadProgramWasm(options.programPath), terminal: false,
+      type: "run_program", requestId: 1, program: loadProgramWasm(options.programPath), hear: false,
       order: encodeOwnerProgram({
         argv: options.argv ?? [options.programPath], env: options.env ?? [],
         cwd: options.cwd, uid: options.uid, gid: options.gid,
