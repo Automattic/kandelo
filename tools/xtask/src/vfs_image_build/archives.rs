@@ -272,7 +272,7 @@ impl Archive {
 
 enum MemberContent {
     Directory,
-    Link(zip::ZipEntry),
+    Link(Vec<u8>),
     ZipFile(zip::ZipEntry),
     ZstdFile(u64),
 }
@@ -304,11 +304,21 @@ impl Member {
 pub(super) struct PlannedArchive<'a> {
     spec: &'a Archive,
     location: &'a str,
-    bytes: Vec<u8>,
+    length: u64,
+    sha256: [u8; 32],
+    /// The archive itself, if its files are read again after planning. The
+    /// others are not kept: an image can have more archives than a 32-bit
+    /// build of this tool has memory.
+    bytes: Option<Vec<u8>>,
     members: Vec<Member>,
 }
 
 impl PlannedArchive<'_> {
+    fn extract(&self, entry: &zip::ZipEntry) -> Result<Vec<u8>, String> {
+        let bytes = self.bytes.as_deref().ok_or("its archive was not kept")?;
+        zip::extract(bytes, entry).map_err(|error| format!("{error:?}"))
+    }
+
     pub(super) fn location(&self) -> &str {
         self.location
     }
@@ -363,8 +373,9 @@ impl PlannedArchive<'_> {
                     self.location
                 ));
             }
-            let bytes = zip::extract(&self.bytes, zip_entry)
-                .map_err(|error| format!("extract replacement {path}: {error:?}"))?;
+            let bytes = self
+                .extract(zip_entry)
+                .map_err(|error| format!("extract replacement {path}: {error}"))?;
             let (stat, resident) = super::compose::read_resident(path, bytes.len(), &mut source)?;
             if (stat.st_mode & 0o7777, stat.st_uid, stat.st_gid) != (0o644, 0, 0)
                 || resident != bytes
@@ -380,7 +391,7 @@ impl PlannedArchive<'_> {
     }
 }
 
-fn zip_member(spec: &Archive, entry: zip::ZipEntry) -> Result<Member, String> {
+fn zip_member(spec: &Archive, bytes: &[u8], entry: zip::ZipEntry) -> Result<Member, String> {
     let name = std::str::from_utf8(&entry.name).map_err(|_| "invalid UTF-8 ZIP member name")?;
     let directory = name.ends_with('/');
     let member = name.strip_suffix('/').unwrap_or(name);
@@ -417,7 +428,16 @@ fn zip_member(spec: &Archive, entry: zip::ZipEntry) -> Result<Member, String> {
             spec.dir_mode.unwrap_or(mode & 0o7777),
             MemberContent::Directory,
         ),
-        (false, true) => (0o777, MemberContent::Link(entry)),
+        (false, true) => {
+            let target = zip::extract(bytes, &entry)
+                .map_err(|error| format!("extract symlink {path:?}: {error:?}"))?;
+            if target.is_empty() || target.contains(&0) || std::str::from_utf8(&target).is_err() {
+                return Err(format!(
+                    "symlink {path:?} requires a nonempty UTF-8 target without NUL"
+                ));
+            }
+            (0o777, MemberContent::Link(target))
+        }
         (false, false) => (
             spec.file_permissions(mode, unix),
             MemberContent::ZipFile(entry),
@@ -452,16 +472,18 @@ fn open<'a>(
     repo: &Path,
 ) -> Result<PlannedArchive<'a>, String> {
     let source = repo.join(spec.source());
-    let bytes = if let Some((size, digest)) = spec.shared_memory_identity {
-        let bytes =
-            crate::local_build::read_stable_file(&source, size, size, "shared-memory archive")?;
-        if <[u8; 32]>::from(Sha256::digest(&bytes)) != digest {
-            return Err("shared-memory archive differs from the resolver digest".into());
-        }
-        bytes
+    let bytes = if let Some((size, _)) = spec.shared_memory_identity {
+        crate::local_build::read_stable_file(&source, size, size, "shared-memory archive")?
     } else {
         fs::read(&source).map_err(|error| format!("{}: {error}", source.display()))?
     };
+    let sha256 = <[u8; 32]>::from(Sha256::digest(&bytes));
+    if spec
+        .shared_memory_identity
+        .is_some_and(|(_, expected)| expected != sha256)
+    {
+        return Err("shared-memory archive differs from the resolver digest".into());
+    }
     let window_error = |name: &str| {
         format!("{name}: the kernel cannot decode this Zstandard frame; its window may exceed 8 MiB")
     };
@@ -490,7 +512,7 @@ fn open<'a>(
         }
         entries
             .into_iter()
-            .map(|entry| zip_member(spec, entry))
+            .map(|entry| zip_member(spec, &bytes, entry))
             .collect::<Result<Vec<_>, _>>()?
     };
     if spec.shared_memory_identity.is_some()
@@ -504,7 +526,9 @@ fn open<'a>(
     Ok(PlannedArchive {
         spec,
         location,
-        bytes,
+        length: bytes.len() as u64,
+        sha256,
+        bytes: (spec.format == Format::EagerZip || !spec.replaces.is_empty()).then_some(bytes),
         members,
     })
 }
@@ -629,14 +653,13 @@ fn install_archive(
         archive.members.sort_by_key(|member| !member.is_dir());
     }
     if let Some(id) = id.filter(|_| archive.members.iter().any(Member::is_regular)) {
-        let sha256 = Sha256::digest(&archive.bytes);
         check(
             &spec.base,
-            rootfs::declare_archive(id, archive.bytes.len() as u64),
+            rootfs::declare_archive(id, archive.length),
         )?;
         check(
             &spec.base,
-            rootfs::set_archive_source(id, spec.url.as_bytes(), &sha256),
+            rootfs::set_archive_source(id, spec.url.as_bytes(), &archive.sha256),
         )?;
         if spec.format == Format::LazyZip {
             let descriptor = serde_json::to_vec(&serde_json::json!({ "mountPrefix": spec.base }))
@@ -672,25 +695,17 @@ fn install_archive(
                 }
                 continue;
             }
-            MemberContent::Link(entry) => {
-                let target = zip::extract(&archive.bytes, entry)
-                    .map_err(|error| format!("extract symlink {:?}: {error:?}", member.path))?;
-                if target.is_empty() || target.contains(&0) || std::str::from_utf8(&target).is_err()
-                {
-                    return Err(format!(
-                        "symlink {:?} requires a nonempty UTF-8 target without NUL",
-                        member.path
-                    ));
-                }
+            MemberContent::Link(target) => {
                 check(
                     &member.path,
-                    rootfs::symlink(&target, path, spec.uid, spec.gid),
+                    rootfs::symlink(target, path, spec.uid, spec.gid),
                 )?;
                 continue;
             }
             MemberContent::ZipFile(entry) if id.is_none() => {
-                let bytes = zip::extract(&archive.bytes, entry)
-                    .map_err(|error| format!("extract {:?}: {error:?}", member.path))?;
+                let bytes = archive
+                    .extract(entry)
+                    .map_err(|error| format!("extract {:?}: {error}", member.path))?;
                 write_resident_file(path, member.mode, spec.uid, spec.gid, &mut &bytes[..], &mut buffer)
                     .map_err(|error| format!("{:?}: {error}", member.path))?;
                 continue;
@@ -756,6 +771,7 @@ mod tests {
             "lazy-archive url=kandelo-lazy:program.zst base=/usr member=libexec/program format=zstd\n",
         )).unwrap();
         let entries = read_manifest(&[manifest.to_str().unwrap()]).unwrap();
+        assert!(plan(&entries, repo).unwrap().iter().all(|archive| archive.bytes.is_none()));
         let disk = build(
             &entries,
             repo,

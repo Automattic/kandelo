@@ -1,0 +1,1 @@
+**Building a disk image no longer keeps every archive in memory.** `xtask vfs-image build` read all of an image's archives and held them until the image was written, so an image with 760 MB of archives needed 810 MB of memory; it now needs 270 MB. The images it writes are unchanged. This matters most when the tool itself runs on Kandelo, where a 32-bit program has at most 4 GiB.
