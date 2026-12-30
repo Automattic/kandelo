@@ -1544,8 +1544,8 @@ export class CentralizedKernelWorker {
     });
     try {
       this.#runImmediateKernelEntry("write rootfs image", entry => {
-        const write = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_export_image;
-        if (typeof write !== "function") throw new Error("kernel lacks rootfs image export");
+        const write = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_export_image as
+          (file: number, portable: number) => number;
         status = write(handle, portable ? 1 : 0);
         if (status !== 0 || !digest) return;
         if (onProgress !== undefined) {
@@ -2187,11 +2187,6 @@ export class CentralizedKernelWorker {
     pid: number,
     entry: KernelWorkerEntryContext,
   ): bigint | Error {
-    const getter = this.#kernelInstanceForEntry(entry).exports
-      .kernel_get_process_exec_generation;
-    if (typeof getter !== "function") {
-      return new Error("Kernel missing required kernel_get_process_exec_generation export");
-    }
     return this.#requireMainScratchRegion().withLease((lease) => {
       const result = this.#invokeEntryScratchExport(
         entry, lease, "kernel_get_process_exec_generation",
@@ -3338,17 +3333,10 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Notify the kernel that a host worker for `pid` died asynchronously
-   * (uncaught wasm trap, instantiation failure, externally terminated
-   * Worker) WITHOUT going through the normal SYS_EXIT_GROUP path.
-   *
-   * Without this, an OOB/instantiation crash leaves the kernel
-   * believing the process is still alive: any concurrent waitpid in
-   * the parent then blocks until host destroy. P-06 / K-03 exposed
-   * this — the child's wasm trapped during _start, the worker
-   * reported it via `{type:"error"}`, the host posted `stderr` +
-   * deactivated the process locally, but the kernel never marked the
-   * pid as a zombie or woke the parent.
+   * Tell the kernel that a Worker of `pid` died without a call to
+   * `exit_group`: its code trapped, it did not start, or it was ended from
+   * outside. Otherwise the program would live on in the kernel, and its parent
+   * would wait for it for ever.
    *
    * Reports `cause` (what the host observed) to Rust, which decides the
    * signal the process dies of (`runtime_core::host_process_failure`),
@@ -3766,23 +3754,10 @@ export class CentralizedKernelWorker {
     }
 
     let descriptor: PcmTransportDescriptor | null = null;
-    let exportMissing = false;
     this.#runImmediateKernelEntry("PCM transport", (entry) => {
       const exports = this.#kernelInstanceForEntry(entry).exports;
-      const ptrFn = exports.kernel_pcm_transport_ptr as
-        | (() => number | bigint)
-        | undefined;
-      const lenFn = exports.kernel_pcm_transport_len as
-        | (() => number)
-        | undefined;
-      if (
-        typeof ptrFn !== "function" ||
-        typeof lenFn !== "function"
-      ) {
-        exportMissing = true;
-        return undefined;
-      }
-
+      const ptrFn = exports.kernel_pcm_transport_ptr as () => number | bigint;
+      const lenFn = exports.kernel_pcm_transport_len as () => number;
       const controlOffset = checkedKernelExportPointer(
         ptrFn(),
         this.#kernelPointerWidth,
@@ -3828,9 +3803,6 @@ export class CentralizedKernelWorker {
       return undefined;
     });
 
-    if (exportMissing) {
-      throw new Error("kernel does not expose a shared PCM transport");
-    }
     if (descriptor === null) {
       throw new Error("kernel did not lend its PCM transport");
     }
@@ -3965,10 +3937,7 @@ export class CentralizedKernelWorker {
       (entry) => {
         if (descriptor !== this.#pcmTransportDescriptor) return undefined;
         const reconcile = this.#kernelInstanceForEntry(entry).exports
-          .kernel_pcm_reconcile as (() => number) | undefined;
-        if (typeof reconcile !== "function") {
-          throw new Error("kernel_pcm_reconcile export is unavailable");
-        }
+          .kernel_pcm_reconcile as () => number;
         const result = reconcile();
         if (result !== 0 && result !== 1) {
           throw new Error(
