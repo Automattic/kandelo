@@ -1,0 +1,1 @@
+**A failed start of a computer on Node.js leaves nothing running.** If the computer was to run Linux programs too, and a later step of the start failed, its Linux Worker stayed and could keep the process alive. The computer now ends as with `destroy()`, as in browsers.
