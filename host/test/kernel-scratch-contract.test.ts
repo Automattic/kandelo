@@ -1212,9 +1212,19 @@ const auditAllowances: AuditAllowance[] = [
     why: "The kernel module's own memory import is satisfied with the shared kernel Memory; envImports goes only to that kernel instantiation.",
   },
   {
-    key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-view-escape::Atomics.compareExchange(words, lock, 0, 1)",
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-view-escape::Atomics.compareExchange(words, lock, 0, owner)",
     disposition: "kernel-control",
     why: "The boot-area lock word: its address comes from the kernel's KANDELO_DIRECT_BOOT export and is range- and alignment-checked first. The Worker takes and releases this one word to use the boot stack while attaching; the view is local to the attach.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::keepBootArea::kernel-view-escape::Atomics.exchange(words, first, 1)",
+    disposition: "kernel-control",
+    why: "Test-only fault boundary (KANDELO_TEST_DIRECT_HOLD_BOOT_AREA, host/test/worker-supervisor-boot-area.test.ts): marks in the padding of the boot area that one Worker was held there, so that only the first one is.",
+  },
+  {
+    key: "host/src/direct/direct-kernel-instance.ts::keepBootArea::kernel-write::Atomics.exchange(words, first, 1)",
+    disposition: "kernel-control",
+    why: "Test-only fault boundary (KANDELO_TEST_DIRECT_HOLD_BOOT_AREA, host/test/worker-supervisor-boot-area.test.ts): marks in the padding of the boot area that one Worker was held there, so that only the first one is.",
   },
   {
     key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-view-escape::Atomics.store(words, lock, 0)",
@@ -1247,7 +1257,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "The host's answer to a lookup in a host directory (host-lookup-imports.ts): writes the result to the range Rust lent through the import, after a range proof against the current kernel buffer (EFAULT otherwise, never a throw under the kernel lock). The view is local to the call.",
   },
   {
-    key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-write::Atomics.compareExchange(words, lock, 0, 1)",
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-write::Atomics.compareExchange(words, lock, 0, owner)",
     disposition: "kernel-control",
     why: "The boot-area lock word: its address comes from the kernel's KANDELO_DIRECT_BOOT export and is range- and alignment-checked first. The Worker takes and releases this one word to use the boot stack while attaching; the view is local to the attach.",
   },
@@ -1544,33 +1554,48 @@ const auditAllowances: AuditAllowance[] = [
   {
     key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::kernel-memory-escape::new WebAssembly.Instance(module, { env })",
     disposition: "kernel-control",
-    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory to wait (Atomics.waitAsync) on two words with aligned, range-checked indexes: the lock word, which kernel_direct_bkl_addr reports, and the boot area's word. From JavaScript it writes only the latter, to give the area back for a Worker that has ended, and no guest receives the instance or the Memory.",
   },
   {
     key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::kernel-memory-store::env[imp.name] = memory",
     disposition: "kernel-control",
-    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory to wait (Atomics.waitAsync) on two words with aligned, range-checked indexes: the lock word, which kernel_direct_bkl_addr reports, and the boot area's word. From JavaScript it writes only the latter, to give the area back for a Worker that has ended, and no guest receives the instance or the Memory.",
   },
   {
     key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::kernel-memory-store::this.#memory = memory",
     disposition: "kernel-control",
-    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory to wait (Atomics.waitAsync) on two words with aligned, range-checked indexes: the lock word, which kernel_direct_bkl_addr reports, and the boot area's word. From JavaScript it writes only the latter, to give the area back for a Worker that has ended, and no guest receives the instance or the Memory.",
   },
   {
     key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::wasm-instance-authority::new WebAssembly.Instance(module, { env })",
     disposition: "kernel-control",
     authorityOwner: "kernel",
-    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory to wait (Atomics.waitAsync) on two words with aligned, range-checked indexes: the lock word, which kernel_direct_bkl_addr reports, and the boot area's word. From JavaScript it writes only the latter, to give the area back for a Worker that has ended, and no guest receives the instance or the Memory.",
   },
   {
-    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.waitUntilNotHeldBy::kernel-view-escape::Atomics.waitAsync(word, this.#lockIndex, expected)",
-    disposition: "kernel-read",
-    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.giveBootAreaBack::kernel-view-escape::Atomics.compareExchange(words, this.#bootIndex, owner, 0)",
+    disposition: "kernel-control",
+    why: "The boot area's lock word: its address comes from the kernel's KANDELO_DIRECT_BOOT export and is range- and alignment-checked in the constructor. The Worker supervisor sets it free only if it still names a Worker that has ended; the view is local to the call.",
   },
   {
-    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.waitUntilNotHeldBy::kernel-view::new Int32Array(this.#memory.buffer)",
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.giveBootAreaBack::kernel-view::new Int32Array(this.#memory.buffer)",
+    disposition: "kernel-control",
+    why: "The boot area's lock word: its address comes from the kernel's KANDELO_DIRECT_BOOT export and is range- and alignment-checked in the constructor. The Worker supervisor sets it free only if it still names a Worker that has ended; the view is local to the call.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.giveBootAreaBack::kernel-write::Atomics.compareExchange(words, this.#bootIndex, owner, 0)",
+    disposition: "kernel-control",
+    why: "The boot area's lock word: its address comes from the kernel's KANDELO_DIRECT_BOOT export and is range- and alignment-checked in the constructor. The Worker supervisor sets it free only if it still names a Worker that has ended; the view is local to the call.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.#changes::kernel-view-escape::Atomics.waitAsync(new Int32Array(this.#memory.buffer), index, value)",
     disposition: "kernel-read",
-    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory to wait (Atomics.waitAsync) on two words with aligned, range-checked indexes: the lock word, which kernel_direct_bkl_addr reports, and the boot area's word. From JavaScript it writes only the latter, to give the area back for a Worker that has ended, and no guest receives the instance or the Memory.",
+  },
+  {
+    key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.#changes::kernel-view::new Int32Array(this.#memory.buffer)",
+    disposition: "kernel-read",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory to wait (Atomics.waitAsync) on two words with aligned, range-checked indexes: the lock word, which kernel_direct_bkl_addr reports, and the boot area's word. From JavaScript it writes only the latter, to give the area back for a Worker that has ended, and no guest receives the instance or the Memory.",
   },
   {
     key: "host/src/direct/direct-kernel-instance.ts::instantiateOnKernelMemory.livePages::kernel-memory-escape::memory.grow(0)",
@@ -1764,37 +1789,37 @@ const auditAllowances: AuditAllowance[] = [
   {
     key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::kernel-export-direct-use::(kernel.kernel_direct_bkl_addr as () => number)()",
     disposition: "kernel-control",
-    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory to wait (Atomics.waitAsync) on two words with aligned, range-checked indexes: the lock word, which kernel_direct_bkl_addr reports, and the boot area's word. From JavaScript it writes only the latter, to give the area back for a Worker that has ended, and no guest receives the instance or the Memory.",
   },
   {
     key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::kernel-export-direct-use::this.#holder = kernel.kernel_direct_lock_holder as () => number",
     disposition: "kernel-control",
-    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory to wait (Atomics.waitAsync) on two words with aligned, range-checked indexes: the lock word, which kernel_direct_bkl_addr reports, and the boot area's word. From JavaScript it writes only the latter, to give the area back for a Worker that has ended, and no guest receives the instance or the Memory.",
   },
   {
     key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::kernel-export-direct-use::this.#poisonIfHolder = kernel.kernel_direct_poison_if_holder as (owner: number) => number",
     disposition: "kernel-control",
-    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory to wait (Atomics.waitAsync) on two words with aligned, range-checked indexes: the lock word, which kernel_direct_bkl_addr reports, and the boot area's word. From JavaScript it writes only the latter, to give the area back for a Worker that has ended, and no guest receives the instance or the Memory.",
   },
   {
     key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.constructor::kernel-export-direct-use::this.#prepareWait = kernel.kernel_direct_bkl_prepare_wait as () => number",
     disposition: "kernel-control",
-    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory to wait (Atomics.waitAsync) on two words with aligned, range-checked indexes: the lock word, which kernel_direct_bkl_addr reports, and the boot area's word. From JavaScript it writes only the latter, to give the area back for a Worker that has ended, and no guest receives the instance or the Memory.",
   },
   {
     key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.holder::kernel-export-direct-use::this.#holder()",
     disposition: "kernel-control",
-    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory to wait (Atomics.waitAsync) on two words with aligned, range-checked indexes: the lock word, which kernel_direct_bkl_addr reports, and the boot area's word. From JavaScript it writes only the latter, to give the area back for a Worker that has ended, and no guest receives the instance or the Memory.",
   },
   {
     key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.poisonIfHolder::kernel-export-direct-use::this.#poisonIfHolder(owner)",
     disposition: "kernel-control",
-    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory to wait (Atomics.waitAsync) on two words with aligned, range-checked indexes: the lock word, which kernel_direct_bkl_addr reports, and the boot area's word. From JavaScript it writes only the latter, to give the area back for a Worker that has ended, and no guest receives the instance or the Memory.",
   },
   {
     key: "host/src/direct/direct-lock-observer.ts::DirectLockObserver.waitUntilNotHeldBy::kernel-export-direct-use::this.#prepareWait()",
     disposition: "kernel-control",
-    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory only to wait (Atomics.waitAsync) on the one lock word whose aligned, range-checked index kernel_direct_bkl_addr reported; it never writes kernel memory from JavaScript, and no guest receives the instance or the Memory.",
+    why: "The Worker supervisor's lock observer (host/src/direct/direct-lock-observer.ts): a kernel instance on the shared kernel memory that never attaches and never takes the kernel lock. Its imports stub every host function, its __stack_pointer points at the kernel's own observer stack, and it calls only kernel_direct_lock_holder, kernel_direct_poison_if_holder and kernel_direct_bkl_prepare_wait, which take and return scalars and touch only the lock's atomics. It keeps the Memory to wait (Atomics.waitAsync) on two words with aligned, range-checked indexes: the lock word, which kernel_direct_bkl_addr reports, and the boot area's word. From JavaScript it writes only the latter, to give the area back for a Worker that has ended, and no guest receives the instance or the Memory.",
   },
   {
     key: "tests/kernel-sync/direct-kernel-check.mjs::<module>::wasm-instance-authority::new WebAssembly.Instance(kmod, stubImports(sigs, kmem))",
@@ -1892,7 +1917,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
   },
   {
-    key: "tests/kernel-sync/wasm-types.mjs::selfAttach::kernel-view-escape::Atomics.compareExchange(words, boot >>> 2, 0, 1)",
+    key: "tests/kernel-sync/wasm-types.mjs::selfAttach::kernel-view-escape::Atomics.compareExchange(words, boot >>> 2, 0, owner)",
     disposition: "kernel-control",
     why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
   },
@@ -1907,7 +1932,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
   },
   {
-    key: "tests/kernel-sync/wasm-types.mjs::selfAttach::kernel-write::Atomics.compareExchange(words, boot >>> 2, 0, 1)",
+    key: "tests/kernel-sync/wasm-types.mjs::selfAttach::kernel-write::Atomics.compareExchange(words, boot >>> 2, 0, owner)",
     disposition: "kernel-control",
     why: "In-thread kernel lock check under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script and its own worker_threads, as process Workers do; no Kandelo runtime, guest program or persistent realm receives them, and only pass/fail lines leave.",
   },

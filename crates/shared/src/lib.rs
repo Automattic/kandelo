@@ -4038,7 +4038,9 @@ pub mod abi {
     ///     datagrams (`WAY_OUT_TAKES_UDP`); `host_network_interface` and
     ///     `host_udp_source_address` are gone, and `host_udp_bind` takes no
     ///     address.
-    pub const HOST_ADAPTER_VERSION: u32 = 203;
+    /// 204: the lock word of the area in which a Worker attaches to the kernel
+    ///     holds that Worker's owner id.
+    pub const HOST_ADAPTER_VERSION: u32 = 204;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;
