@@ -405,11 +405,9 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
       }
     } catch (error) {
       // WHY: a worker that rejected initialization owns no usable kernel and
-      // must not remain alive as a half-initialized hidden resource.
-      this.linuxService = undefined;
-      this.sdkToolDelegation = undefined;
-      this.kernelWorkerExitExpected = true;
-      await this.terminateWorker().catch(() => {});
+      // must not remain alive as a half-initialized hidden resource. Nor may
+      // what started before the step that failed, such as the Linux Worker.
+      await this.destroy();
       throw error;
     }
   }
