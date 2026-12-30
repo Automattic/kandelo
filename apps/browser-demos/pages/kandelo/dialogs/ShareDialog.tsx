@@ -6,7 +6,7 @@
 
 import * as React from "react";
 import { createPortal } from "react-dom";
-import { useKernelHost } from "../kernel-host/react";
+import { useActiveComputer } from "../kernel-host/react";
 import { galleryItemUrl, vfsImageUrlFromDescriptor } from "../url-state";
 import {
   classifyTier, encodeBootDescriptor, HARD_CAPS,
@@ -53,7 +53,7 @@ export const ShareDialog: React.FC<ShareDialogProps> = (props) => {
 export const SharePanel: React.FC<SharePanelProps> = ({
   descriptor: presetDesc, onClose, embedded = false,
 }) => {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const [script, setScript] = React.useState("");
   const [url, setUrl] = React.useState<string>("");
   const [error, setError] = React.useState<string | null>(null);

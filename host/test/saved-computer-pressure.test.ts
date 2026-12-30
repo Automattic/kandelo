@@ -2,8 +2,8 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { resolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import { parseFilesystemMemory, validateFilesystemMemoryBounds } from "./fixtures/filesystem-memory";
 import { pressureImage, PRESSURE_COLD_BYTES, PRESSURE_SAMPLE_OFFSETS, PRESSURE_SEED_FILES, pressureColdByte, pressureSeedPath }
   from "./fixtures/pressure-image";
@@ -12,7 +12,7 @@ const kernel = new Uint8Array(readFileSync(resolveBinary("kernel.wasm")));
 
 it("a small kernel keeps a large namespace, mappings, writeback and streamed snapshots", async () => {
   const directory = mkdtempSync(join(tmpdir(), "kandelo-checked-pressure-"));
-  let active: NodeKernelHost | undefined;
+  let active: NodeComputer | undefined;
   const phases: Array<{ phase: string; kernelMaxPages: number; pages: number; elapsedMs: number; output: string }> = [];
   const memory: Array<{ phase: string; stage: string; admission: ReturnType<typeof parseFilesystemMemory>; pages: number }> = [];
   try {
@@ -27,7 +27,7 @@ it("a small kernel keeps a large namespace, mappings, writeback and streamed sna
       const started = performance.now();
       let output = "";
       const accept = (_pid: number, bytes: Uint8Array) => { output = (output + new TextDecoder().decode(bytes)).slice(-16384); };
-      active = new NodeKernelHost({
+      active = new NodeComputer({
         maxPages: 1024,
         maxWorkers: 1,
         onStdout: accept,

@@ -32,7 +32,7 @@ test("Web Stack changes all five service activities live and retains startup pre
   test.setTimeout(600000);
   page.setDefaultTimeout(30000);
   const kernels: string[] = [];
-  page.on("worker", worker => { if (worker.url().includes("browser-kernel-worker-entry")) kernels.push(worker.url()); });
+  page.on("worker", worker => { if (worker.url().includes("kernel-worker")) kernels.push(worker.url()); });
   await page.goto(await machineUrl(page, "nginx-php"));
   await expectPreview(page, /Kandelo SQLite demo/i, 240000);
   const computer = await currentComputerMetadata(page);
@@ -90,7 +90,7 @@ test("Web stays live while a kgpu-only KMS program fails truthfully in its termi
   test.setTimeout(360000);
   const kernels: string[] = [];
   const errors: string[] = [];
-  page.on("worker", worker => { if (worker.url().includes("browser-kernel-worker-entry")) kernels.push(worker.url()); });
+  page.on("worker", worker => { if (worker.url().includes("kernel-worker")) kernels.push(worker.url()); });
   page.on("pageerror", error => errors.push(error.message));
   await page.goto(await machineUrl(page, "nginx"));
   await expectPreview(page, /Hello from nginx/, 240000);

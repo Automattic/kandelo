@@ -8,7 +8,7 @@ import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive } from "../../../images/vfs/scripts/vfs-image-helpers";
 import { ABI_VERSION, EXTENSION_REQUEST_PSYNC_V1 } from "../../src/generated/abi";
 import { PSYNC_IMPORT, PSYNC_MODULE } from "../../src/generated/program-extensions";
-import { sharedMemoryProgramPath } from "../../src/shared-memory-program";
+import { sharedMemoryProgramPath } from "../../src/program/shared-memory-program";
 import { compileSdkFixture, stampFixtureAbiContract } from "../support/compile-sdk-fixture";
 
 export const PSYNC_GUEST_PATH = "/bin/psync-semantics";

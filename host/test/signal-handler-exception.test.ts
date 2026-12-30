@@ -13,7 +13,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { join } from "node:path";
-import { findRepoRoot, resolveBinary } from "../src/binary-resolver";
+import { findRepoRoot, resolveBinary } from "../src/shared/binary-resolver";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 const wasm32Program = resolveBinary("programs/signal_handler_exception.wasm");

@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   COLLECTION_DELAY_MS, COLLECTION_RETIRED_BYTES, copyArrayBufferInChunks, copyIntoZeroedArrayBuffer, copyProcessAddressSpace,
   createProcessMemoryRetirementPressureHook, growMemoryToCover,
-} from "../src/process-memory";
-import { WASM_PAGE_SIZE } from "../src/constants";
+} from "../src/program/process-memory";
+import { WASM_PAGE_SIZE } from "../src/shared/constants";
 
 describe("growing process memory while another thread grows it", () => {
   const shared = (initial: number, maximum: number) => new WebAssembly.Memory({ initial, maximum, shared: true });

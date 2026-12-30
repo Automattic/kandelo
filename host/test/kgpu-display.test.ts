@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
-import { resolveBinary } from '../src/binary-resolver';
+import { resolveBinary } from '../src/shared/binary-resolver';
 import { vblankFrameScheduler } from '../src/dri/vblank-frames';
 
 const VBLANK_PERIOD_MS = 1000 / 60;

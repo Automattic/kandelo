@@ -1,12 +1,12 @@
 import { expect, it } from "vitest";
-import { NodeKernelHost, nodeOptions } from "../src/node-kernel-host";
+import { NodeComputer, nodeOptions } from "../src/owner/node/computer";
 import { createExecMemoryRefusalImage, EXEC_MEMORY_REFUSAL_LIMITS } from "./fixtures/exec-memory-refusal-image";
 
 it("preserves the old exec image and allows a later spawn after ENOMEM", async () => {
   let stdout = "";
   let stderr = "";
   const decoder = new TextDecoder();
-  const host = new NodeKernelHost(...nodeOptions({
+  const host = new NodeComputer(...nodeOptions({
     ...EXEC_MEMORY_REFUSAL_LIMITS,
     onStdout: (_pid, bytes) => { stdout += decoder.decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += decoder.decode(bytes); },

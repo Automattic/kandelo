@@ -7,7 +7,7 @@
 import { readFileSync } from "fs";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { NodeComputer } from "../../../../host/src/owner/node/computer";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "../../../..");
@@ -21,7 +21,7 @@ async function runCase(script: string): Promise<{ code: number; out: string; err
   const bashBin = resolve(repoRoot, "packages/registry/bash/bin/bash.wasm");
   let out = "";
   let err = "";
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     maxWorkers: 8,
     onStdout: (_pid, data) => { out += Buffer.from(data).toString("utf8"); },
     onStderr: (_pid, data) => { err += Buffer.from(data).toString("utf8"); },

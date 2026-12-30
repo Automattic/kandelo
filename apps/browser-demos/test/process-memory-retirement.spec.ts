@@ -9,7 +9,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "../../..");
 const browserKernelModulePath = resolve(
   repoRoot,
-  "host/src/browser-kernel-host.ts",
+  "host/src/owner/browser/computer.ts",
 );
 // The Rust image writer. Its wasm arrives as bytes from Node, the shape the
 // program fixtures already use; the bridge no longer imports node builtins,
@@ -44,10 +44,10 @@ test("a fork waits for the memory of the child before it, and no longer", async 
   try {
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async ({ url, program, image, maxProcessMemoryBytes }) => {
-      const { BrowserKernel } = await import(/* @vite-ignore */ url);
+      const { BrowserComputer } = await import(/* @vite-ignore */ url);
       const decoder = new TextDecoder();
       const output = { stdout: "", stderr: "" };
-      const kernel = new BrowserKernel({
+      const kernel = new BrowserComputer({
         onStdout: (_pid: number, data: Uint8Array) => { output.stdout += decoder.decode(data); },
         onStderr: (_pid: number, data: Uint8Array) => { output.stderr += decoder.decode(data); },
       }, {
@@ -103,7 +103,7 @@ test(`browser retires exact-fenced process memory across repeated fork and exec 
       forkExecBytes,
       execChildBytes,
     }) => {
-      const { BrowserKernel } = await import(
+      const { BrowserComputer } = await import(
         /* @vite-ignore */ browserKernelUrl
       );
       const { KandeloImageFs } = await import(
@@ -113,7 +113,7 @@ test(`browser retires exact-fenced process memory across repeated fork and exec 
       let stdout = "";
       let stderr = "";
       const diagnostics: Array<{ source: string; message: string }> = [];
-      const kernel = new BrowserKernel({
+      const kernel = new BrowserComputer({
         maxWorkers: 4,
         maxPages: maximumPages,
         onStdout: (_pid: number, data: Uint8Array) => {

@@ -3,11 +3,11 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
-import { NodeKernelHost, internals } from '../src/node-kernel-host';
-import { resolveBinary } from '../src/binary-resolver';
+import { NodeComputer, internals } from '../src/owner/node/computer';
+import { resolveBinary } from '../src/shared/binary-resolver';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
 import { compileSdkFixture } from './support/compile-sdk-fixture';
-import { sharedMemoryProgramPath } from '../src/shared-memory-program';
+import { sharedMemoryProgramPath } from '../src/program/shared-memory-program';
 import { ensureDirRecursive } from '../../images/vfs/scripts/vfs-image-helpers';
 import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from './support/memory-group';
 
@@ -16,7 +16,7 @@ const GROUP = memoryGroupOfPages(2048);
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 it.each(['identity', 'exec'] as const)('runs ordinary and grouped %s from one unchanged image', async kind => {
   const fixture = compileSdkFixture(new URL(kind === 'identity' ? './fixtures/grouped-sdk-executable-identity.c' : './fixtures/grouped-sdk-exec-handoff.c', import.meta.url), [], { forkInstrument: true });
-  let host: NodeKernelHost | undefined;
+  let host: NodeComputer | undefined;
   try {
     const groupedPath = fixture.programPath + '.grouped';
     execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url)), [fixture.programPath, '-o', groupedPath], { stdio: 'pipe' });
@@ -32,7 +32,7 @@ it.each(['identity', 'exec'] as const)('runs ordinary and grouped %s from one un
     const rootfsImage = await fs.saveImage(); fs.reset();
     let stdout = '', stderr = '';
     const diagnostics: unknown[] = [];
-    host = new NodeKernelHost({
+    host = new NodeComputer({
       maxPages: 2048,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },

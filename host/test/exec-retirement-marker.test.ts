@@ -8,8 +8,8 @@ import {
   CH_SIG_SIGNUM,
   CH_SIG_SI_CODE,
 } from "../src/generated/abi";
-import { buildKernelImportsForTest, isProcessTeardownInterrupt } from "../src/worker-main";
-import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
+import { buildKernelImportsForTest, isProcessTeardownInterrupt } from "../src/program/main";
+import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE } from "../src/program/worker-protocol";
 
 describe("exec worker retirement marker", () => {
 

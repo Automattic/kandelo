@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
 import { resolvePackagePrefix } from "./package-prefix";
 import { SharedLibraryMachine } from "./support/shared-library-machine";

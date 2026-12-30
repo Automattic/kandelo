@@ -7,9 +7,9 @@ import {
   nodeWorkerInitialization,
   nodeWorkerOptions,
   nodeWorkerStackSizeMb,
-} from "../src/worker-adapter";
-import { receiveNodeWorkerInit } from "../src/worker-entry";
-import { NODE_WORKER_INIT_BY_MESSAGE } from "../src/node-worker-initialization";
+} from "../src/shared/worker-adapter";
+import { receiveNodeWorkerInit } from "../src/program/node/program-worker";
+import { NODE_WORKER_INIT_BY_MESSAGE } from "../src/shared/node/worker-initialization";
 
 async function expectUnsupportedWorkerInit(
   adapter: NodeWorkerAdapter,
@@ -228,7 +228,7 @@ describe("NodeWorkerAdapter stack policy", () => {
   it("runs an entry given by its address with workerData", async () => {
     await expectUnsupportedWorkerInit(
       new NodeWorkerAdapter(
-        new URL("../src/worker-entry.ts", import.meta.url),
+        new URL("../src/program/node/program-worker.ts", import.meta.url),
       ),
     );
   });

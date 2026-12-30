@@ -48,10 +48,10 @@ test("guest Rust checks native rebuilds, doctests, process isolation, threads an
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const moduleUrl = (path: string) => new URL(`/@fs/${fileURLToPath(new URL(path, import.meta.url))}`, baseURL).href;
     const result = await page.evaluate(async options => {
-      const [{ BrowserKernel, internals }, { exerciseRustNativeCompatibility }] = await Promise.all([
+      const [{ BrowserComputer, internals }, { exerciseRustNativeCompatibility }] = await Promise.all([
         import(options.kernelModule), import(options.fixtureModule),
       ]);
-      const host = new BrowserKernel({ maxWorkers: 8 });
+      const host = new BrowserComputer({ maxWorkers: 8 });
       const name = `rust-compatibility-${crypto.randomUUID()}`;
       try {
         await internals(host).start({
@@ -64,7 +64,7 @@ test("guest Rust checks native rebuilds, doctests, process isolation, threads an
       } finally { await host.destroy(); }
     }, {
       origin, lazyUrlMap, env: rustCompilerEnv,
-      kernelModule: moduleUrl("../../../host/src/browser-kernel-host.ts"),
+      kernelModule: moduleUrl("../../../host/src/owner/browser/computer.ts"),
       fixtureModule: moduleUrl("../../../host/test/fixtures/rust-compatibility.ts"),
     });
     expect(result["native-process-and-thread-tests"].stdout).toContain("synchronization ... ok");

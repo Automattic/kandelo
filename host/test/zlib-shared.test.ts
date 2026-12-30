@@ -7,7 +7,7 @@
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { resolveBinary } from "../src/binary-resolver";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import { SharedLibraryMachine } from "./support/shared-library-machine";
 
 const root = resolve(__dirname, "../..");

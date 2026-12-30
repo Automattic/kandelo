@@ -4,10 +4,10 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { tryResolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import type { OwnedJobRead } from "../src/owned-jobs";
-import type { ProcessGenerationEvent } from "../src/process-generation-observation";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import type { OwnedJobRead } from "../src/kernel/owned-jobs";
+import type { ProcessGenerationEvent } from "../src/shared/process-generation-observation";
 import { ABI_SYSCALLS } from "../src/generated/abi";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
@@ -41,8 +41,8 @@ async function createRootfs(): Promise<Uint8Array> {
   return fs.saveImage();
 }
 
-async function bootedHost(onStdout?: (pid: number, bytes: Uint8Array) => void): Promise<NodeKernelHost> {
-  const host = new NodeKernelHost({ onStdout });
+async function bootedHost(onStdout?: (pid: number, bytes: Uint8Array) => void): Promise<NodeComputer> {
+  const host = new NodeComputer({ onStdout });
   await host.start({
     from: await createRootfs(),
     kernel: asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))),
@@ -52,7 +52,7 @@ async function bootedHost(onStdout?: (pid: number, bytes: Uint8Array) => void): 
 
 /** Poll one job until every member of its family has been observed to exit. */
 async function awaitTermination(
-  host: NodeKernelHost,
+  host: NodeComputer,
   jobId: string,
   timeoutMs = 20_000,
 ): Promise<Extract<OwnedJobRead, { expired: false }>> {
@@ -79,14 +79,14 @@ function decode(read: Extract<OwnedJobRead, { expired: false }>, stream: "stdout
   return new TextDecoder().decode(bytes);
 }
 
-describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () => {
+describe.skipIf(!haveKernel || !havePrograms)("NodeComputer owned jobs", () => {
   it("reports a reaped group leader's exit while another group member is alive", async () => {
     const fixture = compileSdkFixture(new URL("../../programs/reaped-group-leader.c", import.meta.url), [], { forkInstrument: true });
     const events: Array<{ kind: string; pid: number }> = [];
     const fs = KandeloImageFs.create();
     fs.mkdir("/bin", 0o755);
     fs.writeFile("/bin/reaped-leader", new Uint8Array(readFileSync(fixture.programPath)), 0o755);
-    const host = new NodeKernelHost({}, { onProcessEvent: event => events.push(event) });
+    const host = new NodeComputer({}, { onProcessEvent: event => events.push(event) });
     try {
       await host.start({
         from: await fs.saveImage(),
@@ -131,7 +131,7 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
     fs.writeFile("/bin/parked", new Uint8Array(readFileSync(fixture.programPath)), 0o755);
     const events: ProcessGenerationEvent[] = [];
     const diagnostics: string[] = [];
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onHostDiagnostic: diagnostic => diagnostics.push(diagnostic.message),
     }, {
       onProcessGenerationEvent: event => events.push(event),
@@ -321,7 +321,7 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
   }, 60_000);
 });
 
-describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost raw VFS surface", () => {
+describe.skipIf(!haveKernel || !havePrograms)("NodeComputer raw VFS surface", () => {
   it("lists a directory with the values the VFS holds", async () => {
     const host = await bootedHost();
     try {

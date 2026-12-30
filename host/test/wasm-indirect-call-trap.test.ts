@@ -1,6 +1,6 @@
 import { beforeAll, expect, it } from "vitest";
-import { NodeKernelHost } from "../src/node-kernel-host";
-import { SIGILL, signalExitStatus } from "../src/trap-signals";
+import { NodeComputer } from "../src/owner/node/computer";
+import { SIGILL, signalExitStatus } from "../src/program/trap-signals";
 import { indirectCallTrapImage } from "./support/indirect-call-trap-image";
 
 let image: Uint8Array;
@@ -10,7 +10,7 @@ beforeAll(async () => {
 
 it("records a terminal-only indirect call trap in guest dmesg", async () => {
   let log = "";
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStdout: (_pid, bytes) => { log += new TextDecoder().decode(bytes); },
   });
   try {

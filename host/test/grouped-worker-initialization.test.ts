@@ -1,11 +1,11 @@
-import type { CentralizedThreadInitMessage } from '../src/worker-protocol';
-import { WasmModuleCache } from '../src/wasm-module-cache';
+import type { CentralizedThreadInitMessage } from '../src/program/worker-protocol';
+import { WasmModuleCache } from '../src/kernel/wasm-module-cache';
 import { describe, expect, it, vi } from 'vitest';
 import { groupMemoryLayout } from './support/group-memory-layout';
-import { GroupedWorkerRuntime } from '../src/grouped-worker-runtime';
-import { openWorkerInitialization } from '../src/grouped-worker-initialization';
-import { centralizedWorkerMain, centralizedThreadWorkerMain } from '../src/worker-main';
-import { runWithProcessWorkerQuiescence } from '../src/worker-quiescence';
+import { GroupedWorkerRuntime } from '../src/program/grouped-worker-runtime';
+import { openWorkerInitialization } from '../src/program/grouped-worker-initialization';
+import { centralizedWorkerMain, centralizedThreadWorkerMain } from '../src/program/main';
+import { runWithProcessWorkerQuiescence } from '../src/program/worker-quiescence';
 import * as G from '../src/generated/program-extensions';
 const P = 65536;
 function fixture() {

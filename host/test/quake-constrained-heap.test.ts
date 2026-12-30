@@ -17,7 +17,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { runCentralizedProgram } from "./centralized-test-helper";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 
 const quake = tryResolveBinary("programs/tyrquake/quake.wasm");
 

@@ -1,4 +1,4 @@
-import type { OwnedJobRead } from "../../src/owned-jobs";
+import type { OwnedJobRead } from "../../src/kernel/owned-jobs";
 import { readRustCompilerJob } from "./rust-guest-job";
 
 interface GuestHost {

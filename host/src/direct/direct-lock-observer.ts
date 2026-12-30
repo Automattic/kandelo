@@ -7,8 +7,8 @@
 // the value they return.
 
 import type { DirectKernelPreparation } from "./direct-workers";
-import { noteKernelMemoryInstance } from "../wasm-instance-retention";
-import { WaitAsyncDeliveryBound } from "../wait-async-delivery-bound";
+import { noteKernelMemoryInstance } from "../program/wasm-instance-retention";
+import { WaitAsyncDeliveryBound } from "../program/wait-async-delivery-bound";
 import { BOOT_LOCK_OFFSET, instantiateOnKernelMemory } from "./direct-kernel-instance";
 
 /** `kernel_sync::OWNER_MASK`: the holder bits of the lock word. */

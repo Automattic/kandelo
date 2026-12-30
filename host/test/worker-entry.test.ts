@@ -1,9 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { centralizedWorkerMain, type MessagePort } from "../src/worker-main";
-import type { WorkerToHostMessage } from "../src/worker-protocol";
+import { centralizedWorkerMain, type MessagePort } from "../src/program/main";
+import type { WorkerToHostMessage } from "../src/program/worker-protocol";
 import { kernelSyscallSubmitModules } from "./support/syscall-submit-module";
 import { plainProgramFacts } from "./support/program-facts";
-import { FORK_RESUME_STATUS_BYTES } from "../src/fork-resume-service";
+import { FORK_RESUME_STATUS_BYTES } from "../src/program/fork-resume-service";
 
 // Running programs uses the full centralized-test-helper: without a kernel
 // that polls the channel, a system call blocks for ever.

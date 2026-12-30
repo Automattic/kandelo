@@ -5,7 +5,7 @@
 
 import * as React from "react";
 import { createPortal } from "react-dom";
-import { useDemoDockActions, useKernelHost, useStatus } from "../kernel-host/react";
+import { useDemoDockActions, useActiveComputer, useStatus } from "../kernel-host/react";
 import type {
   DemoDockCommandConfig,
   DemoDockMenuActionConfig,
@@ -58,7 +58,7 @@ export function useDockActions(
   controls: React.ReactNode;
   toasts: React.ReactNode;
 } {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const status = useStatus();
   const actions = useDemoDockActions();
   const [running, setRunning] = React.useState<{ id: string; phase: DockActionPhase } | null>(null);

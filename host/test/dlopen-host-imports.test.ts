@@ -15,10 +15,10 @@ import {
 import {
   PSYNC_IMPORT, PSYNC_MODULE, PSYNC_MAGIC, PSYNC_VERSION, PSYNC_PACKET_BYTES,
 } from "../src/generated/program-extensions";
-import { buildDlopenImports, setLibraryReader } from "../src/worker-main";
-import type { GroupedSideModuleBinding } from "../src/dylink";
-import { GroupProcessAddressSpace } from "../src/process-address-space";
-import { processDataView, readProcessBytes, writeProcessBytes } from "../src/process-memory-views";
+import { buildDlopenImports, setLibraryReader } from "../src/program/main";
+import type { GroupedSideModuleBinding } from "../src/program/dylink";
+import { GroupProcessAddressSpace } from "../src/program/process-address-space";
+import { processDataView, readProcessBytes, writeProcessBytes } from "../src/program/process-memory-views";
 import {
   LOADER_ADVANCE, LOADER_IMPORT, LOADER_INSPECT, LOADER_MAP, LOADER_MODULE, LOADER_RETIRE,
 } from "../src/generated/program-extensions";

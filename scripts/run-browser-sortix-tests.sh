@@ -4,7 +4,7 @@ set -euo pipefail
 # Build and run Sortix os-test conformance tests in a headless browser.
 #
 # Include tests are compile-only (same as Node.js version).
-# Runtime tests are built to wasm and executed via Playwright + BrowserKernel.
+# Runtime tests are built to wasm and executed via Playwright + BrowserComputer.
 #
 # Usage:
 #   scripts/run-browser-sortix-tests.sh                       # run default suites

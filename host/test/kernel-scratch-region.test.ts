@@ -1,18 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 
-import * as kernelScratchModule from "../src/kernel-scratch";
+import * as kernelScratchModule from "../src/kernel/scratch";
 import {
   allocateKernelScratchRegion,
   checkedKernelExportPointer,
   checkedMemoryRange,
   type KernelScratchLease,
   KernelScratchError,
-} from "../src/kernel-scratch";
+} from "../src/kernel/scratch";
 import {
   createKernelEntryGatedInstance,
   createKernelEntryScopedInstance,
   KernelEntryGate,
-} from "../src/kernel-entry-gate";
+} from "../src/kernel/entry-gate";
 
 function memory(pages = 1): WebAssembly.Memory {
   return new WebAssembly.Memory({ initial: pages, maximum: pages });

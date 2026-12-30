@@ -1,12 +1,12 @@
 /// <reference path="./opfs-types.d.ts" />
 // Worker OPFS types must be visible through both host entry points. This
 // declaration adds no runtime capability; Node uses OverlayStorageFile.
-import { hostFilePositionToSafeNumber } from "../file-offset";
-import { browserPersistenceDirectory } from "../browser-computer-storage";
+import { hostFilePositionToSafeNumber } from "../program/file-offset";
+import { browserPersistenceDirectory } from "../kernel/browser/computer-storage";
 import { OPEN_FLAGS } from "../generated/abi";
-import type { HostFileOffset, StatResult } from "../types";
+import type { HostFileOffset, StatResult } from "../shared/types";
 import type { DiskDirectory } from "./disk-files";
-import type { StorageCloseLedger } from "../storage-close-ledger";
+import type { StorageCloseLedger } from "../kernel/storage-close-ledger";
 import { changeOpfs, opfsStorageError, storageError, writeOpfs } from "./opfs-handle";
 
 export interface OverlayStorageBackend {

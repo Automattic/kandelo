@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive, writeVfsBinary } from "../../../images/vfs/lib/image-helpers";
-import { tryResolveBinary } from "../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../host/src/shared/binary-resolver";
 import { initialAddressSpaceBytes } from "../../../host/test/support/program-layout";
 import {
   RUBY_PRIVILEGED_FORK_MARKER,
@@ -31,7 +31,7 @@ const execChildBinaryPath = buildProgramsFixture("programs/wasm32/exec-child.was
 const artifactsAvailable = rubyBinaryPath !== null;
 const browserKernelModulePath = resolve(
   repoRoot,
-  "host/src/browser-kernel-host.ts",
+  "host/src/owner/browser/computer.ts",
 );
 
 interface RubyBrowserCase {
@@ -85,7 +85,7 @@ async function runRubyCases(
       rubyUrl,
       cases,
     }) => {
-      const { BrowserKernel, internals, browserOptions } = await import(
+      const { BrowserComputer, internals, browserOptions } = await import(
         /* @vite-ignore */ browserKernelUrl
       );
       const rubyResponse = await fetch(rubyUrl);
@@ -106,7 +106,7 @@ async function runRubyCases(
         const childEvents: string[] = [];
         const forkSamples: Array<Promise<bigint>> = [];
         const diagnostics: Array<{ source: string; message: string }> = [];
-        const kernel = new BrowserKernel(...browserOptions({
+        const kernel = new BrowserComputer(...browserOptions({
           maxWorkers: 4,
           ...(rubyCase.maxProcessMemoryBytes === undefined
             ? {}

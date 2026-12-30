@@ -4,7 +4,7 @@ import {
   CH_SIG_SI_CODE, CH_SIG_SIGNUM, CH_STATUS, CH_SYSCALL, CHANNEL_REQUEST, CHANNEL_STATUS_COMPLETE, CHANNEL_STATUS_PENDING, ERRNO,
   HOST_INTERCEPTED_SYSCALLS, KERNEL_SCRATCH_SIGNAL_DELIVERY_BYTES, KERNEL_WAIT_PARKED_ERRNO, SERVE_CALL,
 } from "../../src/generated/abi";
-import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE } from "../../src/worker-protocol";
+import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE } from "../../src/program/worker-protocol";
 
 type Export = (...args: any[]) => any;
 

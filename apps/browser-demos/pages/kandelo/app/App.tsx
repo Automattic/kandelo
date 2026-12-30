@@ -5,7 +5,7 @@ import { CANONICAL_SHELL_IMAGE_URL } from "../kernel-host/canonical-shell-image"
 
 import * as React from "react";
 import { flushSync } from "react-dom";
-import { useKernelHost, useLazyDownloads, useMachineProgress, useWebPreview } from "../kernel-host/react";
+import { useActiveComputer, useLazyDownloads, useMachineProgress, useWebPreview } from "../kernel-host/react";
 import { useServiceControls } from "./use-service-controls";
 import { ServicesPanel } from "./ServicesPanel";
 import { previewServiceNotice, runningServiceShortcuts } from "../../../../../web-libs/kandelo-session/src/computer-services";
@@ -84,7 +84,7 @@ const PANE_META: Record<DockPaneId, { title: string; subtitle: string }> = {
 };
 
 export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boolean; initialInvitation?: InitialSessionInvitation }> = ({ invitationOpen = true, invitationDismissed = false, initialInvitation }) => {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const library = useComputerLibrary(host.computers);
   const [computerError, setComputerError] = React.useState<string | null>(null);
   const [keepingComputer, setKeepingComputer] = React.useState(false);

@@ -38,7 +38,7 @@ test.afterAll(async () => {
             server.closeAllConnections();
         });
 });
-// This exercises the normal installed archive through BrowserKernel. The actual
+// This exercises the normal installed archive through BrowserComputer. The actual
 // app's terminal/REPL checks remain a distinct UI test, using its persistent
 // fixture. A controlled guest registry is not a public Internet test.
 test('installed npm preserves offline and controlled-registry behavior', async ({ page, baseURL, browserName, browser }, testInfo) => {
@@ -52,7 +52,7 @@ test('installed npm preserves offline and controlled-registry behavior', async (
     try {
         await page.goto(new URL('/pages/test-runner/?minimal=1', baseURL).href);
         receipt.result = await page.evaluate(async ({ runnerUrl, kernelModuleUrl, lazyAssetsModuleUrl, origin, inventory }) => {
-            const [{ runNpmCases }, { BrowserKernel, internals }, { imageOwnedLazyAssetDirectory }] = await Promise.all([
+            const [{ runNpmCases }, { BrowserComputer, internals }, { imageOwnedLazyAssetDirectory }] = await Promise.all([
                 import(/* @vite-ignore */ runnerUrl), import(/* @vite-ignore */ kernelModuleUrl),
                 import(/* @vite-ignore */ lazyAssetsModuleUrl),
             ]);
@@ -75,7 +75,7 @@ test('installed npm preserves offline and controlled-registry behavior', async (
                 }
             })();
             return runNpmCases(new Uint8Array(image), new Uint8Array(kernel), inventory, (options: any) => {
-                const browser = new BrowserKernel({
+                const browser = new BrowserComputer({
                     onHostDiagnostic: options.onHostDiagnostic,
                     onStdout: options.onStdout,
                     onStderr: options.onStderr,
@@ -96,7 +96,7 @@ test('installed npm preserves offline and controlled-registry behavior', async (
             }, (result: any) => { (globalThis as any).__npmCheckpoint(result); }, readinessStartedAt);
         }, {
             runnerUrl: new URL(`/@fs/${resolve(root, 'packages/registry/node-browser-bundle/test/npm-consumer.ts')}`, baseURL).href,
-            kernelModuleUrl: new URL(`/@fs/${resolve(root, 'host/src/browser-kernel-host.ts')}`, baseURL).href,
+            kernelModuleUrl: new URL(`/@fs/${resolve(root, 'host/src/owner/browser/computer.ts')}`, baseURL).href,
             lazyAssetsModuleUrl: new URL(`/@fs/${resolve(root, 'apps/browser-demos/lib/init/image-owned-runtime-urls.ts')}`, baseURL).href,
             origin, inventory: npmInventory,
         });

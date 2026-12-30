@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test as browserTest } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { persistentBaseFixture } from "../../../host/test/fixtures/persistent-base-image";
 import { opfsTest as test } from "./support/opfs-page";
 
@@ -39,7 +39,7 @@ test(`browser-enforced OPFS quota preserves durable data and allows a source-fre
       if (observed.overrideActive !== limited) throw new Error("Browser quota override did not reach the requested state");
     });
     const result = await page.evaluate(async parameters => {
-      const { BrowserKernel, internals } = await import(parameters.moduleUrl) as typeof import("../../../host/src/browser-kernel-host");
+      const { BrowserComputer, internals } = await import(parameters.moduleUrl) as typeof import("../../../host/src/owner/browser/computer");
       const setQuota = (window as unknown as { setManagedQuota(limited: boolean): Promise<void> }).setManagedQuota;
       const blockSource = (window as unknown as { blockImportedSource(): Promise<void> }).blockImportedSource;
       const root = await navigator.storage.getDirectory();
@@ -54,7 +54,7 @@ test(`browser-enforced OPFS quota preserves durable data and allows a source-fre
       const nativeFailures: Array<{ name: string; operation: string; exception: string }> = [];
       window.Worker = class extends NativeWorker {
         constructor(url: string | URL, options?: WorkerOptions) {
-          const targeted = String(url).includes("browser-kernel-worker-entry");
+          const targeted = String(url).includes("kernel-worker");
           super(targeted ? parameters.observerUrl : url, options);
           if (targeted) this.addEventListener("message", event => {
             if (event.data?.type !== "kandelo-test-managed-quota") return;
@@ -64,11 +64,11 @@ test(`browser-enforced OPFS quota preserves durable data and allows a source-fre
         }
       };
       const storageDiagnostics: string[] = [];
-      let active: InstanceType<typeof BrowserKernel> | undefined;
+      let active: InstanceType<typeof BrowserComputer> | undefined;
       let closed = true;
       let verified = false;
       const boot = async (existing: boolean) => {
-        active = new BrowserKernel({
+        active = new BrowserComputer({
           maxPages: 1024,
           onHostDiagnostic: diagnostic => { if (diagnostic.source === "storage-capacity") storageDiagnostics.push(diagnostic.message); },
         }, {
@@ -92,9 +92,9 @@ test(`browser-enforced OPFS quota preserves durable data and allows a source-fre
         active = undefined;
         return current.getPersistenceShutdownFailure();
       };
-      const readState = async (kernel: InstanceType<typeof BrowserKernel>) =>
+      const readState = async (kernel: InstanceType<typeof BrowserComputer>) =>
         new TextDecoder().decode((await kernel.readFileFromVfs("/state")) ?? new Uint8Array());
-      const writePressure = (kernel: InstanceType<typeof BrowserKernel>) =>
+      const writePressure = (kernel: InstanceType<typeof BrowserComputer>) =>
         kernel.writeFileToVfs("/pressure", new Uint8Array(parameters.pressureBytes).fill(53));
       try {
         const first = await boot(false);
@@ -141,7 +141,7 @@ test(`browser-enforced OPFS quota preserves durable data and allows a source-fre
           }
         }
       }
-    }, { moduleUrl: new URL(`/@fs/${resolve(repository, "host/src/browser-kernel-host.ts")}`, baseURL).href,
+    }, { moduleUrl: new URL(`/@fs/${resolve(repository, "host/src/owner/browser/computer.ts")}`, baseURL).href,
       observerUrl: new URL(`/@fs/${resolve(repository, "apps/browser-demos/test/fixtures/opfs-managed-quota-observer-worker.ts")}?worker_file&type=module`, baseURL).href,
       imageUrl, kernelUrl, pressureBytes });
     await testInfo.attach("browser-managed-quota", { contentType: "application/json", body: JSON.stringify({

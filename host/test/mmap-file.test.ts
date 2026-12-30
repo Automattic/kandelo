@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { join, dirname } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
-import { resolveRootfsArtifact } from "../src/node-kernel-host";
+import { resolveRootfsArtifact } from "../src/owner/node/computer";
 import { fileURLToPath } from "node:url";
 import { runCentralizedProgram } from "./centralized-test-helper";
 

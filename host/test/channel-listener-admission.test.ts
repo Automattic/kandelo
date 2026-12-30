@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { Worker } from "node:worker_threads";
 import { fileURLToPath } from "node:url";
 import { buildSync } from "esbuild";
-import { createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
+import { createKernelDriverTestDouble } from "../src/kernel/driver";
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
 import { mockChannels } from "./support/mock-channels";
 import {
@@ -40,7 +40,7 @@ for (const pointerWidth of [4, 8] as const) {
       const words = new Int32Array(memory.buffer);
       const index = CH_STATUS / 4, counterIndex = 256, pid = 41;
       const channel = { source: memory, pid, tid: pid, memory, channelOffset: 0, i32View: words };
-      const host: any = Object.assign(createCentralizedKernelWorkerTestDouble(), {
+      const host: any = Object.assign(createKernelDriverTestDouble(), {
         processes: new Map([[pid, { pid, execGeneration: 0n, memory, source: memory, channels: [channel], ptrWidth: pointerWidth }]]),
       });
       host.channelListeners.batch = batchSize;
@@ -76,7 +76,7 @@ for (const pointerWidth of [4, 8] as const) {
         expect(waits[1].expected).toBe(COMPLETE);
         expect(host.channelListeners.isWaiting(channel)).toBe(true);
         const helper = buildSync({
-          entryPoints: [fileURLToPath(new URL("../src/channel-completion-wait.ts", import.meta.url))],
+          entryPoints: [fileURLToPath(new URL("../src/program/channel-completion-wait.ts", import.meta.url))],
           bundle: true, write: false, platform: "node", format: "esm",
         }).outputFiles[0].text;
         const completed = deferred<void>(); const messages: any[] = [];
@@ -119,7 +119,7 @@ for (const pointerWidth of [4, 8] as const) {
 function bareListenerHarness(onKernelFatal?: (error: Error) => void) {
   const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
   const channel = { source: memory, pid: 73, tid: 73, memory, channelOffset: 0, i32View: new Int32Array(memory.buffer) };
-  const host: any = Object.assign(createCentralizedKernelWorkerTestDouble({ callbacks: { onKernelFatal } }), {
+  const host: any = Object.assign(createKernelDriverTestDouble({ callbacks: { onKernelFatal } }), {
     processes: new Map([[73, { pid: 73, execGeneration: 0n, memory, source: memory, channels: [channel] }]]),
   });
   host.channelListeners.batch = 1;

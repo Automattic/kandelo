@@ -1,6 +1,6 @@
-import type { BrowserKernel } from "@host/browser-kernel-host";
-import { internals } from "@host/internals";
-import type { LiveKernelHost, WebPreviewState, WebPreviewTarget } from "../../../../../web-libs/kandelo-session/src/kernel-host";
+import type { BrowserComputer } from "@host/owner/browser/computer";
+import { internals } from "@host/owner/internals";
+import type { ActiveComputer, WebPreviewState, WebPreviewTarget } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { setupServiceWorkerFetchBridge } from "../../../lib/init/sw-bridge-fetch";
 import { observePreviewRequest } from "../panes/preview-progress";
 import { validateWebPreviewTarget } from "../../../../../web-libs/kandelo-session/src/web-preview-address";
@@ -13,7 +13,7 @@ export class WebPreviewConnection {
   private network = false;
   private pendingNetwork = false;
   private opening = false;
-  constructor(private host: LiveKernelHost, private kernel: BrowserKernel,
+  constructor(private host: ActiveComputer, private kernel: BrowserComputer,
     private swUrl: string, private scope: string, private isCurrent: () => boolean) {}
 
   async open(target: WebPreviewTarget): Promise<void> {

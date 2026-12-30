@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { createHmac } from "node:crypto";
 import { createCorsProxy } from "../../spacefast-cors-proxy/src/proxy.ts";
 import { createDatabaseRateLimit } from "../../spacefast-cors-proxy/src/rate-limit.ts";
@@ -941,7 +941,7 @@ test("guest HTTP uses the test runner's same-origin CORS proxy", async ({
     );
     expect(
       await page.evaluate(() => navigator.serviceWorker.controller),
-      "the regression must exercise explicit BrowserKernel proxy configuration",
+      "the regression must exercise explicit BrowserComputer proxy configuration",
     ).toBeNull();
 
     const result = await page.evaluate(

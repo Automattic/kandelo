@@ -1,8 +1,8 @@
 /** The fork state of threads that no kernel Worker started, for tests. */
 import { readFileSync } from "node:fs";
-import { resolveBinary } from "../../src/binary-resolver";
+import { resolveBinary } from "../../src/shared/binary-resolver";
 import type { ThreadKernel } from "../../src/direct/direct-kernel-instance";
-import { ForkCore } from "../../src/fork-core";
+import { ForkCore } from "../../src/program/fork-core";
 import { guestCopies, importSignatures, kernelMemory, selfAttach, stubImports } from "../../../tests/kernel-sync/wasm-types.mjs";
 
 /** How a test's program maps memory. */

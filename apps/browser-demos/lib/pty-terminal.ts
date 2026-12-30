@@ -1,5 +1,5 @@
 /**
- * PtyTerminal — connects xterm.js to a BrowserKernel PTY.
+ * PtyTerminal — connects xterm.js to a BrowserComputer PTY.
  *
  * Provides a real terminal experience: ANSI escape rendering, cursor,
  * scrollback, line editing via kernel line discipline, and proper
@@ -7,7 +7,7 @@
  */
 import { Terminal, type ITerminalOptions } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import type { BrowserKernel } from "@host/browser-kernel-host";
+import type { BrowserComputer } from "@host/owner/browser/computer";
 import type { TerminalLinkContext } from "../../../web-libs/kandelo-session/src/terminal-links";
 import { registerTerminalLinks } from "./terminal-links";
 import { loadTerminalBaseFont, TerminalFontWriter } from "./terminal-fonts";
@@ -33,12 +33,12 @@ export class PtyTerminal {
   private readonly ready: Promise<void>;
   private output?: TerminalFontWriter;
   private disposed = false;
-  private kernel: BrowserKernel;
+  private kernel: BrowserComputer;
   private disposables: Array<{ dispose(): void }> = [];
   private resizeObserver: ResizeObserver | null = null;
   private linksDisposable: { dispose(): void } | null = null;
 
-  constructor(container: HTMLElement, kernel: BrowserKernel, options?: PtyTerminalOptions) {
+  constructor(container: HTMLElement, kernel: BrowserComputer, options?: PtyTerminalOptions) {
     this.kernel = kernel;
 
     const { autoFit, linkContext, ...termOptions } = options ?? {};

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createDestroyProgressFanout } from "../src/destroy-progress-fanout";
+import { createDestroyProgressFanout } from "../src/owner/destroy-progress-fanout";
 
 describe("destroy_progress fanout", () => {
   it("delivers an event to every subscriber", () => {

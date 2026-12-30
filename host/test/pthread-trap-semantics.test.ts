@@ -3,7 +3,7 @@ import { join, dirname } from "node:path";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { runCentralizedProgram } from "./centralized-test-helper";
-import { signalExitStatus, SIGILL } from "../src/trap-signals";
+import { signalExitStatus, SIGILL } from "../src/program/trap-signals";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const normalExitBinary = join(__dirname, "../../examples/pthread-normal-exit.wasm");

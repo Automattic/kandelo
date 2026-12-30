@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
@@ -24,12 +24,12 @@ for (const directSyscalls of [true, false]) {
     await page.route("**/__mapping_kernel", route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
     await page.route("**/__mapping_image", route => route.fulfill({ body: Buffer.from(imageBytes) }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+    const module = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
     const result = await page.evaluate(async ({ url, directSyscalls }) => {
-      const { BrowserKernel } = await import(/* @vite-ignore */ url);
+      const { BrowserComputer } = await import(/* @vite-ignore */ url);
       let output = "";
       const add = (data: Uint8Array) => { output += new TextDecoder().decode(data); };
-      const kernel = new BrowserKernel({ onStdout: (_pid: number, data: Uint8Array) => add(data), onStderr: (_pid: number, data: Uint8Array) => add(data) }, { directSyscalls });
+      const kernel = new BrowserComputer({ onStdout: (_pid: number, data: Uint8Array) => add(data), onStderr: (_pid: number, data: Uint8Array) => add(data) }, { directSyscalls });
       try {
         await kernel.start({
           from: new Uint8Array(await (await fetch("/__mapping_image")).arrayBuffer()),

@@ -3,7 +3,7 @@ import {
   decodeProgramText,
   isSharedProgramBytes,
   privateProgramBytes,
-} from "../src/program-bytes";
+} from "../src/shared/program-bytes";
 
 describe("program bytes", () => {
   it("copies a shared image only for APIs that refuse shared memory", () => {

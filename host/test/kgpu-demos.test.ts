@@ -14,7 +14,7 @@
 // worker's presenter draws nothing and relays no frame to the display
 // port (webgl/present.rs), and the presenter's stats slots
 // (frames, size, presenter id) stay 0; the double also rasterizes only
-// trivial programs. Nor does NodeKernelHost expose the device's pinned
+// trivial programs. Nor does NodeComputer expose the device's pinned
 // frames; kgpu-host.test.ts pins those on the kernel worker directly.
 // What Node does show: the program's EGL display, context and window on
 // kandelo-gl, its swaps, and its KMS commits completed at the GPU
@@ -26,9 +26,9 @@ import { join, resolve } from 'node:path';
 import { MessageChannel, type MessagePort as NodeMessagePort } from 'node:worker_threads';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
 import { ensureDirRecursive } from '../../images/vfs/scripts/vfs-image-helpers';
-import { resolveBinary, tryResolveBinaries } from '../src/binary-resolver';
-import { NodeKernelHost, internals } from '../src/node-kernel-host';
-import { sharedMemoryProgramPath } from '../src/shared-memory-program';
+import { resolveBinary, tryResolveBinaries } from '../src/shared/binary-resolver';
+import { NodeComputer, internals } from '../src/owner/node/computer';
+import { sharedMemoryProgramPath } from '../src/program/shared-memory-program';
 import { extractZipEntry, parseZipCentralDirectory } from '../../images/vfs/lib/zip';
 import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';
 import { resolvePackagePrefix } from './package-prefix';
@@ -139,7 +139,7 @@ beforeAll(async () => {
 afterAll(() => { if (directory) rmSync(directory, { recursive: true, force: true }); });
 
 interface Machine {
-  host: NodeKernelHost;
+  host: NodeComputer;
   stats: Int32Array;
   stdout: () => string;
   stderr: () => string;
@@ -168,7 +168,7 @@ async function machine(display: boolean, options: { kernelMaxPages?: number } = 
     });
     channel.port2.unref();
   }
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     maxPages: 16384,
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
@@ -564,7 +564,7 @@ describe('Freeciv and ScummVM to their first swap (slice 6 Task 2b; plugin Scumm
   async function firstSwap(command: string) {
     let stdout = '', stderr = '';
     const diagnostics: string[] = [];
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       maxWorkers: 16,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
@@ -631,7 +631,7 @@ describe('an SDL2 Wayland client without a renderer (slice 7 Task 3c)', () => {
   it.skipIf(without('freeciv-browser-bundle') || without('sway'))(`sdl2_wayland_client_reports_failed_egl_without_abort${
     without('freeciv-browser-bundle') || without('sway') ? ' (needs ./run.sh partial shell sway freeciv-browser-bundle ...)' : ''}`, async () => {
     let stderr = '';
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       maxWorkers: 16,
       // No kgpuWebGL2Factory: the GPU worker runs the null backend.
       onStdout: () => {},
@@ -693,7 +693,7 @@ describe('a grouped exec that outgrows the kernel heap (slice 6 D6-1, D6-2)', ()
       const diagnostics: string[] = [];
       const image = new Uint8Array(readFileSync(join(partialDir, partial!.file)));
       expect(sha256(image), 'partial image digest').toBe(partial!.sha256);
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         maxWorkers: 16,
         onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
         onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },

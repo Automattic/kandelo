@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { runInNewContext } from "node:vm";
 import { setFlagsFromString } from "node:v8";
-import { WASM_PAGE_SIZE } from "../src/constants";
+import { WASM_PAGE_SIZE } from "../src/shared/constants";
 import { ERRNO } from "../src/generated/abi";
 import { grantedMemories } from "./support/granted-memories";
 import { programDriverFixture } from "./support/program-driver-fixture";

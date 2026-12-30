@@ -14,7 +14,7 @@ Kandelo browser apps have four moving pieces:
 Boot a machine from an image:
 
 ```ts
-const kernel = new BrowserKernel();
+const kernel = new BrowserComputer();
 await kernel.start({ from: image });
 const { pid, exit } = await kernel.spawn("/bin/bash", ["bash", "-l", "-i"], {
   cwd: "/home/maker",
@@ -36,7 +36,7 @@ cd host && npm pack
 ```
 
 ```ts
-import { BrowserKernel } from "wasm-posix-host/browser";
+import { BrowserComputer } from "@kandelo/host/browser";
 ```
 
 The package brings the kernel, an image and the code of its Workers, and finds them by addresses relative to itself. A page can load `dist/browser.js` without a bundler if the server gives the whole package.
@@ -48,7 +48,7 @@ Pages inside this repository import the source through the Vite alias `@host/bro
 The following is the shape of a simple app that boots a VFS image with a PTY.
 
 ```ts
-import { BrowserKernel } from "wasm-posix-host/browser";
+import { BrowserComputer } from "@kandelo/host/browser";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -60,7 +60,7 @@ const image = new Uint8Array(
   await fetch("/images/shell.kandelo-disk").then((r) => r.arrayBuffer()),
 );
 
-const kernel = new BrowserKernel({
+const kernel = new BrowserComputer({
   onStdout: (_pid, data) => {
     log.textContent += decoder.decode(data);
   },

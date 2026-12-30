@@ -2,12 +2,12 @@ import { expect, test } from "../playwright-test";
 import { buildProgramsFixture, requireBuiltFixtures } from "./support/program-fixtures";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { findRepoRoot } from "../../../host/src/binary-resolver";
+import { findRepoRoot } from "../../../host/src/shared/binary-resolver";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const browserKernelModulePath = resolve(
   __dirname,
-  "../../../host/src/browser-kernel-host.ts",
+  "../../../host/src/owner/browser/computer.ts",
 );
 const repoRoot = findRepoRoot();
 
@@ -42,13 +42,13 @@ test("Chromium preserves the SjLj controls and positive SIGCHLD path", async ({
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const results = await page.evaluate(
     async ({ browserKernelModuleUrl, fixtureUrls }) => {
-      const { BrowserKernel } = await import(
+      const { BrowserComputer } = await import(
         /* @vite-ignore */ browserKernelModuleUrl
       );
       const decoder = new TextDecoder();
       let stdout = "";
       let stderr = "";
-      const kernel = new BrowserKernel({
+      const kernel = new BrowserComputer({
         maxWorkers: 4,
         onStdout: (_pid: number, data: Uint8Array) => {
           stdout += decoder.decode(data);

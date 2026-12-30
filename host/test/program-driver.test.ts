@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { hostProcessFailureExitStatus } from "../src/trap-signals";
+import { hostProcessFailureExitStatus } from "../src/program/trap-signals";
 import { programDriverFixture, testThread } from "./support/program-driver-fixture";
 
 // The order of steps, the waits and the exact/forced choice come from the

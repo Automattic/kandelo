@@ -267,7 +267,7 @@ if a maintainer prefers fewer packages over pattern consistency.
 Because the Ruby lazy-archive mounts a tree rather than a single file,
 the whole `bin/` suite ships in one ref — no per-command lazy refs.
 `gem`, `irb`, `bundle`, and `bundler` are Ruby scripts executed through
-the host shebang handler (`host/src/exec-target.ts:198,312`), which
+the host shebang handler (`host/src/kernel/exec-target.ts:198,312`), which
 supports one level of `#!` indirection like Linux but does **no PATH
 search for the interpreter** — the interpreter path is resolved
 verbatim.

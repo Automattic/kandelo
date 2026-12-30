@@ -6,7 +6,7 @@ inputs = [
   "images/vfs/scripts/create-deterministic-zip.sh",
   "scripts/install-package-man-pages.sh",
   "scripts/package-build-roots.sh",
-  # The capture boots a NodeKernelHost, so the host runtime and the image
+  # The capture boots a NodeComputer, so the host runtime and the image
   # writer it reaches are part of the output's identity (see coreutils-docs).
   "host/src",
   "images/vfs/lib/kandelo-image-fs.ts",

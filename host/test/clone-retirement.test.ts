@@ -1,24 +1,24 @@
 import type { DirectWorkers } from "../src/direct/direct-workers";
-import { threadSlotAt } from "../src/thread-slots";
-import { WasmModuleCache } from "../src/wasm-module-cache";
-import { SharedLibraries } from "../src/shared-libraries";
+import { threadSlotAt } from "../src/kernel/thread-slots";
+import { WasmModuleCache } from "../src/kernel/wasm-module-cache";
+import { SharedLibraries } from "../src/kernel/shared-libraries";
 import { beforeEach, expect, it, vi } from "vitest";
 import { Worker } from "node:worker_threads";
 import { once } from "node:events";
 import {
   isProcessWorkerStartupCanceled,
-} from "../src/worker-quiescence";
-import { ProcessGenerationObservations, type ProcessGenerationEventData } from "../src/process-generation-observation";
-import type { WorkerHandle } from "../src/worker-adapter";
+} from "../src/program/worker-quiescence";
+import { ProcessGenerationObservations, type ProcessGenerationEventData } from "../src/shared/process-generation-observation";
+import type { WorkerHandle } from "../src/shared/worker-adapter";
 import { grantedMemories } from "./support/granted-memories";
-import type { HostDiagnostic } from "../src/host-diagnostic";
-import { ProgramDriver } from "../src/program-driver";
-import { ThreadWorkers, type ThreadWorker } from "../src/thread-workers";
+import type { HostDiagnostic } from "../src/shared/host-diagnostic";
+import { ProgramDriver } from "../src/kernel/program-driver";
+import { ThreadWorkers, type ThreadWorker } from "../src/kernel/thread-workers";
 import type {
-  CentralizedKernelWorker,
+  KernelDriver,
   ThreadLaunch,
-} from "../src/kernel-worker";
-import { MockWorkerAdapter } from "../src/worker-adapter";
+} from "../src/kernel/driver";
+import { MockWorkerAdapter } from "../src/shared/worker-adapter";
 import {
   ABI_VERSION,
   WORKER_LEFT,
@@ -26,7 +26,7 @@ import {
 import { decidingKernel } from "./support/program-driver-fixture";
 import { kernelSyscallSubmitModules } from "./support/syscall-submit-module";
 import { bindPlainProgramFacts } from "./support/program-facts";
-import { sharedProgramFacts } from "../src/program-facts";
+import { sharedProgramFacts } from "../src/program/program-facts";
 
 const syscallSubmit = await kernelSyscallSubmitModules();
 const forkResumeStatus = new SharedArrayBuffer(4);
@@ -72,7 +72,7 @@ async function actualCloneRetirementControl(
   };
   const cloneDone = vi.fn();
   // The rule is the kernel's (runtime_core::worker_left).
-  const workerLeft = vi.fn<CentralizedKernelWorker["workerLeft"]>(() => WORKER_LEFT.expected);
+  const workerLeft = vi.fn<KernelDriver["workerLeft"]>(() => WORKER_LEFT.expected);
   const kernelWorker = Object.assign(await decidingKernel(), {
     wasmModules: new WasmModuleCache(),
     // No program in the fixture loads a library.
@@ -105,7 +105,7 @@ async function actualCloneRetirementControl(
     },
     retireChannels,
     workerLeft,
-  } satisfies Pick<CentralizedKernelWorker,
+  } satisfies Pick<KernelDriver,
     "wasmModules" | "sharedLibraries" | "isExecHandoffActive" | "cloneDone" | "giveBackThreadSlot" |
     "getWorkerRealtimeClock" | "syscallSubmitModules" | "forkResumeStatus" | "retirementChecksModule" |
     "direct" |

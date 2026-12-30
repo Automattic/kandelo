@@ -349,7 +349,7 @@ fn is_js_line_terminator(c: char) -> bool {
 }
 
 /// Decode a `#!` interpreter line exactly as the host's former `parseShebang`
-/// did (`host/src/exec-target.ts`).
+/// did (`host/src/kernel/exec-target.ts`).
 ///
 /// Contract, ported byte-for-byte:
 ///   * require the `#!` magic (`0x23 0x21`); fewer than two bytes → `None`.

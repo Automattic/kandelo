@@ -4,10 +4,10 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { WasmModuleCacheStats } from "../../../host/src/wasm-module-cache";
+import type { WasmModuleCacheStats } from "../../../host/src/kernel/wasm-module-cache";
 
 // Programs that open the same libraries share one compiled copy of each
-// (host/src/shared-libraries.ts). host/test/loaded-libraries.test.ts has the
+// (host/src/kernel/shared-libraries.ts). host/test/loaded-libraries.test.ts has the
 // Node half and the refusals.
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");

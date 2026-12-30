@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type KernelEntryEffectRegistrar,
   KernelEntryGate,
-} from "../src/kernel-entry-gate";
+} from "../src/kernel/entry-gate";
 
 type TestIngress = "first" | "follower";
 

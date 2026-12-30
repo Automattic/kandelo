@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   readWasmImportDescriptors,
-} from "../src/constants";
+} from "../src/shared/constants";
 import { detectPtrWidth } from "./support/pointer-width";
 import { artifactPolicyFailures } from "./support/artifact-policy";
 

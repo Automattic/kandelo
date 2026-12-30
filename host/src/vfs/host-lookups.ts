@@ -10,10 +10,10 @@
 
 import * as fs from "node:fs";
 import * as nodePath from "node:path";
-import { decodeName, nativePath } from "../file-name";
+import { decodeName, nativePath } from "../program/file-name";
 import { AT_FLAGS, OPEN_FLAGS } from "../generated/abi";
 import { nativeStat } from "../platform/native-metadata";
-import type { ComponentWalk, MountRootAttributes, StatResult } from "../types";
+import type { ComponentWalk, MountRootAttributes, StatResult } from "../shared/types";
 
 /** Directories whose identity is remembered; reaching it starts afresh. */
 const KNOWN_DIRECTORY_LIMIT = 4096;

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { resolveBinary } from "../../src/binary-resolver";
+import { resolveBinary } from "../../src/shared/binary-resolver";
 
 export const INSPECTION_MUTATION = [
   "set -e",

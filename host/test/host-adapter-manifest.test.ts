@@ -17,12 +17,12 @@ import {
 } from "../src/generated/abi";
 import {
   validateKernelHostAdapterManifest,
-} from "../src/host-adapter-manifest";
+} from "../src/kernel/host-adapter-manifest";
 import {
   createKernelEntryGatedInstance,
   createKernelEntryScopedInstance,
   KernelEntryGate,
-} from "../src/kernel-entry-gate";
+} from "../src/kernel/entry-gate";
 
 const MANIFEST_OFFSET = 64;
 

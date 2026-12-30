@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { openOpfsDeferredByteStorage } from "../src/vfs/opfs-deferred-byte-storage";
 import type { ResolutionKernel, RootfsResolution } from "../src/vfs/deferred-fetch";
 import type { RootSource } from "../src/vfs/root-files";
-import { configureRootfsOverlayFromImage } from "../src/process-lifecycle";
-import { awaitContent, type PreparedExecKernel } from "../src/exec-target";
+import { configureRootfsOverlayFromImage } from "../src/kernel/process-lifecycle";
+import { awaitContent, type PreparedExecKernel } from "../src/kernel/exec-target";
 
 /**
  * The host's part in reading deferred files: address mapping, waiting for

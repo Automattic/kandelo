@@ -11,7 +11,7 @@ import {
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const browserKernelModulePath = resolve(
   __dirname,
-  "../../../host/src/browser-kernel-host.ts",
+  "../../../host/src/owner/browser/computer.ts",
 );
 // The Rust image writer. Its wasm arrives as bytes from Node, the shape the
 // program fixtures already use, because `KandeloImageFs.create()` is
@@ -64,10 +64,10 @@ async function runBrowserFixture(
       argv0,
       maxMemoryPages,
     }) => {
-      // WHY: BrowserKernel already imports the VFS modules. Loading the host
+      // WHY: BrowserComputer already imports the VFS modules. Loading the host
       // entry first avoids asking a cold Vite server to optimize the same
       // dependency graph through two concurrent dynamic imports.
-      const { BrowserKernel } = await import(
+      const { BrowserComputer } = await import(
         /* @vite-ignore */ browserKernelModuleUrl
       );
       const { KandeloImageFs } = await import(
@@ -77,7 +77,7 @@ async function runBrowserFixture(
       let stdout = "";
       let stderr = "";
       const diagnostics: Array<{ source: string; message: string }> = [];
-      const kernel = new BrowserKernel({
+      const kernel = new BrowserComputer({
         maxWorkers: 4,
         ...(maxMemoryPages === undefined ? {} : { maxPages: maxMemoryPages }),
         onStdout: (_pid: number, data: Uint8Array) => {
@@ -97,7 +97,7 @@ async function runBrowserFixture(
 
       try {
         // WHY: these fixtures do not use files. A minimal image keeps this a
-        // BrowserKernel integration proof without coupling it to the much
+        // BrowserComputer integration proof without coupling it to the much
         // larger shell image or its package publication state.
         const imageOwner = KandeloImageFs.create(new Uint8Array(imageModuleBytes));
         const vfsImage = await imageOwner.saveImage();
@@ -175,7 +175,7 @@ test("Chromium preserves the parent across root and later continuation ENOMEM", 
     p11Path,
     "p_11_fork_continuation_enomem",
     // Keep the exhaustion loop bounded while leaving enough initial pages for
-    // the program and BrowserKernel-owned channel/control memory.
+    // the program and BrowserComputer-owned channel/control memory.
     384,
   );
 

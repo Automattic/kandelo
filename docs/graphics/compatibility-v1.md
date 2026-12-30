@@ -3356,7 +3356,7 @@ observations remain distinct. No main/individual-change gain is established.
 The earlier selected-context candidate remains available, without tracing, at
 http://127.0.0.1:5678/pages/kandelo/ . This experimental local source proxy
 retains normalc775 artifacts and comparator, applying only the committeda196
-kernel.ts/GL-registry selection delta. Its two actual HTTP module outputs
+kernel/instance.ts/GL-registry selection delta. Its two actual HTTP module outputs
 match the reviewed production transformation; HTML200/COOP/COEP pass. It is
 not a fresh combined normal build and excludes the later Rust resize repair.
 Server job `responsiveness-experimental-preview-r1-1031-111602-7713` remains
@@ -16669,7 +16669,7 @@ continues; this policy does not rewrite its sealed recipe or evidence.
 
 A direct Node24.15.0 diagnostic runs without an SDK, kernel, program,
 package or image build/load. It imports the actual production native helper
-and compares it with the exact scan fragment from committed6bf kernel.ts.
+and compares it with the exact scan fragment from committed6bf kernel/instance.ts.
 Both use the same two bounded shared memories. The native measurement
 includes descriptor/module lookup, a fresh Instance, exports access and
 invocation. Common provider/range proof, changed-case owned copying and

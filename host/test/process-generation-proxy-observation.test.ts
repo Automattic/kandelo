@@ -1,17 +1,17 @@
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { expect, it } from "vitest";
-import type { ProcessGenerationEvent } from "../src/process-generation-observation";
-import { internals } from "../src/internals";
+import type { ProcessGenerationEvent } from "../src/shared/process-generation-observation";
+import { internals } from "../src/owner/internals";
 
 for (const peer of ["node", "browser"] as const) {
   it(`${peer} actual proxy listener separates rebooted image IDs and rejects stale worker events`, async () => {
     const received: ProcessGenerationEvent[] = [];
     const options = { onProcessGenerationEvent: (event: ProcessGenerationEvent) => received.push(event) };
     const host = internals(peer === "node"
-      ? new (await import("../src/node-kernel-host")).NodeKernelHost({}, options)
-      : new (await import("../src/browser-kernel-host")).BrowserKernel({}, options));
-    const file = new URL(`../src/${peer}-kernel-host.ts`, import.meta.url);
+      ? new (await import("../src/owner/node/computer")).NodeComputer({}, options)
+      : new (await import("../src/owner/browser/computer")).BrowserComputer({}, options));
+    const file = new URL(`../src/owner/${peer}/computer.ts`, import.meta.url);
     const ast = ts.createSourceFile(file.pathname, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
     // Node drops stale process-generation events by comparing against
     // `observationWorker`. The browser listener drops every message from a

@@ -963,7 +963,7 @@ fn run_guest(guest: &Guest, channel: u64, start: Start) -> Result<()> {
     // Fork instrumentation moves the module's start function, which copies
     // its data segments into memory, into this export, and the JavaScript
     // hosts call it before the program runs
-    // (host/src/fork-activation-registry.ts). Without it, an instrumented
+    // (host/src/program/fork-activation-registry.ts). Without it, an instrumented
     // program ran with zeroed static data.
     if let Some(bootstrap) = instance.get_func(&mut store, WPK_FORK_EXPORT_MODULE_BOOTSTRAP) {
         bootstrap.typed::<(), ()>(&store)?.call(&mut store, ())?;

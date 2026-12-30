@@ -1,15 +1,15 @@
-import type { BrowserKernel } from "@host/browser-kernel-host";
-import { formatErrorSummary } from "@host/host-diagnostic";
+import type { BrowserComputer } from "@host/owner/browser/computer";
+import { formatErrorSummary } from "@host/shared/host-diagnostic";
 
 export class UnconfirmedPersistentKernelQuiescence extends Error {
-  constructor(readonly kernel: BrowserKernel, options?: ErrorOptions) {
+  constructor(readonly kernel: BrowserComputer, options?: ErrorOptions) {
     const detail = options?.cause === undefined ? "" : `: ${formatErrorSummary(options.cause)}`;
     super(`persistent kernel storage quiescence is unconfirmed; computer remains locked${detail}`, options);
   }
 }
 
 export class UnconfirmedPersistentBridgeQuiescence extends UnconfirmedPersistentKernelQuiescence {
-  constructor(kernel: BrowserKernel, cause: unknown) {
+  constructor(kernel: BrowserComputer, cause: unknown) {
     super(kernel, { cause });
     this.message = "persistent HTTP bridge ownership is uncertain; computer remains locked until reload";
   }

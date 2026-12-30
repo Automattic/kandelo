@@ -79,7 +79,7 @@ for (const { maximum, rounds } of [{ maximum: 2048, rounds: 4 }, { maximum: 8, r
       }
       return total;
     }, {
-      hostUrl: new URL(`/@fs/${resolve(import.meta.dirname, "../../../host/src/instance-memory-size.ts")}`, baseURL).href,
+      hostUrl: new URL(`/@fs/${resolve(import.meta.dirname, "../../../host/src/program/instance-memory-size.ts")}`, baseURL).href,
       wasm: SIZE_MODULE,
       maximum,
       rounds,

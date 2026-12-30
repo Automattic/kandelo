@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { NodeWorkerAdapter } from "../src/worker-adapter";
+import { NodeWorkerAdapter } from "../src/shared/worker-adapter";
 
 describe("the stack of a program's Worker", () => {
   it("runs a deeply recursive Wasm workload inside the configured worker stack", async () => {

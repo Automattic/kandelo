@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync, statSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload } from "../../../host/src/constants";
-import { NodeKernelHost, internals } from "../../../host/src/node-kernel-host";
+import { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload } from "../../../host/src/shared/constants";
+import { NodeComputer, internals } from "../../../host/src/owner/node/computer";
 import { readRustCompilerJob as readGuestJob } from "../../../host/test/fixtures/rust-guest-job";
 import {
   buildDubGuestImage,
@@ -50,7 +50,7 @@ if (statSync(dSdk).isDirectory()) {
 const image = await buildDubGuestImage({ cSdk: bytes(cSdk), d });
 
 let commandNumber = 0;
-async function run(host: NodeKernelHost, argv: string[]) {
+async function run(host: NodeComputer, argv: string[]) {
   const id = `d-guest-${++commandNumber}`;
   const timeoutMs = 600_000;
   console.log(argv.join(" "));
@@ -68,7 +68,7 @@ async function run(host: NodeKernelHost, argv: string[]) {
   return result;
 }
 
-const assertProgramAbi = async (host: NodeKernelHost, path: string) => {
+const assertProgramAbi = async (host: NodeComputer, path: string) => {
   const program = await host.readFileFromVfs(path);
   assert(program, `${path} is missing`);
   const programAbi = readWasmCustomSectionPayload(Uint8Array.from(program).buffer, ABI_CONTRACT_SECTION);
@@ -76,7 +76,7 @@ const assertProgramAbi = async (host: NodeKernelHost, path: string) => {
 };
 
 try {
-  const online = new NodeKernelHost({ maxWorkers: 10, enableTcpNetwork: true });
+  const online = new NodeComputer({ maxWorkers: 10, enableTcpNetwork: true });
   let cachedImage: Uint8Array;
   try {
     await online.start({ from: image, kernel: kernel.slice(0) });
@@ -92,7 +92,7 @@ try {
 
   // Reboot the saved filesystem without network egress and rebuild from the
   // package cache.
-  const offline = new NodeKernelHost({ maxWorkers: 10 }, { offlineEgressLink: true });
+  const offline = new NodeComputer({ maxWorkers: 10 }, { offlineEgressLink: true });
   try {
     await offline.start({ from: cachedImage, kernel: kernel.slice(0) });
     const rebuild = await run(offline, ["/usr/bin/dub", "run", "--skip-registry=all", "--force", "--verbose"]);

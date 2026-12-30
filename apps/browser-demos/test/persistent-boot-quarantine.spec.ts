@@ -1,11 +1,11 @@
 import { resolve } from "node:path";
 import { expect, type Page } from "../playwright-test";
-import type { LiveKernelHost } from "../../../web-libs/kandelo-session/src/kernel-host";
+import type { ActiveComputer } from "../../../web-libs/kandelo-session/src/kernel-host";
 import { galleryProductForProfile, vfsImageUrlForProduct } from "./support/kandelo-machine";
 import { opfsTest as test } from "./support/opfs-page";
 
 interface QuarantineProbe {
-  host?: LiveKernelHost;
+  host?: ActiveComputer;
   replacement?: Promise<void>;
   barrierName?: string;
   releaseBarrier?: () => void;
@@ -63,7 +63,7 @@ for (const outcome of ["reject", "native-barrier"] as const) {
           private stopped = false;
           constructor(url: string | URL, options?: WorkerOptions) {
             super(url, options);
-            this.kernelWorker = String(url).includes("browser-kernel-worker-entry");
+            this.kernelWorker = String(url).includes("kernel-worker");
             if (this.kernelWorker) state.kernelStarts++;
           }
           override terminate(): void {

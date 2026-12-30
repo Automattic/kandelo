@@ -1,7 +1,7 @@
 import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from "node:child_process";
 import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { localBinariesDir } from "../src/binary-resolver";
+import { localBinariesDir } from "../src/shared/binary-resolver";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 

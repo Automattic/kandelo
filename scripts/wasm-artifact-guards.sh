@@ -1027,7 +1027,7 @@ _wasm_structural_loader_identity() {
 
 # Print `executable` or `side-module` for a structurally decoded Wasm module.
 # A valid Kandelo side module carries exactly one `dylink.0` custom section as
-# its first section, matching the runtime loader contract in host/src/dylink.ts.
+# its first section, matching the runtime loader contract in host/src/program/dylink.ts.
 # Return a status greater than 1 for a decoder failure or a misplaced/duplicate
 # marker so callers cannot reinterpret malformed side-module input as a process
 # executable.
@@ -1087,7 +1087,7 @@ wasm_artifact_role() {
 
 # Validate the import shape that the Kandelo dynamic linker can instantiate.
 # Side modules share the process memory and may import only from the namespaces
-# that host/src/dylink.ts supplies. Print the detected memory architecture.
+# that host/src/program/dylink.ts supplies. Print the detected memory architecture.
 wasm_validate_side_module_imports() {
     local path="${1:-}"
     wasm_is_binary "$path" || return 2

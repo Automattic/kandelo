@@ -56,7 +56,7 @@ the defect: 1 of 24 measured launches did, for a reason not traced.
 
 On WebKit browsers every long-lived Worker that waits in its event loop takes
 a few turns of that loop after each activity (`WorkerEventLoopTurns` in
-`host/src/worker-event-loop-turns.ts`): the process and thread Workers,
+`host/src/program/worker-event-loop-turns.ts`): the process and thread Workers,
 spares included, the Worker supervisor, the kernel Worker, the Worker that
 adds retirement checks to programs, the GPU Worker, the Linux engine's Worker
 and the OPFS proxy Worker. A turn is a no-op timer:
@@ -95,7 +95,7 @@ Costs and limits:
 - A Worker blocked in guest code or in an atomic wait takes no turns, so its
   turns do not happen. The first messages it reads after it returns to its
   event loop can still wait a second. For a process Worker that is only its
-  drain at the end (`host/src/wasm-instance-retention.ts`): the kernel has
+  drain at the end (`host/src/program/wasm-instance-retention.ts`): the kernel has
   its terminal fence by then, so the exit is not delayed, but the Worker and
   its memory can go a second later.
 - If WebKit delays the timers of workers in a hidden page, the stall can
@@ -210,7 +210,7 @@ answers promptly on Chromium and Firefox.
 
 ## Removal criteria
 
-Remove `host/src/worker-event-loop-turns.ts` and its callers when
+Remove `host/src/program/worker-event-loop-turns.ts` and its callers when
 `repro.html` no longer reproduces on the latest released Safari and on the
 oldest one Kandelo supports. Check with
 `apps/browser-demos/test/launch-after-idle.spec.ts` on WebKit without the

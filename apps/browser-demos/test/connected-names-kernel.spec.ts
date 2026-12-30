@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
 // Actual browser workers and Rust/Wasm VFS. This does not run guest Node or DNS.
@@ -17,18 +17,18 @@ test("native connected-name files follow peer membership and boot lifetime", asy
   await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
   await page.goto(new URL("/pages/test-runner/?minimal=1", baseURL).href);
   await page.waitForFunction(() => (window as any).__testRunnerReady === true);
-  const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+  const modulePath = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
   const result = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl }) => {
-    const { BrowserKernel, internals } = await import(moduleUrl);
+    const { BrowserComputer, internals } = await import(moduleUrl);
     // This small filesystem fixture deliberately uses bounded kernel ceilings.
-    const host = new BrowserKernel({ maxWorkers: 1 }, { kernelMaxPages: 4096 });
-    const peer = new BrowserKernel({ maxWorkers: 1 }, { kernelMaxPages: 4096 });
+    const host = new BrowserComputer({ maxWorkers: 1 }, { kernelMaxPages: 4096 });
+    const peer = new BrowserComputer({ maxWorkers: 1 }, { kernelMaxPages: 4096 });
     const path = "/run/kandelo/hosts-connected";
-    const initialize = async (machine: InstanceType<typeof BrowserKernel>) => machine.start({
+    const initialize = async (machine: InstanceType<typeof BrowserComputer>) => machine.start({
       from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
       kernel: await (await fetch(kernelUrl)).arrayBuffer(),
     });
-    const read = async (machine: InstanceType<typeof BrowserKernel>) => {
+    const read = async (machine: InstanceType<typeof BrowserComputer>) => {
       const bytes = await machine.readFileFromVfs(path);
       if (bytes === null) throw new Error("Connected-name file was not published");
       return new TextDecoder().decode(bytes);

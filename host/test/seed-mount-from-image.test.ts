@@ -4,10 +4,10 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { resolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import { NodeComputer } from "../src/owner/node/computer";
 
-const hosts: NodeKernelHost[] = [];
+const hosts: NodeComputer[] = [];
 const directories: string[] = [];
 afterEach(async () => {
   for (const host of hosts.splice(0)) await host.destroy();
@@ -36,8 +36,8 @@ function parent(): string {
   return directory;
 }
 
-async function boot(rootfsImage: Uint8Array, hostPath: string, onStdout?: (data: Uint8Array) => void): Promise<NodeKernelHost> {
-  const host = new NodeKernelHost({
+async function boot(rootfsImage: Uint8Array, hostPath: string, onStdout?: (data: Uint8Array) => void): Promise<NodeComputer> {
+  const host = new NodeComputer({
     extraMounts: [{ mountPoint: "/srv", hostPath, uid: 1000, gid: 1000, seedFromImage: true }],
     onStdout: (_pid, data) => onStdout?.(data),
   });

@@ -48,10 +48,10 @@ test("guest Rust tools format, lint, document and run a doctest on an OPFS disk"
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const moduleUrl = (path: string) => new URL(`/@fs/${fileURLToPath(new URL(path, import.meta.url))}`, baseURL).href;
     const result = await page.evaluate(async options => {
-      const [{ BrowserKernel, internals }, { exerciseRustDevtools }] = await Promise.all([
+      const [{ BrowserComputer, internals }, { exerciseRustDevtools }] = await Promise.all([
         import(options.kernelModule), import(options.fixtureModule),
       ]);
-      const host = new BrowserKernel({ maxWorkers: 8 });
+      const host = new BrowserComputer({ maxWorkers: 8 });
       const name = `rust-devtools-${crypto.randomUUID()}`;
       try {
         await internals(host).start({
@@ -64,7 +64,7 @@ test("guest Rust tools format, lint, document and run a doctest on an OPFS disk"
       } finally { await host.destroy(); }
     }, {
       origin, lazyUrlMap, env: rustCompilerEnv,
-      kernelModule: moduleUrl("../../../host/src/browser-kernel-host.ts"),
+      kernelModule: moduleUrl("../../../host/src/owner/browser/computer.ts"),
       fixtureModule: moduleUrl("../../../host/test/fixtures/rust-devtools.ts"),
     });
     expect(result.results["doctests"].stdout).toContain("1 passed; 0 failed");

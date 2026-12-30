@@ -9,7 +9,7 @@
  */
 import * as React from "react";
 import type { ExchangeOfferItem } from "../../../../../web-libs/kandelo-session/src/exchange-session";
-import { useExchangeConsumer, useKernelHost } from "../kernel-host/react";
+import { useExchangeConsumer, useActiveComputer } from "../kernel-host/react";
 import { countUsage, offerFiles } from "./usage-events";
 
 /** The kernel's batch limits (crates/runtime-core/src/exchange/batches.rs). */
@@ -99,7 +99,7 @@ export function useExchangeDrop(enabled = true): {
   refused: boolean;
   handlers: Pick<React.HTMLAttributes<HTMLElement>, "onDragOver" | "onDragLeave" | "onDrop">;
 } {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const consumer = useExchangeConsumer();
   const [dragActive, setDragActive] = React.useState(false);
   const refused = consumer?.state === "unavailable";

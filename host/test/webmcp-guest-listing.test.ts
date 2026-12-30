@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { VfsDirEntrySnapshot as VfsDirEntry } from '../src/vfs/vfs';
-import type { KernelHost } from '../../web-libs/kandelo-session/src/kernel-host';
+import type { ActiveComputer } from '../../web-libs/kandelo-session/src/kernel-host';
 import { listGuestDirectory, setWebMcpSession } from '../../apps/browser-demos/pages/kandelo/webmcp/runtime';
 
 function runningHost(entries: VfsDirEntry[] | null) {
@@ -8,7 +8,7 @@ function runningHost(entries: VfsDirEntry[] | null) {
     getStatus: () => 'running',
     subscribeStatus: () => () => {},
     readVfsDir: async () => entries,
-  } as unknown as KernelHost;
+  } as unknown as ActiveComputer;
   setWebMcpSession(host, { uid: 1000, gid: 1000, env: [] });
   return host;
 }

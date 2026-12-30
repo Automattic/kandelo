@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   ABI_CONTRACT_SECTION,
   readWasmCustomSectionPayload,
-} from "../src/constants";
+} from "../src/shared/constants";
 
 // ---------------------------------------------------------------------------
 // Minimal wasm builder: a module exporting `__abi_version` returning `abi`,

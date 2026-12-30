@@ -291,11 +291,11 @@ Node.js and browser hosts are peers. Shared runtime changes need both unless
 a documented platform boundary explains the difference. Keep the same kernel
 usable from non-JavaScript engines such as Wasmtime. On the JavaScript hosts,
 run the kernel in a dedicated worker. Never instantiate
-`CentralizedKernelWorker` on the main thread.
+`KernelDriver` on the main thread.
 
 Memory ceilings consume reservation budget on WebKit/JavaScriptCore at
 construction. Account for that cost before adding or raising one; budgets
-live in `host/src/runtime-memory-profile.ts`. The main thread must never own
+live in `host/src/shared/runtime-memory-profile.ts`. The main thread must never own
 a VFS `SharedArrayBuffer`: compose in a worker and transfer plain bytes.
 Persistent browser/audio realms must never receive guest
 `WebAssembly.Memory` or its views. Use bounded independent device buffers
@@ -335,7 +335,7 @@ justification and exit condition; see
 ## Browser And User Contract
 
 Read [browser and user guidance](docs/agent-guidance/browser-and-user.md)
-before changing browser demos, `KernelHost`, boot descriptors, sharing,
+before changing browser demos, `ActiveComputer`, boot descriptors, sharing,
 persistence, service-worker bridges or image metadata. Reusable session
 contracts belong in `web-libs/kandelo-session`; React wiring and page
 fixtures belong in `apps/browser-demos`.
@@ -360,7 +360,7 @@ changes require all benchmark suites on Node and in every supported browser
 (Chromium, Firefox, WebKit) with before/after comparison. Bound narrower
 evidence explicitly; if unmeasured, say so.
 
-Do not repeat known-bad `host/src/kernel-worker.ts` changes: syscall argument
+Do not repeat known-bad `host/src/kernel/driver.ts` changes: syscall argument
 count tables, syscall classification sets, cached channel `DataView` or
 `Int32Array` objects, or conditional debug-ring logging for trivial syscalls.
 

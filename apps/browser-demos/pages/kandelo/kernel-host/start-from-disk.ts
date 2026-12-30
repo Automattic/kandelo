@@ -1,5 +1,5 @@
-import type { BrowserKernel, BrowserMachineStartOptions } from "../../../../../host/src/browser-kernel-host";
-import { internals } from "../../../../../host/src/internals";
+import type { BrowserComputer, BrowserMachineStartOptions } from "../../../../../host/src/owner/browser/computer";
+import { internals } from "../../../../../host/src/owner/internals";
 import type { StagedSourceImage } from "./opfs-source-image";
 import { moveImageIntoDisk } from "./saved-disk";
 
@@ -19,7 +19,7 @@ export interface DiskStart extends Pick<BrowserMachineStartOptions, "kernel" | "
  * its capacity and a journal, and that is all of its setup: the page changes no
  * file on it.
  */
-export async function startFromDisk(kernel: BrowserKernel, { name, lease, image, ...start }: DiskStart): Promise<void> {
+export async function startFromDisk(kernel: BrowserComputer, { name, lease, image, ...start }: DiskStart): Promise<void> {
   const savedComputer = { name, lock: lease };
   if (image === undefined) {
     await internals(kernel).start({ from: "disk", savedComputer, ...start });

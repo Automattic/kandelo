@@ -8,9 +8,9 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { SharedLibraryMachine } from "./support/shared-library-machine";
-import { internals } from "../src/internals";
+import { internals } from "../src/owner/internals";
 
 const ready = tryResolveBinary("kernel.wasm") !== null
   && existsSync(join(import.meta.dirname, "../../local-binaries/kandelo_image_module32.wasm"));

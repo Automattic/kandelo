@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
@@ -31,14 +31,14 @@ test("sounds play at their real length after a machine has been silent", async (
   await page.route("**/__idle_kernel", route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
   await page.route("**/__idle_image", route => route.fulfill({ body: Buffer.from(imageBytes) }));
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-  const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+  const module = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
 
   // Only a real click may start audio, so the machine boots first.
   await page.evaluate(async ({ url }) => {
-    const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
+    const { BrowserComputer, internals } = await import(/* @vite-ignore */ url);
     const state = (window as any).__idleAudio = { output: "", activity: [] as boolean[], internals } as any;
     const append = (data: Uint8Array) => { state.output += new TextDecoder().decode(data); };
-    const kernel = state.kernel = new BrowserKernel({ onStdout: (_pid: number, data: Uint8Array) => append(data), onStderr: (_pid: number, data: Uint8Array) => append(data) });
+    const kernel = state.kernel = new BrowserComputer({ onStdout: (_pid: number, data: Uint8Array) => append(data), onStderr: (_pid: number, data: Uint8Array) => append(data) });
     await kernel.start({
       from: new Uint8Array(await (await fetch("/__idle_image")).arrayBuffer()),
       kernel: await (await fetch("/__idle_kernel")).arrayBuffer(),

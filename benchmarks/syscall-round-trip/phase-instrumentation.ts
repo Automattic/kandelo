@@ -64,8 +64,8 @@ export function instrumentRuntime({
   return {
     name: "syscall-phase-instrumentation",
     setup(build) {
-      build.onLoad({ filter: /\/(?:kernel-worker|heap-safepoint|group-memory-resources)\.ts$/ }, ({path}) => {
-        const kernelWorker = path.endsWith("/kernel-worker.ts");
+      build.onLoad({ filter: /\/(?:kernel\/driver|heap-safepoint|group-memory-resources)\.ts$/ }, ({path}) => {
+        const kernelWorker = path.endsWith("/kernel/driver.ts");
         if (!phases && !kernelWorker) return;
         let source = readFileSync(path, "utf8");
         if (splitCapture && kernelWorker) {

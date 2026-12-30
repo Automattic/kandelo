@@ -6,11 +6,11 @@
  * module_exception_codec_node.rs of crates/fork-instrument.
  */
 import { describe, expect, it } from "vitest";
-import { ForkAnyrefTransitTable } from "../src/fork-anyref-transit";
-import { ForkFunctionCatalog } from "../src/fork-function-catalog";
-import { type ForkReferenceModule, ForkReferences } from "../src/fork-references";
-import { ForkStaticRootCatalog } from "../src/fork-static-root-catalog";
-import type { ForkCore } from "../src/fork-core";
+import { ForkAnyrefTransitTable } from "../src/program/fork-anyref-transit";
+import { ForkFunctionCatalog } from "../src/program/fork-function-catalog";
+import { type ForkReferenceModule, ForkReferences } from "../src/program/fork-references";
+import { ForkStaticRootCatalog } from "../src/program/fork-static-root-catalog";
+import type { ForkCore } from "../src/program/fork-core";
 import {
   ForkCoreOperation,
   WPK_FORK_GC_CODEC_HEADER_SIZE,

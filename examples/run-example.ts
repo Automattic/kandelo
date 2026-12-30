@@ -1,7 +1,7 @@
 /**
  * run-example.ts — Run any compiled .wasm example on the kernel.
  *
- * Uses NodeKernelHost which spawns the kernel in a dedicated worker_thread
+ * Uses NodeComputer which spawns the kernel in a dedicated worker_thread
  * for optimal syscall throughput.
  *
  * Usage:
@@ -15,8 +15,8 @@
 
 import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from "fs";
 import { resolve, dirname, isAbsolute } from "path";
-import { NodeKernelHost, internals } from "../host/src/node-kernel-host";
-import { resolveBinary, tryResolveBinaries } from "../host/src/binary-resolver";
+import { NodeComputer, internals } from "../host/src/owner/node/computer";
+import { resolveBinary, tryResolveBinaries } from "../host/src/shared/binary-resolver";
 import { writeAllSync } from "./run-example-output";
 import { assertPersistentFixtureUnchanged, inspectPersistentFixture } from "./run-example-persistence-verification";
 import {
@@ -437,7 +437,7 @@ async function main() {
         }
     };
 
-    let host: NodeKernelHost | undefined;
+    let host: NodeComputer | undefined;
     let status = 1;
     try {
         const setupErrorFile = process.env.KANDELO_RUNNER_SETUP_ERROR_FILE;
@@ -464,7 +464,7 @@ async function main() {
             ));
             persistentImage = { file };
         }
-        host = new NodeKernelHost({
+        host = new NodeComputer({
             maxWorkers: 4,
             onStdout: (_pid, data) => writeGuestOutput(process.stdout, data),
             onStderr: (_pid, data) => writeGuestOutput(process.stderr, data),
@@ -545,7 +545,7 @@ async function main() {
                 if (shutdownFailure !== null) {
                     throw new Error(`persistent runner shutdown sync failed: ${shutdownFailure}`);
                 }
-                const reopened = new NodeKernelHost({
+                const reopened = new NodeComputer({
                     maxWorkers: 4,
                 });
                 try {

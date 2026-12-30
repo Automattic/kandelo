@@ -1,6 +1,6 @@
 import { MACHINE_REQUEST_WIRE as WIRE, STRUCT_SIZE_WASM_STAT } from "../../src/generated/abi";
-import type { CentralizedKernelWorker } from "../../src/kernel-worker";
-import { AnswerReader, halves, isGone, joinPieces, MACHINE_REQUEST, readFileAnswer, readListing } from "../../src/machine-request";
+import type { KernelDriver } from "../../src/kernel/driver";
+import { AnswerReader, halves, isGone, joinPieces, MACHINE_REQUEST, readFileAnswer, readListing } from "../../src/shared/request-record";
 
 /** What a request asks, for a test that stands in for the kernel. */
 export function readMachineRequest(message: { record: Uint8Array }) {
@@ -33,44 +33,44 @@ export function describeFile(mode: number, size: number): Uint8Array<ArrayBuffer
   return bytes;
 }
 
-export async function readMachineFile(worker: CentralizedKernelWorker, path: string) {
+export async function readMachineFile(worker: KernelDriver, path: string) {
   return readFileAnswer(await worker.requests.ask(MACHINE_REQUEST.readFile, path, [0, 1 << 20, 1]));
 }
 
-export async function listMachineDirectory(worker: CentralizedKernelWorker, path: string) {
+export async function listMachineDirectory(worker: KernelDriver, path: string) {
   return readListing(await worker.requests.ask(MACHINE_REQUEST.listDirectory, path));
 }
 
-export async function writeMachineFile(worker: CentralizedKernelWorker, path: string, data: Uint8Array, mode = 0o644) {
+export async function writeMachineFile(worker: KernelDriver, path: string, data: Uint8Array, mode = 0o644) {
   await worker.requests.ask(MACHINE_REQUEST.writeFile, path, [mode, data.byteLength], data);
 }
 
 /** The size of the kernel's own memory in pages of 64 KiB. */
-export async function kernelMemoryPages(worker: CentralizedKernelWorker): Promise<number> {
+export async function kernelMemoryPages(worker: KernelDriver): Promise<number> {
   return new AnswerReader(joinPieces(await worker.requests.ask(MACHINE_REQUEST.kernelMemory, ""))).number() / 65_536;
 }
 
-export async function forkCount(worker: CentralizedKernelWorker, pid: number): Promise<bigint> {
+export async function forkCount(worker: KernelDriver, pid: number): Promise<bigint> {
   return BigInt(new AnswerReader(joinPieces(await worker.requests.ask(MACHINE_REQUEST.forkCount, "", [pid]))).number());
 }
 
 /** Give a program standard input, and with `last` its end. Resolves once the
  * program's pipe has taken all of it. */
-export async function giveInput(worker: CentralizedKernelWorker, pid: number, data: Uint8Array, last = false) {
+export async function giveInput(worker: KernelDriver, pid: number, data: Uint8Array, last = false) {
   await worker.requests.ask(MACHINE_REQUEST.giveInput, "", [pid, data.byteLength, last ? 1 : 0], data);
 }
 
-export async function reportInput(worker: CentralizedKernelWorker, records: Uint8Array) {
+export async function reportInput(worker: KernelDriver, records: Uint8Array) {
   await worker.requests.ask(MACHINE_REQUEST.reportInput, "", [records.byteLength], records);
 }
 
 /** Report the first CRTC's display, in device pixels. */
-export async function reportDisplay(worker: CentralizedKernelWorker, width: number, height: number) {
+export async function reportDisplay(worker: KernelDriver, width: number, height: number) {
   await worker.requests.ask(MACHINE_REQUEST.reportDisplay, "", [1, halves(width * 256, height * 256)]);
 }
 
 /** Resolves false if there is no such process. */
-export function signalProcess(worker: CentralizedKernelWorker, pid: number, signum: number): Promise<boolean> {
+export function signalProcess(worker: KernelDriver, pid: number, signum: number): Promise<boolean> {
   return worker.requests.ask(MACHINE_REQUEST.signal, "", [pid, signum]).then(() => true, (error: unknown) => {
     if (isGone(error)) return false;
     throw error;

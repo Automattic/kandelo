@@ -6,7 +6,7 @@
  *
  * - the CRTC color stage (kms-color-stage.ts), recognized by `u_lut`, is
  *   evaluated per fragment exactly as its GLSL states;
- * - the scanout presenter (kernel-worker.ts), recognized by `u_scanout`, is
+ * - the scanout presenter (kernel/driver.ts), recognized by `u_scanout`, is
  *   evaluated at 1:1 scale (texel centers, so filtering returns the texel);
  * - the YUV converter (yuv-gpu-convert.ts), recognized by `u_luma`, is
  *   evaluated per fragment exactly as its GLSL states (float32 arithmetic).

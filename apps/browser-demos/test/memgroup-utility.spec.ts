@@ -15,8 +15,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join, resolve } from 'node:path';
 import { KandeloImageFs } from '../../../images/vfs/lib/kandelo-image-fs';
 import { ensureDirRecursive } from '../../../images/vfs/scripts/vfs-image-helpers';
-import { resolveBinary } from '../../../host/src/binary-resolver';
-import { sharedMemoryProgramPath } from '../../../host/src/shared-memory-program';
+import { resolveBinary } from '../../../host/src/shared/binary-resolver';
+import { sharedMemoryProgramPath } from '../../../host/src/program/shared-memory-program';
 import { extractZipEntry, parseZipCentralDirectory } from '../../../images/vfs/lib/zip';
 import { compileSdkFixture } from '../../../host/test/support/compile-sdk-fixture';
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from './support/browser-memory-boundary';
@@ -70,18 +70,18 @@ test.afterAll(() => {
 
 type Run = { argv: string[]; code: number; stdout: string; stderr: string; groupsAfter: number };
 
-/** Boot one BrowserKernel in the page and run the utility once per argument
+/** Boot one BrowserComputer in the page and run the utility once per argument
  * list, in order. After each run the machine's groups are read once it lists
  * none or ten seconds have passed: a group ends with its last member, and
  * its retirement follows the exit. */
 async function machine(page: import('@playwright/test').Page, commands: string[][]): Promise<{ runs: Run[]; diagnostics: unknown[] }> {
     return await page.evaluate(async ({ root, out, commands, utility, total }) => {
-        const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserComputer, internals } = await import(`/@fs${root}/host/src/owner/browser/computer.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         let stdout = '', stderr = '';
         const diagnostics: unknown[] = [];
-        const host = new BrowserKernel({
+        const host = new BrowserComputer({
             maxPages: 2048,
             onStdout: (_pid: number, bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
             onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },

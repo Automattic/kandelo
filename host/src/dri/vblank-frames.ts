@@ -3,7 +3,7 @@
  * vblank (crates/gpu-executor/src/clock.rs).
  */
 
-import { isJavaScriptCoreUserAgent } from "../user-agent.ts";
+import { isJavaScriptCoreUserAgent } from "../shared/user-agent.ts";
 
 /** The global scope whose display frames a vblank clock can follow. */
 export interface VblankFrameScope {

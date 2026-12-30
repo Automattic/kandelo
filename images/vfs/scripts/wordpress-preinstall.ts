@@ -2,7 +2,7 @@
  * Build-time WordPress installer for the browser demo VFS images.
  *
  * The builder's image filesystem is only a source snapshot for a temporary
- * NodeKernelHost boot, so mutations made by PHP/MariaDB inside that kernel
+ * NodeComputer boot, so mutations made by PHP/MariaDB inside that kernel
  * must be streamed back to the builder. This mirrors opcache-prewarm's stdout
  * dump protocol, but preserves directory/file ownership and modes for DB data.
  */
@@ -13,8 +13,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { NodeKernelHost, type NodeMachineOptions, internals, nodeOptions } from "../../../host/src/node-kernel-host";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { NodeComputer, type NodeMachineOptions, internals, nodeOptions } from "../../../host/src/owner/node/computer";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
 import {
   ensureDirRecursive,
@@ -69,7 +69,7 @@ const DUMP_BEGIN = "===WPDB_DUMP_BEGIN===\n";
 const DUMP_END = "===WPDB_DUMP_END===";
 
 interface KernelSession {
-  host: NodeKernelHost;
+  host: NodeComputer;
   runPhp: (phase: string, script: string, opts?: RunPhpOptions) => Promise<Uint8Array>;
   runPhpToHostFile: (
     phase: string,
@@ -106,7 +106,7 @@ interface DumpRecord {
   content?: Uint8Array;
 }
 
-interface PreinstallKernelHostOptions extends NodeMachineOptions {
+interface PreinstallActiveComputerOptions extends NodeMachineOptions {
   /**
    * Names this build's deterministic guest (see `preinstallDeterminism`).
    * Every build-time kernel boot of an installer passes one.
@@ -246,7 +246,7 @@ async function installWordPressIntoMariaDb(
 async function withKernelSession(
   fs: VfsImageFilesystem,
   fn: (session: KernelSession) => Promise<void>,
-  hostOptions: PreinstallKernelHostOptions,
+  hostOptions: PreinstallActiveComputerOptions,
 ): Promise<void> {
   const imageBytes = await saveShellDerivedBuildGuestSnapshot(fs);
   const hostDumpDir = mkdtempSync(join(tmpdir(), "wp-preinstall-dump-"));
@@ -257,7 +257,7 @@ async function withKernelSession(
   } = hostOptions;
   let activeStdoutSink: ((data: Uint8Array) => void) | null = null;
   let activeStdoutLabel = "";
-  const host = new NodeKernelHost(...nodeOptions({
+  const host = new NodeComputer(...nodeOptions({
     ...nodeHostOptions,
     imageBuildDeterminism: preinstallDeterminism(determinismSeed),
     extraMounts: [
@@ -555,7 +555,7 @@ function buildOnlyWordPressSecrets(): string {
     .join("\n");
 }
 
-async function collectMariaDbDiagnostics(host: NodeKernelHost): Promise<string> {
+async function collectMariaDbDiagnostics(host: NodeComputer): Promise<string> {
   const chunks: string[] = [];
   for (const path of ["/var/log/mysql/bootstrap.log", "/var/log/mysql/error.log"]) {
     chunks.push(`== ${path} ==`);
@@ -757,7 +757,7 @@ function assertVfsPath(fs: VfsImageFilesystem, path: string): void {
   }
 }
 
-async function isProcessLive(host: NodeKernelHost, pid: number): Promise<boolean> {
+async function isProcessLive(host: NodeComputer, pid: number): Promise<boolean> {
   const procs = await internals(host).enumProcs().catch(() => []);
   return procs.some((proc) => proc.pid === pid);
 }

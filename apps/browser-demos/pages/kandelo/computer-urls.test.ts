@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { computerUrl, galleryItemUrl } from "./url-state";
-import { browserComputerStorageName, browserComputerIdForStorageName } from "../../../../host/src/browser-computer-storage";
+import { browserComputerStorageName, browserComputerIdForStorageName } from "../../../../host/src/kernel/browser/computer-storage";
 
 const id = "11111111-1111-4111-8111-111111111111";
 

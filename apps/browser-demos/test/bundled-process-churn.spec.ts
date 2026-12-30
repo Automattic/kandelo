@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { build, type Plugin } from "vite";
 import { expect, test } from "../playwright-test";
 import { browserRepositoryAliases } from "../browser-module-contract.mjs";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
@@ -17,10 +17,10 @@ import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 // pool about as large as the machine's physical memory, and gives it back
 // only when every Worker that held the memory has ended. If ended processes'
 // Workers stay alive, fork fails with "Out of memory" after a few dozen
-// programs (host/src/keep-reachable.ts describes how that happened). A
+// programs (host/src/program/keep-reachable.ts describes how that happened). A
 // program with a shared library is a case of its own: what its Worker keeps
 // of the library once kept the program too (`registerLibraryImageReflection`
-// in host/src/library-image.ts).
+// in host/src/program/library-image.ts).
 //
 // WHY a production build and not the suite's development server: that failure
 // was made by the bundler, which removed an object the Workers needed. Code

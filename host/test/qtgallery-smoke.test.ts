@@ -25,8 +25,8 @@ import { afterAll, describe, expect, it } from "vitest";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
 import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
@@ -143,7 +143,7 @@ describe.skip("qtgallery — the theme gallery on the wayland desktop", () => {
 
       const out = { value: "" };
       const err = { value: "" };
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
       });

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   LongTimeouts,
   MAX_ENGINE_TIMER_DELAY_MS,
-} from "../src/long-timeout";
+} from "../src/kernel/long-timeout";
 
 /** A manual clock and timer queue standing in for an engine. */
 function fakeEngine() {

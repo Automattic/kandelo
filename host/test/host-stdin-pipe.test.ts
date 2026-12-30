@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { tryResolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 // Host-supplied stdin is a kernel pipe (kernel_install_host_stdin_pipe):
@@ -59,7 +59,7 @@ describe("host-supplied stdin", () => {
     let pid = 0, stdout = "", stderr = "", appendedAt = 0, receivedAt = 0;
     let readerReady!: () => void;
     const reading = new Promise<void>(resolve => { readerReady = resolve; });
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       maxWorkers: 4,
       onStdout: (_pid, bytes) => {
         stdout += new TextDecoder().decode(bytes);
@@ -113,7 +113,7 @@ describe("host-supplied stdin", () => {
 
     it("survives input after the reader closed fd 0 and after it exited", async () => {
       let out = "";
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         maxWorkers: 4,
         onStdout: (_p, d) => { out += new TextDecoder().decode(d); },
       });
@@ -139,7 +139,7 @@ describe("host-supplied stdin", () => {
 
     it("delivers input addressed to a forked child through its inherited stdin", async () => {
       let out = "";
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         maxWorkers: 4,
         onStdout: (_p, d) => { out += new TextDecoder().decode(d); },
       });

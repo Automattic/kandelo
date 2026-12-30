@@ -1,5 +1,5 @@
 /**
- * /dev/kandelo/clipboard end to end on the Node host: NodeKernelHost's
+ * /dev/kandelo/clipboard end to end on the Node host: NodeComputer's
  * offerClipboardText() → a request to the kernel → the guest's
  * blocking read → the guest's acknowledgement → the offer's result; and
  * copy-out the other way: the guest's KIND_GUEST_TEXT write →
@@ -11,8 +11,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { KANDELO_CLIPBOARD_MAX_TEXT_BYTES } from "../src/generated/abi";
 
 const programs = [
@@ -45,7 +45,7 @@ describe("/dev/kandelo/clipboard", () => {
       if (!program) return;
       let out = "";
       let err = "";
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, data) => { out += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err += new TextDecoder().decode(data); },
       });

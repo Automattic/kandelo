@@ -13,7 +13,7 @@ mod tests {
     }
 
     const ATTACH: &str = "host/src/direct/direct-kernel-instance.ts";
-    const SUBMIT: &str = "host/src/syscall-submit.ts";
+    const SUBMIT: &str = "host/src/program/syscall-submit.ts";
 
     fn embedded(source: &str, constant: &str) -> String {
         let ts = std::fs::read_to_string(repo().join(source)).unwrap();

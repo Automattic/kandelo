@@ -69,7 +69,7 @@ the lazy-rootfs, SDK, file and DOS launcher fixture paths.
   deferral into a pass.
 - `develop` moved four commits while the gates ran (to `9c1c94398f`), so the
   series was rebased again. #1896 conflicted twice in
-  `host/src/worker-main.ts`: its import-failure guard and this series'
+  `host/src/program/main.ts`: its import-failure guard and this series'
   startup permit are independent, so the resolution keeps both. #1897 changed
   libc, which rebuilt every package, so the gates ran again on the new head.
 - `develop` then gained 29 commits (to `76333cff38`), including the Rust GPU

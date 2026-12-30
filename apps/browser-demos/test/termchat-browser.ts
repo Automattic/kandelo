@@ -1,6 +1,6 @@
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { BrowserKernel, internals } from "../../../host/src/browser-kernel-host";
+import { BrowserComputer, internals } from "../../../host/src/owner/browser/computer";
 
 /** Production browser workers, real guest PTYs and xterm rendering. Images
  * are composed on the Node test side: the page never owns a VFS buffer. */
@@ -22,7 +22,7 @@ export async function startTermchatBrowserTest(imageBytes: number[]) {
     const terminal = new Terminal({ cols: 90, rows: 30, fontSize: 13, theme: { background: "#141820" } });
     terminal.open(element); return terminal;
   });
-  const kernels = names.map(() => new BrowserKernel({ maxPages: 4096, maxWorkers: 12,
+  const kernels = names.map(() => new BrowserComputer({ maxPages: 4096, maxWorkers: 12,
     onStderr: (_pid, bytes) => stderr.push(new TextDecoder().decode(bytes)),
     onHostDiagnostic: value => diagnostics.push(value),
   }));

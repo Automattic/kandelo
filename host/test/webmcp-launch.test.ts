@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { registerWebMcp, type AppBindings } from '../../apps/browser-demos/pages/kandelo/webmcp/adapter';
-import type { GalleryItem, KernelHost } from '../../web-libs/kandelo-session/src/kernel-host';
+import type { GalleryItem, ActiveComputer } from '../../web-libs/kandelo-session/src/kernel-host';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -23,7 +23,7 @@ function harness(href: string) {
     dmesgHistory: () => [],
     subscribeStatus: () => () => {},
     subscribeDmesg: () => () => {},
-  } as unknown as KernelHost;
+  } as unknown as ActiveComputer;
   const launch = vi.fn(async () => {});
   const dispose = registerWebMcp(() => ({ host, terminals: [], launch } as unknown as AppBindings));
   const call = async (args: Record<string, unknown>) =>

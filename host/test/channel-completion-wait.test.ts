@@ -7,8 +7,8 @@ import { Worker } from "node:worker_threads";
 import { fileURLToPath } from "node:url";
 import { buildSync } from "esbuild";
 import ts from "typescript";
-import { waitForChannelCompletion, waitForGroupedChannelCompletion } from "../src/channel-completion-wait";
-import { WorkerChannelIPC } from "../src/worker-channel-ipc";
+import { waitForChannelCompletion, waitForGroupedChannelCompletion } from "../src/program/channel-completion-wait";
+import { WorkerChannelIPC } from "../src/program/worker-channel-ipc";
 import {
   CH_SIG_SIGNUM,
   CH_SIG_SI_CODE,
@@ -139,7 +139,7 @@ describe("actual worker/Wasm channel-wait continuation", () => {
   let wasm: Uint8Array;
   beforeAll(() => {
     helper = buildSync({
-      entryPoints: [fileURLToPath(new URL("../src/channel-completion-wait.ts", import.meta.url))],
+      entryPoints: [fileURLToPath(new URL("../src/program/channel-completion-wait.ts", import.meta.url))],
       bundle: true, write: false, platform: "node", format: "esm", target: "es2022",
     }).outputFiles[0].text;
     const directory = mkdtempSync(join(tmpdir(), "kandelo-channel-wait-"));
@@ -236,7 +236,7 @@ describe("actual worker/Wasm channel-wait continuation", () => {
 });
 
 it("routes generated channel waits through explicit seams and retains independent lock waits", () => {
-  const code = readFileSync(new URL("../src/worker-main.ts", import.meta.url), "utf8");
+  const code = readFileSync(new URL("../src/program/main.ts", import.meta.url), "utf8");
   const source = ts.createSourceFile("worker-main.ts", code, ts.ScriptTarget.Latest, true);
   const callers: string[] = [];
   const explicitCallers: string[] = [];

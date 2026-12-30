@@ -13,7 +13,7 @@
  * If the guest copies nothing in time (the chord was Ctrl+C in a terminal,
  * say), the promise rejects and the host clipboard keeps what it had.
  */
-import type { GuestClipboardResult } from "../clipboard.js";
+import type { GuestClipboardResult } from "../owner/clipboard.js";
 
 /** The parts of the async Clipboard API this needs (injectable for tests). */
 export interface HostClipboard {

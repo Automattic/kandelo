@@ -31,7 +31,7 @@
  */
 import { describe, it, expect, vi } from "vitest";
 import { runCentralizedProgram } from "./centralized-test-helper";
-import { resolveBinary, tryResolveBinary } from "../src/binary-resolver";
+import { resolveBinary, tryResolveBinary } from "../src/shared/binary-resolver";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";

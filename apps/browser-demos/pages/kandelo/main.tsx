@@ -1,4 +1,4 @@
-// Kandelo entry point. Builds a LiveKernelHost over a real BrowserKernel
+// Kandelo entry point. Builds a ActiveComputer over a real BrowserComputer
 // (kernel.wasm + rootfs.vfs + bash.wasm). Shell panes attach to real PTYs.
 
 import * as React from "react";
@@ -10,8 +10,8 @@ import { SetupStatus } from "./app/SetupStatus";
 import { StorageTroubleshooter } from "./app/StorageTroubleshooter";
 import { runStoragePreflight } from "./app/storage-preflight";
 import { PERSISTENCE_RELEASE_WARNING } from "./app/PersistenceReleaseWarning";
-import { KernelHostProvider } from "./kernel-host/react";
-import type { KernelHost } from "./kernel-host";
+import { ActiveComputerProvider } from "./kernel-host/react";
+import type { ActiveComputer } from "./kernel-host";
 import { COMPUTER_QUERY_PARAM, readKandeloBootQuery } from "./url-state";
 import { sessionInvitation } from "../../lib/network-session";
 import { recordPageLoad } from "./app/usage-events";
@@ -39,12 +39,12 @@ initializeTheme();
 const root = ReactDOM.createRoot(container);
 let invitationOpen = true;
 let invitationDismissed = false;
-const mount = (host: KernelHost, invitation: ReturnType<typeof sessionInvitation>) => {
+const mount = (host: ActiveComputer, invitation: ReturnType<typeof sessionInvitation>) => {
   root.render(
     <React.StrictMode>
-      <KernelHostProvider host={host}>
+      <ActiveComputerProvider host={host}>
         <App invitationOpen={invitationOpen} invitationDismissed={invitationDismissed} initialInvitation={invitation} />
-      </KernelHostProvider>
+      </ActiveComputerProvider>
     </React.StrictMode>,
   );
 };

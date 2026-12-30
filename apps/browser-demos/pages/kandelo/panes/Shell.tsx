@@ -9,7 +9,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 
-import { useMachineProgress, useKernelHost, useProgramsOfOtherVersion, useStatus } from "../kernel-host/react";
+import { useMachineProgress, useActiveComputer, useProgramsOfOtherVersion, useStatus } from "../kernel-host/react";
 import type { PtyHandle } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import type { TerminalLinkContext } from "../../../../../web-libs/kandelo-session/src/terminal-links";
 import { registerTerminalLinks } from "../../../lib/terminal-links";
@@ -119,7 +119,7 @@ const ShellTerminalHost: React.FC<{
   autoFocus: boolean;
   onFocusTerminalChange: (focusTerminal: (() => void) | null) => void;
 }> = ({ terminal, active, autoFocus, onFocusTerminalChange, onPreviewError }) => {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const status = useStatus();
   const programsOfOtherVersion = useProgramsOfOtherVersion();
   const containerRef = React.useRef<HTMLDivElement>(null);

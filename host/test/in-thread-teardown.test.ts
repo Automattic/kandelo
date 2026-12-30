@@ -9,8 +9,8 @@
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { resolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 let probe: ReturnType<typeof compileSdkFixture>;
@@ -35,7 +35,7 @@ it.each(["sleep", "threads"].flatMap((mode) => ["runs", "is stopped"].flatMap((s
     }
     let stdout = "";
     const exits: (number | undefined)[] = [];
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
     }, {
       directSyscalls,

@@ -43,8 +43,8 @@ was the first worker created (the kernel worker). No other thread was in
 
 ## Workaround and its cost
 
-Wasm name parsing (`host/src/constants.ts`) and the thread-patching export
-scans (`host/src/worker-main.ts`) share one `TextDecoder` each.
+Wasm name parsing (`host/src/shared/constants.ts`) and the thread-patching export
+scans (`host/src/program/main.ts`) share one `TextDecoder` each.
 `decode()` without `stream` keeps no state between calls, so sharing is
 behavior-neutral. The cost is negligible; the risk is that other host code
 still constructs decoders per call, so a recurrence elsewhere would be

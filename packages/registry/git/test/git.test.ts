@@ -24,8 +24,8 @@ import { execSync, spawn } from "node:child_process";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
 import { WebGateway } from "../../../../host/src/networking/web-gateway";
 import { kernelNetGatewayModule } from "../../../../host/test/support/syscall-submit-module";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { tryResolveBinary } from "../../../../host/src/shared/binary-resolver";
+import { NodeComputer } from "../../../../host/src/owner/node/computer";
 import { HostDirectories } from "../../../../host/src/vfs/host-directories";
 import { NodeTimeProvider } from "../../../../host/src/vfs/time";
 
@@ -110,7 +110,7 @@ describe.skipIf(!hasGit)("Git", () => {
         program.byteOffset + program.byteLength,
       );
       let output = "";
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, data) => {
           output += new TextDecoder().decode(data);
         },

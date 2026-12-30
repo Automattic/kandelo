@@ -118,11 +118,11 @@ class SelectionTests(unittest.TestCase):
                      "scripts/ci-vitest-evidence-classes.tsv", "host/vitest.config.ts",
                      "host/package.json", "host/package-lock.json"):
             self.assertIn("test-classes", checks(path)[0], path)
-        self.assertNotIn("test-classes", checks("host/src/kernel-worker.ts")[0])
+        self.assertNotIn("test-classes", checks("host/src/kernel/driver.ts")[0])
         self.assertNotIn("test-classes", checks("host/test/fixtures/new-thing.c")[0])
 
     def test_the_files_that_need_no_build_run_for_all_code(self):
-        for path in ("host/src/kernel-worker.ts", "crates/runtime-core/src/lib.rs", "packages/registry/zip/build.toml",
+        for path in ("host/src/kernel/driver.ts", "crates/runtime-core/src/lib.rs", "packages/registry/zip/build.toml",
                      "images/vfs/scripts/build-kandelo-sdk-zip.sh", "unknown.txt"):
             self.assertIn("source-tests", checks(path)[0], path)
         for path in ("docs/architecture.md", "changelog.d/+example.features", "docs-site/index.md",
@@ -134,7 +134,7 @@ class SelectionTests(unittest.TestCase):
             selected, unmatched = checks(path)
             self.assertIn("host-boundary", selected, path)
             self.assertEqual(unmatched, [])
-        self.assertNotIn("host-boundary", checks("host/src/kernel-worker.ts")[0])
+        self.assertNotIn("host-boundary", checks("host/src/kernel/driver.ts")[0])
 
     def test_workflow_checks_itself(self):
         path = ".github/workflows/targeted-pr-checks.yml"

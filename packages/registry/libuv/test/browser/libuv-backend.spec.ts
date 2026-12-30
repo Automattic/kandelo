@@ -3,7 +3,7 @@ import { runFetchedWasmProgram } from "../../../../../apps/browser-demos/test/ru
 import { readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { createHash } from "node:crypto";
-import { resolveBinary } from "../../../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../../../host/src/shared/binary-resolver";
 
 const program = process.env.KANDELO_LIBUV_CONTROLS_WASM;
 if (!program || !isAbsolute(program)) {

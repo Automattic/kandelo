@@ -2,7 +2,7 @@ import { constants } from "node:os";
 import { getSystemErrorMap } from "node:util";
 import { describe, expect, it } from "vitest";
 import { ERRNO } from "../src/generated/abi";
-import { negErrno } from "../src/host-file-records";
+import { negErrno } from "../src/program/host-file-records";
 
 /** The errors of Linux, which the kernel numbers alike. */
 const LINUX = new Map(`

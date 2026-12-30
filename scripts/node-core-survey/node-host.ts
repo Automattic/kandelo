@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-import { NodeKernelHost, type NodeMachine, type NodeMachineOptions, internals, nodeOptions } from "../../host/src/node-kernel-host";
+import { NodeComputer, type NodeMachine, type NodeMachineOptions, internals, nodeOptions } from "../../host/src/owner/node/computer";
 import { runGuestShard } from "./guest-shard";
 import { fileDigest, loadInputs, loadPeerFixtures, writeGuestReport } from "./inputs";
 import { runPeerHttps } from "./peer-https";
@@ -26,7 +26,7 @@ try {
       ...(peer && { "peer-https.ts": fileDigest("peer-https.ts") }) },
   }, null, 2) + "\n");
   const createHost = (options: NodeMachineOptions) => {
-    const host = new NodeKernelHost(...nodeOptions(options));
+    const host = new NodeComputer(...nodeOptions(options));
     return Object.assign(Object.create(internals(host)) as Omit<NodeMachine, "start">, {
       start: (from: Uint8Array, kernelWasm: ArrayBuffer) => internals(host).start({
         from, kernel: kernelWasm, lazyFiles: { assetDirectory: lazyAssetDirectory, closedAssets: assets },

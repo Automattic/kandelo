@@ -17,7 +17,7 @@ import {
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const browserKernelModulePath = resolve(
   __dirname,
-  "../../../host/src/browser-kernel-host.ts",
+  "../../../host/src/owner/browser/computer.ts",
 );
 // The Rust image writer. Its wasm is handed in as bytes from Node, the same
 // shape the program fixtures already use -- the bridge stopped importing node
@@ -113,9 +113,9 @@ async function runBrowserVforkFixture(
       enableMechanismTrace,
       injectWorkerStartFailure,
     }) => {
-      // WHY: loading BrowserKernel first avoids racing two cold Vite imports
+      // WHY: loading BrowserComputer first avoids racing two cold Vite imports
       // through the same host-runtime dependency graph.
-      const { BrowserKernel } = await import(
+      const { BrowserComputer } = await import(
         /* @vite-ignore */ browserKernelModuleUrl
       );
       const { KandeloImageFs } = await import(
@@ -131,7 +131,7 @@ async function runBrowserVforkFixture(
         message: string;
       }> = [];
       const processEvents: string[] = [];
-      const kernel = new BrowserKernel({
+      const kernel = new BrowserComputer({
         maxWorkers: 4,
         onStdout: (_pid: number, data: Uint8Array) => {
           stdout += decoder.decode(data);

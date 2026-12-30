@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HostFileOffset } from "../src/types";
+import type { HostFileOffset } from "../src/shared/types";
 
 // Count the host's stat calls; everything else is the real `node:fs`.
 const calls = vi.hoisted(() => ({ count: 0 }));
@@ -18,9 +18,9 @@ const {
 } = await import("node:fs");
 const { tmpdir } = await import("node:os");
 const { join } = await import("node:path");
-const { decodeName, encodeName, nativePath } = await import("../src/file-name");
+const { decodeName, encodeName, nativePath } = await import("../src/program/file-name");
 const { AT_FLAGS, ERRNO, FILE_MODES, OPEN_FLAGS, PATHCONF_NAMES } = await import("../src/generated/abi");
-const { directoryImports } = await import("../src/directory-imports");
+const { directoryImports } = await import("../src/program/directory-imports");
 const { HostDirectories, NodePlatformIO, windowsDriveMounts } = await import("../src/vfs/host-directories");
 const { NodeTimeProvider } = await import("../src/vfs/time");
 const { ST_NOSUID } = await import("../src/vfs/types");

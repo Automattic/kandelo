@@ -17,7 +17,7 @@
  * resolved paths; on macOS /var is a symlink to /private/var.
  *
  * Alternative rejected: mounting the data at fixed guest paths
- * (NodeKernelHost extraMounts). Those mounts exist only under a rootfs
+ * (NodeComputer extraMounts). Those mounts exist only under a rootfs
  * image, and moving the suites onto an image-backed root would change what
  * they measure, not just where their files live.
  */

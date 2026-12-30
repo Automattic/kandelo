@@ -1,6 +1,6 @@
 // The page bundled-process-churn.spec.ts builds for production: it runs one
 // program of an image on a kernel of its own.
-import { BrowserKernel } from "@host/browser-kernel-host";
+import { BrowserComputer } from "@host/owner/browser/computer";
 
 interface BundledKernelRun {
   kernelWasm: ArrayBuffer;
@@ -18,7 +18,7 @@ declare global {
 
 window.runBundledKernel = async ({ kernelWasm, vfsImage, directSyscalls, argv }) => {
   const output = { stdout: "", stderr: "" };
-  const kernel = new BrowserKernel({
+  const kernel = new BrowserComputer({
     onStdout: (_pid: number, data: Uint8Array) => { output.stdout += new TextDecoder().decode(data); },
     onStderr: (_pid: number, data: Uint8Array) => { output.stderr += new TextDecoder().decode(data); },
   }, {

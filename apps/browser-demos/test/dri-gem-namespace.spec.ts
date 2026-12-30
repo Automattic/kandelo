@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { groupedFixture } from "../../../host/test/support/grouped-fixture";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from "./support/browser-memory-boundary";
 
@@ -32,11 +32,11 @@ for (const mode of ["namespace", "prime"]) {
     page.on("pageerror", error => errors.push(error.message));
     await installBrowserMemoryBoundaryProbe(page);
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+    const modulePath = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
     const result = await page.evaluate(async ({ moduleUrl, mode }) => {
-      const { BrowserKernel, internals } = await import(/* @vite-ignore */ moduleUrl);
+      const { BrowserComputer, internals } = await import(/* @vite-ignore */ moduleUrl);
       const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
-      const kernel = new BrowserKernel({
+      const kernel = new BrowserComputer({
         onStdout: (_pid: number, data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
         onStderr: (_pid: number, data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
         onHostDiagnostic: (diagnostic: unknown) => state.diagnostics.push(diagnostic),

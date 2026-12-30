@@ -1,13 +1,13 @@
 /**
- * Wire a service-worker HTTP bridge to BrowserKernel.fetchInKernel.
+ * Wire a service-worker HTTP bridge to BrowserComputer.fetchInKernel.
  *
  * The service-worker bridge gives us an `HttpBridgeHost` whose `onRequest`
  * fires whenever the SW intercepts an in-kernel app fetch. Each such
  * request gets forwarded to `kernel.fetchInKernel(port, ...)` and the
  * resulting response is sent back through the bridge.
  */
-import type { BrowserKernel } from "@host/browser-kernel-host";
-import { internals } from "@host/internals";
+import type { BrowserComputer } from "@host/owner/browser/computer";
+import { internals } from "@host/owner/internals";
 import { HttpBridgeHost, type HttpRequest } from "../http-bridge";
 import { initServiceWorkerBridge } from "./service-worker-bridge";
 
@@ -24,7 +24,7 @@ interface ServiceWorkerFetchBridgeOptions {
 /** Hook a single bridge instance up to fetchInKernel. */
 export function attachBridgeToKernel(
   bridge: HttpBridgeHost,
-  kernel: BrowserKernel,
+  kernel: BrowserComputer,
   port: number,
   options?: ServiceWorkerFetchBridgeOptions,
 ): void {
@@ -79,7 +79,7 @@ export function attachBridgeToKernel(
 export async function setupServiceWorkerFetchBridge(
   swUrl: string,
   scopePath: string,
-  kernel: BrowserKernel,
+  kernel: BrowserComputer,
   port: number,
   sessionId: string,
   options?: ServiceWorkerFetchBridgeOptions,

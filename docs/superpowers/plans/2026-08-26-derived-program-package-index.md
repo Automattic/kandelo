@@ -35,7 +35,7 @@ npm package-prep) and never committed — same treatment as `catalog.json`.
 
 ## Consumers (must keep working)
 
-1. TS resolver `host/src/binary-resolver.ts` — dev source-checkout program
+1. TS resolver `host/src/shared/binary-resolver.ts` — dev source-checkout program
    resolution; a *complete source checkout* runs the freshness gate
    `checkProgramIndexesInSourceContext()` → xtask `program-index-context-check`.
    The npm/browser consumer just reads the bundled `host/wasm/…` copy.

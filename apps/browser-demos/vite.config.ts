@@ -22,7 +22,7 @@ import {
   tryResolveBinary,
   tryResolveBinaries,
   resolveIndependentBinaries,
-} from "../../host/src/binary-resolver";
+} from "../../host/src/shared/binary-resolver";
 import {
   browserRootfsRequest,
   resolveDefaultBrowserRootfs,

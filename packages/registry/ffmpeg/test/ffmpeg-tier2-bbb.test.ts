@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../../host/src/shared/binary-resolver";
 import {
   ACCEPTANCE, FATE_AAC_FUZZ, ffmpegProgram, fixture, maxAbsSampleDiff, readFixtureText, run,
 } from "./ffmpeg-support";

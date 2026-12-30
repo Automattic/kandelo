@@ -4,7 +4,7 @@ import fs from "fs";
 import type { Plugin } from "vite";
 import { ensureBindings } from "../../../../../host/scripts/ensure-bindings.mjs";
 import { resolvePackageRuntimeFile } from "../../../../../scripts/package-runtime-file";
-import { tryResolveBinary } from "../../../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../../../host/src/shared/binary-resolver";
 
 ensureBindings();
 

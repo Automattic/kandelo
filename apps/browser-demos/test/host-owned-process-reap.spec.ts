@@ -7,7 +7,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "../../..");
 const browserKernelModulePath = resolve(
   repoRoot,
-  "host/src/browser-kernel-host.ts",
+  "host/src/owner/browser/computer.ts",
 );
 const kernelBootHelpersModulePath = resolve(
   repoRoot,
@@ -35,7 +35,7 @@ test("browser preserves descendant wait/reap and reuses a kernel without retaine
 
   const result = await page.evaluate(
     async ({ browserKernelUrl, bootHelpersUrl, helloBytes, spawnSmokeBytes }) => {
-      const { BrowserKernel, internals } = await import(/* @vite-ignore */ browserKernelUrl);
+      const { BrowserComputer, internals } = await import(/* @vite-ignore */ browserKernelUrl);
       const { createEmptyBuildFs, finalizeKernelOwnedImage } = await import(
         /* @vite-ignore */ bootHelpersUrl
       );
@@ -55,7 +55,7 @@ test("browser preserves descendant wait/reap and reuses a kernel without retaine
         pid: number;
         ppid?: number;
       }> = [];
-      const kernel = new BrowserKernel({}, {
+      const kernel = new BrowserComputer({}, {
         onProcessEvent: (event: {
           kind: "spawn" | "exec" | "exit";
           pid: number;

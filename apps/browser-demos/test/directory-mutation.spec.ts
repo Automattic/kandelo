@@ -31,10 +31,10 @@ test("directory mutation preserves readdir and seekdir cookies on OPFS rootfs an
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async options => {
-      const [{ BrowserKernel, internals }, { readRustCompilerJob }] = await Promise.all([
+      const [{ BrowserComputer, internals }, { readRustCompilerJob }] = await Promise.all([
         import(options.kernelModule), import(options.jobModule),
       ]);
-      const host = new BrowserKernel();
+      const host = new BrowserComputer();
       const name = `directory-mutation-${crypto.randomUUID()}`;
       try {
         await host.start({
@@ -48,7 +48,7 @@ test("directory mutation preserves readdir and seekdir cookies on OPFS rootfs an
         void command.exit.catch(() => {});
         return await readRustCompilerJob(internals(host), "directory-mutation", 330_000);
       } finally { await host.destroy(); }
-    }, { origin, kernelModule: moduleUrl("../../../host/src/browser-kernel-host.ts"),
+    }, { origin, kernelModule: moduleUrl("../../../host/src/owner/browser/computer.ts"),
       jobModule: moduleUrl("../../../host/test/fixtures/rust-guest-job.ts") });
     const evidence = test.info().outputPath("directory-mutation.json");
     writeFileSync(evidence, JSON.stringify(result, null, 2) + "\n");

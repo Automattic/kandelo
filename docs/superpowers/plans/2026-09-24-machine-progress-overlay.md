@@ -61,9 +61,9 @@ Each has a test assigned to the task that owns the code.
 ### Task 1: `destroy_progress` protocol message, both hosts
 
 **Files:**
-- Modify: `host/src/browser-kernel-protocol.ts` (add interface; extend the
+- Modify: `host/src/owner/browser/messages.ts` (add interface; extend the
   `KernelToMainMessage` union near line 702)
-- Modify: `host/src/node-kernel-protocol.ts` (same, union near line 495)
+- Modify: `host/src/owner/node/messages.ts` (same, union near line 495)
 - Test: `host/test/destroy-progress-protocol.test.ts` (create)
 
 **Interfaces:**
@@ -120,8 +120,8 @@ Expected: FAIL — `DestroyProgressEvent` is not exported from either module.
 
 - [ ] **Step 3: Write minimal implementation**
 
-Add to **both** `host/src/browser-kernel-protocol.ts` and
-`host/src/node-kernel-protocol.ts`:
+Add to **both** `host/src/owner/browser/messages.ts` and
+`host/src/owner/node/messages.ts`:
 
 ```ts
 /** Which teardown step `performDestroy` is in. */
@@ -159,7 +159,7 @@ Expected: PASS, 2 tests.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add host/src/browser-kernel-protocol.ts host/src/node-kernel-protocol.ts \
+git add host/src/owner/browser/messages.ts host/src/owner/node/messages.ts \
   host/test/destroy-progress-protocol.test.ts
 git commit -m "Host: Add the destroy_progress worker message to both protocols"
 ```
@@ -169,9 +169,9 @@ git commit -m "Host: Add the destroy_progress worker message to both protocols"
 ### Task 2: Emit teardown progress from both worker entries
 
 **Files:**
-- Modify: `host/src/browser-kernel-worker-entry.ts` (`performDestroy`, from
+- Modify: `host/src/kernel/browser/kernel-worker.ts` (`performDestroy`, from
   line 4093; phase 3 begins at line 4127)
-- Modify: `host/src/node-kernel-worker-entry.ts` (`performDestroy`, from
+- Modify: `host/src/kernel/node/kernel-worker.ts` (`performDestroy`, from
   line 3405)
 - Create: `host/src/destroy-progress-reporter.ts`
 - Test: `host/test/destroy-progress-reporter.test.ts` (create)
@@ -357,7 +357,7 @@ Expected: PASS, 6 tests.
 
 - [ ] **Step 5: Wire the reporter into the browser worker entry**
 
-In `host/src/browser-kernel-worker-entry.ts`, import the reporter and use it in
+In `host/src/kernel/browser/kernel-worker.ts`, import the reporter and use it in
 `performDestroy`. Replace the phase-1/2 block (from `let woken = new Set<number>();`
 through the `if (stillDraining())` warning) with:
 
@@ -413,7 +413,7 @@ import { createDestroyProgressReporter } from "./destroy-progress-reporter";
 
 - [ ] **Step 6: Wire the reporter into the node worker entry**
 
-Apply the identical change to `host/src/node-kernel-worker-entry.ts`
+Apply the identical change to `host/src/kernel/node/kernel-worker.ts`
 `performDestroy` (from line 3405): same import, same reporter construction
 posting through that file's `post()`, same `liveWokenCount` helper replacing
 the boolean-only `stillDraining`, same `startTerminating` / `terminated` calls
@@ -433,7 +433,7 @@ Expected: PASS, 8 tests.
 
 ```bash
 git add host/src/destroy-progress-reporter.ts host/test/destroy-progress-reporter.test.ts \
-  host/src/browser-kernel-worker-entry.ts host/src/node-kernel-worker-entry.ts
+  host/src/kernel/browser/kernel-worker.ts host/src/kernel/node/kernel-worker.ts
 git commit -m "Host: Report teardown progress from performDestroy in both hosts"
 ```
 
@@ -442,14 +442,14 @@ git commit -m "Host: Report teardown progress from performDestroy in both hosts"
 ### Task 3: Expose `subscribeDestroyProgress` on both hosts
 
 **Files:**
-- Modify: `host/src/browser-kernel-host.ts` (`subscribeLazyDownloads` near
+- Modify: `host/src/owner/browser/computer.ts` (`subscribeLazyDownloads` near
   line 891 — add the peer method beside it)
-- Modify: `host/src/node-kernel-host.ts` (`subscribeLazyDownloads` near
+- Modify: `host/src/owner/node/computer.ts` (`subscribeLazyDownloads` near
   line 926 — same)
 - Test: `host/test/destroy-progress-subscription.test.ts` (create)
 
 **NOTE — reduced by a controller ruling during execution.** Task 1 already
-created `host/src/destroy-progress-fanout.ts`, added the
+created `host/src/owner/destroy-progress-fanout.ts`, added the
 `private destroyProgress = createDestroyProgressFanout()` field to both hosts,
 wired `case "destroy_progress"` in both dispatches to `emit`, and added the
 `clear()` calls. Task 1 did that because adding the union member broke the
@@ -506,7 +506,7 @@ compile-time one; `npx vitest run` alone would not catch it.)
 
 - [ ] **Step 3: Write minimal implementation**
 
-In `host/src/browser-kernel-host.ts`, beside `subscribeLazyDownloads`:
+In `host/src/owner/browser/computer.ts`, beside `subscribeLazyDownloads`:
 
 ```ts
   /** Subscribe to teardown progress while `destroy()` reaps processes. */
@@ -517,7 +517,7 @@ In `host/src/browser-kernel-host.ts`, beside `subscribeLazyDownloads`:
   }
 ```
 
-Add the identical method to `host/src/node-kernel-host.ts` beside its own
+Add the identical method to `host/src/owner/node/computer.ts` beside its own
 `subscribeLazyDownloads`. The `destroyProgress` field, the dispatch case and
 the `clear()` calls already exist — Task 1 added them.
 
@@ -532,7 +532,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add host/src/browser-kernel-host.ts host/src/node-kernel-host.ts \
+git add host/src/owner/browser/computer.ts host/src/owner/node/computer.ts \
   host/test/destroy-progress-subscription.test.ts
 git commit -m "Host: Expose destroy progress subscription on both kernel hosts"
 ```
@@ -770,7 +770,7 @@ bundles:
 ```ts
 /**
  * Teardown progress from the kernel worker. Mirrors
- * host/src/browser-kernel-protocol.ts: DestroyProgressEvent — duplicated as a
+ * host/src/owner/browser/messages.ts: DestroyProgressEvent — duplicated as a
  * structural type for the same reason as LazyDownloadEvent above.
  */
 export interface DestroyProgressEvent {

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { zipSync } from "fflate";
-import { resolveBinary } from "../../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../../host/src/shared/binary-resolver";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 
 // A real 16-bit COM program: set VGA mode 13h, paint red with REP STOSB,

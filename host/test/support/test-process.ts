@@ -1,6 +1,6 @@
-import type { CentralizedKernelWorker } from "../../src/kernel-worker";
-import { encodeOwnerProgram, type OwnerProgram } from "../../src/owner-program";
-import type { ProcessLayout } from "../../src/process-layout";
+import type { KernelDriver } from "../../src/kernel/driver";
+import { encodeOwnerProgram, type OwnerProgram } from "../../src/shared/owner-program";
+import type { ProcessLayout } from "../../src/kernel/process-layout";
 
 /** `(module (import "env" "memory" (memory 18 1024 shared)))`: the least a
  * program can be. */
@@ -12,7 +12,7 @@ const EMPTY_PROGRAM = Uint8Array.of(
 
 /** Order a program as a machine's owner does, and leave it at that: the test
  * itself decides what becomes of the process, which has what the order says. */
-export function orderTestProcess(worker: CentralizedKernelWorker, order: Partial<OwnerProgram> = {}): number {
+export function orderTestProcess(worker: KernelDriver, order: Partial<OwnerProgram> = {}): number {
   let pid: number | undefined;
   let refusal: unknown;
   worker.requests.runProgram("", EMPTY_PROGRAM, encodeOwnerProgram({ argv: ["program"], env: [], ...order }), (made) => { pid = made; })
@@ -29,7 +29,7 @@ export interface TestProcess {
 
 /** Give `pid` a program that the host holds, as `spawn` does with bytes. */
 export function layOutProgram(
-  worker: CentralizedKernelWorker,
+  worker: KernelDriver,
   pid: number,
   program: Uint8Array = EMPTY_PROGRAM,
 ): ProcessLayout {
@@ -43,7 +43,7 @@ export function layOutProgram(
 /** Register `pid` with a real kernel, with memory but no Worker: the test
  * itself makes the system calls. A fork child has its parent's `layout`. */
 export function registerTestProcess(
-  worker: CentralizedKernelWorker,
+  worker: KernelDriver,
   pid: number,
   layout: ProcessLayout = layOutProgram(worker, pid),
 ): TestProcess {

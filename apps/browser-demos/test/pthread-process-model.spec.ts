@@ -26,15 +26,15 @@ for (const probe of probes) {
     test.setTimeout(120_000);
     const image = await pthreadProcessImage(probe.source, true);
     const modulePath = fileURLToPath(new URL(
-      "../../../host/src/browser-kernel-host.ts", import.meta.url,
+      "../../../host/src/owner/browser/computer.ts", import.meta.url,
     ));
     await page.goto("/trap-signal-test.html");
     const results = await page.evaluate(async ({ moduleUrl, image, path, argument, pty }) => {
-      const { BrowserKernel, internals } = await import(/* @vite-ignore */ moduleUrl);
+      const { BrowserComputer, internals } = await import(/* @vite-ignore */ moduleUrl);
       const decoder = new TextDecoder();
       let stdout = "", stderr = "";
       const diagnostics: string[] = [];
-      const host = new BrowserKernel({
+      const host = new BrowserComputer({
         maxPages: 2048,
         onStdout: (_pid: number, bytes: Uint8Array) => { stdout += decoder.decode(bytes); },
         onStderr: (_pid: number, bytes: Uint8Array) => { stderr += decoder.decode(bytes); },

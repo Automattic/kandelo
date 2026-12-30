@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { createRustCargoImage, resolveRustCargoArtifacts } from "./fixtures/rust-cargo";
 import { rustCompilerEnv } from "./fixtures/rust-compiler";
 import {
@@ -29,7 +29,7 @@ describe.skipIf(!available)("Rust crate ports inside Kandelo", () => {
       RUST_CRATE_PORT_FIXTURE_FILES, 1024);
     const { image, assets } = await createRustCargoImage(bundle!, files);
     const work = mkdtempSync(join(tmpdir(), "kandelo-rust-crate-ports-"));
-    const host = new NodeKernelHost({ maxWorkers: 8,
+    const host = new NodeComputer({ maxWorkers: 8,
     });
     try {
       await internals(host).start({

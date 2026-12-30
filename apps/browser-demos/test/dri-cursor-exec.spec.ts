@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
 import { buildProgramsFixture, requireBuiltFixtures } from "./support/program-fixtures";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { groupedFixture, writeGroupedFixtureVariant } from "../../../host/test/support/grouped-fixture";
 
@@ -32,11 +32,11 @@ test("cursor buffers retain their pixels across browser guest exec", async ({ pa
   // Use an inert COI-served document: this probe supplies its own kernel
   // and image and must not activate the test runner's unrelated boot assets.
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-  const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+  const modulePath = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
   const result = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl }) => {
-    const { BrowserKernel, internals } = await import(moduleUrl);
+    const { BrowserComputer, internals } = await import(moduleUrl);
     let stdout = "", stderr = "";
-    const kernel = new BrowserKernel({
+    const kernel = new BrowserComputer({
       onStdout: (_pid: number, bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
     });

@@ -11,7 +11,7 @@
  * when the package has not been built.
  */
 import { describe, it, expect } from "vitest";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 // WHY the resolver and not the newest ~/.cache/kandelo/programs/scummvm-*

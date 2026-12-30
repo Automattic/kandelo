@@ -16,7 +16,7 @@ import { promisify } from "node:util";
 import { inflateSync } from "node:zlib";
 import { makeHostScratchTempRoot, runCentralizedProgram } from "./centralized-test-helper";
 import { stampFixtureAbiContract } from "./support/stamp-abi-contract";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { NodePlatformIO } from "../src/vfs/host-directories";
 
 const run = promisify(execFile);

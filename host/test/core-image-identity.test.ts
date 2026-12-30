@@ -1,13 +1,13 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { NodeKernelHost } from "../src/node-kernel-host";
-import { resolveBinary } from "../src/binary-resolver";
+import { NodeComputer } from "../src/owner/node/computer";
+import { resolveBinary } from "../src/shared/binary-resolver";
 
 for (const name of ["web-stack-vfs", "wordpress-family-vfs"]) {
   it(`${name} preserves maker's login, sudo access, and dynamic Bash prompt`, async () => {
     let transcript = "";
     let notify = () => {};
-    const host = new NodeKernelHost({}, {
+    const host = new NodeComputer({}, {
       onPtyOutput: (_pid, bytes) => { transcript += new TextDecoder().decode(bytes); notify(); },
     });
     const waitFor = (pattern: RegExp) => new Promise<void>((resolve, reject) => {

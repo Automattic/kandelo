@@ -1,7 +1,7 @@
 /**
  * Kandelo exchange in the browser host: the same offer, activation, agent
  * and output paths that host/test/exchange-agent.test.ts runs on Node, here
- * through BrowserKernel.exchange in a real page.
+ * through BrowserComputer.exchange in a real page.
  *
  * The image carries the base rootfs's exchange entries and the
  * kandelo-exchange package's real binaries. Skips when they are not built.
@@ -9,7 +9,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { resolveBinary, tryResolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary, tryResolveBinary } from "../../../host/src/shared/binary-resolver";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
 test.use({ serviceWorkers: "block" });
@@ -51,12 +51,12 @@ test("offers files and streams to the agent and receives outputs in the browser"
   await page.route(kernelUrl, (route) => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
   await page.route(imageUrl, (route) => route.fulfill({ body: Buffer.from(imageBytes) }));
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-  const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+  const modulePath = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
 
   const result = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl }) => {
-    const { BrowserKernel, internals } = await import(moduleUrl);
+    const { BrowserComputer, internals } = await import(moduleUrl);
     let stderr = "";
-    const kernel = new BrowserKernel({
+    const kernel = new BrowserComputer({
       onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
     });
     const text = (bytes: Uint8Array | null) => (bytes ? new TextDecoder().decode(bytes) : null);

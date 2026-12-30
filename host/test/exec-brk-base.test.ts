@@ -22,7 +22,7 @@ import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { artifactPolicyFailures } from "./support/artifact-policy";
-import { tryResolveBinary, findRepoRoot } from "../src/binary-resolver";
+import { tryResolveBinary, findRepoRoot } from "../src/shared/binary-resolver";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 // Read the kernel's expected ABI version from `libc/glue/abi_constants.h`,
@@ -115,9 +115,9 @@ const MARIADB_ARGS =
 //      memory bound and the wasm runtime trapped with "memory access
 //      out of bounds" — far from the actual bug.
 //
-//   2. host/src/node-kernel-worker-entry.ts only handled the `error`
+//   2. host/src/kernel/node/kernel-worker.ts only handled the `error`
 //      message type from process workers, not `exit`. When the proper
-//      a_crash trapped via `__builtin_trap()`, worker-main.ts caught
+//      a_crash trapped via `__builtin_trap()`, program/main.ts caught
 //      the unreachable trap (treating it as normal _Exit semantics)
 //      and posted `{type:"exit",pid,status:0}`. With no listener for
 //      that message, the host kept waiting for an exit that never came.

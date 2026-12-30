@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { expect } from "../playwright-test";
 import { opfsTest as test } from "./support/opfs-page";
 import { httpRetirementImage } from "../../../host/test/fixtures/http-retirement-image";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 
 test("persistent OPFS HTTP timeout waves release unaccepted ownership and preserve accepted peers", async ({ page, baseURL }, testInfo) => {
   test.setTimeout(120000);
@@ -18,7 +18,7 @@ test("persistent OPFS HTTP timeout waves release unaccepted ownership and preser
     await page.route(imageUrl, route => route.fulfill({ body: readFileSync(image) }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async parameters => {
-      const { BrowserKernel, internals } = await import(parameters.kernelModule) as typeof import("../../../host/src/browser-kernel-host");
+      const { BrowserComputer, internals } = await import(parameters.kernelModule) as typeof import("../../../host/src/owner/browser/computer");
       const { exerciseHttpRetirement, HttpRetirementTranscript } = await import(parameters.workloadModule) as typeof import("../../../host/test/fixtures/http-retirement-workload");
       const transcript = new HttpRetirementTranscript();
       const root = await navigator.storage.getDirectory();
@@ -28,7 +28,7 @@ test("persistent OPFS HTTP timeout waves release unaccepted ownership and preser
       const response = await fetch(parameters.imageUrl);
       if (!response.ok || response.body === null) throw new Error("HTTP retirement base download failed");
       await response.body.pipeTo(await base.createWritable());
-      const kernel = new BrowserKernel({
+      const kernel = new BrowserComputer({
         maxPages: 1024,
         maxWorkers: 1,
         onStdout: (_pid, bytes) => transcript.append(bytes),
@@ -58,7 +58,7 @@ test("persistent OPFS HTTP timeout waves release unaccepted ownership and preser
         else throw new Error(`Retained HTTP retirement storage after uncertain close: ${name}`);
       }
     }, { kernelUrl, imageUrl,
-      kernelModule: `/@fs/${resolve(import.meta.dirname, "../../../host/src/browser-kernel-host.ts")}`,
+      kernelModule: `/@fs/${resolve(import.meta.dirname, "../../../host/src/owner/browser/computer.ts")}`,
       workloadModule: `/@fs/${resolve(import.meta.dirname, "../../../host/test/fixtures/http-retirement-workload.ts")}` });
     expect(result.waves).toBe(12);
     expect(result.pages).toBeLessThanOrEqual(1024);

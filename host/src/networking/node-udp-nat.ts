@@ -1,5 +1,5 @@
 import * as dgram from "node:dgram";
-import type { UdpDatagram, UdpReceiveTarget } from "../types";
+import type { UdpDatagram, UdpReceiveTarget } from "../shared/types";
 import { ERRNO } from "../generated/abi";
 
 interface Mapping {

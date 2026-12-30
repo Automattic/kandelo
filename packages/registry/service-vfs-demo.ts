@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { Socket } from "node:net";
 import { join } from "node:path";
-import { NodeKernelHost } from "../../host/src/node-kernel-host";
-import { findRepoRoot, tryResolveBinary } from "../../host/src/binary-resolver";
+import { NodeComputer } from "../../host/src/owner/node/computer";
+import { findRepoRoot, tryResolveBinary } from "../../host/src/shared/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive, writeVfsFile } from "../../images/vfs/lib/image-helpers";
 import { SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES } from "../../web-libs/kandelo-session/src/vfs-capacity";
@@ -34,7 +34,7 @@ export interface BootDinitServiceOptions {
 }
 
 export interface BootedDinitService {
-  host: NodeKernelHost;
+  host: NodeComputer;
   exitPromise: Promise<number>;
 }
 
@@ -58,7 +58,7 @@ export async function bootDinitServiceVfs(options: BootDinitServiceOptions): Pro
 
   const rootfsImage = await fs.saveImage();
 
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     maxWorkers: options.maxWorkers ?? 12,
     maxPages: options.maxPages,
     // The demos are servers to open from this computer.
@@ -209,7 +209,7 @@ export async function waitForTcp(port: number, timeoutMs: number, shouldAbort?: 
   throw new Error(`Timed out waiting for TCP readiness on 127.0.0.1:${port}`);
 }
 
-export function installSignalHandlers(host: NodeKernelHost): void {
+export function installSignalHandlers(host: NodeComputer): void {
   process.on("SIGINT", async () => {
     console.log("\nShutting down...");
     await host.destroy().catch(() => {});
@@ -231,7 +231,7 @@ export function trackDinitExit(exitPromise: Promise<number>): () => boolean {
   return () => exited;
 }
 
-export async function finishWhenDinitExits(host: NodeKernelHost, exitPromise: Promise<number>): Promise<never> {
+export async function finishWhenDinitExits(host: NodeComputer, exitPromise: Promise<number>): Promise<never> {
   const status = await exitPromise;
   await host.destroy().catch(() => {});
   process.exit(status);

@@ -5,10 +5,10 @@ import { fileURLToPath } from "node:url";
 
 import { expect, test } from "../../apps/browser-demos/playwright-test";
 import { fileDigest, loadInputs, loadPeerFixtures, writeGuestReport } from "./inputs";
-import type { NodeMachineOptions } from "../../host/src/node-kernel-host";
+import type { NodeMachineOptions } from "../../host/src/owner/node/computer";
 
 const currentDirectory = fileURLToPath(new URL(".", import.meta.url));
-const kernelPath = fileURLToPath(new URL("../../host/src/browser-kernel-host.ts", import.meta.url));
+const kernelPath = fileURLToPath(new URL("../../host/src/owner/browser/computer.ts", import.meta.url));
 
 test("Node core compatibility on the installed guest", async ({ page, browser, browserName, baseURL }) => {
   test.setTimeout(1_500_000);
@@ -82,12 +82,12 @@ test("Node core compatibility on the installed guest", async ({ page, browser, b
           return new Uint8Array(await response.arrayBuffer());
         }
 
-        const [{ BrowserKernel, internals }, image, kernel] = await Promise.all([
-          import(/* @vite-ignore */ kernelUrl) as Promise<typeof import("../../host/src/browser-kernel-host")>,
+        const [{ BrowserComputer, internals }, image, kernel] = await Promise.all([
+          import(/* @vite-ignore */ kernelUrl) as Promise<typeof import("../../host/src/owner/browser/computer")>,
           fetchBytes("image"), fetchBytes("kernel"),
         ]);
         const createHost = (options: NodeMachineOptions) => {
-          const host = new BrowserKernel({
+          const host = new BrowserComputer({
             onHostDiagnostic: options.onHostDiagnostic,
           }, {
             onProcessEvent: options.onProcessEvent,

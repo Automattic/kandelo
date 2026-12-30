@@ -381,7 +381,7 @@ for (const source of sources) {
     if (visited.has(current)) continue;
     visited.add(current);
     const rel = relative(root, current);
-    if (rel === "host/src/binary-resolver.ts") {
+    if (rel === "host/src/shared/binary-resolver.ts") {
       throw new Error(`source-only import closure reaches binary-resolver: ${relative(root, source)}`);
     }
     if (current !== source && prepared.has(current)) {

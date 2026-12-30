@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { resolveBinary } from "../../../../host/src/binary-resolver";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { resolveBinary } from "../../../../host/src/shared/binary-resolver";
+import { NodeComputer } from "../../../../host/src/owner/node/computer";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { expandArchiveUnderUsr } from "../../../../host/test/fixtures/install-resident-zip";
 
@@ -258,14 +258,14 @@ print("curses-ok", name)
 `;
 
 describe("CPython POSIX modules on Kandelo", () => {
-  let host: NodeKernelHost;
+  let host: NodeComputer;
   let stdout = new Map<number, string>();
   let stderr = new Map<number, string>();
   const diagnostics: unknown[] = [];
   const text = new TextDecoder();
 
   beforeAll(async () => {
-    host = new NodeKernelHost({
+    host = new NodeComputer({
       onStdout: (pid, data) => stdout.set(pid, (stdout.get(pid) ?? "") + text.decode(data)),
       onStderr: (pid, data) => stderr.set(pid, (stderr.get(pid) ?? "") + text.decode(data)),
       onHostDiagnostic: (value) => diagnostics.push(value),

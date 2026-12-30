@@ -1,18 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  CentralizedKernelWorker,
-  createCentralizedKernelWorkerTestDouble,
-} from "../src/kernel-worker";
+  KernelDriver,
+  createKernelDriverTestDouble,
+} from "../src/kernel/driver";
 import {
   createKernelEntryGatedInstance,
   KernelEntryGate,
-} from "../src/kernel-entry-gate";
-import { allocateKernelScratchRegion, KernelScratchError } from "../src/kernel-scratch";
+} from "../src/kernel/entry-gate";
+import { allocateKernelScratchRegion, KernelScratchError } from "../src/kernel/scratch";
 import {
-  createWasmPosixKernelTestHarness,
-  WasmPosixKernel,
-} from "../src/kernel";
+  createKernelInstanceTestHarness,
+  KernelInstance,
+} from "../src/kernel/instance";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 import { playGuestsOf } from "./support/mock-channels";
 import {
@@ -43,7 +43,7 @@ interface TestChannel {
 }
 
 interface ScratchHarness {
-  worker: CentralizedKernelWorker & Record<string, any>;
+  worker: KernelDriver & Record<string, any>;
   channel: TestChannel;
   kernelBytes: Uint8Array;
   processBytes: Uint8Array;
@@ -87,7 +87,7 @@ function makeScratchHarness(
   const channelOffset = 6 * 65_536;
   const kernelBytes = new Uint8Array(kernelMemory.buffer);
   const processBytes = new Uint8Array(processMemory.buffer);
-  let worker!: CentralizedKernelWorker & Record<string, any>;
+  let worker!: KernelDriver & Record<string, any>;
   let kernelExports!: Record<string, unknown>;
   const transferOffset = 2 * 65_536;
   let nextScratchAllocationPointer = scratchOffset;
@@ -198,7 +198,7 @@ function makeScratchHarness(
     kernel_process_detached: () => undefined,
   };
   worker =
-    createCentralizedKernelWorkerTestDouble() as CentralizedKernelWorker &
+    createKernelDriverTestDouble() as KernelDriver &
       Record<string, any>;
   playGuestsOf(worker);
   worker.testAuthority.initializeKernelForTest({

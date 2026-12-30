@@ -22,8 +22,8 @@
  */
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost, internals } from "../host/src/node-kernel-host";
-import { resolveBinary } from "../host/src/binary-resolver";
+import { NodeComputer, internals } from "../host/src/owner/node/computer";
+import { resolveBinary } from "../host/src/shared/binary-resolver";
 import { prepareDefaultRunExampleRootfs } from "../examples/run-example-rootfs";
 
 interface Entry {
@@ -54,7 +54,7 @@ const kernel = readFileSync(resolveBinary("kernel.wasm"));
 
 let stdout: Buffer[] = [];
 let stderr: Buffer[] = [];
-const host = new NodeKernelHost({
+const host = new NodeComputer({
   maxWorkers: 4,
   onStdout: (_pid, data) => { stdout.push(Buffer.from(data)); },
   onStderr: (_pid, data) => { stderr.push(Buffer.from(data)); },

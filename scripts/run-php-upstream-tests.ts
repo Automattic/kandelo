@@ -37,7 +37,7 @@ import {
   resolve,
   sep,
 } from "node:path";
-import { NodeKernelHost, internals } from "../host/src/node-kernel-host";
+import { NodeComputer, internals } from "../host/src/owner/node/computer";
 import { ABI_SYSCALL_NAMES } from "../host/src/generated/abi";
 import { ensureSourceExtract } from "../images/vfs/scripts/source-extract-helper";
 import { prepareRuntimeMetadataXtask } from "./package-runtime-file";
@@ -925,7 +925,7 @@ function envForSection(
 
 class NodePhpRunner implements PhpRunner {
   private virtualPhpPath: string;
-  private host: NodeKernelHost | null = null;
+  private host: NodeComputer | null = null;
   private phpBytes: ArrayBuffer | null = null;
   private binaryMountRoot: string | null = null;
   private extensionMountRoot: string | null = null;
@@ -1021,12 +1021,12 @@ class NodePhpRunner implements PhpRunner {
     return root;
   }
 
-  private async ensureHost(): Promise<NodeKernelHost> {
+  private async ensureHost(): Promise<NodeComputer> {
     if (this.host) return this.host;
     this.phpBytes = loadBytes(this.phpPath);
     const binaryMountRoot = this.ensureBinaryMountRoot();
     const extensionMountRoot = this.ensureExtensionMountRoot();
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       maxWorkers: 4,
       enableTcpNetwork: this.enableTcpNetwork,
       extraMounts: [
@@ -1092,18 +1092,18 @@ class NodePhpRunner implements PhpRunner {
     return host;
   }
 
-  private async resetHost(host: NodeKernelHost): Promise<void> {
+  private async resetHost(host: NodeComputer): Promise<void> {
     if (this.host === host) this.host = null;
     await host.destroy().catch(() => {});
     await delay(0);
   }
 
-  private async hasLiveProcesses(host: NodeKernelHost): Promise<boolean> {
+  private async hasLiveProcesses(host: NodeComputer): Promise<boolean> {
     const processes = await withTimeout(internals(host).enumProcs(), 1_000, "enumProcs");
     return processes.length > 0;
   }
 
-  private async terminateLiveProcesses(host: NodeKernelHost): Promise<boolean> {
+  private async terminateLiveProcesses(host: NodeComputer): Promise<boolean> {
     let processes: Array<{ pid: number }> = [];
     try {
       processes = await withTimeout(internals(host).enumProcs(), 1_000, "enumProcs");

@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { findRepoRoot, tryResolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { findRepoRoot, tryResolveBinary } from "../src/shared/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 
 const repo = findRepoRoot();
 const partialDir = join(repo, "local-binaries/partial");
@@ -27,7 +27,7 @@ it("runs Linux commands from the installed package and stops the instance on hos
 
   let stdout = "";
   let stderr = "";
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     maxWorkers: 16,
     onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
     onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },

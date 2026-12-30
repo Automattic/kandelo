@@ -2,8 +2,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { resolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import { NodeComputer } from "../src/owner/node/computer";
 import { deletedFilesMemoryFixture, deletedFilesMemoryPath, deletedFilesMemorySuccess } from "./fixtures/deleted-files-memory";
 
 it("keeps open and mapped files while the memory of deleted ones is gathered", async () => {
@@ -12,7 +12,7 @@ it("keeps open and mapped files while the memory of deleted ones is gathered", a
   const add = (_pid: number, bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
   const { image, program } = await deletedFilesMemoryFixture();
   writeFileSync(join(directory, "image"), image);
-  const host = new NodeKernelHost({ onStdout: add, onStderr: add });
+  const host = new NodeComputer({ onStdout: add, onStderr: add });
   try {
     await host.start({
       from: { file: join(directory, "image") },

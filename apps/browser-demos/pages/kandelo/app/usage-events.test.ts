@@ -6,7 +6,7 @@ import {
   noteBootImage, noteBootStage, noteComputerCreated, noteComputerOpened, offerFiles, recordActivityLaunched,
   REFERRER_SITES, referrerSource, templateValue, trackBoots, trackNetworkSession,
 } from "./usage-events.ts";
-import type { KernelHost, MachineProgress } from "../../../../../web-libs/kandelo-session/src/kernel-host.ts";
+import type { ActiveComputer, MachineProgress } from "../../../../../web-libs/kandelo-session/src/kernel-host.ts";
 import type { SessionState } from "../../../lib/network-session.ts";
 import type { ExchangeSession } from "../../../../../web-libs/kandelo-session/src/exchange-session.ts";
 
@@ -135,7 +135,7 @@ function fakeHost() {
     subscribeLazyDownloads: add(listeners.lazy),
     subscribeAudioState: add(listeners.audio),
     subscribeProcessEvents: add(listeners.process),
-  } as unknown as KernelHost;
+  } as unknown as ActiveComputer;
   return {
     host,
     setStatus(next: string) { status = next; for (const listener of listeners.status) listener(next); },

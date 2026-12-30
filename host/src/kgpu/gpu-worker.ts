@@ -56,7 +56,7 @@ import {
   KGPU_RECORD_FIELDS,
 } from "../generated/abi.ts";
 import { vblankFrameScheduler, type VblankFrameScope } from "../dri/vblank-frames.ts";
-import { workerEventLoopTurns } from "../worker-event-loop-turns.ts";
+import { workerEventLoopTurns } from "../program/worker-event-loop-turns.ts";
 import { createGlImports, createOffscreenWebgl2, type GlImports, type KgpuWebgl2Context } from "./gl-imports.ts";
 import {
   GPU_EXECUTOR_INITIAL_PAGES,

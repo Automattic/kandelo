@@ -1,7 +1,7 @@
 /** Run one stock Test::Nginx TAP producer in a private Kandelo guest. */
 import { readFileSync, realpathSync } from "node:fs";
 import { basename, join } from "node:path";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { NodeComputer } from "../../../../host/src/owner/node/computer";
 
 const suiteMount = "/opt/nginx-tests";
 const binaryMount = "/opt/nginx-test-bin";
@@ -36,7 +36,7 @@ async function main(): Promise<number> {
 
   // Test::Nginx can fork clients and peer servers (including UDP helpers).
   // They all need the same guest loopback as the Nginx process.
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     extraMounts: [
       readonlyMount(suiteMount, suite),
       readonlyMount(binaryMount, join(assets, "bin")),

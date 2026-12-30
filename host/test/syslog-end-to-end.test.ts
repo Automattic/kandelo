@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
-import { findRepoRoot, tryResolveBinary } from "../src/binary-resolver";
+import { NodeComputer } from "../src/owner/node/computer";
+import { findRepoRoot, tryResolveBinary } from "../src/shared/binary-resolver";
 import { parseExperimentalTerminalSession } from "../../web-libs/kandelo-session/src/experimental-terminal-session";
 
 /**
@@ -51,7 +51,7 @@ describe.skipIf(manifest === null || kernelPath === null || !manifest?.packages.
       const program = probe.readFile(session.initial.path);
 
       let stdout = "", stderr = "";
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         maxWorkers: 4,
         onStdout: (_p, d) => { stdout += new TextDecoder().decode(d); },
         onStderr: (_p, d) => { stderr += new TextDecoder().decode(d); },

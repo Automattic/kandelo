@@ -15,7 +15,7 @@ vi.mock("../../../host/src/kgpu/display-sink", () => ({
   },
 }));
 
-import { KMS_REPORT_HOLD_MAX_MS, LiveKernelHost, execShellCommand, type KernelHost, type TerminalSessionPolicy } from "../src/kernel-host";
+import { KMS_REPORT_HOLD_MAX_MS, ActiveComputer, execShellCommand, type TerminalSessionPolicy } from "../src/kernel-host";
 import { GPU_DOWN_TEXT, gpuDeviceNotice } from "../src/gpu-device-state";
 import { validateKandeloDemoConfig, type KandeloDemoConfig } from "../src/demo-config";
 import { imageActivity } from "../src/image-activities";
@@ -165,7 +165,7 @@ describe("sink_attached_once_per_canvas", () => {
 
   it("shows the display with one sink across remounts, never transferring the canvas", () => {
     withResizeObserver(() => {
-      const host = new LiveKernelHost();
+      const host = new ActiveComputer();
       const kernel = kgpuKernel();
       const channel = new MessageChannel();
       const close = vi.spyOn(channel.port2, "close");
@@ -214,11 +214,11 @@ describe("sink_attached_once_per_canvas", () => {
     const answers: Array<(result: unknown) => void> = [];
     const kernel = { ...kgpuKernel(), kmsSetDisplaySize: vi.fn(() => new Promise(resolve => answers.push(resolve))) };
     const channel = new MessageChannel();
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     host.setPresentation({ ...host.getPresentation(), displayScale: 1.5 });
     const seen: Array<{ frame: string; settled: boolean }> = [];
     let ro: FakeResizeObserver | undefined;
-    let handle: ReturnType<LiveKernelHost["attachKmsDisplay"]>;
+    let handle: ReturnType<ActiveComputer["attachKmsDisplay"]>;
     withResizeObserver(() => {
       host.attachKernel(kernel as any, { displayPort: channel.port2 });
       handle = host.attachKmsDisplay({} as HTMLCanvasElement, 1, { displayViewport: {} as HTMLElement })!;
@@ -312,10 +312,10 @@ describe("sink_attached_once_per_canvas", () => {
       };
       const kernel = { ...kgpuKernel(), kmsSetDisplaySize: vi.fn(() => Promise.resolve({ mode: { width: 640, height: 480 } })) };
       const channel = new MessageChannel();
-      const host = new LiveKernelHost();
+      const host = new ActiveComputer();
       host.setPresentation({ ...host.getPresentation(), displayScale: 1.5 });
       let ro: FakeResizeObserver | undefined;
-      let handle: ReturnType<LiveKernelHost["attachKmsDisplay"]>;
+      let handle: ReturnType<ActiveComputer["attachKmsDisplay"]>;
       withResizeObserver(() => {
         host.attachKernel(kernel as any, { displayPort: channel.port2 });
         handle = host.attachKmsDisplay({} as HTMLCanvasElement, 1,
@@ -400,8 +400,8 @@ describe("sink_attached_once_per_canvas", () => {
     const records: Uint8Array[] = [];
     const kernel = { ...kgpuKernel(), reportInput: (record: Uint8Array) => { records.push(record); } };
     const channel = new MessageChannel();
-    const host = new LiveKernelHost();
-    let handle: ReturnType<LiveKernelHost["attachKmsDisplay"]>;
+    const host = new ActiveComputer();
+    let handle: ReturnType<ActiveComputer["attachKmsDisplay"]>;
     withResizeObserver(() => {
       host.attachKernel(kernel as any, { displayPort: channel.port2 });
       handle = host.attachKmsDisplay({} as HTMLCanvasElement, 1, { displayViewport: {} as HTMLElement })!;
@@ -437,7 +437,7 @@ describe("sink_attached_once_per_canvas", () => {
     const answers: Array<(result: unknown) => void> = [];
     const kernel = { ...kgpuKernel(), kmsSetDisplaySize: vi.fn(() => new Promise(resolve => answers.push(resolve))) };
     const channel = new MessageChannel();
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     host.setPresentation({ ...host.getPresentation(), displayScale: 1 });
     let ro: FakeResizeObserver | undefined;
     withResizeObserver(() => {
@@ -472,7 +472,7 @@ describe("sink_attached_once_per_canvas", () => {
   it("detaches the sink and closes the port when the kernel is detached or halted", async () => {
     for (const end of ["detach", "halt"] as const) {
       sink.detach.mockReset();
-      const host = new LiveKernelHost();
+      const host = new ActiveComputer();
       const channel = new MessageChannel();
       const close = vi.spyOn(channel.port2, "close");
       host.attachKernel(kgpuKernel() as any, { displayPort: channel.port2 });
@@ -486,7 +486,7 @@ describe("sink_attached_once_per_canvas", () => {
   });
 
   it("attaches a fresh sink on the new port when one kgpu kernel replaces another without a detach", () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     const first = new MessageChannel();
     const second = new MessageChannel();
     host.attachKernel(kgpuKernel() as any, { displayPort: first.port2 });
@@ -506,7 +506,7 @@ describe("sink_attached_once_per_canvas", () => {
   });
 
   it("refuses a second CRTC, so the one display port never gets a second sink", () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     const kernel = kgpuKernel();
     const channel = new MessageChannel();
     host.attachKernel(kernel as any, { displayPort: channel.port2 });
@@ -521,7 +521,7 @@ describe("sink_attached_once_per_canvas", () => {
   // Review M6: without the stats, every pointer event would be dropped
   // and the pane would read as ownerless, silently.
   it("refuses a kgpu pane when the kernel cannot attach its stats", () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     const { kmsAttachStats: _, ...kernel } = kgpuKernel();
     const channel = new MessageChannel();
     host.attachKernel(kernel as any, { displayPort: channel.port2 });
@@ -594,10 +594,10 @@ describe("display_launches_are_grouped", () => {
     shortRunThresholdMs: 1000, initialRestartDelayMs: 0, maximumRestartDelayMs: 0,
   });
 
-  // A fake kernel whose spawns record their arguments, for a LiveKernelHost
+  // A fake kernel whose spawns record their arguments, for a ActiveComputer
   // attached as a display machine that declares `memoryGroup` (null: none).
-  function displayMachineHost(memoryGroup: { name: string; memory: string; gpu?: boolean } | null = DISPLAY_GROUP) {
-    const host = new LiveKernelHost();
+  function displayComputer(memoryGroup: { name: string; memory: string; gpu?: boolean } | null = DISPLAY_GROUP) {
+    const host = new ActiveComputer();
     const exits: Array<(code: number) => void> = [];
     const spawn = vi.fn(async (..._args: unknown[]) => ({ pid: 40 + exits.length, exit: new Promise<number>((resolve) => { exits.push(resolve); }) }));
     const written: string[] = [];
@@ -637,7 +637,7 @@ describe("display_launches_are_grouped", () => {
     // the login shell execs; `exec A=1 prog` is "exec: A=1: not found".
     const policy = terminalPolicy();
     applyMachineProgramAfterExit(policy, { memoryGroup: DISPLAY_GROUP, features: ["kms"] });
-    const { host, started, writes, close } = displayMachineHost();
+    const { host, started, writes, close } = displayComputer();
     host.setTerminalSessionPolicy(policy);
     await host.startMachineProgram("LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp /usr/bin/cage -- /usr/bin/foot",
       { memoryGroup: true });
@@ -651,7 +651,7 @@ describe("display_launches_are_grouped", () => {
     applyMachineProgramAfterExit(policy, { memoryGroup: DISPLAY_GROUP, features: ["kms"] });
     expect(policy.afterExit).toEqual(policy.initial);
 
-    const { host, spawn, started, exits, writes, close } = displayMachineHost();
+    const { host, spawn, started, exits, writes, close } = displayComputer();
     host.setTerminalSessionPolicy(policy);
     await host.startMachineProgram("/usr/bin/freeciv-play", { memoryGroup: true });
     // The terminal's first process is the plain login shell. The line
@@ -705,7 +705,7 @@ describe("display_launches_are_grouped", () => {
   // The machine's terminal program can also start outside the group: the
   // same exec line, without the utility.
   it("starts the machine's command ordinary when it asks for no group", async () => {
-    const { host, started, writes, close } = displayMachineHost();
+    const { host, started, writes, close } = displayComputer();
     host.setTerminalSessionPolicy(terminalPolicy());
     await host.startMachineProgram("A=1 /usr/bin/fbdoom -iwad doom1.wad", { memoryGroup: false });
     expect(started(0)).toEqual(ORDINARY_SHELL);
@@ -718,7 +718,7 @@ describe("display_launches_are_grouped", () => {
   // keeps its meaning and its own quotes survive. The line is what the
   // user sees and can run again from the shell's history.
   it("writes a dispatched grouped command through the utility, quoted as one word", async () => {
-    const { host, spawn, started, writes, close } = displayMachineHost();
+    const { host, spawn, started, writes, close } = displayComputer();
     host.setTerminalSessionPolicy(terminalPolicy());
     const command = "cd /srv && ./play --title 'It is here' | tee \"$HOME/log\"";
     const phases: string[] = [];
@@ -740,7 +740,7 @@ describe("display_launches_are_grouped", () => {
   });
 
   it("runs a grouped command to its next prompt", async () => {
-    const { host, started, prompt, writes, close } = displayMachineHost({ name: "build", memory: "64M" });
+    const { host, started, prompt, writes, close } = displayComputer({ name: "build", memory: "64M" });
     host.setTerminalSessionPolicy(terminalPolicy());
     let finished = false;
     const run = host.runShellCommand("make -j4 && echo 'done'", { memoryGroup: true }).then(() => { finished = true; });
@@ -763,7 +763,7 @@ describe("display_launches_are_grouped", () => {
   // grouped launch on a machine without one is refused before anything is
   // spawned, written or ended.
   it("refuses a launch into a memory group the machine does not declare", async () => {
-    const { host, spawn, terminateProcess, writes, close } = displayMachineHost(null);
+    const { host, spawn, terminateProcess, writes, close } = displayComputer(null);
     host.setTerminalSessionPolicy(terminalPolicy());
     await expect(host.dispatchShellCommand("/usr/bin/modeset --flip", { path: "/dev/pts/1", memoryGroup: true }))
       .rejects.toThrow("This computer declares no memory group, so '/usr/bin/modeset --flip' cannot start in one");
@@ -792,7 +792,7 @@ describe("display_launches_are_grouped", () => {
   // A command `exec` cannot take is refused the same way: before the
   // terminal's current program is ended for it.
   it("refuses a machine command exec cannot take before ending the terminal's program", async () => {
-    const { host, spawn, terminateProcess, writes, close } = displayMachineHost();
+    const { host, spawn, terminateProcess, writes, close } = displayComputer();
     host.setTerminalSessionPolicy(terminalPolicy());
     (await host.attachPty()).close();
     for (const memoryGroup of [true, false]) {
@@ -810,7 +810,7 @@ describe("display_launches_are_grouped", () => {
   // terminal's shell from bytes, the shell starts that way and the launch is
   // the same line.
   it("runs a grouped launch at a shell the kernel started from bytes", async () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     const written: string[] = [];
     const decoder = new TextDecoder();
     const bytes = new ArrayBuffer(8);
@@ -839,7 +839,7 @@ describe("display_launches_are_grouped", () => {
   it("resolves untilExit with the machine program's own exit status", async () => {
     const policy = terminalPolicy();
     applyMachineProgramAfterExit(policy, { memoryGroup: DISPLAY_GROUP, features: ["kms"] });
-    const { host, spawn, exits, writes, close } = displayMachineHost();
+    const { host, spawn, exits, writes, close } = displayComputer();
     host.setTerminalSessionPolicy(policy);
     for (const [index, status] of [[0, 0], [2, 3], [4, 128 + 9]] as const) {
       const start = host.startMachineProgram("/usr/bin/cage -- /usr/bin/foot",
@@ -865,7 +865,7 @@ describe("display_launches_are_grouped", () => {
   it("reports a failed exec's status, which ends the shell", async () => {
     const policy = terminalPolicy();
     applyMachineProgramAfterExit(policy, { memoryGroup: DISPLAY_GROUP, features: ["kms"] });
-    const { host, exits, writes, close } = displayMachineHost();
+    const { host, exits, writes, close } = displayComputer();
     host.setTerminalSessionPolicy(policy);
     const start = host.startMachineProgram("A=1 /usr/bin/missing", { memoryGroup: true, untilExit: true });
     await vi.waitFor(() => expect(writes()).toContain(`A=1 exec ${IN_DISPLAY_GROUP} /usr/bin/missing || exit $?\n`));
@@ -881,7 +881,7 @@ describe("display_launches_are_grouped", () => {
     try {
       const policy = terminalPolicy();
       applyMachineProgramAfterExit(policy, { memoryGroup: DISPLAY_GROUP, features: ["kms"] });
-      const { host, exits, writes, close } = displayMachineHost();
+      const { host, exits, writes, close } = displayComputer();
       host.setTerminalSessionPolicy(policy);
       let settled: unknown = "pending";
       const start = host.startMachineProgram("/usr/bin/sway", { memoryGroup: true, untilExit: true });
@@ -907,7 +907,7 @@ describe("display_launches_are_grouped", () => {
     applyMachineProgramAfterExit(ordinary, { features: ["kms"] });
     expect(ordinary).toEqual(terminalPolicy());
 
-    const { host, spawn, started, prompt, writes, close } = displayMachineHost();
+    const { host, spawn, started, prompt, writes, close } = displayComputer();
     host.setTerminalSessionPolicy(policy);
     (await host.attachPty()).close();
     (await host.attachPty("/dev/pts/1")).close();
@@ -927,7 +927,7 @@ describe("display_launches_are_grouped", () => {
     const dispatchShellCommand = vi.fn(async (_command: string, opts?: { beforeWrite?: () => void | Promise<void> }) => { await opts?.beforeWrite?.(); });
     const interruptShellForeground = vi.fn(async () => {});
     const startMachineProgram = vi.fn(async (_command: string, opts: { beforeWrite?: () => void | Promise<void> }) => { await opts.beforeWrite?.(); });
-    const machine = { dispatchShellCommand, interruptShellForeground, startMachineProgram } as unknown as KernelHost;
+    const machine = { dispatchShellCommand, interruptShellForeground, startMachineProgram } as unknown as ActiveComputer;
 
     // The machine's own terminal: whatever its shell is, the restart is the
     // terminal's program, started in the memory group after the stop.
@@ -964,7 +964,7 @@ describe("display_launches_are_grouped", () => {
     const action = { id: "play", label: "Play", restart: "/usr/bin/scummvm-play 'Maniac Mansion'" };
     const policy = terminalPolicy();
     applyMachineProgramAfterExit(policy, { memoryGroup: DISPLAY_GROUP, features: ["kms"] });
-    const { host, spawn, started, writes, close } = displayMachineHost();
+    const { host, spawn, started, writes, close } = displayComputer();
     host.setTerminalSessionPolicy(policy);
     const stop = vi.fn(async () => {});
     await runDemoDockAction(host, action, { display: "kms", stop });
@@ -980,7 +980,7 @@ describe("display_launches_are_grouped", () => {
 
     // On a machine with no memory group both are refused, with nothing
     // written to either terminal.
-    const none = displayMachineHost(null);
+    const none = displayComputer(null);
     none.host.setTerminalSessionPolicy(terminalPolicy());
     await expect(runDemoDockAction(none.host, action, { display: "kms", stop })).rejects.toThrow("declares no memory group");
     await expect(runDemoDockAction(none.host, action, { display: "kms", terminalPath: "/dev/pts/3", stop }))
@@ -1083,8 +1083,8 @@ describe("memory_group_shell_text", () => {
 describe("pane_shows_down_and_restarts (slice 6 Task 5, H9)", () => {
   it("shows the down text with a Restart control that calls restartGpu()", async () => {
     const restartGpu = vi.fn(async () => {});
-    // A mocked KernelHost: the pane reads only these two members.
-    const host = { getGpuDeviceState: () => ({ state: "down", resets: 4 }), restartGpu } as unknown as KernelHost;
+    // A mocked ActiveComputer: the pane reads only these two members.
+    const host = { getGpuDeviceState: () => ({ state: "down", resets: 4 }), restartGpu } as unknown as ActiveComputer;
     const notice = gpuDeviceNotice(host.getGpuDeviceState(), () => host.restartGpu());
     expect(notice?.text).toBe("GPU stopped after repeated resets");
     expect(notice?.text).toBe(GPU_DOWN_TEXT);
@@ -1106,7 +1106,7 @@ describe("pane_shows_down_and_restarts (slice 6 Task 5, H9)", () => {
   });
 
   it("relays the embedder's state, restarts through the attached kernel, and forgets the state with it", async () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     const seen: unknown[] = [];
     host.subscribeGpuDeviceState(state => seen.push(state));
     await expect(host.restartGpu()).rejects.toThrow("no attached kernel can restart its GPU");

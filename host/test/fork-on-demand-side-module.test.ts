@@ -15,10 +15,10 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive } from "../../images/vfs/scripts/vfs-image-helpers";
-import { resolveBinary } from "../src/binary-resolver";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import { readLibrary, readProgramFacts } from "./support/wasm-reader";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { sharedMemoryProgramPath } from "../src/shared-memory-program";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { sharedMemoryProgramPath } from "../src/program/shared-memory-program";
 import { makeHostScratchTempRoot, runCentralizedProgram } from "./centralized-test-helper";
 import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from "./support/memory-group";
 import {
@@ -63,7 +63,7 @@ async function runGrouped(fixture: ForkSideFixture) {
   }
   let stdout = "";
   let stderr = "";
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     maxPages: 16384,
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },

@@ -1,8 +1,8 @@
 // The programs of support/grouped-programs.ts on a Node machine. The browser
 // runs them in apps/browser-demos/test/grouped-sdk-execution.spec.ts.
-import type { MemoryGroupUsage } from "../src/memory-group-usage";
+import type { MemoryGroupUsage } from "../src/shared/memory-group-usage";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture, GROUPED_SDK_FIXTURE_TIMEOUT_MS } from "./support/compile-sdk-fixture";
 import { groupedProgram, groupedProgramFiles, pathOf } from "./support/grouped-program-files";
@@ -17,10 +17,10 @@ const programs = only === undefined ? GROUPED_PROGRAMS : [groupedProgram(only)];
 
 async function onMachine<T>(
   program: GroupedProgram, others: readonly GroupedProgram[],
-  use: (host: NodeKernelHost, console: GroupedConsole, diagnostics: string[]) => Promise<T>,
+  use: (host: NodeComputer, console: GroupedConsole, diagnostics: string[]) => Promise<T>,
 ): Promise<T> {
   const diagnostics: string[] = [], output = new GroupedConsole();
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     maxPages: program.maximumPages ?? 2048,
     onStdout: (_pid, bytes) => output.onStdout(bytes),
     onStderr: (_pid, bytes) => output.onStderr(bytes),

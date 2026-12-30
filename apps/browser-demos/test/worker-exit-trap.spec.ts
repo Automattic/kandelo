@@ -71,7 +71,7 @@ test("process exit escapes guest exception handlers", async ({ page, baseURL }) 
     }
     return { caught, trapped };
   }, {
-    importsUrl: new URL(`/@fs/${repoRoot}/host/src/worker-main.ts`, baseURL).href,
+    importsUrl: new URL(`/@fs/${repoRoot}/host/src/program/main.ts`, baseURL).href,
     abiUrl: new URL(`/@fs/${repoRoot}/host/src/generated/abi.ts`, baseURL).href,
   });
   expect(result).toEqual({ caught: 1, trapped: true });

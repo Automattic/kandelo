@@ -132,7 +132,7 @@ int main(void) {
     }
 
     /* mremap MREMAP_MAYMOVE preserves prefix bytes.
-     * Regression for host/src/kernel-worker.ts SYS_MREMAP post-syscall fixup.
+     * Regression for host/src/kernel/driver.ts SYS_MREMAP post-syscall fixup.
      * Without it, a moving mremap above MMAP_THRESHOLD returns a zero-filled
      * new region and every mallocng realloc above ~128 KB loses its prefix. */
     {

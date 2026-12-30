@@ -205,7 +205,7 @@ With either input unavailable it chooses `1`. The embedding should account
 for other guests and threads blocked in syscalls when setting that budget.
 
 ```js
-import { goRuntimeEnv } from "wasm-posix-sdk/go-runtime-env.js";
+import { goRuntimeEnv } from "@kandelo/sdk/go-runtime-env.js";
 
 const env = goRuntimeEnv(guestEnv, {
   hostHint: navigator.hardwareConcurrency,

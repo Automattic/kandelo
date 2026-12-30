@@ -1,4 +1,4 @@
-import type { BrowserMachine } from "@host/browser-kernel-host";
+import type { BrowserMachine } from "@host/owner/browser/computer";
 import {
   KANDELO_DEMO_CONFIG_PATH,
   MAX_KANDELO_DEMO_CONFIG_BYTES,

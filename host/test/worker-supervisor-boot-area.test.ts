@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 // A Worker that attaches to the kernel borrows one stack that the machine has
@@ -13,7 +13,7 @@ import { compileSdkFixture } from "./support/compile-sdk-fixture";
 const HOLD = "KANDELO_TEST_DIRECT_HOLD_BOOT_AREA";
 const previous = process.env[HOLD];
 let program: ReturnType<typeof compileSdkFixture>;
-let host: NodeKernelHost | undefined;
+let host: NodeComputer | undefined;
 
 beforeAll(() => {
   program = compileSdkFixture(new URL("./fixtures/direct-attach.c", import.meta.url), []);
@@ -28,18 +28,18 @@ afterEach(async () => {
   host = undefined;
 });
 
-async function start(hold: "wait" | "exit"): Promise<NodeKernelHost> {
+async function start(hold: "wait" | "exit"): Promise<NodeComputer> {
   process.env[HOLD] = hold;
   const image = KandeloImageFs.create();
   image.mkdir("/tmp", 0o1777);
   const rootfsImage = await image.saveImage();
   image.reset();
-  host = new NodeKernelHost();
+  host = new NodeComputer();
   await host.start({ from: rootfsImage });
   return host;
 }
 
-const spawn = (machine: NodeKernelHost) =>
+const spawn = (machine: NodeComputer) =>
   machine.spawn(Uint8Array.from(readFileSync(program.programPath)).buffer, ["direct-attach"], { stdin: new Uint8Array() });
 
 /** `step`, or the name of the step that never ended. */

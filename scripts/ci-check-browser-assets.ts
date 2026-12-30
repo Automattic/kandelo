@@ -4,7 +4,7 @@ import {
   findRepoRoot,
   resolveBinary,
   tryResolveBinary,
-} from "../host/src/binary-resolver";
+} from "../host/src/shared/binary-resolver";
 import {
   browserBinariesImports,
   browserRequiredInputs,

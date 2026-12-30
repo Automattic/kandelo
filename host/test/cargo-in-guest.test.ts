@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { assertRustProgramAbi } from "./fixtures/rust-program-abi";
 import { cargoProjectOutput, cargoTestArgs, cargoFailingTestArgs, cargoWrongPanicArgs } from "./fixtures/cargo-project";
 import { createRustCargoImage, resolveRustCargoArtifacts } from "./fixtures/rust-cargo";
@@ -25,7 +25,7 @@ describe.skipIf(!available)("Cargo inside Kandelo", () => {
       from: image, kernel: Uint8Array.from(kernel!).buffer, lazyFiles: { closedAssets: assets },
       savedComputer: { name: join(work, "journal"), mustExist: false },
     };
-    let host: NodeKernelHost | undefined;
+    let host: NodeComputer | undefined;
     let sequence = 0;
     async function run(path: string, argv: string[], expectedExit = 0, timeoutMs = 300_000) {
       const id = `cargo-acceptance-${++sequence}`;
@@ -42,7 +42,7 @@ describe.skipIf(!available)("Cargo inside Kandelo", () => {
     }
     const cargo = (...args: string[]) => run("/usr/bin/cargo", ["cargo", ...args]);
     try {
-      host = new NodeKernelHost({ maxWorkers: 8 });
+      host = new NodeComputer({ maxWorkers: 8 });
       await internals(host).start(start);
       expect((await cargo("-vV")).stdout).toContain("cargo 1.102.0-nightly");
       expect((await cargo("metadata", "--offline", "--format-version=1")).stdout).toContain('"name":"message"');
@@ -62,7 +62,7 @@ describe.skipIf(!available)("Cargo inside Kandelo", () => {
       expect((await run("/usr/bin/cargo", ["cargo", ...cargoWrongPanicArgs], 101)).stdout)
         .toContain("panic did not contain expected string");
       await host.destroy(); host = undefined;
-      host = new NodeKernelHost({ maxWorkers: 8 });
+      host = new NodeComputer({ maxWorkers: 8 });
       start.savedComputer.mustExist = true;
       await internals(host).start(start);
       const resumed = await cargo("run", "--offline", "-j1", "-vv", "-p", "cargo-hello");

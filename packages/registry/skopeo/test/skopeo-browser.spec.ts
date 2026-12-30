@@ -2,7 +2,7 @@ import { createServer, type Server } from "node:http";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test } from "../../../../apps/browser-demos/playwright-test";
-import { resolveBinary } from "../../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../../host/src/shared/binary-resolver";
 import {
   LOCAL_STEPS,
   REGISTRY_STEPS,
@@ -18,7 +18,7 @@ import {
 } from "./skopeo-image";
 
 // The browser half of skopeo.test.ts: the same image and local scenario on
-// BrowserKernel, plus a pull from an anonymous registry through the
+// BrowserComputer, plus a pull from an anonymous registry through the
 // browser's DNS, TLS and fetch bridges. A public registry cannot be used
 // here: registries require a bearer token even for anonymous pulls, and the
 // browser CORS proxy relays neither Authorization nor WWW-Authenticate.
@@ -105,9 +105,9 @@ async function runSession(
   files: string[],
 ): Promise<Session> {
   await page.goto("/trap-signal-test.html");
-  const module = resolve(import.meta.dirname, "../../../../host/src/browser-kernel-host.ts");
+  const module = resolve(import.meta.dirname, "../../../../host/src/owner/browser/computer.ts");
   const result = await page.evaluate(async ({ moduleUrl, origin, program, env, steps, files }) => {
-    const { BrowserKernel } = await import(/* @vite-ignore */ moduleUrl);
+    const { BrowserComputer } = await import(/* @vite-ignore */ moduleUrl);
     const [kernelWasm, image] = await Promise.all(
       ["/kernel.wasm", "/image.vfs"].map(async (path) => {
         const response = await fetch(origin + path);
@@ -118,7 +118,7 @@ async function runSession(
     const decoder = new TextDecoder();
     let stdout = "";
     let stderr = "";
-    const host = new BrowserKernel({
+    const host = new BrowserComputer({
       corsProxy: {
         url: `${origin}/proxy/?`,
         allowedRequestHeaderNames: ["accept"],

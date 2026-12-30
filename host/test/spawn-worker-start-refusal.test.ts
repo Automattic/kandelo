@@ -9,7 +9,7 @@
  * decides for a refused start (SIGKILL).
  */
 import { describe, expect, it } from "vitest";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 const refusalBinary = tryResolveBinary("programs/spawn-worker-start-refusal.wasm");

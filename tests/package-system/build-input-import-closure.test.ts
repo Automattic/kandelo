@@ -30,7 +30,7 @@ describe("package build input import closure", () => {
   it("maps source changes to every derived-image cache domain that uses them", () => {
     for (const changedPath of [
       "host/src/process.ts",
-      "host/src/kernel-worker.ts",
+      "host/src/kernel/driver.ts",
     ]) {
       // Images that run a build-time guest track the host runtime.
       expect(packagesAffectedBy(changedPath)).toEqual([

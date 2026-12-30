@@ -116,7 +116,7 @@ The runner builds a guest image the way the shell composer does
 (`tests/graphics/cts-guest.ts`): each ordinary executable at `/bin`, and
 its packaged grouped output at
 `/usr/libexec/kandelo/memory-group/<sha256 of the ordinary>/program.wasm`.
-It boots `BrowserKernel` as a kgpu display machine (`displayPort`, with
+It boots `BrowserComputer` as a kgpu display machine (`displayPort`, with
 the page's display sink attached) with the GPU worker's executor, and
 launches the ordinary path into a memory group created with the GPU
 attribute (`memoryGroup: { create: { memoryBytes, gpu: true } }`), so the

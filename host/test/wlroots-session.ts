@@ -1,14 +1,14 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { resolveBinary } from "../src/binary-resolver";
-import { sharedMemoryProgramPath } from "../src/shared-memory-program";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import { sharedMemoryProgramPath } from "../src/program/shared-memory-program";
 import { ensureDirRecursive, writeVfsBinary } from "../../images/vfs/lib/image-helpers";
 import type { VfsImageFilesystem } from "../../images/vfs/lib/vfs-image-filesystem";
 import { extractZipEntry, parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { groupedFixture } from "./centralized-test-helper";
 import { DISPLAY_GROUP } from "./support/memory-group";
-import type { MemoryGroupLaunch } from "../src/memory-group-launch";
+import type { MemoryGroupLaunch } from "../src/shared/memory-group-launch";
 
 type Compositor = "cage" | "sway" | "labwc";
 

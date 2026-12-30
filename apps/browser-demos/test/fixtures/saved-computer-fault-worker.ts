@@ -10,7 +10,7 @@
  *
  * `close=refuse` refuses to close the file that failed.
  */
-import { StorageCloseLedger } from "../../../../host/src/storage-close-ledger";
+import { StorageCloseLedger } from "../../../../host/src/kernel/storage-close-ledger";
 
 const queued: MessageEvent[] = [];
 self.onmessage = event => queued.push(event);
@@ -100,7 +100,7 @@ access.close = function () {
   names.delete(this);
 };
 
-await import("../../../../host/src/browser-kernel-worker-entry");
+await import("../../../../host/src/kernel/browser/kernel-worker");
 const handle = self.onmessage!;
 self.onmessage = event => {
   if (event.data?.type === "run_program") armed = true;

@@ -18,10 +18,10 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { evdevRecords, hostKeyPress } from "../src/input/host-input";
-import type { CentralizedKernelWorker } from "../src/kernel-worker";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import type { KernelDriver } from "../src/kernel/driver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { reportInput } from "./support/machine-requests";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
@@ -108,7 +108,7 @@ describe("retro-emulators CLI", () => {
     writeVfsBinary(image, "/roms/240pee.nes", Uint8Array.from(readFileSync(rom!)), 0o644);
     const EV_SYN = 0x00, EV_KEY = 0x01, SYN_REPORT = 0x00;
     const KEY_ESC = 1, KEY_LEFTCTRL = 29, KEY_C = 46, KEY_F2 = 60, KEY_F4 = 62;
-    const tap = (kernel: CentralizedKernelWorker, ...keys: number[]) => {
+    const tap = (kernel: KernelDriver, ...keys: number[]) => {
       for (const key of keys) {
         void reportInput(kernel, evdevRecords([0, EV_KEY, key, 1]));
         void reportInput(kernel, evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
@@ -172,7 +172,7 @@ describe("retro-emulators CLI", () => {
     ensureDirRecursive(image, "/home/player", 0o777);
     writeVfsBinary(image, "/roms/240pee.nes", Uint8Array.from(readFileSync(rom!)), 0o644);
     let output = "";
-    const host = new NodeKernelHost({}, {
+    const host = new NodeComputer({}, {
       onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); },
     });
     const printed = (text: string) => vi.waitFor(() => expect(output).toContain(text), 30_000);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkedWasmGuestPointerOffset } from "../src/wasm-guest-pointer";
+import { checkedWasmGuestPointerOffset } from "../src/program/wasm-guest-pointer";
 
 describe("checkedWasmGuestPointerOffset", () => {
   it.each([

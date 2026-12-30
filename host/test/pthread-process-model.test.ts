@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
-import { resolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { PTHREAD_LIBRARY, PTHREAD_PROGRAM, pthreadProcessImage } from "./support/pthread-process-image";
 import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from "./support/memory-group";
 
@@ -14,7 +14,7 @@ async function run(
   let stdout = "", stderr = "";
   const diagnostics: string[] = [];
   const decoder = new TextDecoder();
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     maxPages: 2048,
     onStdout: (_pid, bytes) => { if (!pty) stdout += decoder.decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += decoder.decode(bytes); },

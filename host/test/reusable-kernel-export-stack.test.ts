@@ -2,8 +2,8 @@ import { initWithEngine } from "./support/kernel-engine";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { resolveBinary } from "../src/binary-resolver";
-import { createWasmPosixKernelTestHarness } from "../src/kernel";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import { createKernelInstanceTestHarness } from "../src/kernel/instance";
 import { NodeTimeProvider } from "../src/vfs/time";
 
 interface ReusableKernelExports extends WebAssembly.Exports {
@@ -18,7 +18,7 @@ async function reusableKernel(): Promise<ReusableKernelExports> {
   const capture: { instance: WebAssembly.Instance | null } = {
     instance: null,
   };
-  const kernel = createWasmPosixKernelTestHarness({
+  const kernel = createKernelInstanceTestHarness({
     config: {
     },
     io: new NodeTimeProvider(),

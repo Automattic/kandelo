@@ -19,8 +19,8 @@ import { describe, it, expect } from "vitest";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
+import { NodeComputer } from "../../../../host/src/owner/node/computer";
+import { tryResolveBinary } from "../../../../host/src/shared/binary-resolver";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, "../../../..");
@@ -58,7 +58,7 @@ describe.skipIf(!!SKIP_REASON)("WordPress HTTP Server (fetchInKernel)", () => {
     const programBytes = loadFile(phpBinaryPath!);
 
     let stderr = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       maxWorkers: 4,
       onStderr: (_pid, data) => {
         stderr += new TextDecoder().decode(data);

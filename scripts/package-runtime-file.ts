@@ -9,7 +9,7 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { tryResolveBinarySet } from "../host/src/binary-resolver";
+import { tryResolveBinarySet } from "../host/src/shared/binary-resolver";
 
 export interface PackageRuntimeFileContract {
   artifact: string;

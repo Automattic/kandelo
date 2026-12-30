@@ -38,8 +38,8 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
 import { extractZipEntry, parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 import { evdevRangeRecord } from "../src/input/host-input";
@@ -208,7 +208,7 @@ describe.skip("waybar — upstream status bar on wlcompositor's Hyprland IPC", (
       // Waybar's own spdlog lines are asserted through this merged view:
       // which stream they land on is spdlog's business, not the test's.
       const log = { value: "" };
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, data) => {
           const text = new TextDecoder().decode(data);
           out.value += text;

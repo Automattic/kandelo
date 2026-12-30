@@ -6,7 +6,7 @@
 // never waited for the program: its `$?` is not the program's status, and
 // keys typed before that shell starts reach no process. The boot log
 // reports the status the kernel gave at the program's exit
-// (`KernelHost.startMachineProgram` with `untilExit`).
+// (`ActiveComputer.startMachineProgram` with `untilExit`).
 import { expect, type Page } from "../../playwright-test";
 import { setInternalsOpen } from "./dock";
 

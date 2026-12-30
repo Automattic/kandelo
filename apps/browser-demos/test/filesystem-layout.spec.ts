@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { test } from "./support/persistent-page";
 import { machineUrl, vfsImageUrlForProduct } from "./support/kandelo-machine";
 import { configureNewComputer, currentComputerMetadata } from "./support/computer-library";

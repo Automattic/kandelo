@@ -71,7 +71,7 @@ WebKit and 0.5 ms on Bun):
 
 ## Workaround and its cost
 
-`host/src/instance-memory-size.ts` wraps every instantiation on process
+`host/src/program/instance-memory-size.ts` wraps every instantiation on process
 memory that another thread can grow meanwhile: a pthread's program instance,
 a side module, a forked child's program instance (a `vfork` child shares its
 parent's memory), generated fork resume code that imports the program's
@@ -93,7 +93,7 @@ side module. Another side module can have one (wasm-ld's
 `__wasm_init_memory`), which the engine would run during each instantiation.
 On JavaScriptCore the loader therefore compiles such a module without its
 start section and calls the start function itself, once, in the instance it
-keeps (`withDeferredStart` in `host/src/dylink.ts`). `dlopen` behaves the
+keeps (`withDeferredStart` in `host/src/program/dylink.ts`). `dlopen` behaves the
 same at every memory size, including when the memory becomes full meanwhile.
 
 An in-thread kernel instance imports the kernel memory, which has its own
@@ -221,7 +221,7 @@ is smaller than the size `memory.grow(0)` returned before it, and
 
 Every Safari Kandelo supports and the dev shell's Bun have WebKit
 2bde8cfd8ecd and run the reproduction without reproducing. Then remove
-`host/src/instance-memory-size.ts`, `withDeferredStart` and the repeat in
+`host/src/program/instance-memory-size.ts`, `withDeferredStart` and the repeat in
 `instantiateOnKernelMemory`, call `create` directly at the call sites, drop
 the browser spec, the overlapping-grow cases in `host/test/dylink.test.ts`
 and the `NO_OTHER_THREAD_GROWS` audit, and retire this entry.

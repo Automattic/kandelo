@@ -1,8 +1,8 @@
-import type { KernelHost, KernelOwnedJobOptions } from "../../../../../web-libs/kandelo-session/src/kernel-host";
+import type { ActiveComputer, KernelOwnedJobOptions } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { COMPUTER_SERVICES_PATH, MAX_COMPUTER_SERVICES_BYTES, ServiceSupervisorStartingError, parseComputerServices, parseComputerServiceStatus, type ComputerServiceController } from "../../../../../web-libs/kandelo-session/src/computer-services";
 import { runImageActivityCommand } from "./image-activity-command";
 
-export function createServiceControls(host: KernelHost, account: Pick<KernelOwnedJobOptions, "uid" | "gid" | "env" | "cwd">, assertCurrent: () => void): ComputerServiceController {
+export function createServiceControls(host: ActiveComputer, account: Pick<KernelOwnedJobOptions, "uid" | "gid" | "env" | "cwd">, assertCurrent: () => void): ComputerServiceController {
   let pending = Promise.resolve();
   let queued = 0;
   const serialize = <Value,>(operation: () => Promise<Value>): Promise<Value> => {

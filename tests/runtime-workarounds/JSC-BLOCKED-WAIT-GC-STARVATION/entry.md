@@ -41,7 +41,7 @@ blocked workers".
 ## Workaround and its cost
 
 On JSC each syscall wait is bounded at 100 ms. After a timeout the waiter
-calls the host's heap safepoint (`host/src/heap-safepoint.ts`), which
+calls the host's heap safepoint (`host/src/program/heap-safepoint.ts`), which
 allocates a small `ArrayBuffer`, giving the VM an allocation slow path, and
 keeps waiting on the same request. For current wasm32 and wasm64 programs
 the waiter is the syscall submit module (`crates/syscall-submit`): the host
@@ -53,7 +53,7 @@ first timeout and wait without a timeout from then on.
 
 The opt-in grouped runtime's JavaScript-generated private channel waits use
 that same initial 100 ms bound and heap-safepoint import after timeout
-(`host/src/channel-completion-wait.ts`). The logical IPC request stays pending;
+(`host/src/program/channel-completion-wait.ts`). The logical IPC request stays pending;
 this does not slice a source Wasm atomic wait or change its native timeout/FIFO.
 The ordinary JavaScript channel helper remains unchanged. This closes a
 policy omission in the new grouped IPC path; desktop stress validation is
@@ -65,7 +65,7 @@ read with no data, a futex wait) and a thread waiting for the contended
 kernel lock, the kernel Worker included, all wait in `KernelFutex::wait`
 (`crates/kernel/src/wasm_api/direct.rs`). It uses the same first bound and
 calls the kernel import `host_heap_safepoint`, which the kernel Worker
-(`host/src/kernel.ts`) and every in-thread instance
+(`host/src/kernel/instance.ts`) and every in-thread instance
 (`host/src/direct/direct-kernel-instance.ts`) serve with the same safepoint.
 No such wait holds the kernel lock.
 
@@ -73,7 +73,7 @@ Until 2026-12-24 production bundles (seen with Vite 8.4.4) did not allocate
 at a safepoint: the allocation was stored in a variable only a test read, so
 the bundler removed both, which leaves mode D of the table below. The
 development server, which the browser suites use, kept it. `keepReachable`
-(`host/src/keep-reachable.ts`) now holds the allocation;
+(`host/src/program/keep-reachable.ts`) now holds the allocation;
 `host/test/keep-reachable.test.ts` checks a bundle.
 
 Cost: one wakeup per blocked thread per 100 ms on JSC; a new required

@@ -17,8 +17,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
 const fixtureBinary = tryResolveBinary("programs/libinput_smoke.wasm");
@@ -66,7 +66,7 @@ describe("libinput — path backend accepts a device and decodes a key", () => {
       const stdout = { value: "" };
       const stderr = { value: "" };
 
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, data) => {
           stdout.value += new TextDecoder().decode(data);
         },

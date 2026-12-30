@@ -9,8 +9,8 @@ import { existsSync, readFileSync } from "fs";
 import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { runCentralizedProgram } from "../../host/test/centralized-test-helper.js";
-import { NodeKernelHost } from "../../host/src/node-kernel-host.js";
-import { tryResolveBinary } from "../../host/src/binary-resolver.js";
+import { NodeComputer } from "../../host/src/owner/node/computer.js";
+import { tryResolveBinary } from "../../host/src/shared/binary-resolver.js";
 import { NodePlatformIO } from "../../host/src/vfs/host-directories.js";
 import type { BenchmarkSuite } from "../types.js";
 import {
@@ -122,7 +122,7 @@ async function measureHttpFirstResponse(
     | { error: unknown }
     | undefined;
 
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     maxWorkers: 4,
     // The benchmark sends its requests from this computer.
     publishTcpListeners: true,

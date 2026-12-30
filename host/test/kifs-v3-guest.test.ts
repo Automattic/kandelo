@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { buildKifsGuestFixture, capacityProgram, kifsGuestPath, kifsGuestProgram, kifsGuestSuccess } from "./fixtures/kifs-v3-guest";
 
 import { readSavedShellPrograms, shellWorkloadCount, stagePartialShell } from "./fixtures/kifs-v3-shell";
@@ -14,8 +14,8 @@ it("boots a Kandelo disk exported from a saved computer", async () => {
   const { kernel } = readSavedShellPrograms(capacityProgram);
   const kernelBytes = Uint8Array.from(kernel).buffer;
   const path = join(directory, "snapshot.kandelo-disk");
-  const source = new NodeKernelHost();
-  const restored = new NodeKernelHost();
+  const source = new NodeComputer();
+  const restored = new NodeComputer();
   try {
     await internals(source).start({
       from: { file: fixture.path },
@@ -54,7 +54,7 @@ it("preserves guest file and directory identities across namespace changes and r
     const boot = async (path: string, ...args: string[]) => {
       const output: string[] = [];
       const decoder = new TextDecoder();
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, bytes) => output.push(decoder.decode(bytes)),
         onStderr: (_pid, bytes) => output.push(decoder.decode(bytes)),
       }, {
@@ -120,7 +120,7 @@ it("reports the native allocation of a far-offset write on a Node directory moun
     } finally {
       image.reset();
     }
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       extraMounts: [{ mountPoint: "/foreign", hostPath: directory }],
     });
     try {
@@ -154,7 +154,7 @@ it.skipIf(count === undefined)("creates small files on a 1 GiB staged package sh
       const decoder = new TextDecoder();
       let output = "";
       const write = (_pid: number, bytes: Uint8Array) => { output += decoder.decode(bytes); };
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: write,
         onStderr: write,
       }, {

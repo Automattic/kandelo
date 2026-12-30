@@ -8,7 +8,7 @@
  * wrote to. Main-process and pthread buffers abut their syscall channels;
  * fork-capable side modules use independent allocations of the same explicit
  * size. In either case, `current_pos > forkBufAddr + forkBufSize` means the
- * unwind crossed the reserved continuation boundary. See worker-main.ts and
+ * unwind crossed the reserved continuation boundary. See program/main.ts and
  * crates/fork-instrument/src/runtime.rs.
  *
  * End-to-end behavior was measured against a package-manager dispatcher, its
@@ -19,8 +19,8 @@
  * without implying that current linked continuations have the old ceiling.
  */
 import { describe, it, expect } from "vitest";
-import { forkSaveBufferOverrun } from "../src/worker-main";
-import { FORK_SAVE_BUFFER_SIZE } from "../src/process-memory";
+import { forkSaveBufferOverrun } from "../src/program/main";
+import { FORK_SAVE_BUFFER_SIZE } from "../src/program/process-memory";
 
 const FORK_BUF_ADDR = 65536; // arbitrary page-aligned buffer base for the test
 

@@ -19,7 +19,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { ABI_SYSCALLS } from "../src/generated/abi";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -55,7 +55,7 @@ const COOPERATIVE_EXIT_STATUS = 137;
 describe.skipIf(!hasBinaries)("teardown reclamation of Atomics.wait-blocked workers", () => {
   it("wakes a blocked daemon to a cooperative exit on destroy", async () => {
     const exits = new Map<number, number | undefined>();
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       maxWorkers: 4,
     }, {
       onProcessEvent: (e) => {

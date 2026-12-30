@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 const program = tryResolveBinary("programs/procfs-foreign-fd-stat.wasm");

@@ -1,8 +1,8 @@
 import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "../../pages/kandelo/app/App";
-import { KernelHostProvider } from "../../pages/kandelo/kernel-host/react";
-import { LiveKernelHost, type KernelLike } from "../../../../web-libs/kandelo-session/src/kernel-host";
+import { ActiveComputerProvider } from "../../pages/kandelo/kernel-host/react";
+import { ActiveComputer, type KernelLike } from "../../../../web-libs/kandelo-session/src/kernel-host";
 import { initializeTheme } from "../../pages/kandelo/app/theme";
 import "../../pages/kandelo/tokens.css";
 import "../../pages/kandelo/styles.css";
@@ -44,10 +44,10 @@ const kernel = {
     return data[path]?.slice(offset, offset + length) ?? null;
   },
 } as unknown as KernelLike;
-const host = new LiveKernelHost({ status: "running", kernel });
+const host = new ActiveComputer({ status: "running", kernel });
 host.setDescriptor({ ...host.getBootDescriptor(), title: "Export demo" });
 initializeTheme();
-createRoot(document.getElementById("root")!).render(<KernelHostProvider host={host}><App /></KernelHostProvider>);
+createRoot(document.getElementById("root")!).render(<ActiveComputerProvider host={host}><App /></ActiveComputerProvider>);
 Object.assign(window, { __exportTest: {
   calls,
   fail: () => { failure = true; },

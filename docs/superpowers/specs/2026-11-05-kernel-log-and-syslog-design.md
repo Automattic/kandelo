@@ -6,7 +6,7 @@ Design date: 2026-11-05. Decisions recorded in the [Decision log](#decision-log)
 
 A Kandelo machine cannot currently tell you anything about itself.
 
-The kernel emits no diagnostics at all. `debug_log()` (`crates/runtime-core/src/lib.rs:119`) has **zero callers**, and the `host_debug_log` import is declared in both `crates/kernel/src/wasm_api.rs:59` and the host (`host/src/kernel.ts:1856`, which forwards to `console.log`) but is never invoked. There is no kernel message buffer, so there is nothing for a `dmesg` to read: no `/dev/kmsg` and no `/proc/kmsg` (see the device list in `crates/runtime-core/src/devfs.rs` and the procfs entry set in `crates/runtime-core/src/procfs.rs`), and `klogctl` is refused outright — `SYS_SYSLOG` is short-circuited in the libc glue at `libc/glue/syscall_glue.c:1909` and never reaches the kernel.
+The kernel emits no diagnostics at all. `debug_log()` (`crates/runtime-core/src/lib.rs:119`) has **zero callers**, and the `host_debug_log` import is declared in both `crates/kernel/src/wasm_api.rs:59` and the host (`host/src/kernel/instance.ts:1856`, which forwards to `console.log`) but is never invoked. There is no kernel message buffer, so there is nothing for a `dmesg` to read: no `/dev/kmsg` and no `/proc/kmsg` (see the device list in `crates/runtime-core/src/devfs.rs` and the procfs entry set in `crates/runtime-core/src/procfs.rs`), and `klogctl` is refused outright — `SYS_SYSLOG` is short-circuited in the libc glue at `libc/glue/syscall_glue.c:1909` and never reaches the kernel.
 
 Two consequences matter.
 
@@ -103,7 +103,7 @@ In scope for v1:
 - host capability unavailability (`SharedArrayBuffer`, WebGL, audio worklet)
 - **unimplemented syscalls (`ENOSYS`)** — see below
 
-Explicitly excluded: per-syscall tracing. That is the existing opt-in syscall trace ring in `host/src/kernel-worker.ts`, a different tool with a different budget.
+Explicitly excluded: per-syscall tracing. That is the existing opt-in syscall trace ring in `host/src/kernel/driver.ts`, a different tool with a different budget.
 
 ### `ENOSYS` reporting and rate limiting
 

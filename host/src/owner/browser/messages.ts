@@ -1,0 +1,187 @@
+import type {
+  SharedToOwner,
+  SharedToWorker,
+} from "../messages";
+import type { StartMessage } from "../../kernel/start-computer";
+import type { ImageIntegrity } from "../../vfs/image-integrity";
+import type { OpfsFileReference } from "../../vfs/opfs-file-reference";
+
+/**
+ * Message protocol for main thread ↔ kernel worker communication.
+ *
+ * The kernel worker hosts the KernelDriver and all process
+ * lifecycle. The main thread is a thin UI proxy that sends messages here.
+ */
+import type { BrowserCorsProxyConfig } from "../../networking/web-gateway";
+
+export type { HostDiagnostic } from "../../shared/host-diagnostic";
+
+// ── Main Thread → Kernel Worker ──
+
+export type InitMessage = StartMessage<MessagePort, BrowserPlatform>;
+
+/** What only a browser knows of a computer that starts. */
+export interface BrowserPlatform {
+  /**
+   * The computer's image: its bytes (what `KandeloImageFs.saveImage()` gives,
+   * or a decoded `.kandelo-disk`), or its file, which the kernel Worker opens.
+   * Null if a saved computer's own disk has everything.
+   */
+  image: { bytes: Uint8Array } | { file: OpfsFileReference; integrity?: ImageIntegrity } | null;
+  /** Where the deployment serves `kandelo_gpu_executor32.wasm`, the kgpu
+   * GPU worker's executor. Absent, the machine has no renderer and kgpu
+   * context creation answers ENODEV. */
+  gpuExecutorUrl?: string;
+  /** Specs only: `BrowserComputerOptions.gpuTestHooks`. */
+  gpuTestHooks?: { loseContextAfter?: number; everyWorker?: boolean; capture?: string };
+  /** `BrowserComputerOptions.displayPort` (transferred), if any: where the
+   * presenter's frames go (Task 8b). */
+  displayPort?: MessagePort;
+  env: string[];
+  /** Forwarded to KernelConfig.enableSyscallLog — log every syscall. */
+  enableSyscallLog?: boolean;
+  /** Forwarded to KernelConfig.syscallLogPtrWidth — only log for processes
+   *  of the given pointer width. */
+  syscallLogPtrWidth?: 4 | 8;
+  /** WebGatewayOptions.dnsAliases. */
+  dnsAliases?: Record<string, string>;
+  /** Routes guest HTTP(S) and external lazy VFS downloads through a browser
+   *  proxy when the page is not controlled by Kandelo's service worker. */
+  corsProxy?: BrowserCorsProxyConfig;
+}
+
+/**
+ * Set the limits that the machine's image asks for, before the first process.
+ * They are in `init` when the page has read the image. A saved computer's page
+ * learns them from the disk, which the kernel worker mounts first.
+ */
+export interface SetProcessLimitsMessage {
+  type: "set_process_limits";
+  requestId: number;
+  limits: ProcessLimits;
+}
+
+export interface ProcessLimits {
+  maxMemoryPages: number;
+  /** See `InitMessage.config.maxProcessMemoryBytes`. */
+  maxProcessMemoryBytes: number;
+}
+
+/**
+ * Confirms that BrowserComputer dropped its own generation-specific pixel buffer
+ * and framebuffer-registry views for one exact execution generation. Callers
+ * can retain a display buffer, so this is not a
+ * JavaScript-realm-wide garbage-collection claim.
+ */
+export interface FbReleaseGenerationAckMessage {
+  type: "fb_release_generation_ack";
+  requestId: number;
+}
+
+export type MainToKernelMessage =
+  | SharedToWorker
+  | InitMessage
+  | SetProcessLimitsMessage
+  | { type: "pcm_output_failed" }
+  | { type: "audio_snapshot"; requestId: number }
+  | FbReleaseGenerationAckMessage;
+
+// ── Kernel Worker → Main Thread ──
+
+export interface ReadyMessage {
+  type: "ready";
+  rootfsFormatVersion?: number;
+  rootfsJournalEnabled?: boolean;
+  /** Forward directly to the AudioWorklet; never decode kernel memory here. */
+  pcmPort?: MessagePort;
+}
+
+export interface ExitMessage {
+  type: "exit";
+  pid: number;
+  /** Host-only execution identity. PIDs persist across exec. */
+  generation: number;
+  status: number;
+}
+
+export interface ListenTcpMessage {
+  type: "listen_tcp";
+  pid: number;
+  port: number;
+}
+
+/** Display pixels only; guest address spaces stay in disposable Workers. */
+export interface FbBindMessage {
+  type: "fb_bind";
+  pid: number;
+  /** Host-only execution identity. PIDs persist across exec. */
+  generation: number;
+  addr: number;
+  len: number;
+  w: number;
+  h: number;
+  stride: number;
+  fmt: "BGRA32";
+  pixels?: SharedArrayBuffer;
+}
+
+export interface FbUnbindMessage {
+  type: "fb_unbind";
+  pid: number;
+  /** The exact execution generation whose binding was removed. */
+  generation: number;
+}
+
+/**
+ * Forwarded write-based pixel push. Used by software (e.g. fbDOOM)
+ * that does `write(fd_fb, …)` rather than mmap. Bytes are copied out
+ * of kernel scratch in the worker — `bytes` here is a transferable
+ * Uint8Array (non-shared); the main thread copies it into the
+ * registry's per-pid hostBuffer.
+ */
+export interface FbWriteMessage {
+  type: "fb_write";
+  pid: number;
+  /** The exact execution generation that produced these pixels. */
+  generation: number;
+  offset: number;
+  bytes: Uint8Array;
+}
+
+/**
+ * A process-generation teardown fence. The main thread first drops its
+ * generation-specific pixel buffer and cached display views, then replies
+ * with FbReleaseGenerationAckMessage. The kernel worker does not classify a
+ * framebuffer-exposed generation as exactly retired before this round trip.
+ */
+export interface FbReleaseGenerationMessage {
+  type: "fb_release_generation";
+  requestId: number;
+  pid: number;
+  generation: number;
+}
+
+/**
+ * Clears the short-lived terminal-generation tombstone after the kernel worker
+ * receives the release ACK. Exact-generation quiescence plus message ordering
+ * guarantee that no bind from this or an older generation can still arrive
+ * after this marker.
+ */
+export interface FbForgetGenerationMessage {
+  type: "fb_forget_generation";
+  pid: number;
+  generation: number;
+}
+
+export type KernelToMainMessage =
+  | SharedToOwner
+  | ReadyMessage
+  | { type: "audio_activity" }
+  | ExitMessage
+  | ListenTcpMessage
+  | FbBindMessage
+  | FbUnbindMessage
+  | FbWriteMessage
+  | FbReleaseGenerationMessage
+  | FbForgetGenerationMessage
+;

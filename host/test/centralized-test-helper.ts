@@ -1,44 +1,44 @@
 /**
- * Test helper for running Wasm programs via CentralizedKernelWorker.
+ * Test helper for running Wasm programs via KernelDriver.
  *
- * By default, runs the kernel in a dedicated worker_thread via NodeKernelHost
+ * By default, runs the kernel in a dedicated worker_thread via NodeComputer
  * for optimal performance. Falls back to main-thread mode when a custom
  * PlatformIO is provided (PlatformIO can't be serialized across threads).
  */
 import { readFileSync, existsSync, mkdtempSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CentralizedKernelWorker } from "../src/kernel-worker";
-import { resolveBinary } from "../src/binary-resolver";
+import { KernelDriver } from "../src/kernel/driver";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import { NodePlatformIO } from "../src/vfs/host-directories";
-import { NodeWorkerAdapter } from "../src/worker-adapter";
-import { WASM_PAGE_SIZE } from "../src/constants";
+import { NodeWorkerAdapter } from "../src/shared/worker-adapter";
+import { WASM_PAGE_SIZE } from "../src/shared/constants";
 import { detectPtrWidth } from "./support/pointer-width";
 import {
   type ForkAddressSpaceCopy,
-} from "../src/process-memory";
+} from "../src/program/process-memory";
 import {
-  NodeKernelHost,
+  NodeComputer,
   resolveRootfsArtifact, internals, nodeOptions,
-} from "../src/node-kernel-host";
+} from "../src/owner/node/computer";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { configureRootfsOverlayFromImage } from "../src/process-lifecycle";
+import { configureRootfsOverlayFromImage } from "../src/kernel/process-lifecycle";
 import { imageReadFromContainer } from "../src/vfs/deferred-fetch";
 import { maybeDecompressImage } from "../src/vfs/vfs-image-transport";
 import {
   ensureDirRecursive,
   writeVfsBinary,
 } from "../../images/vfs/lib/image-helpers";
-import { encodeOwnerProgram } from "../src/owner-program";
-import type { ProcessMemories } from "../src/process-memories";
-import { ProgramRuntime, type ProgramMessage } from "../src/program-runtime";
-import type { HostDiagnostic } from "../src/host-diagnostic";
-import type { ImageBuildDeterminism, MachineUsage, PlatformIO } from "../src/types";
-import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from "../src/memory-group-launch";
-import { nodeKgpuConfig } from "../src/kgpu-node";
-import { createNodeForkResumeServiceWorker } from "../src/fork-resume-service-node";
+import { encodeOwnerProgram } from "../src/shared/owner-program";
+import type { ProcessMemories } from "../src/kernel/process-memories";
+import { ProgramRuntime, type ProgramMessage } from "../src/kernel/program-runtime";
+import type { HostDiagnostic } from "../src/shared/host-diagnostic";
+import type { ImageBuildDeterminism, MachineUsage, PlatformIO } from "../src/shared/types";
+import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from "../src/shared/memory-group-launch";
+import { nodeKgpuConfig } from "../src/kgpu/node/start";
+import { createNodeForkResumeServiceWorker } from "../src/kernel/node/fork-resume-service";
 import type { KgpuHostStatus } from "../src/kgpu/kgpu-host";
-import type { DirectSyscallCount, SyscallTraceEvent } from "../src/process-answers";
+import type { DirectSyscallCount, SyscallTraceEvent } from "../src/owner/process-answers";
 import { ABI_SYSCALLS } from "../src/generated/abi";
 import { groupedFixture, writeGroupedFixtureVariant } from "./support/grouped-fixture";
 import { forkCount, kernelMemoryPages as memoryPagesOf } from "./support/machine-requests";
@@ -101,9 +101,9 @@ export interface RunProgramOptions {
   uid?: number;
   /** Initial real/effective group ID. */
   gid?: number;
-  /** The machine's memory-group budget (NodeKernelHost default when omitted). */
+  /** The machine's memory-group budget (NodeComputer default when omitted). */
   memoryGroups?: MemoryGroupMachineOptions;
-  /** Start the program in a memory group, as `NodeKernelHost.spawn` takes it. */
+  /** Start the program in a memory group, as `NodeComputer.spawn` takes it. */
   memoryGroup?: MemoryGroupLaunch;
   /** Timeout in ms (default: 30000) */
   timeout?: number;
@@ -111,13 +111,13 @@ export interface RunProgramOptions {
   maxPages?: number;
   /** Aggregate process-memory admission budget for allocation-path tests. */
   maxProcessMemoryBytes?: number;
-  /** Fork address-space copy mode (NodeKernelHost default when omitted). */
+  /** Fork address-space copy mode (NodeComputer default when omitted). */
   forkCopy?: ForkAddressSpaceCopy;
-  /** Processors the machine reports (NodeKernelHost default when omitted). */
+  /** Processors the machine reports (NodeComputer default when omitted). */
   cpuCount?: number;
   /** Memory and load the machine reports (the Node host's own when omitted). */
   machineUsage?: MachineUsage;
-  /** Boots the kernel as an image builder does (`NodeKernelHost`). */
+  /** Boots the kernel as an image builder does (`NodeComputer`). */
   imageBuildDeterminism?: ImageBuildDeterminism;
   /** Custom PlatformIO (defaults to NodePlatformIO).
    *  When provided, forces main-thread mode (PlatformIO can't be serialized). */
@@ -144,9 +144,9 @@ export interface RunProgramOptions {
   /**
    * Called with the kernel before the program is made. Supplying this forces
    * main-thread mode, so that tests can attach host devices that need direct
-   * access to `CentralizedKernelWorker`.
+   * access to `KernelDriver`.
    */
-  onKernelReady?: (kernelWorker: CentralizedKernelWorker) => void | Promise<void>;
+  onKernelReady?: (kernelWorker: KernelDriver) => void | Promise<void>;
   /** If `true`, the helper asks for the fork count of the program whenever
    *  the running program creates a guest child and surfaces those live-parent
    *  snapshots on `RunProgramResult.forkCountSamples`. Used by the
@@ -184,21 +184,21 @@ export interface RunProgramOptions {
    * stays down and the kernel worker's down-mode timer completes flips.
    */
   grouped?: boolean;
-  /** Read the kgpu GPU host's status (`NodeKernelHost.getGpuStatus`) after
+  /** Read the kgpu GPU host's status (`NodeComputer.getGpuStatus`) after
    * the program exits, before the kernel worker is destroyed. Worker-thread
    * mode only. */
   captureGpuStatus?: boolean;
   /** Read the in-thread kernel's per-syscall counters
-   * (`NodeKernelHost.getDirectSyscallCounts`) after the program exits.
+   * (`NodeComputer.getDirectSyscallCounts`) after the program exits.
    * Worker-thread mode only. */
   captureDirectSyscallCounts?: boolean;
-  /** NodeKernelHost's `directSyscalls` (default on). Worker-thread mode only. */
+  /** NodeComputer's `directSyscalls` (default on). Worker-thread mode only. */
   directSyscalls?: boolean;
-  /** Record the kernel's syscall trace (`NodeKernelHost.subscribeSyscalls`)
+  /** Record the kernel's syscall trace (`NodeComputer.subscribeSyscalls`)
    * from before the spawn through the program's own exit_group. Worker-thread
    * mode only. */
   captureSyscallTrace?: boolean;
-  /** Observe process lifecycle events emitted by NodeKernelHost. Worker-thread mode only. */
+  /** Observe process lifecycle events emitted by NodeComputer. Worker-thread mode only. */
   onProcessEvent?: (event: {
     kind: "spawn" | "exec" | "exit";
     pid: number;
@@ -246,7 +246,7 @@ export async function runCentralizedProgram(
 }
 
 // ---------------------------------------------------------------------------
-// Worker-thread mode (default, fast path) — uses NodeKernelHost
+// Worker-thread mode (default, fast path) — uses NodeComputer
 // ---------------------------------------------------------------------------
 
 async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgramResult> {
@@ -277,8 +277,8 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
   // Default to mount-based VFS (rootfs.vfs at /, scratch dirs at /tmp etc.).
   // Tests that need raw host filesystem access opt out by passing
   // `io: new NodePlatformIO()` (which routes through `runOnMainThread` and
-  // does not engage NodeKernelHost at all).
-  const host = new NodeKernelHost(...nodeOptions({
+  // does not engage NodeComputer at all).
+  const host = new NodeComputer(...nodeOptions({
     maxWorkers: 4,
     maxPages: options.maxPages,
     maxProcessMemoryBytes: options.maxProcessMemoryBytes,
@@ -574,7 +574,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
       failure.reject(error);
     },
   });
-  const kernelWorker: CentralizedKernelWorker = new CentralizedKernelWorker(
+  const kernelWorker: KernelDriver = new KernelDriver(
     {
       maxProcessPages: options.maxPages ?? MAX_PAGES,
       enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG,

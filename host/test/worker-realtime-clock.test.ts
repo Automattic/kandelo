@@ -3,7 +3,7 @@ import {
   CLOCK_INVALID_ADDRESS, CLOCK_INVALID_ARGUMENT, CLOCK_UNAVAILABLE,
 } from "../src/generated/program-extensions";
 import { BrowserTimeProvider, NodeTimeProvider } from "../src/vfs/time";
-import { makeWorkerRealtimeClockImport } from "../src/worker-main";
+import { makeWorkerRealtimeClockImport } from "../src/program/main";
 
 describe("worker realtime clock", () => {
   it.each([4, 8] as const)("uses the machine clock with %i-byte pointers", (ptrWidth) => {

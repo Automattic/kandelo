@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-import { NodeKernelHost } from "../../src/node-kernel-host";
+import { NodeComputer } from "../../src/owner/node/computer";
 
 async function main(): Promise<void> {
   const [imagePath, journalPath, kernelPath, writeMode] = process.argv.slice(2);
@@ -13,7 +13,7 @@ async function main(): Promise<void> {
     kernelBytes.byteOffset,
     kernelBytes.byteOffset + kernelBytes.byteLength,
   ) as ArrayBuffer;
-  const host = new NodeKernelHost();
+  const host = new NodeComputer();
   await host.start({ from: { file: imagePath }, kernel, savedComputer: { name: journalPath } });
   const { exit } = await host.spawn(
     "/bin/persistence-overwrite",

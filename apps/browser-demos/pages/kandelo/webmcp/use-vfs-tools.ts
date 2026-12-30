@@ -1,5 +1,5 @@
 import * as React from "react";
-import { useKernelHost, useStatus } from "../kernel-host/react";
+import { useActiveComputer, useStatus } from "../kernel-host/react";
 import { modelContextOf } from "./model-context";
 import { registerVfsTools } from "./vfs-tool-registration";
 
@@ -11,7 +11,7 @@ import { registerVfsTools } from "./vfs-tool-registration";
  * `terminal` names the PTY a tool call is announced on.
  */
 export function useVfsTools(terminal: () => string | null): void {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const status = useStatus();
   const latest = React.useRef(terminal);
   latest.current = terminal;

@@ -4,12 +4,12 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ABI_SYSCALLS } from "../src/generated/abi";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from "./support/memory-group";
 
 // grouped-sdk-execution.test.ts runs grouped programs on a fixture that
-// creates their Workers itself. These run through NodeKernelHost, whose
+// creates their Workers itself. These run through NodeComputer, whose
 // Worker supervisor owns the Workers, as applications do.
 interface GroupedRun {
   status: number;
@@ -21,7 +21,7 @@ interface GroupedRun {
 
 async function runGrouped(source: string, directSyscalls: boolean): Promise<GroupedRun> {
   const fixture = compileSdkFixture(new URL(`./fixtures/${source}`, import.meta.url), ["-pthread"], { forkInstrument: true });
-  let host: NodeKernelHost | undefined;
+  let host: NodeComputer | undefined;
   try {
     const path = `${fixture.programPath}.grouped.wasm`;
     execFileSync(fileURLToPath(new URL("../../sdk/bin/wasm32posix-shared-memory", import.meta.url)),
@@ -31,7 +31,7 @@ async function runGrouped(source: string, directSyscalls: boolean): Promise<Grou
     const rootfsImage = await image.saveImage();
     image.reset();
     let stdout = "", stderr = "";
-    host = new NodeKernelHost({
+    host = new NodeComputer({
       maxPages: 2048,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
@@ -55,7 +55,7 @@ async function runGrouped(source: string, directSyscalls: boolean): Promise<Grou
   }
 }
 
-describe("a program in a shared-memory group on NodeKernelHost", () => {
+describe("a program in a shared-memory group on NodeComputer", () => {
   it("runs its eligible syscalls in its own Workers", async () => {
     const run = await runGrouped("grouped-sdk-in-thread.c", true);
     expect(run).toMatchObject({ status: 0, stderr: "" });

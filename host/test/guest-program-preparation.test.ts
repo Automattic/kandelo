@@ -4,12 +4,12 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { resolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import { createProgramCompatibilityImage, frozenPreparationSource } from "./fixtures/program-compatibility";
 
 describe("normal-package guest preparation", () => {
-  let host: NodeKernelHost;
+  let host: NodeComputer;
   let image: Uint8Array;
   let expected: Buffer;
   let work: string;
@@ -61,7 +61,7 @@ describe("normal-package guest preparation", () => {
   }, 180_000);
 
   beforeEach(async () => {
-    host = new NodeKernelHost();
+    host = new NodeComputer();
     await host.start({
       from: image,
       kernel: Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer,

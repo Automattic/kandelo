@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
-import { resolveBinary } from "../../../../host/src/binary-resolver";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { resolveBinary } from "../../../../host/src/shared/binary-resolver";
+import { NodeComputer } from "../../../../host/src/owner/node/computer";
 import {
   LOCAL_STEPS,
   SKOPEO_ENV,
@@ -33,7 +33,7 @@ describe("skopeo package", () => {
     const decoder = new TextDecoder();
     let stdout = "";
     let stderr = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_, bytes) => { stdout += decoder.decode(bytes); },
       onStderr: (_, bytes) => { stderr += decoder.decode(bytes); },
     });

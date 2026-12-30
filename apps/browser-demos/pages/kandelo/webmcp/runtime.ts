@@ -1,5 +1,5 @@
 import { resetPreviewProgress } from "../panes/preview-progress";
-import type { KernelHost, KernelOwnedJobOptions, KernelOwnedJobRead } from "../../../../../web-libs/kandelo-session/src/kernel-host";
+import type { ActiveComputer, KernelOwnedJobOptions, KernelOwnedJobRead } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { guestPath, ToolError } from "./contract";
 import { shellQuote } from "./vfs-tools";
 
@@ -32,7 +32,7 @@ type Session = {
   identity: WebMcpIdentity;
   account: Promise<Account> | null;
 };
-const sessions = new WeakMap<KernelHost, Session>();
+const sessions = new WeakMap<ActiveComputer, Session>();
 
 // A kernel holds 64 job records at once, and a record outlives its command so
 // its output stays readable. Keeping fewer than that per session leaves room
@@ -44,7 +44,7 @@ const SCRIPT_RESULT_BYTES = 256 * 1024;
 
 const decoder = new TextDecoder();
 
-export function setWebMcpSession(host: KernelHost, identity: WebMcpIdentity | null): void {
+export function setWebMcpSession(host: ActiveComputer, identity: WebMcpIdentity | null): void {
   resetPreviewProgress(host);
   sessions.get(host)?.unsubscribe();
   sessions.delete(host);
@@ -56,7 +56,7 @@ export function setWebMcpSession(host: KernelHost, identity: WebMcpIdentity | nu
   });
 }
 
-export function getWebMcpRuntimeCapabilities(host: KernelHost) {
+export function getWebMcpRuntimeCapabilities(host: ActiveComputer) {
   const available = sessions.has(host) && host.getStatus() === "running";
   return {
     readFile: available,
@@ -68,7 +68,7 @@ export function getWebMcpRuntimeCapabilities(host: KernelHost) {
   };
 }
 
-function requireSession(host: KernelHost): Session {
+function requireSession(host: ActiveComputer): Session {
   const session = sessions.get(host);
   if (!session || host.getStatus() !== "running") {
     throw new ToolError("NOT_READY", "The live computer is not running.");
@@ -76,13 +76,13 @@ function requireSession(host: KernelHost): Session {
   return session;
 }
 
-function assertCurrent(host: KernelHost, session: Session): void {
+function assertCurrent(host: ActiveComputer, session: Session): void {
   if (sessions.get(host) !== session || host.getStatus() !== "running") {
     throw new ToolError("STALE_SESSION", "The computer changed during the guest operation. Do not automatically retry a mutation.");
   }
 }
 
-export async function readGuestFile(host: KernelHost, path: string): Promise<Uint8Array> {
+export async function readGuestFile(host: ActiveComputer, path: string): Promise<Uint8Array> {
   guestPath(path);
   const session = requireSession(host);
   let bytes: Uint8Array | null;
@@ -111,7 +111,7 @@ const WRITE_REFUSALS: Record<number, [code: string, message: string]> = {
  * keeps its owner and mode. Without `overwrite` the shell's noclobber option
  * makes the create exclusive.
  */
-export async function writeGuestFile(host: KernelHost, path: string, bytes: Uint8Array, overwrite: boolean): Promise<void> {
+export async function writeGuestFile(host: ActiveComputer, path: string, bytes: Uint8Array, overwrite: boolean): Promise<void> {
   guestPath(path);
   requireSession(host);
   if (bytes.byteLength > 65536) throw new ToolError("INVALID_ARGUMENT", "Guest writes are limited to 65536 decoded bytes.");
@@ -133,7 +133,7 @@ export async function writeGuestFile(host: KernelHost, path: string, bytes: Uint
   throw new ToolError("OPERATION_FAILED", "The guest write did not complete.", { path, exitCode: result.exitCode, stderr: result.stderr });
 }
 
-export async function listGuestDirectory(host: KernelHost, path: string) {
+export async function listGuestDirectory(host: ActiveComputer, path: string) {
   guestPath(path);
   const session = requireSession(host);
   const entries = await host.readVfsDir(path);
@@ -161,7 +161,7 @@ export async function listGuestDirectory(host: KernelHost, path: string) {
  * the POSIX fallback, `/bin/sh` at `/`, and a listed shell the image does
  * not hold is replaced by `/bin/sh`.
  */
-function sessionAccount(host: KernelHost, session: Session): Promise<Account> {
+function sessionAccount(host: ActiveComputer, session: Session): Promise<Account> {
   session.account ??= host.readVfsFile("/etc/passwd")
     .then(bytes => (bytes ? passwdAccount(decoder.decode(bytes), session.identity.uid) : null))
     .then(account => (account ? withInstalledShell(host, account) : null))
@@ -170,7 +170,7 @@ function sessionAccount(host: KernelHost, session: Session): Promise<Account> {
   return session.account;
 }
 
-async function withInstalledShell(host: KernelHost, account: Account): Promise<Account> {
+async function withInstalledShell(host: ActiveComputer, account: Account): Promise<Account> {
   const slash = account.shell.lastIndexOf("/");
   const entries = await host.readVfsDir(account.shell.slice(0, slash) || "/");
   if (entries?.some(entry => entry.name === account.shell.slice(slash + 1))) return account;
@@ -200,7 +200,7 @@ function jobEnv(baseline: string[], home: string, overrides: Record<string, stri
  * finished jobs around it. A parallel call can release the same job first,
  * so a job leaves the list by its id.
  */
-async function releaseFinishedJobs(host: KernelHost, session: Session): Promise<void> {
+async function releaseFinishedJobs(host: ActiveComputer, session: Session): Promise<void> {
   for (const id of session.jobs.slice(0, -RETAINED_JOBS)) {
     try {
       await host.releaseOwnedJob(id);
@@ -211,7 +211,7 @@ async function releaseFinishedJobs(host: KernelHost, session: Session): Promise<
   }
 }
 
-export async function startGuestJob(host: KernelHost, id: string, args: { script: string; cwd?: string; env?: Record<string, string>; timeoutMs?: number; stdin?: Uint8Array }) {
+export async function startGuestJob(host: ActiveComputer, id: string, args: { script: string; cwd?: string; env?: Record<string, string>; timeoutMs?: number; stdin?: Uint8Array }) {
   const session = requireSession(host);
   for (const [name, value] of Object.entries(args.env ?? {})) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || value.includes("\0")) throw new ToolError("INVALID_ARGUMENT", "Invalid environment name or NUL in value");
@@ -231,7 +231,7 @@ export async function startGuestJob(host: KernelHost, id: string, args: { script
 }
 
 /** Start `argv` with no shell as a job of the agent's account, at its home; `argv[0]` is the program's path. */
-export async function startGuestProgram(host: KernelHost, id: string, argv: string[], timeoutMs: number) {
+export async function startGuestProgram(host: ActiveComputer, id: string, argv: string[], timeoutMs: number) {
   const session = requireSession(host);
   if (argv.some(item => item.includes("\0"))) throw new ToolError("INVALID_ARGUMENT", "Arguments must not contain NUL");
   const account = await sessionAccount(host, session);
@@ -241,7 +241,7 @@ export async function startGuestProgram(host: KernelHost, id: string, argv: stri
 }
 
 /** Start `program` as a job this session owns and releases; `options` choose its account, directory and environment. */
-export async function startSessionJob(host: KernelHost, id: string, program: string, argv: string[], options: KernelOwnedJobOptions) {
+export async function startSessionJob(host: ActiveComputer, id: string, program: string, argv: string[], options: KernelOwnedJobOptions) {
   const session = requireSession(host);
   await releaseFinishedJobs(host, session);
   assertCurrent(host, session);
@@ -250,7 +250,7 @@ export async function startSessionJob(host: KernelHost, id: string, program: str
   assertCurrent(host, session);
 }
 
-export async function readGuestJob(host: KernelHost, id: string, offset?: number, limit?: number, cancel = false) {
+export async function readGuestJob(host: ActiveComputer, id: string, offset?: number, limit?: number, cancel = false) {
   const session = requireSession(host);
   const result = await host.readOwnedJob(id, offset, limit, cancel);
   assertCurrent(host, session);
@@ -283,7 +283,7 @@ export type GuestScriptResult = {
 
 /** Run `script` through the agent's login shell and collect its last 256 KiB of output, as {@link runGuestJob} does. */
 export function runGuestScript(
-  host: KernelHost,
+  host: ActiveComputer,
   script: string,
   options: { timeoutMs: number; signal?: AbortSignal; stdin?: Uint8Array },
 ): Promise<GuestScriptResult> {
@@ -297,7 +297,7 @@ export function runGuestScript(
  * released; a job that still needs cleanup stays tracked by the session.
  */
 export async function runGuestJob(
-  host: KernelHost,
+  host: ActiveComputer,
   start: (id: string) => Promise<void>,
   options: { timeoutMs: number; signal?: AbortSignal },
 ): Promise<GuestScriptResult> {
@@ -345,7 +345,7 @@ export async function runGuestJob(
 }
 
 /** Show the first line of a script the agent runs on the terminal the user is looking at. */
-export function announceGuestScript(host: KernelHost, terminalPath: string | null, script: string): void {
+export function announceGuestScript(host: ActiveComputer, terminalPath: string | null, script: string): void {
   if (terminalPath === null) return;
   const [first, ...rest] = script.replace(/\n$/, "").split("\n");
   const line = rest.length === 0 ? first : `${first} ...`;

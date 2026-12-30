@@ -9,9 +9,9 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
 import { ensureDirRecursive } from '../../images/vfs/scripts/vfs-image-helpers';
-import { resolveBinary, tryResolveBinary } from '../src/binary-resolver';
-import { NodeKernelHost, internals } from '../src/node-kernel-host';
-import { sharedMemoryProgramPath } from '../src/shared-memory-program';
+import { resolveBinary, tryResolveBinary } from '../src/shared/binary-resolver';
+import { NodeComputer, internals } from '../src/owner/node/computer';
+import { sharedMemoryProgramPath } from '../src/program/shared-memory-program';
 import { extractZipEntry, parseZipCentralDirectory } from '../../images/vfs/lib/zip';
 import { compileSdkFixture } from './support/compile-sdk-fixture';
 
@@ -61,9 +61,9 @@ afterAll(() => { for (const cleanup of cleanups) cleanup(); });
 
 interface Output { stdout: string; stderr: string; diagnostics: unknown[] }
 
-async function machine(run: (host: NodeKernelHost, output: Output) => Promise<void>) {
+async function machine(run: (host: NodeComputer, output: Output) => Promise<void>) {
   const output: Output = { stdout: '', stderr: '', diagnostics: [] };
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     maxPages: 2048,
     onStdout: (_pid, bytes) => { output.stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { output.stderr += new TextDecoder().decode(bytes); },
@@ -82,7 +82,7 @@ async function machine(run: (host: NodeKernelHost, output: Output) => Promise<vo
 }
 
 /** Run the utility as a terminal would: an ordinary process, by path. */
-const memgroup = async (host: NodeKernelHost, ...argv: string[]) =>
+const memgroup = async (host: NodeComputer, ...argv: string[]) =>
   (await host.spawn(UTILITY, ['kandelo-memgroup', ...argv], { stdin: new Uint8Array(), env: ['PATH=/usr/bin:/bin'] })).exit;
 
 describe.skipIf(!built)('kandelo-memgroup in a guest', () => {

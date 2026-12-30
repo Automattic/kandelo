@@ -14,11 +14,11 @@ import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { Worker as NodeWorker, type Worker } from "node:worker_threads";
 import { describe, expect, it, vi } from "vitest";
-import { NodeWorkerAdapter, NodeWorkerHandle, type WorkerHandle } from "../src/worker-adapter";
-import { hostBuildFingerprintBanner } from "../src/compiled-worker-entry";
+import { NodeWorkerAdapter, NodeWorkerHandle, type WorkerHandle } from "../src/shared/worker-adapter";
+import { hostBuildFingerprintBanner } from "../src/shared/compiled-worker-entry";
 import {
   createNodeWorkerCodeCache, NODE_WORKER_CODE_BOOTSTRAP, nodeWorkerCodeCopies, type NodeWorkerCode,
-} from "../src/node-worker-code-cache";
+} from "../src/shared/node/worker-code-cache";
 
 function waitForMessage(handle: WorkerHandle): Promise<unknown> {
   return new Promise((resolve, reject) => {
@@ -92,7 +92,7 @@ describe("NodeWorkerAdapter", () => {
   it("does not keep the Node process alive with unused spares", () => {
     const dir = mkdtempSync(join(tmpdir(), "kandelo-spare-worker-test-"));
     const scriptPath = join(dir, "main.mts");
-    const adapterUrl = new URL("../src/worker-adapter.ts", import.meta.url).href;
+    const adapterUrl = new URL("../src/shared/worker-adapter.ts", import.meta.url).href;
     writeFileSync(scriptPath, [
       `const { NodeWorkerAdapter } = await import(${JSON.stringify(adapterUrl)});`,
       "const adapter = new NodeWorkerAdapter();",
@@ -118,7 +118,7 @@ describe("NodeWorkerAdapter", () => {
     const dir = mkdtempSync(join(tmpdir(), "kandelo-worker-adapter-stale-"));
     mkdirSync(join(dir, "src"));
     mkdirSync(join(dir, "dist"));
-    const entryPath = join(dir, "src", "worker-entry.ts");
+    const entryPath = join(dir, "src", "program/node/program-worker.ts");
     writeFileSync(
       entryPath,
       [
@@ -207,7 +207,7 @@ describe("NodeWorkerAdapter", () => {
       }
       mkdirSync(join(root, "src"));
       mkdirSync(join(root, "dist"));
-      const entryPath = join(root, "src", "worker-entry.ts");
+      const entryPath = join(root, "src", "program/node/program-worker.ts");
       const distPath = join(root, "dist", "worker-entry.js");
       writeFileSync(entryPath, "export {};\n");
       const resolve = () =>

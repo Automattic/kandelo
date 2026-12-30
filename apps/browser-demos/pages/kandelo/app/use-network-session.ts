@@ -1,5 +1,5 @@
 import * as React from "react";
-import type { KernelHost } from "../../../../../web-libs/kandelo-session/src/kernel-host";
+import type { ActiveComputer } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { answerNetworkInvite, attachNetworkBridge, createNetworkInvite } from "../../../lib/network-peer";
 import { NetworkSessionController, sessionInvitation, type SessionState } from "../../../lib/network-session";
 import { PROFILE_QUERY_PARAM, VFS_IMAGE_QUERY_PARAM, vfsImageUrlFromDescriptor } from "../url-state";
@@ -21,7 +21,7 @@ function signallingServer(): string | null {
  * Library computer's address names only the computer, so add the image and
  * profile it was created from. Joiners boot that machine, not a default one.
  */
-function machinePageHref(host: KernelHost): string {
+function machinePageHref(host: ActiveComputer): string {
   const computer = host.computers?.getSnapshot().current;
   const image = computer ? vfsImageUrlFromDescriptor(computer.descriptor) : null;
   if (!computer || !image) return location.href;
@@ -36,7 +36,7 @@ const transport = { createInvite: createNetworkInvite, answerInvite: answerNetwo
 
 export type InitialSessionInvitation = ReturnType<typeof sessionInvitation>;
 
-export function useNetworkSession(host: KernelHost, initiallyOpen = true, dismissed = false, initialInvitation?: InitialSessionInvitation) {
+export function useNetworkSession(host: ActiveComputer, initiallyOpen = true, dismissed = false, initialInvitation?: InitialSessionInvitation) {
   const controller = React.useMemo(() => new NetworkSessionController({
     machine: () => host.getStatus() === "running" ? host : null,
     server: signallingServer,

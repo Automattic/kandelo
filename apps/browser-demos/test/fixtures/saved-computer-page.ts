@@ -1,5 +1,5 @@
 /** What the saved computer specs do in the page. */
-import { BrowserKernel, type BrowserMachineOptions, type BrowserMachineStartOptions, internals, browserOptions } from "../../../../host/src/browser-kernel-host";
+import { BrowserComputer, type BrowserMachineOptions, type BrowserMachineStartOptions, internals, browserOptions } from "../../../../host/src/owner/browser/computer";
 
 type KernelOptions = BrowserMachineOptions;
 type Start = Partial<BrowserMachineStartOptions> & { mustExist?: boolean };
@@ -48,14 +48,14 @@ export class Events {
 }
 
 /** Start the computer `name`. The caller destroys the kernel, also when this fails. */
-export async function start(kernel: BrowserKernel, name: string, { mustExist, ...options }: Start = {}, fault?: Fault): Promise<void> {
+export async function start(kernel: BrowserComputer, name: string, { mustExist, ...options }: Start = {}, fault?: Fault): Promise<void> {
   const NativeWorker = Worker;
   if (fault !== undefined) {
     const url = new URL(faultWorker);
     for (const [key, value] of Object.entries({ name, ...fault })) url.searchParams.set(key, value);
     globalThis.Worker = class extends NativeWorker {
       constructor(script: string | URL, workerOptions?: WorkerOptions) {
-        super(String(script).includes("browser-kernel-worker-entry") ? url : script, workerOptions);
+        super(String(script).includes("kernel-worker") ? url : script, workerOptions);
       }
     };
   }
@@ -67,19 +67,19 @@ export async function start(kernel: BrowserKernel, name: string, { mustExist, ..
   } finally { globalThis.Worker = NativeWorker; }
 }
 
-export async function use<T>(name: string, run: (kernel: BrowserKernel) => Promise<T>, options: Start = {},
+export async function use<T>(name: string, run: (kernel: BrowserComputer) => Promise<T>, options: Start = {},
   kernelOptions: KernelOptions = {}): Promise<T> {
-  const kernel = new BrowserKernel(...browserOptions({ memoryProfile: "constrained", ...kernelOptions }));
+  const kernel = new BrowserComputer(...browserOptions({ memoryProfile: "constrained", ...kernelOptions }));
   try {
     await start(kernel, name, options);
     return await run(kernel);
   } finally { await kernel.destroy(); }
 }
 
-export async function guest(kernel: BrowserKernel, mode?: string): Promise<number> {
+export async function guest(kernel: BrowserComputer, mode?: string): Promise<number> {
   const { exit } = await kernel.spawn("/bin/persistence-overwrite", ["persistence-overwrite", ...(mode === undefined ? [] : [mode])]);
   return exit;
 }
 
 export const failure = (run: Promise<unknown>) => run.then(() => "", error => String(error));
-export { BrowserKernel, internals };
+export { BrowserComputer, internals };

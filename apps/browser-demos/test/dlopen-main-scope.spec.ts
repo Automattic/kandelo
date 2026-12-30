@@ -4,7 +4,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { HostDiagnostic } from "../../../host/src/host-diagnostic";
+import type { HostDiagnostic } from "../../../host/src/shared/host-diagnostic";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "../../..");
@@ -28,7 +28,7 @@ test.afterAll(() => {
   rmSync(fixtureWasm, { force: true });
 });
 
-test("dlopen(NULL) resolves the main program in BrowserKernel", async ({ page }) => {
+test("dlopen(NULL) resolves the main program in BrowserComputer", async ({ page }) => {
   await page.goto("/pages/test-runner/");
   await page.waitForFunction(
     () => (window as typeof window & { __testRunnerReady?: boolean }).__testRunnerReady === true,

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeComputer } from "../src/owner/node/computer";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const helloWasm = join(__dirname, "../../examples/hello.wasm");
@@ -18,7 +18,7 @@ function loadProgramBytes(path: string): ArrayBuffer {
 describe("concurrent launches", () => {
   it("runs eight programs launched at once", { timeout: 60_000 }, async () => {
     const hello = loadProgramBytes(helloWasm);
-    const host = new NodeKernelHost();
+    const host = new NodeComputer();
     await host.start({ from: "host" });
     try {
       const results = await Promise.allSettled(

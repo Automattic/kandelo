@@ -14,7 +14,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
-import { resolveBinary } from '../src/binary-resolver';
+import { resolveBinary } from '../src/shared/binary-resolver';
 import { compileSdkFixture } from './support/compile-sdk-fixture';
 import { writeGroupHolder } from './support/group-holder';
 import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';

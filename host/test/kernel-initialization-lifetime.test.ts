@@ -2,9 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { initWithEngine } from "./support/kernel-engine";
 import {
-  createWasmPosixKernelTestHarness,
-  WasmPosixKernel,
-} from "../src/kernel";
+  createKernelInstanceTestHarness,
+  KernelInstance,
+} from "../src/kernel/instance";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 
 const emptyModule = new WebAssembly.Module(new Uint8Array([
@@ -26,8 +26,8 @@ function memoryImportModule(pointerWidth: 4 | 8): Uint8Array<ArrayBuffer> {
   ]);
 }
 
-function kernel(): WasmPosixKernel {
-  return createWasmPosixKernelTestHarness({
+function kernel(): KernelInstance {
+  return createKernelInstanceTestHarness({
     config: {
     },
     initialized: false,
@@ -72,7 +72,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("WasmPosixKernel initialization lifetime", () => {
+describe("KernelInstance initialization lifetime", () => {
   it.each([4, 8] as const)(
     "a second start leaves a wasm%d kernel as it is",
     async (pointerWidth) => {

@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "../../apps/browser-demos/playwright-test";
-import { resolveBinary } from "../../host/src/binary-resolver";
-import { NodeKernelHost } from "../../host/src/node-kernel-host";
+import { resolveBinary } from "../../host/src/shared/binary-resolver";
+import { NodeComputer } from "../../host/src/owner/node/computer";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 
 const artifacts = process.env.KANDELO_ZIG_TEST_ARTIFACTS;
@@ -58,7 +58,7 @@ for (const { name, args, cwd } of cases) {
     }
     let stdout = "";
     let stderr = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, bytes) => { stdout += Buffer.from(bytes).toString(); },
       onStderr: (_pid, bytes) => { stderr += Buffer.from(bytes).toString(); },
     });

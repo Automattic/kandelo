@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost, internals } from "../../../../host/src/node-kernel-host";
+import { NodeComputer, internals } from "../../../../host/src/owner/node/computer";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { evdevRecords } from "../../../../host/src/input/host-input";
 
@@ -60,7 +60,7 @@ it("evdev preserves text, event order, overflow recovery, and inclusive pointer 
   const image = KandeloImageFs.create();
   for (const dir of ["/usr", "/usr/lib", "/tmp"]) image.mkdir(dir, dir === "/tmp" ? 0o1777 : 0o755);
   image.writeFile("/usr/lib/libudev.so.1", udevLibrary, 0o755);
-  const host = new NodeKernelHost({ onStdout: record, onStderr: record });
+  const host = new NodeComputer({ onStdout: record, onStderr: record });
   try {
     await host.start({ from: await image.saveImage() });
     let pid = 0;
@@ -156,7 +156,7 @@ it("evdev preserves text, event order, overflow recovery, and inclusive pointer 
 it("SDL's test timer logs the timeout and exits with TEST_ABORTED", async () => {
   let output = "";
   const record = (_pid: number, bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
-  const host = new NodeKernelHost({ onStdout: record, onStderr: record });
+  const host = new NodeComputer({ onStdout: record, onStderr: record });
   try {
     await host.start({ from: "host" });
     const guest = new Uint8Array(readFileSync(join(temp, "test-timeout.wasm")));

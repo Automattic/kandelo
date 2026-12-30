@@ -1,4 +1,4 @@
-// Shared helpers for booting BrowserKernel machines whose kernel worker
+// Shared helpers for booting BrowserComputer machines whose kernel worker
 // holds the VFS, so the main thread never holds a live VFS.
 //
 // Why this exists: on WebKit, a SharedArrayBuffer the persistent main thread
@@ -197,7 +197,7 @@ export function fetchRootfsBytes(): Promise<Uint8Array> {
     // start from an empty filesystem, which is a supporting need. Importing its
     // URL statically made it an eager dependency of every page that touches
     // this module, including ones that never seed anything.
-    rootfsBytesPromise = import("@host/browser-kernel-default-artifacts")
+    rootfsBytesPromise = import("@host/owner/browser/kernel-default-artifacts")
       .then((m) => m.browserDefaultRootfsVfsUrl())
       .then((url) => fetch(url))
       .then((r) => {

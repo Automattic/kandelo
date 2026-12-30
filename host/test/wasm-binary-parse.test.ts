@@ -1,6 +1,6 @@
 /**
  * Unit tests for the policy of programs and for the import reader in
- * `host/src/constants.ts`.
+ * `host/src/shared/constants.ts`.
  *
  * Tests construct minimal wasm binaries inline so they don't depend
  * on cached package binaries.
@@ -65,7 +65,7 @@ import {
   WPK_FORK_STATIC_ROOT_CATALOG_VERSION,
   WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX,
 } from "../src/generated/abi";
-import { readWasmImportDescriptors } from "../src/constants";
+import { readWasmImportDescriptors } from "../src/shared/constants";
 import { artifactPolicyFailures, hasCompleteForkInstrumentation, inspectArtifact } from "./support/artifact-policy";
 import {
   FORK_UNWIND_TAG_IMPORT_MODULE,
@@ -73,8 +73,8 @@ import {
   FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY,
   FORK_UNWIND_TRANSPORT_SECTION,
   FORK_UNWIND_TRANSPORT_VERSION,
-} from "../src/fork-unwind-transport";
-import { tryResolveBinary } from "../src/binary-resolver";
+} from "../src/program/fork-unwind-transport";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 
 // ---------------------------------------------------------------------------
 // Minimal wasm-binary builder

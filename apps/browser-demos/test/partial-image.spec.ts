@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { runTerminalCommand } from "./support/terminal-command";
@@ -169,7 +169,7 @@ sync`);
   // A Library computer with the files that Kandelo had for one before KIFS v3.
   await page.goto("/trap-signal-test.html");
   const module = (path: string) => `/@fs${resolve(import.meta.dirname, "../../..", path)}`;
-  const urls = { storage: module("host/src/browser-computer-storage.ts"), store: module("web-libs/kandelo-session/src/browser-computer-store.ts") };
+  const urls = { storage: module("host/src/kernel/browser/computer-storage.ts"), store: module("web-libs/kandelo-session/src/browser-computer-store.ts") };
   const olderFiles = (id: string, write: boolean) => page.evaluate(async ({ id, write, urls }) => {
     const { browserComputerStorageName, browserPersistenceDirectory } = await import(urls.storage);
     const name = browserComputerStorageName(id);

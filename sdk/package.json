@@ -1,5 +1,5 @@
 {
-  "name": "wasm-posix-sdk",
+  "name": "@kandelo/sdk",
   "version": "0.1.0",
   "license": "GPL-2.0-or-later",
   "type": "module",

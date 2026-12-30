@@ -1,7 +1,7 @@
 /**
  * run-fetch-in-kernel.ts — Demo of the host's `fetchInKernel` API.
  *
- * Spawns `programs/tiny-http-server.wasm` via `NodeKernelHost`, sends one
+ * Spawns `programs/tiny-http-server.wasm` via `NodeComputer`, sends one
  * HTTP request through the new external interface (no real TCP — uses
  * `kernel_inject_connection` directly), and prints the response.
  *
@@ -11,8 +11,8 @@
  * See docs/plans/2026-04-30-external-kernel-http-request-interface.md.
  */
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "../host/src/node-kernel-host";
-import { resolveBinary } from "../host/src/binary-resolver";
+import { NodeComputer } from "../host/src/owner/node/computer";
+import { resolveBinary } from "../host/src/shared/binary-resolver";
 
 async function main() {
   const port = Number(process.argv[2] ?? 8085);
@@ -24,7 +24,7 @@ async function main() {
     programBytes.byteOffset + programBytes.byteLength,
   );
 
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStdout: (_pid, data) => process.stdout.write(data),
     onStderr: (_pid, data) => process.stderr.write(data),
   });

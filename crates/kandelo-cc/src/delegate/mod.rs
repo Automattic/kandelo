@@ -30,7 +30,7 @@
 //!   It copies the guest's SDK out of the guest filesystem, starts a
 //!   supervisor for each connection, and cleans up.
 //!
-//! `host/src/sdk-tool-delegation.ts` provides what only the host has: the
+//! `host/src/owner/sdk-tool-delegation.ts` provides what only the host has: the
 //! guest's connections, whose bytes it passes through without reading them,
 //! the guest's files, and the operator's configuration.
 

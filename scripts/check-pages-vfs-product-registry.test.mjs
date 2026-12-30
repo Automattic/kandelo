@@ -37,7 +37,7 @@ const galleryPath = join(
 const rosterPath = join(repoRoot, "apps/browser-demos/pages/kandelo/gallery-roster.json");
 const browserDepsPath = join(repoRoot, "run.sh");
 const browserSources = [
-  join(repoRoot, "host/src/browser-kernel-default-artifacts.ts"),
+  join(repoRoot, "host/src/owner/browser/kernel-default-artifacts.ts"),
   join(repoRoot, "apps/browser-demos/vite.config.ts"),
   join(repoRoot, "apps/browser-demos/pages/kandelo/kernel-host/live-setup.ts"),
   join(repoRoot, "apps/browser-demos/pages/kandelo/kernel-host/optional-demo-vfs.ts"),
@@ -262,7 +262,7 @@ test("keeps the canonical rootfs an on-demand dependency", () => {
   // an image they usually never mounted.
   withTempDir((directory) => {
     const staticImport = copyBrowserSources(directory, (source, contents) => {
-      if (!source.endsWith("browser-kernel-default-artifacts.ts")) return contents;
+      if (!source.endsWith("kernel-default-artifacts.ts")) return contents;
       return `import rootfsVfsUrl from "@rootfs-vfs?url";\n${contents}`;
     });
     assert.throws(
@@ -271,7 +271,7 @@ test("keeps the canonical rootfs an on-demand dependency", () => {
     );
 
     const noLoader = copyBrowserSources(directory, (source, contents) => {
-      if (!source.endsWith("browser-kernel-default-artifacts.ts")) return contents;
+      if (!source.endsWith("kernel-default-artifacts.ts")) return contents;
       return contents.replace('import("@rootfs-vfs?url")', 'resolveSomehow()');
     });
     assert.throws(

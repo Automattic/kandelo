@@ -1,8 +1,8 @@
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { resolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 it("reads random devices across host entropy quotas as uid 1000", async () => {
@@ -35,7 +35,7 @@ it("keeps kernel memory flat as entropy reads grow and repeat", async () => {
   let output = "";
   let failure: unknown;
   let checks = Promise.resolve();
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStdout: (pid, bytes) => {
       output += new TextDecoder().decode(bytes);
       const phases = [...output.matchAll(/RANDOM_MEMORY_PHASE (\d+)\n/g)].length;
@@ -68,7 +68,7 @@ it("keeps kernel memory flat as entropy reads grow and repeat", async () => {
 it("copies large random blocks with canonical shell dd as uid 1000", async () => {
   const coreutils = new Uint8Array(readFileSync(resolveBinary("programs/wasm32/coreutils/coreutils.wasm")));
   let output = "";
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStdout: (_pid, data) => { output += new TextDecoder().decode(data); },
     onStderr: (_pid, data) => { output += new TextDecoder().decode(data); },
   });

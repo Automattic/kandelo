@@ -680,7 +680,7 @@ git commit -m "Packages: Replace the posix-utils-lite logger fake with sysklogd'
 **Files:**
 - Modify: `tools/xtask/src/dump_abi.rs` (surface the existing classifier's additive/breaking verdict as machine-readable output)
 - Modify: `tools/xtask/src/local_abi_identity.rs`, `tools/xtask/src/supported_program_baseline.rs`
-- Modify: `host/src/constants.ts:2533` (admission: accept a guest digest in the accepted set, not only the current one)
+- Modify: `host/src/shared/constants.ts:2533` (admission: accept a guest digest in the accepted set, not only the current one)
 - Create: an accepted-digest record (extend `abi/supported-program-baseline.json` or a sibling artifact — your call, stated in the report)
 - Test: xtask unit tests; `host/test/` admission cases
 
@@ -833,7 +833,7 @@ State plainly that **Kandelo is not Linux and intends no Linux compatibility**, 
 
 What this change does require is narrower, and the last item is mandatory rather than optional:
 - the kernel and host, because `HOST_ADAPTER_VERSION` moved 4 → 5;
-- a republished browser projection. `host/src/host-adapter-manifest.ts:202-206` refuses an already-published projection kernel at boot once the adapter version moves, with "rebuild the kernel and host together". **That refusal is expected, not a regression** — but it means `prepare-browser` must run before any browser claim, and a kernel-only rebuild drops the projection.
+- a republished browser projection. `host/src/kernel/host-adapter-manifest.ts:202-206` refuses an already-published projection kernel at boot once the adapter version moves, with "rebuild the kernel and host together". **That refusal is expected, not a regression** — but it means `prepare-browser` must run before any browser claim, and a kernel-only rebuild drops the projection.
 
 Run the targeted rebuild and then `prepare-browser`; reach for `./run.sh setup` only if the freshness gate names something broader.
 

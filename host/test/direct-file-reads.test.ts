@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { resolveBinary } from "../src/binary-resolver";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import { ABI_SYSCALLS } from "../src/generated/abi";
-import type { DirectSyscallCount } from "../src/process-answers";
-import { NodeKernelHost, type NodeMachineOptions, type NodeMachineStartOptions, internals, nodeOptions } from "../src/node-kernel-host";
+import type { DirectSyscallCount } from "../src/owner/process-answers";
+import { NodeComputer, type NodeMachineOptions, type NodeMachineStartOptions, internals, nodeOptions } from "../src/owner/node/computer";
 import {
   DIRECT_FILE_READS_SOURCE, LAZY_FILE, buildDirectFileReadsStorage, fillDirectFileReadsImage,
 } from "./fixtures/direct-file-reads";
@@ -61,7 +61,7 @@ function start(root: Root, state: string): NodeMachineStartOptions {
 async function run(root: Root, mode: string, extra: NodeMachineOptions = {}, from?: Partial<NodeMachineStartOptions>) {
   const state = mkdtempSync(join(directory, "state-"));
   const output = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
-  const host = new NodeKernelHost(...nodeOptions({
+  const host = new NodeComputer(...nodeOptions({
     extraMounts: root === "image beside a host mount" ? [{ mountPoint: "/mnt/session", hostPath: state }] : undefined,
     exchange: { activation: "off" },
     onStdout: (_pid, bytes) => { output.stdout += new TextDecoder().decode(bytes); },

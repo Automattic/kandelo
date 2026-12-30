@@ -6,7 +6,7 @@ import { zipSync, type Zippable } from "fflate";
 import { createHash } from "node:crypto";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { parseZipCentralDirectory } from "../../images/vfs/lib/zip";
-import { findRepoRoot } from "../src/binary-resolver";
+import { findRepoRoot } from "../src/shared/binary-resolver";
 import {
   addDinitBaseSystemFiles,
   addDinitInit,
@@ -34,9 +34,9 @@ const dinitResolverFixture = vi.hoisted(() => ({
   artifacts: new Map<string, string>(),
 }));
 
-vi.mock("../src/binary-resolver", async (importOriginal) => {
+vi.mock("../src/shared/binary-resolver", async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import("../src/binary-resolver")>();
+    await importOriginal<typeof import("../src/shared/binary-resolver")>();
   return {
     ...actual,
     tryResolveBinary: (path: string) =>

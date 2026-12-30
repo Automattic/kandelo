@@ -51,7 +51,7 @@ pub(crate) const VERSION: u32 = 3;
 
 /// `f_type` of a mounted volume: "KIFS" in ASCII.
 ///
-/// `host/src/statfs.ts` reports the same value, so a program sees one
+/// `host/src/kernel/statfs.ts` reports the same value, so a program sees one
 /// filesystem type whichever side answers `statfs`.
 pub const SUPER_MAGIC: u32 = 0x5346_494B;
 const LIVE_DIGEST: [u8; 32] = [0; 32];

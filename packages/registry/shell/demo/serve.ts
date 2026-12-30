@@ -13,8 +13,8 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
+import { NodeComputer } from "../../../../host/src/owner/node/computer";
+import { tryResolveBinary } from "../../../../host/src/shared/binary-resolver";
 
 const repoRoot = resolve(import.meta.dirname, "../../../..");
 
@@ -50,7 +50,7 @@ async function runPartialShell(args: string[], stdin: Buffer): Promise<number> {
   if (createHash("sha256").update(image).digest("hex") !== manifest.sha256) {
     throw new Error("The partial shell image changed while opening it. Retry the command.");
   }
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     maxWorkers: 8,
     onStdout: (_pid, data) => process.stdout.write(data),
     onStderr: (_pid, data) => process.stderr.write(data),
@@ -93,7 +93,7 @@ async function main() {
 
   const programBytes = loadBytes(dashBinary);
 
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     maxWorkers: 8,
     onStdout: (_pid, data) => process.stdout.write(data),
     onStderr: (_pid, data) => process.stderr.write(data),

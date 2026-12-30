@@ -1,15 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { InputSource } from "../src/input/input-source";
-import { NodeKernelHost, internals } from "../src/node-kernel-host.js";
-import { BrowserKernel } from "../src/browser-kernel-host.js";
-import { MACHINE_REQUEST } from "../src/machine-request";
+import { NodeComputer, internals } from "../src/owner/node/computer.js";
+import { BrowserComputer } from "../src/owner/browser/computer.js";
+import { MACHINE_REQUEST } from "../src/shared/request-record";
 import { readMachineRequest } from "./support/machine-requests";
 
 describe.each(["Node", "browser"] as const)("attachInputSource on the %s host", (kind) => {
   it("passes a source's records on, and stops it when another takes its place", () => {
     const sent: unknown[] = [];
     const send = (message: unknown) => { sent.push(message); };
-    const host = kind === "Node" ? new NodeKernelHost() : new BrowserKernel();
+    const host = kind === "Node" ? new NodeComputer() : new BrowserComputer();
     Object.assign(internals(host), { sendToWorker: send, initialized: true, workerStarted: true });
     let stopped = 0;
     let report!: (records: Uint8Array) => void;
