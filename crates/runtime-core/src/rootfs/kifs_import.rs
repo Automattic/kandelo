@@ -519,10 +519,7 @@ impl ImageContent {
                 let InodeKind::Regular(data) = &state.get(index).ok_or(Errno::EIO)?.kind else {
                     return Err(Errno::EIO);
                 };
-                let start = usize::try_from(offset).map_err(|_| Errno::EIO)?;
-                let end = start.checked_add(bytes.len()).ok_or(Errno::EIO)?;
-                bytes.copy_from_slice(data.get(start..end).ok_or(Errno::EIO)?);
-                Ok(())
+                (data.read(offset, bytes) == bytes.len()).then_some(()).ok_or(Errno::EIO)
             }),
         }
     }
@@ -606,7 +603,21 @@ where
                     },
                 )?;
             }
-            ImageContent::Image { .. } | ImageContent::Memory(_) => {
+            // A hole stays a hole.
+            ImageContent::Memory(index) => {
+                let InodeKind::Regular(data) = &state.get(index).ok_or(Errno::EIO)?.kind else {
+                    return Err(Errno::EIO);
+                };
+                let mut next = range.start;
+                while let Some(at) = data.next_data(next * BLOCK_BYTES as u64) {
+                    let block = at / BLOCK_BYTES as u64;
+                    if block >= range.end || !visit(u32::try_from(block).map_err(|_| Errno::EFBIG)?)? {
+                        break;
+                    }
+                    next = block + 1;
+                }
+            }
+            ImageContent::Image { .. } => {
                 for block in range {
                     if !visit(u32::try_from(block).map_err(|_| Errno::EFBIG)?)? {
                         break;

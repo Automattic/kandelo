@@ -35,8 +35,7 @@ use wasm_posix_shared::Errno;
 use wasm_posix_shared::WasmStat;
 use wasm_posix_shared::WasmStatfs;
 
-mod file;
-use file::FileBytes;
+use crate::file_bytes::FileBytes;
 
 // Open-file creation flags we honor here (mirrors syscalls.rs values).
 const O_ACCMODE: u32 = 0o3;
@@ -424,6 +423,7 @@ impl Inode {
         let size = self.group_storage.as_ref().filter(|g| g.committed).map_or(size, |g| g.length as u64);
         use crate::file_metadata::{REGULAR_IO_SIZE, STREAM_IO_SIZE, memory_blocks};
         let blocks = match &self.kind {
+            InodeKind::Regular(data) if self.group_storage.is_none() => memory_blocks(data.stored()),
             InodeKind::Regular(_) => memory_blocks(size),
             InodeKind::HostBacked { .. } => wasm_posix_shared::STAT_BLOCKS_UNKNOWN,
             InodeKind::Dir(_) | InodeKind::Symlink(_) | InodeKind::Special(_) => 0,
@@ -507,6 +507,13 @@ impl TmpfsState {
         let ino = self.next_ino;
         self.next_ino += 1;
         ino
+    }
+
+    /// The number of a file that a program creates.
+    fn new_ino(&mut self) -> Result<u64, Errno> {
+        // The file and its name take kernel memory too.
+        if !crate::kernel_memory::has_room_for(4096) { return Err(Errno::ENOSPC); }
+        Ok(self.alloc_ino())
     }
 
     fn insert_inode(&mut self, inode: Inode) -> u32 {
@@ -1024,7 +1031,7 @@ fn open_mutation(path: &[u8], flags: u32, mode: u32, uid: u32, gid: u32) -> Resu
                     return Err(Errno::ENOTDIR);
                 }
                 let last = last.ok_or(Errno::ENOENT)?;
-                let ino = state.alloc_ino();
+                let ino = state.new_ino()?;
                 let new_idx = state.insert_inode(Inode::new(
                     InodeKind::Regular(FileBytes::default()),
                     mode & 0o7777,
@@ -1206,7 +1213,7 @@ pub fn create_host_backed(
         }
         let last = last.ok_or(Errno::ENOENT)?;
         let st_dev = SCRATCH_MOUNTS[mount_idx].st_dev;
-        let ino = state.alloc_ino();
+        let ino = state.new_ino()?;
         let mut inode = Inode::new(InodeKind::HostBacked { source, size }, mode & 0o7777, uid, gid, 1, st_dev, ino);
         inode.mtime_sec = mtime.0;
         inode.mtime_nsec = mtime.1;
@@ -1401,7 +1408,10 @@ pub(crate) fn write_with_host(handle: i64, offset: i64, buf: &[u8], host: &mut d
 
 /// Write `buf` at `offset`, growing (and zero-filling any gap) as needed.
 pub fn write(handle: i64, offset: i64, buf: &[u8]) -> Result<usize, Errno> {
-    let result = write_mutation(handle, offset, buf)?;
+    let result = match write_mutation(handle, offset, buf) {
+        Err(Errno::ENOSPC) if crate::rootfs::drop_decoded_members() => write_mutation(handle, offset, buf),
+        result => result,
+    }?;
     if result > 0 { publish_handle_change(handle); }
     Ok(result)
 }
@@ -1591,6 +1601,9 @@ pub fn release_handle(handle: i64) -> bool {
         };
         inode.open_count = inode.open_count.saturating_sub(1);
         let was_last = inode.open_count == 0;
+        if let InodeKind::Regular(data) = &mut inode.kind && was_last {
+            data.trim();
+        }
         state.maybe_free(idx);
         was_last
     })
@@ -1718,7 +1731,7 @@ fn mkdir_on_mount(mount_idx: usize, rel: &[u8], mode: u32, uid: u32, gid: u32) -
         }
         let last = last.ok_or(Errno::ENOENT)?;
         let st_dev = SCRATCH_MOUNTS[mount_idx].st_dev;
-        let ino = state.alloc_ino();
+        let ino = state.new_ino()?;
         let new_idx = state.insert_inode(Inode::new(
             InodeKind::Dir(DirEntries::new()),
             mode & 0o7777,
@@ -1889,7 +1902,7 @@ pub fn mknod_special(
         }
         let last = last.ok_or(Errno::ENOENT)?;
         let st_dev = SCRATCH_MOUNTS[mount_idx].st_dev;
-        let ino = state.alloc_ino();
+        let ino = state.new_ino()?;
         let new_idx = state.insert_inode(Inode::new(
             InodeKind::Special(type_bits & S_IFMT),
             mode & 0o7777,
@@ -1910,8 +1923,8 @@ pub fn mknod_special(
 }
 
 /// statfs for a tmpfs scratch mount: a memory-backed, nosuid filesystem.
-/// Reports a generous nominal capacity (the store grows within kernel Wasm
-/// memory, not a fixed reservation), so free-space precondition checks pass.
+/// Without a limit of its own, a mount reports what is left of the kernel's
+/// memory, which it shares with `/` and the other mounts.
 pub fn statfs(path: &[u8]) -> Result<WasmStatfs, Errno> {
     let (mount_idx, _) = match_mount(path).ok_or(Errno::ENOENT)?;
     statfs_for_mount(mount_idx)
@@ -1924,12 +1937,17 @@ pub fn fstatfs(handle: i64) -> Result<WasmStatfs, Errno> {
 }
 
 fn statfs_for_mount(mount_idx: usize) -> Result<WasmStatfs, Errno> {
-    let (used, limit) = TMPFS.with(|state| (state.mount_bytes[mount_idx], state.byte_limits[mount_idx]));
-    // A limited mount reports its real capacity and use, so ENOSPC reads as
-    // what `df` shows; others report a nominal 1 GiB.
+    let (used, limit, stored) = TMPFS.with(|state| {
+        let device = SCRATCH_MOUNTS[mount_idx].st_dev;
+        let stored = state.inodes.iter().flatten().filter(|inode| inode.st_dev == device)
+            .map(|inode| if let InodeKind::Regular(data) = &inode.kind { data.stored() } else { 0 })
+            .sum();
+        (state.mount_bytes[mount_idx], state.byte_limits[mount_idx], stored)
+    });
+    // A limited mount reports that limit, so ENOSPC reads as what `df` shows.
     let (blocks, free) = match limit {
         Some(limit) => (limit / 4096, limit.saturating_sub(used) / 4096),
-        None => (262_144, 262_144),
+        None => crate::kernel_memory::blocks_for_statfs(stored),
     };
     Ok(WasmStatfs {
         f_type: SCRATCH_MOUNTS[mount_idx].magic,
@@ -2396,7 +2414,7 @@ fn symlink_mutation(target: &[u8], linkpath: &[u8], uid: u32, gid: u32) -> Resul
         }
         let last = last.ok_or(Errno::ENOENT)?;
         let st_dev = SCRATCH_MOUNTS[mount_idx].st_dev;
-        let ino = state.alloc_ino();
+        let ino = state.new_ino()?;
         let new_idx = state.insert_inode(Inode::new(
             InodeKind::Symlink(target.to_vec()),
             0o777,

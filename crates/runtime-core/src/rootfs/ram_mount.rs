@@ -255,12 +255,18 @@ pub(super) fn mknod_special(
 }
 
 pub(super) fn statfs() -> Result<WasmStatfs, Errno> {
+    let stored = ROOTFS.with(|state| {
+        state.inodes.iter().flatten()
+            .map(|inode| if let InodeKind::Regular(data) = &inode.kind { data.stored() } else { 0 })
+            .sum()
+    });
+    let (blocks, free) = crate::kernel_memory::blocks_for_statfs(stored);
     Ok(WasmStatfs {
         f_type: 0x858458f6, // RAMFS_MAGIC
         f_bsize: 4096,
-        f_blocks: 262_144,
-        f_bfree: 262_144,
-        f_bavail: 262_144,
+        f_blocks: blocks,
+        f_bfree: free,
+        f_bavail: free,
         f_files: 65_536,
         f_ffree: 65_536,
         f_fsid: 0,
@@ -322,12 +328,12 @@ pub(super) fn open(path: &[u8], flags: u32, mode: u32, uid: u32, gid: u32) -> Re
                     // materialization path that cannot serve them.
                     if let Some(node) = state.get_mut(existing) {
                         let shrank = match &node.kind {
-                            InodeKind::Regular(d) => !d.is_empty(),
+                            InodeKind::Regular(d) => d.len() != 0,
                             InodeKind::BaseRegular { size, .. } => *size > 0,
                             InodeKind::LazyMember { size, .. } => *size > 0,
                             _ => false,
                         };
-                        node.kind = InodeKind::Regular(Vec::new());
+                        node.kind = InodeKind::Regular(FileBytes::default());
                         if shrank {
                             node.clear_setid_on_modify();
                         }
@@ -346,7 +352,7 @@ pub(super) fn open(path: &[u8], flags: u32, mode: u32, uid: u32, gid: u32) -> Re
                 let last = last.ok_or(Errno::ENOENT)?;
                 let ino = state.alloc_ino();
                 let new_idx = state.insert_inode(Inode::new(
-                    InodeKind::Regular(Vec::new()),
+                    InodeKind::Regular(FileBytes::default()),
                     mode & 0o7777,
                     uid,
                     gid,
@@ -372,26 +378,28 @@ where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
     let buf = var_log_clamp_write(idx, offset as u64, buf)?;
-    let start = usize::try_from(offset).map_err(|_| Errno::EFBIG)?;
-    let end = start.checked_add(buf.len()).ok_or(Errno::EFBIG)?;
+    offset.checked_add(buf.len() as i64).ok_or(Errno::EFBIG)?;
     ensure_materialized(idx, &mut byte_source)?;
-    ROOTFS.with(|state| {
+    let mut attempt = || ROOTFS.with(|state| {
         let inode = state.get_mut(idx).ok_or(Errno::EBADF)?;
         {
             let InodeKind::Regular(data) = &mut inode.kind else {
                 return Err(Errno::EISDIR);
             };
-            if end > data.len() {
-                grow_file_bytes(data, end, Errno::ENOSPC)?;
+            if !buf.is_empty() {
+                data.write(offset as u64, buf)?;
             }
-            data[start..end].copy_from_slice(buf);
         }
         if !buf.is_empty() {
             inode.clear_setid_on_modify();
         }
         inode.touch_modified();
         Ok(buf.len())
-    })
+    });
+    match attempt() {
+        Err(Errno::ENOSPC) if drop_decoded_members() => attempt(),
+        result => result,
+    }
 }
 
 pub(super) fn truncate<F>(idx: u32, length: i64, mut byte_source: F) -> Result<(), Errno>
@@ -412,18 +420,18 @@ where
             }
         })?;
     }
-    let new_len = usize::try_from(length).map_err(|_| Errno::EINVAL)?;
+    let new_len = u64::try_from(length).map_err(|_| Errno::EINVAL)?;
     if new_len == 0 {
         return ROOTFS.with(|state| {
             let inode = state.get_mut(idx).ok_or(Errno::EBADF)?;
             let shrank = match &inode.kind {
-                InodeKind::Regular(d) => !d.is_empty(),
+                InodeKind::Regular(d) => d.len() != 0,
                 InodeKind::BaseRegular { size, .. } => *size > 0,
                 InodeKind::LazyMember { size, .. } => *size > 0,
                 // Dir/Symlink/Special fall through to EISDIR.
                 _ => return Err(Errno::EISDIR),
             };
-            inode.kind = InodeKind::Regular(Vec::new());
+            inode.kind = InodeKind::Regular(FileBytes::default());
             if shrank {
                 inode.clear_setid_on_modify();
             }
@@ -437,9 +445,7 @@ where
         let changed = match &mut inode.kind {
             InodeKind::Regular(data) => {
                 let old_len = data.len();
-                // EFBIG, not ENOSPC: it is the error POSIX gives ftruncate()
-                // for a length the file cannot take.
-                grow_file_bytes(data, new_len, Errno::EFBIG)?;
+                data.truncate(new_len);
                 old_len != new_len
             }
             _ => return Err(Errno::EISDIR),

@@ -3528,7 +3528,7 @@ sizing. Filesystem allocation and I/O sizing have independent units.
 | Object | Preferred I/O | Allocation |
 |---|---:|---|
 | KIFS v3 files, in an image or a saved computer | 32 KiB | Live 4 KiB data blocks, including buffered allocations. The shared tree's index, inode and directory records are charged at the volume level. |
-| Mutable in-memory rootfs files, tmpfs regular files and memfds | 32 KiB | Materialized backing bytes rounded to the reporting unit. Logical growth that fills a dense backing with zeros consumes space. The general heap and shared memory allocator account for their own overhead. |
+| Mutable in-memory rootfs files, tmpfs regular files and memfds | 32 KiB | Materialized backing bytes rounded to the reporting unit. A hole in a file consumes none. Logical growth that fills a dense backing with zeros, as a memfd's does, consumes space. The general heap and shared memory allocator account for their own overhead. |
 | Virtual directories and symlinks | 4 KiB | Namespace metadata. There are no separately charged file data blocks. |
 | Procfs, sysfs, generated files, devices, pipes, FIFOs, sockets and PTYs | 4 KiB | Zero filesystem data blocks. Device and IPC buffers belong to the corresponding subsystem. |
 | Node host mounts | Native | Native Node `fs.Stats` block metadata and device ID. |
@@ -4745,6 +4745,23 @@ are `nosuid`. `/var/run` links to `/run`. Both hosts get this layout; the only
 thing a boot chooses about `/` is `rootfsNosuid`, which makes the kernel ignore
 its set-ID bits. Product manifests may name only scratch mounts the kernel has
 (`xtask` refuses another).
+
+A file on a scratch mount, or on a `/` whose changes stay in memory, keeps its
+bytes in kernel memory (`crates/runtime-core/src/file_bytes.rs`), in extents of
+up to 64 KiB with nothing in between for a hole. One buffer for the whole file
+would double its capacity as the file grows, and hold the old and the new
+buffer at once while it moves. A file that an image or an archive brought, once
+written to, keeps its first buffer as one extent.
+
+These filesystems share one free space, which `statfs` reports for each
+(`crates/runtime-core/src/kernel_memory.rs`). Files leave an eighth of the
+kernel's memory to the rest of the kernel, most of whose allocations cannot
+fail: when one does, every program in the machine ends. A write past that, or
+a new file on a scratch mount, first makes the kernel give up the archive
+members it keeps decoded, and then fails with `ENOSPC`. The kernel's allocator
+counts what is in use, and knows the memory's size from the I/O budget, which
+the host sets to an eighth of it. It grows the memory 1 MiB at a time, because
+each growth costs the engine about 0.1 ms.
 
 Unlike the rest of the root filesystem, `/var/log` is bounded: the rootfs
 refuses a write or growing `ftruncate` that would take the regular files under

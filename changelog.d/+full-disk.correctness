@@ -1,0 +1,1 @@
+**A program that fills `/tmp` no longer ends the whole machine.** Files there could take all of the kernel's memory. They now leave an eighth of it, the write fails with "No space left on device", and other programs go on. `df` reports what is used and free on `/` and the scratch mounts, not a fixed 1 GB.

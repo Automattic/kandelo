@@ -1,0 +1,1 @@
+**A file on `/` or `/tmp` now takes little more memory than its size.** On a `/` that stays in memory it could take twice that: the disk was full after 600 MB of 10 MB files, and no single file could pass 256 MB. Files now have about 865 MB of room, the first large write to `/tmp` is up to 20 times faster, and a hole in a file takes no memory.

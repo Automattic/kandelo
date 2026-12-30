@@ -40,6 +40,7 @@ use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use crate::block_source::BlockSource;
 use crate::kifs_v3::deferred::AssembledDescriptor;
 use crate::kifs_v3::redo_journal::MountStorage;
+use crate::file_bytes::FileBytes;
 use crate::directory_entries::{DirectoryEntries, PreparedDirectoryName};
 use crate::metadata_budget::{MetadataReservation, ROOTFS_METADATA};
 use wasm_posix_shared::Errno;
@@ -118,7 +119,7 @@ pub const ROOTFS_DIR_SENTINEL: i64 = -180;
 pub(crate) const ROOTFS_DEV: u64 = 0x7300_0000;
 
 /// An inode in the rootfs overlay: base (immutable) kinds placed by a loader,
-/// plus the mutable overlay kinds (`Regular(Vec<u8>)` for copied-on-write or
+/// plus the mutable overlay kinds (`Regular(FileBytes)` for copied-on-write or
 /// created files).
 enum InodeKind {
     Dir(DirectoryEntries<'static>),
@@ -135,7 +136,7 @@ enum InodeKind {
     },
     /// A Rust-owned mutable regular file: either created under `/` at runtime or
     /// a base file copied-on-write on first write. Bytes live in kernel memory.
-    Regular(Vec<u8>),
+    Regular(FileBytes),
     VolumeRegular,
     /// Symbolic link holding its target path bytes.
     Symlink(OwnedMetadata),
@@ -296,7 +297,7 @@ impl Inode {
             InodeKind::Dir(entries) => entries.len() as u64,
             InodeKind::ImageDirectory { entries } => *entries,
             InodeKind::BaseRegular { size, .. } => *size,
-            InodeKind::Regular(data) => data.len() as u64,
+            InodeKind::Regular(data) => data.len(),
             InodeKind::VolumeRegular => 0,
             InodeKind::Symlink(target) => target.len() as u64,
             InodeKind::Special(_) => 0,
@@ -319,7 +320,7 @@ impl Inode {
         let size = self.apparent_size();
         use crate::file_metadata::{REGULAR_IO_SIZE, STREAM_IO_SIZE, filesystem_blocks, memory_blocks};
         let blocks = match &self.kind {
-            InodeKind::Regular(data) => memory_blocks(data.len() as u64),
+            InodeKind::Regular(data) => memory_blocks(data.stored()),
             InodeKind::BaseRegular { source: BaseSource::Image, .. }
             | InodeKind::VolumeRegular => filesystem_blocks(
                 self.allocated_blocks,
@@ -1719,7 +1720,10 @@ pub fn metadata_budget_usage() -> (usize, usize) {
 pub fn set_io_budget_bytes(limit: usize) -> Result<(), Errno> {
     let reserve = crate::io_buffer::WRITEBACK_BYTES;
     if limit <= reserve { return Err(Errno::EINVAL); }
-    crate::io_buffer::IO_MEMORY.set_limit(limit - reserve)
+    crate::io_buffer::IO_MEMORY.set_limit(limit - reserve)?;
+    // The host sets this budget to an eighth of the kernel's memory.
+    crate::kernel_memory::set_limit(limit as u64 * 8);
+    Ok(())
 }
 
 pub fn io_budget_usage() -> (usize, usize) {
@@ -2375,7 +2379,7 @@ pub fn lazy_info(path: &[u8]) -> Result<(bool, u64, u64, u32), Errno> {
             InodeKind::BaseRegular { size, .. } => {
                 (false, inode.ino, *size, 0)
             }
-            InodeKind::Regular(data) => (false, inode.ino, data.len() as u64, 0),
+            InodeKind::Regular(data) => (false, inode.ino, data.len(), 0),
             InodeKind::VolumeRegular => {
                 (false, inode.ino, 0, 0)
             }
@@ -3223,6 +3227,27 @@ where
     Ok(count)
 }
 
+/// Give up every decoded member. False if there were none.
+pub(crate) fn drop_decoded_members() -> bool {
+    ROOTFS.with(|state| {
+        state.archives.values_mut().fold(false, |dropped, archive| {
+            let some = !archive.members.is_empty();
+            archive.members.clear();
+            dropped || some
+        })
+    })
+}
+
+/// What [`drop_decoded_members`] would free, but for members being read.
+pub(crate) fn decoded_member_bytes() -> u64 {
+    ROOTFS.with(|state| {
+        state.archives.values()
+            .flat_map(|archive| archive.members.values())
+            .map(|member| member.bytes.len() as u64)
+            .sum()
+    })
+}
+
 /// Decode a whole member of an archive the resolver holds, through the same
 /// positioned reader persistent roots use. The buffer is allocated at the
 /// member's exact size: growing it as bytes arrive would leave up to half of
@@ -3241,9 +3266,9 @@ where
 {
     let length = usize::try_from(size).map_err(|_| Errno::ENOMEM)?;
     let mut data = Vec::new();
-    if data.try_reserve_exact(length).is_err() {
-        ROOTFS.with(|state| state.archives.values_mut().for_each(|archive| archive.members.clear()));
-        data.try_reserve_exact(length).map_err(|_| Errno::ENOMEM)?;
+    if crate::file_bytes::reserve(&mut data, length).is_err() {
+        drop_decoded_members();
+        crate::file_bytes::reserve(&mut data, length).map_err(|_| Errno::ENOMEM)?;
     }
     data.resize(length, 0);
     let mut identity = None;
@@ -3363,6 +3388,7 @@ where
             if filled as u64 != size || !arrival_matches(&uri, size, &expected) {
                 return Err(refuse_arrival(uri, size, byte_source));
             }
+            let data = FileBytes::try_from(data)?;
             ROOTFS.with(|state| {
                 if let Some(inode) = state.get_mut(idx) {
                     // Re-check: only convert if still a base file (no
@@ -3387,6 +3413,7 @@ where
                 filled += n;
             }
             data.truncate(filled);
+            let data = FileBytes::try_from(data)?;
             ROOTFS.with(|state| {
                 if let Some(inode) = state.get_mut(idx) {
                     if matches!(inode.kind, InodeKind::BaseRegular { .. }) {
@@ -3409,6 +3436,7 @@ where
                     decode_archive_member(archive_id, &source_path, size, byte_source)?.0
                 }
             };
+            let data = FileBytes::try_from(data)?;
             ROOTFS.with(|state| {
                 if let Some(inode) = state.get_mut(idx) {
                     // Re-check: only convert if still a lazy member.
@@ -3643,18 +3671,17 @@ where
     mounted::write(idx, offset, buf, byte_source)
 }
 
-/// Grow a regular file's bytes to `new_len`, zero-filling, or report `err`
-/// when kernel memory cannot hold them.
+/// Give a buffer for the bytes of a file that `/`'s image holds `new_len`
+/// zeros, or report `err` when kernel memory cannot hold them.
 ///
 /// The filesystem lives in the kernel's linear memory, which has a fixed
 /// ceiling (`kernelMaxPages` on the host). A plain `Vec::resize` past that
 /// ceiling aborts the kernel and takes every process in the machine with it;
 /// a full filesystem must instead fail the one call that filled it, as it does
-/// on any other system. `try_reserve` keeps `Vec`'s amortized growth, so a
-/// stream of appends stays linear.
+/// on any other system.
 fn grow_file_bytes(data: &mut Vec<u8>, new_len: usize, err: Errno) -> Result<(), Errno> {
     if new_len > data.len() {
-        data.try_reserve(new_len - data.len()).map_err(|_| err)?;
+        crate::file_bytes::reserve(data, new_len).map_err(|_| err)?;
     }
     data.resize(new_len, 0);
     Ok(())
@@ -4068,15 +4095,7 @@ where
         let number = inode.ino;
         match &inode.kind {
             InodeKind::Regular(data) => {
-                let Ok(start) = usize::try_from(offset) else {
-                    return Ok(Plan::Done(0));
-                };
-                if start >= data.len() {
-                    return Ok(Plan::Done(0));
-                }
-                let n = core::cmp::min(buf.len(), data.len() - start);
-                buf[..n].copy_from_slice(&data[start..start + n]);
-                Ok(Plan::Done(n))
+                Ok(Plan::Done(data.read(offset as u64, buf)))
             }
             InodeKind::VolumeRegular => state.mounted_filesystem()
                 .read_positioned_file(number, offset as u64, buf).map(Plan::Done),
@@ -4466,6 +4485,9 @@ pub(crate) fn release_handle_checked(handle: i64) -> (bool, Result<(), Errno>) {
         };
         inode.open_count = inode.open_count.saturating_sub(1);
         let was_last = inode.open_count == 0;
+        if let InodeKind::Regular(data) = &mut inode.kind && was_last {
+            data.trim();
+        }
         (was_last, state.release_unreferenced_inode(idx))
     })
 }

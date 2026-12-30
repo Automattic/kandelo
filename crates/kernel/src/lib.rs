@@ -61,6 +61,9 @@ mod wasm {
 
     static LINKER_HEAP_DONATED: AtomicBool = AtomicBool::new(false);
 
+    /// 1 MiB.
+    const GROWTH_PAGES: usize = 16;
+
     // SAFETY: as dlmalloc's own Wasm backend: regions are fresh pages (or the
     // linker's unused heap, handed out once) and are never released.
     unsafe impl dlmalloc::Allocator for KernelPages {
@@ -72,11 +75,21 @@ mod wasm {
             if size != 0 && base != 0 && end > base && end - base >= size
                 && !LINKER_HEAP_DONATED.swap(true, Ordering::Relaxed)
             {
+                // Nothing below the heap is ever free.
+                crate::kernel_memory::count_use(base, 0);
                 return (base as *mut u8, end - base, 0);
             }
             let page_size = self.page_size();
-            let pages = size.div_ceil(page_size);
-            let previous = crate::memory_grow::grow(pages);
+            let needed = size.div_ceil(page_size);
+            // One growth costs the engine about 0.1 ms, however large it is:
+            // too much for each 64 KiB of a file. Near the end of the memory,
+            // only what is needed may still fit.
+            let mut pages = needed.max(GROWTH_PAGES);
+            let mut previous = crate::memory_grow::grow(pages);
+            if previous == usize::MAX && pages != needed {
+                pages = needed;
+                previous = crate::memory_grow::grow(pages);
+            }
             if previous == usize::MAX {
                 return (core::ptr::null_mut(), 0, 0);
             }
@@ -154,10 +167,25 @@ mod wasm {
         }
     }
 
+    /// What dlmalloc takes from the heap for `size` bytes: two words' multiple
+    /// that also holds the word before it.
+    const fn chunk(size: usize) -> usize {
+        const WORD: usize = size_of::<usize>();
+        let bytes = size.saturating_add(3 * WORD - 1) & !(2 * WORD - 1);
+        if bytes < 4 * WORD { 4 * WORD } else { bytes }
+    }
+
+    fn counted(allocation: *mut u8, layout: Layout) -> *mut u8 {
+        if !allocation.is_null() {
+            crate::kernel_memory::count_use(chunk(layout.size()), 0);
+        }
+        allocation
+    }
+
     unsafe impl GlobalAlloc for KernelAllocator {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             let _guard = self.lock();
-            unsafe { (&mut *self.allocator.get()).malloc(layout.size(), layout.align()) }
+            counted(unsafe { (&mut *self.allocator.get()).malloc(layout.size(), layout.align()) }, layout)
         }
 
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
@@ -165,18 +193,23 @@ mod wasm {
             unsafe {
                 (&mut *self.allocator.get()).free(ptr, layout.size(), layout.align());
             }
+            crate::kernel_memory::count_use(0, chunk(layout.size()));
         }
 
         unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
             let _guard = self.lock();
-            unsafe { (&mut *self.allocator.get()).calloc(layout.size(), layout.align()) }
+            counted(unsafe { (&mut *self.allocator.get()).calloc(layout.size(), layout.align()) }, layout)
         }
 
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
             let _guard = self.lock();
-            unsafe {
+            let moved = unsafe {
                 (&mut *self.allocator.get()).realloc(ptr, layout.size(), layout.align(), new_size)
+            };
+            if !moved.is_null() {
+                crate::kernel_memory::count_use(chunk(new_size), chunk(layout.size()));
             }
+            moved
         }
     }
 

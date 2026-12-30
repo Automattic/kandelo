@@ -194,6 +194,32 @@ fn a_v3_image_keeps_the_holes_in_a_file() {
 }
 
 #[test]
+fn a_hole_in_a_file_in_memory_stays_a_hole_in_an_image() {
+    let _guard = TestGuard::acquire();
+    let base = build_every_kind_of_entry();
+    load(&base).unwrap();
+    let file = open(b"/sparse", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
+    // Far more than the volume and the memory hold.
+    let end = 1 << 40;
+    write(file, end - 3, b"end", |_, _| Err(Errno::EIO)).unwrap();
+    write(file, 5000, b"data", |_, _| Err(Errno::EIO)).unwrap();
+    // 908 bytes of one block and all of another, in 512-byte units.
+    assert_eq!(fstat(file).unwrap().st_blocks, 10);
+    release_handle(file);
+    let image = stage(image_host(&base));
+    load(&image).unwrap();
+    let file = open(b"/sparse", O_RDONLY, 0, 0, 0).unwrap();
+    let stat = fstat(file).unwrap();
+    assert_eq!((stat.st_size, stat.st_blocks), (end as u64, 16));
+    let mut bytes = [1; 6];
+    assert_eq!(read(file, end - 5, &mut bytes, image_host(&image)), Ok(5));
+    assert_eq!(&bytes, b"\0\0end\x01");
+    assert_eq!(read(file, 4999, &mut bytes, image_host(&image)), Ok(6));
+    assert_eq!(&bytes, b"\0data\0");
+    release_handle(file);
+}
+
+#[test]
 fn a_v3_image_for_another_abi_is_refused() {
     let _guard = TestGuard::acquire();
     let base = build_every_kind_of_entry();
