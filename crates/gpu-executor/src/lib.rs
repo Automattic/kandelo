@@ -2271,7 +2271,9 @@ struct Run {
 /// shell's snapshot bytes, and the shell's `snapshotRelease`.
 /// 19: a machine checkpoint carries contexts (`carry`): the shell's
 /// `snapshotKeep` and `snapshotSource`, and an index with streams.
-pub const GE_INTERFACE_VERSION: u32 = 19;
+/// 20: a checkpoint carries the stores of a context's buffers:
+/// `getBufferSubDataToSnapshot`.
+pub const GE_INTERFACE_VERSION: u32 = 20;
 
 /// The bytes of the largest submission record that names a stream of a
 /// checkpoint (`carry`): its header, one stream extent, and
@@ -3105,15 +3107,18 @@ impl<B: Backend> Executor<B> {
     /// record is, or `None` for a context that is lost or that holds what
     /// `carry` does not write.
     fn context_streams(&mut self, context: u32) -> Result<Option<Vec<snapshot::KeptStream>>, i32> {
-        let pbuffers = match self.contexts.get(&context) {
-            Some(State::Live(live)) if live.carried.carries(live) => live.carried.pbuffers().to_vec(),
-            _ => return Ok(None),
-        };
-        let mut contents = Vec::new();
-        for p in pbuffers {
-            contents.push(self.backend.surface_read(context, p.surface, p.width, p.height)?);
-        }
         let Some(State::Live(live)) = self.contexts.get(&context) else { return Ok(None) };
+        if !live.carried.carries(live) {
+            return Ok(None);
+        }
+        let mut contents = carry::Contents::default();
+        for p in live.carried.pbuffers() {
+            contents.pbuffers.push(self.backend.surface_read(context, p.surface, p.width, p.height)?);
+        }
+        for (&buffer, store) in live.stores.iter().filter(|(_, store)| store.size != 0) {
+            let twin = if store.twins[Twin::Other as usize] { Twin::Other } else { Twin::Element };
+            contents.stores.insert(buffer, self.backend.store_read(context, buffer, twin, store.size)?);
+        }
         let streams = live.carried.streams(live, &contents);
         let mut kept = Vec::new();
         let mut bytes = alloc::vec![0; carry::STREAM_BYTES];

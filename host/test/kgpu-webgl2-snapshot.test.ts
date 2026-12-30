@@ -2,13 +2,13 @@
 // `snapshot`) over the WebGL 2 double: one renderer reads each BO into
 // snapshot bytes, and a second renderer, which stands for the GPU worker of
 // the host that restores the machine, fills its new BOs from them. The color
-// of a pbuffer is read the same way. No executor: each case calls the backend
-// as the executor does.
+// of a pbuffer and the store of a buffer are read the same way. No executor:
+// each case calls the backend as the executor does.
 import { describe, expect, it } from 'vitest';
-import { EINVAL, ENOENT, createWebgl2Backend, type KgpuWebgl2Context } from './support/kgpu-webgl-backend';
+import { EINVAL, EIO, ENOENT, createWebgl2Backend, type KgpuWebgl2Context } from './support/kgpu-webgl-backend';
 import { createWebGL2Context } from './support/kgpu-webgl2-double';
 
-const COLOR_BIT = 0x4000, SCISSOR_TEST = 0x0c11;
+const COLOR_BIT = 0x4000, SCISSOR_TEST = 0x0c11, STATIC_DRAW = 0x88e4;
 
 /** A renderer whose context 1 draws into BO `bo` (4x2), the frame of window
  * surface 1. */
@@ -27,7 +27,8 @@ function renderer(bo: number, rgbOnly: boolean, snapshot?: Uint8Array[]) {
     expect(b.readPixels(1, 0, 0, 4, 2, out)).toBe(0);
     return Array.from(out);
   };
-  return { b, window, read, gl: double.gl as unknown as { getError(): number } };
+  const lose = () => double.canvas.dispatchEvent(new Event('kgpu-test-lose'));
+  return { b, window, read, lose, gl: double.gl as unknown as { getError(): number } };
 }
 
 /** Clear the left half of the bound 4x2 window to `left` and the bottom
@@ -87,6 +88,22 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
     expect(read(), 'a read for a checkpoint leaves the pbuffer as it was, and bound').toEqual(drawn);
     expect(b.surfaceRead(1, 9, 4, 2), 'no such surface').toBe(-ENOENT);
     expect(gl.getError()).toBe(0);
+  });
+
+  it.each([
+    ['other data', 0],
+    ['elements', 1],
+  ])('reads the store of a buffer of %s into snapshot bytes', (_name, twin) => {
+    const { b, gl, lose } = renderer(3, false);
+    const store = [1, 2, 3, 4, 5];
+    expect(b.createBuffer(1, 2, twin)).toBe(0);
+    expect(b.bufferData(1, 2, twin, store.length, STATIC_DRAW, new Uint8Array(store))).toBe(0);
+    expect(b.storeRead(1, 2, twin, store.length)).toBe(0);
+    expect(b.kept().map(run => Array.from(run))).toEqual([store]);
+    expect(b.storeRead(1, 2, 1 - twin, store.length), 'no such twin').toBe(-ENOENT);
+    expect(gl.getError()).toBe(0);
+    lose();
+    expect(b.storeRead(1, 2, twin, store.length), 'a lost renderer holds no store').toBe(-EIO);
   });
 
   it('refuses contents that its snapshot bytes do not hold', () => {

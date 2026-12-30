@@ -5,10 +5,10 @@
  * It makes a 64x64 ARGB8888 GPU BO with gbm_bo_create, imports its dma-buf
  * as an EGLImage, makes a renderbuffer its sibling and clears it through a
  * framebuffer object. It prints "drawn r g b a", the pixel it reads back,
- * sets another clear color, prints "ready", and waits for a byte on its
- * standard input. The test freezes the machine there and restores it in a
- * new host. With the argument "texture" the context also holds a texture,
- * which a machine checkpoint does not carry.
+ * sets another clear color, gives a GL buffer a store, prints "ready", and
+ * waits for a byte on its standard input. The test freezes the machine
+ * there and restores it in a new host. With the argument "texture" the
+ * context also holds a texture, which a machine checkpoint does not carry.
  *
  * With the byte it reads a pixel with its context and prints
  * "status 0x...", the error of that read: GL_CONTEXT_LOST_KHR when the new
@@ -103,13 +103,18 @@ int main(int argc, char **argv) {
   glFinish();
   if (print_pixel("drawn")) return 1;
   glClearColor(0.4f, 0.6f, 0.8f, 1.0f);
+  GLuint buffer;
+  glGenBuffers(1, &buffer);
+  glBindBuffer(GL_ARRAY_BUFFER, buffer);
+  const unsigned char store[4] = {1, 2, 3, 4};
+  glBufferData(GL_ARRAY_BUFFER, sizeof(store), store, GL_STATIC_DRAW);
   if (argc > 1 && strcmp(argv[1], "texture") == 0) {
     GLuint texture;
     glGenTextures(1, &texture);
     glBindTexture(GL_TEXTURE_2D, texture);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-    glFinish();
   }
+  glFinish();
 
   printf("ready\n");
   char byte;

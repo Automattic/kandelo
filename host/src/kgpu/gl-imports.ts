@@ -270,6 +270,11 @@ export function createGlImports(context: KgpuWebgl2Context | null, bytes: GlByte
       gl.getBufferSubData(target, offset, out);
       bytes.stage(owner, seqno, entry, at, out);
     },
+    getBufferSubDataToSnapshot: (target: number, size: number) => {
+      const out = new Uint8Array(size);
+      gl.getBufferSubData(target, 0, out);
+      return bytes.keep(out);
+    },
 
     createVertexArray: () => name(gl.createVertexArray()),
     deleteVertexArray: (n: number) => gl.deleteVertexArray(drop(n)),

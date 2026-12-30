@@ -1734,13 +1734,14 @@ fails one loses only its context.
 
 A checkpoint carries a context only when it can carry everything the
 context holds. It carries surfaces with no depth and no stencil (a pbuffer
-with its color, a window with the buffer objects it names), renderbuffers
-that are siblings of a buffer object, framebuffer objects and their
-attachments, the viewport, the clear color, the clear-time and draw-time
-state, and which surface and framebuffer object are bound. A context that
-holds a texture, a buffer, a program, a sampler, an image of a GL object,
-a renderbuffer with its own storage, a surface with depth or stencil, an
-active query, or vertex array, texture unit or program state is not in the
+with its color, a window with the buffer objects it names), GL buffers
+with their stores, renderbuffers that are siblings of a buffer object,
+framebuffer objects and their attachments, the viewport, the clear color,
+the clear-time and draw-time state, and which surface and framebuffer
+object are bound. A context that holds a texture, a program, a sampler, an
+image of a GL object, a renderbuffer with its own storage, a surface with
+depth or stencil, an active query, GL buffers whose stores pass 256 MiB
+together, or vertex array, texture unit or program state is not in the
 checkpoint, and is lost in the new host.
 
 A machine that is destroyed, or a process that is killed, while frozen

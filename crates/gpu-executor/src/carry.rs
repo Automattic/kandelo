@@ -22,20 +22,27 @@
 //! which is what happened to it.
 //!
 //! Carried: surfaces with no depth and no stencil (a pbuffer with its
-//! color, a window with the BOs it names), renderbuffers that are BO
-//! siblings or have no storage, framebuffer objects and their attachments,
-//! the viewport, the clear color, the clear-time and draw-time state, and
+//! color, a window with the BOs it names), buffers with their stores, up
+//! to `STORE_BYTES` for one context, renderbuffers that are BO siblings or
+//! have no storage, framebuffer objects and their attachments, the
+//! viewport, the clear color, the clear-time and draw-time state, and
 //! which surface and framebuffer object are bound.
+//!
+//! A buffer of the new host has one twin (module docs of the crate): the
+//! other-data twin if the buffer had it, else the element twin. Every twin
+//! holds the same store, and the executor makes the other twin from this
+//! one when a stream needs it.
 
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use kgpu_stream::{
     BlitFramebuffer, BlitResolve, CLEAR_COLOR_BIT, Command, DrawState, FramebufferAttach, MAX_PAYLOAD_SIZE,
-    RECORD_HEADER_SIZE, STREAM_HEADER_SIZE, StateBlock, TextureImage, fb, tex,
+    RECORD_HEADER_SIZE, STREAM_HEADER_SIZE, StateBlock, TextureImage, buf, fb, tex,
 };
 use wasm_posix_shared::kgpu::{KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_MAX_BUFFERS};
 
-use super::{Live, MAX_FRAMEBUFFERS_PER_CONTEXT, MAX_SURFACES_PER_CONTEXT};
+use super::{Live, MAX_FRAMEBUFFERS_PER_CONTEXT, MAX_SURFACES_PER_CONTEXT, Twin};
 
 /// The most records one stream of a checkpoint holds: far below
 /// `kgpu_stream::MAX_RECORDS`, so its bytes stay small.
@@ -44,6 +51,21 @@ const STREAM_RECORDS: usize = 1024;
 /// The bytes that hold the most records one stream of a checkpoint has.
 pub(crate) const STREAM_BYTES: usize =
     STREAM_HEADER_SIZE + STREAM_RECORDS * (RECORD_HEADER_SIZE + MAX_PAYLOAD_SIZE as usize);
+
+/// The most bytes the stores of the buffers of one carried context hold.
+/// The shell keeps at most 2 GiB of snapshot bytes for the device, and a
+/// context past this budget is not carried.
+const STORE_BYTES: u64 = 256 << 20;
+
+/// Where the contents that the renderer read back at the checkpoint begin
+/// in the snapshot bytes: the `width * height * 4` RGBA8 bytes of each of
+/// `Carried::pbuffers`, in that order, and the store of each buffer that
+/// has one, by its name.
+#[derive(Debug, Default)]
+pub(crate) struct Contents {
+    pub pbuffers: Vec<u32>,
+    pub stores: BTreeMap<u32, u32>,
+}
 
 /// A surface that `SurfaceCreate` made, as the record gave it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -261,7 +283,7 @@ impl Carried {
     pub fn carries(&self, live: &Live) -> bool {
         !self.unknown
             && live.textures.is_empty()
-            && live.buffers.is_empty()
+            && live.stores.values().map(|store| u64::from(store.size)).sum::<u64>() <= STORE_BYTES
             && live.programs.names.is_empty()
             && live.samplers.is_empty()
             && live.images.len() == 0
@@ -271,10 +293,9 @@ impl Carried {
             && (self.pbuffer_count == 0 || live.framebuffers.objects.len() < MAX_FRAMEBUFFERS_PER_CONTEXT)
     }
 
-    /// The streams that make the context again. `contents` names, for each
-    /// of `pbuffers`, where its `width * height * 4` RGBA8 bytes begin in
-    /// the snapshot bytes. The caller found that `carries` holds.
-    pub fn streams(&self, live: &Live, contents: &[u32]) -> Vec<Stream> {
+    /// The streams that make the context again, with `contents` read back
+    /// from it. The caller found that `carries` holds.
+    pub fn streams(&self, live: &Live, contents: &Contents) -> Vec<Stream> {
         let mut out = Streams::default();
         out.room(1, 0);
         if self.es3 {
@@ -284,7 +305,7 @@ impl Carried {
         // framebuffer object that carry the color of a pbuffer take them.
         let texture = (1..).find(|name| !live.textures.contains_key(name)).unwrap_or(0);
         let framebuffer = (1..).find(|name| !live.framebuffers.objects.contains_key(name)).unwrap_or(0);
-        for (p, &at) in self.pbuffers().iter().zip(contents) {
+        for (p, &at) in self.pbuffers().iter().zip(&contents.pbuffers) {
             let (width, height) = (p.width as i32, p.height as i32);
             out.room(9, 1);
             let buffer = out.entry(Entry::Data { at, len: p.width * p.height * 4 });
@@ -343,6 +364,19 @@ impl Carried {
                 let buffer = out.entry(Entry::Bo { bo: color, access: KGPU_ACCESS_WRITE });
                 out.command(Command::SurfaceColor { surface, buffer });
             }
+        }
+        for (&buffer, store) in &live.stores {
+            out.room(2, 1);
+            out.command(Command::BufferCreate { buffer });
+            if store.twins == [false; 2] {
+                continue;
+            }
+            let src = match contents.stores.get(&buffer) {
+                Some(&at) => out.entry(Entry::Data { at, len: store.size }),
+                None => buf::NO_SOURCE,
+            };
+            let target = if store.twins[Twin::Other as usize] { buf::ARRAY_BUFFER } else { buf::ELEMENT_ARRAY_BUFFER };
+            out.command(Command::BufferData { buffer, size: store.size, usage: store.usage, src, target, src_offset: 0 });
         }
         for &renderbuffer in &live.renderbuffers {
             out.room(2, 1);

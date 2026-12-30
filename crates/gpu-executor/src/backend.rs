@@ -810,14 +810,18 @@ pub trait Backend {
     /// `surface` of `context`, in the order it is stored, to the snapshot
     /// bytes the shell keeps: where they begin there.
     fn surface_read(&mut self, context: u32, surface: u32, width: u32, height: u32) -> Result<u32, i32>;
+    /// Append the `size` bytes of the store of `buffer` of `context`, read
+    /// from its `twin`, which exists, to the snapshot bytes the shell
+    /// keeps: where they begin there.
+    fn store_read(&mut self, context: u32, buffer: u32, twin: Twin, size: u32) -> Result<u32, i32>;
     /// Append `bytes` to the snapshot bytes the shell keeps: where they
     /// begin there.
     fn snapshot_keep(&mut self, bytes: &[u8]) -> Result<u32, i32>;
     /// While `on`, every extent names bytes of the snapshot the shell was
     /// started with, in place of the memory group's backing: an offset
-    /// there that `bo_read`, `surface_read` or `snapshot_keep` answered,
-    /// and at most the bytes that call appended. The executor then runs the
-    /// streams of a checkpoint (`crate::carry`).
+    /// there that `bo_read`, `surface_read`, `store_read` or `snapshot_keep`
+    /// answered, and at most the bytes that call appended. The executor
+    /// then runs the streams of a checkpoint (`crate::carry`).
     fn snapshot_source(&mut self, on: bool);
     /// Texture `texture` of `context` (2D) becomes a sibling of BO `bo`:
     /// its level 0 is the BO's storage, sampled with the texture's own
@@ -1370,6 +1374,12 @@ pub enum Call {
         width: u32,
         height: u32,
     },
+    StoreRead {
+        context: u32,
+        buffer: u32,
+        twin: Twin,
+        size: u32,
+    },
     BoRead {
         bo: u32,
         width: u32,
@@ -1503,9 +1513,9 @@ pub struct RecordingBackend {
     pub uniform_result: Result<(), i32>,
     /// What `bo_create` answers (after recording the call).
     pub bo_create_result: Result<(), i32>,
-    /// The snapshot bytes: what `bo_read`, `surface_read` (zeros, as the
-    /// renderer's contents are not modelled) and `snapshot_keep` appended,
-    /// or what a test started the backend with.
+    /// The snapshot bytes: what `bo_read`, `surface_read`, `store_read`
+    /// (zeros, as the renderer's contents are not modelled) and
+    /// `snapshot_keep` appended, or what a test started the backend with.
     pub snapshot: Vec<u8>,
     /// `snapshot_source` is on: `read_guest` reads `snapshot`.
     pub from_snapshot: bool,
@@ -2101,6 +2111,10 @@ impl Backend for RecordingBackend {
     fn surface_read(&mut self, context: u32, surface: u32, width: u32, height: u32) -> Result<u32, i32> {
         self.record(Call::SurfaceRead { context, surface, width, height })?;
         self.snapshot_keep(&alloc::vec![0; (width * height * 4) as usize])
+    }
+    fn store_read(&mut self, context: u32, buffer: u32, twin: Twin, size: u32) -> Result<u32, i32> {
+        self.record(Call::StoreRead { context, buffer, twin, size })?;
+        self.snapshot_keep(&alloc::vec![0; size as usize])
     }
     fn snapshot_keep(&mut self, bytes: &[u8]) -> Result<u32, i32> {
         let at = self.snapshot.len() as u32;

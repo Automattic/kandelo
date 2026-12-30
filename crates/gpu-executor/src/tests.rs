@@ -5077,13 +5077,78 @@ fn a_restored_context_whose_buffer_table_is_past_one_stream_takes_several() {
     assert_eq!(index.len(), 16 + 100 * 20 + 2 * 12);
 }
 
+/// A `BufferData` that names no bytes.
+fn store(buffer: u32, size: u32, usage: u32, target: u32) -> Command {
+    Command::BufferData { buffer, size, usage, src: buf::NO_SOURCE, target, src_offset: 0 }
+}
+
+#[test]
+fn a_restored_context_gets_its_buffers_with_their_stores() {
+    let mut frozen = frozen_with(&[
+        Command::BufferCreate { buffer: 9 },
+        store(9, 8, buf::STREAM_DRAW, buf::ELEMENT_ARRAY_BUFFER),
+        Command::BufferCreate { buffer: 10 },
+        store(10, 8, buf::STATIC_DRAW, buf::ELEMENT_ARRAY_BUFFER),
+        Command::BufferCreate { buffer: 11 },
+        store(11, 4, buf::STATIC_DRAW, buf::ARRAY_BUFFER),
+        // The copy gives buffer 10 its other-data twin too.
+        Command::BufferCopy { read: 10, write: 11, read_offset: 0, write_offset: 0, size: 4 },
+        Command::BufferCreate { buffer: 12 },
+        store(12, 0, buf::STATIC_DRAW, buf::ARRAY_BUFFER),
+        Command::BufferCreate { buffer: 13 },
+    ]);
+    let mut exec = restored_from(&mut frozen);
+    let (other, element) = (Twin::Other, Twin::Element);
+    let reads: Vec<Call> =
+        frozen.backend().calls.iter().filter(|call| matches!(call, Call::StoreRead { .. })).cloned().collect();
+    assert_eq!(reads, [
+        Call::StoreRead { context: 1, buffer: 9, twin: element, size: 8 },
+        Call::StoreRead { context: 1, buffer: 10, twin: other, size: 8 },
+        Call::StoreRead { context: 1, buffer: 11, twin: other, size: 4 },
+    ]);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    let made: Vec<Call> = exec
+        .backend()
+        .calls
+        .iter()
+        .filter(|call| matches!(call, Call::CreateBuffer { .. } | Call::BufferData { .. }))
+        .cloned()
+        .collect();
+    // The stores come from the snapshot bytes, after the three BOs and
+    // the pbuffer of 64 bytes each. A buffer with no twin gets none.
+    let data = |buffer, twin, size, usage, src| Call::BufferData { context: 1, buffer, twin, size, usage, src };
+    assert_eq!(made, [
+        Call::CreateBuffer { context: 1, buffer: 9, twin: element },
+        data(9, element, 8, buf::STREAM_DRAW, Some(vec![ext(256, 8)])),
+        Call::CreateBuffer { context: 1, buffer: 10, twin: other },
+        data(10, other, 8, buf::STATIC_DRAW, Some(vec![ext(264, 8)])),
+        Call::CreateBuffer { context: 1, buffer: 11, twin: other },
+        data(11, other, 4, buf::STATIC_DRAW, Some(vec![ext(272, 4)])),
+        Call::CreateBuffer { context: 1, buffer: 12, twin: other },
+        data(12, other, 0, buf::STATIC_DRAW, None),
+    ]);
+    // The next checkpoint carries them again, and a store that the
+    // renderer refuses to read faults the device.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    frozen.backend_mut().raise_on = Some(|call| matches!(call, Call::StoreRead { .. }).then_some(0x0501));
+    assert_eq!(frozen.snapshot(), None);
+    assert!(frozen.device_faulted());
+    // Each buffer has its name and the size of its store.
+    let s = stream(1, |e| {
+        e.command(&Command::BufferCopy { read: 9, write: 10, read_offset: 0, write_offset: 0, size: 8 }).unwrap();
+        (9..=13).for_each(|buffer| e.command(&Command::BufferDestroy { buffer }).unwrap());
+    });
+    assert_eq!(exec.answer(&submit_listing(1, 1, &s, &[]), &s), retired(1, 1));
+}
+
 #[test]
 fn a_context_that_holds_what_no_checkpoint_carries_is_lost_in_the_new_host() {
     let lost = Some(completion(CompletionKind::ContextLost, 1, 0, EIO));
     let restore = control(SubmissionKind::ContextRestore, 1);
     for uncarried in [
         Command::TextureCreate { texture: 9, target: tex::TEXTURE_2D },
-        Command::BufferCreate { buffer: 9 },
         Command::SamplerCreate { sampler: 9 },
         rb_storage(6, fb::RGBA4, 4, 4),
         Command::SurfaceCreate { surface: 9, width: 4, height: 4, depth_bits: 24, stencil_bits: 0, format: 0 },
@@ -5104,6 +5169,12 @@ fn a_context_that_holds_what_no_checkpoint_carries_is_lost_in_the_new_host() {
     let full: Vec<Command> =
         (1..=MAX_FRAMEBUFFERS_PER_CONTEXT as u32).filter(|&name| name != 7).map(|framebuffer| Command::FramebufferCreate { framebuffer }).collect();
     let mut exec = restored_from(&mut frozen_with(&full));
+    assert_eq!(exec.handle_record(&restore, &[]), lost);
+    // The stores of its buffers are past the budget of one context.
+    let large: Vec<Command> = (1..=5)
+        .flat_map(|buffer| [Command::BufferCreate { buffer }, store(buffer, buf::MAX_SIZE, buf::STATIC_DRAW, buf::ARRAY_BUFFER)])
+        .collect();
+    let mut exec = restored_from(&mut frozen_with(&large));
     assert_eq!(exec.handle_record(&restore, &[]), lost);
     // An object that is gone at the checkpoint holds nothing.
     let gone = [Command::TextureCreate { texture: 9, target: tex::TEXTURE_2D }, Command::TextureDestroy { texture: 9 }];

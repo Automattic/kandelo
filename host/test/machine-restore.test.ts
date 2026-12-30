@@ -566,9 +566,10 @@ it("keeps the GL context of a copy, and the pixels that it drew in a GPU buffer 
   const { checkpoint, pid } = await paintedCheckpoint([]);
   // The index of the executor names the BO and one stream of the context.
   // Then the 64x64 BO, the color of the 64x64 pbuffer of the context, the
-  // stream, and the record that names it.
+  // store of its GL buffer, the stream, and the record that names it.
   expect(checkpoint.device?.map((run) => run.byteLength).slice(0, 3)).toEqual([16 + 20 + 12, 64 * 64 * 4, 64 * 64 * 4]);
-  expect(checkpoint.device).toHaveLength(5);
+  expect(Array.from(checkpoint.device![3]!)).toEqual([1, 2, 3, 4]);
+  expect(checkpoint.device).toHaveLength(6);
   // The context reads the pixel it drew, and clears with the color it set
   // before the freeze.
   expect(await paintedCopyPrints(checkpoint, pid))

@@ -114,7 +114,7 @@ for (const painted of [
   {
     name: "keep the GL context of a copy, and the pixels that it drew in a GPU buffer object",
     args: ["probe"],
-    runs: 5,
+    runs: 6,
     second: "status 0x0\nread 51 102 153 255\ncleared 102 153 204 255\nkept 102 153 204 255\n",
     stderr: "",
   },
@@ -193,9 +193,10 @@ for (const painted of [
     expect(result.diagnostics).toEqual([]);
     expect(result.first).toBe("drawn 51 102 153 255\nready\n");
     // The index of the executor and the BO. For a context that is carried:
-    // the color of its pbuffer, its stream, and the record that names it.
+    // the color of its pbuffer, the store of its GL buffer, its stream, and
+    // the record that names it.
     expect(result.device).toHaveLength(painted.runs);
-    expect(result.device!.slice(0, 2)).toEqual([16 + 20 + (painted.runs === 5 ? 12 : 0), 64 * 64 * 4]);
+    expect(result.device!.slice(0, 2)).toEqual([16 + 20 + (painted.runs === 6 ? 12 : 0), 64 * 64 * 4]);
     expect(result.second).toBe(painted.second);
     expect(result.status).toBe(0);
   } finally {

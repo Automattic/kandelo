@@ -83,6 +83,10 @@ unsafe extern "C" {
     /// `getBufferSubData` into a readback for byte `at` of entry `entry` of
     /// submission `seqno`.
     pub safe fn getBufferSubData(target: u32, offset: u32, context: u32, seqno: u64, entry: u32, at: u32, len: u32);
+    /// `getBufferSubData` of the first `size` bytes of `target`'s buffer,
+    /// appended to the snapshot bytes the shell keeps for a checkpoint:
+    /// where they begin there, or a negative errno.
+    pub safe fn getBufferSubDataToSnapshot(target: u32, size: u32) -> i32;
 
     pub safe fn createVertexArray() -> u32;
     pub safe fn deleteVertexArray(vertex_array: u32);

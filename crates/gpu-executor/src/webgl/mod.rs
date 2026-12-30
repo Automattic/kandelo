@@ -1747,6 +1747,14 @@ impl Backend for WebglBackend {
         u32::try_from(at).map_err(|_| at)
     }
 
+    fn store_read(&mut self, context: u32, buffer: u32, twin: Twin, size: u32) -> Result<u32, i32> {
+        self.alive()?;
+        let (state, held) = self.context(context)?;
+        held.bind_buffer(COPY_READ_BUFFER, state.twin(buffer, twin)?);
+        let at = gl::getBufferSubDataToSnapshot(COPY_READ_BUFFER, size);
+        u32::try_from(at).map_err(|_| at)
+    }
+
     fn snapshot_keep(&mut self, bytes: &[u8]) -> Result<u32, i32> {
         gl::snapshot_keep(bytes)
     }
