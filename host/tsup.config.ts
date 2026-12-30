@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { ensureBindings } from "./scripts/ensure-bindings.mjs";
 import { hostBuildFingerprintBanner } from "./src/compiled-worker-entry";
+import { nodeWorkerSources } from "./src/node-worker-files";
 
 ensureBindings();
 
@@ -64,20 +65,13 @@ export default defineConfig([
   {
     ...both,
     name: "node",
-    entry: [
-      "src/index.ts",
-      "src/worker-entry.ts",
-      "src/node-kernel-worker-entry.ts",
-      "src/node-worker-supervisor-entry.ts",
-      "src/node-linux-worker-entry.ts",
-      "src/node-lazy-asset-resolver-entry.ts",
-      // The kernel's fork resume generator Worker (fork-resume-service.ts).
-      "src/fork-resume-service-worker-node.ts",
+    entry: {
+      index: "src/index.ts",
       // The CI base image's guest daemon (images/ci-base/), a Node program.
-      "src/guest-exec-daemon-main.ts",
-      // The kgpu GPU worker, which `kgpu-node.ts` starts.
-      "src/kgpu/gpu-worker-node.ts",
-    ],
+      "guest-exec-daemon-main": "src/guest-exec-daemon-main.ts",
+      // The files that these start as Workers.
+      ...nodeWorkerSources(),
+    },
     format: ["esm", "cjs"],
     dts: types("src/index.ts"),
   },

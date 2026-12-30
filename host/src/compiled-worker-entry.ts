@@ -4,7 +4,7 @@ import {
   readFileSync,
   readdirSync,
 } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 
 const FINGERPRINT_MARKER =
   "kandelo-host-build-inputs-sha256:";
@@ -66,6 +66,12 @@ function compiledBuildInputFingerprint(path: string): string | null {
   return match?.[1] ?? null;
 }
 
+/** The folder of the host package, which has a source file somewhere in its `src`. */
+export function hostRootOf(sourcePath: string): string {
+  const at = sourcePath.lastIndexOf(`${sep}src${sep}`);
+  return at < 0 ? dirname(dirname(sourcePath)) : sourcePath.slice(0, at);
+}
+
 /**
  * Decide whether a bundled worker represents the complete declared host build
  * input set, rather than trusting file modification times.
@@ -83,9 +89,8 @@ export function compiledWorkerEntryIsCurrent(
   if (!existsSync(compiledPath)) return false;
   if (!existsSync(sourceEntryPath)) return true;
   try {
-    const hostRoot = dirname(dirname(sourceEntryPath));
     return compiledBuildInputFingerprint(compiledPath)
-      === hostBuildInputFingerprint(hostRoot);
+      === hostBuildInputFingerprint(hostRootOf(sourceEntryPath));
   } catch {
     return false;
   }
