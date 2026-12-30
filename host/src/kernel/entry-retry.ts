@@ -2,8 +2,9 @@ import { KernelReentrantEntryError } from "./entry-gate";
 
 export type KernelEntryRetryScheduler = (retry: () => void) => void;
 
+// WHY not a timer: on Node.js one of 0 ms takes over a millisecond.
 const scheduleOnLaterHostTurn: KernelEntryRetryScheduler = (retry) => {
-  setTimeout(retry, 0);
+  setImmediate(retry);
 };
 
 /**

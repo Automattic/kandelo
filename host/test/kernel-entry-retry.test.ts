@@ -25,6 +25,24 @@ describe("retryKernelEntryResult", () => {
     expect(operation).toHaveBeenCalledTimes(2);
   });
 
+  it("asks again in a later turn, without a timer", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      const order: string[] = [];
+      let busy = true;
+      const result = retryKernelEntryResult(() => {
+        order.push(busy ? "refused" : "answered");
+        if (busy) throw new KernelReentrantEntryError("state");
+        return 17;
+      });
+      await Promise.resolve();
+      expect(order).toEqual(["refused"]);
+      busy = false;
+      await expect(result).resolves.toBe(17);
+      expect(order).toEqual(["refused", "answered"]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("does not retry an ordinary lifecycle failure", async () => {
     const scheduled = vi.fn<(retry: () => void) => void>();
     const failure = new Error("worker launch failed");
