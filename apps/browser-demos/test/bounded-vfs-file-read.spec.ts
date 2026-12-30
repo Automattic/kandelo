@@ -19,7 +19,7 @@ test(`OPFS whole-file read admission preserves ranges, symlinks, exec and recove
     await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async ({ imageUrl, kernelUrl, kernelModule }) => {
-      const { BrowserKernel } = await import(kernelModule) as typeof import("../../../host/src/browser-kernel-host");
+      const { BrowserKernel, internals } = await import(kernelModule) as typeof import("../../../host/src/browser-kernel-host");
       const root = await navigator.storage.getDirectory();
       const name = `read-budget-${crypto.randomUUID()}`;
       const directory = await root.getDirectoryHandle(name, { create: true });
@@ -30,8 +30,14 @@ test(`OPFS whole-file read admission preserves ranges, symlinks, exec and recove
       const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
       let active: InstanceType<typeof BrowserKernel> | undefined;
       const boot = async (existing: boolean) => {
-        active = new BrowserKernel({ kernelMaxPages: 1024,
-          maxMemoryPages: 1024, maxWorkers: 1, memoryProfile: "constrained", maxVfsFileReadBytes: 1024 });
+        active = new BrowserKernel({
+          maxMemoryPages: 1024,
+          maxWorkers: 1,
+        }, {
+          kernelMaxPages: 1024,
+          memoryProfile: "constrained",
+          maxVfsFileReadBytes: 1024,
+        });
         await active.start({ from: { file }, kernel: kernelWasm, savedComputer: { name, mustExist: existing } });
         return active;
       };
@@ -47,7 +53,7 @@ test(`OPFS whole-file read admission preserves ranges, symlinks, exec and recove
         const missing = await first.readFileFromVfs("/absent");
         const directoryResult = await first.readFileFromVfs("/bin");
         await refused(first, "/blocked");
-        const range = [...(await first.readFileRangeFromVfs("/blocked", 0, 2051))!];
+        const range = [...(await internals(first).readFileRangeFromVfs("/blocked", 0, 2051))!];
         await refused(first, "/bin/probe");
         const process = await first.spawn("/bin/probe", ["persistence-overwrite"]);
         const code = await process.exit;

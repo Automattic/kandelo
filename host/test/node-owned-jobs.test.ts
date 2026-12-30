@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
 import { tryResolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import type { OwnedJobRead } from "../src/owned-jobs";
 import type { ProcessGenerationEvent } from "../src/process-generation-observation";
 import { ABI_SYSCALLS } from "../src/generated/abi";
@@ -58,7 +58,7 @@ async function awaitTermination(
 ): Promise<Extract<OwnedJobRead, { expired: false }>> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const read = await host.readOwnedJob(jobId, 0, 65536);
+    const read = await internals(host).readOwnedJob(jobId, 0, 65536);
     if (read.expired) throw new Error(`job ${jobId} output expired`);
     if (read.terminationObserved) return read;
     if (Date.now() > deadline) {
@@ -86,19 +86,19 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
     const fs = KandeloImageFs.create();
     fs.mkdir("/bin", 0o755);
     fs.writeFile("/bin/reaped-leader", new Uint8Array(readFileSync(fixture.programPath)), 0o755);
-    const host = new NodeKernelHost({ onProcessEvent: event => events.push(event) });
+    const host = new NodeKernelHost({}, { onProcessEvent: event => events.push(event) });
     try {
       await host.start({
         from: await fs.saveImage(),
         kernel: asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))),
       });
-      await host.spawn("/bin/reaped-leader", ["reaped-leader"], {
+      await internals(host).spawn("/bin/reaped-leader", ["reaped-leader"], {
         ownedJob: { id: "group", timeoutMs: 0 },
       });
       let leader = 0;
       let member = 0;
       const output = async () => {
-        const read = await host.readOwnedJob("group", 0, 65536);
+        const read = await internals(host).readOwnedJob("group", 0, 65536);
         if (read.expired) throw new Error("group fixture output expired");
         return decode(read, "stdout");
       };
@@ -113,7 +113,7 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
       // No further guest syscalls are needed to notice the already-reaped
       // leader, and the surviving member must not be killed to finish it.
       await vi.waitFor(() => expect(events.filter(event => event.kind === "exit" && event.pid === leader)).toHaveLength(1), { timeout: 2000 });
-      expect((await host.enumProcs()).some(process => process.pid === member)).toBe(true);
+      expect((await internals(host).enumProcs()).some(process => process.pid === member)).toBe(true);
     } finally {
       await host.destroy();
       fixture.cleanup();
@@ -132,26 +132,27 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
     const events: ProcessGenerationEvent[] = [];
     const diagnostics: string[] = [];
     const host = new NodeKernelHost({
-      onProcessGenerationEvent: event => events.push(event),
       onHostDiagnostic: diagnostic => diagnostics.push(diagnostic.message),
+    }, {
+      onProcessGenerationEvent: event => events.push(event),
     });
     try {
       await host.start({
         from: await fs.saveImage(),
         kernel: asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))),
       });
-      await host.spawn("/bin/parked", ["parked"], { ownedJob: { id: "parked", timeoutMs: 0 } });
+      await internals(host).spawn("/bin/parked", ["parked"], { ownedJob: { id: "parked", timeoutMs: 0 } });
       let pid = 0;
       await vi.waitFor(async () => {
-        const read = await host.readOwnedJob("parked", 0, 65536);
+        const read = await internals(host).readOwnedJob("parked", 0, 65536);
         if (read.expired) throw new Error("parked fixture output expired");
         expect(decode(read, "stdout")).toContain("PARKED 8");
         pid = read.pid;
       }, { timeout: 10_000 });
       // The pipe reads ran in the threads' own Workers, not on the channel.
-      const directReads = (await host.getDirectSyscallCounts())?.find(count => count.nr === ABI_SYSCALLS.Read)?.direct ?? 0;
+      const directReads = (await internals(host).getDirectSyscallCounts())?.find(count => count.nr === ABI_SYSCALLS.Read)?.direct ?? 0;
       expect(directReads).toBeGreaterThanOrEqual(8);
-      await host.readOwnedJob("parked", 0, 1, true);
+      await internals(host).readOwnedJob("parked", 0, 1, true);
       const read = await awaitTermination(host, "parked");
       expect(read.status).toBe("cancelled");
       await vi.waitFor(() => expect(events.some(event => event.kind === "retired" && event.pid === pid)).toBe(true), { timeout: 10_000 });
@@ -170,7 +171,7 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
     try {
       for (let round = 0; round < 3; round++) {
         const ids = Array.from({ length: 4 }, (_, index) => `cwd-${round}-${index}`);
-        await Promise.all(ids.map(id => host.spawn("/bin/echo", ["echo", id], {
+        await Promise.all(ids.map(id => internals(host).spawn("/bin/echo", ["echo", id], {
           cwd: "/tmp", uid: 1000, gid: 1000,
           ownedJob: { id, timeoutMs: 30_000 },
         })));
@@ -179,7 +180,7 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
           expect(read.status).toBe("completed");
           expect(read.exitCode).toBe(0);
           expect(decode(read, "stdout")).toContain(id);
-          await host.releaseOwnedJob(id);
+          await internals(host).releaseOwnedJob(id);
         }
       }
     } finally {
@@ -191,7 +192,7 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
     const broadcast: Uint8Array[] = [];
     const host = await bootedHost((_pid, bytes) => broadcast.push(bytes));
     try {
-      await host.spawn("/bin/spawn-smoke", ["spawn-smoke"], {
+      await internals(host).spawn("/bin/spawn-smoke", ["spawn-smoke"], {
         ownedJob: { id: "family", timeoutMs: 30_000 },
       });
       const read = await awaitTermination(host, "family");
@@ -209,12 +210,12 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
   it("cancels a family whose child would otherwise block forever", async () => {
     const host = await bootedHost();
     try {
-      await host.spawn(
+      await internals(host).spawn(
         "/bin/spawn-smoke",
         ["spawn-smoke", "/bin/block-forever"],
         { ownedJob: { id: "blocked", timeoutMs: 30_000 } },
       );
-      const cancelled = await host.readOwnedJob("blocked", 0, 4096, true);
+      const cancelled = await internals(host).readOwnedJob("blocked", 0, 4096, true);
       expect(cancelled.expired).toBe(false);
       const read = await awaitTermination(host, "blocked");
       expect(read.status).toBe("cancelled");
@@ -226,23 +227,23 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
   it("owns and cancels an interactive PTY family with no deadline", async () => {
     const host = await bootedHost();
     try {
-      await host.spawn("/bin/spawn-smoke", ["spawn-smoke", "/bin/block-forever"], {
+      await internals(host).spawn("/bin/spawn-smoke", ["spawn-smoke", "/bin/block-forever"], {
         pty: true, ownedJob: { id: "interactive", timeoutMs: 0 }, uid: 1000, gid: 1000,
       });
-      const before = await host.readOwnedJob("interactive", 0, 4096);
+      const before = await internals(host).readOwnedJob("interactive", 0, 4096);
       expect(before).toMatchObject({ status: "running", terminationObserved: false });
-      await host.readOwnedJob("interactive", 0, 4096, true);
+      await internals(host).readOwnedJob("interactive", 0, 4096, true);
       const after = await awaitTermination(host, "interactive");
       expect(after.status).toBe("cancelled");
-      await host.releaseOwnedJob("interactive");
-      await expect(host.readOwnedJob("interactive")).rejects.toThrow("UNKNOWN_JOB");
+      await internals(host).releaseOwnedJob("interactive");
+      await expect(internals(host).readOwnedJob("interactive")).rejects.toThrow("UNKNOWN_JOB");
     } finally { await host.destroy(); }
   }, 60_000);
 
   it("enforces the timeout even when nothing reads the job", async () => {
     const host = await bootedHost();
     try {
-      await host.spawn("/bin/block-forever", ["block-forever"], {
+      await internals(host).spawn("/bin/block-forever", ["block-forever"], {
         ownedJob: { id: "slow", timeoutMs: 500 },
       });
       const read = await awaitTermination(host, "slow");
@@ -255,16 +256,16 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
   it("releases a finished job and refuses to release a live one", async () => {
     const host = await bootedHost();
     try {
-      await host.spawn("/bin/block-forever", ["block-forever"], {
+      await internals(host).spawn("/bin/block-forever", ["block-forever"], {
         ownedJob: { id: "held", timeoutMs: 30_000 },
       });
-      await expect(host.releaseOwnedJob("held")).rejects.toThrow("JOB_RUNNING");
-      await host.readOwnedJob("held", 0, 4096, true);
+      await expect(internals(host).releaseOwnedJob("held")).rejects.toThrow("JOB_RUNNING");
+      await internals(host).readOwnedJob("held", 0, 4096, true);
       expect((await awaitTermination(host, "held")).status).toBe("cancelled");
-      await host.releaseOwnedJob("held");
-      await expect(host.readOwnedJob("held")).rejects.toThrow("UNKNOWN_JOB");
+      await internals(host).releaseOwnedJob("held");
+      await expect(internals(host).readOwnedJob("held")).rejects.toThrow("UNKNOWN_JOB");
       // The slot and the identifier are both free again.
-      await host.spawn("/bin/spawn-smoke", ["spawn-smoke"], {
+      await internals(host).spawn("/bin/spawn-smoke", ["spawn-smoke"], {
         ownedJob: { id: "held", timeoutMs: 30_000 },
       });
       const reused = await awaitTermination(host, "held");
@@ -278,10 +279,10 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
   it("completes a job whose root is terminated from outside", async () => {
     const host = await bootedHost();
     try {
-      const { pid } = await host.spawn("/bin/block-forever", ["block-forever"], {
+      const { pid } = await internals(host).spawn("/bin/block-forever", ["block-forever"], {
         ownedJob: { id: "terminated", timeoutMs: 30_000 },
       });
-      await host.terminateProcess(pid, 137);
+      await internals(host).terminateProcess(pid, 137);
       const read = await awaitTermination(host, "terminated");
       expect(read).toMatchObject({ status: "completed", exitCode: 137 });
     } finally {
@@ -293,13 +294,13 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
     const host = await bootedHost();
     try {
       for (let index = 0; index < 65; index++) {
-        await expect(host.spawn("/bin/echo", ["echo"], {
+        await expect(internals(host).spawn("/bin/echo", ["echo"], {
           cwd: "/missing",
           ownedJob: { id: "refused", timeoutMs: 30_000 },
         })).rejects.toThrow("it cannot start in the directory /missing");
       }
-      await expect(host.readOwnedJob("refused")).rejects.toThrow("UNKNOWN_JOB");
-      await host.spawn("/bin/echo", ["echo", "launched"], {
+      await expect(internals(host).readOwnedJob("refused")).rejects.toThrow("UNKNOWN_JOB");
+      await internals(host).spawn("/bin/echo", ["echo", "launched"], {
         ownedJob: { id: "refused", timeoutMs: 30_000 },
       });
       const read = await awaitTermination(host, "refused");
@@ -313,7 +314,7 @@ describe.skipIf(!haveKernel || !havePrograms)("NodeKernelHost owned jobs", () =>
   it("reports an unknown job rather than an empty one", async () => {
     const host = await bootedHost();
     try {
-      await expect(host.readOwnedJob("absent")).rejects.toThrow("UNKNOWN_JOB");
+      await expect(internals(host).readOwnedJob("absent")).rejects.toThrow("UNKNOWN_JOB");
     } finally {
       await host.destroy();
     }

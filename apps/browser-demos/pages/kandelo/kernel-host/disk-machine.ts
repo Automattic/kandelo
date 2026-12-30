@@ -1,4 +1,4 @@
-import type { BrowserKernel } from "@host/browser-kernel-host";
+import type { BrowserMachine } from "@host/browser-kernel-host";
 import {
   KANDELO_DEMO_CONFIG_PATH,
   MAX_KANDELO_DEMO_CONFIG_BYTES,
@@ -22,7 +22,7 @@ import {
   type ComposeImageResult,
 } from "./image-composer";
 
-type DiskFiles = Pick<BrowserKernel, "readFileRangeFromVfs">;
+type DiskFiles = Pick<BrowserMachine, "readFileRangeFromVfs">;
 
 /** What the mounted disk says about its own machine. Null: it does not describe one. */
 export async function readDiskDemoConfig(kernel: DiskFiles): Promise<KandeloDemoConfig | null> {
@@ -53,7 +53,7 @@ async function readDiskTerminalSession(kernel: DiskFiles): Promise<ExperimentalT
  * boot on, as it does for the programs that read the same files.
  */
 export async function readDiskMachine(
-  kernel: DiskFiles & Pick<BrowserKernel, "statVfsPath">,
+  kernel: DiskFiles & Pick<BrowserMachine, "statVfsPath">,
   requested: { profileId: string | null; source: string | null },
   /** Check the terminal's programs. After its first start, a computer's own files are its user's to change. */
   firstStart: boolean,

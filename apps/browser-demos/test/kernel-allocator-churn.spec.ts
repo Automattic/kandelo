@@ -70,7 +70,7 @@ test("kernel allocations and reusable exports remain bounded under churn in Chro
     reusableKernelWorkerUrl,
     spawnChildPath,
   }) => {
-    const { BrowserKernel } = await import(
+    const { BrowserKernel, internals } = await import(
       /* @vite-ignore */ browserKernelModuleUrl
     );
     const {
@@ -124,7 +124,7 @@ test("kernel allocations and reusable exports remain bounded under churn in Chro
           stdout,
           stderr,
           hostDiagnostics,
-          kernelMemoryPages: await kernel.getKernelMemoryPages(),
+          kernelMemoryPages: await internals(kernel).getKernelMemoryPages(),
         };
       } finally {
         await kernel.destroy();

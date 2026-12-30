@@ -42,7 +42,7 @@ test("Harper shares one lazy archive for CLI linting and LSP diagnostics and cor
   const moduleUrl = (relative: string) => new URL(
     `/@fs/${fileURLToPath(new URL(relative, import.meta.url))}`, baseURL).href;
   const results = await page.evaluate(async ({ kernelModule, probeModule, kernelUrl, imageUrl, lazyAssetDirectory }) => {
-    const { BrowserKernel } = await import(kernelModule);
+    const { BrowserKernel, internals } = await import(kernelModule);
     const { HarperLspProbe, exerciseHarperLsp } = await import(probeModule);
     let stdout = "";
     let stderr = "";
@@ -52,7 +52,7 @@ test("Harper shares one lazy archive for CLI linting and LSP diagnostics and cor
       onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); peer?.accept(bytes); },
       onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
     });
-    kernel.subscribeLazyDownloads((event: any) => downloads.push(event));
+    internals(kernel).subscribeLazyDownloads((event: any) => downloads.push(event));
     const env = ["HOME=/home/maker", "PATH=/usr/bin:/bin", "LANG=C.UTF-8"];
     try {
       await kernel.start({

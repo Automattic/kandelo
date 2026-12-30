@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ABI_SYSCALLS } from "../src/generated/abi";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 // A process Worker looks names up in host directories itself
@@ -37,16 +37,17 @@ async function run(directSyscalls: boolean, ...args: string[]) {
   symlinkSync("loop", join(hostPath, "loop"));
   let output = "";
   const host = new NodeKernelHost({
-    directSyscalls,
     extraMounts: [{ mountPoint: "/mnt/work", hostPath, uid: 1000, gid: 1000 }],
     onStdout: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
+  }, {
+    directSyscalls,
   });
   try {
     await host.start({ from: image });
     const { exit } = await host.spawn("/bin/probe", ["probe", "/mnt/work", ...args], { uid: 0, gid: 0 });
     const status = await exit;
-    return { status, output, counts: await host.getDirectSyscallCounts() };
+    return { status, output, counts: await internals(host).getDirectSyscallCounts() };
   } finally {
     await host.destroy();
     rmSync(hostPath, { recursive: true, force: true });

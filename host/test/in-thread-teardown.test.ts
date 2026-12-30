@@ -10,7 +10,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { resolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 let probe: ReturnType<typeof compileSdkFixture>;
@@ -36,8 +36,9 @@ it.each(["sleep", "threads"].flatMap((mode) => ["runs", "is stopped"].flatMap((s
     let stdout = "";
     const exits: (number | undefined)[] = [];
     const host = new NodeKernelHost({
-      directSyscalls,
       onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
+    }, {
+      directSyscalls,
       onProcessEvent: (event) => { if (event.kind === "exit") exits.push(event.exitStatus); },
     });
     let took: number;
@@ -51,13 +52,13 @@ it.each(["sleep", "threads"].flatMap((mode) => ["runs", "is stopped"].flatMap((s
       while (!stdout.includes("asleep")) await new Promise((done) => setTimeout(done, 5));
       await new Promise((done) => setTimeout(done, 100));
       if (directSyscalls) {
-        const counts = await host.getDirectSyscallCounts();
+        const counts = await internals(host).getDirectSyscallCounts();
         expect(counts?.some(({ direct }) => direct > 0)).toBe(true);
       }
       if (state === "is stopped") {
         expect(await host.signalProcess(pid, SIGSTOP)).toBe(true);
         await vi.waitFor(async () => {
-          expect((await host.enumProcs()).find((process) => process.pid === pid)?.state).toBe("T");
+          expect((await internals(host).enumProcs()).find((process) => process.pid === pid)?.state).toBe("T");
         });
       }
     } finally {

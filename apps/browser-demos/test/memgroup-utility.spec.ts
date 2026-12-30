@@ -76,30 +76,32 @@ type Run = { argv: string[]; code: number; stdout: string; stderr: string; group
  * its retirement follows the exit. */
 async function machine(page: import('@playwright/test').Page, commands: string[][]): Promise<{ runs: Run[]; diagnostics: unknown[] }> {
     return await page.evaluate(async ({ root, out, commands, utility, total }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         let stdout = '', stderr = '';
         const diagnostics: unknown[] = [];
         const host = new BrowserKernel({
-            maxMemoryPages: 2048, kernelMaxPages: 1024,
-            memoryGroups: { totalBytes: total, maximumGroups: 3 },
+            maxMemoryPages: 2048,
             onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
             onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
+        }, {
+            kernelMaxPages: 1024,
+            memoryGroups: { totalBytes: total, maximumGroups: 3 },
         });
         const runs: Run[] = [];
         try {
-            await host.start({ from: image, kernel, transferImage: true });
+            await internals(host).start({ from: image, kernel, transferImage: true });
             for (const argv of commands) {
                 stdout = ''; stderr = '';
                 const child = await host.spawn(utility, ['kandelo-memgroup', ...argv],
                     { stdin: new Uint8Array(), env: ['PATH=/usr/bin:/bin'] });
                 const code = await child.exit;
-                let groups = await host.getMemoryGroupUsage();
+                let groups = await internals(host).getMemoryGroupUsage();
                 for (const until = performance.now() + 10000; groups.length > 0 && performance.now() < until;) {
                     await new Promise(resolve => setTimeout(resolve, 20));
-                    groups = await host.getMemoryGroupUsage();
+                    groups = await internals(host).getMemoryGroupUsage();
                 }
                 runs.push({ argv, code, stdout, stderr, groupsAfter: groups.length });
             }

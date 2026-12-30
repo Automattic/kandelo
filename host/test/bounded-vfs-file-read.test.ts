@@ -18,7 +18,7 @@ vi.mock("node:worker_threads", async importOriginal => {
   } };
 });
 
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 
 const kernelBytes = readFileSync(resolveBinary("kernel.wasm"));
 
@@ -37,8 +37,13 @@ it("bounds whole-file reads without truncating links, short reads or executable 
     setEnvironmentData("kandelo-short-file-read", { path: shortFile, bytes: fixture.value, counts });
     const boot = async (existing: boolean) => {
       active = new NodeKernelHost({
-        kernelMaxPages: 1024, maxPages: 1024, maxWorkers: 1, maxVfsFileReadBytes: 1024,
-        extraMounts: [{ mountPoint: "/foreign", hostPath: foreign }] });
+        maxPages: 1024,
+        maxWorkers: 1,
+        extraMounts: [{ mountPoint: "/foreign", hostPath: foreign }],
+      }, {
+        kernelMaxPages: 1024,
+        maxVfsFileReadBytes: 1024,
+      });
       await active.start({
         from: { file: fixture.path },
         kernel: kernelBytes.buffer.slice(kernelBytes.byteOffset, kernelBytes.byteOffset + kernelBytes.byteLength) as ArrayBuffer,
@@ -62,7 +67,7 @@ it("bounds whole-file reads without truncating links, short reads or executable 
     await expect(first.readFileFromVfs("/blocked")).rejects.toThrow(
       /rootfs read failed: \/blocked \(errno 27\): .*1024-byte memory allowance/,
     );
-    expect(await first.readFileRangeFromVfs("/blocked", 0, fixture.large.length)).toEqual(fixture.large);
+    expect(await internals(first).readFileRangeFromVfs("/blocked", 0, fixture.large.length)).toEqual(fixture.large);
     await expect(first.readFileFromVfs("/bin/probe")).rejects.toThrow(
       /rootfs read failed: \/bin\/probe \(errno 27\): .*1024-byte memory allowance/,
     );

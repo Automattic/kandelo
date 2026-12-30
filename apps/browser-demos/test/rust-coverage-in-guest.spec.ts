@@ -48,19 +48,19 @@ test("guest Cargo coverage reports real branches, children, threads and unit tes
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const moduleUrl = (path: string) => new URL(`/@fs/${fileURLToPath(new URL(path, import.meta.url))}`, baseURL).href;
     const result = await page.evaluate(async options => {
-      const [{ BrowserKernel }, { exerciseRustCoverage }] = await Promise.all([
+      const [{ BrowserKernel, internals }, { exerciseRustCoverage }] = await Promise.all([
         import(options.kernelModule), import(options.fixtureModule),
       ]);
       const host = new BrowserKernel({ maxWorkers: 8 });
       const name = `rust-coverage-${crypto.randomUUID()}`;
       try {
-        await host.start({
+        await internals(host).start({
           from: new Uint8Array(await (await fetch(options.origin + "/image.vfs")).arrayBuffer()),
           kernel: await (await fetch(options.origin + "/kernel.wasm")).arrayBuffer(),
           lazyFiles: { urlMap: options.lazyUrlMap },
           savedComputer: { name },
         });
-        return await exerciseRustCoverage(host, options.env);
+        return await exerciseRustCoverage(internals(host), options.env);
       } finally { await host.destroy(); }
     }, {
       origin, lazyUrlMap, env: rustCompilerEnv,

@@ -17,7 +17,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
@@ -77,7 +77,7 @@ describe("libinput — path backend accepts a device and decodes a key", () => {
 
       try {
         await host.start({ from: "host" });
-        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
+        internals(host).reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         let pid = 0;
         const exitPromise = host.spawn(programBytes, ["libinput_smoke"], {
@@ -93,8 +93,8 @@ describe("libinput — path backend accepts a device and decodes a key", () => {
 
         // Inject a KEY_A press on event0; SYN_REPORT flushes it through
         // libevdev into libinput.
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_A, 1]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_A, 1]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
         host.appendStdinData(pid, KICK);
 
         const exitCode = await Promise.race([

@@ -39,7 +39,7 @@ test(grouped
   const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
   try {
     const result = await page.evaluate(async ({ url, grouped }) => {
-      const { BrowserKernel } = await import(/* @vite-ignore */ url);
+      const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
       const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
       const kernel = new BrowserKernel({
         onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
@@ -52,11 +52,11 @@ test(grouped
         kernel: await (await fetch("/__gbm_kernel")).arrayBuffer(),
       });
       const argv = grouped ? ["probe"] : ["probe", "--require-dumb-refusal"];
-      const child = await kernel.spawn("/bin/probe", argv, {
+      const child = await internals(kernel).spawn("/bin/probe", argv, {
         uid: 1000, gid: 1000, ...(grouped ? { memoryGroup: { create: { memoryBytes: 2048 * 65536, gpu: true } } } : {}),
       });
       const status = await child.exit;
-      await kernel.terminateProcess(child.pid, 0);
+      await internals(kernel).terminateProcess(child.pid, 0);
       return { ...state, status };
     }, { url: new URL(`/@fs${module}`, baseURL).href, grouped });
     expect(result.status, JSON.stringify(result)).toBe(0);

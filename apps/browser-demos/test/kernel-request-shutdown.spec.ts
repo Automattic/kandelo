@@ -56,12 +56,12 @@ test("lost native replies settle on shutdown and OPFS writes survive strict reop
           else super.postMessage(message, transfer);
         }
       };
-      const { BrowserKernel } = await import(moduleUrl);
+      const { BrowserKernel, internals } = await import(moduleUrl);
       const wasm = await (await fetch(kernelUrl)).arrayBuffer();
       const image = new Uint8Array(await (await fetch(imageUrl)).arrayBuffer());
       const name = `rpc-shutdown-${crypto.randomUUID()}`;
       const options = { from: image, kernel: wasm, savedComputer: { name } };
-      const kernel = new BrowserKernel({ kernelMaxPages: 1024, maxMemoryPages: 1024 });
+      const kernel = new BrowserKernel({ maxMemoryPages: 1024 }, { kernelMaxPages: 1024 });
       let recovered: InstanceType<typeof BrowserKernel> | undefined;
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -78,11 +78,11 @@ test("lost native replies settle on shutdown and OPFS writes survive strict reop
         await kernel.destroy();
         const errors = (await outcomes).map(outcome => outcome.status === "rejected" ? String(outcome.reason.message) : "unexpected success");
         const failure = kernel.getPersistenceShutdownFailure();
-        const uncertain = kernel.hasUnconfirmedKernelQuiescence();
+        const uncertain = internals(kernel).hasUnconfirmedKernelQuiescence();
         let refusedAfterClose = false;
         try { await kernel.fetchInKernel(80, { method: "GET", url: "/after-close", headers: {}, body: null }); }
         catch (error) { refusedAfterClose = error instanceof Error && error.message === "kernel host is not accepting requests"; }
-        recovered = new BrowserKernel({ kernelMaxPages: 1024, maxMemoryPages: 1024 });
+        recovered = new BrowserKernel({ maxMemoryPages: 1024 }, { kernelMaxPages: 1024 });
         await recovered.start({ ...options, savedComputer: { name, mustExist: true } });
         const saved = new TextDecoder().decode(await recovered.readFileFromVfs("/state"));
         return { heldRead, heldCount, errors, failure, uncertain, refusedAfterClose, saved };

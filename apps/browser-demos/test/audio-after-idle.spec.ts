@@ -35,16 +35,16 @@ test("sounds play at their real length after a machine has been silent", async (
 
   // Only a real click may start audio, so the machine boots first.
   await page.evaluate(async ({ url }) => {
-    const { BrowserKernel } = await import(/* @vite-ignore */ url);
-    const state = (window as any).__idleAudio = { output: "", activity: [] as boolean[] } as any;
+    const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
+    const state = (window as any).__idleAudio = { output: "", activity: [] as boolean[], internals } as any;
     const append = (data: Uint8Array) => { state.output += new TextDecoder().decode(data); };
     const kernel = state.kernel = new BrowserKernel({ onStdout: append, onStderr: append });
     await kernel.start({
       from: new Uint8Array(await (await fetch("/__idle_image")).arrayBuffer()),
       kernel: await (await fetch("/__idle_kernel")).arrayBuffer(),
     });
-    kernel.onAudioActivityChange((active: boolean) => state.activity.push(active));
-    await kernel.prepareAudio();
+    internals(kernel).onAudioActivityChange((active: boolean) => state.activity.push(active));
+    await internals(kernel).prepareAudio();
     const button = document.createElement("button");
     button.textContent = "Start audio";
     button.onclick = () => { state.resumed = kernel.resumeAudio(); };
@@ -54,7 +54,7 @@ test("sounds play at their real length after a machine has been silent", async (
 
   const result = await page.evaluate(async ({ frames, sounds }) => {
     const state = (window as any).__idleAudio;
-    const { kernel } = state;
+    const { kernel, internals } = state;
     try {
       await state.resumed;
       const statuses: number[] = [];
@@ -64,7 +64,7 @@ test("sounds play at their real length after a machine has been silent", async (
         const child = await kernel.spawn("/bin/tone", ["tone", "tone", "8000", String(frames)], { uid: 1000, gid: 1000 });
         statuses.push(await child.exit);
       }
-      const { producer, consumer } = await kernel.getAudioTransportSnapshot();
+      const { producer, consumer } = await internals(kernel).getAudioTransportSnapshot();
       return { statuses, silentActivity, activity: state.activity, output: state.output as string,
         producer: Number(producer), consumer: Number(consumer) };
     } finally {

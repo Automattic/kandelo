@@ -16,11 +16,11 @@ test(`DOSBox Pure interprets VGA, BIOS keyboard and DOS filesystem calls${suspen
   const moduleUrl = (path: string) => new URL(`/@fs/${fileURLToPath(new URL(path, import.meta.url))}`, baseURL).href;
   try {
     await page.evaluate(async urls => {
-      const { BrowserKernel } = await import(urls.kernel);
+      const { BrowserKernel, internals } = await import(urls.kernel);
       const { attachCanvas } = await import(urls.canvas);
       const { BrowserInputSource } = await import(urls.input);
       const state = { stderr: "", kernel: null as any, child: null as any, detach: null as any };
-      (window as any).__dosTest = state;
+      (window as any).__dosTest = Object.assign(state, { internals });
       const kernel = state.kernel = new BrowserKernel({
         onStderr: (bytes: Uint8Array) => { state.stderr += new TextDecoder().decode(bytes); },
       });
@@ -41,8 +41,8 @@ test(`DOSBox Pure interprets VGA, BIOS keyboard and DOS filesystem calls${suspen
       kernel.onPtyOutput(child.pid, (bytes: Uint8Array) => {
         state.stderr += new TextDecoder().decode(bytes);
       });
-      state.detach = attachCanvas(canvas, kernel.framebuffers, child.pid, { getProcessMemory: () => undefined });
-      kernel.attachInputSource(new BrowserInputSource(canvas, { pointer: false }));
+      state.detach = attachCanvas(canvas, internals(kernel).framebuffers, child.pid, { getProcessMemory: () => undefined });
+      internals(kernel).attachInputSource(new BrowserInputSource(canvas, { pointer: false }));
     }, {
       kernel: moduleUrl("../../../host/src/browser-kernel-host.ts"),
       canvas: moduleUrl("../../../host/src/framebuffer/canvas-renderer.ts"),
@@ -64,12 +64,12 @@ test(`DOSBox Pure interprets VGA, BIOS keyboard and DOS filesystem calls${suspen
     await page.keyboard.up("a");
     if (suspendedShutdown) {
       await page.evaluate(async () => {
-        const { kernel } = (window as any).__dosTest;
-        await kernel.prepareAudio();
-        await kernel.suspendAudio();
+        const { kernel, internals } = (window as any).__dosTest;
+        await internals(kernel).prepareAudio();
+        await internals(kernel).suspendAudio();
       });
       await expect.poll(() => page.evaluate(async () => {
-        const { producer, consumer, discard } = await (window as any).__dosTest.kernel.getAudioTransportSnapshot();
+        const { producer, consumer, discard } = await (window as any).__dosTest.internals((window as any).__dosTest.kernel).getAudioTransportSnapshot();
         return producer > (consumer > discard ? consumer : discard);
       })).toBe(true);
     }
@@ -77,7 +77,7 @@ test(`DOSBox Pure interprets VGA, BIOS keyboard and DOS filesystem calls${suspen
       const state = (window as any).__dosTest;
       await state.kernel.signalProcess(state.child.pid, 15);
       const exit = await state.child.exit;
-      return { exit, stderr: state.stderr, bound: state.kernel.framebuffers.get(state.child.pid) !== undefined };
+      return { exit, stderr: state.stderr, bound: state.internals(state.kernel).framebuffers.get(state.child.pid) !== undefined };
     });
     expect(result.exit, result.stderr).toBe(0);
     expect(result.stderr).toContain("running x86 interpreter");

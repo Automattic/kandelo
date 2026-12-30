@@ -25,15 +25,15 @@ test("limits that the files ask for decide how large a program may be", async ({
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
   const result = await page.evaluate(async ({ url }) => {
-    const { BrowserKernel } = await import(/* @vite-ignore */ url);
+    const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
     const run = async (maxMemoryPages: number): Promise<string> => {
       const kernel = new BrowserKernel({ maxMemoryPages: 1024 });
       try {
-        await kernel.start({
+        await internals(kernel).start({
           kernel: await (await fetch("/__limits_kernel")).arrayBuffer(),
           from: new Uint8Array(await (await fetch("/__limits_image")).arrayBuffer()),
           limits: async () => {
-            if (await kernel.statVfsPath("/bin/program") === null) throw new Error("the files cannot be read yet");
+            if (await internals(kernel).statVfsPath("/bin/program") === null) throw new Error("the files cannot be read yet");
             return { maxMemoryPages, maxWorkers: 4 };
           },
         });

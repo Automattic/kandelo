@@ -48,19 +48,19 @@ test("guest Rust tools format, lint, document and run a doctest on an OPFS disk"
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const moduleUrl = (path: string) => new URL(`/@fs/${fileURLToPath(new URL(path, import.meta.url))}`, baseURL).href;
     const result = await page.evaluate(async options => {
-      const [{ BrowserKernel }, { exerciseRustDevtools }] = await Promise.all([
+      const [{ BrowserKernel, internals }, { exerciseRustDevtools }] = await Promise.all([
         import(options.kernelModule), import(options.fixtureModule),
       ]);
       const host = new BrowserKernel({ maxWorkers: 8 });
       const name = `rust-devtools-${crypto.randomUUID()}`;
       try {
-        await host.start({
+        await internals(host).start({
           from: new Uint8Array(await (await fetch(options.origin + "/image.vfs")).arrayBuffer()),
           kernel: await (await fetch(options.origin + "/kernel.wasm")).arrayBuffer(),
           lazyFiles: { urlMap: options.lazyUrlMap },
           savedComputer: { name },
         });
-        return await exerciseRustDevtools(host, options.env);
+        return await exerciseRustDevtools(internals(host), options.env);
       } finally { await host.destroy(); }
     }, {
       origin, lazyUrlMap, env: rustCompilerEnv,

@@ -23,5 +23,8 @@
     "typeRoots": ["../host/node_modules/@types"],
     "types": ["node"]
   },
+  // The tools use `internals()`, whose types name the browser's machine too,
+  // and that imports files in ways that only Vite knows.
+  "files": ["../host/node_modules/vite/client.d.ts", "../host/src/vite-worker.d.ts"],
   "include": ["vfs/**/*.ts", "rootfs/**/*.ts"]
 }

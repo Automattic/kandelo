@@ -34,7 +34,7 @@ test("cursor buffers retain their pixels across browser guest exec", async ({ pa
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
   const result = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl }) => {
-    const { BrowserKernel } = await import(moduleUrl);
+    const { BrowserKernel, internals } = await import(moduleUrl);
     let stdout = "", stderr = "";
     const kernel = new BrowserKernel({
       onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
@@ -45,7 +45,7 @@ test("cursor buffers retain their pixels across browser guest exec", async ({ pa
         from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
         kernel: await (await fetch(kernelUrl)).arrayBuffer(),
       });
-      const child = await kernel.spawn("/bin/kms-cursor", ["kms-cursor", "exec"],
+      const child = await internals(kernel).spawn("/bin/kms-cursor", ["kms-cursor", "exec"],
         { uid: 1000, gid: 1000, memoryGroup: { create: { memoryBytes: 2048 * 65536, gpu: true } } });
       return { exitCode: await child.exit, stdout, stderr };
     } finally { await kernel.destroy(); }

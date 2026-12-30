@@ -37,7 +37,7 @@ test("browser reparents orphans to PID 1, reaps them, and hangs up orphaned stop
 
   const result = await page.evaluate(
     async ({ browserKernelUrl, bootHelpersUrl, programBytes }) => {
-      const { BrowserKernel } = await import(/* @vite-ignore */ browserKernelUrl);
+      const { BrowserKernel, internals } = await import(/* @vite-ignore */ browserKernelUrl);
       const { createEmptyBuildFs, finalizeKernelOwnedImage } = await import(
         /* @vite-ignore */ bootHelpersUrl
       );
@@ -92,10 +92,10 @@ test("browser reparents orphans to PID 1, reaps them, and hangs up orphaned stop
         // default SIGHUP action terminated.
         const retainedAdopted: number[] = [];
         for (const pid of hold.slice(1).map(Number)) {
-          if (await kernel.readProcMaps(pid) !== null) retainedAdopted.push(pid);
+          if (await internals(kernel).readProcMaps(pid) !== null) retainedAdopted.push(pid);
         }
         const processes: Array<{ pid: number; ppid: number }> =
-          await kernel.enumProcs();
+          await internals(kernel).enumProcs();
         const pids = new Set(processes.map((process) => process.pid));
         const danglingParents = processes
           .filter((process) =>

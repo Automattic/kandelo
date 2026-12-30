@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { findRepoRoot, tryResolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 
 const repo = findRepoRoot();
 const partialDir = join(repo, "local-binaries/partial");
@@ -29,15 +29,16 @@ it("runs Linux commands from the installed package and stops the instance on hos
   let stderr = "";
   const host = new NodeKernelHost({
     maxWorkers: 16,
-    linux: true,
     onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
     onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
+  }, {
+    linux: true,
   });
   await host.start({
     from: readFileSync(join(partialDir, manifest.file)),
     kernel: new Uint8Array(readFileSync(kernel)).buffer,
   });
-  const instances = async () => (await host.getLinuxMemoryUsage())!.instances;
+  const instances = async () => (await internals(host).getLinuxMemoryUsage())!.instances;
   const run = async (script: string, uid = 1000) => {
     const home = uid === 0 ? "/root" : "/home/maker";
     const process = await host.spawn("/bin/bash", ["bash", "-c", script], {

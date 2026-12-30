@@ -18,7 +18,7 @@ import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';
 import {
   KGPU_ACCESS_BO, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_BUFFER_HEADER_SIZE, KGPU_COMPLETION_CONTEXT_LOST, KGPU_COMPLETION_CONTEXT_READY, KGPU_COMPLETION_RETIRED, KGPU_COMPLETION_SIZE, KGPU_EXTENT_SIZE, KGPU_RECORD_FIELDS, KGPU_SUBMISSION_BO_CREATE, KGPU_SUBMISSION_CONTEXT_CREATE, KGPU_SUBMISSION_HEADER_SIZE, KGPU_SUBMISSION_SUBMIT,
 } from '../src/generated/abi';
-import { NodeKernelHost } from '../src/node-kernel-host';
+import { NodeKernelHost, internals } from '../src/node-kernel-host';
 import { ByteRing, RING_DATA_BYTES } from '../src/device-worker/ring';
 import { GpuShell, startGpuWorker } from '../src/kgpu/gpu-worker';
 import type { KgpuWebgl2Context } from '../src/kgpu/gl-imports';
@@ -274,13 +274,16 @@ describe('kgpu host', () => {
     const states: unknown[] = [];
     const diagnostics: string[] = [];
     let stdout = '', stderr = '';
-    const host = new NodeKernelHost({ maxWorkers: 8, maxPages: 2048,
-      memoryGroups: TEST_MEMORY_GROUPS,
-      kgpuWebGL2Factory: new URL('./support/kgpu-webgl2-double.ts', import.meta.url).href,
-      onGpuDeviceState: state => states.push(state),
+    const host = new NodeKernelHost({
+      maxWorkers: 8,
+      maxPages: 2048,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       onHostDiagnostic: event => diagnostics.push(event.message),
+    }, {
+      memoryGroups: TEST_MEMORY_GROUPS,
+      kgpuWebGL2Factory: new URL('./support/kgpu-webgl2-double.ts', import.meta.url).href,
+      onGpuDeviceState: state => states.push(state),
     });
     const program = '/bin/kgpu-egl-clear';
     const size = 2048 * 65536;
@@ -291,38 +294,38 @@ describe('kgpu host', () => {
         from: new Uint8Array(readFileSync(image)),
         kernel: Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer,
       });
-      expect(await host.getGpuStatus()).toMatchObject({ state: 'idle', workersStarted: 0 });
+      expect(await internals(host).getGpuStatus()).toMatchObject({ state: 'idle', workersStarted: 0 });
       for (let run = 1; run <= 3; run++) {
         stdout = '';
-        const { exit } = await host.spawn(program, [program],
+        const { exit } = await internals(host).spawn(program, [program],
           { memoryGroup: { create: { memoryBytes: size, gpu: true } }, stdin: new Uint8Array() });
         expect(await exit, `run ${run}: ${stdout}${stderr}`).toBe(0);
         expect(stdout, `run ${run}`).toBe([...cleared, 'egl ok', ''].join('\n'));
         // The group ends with its program; its worker is stopped and the
         // device waits for the next group that has the GPU.
-        await expect.poll(() => host.getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
-        await expect.poll(async () => (await host.getGpuStatus())?.state, { timeout: 30_000 }).toBe('parked');
-        expect(await host.getGpuStatus()).toMatchObject({ workersStarted: run, resets: 0 });
+        await expect.poll(() => internals(host).getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
+        await expect.poll(async () => (await internals(host).getGpuStatus())?.state, { timeout: 30_000 }).toBe('parked');
+        expect(await internals(host).getGpuStatus()).toMatchObject({ workersStarted: run, resets: 0 });
       }
       expect(stderr).toBe('');
 
       // A member of a group created without the GPU is refused like a
       // process in no group, and no worker starts for it.
       stdout = '';
-      const refused = await host.spawn(program, [program],
+      const refused = await internals(host).spawn(program, [program],
         { memoryGroup: { create: { memoryBytes: size } }, stdin: new Uint8Array() });
       expect(await refused.exit).toBe(1);
       expect(stderr).toMatch(/^kandelo-gl: eglInitialize: the GPU serves only .* \(EOPNOTSUPP\)/);
       expect(stdout).toContain('kgpu-egl-clear: eglInitialize failed');
-      expect(await host.getGpuStatus()).toMatchObject({ state: 'parked', workersStarted: 3, resets: 0 });
+      expect(await internals(host).getGpuStatus()).toMatchObject({ state: 'parked', workersStarted: 3, resets: 0 });
 
       // The next group with the GPU still gets a worker.
       stdout = '';
-      const again = await host.spawn(program, [program],
+      const again = await internals(host).spawn(program, [program],
         { memoryGroup: { create: { memoryBytes: size, gpu: true } }, stdin: new Uint8Array() });
       expect(await again.exit, stdout + stderr).toBe(0);
       expect(stdout).toBe([...cleared, 'egl ok', ''].join('\n'));
-      expect((await host.getGpuStatus())?.workersStarted).toBe(4);
+      expect((await internals(host).getGpuStatus())?.workersStarted).toBe(4);
       expect({ states, diagnostics }).toEqual({ states: [], diagnostics: [] });
     } finally {
       await host.destroy().catch(() => {});
@@ -339,7 +342,7 @@ describe('kgpu host', () => {
       vi.stubEnv('WASM_POSIX_RESOLUTION_POLICY', 'source-only-v1');
       vi.stubEnv('WASM_POSIX_SOURCE_ONLY_BINARY_ROOT', emptyRoot);
       await host.start({ from: "host", kernel });
-      expect(await host.getGpuStatus()).toMatchObject({ state: 'idle', workersStarted: 0, resets: 0 });
+      expect(await internals(host).getGpuStatus()).toMatchObject({ state: 'idle', workersStarted: 0, resets: 0 });
     } finally {
       vi.unstubAllEnvs();
       await host.destroy().catch(() => {});
@@ -354,7 +357,10 @@ describe('kgpu host', () => {
     // embedder hears exactly that through onGpuDeviceState, and its
     // restartGpu() brings the device up.
     const states: { state: string; resets: number; delayMs?: number }[] = [];
-    const host = new NodeKernelHost({ maxWorkers: 8, maxPages: 2048,
+    const host = new NodeKernelHost({
+      maxWorkers: 8,
+      maxPages: 2048,
+    }, {
       memoryGroups: TEST_MEMORY_GROUPS,
       kgpuWebGL2Factory: new URL('./support/kgpu-webgl2-double.ts?lose=first-clear', import.meta.url).href,
       onGpuDeviceState: state => states.push(state),
@@ -371,14 +377,14 @@ describe('kgpu host', () => {
         kernel: Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer,
       });
       for (let loss = 1; loss <= 4; loss++) {
-        const { exit } = await host.spawn('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', '3'],
+        const { exit } = await internals(host).spawn('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', '3'],
           { memoryGroup: DISPLAY_GROUP, stdin: new Uint8Array() });
         await exit;
         // A restart is one restarting and one up; the fourth loss is down.
         await settled(loss < 4 ? 2 * loss : 2 * loss - 1);
         // An exit is reported a moment before the program's group ends. Wait
         // for the end itself, so the next step finds no group with the GPU.
-        await expect.poll(() => host.getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
+        await expect.poll(() => internals(host).getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
       }
       const restarted = { state: 'restarting', delayMs: 100 };
       expect(states).toEqual([
@@ -392,11 +398,11 @@ describe('kgpu host', () => {
       // was over either way. The same holds for the embedder's own restart
       // of the device the kernel kept down: no group has the GPU now, so
       // the device leaves the limit and waits for one, with no worker.
-      expect(await host.getGpuStatus()).toMatchObject({ state: 'down', resets: 4, workersStarted: 4 });
-      await host.restartGpu();
+      expect(await internals(host).getGpuStatus()).toMatchObject({ state: 'down', resets: 4, workersStarted: 4 });
+      await internals(host).restartGpu();
       await settled(8);
       expect(states.at(-1)).toEqual({ state: 'up', resets: 4 });
-      expect(await host.getGpuStatus()).toMatchObject({ state: 'parked', resets: 4, workersStarted: 4 });
+      expect(await internals(host).getGpuStatus()).toMatchObject({ state: 'parked', resets: 4, workersStarted: 4 });
     } finally {
       await host.destroy().catch(() => {});
     }

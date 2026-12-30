@@ -59,41 +59,45 @@ test('copies live group accounting and unique shared storage through the public 
     await installBrowserMemoryBoundaryProbe(page);
     await page.goto(`/@fs${out}/index.html`);
     const result = await page.evaluate(async ({ root, out }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
         const { reaped } = await import(`/@fs${root}/host/test/support/grouped-programs.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         let stdout = '', stderr = ''; const diagnostics: unknown[] = [];
-        const host = new BrowserKernel({ maxMemoryPages: 2048, kernelMaxPages: 1024,
+        const host = new BrowserKernel({
+            maxMemoryPages: 2048,
             onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
             onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
-            onHostDiagnostic: (event: unknown) => diagnostics.push(event) });
+            onHostDiagnostic: (event: unknown) => diagnostics.push(event),
+        }, {
+            kernelMaxPages: 1024,
+        });
         try {
-            await host.start({ from: image, kernel, transferImage: true });
-            const initial = await host.getMemoryGroupUsage();
-            const child = await host.spawn('/bin/inspection-grouped', ['inspection'],
+            await internals(host).start({ from: image, kernel, transferImage: true });
+            const initial = await internals(host).getMemoryGroupUsage();
+            const child = await internals(host).spawn('/bin/inspection-grouped', ['inspection'],
                 { memoryGroup: { create: { memoryBytes: 2048 * 65536, maximumProcesses: 4, maximumTasks: 8 } }, stdin: 'open' });
             const deadline = performance.now() + 30000;
             while (!stdout.includes('inspection-ready')) {
                 if (performance.now() >= deadline) throw Error('Inspection fixture readiness: ' + stderr);
                 await new Promise(resolve => setTimeout(resolve, 10));
             }
-            const groups = await host.getMemoryGroupUsage();
+            const groups = await internals(host).getMemoryGroupUsage();
             const live = groups[0];
             const liveSnapshot = JSON.parse(JSON.stringify(live));
-            const reread = (await host.getMemoryGroupUsage())[0];
+            const reread = (await internals(host).getMemoryGroupUsage())[0];
             const frozen = groups.length === 1 && Object.isFrozen(groups) && Object.isFrozen(live)
                 && Object.isFrozen(live!.admission) && Object.isFrozen(live!.backing);
             host.appendStdinData(child.pid, new TextEncoder().encode('x'));
             const code = await child.exit;
             // The group ends with its last member. Its retirement follows
             // the exit, so wait for the machine to list no group.
-            let retired = await host.getMemoryGroupUsage();
+            let retired = await internals(host).getMemoryGroupUsage();
             for (const until = performance.now() + 10000; retired.length > 0 && performance.now() < until;) {
                 await new Promise(resolve => setTimeout(resolve, 20));
-                retired = await host.getMemoryGroupUsage();
+                retired = await internals(host).getMemoryGroupUsage();
             }
-            const rootRecord = await reaped(host, child.pid) ? null : 'zombie';
+            const rootRecord = await reaped(internals(host), child.pid) ? null : 'zombie';
             return { initial, live, liveSnapshot, reread, frozen, code, retired, rootRecord, stdout, stderr, diagnostics };
         } finally { await host.destroy(); }
     }, { root, out });
@@ -127,7 +131,7 @@ test('admits live process and pthread cohorts without default count quotas', asy
     page.on('pageerror', error => pageErrors.push(error.message));
     await page.goto(`/@fs${out}/index.html`);
     const result = await page.evaluate(async ({ root, out, trace }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
         const { reaped } = await import(`/@fs${root}/host/test/support/grouped-programs.ts`);
         let stdout = '', stderr = '';
         const diagnostics: unknown[] = [];
@@ -137,16 +141,20 @@ test('admits live process and pthread cohorts without default count quotas', asy
         // Copied progress only: no inspection RPC or polling that could wake
         // a stalled guest or change the allocator/notification state.
         (globalThis as typeof globalThis & { __kandeloAdmissionProgress?: unknown }).__kandeloAdmissionProgress = progress;
-        const host = new BrowserKernel({ maxMemoryPages: 2048, kernelMaxPages: 1024,
+        const host = new BrowserKernel({
+            maxMemoryPages: 2048,
             onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); progress.stdout = stdout.slice(-8192); },
             onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); progress.stderr = stderr.slice(-4096); },
-            onHostDiagnostic: (event: unknown) => { diagnostics.push(event); progress.diagnostics = diagnostics.slice(-32); } });
+            onHostDiagnostic: (event: unknown) => { diagnostics.push(event); progress.diagnostics = diagnostics.slice(-32); },
+        }, {
+            kernelMaxPages: 1024,
+        });
         let unsubscribeTrace: (() => void) | undefined;
         try {
             const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
                 .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
-            await host.start({ from: image, kernel, transferImage: true });
-            if (trace) unsubscribeTrace = host.subscribeSyscalls(event => {
+            await internals(host).start({ from: image, kernel, transferImage: true });
+            if (trace) unsubscribeTrace = internals(host).subscribeSyscalls(event => {
                 progress.trace.push(`${event.t.toFixed(3)} ${event.decoded ?? `[${event.pid}] syscall ${event.nr}`}`);
                 if (progress.trace.length > 1024) progress.trace.shift();
             });
@@ -156,7 +164,7 @@ test('admits live process and pthread cohorts without default count quotas', asy
                 const path = `/bin/admission-${arm}`;
                 // The held child cohort exceeds 128 MiB: 512 MiB, as a
                 // desktop's group has.
-                const child = await host.spawn(path, [path], { stdin: new Uint8Array(),
+                const child = await internals(host).spawn(path, [path], { stdin: new Uint8Array(),
                     ...(arm === 'grouped' ? { memoryGroup: { create: { memoryBytes: 8192 * 65536 } } } : {}) });
                 progress.pid = child.pid; progress.phase = 'awaiting exit';
                 const timer = trace ? setTimeout(() => {
@@ -165,7 +173,7 @@ test('admits live process and pthread cohorts without default count quotas', asy
                     // scheduling; a traced pass is not an untraced acceptance.
                     const state: unknown[] = ['usage', 'processes', 'maps'].map(name => ({ name, status: 'pending' }));
                     progress.state = state;
-                    [host.getMemoryGroupUsage(), host.enumProcs(), host.readProcMaps(child.pid)].forEach((request, index) => {
+                    [internals(host).getMemoryGroupUsage(), internals(host).enumProcs(), internals(host).readProcMaps(child.pid)].forEach((request, index) => {
                         void request.then(value => { state[index] = { status: 'fulfilled', value }; },
                             error => { state[index] = { status: 'rejected', error: String(error) }; });
                     });
@@ -174,7 +182,7 @@ test('admits live process and pthread cohorts without default count quotas', asy
                 try { code = await child.exit; } finally { if (timer !== undefined) clearTimeout(timer); }
                 rows.push({ arm, code, stdout: stdout.slice(start) });
                 progress.rows = rows.map(row => ({ arm: row.arm, code: row.code }));
-                if (arm === 'grouped' && !await reaped(host, child.pid))
+                if (arm === 'grouped' && !await reaped(internals(host), child.pid))
                     throw Error('Completed grouped admission root retained');
             }
             progress.phase = 'completed';
@@ -201,20 +209,25 @@ for (const enabled of [false, true])
         page.on('pageerror', e => pageErrors.push(e.message));
         await page.goto(`/@fs${out}/index.html`);
         const result = await page.evaluate(async ({ enabled, root, out }) => {
-            const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+            const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
             const { reaped } = await import(`/@fs${root}/host/test/support/grouped-programs.ts`);
             let stdout = '', stderr = '';
             const diagnostics: unknown[] = [];
             const exits: unknown[] = [];
             const rejected: unknown[] = [];
-            const host = new BrowserKernel({ maxWorkers: 16, maxMemoryPages: 2048, kernelMaxPages: 1024,
+            const host = new BrowserKernel({
+                maxWorkers: 16,
+                maxMemoryPages: 2048,
                 onStdout: (b: Uint8Array) => stdout += new TextDecoder().decode(b),
                 onStderr: (b: Uint8Array) => stderr += new TextDecoder().decode(b),
-                onHostDiagnostic: (e: unknown) => diagnostics.push(e) });
+                onHostDiagnostic: (e: unknown) => diagnostics.push(e),
+            }, {
+                kernelMaxPages: 1024,
+            });
             try {
                 const base = `/@fs${out}/`;
                 const [kernel, image] = await Promise.all([fetch(base + 'kernel.wasm').then(r => r.arrayBuffer()), fetch(base + 'rootfs.vfs').then(r => r.arrayBuffer())]);
-                await host.start({ from: image, kernel, transferImage: true });
+                await internals(host).start({ from: image, kernel, transferImage: true });
                 for (let round = 0; round < 3; round++) {
                     try {
                         await host.spawn('/bin/denied', ['/bin/denied', 'grouped'], { stdin: new Uint8Array() });
@@ -241,12 +254,12 @@ for (const enabled of [false, true])
                                 }
                                 continue;
                             }
-                            const child = await host.spawn(path, args, { stdin: new Uint8Array(), env: ['PATH=/bin'],
+                            const child = await internals(host).spawn(path, args, { stdin: new Uint8Array(), env: ['PATH=/bin'],
                                 ...(arm === 'grouped' ? { memoryGroup: { create: { memoryBytes: 2048 * 65536, maximumProcesses: 8, maximumTasks: 16 } } } : {}) });
                             const code = await child.exit;
                             if (code !== 0)
                                 throw Error(JSON.stringify({ path, code, stdout, stderr, diagnostics }));
-                            if (arm === 'grouped' && !await reaped(host, child.pid))
+                            if (arm === 'grouped' && !await reaped(internals(host), child.pid))
                                 throw Error('completed grouped root record retained');
                             exits.push({ path, code, pid: child.pid });
                         }
@@ -274,31 +287,36 @@ test('rolls back initial grouped allocation refusals and preserves ordinary exec
     page.on('pageerror', error => pageErrors.push(error.message));
     await page.goto(`/@fs${out}/index.html`);
     const result = await page.evaluate(async ({ root, out }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
         let stdout = '', stderr = '';
         const diagnostics: unknown[] = [];
         let refused = 0;
-        const host = new BrowserKernel({ maxWorkers: 16, maxMemoryPages: 2048, kernelMaxPages: 1024,
+        const host = new BrowserKernel({
+            maxWorkers: 16,
+            maxMemoryPages: 2048,
             onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
             onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
-            onHostDiagnostic: (event: unknown) => diagnostics.push(event) });
+            onHostDiagnostic: (event: unknown) => diagnostics.push(event),
+        }, {
+            kernelMaxPages: 1024,
+        });
         try {
             const base = `/@fs${out}/`;
             const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
                 .map(path => fetch(base + path).then(response => response.arrayBuffer())));
-            await host.start({ from: image, kernel, transferImage: true });
+            await internals(host).start({ from: image, kernel, transferImage: true });
             for (let attempt = 0; attempt < 16; attempt++) {
                 try {
                     // A group too small for the image: its creation succeeds
                     // and the image's allocation is refused.
-                    await host.spawn('/bin/fork-grouped', ['grouped', 'grouped'], { stdin: new Uint8Array(),
+                    await internals(host).spawn('/bin/fork-grouped', ['grouped', 'grouped'], { stdin: new Uint8Array(),
                         memoryGroup: { create: { memoryBytes: 2 * 65536, maximumProcesses: 1, maximumTasks: 1 } } });
                     throw Error('grouped image unexpectedly fit');
                 } catch (error) {
                     if (!String(error).includes('no place for the program (errno 12)')) throw error;
                     refused++;
                 }
-                const live = (await host.enumProcs()).filter((process: { pid: number }) => process.pid !== 1);
+                const live = (await internals(host).enumProcs()).filter((process: { pid: number }) => process.pid !== 1);
                 if (live.length) throw Error('failed grouped root retained: ' + JSON.stringify(live));
             }
             const child = await host.spawn('/bin/fork-ordinary', ['ordinary', 'ordinary'], { stdin: new Uint8Array() });
@@ -322,18 +340,23 @@ test('runs public browser DRM fork and direct-alias controls through normal VFS 
     page.on('pageerror', error => pageErrors.push(error.message));
     await page.goto(`/@fs${out}/index.html`);
     const result = await page.evaluate(async ({root, out}) => {
-        const {BrowserKernel} = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const {BrowserKernel, internals} = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
         const { reaped } = await import(`/@fs${root}/host/test/support/grouped-programs.ts`);
         let stdout = '', stderr = ''; const diagnostics: unknown[] = [], rows: any[] = [];
-        const host = new BrowserKernel({maxWorkers: 16, maxMemoryPages: 2048, kernelMaxPages: 1024,
+        const host = new BrowserKernel({
+            maxWorkers: 16,
+            maxMemoryPages: 2048,
             onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
             onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
-            onHostDiagnostic: (event: unknown) => diagnostics.push(event)});
+            onHostDiagnostic: (event: unknown) => diagnostics.push(event),
+        }, {
+            kernelMaxPages: 1024,
+        });
         try {
             const base = `/@fs${out}/`;
             const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
                 .map(path => fetch(base + path).then(response => response.arrayBuffer())));
-            await host.start({ from: image, kernel, transferImage: true });
+            await internals(host).start({ from: image, kernel, transferImage: true });
             // Ordinary processes are refused at allocation. Direct aliases
             // and forked mappings exercise the supported memory-group path.
             for (const [probe, arm] of [
@@ -342,13 +365,13 @@ test('runs public browser DRM fork and direct-alias controls through normal VFS 
                 const path = `/bin/${probe}-${arm}`, beforeOut = stdout.length, beforeErr = stderr.length;
                 const argv = arm === 'ordinary' ? [path, '--require-dumb-refusal'] : [path];
                 // A dumb buffer belongs to a member of the group the GPU serves.
-                const child = await host.spawn(path, argv, {stdin: new Uint8Array(), env: ['PATH=/bin'],
+                const child = await internals(host).spawn(path, argv, {stdin: new Uint8Array(), env: ['PATH=/bin'],
                     ...(arm === 'grouped' ? {memoryGroup: {create: {memoryBytes: 2048 * 65536, maximumProcesses: 8, maximumTasks: 16, gpu: true}}} : {})});
                 const code = await child.exit;
                 const row = {probe, arm, code, stdout: stdout.slice(beforeOut), stderr: stderr.slice(beforeErr)};
                 rows.push(row);
                 if (code !== 0) throw Error(JSON.stringify({rows, diagnostics}));
-                if (arm === 'grouped' && !await reaped(host, child.pid))
+                if (arm === 'grouped' && !await reaped(internals(host), child.pid))
                     throw Error('Grouped DRM root retained after exit');
             }
             return {rows, diagnostics};

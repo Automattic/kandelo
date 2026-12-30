@@ -176,14 +176,15 @@ async function runInBrowser(
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
   const result = await page.evaluate(async ({ url, argv, maxProcessMemoryBytes, maxMemoryPages }) => {
-    const { BrowserKernel } = await import(/* @vite-ignore */ url);
+    const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
     const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
     const kernel = new BrowserKernel({
-      ...(maxProcessMemoryBytes === undefined ? {} : { maxProcessMemoryBytes }),
       ...(maxMemoryPages === undefined ? {} : { maxMemoryPages }),
       onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
       onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
       onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
+    }, {
+      ...(maxProcessMemoryBytes === undefined ? {} : { maxProcessMemoryBytes }),
     });
     await kernel.start({
       from: new Uint8Array(await (await fetch("/__fork_image")).arrayBuffer()),
@@ -191,7 +192,7 @@ async function runInBrowser(
     });
     const child = await kernel.spawn("/bin/probe", argv, { uid: 1000, gid: 1000 });
     const status = await child.exit;
-    await kernel.terminateProcess(child.pid, 0);
+    await internals(kernel).terminateProcess(child.pid, 0);
     return { ...state, status };
   }, { url: new URL(`/@fs${module}`, baseURL).href, argv: [...argv], ...limits });
   expect(errors).toEqual([]);

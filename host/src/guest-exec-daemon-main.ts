@@ -19,7 +19,7 @@ import { isAbsolute } from "node:path";
 import { setFlagsFromString } from "node:v8";
 
 import { GuestExecDaemon } from "./guest-exec-daemon";
-import { NodeKernelHost } from "./node-kernel-host";
+import { NodeKernelHost, nodeOptions } from "./node-kernel-host";
 
 /** `/etc/opt/kandelo/guest-daemon.json`, written when the image is built. */
 export interface GuestDaemonConfig {
@@ -108,7 +108,7 @@ async function main(): Promise<void> {
 
   const daemon = new GuestExecDaemon({ uid: config.uid, gid: config.gid, log });
   const delegation = config.sdkToolDelegation;
-  const host = new NodeKernelHost({
+  const host = new NodeKernelHost(...nodeOptions({
     enableTcpNetwork: true,
     enableUdpNetwork: config.udpNetwork === true,
     maxWorkers: config.maxWorkers,
@@ -132,7 +132,7 @@ async function main(): Promise<void> {
       },
     },
     ...daemon.hostCallbacks,
-  });
+  }));
   const kernel = readFileSync(config.kernel);
   await host.start({
     from: { file: config.image },

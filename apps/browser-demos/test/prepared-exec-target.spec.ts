@@ -73,7 +73,6 @@ test("a replacement Worker failure after exact-target commit is fatal", async ({
     );
     const kernel = new BrowserKernel({
       maxWorkers: 4,
-      env: ["KANDELO_TEST_EXEC_WORKER_CONSTRUCTION_FAILURE=once"],
       onStdout: (data: Uint8Array) => {
         stdout += decoder.decode(data);
       },
@@ -82,6 +81,8 @@ test("a replacement Worker failure after exact-target commit is fatal", async ({
         source: string;
         message: string;
       }) => diagnostics.push(diagnostic),
+    }, {
+      env: ["KANDELO_TEST_EXEC_WORKER_CONSTRUCTION_FAILURE=once"],
     });
     await kernel.start({ from: await image.saveImage() });
     try {

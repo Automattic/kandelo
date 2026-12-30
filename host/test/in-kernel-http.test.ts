@@ -11,7 +11,7 @@
 import { MessageChannel } from "node:worker_threads";
 import { afterAll, beforeAll, describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import type { HttpRequest } from "../src/networking/in-kernel-http";
@@ -68,22 +68,22 @@ describe.skipIf(!tinyServerPath)("external HTTP request interface", () => {
     const client = new NodeKernelHost({ maxWorkers: 4 });
     try {
       await Promise.all([server.start({ from: "host" }), client.start({ from: "host" })]);
-      await server.hostRemoteNetwork();
+      await internals(server).hostRemoteNetwork();
       const { port1, port2 } = new MessageChannel();
       await Promise.all([
-        server.attachRemotePeer({ port: port1, maxPayload: 1200, maxControlBytes: 65536 }),
-        client.joinRemoteNetwork({ port: port2, maxPayload: 1200, maxControlBytes: 65536 }),
+        internals(server).attachRemotePeer({ port: port1, maxPayload: 1200, maxControlBytes: 65536 }),
+        internals(client).joinRemoteNetwork({ port: port2, maxPayload: 1200, maxControlBytes: 65536 }),
       ]);
       for (const [destination, hostname, path] of [[server, "host", "/remote-peer"], [client, undefined, "/local-listener"]] as const) {
         const { exit } = await destination.spawn(loadWasm(tinyServerPath!), ["tiny-http-server", "8086"]);
         await destination.whenListening(8086);
-        const response = await client.fetchInKernel(8086, { method: "GET", url: path, headers: { Host: "host" }, body: null }, { hostname, timeoutMs: 10_000 });
+        const response = await internals(client).fetchInKernel(8086, { method: "GET", url: path, headers: { Host: "host" }, body: null }, { hostname, timeoutMs: 10_000 });
         expect(response.status).toBe(200);
         expect(JSON.parse(new TextDecoder().decode(response.body)).path).toBe(path);
         expect(await exit).toBe(0);
       }
-      await client.leaveRemoteNetwork();
-      await expect(client.fetchInKernel(8086, { method: "GET", url: "/", headers: {}, body: null }, { hostname: "host" })).rejects.toThrow(/No Kandelo network session/);
+      await internals(client).leaveRemoteNetwork();
+      await expect(internals(client).fetchInKernel(8086, { method: "GET", url: "/", headers: {}, body: null }, { hostname: "host" })).rejects.toThrow(/No Kandelo network session/);
     } finally { await Promise.all([server.destroy(), client.destroy()]); }
   }, 45_000);
 

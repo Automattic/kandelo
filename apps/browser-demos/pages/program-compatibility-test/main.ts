@@ -1,4 +1,4 @@
-import { BrowserKernel } from "@host/browser-kernel-host";
+import { BrowserKernel, internals } from "@host/browser-kernel-host";
 import kernelUrl from "@kernel-wasm?url";
 import { browserComputerDirectory, browserComputerStorageName } from "@host/browser-computer-storage";
 import { stageRawVfsSourceImage, type StagedSourceImage } from "../kandelo/kernel-host/opfs-source-image";
@@ -16,7 +16,7 @@ async function shutdownKernel() {
   const owner = kernel;
   if (!owner) return;
   await owner.destroy();
-  if (!owner.getOwnedJobLifetime().closed || owner.hasUnconfirmedKernelQuiescence()) throw new Error("Compatibility owner did not retire");
+  if (!internals(owner).getOwnedJobLifetime().closed || internals(owner).hasUnconfirmedKernelQuiescence()) throw new Error("Compatibility owner did not retire");
   const syncFailure = owner.getPersistenceShutdownFailure();
   if (syncFailure !== null) throw new Error(`Compatibility persistence shutdown failed: ${syncFailure}`);
   kernel = null;
@@ -25,7 +25,7 @@ async function shutdownKernel() {
 const fixture = {
   async initialize(imageUrl: string, persistentName?: string) {
     if (kernel) throw new Error("The compatibility kernel is already initialized");
-    const owner = new BrowserKernel({ memoryProfile: "constrained", maxWorkers: 4 });
+    const owner = new BrowserKernel({ maxWorkers: 4 }, { memoryProfile: "constrained" });
     kernel = owner;
     const [moduleResponse, imageResponse] = await phase("fetch image and kernel", () => Promise.all([fetch(kernelUrl), fetch(imageUrl)]));
     if (!moduleResponse.ok || !imageResponse.ok) throw new Error("Compatibility fixture download failed");
@@ -43,7 +43,7 @@ const fixture = {
   async reopen() {
     if (!persistent) throw new Error("No persistent compatibility computer exists");
     await shutdownKernel();
-    const owner = new BrowserKernel({ memoryProfile: "constrained", maxWorkers: 4 });
+    const owner = new BrowserKernel({ maxWorkers: 4 }, { memoryProfile: "constrained" });
     kernel = owner;
     await owner.start({
       from: { file: persistent.source.file },
@@ -55,7 +55,7 @@ const fixture = {
     const owner = kernel;
     if (!owner) throw new Error("The compatibility kernel is not initialized");
     const id = `compatibility-${++sequence}`;
-    const spawned = await owner.spawn(path, argv, {
+    const spawned = await internals(owner).spawn(path, argv, {
       uid, gid: uid, cwd: "/work",
       env: ["HOME=/work", "PATH=/bin", "TMPDIR=/work/temporary", "SQLITE_TMPDIR=/work/temporary", "WASM_OPT=/bin/wasm-opt", "BINARYEN_CORES=1", ...env],
       ownedJob: { id, timeoutMs: 120_000 },
@@ -65,12 +65,12 @@ const fixture = {
     let output = "";
     const deadline = Date.now() + 135_000;
     for (;;) {
-      const result = await owner.readOwnedJob(id, cursor, 16384);
+      const result = await internals(owner).readOwnedJob(id, cursor, 16384);
       if (result.expired) throw new Error("Compatibility command output expired");
       output = (output + result.chunks.map(chunk => new TextDecoder().decode(chunk.bytes)).join("")).slice(-65536);
       cursor = result.next;
       if (result.terminationObserved) {
-        await owner.releaseOwnedJob(id);
+        await internals(owner).releaseOwnedJob(id);
         return { status: result.status, exitCode: result.exitCode, output };
       }
       if (Date.now() >= deadline) throw new Error("Compatibility command did not retire");

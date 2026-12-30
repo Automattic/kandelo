@@ -8,7 +8,7 @@ import { startDeferredArchiveServer } from "./fixtures/deferred-archive-server";
 import { hostTransportMetadataImage } from "./fixtures/host-transport-metadata-image";
 import { developmentInodeCapacityImage, developmentInodeCapacityScript } from "./fixtures/development-inode-capacity";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 
 const repoRoot = join(import.meta.dirname, "../..");
 const sourceOnly = join(repoRoot, "local-binaries/source-only-v1");
@@ -27,9 +27,10 @@ it("creates and recovers more small files than the old shell headroom on Node", 
     for (const phase of ["create", "recover"]) {
       const output: string[] = [];
       const host = new NodeKernelHost({
-        kernelMaxPages: 2048,
         onStdout: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
         onStderr: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
+      }, {
+        kernelMaxPages: 2048,
       });
       try {
         await host.start({
@@ -37,13 +38,13 @@ it("creates and recovers more small files than the old shell headroom on Node", 
           kernel: new Uint8Array(readFileSync(kernel)).buffer,
           savedComputer: { name: join(directory, "journal"), mustExist: phase === "recover" },
         });
-        const bootPages = await host.getKernelMemoryPages();
+        const bootPages = await internals(host).getKernelMemoryPages();
         const { exit } = await host.spawn("/bin/bash",
           ["bash", "-c", developmentInodeCapacityScript, "bash", phase], { uid: 0, gid: 0 });
         expect(await exit, output.join("")).toBe(0);
         const match = output.join("").match(new RegExp(`INODE_WORKLOAD_OK ${phase} (.*)`));
         expect(match, output.join("")).not.toBeNull();
-        observations.push({ phase, stats: match![1]!, bootPages, finalPages: await host.getKernelMemoryPages() });
+        observations.push({ phase, stats: match![1]!, bootPages, finalPages: await internals(host).getKernelMemoryPages() });
       } finally {
         await host.destroy();
       }
@@ -66,13 +67,13 @@ it.skipIf(!existsSync(kernel))("starts from an image with megabytes of addresses
   try {
     // The kernel reads the addresses where they are, when it needs one.
     for (const start of ["unsaved", "first", "second"]) {
-      const computer = new NodeKernelHost({ kernelMaxPages: 4096 });
+      const computer = new NodeKernelHost({}, { kernelMaxPages: 4096 });
       closed = false;
       try {
         await computer.start({ from: rootfsImage, kernel: kernelWasm.buffer,
           ...(start === "unsaved" ? {} : { savedComputer: { name: journal } }) });
-        expect((await computer.statVfsPath("/asset-0"))?.size, `${start} start`).toBe(1);
-        expect(await computer.getKernelMemoryPages()).toBeLessThanOrEqual(4096);
+        expect((await internals(computer).statVfsPath("/asset-0"))?.size, `${start} start`).toBe(1);
+        expect(await internals(computer).getKernelMemoryPages()).toBeLessThanOrEqual(4096);
       } finally { await computer.destroy(); closed = true; }
     }
   } finally {
@@ -102,9 +103,11 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
     try {
       for (const recovered of [false, true]) {
         const output: string[] = [];
-        const host = new NodeKernelHost({ kernelMaxPages,
+        const host = new NodeKernelHost({
           onStdout: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
           onStderr: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
+        }, {
+          kernelMaxPages,
         });
         closed = false;
         try {
@@ -117,7 +120,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
             ["mapping-memory", recovered ? "verify" : "write"], { uid: 0, gid: 0 });
           expect(await exit, output.join("")).toBe(0);
           expect(output.join("")).toContain(marker);
-          memory.push(await host.getKernelMemoryPages());
+          memory.push(await internals(host).getKernelMemoryPages());
         } finally {
           await host.destroy();
           closed = true;
@@ -155,8 +158,9 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
       for (const phase of ["initial", "recover", "checkpoint"]) {
         const stderr: string[] = [];
         const host = new NodeKernelHost({
-          kernelMaxPages: 1024,
           onStderr: (_pid, bytes) => stderr.push(new TextDecoder().decode(bytes)),
+        }, {
+          kernelMaxPages: 1024,
         });
         try {
           await host.start({
@@ -170,20 +174,20 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
             });
             expect(await exit, stderr.join("")).toBe(0);
           }
-          const before = await host.readFileRangeFromVfs("/large", server.memberSize - 65_537, 65_537);
+          const before = await internals(host).readFileRangeFromVfs("/large", server.memberSize - 65_537, 65_537);
           expect(before?.length).toBe(65_537);
           expect(before?.every(byte => byte === 86)).toBe(true);
           const hash = createHash("sha256");
           for (let offset = 0; offset < server.memberSize; offset += 1024 * 1024) {
-            const bytes = await host.readFileRangeFromVfs("/large", offset, 1024 * 1024);
+            const bytes = await internals(host).readFileRangeFromVfs("/large", offset, 1024 * 1024);
             expect(bytes?.byteLength).toBe(1024 * 1024);
             hash.update(bytes!);
           }
           expect(hash.digest("hex")).toBe(server.memberSha256);
-          memory.push(await host.getKernelMemoryPages());
+          memory.push(await internals(host).getKernelMemoryPages());
           if (phase === "recover") {
             const checkpoint = join(directory, "checkpoint.vfs");
-            await host.exportRootfsImageToFile(checkpoint);
+            await internals(host).exportRootfsImageToFile(checkpoint);
             checkpointImage = new Uint8Array(readFileSync(checkpoint));
             expect(KandeloImageFs.readImageCapacity(checkpointImage).maxByteLength).toBeGreaterThanOrEqual(8 * 1024 * 1024);
           }
@@ -249,7 +253,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
     const filesystem = KandeloImageFs.create();
     filesystem.setImageCapacity(8 * 1024 * 1024);
     filesystem.registerLazyFile("/slow", server.url, server.size, 0o600, server.sha256);
-    const host = new NodeKernelHost({
+    const host = new NodeKernelHost({}, {
       kernelMaxPages: 1024,
     });
     try {
@@ -294,9 +298,10 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
       for (const phase of ["create", "recover", "export", "checkpoint"]) {
         const output: string[] = [];
         const host = new NodeKernelHost({
-          kernelMaxPages: 3072,
           onStdout: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
           onStderr: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
+        }, {
+          kernelMaxPages: 3072,
         });
         try {
           const kernelBytes = new Uint8Array(readFileSync(kernel));
@@ -310,9 +315,9 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
           });
           if (phase === "export") {
             const snapshotPath = join(directory, "checkpoint.vfs");
-            await host.exportRootfsImageToFile(snapshotPath);
+            await internals(host).exportRootfsImageToFile(snapshotPath);
             checkpointImage = new Uint8Array(readFileSync(snapshotPath));
-            memory.push({ phase, pages: await host.getKernelMemoryPages() });
+            memory.push({ phase, pages: await internals(host).getKernelMemoryPages() });
             continue;
           }
           const { exit } = await host.spawn("/bin/bash", ["bash", "-c", script, "bash", phase], {
@@ -322,7 +327,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
           });
           expect(await exit, output.join("")).toBe(0);
           expect(output.join("")).toContain(`SAVED_FILES_OK ${phase}`);
-          memory.push({ phase, pages: await host.getKernelMemoryPages() });
+          memory.push({ phase, pages: await internals(host).getKernelMemoryPages() });
         } finally {
           await host.destroy();
         }
@@ -349,7 +354,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
     });
     try {
       const kernelBytes = new Uint8Array(readFileSync(kernel));
-      await host.start({
+      await internals(host).start({
         from: new Uint8Array(readFileSync(shellImage)),
         kernel: kernelBytes.buffer.slice(
         kernelBytes.byteOffset,

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { groupedFixture, runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { DISPLAY_GROUP, TEST_MEMORY_GROUPS } from "./support/memory-group";
@@ -26,7 +26,7 @@ describe("KMS display owner notifications through Node's stats handle", () => {
     try {
       await host.start({ from: "host" });
       const stats = new Int32Array(new SharedArrayBuffer(64));
-      host.kmsAttachStats(1, stats.buffer as SharedArrayBuffer);
+      internals(host).kmsAttachStats(1, stats.buffer as SharedArrayBuffer);
       const exit = host.spawn(Uint8Array.from(readFileSync(fixture.programPath)).buffer,
         ["kms-display-owner", mode], {
           uid: 1000, gid: 1000,
@@ -36,7 +36,7 @@ describe("KMS display owner notifications through Node's stats handle", () => {
       expect(pid).toBeGreaterThan(0);
       await expect.poll(() => Atomics.load(stats, 8)).toBe(pid);
       if (mode === "terminate") {
-        await host.terminateProcess(pid, 0);
+        await internals(host).terminateProcess(pid, 0);
       } else {
         host.appendStdinData(pid, new TextEncoder().encode("g"));
         if (mode === "drop") {
@@ -77,15 +77,16 @@ describe("KMS modes through the Node guest ioctl channel", () => {
     // The fixture allocates a dumb buffer, which on a kgpu display machine
     // belongs to a memory-group process: it runs grouped.
     const host = new NodeKernelHost({
-      memoryGroups: TEST_MEMORY_GROUPS,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
+    }, {
+      memoryGroups: TEST_MEMORY_GROUPS,
     });
     try {
       await host.start({ from: "host" });
-      host.reportInput(evdevRangeRecord(1024, 512));
-      host.kmsSetDisplaySize(1, 960, 540);
-      const exitCode = await (await host.spawn(
+      internals(host).reportInput(evdevRangeRecord(1024, 512));
+      internals(host).kmsSetDisplaySize(1, 960, 540);
+      const exitCode = await (await internals(host).spawn(
         Uint8Array.from(groupedProgram).buffer,
         ["kms-modes", "1023", "511"], { uid: 1000, gid: 1000, memoryGroup: DISPLAY_GROUP },
       )).exit;

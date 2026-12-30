@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { resolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 it("reads random devices across host entropy quotas as uid 1000", async () => {
@@ -44,7 +44,7 @@ it("keeps kernel memory flat as entropy reads grow and repeat", async () => {
         const index = pages.length;
         pages.push(-1);
         checks = checks.then(async () => {
-          pages[index] = await host.getKernelMemoryPages();
+          pages[index] = await internals(host).getKernelMemoryPages();
           host.appendStdinData(pid, new Uint8Array([1]));
         }).catch(error => { failure = error; });
       }
@@ -73,7 +73,7 @@ it("copies large random blocks with canonical shell dd as uid 1000", async () =>
     onStderr: (_pid, data) => { output += new TextDecoder().decode(data); },
   });
   try {
-    await host.start({
+    await internals(host).start({
       from: new Uint8Array(readFileSync(resolveBinary("programs/wasm32/shell.kandelo-disk"))),
       lazyFiles: { urlBase: "https://kandelo.invalid/", closedAssets: [{
       url: "https://kandelo.invalid/binaries/programs/wasm32/coreutils/coreutils.wasm",

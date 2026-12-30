@@ -28,7 +28,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { evdevRecords } from "../src/input/host-input";
 
@@ -104,15 +104,15 @@ describe.skip("wayland desktop liveness — flips keep flowing across drag strok
 
       // Browser sendPointer: state the position, then SYN.
       const moveAbs = (x: number, y: number) => {
-        host.reportInput(evdevRecords([1, EV_ABS, ABS_X, Math.ceil(x * 65535 / (CANVAS_W - 1))]));
-        host.reportInput(evdevRecords([1, EV_ABS, ABS_Y, Math.ceil(y * 65535 / (CANVAS_H - 1))]));
-        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([1, EV_ABS, ABS_X, Math.ceil(x * 65535 / (CANVAS_W - 1))]));
+        internals(host).reportInput(evdevRecords([1, EV_ABS, ABS_Y, Math.ceil(y * 65535 / (CANVAS_H - 1))]));
+        internals(host).reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
       };
       // >25 ms between button edges so libinput debounce forwards them.
       const DEBOUNCE_SETTLE_MS = 40;
       const button = async (state: 0 | 1) => {
-        host.reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, state]));
-        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, state]));
+        internals(host).reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
         await sleep(DEBOUNCE_SETTLE_MS);
       };
 
@@ -120,11 +120,11 @@ describe.skip("wayland desktop liveness — flips keep flowing across drag strok
         await host.start({ from: "host" });
         // Match the monitor used by the strokes. The absolute device's
         // range is independent and stays fixed when the scanout changes.
-        host.kmsSetDisplaySize(1, CANVAS_W, CANVAS_H);
+        internals(host).kmsSetDisplaySize(1, CANVAS_W, CANVAS_H);
 
         const statsSab = new SharedArrayBuffer(8 * 4);
         const stats = new Int32Array(statsSab);
-        host.kmsAttachStats(1, statsSab);
+        internals(host).kmsAttachStats(1, statsSab);
         const commits = () => Atomics.load(stats, 5);
 
         host.spawn(loadBytes(compositorBin!), ["wlcompositor"], {}).then(({ exit }) => exit);

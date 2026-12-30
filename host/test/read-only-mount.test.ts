@@ -35,10 +35,11 @@ it.each([true, false])("a read-only mount cannot be changed (calls in the progra
   let output = "";
   const collect = (_pid: number, bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
   const host = new NodeKernelHost({
-    directSyscalls,
     extraMounts: [{ mountPoint: "/mnt/fixed", hostPath, readonly: true }],
     onStdout: collect,
     onStderr: collect,
+  }, {
+    directSyscalls,
   });
   try {
     await host.start({ from: image });

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
 import { ensureDirRecursive } from '../../images/vfs/scripts/vfs-image-helpers';
 import { resolveBinary } from '../src/binary-resolver';
-import { NodeKernelHost } from '../src/node-kernel-host';
+import { NodeKernelHost, internals } from '../src/node-kernel-host';
 import { sharedMemoryProgramPath } from '../src/shared-memory-program';
 import { compileSdkFixture } from './support/compile-sdk-fixture';
 
@@ -46,11 +46,14 @@ afterAll(() => { for (const cleanup of cleanups) cleanup(); });
 
 async function machine(run: (host: NodeKernelHost, output: { stdout: string; stderr: string; diagnostics: unknown[] }) => Promise<void>) {
   const output = { stdout: '', stderr: '', diagnostics: [] as unknown[] };
-  const host = new NodeKernelHost({ maxPages: 2048, kernelMaxPages: 1024,
-    memoryGroups: { totalBytes: 128 * MiB, maximumGroups: 3 },
+  const host = new NodeKernelHost({
+    maxPages: 2048,
     onStdout: (_pid, bytes) => { output.stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { output.stderr += new TextDecoder().decode(bytes); },
     onHostDiagnostic: event => output.diagnostics.push(event),
+  }, {
+    kernelMaxPages: 1024,
+    memoryGroups: { totalBytes: 128 * MiB, maximumGroups: 3 },
   });
   try {
     await host.start({
@@ -85,7 +88,7 @@ describe('exec into a memory group', () => {
       // The group ends with its only member and its reservation returns.
       // The kernel does that in a background step after the member's last
       // Worker has retired, so it follows the exit rather than preceding it.
-      await expect.poll(() => host.getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
+      await expect.poll(() => internals(host).getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
     });
   }, 120_000);
 
@@ -141,7 +144,7 @@ describe('exec into a memory group', () => {
       expect(output.stdout).not.toContain('exec errno=');
       expect(output.diagnostics).toEqual([]);
       // The group lost its only member and ended.
-      await expect.poll(() => host.getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
+      await expect.poll(() => internals(host).getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
     });
   }, 180_000);
 
@@ -157,7 +160,7 @@ describe('exec into a memory group', () => {
       const first = await host.spawn('/bin/launcher', ['launcher', 'new', 'one', '/bin/member', 'hold'], { stdin: 'open' });
       const second = await host.spawn('/bin/launcher', ['launcher', 'new', 'two', '/bin/member', 'hold'], { stdin: 'open' });
       await expect.poll(() => (output.stdout.match(/holding/g) ?? []).length, { timeout: 60_000 }).toBe(2);
-      const usage = await host.getMemoryGroupUsage();
+      const usage = await internals(host).getMemoryGroupUsage();
       expect(usage).toHaveLength(2);
       expect(new Set(usage.map(group => group.admission.group)).size).toBe(2);
       for (const group of usage) {
@@ -172,7 +175,7 @@ describe('exec into a memory group', () => {
       host.appendStdinData(second.pid, new TextEncoder().encode('x'));
       expect(await first.exit).toBe(0);
       expect(await second.exit).toBe(0);
-      await expect.poll(() => host.getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
+      await expect.poll(() => internals(host).getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
       expect(output.diagnostics).toEqual([]);
     });
   }, 180_000);

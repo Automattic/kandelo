@@ -34,7 +34,7 @@ for (const mode of ["namespace", "prime"]) {
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
     const result = await page.evaluate(async ({ moduleUrl, mode }) => {
-      const { BrowserKernel } = await import(/* @vite-ignore */ moduleUrl);
+      const { BrowserKernel, internals } = await import(/* @vite-ignore */ moduleUrl);
       const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
       const kernel = new BrowserKernel({
         onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
@@ -46,7 +46,7 @@ for (const mode of ["namespace", "prime"]) {
           from: new Uint8Array(await (await fetch("/__gem_image")).arrayBuffer()),
           kernel: await (await fetch("/__gem_kernel")).arrayBuffer(),
         });
-        const child = await kernel.spawn("/bin/probe", ["probe", mode], {
+        const child = await internals(kernel).spawn("/bin/probe", ["probe", mode], {
           uid: 1000, gid: 1000, memoryGroup: { create: { memoryBytes: 2048 * 65536, gpu: true } },
         });
         const exitCode = await child.exit;

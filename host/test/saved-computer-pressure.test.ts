@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 import { parseFilesystemMemory, validateFilesystemMemoryBounds } from "./fixtures/filesystem-memory";
 import { pressureImage, PRESSURE_COLD_BYTES, PRESSURE_SAMPLE_OFFSETS, PRESSURE_SEED_FILES, pressureColdByte, pressureSeedPath }
@@ -28,7 +28,13 @@ it("a small kernel keeps a large namespace, mappings, writeback and streamed sna
       let output = "";
       const accept = (_pid: number, bytes: Uint8Array) => { output = (output + new TextDecoder().decode(bytes)).slice(-16384); };
       active = new NodeKernelHost({
-        kernelMaxPages, maxPages: 1024, maxWorkers: 1, onStdout: accept, onStderr: accept });
+        maxPages: 1024,
+        maxWorkers: 1,
+        onStdout: accept,
+        onStderr: accept,
+      }, {
+        kernelMaxPages,
+      });
       await active.start({
         from: { file: source },
         kernel: kernel.buffer,
@@ -42,7 +48,7 @@ it("a small kernel keeps a large namespace, mappings, writeback and streamed sna
         const admission = parseFilesystemMemory(output);
         validateFilesystemMemoryBounds(admission);
         output = previousOutput;
-        const pages = await active!.getKernelMemoryPages();
+        const pages = await internals(active!).getKernelMemoryPages();
         expect(pages).toBeLessThanOrEqual(kernelMaxPages);
         memory.push({ phase, stage, admission, pages });
       };
@@ -51,9 +57,9 @@ it("a small kernel keeps a large namespace, mappings, writeback and streamed sna
       expect(await process.exit, output).toBe(0);
       expect(output).toContain("AGGREGATE_PRESSURE_VERIFIED");
       await observeMemory("workload-complete");
-      expect((await active.statVfsPath("/cold"))?.size).toBe(PRESSURE_COLD_BYTES);
+      expect((await internals(active).statVfsPath("/cold"))?.size).toBe(PRESSURE_COLD_BYTES);
       for (const offset of PRESSURE_SAMPLE_OFFSETS) {
-        expect(await active.readFileRangeFromVfs("/cold", offset, 257)).toEqual(
+        expect(await internals(active).readFileRangeFromVfs("/cold", offset, 257)).toEqual(
           Uint8Array.from({ length: 257 }, (_, index) => pressureColdByte(offset + index)));
       }
       const entries = await active.readDirFromVfs("/seed");
@@ -70,10 +76,10 @@ it("a small kernel keeps a large namespace, mappings, writeback and streamed sna
         expect(new TextDecoder().decode((await active.readFileFromVfs("/snapshot-only"))!)).toBe("snapshot");
       }
       if (phase === "write") {
-        await active.exportRootfsImageToFile(snapshot);
+        await internals(active).exportRootfsImageToFile(snapshot);
         await observeMemory("snapshot-export-complete");
       }
-      const pages = await active.getKernelMemoryPages();
+      const pages = await internals(active).getKernelMemoryPages();
       expect(pages).toBeLessThanOrEqual(kernelMaxPages);
       phases.push({ phase, kernelMaxPages, pages, elapsedMs: performance.now() - started, output });
       await active.destroy();

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { virtualInspection } from "./support/virtual-inspection";
 import { inspectionImage, INSPECTION_MUTATION } from "./support/inspection-image";
 
@@ -88,14 +88,14 @@ describe("worker-side VFS listing and stat", () => {
 
   it("stats through a symlink, unlike a listing entry", async () => {
     const host = await machine();
-    await expect(host.statVfsPath("/inspection/current")).resolves.toMatchObject({ mode: 0o040750, uid: 12, gid: 34 });
-    await expect(host.statVfsPath("/inspection/index.html")).resolves.toMatchObject({ size: 5, uid: 0, gid: 0 });
+    await expect(internals(host).statVfsPath("/inspection/current")).resolves.toMatchObject({ mode: 0o040750, uid: 12, gid: 34 });
+    await expect(internals(host).statVfsPath("/inspection/index.html")).resolves.toMatchObject({ size: 5, uid: 0, gid: 0 });
   }, 60_000);
 
   it("answers a missing path with null instead of an empty listing or zero stat", async () => {
     const host = await machine();
     await expect(host.readDirFromVfs("/absent")).resolves.toBeNull();
-    await expect(host.statVfsPath("/absent")).resolves.toBeNull();
+    await expect(internals(host).statVfsPath("/absent")).resolves.toBeNull();
     await expect(host.readDirFromVfs("/inspection/index.html/child")).resolves.toBeNull();
   }, 60_000);
 
@@ -103,7 +103,7 @@ describe("worker-side VFS listing and stat", () => {
     const host = await machine();
     const { exit } = await host.spawn("/bin/bash", ["bash", "-c", INSPECTION_MUTATION], { env: ["PATH=/bin:/usr/bin"] });
     expect(await exit).toBe(0);
-    await expect(host.statVfsPath("/inspection/guest/data")).resolves.toMatchObject({ mode: 0o100640, uid: 123, gid: 456, size: 16 });
+    await expect(internals(host).statVfsPath("/inspection/guest/data")).resolves.toMatchObject({ mode: 0o100640, uid: 123, gid: 456, size: 16 });
     const entries = await host.readDirFromVfs("/inspection/guest");
     expect(entries).toMatchObject([{ name: "data", uid: 123, gid: 456, size: 16 }]);
     expect(new TextDecoder().decode((await host.readFileFromVfs("/inspection/guest/data"))!)).toBe("live guest bytes");
@@ -112,7 +112,7 @@ describe("worker-side VFS listing and stat", () => {
   it("inspects a foreign mount through the kernel namespace, including a link into it", async () => {
     const host = await machine(false, true);
     expect((await host.readDirFromVfs("/inspection/foreign"))?.map((entry) => entry.name)).toEqual(["data"]);
-    await expect(host.statVfsPath("/inspection/foreign/data")).resolves.toMatchObject({ size: 13 });
+    await expect(internals(host).statVfsPath("/inspection/foreign/data")).resolves.toMatchObject({ size: 13 });
     expect(new TextDecoder().decode((await host.readFileFromVfs("/inspection/foreign/data"))!)).toBe("foreign bytes");
   }, 60_000);
 

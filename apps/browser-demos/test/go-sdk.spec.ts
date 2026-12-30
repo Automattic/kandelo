@@ -32,9 +32,10 @@ for (const procs of goSdkProbeParallelism) test(`runs the Go SDK probe with para
     let stderr = "";
     const decoder = new TextDecoder();
     const host = new BrowserKernel({
-      memoryProfile: procs === 4 ? "constrained" : undefined,
       onStdout: (bytes: Uint8Array) => { stdout += decoder.decode(bytes); },
       onStderr: (bytes: Uint8Array) => { stderr += decoder.decode(bytes); },
+    }, {
+      memoryProfile: procs === 4 ? "constrained" : undefined,
     });
     try {
       await host.start({ from: new Uint8Array(image), kernel: wasm });

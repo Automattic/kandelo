@@ -25,7 +25,7 @@ function programBytes(name: string): ArrayBuffer {
 describe("host-initiated signal delivery", () => {
   it("SIGTERM terminates a process blocked in pause()", { timeout: 30_000 }, async () => {
     const exited = new Map<number, number | undefined>();
-    const host = new NodeKernelHost({
+    const host = new NodeKernelHost({}, {
       onProcessEvent: (event) => {
         if (event.kind === "exit") exited.set(event.pid, event.exitStatus);
       },

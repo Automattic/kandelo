@@ -19,10 +19,10 @@ test("native connected-name files follow peer membership and boot lifetime", asy
   await page.waitForFunction(() => (window as any).__testRunnerReady === true);
   const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
   const result = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl }) => {
-    const { BrowserKernel } = await import(moduleUrl);
+    const { BrowserKernel, internals } = await import(moduleUrl);
     // This small filesystem fixture deliberately uses bounded kernel ceilings.
-    const host = new BrowserKernel({ maxWorkers: 1, kernelMaxPages: 4096 });
-    const peer = new BrowserKernel({ maxWorkers: 1, kernelMaxPages: 4096 });
+    const host = new BrowserKernel({ maxWorkers: 1 }, { kernelMaxPages: 4096 });
+    const peer = new BrowserKernel({ maxWorkers: 1 }, { kernelMaxPages: 4096 });
     const path = "/run/kandelo/hosts-connected";
     const initialize = async (machine: InstanceType<typeof BrowserKernel>) => machine.start({
       from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
@@ -36,17 +36,17 @@ test("native connected-name files follow peer membership and boot lifetime", asy
     try {
       await initialize(host); await initialize(peer);
       const initial = await read(host);
-      const directory = await host.statVfsPath("/run/kandelo");
-      const file = await host.statVfsPath(path);
-      await host.hostRemoteNetwork();
+      const directory = await internals(host).statVfsPath("/run/kandelo");
+      const file = await internals(host).statVfsPath(path);
+      await internals(host).hostRemoteNetwork();
       const { port1, port2 } = new MessageChannel();
-      const joining = peer.joinRemoteNetwork({ port: port2, maxPayload: 65507, maxControlBytes: 65536 });
-      await host.attachRemotePeer({ port: port1, maxPayload: 65507, maxControlBytes: 65536 });
+      const joining = internals(peer).joinRemoteNetwork({ port: port2, maxPayload: 65507, maxControlBytes: 65536 });
+      await internals(host).attachRemotePeer({ port: port1, maxPayload: 65507, maxControlBytes: 65536 });
       await joining;
       const joined = [await read(host), await read(peer)];
       const administrator = new TextDecoder().decode(await host.readFileFromVfs("/etc/hosts"));
-      await peer.leaveRemoteNetwork();
-      await host.leaveRemoteNetwork();
+      await internals(peer).leaveRemoteNetwork();
+      await internals(host).leaveRemoteNetwork();
       const departed = [await read(host), await read(peer)];
       await host.destroy();
       await initialize(host);

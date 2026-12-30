@@ -5,7 +5,7 @@ import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { WebGateway } from "../src/networking/web-gateway";
 import { HostTcpServiceEndpoint, type HostTcpConnection } from "../src/networking/host-tcp-service";
 import { ServiceNetwork } from "../src/networking/service-network";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { SessionRoom } from "./support/session-room";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
@@ -163,7 +163,7 @@ describe("a guest program reaching a host TCP service (Node host)", () => {
     const room = await SessionRoom.open(2);
     try {
       const echoes: Promise<void>[] = [];
-      await room.hosts[0]!.serveHostTcp("192.0.2.1", 7022, (connection) => { echoes.push(echoUppercase(connection)); });
+      await internals(room.hosts[0]!).serveHostTcp("192.0.2.1", 7022, (connection) => { echoes.push(echoUppercase(connection)); });
       const program = new Uint8Array(readFileSync(fixture)).buffer;
       for (const address of ["192.0.2.1", room.address(0)]) {
         expect(await room.run(1, program, ["host-tcp-service-client", address, "7022", "0"]))
@@ -205,7 +205,7 @@ describe("a guest program reaching a host TCP service (Node host)", () => {
       const peers: HostTcpConnection["peer"][] = [];
       const remotes: HostTcpConnection["remote"][] = [];
       let echo: Promise<void> | undefined;
-      const service = await host.serveHostTcp("192.0.2.1", 7022, (connection) => {
+      const service = await internals(host).serveHostTcp("192.0.2.1", 7022, (connection) => {
         peers.push(connection.peer);
         remotes.push(connection.remote);
         echo = echoUppercase(connection);
@@ -289,7 +289,7 @@ describe("a guest program reaching a host TCP service (Node host)", () => {
     try {
       await host.start({ from: "default" });
       await host.writeFileToVfs(program, readFileSync(fixture), 0o755);
-      await host.serveHostTcp("192.0.2.1", 7022, (connection) => {
+      await internals(host).serveHostTcp("192.0.2.1", 7022, (connection) => {
         peers.push(connection.peer);
         echoes.push(echoUppercase(connection));
       });

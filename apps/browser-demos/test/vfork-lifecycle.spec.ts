@@ -133,13 +133,6 @@ async function runBrowserVforkFixture(
       const processEvents: string[] = [];
       const kernel = new BrowserKernel({
         maxWorkers: 4,
-        enableSyscallLog: enableMechanismTrace,
-        ...(injectWorkerStartFailure
-          ? { env: ["KANDELO_TEST_VFORK_WORKER_START_FAILURE=once"] }
-          : {}),
-        ...(maxProcessMemoryBytes === undefined
-          ? {}
-          : { maxProcessMemoryBytes }),
         onStdout: (data: Uint8Array) => {
           stdout += decoder.decode(data);
         },
@@ -152,6 +145,14 @@ async function runBrowserVforkFixture(
           source: string;
           message: string;
         }) => diagnostics.push(diagnostic),
+      }, {
+        enableSyscallLog: enableMechanismTrace,
+        ...(injectWorkerStartFailure
+          ? { env: ["KANDELO_TEST_VFORK_WORKER_START_FAILURE=once"] }
+          : {}),
+        ...(maxProcessMemoryBytes === undefined
+          ? {}
+          : { maxProcessMemoryBytes }),
         onProcessEvent: (event: { kind: string }) => {
           processEvents.push(event.kind);
         },

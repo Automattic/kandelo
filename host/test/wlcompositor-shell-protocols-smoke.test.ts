@@ -15,7 +15,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
 import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
@@ -77,15 +77,15 @@ describe.skip("wlcompositor — global shortcuts, idle notify, session lock", ()
       });
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
       const tap = (code: number) => {
-        host.reportInput(evdevRecords([0, EV_KEY, code, 1]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([0, EV_KEY, code, 0]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, code, 1]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, code, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
       };
 
       try {
         await host.start({ from: "host" });
-        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
+        internals(host).reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(loadBytes(compositorBin!), ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle", `WLC_CONFIG=${confPath}`],
@@ -108,11 +108,11 @@ describe.skip("wlcompositor — global shortcuts, idle notify, session lock", ()
         // CTRL+F1 is bound to the client's shortcut: the compositor fires it
         // (press, then release on the key's release) and the key never
         // reaches the client's wl_keyboard. The input also ends the idle.
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_LEFTCTRL, 1]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_LEFTCTRL, 1]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
         tap(KEY_F1);
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_LEFTCTRL, 0]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_LEFTCTRL, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
         await waitFor(out, "SHORTCUT_PRESSED app=wlclient-test id=foo", 5_000, dump);
         await waitFor(out, "SHORTCUT_RELEASED app=wlclient-test id=foo", 5_000, dump);
         await waitFor(out, "SHORTCUT_EVENT released", 5_000, dump);

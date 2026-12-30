@@ -47,8 +47,9 @@ for (const [name, title, directSyscalls] of CASES) test(title, async ({ page, ba
     const { BrowserKernel } = await import(/* @vite-ignore */ url);
     let stdout = "";
     const kernel = new BrowserKernel({
-      directSyscalls,
       onStdout: (data: Uint8Array) => { stdout += new TextDecoder().decode(data); },
+    }, {
+      directSyscalls,
     });
     await kernel.start({
       from: new Uint8Array(await (await fetch("/__stack_image")).arrayBuffer()),

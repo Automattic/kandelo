@@ -29,6 +29,7 @@ import { ctsAttemptCeilingMs, ctsChunkTimeoutMs, ctsDeadlineConfig, CtsHostDeadl
   withCtsHostDeadline, watchCtsPageLiveness } from "../../../tests/graphics/cts-progress.mjs";
 import { assertCtsGroupParticipant, buildCtsGuest, ctsArguments, ctsCaselist, ctsCaselistArguments,
   ctsCaselistExportPath, CTS_CASELIST_PATH, CTS_KGPU_GROUP_PAGES, CTS_QPA_MAX_BYTES, CTS_QPA_PATH, type CtsGuest } from "../../../tests/graphics/cts-guest";
+import { internals } from "../../../host/src/internals";
 
 const planPath = process.env.KANDELO_CTS_PLAN, outDir = process.env.KANDELO_CTS_OUT;
 if (!planPath || !outDir) throw new Error("KANDELO_CTS_PLAN and KANDELO_CTS_OUT are set by scripts/run-graphics-cts.sh");
@@ -92,23 +93,29 @@ async function launchInPage({ moduleUrl, progressUrl, deadlines, kernelUrl, imag
   document.body.replaceChildren(canvas);
   const channel = new MessageChannel();
   scope.__ctsSuiteDisplay = { detach: attachKgpuDisplaySink(canvas, channel.port2), channel };
-  const kernel = new BrowserKernel({ maxWorkers: 4, onStdout: append, onStderr: append,
-    gpuExecutorUrl: executorUrl, displayPort: channel.port1,
+  const kernel = new BrowserKernel({
+    maxWorkers: 4,
+    onStdout: append,
+    onStderr: append,
     onHostDiagnostic: (diagnostic: { source?: string; message?: string }) => {
       if (state.diagnostics.length < 64) state.diagnostics.push(diagnostic);
-    } });
+    },
+  }, {
+    gpuExecutorUrl: executorUrl,
+    displayPort: channel.port1,
+  });
   scope.__ctsSuiteKernel = kernel;
   await kernel.start({
     from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
     kernel: await (await fetch(kernelUrl)).arrayBuffer(),
   });
   if (caselist) await kernel.writeFileToVfs(caselistPath, new Uint8Array(caselist), 0o644);
-  const child = await kernel.spawn(path, args, { env: [], uid: 1000, gid: 1000,
+  const child = await internals(kernel).spawn(path, args, { env: [], uid: 1000, gid: 1000,
     memoryGroup: { create: { memoryBytes: groupPages * 65536, gpu: true } } });
   child.exit.then((code: number) => { state.exit = code; }, (error: unknown) => { state.error = String(error); });
   // The group's admission right after the launch, while dEQP starts:
   // copied scalars only (review focus 5).
-  const [usage] = await kernel.getMemoryGroupUsage();
+  const [usage] = await internals(kernel).getMemoryGroupUsage();
   return { usage: usage ? { admission: { processes: usage.admission.processes } } : null };
 }
 

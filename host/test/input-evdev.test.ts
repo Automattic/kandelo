@@ -10,7 +10,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
@@ -70,7 +70,7 @@ describe("evdev — end-to-end key + pointer + ring overflow", () => {
 
       try {
         await host.start({ from: "host" });
-        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
+        internals(host).reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         let pid = 0;
         const exitPromise = host.spawn(programBytes, ["input-evdev-smoke"], {
@@ -83,12 +83,12 @@ describe("evdev — end-to-end key + pointer + ring overflow", () => {
         // Phase 1 — keyboard. The fixture reads without a sync byte, so its
         // read waits for these; one report arrives as one read.
         await waitFor(stdout, "READY:kbd\n", 10_000);
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_A, 1], [0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_A, 1], [0, EV_SYN, SYN_REPORT, 0]));
 
         // Phase 2 — pointer.
         await waitFor(stdout, "READY:ptr\n", 10_000);
-        host.reportInput(evdevRecords([1, EV_REL, REL_X, 5]));
-        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([1, EV_REL, REL_X, 5]));
+        internals(host).reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
         host.appendStdinData(pid, KICK);
 
         // Phase 3 — overflow on event0. Push 1100 KEY_A toggles; the
@@ -96,7 +96,7 @@ describe("evdev — end-to-end key + pointer + ring overflow", () => {
         // prepends a synthesised SYN_DROPPED.
         await waitFor(stdout, "READY:overflow\n", 10_000);
         for (let i = 0; i < 1100; i++) {
-          host.reportInput(evdevRecords([0, EV_KEY, KEY_A, i & 1]));
+          internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_A, i & 1]));
         }
         host.appendStdinData(pid, KICK);
 

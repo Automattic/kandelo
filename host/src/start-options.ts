@@ -3,13 +3,13 @@
 import type { LazyFileAddresses } from "./start-computer";
 import type { ClosedLazyAsset } from "./vfs/closed-lazy-assets";
 
-export interface StartOptions<From, Saved extends SavedComputer = SavedComputer> {
+export interface StartOptions<From, Saved extends SavedComputer = SavedComputer, Lazy extends LazyFiles = LazyFiles> {
   /** Where the computer's files come from. */
   from: From;
   /** The kernel's file, if not the one that comes with this package. */
   kernel?: ArrayBuffer;
   /** Where the files are that the image names but does not carry. */
-  lazyFiles?: LazyFiles;
+  lazyFiles?: Lazy;
   /** Ignore the set-user-ID and set-group-ID bits of the image's files. */
   nosuid?: boolean;
   /**
@@ -20,7 +20,10 @@ export interface StartOptions<From, Saved extends SavedComputer = SavedComputer>
   savedComputer?: Saved;
 }
 
-export interface LazyFiles extends Omit<LazyFileAddresses, "closedAssets"> {
+export type LazyFiles = Pick<LazyFileAddresses, "urlBase" | "assetDirectory">;
+
+/** The same, with what only our own code uses. */
+export interface MachineLazyFiles extends Omit<LazyFileAddresses, "closedAssets"> {
   /** All of these files, by their addresses. Nothing else is fetched. */
   closedAssets?: readonly ClosedLazyAsset[];
 }

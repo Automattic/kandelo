@@ -1,8 +1,8 @@
 // Shared execution assertions promoted from the qualified npm consumer runner.
 // No automatic retries. Invocation limits include descendant retirement.
-import type { NodeKernelHost } from '../../../../host/src/node-kernel-host';
-type Host = Pick<NodeKernelHost, 'start' | 'spawn' | 'subscribeDestroyProgress' | 'destroy' | 'enumProcs' | 'readDirFromVfs' | 'readFileFromVfs'>;
-type Options = ConstructorParameters<typeof NodeKernelHost>[0];
+import type { NodeMachine, NodeMachineOptions } from '../../../../host/src/node-kernel-host';
+type Host = Pick<NodeMachine, 'start' | 'spawn' | 'subscribeDestroyProgress' | 'destroy' | 'enumProcs' | 'readDirFromVfs' | 'readFileFromVfs'>;
+type Options = NodeMachineOptions;
 export async function runNpmCases(image: Uint8Array, kernel: Uint8Array, inventory: any, createHost: (options: Options) => Host, checkpoint: (receipt: any) => void = () => { }, readinessStartedAt?: number) {
     const receipt: any = { startedAt: new Date().toISOString(), limitsMs: inventory.limitsMs,
         automaticRetries: 0, cases: [], generations: [], diagnostics: [], processEvents: [], destroyProgress: [] };

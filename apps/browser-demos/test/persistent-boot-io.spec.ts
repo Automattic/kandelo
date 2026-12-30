@@ -42,7 +42,7 @@ test(`OPFS file reads read little more than what is asked for`, async ({ page, b
         if (base === undefined) throw new Error("reads of the disk were not observed");
         return base;
       };
-      const { BrowserKernel } = await import(parameters.browserKernelUrl) as typeof import("../../../host/src/browser-kernel-host");
+      const { BrowserKernel, internals } = await import(parameters.browserKernelUrl) as typeof import("../../../host/src/browser-kernel-host");
       const root = await navigator.storage.getDirectory();
       const directory = await root.getDirectoryHandle(name, { create: true });
       let active: InstanceType<typeof BrowserKernel> | undefined;
@@ -55,21 +55,21 @@ test(`OPFS file reads read little more than what is asked for`, async ({ page, b
         await response.body.pipeTo(await base.createWritable());
         inputClosed = true;
         const kernelWasm = await (await fetch(parameters.kernelUrl)).arrayBuffer();
-        active = new BrowserKernel({ kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained" });
+        active = new BrowserKernel({ maxMemoryPages: 1024 }, { kernelMaxPages: 1024, memoryProfile: "constrained" });
         await active.start({ from: { file: base }, kernel: kernelWasm, savedComputer: { name } });
         const before = await statistics();
         const offset = 5 * 1024 * 1024 + 37;
         const length = 1024 * 1024 - 257;
-        const actual = await active.readFileRangeFromVfs("/large", offset, length);
+        const actual = await internals(active).readFileRangeFromVfs("/large", offset, length);
         if (actual?.length !== length || actual.some((byte, index) => byte !== (offset + index) % 251)) throw new Error("positioned file bytes changed");
         const after = await statistics();
         return { offset, length, bytes: after.bytes - before.bytes, calls: after.calls - before.calls,
-          maxRequest: after.maxRequest, pages: await active.getKernelMemoryPages() };
+          maxRequest: after.maxRequest, pages: await internals(active).getKernelMemoryPages() };
       } finally {
         globalThis.Worker = NativeWorker;
         if (active !== undefined) {
           await active.destroy();
-          clean = !active.hasUnconfirmedKernelQuiescence() && active.getPersistenceShutdownFailure() === null;
+          clean = !internals(active).hasUnconfirmedKernelQuiescence() && active.getPersistenceShutdownFailure() === null;
           if (!clean) throw new Error("positioned read kernel shutdown is unproven");
         }
         if (clean && inputClosed) {
@@ -141,7 +141,7 @@ test(`an OPFS restart leaves the contents of files alone`, async ({ page, baseUR
           const journalName = `${name}-${fixture.contentBytes}`;
           journals.push(journalName);
           const boot = async (existing: boolean) => {
-            active = new BrowserKernel({ kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained" });
+            active = new BrowserKernel({ maxMemoryPages: 1024 }, { kernelMaxPages: 1024, memoryProfile: "constrained" });
             await active.start({
               from: { file },
               kernel: kernelWasm,

@@ -24,7 +24,7 @@ for (const bootstrapSource of ["resident", "deferred"] as const) {
       await page.route(kernelUrl, route => route.fulfill({ body: kernel }));
       await page.goto(new URL("/trap-signal-test.html", baseURL).href);
       const result = await page.evaluate(async parameters => {
-        const { BrowserKernel } = await import(parameters.moduleUrl) as typeof import("../../../host/src/browser-kernel-host");
+        const { BrowserKernel, internals } = await import(parameters.moduleUrl) as typeof import("../../../host/src/browser-kernel-host");
         const root = await navigator.storage.getDirectory();
         const name = `bootstrap-files-${crypto.randomUUID()}`;
         const directory = await root.getDirectoryHandle(name, { create: true });
@@ -41,7 +41,7 @@ for (const bootstrapSource of ["resident", "deferred"] as const) {
           const lengths: number[] = [];
           const marker = "/etc/ssl/certs/guest-owned-marker";
           for (let phase = 0; phase < 3; phase++) {
-            active = new BrowserKernel({ kernelMaxPages: 3072, maxMemoryPages: 1024, memoryProfile: "constrained" });
+            active = new BrowserKernel({ maxMemoryPages: 1024 }, { kernelMaxPages: 3072, memoryProfile: "constrained" });
             await active.start({
               from: { file: base },
               kernel: kernelWasm,
@@ -59,7 +59,7 @@ for (const bootstrapSource of ["resident", "deferred"] as const) {
               await active.writeFileToVfs(marker, new TextEncoder().encode(String(phase)));
             }
             await active.destroy();
-            clean = !active.hasUnconfirmedKernelQuiescence() && active.getPersistenceShutdownFailure() === null;
+            clean = !internals(active).hasUnconfirmedKernelQuiescence() && active.getPersistenceShutdownFailure() === null;
             if (!clean) throw new Error("bootstrap file storage did not close");
             active = undefined;
           }
@@ -67,7 +67,7 @@ for (const bootstrapSource of ["resident", "deferred"] as const) {
         } finally {
           if (active !== undefined) {
             await active.destroy();
-            clean = !active.hasUnconfirmedKernelQuiescence() && active.getPersistenceShutdownFailure() === null;
+            clean = !internals(active).hasUnconfirmedKernelQuiescence() && active.getPersistenceShutdownFailure() === null;
           }
           if (clean && inputClosed) {
             const overlay = await root.getDirectoryHandle("kandelo-persistent-overlay", { create: true });

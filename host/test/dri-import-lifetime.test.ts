@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { groupedFixture } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { DISPLAY_GROUP, TEST_MEMORY_GROUPS } from "./support/memory-group";
@@ -30,7 +30,7 @@ afterAll(() => { fixture?.cleanup(); gemFixture?.cleanup(); inheritedFixture?.cl
 async function ownedOutput(host: NodeKernelHost, id: string) {
   // Owned command output is deliberately withheld from terminal callbacks.
   // Read the bounded public stream, including its actual retirement state.
-  const state = await host.readOwnedJob(id, 0, 65536);
+  const state = await internals(host).readOwnedJob(id, 0, 65536);
   if (state.expired) throw new Error(`Owned fixture output expired: ${id}`);
   expect(state.hasMore || state.truncated, "small fixture output is complete").toBe(false);
   const text = (stream: "stdout" | "stderr") => state.chunks
@@ -49,7 +49,6 @@ it.each(["unmapped-owner", "mapped-owner", "terminate-owner", "trap-owner"])(
     let resolveAllocator!: (pid: number) => void;
     const allocatorReaped = new Promise<number>(resolve => { resolveAllocator = resolve; });
     const host = new NodeKernelHost({
-      ...displayMachine,
       onStdout: (_pid, data) => {
         stdout += new TextDecoder().decode(data);
         const match = stdout.match(/allocator-reaped=(\d+)/);
@@ -58,11 +57,13 @@ it.each(["unmapped-owner", "mapped-owner", "terminate-owner", "trap-owner"])(
         if (ready) resolveReady(Number(ready[1]));
       },
       onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
+    }, {
+      ...displayMachine,
     });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await host.start({ from: "host" });
-      const exit = host.spawn(grouped(fixture.programPath),
+      const exit = internals(host).spawn(grouped(fixture.programPath),
         ["kms-import-lifetime", mode], {
           uid: 1000, gid: 1000, memoryGroup: DISPLAY_GROUP,
           stdin: "open",
@@ -70,7 +71,7 @@ it.each(["unmapped-owner", "mapped-owner", "terminate-owner", "trap-owner"])(
       if (mode === "terminate-owner") {
         const allocator = await Promise.race([allocatorReady,
           exit.then(status => { throw new Error(`Guest exited before forced removal: ${status} ${stdout} ${stderr}`); })]);
-        await host.terminateProcess(allocator, 0);
+        await internals(host).terminateProcess(allocator, 0);
       }
       if (mode !== "terminate-owner") {
         const allocator = await Promise.race([
@@ -82,7 +83,7 @@ it.each(["unmapped-owner", "mapped-owner", "terminate-owner", "trap-owner"])(
         ]);
         // stdout/waitpid proves guest exit, not asynchronous host retirement.
         // Await the public teardown acknowledgement before releasing the peer.
-        await host.terminateProcess(allocator, 0);
+        await internals(host).terminateProcess(allocator, 0);
       }
       host.appendStdinData(rootPid, new TextEncoder().encode("g"));
       expect(await exit, stderr + stdout).toBe(0);
@@ -97,12 +98,13 @@ it.each(["unmapped-owner", "mapped-owner", "terminate-owner", "trap-owner"])(
 it.each(["namespace", "prime"])("preserves the guest DRM file contract (%s)", async mode => {
   const diagnostics: unknown[] = [];
   const host = new NodeKernelHost({
-    ...displayMachine,
     onHostDiagnostic: diagnostic => diagnostics.push(diagnostic),
+  }, {
+    ...displayMachine,
   });
   try {
     await host.start({ from: "host" });
-    const code = await (await host.spawn(grouped(gemFixture.programPath),
+    const code = await (await internals(host).spawn(grouped(gemFixture.programPath),
       ["dri-gem-namespace", mode], {
         uid: 1000, gid: 1000, memoryGroup: DISPLAY_GROUP,
         ownedJob: { id: "gem-namespace", timeoutMs: 15_000 },
@@ -129,8 +131,9 @@ it.each(["master", "cursor"])("retains the inherited KMS file after opener Worke
   let resolveChildExit!: (status: number | undefined) => void;
   const childExit = new Promise<number | undefined>(resolve => { resolveChildExit = resolve; });
   const host = new NodeKernelHost({
-    ...displayMachine,
     onHostDiagnostic: diagnostic => diagnostics.push(diagnostic),
+  }, {
+    ...displayMachine,
     onProcessEvent: event => {
       if (event.kind === "exit" && event.pid === childPid) resolveChildExit(event.exitStatus);
     },
@@ -145,7 +148,7 @@ it.each(["master", "cursor"])("retains the inherited KMS file after opener Worke
   };
   try {
     await host.start({ from: "host" });
-    const openerExit = await host.spawn(grouped(inheritedFixture.programPath),
+    const openerExit = await internals(host).spawn(grouped(inheritedFixture.programPath),
       ["dri-kms-inheritance", mode], {
         uid: 1000, gid: 1000, memoryGroup: DISPLAY_GROUP,
         ownedJob: { id: "kms-inherited-file", timeoutMs: 15_000 },
@@ -154,7 +157,7 @@ it.each(["master", "cursor"])("retains the inherited KMS file after opener Worke
     await observeOutput();
     expect(openerExit, stdout + stderr).toBe(0);
     expect(childPid).toBeGreaterThan(0);
-    await host.terminateProcess(openerPid, 0);
+    await internals(host).terminateProcess(openerPid, 0);
     // Address the originally registered host input stream. That pipe remains
     // live while the orphaned child retains its read end; PPID no longer
     // identifies its source after the opener has been reaped.
@@ -168,7 +171,7 @@ it.each(["master", "cursor"])("retains the inherited KMS file after opener Worke
     }, { timeout: 15_000, interval: 10 }).toBe(true);
     host.appendStdinData(openerPid, new TextEncoder().encode("q"));
     expect(await childExit, stdout + stderr).toBe(0);
-    await host.terminateProcess(childPid, 0);
+    await internals(host).terminateProcess(childPid, 0);
     await expect.poll(async () => (await observeOutput()).terminationObserved,
       { timeout: 15_000, interval: 10 }).toBe(true);
     expect(stdout).toContain("inherited KMS file: ok");

@@ -22,7 +22,7 @@ test("native filesystem notifications observe guest exec and observer writes", a
   await page.waitForFunction(() => (window as any).__testRunnerReady === true);
   const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
   const result = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl }) => {
-    const { BrowserKernel } = await import(moduleUrl);
+    const { BrowserKernel, internals } = await import(moduleUrl);
     let stderr = "";
     const kernel = new BrowserKernel({
       onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
@@ -49,8 +49,8 @@ test("native filesystem notifications observe guest exec and observer writes", a
         from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
         kernel: await (await fetch(kernelUrl)).arrayBuffer(),
       });
-      const offRoot = kernel.subscribeVfsChanges("/etc/mcp", observe);
-      const offTmp = kernel.subscribeVfsChanges("/tmp", observe);
+      const offRoot = internals(kernel).subscribeVfsChanges("/etc/mcp", observe);
+      const offTmp = internals(kernel).subscribeVfsChanges("/tmp", observe);
       await run("printf '{}' > /etc/mcp/a.json; printf '{}' > /tmp/a.json");
       await Promise.all([seen("/etc/mcp/a.json"), seen("/tmp/a.json")]);
       const closes = events.splice(0);
@@ -61,7 +61,7 @@ test("native filesystem notifications observe guest exec and observer writes", a
       await Promise.all([seen("/etc/mcp/b.json"), seen("/tmp/b.json")]);
       const deletes = events.splice(0);
       let followup: Promise<void> | undefined;
-      const offFollowup = kernel.subscribeVfsChanges("/etc/mcp", (event: { path: string }) => {
+      const offFollowup = internals(kernel).subscribeVfsChanges("/etc/mcp", (event: { path: string }) => {
         if (event.path === "/etc/mcp/first.json") {
           followup = kernel.writeFileToVfs("/etc/mcp/second.json", new TextEncoder().encode("{}"));
         }
@@ -81,7 +81,7 @@ test("native filesystem notifications observe guest exec and observer writes", a
         { dir: "/etc/mcp", old: "/etc/outside.json", renamed: "/etc/mcp/imported.json", replaceOldName: false },
         { dir: "/etc/mcp", old: "/etc/mcp/open.json", renamed: "/etc/mcp/replaced.json", replaceOldName: true },
       ]) {
-        const off = kernel.subscribeVfsChanges(dir, observe);
+        const off = internals(kernel).subscribeVfsChanges(dir, observe);
         let pid = 0;
         const exit = kernel.spawn(bash.buffer.slice(bash.byteOffset, bash.byteOffset + bash.byteLength), ["bash", "-c",
           `set -e; exec 3>${old}; printf first >&3; mv ${old} ${renamed}; ${replaceOldName ? `printf other > ${old};` : ""} read continue; printf second >&3; exec 3>&-`,
@@ -98,7 +98,7 @@ test("native filesystem notifications observe guest exec and observer writes", a
         events.length = 0;
         off();
       }
-      const offUnlinked = kernel.subscribeVfsChanges("/etc/mcp", observe);
+      const offUnlinked = internals(kernel).subscribeVfsChanges("/etc/mcp", observe);
       let unlinkedPid = 0;
       const unlinkedExit = kernel.spawn(bash.buffer.slice(bash.byteOffset, bash.byteOffset + bash.byteLength), ["bash", "-c",
         "set -e; exec 3>/etc/mcp/unnamed.json; printf first >&3; rm /etc/mcp/unnamed.json; read continue; printf second >&3; exec 3>&-",

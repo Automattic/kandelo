@@ -1,9 +1,9 @@
-import type { NodeKernelHost } from "../../src/node-kernel-host";
+import type { NodeMachine } from "../../src/node-kernel-host";
 import { rustCompilerEnv } from "./rust-guest-env";
 import { readRustCompilerJob } from "./rust-guest-job";
 
 type Host = Pick<
-  NodeKernelHost,
+  NodeMachine,
   "spawn" | "readOwnedJob" | "releaseOwnedJob"
 >;
 export type UpgradeResult = {

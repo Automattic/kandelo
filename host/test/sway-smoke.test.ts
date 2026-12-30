@@ -23,7 +23,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 import { SESSION_MEMORY_GROUP, WLROOTS_ENV, compositorFiles, groupedProgram, packageProgram, requireSession, sessionRootfs } from "./wlroots-session";
 import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
@@ -135,13 +135,14 @@ async function startSway(config: string) {
   };
   checkpoint("rootfs-start");
   const host = new NodeKernelHost({
-    onProcessEvent: event => events.push({time:Date.now(),...event}),
     onStdout: (pid, data) => {
       const text = new TextDecoder().decode(data);
       out.value += text;
       stdoutByPid.set(pid, (stdoutByPid.get(pid) ?? "") + text);
     },
     onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
+  }, {
+    onProcessEvent: event => events.push({time:Date.now(),...event}),
   });
   const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
   const env = [...WLROOTS_ENV, "PATH=/usr/bin:/bin", `SWAYSOCK=${SWAYSOCK}`];
@@ -164,19 +165,19 @@ async function startSway(config: string) {
     throw new Error(`Timed out waiting for ${what}.\n${dump()}`);
   };
   const press = (code: number) => {
-    host.reportInput(evdevRecords([0, EV_KEY, code, 1]));
-    host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-    host.reportInput(evdevRecords([0, EV_KEY, code, 0]));
-    host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+    internals(host).reportInput(evdevRecords([0, EV_KEY, code, 1]));
+    internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+    internals(host).reportInput(evdevRecords([0, EV_KEY, code, 0]));
+    internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
   };
   const click = (x: number, y: number) => {
-    host.reportInput(evdevRecords([1, EV_ABS, ABS_X, x]));
-    host.reportInput(evdevRecords([1, EV_ABS, ABS_Y, y]));
-    host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
-    host.reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, 1]));
-    host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
-    host.reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, 0]));
-    host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+    internals(host).reportInput(evdevRecords([1, EV_ABS, ABS_X, x]));
+    internals(host).reportInput(evdevRecords([1, EV_ABS, ABS_Y, y]));
+    internals(host).reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+    internals(host).reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, 1]));
+    internals(host).reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+    internals(host).reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, 0]));
+    internals(host).reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
   };
 
   checkpoint("host-init-start");
@@ -194,12 +195,12 @@ async function startSway(config: string) {
     ]),
   });
   checkpoint("host-init-finished");
-  const offSyscalls = process.env.KANDELO_SWAY_TRACE === "1" ? host.subscribeSyscalls(event => {
+  const offSyscalls = process.env.KANDELO_SWAY_TRACE === "1" ? internals(host).subscribeSyscalls(event => {
     syscalls.push(event); if (syscalls.length > 256) syscalls.shift();
   }) : undefined;
-  host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
+  internals(host).reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
   checkpoint("sway-spawn-start");
-  const { exit: exited } = await host.spawn("/usr/bin/sway", ["sway"], { env, memoryGroup: SESSION_MEMORY_GROUP });
+  const { exit: exited } = await internals(host).spawn("/usr/bin/sway", ["sway"], { env, memoryGroup: SESSION_MEMORY_GROUP });
   const exitCode = () => {
     checkpoint("sway-exit-wait");
     return Promise.race([
@@ -211,9 +212,9 @@ async function startSway(config: string) {
 
   const close = async () => {
     checkpoint("close-enum-procs-start");
-    before = trace ? await host.enumProcs() : [];
+    before = trace ? await internals(host).enumProcs() : [];
     checkpoint("close-enum-procs-finished");
-    host.subscribeDestroyProgress(event => {
+    internals(host).subscribeDestroyProgress(event => {
       progress.push({time:Date.now(),...event});
       checkpoint(`destroy-${event.phase}:${event.completed}/${event.total}`);
     });

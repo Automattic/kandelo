@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { MACHINE_REQUEST } from "../src/machine-request";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import type { KernelToMainMessage } from "../src/node-kernel-protocol";
 import type { LazyDownloadEvent } from "../src/vfs/lazy-download-event";
 import { describeChanges, readMachineRequest } from "./support/machine-requests";
@@ -14,7 +14,7 @@ describe("NodeKernelHost diagnostics", () => {
     const onHostDiagnostic = vi.fn();
     const onStderr = vi.fn();
     const host = new NodeKernelHost({ onHostDiagnostic, onStderr });
-    const testable = host as unknown as TestableNodeKernelHost;
+    const testable = internals(host) as unknown as TestableNodeKernelHost;
 
     testable.handleWorkerMessage({
       type: "host_diagnostic",
@@ -36,7 +36,7 @@ describe("NodeKernelHost diagnostics", () => {
     const onHostDiagnostic = vi.fn();
     const onStderr = vi.fn();
     const host = new NodeKernelHost({ onHostDiagnostic, onStderr });
-    const testable = host as unknown as TestableNodeKernelHost;
+    const testable = internals(host) as unknown as TestableNodeKernelHost;
     const data = new TextEncoder().encode("guest stderr\n");
 
     testable.handleWorkerMessage({ type: "stderr", pid: 7, data });
@@ -48,7 +48,7 @@ describe("NodeKernelHost diagnostics", () => {
   it("ignores the dependency reports that node --watch makes the worker post", () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
     const host = new NodeKernelHost();
-    const testable = host as unknown as TestableNodeKernelHost;
+    const testable = internals(host) as unknown as TestableNodeKernelHost;
 
     try {
       testable.handleWorkerMessage(
@@ -80,9 +80,9 @@ describe("NodeKernelHost lazy VFS transport events", () => {
   it("delivers worker events to both the option callback and subscribers", () => {
     const onLazyDownload = vi.fn();
     const subscribed = vi.fn();
-    const host = new NodeKernelHost({ onLazyDownload });
-    const unsubscribe = host.subscribeLazyDownloads(subscribed);
-    const testable = host as unknown as TestableNodeKernelHost;
+    const host = new NodeKernelHost({}, { onLazyDownload });
+    const unsubscribe = internals(host).subscribeLazyDownloads(subscribed);
+    const testable = internals(host) as unknown as TestableNodeKernelHost;
 
     testable.handleWorkerMessage({ type: "lazy_download", event });
 
@@ -96,18 +96,18 @@ describe("NodeKernelHost lazy VFS transport events", () => {
   });
 
   it("isolates throwing observers from the rest of delivery", () => {
-    const host = new NodeKernelHost({
+    const host = new NodeKernelHost({}, {
       onLazyDownload: () => {
         throw new Error("option observer failed");
       },
     });
-    host.subscribeLazyDownloads(() => {
+    internals(host).subscribeLazyDownloads(() => {
       throw new Error("first subscriber failed");
     });
     const survivingSubscriber = vi.fn();
-    host.subscribeLazyDownloads(survivingSubscriber);
+    internals(host).subscribeLazyDownloads(survivingSubscriber);
 
-    const testable = host as unknown as TestableNodeKernelHost;
+    const testable = internals(host) as unknown as TestableNodeKernelHost;
     expect(() => {
       testable.handleWorkerMessage({ type: "lazy_download", event });
     }).not.toThrow();
@@ -122,13 +122,13 @@ describe("NodeKernelHost VFS change events", () => {
   it("watches a prefix in the kernel while subscribers exist and tells them all", () => {
     const postMessage = vi.fn();
     const host = new NodeKernelHost();
-    (host as unknown as { worker: unknown }).worker = { postMessage };
-    const testable = host as unknown as TestableNodeKernelHost;
+    (internals(host) as unknown as { worker: unknown }).worker = { postMessage };
+    const testable = internals(host) as unknown as TestableNodeKernelHost;
     const first = vi.fn();
     const second = vi.fn();
 
-    const offFirst = host.subscribeVfsChanges("/home/maker/mcp", first);
-    const offSecond = host.subscribeVfsChanges("/home/maker/mcp", second);
+    const offFirst = internals(host).subscribeVfsChanges("/home/maker/mcp", first);
+    const offSecond = internals(host).subscribeVfsChanges("/home/maker/mcp", second);
     expect(postMessage).toHaveBeenCalledOnce();
     const { type, requestId, record } = postMessage.mock.calls[0]![0];
     expect(type).toBe("machine_request");
@@ -151,14 +151,14 @@ describe("NodeKernelHost VFS change events", () => {
   it("isolates throwing subscribers from the rest of delivery", () => {
     const host = new NodeKernelHost();
     const postMessage = vi.fn();
-    (host as unknown as { worker: unknown }).worker = { postMessage };
-    host.subscribeVfsChanges("/home/maker/mcp", () => {
+    (internals(host) as unknown as { worker: unknown }).worker = { postMessage };
+    internals(host).subscribeVfsChanges("/home/maker/mcp", () => {
       throw new Error("first subscriber failed");
     });
     const survivingSubscriber = vi.fn();
-    host.subscribeVfsChanges("/home/maker/mcp", survivingSubscriber);
+    internals(host).subscribeVfsChanges("/home/maker/mcp", survivingSubscriber);
 
-    const testable = host as unknown as TestableNodeKernelHost;
+    const testable = internals(host) as unknown as TestableNodeKernelHost;
     expect(() => {
       testable.handleWorkerMessage({ type: "machine_answer", requestId: postMessage.mock.calls[0]![0].requestId, pieces });
     }).not.toThrow();
@@ -170,8 +170,8 @@ describe("NodeKernelHost VFS change events", () => {
 describe("NodeKernelHost exact generation observations", () => {
   it("forwards copied scalar events and contains callback errors", () => {
     const callback = vi.fn((_event: import("../src/process-generation-observation").ProcessGenerationEvent) => { throw Error("observer"); });
-    const host = new NodeKernelHost({ onProcessGenerationEvent: callback });
-    const testable = host as unknown as TestableNodeKernelHost;
+    const host = new NodeKernelHost({}, { onProcessGenerationEvent: callback });
+    const testable = internals(host) as unknown as TestableNodeKernelHost;
     const event = { kind: "admitted" as const, pid: 41, executionId: 9 };
     expect(() => testable.handleWorkerMessage({ type: "process_generation_event", event }, 7)).not.toThrow();
     expect(callback).toHaveBeenCalledWith({ ...event, realmId: 7 });

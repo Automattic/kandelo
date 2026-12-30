@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { assertRustProgramAbi } from "./fixtures/rust-program-abi";
 import { cargoProjectOutput, cargoTestArgs, cargoFailingTestArgs, cargoWrongPanicArgs } from "./fixtures/cargo-project";
 import { createRustCargoImage, resolveRustCargoArtifacts } from "./fixtures/rust-cargo";
@@ -30,12 +30,12 @@ describe.skipIf(!available)("Cargo inside Kandelo", () => {
     async function run(path: string, argv: string[], expectedExit = 0, timeoutMs = 300_000) {
       const id = `cargo-acceptance-${++sequence}`;
       console.info("[cargo acceptance]", argv.join(" "));
-      const { exit } = await host!.spawn(path, argv, {
+      const { exit } = await internals(host!).spawn(path, argv, {
         uid: 1000, gid: 1000, cwd: "/home/maker/project", env: rustCompilerEnv,
         ownedJob: { id, timeoutMs },
       });
       void exit.catch(() => {});
-      const result = await readRustCompilerJob(host!, id, timeoutMs + 30_000);
+      const result = await readRustCompilerJob(internals(host!), id, timeoutMs + 30_000);
       console.info("[cargo acceptance]", result);
       expect(result.exitCode, result.stdout + result.stderr).toBe(expectedExit);
       return result;
@@ -43,7 +43,7 @@ describe.skipIf(!available)("Cargo inside Kandelo", () => {
     const cargo = (...args: string[]) => run("/usr/bin/cargo", ["cargo", ...args]);
     try {
       host = new NodeKernelHost({ maxWorkers: 8 });
-      await host.start(start);
+      await internals(host).start(start);
       expect((await cargo("-vV")).stdout).toContain("cargo 1.102.0-nightly");
       expect((await cargo("metadata", "--offline", "--format-version=1")).stdout).toContain('"name":"message"');
       await cargo("check", "--offline");
@@ -64,7 +64,7 @@ describe.skipIf(!available)("Cargo inside Kandelo", () => {
       await host.destroy(); host = undefined;
       host = new NodeKernelHost({ maxWorkers: 8 });
       start.savedComputer.mustExist = true;
-      await host.start(start);
+      await internals(host).start(start);
       const resumed = await cargo("run", "--offline", "-j1", "-vv", "-p", "cargo-hello");
       expect(resumed.stdout).toBe(cargoProjectOutput);
       expect(resumed.stderr).not.toContain("Compiling");

@@ -1,11 +1,11 @@
-import type { NodeKernelHost, NodeKernelHostOptions } from "../../host/src/node-kernel-host";
+import type { NodeMachine, NodeMachineOptions } from "../../host/src/node-kernel-host";
 import type { ProcessGenerationEvent } from "../../host/src/process-generation-observation";
 
 /** Each host starts from the image in its own way. */
 export interface Startable {
   start(image: Uint8Array, kernel: ArrayBuffer): Promise<void>;
 }
-type GuestHost = Pick<NodeKernelHost,
+type GuestHost = Pick<NodeMachine,
   "destroy" | "spawn" | "enumProcs" | "readFileFromVfs" |
   "writeFileToVfs" | "subscribeDestroyProgress" | "readOwnedJob" | "releaseOwnedJob"
 > & Startable;
@@ -56,7 +56,7 @@ export async function before<T>(deadline: number, phase: string, work: () => Pro
 }
 
 export async function runGuestShard(
-  createHost: (options: NodeKernelHostOptions) => GuestHost,
+  createHost: (options: NodeMachineOptions) => GuestHost,
   inputs: {
     image: Uint8Array;
     kernel: Uint8Array;
@@ -71,9 +71,9 @@ export async function runGuestShard(
     uid: runner.uid,
     gid: runner.gid,
     automaticRetries: 0,
-    processes: [] as Parameters<NonNullable<NodeKernelHostOptions["onProcessEvent"]>>[0][],
+    processes: [] as Parameters<NonNullable<NodeMachineOptions["onProcessEvent"]>>[0][],
     generations: [] as ProcessGenerationEvent[],
-    diagnostics: [] as Parameters<NonNullable<NodeKernelHostOptions["onHostDiagnostic"]>>[0][],
+    diagnostics: [] as Parameters<NonNullable<NodeMachineOptions["onHostDiagnostic"]>>[0][],
     invocations: [] as { phase: string; argv: string[]; uid: number; pid?: number; exitStatus?: number;
       durationMs?: number; retirements?: Retired[]; stdout?: string; stderr?: string;
       processesAfter?: Awaited<ReturnType<GuestHost["enumProcs"]>>;
