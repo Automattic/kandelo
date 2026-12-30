@@ -1,0 +1,3 @@
+**`dmesg` shows again how the computer started.** Its first two lines name the
+kernel's ABI, its memory limits and the image that the computer runs from.
+They were missing from new computers.
