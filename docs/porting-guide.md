@@ -600,7 +600,7 @@ The simplest way to run a Wasm program is with `examples/run-example.ts`. For cu
 
 ```typescript
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "../host/src/node-kernel-host";
+import { NodeKernelHost } from "wasm-posix-host"; // here: "../host/src/node-kernel-host"
 
 const host = new NodeKernelHost({
   onStdout: (_pid, data) => { process.stdout.write(data); },
@@ -620,9 +620,125 @@ await host.destroy();
 [browser](#browserkernel-api). The options of the constructor are about the
 machine: its memory, its network and the host directories that it mounts.
 
+## What The Host Package Gives
+
+The package `wasm-posix-host` runs Kandelo in an application of your own. These
+lists are complete: what they do not name is internal and can change at any
+time. `host/test/kernel-authority-boundary.test.ts` compares them with the code.
+
+An embedder cannot show graphics yet; one small display interface is to come.
+
+### Paths
+
+| Path | What it is |
+|---|---|
+| `wasm-posix-host` | Kandelo for Node.js, or for the browser if your bundler asks for that |
+| `wasm-posix-host/browser` | Kandelo for the browser. It is a module without imports, so a page can also load it without a bundler. |
+| `wasm-posix-host/kernel.wasm` | The kernel |
+| `wasm-posix-host/rootfs.kandelo-disk` | The image that comes with Kandelo |
+| `wasm-posix-host/package.json` | For tools |
+
+The browser's part starts Workers from files beside it and loads the kernel and
+the image with addresses relative to itself (`new URL(..., import.meta.url)`).
+A server must give all files of the package from one directory, and the page
+needs [cross-origin isolation](browser-support.md#required-http-headers).
+
+### Names
+
+| Name | What it is |
+|---|---|
+| `NodeKernelHost` | A computer in a Node.js process |
+| `BrowserKernel` | A computer in a page |
+
+The rest are types: `BrowserCorsProxyConfig`, `BrowserImageSource`,
+`BrowserKernelOptions`, `BrowserStartOptions`, `GuestTcpConnection`,
+`HostDiagnostic`, `HttpRequest`, `HttpResponse`, `ImageIntegrity`,
+`ImageSource`, `LazyFiles`, `NodeImageSource`, `NodeKernelHostOptions`,
+`NodeStartOptions`, `SavedComputer`, `SdkToolDecision`,
+`SdkToolDelegationOptions`, `SpawnOptions`, `StartOptions`,
+`VfsDirEntrySnapshot`.
+
+### Methods
+
+| Method | Where | What it does |
+|---|---|---|
+| `start` | both | Starts the computer from an image or a saved disk |
+| `spawn` | both | Runs a program, a file of the computer or its bytes |
+| `signalProcess` | both | Sends a signal to a process; 9 ends it |
+| `appendStdinData` | both | Gives a program more input |
+| `setStdinData` | both | Gives a program all of its input |
+| `ptyWrite` | both | Types into a program's terminal |
+| `ptyResize` | both | Changes the size of a terminal |
+| `readFileFromVfs` | both | Reads a file |
+| `readDirFromVfs` | both | Lists a directory, with sizes, modes and owners |
+| `writeFileToVfs` | both | Makes or replaces a file |
+| `unlinkFileFromVfs` | both | Removes a file |
+| `whenListening` | both | Waits until a program listens on a port |
+| `connectToGuest` | both | Connects to a server in the computer |
+| `fetchInKernel` | both | Sends an HTTP request to a server in the computer |
+| `exportBootableImage` | both | Saves the computer as an image that starts anywhere |
+| `destroy` | both | Ends the computer |
+| `getPersistenceShutdownFailure` | both | After `destroy`: why a saved computer may lack its last changes |
+| `onPtyOutput` | browser | Gives what a program writes to its terminal |
+| `resumeAudio` | browser | Lets programs be heard, in the handler of a click |
+
+### Options of the constructor
+
+| Option | Where | What it says |
+|---|---|---|
+| `maxWorkers` | both | How many programs of the largest size may run at once |
+| `onHostDiagnostic` | both | Gets messages of Kandelo itself that are no output of a program |
+| `onStdout` | both | Gets what programs write to standard output |
+| `onStderr` | both | Gets what programs write to standard error |
+| `maxPages` | Node.js | How large one program may become, in pages of 64 KiB |
+| `onPtyOutput` | Node.js | Gets what programs write to terminals |
+| `enableTcpNetwork` | Node.js | Programs reach the network of this computer over TCP |
+| `enableUdpNetwork` | Node.js | And over UDP |
+| `publishTcpListeners` | Node.js | Servers in the computer can be reached from this computer's network |
+| `extraMounts` | Node.js | Directories of this computer that programs see |
+| `sdkToolDelegation` | Node.js | [Compilers run natively](sdk-guide.md#turning-it-on) |
+| `maxMemoryPages` | browser | How large one program may become, in pages of 64 KiB |
+| `corsProxy` | browser | A proxy through which programs reach other sites |
+
+### Options of `start`
+
+| Option | Where | What it says |
+|---|---|---|
+| `from` | both | The image: `"default"`, bytes or a file; `"host"` on Node.js for the files of this computer; `"disk"` in a browser for a saved computer |
+| `kernel` | both | The kernel's file, if not the one of the package |
+| `nosuid` | both | Ignore set-user-ID and set-group-ID bits in the image |
+| `lazyFiles.urlBase` | both | Where relative addresses in the image begin |
+| `lazyFiles.assetDirectory` | both | Where a site serves files of packages |
+| `savedComputer.name` | both | Keeps the files on a disk with this name |
+| `savedComputer.mustExist` | both | Fail if there is no such disk |
+
+### Options of `spawn`
+
+| Option | Where | What it says |
+|---|---|---|
+| `env` | both | The environment, as `NAME=value` |
+| `cwd` | both | The working directory |
+| `uid` | both | The user ID |
+| `gid` | both | The group ID |
+| `stdin` | both | The program's input, or `"open"` to give it later |
+| `pty` | both | Run on a terminal |
+| `ptyCols` | both | The terminal's first width |
+| `ptyRows` | both | The terminal's first height |
+
+An option with another name is an error.
+
+### What is not in the package
+
+Behind each computer is a machine with much more, such as displays, the
+Inspector's data, network sessions and counters for tests. Code in this
+repository gets it with `internals(computer)` (`host/src/internals.ts`), and
+gives internal options as the second argument of the constructor. Add a member
+to the classes, and to the lists above, only if somebody outside needs it: each
+is a promise.
+
 ## Browser UI Integration
 
-The browser UI uses `BrowserKernel` from `host/src/browser-kernel-host.ts`, which handles the browser kernel worker, process lifecycle, and filesystem in a browser-friendly API. The product UI lives under `apps/browser-demos/pages/kandelo/`, retained browser labs live under `apps/browser-demos/pages/`, and the host runtime itself is maintained under `host/src/` beside the Node.js host.
+The browser UI uses `BrowserKernel` from `host/src/browser-kernel-host.ts`, which handles the browser kernel worker, process lifecycle, and filesystem in a browser-friendly API. Our own pages also use what is [behind it](#what-is-not-in-the-package). The product UI lives under `apps/browser-demos/pages/kandelo/`, retained browser labs live under `apps/browser-demos/pages/`, and the host runtime itself is maintained under `host/src/` beside the Node.js host.
 
 ### Lab page setup
 
@@ -720,10 +836,10 @@ runBtn.addEventListener("click", async () => {
 const kernel = new BrowserKernel({
   maxWorkers?: number,         // Processes of the largest size that fit into the default memory budget (default: 4)
   maxMemoryPages?: number,     // Max Wasm pages per process (default: 16384 = 1GB)
-  env?: string[],              // Environment variables
   onStdout?: (data: Uint8Array) => void,
   onStderr?: (data: Uint8Array) => void,
-  onListenTcp?: (pid, port) => void,      // Called when a port gets its first listening process
+  onHostDiagnostic?: (diagnostic) => void, // Messages of Kandelo itself
+  corsProxy?: BrowserCorsProxyConfig,      // Lets programs reach other sites
 });
 
 // Start the computer. The kernel owns the filesystem from here on.
@@ -733,7 +849,7 @@ await kernel.start({
   from: "default" | Uint8Array | ArrayBuffer | { file: FileSystemFileHandle },
   kernel?: ArrayBuffer,           // The kernel, if not the one that comes with it
   savedComputer?: { name },       // Keep the files on a disk with this name
-  lazyFiles?: { urlBase?, urlMap?, assetDirectory?, closedAssets? },
+  lazyFiles?: { urlBase?, assetDirectory? }, // Where files are that the image only names
   nosuid?: boolean,
 })
 
@@ -829,9 +945,8 @@ const web = await setupServiceWorkerFetchBridge(
   SCOPE + "service-worker.js", SCOPE, kernel, 8080, sessionId);
 
 // When nginx starts listening, load iframe
-kernel.options.onListenTcp = (pid, port) => {
-  document.getElementById("frame").src = web.appPrefix;
-};
+await kernel.whenListening(8080);
+document.getElementById("frame").src = web.appPrefix;
 ```
 
 The service worker (`public/service-worker.js`) handles:

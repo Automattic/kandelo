@@ -18,7 +18,7 @@ import { ERRNO } from "../src/generated/abi";
 import { MACHINE_REQUEST } from "../src/machine-request";
 import { encodeOwnerProgram } from "../src/owner-program";
 import { describeChanges, describeFile, readMachineRequest } from "./support/machine-requests";
-import type { HttpResponse } from "../src/networking";
+import type { HttpResponse } from "../src/networking/in-kernel-http";
 import { PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS } from "../src/kernel-realm-destroy";
 
 const defaultArtifactModuleState = vi.hoisted(() => ({ loads: 0 }));

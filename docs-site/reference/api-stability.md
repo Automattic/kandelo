@@ -4,9 +4,7 @@ Kandelo is still moving quickly. Assume browser-facing APIs can change at any ti
 
 This applies to:
 
-- `BrowserKernel` constructor and boot options;
-- browser worker entry packaging;
-- package export paths;
+- the host package's [paths, classes and options](https://github.com/Automattic/kandelo/blob/main/docs/porting-guide.md#what-the-host-package-gives);
 - VFS image metadata;
 - `/etc/kandelo/demo.json`;
 - gallery manifest fields;

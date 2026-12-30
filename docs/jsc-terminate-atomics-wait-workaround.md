@@ -70,7 +70,7 @@ its own exit path so it returns to an idle JS event loop, which `terminate()`
 
 The same leak has a second entry point. Whole-machine `destroy()` is not the
 only path that terminates a blocked worker: the `terminate_process` RPC
-(`BrowserKernel.terminateProcess`) force-kills one process, and a kandelo-session
+(`BrowserMachine.terminateProcess`) force-kills one process, and a kandelo-session
 machine switch uses it to tear down the previous terminal session's process
 before booting the next image. An idle shell is parked in an in-wasm
 `Atomics.wait` on its syscall channel (a blocked PTY `read`), so

@@ -561,7 +561,7 @@ What each producer step does to keep its bytes a function of its inputs:
   `admin_email_lifespan`, MariaDB's time-based table UUIDs) and the entropy
   source (the admin password's bcrypt salt), so with the real clock and real
   entropy no two builds agreed. The kernels these builds boot therefore run
-  in **deterministic image-build mode** (`NodeKernelHost`'s
+  in **deterministic image-build mode** (`NodeMachine`'s
   `imageBuildDeterminism`; `crates/runtime-core/src/image_build_determinism.rs`):
   the guest's `CLOCK_REALTIME` starts at `SOURCE_DATE_EPOCH` (the instant the
   image writer stamps on every inode, so a fresh image reads as built on

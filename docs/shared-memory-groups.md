@@ -502,7 +502,7 @@ consumers, not prerequisites for the desktop milestone.
 
 ## Desktop-first opt-in
 
-`BrowserKernel` and `NodeKernelHost` provision one machine budget,
+`BrowserMachine` and `NodeMachine` provision one machine budget,
 `memoryGroups: { totalBytes, maximumGroups }`, which has a default from the
 runtime memory profile
 ([the machine budget](#creating-joining-and-ending-groups)). The kernel
