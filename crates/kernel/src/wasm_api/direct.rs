@@ -2221,12 +2221,24 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         errno: 0,
         ring: false,
     };
+    let mut hurried = false;
     loop {
         on_shared_stack(|| locked_step(&mut step));
         match step.outcome {
             Outcome::Done => break,
             Outcome::Sleep => {
+                // What the step left the kernel Worker does not wait for
+                // the end of this sleep.
+                if core::mem::take(&mut step.ring) {
+                    notify_doorbell();
+                }
+                // The log of a replay can name a retry of this call next,
+                // before the call sleeps here: nothing would wake it. A step
+                // that does not take that retry sleeps the next time.
+                let retry_now = !hurried && crate::replication::retry_is_next(t.pid.get(), t.tid.get());
+                hurried = retry_now;
                 match step.timeout.take() {
+                    _ if retry_now => {}
                     Some(ns) => BKL.sleep_on_for::<KernelFutex>(bkl.0, &t.wake, ns, DEFAULT_SPINS),
                     None => BKL.sleep_on::<KernelFutex>(bkl.0, &t.wake, DEFAULT_SPINS),
                 }
@@ -2483,6 +2495,11 @@ fn locked_step(s: &mut LockedStep) {
         return sleep_on_channel(s, WaitChannel::Turn);
     }
     s.dispatched = true;
+    // The turn that this call took can leave the next to a call that the
+    // kernel Worker keeps, or to an event of the host: that Worker runs it.
+    if crate::replication::take_worker_owed() {
+        bump_doorbell(s);
+    }
     if matches!(nr, SYS_NANOSLEEP | SYS_CLOCK_NANOSLEEP) {
         return start_sleep(s);
     }

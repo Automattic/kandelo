@@ -575,6 +575,12 @@ impl Parks {
         self.undrained = true;
     }
 
+    /// A replay names an event of the host next (`crate::replication`),
+    /// which the kernel runs when the host comes: the host has to come.
+    pub fn owe_event(&mut self) {
+        self.undrained = true;
+    }
+
     /// The threads that a stop holds, with their processes.
     pub fn held(&self) -> Vec<(u32, u32)> {
         self.held.iter().filter(|held| held.hold == Hold::Stop).map(|held| (held.pid, held.tid)).collect()
@@ -1714,8 +1720,19 @@ pub fn with<R>(f: impl FnOnce(&mut Parks) -> R) -> R {
 /// `docs/plans/2026-09-27-guest-waits-into-rust.md`). Hosts never see an
 /// absolute deadline, only [`Parks::next_timeout_ns`]'s relative answer, so
 /// no host changes when this clock does.
+///
+/// A machine that records or replays keeps the reading in its replication
+/// log (`crate::replication`).
 pub fn now_ns(host: &mut dyn crate::process::HostIO) -> Result<MonotonicNs, Errno> {
-    host.host_monotonic_ns()
+    crate::replication::clock_for_current_task(crate::replication::PARK_CLOCK, || Ok((host.host_monotonic_ns()?, 0)))
+        .map(|(ns, _)| ns)
+}
+
+/// [`now_ns`] for a call of the task `tid` of `pid` that is no longer bound:
+/// the reading that sets the deadline of its wait is that task's.
+pub fn now_ns_for(host: &mut dyn crate::process::HostIO, pid: u32, tid: u32) -> Result<MonotonicNs, Errno> {
+    crate::replication::clock_for_task(pid, tid, crate::replication::PARK_CLOCK, || Ok((host.host_monotonic_ns()?, 0)))
+        .map(|(ns, _)| ns)
 }
 
 /// Record the generation of the park the current syscall just made.

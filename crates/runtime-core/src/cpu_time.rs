@@ -173,8 +173,10 @@ pub fn thread_moved(proc: &mut Process, host: &mut dyn HostIO, tid: u32, at: imp
     }
 }
 
+/// The clock that CPU time is measured on. No reading of it is in the
+/// replication log: the time a program computes is its host's.
 pub(crate) fn now_ns(host: &mut dyn HostIO) -> Option<u64> {
-    crate::wait_park::now_ns(host).ok().map(|ns| ns.max(0) as u64)
+    host.host_monotonic_ns().ok().map(|ns| ns.max(0) as u64)
 }
 
 /// The live thread `tid`'s CPU time. One that has made no call yet has used
