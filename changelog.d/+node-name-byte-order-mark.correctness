@@ -1,0 +1,1 @@
+**File names in host directories keep a leading byte order mark on Node.js.** A name that begins with U+FEFF lost that character, so `mkdir` or `open` could reach another file: the one without it.
