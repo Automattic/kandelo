@@ -412,7 +412,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         };
         let mut after = after;
         let mut bytes = IoBuffer::try_filled(super::PAGE_BYTES, 0)?;
-        let mut listing = super::Listing::default();
+        let mut listing = super::Listing::of(parent);
         while let Some(next) = self.volume.names_page(parent, &from, &mut bytes)? {
             let page = super::Page::open(&bytes, 0)?;
             for slot in page.lower_bound(from.bytes())?..page.count {
