@@ -15,7 +15,6 @@
  * the substring assertions below would catch that.
  */
 import { describe, it, expect } from "vitest";
-import { existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runCentralizedProgram } from "./centralized-test-helper";
@@ -23,12 +22,8 @@ import { runCentralizedProgram } from "./centralized-test-helper";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, "../..");
 const smokeWasm = join(repoRoot, "examples/getpwent_smoke.wasm");
-const rootfsImage = join(repoRoot, "host/wasm/rootfs.kandelo-disk");
 
-const haveSmoke = existsSync(smokeWasm);
-const haveRootfs = existsSync(rootfsImage);
-
-describe.skipIf(!haveSmoke || !haveRootfs)("getpwent via rootfs.kandelo-disk mount", () => {
+describe("getpwent via rootfs.kandelo-disk mount", () => {
   it("iterates all 7 /etc/passwd entries and looks up by name + uid", async () => {
     const result = await runCentralizedProgram({
       programPath: smokeWasm,

@@ -118,7 +118,7 @@ describe("NodeWorkerAdapter", () => {
     const dir = mkdtempSync(join(tmpdir(), "kandelo-worker-adapter-stale-"));
     mkdirSync(join(dir, "src"));
     mkdirSync(join(dir, "dist"));
-    const entryPath = join(dir, "src", "program/node/program-worker.ts");
+    const entryPath = join(dir, "src", "worker-entry.ts");
     writeFileSync(
       entryPath,
       [
@@ -207,7 +207,7 @@ describe("NodeWorkerAdapter", () => {
       }
       mkdirSync(join(root, "src"));
       mkdirSync(join(root, "dist"));
-      const entryPath = join(root, "src", "program/node/program-worker.ts");
+      const entryPath = join(root, "src", "worker-entry.ts");
       const distPath = join(root, "dist", "worker-entry.js");
       writeFileSync(entryPath, "export {};\n");
       const resolve = () =>

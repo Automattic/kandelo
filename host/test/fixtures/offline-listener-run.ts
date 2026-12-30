@@ -24,7 +24,7 @@ try {
     const network = {
       none: {},
       outbound: { enableTcpNetwork: true },
-      offline: { offlineEgressLink: true },
+      offline: {}, // An internal option, below.
       // The guard owns the port, so the attempt to publish it fails.
       published: { publishTcpListeners: true },
     }[process.argv[2]!];
@@ -34,7 +34,7 @@ try {
         output += new TextDecoder().decode(data);
         if (output.includes("READY\n")) ready();
       },
-    });
+    }, { offlineEgressLink: process.argv[2] === "offline" });
     machines.push(host);
     await host.start({ from: "host" });
     const exit = host.spawn(bytes.slice(0), ["offline-listener", String(port)], {

@@ -57,5 +57,5 @@ test("browser resolves pathname components and rejects an invalid initial cwd", 
   expect(result.probe.exitCode, result.probe.stderr).toBe(0);
   expect(result.probe.stdout).toContain("PATH_RESOLUTION_PASS");
   expect(result.probe.stderr).toBe("");
-  expect(result.cwdError).toMatch(/setCwd failed for pid \d+: errno 2/);
+  expect(result.cwdError).toMatch(/cannot start in the directory \/no\/such\/cwd \(errno 2\)/);
 });
