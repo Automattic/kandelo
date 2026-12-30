@@ -222,6 +222,33 @@ fn a_small_file_takes_little_memory() {
     assert!(bytes < 2 << 20, "{bytes} bytes");
 }
 
+/// Files that programs make are remembered like those of the image, as long as
+/// they exist.
+#[test]
+fn there_is_a_place_for_each_file_that_a_program_makes() {
+    let _guard = TestGuard::acquire();
+    let _normal = crate::io_buffer::test_budget(crate::page_cache::FULL_IO_LIMIT);
+    begin_image();
+    write_file_at(b"/of-the-image", 0, b"x", 0o644, true, no_bytes()).unwrap();
+    let image = exported();
+    load_image(image.len() as u64, image_host(&image)).unwrap();
+    let places = || ROOTFS.with(|state| state.kifs.as_ref().unwrap().namespace.remembered());
+    // Making and deleting files does not add up.
+    for file in 0..10_000 {
+        let path = format!("/t{file}");
+        write_file_at(path.as_bytes(), 0, b"", 0o644, true, no_bytes()).unwrap();
+        unlink(path.as_bytes()).unwrap();
+    }
+    assert!(places() <= 4096, "{} places", places());
+    for file in 0..6000 {
+        write_file_at(format!("/f{file}").as_bytes(), 0, b"", 0o644, true, no_bytes()).unwrap();
+    }
+    for _ in 0..3 {
+        (0..6000).for_each(|file| { lstat(format!("/f{file}").as_bytes()).unwrap(); });
+    }
+    assert_eq!(places(), 8192);
+}
+
 /// An image says how large it is meant to be. That is no limit for a computer.
 #[test]
 fn there_is_room_for_more_than_the_image_declares() {
