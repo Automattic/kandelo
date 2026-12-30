@@ -12,6 +12,7 @@
  * through Node in `in-kernel-http.test.ts`, which exercises the actual
  * kernel-worker pump end-to-end.
  */
+import { zstdCompressSync } from "node:zlib";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { WASM_PAGE_SIZE } from "../src/shared/constants";
 import { ERRNO } from "../src/generated/abi";
@@ -421,6 +422,32 @@ describe("BrowserComputer", () => {
     worker.simulateMessage({ type: "ready" });
     await initPromise;
     expect(sourceBuffer.byteLength).toBe(4);
+  });
+
+  it("leaves a compressed image to the kernel's Worker, so that the page does not stand still", async () => {
+    MockWorker.detachTransfers = true;
+    const BrowserComputer = await loadBrowserComputer();
+    const image = new Uint8Array(zstdCompressSync(new Uint8Array(1 << 20)));
+    const compressed = image.slice();
+    // The page keeps the image, and can start another computer from it.
+    for (const at of [0, 1]) {
+      const started = new BrowserComputer().start({ from: image, kernel: new ArrayBuffer(8) });
+      await vi.waitFor(() => expect(MockWorker.instances).toHaveLength(at + 1));
+      const worker = MockWorker.instances[at]!;
+      await vi.waitFor(() => expect(worker.lastMessage("init")).toBeDefined());
+      expect(worker.lastMessage("init").platform.image.bytes).toEqual(compressed);
+      worker.simulateMessage({ type: "ready" });
+      await started;
+      expect(image).toEqual(compressed);
+    }
+
+    // The kernel's Worker finds that an image is broken. No Worker stays.
+    const refused = expect(new BrowserComputer().start({ from: image.slice(0, 20), kernel: new ArrayBuffer(8) }))
+      .rejects.toThrow("broken image");
+    await vi.waitFor(() => expect(MockWorker.instances[2]?.lastMessage("init")).toBeDefined());
+    MockWorker.instances[2]!.simulateMessage({ type: "init_error", error: "broken image" });
+    await refused;
+    expect([MockWorker.instances[2]!.terminated, MockWorker.supervisors[2]!.terminated]).toEqual([true, true]);
   });
 
   it("detaches exactly the caller-owned buffer of a transferred image", async () => {

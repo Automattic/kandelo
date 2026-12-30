@@ -42,6 +42,7 @@ import { nodeDiskDirectory } from "../../vfs/node-overlay-storage";
 import { NodeTimeProvider } from "../../vfs/time";
 import type { LazyFetch } from "../../vfs/lazy-download-event";
 import { imageReadFromContainer } from "../../vfs/deferred-fetch";
+import { maybeDecompressImage } from "../../vfs/vfs-image-transport";
 import { NodeImageReader } from "../../vfs/node-image-reader";
 import { copySessionSeedTrees } from "../../vfs/session-seed";
 import { createClosedLazyAssetFetcher, createClosedLazyAssetSourceFetcher } from "../../vfs/closed-lazy-assets";
@@ -229,9 +230,10 @@ async function prepare({ lazyFiles, platform, savedComputer, supervisorPort }: I
     throw new Error("rootfs image file integrity requires a file source");
   }
   const reader = nodeImageReader;
+  const bytes = platform.image && maybeDecompressImage(new Uint8Array(platform.image));
   const image = reader !== null
     ? { read: (at: number, into: Uint8Array) => reader.readAt(at, into), length: reader.length, integrity: platform.imageFileIntegrity }
-    : platform.image && { read: imageReadFromContainer(new Uint8Array(platform.image)), length: platform.image.byteLength };
+    : bytes && { read: imageReadFromContainer(bytes), length: bytes.byteLength };
   if (image === undefined && (platform.sessionSeedTrees?.length ?? 0) > 0) throw new Error("sessionSeedTrees needs an image");
   if (platform.enableTcpNetwork && platform.offlineEgressLink) {
     throw new Error("enableTcpNetwork and offlineEgressLink are exclusive: a machine has one egress link");

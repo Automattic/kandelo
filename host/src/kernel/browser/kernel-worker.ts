@@ -31,6 +31,7 @@ import { createClosedLazyAssetFetcher } from "../../vfs/closed-lazy-assets";
 import { createBrowserLazyFetcher } from "../../vfs/browser-lazy-fetcher";
 import type { PlatformIO } from "../../shared/types";
 import { imageReadFromContainer } from "../../vfs/deferred-fetch";
+import { maybeDecompressImage } from "../../vfs/vfs-image-transport";
 import { OpfsImageReader } from "../../vfs/opfs-image-reader";
 import { openOpfsFileReference } from "../../vfs/opfs-file-reference";
 import type { ResolvedStore } from "../../vfs/resolved-store";
@@ -296,6 +297,8 @@ async function prepare({ config, lazyFiles, platform, savedComputer, supervisorP
   const { corsProxy, image } = platform;
   if (image === null && savedComputer?.disk === undefined) throw new Error("A computer needs an image or a saved disk");
   if (image !== null && savedComputer?.disk !== undefined) throw new Error("A saved disk needs no image beside it");
+  // First, so that a broken image fails before any storage is open.
+  const bytes = image !== null && "bytes" in image ? maybeDecompressImage(image.bytes) : undefined;
   if (image !== null && "file" in image) {
     opfsImageReader = await OpfsImageReader.open(await openOpfsFileReference(image.file), storageCloseLedger);
   }
@@ -361,7 +364,7 @@ async function prepare({ config, lazyFiles, platform, savedComputer, supervisorP
         read: (at, into) => reader.readAt(at, into), length: reader.length,
         integrity: image !== null && "file" in image ? image.integrity : undefined,
       }
-      : image !== null && "bytes" in image ? { read: imageReadFromContainer(image.bytes), length: image.bytes.byteLength }
+      : bytes !== undefined ? { read: imageReadFromContainer(bytes), length: bytes.byteLength }
       : null,
     // WHY: guest networking and lazy VFS downloads are separate fetch paths.
     // Lazy VFS must read and verify release-asset bytes, which requires CORS.

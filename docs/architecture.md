@@ -4807,11 +4807,11 @@ images may omit the field.
 and provenance policy. Only a missing registered artifact permits fallback
 to the standalone `rootfs.kandelo-disk` alias, which can resolve to
 `host/wasm/rootfs.kandelo-disk`. A present artifact rejected by policy, or an I/O
-failure, is not permission to boot a stale alias. Whatever the caller supplies,
-the host zstd-decodes
-it (`maybeDecompressImage`, `host/src/vfs/vfs-image-transport.ts`, which bounds
-the decompressed size before decoding) and the worker hands the decoded bytes
-to the kernel. The image supplies both `/etc/ssl/cert.pem` and
+failure, is not permission to boot a stale alias. Whatever bytes the caller
+supplies, on either host, the kernel's Worker zstd-decodes them
+(`maybeDecompressImage`, `host/src/vfs/vfs-image-transport.ts`, which bounds the
+decompressed size before decoding) and hands them to the kernel. The caller's
+thread does not wait for that. The image supplies both `/etc/ssl/cert.pem` and
 `/etc/ssl/certs/ca-certificates.crt`; Node does not silently add them to
 caller-supplied images. Optional `sessionSeedTrees` require a rootfs image and
 absolute host source paths; each source must remain quiescent until `start()`
