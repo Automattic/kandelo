@@ -23,8 +23,7 @@ import type { ImageBuildDeterminism, MachineUsage } from "./types";
 import { isImageIntegrity, type ImageIntegrity } from "./vfs/image-integrity";
 import { closeSync, existsSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { join, dirname, isAbsolute } from "node:path";
-import { fileURLToPath } from "node:url";
+import { isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 import {
@@ -43,7 +42,7 @@ import type {
 import type { ImageSource, MachineLazyFiles, SavedComputer, StartOptions } from "./start-options";
 import { createOwnedJobLifetime } from "./owned-job-lifetime";
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
-import { compiledWorkerEntryIsCurrent } from "./compiled-worker-entry";
+import { nodeWorkerCompiled, nodeWorkerSource, type NodeWorkerFile } from "./node-worker-files";
 import { nodeCompiledWorkerExecArgv, SHARED_DESCRIPTORS } from "./worker-adapter";
 import {
   copyClosedLazyAssets,
@@ -64,12 +63,6 @@ import {
 
 export type { HttpRequest, HttpResponse };
 
-function currentModuleDir(): string {
-  if (typeof __dirname !== "undefined") return __dirname;
-  return dirname(fileURLToPath(import.meta.url));
-}
-
-const MODULE_DIR = currentModuleDir();
 // Worker teardown may spend 1.5s waking blocked guests and then give a
 // suspended/slow PCM clock 2s to finish an orphaned close tail.
 const DESTROY_REQUEST_TIMEOUT_MS = 5_000;
@@ -308,7 +301,7 @@ export class NodeMachine extends MachineHost<MainToKernelMessage> {
       throw new RangeError("process observation realm space exhausted");
     }
     const observationRealm = ++this.processGenerationRealm;
-    this.worker = spawnHostWorkerThread();
+    this.worker = spawnHostWorkerThread("node-kernel-worker-entry");
     const supervisor = spawnHostWorkerThread("node-worker-supervisor-entry", SHARED_DESCRIPTORS);
     this.supervisor = supervisor;
     const supervisorChannel = new NodeMessageChannel();
@@ -640,34 +633,20 @@ export function resolveRootfsArtifact(
   );
 }
 
-function spawnHostWorkerThread(entry = "node-kernel-worker-entry", options: import("node:worker_threads").WorkerOptions = {}): NodeThreadWorker {
-  const entryTs = join(MODULE_DIR, entry + ".ts");
-  const entryJs = join(MODULE_DIR, entry + ".js");
-  const distJs = entryTs.replace(/\/src\/([^/]+)\.ts$/, "/dist/$1.js");
-
-  // Check for compiled .js version first (much faster startup)
-  if (compiledWorkerEntryIsCurrent(entryTs, distJs)) {
-    return new NodeThreadWorker(distJs, {
-      ...options,
-      execArgv: nodeCompiledWorkerExecArgv(),
-    });
-  }
-  if (compiledWorkerEntryIsCurrent(entryTs, entryJs)) {
-    return new NodeThreadWorker(entryJs, {
-      ...options,
-      execArgv: nodeCompiledWorkerExecArgv(),
-    });
+function spawnHostWorkerThread(name: NodeWorkerFile, options: import("node:worker_threads").WorkerOptions = {}): NodeThreadWorker {
+  // A compiled file starts much faster.
+  const compiled = nodeWorkerCompiled(name);
+  if (compiled !== null) {
+    return new NodeThreadWorker(compiled, { ...options, execArgv: nodeCompiledWorkerExecArgv() });
   }
 
   // Fallback: tsx eval bootstrap
-  const require = createRequire(pathToFileURL(join(MODULE_DIR, "node-kernel-host.js")).href);
-  const tsxApiPath = require.resolve("tsx/esm/api");
-  const tsxApiUrl = pathToFileURL(tsxApiPath).href;
-  const entryUrl = pathToFileURL(entryTs).href;
+  const source = nodeWorkerSource(name);
+  const tsxApiPath = createRequire(pathToFileURL(source).href).resolve("tsx/esm/api");
   const bootstrap = [
-    `import { register } from '${tsxApiUrl}';`,
+    `import { register } from '${pathToFileURL(tsxApiPath).href}';`,
     `register();`,
-    `await import('${entryUrl}');`,
+    `await import('${pathToFileURL(source).href}');`,
   ].join("\n");
   return new NodeThreadWorker(bootstrap, { ...options, eval: true });
 }

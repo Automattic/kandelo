@@ -1,4 +1,5 @@
 import {
+  existsSync,
   mkdtempSync,
   mkdirSync,
   rmSync,
@@ -6,13 +7,15 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
   compiledWorkerEntryIsCurrent,
   hostBuildFingerprintBanner,
+  hostRootOf,
 } from "../src/compiled-worker-entry";
+import { nodeWorkerSources } from "../src/node-worker-files";
 
 const temporaryDirectories: string[] = [];
 
@@ -68,6 +71,27 @@ describe("compiled worker freshness", () => {
 
     writeAt(join(root, "tsup.config.ts"), "changed config\n", 100);
     expect(compiledWorkerEntryIsCurrent(entry, bundle)).toBe(false);
+  });
+
+  // Otherwise every start in a checkout would compile the sources again, and
+  // nothing but the time would tell.
+  it("knows a current bundle of a source in any folder", () => {
+    const root = mkdtempSync(join(tmpdir(), "kandelo-worker-nested-"));
+    temporaryDirectories.push(root);
+    const { imported } = createSourceCheckout(root);
+    const bundle = join(root, "dist.js");
+
+    writeAt(bundle, hostBuildFingerprintBanner(root), 200);
+    expect(compiledWorkerEntryIsCurrent(imported, bundle)).toBe(true);
+
+    writeAt(imported, "export const value = 2;", 100);
+    expect(compiledWorkerEntryIsCurrent(imported, bundle)).toBe(false);
+  });
+
+  it("finds the source of each Worker that Node starts", () => {
+    const sources = Object.values(nodeWorkerSources());
+    expect(sources.filter((source) => !existsSync(source))).toEqual([]);
+    expect(new Set(sources.map(hostRootOf))).toEqual(new Set([resolve(import.meta.dirname, "..")]));
   });
 
   it("does not accept a touched stale bundle without an exact marker", () => {
