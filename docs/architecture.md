@@ -645,9 +645,10 @@ with what the host does next, in order: publish the exit, wake the program's
 threads, end its Workers, detach it, give up its memory. A Worker's *fence* is
 its own message that it can no longer reach the memory. Fences get 100 ms, or
 5 s for a Worker that was still loading, that exec replaced, or that runs a
-program of a memory group. Memory whose Workers all sent one, or whose threads
-the engine joined, is released exactly; otherwise it counts as forced and is
-never used again. A program that an embedder ends dies by `SIGKILL`, so its parent
+program of a memory group. A process that ends in the middle of an exec no
+longer waits those 5 s for its old program: it ends as any other. Memory whose
+Workers all sent one, or whose threads the engine joined, is released exactly;
+otherwise it counts as forced and is never used again. A program that an embedder ends dies by `SIGKILL`, so its parent
 can reap it. The rules and their tests are in
 `crates/runtime-core/src/program_control/`; `host/src/kernel/program-driver.ts` does
 the work on Node and in browsers. A parent learns of the exit at once, before

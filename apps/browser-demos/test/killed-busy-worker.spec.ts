@@ -102,7 +102,9 @@ for (const mode of Object.keys(modes) as (keyof typeof modes)[]) {
         const status = await exit;
         // Bounds the failure only: a Worker that leaves Wasm does so within
         // milliseconds, and one that does not never will.
-        const deadline = performance.now() + 10_000;
+        // A killed program must not get the 5 seconds that exec gives the old
+        // program's threads.
+        const deadline = performance.now() + (mode === "exec-killed" ? 4_000 : 10_000);
         let left = await running();
         while (left > 0 && performance.now() < deadline) {
           await new Promise(resolve => setTimeout(resolve, 20));
