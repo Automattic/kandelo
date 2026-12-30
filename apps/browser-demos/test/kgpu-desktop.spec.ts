@@ -232,8 +232,9 @@ test("desktop_recovers_after_gpu_reset: Sway draws again after its GPU worker lo
   expect(await states()).toEqual(["GPU reset 1; restarting", "up"]);
   // The errors are the reports of the loss this case caused: the worker's
   // failure names the lost context, and a WebGL call the executor made
-  // after the loss (before the browser's event) answered EIO.
-  expect(seen.errors.filter(error => !/^kgpu: .*: EIO$/.test(error)))
+  // after the loss (before the browser's event) answered EIO. The presenter
+  // reports its own failed call by the number, -5.
+  expect(seen.errors.filter(error => !/^kgpu: .*: (EIO|-5)$/.test(error)))
     .toEqual(["GPU worker failed: WebGL context lost"]);
 });
 

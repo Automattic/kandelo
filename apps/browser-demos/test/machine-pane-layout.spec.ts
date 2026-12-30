@@ -36,7 +36,6 @@ test("the terminal fills the width and height above the dock @slow", async ({
     return {
       viewportWidth: window.innerWidth,
       main: box(".kmain"),
-      screen: box(".xterm-screen"),
     };
   });
 
@@ -45,9 +44,11 @@ test("the terminal fills the width and height above the dock @slow", async ({
 
   // The terminal itself is wide enough for real output. The regression left
   // this near a single character, so a generous floor still catches it while
-  // staying robust to fonts and padding.
-  expect(measured.screen?.width ?? 0).toBeGreaterThan(
-    measured.viewportWidth * 0.8,
-  );
-  expect(measured.screen?.height ?? 0).toBeGreaterThan(300);
+  // staying robust to fonts and padding. The terminal opens 80 columns wide and
+  // takes the size of its pane a frame or two after it is first visible.
+  await expect(async () => {
+    const screen = await page.locator(".xterm-screen").first().boundingBox();
+    expect(screen?.width ?? 0).toBeGreaterThan(measured.viewportWidth * 0.8);
+    expect(screen?.height ?? 0).toBeGreaterThan(300);
+  }).toPass({ timeout: 10_000 });
 });

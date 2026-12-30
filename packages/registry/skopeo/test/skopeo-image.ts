@@ -97,6 +97,9 @@ export async function createSkopeoImage(probe: ProbeImage): Promise<Uint8Array> 
     fs.ensureDirRecursive(SKOPEO_PATH);
     fs.ensureDirRecursive("/etc/containers/registries.d/default.yaml");
     fs.mkdir("/tmp", 0o1777);
+    // The host puts the certificate of the browser's HTTPS bridge here, but
+    // only in an image that has the directory, as one with ca-certificates.
+    fs.ensureDirRecursive("/etc/ssl/certs/ca-certificates.crt");
     fs.createFileWithOwner(SKOPEO_PATH, 0o755, 0, 0, new Uint8Array(readFileSync(skopeo)));
     fs.writeFile("/etc/containers/policy.json", new Uint8Array(readFileSync(policy)));
     fs.writeFile(
