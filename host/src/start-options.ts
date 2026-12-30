@@ -1,8 +1,8 @@
-/** How to start a computer. Both hosts take these; each adds what only it can
- * start from. */
 import type { LazyFileAddresses } from "./start-computer";
 import type { ClosedLazyAsset } from "./vfs/closed-lazy-assets";
 
+/** How to start a computer. Both hosts take these; each adds what only it can
+ * start from. */
 export interface StartOptions<From, Saved extends SavedComputer = SavedComputer, Lazy extends LazyFiles = LazyFiles> {
   /** Where the computer's files come from. */
   from: From;
@@ -20,7 +20,17 @@ export interface StartOptions<From, Saved extends SavedComputer = SavedComputer,
   savedComputer?: Saved;
 }
 
-export type LazyFiles = Pick<LazyFileAddresses, "urlBase" | "assetDirectory">;
+/** Where the files are that an image names but does not carry. */
+export interface LazyFiles {
+  /** Relative addresses in the image begin here. */
+  urlBase?: string;
+  /**
+   * Where this deployment serves package members (ends in `/`). Every address
+   * in the image-owned grammar (`binaries/programs/...` or
+   * `kandelo-lazy:programs/...`) resolves to its member path under it.
+   */
+  assetDirectory?: string;
+}
 
 /** The same, with what only our own code uses. */
 export interface MachineLazyFiles extends Omit<LazyFileAddresses, "closedAssets"> {

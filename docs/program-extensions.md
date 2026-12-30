@@ -433,7 +433,7 @@ kernel then decides whether the device restarts (ruling G6; see
 [version 2](#gpu-command-submission-version-2), "Loss and restart"): after
 at most three resets in 60 s the host starts a new worker 100 ms later,
 and past that the device stays down until the embedder's
-`BrowserKernel.restartGpu()` or `NodeKernelHost.restartGpu()`. The
+`BrowserMachine.restartGpu()` or `NodeMachine.restartGpu()`. The
 executor's memory has a
 16 MiB ceiling. `host/src/kgpu/protocol.ts` gives the arithmetic, and
 `runtime-memory-profile.ts` budgets it.
@@ -442,11 +442,11 @@ executor's memory has a
 grouped-worker lists (Rust and TypeScript).
 Every op from a program outside a memory group answers `-95`. A renderer
 exists only where the embedder provides one. In browsers that needs
-`BrowserKernelOptions.gpuExecutorUrl` and `OffscreenCanvas`.
+`InternalBrowserOptions.gpuExecutorUrl` and `OffscreenCanvas`.
 `apps/browser-demos/test/kgpu-clear.spec.ts` runs `programs/kgpu-clear.c`
 (a clear and a 4x4 readback) through that path in Playwright's Chromium,
 Firefox and WebKit builds; native iOS Safari is unverified. On Node it needs
-`NodeKernelHostOptions.kgpuWebGL2Factory`, a module whose
+`InternalNodeOptions.kgpuWebGL2Factory`, a module whose
 `createWebGL2Context()` returns `{ gl, canvas }`, since Node has no WebGL 2.
 Without a renderer, context creation answers `-19`. The device addresses
 group memory only while the machine has a single memory-group backing,
@@ -524,7 +524,7 @@ device state to it: every live kgpu BO is created again with zeroed contents, as
 lost in a Linux GPU reset, then the current display state is applied.
 Contexts are not replayed: every context of the dead executor is lost, and
 a guest that wants one again creates it. That waits for the restart, and
-answers `-19` if the device stays down. `BrowserKernel.restartGpu()` and `NodeKernelHost.restartGpu()` are
+answers `-19` if the device stays down. `BrowserMachine.restartGpu()` and `NodeMachine.restartGpu()` are
 the manual restart for a device the kernel kept down.
 
 **Guest robustness.** The driver reports a reset through

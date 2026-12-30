@@ -1,1 +1,0 @@
-**Node.js embedders can read a file together with its permissions.** `NodeKernelHost` now has `readFileSnapshotFromVfs`, as `BrowserKernel` does, so a program can change a file in the machine and put it back as it was.

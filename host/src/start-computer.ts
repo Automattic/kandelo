@@ -14,6 +14,7 @@ import { configureRootfsOverlayFromImage } from "./process-lifecycle";
 import { releaseBytes } from "./program-bytes";
 import type { LaunchedImage } from "./program-launcher";
 import type { ProgramRuntime } from "./program-runtime";
+import type { LazyFiles } from "./start-options";
 import { SupervisedWorkerAdapter } from "./supervised-worker-adapter";
 import type { KernelConfig, PlatformIO } from "./types";
 import type { ClosedLazyAsset } from "./vfs/closed-lazy-assets";
@@ -52,24 +53,16 @@ export interface StartMessage<Port, Platform> {
   platform: Platform;
 }
 
-/** Where the files are that an image names but does not carry. */
-export interface LazyFileAddresses {
-  /** Relative addresses in the image begin here. */
-  urlBase?: string;
+/** `LazyFiles`, with what only our own code uses. */
+export interface LazyFileAddresses extends LazyFiles {
   /**
    * Where this deployment serves addresses that the image records, if that is
    * somewhere else (hashed asset names, or an image-owned scheme such as
-   * `kandelo-lazy:`). Consulted first. The image's address is canonical and
-   * nothing rewrites it; this is transport policy, so it travels as data.
+   * `kandelo-lazy:`). Consulted first, before `assetDirectory`. The image's
+   * address is canonical and nothing rewrites it; this is transport policy, so
+   * it travels as data.
    */
   urlMap?: Readonly<Record<string, string>>;
-  /**
-   * Where this deployment serves package members (ends in `/`). Every address
-   * in the image-owned grammar (`binaries/programs/...` or
-   * `kandelo-lazy:programs/...`) resolves to its member path under it.
-   * Consulted after `urlMap`.
-   */
-  assetDirectory?: string;
   /** All of these files. Nothing else is fetched. */
   closedAssets?: ClosedLazyAsset[];
 }

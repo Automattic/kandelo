@@ -191,7 +191,7 @@ export interface InternalNodeOptions extends InternalOptions {
 
 export type NodeMachineOptions = NodeKernelHostOptions & InternalNodeOptions;
 
-const NODE_OPTIONS: Names<NodeKernelHostOptions> = {
+export const NODE_OPTIONS: Names<NodeKernelHostOptions> = {
   ...COMPUTER_OPTIONS, maxPages: true, enableTcpNetwork: true, enableUdpNetwork: true, publishTcpListeners: true,
   onStdout: true, onStderr: true, onPtyOutput: true, sdkToolDelegation: true, extraMounts: true,
 };

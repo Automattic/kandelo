@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
 import * as browserEntry from "../src/browser";
+import { BROWSER_OPTIONS } from "../src/browser-kernel-host";
+import { LAZY_FILES, SAVED_COMPUTER, SPAWN_OPTIONS, START_OPTIONS } from "../src/computer";
 import * as nodeEntry from "../src/index";
 import {
   CentralizedKernelWorker,
@@ -12,6 +14,7 @@ import {
   createWasmPosixKernelTestHarness,
   WasmPosixKernel,
 } from "../src/kernel";
+import { NODE_OPTIONS } from "../src/node-kernel-host";
 
 const hiddenKernelNames = [
   "instance",
@@ -66,20 +69,29 @@ const hiddenWorkerNames = [
   "launchSpawnedChild",
 ] as const;
 
-/** All that the package exports, but for types. What is not for embedders, as
- * the kernel's wrapper, its Worker and its memory, is not here. */
-const nodeExports = [
-  "BinaryNotFoundError",
-  "NodeKernelHost",
-  "SYSCALL_NAMES",
-  "WASM_PAGE_SIZE",
-  "binariesDir",
-  "findRepoRoot",
-  "resolveBinary",
-  "tryResolveBinary",
-  "tryResolveBinarySet",
-];
-const browserExports = ["SYSCALL_NAMES"];
+const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+
+/** What the porting guide promises to users of the package, by its headings. */
+function promised(heading: string): { name: string; where: string }[] {
+  const [, rest] = read("../../docs/porting-guide.md").split(`\n### ${heading}\n`);
+  return rest!.split("\n### ")[0]!.split("\n").flatMap((line) => {
+    const row = /^\| `([^`]+)` \| ([^|]+) \|/.exec(line);
+    return row ? [{ name: row[1]!, where: row[2]! }] : [];
+  });
+}
+const promisedPaths = () => [...read("../../docs/porting-guide.md").matchAll(/^\| `wasm-posix-host([^`]*)` \|/gm)]
+  .map(([, path]) => `.${path}`);
+const names = (rows: { name: string; where: string }[], host: "Node.js" | "browser") =>
+  rows.filter(({ where }) => where === "both" || where === host).map(({ name }) => name).sort();
+
+/** All that somebody can do with an object of this class. */
+function methods(computer: { prototype: object }): string[] {
+  const found = new Set<string>();
+  for (let of = computer.prototype; of !== Object.prototype; of = Object.getPrototypeOf(of)) {
+    for (const name of Object.getOwnPropertyNames(of)) if (name !== "constructor") found.add(name);
+  }
+  return [...found].sort();
+}
 
 describe("kernel authority boundary", () => {
   it("keeps raw Wasm authority and white-box hooks off production objects", () => {
@@ -232,16 +244,34 @@ describe("kernel authority boundary", () => {
     expect(Reflect.setPrototypeOf(authority, {})).toBe(false);
   });
 
-  it("exports only what an embedder can use", () => {
-    expect(Object.keys(nodeEntry).sort()).toEqual(nodeExports);
-    expect(Object.keys(browserEntry)).toEqual(browserExports);
+  it("gives with the package what the porting guide lists, and nothing else", () => {
+    expect(Object.keys(nodeEntry)).toEqual(["NodeKernelHost"]);
+    expect(Object.keys(browserEntry)).toEqual(["BrowserKernel"]);
+    expect(names(promised("Methods"), "Node.js")).toEqual(methods(nodeEntry.NodeKernelHost));
+    expect(names(promised("Methods"), "browser")).toEqual(methods(browserEntry.BrowserKernel));
+    expect(names(promised("Options of the constructor"), "Node.js")).toEqual(Object.keys(NODE_OPTIONS).sort());
+    expect(names(promised("Options of the constructor"), "browser")).toEqual(Object.keys(BROWSER_OPTIONS).sort());
+    expect(names(promised("Options of `spawn`"), "browser")).toEqual(Object.keys(SPAWN_OPTIONS).sort());
+    expect(names(promised("Options of `start`"), "browser")).toEqual([
+      ...Object.keys(START_OPTIONS).filter((name) => name !== "lazyFiles" && name !== "savedComputer"),
+      ...Object.keys(LAZY_FILES).map((name) => `lazyFiles.${name}`),
+      ...Object.keys(SAVED_COMPUTER).map((name) => `savedComputer.${name}`),
+    ].sort());
 
-    const packageJson = JSON.parse(readFileSync(
-      new URL("../package.json", import.meta.url),
-      "utf8",
-    )) as { exports: Record<string, unknown> };
-    const code = Object.keys(packageJson.exports).filter((path) => !/wasm|rootfs|package\.json/.test(path));
-    expect(code).toEqual([".", "./browser", "./vfs", "./networking", "./framebuffer", "./audio/pcm-audio-worklet.js"]);
+    const types = ["../src/index.ts", "../src/browser.ts"].flatMap((entry) =>
+      [...read(entry).matchAll(/^export type \{([^}]+)\}/gm)].flatMap(([, list]) => list!.split(",").map((name) => name.trim())));
+    const [, listed] = /The rest are types: ([^.]+)\./.exec(read("../../docs/porting-guide.md"))!;
+    expect(listed!.match(/\w+/g)).toEqual([...new Set(types)].sort());
+
+    const paths = Object.keys((JSON.parse(read("../package.json")) as { exports: object }).exports);
+    expect(promisedPaths()).toEqual(paths);
   });
 
+  it("puts nothing else on a computer at run time", () => {
+    const computer = new nodeEntry.NodeKernelHost();
+    expect(Reflect.ownKeys(computer)).toEqual([]);
+    const wrong = { maxWorker: 4 } as object;
+    expect(() => new nodeEntry.NodeKernelHost(wrong)).toThrow('NodeKernelHost has no option "maxWorker"');
+    expect(() => new browserEntry.BrowserKernel(wrong)).toThrow('BrowserKernel has no option "maxWorker"');
+  });
 });

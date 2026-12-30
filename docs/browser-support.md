@@ -227,7 +227,7 @@ Native Safari has not been checked for this reproduction.
   not establish release acceptance of the new source candidate.
 - **The kernel owns the filesystem** (`kernel.start()`): the page hands `BrowserKernel` a pre-built VFS image, the main thread zstd-decodes it and transfers the bytes to the kernel worker, and the kernel parses it and serves `/` itself (`docs/architecture.md`, "Filesystem"); the scratch mounts and `/dev/shm` are an in-kernel tmpfs. `kernel.spawn()` then runs the first program. The main thread holds no filesystem and is not in the FS hot path. Service-supervised demos run dinit under the first kernel-allocated user PID (100); PID 1 remains the kernel's synthetic init reservation. Single-program demos exec the language interpreter directly.
   Browser harnesses that must stage a transient file between process spawns use
-  `BrowserKernel`'s methods (`writeFileToVfs`,
+  `BrowserMachine`'s methods (`writeFileToVfs`,
   `prepareVfsDirectory`, and `unlinkFileFromVfs`, with
   `readFileSnapshotFromVfs` to restore a file later). The owning
   worker passes those to the kernel as
@@ -241,7 +241,7 @@ Native Safari has not been checked for this reproduction.
   `close` keep their POSIX writeback semantics; guests needing a durability
   boundary still use `fsync`, `fdatasync`, or `sync`.
   Reads follow the same rule. `readFileFromVfs`, `readDirFromVfs` and
-  `statVfsPath` ask the worker (both `BrowserKernel` and `NodeKernelHost`
+  `statVfsPath` ask the worker (both `BrowserMachine` and `NodeMachine`
   implement them), and they are the only way `LiveKernelHost.readFile`,
   `readDir`, `stat` and the process list's uid-to-name lookup reach the
   filesystem. There is no synchronous filesystem handle on the kernel object
@@ -263,7 +263,7 @@ Native Safari has not been checked for this reproduction.
   are hints to look again, and a bounded queue refreshes a watched directory on
   overflow. See `docs/webmcp.md` for limits.
   A quiescent machine can return durable root-image bytes through
-  `BrowserKernel.exportRootfsImage()`. The worker rejects export while a guest
+  `BrowserMachine.exportRootfsImage()`. The worker rejects export while a guest
   process or teardown is live, and returns the image the kernel writes of its live
   `/` (`kernel_rootfs_export_image`). Scratch mounts and `/dev/shm`
   are boot-local and are recreated when those bytes start another machine.
@@ -330,8 +330,7 @@ Native Safari has not been checked for this reproduction.
   first user process, not PID 1. It reaps its directly supervised children and
   handles `depends-on` ordering and bootstrap-then-daemon chains. Synthetic
   PID 1 has no wait loop, so Kandelo does not yet reap children reparented to
-  it. Page code waits for service-ready via `onListenTcp` (port-bind)
-  callbacks, then starts driving the demo over kernel-loopback TCP or the HTTP
+  it. Page code waits for service-ready with `whenListening(port)`, then starts driving the demo over kernel-loopback TCP or the HTTP
   bridge. The corresponding Node demo commands resolve and authenticate the
   same VFS artifacts, apply only per-run configuration such as a listen port,
   and start image-owned dinit through `NodeKernelHost.spawn()`.
@@ -417,7 +416,7 @@ pipe pair.
 - Partial AF_INET6 streams and datagrams for `::`/`::1`; loopback streams have a cross-process path, while datagrams remain process-local, and neither provides external or virtual-network IPv6
 - IPv4 loopback unicast and multicast route between processes; IPv6 loopback and AF_UNIX datagrams remain process-local
 - A network session gives Kandelo machines IPv4 addresses on a link of their own, which WebRTC carries between computers (see [network sessions](#purpose-checked-browser-peer-connections))
-- A page can use `BrowserKernel.serveHostTcp()` to accept its machine's guest TCP connections as Web streams. Each service is private to that machine. TCP connects to `192.0.2.1` require a service on the destination port. [Host TCP services](architecture.md#networking)
+- Our own pages can use `BrowserMachine.serveHostTcp()` to accept its machine's guest TCP connections as Web streams. Each service is private to that machine. TCP connects to `192.0.2.1` require a service on the destination port. [Host TCP services](architecture.md#networking)
 - Browser networking backends preserve valid decimal one-, two-, three-, and four-component IPv4 forms, reject malformed/overflowing numeric forms, enforce ASCII host-label syntax and DNS length limits, and synthesize IPv4 addresses only for acceptable hostnames; they do not provide AF_INET6 DNS/transport
 - Service worker cookie jar for session persistence (WordPress)
 - HTTPS response streaming applies backpressure when the guest stops reading.
@@ -715,7 +714,7 @@ scanout, gamma, the cursor and the vblank clock belong to the GPU
 worker's executor. The display is the default framebuffer of the GPU
 worker's own WebGL 2 canvas. Each presented frame is
 `transferToImageBitmap()`'d and posted to the kernel worker, which relays
-it to `BrowserKernelOptions.displayPort`; on the page,
+it to `InternalBrowserOptions.displayPort`; on the page,
 `attachKgpuDisplaySink(canvas, port)` (`host/src/kgpu/display-sink.ts`)
 shows it with a `bitmaprenderer` context and acknowledges it. At most one
 frame is unacknowledged; later ones are skipped, not queued. Why a relay
