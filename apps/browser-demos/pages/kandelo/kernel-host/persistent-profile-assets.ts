@@ -1,4 +1,4 @@
-import type { BrowserKernel } from "@host/browser-kernel-host";
+import type { BrowserMachine } from "@host/browser-kernel-host";
 import type { DemoAssetConfig } from "../../../../../web-libs/kandelo-session/src/demo-config";
 
 export const MAX_PROFILE_ASSET_BYTES = 32 * 1024 * 1024;
@@ -13,7 +13,7 @@ export const MAX_PROFILE_ASSET_BYTES = 32 * 1024 * 1024;
  * is mounted, at any boot, and no part of a disk's setup waits for it.
  */
 export async function ensurePersistentProfileAssets(
-  kernel: Pick<BrowserKernel, "statVfsPath" | "prepareVfsDirectory" | "writeFileToVfs" | "unlinkFileFromVfs">,
+  kernel: Pick<BrowserMachine, "statVfsPath" | "prepareVfsDirectory" | "writeFileToVfs" | "unlinkFileFromVfs">,
   assets: DemoAssetConfig[],
   tick: (message: string) => void,
   assertCurrent: () => void,

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { SHELL_LAZY_BINARY_SPECS } from "../../images/vfs/lib/init/shell-program-manifests";
 import { tryResolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { ensureDirRecursive, writeVfsBinary } from "../../images/vfs/lib/image-helpers";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import type { LazyDownloadEvent } from "../src/vfs/lazy-download-event";
@@ -93,10 +93,10 @@ describe.skipIf(!jqBinary || !bashBinary)("jq lazy shell execution", () => {
       onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
     });
     const downloads: LazyDownloadEvent[] = [];
-    host.subscribeLazyDownloads((event) => downloads.push(event));
+    internals(host).subscribeLazyDownloads((event) => downloads.push(event));
     try {
       const kernelBytes = readFileSync(tryResolveBinary("kernel.wasm")!);
-      await host.start({
+      await internals(host).start({
         from: await fs.saveImage(),
         kernel: new Uint8Array(kernelBytes).buffer,
         lazyFiles: { closedAssets: [{

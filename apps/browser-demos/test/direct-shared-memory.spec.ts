@@ -34,12 +34,14 @@ for (const directSyscalls of [true, false]) {
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
     const result = await page.evaluate(async ({ url, directSyscalls }) => {
-      const { BrowserKernel } = await import(/* @vite-ignore */ url);
+      const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
       const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
-      const kernel = new BrowserKernel({ directSyscalls,
+      const kernel = new BrowserKernel({
         onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
         onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
         onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
+      }, {
+        directSyscalls,
       });
       try {
         await kernel.start({
@@ -48,7 +50,7 @@ for (const directSyscalls of [true, false]) {
         });
         const child = await kernel.spawn("/bin/probe", ["probe"], { uid: 0, gid: 0 });
         const status = await child.exit;
-        return { ...state, status, counts: await kernel.getDirectSyscallCounts() };
+        return { ...state, status, counts: await internals(kernel).getDirectSyscallCounts() };
       } finally { await kernel.destroy(); }
     }, { url: new URL(`/@fs${module}`, baseURL).href, directSyscalls });
     expect(result, JSON.stringify(result)).toMatchObject({ status: 0, stdout: "ok\n", stderr: "", diagnostics: [] });

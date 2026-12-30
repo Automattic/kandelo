@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { InputSource } from "../src/input/input-source";
-import { NodeKernelHost } from "../src/node-kernel-host.js";
+import { NodeKernelHost, internals } from "../src/node-kernel-host.js";
 import { BrowserKernel } from "../src/browser-kernel-host.js";
 import { MACHINE_REQUEST } from "../src/machine-request";
 import { readMachineRequest } from "./support/machine-requests";
@@ -10,20 +10,20 @@ describe.each(["Node", "browser"] as const)("attachInputSource on the %s host", 
     const sent: unknown[] = [];
     const send = (message: unknown) => { sent.push(message); };
     const host = kind === "Node" ? new NodeKernelHost() : new BrowserKernel();
-    Object.assign(host, { sendToWorker: send, initialized: true, workerStarted: true });
+    Object.assign(internals(host), { sendToWorker: send, initialized: true, workerStarted: true });
     let stopped = 0;
     let report!: (records: Uint8Array) => void;
     const source: InputSource = {
       start(to) { report = to; },
       stop() { stopped++; },
     };
-    host.attachInputSource(source);
+    internals(host).attachInputSource(source);
     const records = new Uint8Array([1, 2, 3]);
     report(records);
     expect(sent).toHaveLength(1);
     const { kind: asked, values, body } = readMachineRequest(sent[0] as { record: Uint8Array });
     expect([asked, values[0], [...body]]).toEqual([MACHINE_REQUEST.reportInput, 3, [1, 2, 3]]);
-    host.attachInputSource({ start() {}, stop() {} });
+    internals(host).attachInputSource({ start() {}, stop() {} });
     expect(stopped).toBe(1);
   });
 });

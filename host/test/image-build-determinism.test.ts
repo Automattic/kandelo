@@ -30,9 +30,10 @@ async function probe(determinism?: ImageBuildDeterminism): Promise<string[]> {
   let stdout = "";
   let stderr = "";
   const host = new NodeKernelHost({
-    imageBuildDeterminism: determinism,
     onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
     onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
+  }, {
+    imageBuildDeterminism: determinism,
   });
   try {
     await host.start({ from: "default" });
@@ -81,7 +82,7 @@ describe.skipIf(!haveRootfs)("deterministic image-build mode", () => {
   }, 60_000);
 
   it("refuses an invalid seed instead of booting with real entropy", async () => {
-    const host = new NodeKernelHost({
+    const host = new NodeKernelHost({}, {
       imageBuildDeterminism: { seed: -1, epochSeconds: 315_532_800 },
     });
     try {

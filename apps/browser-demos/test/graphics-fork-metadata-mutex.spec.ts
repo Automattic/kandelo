@@ -40,7 +40,7 @@ test(`normal ${arch} metadata mutex ${name}`, async ({ page, baseURL, browser })
   const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
   try {
     const result = await page.evaluate(async ({ url, scenario }) => {
-      const { BrowserKernel } = await import(/* @vite-ignore */ url);
+      const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
       const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
       const kernel = new BrowserKernel({
         onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
@@ -54,7 +54,7 @@ test(`normal ${arch} metadata mutex ${name}`, async ({ page, baseURL, browser })
       });
       const child = await kernel.spawn("/bin/probe", ["probe", scenario], { uid: 1000, gid: 1000 });
       const status = await child.exit;
-      await kernel.terminateProcess(child.pid, 0);
+      await internals(kernel).terminateProcess(child.pid, 0);
       return { ...state, status };
     }, { url: new URL(`/@fs${module}`, baseURL).href, scenario: name });
     expect(result.status, JSON.stringify(result)).toBe(0);

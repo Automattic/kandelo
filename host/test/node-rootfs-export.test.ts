@@ -15,7 +15,7 @@ import { describe, expect, it } from "vitest";
 
 import { tryResolveBinary } from "../src/binary-resolver";
 import { ERRNO } from "../src/generated/abi";
-import { NodeKernelHost, type NodeImageSource } from "../src/node-kernel-host";
+import { NodeKernelHost, type NodeImageSource, internals } from "../src/node-kernel-host";
 import { parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 
@@ -157,7 +157,7 @@ describe("NodeKernelHost rootfs export contract", () => {
       expect(text).toMatch(/io_writeback live=\d+/);
       const mounts = await host.readFileFromVfs("/proc/self/mounts");
       expect(mounts?.length).toBeGreaterThan(20);
-      await expect(host.readFileRangeFromVfs("/proc/self/mounts", 7, 13)).resolves.toEqual(mounts!.slice(7, 20));
+      await expect(internals(host).readFileRangeFromVfs("/proc/self/mounts", 7, 13)).resolves.toEqual(mounts!.slice(7, 20));
       await expect(host.readFileFromVfs("/proc/kandelo/absent")).resolves.toBeNull();
     } finally {
       await host.destroy();
@@ -176,7 +176,7 @@ describe("NodeKernelHost rootfs export contract", () => {
       } finally { await host.destroy(); }
     };
     try {
-      const integrity = await use(await createRootfs(), host => host.exportRootfsImageToFile(path));
+      const integrity = await use(await createRootfs(), host => internals(host).exportRootfsImageToFile(path));
       const checked = { file: path, integrity };
       const state = await use(checked, host => host.readFileFromVfs("/var/lib/persisted-state"));
       expect(new TextDecoder().decode(state!)).toBe("survives reboot\n");
@@ -197,7 +197,7 @@ describe("NodeKernelHost rootfs export contract", () => {
     await expect(
       host.writeFileToVfs("/tmp/file", new Uint8Array([1])),
     ).rejects.toThrow("rootfs write requires an initialized kernel");
-    await expect(host.exportRootfsImage()).rejects.toThrow(
+    await expect(internals(host).exportRootfsImage()).rejects.toThrow(
       "rootfs export requires an initialized kernel",
     );
     await expect(host.destroy()).resolves.toBeUndefined();
@@ -213,7 +213,7 @@ describe("NodeKernelHost rootfs export contract", () => {
         await expect(
           host.writeFileToVfs("/tmp/file", new Uint8Array([1])),
         ).rejects.toMatchObject({ errno: ERRNO.ENOENT });
-        await expect(host.exportRootfsImage()).rejects.toThrow(
+        await expect(internals(host).exportRootfsImage()).rejects.toThrow(
           "rootfs export requires a VFS-backed kernel",
         );
       } finally {
@@ -233,7 +233,7 @@ describe("NodeKernelHost rootfs export contract", () => {
       const files = [11, 22, 33].map((byte) => ({ path: `/var/lib/${byte}`, bytes: new Uint8Array(3_000_001).fill(byte) }));
       const [before, during, after] = files.map(({ path, bytes }) => () => host.writeFileToVfs(path, bytes));
       const first = before!();
-      const exporting = host.exportRootfsImage();
+      const exporting = internals(host).exportRootfsImage();
       await Promise.all([first, during!()]);
       const image = readBack(await exporting);
       await after!();
@@ -262,7 +262,7 @@ describe("NodeKernelHost rootfs export contract", () => {
           first.readFileFromVfs("/var/lib/ingested"),
         ).resolves.toEqual(Uint8Array.of(9, 8, 7, 6));
         expect([...source]).toEqual([0, 9, 8, 7, 6, 0]);
-        exported = await first.exportRootfsImage();
+        exported = await internals(first).exportRootfsImage();
       } finally {
         await first.destroy();
       }
@@ -286,7 +286,7 @@ describe("NodeKernelHost rootfs export contract", () => {
       const rebooted = new NodeKernelHost();
       try {
         await rebooted.start({ from: exported, kernel: asArrayBuffer(kernel) });
-        const afterReboot = await rebooted.exportRootfsImage();
+        const afterReboot = await internals(rebooted).exportRootfsImage();
         const afterRebootFs = readBack(afterReboot);
         expect(new TextDecoder().decode(
           readFile(afterRebootFs, "/var/lib/persisted-state"),
@@ -369,7 +369,7 @@ describe("NodeKernelHost rootfs export contract", () => {
         const archiveBytes = await restored.readFileFromVfs("/opt/recipes/recipe.txt");
         expect(Buffer.from(archiveBytes ?? [])).toEqual(payload);
         expect(new Set(requests)).toEqual(new Set(["/original/assets/payload", "/original/assets/recipes.zip"]));
-        await host.terminateProcess(pid, 143);
+        await internals(host).terminateProcess(pid, 143);
         await expect(exit).resolves.toBe(143);
       } finally {
         await Promise.all([host.destroy(), restored?.destroy()]);
@@ -399,17 +399,17 @@ describe("NodeKernelHost rootfs export contract", () => {
         }
         expect(startedPid).toBeGreaterThan(0);
 
-        await expect(host.exportRootfsImage()).rejects.toThrow(
+        await expect(internals(host).exportRootfsImage()).rejects.toThrow(
           "no live or tearing-down processes",
         );
 
-        const terminating = host.terminateProcess(startedPid, 143);
-        await expect(host.exportRootfsImage()).rejects.toThrow(
+        const terminating = internals(host).terminateProcess(startedPid, 143);
+        await expect(internals(host).exportRootfsImage()).rejects.toThrow(
           "no live or tearing-down processes",
         );
         await terminating;
         await expect(exit).resolves.toBe(143);
-        await expect(host.exportRootfsImage()).resolves.toBeInstanceOf(Uint8Array);
+        await expect(internals(host).exportRootfsImage()).resolves.toBeInstanceOf(Uint8Array);
       } finally {
         await host.destroy();
       }
@@ -429,11 +429,12 @@ describe("NodeKernelHost rootfs export contract", () => {
       let stdout = "";
       let lazyDownloads = 0;
       const host = new NodeKernelHost({
-        onLazyDownload: () => {
-          lazyDownloads += 1;
-        },
         onStdout: (_pid, bytes) => {
           stdout += new TextDecoder().decode(bytes);
+        },
+      }, {
+        onLazyDownload: () => {
+          lazyDownloads += 1;
         },
       });
       try {
@@ -511,7 +512,7 @@ describe("NodeKernelHost rootfs export contract", () => {
           0o600,
         );
 
-        exported = await host.exportRootfsImage();
+        exported = await internals(host).exportRootfsImage();
       } finally {
         await host.destroy();
       }
@@ -550,7 +551,7 @@ describe("NodeKernelHost rootfs export contract", () => {
       const rebooted = new NodeKernelHost();
       try {
         await rebooted.start({ from: exported, kernel: asArrayBuffer(kernel) });
-        const again = await rebooted.exportRootfsImage();
+        const again = await internals(rebooted).exportRootfsImage();
         const againFs = readBack(again);
         expect(new TextDecoder().decode(
           readFile(againFs, "/var/lib/base-to-overwrite"),

@@ -1,7 +1,7 @@
 import { MessageChannel } from "node:worker_threads";
 import { vi } from "vitest";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { NodeKernelHost, type NodeKernelHostOptions, type SpawnOptions } from "../../src/node-kernel-host";
+import { NodeKernelHost, type NodeMachineOptions, type SpawnOptions, internals, nodeOptions } from "../../src/node-kernel-host";
 
 /** A disk with what the C library looks for, and nothing else. */
 export async function smallImage(): Promise<Uint8Array> {
@@ -16,8 +16,8 @@ export interface Run { exitCode: number; stdout: string; stderr: string }
 /** Link a running machine to the host of a session. Resolves with its address. */
 export async function link(host: NodeKernelHost, joiner: NodeKernelHost, maxPayload = 65507): Promise<string> {
   const { port1, port2 } = new MessageChannel();
-  const joined = joiner.joinRemoteNetwork({ port: port2, maxPayload, maxControlBytes: 65536 });
-  await host.attachRemotePeer({ port: port1, maxPayload, maxControlBytes: 65536 });
+  const joined = internals(joiner).joinRemoteNetwork({ port: port2, maxPayload, maxControlBytes: 65536 });
+  await internals(host).attachRemotePeer({ port: port1, maxPayload, maxControlBytes: 65536 });
   return joined;
 }
 
@@ -29,19 +29,19 @@ export class SessionRoom {
   readonly hosts: NodeKernelHost[] = [];
   readonly #outputs: { stdout: string; stderr: string }[] = [];
 
-  static async open(count: number, options: NodeKernelHostOptions = {}): Promise<SessionRoom> {
+  static async open(count: number, options: NodeMachineOptions = {}): Promise<SessionRoom> {
     const room = new SessionRoom();
     const image = await smallImage();
     for (let number = 0; number < count; number++) {
       const output = { stdout: "", stderr: "" };
-      const host = new NodeKernelHost({ maxPages: 4096, ...options,
+      const host = new NodeKernelHost(...nodeOptions({ maxPages: 4096, ...options,
         onStdout: (_pid, bytes) => { output.stdout += new TextDecoder().decode(bytes); },
         onStderr: (_pid, bytes) => { output.stderr += new TextDecoder().decode(bytes); },
-      });
+      }));
       room.hosts.push(host);
       room.#outputs.push(output);
       await host.start({ from: image.slice() });
-      if (number === 0) await host.hostRemoteNetwork();
+      if (number === 0) await internals(host).hostRemoteNetwork();
       else await link(room.hosts[0]!, host);
     }
     return room;
@@ -53,7 +53,7 @@ export class SessionRoom {
   async run(machine: number, program: ArrayBuffer, argv: string[], options?: SpawnOptions): Promise<Run> {
     const output = this.#outputs[machine]!;
     output.stdout = output.stderr = "";
-    const { exit } = await this.hosts[machine]!.spawn(program, argv, options);
+    const { exit } = await internals(this.hosts[machine]!).spawn(program, argv, options);
     return { exitCode: await exit, ...output };
   }
 
@@ -62,7 +62,7 @@ export class SessionRoom {
     const address = this.address(machine);
     for (const host of this.hosts) {
       await vi.waitFor(async () => {
-        const known = (await host.remoteNetworkSnapshot())[kind];
+        const known = (await internals(host).remoteNetworkSnapshot())[kind];
         if (!known.some((entry) => entry.address === address && entry.port === port)) {
           throw new Error(`port ${port} of ${address} is not known`);
         }

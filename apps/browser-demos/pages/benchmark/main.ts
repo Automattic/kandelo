@@ -15,7 +15,7 @@
  *   - "mariadb-aria": MariaDB with Aria engine
  *   - "mariadb-innodb": MariaDB with InnoDB engine
  */
-import { BrowserKernel } from "@host/browser-kernel-host";
+import { BrowserKernel, internals } from "@host/browser-kernel-host";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { restoreVerifiedImageForBuild } from "../../lib/kernel-owned-boot";
 import {
@@ -179,7 +179,7 @@ async function runProgramWithExecMap(
     return {
       exitCode,
       stdout,
-      kernelMemoryPages: await kernel.getKernelMemoryPages(),
+      kernelMemoryPages: await internals(kernel).getKernelMemoryPages(),
     };
   } finally {
     try { await kernel.destroy(); } catch {}
@@ -236,7 +236,7 @@ async function runInputDelivery(): Promise<Record<string, number>> {
   const kernel = new BrowserKernel({ maxWorkers: 4, onStdout: run.onStdout, onStderr: () => {} });
   try {
     await kernel.start({ from: await finalizeKernelOwnedImage(await createEmptyBuildFs()) });
-    return await run.measure((records) => kernel.reportInput(records), kernel.spawn(bytes, INPUT_DELIVERY_ARGV).then(({ exit }) => exit));
+    return await run.measure((records) => internals(kernel).reportInput(records), kernel.spawn(bytes, INPUT_DELIVERY_ARGV).then(({ exit }) => exit));
   } finally {
     try { await kernel.destroy(); } catch {}
     await settleWebKitReclaim();
@@ -722,7 +722,7 @@ async function runMariaDbWithEngine(engine: string, arch: MariaDbArch = "wasm32"
     if (serverExit !== undefined && serverPid !== undefined) {
       if (serverExitStatus === undefined) {
         try {
-          await bootstrapKernel.terminateProcess(serverPid, 137);
+          await internals(bootstrapKernel).terminateProcess(serverPid, 137);
         } catch (error) {
           cleanupError = error;
         }

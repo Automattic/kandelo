@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { ABI_SYSCALLS, WAIT_WUNTRACED } from "../src/generated/abi";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 const fixture = compileSdkFixture(
@@ -33,7 +33,7 @@ it.each([
     onStderr: (_pid, data) => { stderr += decoder.decode(data); },
   });
   await host.start({ from: "host" });
-  const unsubscribe = pty ? host.subscribeSyscalls(({ pid: caller, nr, args }) => {
+  const unsubscribe = pty ? internals(host).subscribeSyscalls(({ pid: caller, nr, args }) => {
     // Ctrl-Z must wake a parent already parked in waitpid, even if the
     // child's terminal read has no data.
     if (!suspended && caller === pid && nr === ABI_SYSCALLS.Wait4 && Number(args[2]) === WAIT_WUNTRACED) {

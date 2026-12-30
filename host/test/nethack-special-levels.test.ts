@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { tryResolveBinaries } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import type { ClosedLazyAsset } from "../src/vfs/closed-lazy-assets";
 
 // NetHack's special levels (the Oracle, Sokoban, Minetown, the quest...) are
@@ -80,7 +80,7 @@ describe.skipIf(!available)("NetHack special levels (Node host, shell product)",
       onPtyOutput: (_pid, bytes) => { pty += new TextDecoder().decode(bytes); },
     });
     try {
-      await host.start({
+      await internals(host).start({
         from: new Uint8Array(readFileSync(shellImagePath!)),
         kernel: arrayBuffer(new Uint8Array(readFileSync(kernelPath!))),
         lazyFiles: { urlBase: LAZY_URL_BASE, assetDirectory: LAZY_URL_BASE, closedAssets: assetPaths.map((path, index) =>

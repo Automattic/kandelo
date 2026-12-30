@@ -25,7 +25,7 @@ test("boots a KIFS v3 image from memory, from OPFS and as a saved computer, and 
     await page.route(kernelUrl, route => route.fulfill({ body: inputs.kernel }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async ({ imageUrl, kernelUrl, adapterUrl, program, assets }) => {
-      const { BrowserKernel } = await import(adapterUrl);
+      const { BrowserKernel, internals } = await import(adapterUrl);
       const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
       const image = new Uint8Array(await (await fetch(imageUrl)).arrayBuffer());
       const closedLazyAssets = assets.map(asset => ({ ...asset, bytes: Uint8Array.from(asset.bytes) }));
@@ -34,7 +34,7 @@ test("boots a KIFS v3 image from memory, from OPFS and as a saved computer, and 
       const boot = async <Result>(init: Init, use: (kernel: any, output: () => string) => Promise<Result>) => {
         let output = "";
         const record = (bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
-        const kernel = new BrowserKernel({ memoryProfile: "constrained", onStdout: record, onStderr: record });
+        const kernel = new BrowserKernel({ onStdout: record, onStderr: record }, { memoryProfile: "constrained" });
         try {
           await init(kernel);
           return await use(kernel, () => output);
@@ -46,7 +46,7 @@ test("boots a KIFS v3 image from memory, from OPFS and as a saved computer, and 
         const { exit } = await kernel.spawn(program, [program, "image"], { uid: 0, gid: 0 });
         return { status: await exit, output: output(), member: text(await kernel.readFileFromVfs("/opt/deferred/member")) };
       });
-      const fromMemory: Init = kernel => kernel.start({ from: image, kernel: kernelWasm, lazyFiles: { closedAssets: closedLazyAssets } });
+      const fromMemory: Init = kernel => internals(kernel).start({ from: image, kernel: kernelWasm, lazyFiles: { closedAssets: closedLazyAssets } });
       const root = await navigator.storage.getDirectory();
       const name = `kifs-v3-image-${crypto.randomUUID()}`;
       const file = await root.getFileHandle(name, { create: true });
@@ -56,10 +56,10 @@ test("boots a KIFS v3 image from memory, from OPFS and as a saved computer, and 
         await writer.close();
         const boots = [
           await run(fromMemory),
-          await run(kernel => kernel.start({ from: { file }, kernel: kernelWasm, lazyFiles: { closedAssets: closedLazyAssets } })),
+          await run(kernel => internals(kernel).start({ from: { file }, kernel: kernelWasm, lazyFiles: { closedAssets: closedLazyAssets } })),
         ];
         // A saved computer keeps a disk made from the image, and its changes.
-        const saved = (requireExisting: boolean): Init => kernel => kernel.start({
+        const saved = (requireExisting: boolean): Init => kernel => internals(kernel).start({
           from: { file },
           kernel: kernelWasm,
           lazyFiles: { closedAssets: closedLazyAssets },
@@ -68,17 +68,17 @@ test("boots a KIFS v3 image from memory, from OPFS and as a saved computer, and 
         boots.push(await run(saved(false)));
         const kept = await boot(saved(true), async kernel => {
           await kernel.writeFileToVfs("/opt/kept", new Uint8Array([8]));
-          return { format: kernel.getRootfsFormatVersion(), journal: kernel.getRootfsJournalEnabled() };
+          return { format: internals(kernel).getRootfsFormatVersion(), journal: internals(kernel).getRootfsJournalEnabled() };
         });
         const keptBytes = await boot(saved(true),
           async kernel => Array.from(await kernel.readFileFromVfs("/opt/kept") ?? []));
         // An export needs a kernel with no process still shutting down.
         const vfsImage = await boot(fromMemory, async kernel => {
           await kernel.writeFileToVfs("/opt/captured", new Uint8Array([7]));
-          return await kernel.exportRootfsImage() as Uint8Array;
+          return await internals(kernel).exportRootfsImage() as Uint8Array;
         });
         const captured = await boot(
-          kernel => kernel.start({ from: vfsImage, kernel: kernelWasm, lazyFiles: { closedAssets: closedLazyAssets } }),
+          kernel => internals(kernel).start({ from: vfsImage, kernel: kernelWasm, lazyFiles: { closedAssets: closedLazyAssets } }),
           async kernel => Array.from(await kernel.readFileFromVfs("/opt/captured") ?? []),
         );
         return { boots, captured, kept, keptBytes };
@@ -118,7 +118,7 @@ test("makes a new computer's disk of its image, and opens it without the image",
     expect(programAt).toBeGreaterThan(0);
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async ({ adapterUrl, program, programAt, assets, imageRecord }) => {
-      const { BrowserKernel, PreparedKernelWorkers } = await import(adapterUrl);
+      const { BrowserKernel, PreparedKernelWorkers, internals } = await import(adapterUrl);
       const bytes = async (path: string) => new Uint8Array(await (await fetch(path)).arrayBuffer());
       const kernelWasm = (await bytes("/kifs-v3-disk-kernel.wasm")).buffer;
       const image = await bytes("/kifs-v3-disk.kifs");
@@ -136,14 +136,14 @@ test("makes a new computer's disk of its image, and opens it without the image",
         return file;
       };
       const boot = async <Result>(init: (kernel: any) => Promise<void>, use: (kernel: any) => Promise<Result>) => {
-        const kernel = new BrowserKernel({ memoryProfile: "constrained", preparedWorkers: new PreparedKernelWorkers() });
+        const kernel = new BrowserKernel({}, { memoryProfile: "constrained", preparedWorkers: new PreparedKernelWorkers() });
         try {
           await init(kernel);
           return await use(kernel);
         } finally { await kernel.destroy(); }
       };
       const failure = (init: (kernel: any) => Promise<void>) => boot(init, async () => "started").catch(error => String(error));
-      const start = (name: string, installImageSha256?: string) => (kernel: any) => kernel.start({
+      const start = (name: string, installImageSha256?: string) => (kernel: any) => internals(kernel).start({
         from: installImageSha256 === undefined ? "disk" : { downloadedDisk: installImageSha256 },
         kernel: kernelWasm,
         lazyFiles: { closedAssets: closedLazyAssets },
@@ -155,13 +155,13 @@ test("makes a new computer's disk of its image, and opens it without the image",
         const { exit } = await kernel.spawn(program, [program, "image"], { uid: 0, gid: 0 });
         const status = await exit;
         await kernel.writeFileToVfs("/opt/kept", new Uint8Array([8]));
-        await kernel.prepareVfsDirectory("/srv/data/private", 0o750, 1000, 1001);
-        return { status, format: kernel.getRootfsFormatVersion(), journal: kernel.getRootfsJournalEnabled() };
+        await internals(kernel).prepareVfsDirectory("/srv/data/private", 0o750, 1000, 1001);
+        return { status, format: internals(kernel).getRootfsFormatVersion(), journal: internals(kernel).getRootfsJournalEnabled() };
       };
       const second = async (kernel: any) => ({
         kept: Array.from(await kernel.readFileFromVfs("/opt/kept") ?? []),
         member: text(await kernel.readFileFromVfs("/opt/deferred/member")),
-        owned: await kernel.statVfsPath("/srv/data/private"),
+        owned: await internals(kernel).statVfsPath("/srv/data/private"),
       });
       try {
         // The download itself.
@@ -176,7 +176,7 @@ test("makes a new computer's disk of its image, and opens it without the image",
         const copied = `${prefix}-copied`;
         const source = await place(`${copied}.vfs`, image);
         installed.push(await boot(async kernel => {
-          await kernel.start({
+          await internals(kernel).start({
             from: { file: source },
             kernel: kernelWasm,
             lazyFiles: { closedAssets: closedLazyAssets },

@@ -42,7 +42,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BroadcastChannel, MessageChannel, type MessagePort as NodeMessagePort } from 'node:worker_threads';
 import { resolveBinary } from '../src/binary-resolver';
-import { NodeKernelHost } from '../src/node-kernel-host';
+import { NodeKernelHost, internals } from '../src/node-kernel-host';
 import type { SyscallTraceEvent } from '../src/process-answers';
 import { sharedMemoryProgramPath } from '../src/shared-memory-program';
 import { extractZipEntry, parseZipCentralDirectory } from '../../images/vfs/lib/zip';
@@ -83,8 +83,8 @@ function isBoRead(r: DisplayRecord): boolean {
  * a damaged frame. */
 function typeEcho(host: NodeKernelHost): void {
   for (const code of [KEY_E, KEY_C, KEY_H, KEY_O, KEY_ENTER]) {
-    host.reportInput(evdevRecords([0, EV_KEY, code, 1], [0, EV_SYN, SYN_REPORT, 0]));
-    host.reportInput(evdevRecords([0, EV_KEY, code, 0], [0, EV_SYN, SYN_REPORT, 0]));
+    internals(host).reportInput(evdevRecords([0, EV_KEY, code, 1], [0, EV_SYN, SYN_REPORT, 0]));
+    internals(host).reportInput(evdevRecords([0, EV_KEY, code, 0], [0, EV_SYN, SYN_REPORT, 0]));
   }
 }
 // include/uapi/drm/drm.h
@@ -250,27 +250,31 @@ async function machine(compositor: 'cage' | 'sway', files: File[], image?: Uint8
   const channel = new MessageChannel();
   channel.port2.on('message', (m: { sequence: number }) => channel.port2.postMessage({ type: 'frame-ack', sequence: m.sequence }));
   channel.port2.unref();
-  const host = new NodeKernelHost({ maxPages: 16384, ...(image ? {} : { kernelMaxPages: 2048 }), maxWorkers: 16,
+  const host = new NodeKernelHost({
+    maxPages: 16384,
+    maxWorkers: 16,
+    onStdout: (_pid, bytes) => { out += new TextDecoder().decode(bytes); },
+    onStderr: (_pid, bytes) => { err += new TextDecoder().decode(bytes); },
+    onHostDiagnostic: event => diagnostics.push(event.message),
+  }, {
+    ...(image ? {} : { kernelMaxPages: 2048 }),
     memoryGroups: TEST_MEMORY_GROUPS,
     kgpuWebGL2Factory: new URL(`./support/kgpu-webgl2-double.ts?trace=${traceName}${doubleParams ? `&${doubleParams}` : ''}`,
       import.meta.url).href,
     displayPort: channel.port1 as unknown as MessagePort,
-    onStdout: (_pid, bytes) => { out += new TextDecoder().decode(bytes); },
-    onStderr: (_pid, bytes) => { err += new TextDecoder().decode(bytes); },
-    onHostDiagnostic: event => diagnostics.push(event.message),
   });
   await host.start({
     from: image ?? await sessionRootfs(compositor, files),
     kernel: Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer,
   });
   const sab = new SharedArrayBuffer(64);
-  host.kmsSetDisplaySize(1, 640, 480);
-  host.kmsAttachStats(1, sab);
-  host.reportInput(evdevRangeRecord(640, 480));
+  internals(host).kmsSetDisplaySize(1, 640, 480);
+  internals(host).kmsAttachStats(1, sab);
+  internals(host).reportInput(evdevRangeRecord(640, 480));
   const stats = new Int32Array(sab);
   // Every ioctl, and the last 64 syscalls of any kind for a failure's detail.
   const recent: SyscallTraceEvent[] = [];
-  const unsubscribe = host.subscribeSyscalls(event => {
+  const unsubscribe = internals(host).subscribeSyscalls(event => {
     if (event.nr === IOCTL) syscalls.push(event);
     recent.push(event);
     if (recent.length > 64) recent.shift();
@@ -346,7 +350,7 @@ describe('Cage on kandelo-gl (slice 7 Task 2)', () => {
   it('cage_gles2_presents_on_kgpu_display', async () => {
     const m = await machine('cage', [...grouped('/usr/bin/cage', 'programs/cage/cage.wasm', 'programs/cage/cage-shared.zip'), ...footFiles()]);
     try {
-      const { pid, exit } = await m.host.spawn('/usr/bin/cage', ['cage', '--', ...FOOT.split(' ')],
+      const { pid, exit } = await internals(m.host).spawn('/usr/bin/cage', ['cage', '--', ...FOOT.split(' ')],
         { memoryGroup: DISPLAY_GROUP, env: WLROOTS_KGPU_ENV });
       let exited: number | null = null;
       void exit.then(code => { exited = code; }, () => { exited = -1; });
@@ -364,7 +368,7 @@ describe('Cage on kandelo-gl (slice 7 Task 2)', () => {
       expect(exited, m.detail()).toBeNull();
       expect(Atomics.load(m.stats, SCANNING), m.detail()).toBe(1);
       await typeUntilFrames(m, 3);
-      expect(await m.host.getGpuStatus(), m.detail()).toMatchObject({ state: 'running', workersStarted: 1, resets: 0 });
+      expect(await internals(m.host).getGpuStatus(), m.detail()).toMatchObject({ state: 'running', workersStarted: 1, resets: 0 });
       // The display records the GPU worker received (slice 7 Task 2 plan
       // Step 1, restored by Task 3 ruling C4): at least 10 scanouts of the
       // primary plane latch a kgpu BO (source kind 1, its buffer entry a
@@ -377,7 +381,7 @@ describe('Cage on kandelo-gl (slice 7 Task 2)', () => {
       expect(scanouts.filter(r => r.display[2] !== SCANOUT_KGPU), m.detail()).toEqual([]);
       const cursorBo = () => displayRecords(m).some(r => r.display[0] === DISPLAY_CURSOR && isBoRead(r));
       await until(() => {
-        m.host.reportInput(evdevRecords([1, EV_REL, REL_X, 7],
+        internals(m.host).reportInput(evdevRecords([1, EV_REL, REL_X, 7],
           [1, EV_SYN, SYN_REPORT, 0]
 ));
         return cursorBo();
@@ -392,14 +396,14 @@ describe('Cage on kandelo-gl (slice 7 Task 2)', () => {
       expect(m.err(), m.detail()).not.toMatch(/^kandelo-gl: /m);
       expect(m.err(), m.detail()).not.toMatch(/\[ERROR\]/);
       // A group member, and no host diagnostic.
-      expect((await m.host.getMemoryGroupUsage())[0]?.admission.processes, m.detail()).toBeGreaterThanOrEqual(2);
+      expect((await internals(m.host).getMemoryGroupUsage())[0]?.admission.processes, m.detail()).toBeGreaterThanOrEqual(2);
       expect(m.diagnostics).toEqual([]);
       // SIGTERM ends the session. The group ends with its last member, and
       // the kernel drops its backing only once no frame is pinned for the
       // device, so the machine then lists no group.
       expect(await m.host.signalProcess(pid, SIGTERM)).toBe(true);
       await within(exit, 60_000, 'cage exit after SIGTERM');
-      await expect.poll(() => m.host.getMemoryGroupUsage(), { timeout: 15_000, interval: 100 }).toEqual([]);
+      await expect.poll(() => internals(m.host).getMemoryGroupUsage(), { timeout: 15_000, interval: 100 }).toEqual([]);
     } finally {
       await m.close();
     }
@@ -416,7 +420,7 @@ describe('Cage on kandelo-gl (slice 7 Task 2)', () => {
     // the ring, so the flip latches only after the rendering it shows.
     const m = await machine('cage', [...grouped('/usr/bin/cage', 'programs/cage/cage.wasm', 'programs/cage/cage-shared.zip'), ...footFiles()]);
     try {
-      const { pid } = await m.host.spawn('/usr/bin/cage', ['cage', '--', ...FOOT.split(' ')],
+      const { pid } = await internals(m.host).spawn('/usr/bin/cage', ['cage', '--', ...FOOT.split(' ')],
         { memoryGroup: DISPLAY_GROUP, env: WLROOTS_KGPU_ENV });
       await until(() => Atomics.load(m.stats, COMMITS) >= 3, 120_000, m.detail);
       await typeUntilFrames(m, 3);
@@ -443,7 +447,7 @@ describe('Sway on kandelo-gl (slice 7 Task 2)', () => {
   it('sway_gles2_composites_foot', async () => {
     const m = await machine('sway', swayFiles(`exec ${FOOT}\n`));
     try {
-      const { pid: sway } = await m.host.spawn('/usr/bin/sway', ['sway', '-V'], { memoryGroup: DISPLAY_GROUP, env: WLROOTS_KGPU_ENV });
+      const { pid: sway } = await internals(m.host).spawn('/usr/bin/sway', ['sway', '-V'], { memoryGroup: DISPLAY_GROUP, env: WLROOTS_KGPU_ENV });
       await until(() => footUploads(m).length > 0 && Atomics.load(m.stats, COMMITS) >= 3, 120_000, m.detail);
       expect(m.err(), m.detail()).toContain('Using OpenGL ES 2.0 kandelo-gl');
       expect(unswizzled(m), m.detail()).toEqual([]);
@@ -453,7 +457,7 @@ describe('Sway on kandelo-gl (slice 7 Task 2)', () => {
       await typeUntilFrames(m, 3);
       await until(() => ioctls(m, sway, DRM_IOCTL_SYNCOBJ_TRANSFER) >= 3
         && ioctls(m, sway, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE) >= 3, 60_000, m.detail);
-      expect(await m.host.getGpuStatus(), m.detail()).toMatchObject({ state: 'running', resets: 0 });
+      expect(await internals(m.host).getGpuStatus(), m.detail()).toMatchObject({ state: 'running', resets: 0 });
       expect(m.diagnostics).toEqual([]);
     } finally {
       await m.close();
@@ -469,14 +473,14 @@ describe('Sway on kandelo-gl (slice 7 Task 2)', () => {
     // (slice 7 Task 2 blocker B1, `kgpu_queue_noted_display`).
     const m = await machine('sway', swayFiles(`exec ${FOOT}\n`));
     try {
-      await m.host.spawn('/usr/bin/sway', ['sway', '-V'], { memoryGroup: DISPLAY_GROUP, env: [...WLROOTS_KGPU_ENV, 'WLR_RENDERER=pixman'] });
+      await internals(m.host).spawn('/usr/bin/sway', ['sway', '-V'], { memoryGroup: DISPLAY_GROUP, env: [...WLROOTS_KGPU_ENV, 'WLR_RENDERER=pixman'] });
       await until(() => Atomics.load(m.stats, COMMITS) >= 3, 120_000, m.detail);
       expect(Atomics.load(m.stats, SCANNING), m.detail()).toBe(1);
       expect(m.err(), m.detail()).toContain('Creating pixman renderer');
       expect(m.err(), m.detail()).not.toContain('Creating GLES2 renderer');
       expect(footUploads(m), m.detail()).toEqual([]);
       expect(m.err(), m.detail()).not.toMatch(/^kandelo-gl: /m);
-      expect(await m.host.getGpuStatus(), m.detail()).toMatchObject({ state: 'running', workersStarted: 1, resets: 0 });
+      expect(await internals(m.host).getGpuStatus(), m.detail()).toMatchObject({ state: 'running', workersStarted: 1, resets: 0 });
     } finally {
       await m.close();
     }
@@ -514,12 +518,12 @@ describe('Sway on kandelo-gl (slice 7 Task 2)', () => {
     const m = await machine('sway', swayFiles(`exec ${FOOT}\n`, waylandClientFiles()), undefined, 'fences=hold40');
     try {
       const env = WLROOTS_KGPU_ENV;
-      const { pid: sway } = await m.host.spawn('/usr/bin/sway', ['sway', '-V'], { memoryGroup: DISPLAY_GROUP, env });
+      const { pid: sway } = await internals(m.host).spawn('/usr/bin/sway', ['sway', '-V'], { memoryGroup: DISPLAY_GROUP, env });
       await until(() => footUploads(m).length > 0 && Atomics.load(m.stats, COMMITS) >= 3 && swaySocket(m) !== null,
         180_000, m.detail);
       await sleep(2_000);
       const clientStart = Date.now();
-      const client = await m.host.spawn('/usr/bin/kgpu-wayland-client', ['kgpu-wayland-client'],
+      const client = await internals(m.host).spawn('/usr/bin/kgpu-wayland-client', ['kgpu-wayland-client'],
         { memoryGroup: DISPLAY_GROUP, env: [...env, `WAYLAND_DISPLAY=${swaySocket(m)}`] });
       let exited: number | null = null;
       void client.exit.then(code => { exited = code; }, () => { exited = -1; });
@@ -612,7 +616,7 @@ describe('Sway on kandelo-gl (slice 7 Task 2)', () => {
       const leaked = () => leftovers(m, clientStart, killedAt).filter(object => !object.endsWith(': createTexture 1x1 0,0,0,255'));
       await until(() => leaked().length === 0, 60_000,
         () => `made while the client ran and still live: ${leaked().join(', ')}; ${m.detail()}`);
-      expect(await m.host.getGpuStatus(), m.detail()).toMatchObject({ state: 'running', resets: 0 });
+      expect(await internals(m.host).getGpuStatus(), m.detail()).toMatchObject({ state: 'running', resets: 0 });
       expect(ioctls(m, sway, DRM_IOCTL_MODE_ATOMIC), m.detail()).toBeGreaterThan(0);
     } finally {
       await m.close();
@@ -699,7 +703,7 @@ describe('an SDL2 GL client inside Sway (slice 7 Task 2)', () => {
       // profiles name them (images/vfs/scripts/build-source-rootfs-shell-image.ts).
       const env = [...WLROOTS_KGPU_ENV, 'FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf'];
       const user = { memoryGroup: DISPLAY_GROUP, uid: 1000, gid: 1000, stdin: new Uint8Array() };
-      const { pid: sway } = await m.host.spawn('/bin/bash', ['bash', '-c',
+      const { pid: sway } = await internals(m.host).spawn('/bin/bash', ['bash', '-c',
         `printf 'swaybg_command -\\nexec ${FOOT}\\n' > /tmp/sway.conf && exec sway -V -c /tmp/sway.conf`], { ...user, env });
       await until(() => footUploads(m).length > 0 && Atomics.load(m.stats, COMMITS) >= 3 && swaySocket(m) !== null,
         180_000, m.detail);
@@ -708,7 +712,7 @@ describe('an SDL2 GL client inside Sway (slice 7 Task 2)', () => {
       const clientStart = Date.now();
       const commitsBefore = Atomics.load(m.stats, COMMITS);
       const importsBefore = ioctls(m, sway, DRM_IOCTL_PRIME_FD_TO_HANDLE);
-      const client = await m.host.spawn('/bin/bash', ['bash', '-c', 'exec /usr/bin/scummvm'],
+      const client = await internals(m.host).spawn('/bin/bash', ['bash', '-c', 'exec /usr/bin/scummvm'],
         { ...user, env: [...env, `WAYLAND_DISPLAY=${swaySocket(m)}`] });
       let exited: number | null = null;
       void client.exit.then(code => { exited = code; }, () => { exited = -1; });
@@ -747,7 +751,7 @@ describe('an SDL2 GL client inside Sway (slice 7 Task 2)', () => {
       // Sway tiles ScummVM to the right of Foot. Its launcher answers
       // pointer motion over it with a new frame, which Sway composites.
       const framesBeforeInput = frames().length;
-      const pointAt = (x: number, y: number) => m.host.reportInput(evdevRecords([1, EV_ABS, ABS_X, x],
+      const pointAt = (x: number, y: number) => internals(m.host).reportInput(evdevRecords([1, EV_ABS, ABS_X, x],
         [1, EV_ABS, ABS_Y, y], [1, EV_SYN, SYN_REPORT, 0]
 ));
       let step = 0;
@@ -771,7 +775,7 @@ describe('an SDL2 GL client inside Sway (slice 7 Task 2)', () => {
       // The total is not compared with the count before the client came:
       // Sway lays Foot out again afterwards, and its new buffers and its
       // title text are new objects of Sway's own.
-      const engine = (await m.host.enumProcs()).find(p => p.comm === 'scummvm' && p.pid !== client.pid);
+      const engine = (await internals(m.host).enumProcs()).find(p => p.comm === 'scummvm' && p.pid !== client.pid);
       expect(engine, m.detail()).toBeDefined();
       const killedAt = Date.now();
       expect(await m.host.signalProcess(engine!.pid, SIGKILL)).toBe(true);
@@ -781,7 +785,7 @@ describe('an SDL2 GL client inside Sway (slice 7 Task 2)', () => {
         .filter(object => !object.endsWith(': createTexture 1x1 0,0,0,255'));
       await until(() => leaked().length === 0, 60_000,
         () => `made while the client ran and still live: ${leaked().join(', ')}; ${m.detail()}`);
-      expect(await m.host.getGpuStatus(), m.detail()).toMatchObject({ state: 'running', resets: 0 });
+      expect(await internals(m.host).getGpuStatus(), m.detail()).toMatchObject({ state: 'running', resets: 0 });
     } finally {
       await m.close();
     }

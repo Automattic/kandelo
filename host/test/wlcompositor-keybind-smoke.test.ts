@@ -17,7 +17,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync, writeFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
 import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
@@ -97,19 +97,19 @@ describe.skip("wlcompositor — config-file keybind engine", () => {
       };
 
       const tap = (code: number) => {
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_LEFTMETA, 1]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([0, EV_KEY, code, 1]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([0, EV_KEY, code, 0]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_LEFTMETA, 0]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_LEFTMETA, 1]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, code, 1]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, code, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_LEFTMETA, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
       };
 
       try {
         await host.start({ from: "host" });
-        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
+        internals(host).reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         // No WLC_CONFIG -> generic defaults.
         const compExit = host.spawn(compositorBytes, ["wlcompositor"], {
@@ -178,19 +178,19 @@ describe.skip("wlcompositor — config-file keybind engine", () => {
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       const tap = (code: number) => {
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_LEFTMETA, 1]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([0, EV_KEY, code, 1]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([0, EV_KEY, code, 0]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_LEFTMETA, 0]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_LEFTMETA, 1]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, code, 1]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, code, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_LEFTMETA, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
       };
 
       try {
         await host.start({ from: "host" });
-        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
+        internals(host).reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle", `WLC_CONFIG=${confPath}`],
@@ -244,19 +244,19 @@ describe.skip("wlcompositor — config-file keybind engine", () => {
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       const tapCtrl = (code: number) => {
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_LEFTCTRL, 1]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([0, EV_KEY, code, 1]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([0, EV_KEY, code, 0]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_LEFTCTRL, 0]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_LEFTCTRL, 1]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, code, 1]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, code, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_LEFTCTRL, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
       };
 
       try {
         await host.start({ from: "host" });
-        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
+        internals(host).reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle", `WLC_CONFIG=${confPath}`],
@@ -306,7 +306,7 @@ describe.skip("wlcompositor — config-file keybind engine", () => {
 
       try {
         await host.start({ from: "host" });
-        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
+        internals(host).reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle", `WLC_CONFIG=${confPath}`],
@@ -321,18 +321,18 @@ describe.skip("wlcompositor — config-file keybind engine", () => {
         host.spawn(kwlctlBytes, ["kwlctl", "--listen"], {}).then(({ exit }) => exit);
         await waitFor(out, "listening", 10_000, dump);
 
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_LEFTCTRL, 1]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_LEFTALT, 1]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_2, 1]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_2, 0]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_LEFTALT, 0]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_LEFTCTRL, 0]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_LEFTCTRL, 1]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_LEFTALT, 1]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_2, 1]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_2, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_LEFTALT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_LEFTCTRL, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
 
         await waitFor(out, "workspace>>6", 10_000, dump);
         expect(out.value).not.toContain("workspace>>3");
@@ -377,19 +377,19 @@ describe.skip("wlcompositor — config-file keybind engine", () => {
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       const tapCtrl = (code: number) => {
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_LEFTCTRL, 1]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([0, EV_KEY, code, 1]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([0, EV_KEY, code, 0]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_LEFTCTRL, 0]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_LEFTCTRL, 1]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, code, 1]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, code, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_LEFTCTRL, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
       };
 
       try {
         await host.start({ from: "host" });
-        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
+        internals(host).reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle", `WLC_CONFIG=${confPath}`],

@@ -69,7 +69,7 @@ test("programs in a memory group share them", async ({ page }) => {
   writeFileSync(join(out, "index.html"), "<!doctype html><title>Shared libraries in a memory group</title>");
   await page.goto(`/@fs${out}/index.html`);
   const result = await page.evaluate(async ({ root, out }) => {
-    const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+    const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
     const [kernelWasm, vfsImage] = await Promise.all(["kernel.wasm", "group.image"]
       .map((name) => fetch(`/@fs${out}/${name}`).then((response) => response.arrayBuffer())));
     let output = "";
@@ -79,15 +79,15 @@ test("programs in a memory group share them", async ({ page }) => {
       onStdout: append, onStderr: append, onHostDiagnostic: (event: unknown) => diagnostics.push(event),
     });
     try {
-      await host.start({ from: vfsImage, kernel: kernelWasm, transferImage: true });
+      await internals(host).start({ from: vfsImage, kernel: kernelWasm, transferImage: true });
       const codes: number[] = [];
       for (const name of ["program-a", "program-b"]) {
-        const { exit } = await host.spawn(`/bin/${name}`, [name], {
+        const { exit } = await internals(host).spawn(`/bin/${name}`, [name], {
           memoryGroup: { create: { name: "test", memoryBytes: 4096 * 65536 }, joinExisting: true },
         });
         codes.push(await exit);
       }
-      return { codes, output, diagnostics, libraries: (await host.getWasmModuleCacheStats()).libraries };
+      return { codes, output, diagnostics, libraries: (await internals(host).getWasmModuleCacheStats()).libraries };
     } finally { await host.destroy(); }
   }, { root: repoRoot, out });
   expect(result, JSON.stringify(result)).toMatchObject({

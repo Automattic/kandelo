@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { NodeKernelHost, type NodeKernelHostOptions } from "../../../host/src/node-kernel-host";
+import { NodeKernelHost, type NodeMachineOptions, internals, nodeOptions } from "../../../host/src/node-kernel-host";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
 import {
@@ -106,7 +106,7 @@ interface DumpRecord {
   content?: Uint8Array;
 }
 
-interface PreinstallKernelHostOptions extends NodeKernelHostOptions {
+interface PreinstallKernelHostOptions extends NodeMachineOptions {
   /**
    * Names this build's deterministic guest (see `preinstallDeterminism`).
    * Every build-time kernel boot of an installer passes one.
@@ -237,7 +237,7 @@ async function installWordPressIntoMariaDb(
     if (code !== 0) throw new Error(`mariadbd exited with code ${code} after SHUTDOWN`);
   } finally {
     if (!serverDone && mariadbPid !== 0 && await isProcessLive(session.host, mariadbPid)) {
-      await session.host.terminateProcess(mariadbPid, 0).catch(() => {});
+      await internals(session.host).terminateProcess(mariadbPid, 0).catch(() => {});
       await Promise.race([serverExit, delay(2_000)]).catch(() => {});
     }
   }
@@ -257,7 +257,7 @@ async function withKernelSession(
   } = hostOptions;
   let activeStdoutSink: ((data: Uint8Array) => void) | null = null;
   let activeStdoutLabel = "";
-  const host = new NodeKernelHost({
+  const host = new NodeKernelHost(...nodeOptions({
     ...nodeHostOptions,
     imageBuildDeterminism: preinstallDeterminism(determinismSeed),
     extraMounts: [
@@ -272,7 +272,7 @@ async function withKernelSession(
       if (text.trim().length === 0) return;
       process.stderr.write(activeStdoutLabel ? `[wp-preinstall:${activeStdoutLabel}] ${text}` : text);
     },
-  });
+  }));
 
   try {
     await host.start({
@@ -366,7 +366,7 @@ async function withKernelSession(
  * installed on first boot is recorded in
  * `docs/package-management.md` ("Reproducible VFS image packages").
  */
-function preinstallDeterminism(seed: number): NonNullable<NodeKernelHostOptions["imageBuildDeterminism"]> {
+function preinstallDeterminism(seed: number): NonNullable<NodeMachineOptions["imageBuildDeterminism"]> {
   return {
     seed,
     epochSeconds: sourceDateEpochMilliseconds(process.env.SOURCE_DATE_EPOCH) / 1000,
@@ -758,7 +758,7 @@ function assertVfsPath(fs: VfsImageFilesystem, path: string): void {
 }
 
 async function isProcessLive(host: NodeKernelHost, pid: number): Promise<boolean> {
-  const procs = await host.enumProcs().catch(() => []);
+  const procs = await internals(host).enumProcs().catch(() => []);
   return procs.some((proc) => proc.pid === pid);
 }
 

@@ -4,7 +4,7 @@
  * The Node/Playwright driver parses .phpt files and asks this page to run
  * transient PHP scripts inside a VFS image containing php-src test assets.
  */
-import { BrowserKernel } from "@host/browser-kernel-host";
+import { BrowserKernel, type BrowserMachine, internals } from "@host/browser-kernel-host";
 import { resolveBrowserCorsProxyConfig } from "../../lib/browser-cors-proxy";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { restoreVerifiedImageForBuild } from "../../lib/kernel-owned-boot";
@@ -143,7 +143,6 @@ async function ensureKernel(uid?: number, gid?: number): Promise<BrowserKernel> 
             pageUrl: window.location.href,
           })
         : undefined,
-      remoteNetwork: import.meta.env.VITE_PHP_TEST_NETWORK_SESSION === "1" ? { role: "host" } : undefined,
       onStdout: (data) => {
         if (!activeOutput) return;
         const text = bytesToBinaryString(data);
@@ -156,6 +155,8 @@ async function ensureKernel(uid?: number, gid?: number): Promise<BrowserKernel> 
         activeOutput.stderr += text;
         activeOutput.output += text;
       },
+    }, {
+      remoteNetwork: import.meta.env.VITE_PHP_TEST_NETWORK_SESSION === "1" ? { role: "host" } : undefined,
     });
     try {
       await nextKernel.start({
@@ -182,10 +183,10 @@ async function ensureKernel(uid?: number, gid?: number): Promise<BrowserKernel> 
 }
 
 async function terminateRemainingProcesses(runtime: BrowserKernel): Promise<void> {
-  const processes = await runtime.enumProcs();
+  const processes = await internals(runtime).enumProcs();
   if (processes.length === 0) return;
   const results = await Promise.allSettled(
-    processes.map((process) => runtime.terminateProcess(process.pid)),
+    processes.map((process) => internals(runtime).terminateProcess(process.pid)),
   );
   const failed = results.find(
     (result): result is PromiseRejectedResult => result.status === "rejected",
@@ -232,7 +233,7 @@ async function init() {
       };
     }
     let runtime: BrowserKernel | null = null;
-    let previousScript: Awaited<ReturnType<BrowserKernel["readFileSnapshotFromVfs"]>> = null;
+    let previousScript: Awaited<ReturnType<BrowserMachine["readFileSnapshotFromVfs"]>> = null;
     let scriptStaged = false;
     let timeoutId: number | undefined;
     let result: RunPhpScriptResult | null = null;
@@ -253,7 +254,7 @@ async function init() {
       // The worker owns one persistent PHPT workspace for the page lifetime.
       // This matches the Node runner's mounted source tree: SKIPIF, FILE,
       // CLEAN, and later tests all observe guest mutations and failed cleanup.
-      previousScript = await runtime.readFileSnapshotFromVfs(request.scriptPath);
+      previousScript = await internals(runtime).readFileSnapshotFromVfs(request.scriptPath);
       await runtime.writeFileToVfs(
         request.scriptPath,
         binaryStringToBytes(request.script),
@@ -284,7 +285,7 @@ async function init() {
       if (request.waitForChildOutput) {
         const deadline = performance.now() + 1_000;
         while (performance.now() < deadline) {
-          const processes = await runtime.enumProcs().catch(() => []);
+          const processes = await internals(runtime).enumProcs().catch(() => []);
           if (processes.length === 0) break;
           await delay(25);
         }

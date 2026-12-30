@@ -13,7 +13,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
@@ -71,7 +71,7 @@ describe("libevdev — capability probe + event decode", () => {
 
       try {
         await host.start({ from: "host" });
-        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
+        internals(host).reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         let pid = 0;
         const exitPromise = host.spawn(programBytes, ["libevdev_smoke"], {
@@ -83,14 +83,14 @@ describe("libevdev — capability probe + event decode", () => {
 
         // Phase 1 — keyboard (event0).
         await waitFor(stdout, "READY:kbd\n", 10_000);
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_A, 1]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_A, 1]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
         host.appendStdinData(pid, KICK);
 
         // Phase 2 — pointer (event1).
         await waitFor(stdout, "READY:ptr\n", 10_000);
-        host.reportInput(evdevRecords([1, EV_ABS, ABS_X, 5]));
-        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([1, EV_ABS, ABS_X, 5]));
+        internals(host).reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
         host.appendStdinData(pid, KICK);
 
         const exitCode = await Promise.race([

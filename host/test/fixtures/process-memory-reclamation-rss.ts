@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import process from "node:process";
 
 import { resolveBinary } from "../../src/binary-resolver";
-import { NodeKernelHost } from "../../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../../src/node-kernel-host";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import {
   ensureDirRecursive,
@@ -62,7 +62,7 @@ async function waitUntilReaped(
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
     const maps = await Promise.all(
-      [...pids].map((pid) => host.readProcMaps(pid)),
+      [...pids].map((pid) => internals(host).readProcMaps(pid)),
     );
     if (maps.every((entry) => entry === null)) {
       // The final root disappears only after its Worker has terminated and
@@ -110,13 +110,13 @@ async function main(): Promise<void> {
   const diagnostics: string[] = [];
   let currentPids = new Set<number>();
   const host = new NodeKernelHost({
-    execPrograms: { [childPath]: programPath.pathname },
     onStderr: (_pid, bytes) => {
       stderr.push(new TextDecoder().decode(bytes));
     },
     onHostDiagnostic: (diagnostic) => {
       diagnostics.push(diagnostic.message);
     },
+  }, {
     onProcessEvent: (event) => {
       if (event.kind === "spawn") currentPids.add(event.pid);
     },

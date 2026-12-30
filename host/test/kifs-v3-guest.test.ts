@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { buildKifsGuestFixture, capacityProgram, kifsGuestPath, kifsGuestProgram, kifsGuestSuccess } from "./fixtures/kifs-v3-guest";
 
 import { readSavedShellPrograms, shellWorkloadCount, stagePartialShell } from "./fixtures/kifs-v3-shell";
@@ -17,7 +17,7 @@ it("boots a Kandelo disk exported from a saved computer", async () => {
   const source = new NodeKernelHost();
   const restored = new NodeKernelHost();
   try {
-    await source.start({
+    await internals(source).start({
       from: { file: fixture.path },
       kernel: kernelBytes,
       lazyFiles: { closedAssets: fixture.assets },
@@ -27,7 +27,7 @@ it("boots a Kandelo disk exported from a saved computer", async () => {
     const exported = await source.exportBootableImage(path);
     expect(exported.length).toBe(statSync(path).size);
     await source.writeFileToVfs("/opt/captured", new Uint8Array([8]));
-    await restored.start({
+    await internals(restored).start({
       from: { file: path },
       kernel: kernelBytes,
       lazyFiles: { closedAssets: fixture.assets },
@@ -35,7 +35,7 @@ it("boots a Kandelo disk exported from a saved computer", async () => {
     await expect(restored.readFileFromVfs("/opt/captured")).resolves.toEqual(new Uint8Array([7]));
     const member = await restored.readFileFromVfs("/opt/deferred/member");
     expect(new TextDecoder().decode(member ?? undefined)).toBe("deferred KIFS guest file\n");
-    expect(await restored.statVfsPath("/opt/kifs-guest/link")).not.toBeNull();
+    expect(await internals(restored).statVfsPath("/opt/kifs-guest/link")).not.toBeNull();
   } finally {
     await Promise.all([source.destroy(), restored.destroy()]);
     rmSync(directory, { recursive: true, force: true });
@@ -55,21 +55,22 @@ it("preserves guest file and directory identities across namespace changes and r
       const output: string[] = [];
       const decoder = new TextDecoder();
       const host = new NodeKernelHost({
-        exchange: { activation: "off" },
         onStdout: (_pid, bytes) => output.push(decoder.decode(bytes)),
         onStderr: (_pid, bytes) => output.push(decoder.decode(bytes)),
+      }, {
+        exchange: { activation: "off" },
       });
       try {
-        await host.start({
+        await internals(host).start({
           from: { file: path },
           kernel,
           lazyFiles: { closedAssets: fixture.assets },
           savedComputer: { name: join(directory, path === snapshot ? "copy" : "computer") },
         });
         if (args[0] === "snapshot") {
-          const exported = await host.exportRootfsImageToFile(snapshot);
+          const exported = await internals(host).exportRootfsImageToFile(snapshot);
           expect(exported.length).toBe(statSync(snapshot).size);
-          expect(Buffer.from(await host.exportRootfsImage())).toEqual(readFileSync(snapshot));
+          expect(Buffer.from(await internals(host).exportRootfsImage())).toEqual(readFileSync(snapshot));
         } else {
           const { exit } = await host.spawn(kifsGuestPath, [kifsGuestPath, ...args], { uid: 0, gid: 0 });
           const status = await exit;
@@ -154,7 +155,11 @@ it.skipIf(count === undefined)("creates small files on a 1 GiB staged package sh
       let output = "";
       const write = (_pid: number, bytes: Uint8Array) => { output += decoder.decode(bytes); };
       const host = new NodeKernelHost({
-        exchange: { activation: "off" }, onStdout: write, onStderr: write });
+        onStdout: write,
+        onStderr: write,
+      }, {
+        exchange: { activation: "off" },
+      });
       try {
         const start = performance.now();
         await host.start({
@@ -163,12 +168,12 @@ it.skipIf(count === undefined)("creates small files on a 1 GiB staged package sh
           savedComputer: { name: join(directory, round === "snapshot" ? "copy" : "computer") },
         });
         const bootMs = performance.now() - start;
-        const bootPages = await host.getKernelMemoryPages();
+        const bootPages = await internals(host).getKernelMemoryPages();
         if (round === "restart") {
           const started = performance.now();
-          const result = await host.exportRootfsImageToFile(snapshot);
+          const result = await internals(host).exportRootfsImageToFile(snapshot);
           console.info("KIFS shell snapshot", { bytes: result.length, imageSha256: result.imageSha256,
-            compactMs: performance.now() - started, pages: await host.getKernelMemoryPages() });
+            compactMs: performance.now() - started, pages: await internals(host).getKernelMemoryPages() });
         }
         const running = performance.now();
         const last = `/home/capacity-test/entry-${String(count! - 1).padStart(8, "0")}`;
@@ -179,7 +184,7 @@ it.skipIf(count === undefined)("creates small files on a 1 GiB staged package sh
         expect(status, output).toBe(0);
         expect(output).toContain(initial ? `capacity entries=${count} ` : "restart-passed");
         console.info("KIFS shell capacity", { round, source: fixture.source, initialBytes, output: output.trim(),
-          bootMs, bootPages, workloadMs: performance.now() - running, finalPages: await host.getKernelMemoryPages() });
+          bootMs, bootPages, workloadMs: performance.now() - running, finalPages: await internals(host).getKernelMemoryPages() });
       } finally {
         await host.destroy();
       }

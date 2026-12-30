@@ -103,7 +103,7 @@ test("guest Swift compiler compiles, links and runs a POSIX program", async ({ p
       ["/home/maker/posix.wasm", ["posix"]],
     ];
     const results = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl, lazyUrlMap, commands, env, persistent }) => {
-      const { BrowserKernel } = await import(moduleUrl);
+      const { BrowserKernel, internals } = await import(moduleUrl);
       const host = new BrowserKernel({ maxWorkers: 8 });
       const results: Array<{ exitCode: number; stdout: string; stderr: string; seconds: number }> = [];
       let sequence = 0;
@@ -112,7 +112,7 @@ test("guest Swift compiler compiles, links and runs a POSIX program", async ({ p
         const started = performance.now();
         let stdout = "", stderr = "";
         const id = `swift-browser-${++sequence}`;
-        const { exit } = await host.spawn(path, argv, {
+        const { exit } = await internals(host).spawn(path, argv, {
           uid: 1000, gid: 1000, cwd: "/home/maker", env, ownedJob: { id, timeoutMs: 900_000 },
         });
         void exit.catch(() => {});
@@ -120,7 +120,7 @@ test("guest Swift compiler compiles, links and runs a POSIX program", async ({ p
         const deadline = Date.now() + 930_000;
         const decoders = { stdout: new TextDecoder(), stderr: new TextDecoder() };
         for (;;) {
-          const job = await host.readOwnedJob(id, cursor, 65536);
+          const job = await internals(host).readOwnedJob(id, cursor, 65536);
           if (job.expired) throw new Error("Swift guest output expired");
           for (const chunk of job.chunks) {
             const text = decoders[chunk.stream as "stdout" | "stderr"].decode(chunk.bytes, { stream: true });
@@ -129,7 +129,7 @@ test("guest Swift compiler compiles, links and runs a POSIX program", async ({ p
           }
           cursor = job.next;
           if (job.terminationObserved && !job.hasMore) {
-            await host.releaseOwnedJob(id);
+            await internals(host).releaseOwnedJob(id);
             stdout += decoders.stdout.decode(); stderr += decoders.stderr.decode();
             const seconds = (performance.now() - started) / 1000;
             results.push({ exitCode: job.exitCode, stdout, stderr, seconds });
@@ -145,7 +145,7 @@ test("guest Swift compiler compiles, links and runs a POSIX program", async ({ p
       try {
         // Toolchain files belong on disk: an ephemeral rootfs keeps recently read
         // archive members in kernel memory, up to a quarter of it.
-        await host.start({
+        await internals(host).start({
           from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
           kernel: await (await fetch(kernelUrl)).arrayBuffer(),
           lazyFiles: { urlMap: lazyUrlMap }, savedComputer: persistent ? { name } : undefined,

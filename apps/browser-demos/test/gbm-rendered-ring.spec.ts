@@ -46,26 +46,28 @@ test("grouped GBM guest retains rendered fronts across swaps and retirement", as
   const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
   try {
     const result = await page.evaluate(async url => {
-      const { BrowserKernel } = await import(/* @vite-ignore */ url);
+      const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
       const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
       // A kgpu display machine with a memory group and the GPU worker's
       // executor; the sink end of the display stays idle.
       const display = new MessageChannel();
       const kernel = new BrowserKernel({
-        gpuExecutorUrl: "/__gbm_executor.wasm", displayPort: display.port1,
         onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
         onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
         onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
+      }, {
+        gpuExecutorUrl: "/__gbm_executor.wasm",
+        displayPort: display.port1,
       });
       (globalThis as any).__gbmProbe = { kernel, state };
       await kernel.start({
         from: new Uint8Array(await (await fetch("/__gbm_image")).arrayBuffer()),
         kernel: await (await fetch("/__gbm_kernel")).arrayBuffer(),
       });
-      const child = await kernel.spawn("/bin/probe", ["probe"],
+      const child = await internals(kernel).spawn("/bin/probe", ["probe"],
         { uid: 1000, gid: 1000, memoryGroup: { create: { name: "display", memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true } });
       const status = await child.exit;
-      await kernel.terminateProcess(child.pid, 0);
+      await internals(kernel).terminateProcess(child.pid, 0);
       return { ...state, status };
     }, new URL(`/@fs${module}`, baseURL).href);
     expect(result.status, JSON.stringify(result)).toBe(0);

@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { createRustCargoImage, resolveRustCargoArtifacts } from "./fixtures/rust-cargo";
 import { rustCompilerEnv } from "./fixtures/rust-compiler";
 import {
@@ -32,13 +32,13 @@ describe.skipIf(!available)("Rust crate ports inside Kandelo", () => {
     const host = new NodeKernelHost({ maxWorkers: 8,
     });
     try {
-      await host.start({
+      await internals(host).start({
         from: image,
         kernel: Uint8Array.from(kernel!).buffer,
         lazyFiles: { closedAssets: assets },
         savedComputer: { name: join(work, "journal") },
       });
-      const { result, record, tree } = await exerciseRustCratePorts(host, rustCompilerEnv);
+      const { result, record, tree } = await exerciseRustCratePorts(internals(host), rustCompilerEnv);
       expect(result.stdout).toContain("psm stack switches kept 10 marks");
       for (const notice of RUST_CRATE_PORT_NOTICES) expect(result.stderr).toContain(notice);
       for (const row of RUST_CRATE_PORT_RECORD) expect(record).toContain(row);

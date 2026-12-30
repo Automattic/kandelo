@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { ProcessMemoryCreatorGate } from "../src/process-memory-creator-gate";
 import {
   awaitGracefulKernelRealmDestroyOutcome,
@@ -102,7 +102,7 @@ describe("kernel realm destroy result", () => {
     const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       const host = new NodeKernelHost();
-      const internal = host as unknown as {
+      const internal = internals(host) as unknown as {
         workerStarted: boolean;
         initialized: boolean;
         saved: boolean;
@@ -161,7 +161,7 @@ describe("kernel realm destroy result", () => {
 
   it("keeps a Node shutdown sync failure available after teardown", async () => {
     const host = new NodeKernelHost();
-    const internal = host as unknown as {
+    const internal = internals(host) as unknown as {
       workerStarted: boolean;
       initialized: boolean;
       request: () => Promise<unknown>;

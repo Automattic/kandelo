@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { NodePlatformIO } from "../src/vfs/host-directories";
 import { resolveBinary, tryResolveBinary } from "../src/binary-resolver";
 import { ABI_SYSCALLS } from "../src/generated/abi";
@@ -237,14 +237,15 @@ async function runOnImage(argv: string[], directSyscalls: boolean) {
   let stdout = "";
   let stderr = "";
   const host = new NodeKernelHost({
-    directSyscalls,
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
+  }, {
+    directSyscalls,
   });
   await host.start({ from: rootfsImage });
   try {
     const status = await (await host.spawn(new Uint8Array(readFileSync(programPath)).buffer, argv)).exit;
-    return { status, stdout, stderr, counts: await host.getDirectSyscallCounts() };
+    return { status, stdout, stderr, counts: await internals(host).getDirectSyscallCounts() };
   } finally {
     await host.destroy();
   }

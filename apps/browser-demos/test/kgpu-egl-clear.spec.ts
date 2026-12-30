@@ -78,25 +78,26 @@ type Machine = { runs: Run[]; diagnostics: unknown[] };
  * times, in order, returning each run's output once its memory group has ended. */
 async function machine(page: import('@playwright/test').Page, count: number, path = '/bin/kgpu-egl-clear'): Promise<Machine> {
     return await page.evaluate(async ({ root, out, count, path }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         let stdout = '', stderr = '';
         const diagnostics: unknown[] = [];
         const host = new BrowserKernel({
-            gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
             onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
             onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
+        }, {
+            gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
         });
         const runs: Run[] = [];
         try {
-            await host.start({ from: image, kernel, transferImage: true });
+            await internals(host).start({ from: image, kernel, transferImage: true });
             for (let i = 0; i < count; i++) {
                 stdout = ''; stderr = '';
-                const child = await host.spawn(path, [path], { memoryGroup: { create: { name: 'display', memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true }, stdin: new Uint8Array() });
+                const child = await internals(host).spawn(path, [path], { memoryGroup: { create: { name: 'display', memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true }, stdin: new Uint8Array() });
                 const code = await child.exit;
-                await (window as unknown as GroupsEnded).groupsEnded(host);
+                await (window as unknown as GroupsEnded).groupsEnded(internals(host));
                 runs.push({ code, stdout, stderr });
             }
         } finally {

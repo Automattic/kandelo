@@ -1,8 +1,8 @@
-import type { NodeKernelHost, NodeKernelHostOptions } from "../../host/src/node-kernel-host";
+import type { NodeMachine, NodeMachineOptions } from "../../host/src/node-kernel-host";
 import type { ProcessGenerationEvent } from "../../host/src/process-generation-observation";
 import { before, type Startable } from "./guest-shard";
 
-export type PeerHost = Pick<NodeKernelHost,
+export type PeerHost = Pick<NodeMachine,
   "destroy" | "spawn" | "enumProcs" | "writeFileToVfs" |
   "hostRemoteNetwork" | "joinRemoteNetwork" | "attachRemotePeer" | "remoteNetworkSnapshot" |
   "readOwnedJob" | "releaseOwnedJob"
@@ -27,7 +27,7 @@ async function until<T>(deadline: number, phase: string, observe: () => Promise<
 }
 
 export async function runPeerHttps(
-  createHost: (options: NodeKernelHostOptions) => PeerHost,
+  createHost: (options: NodeMachineOptions) => PeerHost,
   image: Uint8Array,
   kernel: Uint8Array,
   fixtures: PeerFixtures,

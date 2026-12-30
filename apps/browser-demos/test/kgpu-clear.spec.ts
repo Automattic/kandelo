@@ -65,29 +65,30 @@ type Group = 'gpu' | 'plain' | 'none';
  * order, returning each run's output once its memory group has ended. */
 async function machine(page: import('@playwright/test').Page, arms: Array<{ path: string; group: Group }>): Promise<Machine> {
     return await page.evaluate(async ({ root, out, arms }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         let stdout = '', stderr = '';
         const diagnostics: unknown[] = [];
         const host = new BrowserKernel({
-            gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
             onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
             onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
+        }, {
+            gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
         });
         const runs: Run[] = [];
         try {
-            await host.start({ from: image, kernel, transferImage: true });
+            await internals(host).start({ from: image, kernel, transferImage: true });
             for (const { path, group } of arms) {
                 stdout = ''; stderr = '';
                 // An arm that starts in a group creates it, and it ends with
                 // the arm's program.
                 const memoryGroup = group === 'none' ? undefined
                     : { create: { name: group, memoryBytes: 512 * 65536, gpu: group === 'gpu' } };
-                const child = await host.spawn(path, [path], { ...(memoryGroup ? { memoryGroup } : {}), stdin: new Uint8Array() });
+                const child = await internals(host).spawn(path, [path], { ...(memoryGroup ? { memoryGroup } : {}), stdin: new Uint8Array() });
                 const code = await child.exit;
-                await (window as unknown as GroupsEnded).groupsEnded(host);
+                await (window as unknown as GroupsEnded).groupsEnded(internals(host));
                 runs.push({ arm: `${path} ${group}`, code, stdout, stderr });
             }
         } finally {

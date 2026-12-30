@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, truncateSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { NodeKernelHost, type NodeStartOptions } from "../src/node-kernel-host";
+import { NodeKernelHost, type NodeMachineStartOptions, internals } from "../src/node-kernel-host";
 import { imageActivationRecord } from "../../apps/browser-demos/test/support/image-activation-record";
 import {
   buildKifsGuestFixture, capacityProgram, kifsGuestPath, kifsGuestProgram, kifsGuestSuccess,
@@ -35,7 +35,7 @@ describe("KIFS v3 images", () => {
     const start = () => ({ from: image(), kernel, lazyFiles: { closedAssets: fixture.assets } });
     const program = computer();
     try {
-      await program.start(start());
+      await internals(program).start(start());
       const { exit } = await program.spawn(
         kifsGuestPath, [kifsGuestPath, "image"], { uid: 0, gid: 0 },
       );
@@ -50,18 +50,18 @@ describe("KIFS v3 images", () => {
     const source = computer();
     let exported: Uint8Array;
     try {
-      await source.start(start());
+      await internals(source).start(start());
       expect(text(await source.readFileFromVfs("/opt/deferred/member"))).toBe("deferred KIFS guest file\n");
       expect(text(await source.readFileFromVfs("/opt/deferred/file"))).toBe("deferred KIFS guest file\n");
       await source.writeFileToVfs("/opt/captured", new Uint8Array([7]));
-      exported = await source.exportRootfsImage();
+      exported = await internals(source).exportRootfsImage();
     } finally {
       await source.destroy();
     }
 
     const restored = new NodeKernelHost();
     try {
-      await restored.start({ from: exported, kernel, lazyFiles: { closedAssets: fixture.assets } });
+      await internals(restored).start({ from: exported, kernel, lazyFiles: { closedAssets: fixture.assets } });
       expect(await restored.readFileFromVfs("/opt/captured")).toEqual(new Uint8Array([7]));
       expect(text(await restored.readFileFromVfs("/opt/deferred/member"))).toBe("deferred KIFS guest file\n");
     } finally {
@@ -74,11 +74,11 @@ describe("KIFS v3 images", () => {
     const file = (path: string, suffix = "") => join(directory, `${path}${suffix}`);
     // A function, because the image is built before the first test.
     const image = () => ({ from: { file: fixture.path }, kernel, lazyFiles: { closedAssets: fixture.assets } });
-    const computer = (path: string, mustExist = false): NodeStartOptions =>
+    const computer = (path: string, mustExist = false): NodeMachineStartOptions =>
       ({ ...image(), savedComputer: { name: file(path), mustExist } });
-    const use = async (host: NodeKernelHost, start: NodeStartOptions, run: () => Promise<void>) => {
+    const use = async (host: NodeKernelHost, start: NodeMachineStartOptions, run: () => Promise<void>) => {
       try {
-        await host.start(start);
+        await internals(host).start(start);
         await run();
       } finally { await host.destroy(); }
     };
@@ -94,7 +94,7 @@ describe("KIFS v3 images", () => {
         expect(await exit).toBe(0);
         expect(text(await first.readFileFromVfs("/opt/deferred/member"))).toBe("deferred KIFS guest file\n");
         await first.writeFileToVfs("/opt/kept", new Uint8Array([7]));
-        await first.prepareVfsDirectory("/srv/data/private", 0o750, 1000, 1001);
+        await internals(first).prepareVfsDirectory("/srv/data/private", 0o750, 1000, 1001);
       });
       // The image, and what the disk remembers of it.
       const added = statSync(file(path, ".g0.volume")).size - fixture.image.length;
@@ -105,10 +105,10 @@ describe("KIFS v3 images", () => {
       const second = new NodeKernelHost();
       await use(second, computer(path, true), async () => {
         expect(await second.readFileFromVfs("/opt/kept")).toEqual(new Uint8Array([7]));
-        expect(await second.statVfsPath("/srv/data/private")).toMatchObject({ mode: 0o40750, uid: 1000, gid: 1001 });
-        expect(await second.statVfsPath("/srv/data")).toMatchObject({ mode: 0o40755, uid: 0, gid: 0 });
+        expect(await internals(second).statVfsPath("/srv/data/private")).toMatchObject({ mode: 0o40750, uid: 1000, gid: 1001 });
+        expect(await internals(second).statVfsPath("/srv/data")).toMatchObject({ mode: 0o40755, uid: 0, gid: 0 });
         expect(text(await second.readFileFromVfs("/opt/deferred/file"))).toBe("deferred KIFS guest file\n");
-        saved = await second.exportRootfsImage();
+        saved = await internals(second).exportRootfsImage();
       });
       // The export is an image, not a copy of this computer's disk.
       const third = new NodeKernelHost();
@@ -130,7 +130,7 @@ describe("KIFS v3 images", () => {
       truncateSync(file(path, ".g0.volume-redo"));
       rmSync(file(path, ".g0.volume-seal"));
       const expected = new NodeKernelHost();
-      try { await expect(expected.start(computer(path, true))).rejects.toThrow("no valid journal generation"); }
+      try { await expect(internals(expected).start(computer(path, true))).rejects.toThrow("no valid journal generation"); }
       finally { await expected.destroy(); }
 
       const second = new NodeKernelHost();
@@ -157,7 +157,7 @@ describe("KIFS v3 images", () => {
     it("is not made when an existing computer was asked for", async () => {
       const path = "absent";
       const host = new NodeKernelHost();
-      try { await expect(host.start(computer(path, true))).rejects.toThrow("no valid journal generation"); }
+      try { await expect(internals(host).start(computer(path, true))).rejects.toThrow("no valid journal generation"); }
       finally { await host.destroy(); }
       expect(existsSync(file(path, ".g0.volume"))).toBe(false);
     });
@@ -167,7 +167,7 @@ describe("KIFS v3 images", () => {
     const saved = mkdtempSync(join(tmpdir(), "kandelo-kifs-v3-saved-"));
     const path = join(saved, "computer");
     const owner = new NodeKernelHost();
-    try { await owner.start({ from: { file: fixture.path }, kernel, savedComputer: { name: path } }); } finally { await owner.destroy(); }
+    try { await internals(owner).start({ from: { file: fixture.path }, kernel, savedComputer: { name: path } }); } finally { await owner.destroy(); }
     const host = new NodeKernelHost();
     try {
       await expect(host.start({ from: { file: `${path}.g0.volume` }, kernel })).rejects.toThrow("errno 5");

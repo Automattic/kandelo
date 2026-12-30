@@ -54,7 +54,7 @@ test("offers files and streams to the agent and receives outputs in the browser"
   const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
 
   const result = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl }) => {
-    const { BrowserKernel } = await import(moduleUrl);
+    const { BrowserKernel, internals } = await import(moduleUrl);
     let stderr = "";
     const kernel = new BrowserKernel({
       onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
@@ -65,7 +65,7 @@ test("offers files and streams to the agent and receives outputs in the browser"
         from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
         kernel: await (await fetch(kernelUrl)).arrayBuffer(),
       });
-      const consumerBefore = await kernel.exchange.consumerState();
+      const consumerBefore = await internals(kernel).exchange.consumerState();
 
       // Into the machine: a file and a stream, saved by the vendor catch-all.
       const stream = new ReadableStream<Uint8Array>({
@@ -75,7 +75,7 @@ test("offers files and streams to the agent and receives outputs in the browser"
           controller.close();
         },
       });
-      const batch = await kernel.exchange.offer([
+      const batch = await internals(kernel).exchange.offer([
         { name: "notes.txt", source: new Blob(["from the browser"]) },
         { name: "feed.log", source: stream },
       ], { source: "drop" });
@@ -86,7 +86,7 @@ test("offers files and streams to the agent and receives outputs in the browser"
       // Out of the machine: a stored and a streamed output.
       const outputs: Record<string, { kind: string; text: string }> = {};
       const listening = new AbortController();
-      kernel.exchange.onOutput(async (output: { name: string; kind: string; read(): ReadableStream<Uint8Array> }) => {
+      internals(kernel).exchange.onOutput(async (output: { name: string; kind: string; read(): ReadableStream<Uint8Array> }) => {
         outputs[output.name] = { kind: output.kind, text: await new Response(output.read()).text() };
       }, { signal: listening.signal });
       await kernel.writeFileToVfs("/tmp/report.txt", new TextEncoder().encode("a report"));
@@ -98,7 +98,7 @@ test("offers files and streams to the agent and receives outputs in the browser"
       const deadline = Date.now() + 20_000;
       while (Object.keys(outputs).length < 2 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
       listening.abort();
-      return { consumerBefore, settled, saved, streamed, storedExit, streamExit, outputs, stats: kernel.exchange.stats(), stderr };
+      return { consumerBefore, settled, saved, streamed, storedExit, streamExit, outputs, stats: internals(kernel).exchange.stats(), stderr };
     } finally {
       await kernel.destroy();
     }

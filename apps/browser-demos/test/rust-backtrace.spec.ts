@@ -58,7 +58,7 @@ for (const mode of ["capture", "thread", "subprocess", "panic", "inlined"]) {
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async ({ moduleUrl, jobModuleUrl, origin, guest, mode }) => {
-      const [{ BrowserKernel }, { readRustCompilerJob }] = await Promise.all([
+      const [{ BrowserKernel, internals }, { readRustCompilerJob }] = await Promise.all([
         import(/* @vite-ignore */ moduleUrl), import(/* @vite-ignore */ jobModuleUrl),
       ]);
       const host = new BrowserKernel();
@@ -72,12 +72,12 @@ for (const mode of ["capture", "thread", "subprocess", "panic", "inlined"]) {
           from: new Uint8Array(await fetchBytes("/image.vfs")),
           kernel: await fetchBytes("/kernel.wasm"),
         });
-        const command = await host.spawn(guest, [guest, mode], {
+        const command = await internals(host).spawn(guest, [guest, mode], {
           env: [`RUST_BACKTRACE=${mode === "panic" ? "1" : "0"}`],
           ownedJob: { id: `backtrace-${mode}`, timeoutMs: 30_000 },
         });
         void command.exit.catch(() => {});
-        return await readRustCompilerJob(host, `backtrace-${mode}`, 40_000);
+        return await readRustCompilerJob(internals(host), `backtrace-${mode}`, 40_000);
       } finally { await host.destroy(); }
     }, {
       moduleUrl: new URL(`/@fs/${join(repo, "host/src/browser-kernel-host.ts")}`, baseURL).href,

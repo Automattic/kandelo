@@ -31,7 +31,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 import { SESSION_MEMORY_GROUP, WLROOTS_ENV, compositorFiles, groupedProgram, packageProgram, requireSession, sessionRootfs } from "./wlroots-session";
 import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
@@ -114,14 +114,14 @@ describe("wlterm — libkwl terminal renders shell output and routes typed input
 
       try {
         await host.start({ from: await wltermRootfs(compositor, letter) });
-        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
+        internals(host).reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const env = [...WLROOTS_ENV, "PATH=/usr/bin:/bin", "HOME=/root",
           "TERM=vt100", "SWAYSOCK=/tmp/sway-ipc.sock"];
         const args = compositor === "cage" ? ["cage", "--",
           "/usr/bin/wlterm", "--watch", "READY", "--watch", `GOT[${letter}]`,
           "/bin/bash", "/usr/bin/session"] : ["sway"];
-        const { exit: compositorExit } = await host.spawn(`/usr/bin/${compositor}`, args,
+        const { exit: compositorExit } = await internals(host).spawn(`/usr/bin/${compositor}`, args,
           { env, memoryGroup: SESSION_MEMORY_GROUP });
 
         // The window mapped and committed its first frame.
@@ -133,21 +133,21 @@ describe("wlterm — libkwl terminal renders shell output and routes typed input
         // to the focused wlterm surface; libkwl compiles the
         // keycode to a keysym; vt100 maps it to bytes written to the PTY.
         if (shift) {
-          host.reportInput(evdevRecords([0, EV_KEY, KEY_LEFTSHIFT, 1]));
-          host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+          internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_LEFTSHIFT, 1]));
+          internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
         }
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_A, 1]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_A, 0]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_A, 1]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_A, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
         if (shift) {
-          host.reportInput(evdevRecords([0, EV_KEY, KEY_LEFTSHIFT, 0]));
-          host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+          internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_LEFTSHIFT, 0]));
+          internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
         }
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_ENTER, 1]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
-        host.reportInput(evdevRecords([0, EV_KEY, KEY_ENTER, 0]));
-        host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_ENTER, 1]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_KEY, KEY_ENTER, 0]));
+        internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
 
         // An injected modifier character would make this exact marker fail.
         await waitFor(out, `WLTERM_GRID "GOT[${letter}]"`, 20_000, dump);
@@ -189,11 +189,11 @@ describe("wlterm — libkwl terminal renders shell output and routes typed input
 
       try {
         await host.start({ from: await wltermRootfs() });
-        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
+        internals(host).reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         // WEXITSTATUS is undefined for a signal death, so the status must not
         // reach the grid as a code=.
-        const { exit: cageExit } = await host.spawn(
+        const { exit: cageExit } = await internals(host).spawn(
           "/usr/bin/cage",
           ["cage", "--", "/usr/bin/wlterm", "/bin/bash", "-c", `kill -${SIGKILL} $$`],
           { env: [...WLROOTS_ENV, "PATH=/usr/bin:/bin", "HOME=/root", "TERM=vt100"], memoryGroup: SESSION_MEMORY_GROUP },

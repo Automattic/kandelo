@@ -42,7 +42,7 @@ import {
   tryResolveBinaries,
 } from "../src/binary-resolver";
 import { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload } from "../src/constants";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { resolveImageOwnedLazyAsset } from "../src/vfs/vfs-asset-group-reference";
 import { extractZipEntry, parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 import { SHELL_LAZY_BINARY_SPECS, shellLazyPlaceholderUrl } from "../../images/vfs/lib/init/shell-program-manifests";
@@ -405,7 +405,7 @@ describe.skipIf(!available)("SDK equivalence: inside Kandelo and on the build ma
       }
 
       try {
-        await host.start({
+        await internals(host).start({
           from: shell!,
           kernel: arrayBuffer(kernel!),
           lazyFiles: { urlBase: lazyBase, assetDirectory: lazyBase, closedAssets: [{

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { configureWordPressRuntime } from "../../packages/registry/service-vfs-demo";
@@ -51,7 +51,7 @@ it("runs MariaDB mixed writes and source-free live recovery through the Node hos
       logs = "";
       const persistent = phase !== "memory-baseline";
       const started = performance.now();
-      host = new NodeKernelHost({ maxWorkers: 16, maxPages: 4096, kernelMaxPages: 12288, onStdout: accept, onStderr: accept });
+      host = new NodeKernelHost({ maxWorkers: 16, maxPages: 4096, onStdout: accept, onStderr: accept }, { kernelMaxPages: 12288 });
       await host.start(persistent
         ? { from: { file: imagePath }, savedComputer: { name: join(directory, "computer"), mustExist: phase === "persistent-reopen" } }
         : { from: new Uint8Array(readFileSync(imagePath)) });
@@ -72,7 +72,7 @@ it("runs MariaDB mixed writes and source-free live recovery through the Node hos
         if (serviceExited || Date.now() >= deadline) throw new Error(`MariaDB ${phase} did not become ready: ${logs}`);
         await new Promise(resolve => setTimeout(resolve, 250));
       }
-      const kernelPages = await host.getKernelMemoryPages();
+      const kernelPages = await internals(host).getKernelMemoryPages();
       expect(kernelPages).toBeLessThanOrEqual(12288);
       timings.push({ phase, elapsedMs: performance.now() - started, kernelPages });
       if (phase === "persistent-install") {
@@ -105,7 +105,7 @@ for ((index=0; index<4; index++)); do dd if=/dev/zero of=/home/projects/node-wor
 for ((index=0; index<64; index++)); do printf 'value-%s\\n' "$index" > /home/projects/node-workload/file-$index; done
 sync`);
         timings.push({ phase: "guest-write-and-sync-32MiB", elapsedMs: performance.now() - mutationStarted,
-          kernelPages: await host.getKernelMemoryPages() });
+          kernelPages: await internals(host).getKernelMemoryPages() });
       }
       if (persistent) {
         const post = await request(`/index.php?rest_route=/wp/v2/posts/${postId}`);
@@ -119,7 +119,7 @@ sync`);
 for ((index=0; index<4; index++)); do test "$(sha256sum /home/projects/node-workload/blob-$index | cut -d ' ' -f 1)" = ${blobHash}; done
 for ((index=0; index<64; index++)); do test "$(cat /home/projects/node-workload/file-$index)" = "value-$index"; done`);
         timings.push({ phase: `${phase}:read-32MiB`, elapsedMs: performance.now() - readStarted,
-          kernelPages: await host.getKernelMemoryPages() });
+          kernelPages: await internals(host).getKernelMemoryPages() });
         const report = parseFilesystemMemory(await command("printf 'FS_MEMORY_BEGIN\\n'; cat /proc/kandelo/fs_memory; printf 'FS_MEMORY_END\\n'"));
         validateFilesystemMemoryBounds(report);
         memory.push({ phase, report });

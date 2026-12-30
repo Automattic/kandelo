@@ -125,9 +125,13 @@ function stubPersistenceWebLocks(): Set<string> {
 
 // SharedArrayBuffer + WebAssembly.Memory aren't available in some Node
 // configurations. We use the real ones (Node supports them).
+/** Of the copy of the module that the test has loaded. */
+let internals: typeof import("../src/browser-kernel-host").internals;
+
 async function loadBrowserKernel() {
   // Dynamic import after globals are stubbed.
   const mod = await import("../src/browser-kernel-host");
+  internals = mod.internals;
   return mod.BrowserKernel as typeof import("../src/browser-kernel-host").BrowserKernel;
 }
 
@@ -229,9 +233,9 @@ describe("BrowserKernel", () => {
   it("forwards exact generation observations without manufacturing a Worker", async () => {
     const BrowserKernel = await loadBrowserKernel();
     const callback = vi.fn((_event: import("../src/process-generation-observation").ProcessGenerationEvent) => { throw Error("observer"); });
-    const kernel = new BrowserKernel({ onProcessGenerationEvent: callback });
+    const kernel = new BrowserKernel({}, { onProcessGenerationEvent: callback });
     const event = { kind: "admitted" as const, pid: 41, executionId: 9 };
-    const testable = kernel as unknown as { handleWorkerMessage(message: unknown, observationRealm?: number): void };
+    const testable = internals(kernel) as unknown as { handleWorkerMessage(message: unknown, observationRealm?: number): void };
     expect(() => testable.handleWorkerMessage({ type: "process_generation_event", event }, 7)).not.toThrow();
     expect(callback).toHaveBeenCalledWith({ ...event, realmId: 7 });
     expect(Object.isFrozen(callback.mock.calls[0][0])).toBe(true);
@@ -241,8 +245,9 @@ describe("BrowserKernel", () => {
 
   it.each([false, true])("selects process generation observation at normal init (%s)", async enabled => {
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({
-      onProcessGenerationEvent: enabled ? () => {} : undefined });
+    const kernel = new BrowserKernel({}, {
+      onProcessGenerationEvent: enabled ? () => {} : undefined,
+    });
     const init = kernel.start({ from: new Uint8Array([4, 5, 6]), kernel: new Uint8Array([1, 2, 3]).buffer });
     await vi.waitFor(() => expect(MockWorker.instances[0]?.lastMessage("init")).toBeDefined());
     const worker = MockWorker.instances[0]!;
@@ -289,7 +294,7 @@ describe("BrowserKernel", () => {
     worker.simulateMessage({ type: "ready" });
     await init;
     const progress = vi.fn();
-    const exporting = kernel.exportRootfsImageToFile({} as FileSystemFileHandle, progress);
+    const exporting = internals(kernel).exportRootfsImageToFile({} as FileSystemFileHandle, progress);
     await vi.waitFor(() => expect(worker.lastMessage("export_rootfs_image_to_file")).toBeDefined());
     const request = worker.lastMessage("export_rootfs_image_to_file");
     expect(request.file).toEqual({ path: ["probe.vfs"] });
@@ -303,7 +308,7 @@ describe("BrowserKernel", () => {
     await exporting;
     worker.simulateMessage({ type: "rootfs_image_export_progress", requestId: request.requestId, progress: event });
     expect(progress).toHaveBeenCalledTimes(1);
-    const rejected = kernel.exportRootfsImageToFile({} as FileSystemFileHandle, progress);
+    const rejected = internals(kernel).exportRootfsImageToFile({} as FileSystemFileHandle, progress);
     await vi.waitFor(() => expect(worker.lastMessage("export_rootfs_image_to_file").requestId).not.toBe(request.requestId));
     const failedRequest = worker.lastMessage("export_rootfs_image_to_file");
     worker.simulateMessage({ type: "response", requestId: failedRequest.requestId, error: "storage full" });
@@ -372,7 +377,7 @@ describe("BrowserKernel", () => {
     const kernel = new BrowserKernel();
     const source = new Uint8Array([1, 2, 3, 4]);
     const url = "https://github.com/example/project/releases/download/v1/a.tar.gz";
-    const initPromise = kernel.start({
+    const initPromise = internals(kernel).start({
       from: new Uint8Array(0),
       kernel: new ArrayBuffer(8),
       lazyFiles: { closedAssets: [{
@@ -424,7 +429,7 @@ describe("BrowserKernel", () => {
     const kernel = new BrowserKernel();
     const owned = new ArrayBuffer(4);
     new Uint8Array(owned).set([4, 3, 2, 1]);
-    const initPromise = kernel.start({
+    const initPromise = internals(kernel).start({
       from: owned,
       kernel: new ArrayBuffer(8),
       transferImage: true,
@@ -445,7 +450,7 @@ describe("BrowserKernel", () => {
   it("keeps an explicitly empty lazy transport closed in the worker", async () => {
     const BrowserKernel = await loadBrowserKernel();
     const kernel = new BrowserKernel();
-    const initPromise = kernel.start({ from: new Uint8Array(0), kernel: new ArrayBuffer(8), lazyFiles: { closedAssets: [] } });
+    const initPromise = internals(kernel).start({ from: new Uint8Array(0), kernel: new ArrayBuffer(8), lazyFiles: { closedAssets: [] } });
 
     await new Promise((resolve) => setTimeout(resolve, 0));
     const worker = MockWorker.instances[0]!;
@@ -563,7 +568,7 @@ describe("BrowserKernel", () => {
   it("tells the kernel all about a program in one message", async () => {
     const BrowserKernel = await loadBrowserKernel();
     const events: unknown[] = [];
-    const kernel = new BrowserKernel({ env: ["HOME=/root"], onProcessEvent: (event: unknown) => events.push(event) });
+    const kernel = new BrowserKernel({}, { env: ["HOME=/root"], onProcessEvent: (event: unknown) => events.push(event) });
     const init = kernel.start({ from: new Uint8Array(0), kernel: new ArrayBuffer(8) });
     await new Promise((resolve) => setTimeout(resolve, 0));
     const worker = MockWorker.instances[0]!;
@@ -687,13 +692,13 @@ describe("BrowserKernel", () => {
     const BrowserKernel = await loadBrowserKernel();
     const onProcessStdout = vi.fn();
     const onProcessStderr = vi.fn();
-    const kernel = new BrowserKernel({
+    const kernel = new BrowserKernel({}, {
       onProcessStdout,
       onProcessStderr,
     });
     const handle = (
-      kernel as unknown as { handleWorkerMessage(message: unknown): void }
-    ).handleWorkerMessage.bind(kernel);
+      internals(kernel) as unknown as { handleWorkerMessage(message: unknown): void }
+    ).handleWorkerMessage.bind(internals(kernel));
     const stdout = new Uint8Array([1, 2]);
     const stderr = new Uint8Array([3, 4]);
 
@@ -730,7 +735,7 @@ describe("BrowserKernel", () => {
       "Kernel worker error: worker crashed",
     );
 
-    const owner = kernel.getOwnedJobLifetime();
+    const owner = internals(kernel).getOwnedJobLifetime();
     expect(owner.closed).toBe(false);
     worker.onerror?.({ message: "worker crashed" });
     await exitRejection;
@@ -767,7 +772,7 @@ describe("BrowserKernel", () => {
     });
     const { exit } = await spawnPromise;
 
-    const pendingRequest = kernel.getKernelMemoryPages();
+    const pendingRequest = internals(kernel).getKernelMemoryPages();
     const fatalMessage = "reserved transfer execution trapped";
     const pendingRejection = expect(pendingRequest).rejects.toThrow(
       `Kernel worker failed: ${fatalMessage}`,
@@ -777,7 +782,7 @@ describe("BrowserKernel", () => {
     );
     const messagesBeforeFatal = worker.sent.length;
 
-    const owner = kernel.getOwnedJobLifetime();
+    const owner = internals(kernel).getOwnedJobLifetime();
     expect(owner.closed).toBe(false);
     worker.simulateMessage({ type: "kernel_fatal", error: fatalMessage });
 
@@ -785,7 +790,7 @@ describe("BrowserKernel", () => {
     expect(worker.terminated).toBe(true);
     expect(owner.closed).toBe(true);
 
-    await expect(kernel.getKernelMemoryPages()).rejects.toThrow(
+    await expect(internals(kernel).getKernelMemoryPages()).rejects.toThrow(
       `Kernel worker failed: ${fatalMessage}`,
     );
     expect(worker.sent).toHaveLength(messagesBeforeFatal);
@@ -817,7 +822,7 @@ describe("BrowserKernel", () => {
       ppid?: number;
       exitStatus?: number;
     }> = [];
-    const kernel = new BrowserKernel({
+    const kernel = new BrowserKernel({}, {
       onProcessEvent: (event) => processEvents.push(event),
     });
 
@@ -906,8 +911,8 @@ describe("BrowserKernel", () => {
     await new Promise((r) => setTimeout(r, 0));
 
     const seen: unknown[] = [];
-    const off = kernel.subscribeVfsChanges("/home/maker/mcp", (event) => seen.push(event));
-    const offOther = kernel.subscribeVfsChanges("/home/maker/mcp", () => {});
+    const off = internals(kernel).subscribeVfsChanges("/home/maker/mcp", (event) => seen.push(event));
+    const offOther = internals(kernel).subscribeVfsChanges("/home/maker/mcp", () => {});
     const watches = w.sent.filter(({ data }) => (data as any).type === "machine_request");
     expect(watches).toHaveLength(1);
     const { requestId, record } = watches[0]!.data as any;
@@ -973,7 +978,7 @@ describe("BrowserKernel", () => {
     w.simulateMessage({ type: "machine_answer", requestId: write.requestId, pieces: [], end: 0 });
     await writePromise;
 
-    const snapshotPromise = kernel.readFileSnapshotFromVfs("/php-src/generated.php");
+    const snapshotPromise = internals(kernel).readFileSnapshotFromVfs("/php-src/generated.php");
     await new Promise((r) => setTimeout(r, 0));
     w.simulateMessage({
       type: "machine_answer",
@@ -995,7 +1000,7 @@ describe("BrowserKernel", () => {
     const BrowserKernel = await loadBrowserKernel();
     const kernel = new BrowserKernel();
 
-    await expect(kernel.exportRootfsImage()).rejects.toThrow(
+    await expect(internals(kernel).exportRootfsImage()).rejects.toThrow(
       "rootfs export requires an initialized kernel",
     );
     expect(MockWorker.instances).toHaveLength(0);
@@ -1011,7 +1016,7 @@ describe("BrowserKernel", () => {
     worker.simulateMessage({ type: "ready" });
     await initPromise;
 
-    const exportPromise = kernel.exportRootfsImage();
+    const exportPromise = internals(kernel).exportRootfsImage();
     await new Promise((resolve) => setTimeout(resolve, 0));
     const request = worker.lastMessage("export_rootfs_image");
     expect(request).toMatchObject({ type: "export_rootfs_image" });
@@ -1036,7 +1041,7 @@ describe("BrowserKernel", () => {
     worker.simulateMessage({ type: "ready" });
     await initPromise;
 
-    const malformedPromise = kernel.exportRootfsImage();
+    const malformedPromise = internals(kernel).exportRootfsImage();
     await new Promise((resolve) => setTimeout(resolve, 0));
     const malformed = worker.lastMessage("export_rootfs_image");
     worker.simulateMessage({
@@ -1048,7 +1053,7 @@ describe("BrowserKernel", () => {
       "kernel worker returned an invalid rootfs image",
     );
 
-    const rejectedPromise = kernel.exportRootfsImage();
+    const rejectedPromise = internals(kernel).exportRootfsImage();
     await new Promise((resolve) => setTimeout(resolve, 0));
     const rejected = worker.lastMessage("export_rootfs_image");
     worker.simulateMessage({
@@ -1071,8 +1076,8 @@ describe("BrowserKernel", () => {
     worker.simulateMessage({ type: "ready" });
     await initPromise;
 
-    const first = kernel.exportRootfsImage();
-    const second = kernel.exportRootfsImage();
+    const first = internals(kernel).exportRootfsImage();
+    const second = internals(kernel).exportRootfsImage();
     await new Promise((resolve) => setTimeout(resolve, 0));
     const requests = worker.sent
       .map(({ data }) => data)
@@ -1286,7 +1291,7 @@ describe("BrowserKernel", () => {
     w.simulateMessage({ type: "response", requestId: spawn.requestId, result: 100 });
     await bootPromise;
 
-    const owner = kernel.getOwnedJobLifetime();
+    const owner = internals(kernel).getOwnedJobLifetime();
     expect(owner.closed).toBe(false);
     const destroyPromise = kernel.destroy();
     await new Promise((r) => setTimeout(r, 0));
@@ -1317,7 +1322,7 @@ describe("BrowserKernel", () => {
 
     const memory = new SharedArrayBuffer(WASM_PAGE_SIZE);
     (
-      kernel as unknown as {
+      internals(kernel) as unknown as {
         handleWorkerMessage(message: unknown): void;
       }
     ).handleWorkerMessage({
@@ -1332,8 +1337,8 @@ describe("BrowserKernel", () => {
       fmt: "BGRA32",
       pixels: memory,
     });
-    const { earlyPtyOutput } = kernel as unknown as { earlyPtyOutput: Map<number, unknown> };
-    (kernel as unknown as { handleWorkerMessage(message: unknown): void })
+    const { earlyPtyOutput } = internals(kernel) as unknown as { earlyPtyOutput: Map<number, unknown> };
+    (internals(kernel) as unknown as { handleWorkerMessage(message: unknown): void })
       .handleWorkerMessage({ type: "pty_output", pid: 41, data: new Uint8Array([1]) });
     expect(earlyPtyOutput.size).toBe(1);
 
@@ -1348,8 +1353,8 @@ describe("BrowserKernel", () => {
     await destroyPromise;
 
     expect(worker.terminated).toBe(true);
-    expect(kernel.framebuffers.get(41)?.hostBuffer?.buffer).toBeUndefined();
-    expect(kernel.framebuffers.get(41)).toBeUndefined();
+    expect(internals(kernel).framebuffers.get(41)?.hostBuffer?.buffer).toBeUndefined();
+    expect(internals(kernel).framebuffers.get(41)).toBeUndefined();
     expect(earlyPtyOutput.size).toBe(0);
     expect(diagnostics).toEqual([
       expect.stringContaining("incomplete graceful generation detach"),
@@ -1360,7 +1365,7 @@ describe("BrowserKernel", () => {
     const BrowserKernel = await loadBrowserKernel();
     const kernel = new BrowserKernel();
     const output = (pid: number, data: Uint8Array) =>
-      (kernel as unknown as { handleWorkerMessage(message: unknown): void })
+      (internals(kernel) as unknown as { handleWorkerMessage(message: unknown): void })
         .handleWorkerMessage({ type: "pty_output", pid, data });
     output(42, new Uint8Array([1, 2]));
     for (let index = 0; index < 100; index += 1) output(41, new Uint8Array(4_096));
@@ -1373,7 +1378,7 @@ describe("BrowserKernel", () => {
     expect(heard).toEqual([1, 2, 3, 4]);
 
     // What was kept is gone, so the memory does not grow with the output.
-    const { earlyPtyOutput } = kernel as unknown as { earlyPtyOutput: Map<number, { chunks: Uint8Array[] }> };
+    const { earlyPtyOutput } = internals(kernel) as unknown as { earlyPtyOutput: Map<number, { chunks: Uint8Array[] }> };
     expect([...earlyPtyOutput].map(([pid, { chunks }]) => [pid, chunks.length])).toEqual([[41, 0]]);
   });
 
@@ -1382,7 +1387,7 @@ describe("BrowserKernel", () => {
     try {
       const BrowserKernel = await loadBrowserKernel();
       const kernel = new BrowserKernel();
-      const testable = kernel as unknown as {
+      const testable = internals(kernel) as unknown as {
         workerStarted: boolean;
         initialized: boolean;
         kernelWorkerHandle: MockWorker;
@@ -1393,7 +1398,7 @@ describe("BrowserKernel", () => {
       testable.initialized = true;
       testable.kernelWorkerHandle = worker;
       testable.request = vi.fn(async () => ({ gracefulDetachComplete: true }));
-      const unsubscribe = kernel.subscribeSyscalls(vi.fn());
+      const unsubscribe = internals(kernel).subscribeSyscalls(vi.fn());
 
       expect(vi.getTimerCount()).toBe(1);
       await kernel.destroy();
@@ -1415,7 +1420,7 @@ describe("BrowserKernel", () => {
       const kernel = new BrowserKernel({
         onHostDiagnostic: diagnostic => diagnostics.push(diagnostic.message),
       });
-      const testable = kernel as unknown as {
+      const testable = internals(kernel) as unknown as {
         workerStarted: boolean;
         initialized: boolean;
         kernelWorkerHandle: MockWorker;
@@ -1449,7 +1454,7 @@ describe("BrowserKernel", () => {
       const kernel = new BrowserKernel({
         onHostDiagnostic: (diagnostic) => diagnostics.push(diagnostic.message),
       });
-      const testable = kernel as unknown as {
+      const testable = internals(kernel) as unknown as {
         workerStarted: boolean;
         initialized: boolean;
         kernelWorkerHandle: { terminated: boolean; terminate(): void };
@@ -1483,7 +1488,7 @@ describe("BrowserKernel", () => {
     const kernel = new BrowserKernel({
       onHostDiagnostic: (diagnostic) => diagnostics.push(diagnostic.message),
     });
-    const testable = kernel as unknown as {
+    const testable = internals(kernel) as unknown as {
       workerStarted: boolean;
       initialized: boolean;
       kernelWorkerHandle: MockWorker;
@@ -1532,10 +1537,10 @@ describe("BrowserKernel", () => {
 
     const competing = new BrowserKernel();
     const competingOptions = { ...options, savedComputer: { ...options.savedComputer, lock: "other-journal-lease-computer" } };
-    await expect(competing.start(competingOptions)).rejects.toThrow("journal is already open");
+    await expect(internals(competing).start(competingOptions)).rejects.toThrow("journal is already open");
     expect(MockWorker.instances).toHaveLength(1);
 
-    const testable = first as unknown as {
+    const testable = internals(first) as unknown as {
       initialized: boolean;
       workerStarted: boolean;
       request(): Promise<{ gracefulDetachComplete: true }>;
@@ -1544,20 +1549,20 @@ describe("BrowserKernel", () => {
     firstWorker.terminate = () => { throw new Error("injected terminate failure"); };
     await first.destroy();
     expect(testable.workerStarted).toBe(true);
-    expect(first.hasUnconfirmedKernelQuiescence()).toBe(true);
-    await expect(competing.start(competingOptions)).rejects.toThrow("journal is already open");
+    expect(internals(first).hasUnconfirmedKernelQuiescence()).toBe(true);
+    await expect(internals(competing).start(competingOptions)).rejects.toThrow("journal is already open");
 
     firstWorker.terminate = () => { firstWorker.terminated = true; };
     await first.destroy();
     expect(testable.workerStarted).toBe(false);
-    expect(first.hasUnconfirmedKernelQuiescence()).toBe(false);
+    expect(internals(first).hasUnconfirmedKernelQuiescence()).toBe(false);
     expect(held.size).toBe(0);
 
-    const retry = competing.start(competingOptions);
+    const retry = internals(competing).start(competingOptions);
     await vi.waitFor(() => expect(MockWorker.instances).toHaveLength(2));
     MockWorker.instances[1]!.simulateMessage({ type: "ready" });
     await retry;
-    (competing as unknown as { request(): Promise<{ gracefulDetachComplete: true }> }).request =
+    (internals(competing) as unknown as { request(): Promise<{ gracefulDetachComplete: true }> }).request =
       vi.fn(async () => ({ gracefulDetachComplete: true }));
     await competing.destroy();
     expect(held.size).toBe(0);
@@ -1568,11 +1573,11 @@ describe("BrowserKernel", () => {
     await vi.waitFor(() => expect(MockWorker.instances).toHaveLength(3));
     const failedWorker = MockWorker.instances[2]!;
     const rejectedCleanup = vi.fn(async () => { throw new Error("injected storage close failure"); });
-    (failed as unknown as { request(): Promise<unknown> }).request = rejectedCleanup;
+    (internals(failed) as unknown as { request(): Promise<unknown> }).request = rejectedCleanup;
     failedWorker.simulateMessage({ type: "init_error", error: "injected initialization failure" });
     await failedBootRejection;
     expect(rejectedCleanup).toHaveBeenCalledOnce();
-    expect(failed.hasUnconfirmedKernelQuiescence()).toBe(true);
+    expect(internals(failed).hasUnconfirmedKernelQuiescence()).toBe(true);
     expect(held.size).toBe(2);
   });
 
@@ -1590,16 +1595,16 @@ describe("BrowserKernel", () => {
       const rejection = expect(initialization).rejects.toThrow(outcome === "fatal" ? "injected fatal init" : "injected partial init");
       await vi.waitFor(() => expect(MockWorker.instances.some(worker => worker.lastMessage("init")?.savedComputer?.name === name)).toBe(true));
       const worker = MockWorker.instances[MockWorker.instances.length - 1]!;
-      expect(kernel.hasUnconfirmedKernelQuiescence()).toBe(true);
+      expect(internals(kernel).hasUnconfirmedKernelQuiescence()).toBe(true);
       expect(held.size).toBe(2);
       const rejectedCleanup = vi.fn(async () => { throw new Error("injected storage close failure"); });
-      (kernel as unknown as { request(): Promise<unknown> }).request = rejectedCleanup;
+      (internals(kernel) as unknown as { request(): Promise<unknown> }).request = rejectedCleanup;
       worker.simulateMessage(outcome === "fatal" ? { type: "kernel_fatal", error: "injected fatal init" }
         : { type: "init_error", error: "injected partial init" });
       await rejection;
       expect(rejectedCleanup).toHaveBeenCalledTimes(outcome === "ordinary" ? 1 : 0);
       expect(worker.terminated).toBe(true);
-      expect(kernel.hasUnconfirmedKernelQuiescence()).toBe(true);
+      expect(internals(kernel).hasUnconfirmedKernelQuiescence()).toBe(true);
       expect(held.size).toBe(2);
       await expect(kernel.start({
         from: { file: {} as FileSystemFileHandle },
@@ -1607,7 +1612,7 @@ describe("BrowserKernel", () => {
         savedComputer: { name },
       })).rejects.toThrow("already running");
       const competing = new BrowserKernel();
-      await expect(competing.start({
+      await expect(internals(competing).start({
         from: { file: {} as FileSystemFileHandle },
         kernel: new ArrayBuffer(8),
         savedComputer: { name, lock: `${name}-other` },
@@ -1635,7 +1640,7 @@ describe("BrowserKernel", () => {
       result: { gracefulDetachComplete: true } });
     await rejected;
     expect(worker.terminated).toBe(true);
-    expect(kernel.hasUnconfirmedKernelQuiescence()).toBe(false);
+    expect(internals(kernel).hasUnconfirmedKernelQuiescence()).toBe(false);
     expect(held.size).toBe(0);
 
     const retry = kernel.start(options);
@@ -1647,7 +1652,7 @@ describe("BrowserKernel", () => {
     worker.simulateMessage({ type: "kernel_fatal", error: "late old fatal error" });
     expect(held.size).toBe(2);
     expect(successor.terminated).toBe(false);
-    (kernel as unknown as { request(): Promise<unknown> }).request =
+    (internals(kernel) as unknown as { request(): Promise<unknown> }).request =
       vi.fn(async () => ({ gracefulDetachComplete: true }));
     await kernel.destroy();
     expect(held.size).toBe(0);
@@ -1670,7 +1675,7 @@ describe("BrowserKernel", () => {
     await vi.waitFor(() => expect(worker.lastMessage("destroy")).toBeDefined());
     worker.simulateMessage({ type: "response", requestId: worker.lastMessage("destroy").requestId, result: {} });
     await rejected;
-    expect(kernel.hasUnconfirmedKernelQuiescence()).toBe(true);
+    expect(internals(kernel).hasUnconfirmedKernelQuiescence()).toBe(true);
     expect(held.size).toBe(2);
   });
 
@@ -1695,7 +1700,7 @@ describe("BrowserKernel", () => {
       await vi.advanceTimersByTimeAsync(PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS);
       await rejected;
       worker.simulateMessage({ type: "response", requestId, result: { gracefulDetachComplete: true } });
-      expect(kernel.hasUnconfirmedKernelQuiescence()).toBe(true);
+      expect(internals(kernel).hasUnconfirmedKernelQuiescence()).toBe(true);
       expect(held.size).toBe(2);
     } finally {
       vi.useRealTimers();
@@ -1718,7 +1723,7 @@ describe("BrowserKernel", () => {
     vi.useFakeTimers();
     try {
       let lateResponse!: (value: unknown) => void;
-      const testable = kernel as unknown as { request(): Promise<unknown> };
+      const testable = internals(kernel) as unknown as { request(): Promise<unknown> };
       testable.request = vi.fn(() => new Promise((resolve) => { lateResponse = resolve; }));
       const destruction = kernel.destroy();
       await vi.advanceTimersByTimeAsync(2_000);
@@ -1726,15 +1731,15 @@ describe("BrowserKernel", () => {
       await vi.advanceTimersByTimeAsync(PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS - 2_000);
       await destruction;
       expect(worker.terminated).toBe(true);
-      expect(kernel.hasUnconfirmedKernelQuiescence()).toBe(true);
+      expect(internals(kernel).hasUnconfirmedKernelQuiescence()).toBe(true);
       expect(held.has("kandelo-rootfs-journal:timed-out-journal")).toBe(true);
 
       lateResponse({ gracefulDetachComplete: true });
       await Promise.resolve();
-      expect(kernel.hasUnconfirmedKernelQuiescence()).toBe(true);
+      expect(internals(kernel).hasUnconfirmedKernelQuiescence()).toBe(true);
       await expect(kernel.start(options)).rejects.toThrow("already running");
       const competing = new BrowserKernel();
-      await expect(competing.start({ ...options, savedComputer: { ...options.savedComputer, lock: "other-timed-out-computer" } })).rejects.toThrow("journal is already open");
+      await expect(internals(competing).start({ ...options, savedComputer: { ...options.savedComputer, lock: "other-timed-out-computer" } })).rejects.toThrow("journal is already open");
     } finally {
       vi.useRealTimers();
     }
@@ -1755,7 +1760,7 @@ describe("BrowserKernel", () => {
     await initialization;
     vi.useFakeTimers();
     try {
-      const testable = kernel as unknown as { request(): Promise<unknown> };
+      const testable = internals(kernel) as unknown as { request(): Promise<unknown> };
       testable.request = () => new Promise((resolve) => setTimeout(() => resolve({ gracefulDetachComplete: true }), 2_500));
       const destruction = kernel.destroy();
       await vi.advanceTimersByTimeAsync(2_001);
@@ -1765,7 +1770,7 @@ describe("BrowserKernel", () => {
       await destruction;
       expect(worker.terminated).toBe(true);
       expect(held.size).toBe(0);
-      expect(kernel.hasUnconfirmedKernelQuiescence()).toBe(false);
+      expect(internals(kernel).hasUnconfirmedKernelQuiescence()).toBe(false);
       expect(kernel.getPersistenceShutdownFailure()).toBeNull();
     } finally { vi.useRealTimers(); }
   });
@@ -1779,7 +1784,7 @@ describe("BrowserKernel", () => {
       from: { file: {} as FileSystemFileHandle }, kernel: new ArrayBuffer(8), savedComputer: { name: "first-computer-journal", lock: lease },
     };
     const first = new BrowserKernel();
-    const initialization = first.start(options);
+    const initialization = internals(first).start(options);
     await vi.waitFor(() => expect(MockWorker.instances).toHaveLength(1));
     MockWorker.instances[0]!.simulateMessage({ type: "ready" });
     await initialization;
@@ -1787,19 +1792,19 @@ describe("BrowserKernel", () => {
 
     const competing = new BrowserKernel();
     const otherJournal = { ...options, savedComputer: { name: "second-computer-journal", lock: "shared-computer" } };
-    await expect(competing.start(otherJournal)).rejects.toThrow("computer is already running");
+    await expect(internals(competing).start(otherJournal)).rejects.toThrow("computer is already running");
     expect(MockWorker.instances).toHaveLength(1);
-    (first as unknown as { request(): Promise<{ gracefulDetachComplete: true }> }).request =
+    (internals(first) as unknown as { request(): Promise<{ gracefulDetachComplete: true }> }).request =
       vi.fn(async () => ({ gracefulDetachComplete: true }));
     await first.destroy();
-    await expect(competing.start(otherJournal)).rejects.toThrow("computer is already running");
+    await expect(internals(competing).start(otherJournal)).rejects.toThrow("computer is already running");
     await lease();
 
-    const retry = competing.start(otherJournal);
+    const retry = internals(competing).start(otherJournal);
     await vi.waitFor(() => expect(MockWorker.instances).toHaveLength(2));
     MockWorker.instances[1]!.simulateMessage({ type: "ready" });
     await retry;
-    (competing as unknown as { request(): Promise<{ gracefulDetachComplete: true }> }).request =
+    (internals(competing) as unknown as { request(): Promise<{ gracefulDetachComplete: true }> }).request =
       vi.fn(async () => ({ gracefulDetachComplete: true }));
     await competing.destroy();
     expect(held.size).toBe(0);
@@ -1832,13 +1837,13 @@ describe("BrowserKernel", () => {
     await vi.waitFor(() => expect(MockWorker.instances).toHaveLength(1));
     MockWorker.instances[0]!.simulateMessage({ type: "ready" });
     await initialization;
-    const testable = kernel as unknown as { request(): Promise<unknown> };
+    const testable = internals(kernel) as unknown as { request(): Promise<unknown> };
     testable.request = vi.fn(async () => ({
       gracefulDetachComplete: false,
       persistenceSyncFailure: "injected sync failure",
     }));
     await kernel.destroy();
-    expect(kernel.hasUnconfirmedKernelQuiescence()).toBe(false);
+    expect(internals(kernel).hasUnconfirmedKernelQuiescence()).toBe(false);
     expect(kernel.getPersistenceShutdownFailure()).toBe("injected sync failure");
     expect(held.size).toBe(0);
   });
@@ -1847,10 +1852,10 @@ describe("BrowserKernel", () => {
     const BrowserKernel = await loadBrowserKernel();
     const kernel = new BrowserKernel();
     const dispatch = (
-      kernel as unknown as {
+      internals(kernel) as unknown as {
         handleWorkerMessage(message: unknown): void;
       }
-    ).handleWorkerMessage.bind(kernel);
+    ).handleWorkerMessage.bind(internals(kernel));
 
     for (const [pid, status] of [[41, 0], [42, -1]] as const) {
       const memory = new SharedArrayBuffer(WASM_PAGE_SIZE);
@@ -1866,12 +1871,12 @@ describe("BrowserKernel", () => {
         fmt: "BGRA32",
         pixels: memory,
       });
-      expect(kernel.framebuffers.get(pid)?.hostBuffer?.buffer).toBe(memory);
-      expect(kernel.framebuffers.get(pid)).toBeDefined();
+      expect(internals(kernel).framebuffers.get(pid)?.hostBuffer?.buffer).toBe(memory);
+      expect(internals(kernel).framebuffers.get(pid)).toBeDefined();
 
       dispatch({ type: "exit", pid, generation: pid, status });
-      expect(kernel.framebuffers.get(pid)?.hostBuffer?.buffer).toBeUndefined();
-      expect(kernel.framebuffers.get(pid)).toBeUndefined();
+      expect(internals(kernel).framebuffers.get(pid)?.hostBuffer?.buffer).toBeUndefined();
+      expect(internals(kernel).framebuffers.get(pid)).toBeUndefined();
     }
   });
 
@@ -1880,13 +1885,13 @@ describe("BrowserKernel", () => {
     const kernel = new BrowserKernel();
     const worker = new MockWorker("mock://kernel");
     (
-      kernel as unknown as { kernelWorkerHandle: MockWorker }
+      internals(kernel) as unknown as { kernelWorkerHandle: MockWorker }
     ).kernelWorkerHandle = worker;
     const dispatch = (
-      kernel as unknown as {
+      internals(kernel) as unknown as {
         handleWorkerMessage(message: unknown): void;
       }
-    ).handleWorkerMessage.bind(kernel);
+    ).handleWorkerMessage.bind(internals(kernel));
     const pid = 41;
     const oldMemory = new SharedArrayBuffer(WASM_PAGE_SIZE);
     const successorMemory = new SharedArrayBuffer(WASM_PAGE_SIZE);
@@ -1921,8 +1926,8 @@ describe("BrowserKernel", () => {
       generation: 1,
     });
 
-    expect(kernel.framebuffers.get(pid)?.hostBuffer?.buffer).toBe(successorMemory);
-    expect(kernel.framebuffers.get(pid)).toBeDefined();
+    expect(internals(kernel).framebuffers.get(pid)?.hostBuffer?.buffer).toBe(successorMemory);
+    expect(internals(kernel).framebuffers.get(pid)).toBeDefined();
     expect(worker.lastMessage("fb_release_generation_ack")).toEqual({
       type: "fb_release_generation_ack",
       requestId: 73,
@@ -1934,8 +1939,8 @@ describe("BrowserKernel", () => {
       pid,
       generation: 2,
     });
-    expect(kernel.framebuffers.get(pid)?.hostBuffer?.buffer).toBeUndefined();
-    expect(kernel.framebuffers.get(pid)).toBeUndefined();
+    expect(internals(kernel).framebuffers.get(pid)?.hostBuffer?.buffer).toBeUndefined();
+    expect(internals(kernel).framebuffers.get(pid)).toBeUndefined();
     expect(worker.lastMessage("fb_release_generation_ack")).toEqual({
       type: "fb_release_generation_ack",
       requestId: 74,
@@ -1944,11 +1949,11 @@ describe("BrowserKernel", () => {
     // A bind from the just-released generation can be queued around teardown.
     // Keep a short terminal tombstone until the worker observes the ACK.
     bind(2, successorMemory);
-    expect(kernel.framebuffers.get(pid)?.hostBuffer?.buffer).toBeUndefined();
-    expect(kernel.framebuffers.get(pid)).toBeUndefined();
+    expect(internals(kernel).framebuffers.get(pid)?.hostBuffer?.buffer).toBeUndefined();
+    expect(internals(kernel).framebuffers.get(pid)).toBeUndefined();
     expect(
       (
-        kernel as unknown as {
+        internals(kernel) as unknown as {
           fbGenerationByPid: Map<
             number,
             { generation: number; released: boolean }
@@ -1960,7 +1965,7 @@ describe("BrowserKernel", () => {
     dispatch({ type: "fb_forget_generation", pid, generation: 2 });
     expect(
       (
-        kernel as unknown as {
+        internals(kernel) as unknown as {
           fbGenerationByPid: Map<number, unknown>;
         }
       ).fbGenerationByPid.has(pid),
@@ -1971,10 +1976,10 @@ describe("BrowserKernel", () => {
     const BrowserKernel = await loadBrowserKernel();
     const kernel = new BrowserKernel();
     const dispatch = (
-      kernel as unknown as {
+      internals(kernel) as unknown as {
         handleWorkerMessage(message: unknown): void;
       }
-    ).handleWorkerMessage.bind(kernel);
+    ).handleWorkerMessage.bind(internals(kernel));
     const pid = 51;
     const memory = new SharedArrayBuffer(WASM_PAGE_SIZE);
     const bind = () => dispatch({
@@ -1992,9 +1997,9 @@ describe("BrowserKernel", () => {
 
     bind();
     dispatch({ type: "fb_unbind", pid, generation: 3 });
-    expect(kernel.framebuffers.get(pid)?.hostBuffer?.buffer).toBeUndefined();
+    expect(internals(kernel).framebuffers.get(pid)?.hostBuffer?.buffer).toBeUndefined();
     bind();
-    expect(kernel.framebuffers.get(pid)?.hostBuffer?.buffer).toBe(memory);
+    expect(internals(kernel).framebuffers.get(pid)?.hostBuffer?.buffer).toBe(memory);
   });
 
   it("does not attach unused PCM memory when user activation primes the audio clock", async () => {
@@ -2006,12 +2011,12 @@ describe("BrowserKernel", () => {
     const worker = MockWorker.instances[0]!;
     worker.simulateMessage({ type: "ready", pcmPort: { close: vi.fn() } });
     await initialized;
-    expect(kernel.getAudioState()).toBe("unprepared");
+    expect(internals(kernel).getAudioState()).toBe("unprepared");
     expect(audio.AudioContextCtor).not.toHaveBeenCalled();
     const resumed = kernel.resumeAudio();
     expect(audio.context.resume).toHaveBeenCalledOnce();
     await resumed;
-    expect(kernel.getAudioState()).toBe("running");
+    expect(internals(kernel).getAudioState()).toBe("running");
     expect(audio.addModule).not.toHaveBeenCalled();
     expect(audio.AudioWorkletNodeCtor).not.toHaveBeenCalled();
     const destroyed = kernel.destroy();
@@ -2034,7 +2039,7 @@ describe("BrowserKernel", () => {
     const worker = MockWorker.instances[0]!;
     worker.simulateMessage({ type: "ready", pcmPort: { close: vi.fn() } });
     await initialized;
-    const unsubscribe = kernel.onAudioActivityChange(() => {});
+    const unsubscribe = internals(kernel).onAudioActivityChange(() => {});
     unsubscribe();
     await kernel.resumeAudio();
     expect(audio.AudioWorkletNodeCtor).not.toHaveBeenCalled();
@@ -2042,8 +2047,8 @@ describe("BrowserKernel", () => {
     await vi.waitFor(() => expect(audio.AudioWorkletNodeCtor).toHaveBeenCalledOnce());
     expect(audio.AudioContextCtor).toHaveBeenCalledOnce();
     expect(audio.context.resume).toHaveBeenCalledOnce();
-    expect(kernel.getAudioActivity()).toBe(true);
-    expect(kernel.getAudioState()).toBe("running");
+    expect(internals(kernel).getAudioActivity()).toBe(true);
+    expect(internals(kernel).getAudioState()).toBe("running");
     const destroyed = kernel.destroy();
     await vi.waitFor(() => expect(worker.lastMessage("destroy")).toBeDefined());
     worker.simulateMessage({ type: "response", requestId: worker.lastMessage("destroy").requestId,
@@ -2055,7 +2060,7 @@ describe("BrowserKernel", () => {
   it("forwards the PCM connection without receiving kernel memory", async () => {
     const audio = browserAudioGlobals();
     const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel({
+    const kernel = new BrowserKernel({}, {
       audioWorkletUrl: "/assets/kandelo-pcm-output.js",
     });
     const initPromise = kernel.start({ from: new Uint8Array(0), kernel: new ArrayBuffer(8) });
@@ -2064,11 +2069,11 @@ describe("BrowserKernel", () => {
     const pcmPort = { close: vi.fn() };
 
     worker.simulateMessage({ type: "ready", pcmPort });
-    expect(kernel.getAudioActivity()).toBe(false);
+    expect(internals(kernel).getAudioActivity()).toBe(false);
     worker.simulateMessage({ type: "audio_activity" });
     await initPromise;
     await vi.waitFor(() => {
-      expect(kernel.getAudioState()).toBe("suspended");
+      expect(internals(kernel).getAudioState()).toBe("suspended");
     });
 
     expect(audio.AudioContextCtor).toHaveBeenCalledOnce();
@@ -2084,10 +2089,10 @@ describe("BrowserKernel", () => {
     expect(audio.node.port.postMessage).toHaveBeenCalledWith(
       { type: "attach", port: pcmPort }, [pcmPort],
     );
-    expect(kernel.getAudioActivity()).toBe(true);
+    expect(internals(kernel).getAudioActivity()).toBe(true);
     expect(audio.node.connect).toHaveBeenCalledWith(audio.context.gain);
     expect(audio.context.gain.connect).toHaveBeenCalledWith(audio.context.destination);
-    kernel.setAudioMuted(true);
+    internals(kernel).setAudioMuted(true);
     expect(audio.context.gain.gain.value).toBe(0);
   });
 
@@ -2105,7 +2110,7 @@ describe("BrowserKernel", () => {
     worker.simulateMessage({ type: "audio_activity" });
     await initPromise;
     await vi.waitFor(() => {
-      expect(kernel.getAudioState()).toBe("suspended");
+      expect(internals(kernel).getAudioState()).toBe("suspended");
     });
     await kernel.resumeAudio();
 
@@ -2166,7 +2171,7 @@ describe("BrowserKernel", () => {
     expect(audio.context.state).toBe("suspended");
     expect(audio.node.disconnect).toHaveBeenCalledOnce();
     expect(audio.node.port.close).toHaveBeenCalledOnce();
-    expect(kernel.getAudioState()).toBe("unavailable");
+    expect(internals(kernel).getAudioState()).toBe("unavailable");
   });
 
   it("invokes native resume in the caller's stack even before worklet module loading completes", async () => {
@@ -2187,7 +2192,7 @@ describe("BrowserKernel", () => {
     loaded();
     await resumed;
     expect(audio.AudioWorkletNodeCtor).toHaveBeenCalledOnce();
-    expect(kernel.getAudioState()).toBe("running");
+    expect(internals(kernel).getAudioState()).toBe("running");
   });
 
   it("permits kernel replacement after confirmed audio memory detach while quarantining context reuse", async () => {
@@ -2202,7 +2207,7 @@ describe("BrowserKernel", () => {
     worker.simulateMessage({ type: "ready", pcmPort: { close: vi.fn() } });
     worker.simulateMessage({ type: "audio_activity" });
     await initialized;
-    await vi.waitFor(() => expect(kernel.getAudioState()).toBe("suspended"));
+    await vi.waitFor(() => expect(internals(kernel).getAudioState()).toBe("suspended"));
     let completeResume!: () => void;
     audio.context.resume.mockImplementationOnce(() => new Promise<void>(resolve => {
       completeResume = () => { audio.context.state = "running"; resolve(); };
@@ -2225,7 +2230,7 @@ describe("BrowserKernel", () => {
     replacementWorker.simulateMessage({ type: "ready", pcmPort: { close: vi.fn() } });
     replacementWorker.simulateMessage({ type: "audio_activity" });
     await replacement;
-    await vi.waitFor(() => expect(successor.getAudioState()).toBe("unavailable"));
+    await vi.waitFor(() => expect(internals(successor).getAudioState()).toBe("unavailable"));
     await expect(successor.resumeAudio()).rejects.toThrow("context is quarantined");
     expect(audio.AudioWorkletNodeCtor).toHaveBeenCalledOnce();
     completeResume();
@@ -2251,7 +2256,7 @@ describe("BrowserKernel", () => {
     worker.simulateMessage({ type: "ready", pcmPort: { close: vi.fn() } });
     worker.simulateMessage({ type: "audio_activity" });
     await initializing;
-    await vi.waitFor(() => expect(kernel.getAudioState()).toBe("suspended"));
+    await vi.waitFor(() => expect(internals(kernel).getAudioState()).toBe("suspended"));
     const held = stubPersistenceWebLocks();
     const request = navigator.locks.request as unknown as (
       name: string, options: unknown, operation: (lock: object | null) => Promise<unknown>,
@@ -2291,7 +2296,7 @@ describe("BrowserKernel", () => {
     await destruction;
     expect(worker.terminated).toBe(true);
     expect(kernel.getPersistenceShutdownFailure()).toBeNull();
-    expect(kernel.hasUnconfirmedKernelQuiescence()).toBe(false);
+    expect(internals(kernel).hasUnconfirmedKernelQuiescence()).toBe(false);
     expect(diagnostics.some(message => message.includes("PCM output shutdown failed"))).toBe(true);
     releaseAcquisition();
     releaseModule();

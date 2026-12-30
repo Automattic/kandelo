@@ -20,7 +20,7 @@ async function readNativeImage(page: Page, baseURL: string, image: Uint8Array, p
   await page.waitForFunction(() => (window as any).__testRunnerReady === true);
   const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
   return page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl, path, executable, lazyUrlMap }) => {
-    const { BrowserKernel } = await import(moduleUrl);
+    const { BrowserKernel, internals } = await import(moduleUrl);
     let stdout = "";
     let stderr = "";
     const downloads: Array<{ id: string; url: string; status: string }> = [];
@@ -29,17 +29,18 @@ async function readNativeImage(page: Page, baseURL: string, image: Uint8Array, p
       onHostDiagnostic: (diagnostic: { source: string; message: string }) => diagnostics.push(diagnostic),
       onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
+    }, {
       onLazyDownload: (event: { id: string; url: string; status: string }) => {
         downloads.push({ id: event.id, url: event.url, status: event.status });
       },
     });
     try {
-      await kernel.start({
+      await internals(kernel).start({
         from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
         kernel: await (await fetch(kernelUrl)).arrayBuffer(),
         lazyFiles: { urlMap: lazyUrlMap },
       });
-      const before = await kernel.statVfsPath(path);
+      const before = await internals(kernel).statVfsPath(path);
       const reads: Array<{ text?: string; error?: string }> = [];
       for (let read = 0; read < 2; read++) {
         try { reads.push({ text: new TextDecoder().decode(await kernel.readFileFromVfs(path)) }); }
@@ -51,7 +52,7 @@ async function readNativeImage(page: Page, baseURL: string, image: Uint8Array, p
           { env: ["INITIAL=parent", "REMOVE=before-fork"] });
         exitCode = await exit;
       }
-      return { before, after: await kernel.statVfsPath(path), reads, stdout, stderr, exitCode, downloads, diagnostics };
+      return { before, after: await internals(kernel).statVfsPath(path), reads, stdout, stderr, exitCode, downloads, diagnostics };
     } finally { await kernel.destroy(); }
   }, { moduleUrl: new URL(`/@fs/${modulePath}`, baseURL).href, kernelUrl, imageUrl, path, executable, lazyUrlMap });
 }

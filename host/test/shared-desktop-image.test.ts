@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import { NodeKernelHost } from '../src/node-kernel-host';
+import { NodeKernelHost, internals } from '../src/node-kernel-host';
 import { resolveBinary } from '../src/binary-resolver';
 import { readWasmCustomSectionPayload } from '../src/constants';
 import * as G from '../src/generated/program-extensions';
@@ -16,10 +16,11 @@ it('shared-desktop-node-startup: runs ordinary and grouped commands from the can
   let stdout = '', stderr = '';
   const diagnostics: unknown[] = [];
   const host = new NodeKernelHost({
-    memoryGroups: TEST_MEMORY_GROUPS,
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     onHostDiagnostic: event => diagnostics.push(event),
+  }, {
+    memoryGroups: TEST_MEMORY_GROUPS,
   });
   try {
     await host.start({ from: readFileSync(resolveBinary('programs/shell.kandelo-disk')) });
@@ -39,11 +40,11 @@ it('shared-desktop-node-startup: runs ordinary and grouped commands from the can
     expect(JSON.parse(new TextDecoder().decode(payload))).toMatchObject({ version: G.MEMORY_GROUP_VERSION,
       layout: G.MEMORY_GROUP_LAYOUT, sourceSha256 });
     // Inspecting or reading a lazy program must not create a group.
-    expect(await host.getMemoryGroupUsage()).toEqual([]);
+    expect(await internals(host).getMemoryGroupUsage()).toEqual([]);
 
     for (const backend of ['ordinary', 'memory-group'] as const) {
     stdout = ''; stderr = '';
-    const child = await host.spawn('/bin/sh', ['sh', '-c', [
+    const child = await internals(host).spawn('/bin/sh', ['sh', '-c', [
       'for p in /usr/bin/cage /usr/bin/foot /usr/bin/sway /usr/bin/sfwbar /usr/bin/freeciv /usr/bin/scummvm; do',
       '  test -x "$p" || exit 17;',
       'done;',
@@ -64,6 +65,6 @@ it('shared-desktop-node-startup: runs ordinary and grouped commands from the can
     // The grouped command's group ended with its last member: once every
     // image, replica and shared object is retired the kernel drops the
     // backing and returns the reservation, and the machine lists no group.
-    await expect.poll(() => host.getMemoryGroupUsage(), { timeout: 10_000 }).toEqual([]);
+    await expect.poll(() => internals(host).getMemoryGroupUsage(), { timeout: 10_000 }).toEqual([]);
   } finally { await host.destroy(); }
 }, 120_000);

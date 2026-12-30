@@ -52,7 +52,7 @@ test('installed npm preserves offline and controlled-registry behavior', async (
     try {
         await page.goto(new URL('/pages/test-runner/?minimal=1', baseURL).href);
         receipt.result = await page.evaluate(async ({ runnerUrl, kernelModuleUrl, lazyAssetsModuleUrl, origin, inventory }) => {
-            const [{ runNpmCases }, { BrowserKernel }, { imageOwnedLazyAssetDirectory }] = await Promise.all([
+            const [{ runNpmCases }, { BrowserKernel, internals }, { imageOwnedLazyAssetDirectory }] = await Promise.all([
                 import(/* @vite-ignore */ runnerUrl), import(/* @vite-ignore */ kernelModuleUrl),
                 import(/* @vite-ignore */ lazyAssetsModuleUrl),
             ]);
@@ -75,20 +75,22 @@ test('installed npm preserves offline and controlled-registry behavior', async (
                 }
             })();
             return runNpmCases(new Uint8Array(image), new Uint8Array(kernel), inventory, (options: any) => {
-                const browser = new BrowserKernel({ onProcessStdout: options.onStdout, onProcessStderr: options.onStderr,
-                    onHostDiagnostic: options.onHostDiagnostic, onProcessEvent: options.onProcessEvent,
+                const browser = new BrowserKernel({
+                    onHostDiagnostic: options.onHostDiagnostic,
+                }, {
+                    onProcessStdout: options.onStdout,
+                    onProcessStderr: options.onStderr,
+                    onProcessEvent: options.onProcessEvent,
                     onProcessGenerationEvent: options.onProcessGenerationEvent,
                     onLazyDownload: options.onLazyDownload,
                 });
                 return {
-                    init: (kernelWasm: ArrayBuffer) => browser.start({
-                      from: options.rootfsImage,
-                      kernel: kernelWasm,
-                      lazyFiles: { assetDirectory: imageOwnedLazyAssetDirectory() },
+                    start: (options: { from: Uint8Array; kernel: ArrayBuffer }) => browser.start({
+                        ...options, lazyFiles: { assetDirectory: imageOwnedLazyAssetDirectory() },
                     }),
                     spawn: browser.spawn.bind(browser),
-                    subscribeDestroyProgress: browser.subscribeDestroyProgress.bind(browser),
-                    enumProcs: browser.enumProcs.bind(browser), readDirFromVfs: browser.readDirFromVfs.bind(browser),
+                    subscribeDestroyProgress: internals(browser).subscribeDestroyProgress.bind(internals(browser)),
+                    enumProcs: internals(browser).enumProcs.bind(internals(browser)), readDirFromVfs: browser.readDirFromVfs.bind(browser),
                     readFileFromVfs: browser.readFileFromVfs.bind(browser), destroy: browser.destroy.bind(browser),
                 };
             }, (result: any) => { (globalThis as any).__npmCheckpoint(result); }, readinessStartedAt);

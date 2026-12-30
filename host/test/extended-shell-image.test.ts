@@ -101,6 +101,7 @@ describe.skipIf(extended === null || kernelPath === null)("shell with optional c
       enableTcpNetwork: true,
       onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
       onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
+    }, {
       onLazyDownload: (event) => {
         if (event.status !== "progress") lazy.push(`${event.status} ${event.url}`);
       },

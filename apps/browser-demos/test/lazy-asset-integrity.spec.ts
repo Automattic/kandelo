@@ -95,15 +95,16 @@ async function seedStaleBody(page: Page, originBody: Buffer) {
 /** Boot a kernel on the fixture image and read /font once. */
 async function readFont(page: Page) {
   await page.evaluate(async (moduleUrl) => {
-    const [{ BrowserKernel }, { LiveKernelHost, mountLazyDownloadToasts }] = await Promise.all([
+    const [{ BrowserKernel, internals }, { LiveKernelHost, mountLazyDownloadToasts }] = await Promise.all([
       import(moduleUrl),
       import("/test/lazy-download-summary-browser.ts"),
     ]);
     const host = new LiveKernelHost();
     const diagnostics: unknown[] = [];
     const kernel = new BrowserKernel({
-      onLazyDownload: (event: LazyDownloadEvent) => host.emitLazyDownloadEvent(event),
       onHostDiagnostic: (diagnostic: HostDiagnostic) => diagnostics.push(diagnostic),
+    }, {
+      onLazyDownload: (event: LazyDownloadEvent) => host.emitLazyDownloadEvent(event),
     });
     const fixture = (window as any).__nativeLazy = { host, kernel, diagnostics,
       unmount: mountLazyDownloadToasts(host) };
@@ -111,10 +112,10 @@ async function readFont(page: Page) {
       from: new Uint8Array(await (await fetch("/fixture-image.vfs")).arrayBuffer()),
       kernel: await (await fetch("/fixture-kernel.wasm")).arrayBuffer(),
     });
-    fixture.before = await kernel.statVfsPath("/font");
+    fixture.before = await internals(kernel).statVfsPath("/font");
     try { fixture.read = Array.from(await kernel.readFileFromVfs("/font")); fixture.accepted = true; }
     catch (error) { fixture.failure = String(error); }
-    fixture.after = await kernel.statVfsPath("/font");
+    fixture.after = await internals(kernel).statVfsPath("/font");
   }, `/@fs/${join(repoRoot, "host/src/browser-kernel-host.ts")}`);
   return page.evaluate(() => {
     const f = (window as any).__nativeLazy;

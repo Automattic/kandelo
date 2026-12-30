@@ -1,4 +1,5 @@
 import type { BrowserKernel } from "@host/browser-kernel-host";
+import { internals } from "@host/internals";
 import type { LiveKernelHost, WebPreviewState, WebPreviewTarget } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { setupServiceWorkerFetchBridge } from "../../../lib/init/sw-bridge-fetch";
 import { observePreviewRequest } from "../panes/preview-progress";
@@ -28,7 +29,7 @@ export class WebPreviewConnection {
     let preparedBridge: Awaited<ReturnType<typeof setupServiceWorkerFetchBridge>> | undefined;
     try {
       // Keep the working page until the next destination has answered.
-      const response = await this.kernel.fetchInKernel(target.port, {
+      const response = await internals(this.kernel).fetchInKernel(target.port, {
         method: "GET", url: path.split("#", 1)[0]!, headers: { Host: `${hostname}:${target.port}` }, body: null,
       }, { hostname: local ? undefined : hostname, timeoutMs: 90_000, maxResponseBytes: 64 * 1024 * 1024 });
       if (!active()) throw new Error("Web preview connection was replaced");

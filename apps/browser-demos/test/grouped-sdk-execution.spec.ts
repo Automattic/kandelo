@@ -36,29 +36,33 @@ async function run(
   await installBrowserMemoryBoundaryProbe(page);
   await page.goto(`/@fs${directory}/index.html`);
   return page.evaluate(async ({ root, directory, image, name, times, holds, endsAtOnce, inGroup }) => {
-    const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+    const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
     const { endsByItself, GROUPED_PROGRAMS, GroupedConsole, groupOf, groupsAfter } = await import(`/@fs${root}/host/test/support/grouped-programs.ts`);
     const program = GROUPED_PROGRAMS.find((program: GroupedProgram) => program.name === name);
     const load = async (name: string) => (await fetch(`/@fs${directory}/${name}`)).arrayBuffer();
     const output = new GroupedConsole(), diagnostics: unknown[] = [];
     const host = new BrowserKernel({
-      maxMemoryPages: program.maximumPages ?? 2048, kernelMaxPages: 1024,
+      maxMemoryPages: program.maximumPages ?? 2048,
+      onStdout: output.onStdout,
+      onStderr: output.onStderr,
+      onHostDiagnostic: (event: unknown) => diagnostics.push(event),
+    }, {
+      kernelMaxPages: 1024,
       ...(program.fault ? { env: [`${program.fault}=once`] } : {}),
-      onStdout: output.onStdout, onStderr: output.onStderr, onHostDiagnostic: (event: unknown) => diagnostics.push(event),
     });
     try {
-      await host.start({ from: await load(image), kernel: await load("kernel.wasm"), transferImage: true });
+      await internals(host).start({ from: await load(image), kernel: await load("kernel.wasm"), transferImage: true });
       const memoryGroup = inGroup ? groupOf(program) : null;
       const members = holds ? 1 : 0;
       const alone = (groups: { admission: { images: number } }[]) =>
         members === 0 ? groups.length === 0 : groups.length === 1 && groups[0]!.admission.images === members;
-      const held = holds && await output.hold(host, memoryGroup);
-      const before = await groupsAfter(host, alone);
+      const held = holds && await output.hold(internals(host), memoryGroup);
+      const before = await groupsAfter(internals(host), alone);
       const runs: unknown[] = [];
       for (let at = 0; at < times; at++) {
-        const run = await output.run(host, program, `/bin/${program.name}`, memoryGroup);
-        if (endsAtOnce) return { before, runs: [run], diagnostics, byItself: await endsByItself(host) };
-        const left = await groupsAfter(host, (groups: typeof before) => alone(groups)
+        const run = await output.run(internals(host), program, `/bin/${program.name}`, memoryGroup);
+        if (endsAtOnce) return { before, runs: [run], diagnostics, byItself: await endsByItself(internals(host)) };
+        const left = await groupsAfter(internals(host), (groups: typeof before) => alone(groups)
           && groups[0]?.backing?.allocatedBytes === before[0]?.backing?.allocatedBytes);
         runs.push({ ...run, left });
       }

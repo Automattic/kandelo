@@ -36,7 +36,7 @@ import {
   createSourceOnlyBinarySnapshotSession,
   tryResolveBinaries,
 } from "../src/binary-resolver";
-import { NodeKernelHost, type NodeKernelHostOptions } from "../src/node-kernel-host";
+import { NodeKernelHost, type NodeMachineOptions, internals, nodeOptions } from "../src/node-kernel-host";
 import {
   SdkToolDelegationService,
   type SdkToolDecision,
@@ -151,11 +151,11 @@ interface Machine {
 }
 
 /** Boot a machine with `workspace` mounted at /work, as uid 1000. */
-async function boot(workspace: string, delegate: boolean, extra: Partial<NodeKernelHostOptions> = {}): Promise<Machine> {
+async function boot(workspace: string, delegate: boolean, extra: Partial<NodeMachineOptions> = {}): Promise<Machine> {
   const [kernel, shell] = artifacts as Uint8Array[];
   let stdout = "";
   let stderr = "";
-  const host = new NodeKernelHost({
+  const host = new NodeKernelHost(...nodeOptions({
     // Files a native tool creates take the mount's owner; the build user
     // owns the workspace, as it owns what it creates in the guest.
     extraMounts: [{ mountPoint: "/work", hostPath: workspace, uid: 1000, gid: 1000 }],
@@ -168,7 +168,7 @@ async function boot(workspace: string, delegate: boolean, extra: Partial<NodeKer
       },
     }),
     ...extra,
-  });
+  }));
   await host.start({ from: shell!, kernel: arrayBuffer(kernel!) });
   return {
     host,
@@ -257,7 +257,7 @@ async function hasNativeProcess(marker: string): Promise<boolean> {
 
 /** The machine's delegation service, for what only it can show: its glue cache. */
 function delegationService(machine: Machine): Promise<SdkToolDelegationService> {
-  const service = (machine.host as unknown as { sdkToolDelegation?: Promise<SdkToolDelegationService> })
+  const service = (internals(machine.host) as unknown as { sdkToolDelegation?: Promise<SdkToolDelegationService> })
     .sdkToolDelegation;
   if (service === undefined) throw new Error("the machine has no SDK tool delegation service");
   return service;

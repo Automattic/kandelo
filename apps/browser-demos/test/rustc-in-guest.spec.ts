@@ -55,7 +55,7 @@ test("guest Rust compiler type-checks, compiles, and runs a std program", async 
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
     const results = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl, lazyUrlMap, args, env }) => {
-      const { BrowserKernel } = await import(moduleUrl);
+      const { BrowserKernel, internals } = await import(moduleUrl);
       const createHost = () => new BrowserKernel({ maxWorkers: 8 });
       let host = createHost();
       const results: Array<{ exitCode: number; stdout: string; stderr: string }> = [];
@@ -64,7 +64,7 @@ test("guest Rust compiler type-checks, compiles, and runs a std program", async 
         console.info("[rustc acceptance] starting", path, argv.join(" "));
         let stdout = "", stderr = "";
         const id = `rustc-browser-${++sequence}`;
-        const { exit } = await host.spawn(path, argv, {
+        const { exit } = await internals(host).spawn(path, argv, {
           uid: 1000, gid: 1000, cwd: "/home/maker", env,
           ownedJob: { id, timeoutMs: 300_000 },
         });
@@ -73,7 +73,7 @@ test("guest Rust compiler type-checks, compiles, and runs a std program", async 
         const deadline = Date.now() + 330_000;
         const decoders = { stdout: new TextDecoder(), stderr: new TextDecoder() };
         for (;;) {
-          const job = await host.readOwnedJob(id, cursor, 65536);
+          const job = await internals(host).readOwnedJob(id, cursor, 65536);
           if (job.expired) throw new Error("Rust compiler output expired");
           for (const chunk of job.chunks) {
             const text = decoders[chunk.stream as "stdout" | "stderr"].decode(chunk.bytes, { stream: true });
@@ -82,7 +82,7 @@ test("guest Rust compiler type-checks, compiles, and runs a std program", async 
           }
           cursor = job.next;
           if (job.terminationObserved && !job.hasMore) {
-            await host.releaseOwnedJob(id);
+            await internals(host).releaseOwnedJob(id);
             stdout += decoders.stdout.decode(); stderr += decoders.stderr.decode();
             results.push({ exitCode: job.exitCode, stdout, stderr });
             console.info("[rustc acceptance] completed", job.exitCode, stdout, stderr);
@@ -103,7 +103,7 @@ test("guest Rust compiler type-checks, compiles, and runs a std program", async 
       };
       try {
         console.info("[rustc acceptance] booting persistent image");
-        await host.start(bootOptions);
+        await internals(host).start(bootOptions);
         console.info("[rustc acceptance] image ready");
         await run("/usr/bin/rustc", ["rustc", "-Zunstable-options", "--sysroot", "/usr", "-vV"]);
         await run("/usr/bin/rustc", [...args, "--emit=metadata", "--crate-type=lib", "-o", "/home/maker/hello.rmeta"]);
@@ -114,7 +114,7 @@ test("guest Rust compiler type-checks, compiles, and runs a std program", async 
           "--emit=metadata", "-o", "/home/maker/bad.rmeta"], 134);
         await host.destroy();
         host = createHost();
-        await host.start({ ...bootOptions, savedComputer: { name, mustExist: true } });
+        await internals(host).start({ ...bootOptions, savedComputer: { name, mustExist: true } });
         await run("/home/maker/hello.wasm", ["hello"]);
         return results;
       } finally { await host.destroy(); }

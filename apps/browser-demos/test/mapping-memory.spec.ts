@@ -29,7 +29,7 @@ for (const directSyscalls of [true, false]) {
       const { BrowserKernel } = await import(/* @vite-ignore */ url);
       let output = "";
       const add = (data: Uint8Array) => { output += new TextDecoder().decode(data); };
-      const kernel = new BrowserKernel({ kernelOwnedFs: true, directSyscalls, onStdout: add, onStderr: add });
+      const kernel = new BrowserKernel({ onStdout: add, onStderr: add }, { directSyscalls });
       try {
         await kernel.start({
           from: new Uint8Array(await (await fetch("/__mapping_image")).arrayBuffer()),

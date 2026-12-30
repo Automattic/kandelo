@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { tryResolveBinaries } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import type { ClosedLazyAsset } from "../src/vfs/closed-lazy-assets";
 import type { WasmModuleCacheStats } from "../src/wasm-module-cache";
 
@@ -52,7 +52,7 @@ async function withShellHost<T>(
     onStderr: (_pid, bytes) => { output += decoder.decode(bytes); },
   });
   try {
-    await host.start({
+    await internals(host).start({
       from: new Uint8Array(readFileSync(shellImage!)),
       kernel: arrayBuffer(new Uint8Array(readFileSync(kernel!))),
       lazyFiles: { urlBase: LAZY_URL_BASE, closedAssets: [closedAsset(COREUTILS_URL, coreutils!)] },
@@ -92,11 +92,11 @@ describe.skipIf(!available)("compiled-module sharing on the Node host", () => {
         const { exit } = await host.spawn(path, [path, "-c", script], { uid: 0, gid: 0 });
         expect(await exit, output()).toBe(0);
       };
-      const before = await host.getWasmModuleCacheStats();
+      const before = await internals(host).getWasmModuleCacheStats();
       await run("/tmp/fork-original", "echo first");
-      const first = await host.getWasmModuleCacheStats();
+      const first = await internals(host).getWasmModuleCacheStats();
       await run("/tmp/fork-link", "echo second");
-      const second = await host.getWasmModuleCacheStats();
+      const second = await internals(host).getWasmModuleCacheStats();
       expect(delta(first, before)).toEqual({ compiles: 1, reused: 0, failures: 0 });
       expect(delta(second, first)).toEqual({ compiles: 0, reused: 1, failures: 0 });
       await run("/tmp/fork-link", [
@@ -112,7 +112,7 @@ describe.skipIf(!available)("compiled-module sharing on the Node host", () => {
 
   it("compiles one binary once across sequential exec, concurrent exec and fork", async () => {
     await withShellHost(async (host, output) => {
-      const start = await host.getWasmModuleCacheStats();
+      const start = await internals(host).getWasmModuleCacheStats();
       // bash forks for each command; every child execs the same coreutils
       // bytes (ls and sleep are both links to the multicall binary).
       const code = await bash(host, [
@@ -122,7 +122,7 @@ describe.skipIf(!available)("compiled-module sharing on the Node host", () => {
       ].join("; "));
       expect(code, output()).toBe(0);
       expect(output()).toContain("finished");
-      const stats = await host.getWasmModuleCacheStats();
+      const stats = await internals(host).getWasmModuleCacheStats();
       // bash itself (the top-level launch) and coreutils, once each.
       expect(delta(stats, start)).toEqual({ compiles: 2, reused: 4, failures: 0 });
       expect(stats.liveEntries).toBeGreaterThanOrEqual(1);
@@ -135,13 +135,13 @@ describe.skipIf(!available)("compiled-module sharing on the Node host", () => {
       // cache would keep running the first module for all of them.
       const env = "mkdir -p /tmp/x; cp /bin/coreutils /tmp/x/echo";
       expect(await bash(host, `${env}; /tmp/x/echo first`), output()).toBe(0);
-      const first = await host.getWasmModuleCacheStats();
+      const first = await internals(host).getWasmModuleCacheStats();
 
       // A valid custom section appended in place: new bytes, same program.
       // It must be compiled afresh, not served from coreutils' module.
       const custom = "printf '\\000\\004\\003abc' >> /tmp/x/echo";
       expect(await bash(host, `${custom}; /tmp/x/echo second`), output()).toBe(0);
-      const second = await host.getWasmModuleCacheStats();
+      const second = await internals(host).getWasmModuleCacheStats();
       expect(second.compiles - first.compiles).toBe(1);
       expect(second.compileFailures).toBe(first.compileFailures);
 
@@ -179,11 +179,11 @@ describe.skipIf(!available)("compiled-module sharing on the Node host", () => {
           const { exit } = await host.spawn(path, ["test-pthread"], { uid: 0, gid: 0 });
           expect(await exit, output()).toBe(0);
         };
-        const start = await host.getWasmModuleCacheStats();
+        const start = await internals(host).getWasmModuleCacheStats();
         await run();
-        const first = await host.getWasmModuleCacheStats();
+        const first = await internals(host).getWasmModuleCacheStats();
         await run();
-        const second = await host.getWasmModuleCacheStats();
+        const second = await internals(host).getWasmModuleCacheStats();
         // test-pthread has a start section, so its threads run a separately
         // compiled thread-patched module. The first run compiles the program
         // and that thread module; the second process reuses both.

@@ -38,7 +38,7 @@ for (const { stopped, resume } of [
         await page.goto(new URL("/trap-signal-test.html", baseURL).href);
         const hostPath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
         await page.evaluate(async ({ hostUrl, kernelUrl, programUrl, imageUrl, sleepingSyscalls }) => {
-          const { BrowserKernel } = await import(hostUrl);
+          const { BrowserKernel, internals } = await import(hostUrl);
           const diagnostics: string[] = [];
           const exits: number[] = [];
           const audioFailures: string[] = [];
@@ -55,6 +55,7 @@ for (const { stopped, resume } of [
             const kernel = new BrowserKernel({
               maxWorkers: 4,
               onHostDiagnostic: (event: { message: string }) => diagnostics.push(event.message),
+            }, {
               onProcessEvent: (event: { kind: string; exitStatus?: number }) => {
                 if (event.kind === "exit") exits.push(event.exitStatus ?? -1);
               },
@@ -73,9 +74,9 @@ for (const { stopped, resume } of [
           };
           const kernel = await boot(false);
           (window as any).__terminalPersistence = {
-            snapshot: () => ({ sleeping, pid, exits, diagnostics, audioFailures, audioState: kernel.getAudioState() }),
+            snapshot: () => ({ sleeping, pid, exits, diagnostics, audioFailures, audioState: internals(kernel).getAudioState() }),
             stop: () => kernel.signalProcess(pid, 19),
-            processes: () => kernel.enumProcs(),
+            processes: () => internals(kernel).enumProcs(),
             destroy: () => kernel.destroy(),
             async recover() {
               const recovered = await boot(true);
@@ -93,7 +94,7 @@ for (const { stopped, resume } of [
           };
           document.body.append(activateAudio);
           await kernel.writeFileToVfs("/state", new TextEncoder().encode("accepted before shutdown"));
-          kernel.subscribeSyscalls((event: { nr: number }) => {
+          internals(kernel).subscribeSyscalls((event: { nr: number }) => {
             if (sleepingSyscalls.includes(event.nr)) sleeping = true;
           });
           void kernel.spawn(await (await fetch(programUrl)).arrayBuffer(), ["sleep", "1000000"], {

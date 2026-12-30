@@ -1,12 +1,13 @@
-import type { BrowserKernel, BrowserStartOptions } from "../../../../../host/src/browser-kernel-host";
+import type { BrowserKernel, BrowserMachineStartOptions } from "../../../../../host/src/browser-kernel-host";
+import { internals } from "../../../../../host/src/internals";
 import type { StagedSourceImage } from "./opfs-source-image";
 import { moveImageIntoDisk } from "./saved-disk";
 
-export interface DiskStart extends Pick<BrowserStartOptions, "kernel" | "lazyFiles" | "limits"> {
+export interface DiskStart extends Pick<BrowserMachineStartOptions, "kernel" | "lazyFiles" | "limits"> {
   /** The computer's name in browser storage. */
   name: string;
   /** What keeps other pages from the computer, if this page has it already. */
-  lease?: Exclude<NonNullable<BrowserStartOptions["savedComputer"]>["lock"], string>;
+  lease?: Exclude<NonNullable<BrowserMachineStartOptions["savedComputer"]>["lock"], string>;
   /** The downloaded image to make the disk from. Without it, the disk is opened. */
   image?: StagedSourceImage;
 }
@@ -21,14 +22,14 @@ export interface DiskStart extends Pick<BrowserStartOptions, "kernel" | "lazyFil
 export async function startFromDisk(kernel: BrowserKernel, { name, lease, image, ...start }: DiskStart): Promise<void> {
   const savedComputer = { name, lock: lease };
   if (image === undefined) {
-    await kernel.start({ from: "disk", savedComputer, ...start });
+    await internals(kernel).start({ from: "disk", savedComputer, ...start });
     return;
   }
   const downloadedDisk = image.integrity.imageSha256;
   if (downloadedDisk === undefined) throw new Error("The downloaded image has no SHA-256");
   await moveImageIntoDisk(name, image);
-  await kernel.start({ from: { downloadedDisk }, savedComputer, ...start });
-  if (kernel.getRootfsFormatVersion() !== 3 || !kernel.getRootfsJournalEnabled()) {
+  await internals(kernel).start({ from: { downloadedDisk }, savedComputer, ...start });
+  if (internals(kernel).getRootfsFormatVersion() !== 3 || !internals(kernel).getRootfsJournalEnabled()) {
     throw new Error("Could not make a KIFS v3 disk for the new computer");
   }
 }

@@ -37,7 +37,7 @@ import {
   resolve,
   sep,
 } from "node:path";
-import { NodeKernelHost } from "../host/src/node-kernel-host";
+import { NodeKernelHost, internals } from "../host/src/node-kernel-host";
 import { ABI_SYSCALL_NAMES } from "../host/src/generated/abi";
 import { ensureSourceExtract } from "../images/vfs/scripts/source-extract-helper";
 import { prepareRuntimeMetadataXtask } from "./package-runtime-file";
@@ -1029,9 +1029,6 @@ class NodePhpRunner implements PhpRunner {
     const host = new NodeKernelHost({
       maxWorkers: 4,
       enableTcpNetwork: this.enableTcpNetwork,
-      // Each runner has its own guest ports. Publishing them into one shared
-      // native namespace makes parallel PHPTs contend for those ports.
-      remoteNetwork: this.networkSession ? { role: "host" } : undefined,
       extraMounts: [
         {
           mountPoint: "/var/lib/kandelo-tests/php",
@@ -1070,6 +1067,10 @@ class NodePhpRunner implements PhpRunner {
           this.activeOutput.output += text;
         }
       },
+    }, {
+      // Each runner has its own guest ports. Publishing them into one shared
+      // native namespace makes parallel PHPTs contend for those ports.
+      remoteNetwork: this.networkSession ? { role: "host" } : undefined,
     });
     await host.start({ from: "default" });
     if (process.env.PHP_TEST_SYSCALL_TRACE) {
@@ -1078,7 +1079,7 @@ class NodePhpRunner implements PhpRunner {
           .map((s) => s.trim())
           .filter(Boolean),
       );
-      host.subscribeSyscalls((event) => {
+      internals(host).subscribeSyscalls((event) => {
         const name = ABI_SYSCALL_NAMES[event.nr] ?? `syscall_${event.nr}`;
         if (filters.size === 0 || filters.has(name) || filters.has(String(event.nr))) {
           console.error(
@@ -1098,14 +1099,14 @@ class NodePhpRunner implements PhpRunner {
   }
 
   private async hasLiveProcesses(host: NodeKernelHost): Promise<boolean> {
-    const processes = await withTimeout(host.enumProcs(), 1_000, "enumProcs");
+    const processes = await withTimeout(internals(host).enumProcs(), 1_000, "enumProcs");
     return processes.length > 0;
   }
 
   private async terminateLiveProcesses(host: NodeKernelHost): Promise<boolean> {
     let processes: Array<{ pid: number }> = [];
     try {
-      processes = await withTimeout(host.enumProcs(), 1_000, "enumProcs");
+      processes = await withTimeout(internals(host).enumProcs(), 1_000, "enumProcs");
     } catch {
       await this.resetHost(host);
       return true;
@@ -1114,7 +1115,7 @@ class NodePhpRunner implements PhpRunner {
     const results = await Promise.allSettled(
       processes.map((process) =>
         withTimeout(
-          host.terminateProcess(process.pid),
+          internals(host).terminateProcess(process.pid),
           1_000,
           `terminate pid ${process.pid}`,
         ),

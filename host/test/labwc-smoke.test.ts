@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 import { WLROOTS_ENV, compositorBytes, requireSession, sessionRootfs } from "./wlroots-session";
 import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
@@ -62,15 +62,15 @@ describe.skip("labwc — real decorated floating sessions", () => {
     });
     const dump = () => `${stdout}\n--- stderr ---\n${stderr}`;
     const event = (device: 0 | 1, type: number, code: number, value: number) => {
-      host.reportInput(evdevRecords([device, type, code, value]));
-      host.reportInput(evdevRecords([device, 0, 0, 0]));
+      internals(host).reportInput(evdevRecords([device, type, code, value]));
+      internals(host).reportInput(evdevRecords([device, 0, 0, 0]));
     };
     const key = (code: number, value: number) => event(0, 1, code, value);
     const tap = (code: number) => { key(code, 1); key(code, 0); };
     const move = (x: number, y: number) => {
-      host.reportInput(evdevRecords([1, 3, 0, x]));
-      host.reportInput(evdevRecords([1, 3, 1, y]));
-      host.reportInput(evdevRecords([1, 0, 0, 0]));
+      internals(host).reportInput(evdevRecords([1, 3, 0, x]));
+      internals(host).reportInput(evdevRecords([1, 3, 1, y]));
+      internals(host).reportInput(evdevRecords([1, 0, 0, 0]));
     };
     const button = async (value: number) => {
       event(1, 1, 0x110, value);
@@ -88,10 +88,10 @@ describe.skip("labwc — real decorated floating sessions", () => {
         { path: "/etc/fonts/fonts.conf", bytes: text(fonts), mode: 0o644 },
       ]),
       });
-      host.reportInput(evdevRangeRecord(WIDTH, HEIGHT));
-      host.kmsSetDisplaySize(1, WIDTH, HEIGHT);
+      internals(host).reportInput(evdevRangeRecord(WIDTH, HEIGHT));
+      internals(host).kmsSetDisplaySize(1, WIDTH, HEIGHT);
       const stats = new Int32Array(new SharedArrayBuffer(64));
-      host.kmsAttachStats(1, stats.buffer as SharedArrayBuffer);
+      internals(host).kmsAttachStats(1, stats.buffer as SharedArrayBuffer);
       let previousOwner = 0;
       // Reuse the same machine/display: a second start cannot acquire card0
       // if the first compositor still owns master or its native scanout.
@@ -146,10 +146,10 @@ describe.skip("labwc — real decorated floating sessions", () => {
         key(29, 1); key(42, 1); tap(18); key(42, 0); key(29, 0); // Ctrl+Shift+E
         expect(await boundedExit(exit, dump), dump()).toBe(0);
         await expect.poll(() => Atomics.load(stats, 8), { timeout: 30_000 }).toBe(0);
-        await expect.poll(async () => (await host.enumProcs()).filter(proc => proc.pid === pid), { timeout: 30_000 }).toEqual([]);
+        await expect.poll(async () => (await internals(host).enumProcs()).filter(proc => proc.pid === pid), { timeout: 30_000 }).toEqual([]);
       }
     } finally {
-      host.subscribeDestroyProgress(progress => { drain.push(progress); });
+      internals(host).subscribeDestroyProgress(progress => { drain.push(progress); });
       await host.destroy();
       const lastDrain = drain.findLast(progress => progress.phase === "draining");
       expect(lastDrain, "machine cleanup reports its cooperative drain").toBeDefined();

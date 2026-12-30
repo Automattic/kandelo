@@ -14,8 +14,13 @@ test("persistent Node HTTP timeout waves retire only host and unaccepted owners"
   try {
     const image = httpRetirementImage(directory);
     host = new NodeKernelHost({
-      kernelMaxPages: 1024, maxWorkers: 1, maxPages: 1024,
-      onStdout: (_pid, bytes) => transcript.append(bytes), onStderr: (_pid, bytes) => transcript.append(bytes) });
+      maxWorkers: 1,
+      maxPages: 1024,
+      onStdout: (_pid, bytes) => transcript.append(bytes),
+      onStderr: (_pid, bytes) => transcript.append(bytes),
+    }, {
+      kernelMaxPages: 1024,
+    });
     closed = false;
     await host.start({ from: { file: image }, savedComputer: { name: join(directory, "journal") } });
     const process = await host.spawn("/bin/http-retirement", ["http-retirement", "8097"], {

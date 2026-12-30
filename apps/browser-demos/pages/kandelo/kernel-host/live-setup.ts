@@ -21,7 +21,7 @@ import gpuExecutorUrl from "@kandelo-gpu-executor32-wasm?url";
 import { isDiskImageFilename, stripDiskImageExtension } from "../../../../../web-libs/kandelo-session/src/disk-image-name";
 // Builds a LiveKernelHost over a real BrowserKernel for the Kandelo page.
 
-import { BrowserKernel, PreparedKernelWorkers } from "@host/browser-kernel-host";
+import { BrowserKernel, PreparedKernelWorkers, internals } from "@host/browser-kernel-host";
 import { formatErrorSummary, formatHostErrorDiagnostic } from "@host/host-diagnostic";
 import { isUnfinishedDiskError } from "@host/vfs/saved-computer";
 import { setWebMcpSession, type WebMcpIdentity } from "../webmcp/runtime";
@@ -741,13 +741,13 @@ async function createLiveHostWithLease(
       ? "Saved filesystem is missing; this computer's boot options cannot be read"
       : "This computer has not finished its first start. Open it first.");
     const read = async (kernel: BrowserKernel) => {
-      const config = await readDiskDemoConfig(kernel);
+      const config = await readDiskDemoConfig(internals(kernel));
       if (config === null) throw new Error(`This computer's disk has no ${KANDELO_DEMO_CONFIG_PATH}`);
       return config;
     };
     if (lease === null && currentKernel !== null) return read(currentKernel);
     if (!await hasDiskFiles(name)) throw await unfinished();
-    const kernel = new BrowserKernel({ memoryProfile: memoryProfileOverride(), corsProxy: BROWSER_CORS_PROXY, maxWorkers: 1 });
+    const kernel = new BrowserKernel({ corsProxy: BROWSER_CORS_PROXY, maxWorkers: 1 }, { memoryProfile: memoryProfileOverride() });
     try {
       const kernelWasm = await fetch(kernelWasmUrl).then(failOn("kernel.wasm")).then(response => response.arrayBuffer());
       await startFromDisk(kernel, { name, kernel: kernelWasm, lease: lease ?? undefined });
@@ -758,7 +758,7 @@ async function createLiveHostWithLease(
       throw await unfinished();
     } finally {
       await kernel.destroy();
-      if (kernel.hasUnconfirmedKernelQuiescence()) {
+      if (internals(kernel).hasUnconfirmedKernelQuiescence()) {
         persistenceShutdownFailure = "The kernel that read a computer's disk did not stop. Reload before starting a saved computer.";
       }
     }
@@ -1040,7 +1040,7 @@ async function createLiveHostWithLease(
         // disposable worker whose buffer dies with its realm.
         h.setMachineProgress(initialDestroyProgress(outgoingTitle));
         const offDestroyProgress = subscribeDestroyProgress(
-          previousKernel,
+          internals(previousKernel),
           outgoingTitle,
           () => seq === bootSeq,
           (progress) => h.setMachineProgress(progress),
@@ -1050,7 +1050,7 @@ async function createLiveHostWithLease(
         } finally {
           offDestroyProgress();
         }
-        if (previousLease !== null && previousKernel.hasUnconfirmedKernelQuiescence()) {
+        if (previousLease !== null && internals(previousKernel).hasUnconfirmedKernelQuiescence()) {
           currentKernel = previousKernel;
           currentPersistenceLease = previousLease;
           if (preparedLease === previousLease) preparedLease = null;
@@ -1137,7 +1137,7 @@ async function createLiveHostWithLease(
         }
         if (seq !== bootSeq) {
           await booted.kernel.destroy().catch(() => {});
-          if (persistenceName !== undefined && booted.kernel.hasUnconfirmedKernelQuiescence()) {
+          if (persistenceName !== undefined && internals(booted.kernel).hasUnconfirmedKernelQuiescence()) {
             currentKernel = booted.kernel;
             currentPersistenceLease = persistenceLease;
             persistenceLease = null;
@@ -1866,6 +1866,23 @@ async function bootProfile(
     // Every machine is a kgpu display machine. The kernel owns memory groups
     // within the machine budget the memory profile sets.
     const machineKernel = constructMachineKernel(runtime, { gpuExecutorUrl }, (display) => new BrowserKernel({
+      // WHY: the service worker, guest sockets, and lazy VFS are separate
+      // transports. The live shell must explicitly give its kernel the same
+      // deployment proxy or release-hosted lazy bottles bypass it under COEP.
+      corsProxy: BROWSER_CORS_PROXY,
+      ...machineProcessLimits(runtime),
+      onStdout: (data) => recordProcessOutput(data, "stdout"),
+      onStderr: (data) => recordProcessOutput(data, "stderr"),
+      onHostDiagnostic: (diagnostic) => {
+        if (!isCurrent()) return;
+        host.pushDmesg({
+          t: bootElapsedMs(bootStartedAt),
+          level: "warn",
+          facility: "kernel",
+          msg: diagnostic.message,
+        });
+      },
+    }, {
       linux: linuxAssets && {
         requireGuestPackage: true,
         webSdkUrl: new URL("web.mjs", linuxAssets).href,
@@ -1886,22 +1903,6 @@ async function bootProfile(
           maxProcessMemoryBytes:
             PROTECTED_BROWSER_EVIDENCE_MAX_PROCESS_MEMORY_BYTES,
         }),
-      // WHY: the service worker, guest sockets, and lazy VFS are separate
-      // transports. The live shell must explicitly give its kernel the same
-      // deployment proxy or release-hosted lazy bottles bypass it under COEP.
-      corsProxy: BROWSER_CORS_PROXY,
-      ...machineProcessLimits(runtime),
-      onStdout: (data) => recordProcessOutput(data, "stdout"),
-      onStderr: (data) => recordProcessOutput(data, "stderr"),
-      onHostDiagnostic: (diagnostic) => {
-        if (!isCurrent()) return;
-        host.pushDmesg({
-          t: bootElapsedMs(bootStartedAt),
-          level: "warn",
-          facility: "kernel",
-          msg: diagnostic.message,
-        });
-      },
       onProcessEvent: (event) => {
         if (isCurrent()) host.emitProcessEvent(event);
       },
@@ -1939,7 +1940,7 @@ async function bootProfile(
           name: diskName, image: installDisk ? loadedVfs.positionedSource : undefined, lease: persistenceComputerLease,
           kernel: kernelBytes, lazyFiles: { urlBase: lazyUrlBase, assetDirectory: lazyAssetDirectory },
           limits: async () => {
-            onDisk = await readDiskMachine(starting,
+            onDisk = await readDiskMachine(internals(starting),
               { profileId: profile.requestedProfileId, source: profile.requestedProfileSource }, !requireExistingFilesystem);
             const { runtime } = imageMachine(onDisk.imageConfig, onDisk.profileId);
             assertMachineServed(runtime, { gpuExecutorUrl });
@@ -2037,7 +2038,7 @@ async function bootProfile(
     assertCurrent();
     if (profile.candidateEvidence === undefined) {
       try {
-        await ensurePersistentProfileAssets(kernel, resolveDemoAssets(imageConfig, profileId), tick, assertCurrent, demoAssetFetchUrl);
+        await ensurePersistentProfileAssets(internals(kernel), resolveDemoAssets(imageConfig, profileId), tick, assertCurrent, demoAssetFetchUrl);
       } catch (error) {
         assertCurrent();
         // A computer that has started must open without a network.
@@ -2064,7 +2065,7 @@ async function bootProfile(
     const memoryGroup = declaredMemoryGroup === undefined
       ? undefined
       : limitMemoryGroup(declaredMemoryGroup, HOST_MEMORY_PROFILE.memoryGroupMaximumBytes);
-    host.attachKernel(kernel, {
+    host.attachKernel(internals(kernel), {
       ...(displayPort === null ? {} : { displayPort }),
       ...(memoryGroup === undefined ? {} : { memoryGroup }),
     });
@@ -2073,7 +2074,7 @@ async function bootProfile(
     host.madeOfOwnImageAt = profile.productId === null ? createdAt : undefined;
     host.services = createServiceControls(host, agentIdentity(), assertCurrent);
     const storageId = diskName === undefined ? null : browserComputerIdForStorageName(diskName);
-    const version = kernel.getRootfsFormatVersion();
+    const version = internals(kernel).getRootfsFormatVersion();
     host.setFilesystemConfiguration(diskName === undefined ? { storage: "memory", version } : {
       storage: "opfs",
       version,
@@ -2094,7 +2095,7 @@ async function bootProfile(
         const activity = imageActivity(imageConfig, id, profileId);
         if (activity.unavailable) throw new Error(activity.unavailable);
         const settings = imageActivityPresentation(imageConfig, id);
-        await ensurePersistentProfileAssets(kernel!, settings.assets, progress, current, demoAssetFetchUrl);
+        await ensurePersistentProfileAssets(internals(kernel!), settings.assets, progress, current, demoAssetFetchUrl);
         current();
         if (activity.launch.surface === "web" && activity.command !== ":") {
           progress(`Starting ${activity.title}…`);
@@ -2435,7 +2436,7 @@ async function bootProfile(
       if (err instanceof UnconfirmedPersistentWebBridgeOwnership) {
         throw new UnconfirmedPersistentBridgeQuiescence(kernel, err);
       }
-      if (diskName !== undefined && kernel.hasUnconfirmedKernelQuiescence()) {
+      if (diskName !== undefined && internals(kernel).hasUnconfirmedKernelQuiescence()) {
         throw new UnconfirmedPersistentKernelQuiescence(kernel, { cause: err });
       }
     }
@@ -2528,7 +2529,7 @@ function attachDeclaredInputSource(
     ? FRAMEBUFFER_DISPLAY_SELECTOR
     : null);
   tick("attaching input source...");
-  kernel.attachInputSource(
+  internals(kernel).attachInputSource(
     // Bound to the window for global reach; `shouldCapture` is what keeps the
     // host controls usable outside the rendering canvas.
     // KMS captures the canvas rather than its surrounding UI. See
@@ -2550,7 +2551,7 @@ function attachDeclaredInputSource(
           paste: {
             // The log names lengths and outcomes, never the pasted text.
             offer: async (text: string) => {
-              const result = await kernel.offerClipboardText(text);
+              const result = await internals(kernel).offerClipboardText(text);
               countUsage("clipboard.paste", { result: result.ok ? "ok" : result.reason });
               tick(
                 `clipboard: paste of ${text.length} characters `
@@ -2570,7 +2571,7 @@ function attachDeclaredInputSource(
           // in a terminal is SIGINT) leaves the host clipboard as it was.
           copy: {
             onCopyGesture: () => {
-              const copied = startHostClipboardCopyOut(() => kernel.waitForGuestClipboardText());
+              const copied = startHostClipboardCopyOut(() => internals(kernel).waitForGuestClipboardText());
               copied.then(
                 (text) => {
                   countUsage("clipboard.copy");
@@ -2791,7 +2792,7 @@ async function processNameForPid(
   pid: number,
 ): Promise<string | null> {
   if (pid <= 0) return null;
-  const proc = (await kernel.enumProcs()).find((entry) => entry.pid === pid);
+  const proc = (await internals(kernel).enumProcs()).find((entry) => entry.pid === pid);
   if (!proc) return null;
   const comm = proc.comm.trim();
   if (comm && !comm.startsWith("[")) return comm;

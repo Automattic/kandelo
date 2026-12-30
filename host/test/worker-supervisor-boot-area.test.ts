@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 // A Worker that attaches to the kernel borrows one stack that the machine has
@@ -62,7 +62,7 @@ describe("a Worker that ends while it attaches to the kernel", () => {
       const machine = await start("wait");
       const first = await spawn(machine);
       await within("the first program, on its way to the kernel,", held);
-      await within("the end of the first program", machine.terminateProcess(first.pid));
+      await within("the end of the first program", internals(machine).terminateProcess(first.pid));
       const second = await spawn(machine);
       expect(await within("the later program", second.exit)).toBe(0);
     } finally {

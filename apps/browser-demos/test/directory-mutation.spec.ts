@@ -31,7 +31,7 @@ test("directory mutation preserves readdir and seekdir cookies on OPFS rootfs an
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async options => {
-      const [{ BrowserKernel }, { readRustCompilerJob }] = await Promise.all([
+      const [{ BrowserKernel, internals }, { readRustCompilerJob }] = await Promise.all([
         import(options.kernelModule), import(options.jobModule),
       ]);
       const host = new BrowserKernel();
@@ -42,11 +42,11 @@ test("directory mutation preserves readdir and seekdir cookies on OPFS rootfs an
           kernel: await (await fetch(options.origin + "/kernel.wasm")).arrayBuffer(),
           savedComputer: { name },
         });
-        const command = await host.spawn("/usr/bin/directory-mutation", ["directory-mutation"], {
+        const command = await internals(host).spawn("/usr/bin/directory-mutation", ["directory-mutation"], {
           uid: 1000, gid: 1000, ownedJob: { id: "directory-mutation", timeoutMs: 300_000 },
         });
         void command.exit.catch(() => {});
-        return await readRustCompilerJob(host, "directory-mutation", 330_000);
+        return await readRustCompilerJob(internals(host), "directory-mutation", 330_000);
       } finally { await host.destroy(); }
     }, { origin, kernelModule: moduleUrl("../../../host/src/browser-kernel-host.ts"),
       jobModule: moduleUrl("../../../host/test/fixtures/rust-guest-job.ts") });

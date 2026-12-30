@@ -1,7 +1,8 @@
 // The programs of support/grouped-programs.ts on a Node machine. The browser
 // runs them in apps/browser-demos/test/grouped-sdk-execution.spec.ts.
+import type { MemoryGroupUsage } from "../src/memory-group-usage";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture, GROUPED_SDK_FIXTURE_TIMEOUT_MS } from "./support/compile-sdk-fixture";
 import { groupedProgram, groupedProgramFiles, pathOf } from "./support/grouped-program-files";
@@ -19,11 +20,14 @@ async function onMachine<T>(
   use: (host: NodeKernelHost, console: GroupedConsole, diagnostics: string[]) => Promise<T>,
 ): Promise<T> {
   const diagnostics: string[] = [], output = new GroupedConsole();
-  const host = new NodeKernelHost({ maxPages: program.maximumPages ?? 2048, kernelMaxPages: 1024,
-    memoryGroups: TEST_MEMORY_GROUPS,
+  const host = new NodeKernelHost({
+    maxPages: program.maximumPages ?? 2048,
     onStdout: (_pid, bytes) => output.onStdout(bytes),
     onStderr: (_pid, bytes) => output.onStderr(bytes),
     onHostDiagnostic: ({ message }) => { diagnostics.push(message); },
+  }, {
+    kernelMaxPages: 1024,
+    memoryGroups: TEST_MEMORY_GROUPS,
   });
   // The kernel Worker gets a copy of the environment.
   if (program.fault) vi.stubEnv(program.fault, "once");
@@ -39,11 +43,11 @@ async function onMachine<T>(
 describe("programs of a memory group on Node", () => {
   it.each(programs.map((program) => [program.name, program] as const))("runs %s and gets its group back", async (_name, program) => {
     await onMachine(program, [], async (host, output, diagnostics) => {
-      const run = await output.run(host, program, pathOf(program));
+      const run = await output.run(internals(host), program, pathOf(program));
       expect(run, JSON.stringify(diagnostics)).toMatchObject({ status: program.status ?? 0, stderr: "" });
       for (const line of program.prints) expect(run.stdout).toContain(line);
       // A group ends when its last program has given back every page.
-      expect(await groupsAfter(host, (groups) => groups.length === 0)).toEqual([]);
+      expect(await groupsAfter(internals(host), (groups) => groups.length === 0)).toEqual([]);
     });
   }, GROUPED_SDK_FIXTURE_TIMEOUT_MS + 90_000);
 
@@ -52,15 +56,15 @@ describe("programs of a memory group on Node", () => {
       const program = groupedProgram(name);
       await onMachine(program, [HOLDER], async (host, output, diagnostics) => {
         const memoryGroup = groupOf(program);
-        const held = await output.hold(host, memoryGroup);
-        const alone = (groups: Awaited<ReturnType<typeof host.getMemoryGroupUsage>>) =>
+        const held = await output.hold(internals(host), memoryGroup);
+        const alone = (groups: readonly MemoryGroupUsage[]) =>
           groups.length === 1 && groups[0]!.admission.images === 1 && groups[0]!.backing?.replicas === 1;
-        const [before] = await groupsAfter(host, alone);
+        const [before] = await groupsAfter(internals(host), alone);
         const extents: number[] = [];
         for (let cycle = 0; cycle < 20; cycle++) {
-          const run = await output.run(host, program, pathOf(program), memoryGroup);
+          const run = await output.run(internals(host), program, pathOf(program), memoryGroup);
           expect(run, JSON.stringify(diagnostics)).toMatchObject({ status: program.status ?? 0, stderr: "" });
-          const [after] = await groupsAfter(host, (groups) =>
+          const [after] = await groupsAfter(internals(host), (groups) =>
             alone(groups) && groups[0]!.backing!.allocatedBytes === before!.backing!.allocatedBytes);
           expect(after!.admission).toEqual(before!.admission);
           expect(after!.backing).toMatchObject({
@@ -79,8 +83,8 @@ describe("programs of a memory group on Node", () => {
   it.runIf(only === undefined)("ends a thread that computes as soon as its program exits", async () => {
     const program = groupedProgram("exit-busy-thread");
     await onMachine(program, [], async (host, output, diagnostics) => {
-      expect(await output.run(host, program, pathOf(program))).toMatchObject({ status: 0, stderr: "" });
-      expect(await endsByItself(host)).toBe(true);
+      expect(await output.run(internals(host), program, pathOf(program))).toMatchObject({ status: 0, stderr: "" });
+      expect(await endsByItself(internals(host))).toBe(true);
       expect(diagnostics).toEqual([]);
     });
   }, GROUPED_SDK_FIXTURE_TIMEOUT_MS + 90_000);

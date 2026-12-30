@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import { expect, test } from "../../apps/browser-demos/playwright-test";
 import { fileDigest, loadInputs, loadPeerFixtures, writeGuestReport } from "./inputs";
-import type { NodeKernelHostOptions } from "../../host/src/node-kernel-host";
+import type { NodeMachineOptions } from "../../host/src/node-kernel-host";
 
 const currentDirectory = fileURLToPath(new URL(".", import.meta.url));
 const kernelPath = fileURLToPath(new URL("../../host/src/browser-kernel-host.ts", import.meta.url));
@@ -82,30 +82,32 @@ test("Node core compatibility on the installed guest", async ({ page, browser, b
           return new Uint8Array(await response.arrayBuffer());
         }
 
-        const [{ BrowserKernel }, image, kernel] = await Promise.all([
+        const [{ BrowserKernel, internals }, image, kernel] = await Promise.all([
           import(/* @vite-ignore */ kernelUrl) as Promise<typeof import("../../host/src/browser-kernel-host")>,
           fetchBytes("image"), fetchBytes("kernel"),
         ]);
-        const createHost = (options: NodeKernelHostOptions) => {
+        const createHost = (options: NodeMachineOptions) => {
           const host = new BrowserKernel({
+            onHostDiagnostic: options.onHostDiagnostic,
+          }, {
             onProcessEvent: options.onProcessEvent,
-            onHostDiagnostic: options.onHostDiagnostic, onProcessGenerationEvent: options.onProcessGenerationEvent,
+            onProcessGenerationEvent: options.onProcessGenerationEvent,
           });
           return {
             start: (from: Uint8Array, kernelWasm: ArrayBuffer) =>
               host.start({ from, kernel: kernelWasm, lazyFiles: { assetDirectory: origin + "/" } }),
             destroy: host.destroy.bind(host),
             spawn: host.spawn.bind(host),
-            enumProcs: host.enumProcs.bind(host),
+            enumProcs: internals(host).enumProcs.bind(internals(host)),
             readFileFromVfs: host.readFileFromVfs.bind(host),
             writeFileToVfs: host.writeFileToVfs.bind(host),
-            subscribeDestroyProgress: host.subscribeDestroyProgress.bind(host),
-            readOwnedJob: host.readOwnedJob.bind(host),
-            releaseOwnedJob: host.releaseOwnedJob.bind(host),
-            hostRemoteNetwork: host.hostRemoteNetwork.bind(host),
-            joinRemoteNetwork: host.joinRemoteNetwork.bind(host),
-            attachRemotePeer: host.attachRemotePeer.bind(host),
-            remoteNetworkSnapshot: host.remoteNetworkSnapshot.bind(host),
+            subscribeDestroyProgress: internals(host).subscribeDestroyProgress.bind(internals(host)),
+            readOwnedJob: internals(host).readOwnedJob.bind(internals(host)),
+            releaseOwnedJob: internals(host).releaseOwnedJob.bind(internals(host)),
+            hostRemoteNetwork: internals(host).hostRemoteNetwork.bind(internals(host)),
+            joinRemoteNetwork: internals(host).joinRemoteNetwork.bind(internals(host)),
+            attachRemotePeer: internals(host).attachRemotePeer.bind(internals(host)),
+            remoteNetworkSnapshot: internals(host).remoteNetworkSnapshot.bind(internals(host)),
           };
         };
         if (peerUrl) {

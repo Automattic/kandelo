@@ -34,6 +34,7 @@ describe("DOS and content imports in the built Kandelo shell", () => {
     const host = new NodeKernelHost({
       onStdout: (_pid, bytes) => stdout += new TextDecoder().decode(bytes),
       onStderr: (_pid, bytes) => stderr += new TextDecoder().decode(bytes),
+    }, {
       onLazyDownload: event => downloads.push(event),
     });
     await host.start({ from: image, kernel });

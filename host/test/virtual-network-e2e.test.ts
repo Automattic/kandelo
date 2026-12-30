@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import * as net from "node:net";
 import { resolveBinary, tryResolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { NodePlatformIO } from "../src/vfs/host-directories";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { SessionRoom, type Run } from "./support/session-room";
@@ -211,7 +211,7 @@ describe("programs on two machines of a session", () => {
       await expect(new Promise((resolve, reject) => {
         net.connect(port, "127.0.0.1").once("connect", resolve).once("error", reject);
       })).rejects.toMatchObject({ code: "ECONNREFUSED" });
-      await room.hosts[0]!.leaveRemoteNetwork();
+      await internals(room.hosts[0]!).leaveRemoteNetwork();
       const socket = await connectLoopbackWithRetry(port);
       expect((await readReplyAfterRequest(socket, "ping")).toString()).toBe("echo:ping");
       expect(await serving).toEqual({ exitCode: 0, stdout: "", stderr: "" });

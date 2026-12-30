@@ -1,6 +1,6 @@
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { BrowserKernel } from "../../../host/src/browser-kernel-host";
+import { BrowserKernel, internals } from "../../../host/src/browser-kernel-host";
 
 /** Production browser workers, real guest PTYs and xterm rendering. Images
  * are composed on the Node test side: the page never owns a VFS buffer. */
@@ -35,7 +35,7 @@ export async function startTermchatBrowserTest(imageBytes: number[]) {
       await new Promise(resolve => setTimeout(resolve, 20));
     }
   };
-  const harness = { kernels, processes, text, raw, stderr, diagnostics,
+  const harness = { machines: kernels.map(k => internals(k)), processes, text, raw, stderr, diagnostics,
     send: (i: number, value: string) => kernels[i].ptyWrite(processes[i].pid, new TextEncoder().encode(value + "\r")),
     resize: async (i: number) => {
       terminals[i].resize(100, 34); kernels[i].ptyResize(processes[i].pid, 34, 100);
@@ -51,11 +51,11 @@ export async function startTermchatBrowserTest(imageBytes: number[]) {
   };
   (window as any).__termchatHarness = harness;
   await Promise.all(kernels.map(k => k.start({ from: new Uint8Array(imageBytes) })));
-  await kernels[0].hostRemoteNetwork();
+  await internals(kernels[0]).hostRemoteNetwork();
   const { port1, port2 } = new MessageChannel();
   await Promise.all([
-    kernels[0].attachRemotePeer({ port: port1, maxPayload: 1200, maxControlBytes: 65536 }),
-    kernels[1].joinRemoteNetwork({ port: port2, maxPayload: 1200, maxControlBytes: 65536 }),
+    internals(kernels[0]).attachRemotePeer({ port: port1, maxPayload: 1200, maxControlBytes: 65536 }),
+    internals(kernels[1]).joinRemoteNetwork({ port: port2, maxPayload: 1200, maxControlBytes: 65536 }),
   ]);
   for (const [i, kernel] of kernels.entries()) {
     const process = await kernel.spawn("/usr/bin/termchat", ["termchat", "-u", names[i]], {
@@ -64,7 +64,7 @@ export async function startTermchatBrowserTest(imageBytes: number[]) {
     processes.push(process);
     kernel.onPtyOutput(process.pid, bytes => { raw[i] += new TextDecoder().decode(bytes); terminals[i].write(bytes); });
     terminals[i].onData(data => kernel.ptyWrite(process.pid, new TextEncoder().encode(data)));
-    if (i === 0) await wait(async () => (await kernel.remoteNetworkSnapshot()).bindings.some(b => b.port === 5877));
+    if (i === 0) await wait(async () => (await internals(kernel).remoteNetworkSnapshot()).bindings.some(b => b.port === 5877));
   }
   await wait(() => text(0).includes("bob is online") && text(1).includes("alice is online"));
 }

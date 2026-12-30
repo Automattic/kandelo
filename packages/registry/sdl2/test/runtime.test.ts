@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { NodeKernelHost, internals } from "../../../../host/src/node-kernel-host";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { evdevRecords } from "../../../../host/src/input/host-input";
 
@@ -68,7 +68,7 @@ it("evdev preserves text, event order, overflow recovery, and inclusive pointer 
       stdin: "open",
     }).then(({ pid: started, exit }) => { pid = started; return exit; });
     await expect.poll(() => output, { timeout: 30_000 }).toContain("READY:0");
-    const key = (code: number, value: number) => host.reportInput(evdevRecords([0, 1, code, value]));
+    const key = (code: number, value: number) => internals(host).reportInput(evdevRecords([0, 1, code, value]));
     const tap = (code: number) => { key(code, 1); key(code, 0); };
     tap(2); tap(3); tap(30); // 12a
     key(42, 1); tap(30); tap(2); key(42, 0); // A!
@@ -77,7 +77,7 @@ it("evdev preserves text, event order, overflow recovery, and inclusive pointer 
     key(2, 1); key(2, 2); key(2, 0); // repeat: 11
     for (const modifier of [29, 56, 125]) { key(modifier, 1); tap(30); key(modifier, 0); }
     tap(14); tap(111); // Backspace/Delete remain key events only.
-    host.reportInput(evdevRecords([0, 0, 0, 0]));
+    internals(host).reportInput(evdevRecords([0, 0, 0, 0]));
     host.appendStdinData(pid, new Uint8Array([120]));
     await expect.poll(() => output, { timeout: 30_000 }).toContain("READY:1");
     const text = [...output.matchAll(/^TEXT:0:(.*)$/gm)].map(match => match[1]).join("");
@@ -85,42 +85,42 @@ it("evdev preserves text, event order, overflow recovery, and inclusive pointer 
     expect(output).toContain("KEY:0:8");
     expect(output).toContain("KEY:0:127");
     tap(30);
-    host.reportInput(evdevRecords([0, 0, 0, 0]));
+    internals(host).reportInput(evdevRecords([0, 0, 0, 0]));
     host.appendStdinData(pid, new Uint8Array([120]));
     await expect.poll(() => output, { timeout: 30_000 }).toContain("READY:2");
     // Both devices have more than one 32-record batch pending before SDL
     // pumps. Enumeration order must not turn click-then-Tab into Tab-then-click.
     for (let round = 0; round < 12; round++) {
-      host.reportInput(evdevRecords([1, 1, 272, 1]));
-      host.reportInput(evdevRecords([1, 1, 272, 0]));
-      host.reportInput(evdevRecords([1, 0, 0, 0]));
+      internals(host).reportInput(evdevRecords([1, 1, 272, 1]));
+      internals(host).reportInput(evdevRecords([1, 1, 272, 0]));
+      internals(host).reportInput(evdevRecords([1, 0, 0, 0]));
       tap(15);
-      host.reportInput(evdevRecords([0, 0, 0, 0]));
-      host.reportInput(evdevRecords([1, 1, 273, 1]));
-      host.reportInput(evdevRecords([1, 1, 273, 0]));
-      host.reportInput(evdevRecords([1, 0, 0, 0]));
+      internals(host).reportInput(evdevRecords([0, 0, 0, 0]));
+      internals(host).reportInput(evdevRecords([1, 1, 273, 1]));
+      internals(host).reportInput(evdevRecords([1, 1, 273, 0]));
+      internals(host).reportInput(evdevRecords([1, 0, 0, 0]));
       tap(1);
-      host.reportInput(evdevRecords([0, 0, 0, 0]));
+      internals(host).reportInput(evdevRecords([0, 0, 0, 0]));
     }
     host.appendStdinData(pid, new Uint8Array([120]));
     await expect.poll(() => output, { timeout: 30_000 }).toContain("READY:3");
-    host.reportInput(evdevRecords([1, 1, 272, 1]));
-    host.reportInput(evdevRecords([1, 0, 0, 0]));
+    internals(host).reportInput(evdevRecords([1, 1, 272, 1]));
+    internals(host).reportInput(evdevRecords([1, 0, 0, 0]));
     host.appendStdinData(pid, new Uint8Array([120]));
     await expect.poll(() => output, { timeout: 30_000 }).toContain("READY:4");
     expect(output).toContain("BUTTONS:3:1");
     // A slow guest can lose a release to its bounded evdev ring. The
     // device's EVIOCGKEY state remains authoritative after SYN_DROPPED.
-    host.reportInput(evdevRecords([1, 1, 272, 0]));
+    internals(host).reportInput(evdevRecords([1, 1, 272, 0]));
     for (let i = 0; i < 1200; i++) {
-      host.reportInput(evdevRecords([1, 3, 0, i % 1000]));
-      host.reportInput(evdevRecords([1, 0, 0, 0]));
+      internals(host).reportInput(evdevRecords([1, 3, 0, i % 1000]));
+      internals(host).reportInput(evdevRecords([1, 0, 0, 0]));
     }
     host.appendStdinData(pid, new Uint8Array([120]));
     await expect.poll(() => output, { timeout: 30_000 }).toContain("READY:5");
-    host.reportInput(evdevRecords([1, 1, 272, 1]));
-    host.reportInput(evdevRecords([1, 1, 272, 0]));
-    host.reportInput(evdevRecords([1, 0, 0, 0]));
+    internals(host).reportInput(evdevRecords([1, 1, 272, 1]));
+    internals(host).reportInput(evdevRecords([1, 1, 272, 0]));
+    internals(host).reportInput(evdevRecords([1, 0, 0, 0]));
     host.appendStdinData(pid, new Uint8Array([120]));
     await expect.poll(() => output, { timeout: 30_000 }).toContain("READY:6");
     // The device maximum is a legal sample. SDL must map it to the
@@ -128,9 +128,9 @@ it("evdev preserves text, event order, overflow recovery, and inclusive pointer 
     const [, maxX, maxY, lastX, lastY] = output.match(/GRID:(\d+):(\d+):(\d+):(\d+)/)!.map(Number);
     const positions = [[maxX, maxY], [maxX + 100, -100], [Math.floor(maxX / 2), Math.floor(maxY / 2)]];
     for (const [index, [x, y]] of positions.entries()) {
-      host.reportInput(evdevRecords([1, 3, 0, x]));
-      host.reportInput(evdevRecords([1, 3, 1, y]));
-      host.reportInput(evdevRecords([1, 0, 0, 0]));
+      internals(host).reportInput(evdevRecords([1, 3, 0, x]));
+      internals(host).reportInput(evdevRecords([1, 3, 1, y]));
+      internals(host).reportInput(evdevRecords([1, 0, 0, 0]));
       host.appendStdinData(pid, new Uint8Array([120]));
       await expect.poll(() => output, { timeout: 30_000 }).toContain(index === 2 ? "DONE" : `READY:${index + 7}`);
     }

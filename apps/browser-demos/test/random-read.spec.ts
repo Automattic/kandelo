@@ -41,7 +41,7 @@ test("keeps kernel memory flat during increasing and repeated entropy reads", as
   test.setTimeout(120_000);
   await page.goto(new URL("/pages/test-runner/?minimal=1", baseURL).href);
   const result = await page.evaluate(async ({ programUrl, moduleUrl }) => {
-    const { BrowserKernel } = await import(/* @vite-ignore */ moduleUrl);
+    const { BrowserKernel, internals } = await import(/* @vite-ignore */ moduleUrl);
     let stdout = "", stderr = "", pid = 0;
     const pages: number[] = [];
     let checks = Promise.resolve();
@@ -53,7 +53,7 @@ test("keeps kernel memory flat during increasing and repeated entropy reads", as
           const index = pages.length;
           pages.push(-1);
           checks = checks.then(async () => {
-            pages[index] = await kernel.getKernelMemoryPages();
+            pages[index] = await internals(kernel).getKernelMemoryPages();
             kernel.appendStdinData(pid, new Uint8Array([1]));
           });
         }

@@ -1,12 +1,12 @@
 import { expect, it } from 'vitest';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { NodeKernelHost } from '../../../../host/src/node-kernel-host';
+import { NodeKernelHost, internals, nodeOptions } from '../../../../host/src/node-kernel-host';
 import { runNpmCases } from './npm-consumer';
 import { npmInventory, npmTestInputs } from './npm-test-inputs';
 it('runs offline npm and the controlled guest registry through the installed package', async (context) => {
     const { image, kernel, inventory, identities } = await npmTestInputs();
-    const result = await runNpmCases(image, kernel, inventory, options => new NodeKernelHost(options));
+    const result = await runNpmCases(image, kernel, inventory, options => internals(new NodeKernelHost(...nodeOptions(options))));
     const reportDirectory = process.env.KANDELO_TEST_REPORT_DIR;
     if (reportDirectory) {
         mkdirSync(reportDirectory, { recursive: true });

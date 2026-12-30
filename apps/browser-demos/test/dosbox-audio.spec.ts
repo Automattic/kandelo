@@ -74,11 +74,14 @@ test("DOSBox delivers a continuous PC-speaker tone without recurring playback ga
   expect(workletSource).toContain(productionRegistration);
   try {
     await page.evaluate(async ({ kernelUrl, source, tone }) => {
-      const { BrowserKernel } = await import(kernelUrl);
-      const state = (window as any).__dosTone = { kernel: null as any, child: null as any, url: "", stderr: "", exit: null as number | string | null };
+      const { BrowserKernel, internals } = await import(kernelUrl);
+      const state = (window as any).__dosTone = { internals, kernel: null as any, child: null as any, url: "", stderr: "", exit: null as number | string | null };
       state.url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
-      const kernel = state.kernel = new BrowserKernel({ audioWorkletUrl: state.url,
-        onStderr: (bytes: Uint8Array) => { state.stderr += new TextDecoder().decode(bytes); } });
+      const kernel = state.kernel = new BrowserKernel({
+        onStderr: (bytes: Uint8Array) => { state.stderr += new TextDecoder().decode(bytes); },
+      }, {
+        audioWorkletUrl: state.url,
+      });
       await kernel.start({
         from: new Uint8Array(await (await fetch("/__dos_image")).arrayBuffer()),
         kernel: await (await fetch("/__dos_kernel")).arrayBuffer(),
@@ -87,9 +90,9 @@ test("DOSBox delivers a continuous PC-speaker tone without recurring playback ga
       await kernel.writeFileToVfs("/games/tone.conf", new TextEncoder().encode(
         "[cpu]\ncore=normal\ncycles=fixed 3000\n[speaker]\npcspeaker=true\n[autoexec]\n@echo off\nmount c /games\nc:\ntone.exe\n",
       ));
-      await kernel.prepareAudio();
+      await internals(kernel).prepareAudio();
       // A new context can already be suspended by autoplay policy.
-      if (kernel.getAudioState() !== "suspended") await kernel.suspendAudio();
+      if (internals(kernel).getAudioState() !== "suspended") await internals(kernel).suspendAudio();
       const button = document.createElement("button"); button.textContent = "Start audio";
       button.onclick = () => { kernel.resumeAudio().catch((error: unknown) => { state.stderr += String(error); }); };
       document.body.replaceChildren(button);
@@ -106,8 +109,8 @@ test("DOSBox delivers a continuous PC-speaker tone without recurring playback ga
       const observation = await page.evaluate(async () => {
         const s = (window as any).__dosTone;
         const samples = (window as any).__dosToneMeasurements as ToneMeasurement[];
-        const transport = await s.kernel.getAudioTransportSnapshot();
-        return { audio: s.kernel.getAudioState(), activity: s.kernel.getAudioActivity(),
+        const transport = await s.internals(s.kernel).getAudioTransportSnapshot();
+        return { audio: s.internals(s.kernel).getAudioState(), activity: s.internals(s.kernel).getAudioActivity(),
           exit: s.exit, stderr: s.stderr,
           producer: String(transport.producer), consumer: String(transport.consumer),
           discard: String(transport.discard), time: (window as any).__dosToneContext?.currentTime,

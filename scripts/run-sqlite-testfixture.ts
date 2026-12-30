@@ -16,7 +16,6 @@ async function main(): Promise<number> {
   // disk-backed temporary directory while test DBs stay in guest /tmp.
   const spill = mkdtempSync(join(tmpdir(), "kandelo-sqlite-"));
   const host = new NodeKernelHost({
-    offlineEgressLink: true,
     extraMounts: [
       { mountPoint: "/sqlite", hostPath: source, readonly: true },
       { mountPoint: "/tcl", hostPath: library, readonly: true },
@@ -24,6 +23,8 @@ async function main(): Promise<number> {
     ],
     onStdout: (_pid, bytes) => { process.stdout.write(bytes); },
     onStderr: (_pid, bytes) => { process.stderr.write(bytes); },
+  }, {
+    offlineEgressLink: true,
   });
   try {
     await host.start({ from: "default" });

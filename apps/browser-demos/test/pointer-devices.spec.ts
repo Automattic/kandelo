@@ -32,7 +32,7 @@ test("a real mouse moves, clicks and turns the machine's pointer", async ({ page
   const moduleUrl = (path: string) =>
     new URL(`/@fs/${fileURLToPath(new URL(path, import.meta.url))}`, baseURL).href;
   await page.evaluate(async (urls) => {
-    const { BrowserKernel } = await import(/* @vite-ignore */ urls.kernel);
+    const { BrowserKernel, internals } = await import(/* @vite-ignore */ urls.kernel);
     const { BrowserInputSource } = await import(/* @vite-ignore */ urls.input);
     const append = (data: Uint8Array) => { state.output += new TextDecoder().decode(data); };
     const kernel = new BrowserKernel({ onStdout: append, onStderr: append });
@@ -41,7 +41,7 @@ test("a real mouse moves, clicks and turns the machine's pointer", async ({ page
       from: new Uint8Array(await (await fetch("/__pointer_image")).arrayBuffer()),
       kernel: await (await fetch("/__pointer_kernel")).arrayBuffer(),
     });
-    kernel.attachInputSource(new BrowserInputSource(window));
+    internals(kernel).attachInputSource(new BrowserInputSource(window));
     state.exit = (await kernel.spawn("/bin/pointer-devices", ["pointer-devices", "2"], {})).exit;
   }, {
     kernel: moduleUrl("../../../host/src/browser-kernel-host.ts"),

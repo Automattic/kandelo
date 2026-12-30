@@ -11,7 +11,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { KANDELO_CLIPBOARD_MAX_TEXT_BYTES } from "../src/generated/abi";
 
@@ -54,7 +54,7 @@ describe("/dev/kandelo/clipboard", () => {
         await host.start({ from: "host" });
 
         // No agent yet: the offer fails, and says why.
-        expect(await host.offerClipboardText("nobody home")).toEqual({
+        expect(await internals(host).offerClipboardText("nobody home")).toEqual({
           ok: false,
           reason: "no-agent",
         });
@@ -75,7 +75,7 @@ describe("/dev/kandelo/clipboard", () => {
         await waitFor(read, "CLIPDEV_WAIT_SMALL", 20_000);
 
         // The parked read wakes with exactly this offer; CRLF becomes LF.
-        const small = await host.offerClipboardText("héllo\r\nworld");
+        const small = await internals(host).offerClipboardText("héllo\r\nworld");
         expect(small, read()).toEqual({ ok: true, seq: expect.any(Number) });
         const seq = (small as { seq: number }).seq;
         expect(out).toContain(
@@ -85,7 +85,7 @@ describe("/dev/kandelo/clipboard", () => {
 
         // Over the cap: refused before it reaches the guest, never truncated.
         expect(
-          await host.offerClipboardText("x".repeat(KANDELO_CLIPBOARD_MAX_TEXT_BYTES + 1)),
+          await internals(host).offerClipboardText("x".repeat(KANDELO_CLIPBOARD_MAX_TEXT_BYTES + 1)),
         ).toEqual({ ok: false, reason: "too-large" });
 
         // Exactly the cap streams through, and the agent's own error
@@ -95,7 +95,7 @@ describe("/dev/kandelo/clipboard", () => {
           { length: KANDELO_CLIPBOARD_MAX_TEXT_BYTES },
           (_, i) => String.fromCharCode(97 + (i % 26)),
         ).join("");
-        expect(await host.offerClipboardText(large)).toEqual({
+        expect(await internals(host).offerClipboardText(large)).toEqual({
           ok: false,
           reason: "agent-error",
           errno: 5,
@@ -105,16 +105,16 @@ describe("/dev/kandelo/clipboard", () => {
         // Copy-out. The guest's refused records changed nothing.
         await waitFor(read, "CLIPDEV_COPY_READY", 20_000);
         expect(out).toContain("PASS guest refusals");
-        expect(await host.waitForGuestClipboardText({ timeoutMs: 100 })).toEqual({
+        expect(await internals(host).waitForGuestClipboardText({ timeoutMs: 100 })).toEqual({
           ok: false,
           reason: "timeout",
         });
         // Waiting first, as the browser does on a copy chord's keydown.
-        let copied = host.waitForGuestClipboardText({ timeoutMs: 20_000 });
+        let copied = internals(host).waitForGuestClipboardText({ timeoutMs: 20_000 });
         host.appendStdinData(agentPid, new Uint8Array([0x0a]));
         expect(await copied, read()).toEqual({ ok: true, text: "copié in the guest" });
         await waitFor(read, "CLIPDEV_COPY_LARGE_READY", 20_000);
-        copied = host.waitForGuestClipboardText({ timeoutMs: 20_000 });
+        copied = internals(host).waitForGuestClipboardText({ timeoutMs: 20_000 });
         host.appendStdinData(agentPid, new Uint8Array([0x0a]));
         expect(await copied, read()).toEqual({ ok: true, text: large });
         // The agent holds the device until it has been read (release drops
@@ -125,7 +125,7 @@ describe("/dev/kandelo/clipboard", () => {
         expect(out).toContain("CLIPDEV_DONE");
 
         // The agent is gone; its device is free and offers fail again.
-        expect(await host.offerClipboardText("too late")).toEqual({
+        expect(await internals(host).offerClipboardText("too late")).toEqual({
           ok: false,
           reason: "no-agent",
         });

@@ -1,6 +1,7 @@
 import { expect, test } from "../playwright-test";
 import { attachBridgeToKernel } from "../lib/init/sw-bridge-fetch";
 import { HttpBridgeHost, type HttpResponse } from "../lib/http-bridge";
+import { setMachine } from "../../../host/src/internals";
 
 test("service-worker fetch bridge reports pending request counts", async () => {
   const bridge = new HttpBridgeHost();
@@ -10,11 +11,12 @@ test("service-worker fetch bridge reports pending request counts", async () => {
       resolveFetch = resolve;
     }),
   };
+  setMachine(kernel, kernel as unknown as Parameters<typeof setMachine>[1]);
   const counts: number[] = [];
 
   attachBridgeToKernel(
     bridge,
-    kernel as Parameters<typeof attachBridgeToKernel>[1],
+    kernel as unknown as Parameters<typeof attachBridgeToKernel>[1],
     8080,
     { onPendingRequests: (count) => counts.push(count) },
   );

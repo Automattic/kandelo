@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { SharedLibraryMachine } from "./support/shared-library-machine";
+import { internals } from "../src/internals";
 
 const ready = tryResolveBinary("kernel.wasm") !== null
   && existsSync(join(import.meta.dirname, "../../local-binaries/kandelo_image_module32.wasm"));
@@ -18,7 +19,7 @@ it.skipIf(!ready)("tells what a computer changed from what came with its image",
   const text = (value: string) => new TextEncoder().encode(value);
   const machine = await SharedLibraryMachine.boot({ "/home/kept": text("a"), "/home/written": text("b"), "/srv/old": text("c") });
   const changed = async (path: string, madeAt?: number) =>
-    Object.fromEntries((await machine.host.readDirFromVfs(path, madeAt))!.map((entry) => [entry.name, entry.changed]));
+    Object.fromEntries((await internals(machine.host).readDirFromVfs(path, madeAt))!.map((entry) => [entry.name, entry.changed]));
   try {
     expect(await changed("/home")).toEqual({ kept: false, written: false });
     await machine.host.writeFileToVfs("/home/written", text("b"));

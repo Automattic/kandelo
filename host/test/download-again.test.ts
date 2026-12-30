@@ -12,7 +12,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 import { ERRNO } from "../src/generated/abi";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, type NodeMachineOptions, internals, nodeOptions } from "../src/node-kernel-host";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 const text = (value: string) => new TextEncoder().encode(value);
@@ -45,8 +45,8 @@ async function site(files: Record<string, Uint8Array>, how: "breaks" | "is not f
   return state;
 }
 
-async function machine(image: KandeloImageFs, options: ConstructorParameters<typeof NodeKernelHost>[0] = {}) {
-  const host = new NodeKernelHost({ ...options });
+async function machine(image: KandeloImageFs, options: NodeMachineOptions = {}) {
+  const host = new NodeKernelHost(...nodeOptions({ ...options }));
   ends.push(() => host.destroy());
   await host.start({ from: await image.saveImage() });
   return host;
@@ -92,13 +92,13 @@ it("a package that is gone is asked for once by an owner who reads many files", 
     url: `${web.url}/pkg.zip`, entries: parseZipCentralDirectory(zip), mountPrefix: "/pkg/", integrity: { sha256: sha256(zip), bytes: zip.length },
   });
   const host = await machine(image);
-  const readAll = () => Promise.all(names.map((name) => host.readFileRangeFromVfs(`/pkg/${name}`, 0, 4, { retryDownload: false })
+  const readAll = () => Promise.all(names.map((name) => internals(host).readFileRangeFromVfs(`/pkg/${name}`, 0, 4, { retryDownload: false })
     .then((bytes) => new TextDecoder().decode(bytes!), (error) => error.errno)));
   expect(await readAll()).toEqual([ERRNO.ENODATA, ERRNO.ENODATA, ERRNO.ENODATA]);
   expect(web.asked).toHaveLength(1);
   web.works = true;
   expect(await readAll()).toEqual([ERRNO.ENODATA, ERRNO.ENODATA, ERRNO.ENODATA]);
-  await host.retryDownloads();
+  await internals(host).retryDownloads();
   expect(await readAll()).toEqual(["aaaa", "bbbb", "cccc"]);
   expect(web.asked).toHaveLength(2);
 }, 60_000);
