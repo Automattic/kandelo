@@ -9,15 +9,18 @@ import { compileSdkFixture } from "./support/compile-sdk-fixture";
 // the normal SDK, libc glue, Node host and shipped kernel.
 let readings: ReturnType<typeof compileSdkFixture>;
 let order: ReturnType<typeof compileSdkFixture>;
+let timers: ReturnType<typeof compileSdkFixture>;
 
 beforeAll(() => {
   readings = compileSdkFixture(new URL("./fixtures/machine-replication-readings.c", import.meta.url), [], { forkInstrument: true });
   order = compileSdkFixture(new URL("./fixtures/machine-replication-order.c", import.meta.url), [], { forkInstrument: true });
+  timers = compileSdkFixture(new URL("./fixtures/machine-replication-timers.c", import.meta.url), [], { forkInstrument: true });
 }, 600_000);
 
 afterAll(() => {
   readings?.cleanup();
   order?.cleanup();
+  timers?.cleanup();
 });
 
 const line = new TextEncoder().encode("foo\n");
@@ -73,11 +76,12 @@ describe.each([
    * Run the copy to its exit; returns its output, exit status, divergence
    * and its own log, or why it has none. With `abandon`, the copy stops
    * following the order of its log before its program reads its input. With
-   * `freeze`, the copy is frozen and thawed before that.
+   * `freeze`, the copy is frozen and thawed before that. With `ask`, its
+   * owner asks for its processes before that, and the answer is `asked`.
    */
   async function restore(
     pid: number, checkpoint: MachineCheckpoint,
-    options: { replicationLog?: Uint8Array; replication?: "record"; abandon?: true; freeze?: true },
+    options: { replicationLog?: Uint8Array; replication?: "record"; abandon?: true; freeze?: true; ask?: true },
   ) {
     let output = "";
     let exited!: (status: number) => void;
@@ -95,12 +99,14 @@ describe.each([
         await target.freeze(20_000);
         await target.thaw();
       }
+      const asked = options.ask ? await target.enumProcs().then(() => "answered", (error: Error) => error.message) : undefined;
       if (options.abandon) await target.abandonReplicationOrder();
-      target.appendStdinData(pid, line);
+      // A copy that follows a log gets the input of the recording machine.
+      if (!options.replicationLog?.byteLength || options.abandon) target.appendStdinData(pid, line);
       const status = await exit;
       const divergence = await target.replicationDivergence();
       const log = await target.drainReplicationLog().catch((error: Error) => error.message);
-      return { output, status, divergence, log };
+      return { output, status, divergence, log, ...(asked === undefined ? {} : { asked }) };
     } finally {
       await target.destroy();
     }
@@ -143,6 +149,16 @@ describe.each([
     }
   }, 120_000);
 
+  it("ends the waits of a copy in the order in which the timers of the machine ended them", async () => {
+    const { pid, checkpoint, log, recorded } = await record(timers);
+    expect(recorded).toMatch(/^(?=.*a)(?=.*b)(?=.*c)(?=.*d)[abcd]{160}\n$/);
+
+    for (let run = 0; run < 3; run++) {
+      expect(await restore(pid, checkpoint, { replicationLog: log }))
+        .toEqual({ output: recorded, status: 0, divergence: null, log: notRecording });
+    }
+  }, 120_000);
+
   /** The log entry of a dispatch of the main thread of `pid`. */
   function dispatchOf(pid: number): Uint8Array {
     const entry = new Uint8Array(9);
@@ -169,6 +185,15 @@ describe.each([
     });
   }, 120_000);
 
+  it("refuses a request of the owner of a copy that follows a log", async () => {
+    const { pid, checkpoint } = await record(order);
+
+    expect(await restore(pid, checkpoint, { replicationLog: dispatchOf(999), ask: true, abandon: true })).toEqual({
+      output: expect.stringMatching(/^[ab]{4000}\n$/), status: 0, divergence: { pid: 999, tid: 999 }, log: notRecording,
+      asked: "process list failed (errno 16)",
+    });
+  }, 120_000);
+
   it("stops following an order whose next task ended with its process, and names that task", async () => {
     const { pid, checkpoint, log, recorded } = await record(order);
     const oneMoreDispatch = new Uint8Array([...log, ...dispatchOf(pid)]);
@@ -190,7 +215,7 @@ describe.each([
     }
     const target = new NodeKernelHost({
       maxWorkers: 8, directSyscalls,
-      restore: { checkpoint, timeoutMs: 20_000, replicationLog: new Uint8Array([5]) },
+      restore: { checkpoint, timeoutMs: 20_000, replicationLog: new Uint8Array([0]) },
     });
     try {
       await expect(target.init()).rejects.toThrow("the replication log of the restore is not a log this kernel reads");

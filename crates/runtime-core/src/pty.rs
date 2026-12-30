@@ -43,6 +43,9 @@ pub struct PtyPair {
     pub started_with: u32,
     /// The kernel's own last message, while nothing followed it.
     last_message: Option<String>,
+    /// What the recorded reads of a replay took from `output_buf`, for the
+    /// host of the copy ([`replay_master_read`]).
+    replayed: VecDeque<u8>,
 }
 
 impl PtyPair {
@@ -60,6 +63,7 @@ impl PtyPair {
             slave_refs: 0,
             started_with: 0,
             last_message: None,
+            replayed: VecDeque::new(),
         }
     }
 
@@ -279,6 +283,35 @@ impl PtyPair {
     pub fn is_alive(&self) -> bool {
         self.master_refs > 0 || self.slave_refs > 0
     }
+}
+
+/// The host of the recording machine read up to `room` bytes of the output
+/// of terminal `idx` here (`crate::replication`): take them, so that the
+/// programs of the copy find the room they found there, and keep them for
+/// the host of the copy ([`replayed_output`]).
+pub fn replay_master_read(idx: usize, room: usize) {
+    let Some(pty) = get_pty(idx) else {
+        return;
+    };
+    let count = room.min(pty.output_buf.len());
+    let read = pty.output_buf.drain(..count);
+    pty.replayed.extend(read);
+    if count > 0 {
+        crate::wakeup::push_pty_readiness();
+    }
+}
+
+/// Move into `buf` the output of terminal `idx` that
+/// [`replay_master_read`] kept; returns how many bytes.
+pub fn replayed_output(idx: usize, buf: &mut [u8]) -> usize {
+    let Some(pty) = get_pty(idx) else {
+        return 0;
+    };
+    let count = buf.len().min(pty.replayed.len());
+    for (to, from) in buf.iter_mut().zip(pty.replayed.drain(..count)) {
+        *to = from;
+    }
+    count
 }
 
 /// Global PTY table wrapper using UnsafeCell (same pattern as pipe table).
@@ -507,6 +540,31 @@ mod tests {
         assert!(pty.master_has_data());
         let n = pty.master_read(&mut buf);
         assert_eq!(&buf[..n], b"world");
+
+        reset_table();
+    }
+
+    #[test]
+    fn a_replayed_read_takes_the_output_and_keeps_it_for_the_host() {
+        let _pty_table = test_table_lock();
+        reset_table();
+
+        let idx = alloc_pty(0, 0).unwrap();
+        get_pty(idx).unwrap().slave_write(b"foobar");
+
+        replay_master_read(idx, 4);
+        assert_eq!(get_pty(idx).unwrap().output_buf, b"ar");
+        replay_master_read(idx, 4);
+        assert!(!get_pty(idx).unwrap().master_has_data());
+        replay_master_read(idx + 1, 4);
+
+        let mut buf = [0u8; 4];
+        assert_eq!(replayed_output(idx, &mut buf), 4);
+        assert_eq!(&buf, b"foob");
+        assert_eq!(replayed_output(idx, &mut buf), 2);
+        assert_eq!(&buf[..2], b"ar");
+        assert_eq!(replayed_output(idx, &mut buf), 0);
+        assert_eq!(replayed_output(idx + 1, &mut buf), 0);
 
         reset_table();
     }

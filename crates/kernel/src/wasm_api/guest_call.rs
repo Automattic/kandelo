@@ -297,7 +297,7 @@ fn park(pid: u32, tid: u32, call: Call) -> Result<Option<u64>, Errno> {
             None => timeout_ns.map(|ns| i64::try_from(ns).unwrap_or(i64::MAX)),
         };
         let ends = crate::wait_park::take_wait_until();
-        let now = if left.is_some() { crate::wait_park::now_ns(&mut WasmHostIO)? } else { 0 };
+        let now = if left.is_some() { crate::wait_park::now_ns_for(&mut WasmHostIO, pid, tid)? } else { 0 };
         let deadline = left.map(|left| now.saturating_add(left)).or(ends);
         let delivered = delivered_to(pid, tid);
         let readiness = asks_what_is_ready(&call);
@@ -314,7 +314,13 @@ fn park(pid: u32, tid: u32, call: Call) -> Result<Option<u64>, Errno> {
             if delivered > 0 {
                 parks.go_on_next_turn();
             }
-            parks.park(pid, tid, kind, sources, deadline, Resume::Call(call))
+            let parked = parks.park(pid, tid, kind, sources, deadline, Resume::Call(call));
+            // The log of a replay can name a retry of this call next, before
+            // the call waits here.
+            if parked.is_ok() && crate::replication::retry_is_next(pid, tid) {
+                parks.turn_came(pid, tid);
+            }
+            parked
         })
         .map(Some)
     })();

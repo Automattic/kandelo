@@ -3739,7 +3739,7 @@ pub extern "C" fn kernel_dequeue_signal(
         // The ordinary scratch dequeue may not consume a second signal.
         return -(Errno::EOPNOTSUPP as i32);
     }
-    dequeue_signal_record(table, pid, tid, out_ptr)
+    dequeue_signal_record(table, pid, tid, out_ptr, true)
 }
 
 /// The in-thread kernel's caught-signal handoff for a memory-group task: the
@@ -3758,13 +3758,16 @@ pub(crate) fn direct_group_dequeue_signal(pid: u32, tid: u32, out_ptr: *mut u8) 
         Ok(None) => return -(Errno::EINVAL as i32),
         Err(error) => return -(error as i32),
     }
-    dequeue_signal_record(table, pid, tid, out_ptr)
+    dequeue_signal_record(table, pid, tid, out_ptr, false)
 }
 
 /// Dequeue one caught signal for task `pid`/`tid` and write its delivery
 /// record to `out_ptr` (`SIGNAL_DELIVERY_BYTES`, validated by the caller).
-/// The caller holds the kernel lock guard.
-fn dequeue_signal_record(table: &mut crate::process_table::ProcessTable, pid: u32, tid: u32, out_ptr: *mut u8) -> i32 {
+/// The caller holds the kernel lock guard. `ordered`: the task follows the
+/// order of a replication log, which then holds the moment of the dequeue.
+fn dequeue_signal_record(
+    table: &mut crate::process_table::ProcessTable, pid: u32, tid: u32, out_ptr: *mut u8, ordered: bool,
+) -> i32 {
     use wasm_posix_shared::kernel_scratch_wire as signal_wire;
     let (proc, locks) = match table.task_and_advisory_locks(pid, tid) {
         Some(pair) => pair, None => return -(Errno::ESRCH as i32),
@@ -3776,6 +3779,9 @@ fn dequeue_signal_record(table: &mut crate::process_table::ProcessTable, pid: u3
                 .copy_from_slice(&encoded);
             // The handler has this completion, and decides what follows it.
             crate::freeze::with(|freeze| freeze.forget_restart(pid, tid));
+            if ordered {
+                crate::replication::signal_taken(pid, tid);
+            }
             record.signum as i32
         }
         Ok(None) => match crate::freeze::with(|freeze| freeze.take_request(pid, tid)) {
@@ -14256,7 +14262,7 @@ pub extern "C" fn kernel_replication_drain(out_ptr: *mut u8, out_len: u32) -> i3
 pub extern "C" fn kernel_replication_feed(bytes_ptr: *const u8, bytes_len: u32) -> i32 {
     let _gkl = GklGuard::acquire();
     let bytes = unsafe { slice::from_raw_parts(bytes_ptr, bytes_len as usize) };
-    match crate::replication::with(|replication| replication.feed(bytes)) {
+    match crate::replication::feed(bytes) {
         Ok(()) => 0,
         Err(error) => -(error as i32),
     }
@@ -14994,7 +15000,15 @@ pub extern "C" fn kernel_pty_master_read(pty_idx: u32, buf_ptr: *mut u8, buf_len
     };
 
     let buf = unsafe { core::slice::from_raw_parts_mut(buf_ptr, buf_len as usize) };
-    pty.master_read(buf) as i32
+    // The moment of the read decides when a program can write more: it is
+    // in the replication log. A copy that follows the log reads what the
+    // recorded reads took (`pty::replay_master_read`).
+    if !host_event(Event::PtyRead { pty: pty_idx, room: buf_len }) {
+        return crate::pty::replayed_output(pty_idx as usize, buf) as i32;
+    }
+    let read = pty.master_read(buf) as i32;
+    host_event_over();
+    read
 }
 
 // ---------------------------------------------------------------------------
@@ -15050,7 +15064,7 @@ pub extern "C" fn kernel_drain_wakeup_events(
     out_len: u32,
     max_events: u32,
 ) -> u32 {
-    settle_wakeup_sources();
+    wake_pass();
     let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
     crate::wakeup::drain(out, max_events)
 }
@@ -15069,7 +15083,7 @@ pub extern "C" fn kernel_drain_wakeup_events(
 pub extern "C" fn kernel_settle_wakeup_events(completing: u32) -> u32 {
     crate::wait_park::with(|parks| parks.begin_settle());
     let shared = completing == 0 || shared_memory::exchange_at_completion(completing).is_ok();
-    settle_wakeup_sources();
+    wake_pass();
     let mut settled = crate::wakeup::pending();
     if !shared {
         settled |= wasm_posix_shared::wakeup_event_wire::SETTLED_NOT_SHARED;
@@ -15148,6 +15162,88 @@ fn give_up_input(pid: u32) {
     finish_machine_scm_rights_cleanup_if_pending();
 }
 
+use crate::replication::Event;
+
+/// Whether the host may make `event` now. A machine that records notes the
+/// event in its replication log (`runtime_core::replication`), with the
+/// clock readings that the kernel makes for itself until [`host_event_over`].
+/// A replay that follows an order takes no event from its own host: the
+/// kernel runs the recorded events instead ([`replay_host_events`]).
+fn host_event(event: Event<&[u8]>) -> bool {
+    crate::replication::event(event)
+}
+
+fn host_event_over() {
+    crate::replication::event_over();
+}
+
+/// Run every event that the log of a replay names next, with its recorded
+/// readings, and none when the log names a task. Returns the clock reading
+/// that the last settle among them decided with, if one made a reading.
+fn replay_host_events() -> Result<Option<i64>, Errno> {
+    let mut last = Ok(None);
+    while let Some(event) = crate::replication::take_event() {
+        let now = match event {
+            Event::Settle => settle_wait_completions(true),
+            Event::Request { id, room, piece } => {
+                machine_request::replay(id, room, Some(&piece));
+                Ok(None)
+            }
+            Event::Answer { id, room } => {
+                machine_request::replay(id, room, None);
+                Ok(None)
+            }
+            Event::RequestEnd { id } => {
+                machine_request::end(id);
+                Ok(None)
+            }
+            Event::PtyRead { pty, room } => {
+                crate::pty::replay_master_read(pty as usize, room as usize);
+                Ok(None)
+            }
+        };
+        host_event_over();
+        if !matches!(now, Ok(None)) {
+            last = now;
+        }
+    }
+    last
+}
+
+/// Decide the waits that a change ends, at this moment that the host chose.
+/// The pass reads no clock, so no log holds it. A replay first runs the
+/// events that its log names next, and those that the pass makes next when
+/// it runs a call again.
+fn wake_pass() {
+    loop {
+        let _ = replay_host_events();
+        settle_wakeup_sources();
+        if !crate::replication::event_is_next() {
+            return;
+        }
+    }
+}
+
+/// Decide the waits whose time is up and those that a change ends, at this
+/// moment that the host chose, and return the clock reading that decided,
+/// if one was made. A replay first runs the events that its log names next.
+/// While it follows an order, its own pass reads no clock: the recorded
+/// passes say when time is up.
+fn settle_pass() -> Result<Option<i64>, Errno> {
+    let mut replayed = None;
+    loop {
+        replayed = replay_host_events()?.or(replayed);
+        let timed = host_event(Event::Settle);
+        let now = settle_wait_completions(timed);
+        if timed {
+            host_event_over();
+        }
+        if !crate::replication::event_is_next() {
+            return Ok(now?.or(replayed));
+        }
+    }
+}
+
 /// Re-decide parked waits and queue the records their outcomes produce.
 /// Each step is a flag read when nothing changed since the last pass.
 fn settle_wakeup_sources() {
@@ -15194,43 +15290,26 @@ fn release_finished_epoll_waits() {
     }
 }
 
-/// Collect the results the kernel decided for parked tasks.
-///
-/// Expires every park whose deadline has passed (reading `CLOCK_MONOTONIC`
-/// once, in `wait_park::now_ns`), sweeps for signals, then writes whole
-/// `wait_completion_wire::RECORD_BYTES` records -- at most `max_records` and
-/// as many as fit in `out_len` -- and returns how many. Records that do not
-/// fit stay queued in order. Hosts call this on `TYPE_WAIT_COMPLETE` and when
-/// the timer armed from [`kernel_wait_next_timeout_ns`] fires; the native
-/// host calls it once per pump iteration.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_drain_wait_completions(
-    out_ptr: *mut u8,
-    out_len: u32,
-    max_records: u32,
-) -> i32 {
-    use wasm_posix_shared::wait_completion_wire as wire;
-    if out_ptr.is_null() {
-        return -(Errno::EFAULT as i32);
-    }
+/// Decide the waits that a change ends and, if `timed`, those whose time is
+/// up. Returns the clock reading it decided with, if it made one.
+fn settle_wait_completions(timed: bool) -> Result<Option<i64>, Errno> {
     // The clock is a host call: read it only when a deadline could expire or
     // a decision owes a `rem` (`Parks::needs_clock`). An untimed park -- a
     // pipe transfer, a lock -- is decided without it.
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let device_deadline = crate::device_deadline::next(table);
-    let now = if device_deadline.is_some() || crate::wait_park::with(|parks| parks.needs_clock()) {
-        match crate::wait_park::now_ns(&mut WasmHostIO) {
-            Ok(now) => Some(now),
-            Err(error) => return -(error as i32),
-        }
+    let now = if timed && (device_deadline.is_some() || crate::wait_park::with(|parks| parks.needs_clock())) {
+        Some(crate::wait_park::now_ns(&mut WasmHostIO)?)
     } else {
         None
     };
-    // Account timerfds before looking at the waits again.
-    if syscalls::timerfd_fire_due(&mut WasmHostIO) {
-        crate::wakeup::push_timer_expired();
+    if timed {
+        // Account timerfds before looking at the waits again.
+        if syscalls::timerfd_fire_due(&mut WasmHostIO) {
+            crate::wakeup::push_timer_expired();
+        }
+        crate::process_timers::expire(table, &mut WasmHostIO);
     }
-    crate::process_timers::expire(table, &mut WasmHostIO);
     settle_session(session::with(|session| session.role()));
     settle_stopped();
     settle_child_waits();
@@ -15250,6 +15329,32 @@ pub extern "C" fn kernel_drain_wait_completions(
         });
     }
     settle_parks();
+    Ok(now)
+}
+
+/// Collect the results the kernel decided for parked tasks.
+///
+/// Expires every park whose deadline has passed (reading `CLOCK_MONOTONIC`
+/// once, in `wait_park::now_ns`), sweeps for signals, then writes whole
+/// `wait_completion_wire::RECORD_BYTES` records -- at most `max_records` and
+/// as many as fit in `out_len` -- and returns how many. Records that do not
+/// fit stay queued in order. Hosts call this on `TYPE_WAIT_COMPLETE` and when
+/// the timer armed from [`kernel_wait_next_timeout_ns`] fires; the native
+/// host calls it once per pump iteration.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_drain_wait_completions(
+    out_ptr: *mut u8,
+    out_len: u32,
+    max_records: u32,
+) -> i32 {
+    use wasm_posix_shared::wait_completion_wire as wire;
+    if out_ptr.is_null() {
+        return -(Errno::EFAULT as i32);
+    }
+    let now = match settle_pass() {
+        Ok(now) => now,
+        Err(error) => return -(error as i32),
+    };
     let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
     let drained = crate::wait_park::with(|parks| {
         // Nothing decided: no record to write and no pin to release.
@@ -15300,6 +15405,10 @@ pub extern "C" fn kernel_drain_wait_completions(
 /// readiness event: the drain accounts it and wakes its waiters.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_wait_next_timeout_ns() -> i64 {
+    // The log of a replay says when time passes, and no timer of this host.
+    if crate::replication::follows_order() {
+        return -1;
+    }
     // An expiry already accounted, whose wake record the host has not
     // drained yet, is due now: the host must re-enter to deliver it. Reported
     // once (see take_unreported_timer_expiry).
@@ -15423,7 +15532,10 @@ fn settle_exchange() {
 fn decide_about_exchange_agent() {
     use crate::exchange::activation::{self, Decision};
     let mut host = WasmHostIO;
-    let (Ok(init), Ok(now)) = (inspection_init(), crate::wait_park::now_ns(&mut host)) else {
+    // The state of this decision is not in a checkpoint, so a copy decides
+    // at other moments than its recording machine: the reading is its
+    // host's, and not in the replication log.
+    let (Ok(init), Ok(now)) = (inspection_init(), host.host_monotonic_ns()) else {
         return;
     };
     let decision = activation::decide(

@@ -1704,9 +1704,11 @@ reads the clock and the entropy source of its own host. Its tasks compute
 other values than the tasks of the frozen machine, when that machine runs
 on. The kernel of the copy also runs the calls of its tasks in the order
 in which its own host runs their Workers, and the state of the kernel
-follows that order. The replication log
-(`crates/runtime-core/src/replication.rs`) holds those readings and that
-order, so a copy can repeat them.
+follows that order. The host of the copy also enters its kernel at its
+own moments: when a timer fires, when the owner of the machine gives input,
+when the host reads the output of a terminal. The replication log
+(`crates/runtime-core/src/replication.rs`) holds those readings, that
+order and those events, so a copy can repeat them.
 
 1. A machine started with `replication: "record"` writes each clock reading
    and each run of random bytes that the kernel gives a task to a byte log
@@ -1719,12 +1721,25 @@ order, so a copy can repeat them.
    call waited (a retry). The kernel writes the entry where it runs the
    call: in `kernel_serve_call` and in the settle of kept calls for the
    kernel Worker, and under the kernel lock for a thread that runs its call
-   in its own Worker.
-2. `drainReplicationLog()` moves the recorded bytes to the host. The host
+   in its own Worker. The machine writes an entry in that same order each
+   time a task takes a signal that it caught: signals of one number that
+   come before the task takes the first are one signal, so that moment
+   decides how many the task gets.
+2. The machine writes one more entry, in the same order, for each event
+   of its host that brings something the state of the machine does not
+   hold: a pass over the waits that reads the clock to find those whose
+   time is up (`kernel_drain_wait_completions`), each piece of a request
+   of the machine's owner with its bytes (`kernel_machine_request`,
+   `kernel_machine_answer`, `kernel_machine_request_end`), and each read
+   of the output of a terminal (`kernel_pty_master_read`). An event is one
+   moment: the kernel reads each clock once in it, and that reading
+   follows the entry of the event. A pass over the waits that reads no
+   clock has no entry.
+3. `drainReplicationLog()` moves the recorded bytes to the host. The host
    does not read them: their format belongs to the kernel. A drain of a
    frozen machine ends at the freeze, so the next drain holds what the
    machine reads after a checkpoint of that freeze.
-3. `restore` with a `replicationLog` puts the new kernel in replay and feeds
+4. `restore` with a `replicationLog` puts the new kernel in replay and feeds
    it the log, after `kernel_freeze_restored` has read the clock of the new
    host. Each task then receives its own readings in their recorded order,
    and the kernel does not ask the host. The kernel runs a call only when
@@ -1735,13 +1750,37 @@ order, so a copy can repeat them.
    Worker sleeps in the kernel until its turn. When the log names the retry
    of a kept call, the kernel runs that call again at once: the recording
    machine ran it when something the call waited for changed there. The
-   hosts hold no order: they transport the completions as for any wait.
+   log can name that retry before the call of the copy begins to wait:
+   the kernel then runs the call again as soon as it waits, and a thread
+   in its own Worker does not sleep before its next try. The hosts hold
+   no order: they transport the completions as for any wait.
+5. While a copy follows the order of its log, the kernel runs the recorded
+   events and takes none from its own host. When the host enters the
+   kernel for a pass over the waits, the kernel first runs every event
+   that the log names next, each with its recorded clock readings. It runs
+   no event before a task has taken the signal that the log names first.
+   A recorded pass ends a timed wait with the reading of the recording
+   machine, so the copy waits for no time of its own:
+   `kernel_wait_next_timeout_ns` answers that no timer is due. The pass of
+   the host of the copy then decides the waits that a change ends, and
+   reads no clock. When the log names an event next, the kernel tells the
+   host to come, as it does for a completion. A request of the owner of
+   the copy fails with `EBUSY`: the kernel makes the recorded requests,
+   input included, and nobody reads their answers. A read of terminal
+   output by the host of the copy gets the bytes that the recorded reads
+   took.
 
-A reading enters the log only when the kernel makes it for a task: while a
-call of that task is bound for dispatch. The kernel also reads the clock
-for itself, for example when a host timer fires and the kernel checks the
-deadlines of parked waits. The count of those reads follows the timers of
-the host, so they go to the host in every mode. A process Worker answers
+A reading enters the log when the kernel makes it for a task or for
+itself inside an event of the host. The clock that deadlines of waits are
+measured against is in the log under its own clock id: the reading that
+sets the deadline of a call belongs to the task of that call, and the
+reading that finds the waits whose time is up belongs to the pass. A
+recorded pass of a copy can ask for a clock that the pass of the recording
+machine did not read, because a step of the host that is not in the log
+changed what the kernel looks at. It gets the last reading of that clock
+that the log gave: no time of the host of the copy passes the time of the
+log. A reading that the kernel makes for itself outside an event goes to
+the host in every mode. A process Worker answers
 `CLOCK_REALTIME` by itself in a machine without a log; in a machine that
 records or replays, that read goes to the kernel.
 
@@ -1750,11 +1789,15 @@ diverged: another clock, random bytes where a clock reading is next, or a
 read past the end of the log. The read fails with `EIO`, and
 `replicationDivergence()` names the first task that diverged.
 
-A host event that the log does not hold, such as input, can decide that a
-call waits in one machine and not in the other. The count of retries is
-then not the same. A task that needs fewer tries passes over its recorded
-retries, and a task that needs more makes them without a turn. After the
-last recorded dispatch no order applies.
+A host event that the log does not hold, such as network bytes, can
+decide that a call waits in one machine and not in the other. The count of
+retries is then not the same. A task that needs fewer tries passes over
+its recorded retries, and a task that needs more makes them without a
+turn. A task that takes a signal before the log names it takes that step
+out of the order, and a task that makes a call without the signal passes
+over it. After the last recorded entry, and after the order is abandoned,
+no order applies: the copy runs on the events of its own host, and the
+kernel tells the host to arm its timer again.
 
 The task that the log names next can fail to come. When its process has
 ended, the kernel abandons the order at once: every kept call goes on, no
@@ -1774,13 +1817,20 @@ the log and waits for no turn.
 
 Limits:
 
-- The log holds no host event. Input, timer expiry and network bytes come
-  from the host of the copy. A task whose reads follow from those
-  diverges.
-- The log holds the dispatch of a call and of its retry, and no other
-  entry of the host into the kernel: the end of a futex wait, of a sleep
-  or of a wait for a child, the steps of a `fork`, a `clone` or an `exec`,
-  an alarm and a vblank tick happen where the host of the copy runs them.
+- The log holds no network event and no HTTP exchange. Those come from
+  the host of the copy. A task whose reads follow from them diverges.
+- These entries of the host into the kernel are not in the log, and happen
+  where the host of the copy runs them: the steps of a `fork`, a `clone`
+  or an `exec`, the teardown of a process that ended, the bytes of a file
+  that the host resolves late, the replies of a disk, and the events of
+  the GPU. A wait that such a step ends is decided by a pass of the host
+  of the copy, at a moment that the log does not order.
+- CPU time is that of the host of the copy: no reading of it is in the
+  log. The decision to start the exchange agent reads the host as well.
+- The owner of a copy that follows a log can make no request of it, a
+  request that only reads included.
+- A thread that sleeps in its own Worker sleeps for the time of its own
+  host in a copy.
 - The threads of a memory group follow no recorded order.
 - Two threads of one process race in the memory they share, and the log
   holds no access to memory. Their calls can differ between the machine
