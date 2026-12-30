@@ -1,0 +1,1 @@
+**`pkg-config` gives the right version of the SDK's libdrm.** The library was updated to 2.4.134, but its `libdrm.pc` still said 2.4.120, so programs that need a newer libdrm refused to build. wlroots 0.20.3, which needs 2.4.129, is one. The version now comes from the libdrm package.
