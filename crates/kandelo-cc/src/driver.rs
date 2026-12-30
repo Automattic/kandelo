@@ -2399,14 +2399,14 @@ mod link_hint_tests {
     }
 }
 
-/// Append the SDK's `kandelo.abi.contract` digest to a linked program, after
+/// Append the SDK's `kandelo.abi.contract` digest to a linked program or library, after
 /// every other post-link edit.
 ///
-/// WHY at link time: the host compares this digest with the running kernel's
-/// before it runs a program, and refuses a mismatch, but admits a program
-/// without one unchecked, with a warning. Stamping only where packages are
-/// admitted left every program linked elsewhere unchecked: test programs, ad
-/// hoc builds, and the tools a build compiles and then runs inside Kandelo.
+/// WHY at link time: the kernel compares this digest with its own before it
+/// runs a program or loads a library, and refuses one with another digest or
+/// none. Not every program and library is installed as a package: test
+/// programs, ad hoc builds, and the tools a build compiles and then runs inside
+/// Kandelo are not.
 /// wasm-opt and the fork instrumenter keep the section, and package
 /// admission accepts a stamp equal to its own.
 ///
@@ -2501,11 +2501,6 @@ pub fn compiler_main(arch: WasmArch, language: Language, user_args: &[String]) -
         &fiction_selections,
         dry_run,
     )?;
-    // An executable link links the glue, and carries the glue's digest.
-    let abi_contract = glue
-        .as_ref()
-        .map(|_| read_abi_contract_digest(&toolchain.glue_dir))
-        .transpose()?;
     let mut args = build_clang_args(
         user_args,
         &toolchain,
@@ -2515,12 +2510,17 @@ pub fn compiler_main(arch: WasmArch, language: Language, user_args: &[String]) -
         glue.as_ref().map(|(objects, _)| objects),
     )?;
     let parsed = parse_args(&filter_args(user_args, arch).filtered)?;
+    let linking = needs_linking(&parsed) && executable_linker != Some(LinkerPreparation::NoLink);
+    // An executable carries the digest of the glue that it links. A library
+    // links no glue, but it is made for programs that do.
+    let abi_contract = (glue.is_some() || linking && parsed.shared)
+        .then(|| read_abi_contract_digest(&toolchain.glue_dir))
+        .transpose()?;
     // Only an executable link has glue.
     let default_optimization = glue
         .as_ref()
         .and_then(|_| default_link_optimization(&parsed, user_args, is_package_build()));
     args.extend(default_optimization.map(String::from));
-    let linking = needs_linking(&parsed) && executable_linker != Some(LinkerPreparation::NoLink);
     let result = run_compiler_link(
         &compiler,
         &args,

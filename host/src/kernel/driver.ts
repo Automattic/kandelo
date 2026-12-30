@@ -1,5 +1,5 @@
 import type { ProgramBytes } from "../shared/program-bytes";
-import { decodeProgramFacts, WasmReader } from "../program/program-facts";
+import { WasmReader } from "../program/program-facts";
 import { compileSyscallSubmitModules, type SyscallSubmitModules } from "../program/syscall-submit";
 import { isWasiProgram } from "../program/wasi";
 import { ForkResumeModuleCache, isForkResumeShapeCode, type ForkResumeModuleEntry } from "../program/fork-on-demand-resume";
@@ -504,7 +504,6 @@ export class KernelDriver {
   #netGatewayBytes: Uint8Array<ArrayBuffer> | null = null;
   /** The kernel's reader of Wasm files (crates/wasm-artifact). */
   #wasmReader: WasmReader | null = null;
-  #unstampedProgramReported = false;
   /** [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Set on a host whose
    * engine needs retirement checks (program/retirement-checks.ts). */
   #retirementChecks: {
@@ -3270,17 +3269,7 @@ export class KernelDriver {
 
   /** Read a program that this host compiles. */
   #readProgram(program: ProgramBytes): SharedArrayBuffer {
-    const facts = this.wasmReader().program(program);
-    if (!this.#unstampedProgramReported && decodeProgramFacts(facts).contractMissing) {
-      this.#unstampedProgramReported = true;
-      console.warn(
-        "[kernel-worker] user program lacks a kandelo.abi.contract stamp — " +
-          "legacy binary predates the ABI-contract-digest rollout. Rebuild " +
-          "it through the local-build engine to pick up the check. " +
-          "See docs/abi-versioning.md.",
-      );
-    }
-    return facts;
+    return this.wasmReader().program(program);
   }
 
   /** Reap the processes of a job of the computer's owner, once all have ended and

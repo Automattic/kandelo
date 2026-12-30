@@ -35,7 +35,7 @@ describe("what a kernel worker reads of a program", () => {
   it("is read once for each compiled module and shared by every launch", async () => {
     const bytes = moduleExporting("main");
     const module = await cache.programModule(bytes);
-    expect(programFacts(module)).toMatchObject({ failures: [], abiMarkerMissing: true, canFork: false, loader: null });
+    expect(programFacts(module)).toMatchObject({ failures: [], abiMarkerMissing: true, canFork: false });
     const shared = sharedProgramFacts(module);
     expect(await cache.programModule(bytes)).toBe(module);
     expect(sharedProgramFacts(module)).toBe(shared);

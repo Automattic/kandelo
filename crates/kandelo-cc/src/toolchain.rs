@@ -375,13 +375,14 @@ pub use discovery::*;
 pub const ABI_CONTRACT_FILE: &str = "kandelo-abi-contract.txt";
 
 /// The program ABI-contract digest of the glue this SDK links into every
-/// executable: what the driver stamps as `kandelo.abi.contract`.
+/// executable: what the driver stamps as `kandelo.abi.contract` on programs and
+/// libraries.
 ///
 /// WHY from the glue directory: the glue binds a program to the program
 /// surface, and both SDKs ship it (the repository's `libc/glue`, and
 /// `/usr/lib/kandelo/<arch>/glue` inside Kandelo). A glue directory without
 /// the file predates stamping at link time; failing names that instead of
-/// producing an unstamped program the host can only warn about.
+/// producing a program that the kernel refuses.
 pub fn read_abi_contract_digest(glue_dir: &str) -> Result<[u8; 32]> {
     let path = join(glue_dir, ABI_CONTRACT_FILE);
     let text = std::fs::read_to_string(&path).map_err(|error| {

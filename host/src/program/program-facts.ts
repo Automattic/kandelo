@@ -38,7 +38,6 @@ export interface ProgramFacts {
   /** Why the kernel refuses the program. */
   readonly failures: readonly string[];
   readonly abiMarkerMissing: boolean;
-  readonly contractMissing: boolean;
   /** Built to run in a memory group, and only there. */
   readonly grouped: boolean;
   readonly canFork: boolean;
@@ -160,7 +159,7 @@ export class WasmReader {
   /** Read a shared library. */
   library(bytes: Uint8Array): LibraryRead {
     return this.#read(bytes, ({ exports, copy }, length) => {
-      const facts = new Uint8Array(exports.wr_library(length) >>> 0);
+      const facts = new Uint8Array(exports.wr_library(length, this.contract ? 1 : 0) >>> 0);
       copy(exports.wr_facts(), facts);
       const record = exports.wr_record_length();
       return { facts, record: record < 0 ? record : copy(exports.wr_record(), new Uint8Array(record)) };

@@ -1302,7 +1302,9 @@ fn validate_product_image(image: &ImageFile, capacity: Option<u64>) -> Result<()
         image_policy::check_capacity(&fs, capacity)
             .map_err(|error| format!("validate product image capacity: {error:?}"))?;
     }
-    image_policy::check_wasm_artifacts(&fs, wasm_posix_shared::ABI_VERSION, &[]).map_err(
+    let abi = wasm_posix_shared::ABI_VERSION;
+    let contract = crate::local_abi_identity::local_abi_contract_digest(&crate::repo_root(), abi)?;
+    image_policy::check_wasm_artifacts(&fs, abi, Some(&contract), &[]).map_err(
         |violation| match violation {
             PolicyViolation::StaleWasmArtifacts { failures } => {
                 format!(

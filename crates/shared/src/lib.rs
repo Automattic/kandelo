@@ -2623,7 +2623,7 @@ pub mod retirement {
 /// `src/module_abi.rs`), which the kernel embeds and the JavaScript hosts
 /// instantiate on a private memory. Its functions take and return i32.
 pub mod wasm_reader {
-    pub const VERSION: u32 = 6;
+    pub const VERSION: u32 = 7;
     pub const IMPORT_MODULE: &str = "env";
     pub const IMPORT_MEMORY: &str = "memory";
     pub const IMPORT_READ: &str = "wr_read";
@@ -2637,7 +2637,7 @@ pub mod wasm_reader {
         ("wr_contract", 0, 1),
         ("wr_program", 2, 1),
         ("wr_facts", 0, 1),
-        ("wr_library", 1, 1),
+        ("wr_library", 2, 1),
         ("wr_record", 0, 1),
         ("wr_record_length", 0, 1),
         ("wr_debug", 1, 1),

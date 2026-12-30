@@ -23,6 +23,34 @@ use crate::facts::{read_artifact_facts, ArtifactFacts};
 /// name.
 pub const OTHER_CONTRACT: &str = "was built for another version of Kandelo (its program ABI has the \
     same number but not the same contents). Build it again, or install a current copy.";
+/// What to say of a file without an ABI contract, after its name.
+pub const NO_CONTRACT: &str = "has no digest of the program ABI it was built for (section \
+    kandelo.abi.contract). Was it stripped? Build it again with Kandelo's SDK, and keep that section.";
+
+/// Why the ABI contract of `module` is not `expected`, to say after its name.
+///
+/// WHY a file without one is refused: the ABI's number alone can stay the same
+/// while its contents change, and a name that a program declares and the kernel
+/// does not look for would be passed over in silence.
+pub fn contract_failure(module: &[u8], expected: &[u8]) -> Option<&'static str> {
+    match crate::facts::read_custom_section(module, crate::ABI_CONTRACT_SECTION) {
+        None => Some(NO_CONTRACT),
+        Some(actual) => (!digests_equal(actual, expected)).then_some(OTHER_CONTRACT),
+    }
+}
+
+/// Why `module`, which names the ABI version `built_for`, does not belong to
+/// this version of Kandelo, to say after its name.
+pub fn version_failure(module: &[u8], built_for: Option<i32>, contract: Option<&[u8]>) -> Option<String> {
+    let abi = wasm_posix_program_abi::ABI_VERSION;
+    match built_for {
+        Some(built_for) if i64::from(built_for) != i64::from(abi) => Some(format!(
+            "was built for another version of Kandelo (program ABI {built_for}, this one has {abi}). \
+             Build it again, or install a current copy."
+        )),
+        _ => contract.and_then(|contract| contract_failure(module, contract)).map(String::from),
+    }
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct ArtifactPolicy<'a> {
@@ -145,19 +173,10 @@ pub fn describe_facts_policy_failures_with_extensions(
         }
     }
 
-    if let Some(expected_digest) = policy.expected_abi_contract_digest {
-        match crate::facts::read_custom_section(bytes, crate::ABI_CONTRACT_SECTION) {
-            None => report.warnings.push(format!(
-                "artifact lacks a {} stamp — legacy binary predates the \
-                 ABI-contract-digest rollout. Rebuild it through the local-build engine to \
-                 pick up the check. See docs/abi-versioning.md.",
-                crate::ABI_CONTRACT_SECTION
-            )),
-            Some(actual) if !digests_equal(actual, expected_digest) => {
-                report.failures.push(format!("the program {OTHER_CONTRACT}"))
-            }
-            Some(_) => {}
-        }
+    // A program for WASI names no ABI version, and has no contract either.
+    if let (Some(expected), Some(_)) = (policy.expected_abi_contract_digest, declared_abi) {
+        let failure = contract_failure(bytes, expected);
+        report.failures.extend(failure.map(|failure| format!("the program {failure}")));
     }
 
     let missing: Vec<&str> = policy

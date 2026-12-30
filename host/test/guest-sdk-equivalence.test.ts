@@ -292,7 +292,7 @@ function abiContract(bytes: Uint8Array): string | null {
  * Each SDK stamps the executables it links (*.wasm here) with the program
  * ABI-contract digest the host compares with the running kernel's; an
  * executable without it runs unchecked, with the host's legacy-binary
- * warning. Objects, archives and shared libraries carry none.
+ * warning. Shared libraries carry it, too, objects and archives do not.
  */
 function contractFailure(
   side: string,
@@ -301,7 +301,7 @@ function contractFailure(
   kernelContract: string,
 ): string | null {
   const contract = abiContract(bytes);
-  const expected = output.endsWith(".wasm") ? kernelContract : null;
+  const expected = /\.(wasm|so)$/.test(output) ? kernelContract : null;
   return contract === expected
     ? null
     : `${side} ${output}: kandelo.abi.contract ${contract ?? "absent"}, expected ${expected ?? "absent"}`;

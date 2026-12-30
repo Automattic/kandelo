@@ -690,7 +690,9 @@ prepare_runtime_wasm() {
     local instrumented
     local artifact_abi
 
-    wasm-strip "$artifact"
+    # WHY the section stays: the kernel refuses a program without it, and the
+    # installer, which adds it to the main program, does not see these helpers.
+    wasm-strip --keep-section=kandelo.abi.contract "$artifact"
     if wasm_imports_kernel_fork "$artifact" && ! wasm_has_complete_fork_instrumentation "$artifact"; then
         if wasm_has_any_fork_instrumentation "$artifact"; then
             wasm_require_fork_instrumentation_if_needed "$artifact"

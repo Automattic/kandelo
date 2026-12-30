@@ -77,8 +77,10 @@ pub struct Library {
     pub record: Result<Vec<u8>, Refusal>,
 }
 
-/// Read the library `source`.
-pub fn read(source: &(impl Source + ?Sized)) -> Result<Library, FactsError> {
+/// Read the library `source`, for a kernel with the ABI `contract`.
+///
+/// Without a contract, the library is not judged by it (a kernel of a test).
+pub fn read(source: &(impl Source + ?Sized), contract: Option<&[u8]>) -> Result<Library, FactsError> {
     let copy = condense_library(source)?;
     let module = &copy.module[..];
     let facts = read_artifact_facts(module)?;
@@ -149,7 +151,11 @@ pub fn read(source: &(impl Source + ?Sized)) -> Result<Library, FactsError> {
         .chain([memory_group_v3::MODULE, memory_group_growth_v1::MODULE]).collect();
     out.push_str(",\"extensionFailures\":");
     list(&mut out, &program_extensions::describe_failures(&facts, &every), |out, failure| text(out, failure));
-    let mut refusals = crate::loading::refusals(&facts, abi);
+    // Of another version first: that says what to do.
+    let mut refusals = match contract.and_then(|_| crate::policy::version_failure(module, abi, contract)) {
+        Some(failure) => core::array::from_fn(|_| Some(alloc::format!("the library {failure}"))),
+        None => crate::loading::refusals(&facts, abi),
+    };
     // libc runs the constructors, and finds them by their row alone.
     let constructs = exports.iter().any(|export| export.name == loader::CONSTRUCTORS);
     if constructs && indexes.iter().any(|index| !names(index, loader::CONSTRUCTORS)) {

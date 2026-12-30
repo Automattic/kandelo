@@ -11,8 +11,8 @@ export function plainProgramFacts(module: WebAssembly.Module, more: Partial<Prog
   const imports = WebAssembly.Module.imports(module)
     .map(({ module, name, kind }) => [module, name, KINDS.indexOf(kind)] as const);
   const text = new TextEncoder().encode(JSON.stringify({
-    ptrWidth: 4, abi: null, failures: [], abiMarkerMissing: false, contractMissing: false, grouped: false,
-    canFork: false, loader: null, resumesContinuationsAlone: false, suspendsContinuations: false,
+    ptrWidth: 4, abi: null, failures: [], abiMarkerMissing: false, grouped: false,
+    canFork: false, resumesContinuationsAlone: false, suspendsContinuations: false,
     imports, signatures: [[[], []]], functions: imports.filter(([, , kind]) => kind === 0).map(() => 0),
     boundaries: [], libraryRole: 0, refusesLibraries: false, libraryContract: null,
     ...more,
