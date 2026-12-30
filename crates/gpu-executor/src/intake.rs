@@ -10,7 +10,7 @@ use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use wasm_posix_shared::kgpu::{
+use kandelo_shared::kgpu::{
     Completion, CompletionKind, Extent, RecordError, SubmissionKind, decode_submission,
 };
 
@@ -94,7 +94,7 @@ impl Intake {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wasm_posix_shared::kgpu::{BufferSpec, KGPU_ACCESS_READ, SubmissionHeader, encode_submission};
+    use kandelo_shared::kgpu::{BufferSpec, KGPU_ACCESS_READ, SubmissionHeader, encode_submission};
 
     fn record(kind: SubmissionKind, context: u32, seqno: u64, buffers: usize, payload: &[u8]) -> Vec<u8> {
         let stream = [Extent { offset: 0x1000 * seqno, len: 64, pad: 0 }, Extent { offset: 0x9000, len: 8, pad: 0 }];

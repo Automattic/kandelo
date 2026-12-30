@@ -3,7 +3,7 @@
 //! across positions. Compaction and verification bypass the cache.
 use super::{IoBuffer, PAGE_BYTES, PageRef};
 use core::num::NonZeroU32;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 struct Line {
     reference: PageRef,

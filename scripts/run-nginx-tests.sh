@@ -96,8 +96,8 @@ nginx="$("$resolve_binary" programs/nginx.wasm)"
 
 perl_dir=$(
   cd "$REPO_ROOT"
-  if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
-    "$WASM_POSIX_XTASK_BIN" build-deps resolve perl
+  if [ -n "${KANDELO_XTASK_BIN:-}" ]; then
+    "$KANDELO_XTASK_BIN" build-deps resolve perl
   else
     host_target=$(rustc -vV | awk '/^host:/ { print $2 }')
     cargo run --locked --release --quiet -p xtask --target "$host_target" -- build-deps resolve perl

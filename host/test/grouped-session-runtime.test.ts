@@ -32,7 +32,7 @@ it.each([
     let path = fixture.programPath;
     if (compatible) {
       path += '.grouped.wasm';
-      execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url)),
+      execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32-kandelo-shared-memory', import.meta.url)),
         [fixture.programPath, '-o', path], { stdio: 'pipe' });
     }
     const image = KandeloImageFs.create();
@@ -90,7 +90,7 @@ it('reclaims repeated grouped host roots while preserving their child waits', as
   let host: NodeComputer | undefined;
   try {
     const path = fixture.programPath + '.grouped.wasm';
-    execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url)),
+    execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32-kandelo-shared-memory', import.meta.url)),
       [fixture.programPath, '-o', path], { stdio: 'pipe' });
     const image = KandeloImageFs.create(); image.mkdir('/tmp', 0o1777);
     const rootfsImage = await image.saveImage(); image.reset();
@@ -131,7 +131,7 @@ it('rolls back repeated initial grouped image allocation refusals before a Worke
   let host: NodeComputer | undefined;
   try {
     const grouped = fixture.programPath + '.grouped.wasm';
-    execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url)),
+    execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32-kandelo-shared-memory', import.meta.url)),
       [fixture.programPath, '-o', grouped], { stdio: 'pipe' });
     const image = KandeloImageFs.create();
     image.mkdir('/tmp', 0o1777); image.mkdir('/bin', 0o755);
@@ -200,7 +200,7 @@ it('inspects independent group counters without allocation or double-counting sh
   let host: NodeComputer | undefined;
   try {
     const grouped = fixture.programPath + '.grouped.wasm';
-    execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url)),
+    execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32-kandelo-shared-memory', import.meta.url)),
       [fixture.programPath, '-o', grouped], { stdio: 'pipe' });
     const image = KandeloImageFs.create(); image.mkdir('/tmp', 0o1777); image.mkdir('/bin', 0o755);
     image.writeFile('/bin/inspection', new Uint8Array(readFileSync(grouped)), 0o755);
@@ -253,7 +253,7 @@ it.each([false, true])('destroys a live memory group through kernel-selected sto
   let host: NodeComputer | undefined;
   try {
     const grouped = fixture.programPath + '.grouped.wasm';
-    execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url)),
+    execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32-kandelo-shared-memory', import.meta.url)),
       [fixture.programPath, '-o', grouped], { stdio: 'pipe' });
     const image = KandeloImageFs.create(); image.mkdir('/tmp', 0o1777); image.mkdir('/bin', 0o755);
     image.writeFile('/bin/inspection', new Uint8Array(readFileSync(grouped)), 0o755);

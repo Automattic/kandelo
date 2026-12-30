@@ -62,15 +62,15 @@ describe("SDL OSS package recipes", () => {
 
     for (const script of [sdl2, sdl3]) {
       expect(script).toContain('source "$REPO_ROOT/sdk/activate.sh"');
-      expect(script).toContain("WASM_POSIX_DEP_OUT_DIR");
+      expect(script).toContain("KANDELO_DEP_OUT_DIR");
       expect(script).toContain("ffile-prefix-map");
     }
     expect(sdl2).toContain("--enable-oss");
     expect(sdl2).toContain("--disable-alsa");
     expect(sdl2).toContain("--disable-pulseaudio");
-    expect(sdl2).toContain("CXX=wasm32posix-c++");
-    expect(sdl2).toContain("NM=wasm32posix-nm");
-    expect(sdl2).toContain("STRIP=wasm32posix-strip");
+    expect(sdl2).toContain("CXX=wasm32-kandelo-c++");
+    expect(sdl2).toContain("NM=wasm32-kandelo-nm");
+    expect(sdl2).toContain("STRIP=wasm32-kandelo-strip");
     expect(sdl2).toContain("ac_cv_func_sysctlbyname=no");
     expect(sdl3).toContain("-DSDL_OSS=ON");
     expect(sdl3).toContain("-DSDL_UNIX_CONSOLE_BUILD=ON");
@@ -159,11 +159,11 @@ describe("SDL_mixer playwave /dev/dsp integration fixture", () => {
     ).toBe(false);
     expect(build).not.toMatch(/\bpatch\b/);
     expect(build).toContain('source "$REPO_ROOT/sdk/activate.sh"');
-    expect(build).toContain("WASM_POSIX_DEP_OUT_DIR");
+    expect(build).toContain("KANDELO_DEP_OUT_DIR");
     // Every include and library prefix comes from a declared dependency.
     expect(build).toContain("for dep in SDL2_MIXER SDL2 LIBWAYLAND LIBXKBCOMMON LIBFFI");
-    expect(build).toContain('key="WASM_POSIX_DEP_${dep}_DIR"');
-    expect(build).toContain("wasm32posix-pkg-config --cflags --static --libs SDL2_mixer");
+    expect(build).toContain('key="KANDELO_DEP_${dep}_DIR"');
+    expect(build).toContain("wasm32-kandelo-pkg-config --cflags --static --libs SDL2_mixer");
     expect(build).toContain('"$SRC/playwave.c"');
     expect(build).toContain("scripts/run-wasm-fork-instrument.sh");
   });

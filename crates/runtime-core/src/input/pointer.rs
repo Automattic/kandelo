@@ -12,8 +12,8 @@ use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::sync::atomic::Ordering;
 
-use wasm_posix_shared::host_input_wire as wire;
-use wasm_posix_shared::input::*;
+use kandelo_shared::host_input_wire as wire;
+use kandelo_shared::input::*;
 
 /// PS/2 counts per framebuffer pixel. At Doom's default sensitivity, four make
 /// locked motion turn the view about as far as a visible cursor would travel

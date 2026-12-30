@@ -14,7 +14,7 @@ use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 /// The most contexts the device holds at once. Each context is kernel
 /// memory a guest can ask for, so the count is bounded.
@@ -63,9 +63,9 @@ impl Context {
         let status = if status < 0 { status } else { -(Errno::EIO as i32) };
         self.lost_status = status;
         self.reset = if status == -(Errno::EIO as i32) {
-            wasm_posix_shared::kgpu::KGPU_RESET_UNKNOWN
+            kandelo_shared::kgpu::KGPU_RESET_UNKNOWN
         } else {
-            wasm_posix_shared::kgpu::KGPU_RESET_GUILTY
+            kandelo_shared::kgpu::KGPU_RESET_GUILTY
         };
     }
 }
@@ -100,7 +100,7 @@ impl Contexts {
                 released: false,
                 detached: false,
                 lost_status: 0,
-                reset: wasm_posix_shared::kgpu::KGPU_RESET_NONE,
+                reset: kandelo_shared::kgpu::KGPU_RESET_NONE,
                 fence_context: crate::dri::fence::context_alloc(),
                 timeline: Rc::from(alloc::format!("kgpu-{id}")),
             },

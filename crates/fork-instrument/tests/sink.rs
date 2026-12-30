@@ -4,7 +4,7 @@
 
 use fork_instrument::{Options, instrument};
 use walrus::Module;
-use wasm_posix_program_abi::abi;
+use kandelo_program_abi::abi;
 
 fn instrument_wat(wat: &str, sinks: bool) -> Vec<u8> {
     let input = wat::parse_str(wat).expect("wat parse");

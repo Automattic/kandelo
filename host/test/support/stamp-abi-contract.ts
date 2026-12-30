@@ -7,7 +7,7 @@ const root = fileURLToPath(new URL("../../../", import.meta.url));
 
 /** Apply the same ABI digest as the normal package and fixture builders. */
 export function stampFixtureAbiContract(programPath: string): void {
-  const configured = process.env.WASM_POSIX_XTASK_BIN;
+  const configured = process.env.KANDELO_XTASK_BIN;
   const target = configured ? undefined
     : execFileSync("rustc", ["-vV"], { encoding: "utf8" }).match(/^host: (.+)$/m)![1];
   execFileSync(configured ?? "cargo", [

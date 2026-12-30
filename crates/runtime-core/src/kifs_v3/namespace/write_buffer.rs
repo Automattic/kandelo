@@ -6,8 +6,8 @@ use crate::kifs_v3::{Key, KifsVolumeBuilder, Usage, redo_journal::Mutation};
 use crate::positioned_storage::PositionedStorage;
 use core::mem::{align_of, size_of};
 use core::ops::Range;
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::mode::{S_IFMT, S_IFREG};
+use kandelo_shared::Errno;
+use kandelo_shared::mode::{S_IFMT, S_IFREG};
 
 pub(in crate::kifs_v3) const RANGE_BYTES: usize = 128;
 const RANGE_BUDGET: usize = 128 * 1024;

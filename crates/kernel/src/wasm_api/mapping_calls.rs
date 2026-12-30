@@ -7,8 +7,8 @@
 
 use super::*;
 use crate::memory::SharedMappingTable;
-use wasm_posix_shared::flags::{O_ACCMODE, O_RDWR, O_WRONLY};
-use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_FIXED, MAP_SHARED, PROT_WRITE};
+use kandelo_shared::flags::{O_ACCMODE, O_RDWR, O_WRONLY};
+use kandelo_shared::mmap::{MAP_ANONYMOUS, MAP_FIXED, MAP_SHARED, PROT_WRITE};
 
 const MREMAP_MAYMOVE: u32 = 1;
 const MREMAP_FIXED: u32 = 2;
@@ -84,7 +84,7 @@ fn shared_file(fd: i32, writable: bool) -> Result<Option<(i64, alloc::string::St
         kernel_file_mapping::identity_key(handle)
     } else {
         let stat = runtime_core::hostdir::fstat(&mut WasmHostIO, handle)?;
-        if stat.st_mode & wasm_posix_shared::mode::S_IFMT != wasm_posix_shared::mode::S_IFREG {
+        if stat.st_mode & kandelo_shared::mode::S_IFMT != kandelo_shared::mode::S_IFREG {
             return Err(Errno::ENODEV);
         }
         crate::memory::file_identity_key(stat.st_dev, stat.st_ino)

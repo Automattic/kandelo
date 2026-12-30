@@ -7,7 +7,7 @@ inputs = [
   "scripts/package-build-roots.sh",
   "scripts/run-wasm-fork-instrument.sh",
   "scripts/wasm-artifact-guards.sh",
-  "sdk/bin/wasm32posix-go",
+  "sdk/bin/wasm32-kandelo-go",
   "sdk/go/generated",
   "sdk/go/patches",
 ]

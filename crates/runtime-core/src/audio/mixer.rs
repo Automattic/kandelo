@@ -32,7 +32,7 @@ use alloc::collections::VecDeque;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use wasm_posix_shared::pcm;
+use kandelo_shared::pcm;
 
 /// Device sample rate. Every voice is resampled to this rate.
 pub const DEVICE_RATE: u32 = 48_000;

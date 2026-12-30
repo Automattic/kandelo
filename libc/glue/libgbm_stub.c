@@ -1,5 +1,5 @@
 /*
- * Minimal libgbm user-space shim for wasm-posix-kernel.
+ * Minimal libgbm user-space shim for Kandelo.
  *
  * Phase C step 3 (Plan 2 §C3 in
  * docs/plans/2026-05-25-dri-buffer-sharing-plan.md). Implements
@@ -72,7 +72,7 @@ __attribute__((weak)) int _kandelo_egl_image_export_gbm(const void *, const void
 #include <unistd.h>
 #include <pthread.h>
 
-/* Kandelo GPU-tier bo allocator (mirrors wasm_posix_shared::dri). A GPU-tier
+/* Kandelo GPU-tier bo allocator (mirrors kandelo_shared::dri). A GPU-tier
  * bo is backed by a host WebGLTexture (+FBO) on the compositor's shared
  * context — unmappable on the CPU side, sampled/rendered zero-copy via
  * the multiplexer. See DRM_IOCTL_KANDELO_CREATE_GPU_BO in shared. On return
@@ -86,7 +86,7 @@ struct kandelo_drm_gpu_bo_create {
     uint32_t usage;    /* in: GBM_BO_USE_*.  out: stride (bytes) */
 };
 
-/* KANDELO_CHECK_BO_FORMAT (mirrors wasm_posix_shared::dri): EINVAL when a
+/* KANDELO_CHECK_BO_FORMAT (mirrors kandelo_shared::dri): EINVAL when a
  * GPU-tier bo's texture storage cannot be named by `format`. */
 #define KANDELO_DRM_IOCTL_CHECK_BO_FORMAT 0xc00864e4u  /* _IOWR('d', 0xE4, 8) */
 struct kandelo_drm_check_bo_format { uint32_t handle, format; };

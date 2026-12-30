@@ -15,9 +15,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-wasm32posix-cc -std=c11 -Wall -Wextra -Werror \
+wasm32-kandelo-cc -std=c11 -Wall -Wextra -Werror \
     -c "$source_file" -o "$layout_tmp/wasm32.o"
-wasm64posix-cc -std=c11 -Wall -Wextra -Werror \
+wasm64-kandelo-cc -std=c11 -Wall -Wextra -Werror \
     -c "$source_file" -o "$layout_tmp/wasm64.o"
 
 echo "native-ipc-layouts: wasm32 and wasm64 musl layouts match"

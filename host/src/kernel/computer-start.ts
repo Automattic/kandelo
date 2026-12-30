@@ -1,6 +1,6 @@
 /**
  * What the host knows of a computer before its first program, as the one record
- * that the kernel reads (`wasm_posix_shared::computer_start_wire`). The kernel
+ * that the kernel reads (`kandelo_shared::computer_start_wire`). The kernel
  * checks it and says why a computer does not start.
  */
 import { PcmTransportMode } from "../audio/pcm-transport";

@@ -357,7 +357,7 @@ mod tests {
             repo,
             repo,
             8 << 20,
-            wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS,
+            kandelo_shared::KANDELO_REFERENCE_EPOCH_MILLIS,
             metadata,
         )
         .unwrap();
@@ -374,7 +374,7 @@ mod tests {
             },
         );
 
-        let plain = build(&entries, repo, repo, 8 << 20, wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS, b"{}").unwrap();
+        let plain = build(&entries, repo, repo, 8 << 20, kandelo_shared::KANDELO_REFERENCE_EPOCH_MILLIS, b"{}").unwrap();
         std::fs::write(&image, plain).unwrap();
         assert!(
             describe_partial_image(&image, &shell)

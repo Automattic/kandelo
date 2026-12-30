@@ -17,10 +17,10 @@
 //!   flips, events and out-fences keep completing with nothing shown.
 
 use super::*;
-use wasm_posix_shared::device_notice_wire::{
+use kandelo_shared::device_notice_wire::{
     GPU_WORKER_START, GPU_WORKER_STOP, GpuState, KIND_GPU_STATE, KIND_GPU_WORKER,
 };
-use wasm_posix_shared::kgpu_host::GpuWorkerState;
+use kandelo_shared::kgpu_host::GpuWorkerState;
 
 /// How long a submission that made no progress in `GPU_HANG_TIMEOUT_NS` gets
 /// after the kernel has asked the host for what the worker already wrote. The

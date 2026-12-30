@@ -62,9 +62,9 @@ function buildSideModule(): string {
     long long side_scale(int value) { return (long long)value * 3; }
     #include "abi_constants.h"
     __attribute__((export_name("__abi_version")))
-    unsigned __abi_version(void) { return WASM_POSIX_ABI_VERSION; }
+    unsigned __abi_version(void) { return KANDELO_ABI_VERSION; }
   `);
-  execFileSync(join(REPO_ROOT, "sdk", "bin", "wasm32posix-cc"), [
+  execFileSync(join(REPO_ROOT, "sdk", "bin", "wasm32-kandelo-cc"), [
     "-shared", "-fPIC", "-O2", `-I${GLUE_DIR}`, src, "-o", so,
   ], { stdio: "pipe" });
   execFileSync("bash", [FORK_INSTRUMENT, so, "-o", so], { stdio: "pipe" });

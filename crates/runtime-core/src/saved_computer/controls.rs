@@ -4,7 +4,7 @@
 //! is flushed, then the other. A start that finds them different takes the
 //! later one and repairs the other.
 use alloc::boxed::Box;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use super::Refusal;
 use super::files::{FileHost, File, Files};

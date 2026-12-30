@@ -6,11 +6,11 @@ source "$repo/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$here"
 kandelo_package_prepare_build_roots "$here" wasm32
 work="$KANDELO_PACKAGE_WORK_DIR"
-llvm="${WASM_POSIX_DEP_RUST_LLVM_DIR:?missing declared Rust LLVM dependency}"
-zlib="${WASM_POSIX_DEP_ZLIB_DIR:?missing declared profile compression dependency}"
+llvm="${KANDELO_DEP_RUST_LLVM_DIR:?missing declared Rust LLVM dependency}"
+zlib="${KANDELO_DEP_ZLIB_DIR:?missing declared profile compression dependency}"
 source "$repo/sdk/activate.sh"
-export WASM_POSIX_SYSROOT
-WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot rust-coverage-tools "$repo/sysroot" libcxx)"
+export KANDELO_SYSROOT
+KANDELO_SYSROOT="$(kandelo_package_prepare_private_sysroot rust-coverage-tools "$repo/sysroot" libcxx)"
 src="$work/llvm-source"
 kandelo_package_stage_primary_source rust-coverage-tools "$src" "$work"
 patch --fuzz=0 -p1 -d "$src" < "$here/patches/0001-use-installed-compression-config.patch"
@@ -57,16 +57,16 @@ flags=(
   "-ffile-prefix-map=$work=/kandelo/build/rust-coverage-tools"
 )
 mkdir -p "$work/objects/llvm-cov" "$work/objects/llvm-profdata"
-wasm32posix-c++ -I"$work/include" -I"$zlib/include" "${flags[@]}" \
+wasm32-kandelo-c++ -I"$work/include" -I"$zlib/include" "${flags[@]}" \
   -c "$src/llvm/lib/Support/Compression.cpp" -o "$work/objects/Compression.o"
 while IFS= read -r file; do
-  wasm32posix-c++ "${flags[@]}" -c "$src/llvm/tools/$file" -o "$work/objects/$file.o"
+  wasm32-kandelo-c++ "${flags[@]}" -c "$src/llvm/tools/$file" -o "$work/objects/$file.o"
 done < "$work/sources.txt"
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0 WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+export KANDELO_INSTALL_LOCAL_MIRROR=0 KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 export BINARYEN_CORES=1
 source "$repo/scripts/install-local-binary.sh"
 for tool in llvm-cov llvm-profdata; do
-  wasm32posix-c++ "${flags[@]}" "$work/objects/$tool/"*.o \
+  wasm32-kandelo-c++ "${flags[@]}" "$work/objects/$tool/"*.o \
     "$work/objects/Compression.o" "$llvm/lib/libLLVM.a" "$zlib/lib/libz.a" -o "$work/$tool.wasm"
   install_local_binary rust-coverage-tools "$work/$tool.wasm" "$tool.wasm"
 done

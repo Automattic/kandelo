@@ -8,33 +8,33 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 source "$REPO_ROOT/sdk/activate.sh"
-ZLIB_VERSION="$WASM_POSIX_DEP_VERSION"
+ZLIB_VERSION="$KANDELO_DEP_VERSION"
 WORK_DIR="$(kandelo_package_make_work_dir zlib)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 SRC_DIR="$WORK_DIR/source"
 
 # shellcheck source=/dev/null
 
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/zlib-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/zlib-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+TARGET_ARCH="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
 
 case "$TARGET_ARCH" in
     wasm32)
-        SDK_TARGET=wasm32posix
-        SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+        SDK_TARGET=wasm32-kandelo
+        SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
         ;;
     wasm64)
-        SDK_TARGET=wasm64posix
-        SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot64}"
+        SDK_TARGET=wasm64-kandelo
+        SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot64}"
         ;;
     *)
         echo "ERROR: zlib supports wasm32 and wasm64, got $TARGET_ARCH" >&2
         exit 1
         ;;
 esac
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 CC="$SDK_TARGET-cc"
 AR="$SDK_TARGET-ar"

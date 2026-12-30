@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 #
-# Build expat (libexpat.a) for wasm32-posix-kernel.
+# Build expat (libexpat.a) for Kandelo.
 #
 # Honors the dep-resolver build-script contract (see
 # docs/package-management.md). When invoked via
 # `cargo xtask build-deps resolve expat`, env vars are set by the
 # resolver and the build installs into the shared cache:
 #
-#     WASM_POSIX_DEP_OUT_DIR        # where to `make install`
-#     WASM_POSIX_DEP_VERSION        # upstream version
-#     WASM_POSIX_DEP_SOURCE_URL     # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256  # expected sha256 of the tarball
+#     KANDELO_DEP_OUT_DIR        # where to `make install`
+#     KANDELO_DEP_VERSION        # upstream version
+#     KANDELO_DEP_SOURCE_URL     # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256  # expected sha256 of the tarball
 #
 # For ad-hoc / legacy invocation (`bash build-expat.sh`), the script
 # falls back to the in-tree `expat-install/` layout.
@@ -30,17 +30,17 @@ kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/expat-src"
 
 # --- Inputs from resolver, with legacy fallbacks ---
-EXPAT_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/expat-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+EXPAT_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/expat-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 # autoconf bakes --prefix into the Makefile, so always build in a
 # fresh dir rather than reusing a stale expat-build/.
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/expat-build"
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Run 'npm link' in sdk/ first." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Run 'npm link' in sdk/ first." >&2
     exit 1
 fi
 
@@ -48,7 +48,7 @@ fi
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified expat $EXPAT_VERSION source..."
     kandelo_package_stage_verified_source expat "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
 fi
 
@@ -57,7 +57,7 @@ fi
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: expat resolver output directory must start empty" >&2
         exit 1
@@ -72,7 +72,7 @@ echo "==> Configuring expat for wasm32..."
     cd "$BUILD_DIR"
     CFLAGS="-O2" \
     "$SRC_DIR/configure" \
-        --host="$(wasm32posix-configure --print-host)" \
+        --host="$(wasm32-kandelo-configure --print-host)" \
         --prefix="$INSTALL_DIR" \
         --enable-static \
         --disable-shared \
@@ -80,9 +80,9 @@ echo "==> Configuring expat for wasm32..."
         --without-examples \
         --without-tests \
         --without-docbook \
-        CC=wasm32posix-cc \
-        AR=wasm32posix-ar \
-        RANLIB=wasm32posix-ranlib
+        CC=wasm32-kandelo-cc \
+        AR=wasm32-kandelo-ar \
+        RANLIB=wasm32-kandelo-ranlib
 
     echo "==> Building expat..."
     make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)"

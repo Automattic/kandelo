@@ -1,8 +1,8 @@
 extern crate alloc;
 
 use crate::io_buffer::IoBuffer;
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::select::{INLINE_FD_SLOTS, MIN_FD_SLOT_CHARGE};
+use kandelo_shared::Errno;
+use kandelo_shared::select::{INLINE_FD_SLOTS, MIN_FD_SLOT_CHARGE};
 
 /// Reference to an open file description (index into the OFD table).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,7 +269,7 @@ impl FdTable {
     pub(crate) fn next_close_on_exec(&self, first_slot: usize) -> Option<i32> {
         self.inline.iter().chain(self.slots.iter()).enumerate().skip(first_slot)
             .find_map(|(index, slot)| match slot {
-                FdSlot::Open(entry) if entry.fd_flags & wasm_posix_shared::fd_flags::FD_CLOEXEC != 0 => Some(index as i32),
+                FdSlot::Open(entry) if entry.fd_flags & kandelo_shared::fd_flags::FD_CLOEXEC != 0 => Some(index as i32),
                 _ => None,
             })
     }
@@ -336,7 +336,7 @@ mod tests {
     use alloc::vec::Vec;
     use alloc::boxed::Box;
     use crate::metadata_budget::MetadataBudget;
-    use wasm_posix_shared::fd_flags::FD_CLOEXEC;
+    use kandelo_shared::fd_flags::FD_CLOEXEC;
 
     fn table_with_budget(limit: usize) -> (FdTable, &'static MetadataBudget) {
         let budget = Box::leak(Box::new(MetadataBudget::new(limit)));

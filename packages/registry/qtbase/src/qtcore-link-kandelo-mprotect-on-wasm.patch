@@ -26,7 +26,7 @@ Kandelo's libc.a provides mprotect() by default.
          fsnotify
  )
 +
-+# Kandelo (wasm32posix): io/qresource.cpp's mapUncompressed_sys() makes a
++# Kandelo (wasm32-kandelo): io/qresource.cpp's mapUncompressed_sys() makes a
 +# remapped resource writable with mprotect(PROT_READ | PROT_WRITE). Kandelo's
 +# libc.a leaves mprotect() out; the SDK's -lkandelo-mprotect provides it,
 +# carrying out requests that keep read and write access. A private library of

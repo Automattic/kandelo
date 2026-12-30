@@ -216,7 +216,7 @@ for exact executed commands, outcomes and deferred suites.
 The guest mask combinations include mio 0.7.6's EPOLLET and EPOLLRDHUP needs,
 plus one-shot, control, lifetime and device cases. Passing those probes is
 evidence for the exercised syscalls. A subsequent attempt to compile
-unmodified mio 0.7.6 with the normal `wasm32posix-cargo` target failed before
+unmodified mio 0.7.6 with the normal `wasm32-kandelo-cargo` target failed before
 runtime: its selector, waker, pipe and TCP platform gates do not include
 `target_os = "kandelo"`. No mio dependency or target identity was changed.
 A direct wasm32 Rust libc probe passed on Node, checking the 16-byte event

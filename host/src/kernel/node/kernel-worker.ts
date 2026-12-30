@@ -151,7 +151,7 @@ function programFiles(platform: NodePlatform): ProgramFiles {
 
 /** The file has no name once it is open, so the system removes it whatever ends this process. */
 function openTemporaryStorage(): TemporaryImageStorage {
-  const directory = mkdtempSync(join(tmpdir(), "wasm-posix-session-"));
+  const directory = mkdtempSync(join(tmpdir(), "kandelo-session-"));
   try {
     return openNodeDeferredByteStorage(directory);
   } finally {
@@ -163,7 +163,7 @@ function openTemporaryStorage(): TemporaryImageStorage {
 function mountHostDirectories(platform: NodePlatform): HostDirectories {
   const trees = platform.sessionSeedTrees ?? [];
   // Only for these: a process that is killed cannot remove it.
-  if (trees.length > 0) sessionDir = mkdtempSync(join(tmpdir(), "wasm-posix-session-"));
+  if (trees.length > 0) sessionDir = mkdtempSync(join(tmpdir(), "kandelo-session-"));
   const seeds = sessionDir === null ? [] : copySessionSeedTrees(trees, sessionDir);
   return new HostDirectories([...seeds, ...(platform.extraMounts ?? [])], new NodeTimeProvider(), programFiles(platform));
 }

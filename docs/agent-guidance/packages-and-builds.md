@@ -46,16 +46,16 @@ caches, and publishes that recipe. `build.toml.script_path` usually mirrors
 `package.toml`'s `[build].script_path`, but may override it for this project.
 
 Build scripts must honor the resolver contract. They install only into
-`WASM_POSIX_DEP_OUT_DIR`, verify downloaded source hashes, consume direct deps
-through `WASM_POSIX_DEP_<NAME>_DIR`, declare every dep they use, and produce
+`KANDELO_DEP_OUT_DIR`, verify downloaded source hashes, consume direct deps
+through `KANDELO_DEP_<NAME>_DIR`, declare every dep they use, and produce
 the outputs declared in package metadata. Nested resolvers must honor the
-resolver-supplied `WASM_POSIX_BINARY_CACHE_ROOT`; it identifies the same cache
+resolver-supplied `KANDELO_BINARY_CACHE_ROOT`; it identifies the same cache
 that owns those direct dependencies. A
 build script that relies on ambient host tools, global SDK links, undeclared
 transitive deps, or files outside its contract is not cache-safe.
 
 Build scripts configure, fetch, patch, generate, and compile only under
-`WASM_POSIX_DEP_WORK_DIR`, and install only into `WASM_POSIX_DEP_OUT_DIR`.
+`KANDELO_DEP_WORK_DIR`, and install only into `KANDELO_DEP_OUT_DIR`.
 The checkout is reviewed input, not scratch. Two resolves of one recipe in
 one worktree do run at once: two Vitest files that miss the same cache, a
 `local-build` beside a test, or the wasm32 and wasm64 builds of one recipe.
@@ -63,10 +63,10 @@ A build tree at a fixed checkout path such as `$SCRIPT_DIR/<name>-build` is
 shared between them, and one build's `rm -rf` deletes the other's tree
 mid-build. Fixed `/tmp/<name>-<version>.tar.*` download paths collide the
 same way. Derive every write path from `kandelo_package_prepare_build_roots`
-(`$KANDELO_PACKAGE_WORK_DIR`) or `"${WASM_POSIX_DEP_WORK_DIR:-$SCRIPT_DIR}"`,
+(`$KANDELO_PACKAGE_WORK_DIR`) or `"${KANDELO_DEP_WORK_DIR:-$SCRIPT_DIR}"`,
 read primary identity with `kandelo_package_load_source_metadata` and stage
 sources with the shared verified-source helpers, and export
-`WASM_POSIX_INSTALL_LOCAL_MIRROR=0` before `install_local_binary` when the
+`KANDELO_INSTALL_LOCAL_MIRROR=0` before `install_local_binary` when the
 resolver owns the roots. Standalone runs may keep package-local defaults.
 The resolver enforces the recipe-directory part of this rule: it records the
 package directory and the build script's directory before the script runs,

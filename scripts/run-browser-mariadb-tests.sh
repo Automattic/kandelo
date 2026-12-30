@@ -69,8 +69,8 @@ check_prereqs() {
 # The image manifest's curated selection, as the image build stages it
 # (tools/xtask/src/mariadb_test.rs). Run from the repository root.
 curated_mariadb_tests() {
-    if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
-        "$WASM_POSIX_XTASK_BIN" mariadb-test curated-names
+    if [ -n "${KANDELO_XTASK_BIN:-}" ]; then
+        "$KANDELO_XTASK_BIN" mariadb-test curated-names
         return
     fi
     local host_target

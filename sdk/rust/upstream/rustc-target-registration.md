@@ -43,13 +43,13 @@ Base on `crate::spec::base::wasm` (the shared wasm base), then override:
 | `is-like-wasm: true` | `options.is_like_wasm = true` |
 | `dynamic-linking: true` | `options.dynamic_linking = true` |
 | `has-thread-local: true` | `options.has_thread_local = true` |
-| `linker: wasm32posix-cc` | `options.linker = Some("wasm32posix-cc".into())` |
+| `linker: wasm32-kandelo-cc` | `options.linker = Some("wasm32-kandelo-cc".into())` |
 | `linker-flavor: wasm-lld-cc` | `options.linker_flavor = LinkerFlavor::WasmLld(Cc::Yes)` |
 | `entry-name: __main_argc_argv` | `options.entry_name = "__main_argc_argv".into()` |
 | `only-cdylib`, `dll-suffix/.exe-suffix .wasm`, `crt-objects-fallback`, `eh-frame-header: false`, `emit-debug-gdb-scripts: false` | as in `base::wasm`, keep/set to match the JSON |
 
 The `-lgcc_s`-drop and the crt1/libc/glue linkage are NOT target-spec
-concerns: they live in the SDK driver (`wasm32posix-cc`), which the
+concerns: they live in the SDK driver (`wasm32-kandelo-cc`), which the
 target invokes as its linker. Upstream reviewers should know the target
 depends on that external driver (like other cc-driver wasm targets).
 

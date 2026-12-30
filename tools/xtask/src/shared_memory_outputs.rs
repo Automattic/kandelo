@@ -7,8 +7,8 @@ const MAX_PROGRAM_BYTES: u64 = 512 * 1024 * 1024;
 
 pub(super) fn grouped_program_extensions() -> Vec<&'static str> {
     let mut extensions = wasm_artifact::program_extensions::IMPLEMENTED.to_vec();
-    extensions.push(wasm_posix_shared::program_extensions::memory_group_v3::MODULE);
-    extensions.push(wasm_posix_shared::program_extensions::memory_group_growth_v1::MODULE);
+    extensions.push(kandelo_shared::program_extensions::memory_group_v3::MODULE);
+    extensions.push(kandelo_shared::program_extensions::memory_group_growth_v1::MODULE);
     extensions
 }
 
@@ -31,7 +31,7 @@ pub(super) fn input_digests(target: &DepsManifest) -> Result<Vec<BuildInputDiges
         paths.extend(fork_instrument_tool_input_paths(root)?);
         paths.extend(
             [
-                "sdk/bin/wasm32posix-shared-memory",
+                "sdk/bin/wasm32-kandelo-shared-memory",
                 "scripts/build-shared-memory-helpers.sh",
                 "tools/xtask/src/shared_memory_outputs.rs",
             ]
@@ -107,7 +107,7 @@ pub(super) fn finalize(
         let result = (|| {
             let program_path = staging.join("program.wasm");
             let status = std::process::Command::new(
-                crate::repo_root().join("sdk/bin/wasm32posix-shared-memory"),
+                crate::repo_root().join("sdk/bin/wasm32-kandelo-shared-memory"),
             )
             .arg(&source_path)
             .arg("-o")
@@ -239,7 +239,7 @@ pub(super) fn validate(
     );
     let digest = crate::local_abi_identity::local_abi_contract_digest(
         &crate::repo_root(),
-        wasm_posix_shared::ABI_VERSION,
+        kandelo_shared::ABI_VERSION,
     )?;
     let contract =
         wasm_artifact::facts::read_custom_section(&program, wasm_artifact::ABI_CONTRACT_SECTION);
@@ -247,7 +247,7 @@ pub(super) fn validate(
         matches!(part, Ok(wasmparser::Payload::CustomSection(section)) if section.name() == wasm_artifact::ABI_CONTRACT_SECTION)).count();
     if contracts != 1
         || contract != Some(digest.as_slice())
-        || wasm_artifact::read_abi_version(&program) != Some(wasm_posix_shared::ABI_VERSION as i32)
+        || wasm_artifact::read_abi_version(&program) != Some(kandelo_shared::ABI_VERSION as i32)
     {
         failures.push("shared-memory output ABI contract differs".into());
     }

@@ -3,7 +3,7 @@ use super::{
     BLOCK_UNITS, Bounds, EncodedKey, IoBuffer, Key, PAGE_BYTES, Page, PageRef, PositionedStorage,
     Superblock, Tree, decode_key,
 };
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 struct StreamPosition {

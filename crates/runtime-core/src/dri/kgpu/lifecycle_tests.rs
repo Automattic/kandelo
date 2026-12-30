@@ -1,7 +1,7 @@
 // The life of the GPU worker, with the host as a list of the orders it got.
 
-use wasm_posix_shared::device_notice_wire::{self as notice, GpuState};
-use wasm_posix_shared::kgpu_host::GpuWorkerState;
+use kandelo_shared::device_notice_wire::{self as notice, GpuState};
+use kandelo_shared::kgpu_host::GpuWorkerState;
 
 const MILLI: u64 = 1_000_000;
 

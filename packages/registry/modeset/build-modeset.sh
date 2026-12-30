@@ -19,31 +19,31 @@ fi
 
 # A resolver/Formula caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
 source "$REPO_ROOT/sdk/activate.sh"
 # The SDK sysroot's libEGL.a and libGLESv2.a are the Rust GL driver
 # (crates/kandelo-gl; Rust GPU slice 8, ruling F16), so the ordinary
 # -lEGL -lGLESv2 link reaches only it. The build links against this
-# checkout's sysroot, never an inherited WASM_POSIX_SYSROOT, which the
+# checkout's sysroot, never an inherited KANDELO_SYSROOT, which the
 # cache key does not cover.
-export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
+export KANDELO_SYSROOT="$REPO_ROOT/sysroot"
 
-if [ ! -f "$WASM_POSIX_SYSROOT/lib/libdrm.a" ] ||
-   [ ! -f "$WASM_POSIX_SYSROOT/lib/libgbm.a" ]; then
+if [ ! -f "$KANDELO_SYSROOT/lib/libdrm.a" ] ||
+   [ ! -f "$KANDELO_SYSROOT/lib/libgbm.a" ]; then
     echo "ERROR: DRI sysroot libraries are missing." >&2
     echo "Run: scripts/dev-shell.sh bash scripts/build-musl.sh" >&2
     exit 1
 fi
 
-PKG_CFLAGS="$(wasm32posix-pkg-config --cflags libdrm gbm egl glesv2)"
-PKG_LIBS="$(wasm32posix-pkg-config --libs gbm libdrm egl glesv2)"
+PKG_CFLAGS="$(wasm32-kandelo-pkg-config --cflags libdrm gbm egl glesv2)"
+PKG_LIBS="$(wasm32-kandelo-pkg-config --libs gbm libdrm egl glesv2)"
 
 echo "==> Building modeset fluid simulation..."
-wasm32posix-cc \
+wasm32-kandelo-cc \
     -std=c11 \
     -O2 \
     -Wall \

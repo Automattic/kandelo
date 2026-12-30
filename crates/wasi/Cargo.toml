@@ -19,4 +19,4 @@ test = false
 bench = false
 
 [dependencies]
-wasm-posix-shared = { path = "../shared" }
+kandelo-shared = { path = "../shared" }

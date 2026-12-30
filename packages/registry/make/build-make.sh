@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build GNU make 4.4.1 for wasm32-posix-kernel.
+# Build GNU make 4.4.1 for Kandelo.
 #
-# Uses the SDK's wasm32posix-configure wrapper for cross-compilation.
+# Uses the SDK's wasm32-kandelo-configure wrapper for cross-compilation.
 # Output: packages/registry/make/bin/make.wasm
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -16,20 +16,20 @@ WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 SRC_DIR="$WORK_DIR/make-src"
 BIN_DIR="$WORK_DIR/bin"
 SYSROOT="$REPO_ROOT/sysroot"
-MAKE_VERSION="$WASM_POSIX_DEP_VERSION"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
+MAKE_VERSION="$KANDELO_DEP_VERSION"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+VERIFIED_SOURCE_DIR="${KANDELO_DEP_SOURCE_DIR:-}"
 SOURCE_MARKER="$SRC_DIR/.kandelo-make-source"
 
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
 # --- Prerequisites ---
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Run 'npm link' in sdk/ first." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Run 'npm link' in sdk/ first." >&2
     exit 1
 fi
 
@@ -38,7 +38,7 @@ if [ ! -f "$SYSROOT/lib/libc.a" ]; then
     exit 1
 fi
 
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # --- Stage verified make source ---
 expected_source_marker="$(printf '%s\n%s\n%s' \
@@ -121,7 +121,7 @@ if [ ! -f Makefile ]; then
     export ac_cv_lib_dl_dlopen=no
     export ac_cv_func_dlopen=no
 
-    wasm32posix-configure \
+    wasm32-kandelo-configure \
         --disable-nls \
         --disable-load \
         2>&1 | tail -30

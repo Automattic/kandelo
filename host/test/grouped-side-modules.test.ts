@@ -14,7 +14,7 @@
 // The image is built as the shell composer builds one: ordinary files at
 // their guest paths, stamped, and each grouped variant at
 // sharedMemoryProgramPath(sha256(stamped bytes)), produced by the SDK
-// translator (`wasm32posix-shared-memory`, `--side-module` for a library).
+// translator (`wasm32-kandelo-shared-memory`, `--side-module` for a library).
 //
 // The kernel admits each variant before the loader instantiates it
 // (runtime_core::side_module_variant, Task 9 review I1): the variant's
@@ -40,10 +40,10 @@ import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from './support/memory-group';
 
 const root = resolve(import.meta.dirname, '../..');
 const fixtures = join(import.meta.dirname, 'fixtures');
-const cxx = join(root, 'sdk/bin/wasm32posix-c++');
-const cc = join(root, 'sdk/bin/wasm32posix-cc');
+const cxx = join(root, 'sdk/bin/wasm32-kandelo-c++');
+const cc = join(root, 'sdk/bin/wasm32-kandelo-cc');
 const instrument = join(root, 'scripts/run-wasm-fork-instrument.sh');
-const translate = join(root, 'sdk/bin/wasm32posix-shared-memory');
+const translate = join(root, 'sdk/bin/wasm32-kandelo-shared-memory');
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
 const kernelPath = tryResolveBinary('kernel.wasm');
@@ -212,7 +212,7 @@ afterAll(() => { if (build) rmSync(build, { recursive: true, force: true }); });
 /** The fixture's line for a grouped dlopen the loader refused: the
  * boundary first, then the host's reason, then the library. */
 const refusal = (path: string, reason = ''): string => `${reason}: ${path}\n`;
-const BOUNDARY = 'no-variant grouped dlopen needs a translated variant (wasm32posix-shared-memory --side-module) at memory-group/';
+const BOUNDARY = 'no-variant grouped dlopen needs a translated variant (wasm32-kandelo-shared-memory --side-module) at memory-group/';
 
 /** One group of 1 GiB for the program each grouped case starts. */
 const GROUP = memoryGroupOfPages(16384);
@@ -411,7 +411,7 @@ describe.skipIf(kernelPath === null)('grouped side modules', () => {
     // The boundary leads and the library ends the line, so libc's dlerror
     // buffer loses only the tail of a long path.
     expect(grouped.stdout).toMatch(new RegExp('no-variant grouped dlopen needs a translated variant '
-      + '\\(wasm32posix-shared-memory --side-module\\) at memory-group/[0-9a-f]{12}…: none installed: '
+      + '\\(wasm32-kandelo-shared-memory --side-module\\) at memory-group/[0-9a-f]{12}…: none installed: '
       + GUEST_NO_VARIANT + '\n'));
   }, 300_000);
 

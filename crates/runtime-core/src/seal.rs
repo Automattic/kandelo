@@ -40,7 +40,7 @@
 //! only place a canonical form is safe to live.
 
 use alloc::vec::Vec;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 use sha2::{Digest, Sha256};
 use crate::IoBuffer;
 

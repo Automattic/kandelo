@@ -28,7 +28,7 @@
 use alloc::collections::BTreeMap;
 
 use crate::process::{HostIO, Process, ProcessState};
-use wasm_posix_shared::{Errno, KernelRusage};
+use kandelo_shared::{Errno, KernelRusage};
 
 /// CPU time in nanoseconds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

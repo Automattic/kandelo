@@ -16,20 +16,20 @@ SRC="$WORK_DIR/patch-src"
 OUT_BIN="$WORK_DIR/patch.wasm"
 SYSROOT="$REPO_ROOT/sysroot"
 
-PATCH_VERSION="$WASM_POSIX_DEP_VERSION"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
+PATCH_VERSION="$KANDELO_DEP_VERSION"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+VERIFIED_SOURCE_DIR="${KANDELO_DEP_SOURCE_DIR:-}"
 SOURCE_MARKER="$SRC/.kandelo-patch-source"
 
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
 source "$REPO_ROOT/sdk/activate.sh"
 [ -f "$SYSROOT/lib/libc.a" ] || { echo "ERROR: sysroot missing; run scripts/build-musl.sh" >&2; exit 1; }
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 expected_source_marker="$(printf '%s\n%s\n%s' \
     "$PATCH_VERSION" "$SOURCE_URL" "$SOURCE_SHA256")"
@@ -91,7 +91,7 @@ if [ ! -f Makefile ]; then
     # rather than letting configure search the build machine's PATH. The
     # base image's ed is still a posix-utils-lite placeholder, so ed-style
     # diffs are not reliable yet (docs/posix-status.md).
-    wasm32posix-configure \
+    wasm32-kandelo-configure \
         --disable-nls \
         ac_cv_path_ED=/usr/bin/ed \
         2>&1 | tail -20

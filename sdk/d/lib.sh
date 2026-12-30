@@ -8,7 +8,7 @@
 # the bootstrap D compiler and the LLVM 22 build. These functions own
 # what is done with them.
 #
-# Callers must have sourced sdk/activate.sh and set WASM_POSIX_SYSROOT.
+# Callers must have sourced sdk/activate.sh and set KANDELO_SYSROOT.
 
 KANDELO_D_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 KANDELO_D_REPO_ROOT="$(cd "$KANDELO_D_DIR/../.." && pwd -P)"
@@ -163,7 +163,7 @@ kandelo_d_build_host_sdk() {
 # <sdk>/runtime-build/lib with the results. The guest compiler's `real` is
 # the target's binary128, so compile-time values come out the same on any
 # build machine. <workspace> must be a new directory below
-# WASM_POSIX_DEP_WORK_DIR; the computer mounts it at /build.
+# KANDELO_DEP_WORK_DIR; the computer mounts it at /build.
 #
 # The runtime's CMake project, configured and built on the build machine by
 # kandelo_d_build_host_runtime, chooses the sources and flags. CMake and
@@ -205,16 +205,16 @@ kandelo_d_cross_cmake_args() {
         -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_SYSTEM_NAME=Kandelo
         "-DCMAKE_MODULE_PATH=$KANDELO_D_REPO_ROOT/sdk/cmake" -DCMAKE_SYSTEM_PROCESSOR=wasm32
         -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
-        "-DCMAKE_C_COMPILER=$(command -v wasm32posix-cc)"
-        "-DCMAKE_CXX_COMPILER=$(command -v wasm32posix-c++)"
-        "-DCMAKE_AR=$(command -v wasm32posix-ar)"
-        "-DCMAKE_RANLIB=$(command -v wasm32posix-ranlib)"
+        "-DCMAKE_C_COMPILER=$(command -v wasm32-kandelo-cc)"
+        "-DCMAKE_CXX_COMPILER=$(command -v wasm32-kandelo-c++)"
+        "-DCMAKE_AR=$(command -v wasm32-kandelo-ar)"
+        "-DCMAKE_RANLIB=$(command -v wasm32-kandelo-ranlib)"
     )
 }
 
 # Cross-build the WebAssembly backend of LLVM as guest libraries in
 # <llvm-build>. <llvm-source> is a tree from kandelo_d_prepare_llvm_source
-# and <llvm-tblgen> runs on the build machine. WASM_POSIX_SYSROOT must hold
+# and <llvm-tblgen> runs on the build machine. KANDELO_SYSROOT must hold
 # libc++ (kandelo_package_prepare_private_sysroot ... libcxx).
 kandelo_d_build_guest_llvm() {
     local llvm_source="$1" llvm_tblgen="$2" llvm_build="$3"
@@ -250,7 +250,7 @@ kandelo_d_configure_guest_ldc() {
     runtime="$sdk/release-src/runtime"
     libraries="$sdk/runtime-build/lib"
     flags="-conf= --mtriple=wasm32-unknown-kandelo-musl --mattr=+atomics,+bulk-memory,+mutable-globals,+tail-call"
-    flags+=" --wasm-enable-eh --wasm-use-legacy-eh=false -gcc=wasm32posix-cc"
+    flags+=" --wasm-enable-eh --wasm-use-legacy-eh=false -gcc=wasm32-kandelo-cc"
     flags+=" -I='$runtime/druntime/src' -I='$runtime/phobos' -I='$sdk/ldc-build/import'"
     # -O0 at the link (after MinSizeRel's -Os) stops clang from scheduling its
     # post-link wasm-opt. That pass inlines: in ldc2 it merged about 81,000
@@ -335,7 +335,7 @@ if len(digest) != 32:
 data = ",".join(str(value) for value in digest)
 Path(sys.argv[2]).write_text('.section .custom_section.kandelo.abi.contract,"",@\n.byte ' + data + '\n')
 PY
-    wasm32posix-cc -c "$scratch/kandelo-abi.s" -o "$stage/lib/d/kandelo-abi.o"
+    wasm32-kandelo-cc -c "$scratch/kandelo-abi.s" -o "$stage/lib/d/kandelo-abi.o"
 }
 
 # Build the guest LLVM and ldc2 and stage the /usr tree at <work>/usr with

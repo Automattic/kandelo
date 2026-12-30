@@ -25,7 +25,7 @@
 //! - The resolver refuses an installed list that differs from the module
 //!   (`build_deps::runtime_side_modules::validate_library`), hands a
 //!   package whose dependency closure loads the library the union of the
-//!   lists (`WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS`), and fails a program
+//!   lists (`KANDELO_DEP_RUNTIME_LIBRARY_IMPORTS`), and fails a program
 //!   that can `dlopen` but provides them neither as exports nor as rows of
 //!   its dynamic symbol index (`missing_exports`).
 //!
@@ -51,7 +51,7 @@
 //! refers to libgbm and libwayland-egl this way, which only programs that
 //! open such windows link.
 use std::collections::BTreeSet;
-use wasm_posix_shared::program_extensions::loader_v3;
+use kandelo_shared::program_extensions::loader_v3;
 use std::path::Path;
 use wasmparser::{Dylink0Subsection, KnownCustom, Parser, Payload, SymbolFlags, TypeRef};
 
@@ -216,7 +216,7 @@ fn dynamic_symbol_index_names(segment: &[u8]) -> Result<Option<Vec<String>>, Str
 /// when the loader's import changes. It did once: written against an earlier
 /// import, it passed every program after another one replaced it.
 pub(crate) fn loads_side_modules(program: &[u8]) -> Result<bool, String> {
-    use wasm_posix_shared::program_extensions::is_process_loader_import;
+    use kandelo_shared::program_extensions::is_process_loader_import;
     for payload in Parser::new(0).parse_all(program) {
         if let Payload::ImportSection(section) = payload.map_err(|error| error.to_string())? {
             for import in section.into_imports() {

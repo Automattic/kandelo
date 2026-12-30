@@ -15,7 +15,7 @@ SRC="$KANDELO_MAN_PAGES_SOURCE"
 # single substitution. grep.1 does not describe egrep or fgrep, so
 # no alias pages are added for them.
 kandelo_man_pages_substitute "$SRC/doc/grep.in.1" "$SRC/doc/grep.1" \
-    "@VERSION@=$WASM_POSIX_DEP_VERSION"
+    "@VERSION@=$KANDELO_DEP_VERSION"
 
 install_package_man_pages grep-docs "$SRC" \
     doc/grep.1

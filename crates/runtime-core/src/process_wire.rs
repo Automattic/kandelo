@@ -6,7 +6,7 @@
 
 use core::convert::TryFrom;
 
-use wasm_posix_shared::{Errno, WasmStat, WasmStatfs, process_layout};
+use kandelo_shared::{Errno, WasmStat, WasmStatfs, process_layout};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProcessDataModel {
@@ -180,7 +180,7 @@ pub fn validate_signal_delivery_output(
     if out_ptr.is_null() {
         return Err(Errno::EFAULT);
     }
-    if out_capacity != wasm_posix_shared::kernel_scratch_wire::SIGNAL_DELIVERY_BYTES {
+    if out_capacity != kandelo_shared::kernel_scratch_wire::SIGNAL_DELIVERY_BYTES {
         return Err(Errno::EINVAL);
     }
     Ok(())
@@ -188,8 +188,8 @@ pub fn validate_signal_delivery_output(
 
 pub fn encode_signal_delivery_record(
     record: SignalDeliveryRecord,
-) -> [u8; wasm_posix_shared::kernel_scratch_wire::SIGNAL_DELIVERY_BYTES as usize] {
-    use wasm_posix_shared::kernel_scratch_wire as wire;
+) -> [u8; kandelo_shared::kernel_scratch_wire::SIGNAL_DELIVERY_BYTES as usize] {
+    use kandelo_shared::kernel_scratch_wire as wire;
 
     fn write_field<const N: usize>(buf: &mut [u8], offset: usize, bytes: [u8; N]) {
         buf[offset..offset + N].copy_from_slice(&bytes);
@@ -676,7 +676,7 @@ fn native_sysinfo_units(
     }
     let mut info = *info;
     let mut shift = 0;
-    while info.mem_unit < wasm_posix_shared::process_memory::WASM_PAGE_SIZE {
+    while info.mem_unit < kandelo_shared::process_memory::WASM_PAGE_SIZE {
         info.mem_unit <<= 1;
         shift += 1;
     }
@@ -754,7 +754,7 @@ pub fn write_statx(bytes: &mut [u8], stat: &WasmStat) -> Result<(), Errno> {
     bytes.fill(0);
     const BASIC_STATS: u32 = 0x07ff;
     const BLOCKS: u32 = 0x0400;
-    let blocks_known = stat.st_blocks != wasm_posix_shared::STAT_BLOCKS_UNKNOWN;
+    let blocks_known = stat.st_blocks != kandelo_shared::STAT_BLOCKS_UNKNOWN;
     let mask = if blocks_known { BASIC_STATS } else { BASIC_STATS & !BLOCKS };
     write_u32(bytes, 0, mask)?;
     write_u32(bytes, 4, stat.st_blksize)?;
@@ -802,7 +802,7 @@ pub fn write_stat(bytes: &mut [u8], stat: &WasmStat) -> Result<(), Errno> {
     write_u32(bytes, CTIME_NSEC_OFFSET as usize, stat.st_ctime_nsec)?;
     write_u64(bytes, RDEV_OFFSET as usize, stat.st_rdev)?;
     write_u32(bytes, BLKSIZE_OFFSET as usize, stat.st_blksize)?;
-    if stat.st_blocks != wasm_posix_shared::STAT_BLOCKS_UNKNOWN {
+    if stat.st_blocks != kandelo_shared::STAT_BLOCKS_UNKNOWN {
         write_u64(bytes, BLOCKS_OFFSET as usize, stat.st_blocks)?;
     }
     Ok(())
@@ -884,7 +884,7 @@ mod tests {
 
     #[test]
     fn signal_delivery_output_requires_nonnull_exact_capacity() {
-        use wasm_posix_shared::kernel_scratch_wire as wire;
+        use kandelo_shared::kernel_scratch_wire as wire;
 
         let mut byte = 0u8;
         let pointer = &mut byte as *mut u8;
@@ -907,7 +907,7 @@ mod tests {
 
     #[test]
     fn signal_delivery_record_serializes_every_field_at_the_shared_offsets() {
-        use wasm_posix_shared::kernel_scratch_wire as wire;
+        use kandelo_shared::kernel_scratch_wire as wire;
 
         let record = SignalDeliveryRecord {
             signum: 17,
@@ -1245,7 +1245,7 @@ mod tests {
 
     #[test]
     fn sysinfo_counts_wasm32_sizes_in_pages_when_bytes_do_not_fit() {
-        let page = u64::from(wasm_posix_shared::process_memory::WASM_PAGE_SIZE);
+        let page = u64::from(kandelo_shared::process_memory::WASM_PAGE_SIZE);
         let info = crate::syscalls::KernelSysinfo {
             uptime: 9,
             loads: [65536, 0, 0],
@@ -1468,13 +1468,13 @@ mod tests {
 
     #[test]
     fn stat_and_statx_share_block_metadata_and_statx_flags_unknown_allocation() {
-        for blocks in [0, 16, wasm_posix_shared::STAT_BLOCKS_UNKNOWN] {
+        for blocks in [0, 16, kandelo_shared::STAT_BLOCKS_UNKNOWN] {
             let stat = WasmStat { st_blocks: blocks, ..sample_stat() };
             let mut native = [0x5a; process_layout::stat::SIZE as usize];
             let mut extended = [0x5a; 256];
             write_stat(&mut native, &stat).unwrap();
             write_statx(&mut extended, &stat).unwrap();
-            let known = blocks != wasm_posix_shared::STAT_BLOCKS_UNKNOWN;
+            let known = blocks != kandelo_shared::STAT_BLOCKS_UNKNOWN;
             assert_eq!(read_u32(&extended, 0).unwrap() & 0x0400 != 0, known);
             assert_eq!(read_u32(&extended, 4).unwrap(), stat.st_blksize);
             assert_eq!(

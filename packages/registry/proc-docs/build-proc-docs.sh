@@ -21,10 +21,10 @@ bash "$REPO_ROOT/images/vfs/scripts/create-deterministic-zip.sh" "$STAGE" "$ARCH
 
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/install-local-binary.sh"
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    WASM_POSIX_INSTALL_LOCAL_MIRROR=0 WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled \
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    KANDELO_INSTALL_LOCAL_MIRROR=0 KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled \
         install_local_binary proc-docs "$ARCHIVE" proc-docs.zip
 else
-    WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled \
+    KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled \
         install_local_binary proc-docs "$ARCHIVE" proc-docs.zip
 fi

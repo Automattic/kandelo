@@ -26,7 +26,7 @@ _wasm_legacy_asyncify_exports() {
 #
 # WHY through run-wasm-fork-instrument.sh: some recipes ask before anything
 # has built the tool. That script builds it if it is absent or older than its
-# sources, honors WASM_POSIX_FORK_INSTRUMENT, and else says how to get it.
+# sources, honors KANDELO_FORK_INSTRUMENT, and else says how to get it.
 _wasm_ask_instrumenter() {
     # The tool's own diagnostics (including a failed rebuild of the tool)
     # are shown only when it fails, so a refusal names its cause.
@@ -1135,7 +1135,7 @@ wasm_validate_side_module_imports() {
 # guard; source-only environments can still use the WABT fallback of the checks
 # that have one.
 _wasm_inspection_tool() {
-    local configured="${WASM_POSIX_FORK_INSTRUMENT:-}"
+    local configured="${KANDELO_FORK_INSTRUMENT:-}"
     if [ -n "$configured" ]; then
         if [ -x "$configured" ]; then
             printf '%s\n' "$configured"

@@ -84,7 +84,7 @@ sdk/zig/build-guest-compiler.sh /path/to/zig-0.17.1 .scratch/guest-zig
 
 The output has `bin/zig` and `lib/zig`. Place the tree in the guest, for
 example under `/opt/zig`. The guest also needs the C/C++ SDK with
-`wasm32posix-cc --print-kandelo-sdk` support and `wasm32posix-ar` on `PATH`.
+`wasm32-kandelo-cc --print-kandelo-sdk` support and `wasm32-kandelo-ar` on `PATH`.
 
 The optional [`zig`](../../packages/registry/zig/README.md) package runs
 this script through the package resolver, and
@@ -184,8 +184,8 @@ KANDELO_ZIG_GUEST_IMAGE="$PWD/.scratch/guest-zig-smoke.kandelo-disk" \
 ```bash
 ./run.sh partial shell zigcli zigcli-docs mandoc-browser-bundle --with-tests
 
-export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
-export WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$PWD/local-binaries/source-only-v1"
+export KANDELO_RESOLUTION_POLICY=source-only-v1
+export KANDELO_SOURCE_ONLY_BINARY_ROOT="$PWD/local-binaries/source-only-v1"
 scripts/dev-shell.sh bash -c 'cd host && npx vitest run test/partial-image.test.ts'
 KANDELO_ZIGCLI_PARTIAL_IMAGE=1 npx --prefix apps/browser-demos playwright test \
   -c apps/browser-demos/playwright.config.ts zigcli-shell.spec.ts --project=chromium

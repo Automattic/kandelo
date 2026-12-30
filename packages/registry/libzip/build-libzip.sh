@@ -8,12 +8,12 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 source "$REPO_ROOT/sdk/activate.sh"
-LIBZIP_VERSION="$WASM_POSIX_DEP_VERSION"
+LIBZIP_VERSION="$KANDELO_DEP_VERSION"
 WORK_DIR="$(kandelo_package_make_work_dir libzip)"
 cleanup() {
     status=$?
     trap - EXIT
-    if [ "${WASM_POSIX_KEEP_BUILD_DIR:-0}" = "1" ]; then
+    if [ "${KANDELO_KEEP_BUILD_DIR:-0}" = "1" ]; then
         echo "==> Preserving libzip build directory: $WORK_DIR" >&2
     else
         rm -rf "$WORK_DIR"
@@ -22,10 +22,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
-OUT_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/libzip-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+TARGET_ARCH="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
+OUT_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/libzip-install}"
 SRC_DIR="$WORK_DIR/source"
 BUILD_DIR="$WORK_DIR/build"
 STAGE_DIR="$WORK_DIR/stage"
@@ -42,8 +42,8 @@ fi
 # Use only the worktree-local Kandelo SDK.
 # shellcheck source=/dev/null
 
-SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
+export KANDELO_SYSROOT="$SYSROOT"
 for tool in cmake curl wasm-objdump; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "ERROR: required libzip build tool is unavailable: $tool" >&2
@@ -57,8 +57,8 @@ fi
 
 # The resolver provides every direct dependency. The fallback keeps an
 # intentional direct invocation on the same resolver path.
-ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:-}"
-OPENSSL_PREFIX="${WASM_POSIX_DEP_OPENSSL_DIR:-}"
+ZLIB_PREFIX="${KANDELO_DEP_ZLIB_DIR:-}"
+OPENSSL_PREFIX="${KANDELO_DEP_OPENSSL_DIR:-}"
 if [ -z "$ZLIB_PREFIX" ] || [ -z "$OPENSSL_PREFIX" ]; then
     for tool in rustc cargo; do
         if ! command -v "$tool" >/dev/null 2>&1; then
@@ -91,11 +91,11 @@ done
 # Resolve host-side package metadata before assigning the exported CC/AR
 # variables below. The dev shell exports those names, so assigning them early
 # would make Cargo compile its host dependencies with the wasm SDK wrappers.
-CC="$(command -v wasm32posix-cc || true)"
-AR="$(command -v wasm32posix-ar || true)"
-RANLIB="$(command -v wasm32posix-ranlib || true)"
-NM="$(command -v wasm32posix-nm || true)"
-STRIP="$(command -v wasm32posix-strip || true)"
+CC="$(command -v wasm32-kandelo-cc || true)"
+AR="$(command -v wasm32-kandelo-ar || true)"
+RANLIB="$(command -v wasm32-kandelo-ranlib || true)"
+NM="$(command -v wasm32-kandelo-nm || true)"
+STRIP="$(command -v wasm32-kandelo-strip || true)"
 for tool in "$CC" "$AR" "$RANLIB" "$NM" "$STRIP"; do
     if [ -z "$tool" ] || ! command -v "$tool" >/dev/null 2>&1; then
         echo "ERROR: required libzip SDK tool is unavailable: ${tool:-<empty>}" >&2

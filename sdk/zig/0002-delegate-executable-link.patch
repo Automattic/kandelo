@@ -14,7 +14,7 @@ index 46083d98..ca3c70b3 100644
              .export_table_import_table_conflict => try w.writeAll("'--import-table' and '--export-table' cannot be used together"),
              .emit_h_without_zcu => try w.writeAll("cannot emit C header with no Zig source files"),
              .illegal_zig_import => try w.writeAll("this compiler implementation does not support importing the root source file of a provided module"),
-+            .kandelo_sdk => |msg| try w.print("cannot query wasm32posix-cc for the Kandelo SDK: {s}", .{msg}),
++            .kandelo_sdk => |msg| try w.print("cannot query wasm32-kandelo-cc for the Kandelo SDK: {s}", .{msg}),
              .cross_libc_unavailable => try w.writeAll("unable to provide libc for this target"),
              .find_native_libc => |err| try w.print("failed to find libc installation: {t}", .{err}),
              .libc_installation_missing_cc_dir => try w.writeAll("libc installation is missing cc directory"),
@@ -35,7 +35,7 @@ index 46083d98..ca3c70b3 100644
 +            (is_exe_or_dyn_lib or options.c_source_files.len != 0))
 +        sdk: {
 +            const result = std.process.run(arena, io, .{
-+                .argv = &.{ "wasm32posix-cc", "--print-kandelo-sdk" },
++                .argv = &.{ "wasm32-kandelo-cc", "--print-kandelo-sdk" },
 +                .stdout_limit = .limited(64 * 1024),
 +                .stderr_limit = .limited(64 * 1024),
 +            }) catch |err| switch (err) {
@@ -174,7 +174,7 @@ index 2c6b138a..f53228b7 100644
 +    const io = comp.io;
 +    const wasm = &lld.ofmt.wasm;
 +    var argv: std.ArrayList([]const u8) = .empty;
-+    try argv.appendSlice(arena, &.{ "wasm32posix-cc", "-o", full_out_path });
++    try argv.appendSlice(arena, &.{ "wasm32-kandelo-cc", "-o", full_out_path });
 +    if (wasm.explicit_stack_size) |size|
 +        try argv.append(arena, try arena.print("-Wl,-z,stack-size={d}", .{size}));
 +    for (wasm.export_symbol_names) |name|
@@ -197,11 +197,11 @@ index 2c6b138a..f53228b7 100644
 +    if (comp.verbose_link) try Compilation.dumpArgv(io, argv.items);
 +    const result = std.process.run(arena, io, .{ .argv = argv.items }) catch |err| switch (err) {
 +        error.OutOfMemory, error.Canceled => |e| return e,
-+        else => return comp.link_diags.fail("could not run wasm32posix-cc: {t}", .{err}),
++        else => return comp.link_diags.fail("could not run wasm32-kandelo-cc: {t}", .{err}),
 +    };
 +    if (result.term != .exited or result.term.exited != 0)
-+        return comp.link_diags.fail("wasm32posix-cc failed:\n{s}", .{result.stderr});
-+    if (result.stderr.len != 0) log.warn("wasm32posix-cc:\n{s}", .{result.stderr});
++        return comp.link_diags.fail("wasm32-kandelo-cc failed:\n{s}", .{result.stderr});
++    if (result.stderr.len != 0) log.warn("wasm32-kandelo-cc:\n{s}", .{result.stderr});
 +}
 +
  fn spawnLld(comp: *Compilation, arena: Allocator, argv: []const []const u8) !void {

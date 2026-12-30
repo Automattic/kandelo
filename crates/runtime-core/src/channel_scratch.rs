@@ -5,11 +5,11 @@
 
 use core::mem::size_of;
 
-use wasm_posix_shared::abi::extended_syscalls;
-use wasm_posix_shared::host_abi::{
+use kandelo_shared::abi::extended_syscalls;
+use kandelo_shared::host_abi::{
     SyscallArgCopyOutLength, SyscallArgDesc, SyscallArgDirection, SyscallArgSize,
 };
-use wasm_posix_shared::{
+use kandelo_shared::{
     Errno, Syscall, WasmEpollEvent, WasmSysvMessageHeader, kernel_scratch_wire, prctl,
 };
 
@@ -56,7 +56,7 @@ impl ChannelScratchRegion {
     }
 
     pub fn for_channel(channel_offset: usize) -> Result<Self, Errno> {
-        use wasm_posix_shared::channel::{DATA_OFFSET, DATA_SIZE};
+        use kandelo_shared::channel::{DATA_OFFSET, DATA_SIZE};
 
         let start = channel_offset
             .checked_add(DATA_OFFSET)
@@ -208,7 +208,7 @@ unsafe fn read_u32(pointer: usize, region: ChannelScratchRegion) -> Result<u32, 
 /// [`SyscallArgSize::KernelDereferenced`] — the kernel reads and writes the
 /// caller's memory itself and the host stages nothing for it.
 fn descriptor_is_kernel_dereferenced(syscall: u16, arg_index: u8) -> bool {
-    wasm_posix_shared::host_abi::request_arg_descriptor(u32::from(syscall)).is_some_and(|entry| {
+    kandelo_shared::host_abi::request_arg_descriptor(u32::from(syscall)).is_some_and(|entry| {
         entry
             .args
             .iter()
@@ -414,7 +414,7 @@ fn validate_select_layout(
     has_mask: bool,
 ) -> Result<ValidatedChannelScratchArgs, Errno> {
     let mut validated = ValidatedChannelScratchArgs::new();
-    let fd_set_bytes = wasm_posix_shared::select::slot_bytes(args[0])?;
+    let fd_set_bytes = kandelo_shared::select::slot_bytes(args[0])?;
     for index in 1usize..=3 {
         let offset = (index - 1).checked_mul(fd_set_bytes).ok_or(Errno::EFAULT)?;
         checked_nullable_exact_range(
@@ -448,11 +448,11 @@ fn validate_ioctl_layout(
     region: ChannelScratchRegion,
     pointer_width: u8,
 ) -> Result<ValidatedChannelScratchArgs, Errno> {
-    use wasm_posix_shared::ioctl_contract::IoctlArgKind;
+    use kandelo_shared::ioctl_contract::IoctlArgKind;
 
     let mut validated = ValidatedChannelScratchArgs::new();
     let request = args[1] as u32;
-    let Some(contract) = wasm_posix_shared::ioctl_contract::request_contract(request) else {
+    let Some(contract) = kandelo_shared::ioctl_contract::request_contract(request) else {
         return Ok(validated);
     };
     if contract.arg_kind != IoctlArgKind::Pointer {
@@ -588,7 +588,7 @@ pub unsafe fn validate_channel_scratch_arguments(
     }
     // Base syscalls and program-extension requests stage through the same
     // descriptor shapes; `request_arg_descriptor` keeps their tables apart.
-    if let Some(entry) = wasm_posix_shared::host_abi::request_arg_descriptor(syscall_number) {
+    if let Some(entry) = kandelo_shared::host_abi::request_arg_descriptor(syscall_number) {
         return unsafe { validate_descriptor_layout(args, entry.args, region, pointer_width) };
     }
     validate_special_layout(syscall_number, args, region, pointer_width)
@@ -632,7 +632,7 @@ pub struct ChannelRecordCopyBack {
 }
 
 /// One entry per output span; a record has at most `MAX_SPANS` spans.
-type CopyBackSpans = crate::InlineList<ChannelRecordCopyBack, { wasm_posix_shared::channel_record::MAX_SPANS }>;
+type CopyBackSpans = crate::InlineList<ChannelRecordCopyBack, { kandelo_shared::channel_record::MAX_SPANS }>;
 
 /// Copies a dispatched record's outputs back to their spans.
 #[derive(Debug, PartialEq, Eq)]
@@ -711,12 +711,12 @@ unsafe fn prepare_select_record(
     decoded: &crate::channel_record_decode::DecodedSyscall<'_>,
     data_base: *const u8,
 ) -> Result<PreparedChannelRecord, Errno> {
-    use wasm_posix_shared::channel_record::{SPAN_KIND_IN_OUT_PTR, SPAN_KIND_OUT_PTR};
+    use kandelo_shared::channel_record::{SPAN_KIND_IN_OUT_PTR, SPAN_KIND_OUT_PTR};
 
-    let fd_set_bytes = wasm_posix_shared::select::FD_SET_BYTES;
+    let fd_set_bytes = kandelo_shared::select::FD_SET_BYTES;
     // The active select-family path is RAW and owns readiness retries. The
     // record format only carries the original fixed-width fd_set slots.
-    if wasm_posix_shared::select::slot_bytes(decoded.scalars[0])? != fd_set_bytes {
+    if kandelo_shared::select::slot_bytes(decoded.scalars[0])? != fd_set_bytes {
         return Err(Errno::EINVAL);
     }
     // The fixed slots (three fd_sets, then the pselect6 sigmask) can end past
@@ -807,7 +807,7 @@ unsafe fn prepare_select_record(
 ///
 /// Returns:
 /// - `None` when the region does not begin with
-///   [`wasm_posix_shared::channel_record::RECORD_MAGIC`]. The caller only
+///   [`kandelo_shared::channel_record::RECORD_MAGIC`]. The caller only
 ///   asks on the record transport (the guest set
 ///   `REQUEST_FLAG_OPAQUE_RECORD`), where a missing record is `EINVAL`; the
 ///   magic alone never selects this path, because raw-transport data-region
@@ -834,7 +834,7 @@ pub unsafe fn prepare_channel_record(
     region: ChannelScratchRegion,
 ) -> Option<Result<PreparedChannelRecord, Errno>> {
     use crate::channel_record_decode::{decode, Nested};
-    use wasm_posix_shared::channel_record::{
+    use kandelo_shared::channel_record::{
         RECORD_HEADER_BYTES, RECORD_INLINE_BUDGET, RECORD_LEN_OFFSET, RECORD_MAGIC,
         SPAN_KIND_IN_OUT_PTR, SPAN_KIND_OUT_PTR,
     };
@@ -1064,7 +1064,7 @@ pub unsafe fn prepare_record_transport(
     // memory growth, blocking retry, interception). The host refuses the flag
     // on these before dispatch; refuse here too so the kernel does not depend
     // on that check to stay coherent.
-    if wasm_posix_shared::host_raw_syscalls::is_host_raw_syscall(prep.syscall_nr) {
+    if kandelo_shared::host_raw_syscalls::is_host_raw_syscall(prep.syscall_nr) {
         return Err(Errno::EINVAL);
     }
     Ok(prep)
@@ -1074,7 +1074,7 @@ pub unsafe fn prepare_record_transport(
 mod tests {
     use super::*;
     use alloc::vec;
-    use wasm_posix_shared::platform_limits;
+    use kandelo_shared::platform_limits;
 
     fn pointer_arg(pointer: usize) -> i64 {
         i64::try_from(pointer).expect("native test pointer fits widened channel slot")
@@ -1363,13 +1363,13 @@ mod tests {
 
     #[test]
     fn select_requires_each_nonnull_fdset_at_its_fixed_disjoint_slot() {
-        let bytes = vec![0u8; 3 * wasm_posix_shared::select::FD_SET_BYTES];
+        let bytes = vec![0u8; 3 * kandelo_shared::select::FD_SET_BYTES];
         let start = bytes.as_ptr() as usize;
         let region = ChannelScratchRegion::new(start, bytes.len()).unwrap();
         let mut args = [0i64; 6];
         args[1] = pointer_arg(start);
-        args[2] = pointer_arg(start + wasm_posix_shared::select::FD_SET_BYTES);
-        args[3] = pointer_arg(start + 2 * wasm_posix_shared::select::FD_SET_BYTES);
+        args[2] = pointer_arg(start + kandelo_shared::select::FD_SET_BYTES);
+        args[3] = pointer_arg(start + 2 * kandelo_shared::select::FD_SET_BYTES);
 
         assert!(
             unsafe { validate_channel_scratch_arguments(Syscall::Select as u32, &args, region, 4) }
@@ -1446,7 +1446,7 @@ mod tests {
         let capacity = 65_537;
         let descriptor = SyscallArgDesc {
             arg_index: 0,
-            direction: wasm_posix_shared::host_abi::SyscallArgDirection::In,
+            direction: kandelo_shared::host_abi::SyscallArgDirection::In,
             size: SyscallArgSize::CString {
                 max_bytes: capacity as u32,
                 too_long_errno: Errno::E2BIG as u32,
@@ -1479,7 +1479,7 @@ mod tests {
 
     #[test]
     fn entry_counted_output_lends_at_most_its_result_bound() {
-        let descriptor = wasm_posix_shared::host_abi::SYSCALL_ARG_DESCRIPTORS
+        let descriptor = kandelo_shared::host_abi::SYSCALL_ARG_DESCRIPTORS
             .iter()
             .find(|entry| entry.syscall_number == Syscall::Getgroups as u32)
             .unwrap()
@@ -1512,7 +1512,7 @@ mod tests {
     // arg words the host copy-in produces today, from a self-marshalled record.
     // It is exercised only by tests until later tasks flip the guest/host.
     // -----------------------------------------------------------------------
-    use wasm_posix_shared::channel_record::{
+    use kandelo_shared::channel_record::{
         RECORD_ABI, RECORD_HEADER_BYTES, RECORD_MAGIC, SPAN_DESCRIPTOR_BYTES,
         SPAN_KIND_IN_PTR, SPAN_KIND_IOVEC_ARRAY, SPAN_KIND_MSGHDR, SPAN_KIND_OUT_PTR,
     };
@@ -1573,8 +1573,8 @@ mod tests {
         unsafe { prepare_record_transport(region, header_syscall) }.map(|prep| prep.syscall_nr)
     }
 
-    const GETPID: u32 = wasm_posix_shared::Syscall::Getpid as u32;
-    const GETPPID: u32 = wasm_posix_shared::Syscall::Getppid as u32;
+    const GETPID: u32 = kandelo_shared::Syscall::Getpid as u32;
+    const GETPPID: u32 = kandelo_shared::Syscall::Getppid as u32;
 
     #[test]
     fn record_transport_accepts_a_record_for_the_header_syscall() {
@@ -1608,7 +1608,7 @@ mod tests {
 
     #[test]
     fn record_transport_refuses_every_host_raw_syscall() {
-        for &syscall in wasm_posix_shared::host_raw_syscalls::HOST_RAW_SYSCALLS {
+        for &syscall in kandelo_shared::host_raw_syscalls::HOST_RAW_SYSCALLS {
             let narrow = u16::try_from(syscall).expect("syscall numbers fit the record field");
             let mut data = build_record(narrow, RECORD_ABI, [0; 6], &[], REC_CAP);
             assert_eq!(
@@ -1623,7 +1623,7 @@ mod tests {
     fn record_in_ptr_lays_payload_into_scratch_and_rewrites_args() {
         // write(fd=7, buf, count=5): arg1 is the buffer, arg2 the count.
         let mut data = build_record(
-            wasm_posix_shared::Syscall::Write as u16,
+            kandelo_shared::Syscall::Write as u16,
             RECORD_ABI,
             [7, 0, 5, 0, 0, 0],
             &[RecSpan {
@@ -1640,7 +1640,7 @@ mod tests {
             Some(Ok(prep)) => prep,
             other => panic!("expected prepared record, got {other:?}"),
         };
-        assert_eq!(prep.syscall_nr, wasm_posix_shared::Syscall::Write as u32);
+        assert_eq!(prep.syscall_nr, kandelo_shared::Syscall::Write as u32);
         assert_eq!(prep.args[0], 7);
         // The buffer arg was rewritten to the scratch base (first span).
         assert_eq!(prep.args[1] as usize, start);
@@ -1690,7 +1690,7 @@ mod tests {
     #[test]
     fn record_out_ptr_plans_copyback_to_original_span_offset() {
         let mut data = build_record(
-            wasm_posix_shared::Syscall::Read as u16,
+            kandelo_shared::Syscall::Read as u16,
             RECORD_ABI,
             [3, 0, 8, 0, 0, 0],
             &[RecSpan {
@@ -1729,14 +1729,14 @@ mod tests {
     }
 
     fn set_record_len(data: &mut [u8], len: u32) {
-        let at = wasm_posix_shared::channel_record::RECORD_LEN_OFFSET;
+        let at = kandelo_shared::channel_record::RECORD_LEN_OFFSET;
         data[at..at + 4].copy_from_slice(&len.to_le_bytes());
     }
 
     #[test]
     fn record_dispatch_region_is_the_record_not_the_allocation() {
         let mut data = build_record(
-            wasm_posix_shared::Syscall::Write as u16,
+            kandelo_shared::Syscall::Write as u16,
             RECORD_ABI,
             [7, 0, 5, 0, 0, 0],
             &[RecSpan {
@@ -1772,7 +1772,7 @@ mod tests {
             0u32,
             (RECORD_HEADER_BYTES - 1) as u32,
             (REC_CAP + 1) as u32,
-            (wasm_posix_shared::channel_record::RECORD_INLINE_BUDGET + 1) as u32,
+            (kandelo_shared::channel_record::RECORD_INLINE_BUDGET + 1) as u32,
         ] {
             let mut data = template.clone();
             set_record_len(&mut data, len);
@@ -1783,7 +1783,7 @@ mod tests {
     #[test]
     fn record_span_past_the_stated_length_is_einval() {
         let mut data = build_record(
-            wasm_posix_shared::Syscall::Write as u16,
+            kandelo_shared::Syscall::Write as u16,
             RECORD_ABI,
             [1, 0, 4, 0, 0, 0],
             &[RecSpan {
@@ -1802,11 +1802,11 @@ mod tests {
 
     #[test]
     fn short_select_record_zeroes_the_fixed_slots_it_reaches() {
-        let fd_set_bytes = wasm_posix_shared::select::FD_SET_BYTES;
+        let fd_set_bytes = kandelo_shared::select::FD_SET_BYTES;
         // select(nfds, NULL, NULL, exceptfds): the only fd_set lands in slot 2,
         // past the end of this short record.
         let mut data = build_record(
-            wasm_posix_shared::Syscall::Select as u16,
+            kandelo_shared::Syscall::Select as u16,
             RECORD_ABI,
             [8, 0, 0, 0, 0, 0],
             &[RecSpan {
@@ -1837,7 +1837,7 @@ mod tests {
     #[test]
     fn record_malformed_span_is_a_truthful_einval() {
         let mut data = build_record(
-            wasm_posix_shared::Syscall::Write as u16,
+            kandelo_shared::Syscall::Write as u16,
             RECORD_ABI,
             [1, 0, 4, 0, 0, 0],
             &[RecSpan {
@@ -1988,8 +1988,8 @@ mod tests {
         // kernel would then read the CALLER's memory at an address the caller
         // never named.
         for syscall in [
-            wasm_posix_shared::Syscall::Writev as u16,
-            wasm_posix_shared::Syscall::Readv as u16,
+            kandelo_shared::Syscall::Writev as u16,
+            kandelo_shared::Syscall::Readv as u16,
             extended_syscalls::SYS_PREADV as u16,
             extended_syscalls::SYS_PWRITEV as u16,
             extended_syscalls::SYS_PREADV2 as u16,
@@ -2033,8 +2033,8 @@ mod tests {
         // kernel would then read the CALLER's memory at an address the caller
         // never named.
         for syscall in [
-            wasm_posix_shared::Syscall::Sendmsg as u16,
-            wasm_posix_shared::Syscall::Recvmsg as u16,
+            kandelo_shared::Syscall::Sendmsg as u16,
+            kandelo_shared::Syscall::Recvmsg as u16,
         ] {
             let iov: [&[u8]; 1] = [b"hello"];
             let (region, struct_len) =
@@ -2068,7 +2068,7 @@ mod tests {
         let (region, struct_len) =
             encode_msghdr_region(SINGLE_SPAN_REGION_OFF, b"", &iov, b"", 0);
         let mut data = build_single_span_record(
-            wasm_posix_shared::Syscall::Sendmsg as u16,
+            kandelo_shared::Syscall::Sendmsg as u16,
             [9, 0, 0, 0, 0, 0],
             SPAN_KIND_MSGHDR,
             1,
@@ -2130,7 +2130,7 @@ mod tests {
     /// whole live region and decodes with the full capacity).
     fn golden_region(record: &[u8]) -> alloc::vec::Vec<u8> {
         let mut data = record.to_vec();
-        let len_field = wasm_posix_shared::channel_record::RECORD_LEN_OFFSET;
+        let len_field = kandelo_shared::channel_record::RECORD_LEN_OFFSET;
         data[len_field..len_field + 4].copy_from_slice(&(record.len() as u32).to_le_bytes());
         data.resize(REC_CAP, 0);
         data
@@ -2141,7 +2141,7 @@ mod tests {
         // write(fd=7, buf="hello", count=5): the C encoder emits one IN_PTR span
         // for arg 1 (buf), sized by arg 2 (count). Payload packs right after the
         // 64-byte header + single 12-byte descriptor at offset 76.
-        let mut record = golden_header(wasm_posix_shared::Syscall::Write as u16, 1, [7, 0, 5, 0, 0, 0]);
+        let mut record = golden_header(kandelo_shared::Syscall::Write as u16, 1, [7, 0, 5, 0, 0, 0]);
         let desc_end = (RECORD_HEADER_BYTES + SPAN_DESCRIPTOR_BYTES) as u32;
         record.extend_from_slice(&golden_descriptor(SPAN_KIND_IN_PTR, 1, desc_end, 5));
         record.extend_from_slice(b"hello");
@@ -2149,7 +2149,7 @@ mod tests {
 
         // Decoder view.
         let decoded = decode(&record, record.len()).expect("golden write decodes");
-        assert_eq!(decoded.syscall, wasm_posix_shared::Syscall::Write as u16);
+        assert_eq!(decoded.syscall, kandelo_shared::Syscall::Write as u16);
         assert_eq!(decoded.scalars, [7, 0, 5, 0, 0, 0]);
         assert_eq!(decoded.spans.len(), 1);
         assert_eq!(decoded.spans[0].kind, SPAN_KIND_IN_PTR);
@@ -2164,7 +2164,7 @@ mod tests {
             Some(Ok(prep)) => prep,
             other => panic!("expected prepared record, got {other:?}"),
         };
-        assert_eq!(prep.syscall_nr, wasm_posix_shared::Syscall::Write as u32);
+        assert_eq!(prep.syscall_nr, kandelo_shared::Syscall::Write as u32);
         assert_eq!(prep.args[0], 7);
         assert_eq!(prep.args[1] as usize, start);
         assert_eq!(prep.args[2], 5);
@@ -2176,10 +2176,10 @@ mod tests {
     fn golden_open_path_str() {
         // open("/tmp"): one PATH_STR span for arg 0, len = strlen + NUL = 5.
         let path = b"/tmp\0";
-        let mut record = golden_header(wasm_posix_shared::Syscall::Open as u16, 1, [0, 0, 0, 0, 0, 0]);
+        let mut record = golden_header(kandelo_shared::Syscall::Open as u16, 1, [0, 0, 0, 0, 0, 0]);
         let desc_end = (RECORD_HEADER_BYTES + SPAN_DESCRIPTOR_BYTES) as u32;
         record.extend_from_slice(&golden_descriptor(
-            wasm_posix_shared::channel_record::SPAN_KIND_PATH_STR,
+            kandelo_shared::channel_record::SPAN_KIND_PATH_STR,
             0,
             desc_end,
             path.len() as u32,
@@ -2187,11 +2187,11 @@ mod tests {
         record.extend_from_slice(path);
 
         let decoded = decode(&record, record.len()).expect("golden open decodes");
-        assert_eq!(decoded.syscall, wasm_posix_shared::Syscall::Open as u16);
+        assert_eq!(decoded.syscall, kandelo_shared::Syscall::Open as u16);
         assert_eq!(decoded.spans.len(), 1);
         assert_eq!(
             decoded.spans[0].kind,
-            wasm_posix_shared::channel_record::SPAN_KIND_PATH_STR
+            kandelo_shared::channel_record::SPAN_KIND_PATH_STR
         );
         assert_eq!(decoded.spans[0].arg_index, 0);
         assert_eq!(decoded.spans[0].bytes, path);
@@ -2240,7 +2240,7 @@ mod tests {
         assert_eq!(iovec_region.len() as u32, region_len);
 
         let mut record =
-            golden_header(wasm_posix_shared::Syscall::Writev as u16, 1, [3, 0, 2, 0, 0, 0]);
+            golden_header(kandelo_shared::Syscall::Writev as u16, 1, [3, 0, 2, 0, 0, 0]);
         record.extend_from_slice(&golden_descriptor(
             SPAN_KIND_IOVEC_ARRAY,
             1,
@@ -2250,7 +2250,7 @@ mod tests {
         record.extend_from_slice(&iovec_region);
 
         let decoded = decode(&record, record.len()).expect("golden writev decodes");
-        assert_eq!(decoded.syscall, wasm_posix_shared::Syscall::Writev as u16);
+        assert_eq!(decoded.syscall, kandelo_shared::Syscall::Writev as u16);
         assert_eq!(decoded.spans.len(), 1);
         match &decoded.spans[0].nested {
             Some(Nested::Iovec(bufs)) => {
@@ -2283,7 +2283,7 @@ mod tests {
     // select/pselect6 use the dedicated fixed-offset `prepare_select_record`.
     // -----------------------------------------------------------------------
 
-    use wasm_posix_shared::channel_record::SPAN_KIND_IN_OUT_PTR;
+    use kandelo_shared::channel_record::SPAN_KIND_IN_OUT_PTR;
 
     /// Build a flat-span record, run `prepare_channel_record`, and require it to
     /// decode into a prepared record (panics on the legacy/none path or errno).
@@ -2440,7 +2440,7 @@ mod tests {
     fn record_select_places_fdsets_at_fixed_disjoint_slots() {
         // select with readfds NULL, writefds + exceptfds present exercises the
         // fixed-offset placement: a leading null must NOT shift the later slots.
-        let fd = wasm_posix_shared::select::FD_SET_BYTES;
+        let fd = kandelo_shared::select::FD_SET_BYTES;
         let (start, prep, _data) = prep_record(
             Syscall::Select as u32,
             [16, 0, 0, 0, 0, 0], // nfds, read/write/except(overwritten), timeout, _
@@ -2469,7 +2469,7 @@ mod tests {
     fn wide_pselect_validates_the_full_slots_and_trailing_mask() {
         let start = 0x1000;
         let nfds = 1025;
-        let slot = wasm_posix_shared::select::slot_bytes(nfds).unwrap();
+        let slot = kandelo_shared::select::slot_bytes(nfds).unwrap();
         let mask = kernel_scratch_wire::SIGNAL_MASK_BYTES as usize;
         assert_eq!(slot, 136);
         let capacity = 3 * slot + mask;
@@ -2498,7 +2498,7 @@ mod tests {
 
     #[test]
     fn record_pselect6_places_fdsets_and_mask_at_fixed_slots() {
-        let fd = wasm_posix_shared::select::FD_SET_BYTES;
+        let fd = kandelo_shared::select::FD_SET_BYTES;
         let mask = kernel_scratch_wire::SIGNAL_MASK_BYTES as usize;
         let (start, prep, _data) = prep_record(
             extended_syscalls::SYS_PSELECT6,
@@ -2541,7 +2541,7 @@ mod tests {
         // `validate_ioctl_layout` re-proves. It no longer sets arg 5: the
         // structure width comes from the process's registered pointer width,
         // which is passed to the validator rather than carried in the record.
-        let request = wasm_posix_shared::ioctl_contract::TIOCGWINSZ as i64;
+        let request = kandelo_shared::ioctl_contract::TIOCGWINSZ as i64;
         let size = 8usize;
         let (start, prep, _data) = prep_record(
             Syscall::Ioctl as u32,
@@ -2578,7 +2578,7 @@ mod tests {
         // to a millisecond scalar in word 4 and emits an INOUT fd_set span. The
         // kernel `prepare_select_record` places the fd_set and carries the
         // timeout scalar through unchanged (kernel_select reads it from a5).
-        let fd = wasm_posix_shared::select::FD_SET_BYTES;
+        let fd = kandelo_shared::select::FD_SET_BYTES;
         let timeout_ms = 250i64;
         let (start, prep, _data) = prep_record(
             Syscall::Select as u32,

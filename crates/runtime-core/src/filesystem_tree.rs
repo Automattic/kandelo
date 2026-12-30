@@ -1,7 +1,7 @@
 //! Slotted pages and typed keys for the authenticated filesystem tree.
 use crate::path::validate_dirent_name;
 use core::cmp::Ordering;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 pub(crate) const PAGE_BYTES: usize = 1024;
 pub(crate) const CHILD_BYTES: usize = 40;

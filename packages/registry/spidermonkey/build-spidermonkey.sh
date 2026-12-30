@@ -14,10 +14,10 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 source "$REPO_ROOT/sdk/activate.sh"
 # shellcheck source=/dev/null
 
-VERSION="$WASM_POSIX_DEP_VERSION"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
+VERSION="$KANDELO_DEP_VERSION"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+ARCH="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
 
 if [ "$ARCH" != "wasm32" ]; then
     echo "ERROR: SpiderMonkey package currently supports wasm32 only, got '$ARCH'." >&2
@@ -25,12 +25,12 @@ if [ "$ARCH" != "wasm32" ]; then
 fi
 
 RESOLVER_BUILD=0
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ]; then
     RESOLVER_BUILD=1
 fi
-SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ]; then
-    WORK_DIR="$WASM_POSIX_DEP_WORK_DIR"
+SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ]; then
+    WORK_DIR="$KANDELO_DEP_WORK_DIR"
     BIN_DIR="$WORK_DIR/bin"
     DOWNLOAD_DIR="$WORK_DIR/downloads"
     SRC_PARENT="$WORK_DIR/source"
@@ -47,8 +47,8 @@ else
 fi
 WORK_DIR="${WORK_DIR:-$SCRIPT_DIR}"
 SRC_DIR="$WORK_DIR/spidermonkey-source"
-if [ -n "${SPIDERMONKEY_SRC_DIR:-}" ] && [ -z "${WASM_POSIX_DEP_SOURCE_DIR:-}" ]; then
-    WASM_POSIX_DEP_SOURCE_DIR="$SPIDERMONKEY_SRC_DIR"
+if [ -n "${SPIDERMONKEY_SRC_DIR:-}" ] && [ -z "${KANDELO_DEP_SOURCE_DIR:-}" ]; then
+    KANDELO_DEP_SOURCE_DIR="$SPIDERMONKEY_SRC_DIR"
 fi
 kandelo_package_stage_primary_source spidermonkey "$SRC_DIR" "$WORK_DIR"
 if [ ! -f "$SRC_DIR/mach" ]; then
@@ -56,9 +56,9 @@ if [ ! -f "$SRC_DIR/mach" ]; then
     exit 2
 fi
 HOST_OS="$(uname -s)"
-MACOS_SDK_DIR="${WASM_POSIX_MACOS_SDK_DIR:-}"
+MACOS_SDK_DIR=""
 
-if [ "$HOST_OS" = "Darwin" ] && [ -z "$MACOS_SDK_DIR" ]; then
+if [ "$HOST_OS" = "Darwin" ]; then
     # Take the macOS SDK the dev shell declares for this build (`macosSdk` in
     # flake.nix). SpiderMonkey's configure refuses any macOS SDK older than
     # 26.5 (`mac_sdk_min_version()` in build/moz.configure/toolchain.configure
@@ -124,7 +124,7 @@ resolve_dep() {
     (cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TARGET" --quiet -- build-deps resolve "$name")
 }
 
-LIBCXX_PREFIX="${WASM_POSIX_DEP_LIBCXX_DIR:-}"
+LIBCXX_PREFIX="${KANDELO_DEP_LIBCXX_DIR:-}"
 if [ -z "$LIBCXX_PREFIX" ]; then
     echo "==> Resolving libcxx via cargo xtask build-deps..."
     LIBCXX_PREFIX="$(resolve_dep libcxx)"
@@ -142,7 +142,7 @@ fi
     exit 1
 }
 
-OPENSSL_PREFIX="${WASM_POSIX_DEP_OPENSSL_DIR:-}"
+OPENSSL_PREFIX="${KANDELO_DEP_OPENSSL_DIR:-}"
 if [ -z "$OPENSSL_PREFIX" ]; then
     echo "==> Resolving openssl via cargo xtask build-deps..."
     OPENSSL_PREFIX="$(resolve_dep openssl)"
@@ -160,7 +160,7 @@ fi
     exit 1
 }
 
-ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:-}"
+ZLIB_PREFIX="${KANDELO_DEP_ZLIB_DIR:-}"
 if [ -z "$ZLIB_PREFIX" ]; then
     echo "==> Resolving zlib via cargo xtask build-deps..."
     ZLIB_PREFIX="$(resolve_dep zlib)"
@@ -174,7 +174,7 @@ fi
     exit 1
 }
 
-ZSTD_PREFIX="${WASM_POSIX_DEP_LIBZSTD_DIR:-}"
+ZSTD_PREFIX="${KANDELO_DEP_LIBZSTD_DIR:-}"
 if [ -z "$ZSTD_PREFIX" ]; then
     echo "==> Resolving libzstd via cargo xtask build-deps..."
     ZSTD_PREFIX="$(resolve_dep libzstd)"
@@ -187,19 +187,19 @@ fi
     echo "ERROR: libzstd resolve missing include directory at $ZSTD_PREFIX" >&2
     exit 1
 }
-export WASM_POSIX_DEP_LIBZSTD_DIR="$ZSTD_PREFIX"
+export KANDELO_DEP_LIBZSTD_DIR="$ZSTD_PREFIX"
 
 if [ "$RESOLVER_BUILD" -eq 1 ]; then
-    export WASM_POSIX_DEP_WORK_DIR="$WORK_DIR"
-    export WASM_POSIX_DEP_LIBCXX_DIR="$LIBCXX_PREFIX"
-    export WASM_POSIX_DEP_OPENSSL_DIR="$OPENSSL_PREFIX"
-    export WASM_POSIX_DEP_ZLIB_DIR="$ZLIB_PREFIX"
-    export WASM_POSIX_DEP_LIBZSTD_DIR="$ZSTD_PREFIX"
+    export KANDELO_DEP_WORK_DIR="$WORK_DIR"
+    export KANDELO_DEP_LIBCXX_DIR="$LIBCXX_PREFIX"
+    export KANDELO_DEP_OPENSSL_DIR="$OPENSSL_PREFIX"
+    export KANDELO_DEP_ZLIB_DIR="$ZLIB_PREFIX"
+    export KANDELO_DEP_LIBZSTD_DIR="$ZSTD_PREFIX"
     SYSROOT="$(
         kandelo_package_prepare_private_sysroot spidermonkey "$SYSROOT" \
             libcxx openssl zlib libzstd
     )"
-    export WASM_POSIX_SYSROOT="$SYSROOT"
+    export KANDELO_SYSROOT="$SYSROOT"
 fi
 
 # Mozilla's build uses the compiler driver directly and expects libc++ to be
@@ -327,14 +327,14 @@ export MOZCONFIG="$MOZCONFIG_PATH"
 export MOZBUILD_STATE_PATH
 export MACH_BUILD_PYTHON_NATIVE_PACKAGE_SOURCE=system
 
-TARGET_OS_DEFINES="${WASM_POSIX_TARGET_OS_DEFINES:--D__linux__=1 -D__unix__=1}"
-export CC="${WASM_POSIX_TARGET_CC:-wasm32posix-cc} $TARGET_OS_DEFINES"
-export CXX="${WASM_POSIX_TARGET_CXX:-wasm32posix-c++} $TARGET_OS_DEFINES"
-export AS="${WASM_POSIX_TARGET_AS:-wasm32posix-cc} $TARGET_OS_DEFINES"
-export AR="${WASM_POSIX_TARGET_AR:-wasm32posix-ar}"
-export RANLIB="${WASM_POSIX_TARGET_RANLIB:-wasm32posix-ranlib}"
-export NM="${WASM_POSIX_TARGET_NM:-wasm32posix-nm}"
-export STRIP="${WASM_POSIX_TARGET_STRIP:-wasm32posix-strip}"
+TARGET_OS_DEFINES="${KANDELO_TARGET_OS_DEFINES:--D__linux__=1 -D__unix__=1}"
+export CC="${KANDELO_TARGET_CC:-wasm32-kandelo-cc} $TARGET_OS_DEFINES"
+export CXX="${KANDELO_TARGET_CXX:-wasm32-kandelo-c++} $TARGET_OS_DEFINES"
+export AS="${KANDELO_TARGET_AS:-wasm32-kandelo-cc} $TARGET_OS_DEFINES"
+export AR="${KANDELO_TARGET_AR:-wasm32-kandelo-ar}"
+export RANLIB="${KANDELO_TARGET_RANLIB:-wasm32-kandelo-ranlib}"
+export NM="${KANDELO_TARGET_NM:-wasm32-kandelo-nm}"
+export STRIP="${KANDELO_TARGET_STRIP:-wasm32-kandelo-strip}"
 # One host compiler everywhere: the dev shell's clang. Darwin used to be
 # special-cased to /usr/bin/cc, which required Xcode's command line tools and
 # an accepted Xcode licence for a build that otherwise needs neither.
@@ -476,17 +476,17 @@ cp "$JS_BIN" "$BIN_DIR/js.wasm"
 
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/install-local-binary.sh"
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
-        WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    KANDELO_INSTALL_LOCAL_MIRROR=0 \
+        KANDELO_INSTALL_FORK_INSTRUMENTATION=auto \
         install_local_binary spidermonkey "$BIN_DIR/js.wasm" js.wasm
 else
-    WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
+    KANDELO_INSTALL_FORK_INSTRUMENTATION=auto \
         install_local_binary spidermonkey "$BIN_DIR/js.wasm" js.wasm
     cp "$BIN_DIR/js.wasm" "$BIN_DIR/node.wasm"
-    WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
+    KANDELO_INSTALL_FORK_INSTRUMENTATION=auto \
         install_local_binary spidermonkey-node "$BIN_DIR/node.wasm" node.wasm
-    WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
+    KANDELO_INSTALL_FORK_INSTRUMENTATION=auto \
         install_local_binary node "$BIN_DIR/node.wasm" node.wasm
 fi
 

@@ -18,7 +18,7 @@
 extern crate alloc;
 
 use core::cell::UnsafeCell;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 /// Global, monotonic bo id. Never reused; freed bos leave a tombstone
 /// gap so a leaked prime-fd cookie cannot resurrect a different bo.
@@ -103,7 +103,7 @@ pub const KGPU_BO_MAX_DIM: u32 = kgpu_stream::MAX_SURFACE_DIM;
 /// The kgpu device storage budget and the bytes a bo counts against it
 /// (defined beside the device records, which the executor also reads, so
 /// both sides count the same; Task 7 review M5).
-pub use wasm_posix_shared::kgpu::{KGPU_BO_BUDGET_BYTES, kgpu_accounted_bytes};
+pub use kandelo_shared::kgpu::{KGPU_BO_BUDGET_BYTES, kgpu_accounted_bytes};
 
 impl BoRegistry {
     const fn new() -> Self {
@@ -126,7 +126,7 @@ impl BoRegistry {
     /// `gbm_bo_get_stride` answers sensibly.
     pub fn try_alloc_kgpu(&mut self, width: u32, height: u32, fourcc: u32) -> Result<&mut GbmBo, Errno> {
         let dim = 1..=KGPU_BO_MAX_DIM;
-        if !dim.contains(&width) || !dim.contains(&height) || wasm_posix_shared::kgpu::kgpu_bo_rgb_only(fourcc).is_none() {
+        if !dim.contains(&width) || !dim.contains(&height) || kandelo_shared::kgpu::kgpu_bo_rgb_only(fourcc).is_none() {
             return Err(Errno::EINVAL);
         }
         let bytes = kgpu_accounted_bytes(width, height);
@@ -369,7 +369,7 @@ mod tests {
         registry.cancel_group_storage(bo, 202);
         let again = registry.prepare_group_storage(bo, 3, 203).unwrap();
         assert_eq!((again.group(), again.id()), (3, 203));
-        let gpu = registry.try_alloc_kgpu(4, 4, wasm_posix_shared::dri::DRM_FORMAT_ABGR8888).unwrap().id;
+        let gpu = registry.try_alloc_kgpu(4, 4, kandelo_shared::dri::DRM_FORMAT_ABGR8888).unwrap().id;
         assert_eq!(registry.prepare_group_storage(gpu, 2, 204), Err(Errno::EOPNOTSUPP));
     }
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build QuickJS-NG (libqjs.a) for wasm32-posix-kernel.
+# Build QuickJS-NG (libqjs.a) for Kandelo.
 #
 # The engine is four translation units with no configure step, so they are
 # compiled directly with the flags upstream's CMakeLists.txt uses for the
@@ -10,7 +10,7 @@
 # (pthreads, C11 atomics, no malloc_usable_size).
 #
 # Honors the dep-resolver build-script contract (docs/package-management.md):
-# the resolver sets WASM_POSIX_DEP_OUT_DIR / _WORK_DIR / _VERSION /
+# the resolver sets KANDELO_DEP_OUT_DIR / _WORK_DIR / _VERSION /
 # _SOURCE_URL / _SOURCE_SHA256 / _SOURCE_DIR.
 
 set -euo pipefail
@@ -26,18 +26,18 @@ SRC_DIR="$WORK_DIR/quickjs-ng-src"
 BUILD_DIR="$WORK_DIR/quickjs-ng-build"
 SOURCE_MARKER="$WORK_DIR/.kandelo-quickjs-ng-source"
 
-QUICKJS_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/quickjs-ng-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
+QUICKJS_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/quickjs-ng-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+VERIFIED_SOURCE_DIR="${KANDELO_DEP_SOURCE_DIR:-}"
 
 # Worktree-local SDK on PATH (no global npm link required).
 # shellcheck source=/dev/null
 source "$REPO_ROOT/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+export KANDELO_SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 
-for tool in wasm32posix-cc wasm32posix-ar; do
+for tool in wasm32-kandelo-cc wasm32-kandelo-ar; do
     if ! command -v "$tool" &>/dev/null; then
         echo "ERROR: $tool not found after sourcing sdk/activate.sh." >&2
         exit 1
@@ -94,12 +94,12 @@ echo "==> Compiling ${#TUS[@]} QuickJS-NG translation units for wasm32..."
 OBJS=()
 for tu in "${TUS[@]}"; do
     obj="$BUILD_DIR/${tu%.c}.o"
-    wasm32posix-cc -c "${CFLAGS[@]}" "$SRC_DIR/$tu" -o "$obj"
+    wasm32-kandelo-cc -c "${CFLAGS[@]}" "$SRC_DIR/$tu" -o "$obj"
     OBJS+=("$obj")
 done
 
 echo "==> Archiving libqjs.a..."
-wasm32posix-ar rcs "$INSTALL_DIR/lib/libqjs.a" "${OBJS[@]}"
+wasm32-kandelo-ar rcs "$INSTALL_DIR/lib/libqjs.a" "${OBJS[@]}"
 
 # --- Install ------------------------------------------------------------
 # Upstream's meson install puts the header under include/quickjs-ng and the

@@ -65,15 +65,15 @@ exit 89
 FBDOOM_FAKE_MAKE
     chmod +x "$fake_bin/git" "$fake_bin/make"
 
-    if env -u WASM_POSIX_BUILD_GIT_CHOCOLATE_DOOM_DIR \
-        -u WASM_POSIX_BUILD_GIT_CHOCOLATE_DOOM_COMMIT \
+    if env -u KANDELO_BUILD_GIT_CHOCOLATE_DOOM_DIR \
+        -u KANDELO_BUILD_GIT_CHOCOLATE_DOOM_COMMIT \
         PATH="$fake_bin:$PATH" \
-        WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
-        WASM_POSIX_DEP_SOURCE_ARCHIVE="$source_archive" \
-        WASM_POSIX_DEP_SOURCE_DIR="$primary_source" \
-        WASM_POSIX_DEP_WORK_DIR="$missing_work" \
-        WASM_POSIX_DEP_OUT_DIR="$missing_out" \
-        WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
+        KANDELO_RESOLUTION_POLICY=source-only-v1 \
+        KANDELO_DEP_SOURCE_ARCHIVE="$source_archive" \
+        KANDELO_DEP_SOURCE_DIR="$primary_source" \
+        KANDELO_DEP_WORK_DIR="$missing_work" \
+        KANDELO_DEP_OUT_DIR="$missing_out" \
+        KANDELO_DEP_TARGET_ARCH=wasm32 \
         bash "$REPO_ROOT/packages/registry/fbdoom/build-fbdoom.sh" \
         >"$stdout_file" 2>"$stderr_file"; then
         fail "fbdoom accepted a missing SourceOnly chocolate-doom Git input"
@@ -86,14 +86,14 @@ FBDOOM_FAKE_MAKE
     rm -f "$stdout_file" "$stderr_file"
     if PATH="$fake_bin:$PATH" \
         FBDOOM_TEST_MAKE_SENTINEL="$make_sentinel" \
-        WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
-        WASM_POSIX_DEP_SOURCE_ARCHIVE="$source_archive" \
-        WASM_POSIX_DEP_SOURCE_DIR="$primary_source" \
-        WASM_POSIX_DEP_WORK_DIR="$work_root" \
-        WASM_POSIX_DEP_OUT_DIR="$out_root" \
-        WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
-        WASM_POSIX_BUILD_GIT_CHOCOLATE_DOOM_DIR="$sealed_input" \
-        WASM_POSIX_BUILD_GIT_CHOCOLATE_DOOM_COMMIT=35fb1372d10756ca27eca05665bd8a7cebc71c05 \
+        KANDELO_RESOLUTION_POLICY=source-only-v1 \
+        KANDELO_DEP_SOURCE_ARCHIVE="$source_archive" \
+        KANDELO_DEP_SOURCE_DIR="$primary_source" \
+        KANDELO_DEP_WORK_DIR="$work_root" \
+        KANDELO_DEP_OUT_DIR="$out_root" \
+        KANDELO_DEP_TARGET_ARCH=wasm32 \
+        KANDELO_BUILD_GIT_CHOCOLATE_DOOM_DIR="$sealed_input" \
+        KANDELO_BUILD_GIT_CHOCOLATE_DOOM_COMMIT=35fb1372d10756ca27eca05665bd8a7cebc71c05 \
         bash "$REPO_ROOT/packages/registry/fbdoom/build-fbdoom.sh" \
         >"$stdout_file" 2>"$stderr_file"; then
         fail "fbdoom fixture unexpectedly crossed its fake compiler boundary"
@@ -160,7 +160,7 @@ tree_digest() {
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 
 # Target architecture selection. A recipe lists every architecture it builds;
-# the resolver's WASM_POSIX_DEP_TARGET_ARCH picks one (a standalone run takes
+# the resolver's KANDELO_DEP_TARGET_ARCH picks one (a standalone run takes
 # the first listed), and the helper derives the SDK tool prefix, Meson cross
 # file, and default sysroot from that one value.
 test_target_arch_selection() (
@@ -168,8 +168,8 @@ test_target_arch_selection() (
     local arch_root="$TMP_ROOT/target-arch"
     local direct="$arch_root/direct" err="$arch_root/err"
     mkdir -p "$arch_root/work" "$arch_root/out"
-    unset WASM_POSIX_DEP_WORK_DIR WASM_POSIX_DEP_OUT_DIR \
-        WASM_POSIX_DEP_SOURCE_DIR WASM_POSIX_DEP_TARGET_ARCH WASM_POSIX_SYSROOT
+    unset KANDELO_DEP_WORK_DIR KANDELO_DEP_OUT_DIR \
+        KANDELO_DEP_SOURCE_DIR KANDELO_DEP_TARGET_ARCH KANDELO_SYSROOT
 
     expect_target() {
         local arch="$1" sdk_target="$2" sysroot="$3"
@@ -189,31 +189,31 @@ test_target_arch_selection() (
 
     # A single-architecture recipe keeps its existing call and default.
     kandelo_package_prepare_build_roots "$direct" wasm32
-    expect_target wasm32 wasm32posix "$REPO_ROOT/sysroot"
+    expect_target wasm32 wasm32-kandelo "$REPO_ROOT/sysroot"
 
     # A multi-architecture recipe defaults to its first architecture when run
     # standalone, and follows the resolver's request otherwise.
     kandelo_package_prepare_build_roots "$direct" wasm32 wasm64
-    expect_target wasm32 wasm32posix "$REPO_ROOT/sysroot"
-    WASM_POSIX_DEP_WORK_DIR="$arch_root/work" WASM_POSIX_DEP_OUT_DIR="$arch_root/out" \
-        WASM_POSIX_DEP_TARGET_ARCH=wasm64 \
+    expect_target wasm32 wasm32-kandelo "$REPO_ROOT/sysroot"
+    KANDELO_DEP_WORK_DIR="$arch_root/work" KANDELO_DEP_OUT_DIR="$arch_root/out" \
+        KANDELO_DEP_TARGET_ARCH=wasm64 \
         kandelo_package_prepare_build_roots "$direct" wasm32 wasm64
-    expect_target wasm64 wasm64posix "$REPO_ROOT/sysroot64"
+    expect_target wasm64 wasm64-kandelo "$REPO_ROOT/sysroot64"
     [ "$KANDELO_PACKAGE_WORK_DIR" = "$arch_root/work" ] ||
         fail "wasm64 build did not select the caller work root"
-    WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
+    KANDELO_DEP_TARGET_ARCH=wasm32 \
         kandelo_package_prepare_build_roots "$direct" wasm32 wasm64
-    expect_target wasm32 wasm32posix "$REPO_ROOT/sysroot"
+    expect_target wasm32 wasm32-kandelo "$REPO_ROOT/sysroot"
 
     # An explicit sysroot wins, exactly as it does in the SDK driver.
-    WASM_POSIX_SYSROOT="$arch_root/private-sysroot" WASM_POSIX_DEP_TARGET_ARCH=wasm64 \
+    KANDELO_SYSROOT="$arch_root/private-sysroot" KANDELO_DEP_TARGET_ARCH=wasm64 \
         kandelo_package_prepare_build_roots "$direct" wasm32 wasm64
-    expect_target wasm64 wasm64posix "$arch_root/private-sysroot"
+    expect_target wasm64 wasm64-kandelo "$arch_root/private-sysroot"
 
     # Requests outside the recipe's list fail before any root is created and
     # leave no stale selection behind.
     rm -rf "$direct"
-    if (WASM_POSIX_DEP_TARGET_ARCH=riscv64
+    if (KANDELO_DEP_TARGET_ARCH=riscv64
         kandelo_package_prepare_build_roots "$direct" wasm32 wasm64) 2>"$err"; then
         fail "unlisted target architecture was accepted"
     fi
@@ -221,7 +221,7 @@ test_target_arch_selection() (
         fail "unlisted target architecture was not explained"
     [ ! -e "$direct" ] || fail "rejected architecture created the work root"
     if (unset KANDELO_PACKAGE_TARGET_ARCH
-        WASM_POSIX_DEP_TARGET_ARCH=wasm64
+        KANDELO_DEP_TARGET_ARCH=wasm64
         kandelo_package_prepare_build_roots "$direct" wasm32 2>/dev/null
         [ -n "${KANDELO_PACKAGE_TARGET_ARCH:-}" ]); then
         fail "rejected architecture left a target selection behind"
@@ -252,10 +252,10 @@ source_dep_unicode="$TMP_ROOT/source-dependency-unicode"
 mkdir -p "$source_dep_dash" "$source_dep_underscore" \
     "$source_dep_punctuation" "$source_dep_unicode"
 
-source_dep_dash_var=WASM_POSIX_DEP_K_666F6F2D626172_SRC_DIR
-source_dep_underscore_var=WASM_POSIX_DEP_K_666F6F5F626172_SRC_DIR
-source_dep_punctuation_var=WASM_POSIX_DEP_K_706B672E6E616D65_SRC_DIR
-source_dep_unicode_var=WASM_POSIX_DEP_K_C3A9_SRC_DIR
+source_dep_dash_var=KANDELO_DEP_K_666F6F2D626172_SRC_DIR
+source_dep_underscore_var=KANDELO_DEP_K_666F6F5F626172_SRC_DIR
+source_dep_punctuation_var=KANDELO_DEP_K_706B672E6E616D65_SRC_DIR
+source_dep_unicode_var=KANDELO_DEP_K_C3A9_SRC_DIR
 printf -v "$source_dep_dash_var" '%s' "$source_dep_dash"
 printf -v "$source_dep_underscore_var" '%s' "$source_dep_underscore"
 printf -v "$source_dep_punctuation_var" '%s' "$source_dep_punctuation"
@@ -263,8 +263,8 @@ printf -v "$source_dep_unicode_var" '%s' "$source_dep_unicode"
 export "${source_dep_dash_var?}" "${source_dep_underscore_var?}"
 export "${source_dep_punctuation_var?}" "${source_dep_unicode_var?}"
 
-WASM_POSIX_RESOLUTION_POLICY=source-only-v1
-export WASM_POSIX_RESOLUTION_POLICY
+KANDELO_RESOLUTION_POLICY=source-only-v1
+export KANDELO_RESOLUTION_POLICY
 [ "$(kandelo_package_source_dependency_dir foo-bar)" = "$source_dep_dash" ] ||
     fail "source-only dependency lookup changed the injective dash name"
 [ "$(kandelo_package_source_dependency_dir foo_bar)" = "$source_dep_underscore" ] ||
@@ -274,7 +274,7 @@ export WASM_POSIX_RESOLUTION_POLICY
 [ "$(kandelo_package_source_dependency_dir 'é')" = "$source_dep_unicode" ] ||
     fail "source-only dependency lookup changed UTF-8 bytes"
 
-legacy_source_var=WASM_POSIX_DEP_FOO_BAR_SRC_DIR
+legacy_source_var=KANDELO_DEP_FOO_BAR_SRC_DIR
 printf -v "$legacy_source_var" '%s' "$source_dep_underscore"
 export "${legacy_source_var?}"
 [ "$(kandelo_package_source_dependency_dir foo-bar)" = "$source_dep_dash" ] ||
@@ -287,7 +287,7 @@ fi
 grep -F "$source_dep_dash_var" "$err" >/dev/null ||
     fail "source-only missing dependency did not name its exact variable"
 
-unset WASM_POSIX_RESOLUTION_POLICY
+unset KANDELO_RESOLUTION_POLICY
 printf -v "$source_dep_dash_var" '%s' "$source_dep_dash"
 export "${source_dep_dash_var?}"
 [ "$(kandelo_package_source_dependency_dir foo-bar)" = "$source_dep_underscore" ] ||
@@ -313,22 +313,22 @@ assert_source_dependency_rejected() {
         fail "source dependency $label rejection was not explained"
 }
 
-WASM_POSIX_RESOLUTION_POLICY=source-only-v1
-export WASM_POSIX_RESOLUTION_POLICY
+KANDELO_RESOLUTION_POLICY=source-only-v1
+export KANDELO_RESOLUTION_POLICY
 assert_source_dependency_rejected empty-name "" "package name must not be empty"
-missing_source_var=WASM_POSIX_DEP_K_6D697373696E67_SRC_DIR
+missing_source_var=KANDELO_DEP_K_6D697373696E67_SRC_DIR
 assert_source_dependency_rejected missing-value missing "$missing_source_var"
-empty_source_var=WASM_POSIX_DEP_K_656D707479_SRC_DIR
+empty_source_var=KANDELO_DEP_K_656D707479_SRC_DIR
 printf -v "$empty_source_var" '%s' ""
 export "${empty_source_var?}"
 assert_source_dependency_rejected empty-value empty "$empty_source_var"
-file_source_var=WASM_POSIX_DEP_K_66696C65_SRC_DIR
+file_source_var=KANDELO_DEP_K_66696C65_SRC_DIR
 source_dep_file="$TMP_ROOT/source-dependency-file"
 printf 'not a directory\n' >"$source_dep_file"
 printf -v "$file_source_var" '%s' "$source_dep_file"
 export "${file_source_var?}"
 assert_source_dependency_rejected non-directory file "must be a real directory"
-relative_source_var=WASM_POSIX_DEP_K_72656C6174697665_SRC_DIR
+relative_source_var=KANDELO_DEP_K_72656C6174697665_SRC_DIR
 printf -v "$relative_source_var" '%s' relative
 export "${relative_source_var?}"
 assert_source_dependency_rejected relative relative "must be an absolute path"
@@ -339,7 +339,7 @@ assert_source_dependency_rejected no-eval "$hostile_source_name" \
     "source dependency variable"
 [ ! -e "$source_dep_injection_sentinel" ] ||
     fail "source dependency lookup evaluated hostile package-name text"
-unset WASM_POSIX_RESOLUTION_POLICY
+unset KANDELO_RESOLUTION_POLICY
 
 if [ "${KANDELO_PACKAGE_BUILD_ROOTS_TEST_FOCUS:-}" = "source-dependency" ]; then
     echo "test-package-build-roots.sh: source dependency contract ok"
@@ -360,12 +360,12 @@ printf 'libc++ header\n' >"$private_libcxx/include/c++/v1/memory"
 printf 'libc++ archive\n' >"$private_libcxx/lib/libc++.a"
 chmod -R a-w "$private_sdk" "$private_libcxx" "$private_source"
 
-WASM_POSIX_DEP_WORK_DIR="$private_work"
-WASM_POSIX_DEP_OUT_DIR="$private_out"
-WASM_POSIX_DEP_SOURCE_DIR="$private_source"
-WASM_POSIX_DEP_LIBCXX_DIR="$private_libcxx"
-export WASM_POSIX_DEP_WORK_DIR WASM_POSIX_DEP_OUT_DIR \
-    WASM_POSIX_DEP_SOURCE_DIR WASM_POSIX_DEP_LIBCXX_DIR
+KANDELO_DEP_WORK_DIR="$private_work"
+KANDELO_DEP_OUT_DIR="$private_out"
+KANDELO_DEP_SOURCE_DIR="$private_source"
+KANDELO_DEP_LIBCXX_DIR="$private_libcxx"
+export KANDELO_DEP_WORK_DIR KANDELO_DEP_OUT_DIR \
+    KANDELO_DEP_SOURCE_DIR KANDELO_DEP_LIBCXX_DIR
 
 private_sdk_before="$(tree_digest "$private_sdk")"
 private_libcxx_before="$(tree_digest "$private_libcxx")"
@@ -424,7 +424,7 @@ assert_private_sysroot_rejected() {
 assert_private_sysroot_rejected escaping-name "stable identifier" \
     ../escape "$private_sdk" libcxx
 assert_private_sysroot_rejected missing-dependency \
-    "WASM_POSIX_DEP_ZLIB_DIR" missing "$private_sdk" zlib
+    "KANDELO_DEP_ZLIB_DIR" missing "$private_sdk" zlib
 
 private_bad_sdk="$TMP_ROOT/private-sysroot-bad-sdk"
 private_outside="$TMP_ROOT/private-sysroot-outside"
@@ -439,8 +439,8 @@ assert_private_sysroot_rejected sdk-symlink "contains a symlink" \
 private_bad_dep="$TMP_ROOT/private-sysroot-bad-dependency"
 mkdir -p "$private_bad_dep"
 ln -s "$private_outside/sentinel" "$private_bad_dep/escape"
-WASM_POSIX_DEP_ZLIB_DIR="$private_bad_dep"
-export WASM_POSIX_DEP_ZLIB_DIR
+KANDELO_DEP_ZLIB_DIR="$private_bad_dep"
+export KANDELO_DEP_ZLIB_DIR
 assert_private_sysroot_rejected dependency-symlink "contains a symlink" \
     bad-dependency "$private_sdk" zlib
 [ "$(cat "$private_outside/sentinel")" = "outside sentinel" ] ||
@@ -449,31 +449,31 @@ assert_private_sysroot_rejected dependency-symlink "contains a symlink" \
 private_fifo_dep="$TMP_ROOT/private-sysroot-fifo-dependency"
 mkdir -p "$private_fifo_dep"
 mkfifo "$private_fifo_dep/pipe"
-WASM_POSIX_DEP_ZLIB_DIR="$private_fifo_dep"
+KANDELO_DEP_ZLIB_DIR="$private_fifo_dep"
 assert_private_sysroot_rejected dependency-special "contains a special entry" \
     fifo-dependency "$private_sdk" zlib
 
 private_nested_sdk="$private_work/sdk"
 mkdir -p "$private_nested_sdk"
 assert_private_sysroot_rejected overlapping-sdk \
-    "must not overlap WASM_POSIX_DEP_WORK_DIR" \
+    "must not overlap KANDELO_DEP_WORK_DIR" \
     overlapping "$private_nested_sdk"
 
 private_work_alias="$TMP_ROOT/private-sysroot-work-alias"
 ln -s "$private_work" "$private_work_alias"
-WASM_POSIX_DEP_WORK_DIR="$private_work_alias"
+KANDELO_DEP_WORK_DIR="$private_work_alias"
 assert_private_sysroot_rejected aliased-work \
-    "WASM_POSIX_DEP_WORK_DIR must be a real directory" \
+    "KANDELO_DEP_WORK_DIR must be a real directory" \
     aliased-work "$private_sdk"
-WASM_POSIX_DEP_WORK_DIR="$private_work"
+KANDELO_DEP_WORK_DIR="$private_work"
 
 private_nested_source="$private_work/source-overlap"
 mkdir -p "$private_nested_source"
-WASM_POSIX_DEP_SOURCE_DIR="$private_nested_source"
+KANDELO_DEP_SOURCE_DIR="$private_nested_source"
 assert_private_sysroot_rejected overlapping-source \
-    "WASM_POSIX_DEP_WORK_DIR must not overlap WASM_POSIX_DEP_SOURCE_DIR" \
+    "KANDELO_DEP_WORK_DIR must not overlap KANDELO_DEP_SOURCE_DIR" \
     overlapping-source "$private_sdk"
-WASM_POSIX_DEP_SOURCE_DIR="$private_source"
+KANDELO_DEP_SOURCE_DIR="$private_source"
 
 if [ "${KANDELO_PACKAGE_BUILD_ROOTS_TEST_FOCUS:-}" = "private-sysroot" ]; then
     echo "test-package-build-roots.sh: private sysroot contract ok"
@@ -481,8 +481,8 @@ if [ "${KANDELO_PACKAGE_BUILD_ROOTS_TEST_FOCUS:-}" = "private-sysroot" ]; then
 fi
 
 direct_work="$TMP_ROOT/direct-work"
-unset WASM_POSIX_DEP_WORK_DIR WASM_POSIX_DEP_OUT_DIR \
-    WASM_POSIX_DEP_SOURCE_DIR WASM_POSIX_DEP_TARGET_ARCH
+unset KANDELO_DEP_WORK_DIR KANDELO_DEP_OUT_DIR \
+    KANDELO_DEP_SOURCE_DIR KANDELO_DEP_TARGET_ARCH
 kandelo_package_prepare_build_roots "$direct_work" wasm32
 [ "$KANDELO_PACKAGE_WORK_DIR" = "$(cd "$direct_work" && pwd -P)" ] ||
     fail "direct developer work-root fallback changed"
@@ -494,9 +494,9 @@ kandelo_package_select_source_root "$REPO_ROOT"
 
 work_root="$TMP_ROOT/caller-work"
 out_root="$TMP_ROOT/caller-out"
-WASM_POSIX_DEP_WORK_DIR="$work_root"
-WASM_POSIX_DEP_OUT_DIR="$out_root"
-WASM_POSIX_DEP_TARGET_ARCH=wasm32
+KANDELO_DEP_WORK_DIR="$work_root"
+KANDELO_DEP_OUT_DIR="$out_root"
+KANDELO_DEP_TARGET_ARCH=wasm32
 kandelo_package_prepare_build_roots "$direct_work" wasm32
 [ "$KANDELO_PACKAGE_WORK_DIR" = "$(cd "$work_root" && pwd -P)" ] ||
     fail "caller work root was not selected"
@@ -504,7 +504,7 @@ kandelo_package_prepare_build_roots "$direct_work" wasm32
     fail "caller output root was not selected"
 
 err="$TMP_ROOT/invalid-arch.err"
-if (WASM_POSIX_DEP_TARGET_ARCH=wasm64
+if (KANDELO_DEP_TARGET_ARCH=wasm64
     kandelo_package_prepare_build_roots "$direct_work" wasm32) 2>"$err"; then
     fail "unsupported package architecture was accepted"
 fi
@@ -516,29 +516,29 @@ linked_dir="$TMP_ROOT/linked-dir"
 mkdir -p "$real_dir"
 ln -s "$real_dir" "$linked_dir"
 err="$TMP_ROOT/symlink-work.err"
-if (WASM_POSIX_DEP_WORK_DIR="$linked_dir"
-    WASM_POSIX_DEP_OUT_DIR=
+if (KANDELO_DEP_WORK_DIR="$linked_dir"
+    KANDELO_DEP_OUT_DIR=
     kandelo_package_prepare_build_roots "$direct_work" wasm32) 2>"$err"; then
     fail "symlink work root was accepted"
 fi
-grep -F "WASM_POSIX_DEP_WORK_DIR must be a real directory" "$err" >/dev/null ||
+grep -F "KANDELO_DEP_WORK_DIR must be a real directory" "$err" >/dev/null ||
     fail "symlink work-root rejection was not explained"
 
 err="$TMP_ROOT/symlink-out.err"
-if (WASM_POSIX_DEP_WORK_DIR="$work_root"
-    WASM_POSIX_DEP_OUT_DIR="$linked_dir"
+if (KANDELO_DEP_WORK_DIR="$work_root"
+    KANDELO_DEP_OUT_DIR="$linked_dir"
     kandelo_package_prepare_build_roots "$direct_work" wasm32) 2>"$err"; then
     fail "symlink output root was accepted"
 fi
-grep -F "WASM_POSIX_DEP_OUT_DIR must be a real directory" "$err" >/dev/null ||
+grep -F "KANDELO_DEP_OUT_DIR must be a real directory" "$err" >/dev/null ||
     fail "symlink output-root rejection was not explained"
 
 overlap_work="$TMP_ROOT/overlap"
 overlap_out="$overlap_work/out"
 mkdir -p "$overlap_work"
 err="$TMP_ROOT/overlap.err"
-if (WASM_POSIX_DEP_WORK_DIR="$overlap_work"
-    WASM_POSIX_DEP_OUT_DIR="$overlap_out"
+if (KANDELO_DEP_WORK_DIR="$overlap_work"
+    KANDELO_DEP_OUT_DIR="$overlap_out"
     kandelo_package_prepare_build_roots "$direct_work" wasm32) 2>"$err"; then
     fail "overlapping caller work/output roots were accepted"
 fi
@@ -549,8 +549,8 @@ overlap_out_parent="$TMP_ROOT/overlap-out-parent"
 overlap_work_child="$overlap_out_parent/work"
 mkdir -p "$overlap_work_child"
 err="$TMP_ROOT/reverse-work-out-overlap.err"
-if (WASM_POSIX_DEP_WORK_DIR="$overlap_work_child"
-    WASM_POSIX_DEP_OUT_DIR="$overlap_out_parent"
+if (KANDELO_DEP_WORK_DIR="$overlap_work_child"
+    KANDELO_DEP_OUT_DIR="$overlap_out_parent"
     kandelo_package_prepare_build_roots "$direct_work" wasm32) 2>"$err"; then
     fail "output root containing the work root was accepted"
 fi
@@ -560,9 +560,9 @@ grep -F "must not overlap" "$err" >/dev/null ||
 source_contains_work="$TMP_ROOT/source-contains-work"
 mkdir -p "$source_contains_work"
 err="$TMP_ROOT/source-work-overlap.err"
-if (WASM_POSIX_DEP_SOURCE_DIR="$source_contains_work"
-    WASM_POSIX_DEP_WORK_DIR="$source_contains_work/work"
-    WASM_POSIX_DEP_OUT_DIR="$TMP_ROOT/source-work-out"
+if (KANDELO_DEP_SOURCE_DIR="$source_contains_work"
+    KANDELO_DEP_WORK_DIR="$source_contains_work/work"
+    KANDELO_DEP_OUT_DIR="$TMP_ROOT/source-work-out"
     kandelo_package_prepare_build_roots "$direct_work" wasm32) 2>"$err"; then
     fail "source root containing the work root was accepted"
 fi
@@ -574,9 +574,9 @@ grep -F "must not overlap" "$err" >/dev/null ||
 work_contains_source="$TMP_ROOT/work-contains-source"
 mkdir -p "$work_contains_source/source"
 err="$TMP_ROOT/work-source-overlap.err"
-if (WASM_POSIX_DEP_SOURCE_DIR="$work_contains_source/source"
-    WASM_POSIX_DEP_WORK_DIR="$work_contains_source"
-    WASM_POSIX_DEP_OUT_DIR="$TMP_ROOT/work-source-out"
+if (KANDELO_DEP_SOURCE_DIR="$work_contains_source/source"
+    KANDELO_DEP_WORK_DIR="$work_contains_source"
+    KANDELO_DEP_OUT_DIR="$TMP_ROOT/work-source-out"
     kandelo_package_prepare_build_roots "$direct_work" wasm32) 2>"$err"; then
     fail "work root containing the source root was accepted"
 fi
@@ -586,9 +586,9 @@ grep -F "must not overlap" "$err" >/dev/null ||
 source_contains_out="$TMP_ROOT/source-contains-out"
 mkdir -p "$source_contains_out"
 err="$TMP_ROOT/source-out-overlap.err"
-if (WASM_POSIX_DEP_SOURCE_DIR="$source_contains_out"
-    WASM_POSIX_DEP_WORK_DIR="$TMP_ROOT/source-out-work"
-    WASM_POSIX_DEP_OUT_DIR="$source_contains_out/out"
+if (KANDELO_DEP_SOURCE_DIR="$source_contains_out"
+    KANDELO_DEP_WORK_DIR="$TMP_ROOT/source-out-work"
+    KANDELO_DEP_OUT_DIR="$source_contains_out/out"
     kandelo_package_prepare_build_roots "$direct_work" wasm32) 2>"$err"; then
     fail "source root containing the output root was accepted"
 fi
@@ -600,9 +600,9 @@ grep -F "must not overlap" "$err" >/dev/null ||
 out_contains_source="$TMP_ROOT/out-contains-source"
 mkdir -p "$out_contains_source/source"
 err="$TMP_ROOT/out-source-overlap.err"
-if (WASM_POSIX_DEP_SOURCE_DIR="$out_contains_source/source"
-    WASM_POSIX_DEP_WORK_DIR="$TMP_ROOT/out-source-work"
-    WASM_POSIX_DEP_OUT_DIR="$out_contains_source"
+if (KANDELO_DEP_SOURCE_DIR="$out_contains_source/source"
+    KANDELO_DEP_WORK_DIR="$TMP_ROOT/out-source-work"
+    KANDELO_DEP_OUT_DIR="$out_contains_source"
     kandelo_package_prepare_build_roots "$direct_work" wasm32) 2>"$err"; then
     fail "output root containing the source root was accepted"
 fi
@@ -624,7 +624,7 @@ chmod +x "$source_root/subdir/config.sub"
 chmod -R a-w "$source_root"
 source_before="$(tree_digest "$source_root")"
 
-WASM_POSIX_DEP_SOURCE_DIR="$source_root"
+KANDELO_DEP_SOURCE_DIR="$source_root"
 kandelo_package_select_source_root "$REPO_ROOT"
 [ "$KANDELO_PACKAGE_SOURCE_ROOT" = "$(cd "$source_root" && pwd -P)" ] ||
     fail "caller source root was not selected"
@@ -649,11 +649,11 @@ done
 source_link="$TMP_ROOT/source-link"
 ln -s "$source_root" "$source_link"
 err="$TMP_ROOT/source-link.err"
-if (WASM_POSIX_DEP_SOURCE_DIR="$source_link"
+if (KANDELO_DEP_SOURCE_DIR="$source_link"
     kandelo_package_select_source_root "$REPO_ROOT") 2>"$err"; then
     fail "symlink source root was accepted"
 fi
-grep -F "WASM_POSIX_DEP_SOURCE_DIR must be a real directory" "$err" >/dev/null ||
+grep -F "KANDELO_DEP_SOURCE_DIR must be a real directory" "$err" >/dev/null ||
     fail "symlink source-root rejection was not explained"
 
 archive_parent="$TMP_ROOT/archive-parent"
@@ -682,14 +682,14 @@ source_only_source_before="$(tree_digest "$source_root")"
 (
     PATH="$fake_bin:$PATH"
     KANDELO_FAKE_CURL_SENTINEL="$fake_curl_sentinel"
-    WASM_POSIX_RESOLUTION_POLICY=source-only-v1
-    WASM_POSIX_DEP_SOURCE_ARCHIVE="$archive"
-    WASM_POSIX_DEP_SOURCE_DIR="$source_root"
-    WASM_POSIX_DEP_WORK_DIR="$source_only_work"
-    WASM_POSIX_DEP_OUT_DIR="$source_only_out"
-    export PATH KANDELO_FAKE_CURL_SENTINEL WASM_POSIX_RESOLUTION_POLICY
-    export WASM_POSIX_DEP_SOURCE_ARCHIVE WASM_POSIX_DEP_SOURCE_DIR
-    export WASM_POSIX_DEP_WORK_DIR WASM_POSIX_DEP_OUT_DIR
+    KANDELO_RESOLUTION_POLICY=source-only-v1
+    KANDELO_DEP_SOURCE_ARCHIVE="$archive"
+    KANDELO_DEP_SOURCE_DIR="$source_root"
+    KANDELO_DEP_WORK_DIR="$source_only_work"
+    KANDELO_DEP_OUT_DIR="$source_only_out"
+    export PATH KANDELO_FAKE_CURL_SENTINEL KANDELO_RESOLUTION_POLICY
+    export KANDELO_DEP_SOURCE_ARCHIVE KANDELO_DEP_SOURCE_DIR
+    export KANDELO_DEP_WORK_DIR KANDELO_DEP_OUT_DIR
     kandelo_package_stage_verified_source source-only "$source_only_dest" \
         "$source_root" "https://invalid.example/must-not-download.tar.gz" \
         "$archive_sha" "$source_only_work"
@@ -720,14 +720,14 @@ assert_source_only_stage_rejected() {
     if (
         PATH="$fake_bin:$PATH"
         KANDELO_FAKE_CURL_SENTINEL="$fake_curl_sentinel"
-        WASM_POSIX_RESOLUTION_POLICY=source-only-v1
-        WASM_POSIX_DEP_SOURCE_ARCHIVE="$archive_value"
-        WASM_POSIX_DEP_SOURCE_DIR="$source_value"
-        WASM_POSIX_DEP_WORK_DIR="$work_value"
-        WASM_POSIX_DEP_OUT_DIR="$out_value"
-        export PATH KANDELO_FAKE_CURL_SENTINEL WASM_POSIX_RESOLUTION_POLICY
-        export WASM_POSIX_DEP_SOURCE_ARCHIVE WASM_POSIX_DEP_SOURCE_DIR
-        export WASM_POSIX_DEP_WORK_DIR WASM_POSIX_DEP_OUT_DIR
+        KANDELO_RESOLUTION_POLICY=source-only-v1
+        KANDELO_DEP_SOURCE_ARCHIVE="$archive_value"
+        KANDELO_DEP_SOURCE_DIR="$source_value"
+        KANDELO_DEP_WORK_DIR="$work_value"
+        KANDELO_DEP_OUT_DIR="$out_value"
+        export PATH KANDELO_FAKE_CURL_SENTINEL KANDELO_RESOLUTION_POLICY
+        export KANDELO_DEP_SOURCE_ARCHIVE KANDELO_DEP_SOURCE_DIR
+        export KANDELO_DEP_WORK_DIR KANDELO_DEP_OUT_DIR
         kandelo_package_stage_verified_source "$label" "$dest_value" \
             "$positional_value" "https://invalid.example/no-fallback.tar.gz" \
             "$archive_sha" "$work_value"
@@ -973,15 +973,15 @@ printf 'integration payload\n' >"$integration_source/input.txt"
 chmod -R a-w "$integration_source"
 integration_before="$(tree_digest "$integration_source")"
 (
-    WASM_POSIX_DEP_WORK_DIR="$integration_work"
-    WASM_POSIX_DEP_OUT_DIR="$integration_out"
-    WASM_POSIX_DEP_SOURCE_DIR="$integration_source"
-    WASM_POSIX_DEP_TARGET_ARCH=wasm32
-    export WASM_POSIX_DEP_WORK_DIR WASM_POSIX_DEP_OUT_DIR
-    export WASM_POSIX_DEP_SOURCE_DIR WASM_POSIX_DEP_TARGET_ARCH
+    KANDELO_DEP_WORK_DIR="$integration_work"
+    KANDELO_DEP_OUT_DIR="$integration_out"
+    KANDELO_DEP_SOURCE_DIR="$integration_source"
+    KANDELO_DEP_TARGET_ARCH=wasm32
+    export KANDELO_DEP_WORK_DIR KANDELO_DEP_OUT_DIR
+    export KANDELO_DEP_SOURCE_DIR KANDELO_DEP_TARGET_ARCH
     kandelo_package_prepare_build_roots "$TMP_ROOT/integration-direct" wasm32
     kandelo_package_stage_verified_source integration \
-        "$KANDELO_PACKAGE_WORK_DIR/source" "$WASM_POSIX_DEP_SOURCE_DIR" \
+        "$KANDELO_PACKAGE_WORK_DIR/source" "$KANDELO_DEP_SOURCE_DIR" \
         "https://invalid.example/source-dir-must-win.tar.gz" "not-a-hash" \
         "$KANDELO_PACKAGE_WORK_DIR"
     tr '[:lower:]' '[:upper:]' \
@@ -991,7 +991,7 @@ integration_before="$(tree_digest "$integration_source")"
         "$KANDELO_PACKAGE_OUT_DIR/artifact.wasm"
 )
 grep -Fx "INTEGRATION PAYLOAD" "$integration_out/artifact.wasm" >/dev/null ||
-    fail "declared output did not land under WASM_POSIX_DEP_OUT_DIR"
+    fail "declared output did not land under KANDELO_DEP_OUT_DIR"
 [ "$(find "$integration_out" -type f | wc -l | tr -d ' ')" = 1 ] ||
     fail "caller output root contains undeclared work products"
 [ "$(tree_digest "$integration_source")" = "$integration_before" ] ||
@@ -1013,13 +1013,13 @@ printf 'runtime package payload\n' >"$output_only_data"
         printf 'unexpected rustc probe\n' >"$rustc_probe"
         return 93
     }
-    WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
-    WASM_POSIX_DEP_OUT_DIR="$output_only_out"
-    WASM_POSIX_DEP_TARGET_ARCH=wasm32
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION
-    export WASM_POSIX_DEP_OUT_DIR WASM_POSIX_DEP_TARGET_ARCH
+    KANDELO_INSTALL_LOCAL_MIRROR=0
+    KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled
+    KANDELO_DEP_OUT_DIR="$output_only_out"
+    KANDELO_DEP_TARGET_ARCH=wasm32
+    export KANDELO_INSTALL_LOCAL_MIRROR
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION
+    export KANDELO_DEP_OUT_DIR KANDELO_DEP_TARGET_ARCH
     # shellcheck source=/dev/null
     source "$REPO_ROOT/scripts/install-local-binary.sh"
     install_local_binary output-only-test "$output_only_wasm"
@@ -1035,9 +1035,9 @@ cmp "$output_only_data" "$output_only_out/share/runtime.dat" >/dev/null ||
 
 err="$output_only_root/unsafe-runtime-artifact.err"
 if (
-    WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    WASM_POSIX_DEP_OUT_DIR="$output_only_out"
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR WASM_POSIX_DEP_OUT_DIR
+    KANDELO_INSTALL_LOCAL_MIRROR=0
+    KANDELO_DEP_OUT_DIR="$output_only_out"
+    export KANDELO_INSTALL_LOCAL_MIRROR KANDELO_DEP_OUT_DIR
     # shellcheck source=/dev/null
     source "$REPO_ROOT/scripts/install-local-binary.sh"
     install_local_runtime_file output-only-test "$output_only_data" "../escape.dat"
@@ -1064,7 +1064,7 @@ for package in bc dinit posix-utils-lite lsof nethack fbdoom modeset; do
         fail "$package build does not source the caller-root contract"
     grep -F 'kandelo_package_prepare_build_roots' "$script" >/dev/null ||
         fail "$package build does not prepare caller-owned roots"
-    grep -F 'WASM_POSIX_INSTALL_LOCAL_MIRROR=0' "$script" >/dev/null ||
+    grep -F 'KANDELO_INSTALL_LOCAL_MIRROR=0' "$script" >/dev/null ||
         fail "$package build does not suppress checkout-local installation"
     if grep -E '^(BIN_DIR|OUT_BIN|RUNTIME_DIR|SRC_DIR|HOST_BUILD_DIR|CDOOM_SRC)="\$(SCRIPT_DIR|HERE)/' \
         "$script" >/dev/null; then
@@ -1093,7 +1093,7 @@ fi
 # NetHack compiles and runs its generators inside a Kandelo computer, so the
 # build machine's recipe must not compile anything itself.
 nethack_script="$REPO_ROOT/packages/registry/nethack/build-nethack.sh"
-if grep -En '^[[:space:]]*(make|cc|clang|wasm32posix-cc)[[:space:]]' \
+if grep -En '^[[:space:]]*(make|cc|clang|wasm32-kandelo-cc)[[:space:]]' \
     "$nethack_script" >/dev/null; then
     fail "NetHack recipe compiles on the build machine"
 fi
@@ -1110,12 +1110,12 @@ for package in lsof modeset netcat; do
     fi
 done
 
-grep -F 'WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto' \
+grep -F 'KANDELO_INSTALL_FORK_INSTRUMENTATION=auto' \
     "$REPO_ROOT/packages/registry/nethack/build-nethack.sh" >/dev/null ||
     fail "NetHack build does not instrument its fork-capable artifact"
 
-env -u WASM_POSIX_DEP_SOURCE_DIR \
-    -u WASM_POSIX_DEP_SOURCE_ARCHIVE \
+env -u KANDELO_DEP_SOURCE_DIR \
+    -u KANDELO_DEP_SOURCE_ARCHIVE \
     bash "$REPO_ROOT/scripts/test-package-isolated-output-contracts.sh"
 bash "$REPO_ROOT/scripts/test-curl-legacy-build-dependencies.sh"
 
@@ -1124,7 +1124,7 @@ bash "$REPO_ROOT/scripts/test-curl-legacy-build-dependencies.sh"
 # while giving configure stable command names and sysroot-independent flags.
 ruby_script="$REPO_ROOT/packages/registry/ruby/build-ruby.sh"
 ruby_cc_wrapper="$REPO_ROOT/packages/registry/ruby/kandelo-ruby-cc"
-ruby_config_site="$REPO_ROOT/packages/registry/ruby/config.site-wasm32-posix"
+ruby_config_site="$REPO_ROOT/packages/registry/ruby/config.site-wasm32-kandelo"
 ruby_retired_spawn_patch="$REPO_ROOT/packages/registry/ruby/patches/kandelo-posix-spawn.patch"
 bash -n "$ruby_cc_wrapper" || fail "Ruby compiler prefix wrapper has invalid shell syntax"
 ruby_wrapper_err="$TMP_ROOT/ruby-wrapper-missing-work-root.err"
@@ -1137,11 +1137,11 @@ grep -F "must name the Ruby package work root" "$ruby_wrapper_err" >/dev/null ||
 ruby_fake_bin="$TMP_ROOT/ruby-fake-bin"
 ruby_wrapper_args="$TMP_ROOT/ruby-wrapper-args"
 mkdir -p "$ruby_fake_bin"
-cat > "$ruby_fake_bin/wasm32posix-cc" <<'RUBY_FAKE_CC'
+cat > "$ruby_fake_bin/wasm32-kandelo-cc" <<'RUBY_FAKE_CC'
 #!/usr/bin/env bash
 printf '%s\n' "$@"
 RUBY_FAKE_CC
-chmod +x "$ruby_fake_bin/wasm32posix-cc"
+chmod +x "$ruby_fake_bin/wasm32-kandelo-cc"
 KANDELO_RUBY_WORK_DIR="$TMP_ROOT/caller-ruby-work" \
     PATH="$ruby_fake_bin:$PATH" \
     bash "$ruby_cc_wrapper" -O2 conftest.c > "$ruby_wrapper_args"
@@ -1172,11 +1172,11 @@ for dependency in ZLIB_PREFIX OPENSSL_PREFIX; do
     [[ " $ruby_ldflags " == *" -L\$$dependency/lib "* ]] ||
         fail "Ruby configure LDFLAGS dropped the $dependency libraries"
 done
-if grep -Eq '\$\{?(SYSROOT|SOURCE_SYSROOT|WASM_POSIX_SYSROOT)([^[:alnum:]_]|$)' \
+if grep -Eq '\$\{?(SYSROOT|SOURCE_SYSROOT|KANDELO_SYSROOT)([^[:alnum:]_]|$)' \
     <<<"$ruby_cppflags $ruby_ldflags"; then
     fail "Ruby configure flags record the private sysroot path"
 fi
-grep -F 'GUEST_PREFIX="${WASM_POSIX_DEP_GUEST_PREFIX-/usr}"' "$ruby_script" >/dev/null ||
+grep -F 'GUEST_PREFIX="${KANDELO_DEP_GUEST_PREFIX-/usr}"' "$ruby_script" >/dev/null ||
     fail "Ruby build does not default its compiled runtime prefix to /usr"
 grep -F -- '--prefix="$GUEST_PREFIX"' "$ruby_script" >/dev/null ||
     fail "Ruby configure does not honor the caller-selected guest prefix"
@@ -1196,11 +1196,11 @@ fi
 grep -F 'EXPECTED_SOURCE_MARKER="$RUBY_VERSION kandelo-port-14-upstream-vfork"' \
     "$ruby_script" >/dev/null ||
     fail "Ruby source marker does not invalidate #1166 work directories"
-grep -F 'WASM_POSIX_SDK_CONFIG_SITE="$REPO_ROOT/sdk/config.site"' "$ruby_script" >/dev/null &&
-    grep -F 'CONFIG_SITE="$SCRIPT_DIR/config.site-wasm32-posix"' "$ruby_script" >/dev/null ||
+grep -F 'KANDELO_SDK_CONFIG_SITE="$REPO_ROOT/sdk/config.site"' "$ruby_script" >/dev/null &&
+    grep -F 'CONFIG_SITE="$SCRIPT_DIR/config.site-wasm32-kandelo"' "$ruby_script" >/dev/null ||
     fail "Ruby configure does not layer its answers on the SDK config.site"
 env -u ac_cv_func_vfork -u ac_cv_func_vfork_works \
-    WASM_POSIX_TARGET_ARCH=wasm32 WASM_POSIX_SDK_CONFIG_SITE="$REPO_ROOT/sdk/config.site" \
+    KANDELO_TARGET_ARCH=wasm32 KANDELO_SDK_CONFIG_SITE="$REPO_ROOT/sdk/config.site" \
     bash -euc '. "$1"; [ "$ac_cv_func_vfork" = yes ] && [ "$ac_cv_func_vfork_works" = yes ]' \
     ruby-configure "$ruby_config_site" ||
     fail "Ruby's effective configure site does not report working Kandelo vfork"
@@ -1230,13 +1230,13 @@ invalid_ruby_prefixes=(
 for invalid_prefix in "${invalid_ruby_prefixes[@]}"; do
     mkdir -p "$TMP_ROOT/ruby-invalid-work" "$TMP_ROOT/ruby-invalid-out"
     err="$TMP_ROOT/ruby-guest-prefix.err"
-    if WASM_POSIX_DEP_WORK_DIR="$TMP_ROOT/ruby-invalid-work" \
-        WASM_POSIX_DEP_OUT_DIR="$TMP_ROOT/ruby-invalid-out" \
-        WASM_POSIX_DEP_GUEST_PREFIX="$invalid_prefix" \
+    if KANDELO_DEP_WORK_DIR="$TMP_ROOT/ruby-invalid-work" \
+        KANDELO_DEP_OUT_DIR="$TMP_ROOT/ruby-invalid-out" \
+        KANDELO_DEP_GUEST_PREFIX="$invalid_prefix" \
         bash "$ruby_script" >/dev/null 2>"$err"; then
         fail "Ruby accepted invalid guest prefix '$invalid_prefix'"
     fi
-    grep -F "WASM_POSIX_DEP_GUEST_PREFIX must be" "$err" >/dev/null ||
+    grep -F "KANDELO_DEP_GUEST_PREFIX must be" "$err" >/dev/null ||
         fail "Ruby invalid guest-prefix rejection was not explained"
 done
 
@@ -1246,9 +1246,9 @@ nethack_work="$TMP_ROOT/nethack-invalid-work"
 nethack_out="$TMP_ROOT/nethack-invalid-out"
 mkdir -p "$nethack_work" "$nethack_out"
 err="$TMP_ROOT/nethack-path.err"
-if WASM_POSIX_DEP_WORK_DIR="$nethack_work" \
-    WASM_POSIX_DEP_OUT_DIR="$nethack_out" \
-    WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
+if KANDELO_DEP_WORK_DIR="$nethack_work" \
+    KANDELO_DEP_OUT_DIR="$nethack_out" \
+    KANDELO_DEP_TARGET_ARCH=wasm32 \
     NETHACK_HACKDIR=relative/not-allowed \
     bash "$REPO_ROOT/packages/registry/nethack/build-nethack.sh" \
     >/dev/null 2>"$err"; then
@@ -1261,9 +1261,9 @@ grep -F "NETHACK_HACKDIR must be an absolute guest path" "$err" >/dev/null ||
 for package in bc posix-utils-lite lsof nethack fbdoom modeset; do
     mkdir -p "$TMP_ROOT/$package-invalid-work" "$TMP_ROOT/$package-invalid-out"
     err="$TMP_ROOT/$package-arch.err"
-    if WASM_POSIX_DEP_WORK_DIR="$TMP_ROOT/$package-invalid-work" \
-        WASM_POSIX_DEP_OUT_DIR="$TMP_ROOT/$package-invalid-out" \
-        WASM_POSIX_DEP_TARGET_ARCH=wasm64 \
+    if KANDELO_DEP_WORK_DIR="$TMP_ROOT/$package-invalid-work" \
+        KANDELO_DEP_OUT_DIR="$TMP_ROOT/$package-invalid-out" \
+        KANDELO_DEP_TARGET_ARCH=wasm64 \
         bash "$REPO_ROOT/packages/registry/$package/build-$package.sh" \
         >/dev/null 2>"$err"; then
         fail "$package accepted an unsupported architecture"

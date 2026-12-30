@@ -6,7 +6,7 @@
 //! after a header of 24 bytes, and at the end a record that says how many
 //! there are.
 
-use wasm_posix_shared::abi;
+use kandelo_shared::abi;
 
 use crate::records::{Kind, Records};
 use crate::{Error, Program, ensure, u16_at, u32_at, u64_at};

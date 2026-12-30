@@ -10,11 +10,11 @@ import {
 } from "./fixtures/rust-stacker-demo";
 
 // WHY: registry libc has no Kandelo module and registry psm does not move
-// Kandelo's stack window, so wasm32posix-cargo builds both as the SDK's
+// Kandelo's stack window, so wasm32-kandelo-cargo builds both as the SDK's
 // ports from a private lockfile (sdk/rust/README.md, "SDK-owned crate
 // ports"). The browser twin is apps/browser-demos/test/rust-sdk-crates.spec.ts.
 function hasToolchain(): boolean {
-  for (const tool of ["cargo", "wasm32posix-cc"]) {
+  for (const tool of ["cargo", "wasm32-kandelo-cc"]) {
     try {
       execFileSync(tool, ["--version"], { stdio: "ignore" });
     } catch {

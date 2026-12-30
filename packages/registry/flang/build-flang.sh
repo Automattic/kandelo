@@ -16,9 +16,9 @@ runtime_build="$work/runtime"
 jobs="${KANDELO_FLANG_BUILD_JOBS:-4}"
 target=wasm32-unknown-unknown
 
-export WASM_POSIX_DEP_WORK_DIR="$work" WASM_POSIX_GLUE_DIR="$repo/libc/glue"
-export WASM_POSIX_SYSROOT
-WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot flang "${WASM_POSIX_SYSROOT:-$repo/sysroot}" libcxx)"
+export KANDELO_DEP_WORK_DIR="$work" KANDELO_GLUE_DIR="$repo/libc/glue"
+export KANDELO_SYSROOT
+KANDELO_SYSROOT="$(kandelo_package_prepare_private_sysroot flang "${KANDELO_SYSROOT:-$repo/sysroot}" libcxx)"
 kandelo_package_stage_primary_source flang "$source_dir" "$work"
 for patch_file in "$script_dir"/patches/*.patch; do
     patch -p1 -d "$source_dir" < "$patch_file"
@@ -84,7 +84,7 @@ archive="$(find "$runtime_build" -name libflang_rt.runtime.a -print -quit)"
 
 # Generate the upstream CommandGuide and its TableGen options as flang(1).
 source "$repo/scripts/install-package-man-pages.sh"
-release_date="$(kandelo_man_pages_release_date "$WASM_POSIX_DEP_VERSION" 23.1.3=2026-10-06)"
+release_date="$(kandelo_man_pages_release_date "$KANDELO_DEP_VERSION" 23.1.3=2026-10-06)"
 mkdir -p "$work/man-source"
 cp "$source_dir/flang/docs/CommandGuide/index.rst" "$work/man-source/"
 cat > "$work/man-source/conf.py" <<'PY'
@@ -95,13 +95,13 @@ PY
     -I "$source_dir/clang/include/clang/Options" "$source_dir/flang/docs/FlangOptionsMan.td" \
     -o "$work/man-source/FlangCommandLineOptions.rst"
 SOURCE_DATE_EPOCH="$(kandelo_man_pages_date_epoch "$release_date")" \
-    sphinx-build -q -b man -D version="${WASM_POSIX_DEP_VERSION%%.*}" \
-    -D release="$WASM_POSIX_DEP_VERSION" "$work/man-source" "$work/man-output"
+    sphinx-build -q -b man -D version="${KANDELO_DEP_VERSION%%.*}" \
+    -D release="$KANDELO_DEP_VERSION" "$work/man-source" "$work/man-output"
 
 # Install the compiler with its target runtime, intrinsic modules, manual
 # and license, laid out as they are under /usr in a guest. flang-browser-bundle
 # stages this output as the lazy flang.zip.
-out="${WASM_POSIX_DEP_OUT_DIR:?build-flang.sh runs through the package resolver}"
+out="${KANDELO_DEP_OUT_DIR:?build-flang.sh runs through the package resolver}"
 runtime_dir="$out/lib/kandelo/fortran"
 rm -rf "$out/lib/kandelo/fortran" "$out/share/licenses/flang" "$out/share/man/man1/flang.1"
 mkdir -p "$runtime_dir/mod" "$out/share/licenses/flang" "$out/share/man/man1"
@@ -128,6 +128,6 @@ fi
 # modules, and checks the contract of an already instrumented one. The
 # guest Flang still imports fork, so it is instrumented here as before.
 export BINARYEN_CORES=1
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0 WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+export KANDELO_INSTALL_LOCAL_MIRROR=0 KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 source "$repo/scripts/install-local-binary.sh"
 install_local_binary flang "$flang" flang.wasm

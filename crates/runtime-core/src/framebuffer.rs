@@ -8,7 +8,7 @@
 //! the device returns it to the boot mode.
 
 use core::sync::atomic::{AtomicU32, Ordering};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 pub const DEFAULT_WIDTH: u32 = 640;
 pub const DEFAULT_HEIGHT: u32 = 400;

@@ -53,11 +53,11 @@ fn bound_instrumented_output_is_never_accepted_as_an_original_to_instrument_agai
     let source = MappedArtifact::snapshot(ORIGINAL, limits().source_bytes).unwrap();
     let misleading = attach_original_reference(&source, &reference, limits().source_bytes).unwrap();
     let plan = PreparationPlan::from_source(misleading.bytes(), profile(), limits()).unwrap();
-    assert_eq!(plan.verify_original(&instrumented), Err(wasm_posix_shared::Errno::ENOEXEC));
+    assert_eq!(plan.verify_original(&instrumented), Err(kandelo_shared::Errno::ENOEXEC));
 }
 
 #[test]
 fn retired_abi_56_is_not_a_current_preparation_source() {
     let retired = include_bytes!("../../../abi/program-fixtures/v56/raw-fork.wasm");
-    assert!(matches!(PreparationPlan::from_source(retired, profile(), limits()), Err(wasm_posix_shared::Errno::ENOEXEC)));
+    assert!(matches!(PreparationPlan::from_source(retired, profile(), limits()), Err(kandelo_shared::Errno::ENOEXEC)));
 }

@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 #
-# Build libpng (libpng16.a) for wasm32-posix-kernel.
+# Build libpng (libpng16.a) for Kandelo.
 #
 # Honors the dep-resolver build-script contract (see
 # docs/package-management.md). When invoked via
 # `cargo xtask build-deps resolve libpng`, env vars are set by the
 # resolver and the build installs into the shared cache:
 #
-#     WASM_POSIX_DEP_OUT_DIR        # where to `make install`
-#     WASM_POSIX_DEP_VERSION        # upstream version
-#     WASM_POSIX_DEP_SOURCE_URL     # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256  # expected sha256 of the tarball
-#     WASM_POSIX_DEP_ZLIB_DIR       # resolved zlib prefix (direct dep)
+#     KANDELO_DEP_OUT_DIR        # where to `make install`
+#     KANDELO_DEP_VERSION        # upstream version
+#     KANDELO_DEP_SOURCE_URL     # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256  # expected sha256 of the tarball
+#     KANDELO_DEP_ZLIB_DIR       # resolved zlib prefix (direct dep)
 #
 # For ad-hoc / legacy invocation (`bash build-libpng.sh`), the script
 # falls back to the in-tree `libpng-install/` layout and the zlib
@@ -24,7 +24,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 source "$REPO_ROOT/sdk/activate.sh"
-LIBPNG_VERSION="$WASM_POSIX_DEP_VERSION"
+LIBPNG_VERSION="$KANDELO_DEP_VERSION"
 # shellcheck source=/dev/null
 # WHY: two resolves of this recipe can run at once in one checkout (two
 # test files missing the cache together). Each keeps its source and build
@@ -35,30 +35,30 @@ SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/libpng-src"
 
 # --- Inputs from resolver, with legacy fallbacks ---
 
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/libpng-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/libpng-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 # autoconf bakes --prefix into the Makefile. A rerun from a different
 # INSTALL_DIR would install into the wrong path, so always build in a
 # fresh dir rather than reusing a stale libpng-build/.
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/libpng-build"
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Run 'npm link' in sdk/ first." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Run 'npm link' in sdk/ first." >&2
     exit 1
 fi
 
 # --- Locate zlib ---
 # Resolver surfaces the direct-dep install path via contract env var.
 # Legacy mode falls back to the sysroot artifact.
-SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
-ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:-}"
+SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
+ZLIB_PREFIX="${KANDELO_DEP_ZLIB_DIR:-}"
 if [ -z "$ZLIB_PREFIX" ]; then
     if [ -f "$SYSROOT/lib/libz.a" ]; then
         ZLIB_PREFIX="$SYSROOT"
     else
-        echo "ERROR: zlib not found. Set WASM_POSIX_DEP_ZLIB_DIR or stage libz.a into $SYSROOT/lib/." >&2
+        echo "ERROR: zlib not found. Set KANDELO_DEP_ZLIB_DIR or stage libz.a into $SYSROOT/lib/." >&2
         exit 1
     fi
 fi
@@ -80,14 +80,14 @@ echo "==> Configuring libpng for wasm32 (zlib at $ZLIB_PREFIX)..."
     CFLAGS="-O2 -fPIC" \
     ac_cv_func_feenableexcept=no \
     "$SRC_DIR/configure" \
-        --host="$(wasm32posix-configure --print-host)" \
+        --host="$(wasm32-kandelo-configure --print-host)" \
         --prefix="$INSTALL_DIR" \
         --enable-static \
         --disable-shared \
         --with-zlib-prefix="$ZLIB_PREFIX" \
-        CC=wasm32posix-cc \
-        AR=wasm32posix-ar \
-        RANLIB=wasm32posix-ranlib \
+        CC=wasm32-kandelo-cc \
+        AR=wasm32-kandelo-ar \
+        RANLIB=wasm32-kandelo-ranlib \
         CPPFLAGS="-I$ZLIB_PREFIX/include" \
         LDFLAGS="-L$ZLIB_PREFIX/lib"
 

@@ -32,7 +32,7 @@ use walrus::{
 };
 
 /// The SDK stack guard's handler
-/// (`libc/musl-overlay/src/signal/wasm32posix/stack_overflow.S`), which every
+/// (`libc/musl-overlay/src/signal/wasm32-kandelo/stack_overflow.S`), which every
 /// guarded program exports.
 const STACK_OVERFLOW_HANDLER: &str = "__kandelo_stack_overflow";
 

@@ -4,7 +4,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, Ref, RefCell, RefMut, UnsafeCell};
 use crate::io_owner::IoRc;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 // The numbers by which a host knows connections with an end outside of the
 // computer, and datagram sockets that it has on a guest's behalf.
@@ -486,7 +486,7 @@ impl SocketInfo {
     /// This socket's buffer sizes: its `SO_SNDBUF` and `SO_RCVBUF`, or the
     /// defaults for its kind.
     pub fn buffer_space(&self) -> crate::pipe::SocketSpace {
-        use wasm_posix_shared::socket::{SOL_SOCKET, SO_RCVBUF, SO_SNDBUF};
+        use kandelo_shared::socket::{SOL_SOCKET, SO_RCVBUF, SO_SNDBUF};
         let default = match (self.domain, self.sock_type) {
             (SocketDomain::Unix, SocketType::Dgram) => UNIX_DATAGRAM_DEFAULT_SPACE,
             (SocketDomain::Unix, _) => UNIX_STREAM_DEFAULT_SPACE,
@@ -641,7 +641,7 @@ pub(crate) fn unix_endpoint(id: u64) -> Option<SocketEndpoint> {
 }
 
 pub(crate) fn notify_unix_datagram_writable(endpoint_id: u64) {
-    use wasm_posix_shared::epoll::{EPOLLOUT, EPOLLWRBAND, EPOLLWRNORM};
+    use kandelo_shared::epoll::{EPOLLOUT, EPOLLWRBAND, EPOLLWRNORM};
 
     crate::wakeup::push_datagram_writable();
     crate::epoll::notify(

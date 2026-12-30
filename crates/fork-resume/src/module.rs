@@ -19,7 +19,7 @@ use wasm_encoder::{
     TypeSection,
     reencode::{Reencode, RoundtripReencoder},
 };
-use wasm_posix_program_abi::abi;
+use kandelo_program_abi::abi;
 use wasmparser::{BinaryReader, FunctionBody, ValType};
 
 /// One saved frame to resume: activation `ordinal` of program `program`

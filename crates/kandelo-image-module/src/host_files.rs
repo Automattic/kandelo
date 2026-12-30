@@ -1,7 +1,7 @@
 //! Files that the host holds, for images that are too large to keep here.
 use alloc::boxed::Box;
 use runtime_core::positioned_storage::PositionedStorage;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 unsafe extern "C" {
     fn host_image_target_size(target: u32) -> i64;

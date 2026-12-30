@@ -33,7 +33,7 @@ function composedShellConfig(packages?: string[]): KandeloDemoConfig {
       writeFileSync(join(dir, "selection.json"), JSON.stringify({ schema: 1, packages }));
       args.push("--selection", join(dir, "selection.json"));
     }
-    execFileSync(process.env.WASM_POSIX_XTASK_BIN!, args, { stdio: "pipe" });
+    execFileSync(process.env.KANDELO_XTASK_BIN!, args, { stdio: "pipe" });
     const config = parseKandeloDemoConfig(readFileSync(out, "utf8"));
     if (config === null) throw new Error("unparseable composed demo config");
     return config;

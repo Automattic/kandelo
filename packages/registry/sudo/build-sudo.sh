@@ -8,8 +8,8 @@ source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 SOURCE_DIR="$KANDELO_PACKAGE_WORK_DIR/sudo-source"
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/sudo-build"
 PATCH_FILE="$SCRIPT_DIR/patches/wasm-main-envp.patch"
@@ -28,7 +28,7 @@ for tool in make patch; do
 done
 
 kandelo_package_stage_verified_source sudo "$SOURCE_DIR" \
-    "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+    "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
     "$KANDELO_PACKAGE_WORK_DIR"
 if [ -e "$BUILD_DIR" ] || [ -L "$BUILD_DIR" ]; then
     echo "ERROR: sudo build directory is already occupied: $BUILD_DIR" >&2
@@ -38,8 +38,8 @@ mkdir -m 0700 "$BUILD_DIR"
 patch -d "$SOURCE_DIR" -p1 < "$PATCH_FILE"
 
 source "$REPO_ROOT/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
-SDK_ROOT="$(cd "$(dirname "$(command -v wasm32posix-configure)")/.." && pwd)"
+export KANDELO_SYSROOT="$REPO_ROOT/sysroot"
+SDK_ROOT="$(cd "$(dirname "$(command -v wasm32-kandelo-configure)")/.." && pwd)"
 if [ ! -f "$SDK_ROOT/config.site" ] || [ -L "$SDK_ROOT/config.site" ]; then
     echo "ERROR: sudo requires the SDK config.site" >&2
     exit 2
@@ -69,10 +69,10 @@ plugins/sudoers/cvtsudoers:cvtsudoers.wasm
 plugins/sudoers/sudoreplay:sudoreplay.wasm
 OUTPUTS
 
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] &&
-   [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] &&
+   [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 for output in sudo visudo cvtsudoers sudoreplay; do

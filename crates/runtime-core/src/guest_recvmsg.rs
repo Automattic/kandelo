@@ -8,7 +8,7 @@ use crate::{
     process::{HostIO, Process},
     syscalls,
 };
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 #[must_use = "publish the received result or explicitly discard its owned resources"]
 pub struct GuestRecvmsg {
@@ -48,7 +48,7 @@ impl GuestRecvmsg {
         )?;
         let mut payload = crate::guest_ptr::zeroed_io_staging(
             capacity,
-            wasm_posix_shared::platform_limits::MAX_REPORTABLE_TRANSFER_BYTES,
+            kandelo_shared::platform_limits::MAX_REPORTABLE_TRANSFER_BYTES,
         )?;
         // Pay only for the possible address prefix of this queued carrier,
         // independently of the caller's larger advertised capacity.
@@ -69,7 +69,7 @@ impl GuestRecvmsg {
                         locks,
                         host,
                         tid,
-                        wasm_posix_shared::Syscall::Recvmsg as u32,
+                        kandelo_shared::Syscall::Recvmsg as u32,
                         fd,
                         None,
                     )?;
@@ -100,8 +100,8 @@ impl GuestRecvmsg {
         host: &mut dyn HostIO,
         locks: &mut AdvisoryLockManager,
     ) -> Result<usize, Errno> {
-        use wasm_posix_shared::fd_flags::FD_CLOEXEC;
-        use wasm_posix_shared::socket::{MSG_CMSG_CLOEXEC, MSG_CTRUNC};
+        use kandelo_shared::fd_flags::FD_CLOEXEC;
+        use kandelo_shared::socket::{MSG_CMSG_CLOEXEC, MSG_CTRUNC};
         if self.pid != proc.pid || self.generation != proc.exec_generation {
             drop(self);
             unsafe {

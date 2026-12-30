@@ -1,7 +1,7 @@
 //! Admission of a grouped side module's translated variant.
 //!
 //! A memory-group process runs only translated code: `dlopen` in such a
-//! process instantiates the variant `wasm32posix-shared-memory --side-module`
+//! process instantiates the variant `wasm32-kandelo-shared-memory --side-module`
 //! produced from the library, never the library's own bytes. The variant is
 //! installed at the content address of the library (the SHA-256 of the exact
 //! bytes `dlopen` read). The process worker reads the bytes and asks the
@@ -22,8 +22,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use sha2::{Digest, Sha256};
-use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
-use wasm_posix_shared::Errno;
+use kandelo_shared::mode::{S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
+use kandelo_shared::Errno;
 
 use wasm_artifact::facts::MarkerAnswer;
 use wasm_artifact::grouped_memory::{scan_side_module_variant, ScanError};
@@ -194,7 +194,7 @@ fn admit_stream(
         }
         match scan.marker {
             Some(MarkerAnswer::Constant(version)) => {
-                return if version == wasm_posix_shared::ABI_VERSION as i32 {
+                return if version == kandelo_shared::ABI_VERSION as i32 {
                     Ok(digest)
                 } else {
                     Err(Errno::ENOEXEC)
@@ -233,7 +233,7 @@ mod tests {
         assert_eq!(path.len(), VARIANT_ROOT.len() + 64 + "/program.wasm".len());
     }
 
-    use wasm_posix_shared::program_extensions::{
+    use kandelo_shared::program_extensions::{
         memory_group_growth_v1 as growth, memory_group_v3 as group,
     };
 
@@ -271,7 +271,7 @@ mod tests {
     }
 
     fn abi() -> String {
-        alloc::format!("i32.const {}", wasm_posix_shared::ABI_VERSION)
+        alloc::format!("i32.const {}", kandelo_shared::ABI_VERSION)
     }
 
     fn digest(bytes: &[u8]) -> [u8; 32] {

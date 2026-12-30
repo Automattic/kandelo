@@ -145,10 +145,10 @@ export function buildContinuationProgram(
     execFileSync(command, args, { cwd: root, stdio: "pipe" });
   try {
     buildContinuationArchive(archive);
-    // Absolute path, never a bare `wasm32posix-cc`: a bare name resolves
+    // Absolute path, never a bare `wasm32-kandelo-cc`: a bare name resolves
     // through PATH and can pick up a different worktree's SDK.
     const cxx = source.endsWith(".cpp");
-    run(join(root, `sdk/bin/wasm32posix-${cxx ? "c++" : "cc"}`), [
+    run(join(root, `sdk/bin/wasm32-kandelo-${cxx ? "c++" : "cc"}`), [
       ...(cxx ? ["-nostdlib++", "-fwasm-exceptions"] : []),
       "-O2", "-pthread", ...cflags, `-I${provider}`, source, archive, "-o", linked,
     ]);

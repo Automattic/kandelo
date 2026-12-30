@@ -2,7 +2,7 @@ Build libinput with library() so default_library selects its kind.
 
 meson.build hard-codes shared_library('input'), so the build ignores
 default_library=static. Kandelo has no shared libraries: programs link
-every library statically (sdk/meson/wasm32posix.ini). library() keeps
+every library statically (sdk/meson/wasm32-kandelo.ini). library() keeps
 the shared build as the default everywhere else.
 
 --- a/meson.build

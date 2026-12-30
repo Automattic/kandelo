@@ -42,7 +42,7 @@ pub fn contract_failure(module: &[u8], expected: &[u8]) -> Option<&'static str> 
 /// Why `module`, which names the ABI version `built_for`, does not belong to
 /// this version of Kandelo, to say after its name.
 pub fn version_failure(module: &[u8], built_for: Option<i32>, contract: Option<&[u8]>) -> Option<String> {
-    let abi = wasm_posix_program_abi::ABI_VERSION;
+    let abi = kandelo_program_abi::ABI_VERSION;
     match built_for {
         Some(built_for) if i64::from(built_for) != i64::from(abi) => Some(format!(
             "was built for another version of Kandelo (program ABI {built_for}, this one has {abi}). \
@@ -242,7 +242,7 @@ pub fn describe_facts_policy_failures_with_extensions(
         // metadata was found, so naming 12 would assert something false: that
         // the reader recognized ABI 12 fork surface, which it has no tables to
         // recognize.
-        let epoch = wasm_posix_program_abi::ABI_VERSION.to_string();
+        let epoch = kandelo_program_abi::ABI_VERSION.to_string();
         report.failures.push(format!(
             "contains ABI {epoch} wasm-fork-instrument metadata, imports, or exports"
         ));

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build fcft (libfcft.a) for wasm32-posix-kernel.
+# Build fcft (libfcft.a) for Kandelo.
 #
 # Honors the dep-resolver build-script contract (see
 # docs/package-management.md). fcft is meson-only upstream, so we
@@ -25,37 +25,37 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/fcft-src"
 
-FCFT_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/fcft-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+FCFT_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/fcft-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/fcft-build"
 
-for tool in wasm32posix-cc wasm32posix-ar python3; do
+for tool in wasm32-kandelo-cc wasm32-kandelo-ar python3; do
     if ! command -v "$tool" &>/dev/null; then
         echo "ERROR: $tool not found. Enter scripts/dev-shell.sh." >&2
         exit 1
     fi
 done
 
-FREETYPE_PREFIX="${WASM_POSIX_DEP_FREETYPE_DIR:?WASM_POSIX_DEP_FREETYPE_DIR not set (must be invoked via cargo xtask build-deps resolve fcft)}"
-FONTCONFIG_PREFIX="${WASM_POSIX_DEP_FONTCONFIG_DIR:?WASM_POSIX_DEP_FONTCONFIG_DIR not set}"
-PIXMAN_PREFIX="${WASM_POSIX_DEP_PIXMAN_DIR:?WASM_POSIX_DEP_PIXMAN_DIR not set}"
-TLLIST_PREFIX="${WASM_POSIX_DEP_TLLIST_DIR:?WASM_POSIX_DEP_TLLIST_DIR not set}"
+FREETYPE_PREFIX="${KANDELO_DEP_FREETYPE_DIR:?KANDELO_DEP_FREETYPE_DIR not set (must be invoked via cargo xtask build-deps resolve fcft)}"
+FONTCONFIG_PREFIX="${KANDELO_DEP_FONTCONFIG_DIR:?KANDELO_DEP_FONTCONFIG_DIR not set}"
+PIXMAN_PREFIX="${KANDELO_DEP_PIXMAN_DIR:?KANDELO_DEP_PIXMAN_DIR not set}"
+TLLIST_PREFIX="${KANDELO_DEP_TLLIST_DIR:?KANDELO_DEP_TLLIST_DIR not set}"
 
 # --- Stage verified source ---
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified fcft $FCFT_VERSION source..."
     kandelo_package_stage_verified_source fcft "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
 fi
 
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: fcft resolver output directory must start empty" >&2
         exit 1
@@ -85,9 +85,9 @@ CFLAGS=(
 )
 
 echo "==> Compiling fcft for wasm32..."
-wasm32posix-cc -c "${CFLAGS[@]}" "$SRC_DIR/fcft.c" -o "$BUILD_DIR/fcft.o"
-wasm32posix-cc -c "${CFLAGS[@]}" "$SRC_DIR/log.c" -o "$BUILD_DIR/log.o"
-wasm32posix-ar rcs "$INSTALL_DIR/lib/libfcft.a" \
+wasm32-kandelo-cc -c "${CFLAGS[@]}" "$SRC_DIR/fcft.c" -o "$BUILD_DIR/fcft.o"
+wasm32-kandelo-cc -c "${CFLAGS[@]}" "$SRC_DIR/log.c" -o "$BUILD_DIR/log.o"
+wasm32-kandelo-ar rcs "$INSTALL_DIR/lib/libfcft.a" \
     "$BUILD_DIR/fcft.o" "$BUILD_DIR/log.o"
 
 for h in fcft.h stride.h; do

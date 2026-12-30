@@ -1,5 +1,5 @@
-use wasm_posix_shared::process_memory::FORK_SAVE_BUFFER_SIZE;
-use wasm_posix_shared::{Errno, abi};
+use kandelo_shared::process_memory::FORK_SAVE_BUFFER_SIZE;
+use kandelo_shared::{Errno, abi};
 
 use crate::frames::{Chain, node_size};
 use crate::list::List;

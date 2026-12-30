@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
-# Build fmt 11.2.0 (libfmt.a) for wasm32-posix-kernel.
+# Build fmt 11.2.0 (libfmt.a) for Kandelo.
 #
-# Pure static C++ library via cmake. The SDK's wasm32posix-c++ wrapper
+# Pure static C++ library via cmake. The SDK's wasm32-kandelo-c++ wrapper
 # injects the baseline wasm32 flags + sysroot; -fwasm-exceptions is
 # added so the objects are compatible with exception-using consumers
 # (Waybar). CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY keeps cmake's
@@ -13,11 +13,11 @@
 # `cargo xtask build-deps resolve fmt`, env vars are set by the
 # resolver:
 #
-#     WASM_POSIX_DEP_OUT_DIR         # install prefix
-#     WASM_POSIX_DEP_VERSION         # upstream version
-#     WASM_POSIX_DEP_SOURCE_URL      # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256   # expected sha256 of the tarball
-#     WASM_POSIX_DEP_LIBCXX_DIR      # resolved libcxx prefix
+#     KANDELO_DEP_OUT_DIR         # install prefix
+#     KANDELO_DEP_VERSION         # upstream version
+#     KANDELO_DEP_SOURCE_URL      # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256   # expected sha256 of the tarball
+#     KANDELO_DEP_LIBCXX_DIR      # resolved libcxx prefix
 
 set -euo pipefail
 
@@ -33,33 +33,33 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/fmt-src"
 
-FMT_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/fmt-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+FMT_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/fmt-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/fmt-build"
 
-if ! command -v wasm32posix-c++ &>/dev/null; then
-    echo "ERROR: wasm32posix-c++ not found. Enter scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-c++ &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-c++ not found. Enter scripts/dev-shell.sh." >&2
     exit 1
 fi
 
-# wasm32posix-c++ resolves libc++ headers through the sysroot. Project a
+# wasm32-kandelo-c++ resolves libc++ headers through the sysroot. Project a
 # private sysroot with the resolved libcxx overlaid: the worktree SDK seed
 # is an input tree for every package build and must hold no symlink
 # (mariadb pattern — see scripts/package-build-roots.sh).
-SDK_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+SDK_SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 SYSROOT="$(
     kandelo_package_prepare_private_sysroot fmt "$SDK_SYSROOT" libcxx
 )"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # --- Stage verified source ---
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified fmt $FMT_VERSION source..."
     kandelo_package_stage_verified_source fmt "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
     patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/include-cstdlib.patch"
 fi
@@ -67,7 +67,7 @@ fi
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: fmt resolver output directory must start empty" >&2
         exit 1
@@ -81,10 +81,10 @@ cmake -S "$SRC_DIR" -B "$BUILD_DIR" \
     -DCMAKE_SYSTEM_NAME=Kandelo \
     -DCMAKE_MODULE_PATH="$REPO_ROOT/sdk/cmake" \
     -DCMAKE_SYSTEM_PROCESSOR=wasm32 \
-    -DCMAKE_C_COMPILER=wasm32posix-cc \
-    -DCMAKE_CXX_COMPILER=wasm32posix-c++ \
-    -DCMAKE_AR="$(command -v wasm32posix-ar)" \
-    -DCMAKE_RANLIB="$(command -v wasm32posix-ranlib)" \
+    -DCMAKE_C_COMPILER=wasm32-kandelo-cc \
+    -DCMAKE_CXX_COMPILER=wasm32-kandelo-c++ \
+    -DCMAKE_AR="$(command -v wasm32-kandelo-ar)" \
+    -DCMAKE_RANLIB="$(command -v wasm32-kandelo-ranlib)" \
     -DCMAKE_CXX_FLAGS="-fwasm-exceptions" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \

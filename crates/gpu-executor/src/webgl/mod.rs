@@ -65,7 +65,7 @@ use kgpu_stream::{
     ImageCreate, InvalidateFramebuffer, RenderbufferStorageMultisample, TexCopySub, TexImage, TexStorage,
     TexSubImage, TexSubImageFromBuffer, TextureCopy, TextureCopySub, TextureImage, TextureKeep, TextureSubImage, img,
 };
-use wasm_posix_shared::kgpu::Extent;
+use kandelo_shared::kgpu::Extent;
 
 use crate::backend::{
     Backend, CAP_DITHER, CAP_SCISSOR_TEST, DepthStencilRegion, Present, ProgramSource, QUERY_NONE, QUERY_PASSED,

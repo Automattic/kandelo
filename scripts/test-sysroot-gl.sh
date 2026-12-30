@@ -44,12 +44,12 @@ if [ -e "$REPO_ROOT/sysroot64/lib/libEGL.a" ] || [ -e "$REPO_ROOT/sysroot64/lib/
 fi
 
 source_file="$REPO_ROOT/programs/kgpu-gl-link.c"
-"$REPO_ROOT/sdk/bin/wasm32posix-cc" "$source_file" -O2 -lEGL -lGLESv2 -o "$work/kgpu-gl-link.wasm" \
+"$REPO_ROOT/sdk/bin/wasm32-kandelo-cc" "$source_file" -O2 -lEGL -lGLESv2 -o "$work/kgpu-gl-link.wasm" \
     || fail "kgpu-gl-link.c did not link with -lEGL -lGLESv2"
 python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" "$work/kgpu-gl-link.wasm" \
     || fail "kgpu-gl-link.wasm failed the kgpu import check"
 
-if "$REPO_ROOT/sdk/bin/wasm64posix-cc" "$source_file" -O2 -lEGL -lGLESv2 -o "$work/kgpu-gl-link64.wasm" \
+if "$REPO_ROOT/sdk/bin/wasm64-kandelo-cc" "$source_file" -O2 -lEGL -lGLESv2 -o "$work/kgpu-gl-link64.wasm" \
     >"$work/wasm64.log" 2>&1; then
     fail "a wasm64 link of kgpu-gl-link.c succeeded"
 fi

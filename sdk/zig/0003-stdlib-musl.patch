@@ -15,7 +15,7 @@
 # compile, but uses its code for every Wasm CPU, a `memory.atomic.wait32`
 # without a time limit. Kandelo's kernel cannot see a thread that sleeps
 # there. Canceling an `std.Io` task in such a wait hung forever. In WebKit the
-# whole machine could stop: in 2 of 3 parallel `zig build` runs on Playwright
+# whole computer could stop: in 2 of 3 parallel `zig build` runs on Playwright
 # WebKit 27.2, three idle compiler threads slept in this wait while the
 # kernel's Worker waited for a garbage collection that never finished
 # (tests/runtime-workarounds/JSC-BLOCKED-WAIT-GC-STARVATION).

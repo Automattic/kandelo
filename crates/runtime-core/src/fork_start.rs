@@ -5,10 +5,10 @@
 //! stack again in a new Worker: on a copy of the memory, or for `vfork` on the
 //! memory itself.
 
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::abi::kandelo_fork_linked_chunk_header_size;
-use wasm_posix_shared::fork_contract::Mode;
-use wasm_posix_shared::process_memory::{FORK_SAVE_BUFFER_SIZE, THREAD_SLOT_CHANNEL_PRIMARY_PAGE};
+use kandelo_shared::Errno;
+use kandelo_shared::abi::kandelo_fork_linked_chunk_header_size;
+use kandelo_shared::fork_contract::Mode;
+use kandelo_shared::process_memory::{FORK_SAVE_BUFFER_SIZE, THREAD_SLOT_CHANNEL_PRIMARY_PAGE};
 
 use crate::guest_ptr::read_guest_bytes_into_at_any_address;
 use crate::process::{HostIO, Process};
@@ -214,7 +214,7 @@ mod tests {
     }
 
     fn map(table: &mut ProcessTable, pid: u32) -> usize {
-        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_WRITE};
+        use kandelo_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_WRITE};
         table.get_mut(pid).unwrap().memory.mmap_anonymous(0, PAGE as usize, PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS)
     }
 
@@ -316,7 +316,7 @@ mod tests {
     #[test]
     fn a_data_limit_is_only_that_of_the_process_that_set_it() {
         use crate::syscalls::{sys_brk, sys_setrlimit};
-        use wasm_posix_shared::rlimit::RLIMIT_DATA;
+        use kandelo_shared::rlimit::RLIMIT_DATA;
         let (mut table, mut host, pid, child) = lent();
         host.grow_limit = Some(u64::MAX);
         let start = table.get(pid).unwrap().memory.get_brk();

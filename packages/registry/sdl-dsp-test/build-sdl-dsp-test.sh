@@ -9,18 +9,18 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 # shellcheck source=/dev/null
 source "$REPO_ROOT/sdk/activate.sh"
 
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:?WASM_POSIX_DEP_OUT_DIR must name the resolver staging directory}"
-TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
-SDL2_PREFIX="${WASM_POSIX_DEP_SDL2_DIR:?resolver did not provide the direct sdl2 dependency}"
-SDL3_PREFIX="${WASM_POSIX_DEP_SDL3_DIR:?resolver did not provide the direct sdl3 dependency}"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:?KANDELO_DEP_OUT_DIR must name the resolver staging directory}"
+TARGET_ARCH="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
+SDL2_PREFIX="${KANDELO_DEP_SDL2_DIR:?resolver did not provide the direct sdl2 dependency}"
+SDL3_PREFIX="${KANDELO_DEP_SDL3_DIR:?resolver did not provide the direct sdl3 dependency}"
 
 if [ "$TARGET_ARCH" != "wasm32" ]; then
     echo "ERROR: SDL dsp fixtures currently support only wasm32, got $TARGET_ARCH" >&2
     exit 1
 fi
 
-export WASM_POSIX_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
-CC=wasm32posix-cc
+export KANDELO_SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
+CC=wasm32-kandelo-cc
 command -v "$CC" >/dev/null || {
     echo "ERROR: $CC not found after sourcing sdk/activate.sh" >&2
     exit 1
@@ -38,14 +38,14 @@ REPRO_FLAGS=(
 # The relocatable sdl2.pc supplies the complete static link list, including
 # the KMSDRM and GLES stubs installed in the SDK sysroot. Give it the search
 # paths for the actual package archives from this build's dependency closure.
-export PKG_CONFIG_PATH="${WASM_POSIX_DEP_PKG_CONFIG_PATH:?missing dependency closure}"
+export PKG_CONFIG_PATH="${KANDELO_DEP_PKG_CONFIG_PATH:?missing dependency closure}"
 SDL2_LIBRARY_PATHS=(
     "-L$SDL2_PREFIX/lib"
-    "-L${WASM_POSIX_DEP_LIBWAYLAND_DIR:?missing libwayland dependency}/lib"
-    "-L${WASM_POSIX_DEP_LIBXKBCOMMON_DIR:?missing libxkbcommon dependency}/lib"
-    "-L${WASM_POSIX_DEP_LIBFFI_DIR:?missing libffi dependency}/lib"
+    "-L${KANDELO_DEP_LIBWAYLAND_DIR:?missing libwayland dependency}/lib"
+    "-L${KANDELO_DEP_LIBXKBCOMMON_DIR:?missing libxkbcommon dependency}/lib"
+    "-L${KANDELO_DEP_LIBFFI_DIR:?missing libffi dependency}/lib"
 )
-SDL2_LINK_FLAGS="$(wasm32posix-pkg-config --static --libs sdl2)"
+SDL2_LINK_FLAGS="$(wasm32-kandelo-pkg-config --static --libs sdl2)"
 read -r -a SDL2_LIBS <<< "$SDL2_LINK_FLAGS"
 
 echo "==> Building the SDL2 blocking-write pacing fixture..."

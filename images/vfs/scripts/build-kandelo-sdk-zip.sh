@@ -4,7 +4,7 @@
 #
 # Packages the whole C/C++ toolchain — clang/wasm-ld/llvm-ar/llvm-ranlib/
 # llvm-nm, the Clang resource headers, the wasm32 sysroot (libc + libc++),
-# the SDK driver (wasm32posix-cc and the other SDK tools) and wasm-opt — into
+# the SDK driver (wasm32-kandelo-cc and the other SDK tools) and wasm-opt — into
 # a single archive. The demo registers this as a lazy archive with mount
 # prefix /usr/, so entries become /usr/lib/llvm/bin/clang,
 # /usr/include/stdio.h, /usr/lib/libc.a, /usr/bin/cc, and so on. On first exec of cc
@@ -32,7 +32,7 @@
 # the resolved `clang-profile-runtime` package. This script does
 # not resolve packages itself — canonical package builds pass their direct
 # dependencies explicitly. stage-sdk-sysroot.sh copies the declared files
-# from $WASM_POSIX_SYSROOT (default: this checkout's sysroot/). The optional
+# from $KANDELO_SYSROOT (default: this checkout's sysroot/). The optional
 # libdrm prefix supplies the graphics inputs for a core-only sysroot.
 set -euo pipefail
 
@@ -53,7 +53,7 @@ PROFILE_RUNTIME_DIR="$6"
 OUTPUT_FILE="$7"
 LIBDRM_PREFIX="${8:-}"
 # The build machine's wasm32 sysroot, chosen as the SDK driver chooses it.
-SYSROOT_DIR="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+SYSROOT_DIR="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 
 require_file() {
     local label="$1"
@@ -123,8 +123,8 @@ OUTPUT_DIR="$(dirname "$OUTPUT_FILE")"
 mkdir -p "$OUTPUT_DIR"
 rm -f "$OUTPUT_FILE"
 
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ]; then
-    STAGING="$(mktemp -d "$WASM_POSIX_DEP_WORK_DIR/kandelo-sdk-zip.XXXXXX")"
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ]; then
+    STAGING="$(mktemp -d "$KANDELO_DEP_WORK_DIR/kandelo-sdk-zip.XXXXXX")"
 else
     STAGING="$(mktemp -d)"
 fi
@@ -190,12 +190,12 @@ mkdir -p "$STAGING/lib/llvm/lib/clang/$CLANG_MAJOR"
 # compiler-rt libraries (e.g. Darwin Mach-O archives) are not guest libraries.
 cp -RL "$HOST_CLANG_RESOURCE_DIR/include" "$STAGING/lib/llvm/lib/clang/$CLANG_MAJOR/"
 
-# --- lib/kandelo/wasm32posix/glue — the glue sources AND their headers. The SDK driver
+# --- lib/kandelo/wasm32-kandelo/glue — the glue sources AND their headers. The SDK driver
 # compiles the glue into every executable it links (the same way it does on
 # the build machine), and channel_syscall.c #includes abi_constants.h, so the
 # headers ship alongside the .c files.
-mkdir -p "$STAGING/lib/kandelo/wasm32posix/glue"
-cp -RL "$REPO_ROOT/libc/glue/." "$STAGING/lib/kandelo/wasm32posix/glue/"
+mkdir -p "$STAGING/lib/kandelo/wasm32-kandelo/glue"
+cp -RL "$REPO_ROOT/libc/glue/." "$STAGING/lib/kandelo/wasm32-kandelo/glue/"
 
 # --- bin — the SDK driver under every SDK tool name, and wasm-opt. One
 # driver program; the name it runs as selects the tool.
@@ -205,7 +205,7 @@ cp -L "$KANDELO_CC_DIR/kandelo-rustc-wrapper.wasm" "$STAGING/bin/kandelo-rustc-w
 cp -L "$BINARYEN_DIR/wasm-opt.wasm" "$STAGING/bin/wasm-opt"
 chmod 755 "$STAGING/bin/kandelo-cc" "$STAGING/bin/kandelo-rustc-wrapper" "$STAGING/bin/wasm-opt"
 for tool in cc c++ ar ranlib nm strip configure pkg-config; do
-    ln -s kandelo-cc "$STAGING/bin/wasm32posix-$tool"
+    ln -s kandelo-cc "$STAGING/bin/wasm32-kandelo-$tool"
 done
 for name in cc c89 c99 c++ clang clang++ cpp kandelo-go-tool; do
     ln -s kandelo-cc "$STAGING/bin/$name"
@@ -232,8 +232,8 @@ exec /usr/lib/llvm/bin/wasm-ld "$@"
 LD
 chmod 755 "$STAGING/bin/ld"
 
-# --- lib/kandelo/wasm32posix/config.site — autoconf cross-compilation cache ---
-cp "$REPO_ROOT/sdk/config.site" "$STAGING/lib/kandelo/wasm32posix/config.site"
+# --- lib/kandelo/wasm32-kandelo/config.site — autoconf cross-compilation cache ---
+cp "$REPO_ROOT/sdk/config.site" "$STAGING/lib/kandelo/wasm32-kandelo/config.site"
 
 bash "$SCRIPT_DIR/create-deterministic-zip.sh" "$STAGING" "$OUTPUT_FILE"
 

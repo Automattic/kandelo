@@ -18,13 +18,13 @@ WORK="$KANDELO_PACKAGE_WORK_DIR"
 SRC="$WORK/cmake-src"
 BUILD="$WORK/cmake-build"
 STAGE="$WORK/cmake-stage"
-VERSION="$WASM_POSIX_DEP_VERSION"
+VERSION="$KANDELO_DEP_VERSION"
 DATA_DIR="share/cmake-${VERSION%.*}"
 source "$REPO_ROOT/sdk/activate.sh"
 
 # The libraries come from their packages, through the resolver.
 dep_dir() {
-    local variable="WASM_POSIX_DEP_$1_DIR"
+    local variable="KANDELO_DEP_$1_DIR"
     local dir="${!variable:-}"
     [ -n "$dir" ] && [ -d "$dir" ] || {
         echo "ERROR: $variable is not set; build cmake through the resolver" >&2
@@ -39,10 +39,10 @@ JSONCPP_DIR="$(dep_dir JSONCPP)"
 CURL_DIR="$(dep_dir LIBCURL)"
 OPENSSL_DIR="$(dep_dir OPENSSL)"
 
-SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
-export WASM_POSIX_DEP_WORK_DIR="$WORK"
+SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
+export KANDELO_DEP_WORK_DIR="$WORK"
 SYSROOT="$(kandelo_package_prepare_private_sysroot cmake "$SYSROOT" libcxx)"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 rm -rf "$SRC" "$BUILD" "$STAGE"
 kandelo_package_stage_primary_source cmake "$SRC" "$WORK"
@@ -77,7 +77,7 @@ export PKG_CONFIG_PATH="$CURL_DIR/lib/pkgconfig:$OPENSSL_DIR/lib/pkgconfig:$ZLIB
 # search prefix inside the sysroot, so libarchive is told where iconv.h is.
 cmake -G "Unix Makefiles" -S "$SRC" -B "$BUILD" \
     -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
-    -DPKG_CONFIG_EXECUTABLE="$(command -v wasm32posix-pkg-config)" \
+    -DPKG_CONFIG_EXECUTABLE="$(command -v wasm32-kandelo-pkg-config)" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_FLAGS="$FLAGS" \
     -DCMAKE_CXX_FLAGS="$FLAGS" \
@@ -146,13 +146,13 @@ cp -R "$STAGE/usr/share/doc/cmake-${VERSION%.*}" "$DATA/share/doc/cmake-${VERSIO
 bash "$REPO_ROOT/images/vfs/scripts/create-deterministic-zip.sh" "$DATA" "$WORK/cmake-data.zip"
 
 cd "$REPO_ROOT"
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
 fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 for tool in cmake ctest cpack; do
-    WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
+    KANDELO_INSTALL_FORK_INSTRUMENTATION=auto \
         install_local_binary cmake "$WORK/$tool.wasm" "$tool.wasm"
 done
-WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled \
+KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled \
     install_local_binary cmake "$WORK/cmake-data.zip" cmake-data.zip

@@ -19,7 +19,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use serde::Serialize;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use tcp::Stream;
 use wire::{Binding, Broken, Control, Datagram, Endpoint, HOST, MAX_BINDINGS, MAX_MEMBERS, Member, StreamId};

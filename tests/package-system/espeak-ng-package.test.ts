@@ -86,7 +86,7 @@ describe("espeak-ng package contract", () => {
     );
     expect(build).toContain('cp "$CROSS_BUILD_DIR/src/espeak-ng.wasm"');
     expect(provenance).toContain('"sdk/cmake/kandelo-toolchain-common.cmake"');
-    expect(build).toContain("WASM_POSIX_DEP_OUT_DIR");
+    expect(build).toContain("KANDELO_DEP_OUT_DIR");
     expect(manifest).toContain('wasm = "espeak-ng.wasm"');
   });
 

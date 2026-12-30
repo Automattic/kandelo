@@ -10,8 +10,8 @@
 //! program cannot damage it, a fork child gets it together with the memory it
 //! describes, and exec and exit drop it.
 
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::libraries::{CHUNK_BYTES, MAX_CHANGE_BYTES, MAX_CHANGES, MAX_LIBRARIES, change, header, library};
+use kandelo_shared::Errno;
+use kandelo_shared::libraries::{CHUNK_BYTES, MAX_CHANGE_BYTES, MAX_CHANGES, MAX_LIBRARIES, change, header, library};
 
 use crate::IoBuffer;
 use crate::io_owner::IoArc;

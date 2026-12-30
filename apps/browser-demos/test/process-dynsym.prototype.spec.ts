@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const fixture = new URL(
-  process.env.KANDELO_LOADER_FIXTURE_ARCH === "wasm64posix"
+  process.env.KANDELO_LOADER_FIXTURE_ARCH === "wasm64-kandelo"
     ? "../../../.scratch/dynsym-wasm64/process-dynsym.wasm"
     : "../../../.scratch/process-dynsym.wasm",
   import.meta.url,
@@ -104,7 +104,7 @@ for (const [kind, title] of [
 }
 
 test("guest loader identifies the required format for incompatible plugins", async ({ page }) => {
-  const wasm64 = process.env.KANDELO_LOADER_FIXTURE_ARCH === "wasm64posix";
+  const wasm64 = process.env.KANDELO_LOADER_FIXTURE_ARCH === "wasm64-kandelo";
   const otherWidth = new URL(
     wasm64 ? "../../../.scratch/process-dynsym-side.so" : "../../../.scratch/dynsym-wasm64/process-dynsym-side.so",
     import.meta.url,

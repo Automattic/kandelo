@@ -23,18 +23,18 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 # shellcheck source=/dev/null
 source "$REPO_ROOT/sdk/activate.sh"
 
-LIBDRM_VERSION="$WASM_POSIX_DEP_VERSION"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:?WASM_POSIX_DEP_OUT_DIR must name the resolver staging directory}"
-TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
+LIBDRM_VERSION="$KANDELO_DEP_VERSION"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:?KANDELO_DEP_OUT_DIR must name the resolver staging directory}"
+TARGET_ARCH="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
 
 case "$TARGET_ARCH" in
-    wasm32) SDK_TARGET=wasm32posix DEFAULT_SYSROOT="$REPO_ROOT/sysroot" ;;
-    wasm64) SDK_TARGET=wasm64posix DEFAULT_SYSROOT="$REPO_ROOT/sysroot64" ;;
+    wasm32) SDK_TARGET=wasm32-kandelo DEFAULT_SYSROOT="$REPO_ROOT/sysroot" ;;
+    wasm64) SDK_TARGET=wasm64-kandelo DEFAULT_SYSROOT="$REPO_ROOT/sysroot64" ;;
     *) echo "ERROR: unsupported libdrm target architecture: $TARGET_ARCH" >&2; exit 1 ;;
 esac
-export WASM_POSIX_SYSROOT="${WASM_POSIX_SYSROOT:-$DEFAULT_SYSROOT}"
+export KANDELO_SYSROOT="${KANDELO_SYSROOT:-$DEFAULT_SYSROOT}"
 CC="$SDK_TARGET-cc"
 AR="$SDK_TARGET-ar"
 for tool in "$CC" "$AR" curl tar shasum python3; do

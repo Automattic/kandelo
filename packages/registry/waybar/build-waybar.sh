@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 #
-# Build Waybar 0.14.0 (waybar.wasm) for wasm32-posix-kernel.
+# Build Waybar 0.14.0 (waybar.wasm) for Kandelo.
 #
 # Waybar is meson-only, so this is a meson bypass (docs/porting-guide.md):
 # wayland-scanner generates the protocol glue, then the upstream
 # meson.build's source list — core + the dep-free compositor module
 # families (sway, hyprland, river, dwl, niri, wayfire, wlr-taskbar) +
-# the is_linux block — compiles with wasm32posix-c++. Optional-dep
+# the is_linux block — compiles with wasm32-kandelo-c++. Optional-dep
 # modules stay out exactly as a meson build without those deps would
 # leave them. simpleclock.cpp replaces clock.cpp: no chrono-timezone
 # database exists on this libc++ (LIBCXX_ENABLE_RANDOM_DEVICE=OFF tree,
@@ -15,8 +15,8 @@
 # Honors the dep-resolver build-script contract (see
 # docs/package-management.md). When invoked via
 # `cargo xtask build-deps resolve waybar`, env vars are set by the
-# resolver: WASM_POSIX_DEP_OUT_DIR / _VERSION / _SOURCE_URL /
-# _SOURCE_SHA256, plus WASM_POSIX_DEP_<DEP>_DIR per depends_on entry.
+# resolver: KANDELO_DEP_OUT_DIR / _VERSION / _SOURCE_URL /
+# _SOURCE_SHA256, plus KANDELO_DEP_<DEP>_DIR per depends_on entry.
 
 set -euo pipefail
 
@@ -32,76 +32,76 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/waybar-src"
 
-WAYBAR_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/waybar-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+WAYBAR_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/waybar-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/waybar-build"
 
-for tool in wasm32posix-c++ wasm32posix-cc wayland-scanner; do
+for tool in wasm32-kandelo-c++ wasm32-kandelo-cc wayland-scanner; do
     if ! command -v "$tool" &>/dev/null; then
         echo "ERROR: $tool not found. Enter scripts/dev-shell.sh." >&2
         exit 1
     fi
 done
 
-GTKMM3_PREFIX="${WASM_POSIX_DEP_GTKMM3_DIR:?WASM_POSIX_DEP_GTKMM3_DIR not set (must be invoked via cargo xtask build-deps resolve waybar)}"
-GTK_LAYER_SHELL_PREFIX="${WASM_POSIX_DEP_GTK_LAYER_SHELL_DIR:?WASM_POSIX_DEP_GTK_LAYER_SHELL_DIR not set}"
-GLIBMM_PREFIX="${WASM_POSIX_DEP_GLIBMM_DIR:?WASM_POSIX_DEP_GLIBMM_DIR not set}"
-CAIROMM_PREFIX="${WASM_POSIX_DEP_CAIROMM_DIR:?WASM_POSIX_DEP_CAIROMM_DIR not set}"
-PANGOMM_PREFIX="${WASM_POSIX_DEP_PANGOMM_DIR:?WASM_POSIX_DEP_PANGOMM_DIR not set}"
-ATKMM_PREFIX="${WASM_POSIX_DEP_ATKMM_DIR:?WASM_POSIX_DEP_ATKMM_DIR not set}"
-LIBSIGCXX_PREFIX="${WASM_POSIX_DEP_LIBSIGCXX_DIR:?WASM_POSIX_DEP_LIBSIGCXX_DIR not set}"
-JSONCPP_PREFIX="${WASM_POSIX_DEP_JSONCPP_DIR:?WASM_POSIX_DEP_JSONCPP_DIR not set}"
-SPDLOG_PREFIX="${WASM_POSIX_DEP_SPDLOG_DIR:?WASM_POSIX_DEP_SPDLOG_DIR not set}"
-FMT_PREFIX="${WASM_POSIX_DEP_FMT_DIR:?WASM_POSIX_DEP_FMT_DIR not set}"
-LIBXKBREGISTRY_PREFIX="${WASM_POSIX_DEP_LIBXKBREGISTRY_DIR:?WASM_POSIX_DEP_LIBXKBREGISTRY_DIR not set}"
-GTK3_PREFIX="${WASM_POSIX_DEP_GTK3_DIR:?WASM_POSIX_DEP_GTK3_DIR not set}"
-GLIB_PREFIX="${WASM_POSIX_DEP_GLIB_DIR:?WASM_POSIX_DEP_GLIB_DIR not set}"
-ATK_PREFIX="${WASM_POSIX_DEP_ATK_DIR:?WASM_POSIX_DEP_ATK_DIR not set}"
-PANGO_PREFIX="${WASM_POSIX_DEP_PANGO_DIR:?WASM_POSIX_DEP_PANGO_DIR not set}"
-CAIRO_PREFIX="${WASM_POSIX_DEP_CAIRO_DIR:?WASM_POSIX_DEP_CAIRO_DIR not set}"
-GDK_PIXBUF_PREFIX="${WASM_POSIX_DEP_GDK_PIXBUF_DIR:?WASM_POSIX_DEP_GDK_PIXBUF_DIR not set}"
-HARFBUZZ_PREFIX="${WASM_POSIX_DEP_HARFBUZZ_DIR:?WASM_POSIX_DEP_HARFBUZZ_DIR not set}"
-FRIBIDI_PREFIX="${WASM_POSIX_DEP_FRIBIDI_DIR:?WASM_POSIX_DEP_FRIBIDI_DIR not set}"
-LIBEPOXY_PREFIX="${WASM_POSIX_DEP_LIBEPOXY_DIR:?WASM_POSIX_DEP_LIBEPOXY_DIR not set}"
-PIXMAN_PREFIX="${WASM_POSIX_DEP_PIXMAN_DIR:?WASM_POSIX_DEP_PIXMAN_DIR not set}"
-FONTCONFIG_PREFIX="${WASM_POSIX_DEP_FONTCONFIG_DIR:?WASM_POSIX_DEP_FONTCONFIG_DIR not set}"
-FREETYPE_PREFIX="${WASM_POSIX_DEP_FREETYPE_DIR:?WASM_POSIX_DEP_FREETYPE_DIR not set}"
-LIBPNG_PREFIX="${WASM_POSIX_DEP_LIBPNG_DIR:?WASM_POSIX_DEP_LIBPNG_DIR not set}"
-LIBXML2_PREFIX="${WASM_POSIX_DEP_LIBXML2_DIR:?WASM_POSIX_DEP_LIBXML2_DIR not set}"
+GTKMM3_PREFIX="${KANDELO_DEP_GTKMM3_DIR:?KANDELO_DEP_GTKMM3_DIR not set (must be invoked via cargo xtask build-deps resolve waybar)}"
+GTK_LAYER_SHELL_PREFIX="${KANDELO_DEP_GTK_LAYER_SHELL_DIR:?KANDELO_DEP_GTK_LAYER_SHELL_DIR not set}"
+GLIBMM_PREFIX="${KANDELO_DEP_GLIBMM_DIR:?KANDELO_DEP_GLIBMM_DIR not set}"
+CAIROMM_PREFIX="${KANDELO_DEP_CAIROMM_DIR:?KANDELO_DEP_CAIROMM_DIR not set}"
+PANGOMM_PREFIX="${KANDELO_DEP_PANGOMM_DIR:?KANDELO_DEP_PANGOMM_DIR not set}"
+ATKMM_PREFIX="${KANDELO_DEP_ATKMM_DIR:?KANDELO_DEP_ATKMM_DIR not set}"
+LIBSIGCXX_PREFIX="${KANDELO_DEP_LIBSIGCXX_DIR:?KANDELO_DEP_LIBSIGCXX_DIR not set}"
+JSONCPP_PREFIX="${KANDELO_DEP_JSONCPP_DIR:?KANDELO_DEP_JSONCPP_DIR not set}"
+SPDLOG_PREFIX="${KANDELO_DEP_SPDLOG_DIR:?KANDELO_DEP_SPDLOG_DIR not set}"
+FMT_PREFIX="${KANDELO_DEP_FMT_DIR:?KANDELO_DEP_FMT_DIR not set}"
+LIBXKBREGISTRY_PREFIX="${KANDELO_DEP_LIBXKBREGISTRY_DIR:?KANDELO_DEP_LIBXKBREGISTRY_DIR not set}"
+GTK3_PREFIX="${KANDELO_DEP_GTK3_DIR:?KANDELO_DEP_GTK3_DIR not set}"
+GLIB_PREFIX="${KANDELO_DEP_GLIB_DIR:?KANDELO_DEP_GLIB_DIR not set}"
+ATK_PREFIX="${KANDELO_DEP_ATK_DIR:?KANDELO_DEP_ATK_DIR not set}"
+PANGO_PREFIX="${KANDELO_DEP_PANGO_DIR:?KANDELO_DEP_PANGO_DIR not set}"
+CAIRO_PREFIX="${KANDELO_DEP_CAIRO_DIR:?KANDELO_DEP_CAIRO_DIR not set}"
+GDK_PIXBUF_PREFIX="${KANDELO_DEP_GDK_PIXBUF_DIR:?KANDELO_DEP_GDK_PIXBUF_DIR not set}"
+HARFBUZZ_PREFIX="${KANDELO_DEP_HARFBUZZ_DIR:?KANDELO_DEP_HARFBUZZ_DIR not set}"
+FRIBIDI_PREFIX="${KANDELO_DEP_FRIBIDI_DIR:?KANDELO_DEP_FRIBIDI_DIR not set}"
+LIBEPOXY_PREFIX="${KANDELO_DEP_LIBEPOXY_DIR:?KANDELO_DEP_LIBEPOXY_DIR not set}"
+PIXMAN_PREFIX="${KANDELO_DEP_PIXMAN_DIR:?KANDELO_DEP_PIXMAN_DIR not set}"
+FONTCONFIG_PREFIX="${KANDELO_DEP_FONTCONFIG_DIR:?KANDELO_DEP_FONTCONFIG_DIR not set}"
+FREETYPE_PREFIX="${KANDELO_DEP_FREETYPE_DIR:?KANDELO_DEP_FREETYPE_DIR not set}"
+LIBPNG_PREFIX="${KANDELO_DEP_LIBPNG_DIR:?KANDELO_DEP_LIBPNG_DIR not set}"
+LIBXML2_PREFIX="${KANDELO_DEP_LIBXML2_DIR:?KANDELO_DEP_LIBXML2_DIR not set}"
 # libxml2 converts encodings through GNU libiconv, so every link that
 # names libxml2.a (fontconfig parses its configuration with it) needs it.
-LIBICONV_PREFIX="${WASM_POSIX_DEP_LIBICONV_DIR:?WASM_POSIX_DEP_LIBICONV_DIR not set}"
-ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:?WASM_POSIX_DEP_ZLIB_DIR not set}"
-LIBWAYLAND_PREFIX="${WASM_POSIX_DEP_LIBWAYLAND_DIR:?WASM_POSIX_DEP_LIBWAYLAND_DIR not set}"
-LIBXKBCOMMON_PREFIX="${WASM_POSIX_DEP_LIBXKBCOMMON_DIR:?WASM_POSIX_DEP_LIBXKBCOMMON_DIR not set}"
-PROTOCOLS_XML="${WASM_POSIX_DEP_WAYLAND_PROTOCOLS_DIR:?WASM_POSIX_DEP_WAYLAND_PROTOCOLS_DIR not set}/share/wayland-protocols"
-LIBFFI_PREFIX="${WASM_POSIX_DEP_LIBFFI_DIR:?WASM_POSIX_DEP_LIBFFI_DIR not set}"
-PCRE2_PREFIX="${WASM_POSIX_DEP_PCRE2_DIR:?WASM_POSIX_DEP_PCRE2_DIR not set}"
-# wasm32posix-c++ resolves libc++ headers through the sysroot. Project a
+LIBICONV_PREFIX="${KANDELO_DEP_LIBICONV_DIR:?KANDELO_DEP_LIBICONV_DIR not set}"
+ZLIB_PREFIX="${KANDELO_DEP_ZLIB_DIR:?KANDELO_DEP_ZLIB_DIR not set}"
+LIBWAYLAND_PREFIX="${KANDELO_DEP_LIBWAYLAND_DIR:?KANDELO_DEP_LIBWAYLAND_DIR not set}"
+LIBXKBCOMMON_PREFIX="${KANDELO_DEP_LIBXKBCOMMON_DIR:?KANDELO_DEP_LIBXKBCOMMON_DIR not set}"
+PROTOCOLS_XML="${KANDELO_DEP_WAYLAND_PROTOCOLS_DIR:?KANDELO_DEP_WAYLAND_PROTOCOLS_DIR not set}/share/wayland-protocols"
+LIBFFI_PREFIX="${KANDELO_DEP_LIBFFI_DIR:?KANDELO_DEP_LIBFFI_DIR not set}"
+PCRE2_PREFIX="${KANDELO_DEP_PCRE2_DIR:?KANDELO_DEP_PCRE2_DIR not set}"
+# wasm32-kandelo-c++ resolves libc++ headers through the sysroot. Project a
 # private sysroot with the resolved libcxx overlaid: the worktree SDK seed
 # is an input tree for every package build and must hold no symlink
 # (mariadb pattern — see scripts/package-build-roots.sh).
-SDK_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+SDK_SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 SYSROOT="$(
     kandelo_package_prepare_private_sysroot waybar "$SDK_SYSROOT" libcxx
 )"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # --- Stage verified source ---
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified waybar $WAYBAR_VERSION source..."
     kandelo_package_stage_verified_source waybar "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
 fi
 
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: waybar resolver output directory must start empty" >&2
         exit 1
@@ -251,7 +251,7 @@ echo "==> Compiling ${#TUS[@]} C++ TUs + protocol glue for wasm32 (-j$NCPU)..."
 compile_cxx() {
     local tu="$1"
     local obj="$BUILD_DIR/$(echo "$tu" | sed 's#/#_#g; s#\.cpp$#.o#')"
-    wasm32posix-c++ -c -std=c++20 -O2 -fwasm-exceptions \
+    wasm32-kandelo-c++ -c -std=c++20 -O2 -fwasm-exceptions \
         "${DEFINES[@]}" "${INCLUDES[@]}" \
         "$SRC_DIR/$tu" -o "$obj"
 }
@@ -265,10 +265,10 @@ wait
 PROTO_OBJS=()
 for c in "$GEN"/*-protocol.c; do
     obj="$BUILD_DIR/$(basename "$c" .c).o"
-    wasm32posix-cc -c -O2 "-I$GEN" "-I$LIBWAYLAND_PREFIX/include" "$c" -o "$obj"
+    wasm32-kandelo-cc -c -O2 "-I$GEN" "-I$LIBWAYLAND_PREFIX/include" "$c" -o "$obj"
     PROTO_OBJS+=("$obj")
 done
-wasm32posix-cc -c -O2 "$SCRIPT_DIR/src/glib-static-init.c" \
+wasm32-kandelo-cc -c -O2 "$SCRIPT_DIR/src/glib-static-init.c" \
     -o "$BUILD_DIR/glib-static-init.o"
 
 OBJS=()
@@ -282,7 +282,7 @@ done
 # reaches the sysroot GL driver and gbm/drm stubs (built by build-musl.sh
 # and build-dri-stubs.sh), the same archives every DRI program links.
 echo "==> Linking waybar.wasm..."
-wasm32posix-c++ "${OBJS[@]}" "${PROTO_OBJS[@]}" \
+wasm32-kandelo-c++ "${OBJS[@]}" "${PROTO_OBJS[@]}" \
     "$BUILD_DIR/glib-static-init.o" \
     "$GTK_LAYER_SHELL_PREFIX/lib/libgtk-layer-shell.a" \
     "$GTKMM3_PREFIX/lib/libgtkmm-3.0.a" \
@@ -340,9 +340,9 @@ mv "$BUILD_DIR/waybar.wasm.instr" "$BUILD_DIR/waybar.wasm"
 
 # A resolver caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
 source "$REPO_ROOT/scripts/install-local-binary.sh"

@@ -16,8 +16,8 @@ output="${SQLITE_TEST_VFS_OUT:-$REPO_ROOT/apps/browser-demos/public/sqlite-test.
 [ -d "$source_tree/test" ] || { echo "SQLite staged full-source input omits test/: $source_tree" >&2; exit 1; }
 [ -f "$tcl_runtime/init.tcl" ] || { echo "SQLite staged Tcl runtime-library input omits init.tcl: $tcl_runtime" >&2; exit 1; }
 
-if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
-  xtask=("$WASM_POSIX_XTASK_BIN")
+if [ -n "${KANDELO_XTASK_BIN:-}" ]; then
+  xtask=("$KANDELO_XTASK_BIN")
 else
   host_target="$(rustc -vV | awk '/^host: / {print $2}')"
   [ -n "$host_target" ] || { echo "ERROR: rustc did not report its host target" >&2; exit 1; }

@@ -102,7 +102,7 @@ use alloc::collections::BTreeMap;
 use core::cell::UnsafeCell;
 
 use sha2::{Digest, Sha256};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 /// Longest seed accepted. The kernel export passes the host's 64-bit seed as
 /// its 8 little-endian bytes; the bound keeps the input to the digest small.
@@ -270,7 +270,7 @@ impl Determinism {
 /// Whether `clock_id`, as the syscall layer hands it to the host, names the
 /// wall clock this mode replaces.
 pub fn is_realtime_clock(clock_id: u32) -> bool {
-    use wasm_posix_shared::clock::{CLOCK_REALTIME, CLOCK_REALTIME_COARSE};
+    use kandelo_shared::clock::{CLOCK_REALTIME, CLOCK_REALTIME_COARSE};
     clock_id == CLOCK_REALTIME || clock_id == CLOCK_REALTIME_COARSE
 }
 
@@ -332,7 +332,7 @@ pub fn monotonic_for_current_task() -> Option<(i64, i64)> {
 /// Whether `clock_id`, as the syscall layer hands it to the host, is the
 /// guest's monotonic clock family this mode replaces.
 pub fn is_monotonic_clock(clock_id: u32) -> bool {
-    use wasm_posix_shared::clock::{CLOCK_BOOTTIME, CLOCK_MONOTONIC, CLOCK_MONOTONIC_COARSE};
+    use kandelo_shared::clock::{CLOCK_BOOTTIME, CLOCK_MONOTONIC, CLOCK_MONOTONIC_COARSE};
     clock_id == CLOCK_MONOTONIC || clock_id == CLOCK_MONOTONIC_COARSE || clock_id == CLOCK_BOOTTIME
 }
 
@@ -530,15 +530,15 @@ mod tests {
         assert_eq!(d.monotonic(100, 0), (MONOTONIC_BASE_SEC as i64, 2_002));
         d.credit_wait(100, 0, 3_000_000_000);
         assert_eq!(d.monotonic(100, 0).0, MONOTONIC_BASE_SEC as i64 + 3);
-        assert!(is_monotonic_clock(wasm_posix_shared::clock::CLOCK_MONOTONIC));
-        assert!(is_monotonic_clock(wasm_posix_shared::clock::CLOCK_BOOTTIME));
-        assert!(!is_monotonic_clock(wasm_posix_shared::clock::CLOCK_REALTIME));
-        assert!(!is_monotonic_clock(wasm_posix_shared::clock::CLOCK_PROCESS_CPUTIME_ID));
+        assert!(is_monotonic_clock(kandelo_shared::clock::CLOCK_MONOTONIC));
+        assert!(is_monotonic_clock(kandelo_shared::clock::CLOCK_BOOTTIME));
+        assert!(!is_monotonic_clock(kandelo_shared::clock::CLOCK_REALTIME));
+        assert!(!is_monotonic_clock(kandelo_shared::clock::CLOCK_PROCESS_CPUTIME_ID));
     }
 
     #[test]
     fn only_the_wall_clock_is_replaced() {
-        use wasm_posix_shared::clock::*;
+        use kandelo_shared::clock::*;
         assert!(is_realtime_clock(CLOCK_REALTIME));
         assert!(is_realtime_clock(CLOCK_REALTIME_COARSE));
         for id in [

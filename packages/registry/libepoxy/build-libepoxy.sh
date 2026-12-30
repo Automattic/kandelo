@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build libepoxy 1.5.4 (libepoxy.a) for wasm32-posix-kernel.
+# Build libepoxy 1.5.4 (libepoxy.a) for Kandelo.
 #
 # The release tarball is the raw git tag — no pre-generated configure —
 # so the script runs autoreconf first. EGL dispatch only, no GLX, no
@@ -17,10 +17,10 @@
 # `cargo xtask build-deps resolve libepoxy`, env vars are set by the
 # resolver:
 #
-#     WASM_POSIX_DEP_OUT_DIR          # install prefix
-#     WASM_POSIX_DEP_VERSION          # upstream version
-#     WASM_POSIX_DEP_SOURCE_URL       # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256    # expected sha256 of the tarball
+#     KANDELO_DEP_OUT_DIR          # install prefix
+#     KANDELO_DEP_VERSION          # upstream version
+#     KANDELO_DEP_SOURCE_URL       # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256    # expected sha256 of the tarball
 
 set -euo pipefail
 
@@ -36,15 +36,15 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/libepoxy-src"
 
-LIBEPOXY_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/libepoxy-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+LIBEPOXY_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/libepoxy-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/libepoxy-build"
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Enter scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Enter scripts/dev-shell.sh." >&2
     exit 1
 fi
 
@@ -52,7 +52,7 @@ fi
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified libepoxy $LIBEPOXY_VERSION source..."
     kandelo_package_stage_verified_source libepoxy "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
 fi
 
@@ -68,7 +68,7 @@ fi
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: libepoxy resolver output directory must start empty" >&2
         exit 1
@@ -84,7 +84,7 @@ PC_DIR="$BUILD_DIR/pkgconfig"
 mkdir -p "$PC_DIR"
 cat > "$PC_DIR/egl.pc" <<EOF
 Name: egl
-Description: EGL platform types for wasm32-posix-kernel (headers only)
+Description: EGL platform types for Kandelo (headers only)
 Version: 1.5
 Cflags: -I$SCRIPT_DIR/src
 EOF
@@ -95,16 +95,16 @@ echo "==> Configuring libepoxy for wasm32..."
     CFLAGS="-O2" \
     PKG_CONFIG_PATH="$PC_DIR" \
     "$SRC_DIR/configure" \
-        --host="$(wasm32posix-configure --print-host)" \
+        --host="$(wasm32-kandelo-configure --print-host)" \
         --prefix="$INSTALL_DIR" \
         --enable-static \
         --disable-shared \
         --enable-egl=yes \
         --enable-glx=no \
         --enable-x11=no \
-        CC=wasm32posix-cc \
-        AR=wasm32posix-ar \
-        RANLIB=wasm32posix-ranlib
+        CC=wasm32-kandelo-cc \
+        AR=wasm32-kandelo-ar \
+        RANLIB=wasm32-kandelo-ranlib
 
     echo "==> Building libepoxy..."
     make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" -C src
@@ -121,7 +121,7 @@ prefix=$INSTALL_DIR
 includedir=\${prefix}/include
 
 Name: egl
-Description: EGL platform types for wasm32-posix-kernel (headers only)
+Description: EGL platform types for Kandelo (headers only)
 Version: 1.5
 Cflags: -I\${includedir}
 EOF

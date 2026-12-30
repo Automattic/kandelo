@@ -208,7 +208,7 @@ function image(): Uint8Array | Promise<Uint8Array> {
 }
 
 describe("spidermonkey-node ESM probe", () => {
-  const envNode = process.env.WASM_POSIX_ESM_PROBE_NODE;
+  const envNode = process.env.KANDELO_ESM_PROBE_NODE;
   const nodeWasm =
     (envNode && existsSync(envNode))
       ? envNode

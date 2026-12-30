@@ -11,7 +11,7 @@
 //! model can reuse them.
 use super::*;
 use alloc::vec::Vec;
-use wasm_posix_shared::kgpu::Extent as DeviceExtent;
+use kandelo_shared::kgpu::Extent as DeviceExtent;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct DevicePinId(u64);

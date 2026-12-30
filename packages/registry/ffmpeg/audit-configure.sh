@@ -31,7 +31,7 @@ config)
     # Every system function configure claims must be defined in libc.a.
     funcs=$(awk '/^SYSTEM_FUNCS="/{f=1;next} f&&/^"/{exit} f{print $1}' "$tree/configure")
     [ -n "$funcs" ] || { echo "audit: SYSTEM_FUNCS list not found in configure" >&2; exit 1; }
-    defined=$(wasm32posix-nm --defined-only "$sysroot/lib/libc.a" | awk 'NF>=2{print $NF}' | sort -u)
+    defined=$(wasm32-kandelo-nm --defined-only "$sysroot/lib/libc.a" | awk 'NF>=2{print $NF}' | sort -u)
     [ -n "$defined" ] || { echo "audit: no symbols read from $sysroot/lib/libc.a" >&2; exit 1; }
     for fn in $funcs; do
         up=$(printf '%s' "$fn" | tr '[:lower:]' '[:upper:]')

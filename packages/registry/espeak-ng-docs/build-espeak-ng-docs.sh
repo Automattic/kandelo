@@ -15,7 +15,7 @@ REPO_ROOT="$(cd "$HERE/../../.." && pwd)"
 source "$REPO_ROOT/scripts/install-package-man-pages.sh"
 kandelo_man_pages_stage_source "$HERE"
 SRC="$KANDELO_MAN_PAGES_SOURCE"
-DATE="$(kandelo_man_pages_release_date "$WASM_POSIX_DEP_VERSION" 1.52.0=2024-12-12)"
+DATE="$(kandelo_man_pages_release_date "$KANDELO_DEP_VERSION" 1.52.0=2024-12-12)"
 
 OUT="$SRC/kandelo-man"
 rm -rf "$OUT"

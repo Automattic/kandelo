@@ -21,7 +21,7 @@ const artifactNames = [
   "programs/wasm32/kandelo-sdk.zip",
   ...utilityPaths,
 ];
-const sourceOnly = process.env.WASM_POSIX_RESOLUTION_POLICY === "source-only-v1";
+const sourceOnly = process.env.KANDELO_RESOLUTION_POLICY === "source-only-v1";
 const snapshotSession = sourceOnly ? createSourceOnlyBinarySnapshotSession() : null;
 const artifacts = snapshotSession
   ? snapshotSession.snapshots(artifactNames, 512 * 1024 * 1024)

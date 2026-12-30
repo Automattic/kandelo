@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Erlang/OTP BEAM VM for wasm32-posix-kernel.
+# Build Erlang/OTP BEAM VM for Kandelo.
 #
 # Cross-compilation uses the declared same-release host Erlang/OTP for native
-# generators and the wasm32posix SDK toolchain for target artifacts.
+# generators and the wasm32-kandelo SDK toolchain for target artifacts.
 #
 # Requires: host Erlang/OTP 28 in PATH (provided by scripts/dev-shell.sh).
 #
@@ -15,24 +15,24 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
-OTP_VERSION="$WASM_POSIX_DEP_VERSION"
+OTP_VERSION="$KANDELO_DEP_VERSION"
 OTP_TAG="OTP-${OTP_VERSION}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+TARGET_ARCH="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
 
 if [ "$TARGET_ARCH" != "wasm32" ]; then
     echo "ERROR: Erlang/OTP currently supports only wasm32, got: $TARGET_ARCH" >&2
     exit 1
 fi
 if ! [[ "$SOURCE_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
-    echo "ERROR: WASM_POSIX_DEP_SOURCE_SHA256 must be an exact lowercase sha256" >&2
+    echo "ERROR: KANDELO_DEP_SOURCE_SHA256 must be an exact lowercase sha256" >&2
     exit 1
 fi
 
 
-WORK_DIR="${WASM_POSIX_DEP_WORK_DIR:-$SCRIPT_DIR}"
-OUT_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR}"
+WORK_DIR="${KANDELO_DEP_WORK_DIR:-$SCRIPT_DIR}"
+OUT_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR}"
 ARTIFACT_DIR="$WORK_DIR/package-artifacts"
 SRC_DIR="$WORK_DIR/erlang-src"
 SOURCE_MARKER="$SRC_DIR/.kandelo-erlang-source"
@@ -40,8 +40,8 @@ HOST_BOOTSTRAP_ROOT="$WORK_DIR/erlang-host-path"
 INSTALL_DIR="$WORK_DIR/erlang-install"
 DOWNLOAD_DIR="$WORK_DIR/downloads"
 SOURCE_ARCHIVE="$DOWNLOAD_DIR/otp-${OTP_VERSION}.tar.gz"
-SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
-CONFIG_SITE="$WORK_DIR/config.site-wasm32-posix"
+SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
+CONFIG_SITE="$WORK_DIR/config.site-wasm32-kandelo"
 
 mkdir -p "$WORK_DIR" "$OUT_DIR" "$ARTIFACT_DIR" "$DOWNLOAD_DIR"
 
@@ -50,7 +50,7 @@ mkdir -p "$WORK_DIR" "$OUT_DIR" "$ARTIFACT_DIR" "$DOWNLOAD_DIR"
 # output remains below the caller-owned work/output roots above.
 # shellcheck source=/dev/null
 source "$REPO_ROOT/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 NPROC="$(sysctl -n hw.ncpu 2>/dev/null || nproc)"
 PACKAGE_TAR=tar
@@ -69,8 +69,8 @@ if [ ! -f "$SYSROOT/lib/libc.a" ]; then
     exit 1
 fi
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found after sourcing sdk/activate.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found after sourcing sdk/activate.sh." >&2
     exit 1
 fi
 
@@ -120,7 +120,7 @@ mkdir -p "$HOST_BOOTSTRAP_ROOT/bootstrap/bin"
 # Keep the generated configure cache under the caller-owned work root. The
 # checked-in file documents the same answers but remains an immutable recipe.
 cat > "$CONFIG_SITE" << 'SITE_EOF'
-# config.site for Erlang/OTP cross-compilation to wasm32-posix
+# config.site for Erlang/OTP cross-compilation to wasm32-kandelo
 #
 # Our linker uses --allow-undefined, so ALL link-based function detection
 # passes. We must explicitly override what we don't have.
@@ -313,8 +313,8 @@ SITE_EOF
 
 echo "==> Created config.site: $CONFIG_SITE"
 
-# --- Phase 3: Cross-compile ERTS for wasm32-posix ---
-echo "==> Phase 3: Cross-compiling Erlang/OTP for wasm32-posix..."
+# --- Phase 3: Cross-compile ERTS for wasm32-kandelo ---
+echo "==> Phase 3: Cross-compiling Erlang/OTP for wasm32-kandelo..."
 cd "$SRC_DIR"
 
 # Clean target outputs while preserving the separately saved bootstrap tree.
@@ -339,11 +339,11 @@ mkdir -p "$INSTALL_DIR" "$ARTIFACT_DIR"
 # the function around that call. libkandelo-mprotect says truthfully what
 # WebAssembly cannot do.
 CONFIG_SITE="$CONFIG_SITE" \
-CC="wasm32posix-cc" \
-CXX="wasm32posix-c++" \
-AR="wasm32posix-ar" \
-RANLIB="wasm32posix-ranlib" \
-LD="wasm32posix-cc" \
+CC="wasm32-kandelo-cc" \
+CXX="wasm32-kandelo-c++" \
+AR="wasm32-kandelo-ar" \
+RANLIB="wasm32-kandelo-ranlib" \
+LD="wasm32-kandelo-cc" \
 LDFLAGS="-Wl,--allow-multiple-definition" \
 CFLAGS="-O2 -DNO_JUMP_TABLE -fno-stack-protector -D__linux__ -D_GNU_SOURCE \
     -ffile-prefix-map=$SRC_DIR=/usr/src/erlang-otp-$OTP_VERSION \
@@ -687,9 +687,9 @@ echo "==> Install directory: $INSTALL_DIR"
 # Validate and, when the real OTP forker imports fork(), instrument the final
 # BEAM module through Kandelo's normal continuation pipeline. The retired
 # wasm32 patch that disabled the forker is deliberately not applied.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 install_local_binary erlang "$ARTIFACT_DIR/erlang.wasm"
@@ -813,7 +813,7 @@ install_local_runtime_file erlang "$OTP_TARBALL"
 # Direct developer builds historically leave convenient copies beside the
 # recipe. Resolver and package callers instead receive the exact same bytes
 # through the executable/runtime-file caller-owned output contract above.
-if [ -z "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -z "${KANDELO_DEP_OUT_DIR:-}" ]; then
     cp "$ARTIFACT_DIR/erlang.wasm" "$OUT_DIR/erlang.wasm"
     cp "$OTP_TARBALL" "$OUT_DIR/erlang-otp.tar.zst"
 fi

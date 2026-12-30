@@ -25,7 +25,7 @@ function notThisHostsAnswer(name: number): never {
 /**
  * Answer the `pathconf` names a backend genuinely owns, and refuse the rest.
  *
- * Every other name in `wasm_posix_shared::pathconf` is a property of the
+ * Every other name in `kandelo_shared::pathconf` is a property of the
  * Kandelo namespace (`_PC_NAME_MAX`, `_PC_PATH_MAX`, `_PC_NO_TRUNC`,
  * `_PC_CHOWN_RESTRICTED`) or of the file type (`_PC_PIPE_BUF`,
  * `_PC_ASYNC_IO`), and `filesystem_pathconf_value` in

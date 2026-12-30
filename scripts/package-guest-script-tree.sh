@@ -20,7 +20,7 @@
 # Patches in the recipe's patches/ directory are applied with -p1 in name
 # order. KANDELO_GUEST_SCRIPT_CONFIGURE names the configure command, default
 # ./configure. A package whose installed scripts encode the target toolchain
-# (libtool) sets it to wasm32posix-configure, so they describe the guest,
+# (libtool) sets it to wasm32-kandelo-configure, so they describe the guest,
 # not the build machine; that recipe also needs the SDK toolchain.
 
 kandelo_package_guest_script_tree() {
@@ -63,8 +63,8 @@ kandelo_package_guest_script_tree() {
     # The SDK sysroot a cross-configured package was built against is the
     # guest's /usr inside Kandelo.
     local -a maps=()
-    if [ -n "${WASM_POSIX_SYSROOT:-}" ]; then
-        maps+=(--map "$WASM_POSIX_SYSROOT=/usr")
+    if [ -n "${KANDELO_SYSROOT:-}" ]; then
+        maps+=(--map "$KANDELO_SYSROOT=/usr")
     fi
     python3 "$repo_root/scripts/rewrite-guest-tool-paths.py" \
         "$stage/usr" ${maps[@]+"${maps[@]}"} "$work" "$repo_root" "$src"
@@ -72,9 +72,9 @@ kandelo_package_guest_script_tree() {
     bash "$repo_root/images/vfs/scripts/create-deterministic-zip.sh" "$stage/usr" "$archive"
     ls -lh "$archive"
 
-    if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-        export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-        export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
+    if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+        export KANDELO_INSTALL_LOCAL_MIRROR=0
+        export KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled
     fi
     # shellcheck source=/dev/null
     source "$repo_root/scripts/install-local-binary.sh"

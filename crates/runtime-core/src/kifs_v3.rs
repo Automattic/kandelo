@@ -25,8 +25,8 @@ pub(crate) use image_copy::{Copy, Portable};
 use page_cache::PageCache;
 use record_cache::RecordCache;
 use stream_cursor::StreamCursor;
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::mode::{S_IFMT, S_IFREG};
+use kandelo_shared::Errno;
+use kandelo_shared::mode::{S_IFMT, S_IFREG};
 
 pub use crate::filesystem_tree::NamespaceKey as Key;
 

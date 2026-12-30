@@ -11,10 +11,10 @@ crate-type = ["cdylib", "rlib"]
 process-runtime = { path = "../process-runtime" }
 runtime-core = { path = "../runtime-core", default-features = false }
 spin = { version = "=0.12.2", default-features = false, features = ["mutex", "spin_mutex"] }
-wasm-posix-shared = { path = "../shared" }
+kandelo-shared = { path = "../shared" }
 
 [build-dependencies]
-wasm-posix-shared = { path = "../shared" }
+kandelo-shared = { path = "../shared" }
 # Same pin as tools/xtask: the build checks the embedded syscall submit module.
 wasmparser = "0.247"
 

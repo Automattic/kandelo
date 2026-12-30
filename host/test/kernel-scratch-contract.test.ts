@@ -83,7 +83,7 @@ const processNativeLayoutsSource = readFileSync(
 );
 const spawnContractHeader = readFileSync(
   new URL(
-    "../../libc/musl-overlay/src/process/wasm32posix/spawn_contract.h",
+    "../../libc/musl-overlay/src/process/wasm32-kandelo/spawn_contract.h",
     import.meta.url,
   ),
   "utf8",
@@ -98,7 +98,7 @@ const installOverlayHeadersSource = readFileSync(
 );
 const muslSpawnSource = readFileSync(
   new URL(
-    "../../libc/musl-overlay/src/process/wasm32posix/posix_spawn.c",
+    "../../libc/musl-overlay/src/process/wasm32-kandelo/posix_spawn.c",
     import.meta.url,
   ),
   "utf8",
@@ -2638,83 +2638,83 @@ describe("kernel scratch static contract", () => {
 
     expect(spawnContractHeader).toContain("#include <bits/kandelo_limits.h>");
     expect(spawnContractHeader).toContain(
-      "#define WASM_POSIX_ARG_MAX_BYTES KANDELO_POSIX_ARG_MAX_BYTES",
+      "#define KANDELO_ARG_MAX_BYTES KANDELO_POSIX_ARG_MAX_BYTES",
     );
     expect(spawnContractHeader).toContain(
-      "#define WASM_POSIX_PATH_MAX_BYTES KANDELO_POSIX_PATH_MAX_BYTES",
+      "#define KANDELO_PATH_MAX_BYTES KANDELO_POSIX_PATH_MAX_BYTES",
     );
     const exactSpawnWireMacros = [
-      ["WASM_POSIX_SYS_SPAWN", HOST_INTERCEPTED_SYSCALLS.SYS_SPAWN],
-      ["WASM_POSIX_SPAWN_STRING_OFFSET_BYTES", SPAWN_WIRE_STRING_OFFSET_BYTES],
-      ["WASM_POSIX_SPAWN_HEADER_ARGC_OFFSET", SPAWN_WIRE_HEADER_ARGC_OFFSET],
-      ["WASM_POSIX_SPAWN_HEADER_ENVC_OFFSET", SPAWN_WIRE_HEADER_ENVC_OFFSET],
+      ["KANDELO_SYS_SPAWN", HOST_INTERCEPTED_SYSCALLS.SYS_SPAWN],
+      ["KANDELO_SPAWN_STRING_OFFSET_BYTES", SPAWN_WIRE_STRING_OFFSET_BYTES],
+      ["KANDELO_SPAWN_HEADER_ARGC_OFFSET", SPAWN_WIRE_HEADER_ARGC_OFFSET],
+      ["KANDELO_SPAWN_HEADER_ENVC_OFFSET", SPAWN_WIRE_HEADER_ENVC_OFFSET],
       [
-        "WASM_POSIX_SPAWN_HEADER_ACTION_COUNT_OFFSET",
+        "KANDELO_SPAWN_HEADER_ACTION_COUNT_OFFSET",
         SPAWN_WIRE_HEADER_ACTION_COUNT_OFFSET,
       ],
       [
-        "WASM_POSIX_SPAWN_HEADER_ATTR_FLAGS_OFFSET",
+        "KANDELO_SPAWN_HEADER_ATTR_FLAGS_OFFSET",
         SPAWN_WIRE_HEADER_ATTR_FLAGS_OFFSET,
       ],
-      ["WASM_POSIX_SPAWN_HEADER_PGRP_OFFSET", SPAWN_WIRE_HEADER_PGRP_OFFSET],
-      ["WASM_POSIX_SPAWN_HEADER_PAD_OFFSET", SPAWN_WIRE_HEADER_PAD_OFFSET],
+      ["KANDELO_SPAWN_HEADER_PGRP_OFFSET", SPAWN_WIRE_HEADER_PGRP_OFFSET],
+      ["KANDELO_SPAWN_HEADER_PAD_OFFSET", SPAWN_WIRE_HEADER_PAD_OFFSET],
       [
-        "WASM_POSIX_SPAWN_HEADER_SIGDEF_OFFSET",
+        "KANDELO_SPAWN_HEADER_SIGDEF_OFFSET",
         SPAWN_WIRE_HEADER_SIGDEF_OFFSET,
       ],
       [
-        "WASM_POSIX_SPAWN_HEADER_SIGMASK_OFFSET",
+        "KANDELO_SPAWN_HEADER_SIGMASK_OFFSET",
         SPAWN_WIRE_HEADER_SIGMASK_OFFSET,
       ],
-      ["WASM_POSIX_SPAWN_ACTION_OP_OFFSET", SPAWN_WIRE_ACTION_OP_OFFSET],
-      ["WASM_POSIX_SPAWN_ACTION_FD_OFFSET", SPAWN_WIRE_ACTION_FD_OFFSET],
-      ["WASM_POSIX_SPAWN_ACTION_NEWFD_OFFSET", SPAWN_WIRE_ACTION_NEWFD_OFFSET],
+      ["KANDELO_SPAWN_ACTION_OP_OFFSET", SPAWN_WIRE_ACTION_OP_OFFSET],
+      ["KANDELO_SPAWN_ACTION_FD_OFFSET", SPAWN_WIRE_ACTION_FD_OFFSET],
+      ["KANDELO_SPAWN_ACTION_NEWFD_OFFSET", SPAWN_WIRE_ACTION_NEWFD_OFFSET],
       [
-        "WASM_POSIX_SPAWN_ACTION_PATH_OFF_OFFSET",
+        "KANDELO_SPAWN_ACTION_PATH_OFF_OFFSET",
         SPAWN_WIRE_ACTION_PATH_OFF_OFFSET,
       ],
       [
-        "WASM_POSIX_SPAWN_ACTION_PATH_LEN_OFFSET",
+        "KANDELO_SPAWN_ACTION_PATH_LEN_OFFSET",
         SPAWN_WIRE_ACTION_PATH_LEN_OFFSET,
       ],
-      ["WASM_POSIX_SPAWN_ACTION_OFLAG_OFFSET", SPAWN_WIRE_ACTION_OFLAG_OFFSET],
-      ["WASM_POSIX_SPAWN_ACTION_MODE_OFFSET", SPAWN_WIRE_ACTION_MODE_OFFSET],
-      ["WASM_POSIX_SPAWN_OP_OPEN", SPAWN_WIRE_OP_OPEN],
-      ["WASM_POSIX_SPAWN_OP_CLOSE", SPAWN_WIRE_OP_CLOSE],
-      ["WASM_POSIX_SPAWN_OP_DUP2", SPAWN_WIRE_OP_DUP2],
-      ["WASM_POSIX_SPAWN_OP_CHDIR", SPAWN_WIRE_OP_CHDIR],
-      ["WASM_POSIX_SPAWN_OP_FCHDIR", SPAWN_WIRE_OP_FCHDIR],
-      ["WASM_POSIX_SPAWN_ATTR_RESETIDS", SPAWN_ATTR_RESETIDS],
-      ["WASM_POSIX_SPAWN_ATTR_SETPGROUP", SPAWN_ATTR_SETPGROUP],
-      ["WASM_POSIX_SPAWN_ATTR_SETSIGDEF", SPAWN_ATTR_SETSIGDEF],
-      ["WASM_POSIX_SPAWN_ATTR_SETSIGMASK", SPAWN_ATTR_SETSIGMASK],
-      ["WASM_POSIX_SPAWN_ATTR_SETSCHEDPARAM", SPAWN_ATTR_SETSCHEDPARAM],
-      ["WASM_POSIX_SPAWN_ATTR_SETSCHEDULER", SPAWN_ATTR_SETSCHEDULER],
-      ["WASM_POSIX_SPAWN_ATTR_USEVFORK", SPAWN_ATTR_USEVFORK],
-      ["WASM_POSIX_SPAWN_ATTR_SETSID", SPAWN_ATTR_SETSID],
+      ["KANDELO_SPAWN_ACTION_OFLAG_OFFSET", SPAWN_WIRE_ACTION_OFLAG_OFFSET],
+      ["KANDELO_SPAWN_ACTION_MODE_OFFSET", SPAWN_WIRE_ACTION_MODE_OFFSET],
+      ["KANDELO_SPAWN_OP_OPEN", SPAWN_WIRE_OP_OPEN],
+      ["KANDELO_SPAWN_OP_CLOSE", SPAWN_WIRE_OP_CLOSE],
+      ["KANDELO_SPAWN_OP_DUP2", SPAWN_WIRE_OP_DUP2],
+      ["KANDELO_SPAWN_OP_CHDIR", SPAWN_WIRE_OP_CHDIR],
+      ["KANDELO_SPAWN_OP_FCHDIR", SPAWN_WIRE_OP_FCHDIR],
+      ["KANDELO_SPAWN_ATTR_RESETIDS", SPAWN_ATTR_RESETIDS],
+      ["KANDELO_SPAWN_ATTR_SETPGROUP", SPAWN_ATTR_SETPGROUP],
+      ["KANDELO_SPAWN_ATTR_SETSIGDEF", SPAWN_ATTR_SETSIGDEF],
+      ["KANDELO_SPAWN_ATTR_SETSIGMASK", SPAWN_ATTR_SETSIGMASK],
+      ["KANDELO_SPAWN_ATTR_SETSCHEDPARAM", SPAWN_ATTR_SETSCHEDPARAM],
+      ["KANDELO_SPAWN_ATTR_SETSCHEDULER", SPAWN_ATTR_SETSCHEDULER],
+      ["KANDELO_SPAWN_ATTR_USEVFORK", SPAWN_ATTR_USEVFORK],
+      ["KANDELO_SPAWN_ATTR_SETSID", SPAWN_ATTR_SETSID],
     ] as const;
     for (const [name, value] of exactSpawnWireMacros) {
       expect(spawnContractHeader).toContain(`#define ${name} ${value}u`);
     }
     expect(spawnContractHeader).toContain(
-      `#define WASM_POSIX_SPAWN_HEADER_BYTES ${SPAWN_WIRE_HEADER_BYTES}u`,
+      `#define KANDELO_SPAWN_HEADER_BYTES ${SPAWN_WIRE_HEADER_BYTES}u`,
     );
     expect(spawnContractHeader).toContain(
-      `#define WASM_POSIX_SPAWN_ACTION_RECORD_BYTES ${SPAWN_WIRE_ACTION_RECORD_BYTES}u`,
+      `#define KANDELO_SPAWN_ACTION_RECORD_BYTES ${SPAWN_WIRE_ACTION_RECORD_BYTES}u`,
     );
     expect(spawnContractHeader).toContain(
-      `#define WASM_POSIX_SPAWN_MAX_ARGV_COUNT ${SPAWN_MAX_ARGV_COUNT}u`,
+      `#define KANDELO_SPAWN_MAX_ARGV_COUNT ${SPAWN_MAX_ARGV_COUNT}u`,
     );
     expect(spawnContractHeader).toContain(
-      `#define WASM_POSIX_SPAWN_MAX_ENVP_COUNT ${SPAWN_MAX_ENVP_COUNT}u`,
+      `#define KANDELO_SPAWN_MAX_ENVP_COUNT ${SPAWN_MAX_ENVP_COUNT}u`,
     );
     expect(SPAWN_MAX_ARGV_COUNT).toBe(PROCESS_STARTUP_MAX_ARGV_COUNT);
     expect(SPAWN_MAX_ENVP_COUNT).toBe(PROCESS_STARTUP_MAX_ENVP_COUNT);
     expect(spawnContractHeader).toContain(
-      `#define WASM_POSIX_SPAWN_MAX_ACTION_COUNT ${SPAWN_MAX_ACTION_COUNT}u`,
+      `#define KANDELO_SPAWN_MAX_ACTION_COUNT ${SPAWN_MAX_ACTION_COUNT}u`,
     );
     expect(spawnContractHeader).toContain(
-      `#define WASM_POSIX_SPAWN_WIRE_MAX_BYTES ${SPAWN_WIRE_MAX_BYTES}u`,
+      `#define KANDELO_SPAWN_WIRE_MAX_BYTES ${SPAWN_WIRE_MAX_BYTES}u`,
     );
 
     // WHY: musl compiles generated contracts before overlay headers are
@@ -2742,26 +2742,26 @@ describe("kernel scratch static contract", () => {
   it("keeps every requested spawn consumer on authoritative symbols", () => {
     expect(muslSpawnSource).toContain('#include "spawn_contract.h"');
     for (const name of [
-      "WASM_POSIX_ARG_MAX_BYTES",
-      "WASM_POSIX_PATH_MAX_BYTES",
-      "WASM_POSIX_SPAWN_STRING_OFFSET_BYTES",
-      "WASM_POSIX_SPAWN_HEADER_BYTES",
-      "WASM_POSIX_SPAWN_ACTION_RECORD_BYTES",
-      "WASM_POSIX_SPAWN_MAX_ARGV_COUNT",
-      "WASM_POSIX_SPAWN_MAX_ENVP_COUNT",
-      "WASM_POSIX_SPAWN_MAX_ACTION_COUNT",
-      "WASM_POSIX_SPAWN_WIRE_MAX_BYTES",
+      "KANDELO_ARG_MAX_BYTES",
+      "KANDELO_PATH_MAX_BYTES",
+      "KANDELO_SPAWN_STRING_OFFSET_BYTES",
+      "KANDELO_SPAWN_HEADER_BYTES",
+      "KANDELO_SPAWN_ACTION_RECORD_BYTES",
+      "KANDELO_SPAWN_MAX_ARGV_COUNT",
+      "KANDELO_SPAWN_MAX_ENVP_COUNT",
+      "KANDELO_SPAWN_MAX_ACTION_COUNT",
+      "KANDELO_SPAWN_WIRE_MAX_BYTES",
     ]) {
       expect(muslSpawnSource).toMatch(new RegExp(`\\b${name}\\b`));
     }
     // WHY: accepting a locally redefined copy would let the generated header
     // stay fresh while the compiled C consumer silently follows another value.
     expect(muslSpawnSource).not.toMatch(
-      /^\s*#\s*define\s+WASM_POSIX_(?:ARG_MAX|PATH_MAX|SPAWN_)/m,
+      /^\s*#\s*define\s+KANDELO_(?:ARG_MAX|PATH_MAX|SPAWN_)/m,
     );
 
     expect(kernelSpawnSource).toContain(
-      "use wasm_posix_shared::{Errno, platform_limits, spawn_contract};",
+      "use kandelo_shared::{Errno, platform_limits, spawn_contract};",
     );
     for (const name of [
       "WIRE_HEADER_BYTES",

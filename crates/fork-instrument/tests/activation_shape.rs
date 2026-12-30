@@ -110,7 +110,7 @@ fn resume_exports_leave_out_address_globals_no_activation_uses() {
         (func (result i32)
           (i32.add (global.get $unused) (global.get $constant_unused))))"#,
     );
-    let prefix = wasm_posix_program_abi::abi::KANDELO_FORK_RESUME_GLOBAL_EXPORT_PREFIX;
+    let prefix = kandelo_program_abi::abi::KANDELO_FORK_RESUME_GLOBAL_EXPORT_PREFIX;
     let mut exported = Vec::new();
     let mut source_globals = Vec::new();
     let mut globals = 0;

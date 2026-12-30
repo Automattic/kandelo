@@ -22,9 +22,9 @@ use crate::memory::{MemoryManager, linear::InitialLayout};
 use crate::memory_group::{GroupAdmission, ImageLayout, MemoryGroupId, ReplicaDescriptor};
 use crate::process::HostIO;
 use crate::process_table::ProcessTable;
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::group_storage::Action;
-use wasm_posix_shared::memory_group::{ReceiptRecord, TaskAction};
+use kandelo_shared::Errno;
+use kandelo_shared::group_storage::Action;
+use kandelo_shared::memory_group::{ReceiptRecord, TaskAction};
 
 /// What a host learns of a reserved place.
 pub struct Place {
@@ -174,7 +174,7 @@ impl ProcessTable {
         let pages = ImageLayout {
             initial_pages: layout.0[0] as u32,
             maximum_pages: layout.0[1] as u32,
-            scratch_bytes: wasm_posix_shared::process_memory::WASM_PAGE_SIZE,
+            scratch_bytes: kandelo_shared::process_memory::WASM_PAGE_SIZE,
         };
         if let Err(error) = groups.prepare_storage_image(admission, pages, host) {
             // No page was taken, unless the group's memory is broken. Then
@@ -289,7 +289,7 @@ mod tests {
     use crate::memory_group::{MemoryGroupLimits, MemoryGroupSnapshot};
     use crate::process::test_host::NoopHost;
     use crate::syscalls::{sys_exit_with_locks, sys_fcntl, sys_open, sys_read};
-    use wasm_posix_shared::flags::{O_CLOEXEC, O_RDONLY};
+    use kandelo_shared::flags::{O_CLOEXEC, O_RDONLY};
 
     const PAGES: u32 = 2048;
     const PAGE: usize = 65536;
@@ -371,7 +371,7 @@ mod tests {
         let proc = m.f.table.get_mut(pid).unwrap();
         let keep = sys_open(proc, &mut NoopHost, path, O_RDONLY, 0).unwrap();
         let close = sys_open(proc, &mut NoopHost, path, O_RDONLY | O_CLOEXEC, 0).unwrap();
-        let high = sys_fcntl(proc, keep, wasm_posix_shared::fcntl_cmd::F_DUPFD_CLOEXEC, 256).unwrap();
+        let high = sys_fcntl(proc, keep, kandelo_shared::fcntl_cmd::F_DUPFD_CLOEXEC, 256).unwrap();
         let grown = proc.memory.get_brk() + PAGE;
         proc.memory.set_brk(grown);
         let brk = proc.memory.get_brk();
@@ -532,7 +532,7 @@ mod tests {
     #[test]
     fn stopping_clears_the_run_word_of_every_worker() {
         use crate::process::HostIO;
-        use wasm_posix_shared::program_extensions::memory_group_v3::REPLICA_RUN;
+        use kandelo_shared::program_extensions::memory_group_v3::REPLICA_RUN;
         let mut m = Computer::running();
         let pid = m.f.pid;
         let main = m.f.table.memory_group_task(pid, pid).unwrap().unwrap();
@@ -557,7 +557,7 @@ mod tests {
     #[test]
     fn a_group_that_is_busy_asks_to_be_asked_again() {
         use crate::process::HostIO;
-        use wasm_posix_shared::program_extensions::memory_group_v3::{CONTROL, WAIT_HEADER};
+        use kandelo_shared::program_extensions::memory_group_v3::{CONTROL, WAIT_HEADER};
         let mut m = Computer::running();
         let (pid, counts) = (m.f.pid, m.counts());
         let resource = m.f.table.memory_groups().storage_resource(m.group).unwrap();

@@ -973,7 +973,7 @@ pub const SYSCALL_ARG_DESCRIPTORS: &[SyscallArgDescriptor] = &[
     // overwrite that slot with the caller's pointer width, which is registered
     // per process instead. The kernel implements RWF_NOWAIT and refuses every
     // other RWF_* bit with EOPNOTSUPP rather than ignoring it — see
-    // `wasm_posix_shared::rwf_flags` and `docs/abi-versioning.md`.
+    // `kandelo_shared::rwf_flags` and `docs/abi-versioning.md`.
     entry!(
         extra_syscalls::SYS_PREADV2,
         [desc!(1, Out, kernel_dereferenced!(), nullable)]

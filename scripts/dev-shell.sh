@@ -27,7 +27,7 @@
 # workflow context, not tools: `./run.sh local-build` re-enters this
 # shell, so without these keeps an isolated-cache or no-auto-GC
 # request would be silently dropped and the build would run against
-# the machine-wide shared cache. `WASM_POSIX_BINARY_CACHE_ROOT` is the
+# the machine-wide shared cache. `KANDELO_BINARY_CACHE_ROOT` is the
 # other half of the same cache override: `run.sh` reads it outside this
 # shell and xtask reads it inside, so stripping it does not disable the
 # override, it makes it silently ineffective while the caller believes
@@ -36,13 +36,13 @@
 # Playwright to the shared default port, and on a machine running more
 # than one checkout that port already belongs to somebody else's dev
 # server — so the run passes while testing code that is not yours.
-# `WASM_POSIX_RESOLUTION_POLICY` and `WASM_POSIX_SOURCE_ONLY_BINARY_ROOT`
+# `KANDELO_RESOLUTION_POLICY` and `KANDELO_SOURCE_ONLY_BINARY_ROOT`
 # select which binary tier the browser app resolves against; dropping
 # them silently falls back to the default tier, which is the same class
-# of wrong-artifact bug. `WASM_POSIX_LOCAL_INSTALL_SOURCE` and
-# `WASM_POSIX_LOCAL_INSTALL_SESSION` name the bytes and session for
+# of wrong-artifact bug. `KANDELO_LOCAL_INSTALL_SOURCE` and
+# `KANDELO_LOCAL_INSTALL_SESSION` name the bytes and session for
 # `build-deps install-local-artifact`; dropped, an install routed through
-# this shell silently installs nothing. `WASM_POSIX_LOCAL_BUILD_JOBS` caps
+# this shell silently installs nothing. `KANDELO_LOCAL_BUILD_JOBS` caps
 # local-build concurrency and is likewise inert unless it crosses here.
 # `KANDELO_AGENT_JOB` and `KANDELO_AGENT_JOBS_DIR` name the scripts/agent-job
 # job a command runs under and its registry; dropped, the Vitest reporter's
@@ -160,29 +160,29 @@ nix_develop=(
     --keep GITHUB_EVENT_PATH \
     --keep KANDELO_NIX_BIN \
     --keep KANDELO_SOURCE_CACHE_ROOT \
-    --keep WASM_POSIX_BINARY_CACHE_ROOT \
+    --keep KANDELO_BINARY_CACHE_ROOT \
     --keep KANDELO_CACHE_GC_AUTO \
     --keep KANDELO_PLAYWRIGHT_PORT \
     --keep KANDELO_AGENT_SCRATCH_DIR \
     --keep KANDELO_AGENT_JOB \
     --keep KANDELO_AGENT_JOBS_DIR \
-    --keep WASM_POSIX_RESOLUTION_POLICY \
-    --keep WASM_POSIX_SOURCE_ONLY_BINARY_ROOT \
+    --keep KANDELO_RESOLUTION_POLICY \
+    --keep KANDELO_SOURCE_ONLY_BINARY_ROOT \
     --keep RUNNER_TEMP \
     --keep RUNNER_OS \
     --keep RUNNER_ARCH \
     --keep RUNNER_TOOL_CACHE \
     --keep RUNNER_NAME \
     --keep RUNNER_DEBUG \
-    --keep WASM_POSIX_DEP_TARGET_ARCH \
-    --keep WASM_POSIX_DEP_OUT_DIR \
-    --keep WASM_POSIX_DEP_NAME \
-    --keep WASM_POSIX_DEP_VERSION \
-    --keep WASM_POSIX_SYSROOT \
-    --keep WASM_POSIX_LLVM_DIR \
-    --keep WASM_POSIX_LOCAL_BUILD_JOBS \
-    --keep WASM_POSIX_LOCAL_INSTALL_SOURCE \
-    --keep WASM_POSIX_LOCAL_INSTALL_SESSION \
+    --keep KANDELO_DEP_TARGET_ARCH \
+    --keep KANDELO_DEP_OUT_DIR \
+    --keep KANDELO_DEP_NAME \
+    --keep KANDELO_DEP_VERSION \
+    --keep KANDELO_SYSROOT \
+    --keep KANDELO_LLVM_DIR \
+    --keep KANDELO_LOCAL_BUILD_JOBS \
+    --keep KANDELO_LOCAL_INSTALL_SOURCE \
+    --keep KANDELO_LOCAL_INSTALL_SESSION \
     --accept-flake-config
 )
 
@@ -255,7 +255,7 @@ is_substituter_failure() {
 # work to do, so abort and retry against a recovered cache rather than
 # proving the point over six hours.
 #
-# Set WASM_POSIX_ALLOW_SOURCE_BOOTSTRAP=1 to opt out (e.g. deliberately
+# Set KANDELO_ALLOW_SOURCE_BOOTSTRAP=1 to opt out (e.g. deliberately
 # bootstrapping on a system cache.nixos.org does not serve).
 source_bootstrap_re="building '/nix/store/[^']*-(bootstrap-tools|stdenv-(linux|darwin)|glibc-[0-9]|gcc-[0-9]|binutils-[0-9])"
 
@@ -278,7 +278,7 @@ watch_for_source_bootstrap() {
 }
 
 attempt=1
-max_attempts="${WASM_POSIX_DEV_SHELL_ATTEMPTS:-3}"
+max_attempts="${KANDELO_DEV_SHELL_ATTEMPTS:-3}"
 
 while true; do
     log_file="$(mktemp)"
@@ -288,7 +288,7 @@ while true; do
     set +e
     "${warm[@]}" > >(tee "$log_file") 2>&1 &
     nix_pid=$!
-    if [ -z "${WASM_POSIX_ALLOW_SOURCE_BOOTSTRAP:-}" ]; then
+    if [ -z "${KANDELO_ALLOW_SOURCE_BOOTSTRAP:-}" ]; then
         watch_for_source_bootstrap "$log_file" "$nix_pid" "$flag_file" &
         watchdog_pid=$!
     fi

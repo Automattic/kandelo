@@ -1,7 +1,7 @@
 use super::{Content, Entry, valid_name};
 use runtime_core::rootfs;
 use std::collections::BTreeMap;
-use wasm_posix_shared::{Errno, mode};
+use kandelo_shared::{Errno, mode};
 
 pub(super) enum File {
     Required,

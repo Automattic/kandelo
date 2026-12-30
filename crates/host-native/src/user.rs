@@ -4,9 +4,9 @@ use std::collections::VecDeque;
 use std::io::Write;
 
 use anyhow::{Context, Result, bail, ensure};
-use wasm_posix_shared::computer_request_wire::LAST;
-use wasm_posix_shared::{Errno, WasmStat, channel::MIN_CHANNEL_SIZE, device_notice_wire, host_input_wire, computer_request_wire};
-use wasm_posix_shared::computer_request_wire::run_program;
+use kandelo_shared::computer_request_wire::LAST;
+use kandelo_shared::{Errno, WasmStat, channel::MIN_CHANNEL_SIZE, device_notice_wire, host_input_wire, computer_request_wire};
+use kandelo_shared::computer_request_wire::run_program;
 use wasmtime::{Instance, SharedMemory, Store};
 
 use crate::computer::call;

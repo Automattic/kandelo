@@ -19,7 +19,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use spin::Mutex;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 pub(crate) const PAGE_BYTES: usize = 64 * 1024;
 /// Most memory the cache uses, spare buffer included.
@@ -27,7 +27,7 @@ const MAX_BYTES: usize = 32 * 1024 * 1024;
 /// The I/O limit of a kernel with the default memory maximum. A smaller one
 /// means a host with little memory to spare (`CONSTRAINED_MEMORY_PROFILE`).
 pub(crate) const FULL_IO_LIMIT: usize =
-    wasm_posix_shared::platform_limits::MAX_KERNEL_IO_BUDGET_BYTES - crate::io_buffer::WRITEBACK_BYTES;
+    kandelo_shared::platform_limits::MAX_KERNEL_IO_BUDGET_BYTES - crate::io_buffer::WRITEBACK_BYTES;
 
 static CACHE: Mutex<PageCache> = Mutex::new(PageCache::new());
 static NEXT_SOURCE: AtomicU64 = AtomicU64::new(1);

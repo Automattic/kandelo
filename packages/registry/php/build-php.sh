@@ -20,11 +20,11 @@ source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 # shellcheck source=/dev/null
 kandelo_package_prepare_build_roots "$SCRIPT_DIR/php-work" wasm32
-PHP_VERSION="$WASM_POSIX_DEP_VERSION"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ]; then
+PHP_VERSION="$KANDELO_DEP_VERSION"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+TARGET_ARCH="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ]; then
     WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
     OWNS_WORK_DIR=0
 else
@@ -35,7 +35,7 @@ WORK_DIR="$(cd "$WORK_DIR" && pwd -P)"
 cleanup() {
     status=$?
     trap - EXIT
-    if [ "${WASM_POSIX_KEEP_BUILD_DIR:-0}" = "1" ]; then
+    if [ "${KANDELO_KEEP_BUILD_DIR:-0}" = "1" ]; then
         echo "==> Preserving PHP build directory: $WORK_DIR" >&2
     elif [ "$OWNS_WORK_DIR" = "1" ]; then
         rm -rf "$WORK_DIR"
@@ -44,7 +44,7 @@ cleanup() {
 }
 trap cleanup EXIT
 SRC_DIR="$WORK_DIR/source"
-BIN_DIR="${WASM_POSIX_DEP_OUT_DIR:+$WORK_DIR/bin}"
+BIN_DIR="${KANDELO_DEP_OUT_DIR:+$WORK_DIR/bin}"
 BIN_DIR="${BIN_DIR:-$SCRIPT_DIR/bin}"
 CONFIG_CACHE="$WORK_DIR/config.cache"
 GUEST_PREFIX="/usr"
@@ -57,13 +57,13 @@ fi
 # shellcheck source=/dev/null
 source "$REPO_ROOT/sdk/activate.sh"
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found after sourcing sdk/activate.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found after sourcing sdk/activate.sh." >&2
     exit 1
 fi
 
-SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # --- Resolve cache deps via cargo xtask build-deps ---
 HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
@@ -72,30 +72,30 @@ resolve_dep() {
     (cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TARGET" --quiet -- build-deps --arch "$TARGET_ARCH" resolve "$name")
 }
 
-ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:-}"
+ZLIB_PREFIX="${KANDELO_DEP_ZLIB_DIR:-}"
 [ -z "$ZLIB_PREFIX" ] && { echo "==> Resolving zlib..."; ZLIB_PREFIX="$(resolve_dep zlib)"; }
-SQLITE_PREFIX="${WASM_POSIX_DEP_SQLITE_DIR:-}"
+SQLITE_PREFIX="${KANDELO_DEP_SQLITE_DIR:-}"
 [ -z "$SQLITE_PREFIX" ] && { echo "==> Resolving sqlite..."; SQLITE_PREFIX="$(resolve_dep sqlite)"; }
-OPENSSL_PREFIX="${WASM_POSIX_DEP_OPENSSL_DIR:-}"
+OPENSSL_PREFIX="${KANDELO_DEP_OPENSSL_DIR:-}"
 [ -z "$OPENSSL_PREFIX" ] && { echo "==> Resolving openssl..."; OPENSSL_PREFIX="$(resolve_dep openssl)"; }
-LIBXML2_PREFIX="${WASM_POSIX_DEP_LIBXML2_DIR:-}"
+LIBXML2_PREFIX="${KANDELO_DEP_LIBXML2_DIR:-}"
 [ -z "$LIBXML2_PREFIX" ] && { echo "==> Resolving libxml2..."; LIBXML2_PREFIX="$(resolve_dep libxml2)"; }
-LIBICONV_PREFIX="${WASM_POSIX_DEP_LIBICONV_DIR:-}"
+LIBICONV_PREFIX="${KANDELO_DEP_LIBICONV_DIR:-}"
 [ -z "$LIBICONV_PREFIX" ] && { echo "==> Resolving GNU libiconv..."; LIBICONV_PREFIX="$(resolve_dep libiconv)"; }
-LIBZIP_PREFIX="${WASM_POSIX_DEP_LIBZIP_DIR:-}"
+LIBZIP_PREFIX="${KANDELO_DEP_LIBZIP_DIR:-}"
 [ -z "$LIBZIP_PREFIX" ] && { echo "==> Resolving libzip..."; LIBZIP_PREFIX="$(resolve_dep libzip)"; }
-LIBCURL_PREFIX="${WASM_POSIX_DEP_LIBCURL_DIR:-}"
+LIBCURL_PREFIX="${KANDELO_DEP_LIBCURL_DIR:-}"
 [ -z "$LIBCURL_PREFIX" ] && { echo "==> Resolving libcurl..."; LIBCURL_PREFIX="$(resolve_dep libcurl)"; }
 # ICU and libcxx back only the runtime-loadable intl side module. Keep them as
 # explicit direct dependencies so the recipe never succeeds because a prior
 # local build happened to leave C++ headers or ICU archives in the sysroot.
-ICU_PREFIX="${WASM_POSIX_DEP_ICU_DIR:-}"
+ICU_PREFIX="${KANDELO_DEP_ICU_DIR:-}"
 [ -z "$ICU_PREFIX" ] && { echo "==> Resolving icu..."; ICU_PREFIX="$(resolve_dep icu)"; }
-LIBCXX_PREFIX="${WASM_POSIX_DEP_LIBCXX_DIR:-}"
+LIBCXX_PREFIX="${KANDELO_DEP_LIBCXX_DIR:-}"
 [ -z "$LIBCXX_PREFIX" ] && { echo "==> Resolving libcxx..."; LIBCXX_PREFIX="$(resolve_dep libcxx)"; }
-LIBPNG_PREFIX="${WASM_POSIX_DEP_LIBPNG_DIR:-}"
+LIBPNG_PREFIX="${KANDELO_DEP_LIBPNG_DIR:-}"
 [ -z "$LIBPNG_PREFIX" ] && { echo "==> Resolving libpng..."; LIBPNG_PREFIX="$(resolve_dep libpng)"; }
-LIBJPEG_PREFIX="${WASM_POSIX_DEP_LIBJPEG_TURBO_DIR:-}"
+LIBJPEG_PREFIX="${KANDELO_DEP_LIBJPEG_TURBO_DIR:-}"
 [ -z "$LIBJPEG_PREFIX" ] && { echo "==> Resolving libjpeg-turbo..."; LIBJPEG_PREFIX="$(resolve_dep libjpeg-turbo)"; }
 [ -f "$ZLIB_PREFIX/lib/libz.a" ] || { echo "ERROR: zlib resolve missing libz.a"; exit 1; }
 [ -f "$SQLITE_PREFIX/lib/libsqlite3.a" ] || { echo "ERROR: sqlite resolve missing libsqlite3.a"; exit 1; }
@@ -129,11 +129,11 @@ echo "==> libpng at $LIBPNG_PREFIX"
 echo "==> libjpeg-turbo at $LIBJPEG_PREFIX"
 
 SYSROOT="$(
-    WASM_POSIX_DEP_WORK_DIR="$WORK_DIR" \
-    WASM_POSIX_DEP_LIBCXX_DIR="$LIBCXX_PREFIX" \
+    KANDELO_DEP_WORK_DIR="$WORK_DIR" \
+    KANDELO_DEP_LIBCXX_DIR="$LIBCXX_PREFIX" \
         kandelo_package_prepare_private_sysroot php "$SYSROOT" libcxx
 )"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # The SDK's C++ driver reads libc++ from the worktree-local sysroot. Point that
 # declared toolchain location at the resolver-owned dependency, matching the
@@ -147,7 +147,7 @@ ln -sf "$LIBCXX_PREFIX/lib/libc++.a" "$SYSROOT/lib/libstdc++.a"
 rm -rf "$SYSROOT/include/c++/v1"
 ln -sfn "$LIBCXX_PREFIX/include/c++/v1" "$SYSROOT/include/c++/v1"
 
-# Compose PKG_CONFIG_PATH for all deps so wasm32posix-configure's
+# Compose PKG_CONFIG_PATH for all deps so wasm32-kandelo-configure's
 # pkg-config probes can find them in the cache instead of the sysroot.
 DEP_PKG_CONFIG_PATH="$LIBPNG_PREFIX/lib/pkgconfig:$LIBJPEG_PREFIX/lib/pkgconfig:$ZLIB_PREFIX/lib/pkgconfig:$SQLITE_PREFIX/lib/pkgconfig:$OPENSSL_PREFIX/lib/pkgconfig:$LIBXML2_PREFIX/lib/pkgconfig:$LIBICONV_PREFIX/lib/pkgconfig:$LIBZIP_PREFIX/lib/pkgconfig:$LIBCURL_PREFIX/lib/pkgconfig:$ICU_PREFIX/lib/pkgconfig"
 
@@ -205,7 +205,7 @@ REPRODUCIBLE_PREFIX_MAPS+=" $(prefix_map_flags "$LIBJPEG_PREFIX" /usr/src/kandel
 
 echo "==> Staging verified PHP $PHP_VERSION source..."
 kandelo_package_stage_verified_source php "$SRC_DIR" \
-    "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+    "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
     "$WORK_DIR"
 
 rm -rf "$BIN_DIR"
@@ -862,7 +862,7 @@ p.write_text(s.replace(old, new + "# wasm-zend-max-execution-timers patch applie
 PY
 fi
 
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     # Capture the exact patched PHPT source before configure and make add
     # generated files, symlinks, and other build-only state.
     kandelo_package_project_requested_vfs_source_role test-suite "$SRC_DIR"
@@ -915,7 +915,7 @@ if [ ! -f Makefile ]; then
     # terminate the continuation — env vars set on lines before the
     # comment apply only to the comment itself, which is a no-op
     # statement. The result: PKG_CONFIG_PATH was silently dropped on
-    # the wasm32posix-configure invocation, libxml-2.0 lookup failed,
+    # the wasm32-kandelo-configure invocation, libxml-2.0 lookup failed,
     # and the whole PHP build aborted at "Package requirements
     # (libxml-2.0 >= 2.9.0) were not met").
     #
@@ -1023,11 +1023,11 @@ if [ ! -f Makefile ]; then
     PNG_LIBS="$PNG_LIBS_VALUE" \
     JPEG_CFLAGS="$JPEG_CFLAGS_VALUE" \
     JPEG_LIBS="$JPEG_LIBS_VALUE" \
-    PHP_UNAME="Kandelo wasm32-posix-kernel" \
+    PHP_UNAME="Kandelo wasm32" \
     ac_cv_lib_iconv_libiconv=yes \
     ac_cv_lib_curl_curl_easy_perform=yes \
     ac_cv_func_unshare=no \
-    wasm32posix-configure \
+    wasm32-kandelo-configure \
         --disable-all \
         --disable-rpath \
         --disable-cgi \
@@ -1114,7 +1114,7 @@ if [ ! -f Makefile ]; then
         -e 's/^#define HAVE_RFORK 1/\/* #undef HAVE_RFORK *\//' \
         -e 's/^#define ZEND_FIBER_UCONTEXT 1/#define ZEND_FIBER_KANDELO 1/' \
         -e 's/^#define PHP_OS .*/#define PHP_OS "Kandelo"/' \
-        -e 's/^#define PHP_UNAME .*/#define PHP_UNAME "Kandelo wasm32-posix-kernel"/' \
+        -e 's/^#define PHP_UNAME .*/#define PHP_UNAME "Kandelo wasm32"/' \
         main/php_config.h && rm -f main/php_config.h.bak
     # Without this, Zend would build its ucontext backend, which only aborts.
     if ! grep -q '^#define ZEND_FIBER_KANDELO 1' main/php_config.h; then
@@ -1150,7 +1150,7 @@ if [ ! -f Makefile ]; then
     # `func_fatal_configuration: command not found`. Flip the flag so
     # libtool emits PIC-compiled `.libs/*.o` objects from the
     # extension `.lo` rules; we then link the modules directly with
-    # `wasm32posix-cc -shared` after `make`.
+    # `wasm32-kandelo-cc -shared` after `make`.
     echo "==> Patching libtool to enable shared-library mode..."
     sed -i.bak 's/^build_libtool_libs=no$/build_libtool_libs=yes/' libtool \
         && rm -f libtool.bak
@@ -1200,7 +1200,7 @@ if [ -f main/php_config.h ]; then
         -e 's|^#define HAVE_FORKX 1|/* #undef HAVE_FORKX */|' \
         -e 's|^#define HAVE_RFORK 1|/* #undef HAVE_RFORK */|' \
         -e 's|^#define PHP_OS .*|#define PHP_OS "Kandelo"|' \
-        -e 's|^#define PHP_UNAME .*|#define PHP_UNAME "Kandelo wasm32-posix-kernel"|' \
+        -e 's|^#define PHP_UNAME .*|#define PHP_UNAME "Kandelo wasm32"|' \
         main/php_config.h && rm -f main/php_config.h.bak
     grep -q '^#define HAVE_FOPENCOOKIE 1$' main/php_config.h || {
         echo "ERROR: PHP config did not retain Kandelo musl fopencookie support" >&2
@@ -1260,7 +1260,7 @@ make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" \
     ext/curl/multi.lo \
     ext/curl/share.lo \
     ext/curl/curl_file.lo
-wasm32posix-cc -shared -fPIC -o "$BIN_DIR/curl.so" \
+wasm32-kandelo-cc -shared -fPIC -o "$BIN_DIR/curl.so" \
     ext/curl/.libs/interface.o \
     ext/curl/.libs/multi.o \
     ext/curl/.libs/share.o \
@@ -1285,7 +1285,7 @@ make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" \
     ext/phar/phar.lo \
     ext/phar/phar_object.lo \
     ext/phar/phar_path_check.lo
-wasm32posix-cc -shared -fPIC -o "$BIN_DIR/phar.so" \
+wasm32-kandelo-cc -shared -fPIC -o "$BIN_DIR/phar.so" \
     ext/phar/.libs/dirstream.o \
     ext/phar/.libs/func_interceptors.o \
     ext/phar/.libs/phar.o \
@@ -1318,7 +1318,7 @@ make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" \
     EXTRA_CFLAGS="$EXTRA_INC_LIBXML" \
     "${ZEND_TEST_LO_TARGETS[@]}"
 
-wasm32posix-cc -shared -fPIC -o "$BIN_DIR/zend_test.so" \
+wasm32-kandelo-cc -shared -fPIC -o "$BIN_DIR/zend_test.so" \
     ext/zend_test/.libs/*.o
 echo "==> zend_test.so: $(wc -c < "$BIN_DIR/zend_test.so") bytes"
 
@@ -1331,7 +1331,7 @@ make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" \
     EXTRA_CFLAGS="$EXTRA_INC_LIBXML -I$LIBZIP_PREFIX/include" \
     ext/zip/php_zip.lo \
     ext/zip/zip_stream.lo
-wasm32posix-cc -shared -fPIC -o "$BIN_DIR/zip.so" \
+wasm32-kandelo-cc -shared -fPIC -o "$BIN_DIR/zip.so" \
     ext/zip/.libs/php_zip.o \
     ext/zip/.libs/zip_stream.o \
     "$LIBZIP_PREFIX/lib/libzip.a"
@@ -1357,7 +1357,7 @@ make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" \
     "${GD_LO_TARGETS[@]}"
 mapfile -t GD_OBJS < <(find ext/gd -path '*/.libs/*.o' | sort)
 [ "${#GD_OBJS[@]}" -gt 0 ] || { echo "ERROR: no ext/gd PIC objects found" >&2; exit 1; }
-wasm32posix-cc -shared -fPIC -o "$BIN_DIR/gd.so" \
+wasm32-kandelo-cc -shared -fPIC -o "$BIN_DIR/gd.so" \
     "${GD_OBJS[@]}" \
     "$LIBPNG_PREFIX/lib/libpng16.a" \
     "$LIBJPEG_PREFIX/lib/libjpeg.a"
@@ -1365,7 +1365,7 @@ echo "==> gd.so: $(wc -c < "$BIN_DIR/gd.so") bytes"
 
 # Build intl as a shared .so, using the shared-extension libtool workaround: make compiles
 # the PIC objects under ext/intl/**/.libs/ but the bundled libtool can't emit the
-# final .so on this target, so we link it with `wasm32posix-cc -shared`. intl
+# final .so on this target, so we link it with `wasm32-kandelo-cc -shared`. intl
 # statically absorbs ICU and libc++/libc++abi so neither enters php.wasm; the ICU
 # common data stays out of the .so as icu.dat (loaded by intl-icu-data-loader.c).
 echo "==> Building intl.so (PHP extension)..."
@@ -1389,7 +1389,7 @@ make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" \
     "${INTL_LO_TARGETS[@]}"
 
 # Compile the icu.dat loader (PIC) that feeds ICU its common data at dlopen.
-wasm32posix-cc -fPIC -O2 -c "$SCRIPT_DIR/intl-icu-data-loader.c" \
+wasm32-kandelo-cc -fPIC -O2 -c "$SCRIPT_DIR/intl-icu-data-loader.c" \
     -I"$ICU_PREFIX/include" -o ext/intl/kandelo_icu_data_loader.o
 
 # Collect every PIC object libtool produced for ext/intl (top dir + the
@@ -1402,7 +1402,7 @@ echo "==> linking intl.so from ${#INTL_OBJS[@]} objects + ICU static libs + libc
 # archives are listed in dependency order (i18n -> io -> uc -> data), then
 # libc++/libc++abi. A -shared PIC module requires every input to be PIC, so the
 # libc++ PIC variants are named explicitly to win over the non-PIC sysroot ones.
-wasm32posix-cc -shared -fPIC -Wl,--export=__tls_base -o "$BIN_DIR/intl.so" \
+wasm32-kandelo-cc -shared -fPIC -Wl,--export=__tls_base -o "$BIN_DIR/intl.so" \
     "${INTL_OBJS[@]}" \
     ext/intl/kandelo_icu_data_loader.o \
     "$ICU_PREFIX/lib/libicui18n.a" \
@@ -1436,14 +1436,14 @@ ls -la "$BIN_DIR/php.wasm" "$BIN_DIR/php-fpm.wasm"
 # Publish through the resolver-owned output without mutating the checkout.
 # Direct developer builds preserve the existing local-binaries mirror.
 source "$REPO_ROOT/scripts/install-local-binary.sh"
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     for artifact in php.wasm php-fpm.wasm curl.so phar.so \
         zend_test.so zip.so gd.so intl.so; do
-        WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
-        WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
+        KANDELO_INSTALL_LOCAL_MIRROR=0 \
+        KANDELO_INSTALL_FORK_INSTRUMENTATION=auto \
             install_local_binary php "$BIN_DIR/$artifact" "$artifact"
     done
-    WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
+    KANDELO_INSTALL_LOCAL_MIRROR=0 \
         install_local_runtime_file php "$BIN_DIR/icu.dat" icu.dat
     kandelo_package_project_requested_vfs_output icu-data "$BIN_DIR/icu.dat"
 else
@@ -1459,8 +1459,8 @@ else
 fi
 
 source "$REPO_ROOT/scripts/install-local-binary.sh"
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    WASM_POSIX_INSTALL_LOCAL_MIRROR=0 install_local_runtime_file php "$SCRIPT_DIR/sessions.json" sessions.json
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    KANDELO_INSTALL_LOCAL_MIRROR=0 install_local_runtime_file php "$SCRIPT_DIR/sessions.json" sessions.json
 else
     install_local_runtime_file php "$SCRIPT_DIR/sessions.json" sessions.json
 fi

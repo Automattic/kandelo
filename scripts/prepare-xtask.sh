@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Print the path of an xtask built from this checkout, building it if needed.
-# WASM_POSIX_XTASK_BIN names one the caller already prepared.
+# KANDELO_XTASK_BIN names one the caller already prepared.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd -P)"
 
-if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
-    case "$WASM_POSIX_XTASK_BIN" in
-        /*) xtask="$WASM_POSIX_XTASK_BIN" ;;
-        *) xtask="$repo_root/$WASM_POSIX_XTASK_BIN" ;;
+if [ -n "${KANDELO_XTASK_BIN:-}" ]; then
+    case "$KANDELO_XTASK_BIN" in
+        /*) xtask="$KANDELO_XTASK_BIN" ;;
+        *) xtask="$repo_root/$KANDELO_XTASK_BIN" ;;
     esac
 elif [ -z "${KANDELO_DEV_SHELL_TOOL_PATH:-}" ] &&
     { [ -n "${KANDELO_NIX_BIN:-}" ] || command -v nix >/dev/null; }; then

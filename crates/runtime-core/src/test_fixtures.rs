@@ -21,8 +21,8 @@ use crate::kifs_v3::{
     BLOCK_BYTES, DEFERRED_FILE, InodeRecord, Key, KifsVolumeBuilder, ROOT_INODE, SYMLINK_TARGET, Timestamp,
 };
 use crate::positioned_storage::PositionedStorage;
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
+use kandelo_shared::Errno;
+use kandelo_shared::mode::{S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 
 /// Writes a `/` image from a list of files, without the root filesystem that
 /// the tests load it into. Inodes are numbered in creation order; `/` is 1.
@@ -321,7 +321,7 @@ impl ClockHost {
 }
 
 impl crate::process::HostIO for ClockHost {
-    fn proc_validate_range(&mut self, _: i32, addr: u64, len: usize, _: wasm_posix_shared::ProcessMemoryAccess) -> i32 {
+    fn proc_validate_range(&mut self, _: i32, addr: u64, len: usize, _: kandelo_shared::ProcessMemoryAccess) -> i32 {
         if addr + len as u64 <= self.memory.len() as u64 { 0 } else { -(Errno::EFAULT as i32) }
     }
     fn proc_write_bytes(&mut self, _: i32, addr: u64, src: &[u8]) -> i32 {
@@ -330,10 +330,10 @@ impl crate::process::HostIO for ClockHost {
     }
     fn host_clock_gettime(&mut self, clock_id: u32) -> Result<(i64, i64), Errno> {
         self.clock_reads += 1;
-        if clock_id == wasm_posix_shared::clock::CLOCK_REALTIME {
+        if clock_id == kandelo_shared::clock::CLOCK_REALTIME {
             return self.realtime.expect("only a test that sets it reads the real-time clock");
         }
-        assert_eq!(clock_id, wasm_posix_shared::clock::CLOCK_MONOTONIC);
+        assert_eq!(clock_id, kandelo_shared::clock::CLOCK_MONOTONIC);
         self.monotonic
     }
     // A process that dies closes its standard descriptors; closing is the one
@@ -341,7 +341,7 @@ impl crate::process::HostIO for ClockHost {
     fn host_close(&mut self, _: i64) -> Result<(), Errno> { Ok(()) }
     fn host_read(&mut self, _: i64, _: &mut [u8]) -> Result<usize, Errno> { unimplemented!() }
     fn host_write(&mut self, _: i64, _: &[u8]) -> Result<usize, Errno> { unimplemented!() }
-    fn host_fstat(&mut self, _: i64) -> Result<wasm_posix_shared::WasmStat, Errno> { unimplemented!() }
+    fn host_fstat(&mut self, _: i64) -> Result<kandelo_shared::WasmStat, Errno> { unimplemented!() }
     fn host_readdir(&mut self, _: i64, _: &mut [u8]) -> Result<Option<(u64, u32, usize)>, Errno> { unimplemented!() }
     fn host_ftruncate(&mut self, _: i64, _: i64) -> Result<(), Errno> { unimplemented!() }
     fn host_fsync(&mut self, _: i64) -> Result<(), Errno> { unimplemented!() }

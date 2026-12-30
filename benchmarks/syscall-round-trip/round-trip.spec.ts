@@ -31,7 +31,7 @@ const plugins = phaseMode || splitCapture
 let nodeKernelEntry: string;
 let nodeProcessEntry: string;
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-const projection = process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT
+const projection = process.env.KANDELO_SOURCE_ONLY_BINARY_ROOT
   ?? resolve(repo, "local-binaries/source-only-v1");
 const kernelPath = resolve(projection, "kernel.wasm");
 const imageModulePath = resolve(projection, "kandelo_image_module32.wasm");
@@ -50,7 +50,7 @@ test.beforeAll(async () => {
   program = resolve(directory, "guest.wasm");
   groupedProgram = resolve(directory, "guest.grouped.wasm");
   const compile = (flags: string[]) => {
-    execFileSync(resolve(repo, "sdk/bin/wasm32posix-cc"), [
+    execFileSync(resolve(repo, "sdk/bin/wasm32-kandelo-cc"), [
       resolve(import.meta.dirname, "guest.c"), "-O2",
       `-DROUND_TRIP_ITERATIONS=${iterations}`, `-DROUND_TRIP_PHASE_COUNT=${phaseCount}`, ...flags, "-o", linked,
     ], { cwd: repo, stdio: "pipe" });
@@ -59,7 +59,7 @@ test.beforeAll(async () => {
   else compile(sharedMapping ? ["-DROUND_TRIP_SHARED_MAPPING"] : []);
   execFileSync(resolve(repo, "scripts/run-wasm-fork-instrument.sh"), [linked, "-o", program],
     { cwd: repo, stdio: "pipe" });
-  execFileSync(resolve(repo, "sdk/bin/wasm32posix-shared-memory"), [program, "-o", groupedProgram],
+  execFileSync(resolve(repo, "sdk/bin/wasm32-kandelo-shared-memory"), [program, "-o", groupedProgram],
     { cwd: repo, stdio: "pipe" });
 
   const routes = new Map<string, Uint8Array>([

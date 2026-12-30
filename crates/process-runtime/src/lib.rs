@@ -53,7 +53,7 @@ pub use sequence::{Export, Operation, References, Step};
 pub use tables::{RANGES, TABLES};
 
 use core::fmt;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 pub(crate) const PAGE: u64 = 65536;
 /// Frames and records begin at multiples of this.

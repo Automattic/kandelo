@@ -28,7 +28,7 @@ function prepareMariaDbStockSources(scratch: string) {
 
 export function prepareMariaDbStockImage(imagePath: string, scratch: string): string {
   const { fixtures, charsets } = prepareMariaDbStockSources(scratch);
-  const builder = process.env.WASM_POSIX_XTASK_BIN;
+  const builder = process.env.KANDELO_XTASK_BIN;
   const host = builder ? "" : /^host: (.+)$/m.exec(execFileSync("rustc", ["-vV"], { encoding: "utf8" }))?.[1];
   if (!builder && !host) throw new Error("rustc did not report its host target");
   const output = join(scratch, "stock-mariadb.kandelo-disk");

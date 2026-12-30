@@ -71,9 +71,9 @@ impl Fixture {
         self.dir.join(sub).to_string_lossy().into_owned()
     }
 
-    /// Run `wasm32posix-cc ARGS` in `work` with this SDK.
+    /// Run `wasm32-kandelo-cc ARGS` in `work` with this SDK.
     fn cc(&self, args: &[&str]) -> Output {
-        self.tool("wasm32posix-cc", args)
+        self.tool("wasm32-kandelo-cc", args)
     }
 
     fn tool(&self, name: &str, args: &[&str]) -> Output {
@@ -81,12 +81,12 @@ impl Fixture {
             .args(args)
             .current_dir(self.dir.join("work"))
             .stdin(std::process::Stdio::null())
-            .env("WASM_POSIX_INVOKED_AS", name)
-            .env("WASM_POSIX_SDK_ROOT", self.path("sdk"))
-            .env("WASM_POSIX_SYSROOT", self.path("sysroot"))
-            .env("WASM_POSIX_GLUE_DIR", self.path("glue"))
+            .env("KANDELO_INVOKED_AS", name)
+            .env("KANDELO_SDK_ROOT", self.path("sdk"))
+            .env("KANDELO_SYSROOT", self.path("sysroot"))
+            .env("KANDELO_GLUE_DIR", self.path("glue"))
             .env("TMPDIR", self.path("tmp"))
-            .env_remove("WASM_POSIX_CALLTYPES_PLUGIN")
+            .env_remove("KANDELO_CALLTYPES_PLUGIN")
             .output()
             .unwrap()
     }
@@ -169,12 +169,12 @@ fn a_dry_run_link_prints_the_link_with_the_glue_and_compiles_nothing() {
     let real = Command::new(env!("CARGO_BIN_EXE_kandelo-cc"))
         .args(["-o", "conftest", "conftest.c"])
         .current_dir(fixture.dir.join("work"))
-        .env("WASM_POSIX_INVOKED_AS", "wasm32posix-cc")
-        .env("WASM_POSIX_SDK_ROOT", fixture.path("sdk"))
-        .env("WASM_POSIX_SYSROOT", fixture.path("sysroot"))
-        .env("WASM_POSIX_GLUE_DIR", fixture.path("glue"))
+        .env("KANDELO_INVOKED_AS", "wasm32-kandelo-cc")
+        .env("KANDELO_SDK_ROOT", fixture.path("sdk"))
+        .env("KANDELO_SYSROOT", fixture.path("sysroot"))
+        .env("KANDELO_GLUE_DIR", fixture.path("glue"))
         .env("TMPDIR", fixture.path("tmp"))
-        .env("WASM_POSIX_CALLTYPES_PLUGIN", &plugin_file)
+        .env("KANDELO_CALLTYPES_PLUGIN", &plugin_file)
         .output()
         .unwrap();
     assert!(!real.status.success());

@@ -3,7 +3,7 @@ name = "kandelo-cc"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The Kandelo SDK compiler driver (wasm32posix-cc, wasm32posix-c++), shared by the build machine and Kandelo itself"
+description = "The Kandelo SDK compiler driver (wasm32-kandelo-cc, wasm32-kandelo-c++), shared by the build machine and Kandelo itself"
 publish = false
 
 # One driver, two builds: a native executable the build machine's SDK runs,
@@ -44,7 +44,7 @@ wasm-local-root-spill = { path = "../wasm-local-root-spill" }
 # guest's own driver, and the build machine's when it serves a delegated
 # guest call (driver.rs, `LinkTarget`). Both builds need the instrumenter.
 fork-instrument = { path = "../fork-instrument" }
-wasm-posix-program-abi = { path = "../program-abi" }
+kandelo-program-abi = { path = "../program-abi" }
 
 [dev-dependencies]
 wasmparser = "0.247"

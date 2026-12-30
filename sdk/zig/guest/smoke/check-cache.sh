@@ -1,10 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 
-real_driver=$(command -v wasm32posix-cc)
+real_driver=$(command -v wasm32-kandelo-cc)
 export real_driver
 mkdir cache-probe-tools
-cat > cache-probe-tools/wasm32posix-cc <<'EOF'
+cat > cache-probe-tools/wasm32-kandelo-cc <<'EOF'
 #!/bin/bash
 set -e
 if [[ $1 == --print-kandelo-sdk ]]; then
@@ -19,7 +19,7 @@ for arg in "$@"; do
 done
 exec "$real_driver" "$@"
 EOF
-chmod +x cache-probe-tools/wasm32posix-cc
+chmod +x cache-probe-tools/wasm32-kandelo-cc
 export PATH="$PWD/cache-probe-tools:$PATH"
 export lowering_log="$PWD/cache-lowering.log" sdk_revision
 

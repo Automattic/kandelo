@@ -7,7 +7,7 @@ revision    = 4
 # the resolver hashes these tracked inputs on a clean checkout.
 inputs = [
   "packages/registry/libudev-zero/build-libudev-zero.sh",
-  "sdk/meson/wasm32posix.ini",
+  "sdk/meson/wasm32-kandelo.ini",
   "scripts/package-build-roots.sh",
   "scripts/run-wasm-fork-instrument.sh",
   "tools/xtask/src/local_abi_identity.rs",

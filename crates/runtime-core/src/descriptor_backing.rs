@@ -13,7 +13,7 @@ use core::cell::UnsafeCell;
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use crate::ofd::FileType;
 use crate::process::{EventFdState, Process, SignalFdState, TimerFdState};
@@ -847,8 +847,8 @@ mod tests {
         assert!(!first.final_reference && first.value.is_none());
         let final_reference = table.release_take(slot);
         assert!(final_reference.final_reference && final_reference.value.is_none());
-        assert_eq!(table.add_ref(slot), Err(wasm_posix_shared::Errno::EBADF));
-        assert_eq!(table.pin(slot), Err(wasm_posix_shared::Errno::EBADF));
+        assert_eq!(table.add_ref(slot), Err(kandelo_shared::Errno::EBADF));
+        assert_eq!(table.pin(slot), Err(kandelo_shared::Errno::EBADF));
         assert_eq!(table.unpin_take(slot), None);
         assert_eq!(table.get(slot), Some(&41));
         assert_eq!(table.unpin_take(slot), Some(41));
@@ -901,7 +901,7 @@ mod tests {
         {
             let held = crate::io_buffer::IO_MEMORY.usage().0;
             let _limit = crate::io_buffer::test_budget(held);
-            assert!(matches!(table.try_alloc(payload), Err(wasm_posix_shared::Errno::ENOMEM)));
+            assert!(matches!(table.try_alloc(payload), Err(kandelo_shared::Errno::ENOMEM)));
             assert!(table.entries.is_empty());
             assert_eq!(table.next_generation, 1);
             assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
@@ -936,8 +936,8 @@ mod tests {
         {
             let held = crate::io_buffer::IO_MEMORY.usage().0;
             let _limit = crate::io_buffer::test_budget(held);
-            assert_eq!(backing.write_at(64, b"new"), Err(wasm_posix_shared::Errno::ENOMEM));
-            assert_eq!(backing.resize(64), Err(wasm_posix_shared::Errno::ENOMEM));
+            assert_eq!(backing.write_at(64, b"new"), Err(kandelo_shared::Errno::ENOMEM));
+            assert_eq!(backing.resize(64), Err(kandelo_shared::Errno::ENOMEM));
             assert_eq!(backing.data, b"original");
             assert_eq!(backing.content_gen, generation);
             assert_eq!(backing.write_at(usize::MAX, b""), Ok(0));

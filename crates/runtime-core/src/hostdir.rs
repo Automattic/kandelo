@@ -67,12 +67,12 @@ mod versions;
 pub use versions::content_version;
 
 use alloc::vec::Vec;
-use wasm_posix_shared::flags::{
+use kandelo_shared::flags::{
     O_ACCMODE, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_TRUNC, O_WRONLY,
 };
-use wasm_posix_shared::computer_request_wire::{CHANGED, REMOVED};
-use wasm_posix_shared::mode::{S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
-use wasm_posix_shared::{Errno, WasmStat};
+use kandelo_shared::computer_request_wire::{CHANGED, REMOVED};
+use kandelo_shared::mode::{S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
+use kandelo_shared::{Errno, WasmStat};
 
 use crate::process::HostIO;
 use crate::rootfs::HostMount;
@@ -84,7 +84,7 @@ use crate::rootfs::HostMount;
 /// canonical path it hands us: if a component is *still* a symlink, the tree
 /// changed underneath the walk, and `ELOOP` is the truthful answer rather than
 /// a silently re-followed link the kernel never authorised.
-pub const WALK_FLAGS: u32 = wasm_posix_shared::flags::O_DIRECTORY | wasm_posix_shared::flags::O_NOFOLLOW;
+pub const WALK_FLAGS: u32 = kandelo_shared::flags::O_DIRECTORY | kandelo_shared::flags::O_NOFOLLOW;
 
 /// A directory handle held during a walk, plus whether this walk opened it.
 ///
@@ -376,7 +376,7 @@ pub fn opendir(host: &mut dyn HostIO, path: &[u8]) -> Result<i64, Errno> {
         host.host_openat(
             dir,
             name,
-            wasm_posix_shared::flags::O_DIRECTORY,
+            kandelo_shared::flags::O_DIRECTORY,
             0,
         )
     })
@@ -390,7 +390,7 @@ pub fn stat(host: &mut dyn HostIO, path: &[u8]) -> Result<WasmStat, Errno> {
 /// `lstat(2)`: metadata without following the final symlink.
 pub fn lstat(host: &mut dyn HostIO, path: &[u8]) -> Result<WasmStat, Errno> {
     with_parent(host, path, |host, dir, name| {
-        host.host_fstatat(dir, name, wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW)
+        host.host_fstatat(dir, name, kandelo_shared::flags::AT_SYMLINK_NOFOLLOW)
     })
     .map(metadata::present)
 }
@@ -814,7 +814,7 @@ pub fn lstat_from(
     }
     let Some((&name, parents)) = components.split_last() else {
         // The path is the mount root itself, already open as its own cursor.
-        let stat = metadata::present(host.host_fstatat(root, b".", wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW)?);
+        let stat = metadata::present(host.host_fstatat(root, b".", kandelo_shared::flags::AT_SYMLINK_NOFOLLOW)?);
         let cursor = (stat.st_mode & S_IFMT == S_IFDIR).then_some(HostCursor {
             mount_root: root,
             dir: root,
@@ -823,7 +823,7 @@ pub fn lstat_from(
         return Ok((stat, cursor));
     };
     let dir = walk.reach(host, root, parents, parent)?;
-    let stat = metadata::present(host.host_fstatat(dir, name, wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW)?);
+    let stat = metadata::present(host.host_fstatat(dir, name, kandelo_shared::flags::AT_SYMLINK_NOFOLLOW)?);
     let cursor = (stat.st_mode & S_IFMT == S_IFDIR).then_some(HostCursor {
         mount_root: root,
         dir,
@@ -837,7 +837,7 @@ pub fn mkdir(host: &mut dyn HostIO, path: &[u8], mode: u32, uid: u32, gid: u32) 
     check_writable(path)?;
     with_parent(host, path, |host, dir, name| {
         host.host_mkdirat(dir, name, mode)?;
-        let native = host.host_fstatat(dir, name, wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW)?;
+        let native = host.host_fstatat(dir, name, kandelo_shared::flags::AT_SYMLINK_NOFOLLOW)?;
         metadata::created(&native, mode, uid, gid);
         Ok(())
     })
@@ -848,7 +848,7 @@ fn remove(host: &mut dyn HostIO, dir: i64, name: &[u8], flags: u32) -> Result<()
     let entry = if metadata::is_empty() {
         None
     } else {
-        host.host_fstatat(dir, name, wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW).ok()
+        host.host_fstatat(dir, name, kandelo_shared::flags::AT_SYMLINK_NOFOLLOW).ok()
     };
     host.host_unlinkat(dir, name, flags)?;
     if let Some(entry) = entry.filter(|entry| is_directory(entry) || entry.st_nlink <= 1) {
@@ -862,7 +862,7 @@ fn remove(host: &mut dyn HostIO, dir: i64, name: &[u8], flags: u32) -> Result<()
 pub fn rmdir(host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
     check_writable(path)?;
     with_parent(host, path, |host, dir, name| {
-        remove(host, dir, name, wasm_posix_shared::flags::AT_REMOVEDIR)
+        remove(host, dir, name, kandelo_shared::flags::AT_REMOVEDIR)
     })
 }
 
@@ -880,7 +880,7 @@ pub fn unlink(host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
 /// filesystem's atomicity is preserved.
 pub fn rename(host: &mut dyn HostIO, old_path: &[u8], new_path: &[u8]) -> Result<(), Errno> {
     with_parent2(host, old_path, new_path, |host, od, on, nd, nn| {
-        let nofollow = wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW;
+        let nofollow = kandelo_shared::flags::AT_SYMLINK_NOFOLLOW;
         let replaced = if metadata::is_empty() { None } else { host.host_fstatat(nd, nn, nofollow).ok() };
         // Both names may already be the same file, which the rename keeps.
         let replaced = replaced.filter(|replaced| {
@@ -943,7 +943,7 @@ fn change_time(host: &mut dyn HostIO, recorded: bool) -> Result<(i64, u32), Errn
     if recorded {
         return Ok((0, 0));
     }
-    let (sec, nsec) = host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_REALTIME)?;
+    let (sec, nsec) = host.host_clock_gettime(kandelo_shared::clock::CLOCK_REALTIME)?;
     Ok((sec, u32::try_from(nsec).map_err(|_| Errno::EINVAL)?))
 }
 
@@ -982,7 +982,7 @@ pub fn chown(host: &mut dyn HostIO, path: &[u8], uid: u32, gid: u32) -> Result<(
 
 /// `lchown(2)`: does not follow a final symlink.
 pub fn lchown(host: &mut dyn HostIO, path: &[u8], uid: u32, gid: u32) -> Result<(), Errno> {
-    change_owner(host, path, uid, gid, wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW)
+    change_owner(host, path, uid, gid, kandelo_shared::flags::AT_SYMLINK_NOFOLLOW)
 }
 
 fn change_owner(host: &mut dyn HostIO, path: &[u8], uid: u32, gid: u32, flags: u32) -> Result<(), Errno> {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-compile toybox applets for Kandelo with wasm32posix-cc, each as a
+# Cross-compile toybox applets for Kandelo with wasm32-kandelo-cc, each as a
 # standalone program. The list below is every toybox command the Kandelo
 # guest otherwise lacks and that works on Kandelo's interfaces: process
 # tools that read /proc (ps, pgrep, pkill, top, ...), dmesg and logger,
@@ -24,10 +24,10 @@ SRC="$WORK_DIR/toybox-src"
 BIN_DIR="$WORK_DIR/bin"
 SYSROOT="$REPO_ROOT/sysroot"
 
-TOYBOX_VERSION="$WASM_POSIX_DEP_VERSION"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
+TOYBOX_VERSION="$KANDELO_DEP_VERSION"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+VERIFIED_SOURCE_DIR="${KANDELO_DEP_SOURCE_DIR:-}"
 SOURCE_MARKER="$SRC/.kandelo-toybox-source"
 
 # The applets this package produces, in output order (package.toml's
@@ -39,8 +39,8 @@ APPLETS=(
     fsync mountpoint sha3sum crc32 ts ascii count unicode
 )
 
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
 fi
 
 # The applets that start other programs, and so import kernel_fork. Each is
@@ -49,7 +49,7 @@ fi
 FORKING_APPLETS=" cpio setsid watch "
 
 source "$REPO_ROOT/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 if compgen -G "$HERE/patches/*.patch" > /dev/null; then
     patch_set_sha256="$(shasum -a 256 "$HERE"/patches/*.patch | shasum -a 256 | awk '{print $1}')"
@@ -94,7 +94,7 @@ cd "$SRC"
 # toybox keeps the cross compiler and the build-machine compiler apart itself:
 # CC compiles the applet, HOSTCC compiles the small generator programs under
 # scripts/ that run here to produce flag and help tables.
-export CC=wasm32posix-cc
+export CC=wasm32-kandelo-cc
 export HOSTCC=cc
 export CROSS_COMPILE=""
 
@@ -138,7 +138,7 @@ for applet in "${APPLETS[@]}"; do
     ls -la "$out"
     policy=disabled
     case "$FORKING_APPLETS" in *" $applet "*) policy=auto ;; esac
-    WASM_POSIX_INSTALL_FORK_INSTRUMENTATION="$policy" \
+    KANDELO_INSTALL_FORK_INSTRUMENTATION="$policy" \
         install_local_binary toybox "$out" "$applet.wasm"
 done
 echo "==> toybox built ${#APPLETS[@]} applets."

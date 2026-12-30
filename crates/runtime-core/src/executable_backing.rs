@@ -3,7 +3,7 @@ use crate::fd::OpenFileDescRef;
 use crate::lock::OfdId;
 use crate::ofd::FileType;
 use crate::process::{HostIO, Process};
-use wasm_posix_shared::{Errno, WasmStat};
+use kandelo_shared::{Errno, WasmStat};
 
 mod source;
 pub(crate) use source::SourceBinding;
@@ -29,8 +29,8 @@ impl RawRegular {
         if ofd.file_type != FileType::Regular
             || (ofd.is_path_only() && !allow_path_only)
             || (!ofd.is_path_only()
-                && ofd.status_flags() & wasm_posix_shared::flags::O_ACCMODE
-                    == wasm_posix_shared::flags::O_WRONLY)
+                && ofd.status_flags() & kandelo_shared::flags::O_ACCMODE
+                    == kandelo_shared::flags::O_WRONLY)
         {
             return Err(Errno::EBADF);
         }
@@ -192,8 +192,8 @@ fn create_with_binding(
     let (image, _) = RawRegular::from_ofd(proc, image, false)?;
     let source_stat = source.stat(host)?;
     let image_stat = image.stat(host)?;
-    if source_stat.st_mode & wasm_posix_shared::mode::S_IFMT != wasm_posix_shared::mode::S_IFREG
-        || image_stat.st_mode & wasm_posix_shared::mode::S_IFMT != wasm_posix_shared::mode::S_IFREG
+    if source_stat.st_mode & kandelo_shared::mode::S_IFMT != kandelo_shared::mode::S_IFREG
+        || image_stat.st_mode & kandelo_shared::mode::S_IFMT != kandelo_shared::mode::S_IFREG
     {
         return Err(Errno::EACCES);
     }

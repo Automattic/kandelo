@@ -12,7 +12,7 @@
 //! program's request fail with `ENOMEM`. They have a bound of their own.
 
 use alloc::vec::Vec;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 pub(crate) const CHUNK_BYTES: usize = 1024 * 1024;
 const MAX_CHUNKS: usize = 4;

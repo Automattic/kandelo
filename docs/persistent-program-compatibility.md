@@ -198,7 +198,7 @@ length/digest and, for SourceOnly, its complete cache receipt. Originals may
 not carry executable or special permission bits.
 
 For such recipes the resolver supplies a private
-`WASM_POSIX_BUILD_ORIGINAL_STORE` below the build work root. The preparer's
+`KANDELO_BUILD_ORIGINAL_STORE` below the build work root. The preparer's
 normal transformation branch uses it when no explicit store was selected, so
 recipes that instrument before installation retain the input before replacing
 it. Inspection modes do not use the store. The installer consumes the

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-compile maximevince/fbDOOM for Kandelo using wasm32posix-cc. The
+# Cross-compile maximevince/fbDOOM for Kandelo using wasm32-kandelo-cc. The
 # fbdev frontend writes BGRA32 pixels into the framebuffer mmap; the canvas
 # renderer consumes them, and the OSS frontend writes PCM to `/dev/dsp`.
 #
@@ -24,21 +24,21 @@ OUT_BIN="$WORK_DIR/fbdoom.wasm"
 # by the package manifest. fbDOOM removed its
 # OPL/MIDI/MUS sources with SDL; pin chocolate-doom 3.1.0 for those files.
 FBDOOM_COMMIT="17280163bc95e5d954d2efaa0633489b763b4cd1"
-FBDOOM_SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-FBDOOM_SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-FBDOOM_VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
+FBDOOM_SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+FBDOOM_SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+FBDOOM_VERIFIED_SOURCE_DIR="${KANDELO_DEP_SOURCE_DIR:-}"
 CDOOM_COMMIT="35fb1372d10756ca27eca05665bd8a7cebc71c05"
 CDOOM_SOURCE_URL="${FBDOOM_CHOCOLATE_DOOM_SOURCE_URL:-https://github.com/chocolate-doom/chocolate-doom/archive/${CDOOM_COMMIT}.tar.gz}"
 CDOOM_SOURCE_SHA256="${FBDOOM_CHOCOLATE_DOOM_SOURCE_SHA256:-dc62c13cab469e19e0ad295b2dd7e460263c637a39c51d3771e96dabb08ecab2}"
 CDOOM_VERIFIED_SOURCE_DIR="${FBDOOM_CHOCOLATE_DOOM_SOURCE_DIR:-}"
-CDOOM_GIT_SOURCE_DIR="${WASM_POSIX_BUILD_GIT_CHOCOLATE_DOOM_DIR:-}"
-CDOOM_GIT_SOURCE_COMMIT="${WASM_POSIX_BUILD_GIT_CHOCOLATE_DOOM_COMMIT:-}"
+CDOOM_GIT_SOURCE_DIR="${KANDELO_BUILD_GIT_CHOCOLATE_DOOM_DIR:-}"
+CDOOM_GIT_SOURCE_COMMIT="${KANDELO_BUILD_GIT_CHOCOLATE_DOOM_COMMIT:-}"
 
 # A resolver/Formula caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled
 fi
 
 # SourceOnly never substitutes the primary package source for this independent
@@ -57,13 +57,13 @@ if [ -n "$CDOOM_GIT_SOURCE_DIR" ] || [ -n "$CDOOM_GIT_SOURCE_COMMIT" ]; then
         "fbdoom chocolate_doom Git input" "$CDOOM_GIT_SOURCE_DIR")"
     kandelo_package_require_disjoint_paths \
         "fbdoom chocolate_doom Git input" "$CDOOM_GIT_SOURCE_DIR" \
-        WASM_POSIX_DEP_WORK_DIR "$KANDELO_PACKAGE_WORK_DIR"
+        KANDELO_DEP_WORK_DIR "$KANDELO_PACKAGE_WORK_DIR"
     if [ -n "$KANDELO_PACKAGE_OUT_DIR" ]; then
         kandelo_package_require_disjoint_paths \
             "fbdoom chocolate_doom Git input" "$CDOOM_GIT_SOURCE_DIR" \
-            WASM_POSIX_DEP_OUT_DIR "$KANDELO_PACKAGE_OUT_DIR"
+            KANDELO_DEP_OUT_DIR "$KANDELO_PACKAGE_OUT_DIR"
     fi
-elif [ "${WASM_POSIX_RESOLUTION_POLICY:-}" = "source-only-v1" ]; then
+elif [ "${KANDELO_RESOLUTION_POLICY:-}" = "source-only-v1" ]; then
     echo "ERROR: fbdoom requires build.toml git input chocolate_doom (DIR and COMMIT) under SourceOnly" >&2
     exit 2
 fi
@@ -159,7 +159,7 @@ apply_patches
 # Use this worktree's SDK and sysroot rather than a global npm link, which may
 # point at a sibling worktree without Kandelo's linux/fb.h overlay.
 source "$REPO_ROOT/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
+export KANDELO_SYSROOT="$REPO_ROOT/sysroot"
 
 cd "$SRC/fbdoom"
 
@@ -171,12 +171,12 @@ echo "==> Cross-compiling fbdoom (wasm32, NOSDL=1)..."
 # patch series adds a conventional OSS PCM module alongside it. We only
 # override the toolchain here.
 #
-# LIBS="-lm" — wasm32posix-cc auto-injects channel_syscall.c plus the
+# LIBS="-lm" — wasm32-kandelo-cc auto-injects channel_syscall.c plus the
 # musl libc.a; passing -lc explicitly (the upstream Makefile default)
 # would cause a duplicate-symbol error for __syscall_cp.
 # We keep -lm because the SDK doesn't auto-link libm.
-make CC=wasm32posix-cc \
-     LD=wasm32posix-cc \
+make CC=wasm32-kandelo-cc \
+     LD=wasm32-kandelo-cc \
      CFLAGS="-O2 -DNORMALUNIX -DLINUX -D_DEFAULT_SOURCE -Iopl" \
      LDFLAGS="" \
      LIBS="-lm" \

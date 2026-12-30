@@ -229,7 +229,7 @@ fn dlopen_main_guards_indirect_calls_only_when_it_can_start_threads() {
 
 #[test]
 fn side_modules_get_exact_current_abi_identity_and_reject_stale_markers() {
-    let current = wasm_posix_program_abi::ABI_VERSION;
+    let current = kandelo_program_abi::ABI_VERSION;
     for version in [None, Some(current), Some(current - 1)] {
         let marker = version
             .map(|version| {

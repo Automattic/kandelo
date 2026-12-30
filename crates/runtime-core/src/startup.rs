@@ -10,7 +10,7 @@
 //! others can write to. So its startup code (libc's `crt1.c`) asks how large
 //! this is, maps as much memory, and has it written there.
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use crate::process::{HostIO, Process, ProcessStrings};
 

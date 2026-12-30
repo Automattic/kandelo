@@ -10,8 +10,8 @@
 use super::namespace::{InodeRecord, KifsNamespace, ROOT_INODE, Timestamp};
 use super::{Key, Transaction};
 use crate::positioned_storage::PositionedStorage;
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::mode::{S_IFDIR, S_IFMT};
+use kandelo_shared::Errno;
+use kandelo_shared::mode::{S_IFDIR, S_IFMT};
 
 /// Attributes of a computer's disk. An image has neither.
 const MOVED_DIRECTORY: u32 = 4;

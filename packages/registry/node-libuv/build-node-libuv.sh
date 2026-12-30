@@ -6,7 +6,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
-: "${WASM_POSIX_DEP_OUT_DIR:?build node-libuv through the package resolver}"
+: "${KANDELO_DEP_OUT_DIR:?build node-libuv through the package resolver}"
 source "$REPO_ROOT/sdk/activate.sh"
 
 NODE_SOURCE="$KANDELO_PACKAGE_WORK_DIR/node-source"
@@ -37,11 +37,11 @@ cmake -S "$SOURCE_DIR" -B "$BUILD_DIR" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$REPO_ROOT/sdk/cmake/kandelo-toolchain.cmake" \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_FLAGS=-fkandelo-drop-extra-arguments \
-  -DCMAKE_INSTALL_PREFIX="$WASM_POSIX_DEP_OUT_DIR" \
+  -DCMAKE_INSTALL_PREFIX="$KANDELO_DEP_OUT_DIR" \
   -DCMAKE_INSTALL_LIBDIR=lib \
   -DCMAKE_INSTALL_DOCDIR=share/doc/libuv \
   -DLIBUV_BUILD_SHARED=OFF \
   -DLIBUV_BUILD_TESTS=OFF \
   -DLIBUV_BUILD_BENCH=OFF
-cmake --build "$BUILD_DIR" --parallel "${WASM_POSIX_BUILD_JOBS:-8}"
+cmake --build "$BUILD_DIR" --parallel "${KANDELO_BUILD_JOBS:-8}"
 cmake --install "$BUILD_DIR"

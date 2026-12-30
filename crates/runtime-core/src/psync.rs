@@ -1,7 +1,7 @@
 //! Process-shared synchronization state keyed by the mapped memory object.
 
 use core::cell::RefCell;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 mod pthread;
 pub(crate) use pthread::{condition_ended, retire_process, retire_thread, writer_departed};
@@ -127,7 +127,7 @@ impl ConditionWake {
         match self {
             Self::Notified | Self::Interrupted => (0, 0),
             Self::TimedOut => (-(Errno::ETIMEDOUT as i32), 0),
-            Self::Cancelled => (-(Errno::EINTR as i32), wasm_posix_shared::wait_completion_wire::FLAG_CANCELLED),
+            Self::Cancelled => (-(Errno::EINTR as i32), kandelo_shared::wait_completion_wire::FLAG_CANCELLED),
         }
     }
 }
@@ -146,7 +146,7 @@ pub fn request(
     task: GuestTask,
     request: Request,
 ) -> Result<ParkOutcome, Errno> {
-    use wasm_posix_shared::{
+    use kandelo_shared::{
         clock::{CLOCK_MONOTONIC, CLOCK_REALTIME},
         program_extensions::psync_v1::*,
     };
@@ -163,7 +163,7 @@ pub fn request(
         return Err(Errno::EINVAL);
     }
     if host.proc_validate_range(task.pid as i32, request.address as u64, 4,
-        wasm_posix_shared::ProcessMemoryAccess::Read) < 0
+        kandelo_shared::ProcessMemoryAccess::Read) < 0
     {
         return Err(Errno::EFAULT);
     }
@@ -513,7 +513,7 @@ mod tests {
     #[test]
     fn anonymous_entries_follow_the_last_fragment_and_mapper() {
         use crate::memory::MemoryManager;
-        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_SHARED, PROT_READ, PROT_WRITE};
+        use kandelo_shared::mmap::{MAP_ANONYMOUS, MAP_SHARED, PROT_READ, PROT_WRITE};
         let mut parent = MemoryManager::new();
         let mut child = MemoryManager::new();
         let prot = PROT_READ | PROT_WRITE;

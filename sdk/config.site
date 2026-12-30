@@ -1,10 +1,10 @@
 # config.site — shared autoconf answers for Kandelo
 #
-# wasm32posix-configure and wasm64posix-configure load this file through
-# CONFIG_SITE for cross builds, and export WASM_POSIX_TARGET_ARCH so
+# wasm32-kandelo-configure and wasm64-kandelo-configure load this file through
+# CONFIG_SITE for cross builds, and export KANDELO_TARGET_ARCH so
 # pointer-sized answers match the target. The developer SDK image installs it
-# at /usr/lib/kandelo/wasm32posix/config.site for builds inside Kandelo, where
-# configure runs natively and WASM_POSIX_TARGET_ARCH is unset; unset means
+# at /usr/lib/kandelo/wasm32-kandelo/config.site for builds inside Kandelo, where
+# configure runs natively and KANDELO_TARGET_ARCH is unset; unset means
 # wasm32, the arch Kandelo's own compiler targets. Every answer here must be
 # true for both kinds of build.
 #
@@ -49,7 +49,7 @@
 # host and probe harness with this digest; `scripts/autoconf-probes.sh
 # check-sdk` fails once they change, until the block is measured again.
 # Measured on inputs sha256: af507b928c33e95105c974a2e7b778aa59be7c2a6afa135e1a25881709e8e1c4
-if [ "${WASM_POSIX_TARGET_ARCH:-wasm32}" = "wasm64" ]; then
+if [ "${KANDELO_TARGET_ARCH:-wasm32}" = "wasm64" ]; then
     ac_cv_func_calloc_0_nonnull=${ac_cv_func_calloc_0_nonnull=yes}
     gl_cv_func_calloc_0_nonnull=${gl_cv_func_calloc_0_nonnull=yes}
 else
@@ -322,7 +322,7 @@ utils_cv_localtime_cache=${utils_cv_localtime_cache=no}
 # functions that link, type sizes and alignments. Each header and function
 # answer is a "yes" the bare SDK confirms (a "no" can change with a
 # package's dependencies), and every package measured the same value.
-if [ "${WASM_POSIX_TARGET_ARCH:-wasm32}" = "wasm64" ]; then
+if [ "${KANDELO_TARGET_ARCH:-wasm32}" = "wasm64" ]; then
     ac_cv_sizeof_char_p=${ac_cv_sizeof_char_p=8}
 else
     ac_cv_func_getlogin_r=${ac_cv_func_getlogin_r=yes}
@@ -606,7 +606,7 @@ gl_cv_host_operating_system=${gl_cv_host_operating_system=Kandelo}
 
 # wasm64 uses LP64. Seed only the values that differ from wasm32 before the
 # common defaults below; ${var=default} preserves explicit caller overrides.
-if [ "${WASM_POSIX_TARGET_ARCH:-wasm32}" = "wasm64" ]; then
+if [ "${KANDELO_TARGET_ARCH:-wasm32}" = "wasm64" ]; then
     ac_cv_sizeof_long=${ac_cv_sizeof_long=8}
     ac_cv_sizeof_unsigned_long=${ac_cv_sizeof_unsigned_long=8}
     ac_cv_sizeof_size_t=${ac_cv_sizeof_size_t=8}
@@ -971,7 +971,7 @@ ac_cv_pthread=${ac_cv_pthread=yes}
 # has no branch for musl's FILE layout, so the affected units emit
 #   #error "Please port gnulib <file>.c to your platform!"
 # (e.g. freading.c, fseterr.c). musl provides every symbol below — verified
-# with `wasm32posix-nm sysroot/lib/libc.a` (each is a defined ' T ' symbol) —
+# with `wasm32-kandelo-nm sysroot/lib/libc.a` (each is a defined ' T ' symbol) —
 # so the truthful answer is "present". Seed it here rather than leaving it to
 # an AC_CHECK_FUNC link probe: the probe only reports "present" by accident of
 # `-Wl,--allow-undefined` tolerating the undefined import, and a stricter link

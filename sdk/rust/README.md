@@ -23,7 +23,7 @@ cargo build --release -Z json-target-spec \
   --target sdk/rust/wasm32-unknown-kandelo.json
 
 # final link through the SDK (pulls crt1 + libc.a + channel glue)
-wasm32posix-cc empty.c target/wasm32-unknown-kandelo/release/lib<name>.a \
+wasm32-kandelo-cc empty.c target/wasm32-unknown-kandelo/release/lib<name>.a \
   -o <name>.wasm
 
 # run on the kernel
@@ -34,16 +34,16 @@ npx tsx examples/run-wasm.ts <name>.wasm
 `scripts/build-rust-sysroot.sh`, which runs the Rust SDK program's
 `src/sysroot.rs`); see below.
 
-## Quick start: `wasm32posix-cargo`
+## Quick start: `wasm32-kandelo-cargo`
 
 From a Rust package directory, inside `scripts/dev-shell.sh`:
 
 ```
-wasm32posix-cargo run --release -- [prog args]   # build + run
-wasm32posix-cargo build --release                # just build
+wasm32-kandelo-cargo run --release -- [prog args]   # build + run
+wasm32-kandelo-cargo build --release                # just build
 ```
 
-`wasm32posix-cargo` is the Rust SDK's Cargo entry point
+`wasm32-kandelo-cargo` is the Rust SDK's Cargo entry point
 (`crates/kandelo-rustc`), the same program Kandelo runs as `cargo`. It
 assembles the private sysroot (including the prebuilt `std`) on first
 use, builds for `wasm32-unknown-kandelo-std` unless told otherwise, makes
@@ -64,7 +64,7 @@ unless the caller sets one for that target.
 ## Building a full-`std` program (bin crate)
 
 `std` programs use a normal `fn main` and are linked directly by the SDK
-(the target spec sets `linker = wasm32posix-cc`,
+(the target spec sets `linker = wasm32-kandelo-cc`,
 `linker-flavor = wasm-lld-cc`, and `entry-name = __main_argc_argv`, so
 rustc drives the SDK driver and its `lang_start` entry connects to
 Kandelo's crt1). `cargo build` produces a runnable `.wasm` directly — no
@@ -72,7 +72,7 @@ staticlib or separate link step. `scripts/build-rust-sysroot.sh`
 installs the target spec into the private sysroot and compiles `std` and `libtest` for
 it once, so the target is selected by name with no `-Z build-std`. It
 installs the SDK's rustc there as `rustc-kandelo`; output it links is
-prepared like `wasm32posix-cargo`'s. Package recipes set
+prepared like `wasm32-kandelo-cargo`'s. Package recipes set
 `KANDELO_RUSTC_PREPARE=0`, because their install step prepares programs
 under the package's fork policy.
 
@@ -233,7 +233,7 @@ through this helper.
 registry `libc` fails to build. The patch header explains the port and its
 exit condition, upstream recognition of a Kandelo tier-3 target.
 
-User projects get both ports from `wasm32posix-cargo` and the in-guest
+User projects get both ports from `wasm32-kandelo-cargo` and the in-guest
 `cargo` (`crates/kandelo-rustc/src/sdk_crates.rs`). For `build`, `run`, `check`,
 `test`, `bench`, `doc`, `rustc`, `rustdoc`, `clippy`, `tree` and
 `metadata`, they:

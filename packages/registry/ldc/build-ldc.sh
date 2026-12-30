@@ -26,9 +26,9 @@ esac
 
 source "$repo/sdk/activate.sh"
 work="$KANDELO_PACKAGE_WORK_DIR"
-export WASM_POSIX_DEP_WORK_DIR="$work" WASM_POSIX_GLUE_DIR="$repo/libc/glue"
-export WASM_POSIX_SYSROOT
-WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot d "${WASM_POSIX_SYSROOT:-$repo/sysroot}" libcxx)"
+export KANDELO_DEP_WORK_DIR="$work" KANDELO_GLUE_DIR="$repo/libc/glue"
+export KANDELO_SYSROOT
+KANDELO_SYSROOT="$(kandelo_package_prepare_private_sysroot d "${KANDELO_SYSROOT:-$repo/sysroot}" libcxx)"
 source "$repo/sdk/d/lib.sh"
 
 kandelo_package_stage_primary_source ldc "$work/ldc-pristine" "$work"
@@ -71,7 +71,7 @@ kandelo_d_link_guest_ldc "$guest/ldc-build"
 kandelo_d_prepare_guest_ldc "$guest/ldc-build" "$usr/bin/ldc2" "$guest" optimize
 kandelo_d_stage_guest_tree "$sdk" "$usr" "$guest"
 kandelo_d_build_dub "$sdk" "$work/dub-pristine" "$usr/bin/dub" \
-    "$WASM_POSIX_DEP_LIBCURL_DIR" "$WASM_POSIX_DEP_OPENSSL_DIR" "$WASM_POSIX_DEP_ZLIB_DIR"
+    "$KANDELO_DEP_LIBCURL_DIR" "$KANDELO_DEP_OPENSSL_DIR" "$KANDELO_DEP_ZLIB_DIR"
 
 # LDC ships no manual pages. DUB generates its pages from its own command
 # definitions with scripts/man/gen_man.d, which links DUB's library, so it
@@ -95,7 +95,7 @@ install -m 0644 "$work/dub-pristine/LICENSE" "$licenses/dub/LICENSE"
 
 # The three guest programs are the package's declared outputs; everything
 # else in the tree is installed beside them at its /usr path.
-out="${WASM_POSIX_DEP_OUT_DIR:?build-ldc.sh runs through the package resolver}"
+out="${KANDELO_DEP_OUT_DIR:?build-ldc.sh runs through the package resolver}"
 rm -rf "$out/bin" "$out/include" "$out/lib" "$out/share"
 mkdir -p "$out/bin"
 cp "$usr/bin/ldc2.conf" "$out/bin/ldc2.conf"
@@ -106,7 +106,7 @@ cp -R "$usr/include" "$usr/lib" "$usr/share" "$out/"
 
 # sdk/d/lib.sh already fork-instrumented and ABI-stamped these programs;
 # `auto` checks that each carries the complete contract it needs.
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0 WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+export KANDELO_INSTALL_LOCAL_MIRROR=0 KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 source "$repo/scripts/install-local-binary.sh"
 install_local_binary ldc "$usr/bin/ldc2" ldc2.wasm
 install_local_binary ldc "$usr/bin/dub" dub.wasm

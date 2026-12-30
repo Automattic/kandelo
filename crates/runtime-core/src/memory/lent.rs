@@ -13,7 +13,7 @@ use super::MemoryManager;
 use crate::io_owner::IoRc;
 use core::cell::{Cell, UnsafeCell};
 use core::ops::{Deref, DerefMut};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 struct Lent {
     memory: UnsafeCell<MemoryManager>,

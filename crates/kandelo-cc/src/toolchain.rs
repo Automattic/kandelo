@@ -4,7 +4,7 @@
 //! the build machine's SDK discovers a host LLVM installation and the
 //! repository it builds from, while Kandelo's SDK has a fixed layout under
 //! `/usr` (see `images/vfs/scripts/build-kandelo-sdk-zip.sh`). Both honour
-//! the same `WASM_POSIX_*` overrides. Everything after discovery — the
+//! the same `KANDELO_*` overrides. Everything after discovery — the
 //! compiler and linker jobs — is shared.
 
 use crate::Result;
@@ -146,9 +146,9 @@ mod discovery {
     use crate::node_path::{cwd, resolve};
 
     /// The SDK directory (`sdk/` in the repository): the driver is installed
-    /// at `<sdk>/.build/bin/kandelo-cc`. `WASM_POSIX_SDK_ROOT` overrides it.
+    /// at `<sdk>/.build/bin/kandelo-cc`. `KANDELO_SDK_ROOT` overrides it.
     pub fn sdk_root() -> Result<String> {
-        if let Some(root) = env_nonempty("WASM_POSIX_SDK_ROOT") {
+        if let Some(root) = env_nonempty("KANDELO_SDK_ROOT") {
             return Ok(root);
         }
         let exe = std::env::current_exe()
@@ -196,12 +196,12 @@ mod discovery {
 
     pub fn find_llvm_dir() -> Result<String> {
         // 1. Project-specific override — highest priority.
-        if let Some(dir) = env_nonempty("WASM_POSIX_LLVM_DIR") {
+        if let Some(dir) = env_nonempty("KANDELO_LLVM_DIR") {
             if has_required_llvm_tools(&dir) {
                 return Ok(dir);
             }
             return Err(format!(
-                "WASM_POSIX_LLVM_DIR=\"{dir}\" does not contain the required LLVM tools: {}",
+                "KANDELO_LLVM_DIR=\"{dir}\" does not contain the required LLVM tools: {}",
                 REQUIRED_LLVM_TOOLS.join(", ")
             ));
         }
@@ -268,12 +268,12 @@ mod discovery {
 
         Err("Could not find a wasm32-capable LLVM/clang installation.\n\
              Install LLVM via:\n  macOS:  brew install llvm\n  Ubuntu: apt install llvm clang lld\n\
-             Or set WASM_POSIX_LLVM_DIR to your LLVM bin directory."
+             Or set KANDELO_LLVM_DIR to your LLVM bin directory."
             .into())
     }
 
     pub fn find_sysroot(arch: WasmArch) -> Result<String> {
-        if let Some(sysroot) = env_nonempty("WASM_POSIX_SYSROOT") {
+        if let Some(sysroot) = env_nonempty("KANDELO_SYSROOT") {
             return Ok(sysroot);
         }
         Ok(resolve(&project_root_or_sdk()?, sysroot_dir(arch)))
@@ -286,7 +286,7 @@ mod discovery {
     }
 
     pub fn find_glue_dir() -> Result<String> {
-        if let Some(glue) = env_nonempty("WASM_POSIX_GLUE_DIR") {
+        if let Some(glue) = env_nonempty("KANDELO_GLUE_DIR") {
             return Ok(glue);
         }
         Ok(crate::node_path::join(&[
@@ -321,11 +321,11 @@ mod discovery {
 
     /// Kandelo's SDK layout: `kandelo-sdk.zip` mounted at `/usr`.
     const LLVM_DIR: &str = "/usr/lib/llvm/bin";
-    const SDK_DIR: &str = "/usr/lib/kandelo/wasm32posix";
+    const SDK_DIR: &str = "/usr/lib/kandelo/wasm32-kandelo";
     const GUEST_SYSROOT: &str = "/usr";
 
     pub fn find_llvm_dir() -> Result<String> {
-        let dir = env_nonempty("WASM_POSIX_LLVM_DIR").unwrap_or_else(|| LLVM_DIR.into());
+        let dir = env_nonempty("KANDELO_LLVM_DIR").unwrap_or_else(|| LLVM_DIR.into());
         if has_required_llvm_tools(&dir) {
             return Ok(dir);
         }
@@ -341,7 +341,7 @@ mod discovery {
     /// for them (CMake's `find_path()` searches `/usr/include`). wasm64 is
     /// a second target here, so its sysroot stays in the SDK directory.
     pub fn find_sysroot(arch: WasmArch) -> Result<String> {
-        Ok(env_nonempty("WASM_POSIX_SYSROOT").unwrap_or_else(|| match arch {
+        Ok(env_nonempty("KANDELO_SYSROOT").unwrap_or_else(|| match arch {
             WasmArch::Wasm32 => GUEST_SYSROOT.into(),
             WasmArch::Wasm64 => join(SDK_DIR, sysroot_dir(arch)),
         }))
@@ -354,7 +354,7 @@ mod discovery {
     }
 
     pub fn find_glue_dir() -> Result<String> {
-        Ok(env_nonempty("WASM_POSIX_GLUE_DIR").unwrap_or_else(|| join(SDK_DIR, "glue")))
+        Ok(env_nonempty("KANDELO_GLUE_DIR").unwrap_or_else(|| join(SDK_DIR, "glue")))
     }
 
     /// The driver inside Kandelo always builds for the guest it runs in.

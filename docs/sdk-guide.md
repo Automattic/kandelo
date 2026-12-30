@@ -45,7 +45,7 @@ post-link job is decided by the same code.
    ```bash
    scripts/dev-shell.sh bash scripts/build-musl.sh --ensure
    ```
-   `--arch wasm64posix` selects the other architecture. `--core-only`
+   `--arch wasm64-kandelo` selects the other architecture. `--core-only`
    omits the libdrm and libgbm refresh during dependency resolution to
    avoid recursion; the wasm32 core includes the Rust GL driver.
    Without `--ensure`, the command always rebuilds musl. After libc changes,
@@ -77,20 +77,21 @@ content witness over the paths that key reads and recomputes the key only
 when the witness moves (`sdk/src/kandelo-cc-witness.sh`). The package is not
 published to a registry: the driver is built from the checkout it belongs to.
 
-The SDK provides eight LLVM wrappers for each architecture (16 commands):
+The SDK provides eight tools for each architecture, two of them under two
+names:
 
 | wasm32 tool | wasm64 tool | Purpose |
 |-------------|-------------|---------|
-| `wasm32posix-cc` | `wasm64posix-cc` | C compiler (clang) |
-| `wasm32posix-c++` | `wasm64posix-c++` | C++ compiler (clang++) |
-| `wasm32posix-ar` | `wasm64posix-ar` | Static archives (llvm-ar) |
-| `wasm32posix-ranlib` | `wasm64posix-ranlib` | Archive index (llvm-ranlib) |
-| `wasm32posix-nm` | `wasm64posix-nm` | Symbol listing (llvm-nm) |
-| `wasm32posix-strip` | `wasm64posix-strip` | No-op for Wasm |
-| `wasm32posix-pkg-config` | `wasm64posix-pkg-config` | Target pkg-config |
-| `wasm32posix-configure` | `wasm64posix-configure` | Autoconf wrapper |
+| `wasm32-kandelo-cc`, `-gcc` | `wasm64-kandelo-cc`, `-gcc` | C compiler (clang) |
+| `wasm32-kandelo-c++`, `-g++` | `wasm64-kandelo-c++`, `-g++` | C++ compiler (clang++) |
+| `wasm32-kandelo-ar` | `wasm64-kandelo-ar` | Static archives (llvm-ar) |
+| `wasm32-kandelo-ranlib` | `wasm64-kandelo-ranlib` | Archive index (llvm-ranlib) |
+| `wasm32-kandelo-nm` | `wasm64-kandelo-nm` | Symbol listing (llvm-nm) |
+| `wasm32-kandelo-strip` | `wasm64-kandelo-strip` | No-op for Wasm |
+| `wasm32-kandelo-pkg-config` | `wasm64-kandelo-pkg-config` | Target pkg-config |
+| `wasm32-kandelo-configure` | `wasm64-kandelo-configure` | Autoconf wrapper |
 
-Each tool also has a `wasm64posix-` twin for the wasm64 (memory64) target;
+Each tool also has a `wasm64-kandelo-` twin for the wasm64 (memory64) target;
 `cc`, `c++`, `pkg-config` and `configure` select `sysroot64` for it. `ar`,
 `ranlib` and `nm` are architecture-independent LLVM tools: they read no
 libc, so they need only the LLVM installation, not any sysroot. A tree that
@@ -100,7 +101,7 @@ has built only `sysroot64` can therefore archive wasm64 objects.
 
 The SDK finds LLVM in this order:
 
-1. `$WASM_POSIX_LLVM_DIR` environment variable (path to LLVM bin directory)
+1. `$KANDELO_LLVM_DIR` environment variable (path to LLVM bin directory)
 2. `$LLVM_BIN`, then `$LLVM_PREFIX/bin` (set by the dev shell)
 3. A complete LLVM tool directory on `$PATH`, tested for wasm32 compilation
 4. `/usr/lib/llvm-*/bin` on Linux (reverse-sorted directory names)
@@ -113,11 +114,11 @@ and llvm-nm; finding clang alone is insufficient.
 For normal source-checkout use, the SDK locates `libc/glue/` and the selected
 architecture's `sysroot/` or `sysroot64/` in this order:
 
-1. `$WASM_POSIX_GLUE_DIR` / `$WASM_POSIX_SYSROOT` env vars (explicit overrides)
+1. `$KANDELO_GLUE_DIR` / `$KANDELO_SYSROOT` env vars (explicit overrides)
 2. Walk up from the working directory looking for `libc/glue/channel_syscall.c` — anchors to the project root the user is building from
 3. Fall back to the SDK's sibling-repository directory (the `..` of the npm-linked package)
 
-The cwd-walk-up step matters when the SDK is `npm link`-ed: the global `wasm32posix-cc` symlink points at whichever worktree last ran `npm link`, but libc/glue/sysroot must come from the worktree the user is actively building in (otherwise programs link against a different `ABI_VERSION` than the kernel they will run on). If you keep multiple worktrees, you do not need to re-`npm link` when switching between them — the SDK resolves libc/glue/sysroot from your shell's cwd.
+The cwd-walk-up step matters when the SDK is `npm link`-ed: the global `wasm32-kandelo-cc` symlink points at whichever worktree last ran `npm link`, but libc/glue/sysroot must come from the worktree the user is actively building in (otherwise programs link against a different `ABI_VERSION` than the kernel they will run on). If you keep multiple worktrees, you do not need to re-`npm link` when switching between them — the SDK resolves libc/glue/sysroot from your shell's cwd.
 
 ## Compiling Programs
 
@@ -127,7 +128,7 @@ From the repository root, inside `scripts/dev-shell.sh bash`:
 
 ```bash
 # Compile and link in one step
-wasm32posix-cc examples/hello.c -o hello.wasm
+wasm32-kandelo-cc examples/hello.c -o hello.wasm
 
 # Run it
 npx tsx examples/run-example.ts hello.wasm
@@ -136,9 +137,9 @@ npx tsx examples/run-example.ts hello.wasm
 ### Compile-only (produce .o)
 
 ```bash
-wasm32posix-cc -c foo.c -o foo.o
-wasm32posix-cc -c bar.c -o bar.o
-wasm32posix-cc foo.o bar.o -o program.wasm
+wasm32-kandelo-cc -c foo.c -o foo.o
+wasm32-kandelo-cc -c bar.c -o bar.o
+wasm32-kandelo-cc foo.o bar.o -o program.wasm
 ```
 
 ### Zig programs
@@ -162,7 +163,7 @@ disabled by default to keep its memory cost opt-in. Programs can register an
 alternate signal stack with caller-owned storage via libc.
 
 Zig emits relocatable objects and passes them and its `compiler_rt` archive to
-`wasm32posix-cc`. The SDK driver owns executable link policy, including the
+`wasm32-kandelo-cc`. The SDK driver owns executable link policy, including the
 startup glue, host imports, pthread-slot export, ABI stamp and code hash for
 fork analysis. Zig hashes the SDK sysroot path and link identity, which
 includes the program ABI digest, so SDK updates invalidate cached links.
@@ -190,15 +191,15 @@ zig-browser-bundle` (see
 ### With optimization
 
 ```bash
-wasm32posix-cc -O2 program.c -o program.wasm
+wasm32-kandelo-cc -O2 program.c -o program.wasm
 ```
 
 ### Link-time optimization
 
 ```bash
-wasm32posix-cc -O2 -flto=thin -c main.c -o main.o
-wasm32posix-cc -O2 -flto=thin -c library.c -o library.o
-wasm32posix-cc -O2 -flto=thin main.o library.o -o program.wasm
+wasm32-kandelo-cc -O2 -flto=thin -c main.c -o main.o
+wasm32-kandelo-cc -O2 -flto=thin -c library.c -o library.o
+wasm32-kandelo-cc -O2 -flto=thin main.o library.o -o program.wasm
 ```
 
 Link-time optimization (LTO) optimizes a program across its source files. A
@@ -226,8 +227,8 @@ BSDs:
   only for ELF systems, and `wasm-ld` always reads bitcode.
 
 Bitcode is only for the LLVM version that wrote it, so don't ship archives of
-it. Use `llvm-nm` and `llvm-ar`, which the SDK's `wasm32posix-nm` and
-`wasm32posix-ar` run, on archives that hold it.
+it. Use `llvm-nm` and `llvm-ar`, which the SDK's `wasm32-kandelo-nm` and
+`wasm32-kandelo-ar` run, on archives that hold it.
 
 CMake projects turn it on with `CMAKE_INTERPROCEDURAL_OPTIMIZATION`, which uses
 ThinLTO, and `check_ipo_supported()` says yes with the SDK's
@@ -266,7 +267,7 @@ program has to run in Kandelo between the two builds anyway.
 ### C++ programs
 
 ```bash
-wasm32posix-c++ program.cpp -o program.wasm
+wasm32-kandelo-c++ program.cpp -o program.wasm
 ```
 
 ### Linking C++ programs
@@ -274,13 +275,13 @@ wasm32posix-c++ program.cpp -o program.wasm
 C++ programs link against libc++ + libc++abi. Both are produced by
 the libcxx package (`packages/registry/libcxx/`) and resolved automatically
 by `cargo xtask build-deps resolve libcxx`. POSIX specifies no C++
-compiler; like every Unix C++ driver (`g++`, `clang++`), `wasm32posix-c++`
+compiler; like every Unix C++ driver (`g++`, `clang++`), `wasm32-kandelo-c++`
 links the C++ library into an executable by default, adding `-lc++
 -lc++abi` after the caller's inputs and before libc, as clang would for
 this target. `-nostdlib`, `-nodefaultlibs` and `-nostdlib++` turn that
 off; a shared library (`-shared`) takes the C++ library from the program
 that loads it, or from [libc++.so](#libcso-1). So the libcxx package must be in the sysroot of any build
-that links with `wasm32posix-c++`, including a configure check. LLVM
+that links with `wasm32-kandelo-c++`, including a configure check. LLVM
 libunwind is statically bundled into `libc++abi.a`, so `_Unwind_*`
 symbols resolve internally, with no separate `-lunwind`.
 
@@ -295,13 +296,13 @@ C++ exceptions work with no flag from the caller, as with every Unix C++
 compiler:
 
 ```bash
-wasm32posix-c++ main.cpp -o app.wasm
+wasm32-kandelo-c++ main.cpp -o app.wasm
 ```
 
 Kandelo implements C++ exceptions with WebAssembly exception handling. The
 SDK adds `-fwasm-exceptions` to every compile that has C++ input: any
-compile by `wasm32posix-c++` (which, like `clang++`, treats C sources as
-C++), and any compile by `wasm32posix-cc` of a C++ source or of input after
+compile by `wasm32-kandelo-c++` (which, like `clang++`, treats C sources as
+C++), and any compile by `wasm32-kandelo-cc` of a C++ source or of input after
 `-x c++`. That flag makes clang keep `try`/`catch` handlers and unwinding
 cleanups as `try_table`/`catch_ref` code; without it clang deletes them and
 a `throw` ends the program. CMake, Meson, autotools and plain makefiles
@@ -369,10 +370,10 @@ exceptions, signal delivery, or child reaping.
 ### Building static libraries
 
 ```bash
-wasm32posix-cc -c lib_a.c -o lib_a.o
-wasm32posix-cc -c lib_b.c -o lib_b.o
-wasm32posix-ar rcs libfoo.a lib_a.o lib_b.o
-wasm32posix-cc main.c -L. -lfoo -o program.wasm
+wasm32-kandelo-cc -c lib_a.c -o lib_a.o
+wasm32-kandelo-cc -c lib_b.c -o lib_b.o
+wasm32-kandelo-ar rcs libfoo.a lib_a.o lib_b.o
+wasm32-kandelo-cc main.c -L. -lfoo -o program.wasm
 ```
 
 The compiler wrapper preserves the caller's linker-input order. Objects,
@@ -384,13 +385,13 @@ normal static archive resolution.
 
 ```bash
 # Build the main program; -rdynamic makes its symbols visible to the modules it loads
-wasm32posix-cc -rdynamic main.c -o main.wasm
+wasm32-kandelo-cc -rdynamic main.c -o main.wasm
 
 # Build a shared library (a side module)
-wasm32posix-cc -shared -fPIC plugin.c -o plugin.so
+wasm32-kandelo-cc -shared -fPIC plugin.c -o plugin.so
 ```
 
-Use `wasm64posix-cc` for both commands to build a memory64 executable and
+Use `wasm64-kandelo-cc` for both commands to build a memory64 executable and
 side module. Do not mix wasm32 and wasm64 artifacts in one process: memory and
 table imports, pointer globals, and GOT entries are width-specific.
 
@@ -410,7 +411,7 @@ boundary first. Package builds derive the variants
 ([shared-memory groups](shared-memory-groups.md#side-modules)). For a
 library built by hand:
 
-1. translate it: `wasm32posix-shared-memory --side-module libfoo.so -o libfoo.grouped`;
+1. translate it: `wasm32-kandelo-shared-memory --side-module libfoo.so -o libfoo.grouped`;
 2. install both: `libfoo.so` where programs `dlopen` it, and
    `libfoo.grouped` at
    `/usr/libexec/kandelo/memory-group/<sha256 of libfoo.so>/program.wasm`,
@@ -438,7 +439,7 @@ symbol its code does not mark hidden, and `-shared` records the library's
 the `.a` as well, so programs keep the choice.
 
 ```bash
-CC=wasm32posix-cc
+CC=wasm32-kandelo-cc
 $CC -fPIC -shared -Wl,-soname,libgreet.so.1 greet.c -o libgreet.so.1.0
 ln -s libgreet.so.1.0 libgreet.so.1 && ln -s libgreet.so.1 libgreet.so
 ```
@@ -452,7 +453,7 @@ the library's exceptions.
 Programs then link against it without other options:
 
 ```bash
-wasm32posix-cc main.c -L. -lgreet -o main.wasm   # linked against libgreet.so.1
+wasm32-kandelo-cc main.c -L. -lgreet -o main.wasm   # linked against libgreet.so.1
 ```
 
 **Make static the library's default** with `-fkandelo-link-default=static` on
@@ -569,7 +570,7 @@ libraries on Kandelo.
 **C++ libraries** take the C++ runtime from the program, so exceptions,
 `dynamic_cast` and `typeid` work across the boundary, and a type or an inline
 variable that several modules define is one object. Link C++ programs with
-`wasm32posix-c++` as usual. A C program that links with a C++ library gets
+`wasm32-kandelo-c++` as usual. A C program that links with a C++ library gets
 the runtime too, as it does on macOS, Linux and the BSDs, where the library
 names it. A C program that opens one only with `dlopen` needs no flag: the
 library takes the runtime from [libc++.so](#libcso-1). One limit remains: a C++ library that is opened with `dlopen`
@@ -1091,7 +1092,7 @@ The SDK builds the plugin on first use, inside `scripts/dev-shell.sh`,
 against the LLVM/Clang headers `flake.nix` exports (`KANDELO_LLVM_DEV` and
 related variables), and caches it under `sdk/.build/calltypes-plugin/` keyed
 by its sources and the compiler. Outside the dev shell, set
-`WASM_POSIX_CALLTYPES_PLUGIN` to a plugin built for the same compiler. musl
+`KANDELO_CALLTYPES_PLUGIN` to a plugin built for the same compiler. musl
 (`scripts/build-musl.sh`), libc++ and the SDK's link-time glue are compiled
 with the plugin too; builds that run clang directly get the cached plugin
 from `scripts/calltypes-plugin.sh <clang>`. A compile that requests a CFI
@@ -1366,7 +1367,7 @@ dispatcher ([fork-instrumentation.md](fork-instrumentation.md)) follow the
 same order. Upstream Rust
 `psm`, which `stacker` uses to grow the stack, does not. The SDK carries a
 Kandelo port of `psm` 0.1.21, 0.1.26 and 0.1.32 in `sdk/rust/crate-patches/`.
-Package builds, `wasm32posix-cargo` and the in-guest `cargo` apply it to
+Package builds, `wasm32-kandelo-cargo` and the in-guest `cargo` apply it to
 every project that locks one of those versions (see
 [`sdk/rust/README.md`](../sdk/rust/README.md#sdk-owned-crate-ports)).
 `ucontext` stays unsupported.
@@ -1571,9 +1572,9 @@ from `posix_openpt`, and descriptors pass over Unix sockets with
 ### Sysroot platform libraries
 
 `scripts/build-musl.sh` also installs Kandelo's platform graphics
-libraries into the selected sysroot: `sysroot` for wasm32posix and
-`sysroot64` for wasm64posix. Pass `--arch wasm64posix` to select the
-latter; the default remains wasm32posix. Both widths provision libdrm
+libraries into the selected sysroot: `sysroot` for wasm32-kandelo and
+`sysroot64` for wasm64-kandelo. Pass `--arch wasm64-kandelo` to select the
+latter; the default remains wasm32-kandelo. Both widths provision libdrm
 through its normal architecture-specific package recipe. `--core-only`
 skips libdrm and libgbm when the resolver needs to check libc without
 recursively resolving libdrm; it still installs the GL driver. The paths
@@ -1649,14 +1650,14 @@ redirect their DRM operations. The private alias closes when the final
 owner retires.
 
 Programs should reference these through the matching SDK pkg-config
-wrapper (`wasm32posix-pkg-config`, or `wasm64posix-pkg-config` for libdrm
+wrapper (`wasm32-kandelo-pkg-config`, or `wasm64-kandelo-pkg-config` for libdrm
 and GBM), for example:
 
 ```bash
-wasm32posix-cc -D_DEFAULT_SOURCE \
-  $(wasm32posix-pkg-config --cflags libdrm gbm egl glesv2) \
+wasm32-kandelo-cc -D_DEFAULT_SOURCE \
+  $(wasm32-kandelo-pkg-config --cflags libdrm gbm egl glesv2) \
   app.c \
-  $(wasm32posix-pkg-config --libs gbm libdrm egl glesv2) \
+  $(wasm32-kandelo-pkg-config --libs gbm libdrm egl glesv2) \
   -lm -o app.wasm
 ```
 
@@ -1674,7 +1675,7 @@ paths.
 
 Executable builds also declare the process's pthread concurrency limit through the exported `__kandelo_thread_slots` function:
 
-- `--kandelo-thread-slots=N` or `--wasm-posix-thread-slots=N` emits an explicit declaration. `N` may be `-1` to use the host default, `0` to allow no pthreads, or a positive exact concurrent pthread count.
+- `--kandelo-thread-slots=N` emits an explicit declaration. `N` may be `-1` to use the host default, `0` to allow no pthreads, or a positive exact concurrent pthread count.
 - If the flag is omitted, the SDK emits `0` only when it can conservatively prove the link has no thread creation, dynamic libraries, `dlopen`, or uncertain runtime pthread use.
 - Otherwise the SDK emits `-1`, so the host uses its configured default. The built-in default is 1024, an intentionally arbitrary high limit meant to avoid pthread availability problems for most programs now that slots are reserved on demand. Hosts can lower or raise it by creating the kernel worker with `defaultThreadSlots`.
 
@@ -1711,22 +1712,22 @@ thread-aware compilation semantics, including defining `_REENTRANT`. The
 separate `-lpthread` link flag remains an accepted no-op because Kandelo's musl
 provides pthread symbols through `libc.a`.
 
-Use `wasm32posix-configure` to run `./configure` with the correct cross-compilation settings:
+Use `wasm32-kandelo-configure` to run `./configure` with the correct cross-compilation settings:
 
 ```bash
 cd /path/to/project
-wasm32posix-configure
+wasm32-kandelo-configure
 make
 ```
 
 This sets:
-- `CC=wasm32posix-cc`
-- `CXX=wasm32posix-c++`
-- `AR=wasm32posix-ar`
-- `RANLIB=wasm32posix-ranlib`
-- `NM=wasm32posix-nm`
-- `STRIP=wasm32posix-strip`
-- `--host=wasm32-unknown-kandelo-musl`
+- `CC=wasm32-kandelo-cc`
+- `CXX=wasm32-kandelo-c++`
+- `AR=wasm32-kandelo-ar`
+- `RANLIB=wasm32-kandelo-ranlib`
+- `NM=wasm32-kandelo-nm`
+- `STRIP=wasm32-kandelo-strip`
+- `--host=wasm32-kandelo`
 - `--build` (auto-detected from host system)
 
 It leaves `CFLAGS`, `CXXFLAGS` and `LDFLAGS` as you set them. As in any
@@ -1737,21 +1738,23 @@ project that doesn't use autoconf, set the level yourself, for example
 `-DCMAKE_BUILD_TYPE=Release` for CMake, `--buildtype=release` for Meson,
 or `-O2` in `CFLAGS` for a plain Makefile.
 
-The wasm64 wrapper selects `wasm64-unknown-kandelo-musl`. For a project
-that invokes `configure` directly, `wasm32posix-configure --print-host`
-reports the same host name without running configure. Bash's normal
+The wasm64 wrapper selects `wasm64-kandelo`. `./configure
+--host=wasm32-kandelo` alone also finds the compilers and the other tools:
+configure puts the host name before each tool's name. It asks for `gcc`
+before `cc`, and would take the build machine's, so the compilers have both
+names. The wrapper also sets `CONFIG_SITE`, which the plain command does not;
+without it configure guesses more.
+`wasm32-kandelo-configure --print-host` prints the host name. Bash's normal
 `host_os` configuration supplies `$OSTYPE`. Both architectures use the
 Kandelo musl sysroot and their corresponding LLVM Wasm code-generation
 target.
 
-The host name gives the kernel and the C library, `kandelo-musl`, as GNU
-config names Linux systems `linux-gnu` and `linux-musl`. Autoconf and
+`config.sub` writes the name in full, `wasm32-unknown-kandelo-musl`. That
+gives the kernel and the C library, `kandelo-musl`, as GNU config names Linux systems `linux-gnu` and `linux-musl`. Autoconf and
 gnulib tell a musl C library only from a host matching `*-musl*`, so
 gnulib's musl-specific code and test expectations apply on Kandelo. A
 host case written for the kernel alone should match `*-kandelo*`.
-`config.sub` also accepts the older `wasm32-unknown-kandelo` and
-`wasm32-kandelo` spellings and writes them in full as
-`wasm32-unknown-kandelo-musl`.
+`config.sub` also accepts the older `wasm32-unknown-kandelo`.
 
 The package source staging helper adds Kandelo recognition to bundled
 GNU `config.guess` and `config.sub` in the private source copy. For other
@@ -1775,11 +1778,11 @@ OpenSSL selects its `linux-generic32` or `linux-generic64` build profile
 according to the selected address width.
 
 The driver replaces a caller's `--target` when it names this same target:
-the `wasm32-unknown-kandelo-musl` host name and its older
+the `wasm32-kandelo` host name, in full or not, its older
 `wasm32-unknown-kandelo` spelling, the `wasm32-unknown-linux-musl` and
 `wasm32-linux-musl` musl compatibility tuples from configure scripts, and
 `wasm32-kandelo-musl`, the short Kandelo target name that the D, Swift and
-Zig toolchains pass when they compile C and C++ runtime sources. The `wasm64` spellings work the same way for `wasm64posix-cc`.
+Zig toolchains pass when they compile C and C++ runtime sources. The `wasm64` spellings work the same way for `wasm64-kandelo-cc`.
 
 The wrapper also loads `sdk/config.site`. That file is authoritative for
 shared target facts that cross-compilation cannot discover reliably, including
@@ -1789,10 +1792,10 @@ facts to `config.site` instead of duplicating them across packages. An explicitl
 `CONFIG_SITE` overrides the SDK default.
 
 The developer SDK image installs the same file at
-`/usr/lib/kandelo/wasm32posix/config.site`. A build inside Kandelo that points
+`/usr/lib/kandelo/wasm32-kandelo/config.site`. A build inside Kandelo that points
 `CONFIG_SITE` there skips every check the file answers; configure otherwise
 starts a guest process for each check, and each compile or link check costs
-seconds. Inside Kandelo configure runs natively and `WASM_POSIX_TARGET_ARCH`
+seconds. Inside Kandelo configure runs natively and `KANDELO_TARGET_ARCH`
 is unset, which the file reads as wasm32, the arch of Kandelo's own compiler.
 Every answer must therefore hold for a native build as well as a cross build.
 
@@ -1881,7 +1884,7 @@ answer would fill is listed under `package_dependent`.
 with `config.site`. Add a package to the manifest when its configure script has
 run-tests or SDK checks the others lack. A manifest entry's `env` is
 configure's environment as the build script sets it; a value may name
-`${WASM_POSIX_DEP_<NAME>_DIR}` for a library in the package's `depends_on`,
+`${KANDELO_DEP_<NAME>_DIR}` for a library in the package's `depends_on`,
 which the tool resolves per target as a build does. A package is measured only
 on targets every such library lists in its `arches` (nano needs ncurses, built
 for wasm32 only), and its answers apply only there. A measured "no" is still
@@ -1917,7 +1920,7 @@ cd /tmp
 git clone https://git.kernel.org/pub/scm/utils/dash/dash.git
 cd dash
 autoreconf -i
-wasm32posix-configure --enable-static
+wasm32-kandelo-configure --enable-static
 make
 # Output: src/dash (Wasm binary)
 ```
@@ -1932,12 +1935,12 @@ pointer size and gives executables a `.wasm` suffix.
 ```bash
 KANDELO_REPO=/path/to/kandelo
 source "$KANDELO_REPO/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="$KANDELO_REPO/sysroot"
+export KANDELO_SYSROOT="$KANDELO_REPO/sysroot"
 cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$KANDELO_REPO/sdk/cmake/kandelo-toolchain.cmake"
 cmake --build build
 ```
 
-For wasm64, select the wasm64 toolchain and set `WASM_POSIX_SYSROOT` to
+For wasm64, select the wasm64 toolchain and set `KANDELO_SYSROOT` to
 `"$KANDELO_REPO/sysroot64"` or your private wasm64 sysroot.
 
 The toolchains link CMake's `try_compile` probes as executables. The SDK
@@ -1958,7 +1961,7 @@ tar xzf 7.2.7.tar.gz
 cd redis-7.2.7
 
 # Redis uses plain Makefile, not CMake
-make CC=wasm32posix-cc AR=wasm32posix-ar RANLIB=wasm32posix-ranlib \
+make CC=wasm32-kandelo-cc AR=wasm32-kandelo-ar RANLIB=wasm32-kandelo-ranlib \
      MALLOC=libc SERVER_CFLAGS=
 # Then run `wasm-fork-instrument` on the linked output (see "Fork
 # instrumentation" below). No special LDFLAGS are needed — the tool
@@ -1975,14 +1978,14 @@ that points Meson at the target instead of the build machine:
 ```bash
 source sdk/activate.sh   # or run inside scripts/dev-shell.sh
 PKG_CONFIG_PATH=<dep-prefix>/lib/pkgconfig \
-  meson setup --cross-file sdk/meson/wasm32posix.ini build
+  meson setup --cross-file sdk/meson/wasm32-kandelo.ini build
 ninja -C build
 ```
 
 | Cross file | Wrappers | `cpu_family` / `cpu` | Data model | Sysroot |
 |---|---|---|---|---|
-| `sdk/meson/wasm32posix.ini` | `wasm32posix-*` | `wasm32` | ILP32 | `sysroot` |
-| `sdk/meson/wasm64posix.ini` | `wasm64posix-*` | `wasm64` | LP64, memory64 | `sysroot64` |
+| `sdk/meson/wasm32-kandelo.ini` | `wasm32-kandelo-*` | `wasm32` | ILP32 | `sysroot` |
+| `sdk/meson/wasm64-kandelo.ini` | `wasm64-kandelo-*` | `wasm64` | LP64, memory64 | `sysroot64` |
 
 Both use the SDK wrappers as their `[binaries]`, so the compile and link
 contract is the same as every other build path. They declare
@@ -1997,11 +2000,11 @@ that comes from the wrapper.
 
 Meson has no cross-file property for pointer width. `cc.sizeof()` and
 `cc.alignment()` are compile-only probes through the wrapper, so under
-`wasm64posix.ini` they report 8 for `long`, `size_t` and pointers without
+`wasm64-kandelo.ini` they report 8 for `long`, `size_t` and pointers without
 running anything. A wasm64 executable links against `sysroot64`, imports a
 shared 64-bit (`i64`) `env.memory`, and exports `__abi_version` like a wasm32
 program. Build that sysroot first with
-`scripts/build-musl.sh --arch wasm64posix`.
+`scripts/build-musl.sh --arch wasm64-kandelo`.
 
 A package recipe should not name either file. `kandelo_package_prepare_build_roots`
 selects the one that matches the resolver's target architecture as
@@ -2016,7 +2019,7 @@ Two options keep dependency resolution on the package path:
   fontconfig needs libxml2), so `PKG_CONFIG_PATH` must cover the full
   transitive dependency closure, not just the direct dependencies. A
   package recipe gets that closure from the resolver as
-  `WASM_POSIX_DEP_PKG_CONFIG_PATH` (see `packages/registry/cairo` and
+  `KANDELO_DEP_PKG_CONFIG_PATH` (see `packages/registry/cairo` and
   `packages/registry/pango`), and declares `meson`/`ninja` as
   `[[host_tools]]`.
 - `wrap_mode = 'nofallback'` — a `dependency()` that misses fails the
@@ -2086,7 +2089,7 @@ yourself:
 
 ```bash
 # Compile normally
-wasm32posix-cc program.c -o program.wasm
+wasm32-kandelo-cc program.c -o program.wasm
 
 # Do not run wasm-opt here. The SDK leaves a fork-capable link unoptimized
 # on purpose: its kandelo.calltypes facts describe the functions as linked
@@ -2192,11 +2195,11 @@ script that runs `readelf` would conclude a program has no dependencies.
 
 | Variable | Purpose |
 |----------|---------|
-| `WASM_POSIX_LLVM_DIR` | Path to LLVM bin directory |
-| `WASM_POSIX_SYSROOT` | Override sysroot path (default: `<repo>/sysroot`) |
-| `WASM_POSIX_GLUE_DIR` | Override glue directory (default: `<repo>/libc/glue`) |
-| `WASM_POSIX_CALLTYPES_PLUGIN` | Use this prebuilt KandeloCallTypes plugin instead of building one; it must be built for the same compiler |
-| `WASM_POSIX_SDK_ROOT` | The SDK directory the native driver keeps its plugin cache and `config.site` in (default: the `sdk/` directory holding `.build/bin/kandelo-cc`) |
+| `KANDELO_LLVM_DIR` | Path to LLVM bin directory |
+| `KANDELO_SYSROOT` | Override sysroot path (default: `<repo>/sysroot`) |
+| `KANDELO_GLUE_DIR` | Override glue directory (default: `<repo>/libc/glue`) |
+| `KANDELO_CALLTYPES_PLUGIN` | Use this prebuilt KandeloCallTypes plugin instead of building one; it must be built for the same compiler |
+| `KANDELO_SDK_ROOT` | The SDK directory the native driver keeps its plugin cache and `config.site` in (default: the `sdk/` directory holding `.build/bin/kandelo-cc`) |
 | `KANDELO_CC_DEFER_FORK_INSTRUMENTATION` | `1`: a link inside Kandelo leaves a fork-capable executable uninstrumented, for the package installer (see [Where instrumentation runs](#where-instrumentation-runs)) |
 
 ## Go Programs
@@ -2231,8 +2234,8 @@ See the [Porting Guide](porting-guide.md) for preparing browser-facing package i
   post-link step. Without complete `kandelo_fork_*` exports, fork-using programs
   are invalid.
 - **For DRM/KMS/EGL/GLES programs**: Rebuild the selected sysroot with
-  `scripts/dev-shell.sh bash scripts/build-musl.sh --arch wasm32posix`
-  (or `--arch wasm64posix`) if `libdrm`, `libgbm`,
+  `scripts/dev-shell.sh bash scripts/build-musl.sh --arch wasm32-kandelo`
+  (or `--arch wasm64-kandelo`) if `libdrm`, `libgbm`,
   `libEGL`, or `libGLESv2` is missing. `./run.sh setup` (and the deprecated
   `build.sh` delegator) checks musl freshness, which covers the GL driver,
   and refreshes libdrm and libgbm through their own build stamps. EGL and
@@ -2252,8 +2255,8 @@ It contains the source-built `clang@23.1.3` tools, matching Clang resource
 headers, musl and libc++ sysroot, syscall glue, the SDK driver
 (`kandelo-cc`) and Binaryen's `wasm-opt`. The five
 LLVM tools live in `/usr/lib/llvm/bin`. The driver lives in `/usr/bin`
-under every SDK tool name (`wasm32posix-cc`, `wasm32posix-c++`,
-`wasm32posix-ar`, ..., `wasm32posix-configure`) and as `cc`, `c89`, `c99`,
+under every SDK tool name (`wasm32-kandelo-cc`, `wasm32-kandelo-c++`,
+`wasm32-kandelo-ar`, ..., `wasm32-kandelo-configure`) and as `cc`, `c89`, `c99`,
 `c++`, `clang` and `clang++`. Build tools that look for the platform compiler
 as `clang` or `clang++` get the same driver as `cc` or `c++`, respectively.
 `cpp` is the C preprocessor, clang's own as on FreeBSD.
@@ -2295,7 +2298,7 @@ link layout, the compiler facts, and clang's post-link `wasm-opt` for
 modules that do not fork, which skips the same Binaryen pass (see
 **Links** above). Only toolchain discovery differs: inside
 Kandelo the driver uses the fixed `/usr` layout above (overridable with
-the same `WASM_POSIX_*` variables), clang has the facts plugin
+the same `KANDELO_*` variables), clang has the facts plugin
 compiled in (see [Compiler facts for fork instrumentation](#compiler-facts-for-fork-instrumentation)),
 and the driver searches the guest's `/usr/local` (below).
 `host/test/guest-sdk-equivalence.test.ts` builds one set of commands with
@@ -2422,7 +2425,7 @@ automatically](#files-linked-automatically)). On a Node host, linking a
 small program took about 2 seconds with the glue cached and 5 to 6
 seconds without it, where compiling a file took about half a second.
 The base shell image has no `pkg-config` program, so
-`wasm32posix-pkg-config` reports that it cannot start one (exit status
+`wasm32-kandelo-pkg-config` reports that it cannot start one (exit status
 127).
 
 Node and Chromium pass the full sequential compiler acceptance. Firefox
@@ -2558,7 +2561,7 @@ and fork instrumentation the SDK driver adds.
 `/usr/lib/pkgconfig`, `/usr/share/pkgconfig` and the guest SDK sysroot's
 `lib/pkgconfig` and `share/pkgconfig`, so it finds what `make install`
 puts under `/usr/local` and the libraries `cc` links against. The SDK's
-`wasm32posix-pkg-config` runs it too.
+`wasm32-kandelo-pkg-config` runs it too.
 
 `host/test/guest-autotools.test.ts` builds a project that uses every one
 of these tools (an Autoconf Archive macro, Libtool, a Bison grammar, a
@@ -2681,21 +2684,21 @@ await host.start({ from: image });
 `driver` is `kandelo-cc` built for the build machine
 (`scripts/build-kandelo-cc.sh` installs it at `sdk/.build/bin/kandelo-cc`).
 Its environment, by default the host process's, chooses the native LLVM
-(`WASM_POSIX_LLVM_DIR`, `LLVM_BIN` or `PATH`), as for the build machine's
+(`KANDELO_LLVM_DIR`, `LLVM_BIN` or `PATH`), as for the build machine's
 SDK. Every delegable tool in `/usr/bin` may run natively:
 `cc`, `c89`, `c99`, `clang`, `gcc`, `c++`, `clang++`, `g++` and
-`wasm32posix-{cc,c++,ar,ranlib,nm}`, and `kandelo-rustc-wrapper` and
+`wasm32-kandelo-{cc,c++,ar,ranlib,nm}`, and `kandelo-rustc-wrapper` and
 `kandelo-go-tool`, for which the operator also names the native programs (see
 [Running rustc natively](#running-rustc-natively) and
 [Running Go's tools natively](#running-gos-tools-natively)). `programs` narrows that to the guest
 paths it lists. The native driver checks the list when the computer boots,
 and the computer refuses to boot if another program is on it. Shells, `uname`, interpreters, `git`,
 build drivers and every other program always run in the guest, and so do
-`cpp`, `wasm32posix-configure`, `wasm32posix-pkg-config` and
-`wasm32posix-strip`.
+`cpp`, `wasm32-kandelo-configure`, `wasm32-kandelo-pkg-config` and
+`wasm32-kandelo-strip`.
 The build image's `/usr/bin/ar`, `ranlib` and `nm` are LLVM's own programs,
 not the SDK driver, so they also run in the guest; a build can use
-`AR=wasm32posix-ar RANLIB=wasm32posix-ranlib NM=wasm32posix-nm` instead.
+`AR=wasm32-kandelo-ar RANLIB=wasm32-kandelo-ranlib NM=wasm32-kandelo-nm` instead.
 
 Programs in the guest and on the host can use the mounted directory at the
 same time. One thing to know: a guest program that has a file mapped with
@@ -2772,7 +2775,7 @@ delegation, when any of these is true:
 - The command asks about the toolchain (`-v`, `--version`, `-###`,
   `-print-*`, `-dump*`, `--help`): the answer describes the guest's.
 - The guest environment sets a toolchain location or search path
-  (`WASM_POSIX_LLVM_DIR`, `WASM_POSIX_SYSROOT`, `CPATH`, `COMPILER_PATH`,
+  (`KANDELO_LLVM_DIR`, `KANDELO_SYSROOT`, `CPATH`, `COMPILER_PATH`,
   `CCC_*` and similar), or `LIBRARY_PATH` names a directory that is not on
   a host-backed mount.
 - A compile or link would search the guest's `/usr/local/include` or
@@ -2977,7 +2980,7 @@ Cargo can have a guest's Rust crates compiled by the build machine's own
 rustc. Two things turn it on:
 
 - The operator names the native compiler in the driver's environment:
-  `WASM_POSIX_GUEST_RUSTC=/opt/kandelo/rust/bin/rustc`. It must be an absolute
+  `KANDELO_GUEST_RUSTC=/opt/kandelo/rust/bin/rustc`. It must be an absolute
   path. Without it, every rustc runs in the guest.
 - The build sets `RUSTC_WRAPPER=/usr/bin/kandelo-rustc-wrapper`. Cargo then
   starts each rustc through that program, which asks the host to run it and
@@ -3030,7 +3033,7 @@ The `go` command of a guest can have the build machine run Go's compiler,
 assembler and linker. Two things turn it on:
 
 - The operator names the directory of the native tools in the driver's
-  environment: `WASM_POSIX_GUEST_GO_TOOLS=/opt/kandelo/go/pkg/tool/linux_amd64`.
+  environment: `KANDELO_GUEST_GO_TOOLS=/opt/kandelo/go/pkg/tool/linux_amd64`.
   It must be an absolute path. Without it, every tool runs in the guest.
 - The build sets `GOFLAGS=-toolexec=/usr/bin/kandelo-go-tool`. The `go` command
   then starts each tool through that program, which asks the host to run it and
@@ -3118,7 +3121,7 @@ delegation reads from the guest's mount, not from a copy.
 
 ## Experimental memory-group translation
 
-`wasm32posix-shared-memory ordinary.wasm -o grouped.wasm` prepares a separate
+`wasm32-kandelo-shared-memory ordinary.wasm -o grouped.wasm` prepares a separate
 memory32 executable for a trusted sharing group. A guest starts a program in a
 group with `kandelo-memgroup`, and the kernel finds the prepared build from the
 ordinary executable's content

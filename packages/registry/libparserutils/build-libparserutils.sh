@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build libparserutils (libparserutils.a) for wasm32-posix-kernel with the
+# Build libparserutils (libparserutils.a) for Kandelo with the
 # NetSurf build system. See scripts/netsurf-library-build.sh for how and why.
 #
 # The build runs upstream's build/make-aliases.pl (Perl, from the dev shell)

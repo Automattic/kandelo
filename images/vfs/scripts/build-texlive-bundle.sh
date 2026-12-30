@@ -38,7 +38,7 @@ PROFILE="$TEXLIVE_WORK_DIR/texlive.profile"
 # Bundle output destination. Default: served-from-public/ for direct
 # `bash build-texlive-bundle.sh` invocations during local dev.
 # Overridable so build-texlive.sh can drop the bundle into
-# $WASM_POSIX_DEP_OUT_DIR (resolver scratch, packed into the package's
+# $KANDELO_DEP_OUT_DIR (resolver scratch, packed into the package's
 # tar.zst archive — same pattern as vim's runtime tree).
 BUNDLE_FILE="${TEXLIVE_BUNDLE_OUT:-$BROWSER_DIR/public/texlive-bundle.json}"
 

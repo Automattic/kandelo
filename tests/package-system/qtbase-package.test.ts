@@ -22,7 +22,7 @@ describe("qtbase package contract", () => {
     expect(build).toContain('kandelo_package_load_source_metadata "$SCRIPT_DIR"');
     expect(build).toContain("kandelo_package_stage_verified_source qtbase");
     expect(build).toContain(
-      'SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"',
+      'SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"',
     );
   });
 
@@ -89,7 +89,7 @@ describe("qtbase package contract", () => {
     // The guard is only as good as the tool it runs, so preflight it with
     // the rest rather than letting a missing `strings` read as a pass.
     expect(build).toContain(
-      "for tool in wasm32posix-c++ wasm32posix-cc cmake ninja qmake strings; do",
+      "for tool in wasm32-kandelo-c++ wasm32-kandelo-cc cmake ninja qmake strings; do",
     );
   });
 

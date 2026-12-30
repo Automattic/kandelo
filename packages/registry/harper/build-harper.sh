@@ -14,18 +14,18 @@ kandelo_package_stage_primary_source harper "$SRC" "$WORK"
     kandelo_package_rust_build_env "$REPO_ROOT" "$SRC" "$WORK" "$HERE/patches"
     cd "$SRC"
     # Tree-sitter's native parsers must use the guest SDK, not host Clang.
-    export CC_wasm32_unknown_kandelo_std="$(command -v wasm32posix-cc)"
-    export CXX_wasm32_unknown_kandelo_std="$(command -v wasm32posix-c++)"
-    export AR_wasm32_unknown_kandelo_std="$(command -v wasm32posix-ar)"
+    export CC_wasm32_unknown_kandelo_std="$(command -v wasm32-kandelo-cc)"
+    export CXX_wasm32_unknown_kandelo_std="$(command -v wasm32-kandelo-c++)"
+    export AR_wasm32_unknown_kandelo_std="$(command -v wasm32-kandelo-ar)"
     # Burn's no-std ndarray backend uses const-random's compile-time seed.
     # Its documented reproducible-build option leaves runtime entropy alone.
-    export CONST_RANDOM_SEED="$WASM_POSIX_DEP_SOURCE_SHA256"
+    export CONST_RANDOM_SEED="$KANDELO_DEP_SOURCE_SHA256"
     cargo build --locked --release --target wasm32-unknown-kandelo-std \
         --target-dir "$WORK/target" -p harper-cli -p harper-ls
 )
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 for program in harper-cli harper-ls; do

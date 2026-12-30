@@ -13,7 +13,7 @@ use crate::{
     prepared_map::{MapMemory, PreparedMap, PreparedMapSlot},
     IoBuffer,
 };
-use wasm_posix_shared::{program_extensions::memory_group_v3 as layout, Errno};
+use kandelo_shared::{program_extensions::memory_group_v3 as layout, Errno};
 
 const PAGE: u32 = layout::PAGE_BYTES;
 mod device_io;
@@ -47,7 +47,7 @@ pub struct ImageLayout {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ReplicaDescriptor {
-    pub receipt: wasm_posix_shared::memory_group::ReceiptRecord,
+    pub receipt: kandelo_shared::memory_group::ReceiptRecord,
     pub resource: u64,
     pub root: u32,
     pub replica: u32,
@@ -150,7 +150,7 @@ impl Storage {
     }
     pub(crate) fn resolve(
         &self,
-        record: wasm_posix_shared::memory_group::ReceiptRecord,
+        record: kandelo_shared::memory_group::ReceiptRecord,
     ) -> Result<GroupAdmission, Errno> {
         let admission = self
             .replicas
@@ -164,7 +164,7 @@ impl Storage {
     }
     pub(crate) fn root_for_image(
         &self,
-        record: wasm_posix_shared::memory_group::ReceiptRecord,
+        record: kandelo_shared::memory_group::ReceiptRecord,
     ) -> Result<GroupAdmission, Errno> {
         let key = ImageKey {
             pid: record.pid,
@@ -184,7 +184,7 @@ impl Storage {
     }
 
     /// How many pages the program of `receipt` shares with no other.
-    pub(crate) fn private_pages(&self, receipt: wasm_posix_shared::memory_group::ReceiptRecord) -> Result<u64, Errno> {
+    pub(crate) fn private_pages(&self, receipt: kandelo_shared::memory_group::ReceiptRecord) -> Result<u64, Errno> {
         let key = ImageKey { pid: receipt.pid, generation: receipt.generation };
         self.images.get(&key).map(|image| image.payload.len() as u64).ok_or(Errno::ESRCH)
     }

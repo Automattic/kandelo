@@ -34,7 +34,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::ops::Bound;
 use sha2::{Digest, Sha256};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 /// The most bytes one step hashes: a fraction of a millisecond.
 pub const STEP_BYTES: usize = 64 * 1024;

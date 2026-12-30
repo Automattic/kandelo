@@ -5,8 +5,8 @@
 //! monitor binds and polls as on Linux, and never becomes readable.
 //! Sending a uevent from userspace is not supported.
 
-use wasm_posix_shared::socket::AF_NETLINK;
-use wasm_posix_shared::Errno;
+use kandelo_shared::socket::AF_NETLINK;
+use kandelo_shared::Errno;
 
 pub const NETLINK_KOBJECT_UEVENT: u32 = 15;
 

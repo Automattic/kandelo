@@ -29,23 +29,23 @@ fn main() {
 mod wasm {
     use core::sync::atomic::{AtomicU32, Ordering};
     use kandelo_wasi::*;
-    use wasm_posix_shared::abi::extended_syscalls::{
+    use kandelo_shared::abi::extended_syscalls::{
         SYS_ACCEPT4, SYS_EXIT_GROUP, SYS_FALLOCATE, SYS_GETRANDOM, SYS_PPOLL, SYS_PREADV,
         SYS_PWRITEV, SYS_SCHED_YIELD, SYS_STARTUP,
     };
-    use wasm_posix_shared::fcntl_cmd::{F_GETFL, F_SETFL};
-    use wasm_posix_shared::flags::{
+    use kandelo_shared::fcntl_cmd::{F_GETFL, F_SETFL};
+    use kandelo_shared::flags::{
         AT_FDCWD, AT_REMOVEDIR, AT_SYMLINK_NOFOLLOW, O_DIRECTORY, O_NONBLOCK, O_RDONLY,
     };
-    use wasm_posix_shared::ioctl_contract::{FIONREAD, TIOCGWINSZ};
-    use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
-    use wasm_posix_shared::poll::{POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT};
-    use wasm_posix_shared::process_layout::{msghdr, stat};
-    use wasm_posix_shared::seek::{SEEK_CUR, SEEK_SET};
-    use wasm_posix_shared::socket::{
+    use kandelo_shared::ioctl_contract::{FIONREAD, TIOCGWINSZ};
+    use kandelo_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
+    use kandelo_shared::poll::{POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT};
+    use kandelo_shared::process_layout::{msghdr, stat};
+    use kandelo_shared::seek::{SEEK_CUR, SEEK_SET};
+    use kandelo_shared::socket::{
         MSG_NOSIGNAL, MSG_PEEK, MSG_TRUNC, SOCK_DGRAM, SOCK_NONBLOCK, SOL_SOCKET, SO_TYPE,
     };
-    use wasm_posix_shared::{channel, signal::SIGKILL, ChannelStatus, Syscall};
+    use kandelo_shared::{channel, signal::SIGKILL, ChannelStatus, Syscall};
 
     const AT_SYMLINK_FOLLOW: u32 = 0x400;
     const MSG_WAITALL: u32 = 0x100;
@@ -94,7 +94,7 @@ mod wasm {
         safe fn wasi_set_root(value: u32);
     }
 
-    // The import names are `wasm_posix_shared::wasi`'s; attributes need
+    // The import names are `kandelo_shared::wasi`'s; attributes need
     // literals. A linker checks that they fit.
     #[link(wasm_import_module = "kandelo_wasi_host")]
     unsafe extern "C" {

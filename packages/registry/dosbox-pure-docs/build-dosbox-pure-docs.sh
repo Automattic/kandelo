@@ -11,7 +11,7 @@ source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_prepare_build_roots "$HERE" wasm32
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/install-package-man-pages.sh"
-OWNER="${WASM_POSIX_DEP_DOSBOX_PURE_DIR:?dosbox-pure dependency dir required}"
+OWNER="${KANDELO_DEP_DOSBOX_PURE_DIR:?dosbox-pure dependency dir required}"
 
 kandelo_man_pages_own_commands dosbox-pure-docs dosbox-pure 1.0-preview8 \
     dos-play.1="$OWNER/bin/dos-play" \

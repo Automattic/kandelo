@@ -161,7 +161,7 @@ fn the_library_pipeline_writes_what_the_cli_writes_by_default() {
             .arg(&input)
             .arg("-o")
             .arg(&output)
-            .env_remove("WASM_POSIX_BUILD_ORIGINAL_STORE")
+            .env_remove("KANDELO_BUILD_ORIGINAL_STORE")
             .output()
             .unwrap();
         assert!(result.status.success(), "{name}: {result:?}");

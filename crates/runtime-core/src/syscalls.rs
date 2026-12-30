@@ -3,22 +3,22 @@ mod owned;
 pub(crate) use owned::*;
 extern crate alloc;
 
-use wasm_posix_shared::ProcessMemoryAccess;
+use kandelo_shared::ProcessMemoryAccess;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
-use wasm_posix_shared::access::{R_OK, W_OK, X_OK};
-use wasm_posix_shared::fcntl_cmd::*;
-use wasm_posix_shared::fd_flags::{FD_CLOEXEC, FD_CLOFORK};
-use wasm_posix_shared::flags::*;
-use wasm_posix_shared::flock_op::*;
-use wasm_posix_shared::lock_type::*;
-use wasm_posix_shared::mode::{
+use kandelo_shared::access::{R_OK, W_OK, X_OK};
+use kandelo_shared::fcntl_cmd::*;
+use kandelo_shared::fd_flags::{FD_CLOEXEC, FD_CLOFORK};
+use kandelo_shared::flags::*;
+use kandelo_shared::flock_op::*;
+use kandelo_shared::lock_type::*;
+use kandelo_shared::mode::{
     S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_ISGID, S_ISUID,
 };
-use wasm_posix_shared::rlimit::{RLIMIT_AS, RLIMIT_DATA, RLIMIT_FSIZE, RLIM_INFINITY};
-use wasm_posix_shared::seek::*;
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::{
+use kandelo_shared::rlimit::{RLIMIT_AS, RLIMIT_DATA, RLIMIT_FSIZE, RLIM_INFINITY};
+use kandelo_shared::seek::*;
+use kandelo_shared::Errno;
+use kandelo_shared::{
     WasmFlock, WasmPollFd, WasmStat, WasmStatfs, WasmTimespec,
 };
 
@@ -41,8 +41,8 @@ use crate::pipe::{AncillaryFds, IntoAncillaryFds, PipeBuffer, DEFAULT_PIPE_CAPAC
 use crate::ports::{hold, is_free, Transport};
 use crate::process::{HostIO, Process};
 use crate::signal::SignalHandler;
-use wasm_posix_shared::mmap::MAP_ANONYMOUS;
-use wasm_posix_shared::signal::{
+use kandelo_shared::mmap::MAP_ANONYMOUS;
+use kandelo_shared::signal::{
     NSIG, SIGKILL, SIGSTOP, SIGXFSZ, SIG_BLOCK, SIG_DFL, SIG_IGN, SIG_SETMASK, SIG_UNBLOCK,
 };
 
@@ -605,7 +605,7 @@ fn handle_dsp_ioctl(
     request: u32,
     buf: &mut [u8],
 ) -> Result<(), Errno> {
-    use wasm_posix_shared::oss::*;
+    use kandelo_shared::oss::*;
     let handle = proc
         .ofd_table
         .get(ofd_idx)
@@ -625,18 +625,18 @@ fn handle_dsp_ioctl(
     }
     fn oss_to_pcm(format: u32) -> Option<u32> {
         match format {
-            AFMT_QUERY => Some(wasm_posix_shared::pcm::PCM_FORMAT_UNKNOWN),
-            AFMT_U8 => Some(wasm_posix_shared::pcm::PCM_FORMAT_U8),
-            AFMT_S16_LE => Some(wasm_posix_shared::pcm::PCM_FORMAT_S16_LE),
-            AFMT_S16_BE => Some(wasm_posix_shared::pcm::PCM_FORMAT_S16_BE),
+            AFMT_QUERY => Some(kandelo_shared::pcm::PCM_FORMAT_UNKNOWN),
+            AFMT_U8 => Some(kandelo_shared::pcm::PCM_FORMAT_U8),
+            AFMT_S16_LE => Some(kandelo_shared::pcm::PCM_FORMAT_S16_LE),
+            AFMT_S16_BE => Some(kandelo_shared::pcm::PCM_FORMAT_S16_BE),
             _ => None,
         }
     }
     fn pcm_to_oss(format: u32) -> Result<u32, Errno> {
         match format {
-            wasm_posix_shared::pcm::PCM_FORMAT_U8 => Ok(AFMT_U8),
-            wasm_posix_shared::pcm::PCM_FORMAT_S16_LE => Ok(AFMT_S16_LE),
-            wasm_posix_shared::pcm::PCM_FORMAT_S16_BE => Ok(AFMT_S16_BE),
+            kandelo_shared::pcm::PCM_FORMAT_U8 => Ok(AFMT_U8),
+            kandelo_shared::pcm::PCM_FORMAT_S16_LE => Ok(AFMT_S16_LE),
+            kandelo_shared::pcm::PCM_FORMAT_S16_BE => Ok(AFMT_S16_BE),
             _ => Err(Errno::EIO),
         }
     }
@@ -735,7 +735,7 @@ fn handle_dsp_ioctl(
         }
         SOUND_PCM_READ_BITS => {
             let (format, _, _) = crate::audio::config(handle)?;
-            let bits = if format == wasm_posix_shared::pcm::PCM_FORMAT_U8 { 8 } else { 16 };
+            let bits = if format == kandelo_shared::pcm::PCM_FORMAT_U8 { 8 } else { 16 };
             write_i32(buf, bits)
         }
         _ => Err(Errno::ENOTTY),
@@ -761,7 +761,7 @@ fn handle_dsp_ioctl(
 ///
 /// Anything else returns `ENOTTY`.
 fn handle_fb_ioctl(proc: &Process, request: u32, buf: &mut [u8]) -> Result<(), Errno> {
-    use wasm_posix_shared::fbdev::*;
+    use kandelo_shared::fbdev::*;
     const FB_ACTIVATE_TEST: u32 = 2;
     const FB_ACTIVATE_MASK: u32 = 15;
     let fb = crate::framebuffer::geometry();
@@ -1084,7 +1084,7 @@ fn commit_exec_state_impl(
     proc.state = lifecycle_state;
     proc.exit_status = 0;
     proc.exit_signal = 0;
-    proc.thread_name = [0; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
+    proc.thread_name = [0; kandelo_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
     proc.clear_threads();
     proc.mask_waits.clear();
     proc.caught_handler_depth = 0;
@@ -1162,7 +1162,7 @@ const DRM_DRIVER_DESC: &[u8] = b"Kandelo virtual display";
 /// string's full length with up to the caller's capacity copied (a NULL
 /// destination copies nothing). Destinations are probed before any write.
 fn handle_drm_version(host: &mut dyn HostIO, pid: i32, request: u32, buf: &mut [u8]) -> Result<(), Errno> {
-    use wasm_posix_shared::dri::{DRM_IOCTL_VERSION, DRM_IOCTL_VERSION_WASM64};
+    use kandelo_shared::dri::{DRM_IOCTL_VERSION, DRM_IOCTL_VERSION_WASM64};
 
     // (struct size, size_t/pointer width, offsets of the three len fields)
     let (size, word, len_offsets) = if request == DRM_IOCTL_VERSION {
@@ -1261,7 +1261,7 @@ fn handle_dma_buf_sync_ioctl(
     request: u32,
     buf: &mut [u8],
 ) -> Result<(), Errno> {
-    use wasm_posix_shared::dri_sync::*;
+    use kandelo_shared::dri_sync::*;
     let mut args: DmaBufSyncFile = crate::dri::ioctl_kms::read_dri_struct(buf)?;
     if args.flags & !DMA_BUF_SYNC_RW != 0 || args.flags & DMA_BUF_SYNC_RW == 0 {
         return Err(Errno::EINVAL);
@@ -1321,7 +1321,7 @@ pub(crate) fn handle_dri_ioctl_target(
     buf: &mut [u8],
     owned: Option<&OwnedDriOperands>,
 ) -> Result<(), Errno> {
-    use wasm_posix_shared::dri::*;
+    use kandelo_shared::dri::*;
     let pid = proc.pid as i32;
     if crate::dri::syncobj::is_syncobj_request(request) {
         let ns = dri_state(proc, ofd_idx)?.syncobjs.clone();
@@ -1486,7 +1486,7 @@ pub(crate) fn handle_dri_ioctl_target(
             // drm_prime_handle_to_fd_ioctl: only DRM_CLOEXEC (O_CLOEXEC) and
             // DRM_RDWR (O_RDWR) are defined; the dma-buf is read-only
             // without DRM_RDWR.
-            use wasm_posix_shared::flags::{O_CLOEXEC, O_RDONLY, O_RDWR};
+            use kandelo_shared::flags::{O_CLOEXEC, O_RDONLY, O_RDWR};
             if req.flags & !(O_CLOEXEC | O_RDWR) != 0 {
                 return Err(Errno::EINVAL);
             }
@@ -1562,7 +1562,7 @@ pub(crate) fn handle_dri_ioctl_target(
             // A kgpu bo's storage is RGBA8 or RGB8 (ruling G9): a claimed
             // format must name the same one, so ARGB and ABGR are each
             // other's views, and so are XRGB and XBGR.
-            use wasm_posix_shared::kgpu::kgpu_bo_rgb_only;
+            use kandelo_shared::kgpu::kgpu_bo_rgb_only;
             let compatible = crate::dri::with_registry(|r| r.get(bo_id).map(|bo| match bo.tier {
                 crate::dri::bo::BoTier::CpuShared => true,
                 crate::dri::bo::BoTier::Kgpu => kgpu_bo_rgb_only(req.format).is_some()
@@ -1584,7 +1584,7 @@ fn handle_input_ioctl(
     request: u32,
     buf: &mut [u8],
 ) -> Result<(), Errno> {
-    use wasm_posix_shared::input::*;
+    use kandelo_shared::input::*;
 
     let dir = (request >> 30) & 0x3;
     let magic = (request >> 8) & 0xff;
@@ -1857,7 +1857,7 @@ pub fn collect_dri_release_effects(
 /// Build a synthetic WasmStat for a virtual device. `uid` and `gid` are those
 /// of the caller, who appears as the owner of a device that has none.
 fn virtual_device_stat(dev: VirtualDevice, uid: u32, gid: u32) -> WasmStat {
-    use wasm_posix_shared::mode::S_IFCHR;
+    use kandelo_shared::mode::S_IFCHR;
     let (uid, gid, permissions) = match dev {
         // What a person types, points at and pastes, passwords too.
         VirtualDevice::InputEvent { .. } | VirtualDevice::Mice | VirtualDevice::Clipboard => {
@@ -1963,8 +1963,8 @@ fn check_access_for_ids(
 /// canonical paths may be longer when resolving a short relative pathname
 /// from a deep CWD. Component limits are byte limits as required by the guest
 /// ABI, not JavaScript UTF-16 code-unit limits in a host backend.
-const NAMESPACE_PATH_MAX: usize = wasm_posix_shared::platform_limits::PATH_MAX_BYTES;
-const NAMESPACE_NAME_MAX: usize = wasm_posix_shared::platform_limits::NAME_MAX_BYTES - 1;
+const NAMESPACE_PATH_MAX: usize = kandelo_shared::platform_limits::PATH_MAX_BYTES;
+const NAMESPACE_NAME_MAX: usize = kandelo_shared::platform_limits::NAME_MAX_BYTES - 1;
 
 #[derive(Clone, Copy)]
 struct PathResolveOptions {
@@ -3417,7 +3417,7 @@ pub fn open_prepared_exec_target(
     }
 
     // As in `hostdir::refuse_special`, but no file of this kind can be executed.
-    if stat.is_some_and(|stat| matches!(stat.st_mode & S_IFMT, S_IFIFO | wasm_posix_shared::mode::S_IFSOCK)) {
+    if stat.is_some_and(|stat| matches!(stat.st_mode & S_IFMT, S_IFIFO | kandelo_shared::mode::S_IFSOCK)) {
         return Err(Errno::EACCES);
     }
     let open_flags = O_RDONLY | if flags & AT_SYMLINK_NOFOLLOW != 0 { O_NOFOLLOW } else { 0 };
@@ -3475,7 +3475,7 @@ fn open_prepared_exec_target_kernel_fs(proc: &mut Process, resolved: &[u8], flag
     })
 }
 
-fn prepare_exec_description(proc: &mut Process, resolved: &[u8], open: impl FnOnce(&mut Process) -> Result<(i64, WasmStat, wasm_posix_shared::WasmStatfs), Errno>) -> Result<PreparedExecOpen, Errno> {
+fn prepare_exec_description(proc: &mut Process, resolved: &[u8], open: impl FnOnce(&mut Process) -> Result<(i64, WasmStat, kandelo_shared::WasmStatfs), Errno>) -> Result<PreparedExecOpen, Errno> {
     let mut prepared = proc.ofd_table.prepare(FileType::Regular, O_RDONLY, resolved)?;
     let (handle, stat, statfs) = match open(proc) {
         Ok(opened) => opened,
@@ -4221,7 +4221,7 @@ fn fs_lstat(host: &mut dyn HostIO, path: &[u8]) -> Result<WasmStat, Errno> {
 /// in-kernel filesystem cores stay host-free.
 /// Unix time in milliseconds, for exchange IDs.
 pub(crate) fn exchange_now_ms(host: &mut dyn HostIO) -> Result<u64, Errno> {
-    let (sec, nsec) = host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_REALTIME)?;
+    let (sec, nsec) = host.host_clock_gettime(kandelo_shared::clock::CLOCK_REALTIME)?;
     let sec = u64::try_from(sec).map_err(|_| Errno::EINVAL)?;
     let nsec = u64::try_from(nsec).map_err(|_| Errno::EINVAL)?;
     Ok(sec * 1000 + nsec / 1_000_000)
@@ -5944,8 +5944,8 @@ pub fn sys_read(
                         // Real DSP descriptors use PcmPlayback and O_WRONLY.
                         VirtualDevice::Dsp => return Err(Errno::EBADF),
                         VirtualDevice::InputEvent { .. } => {
-                            use wasm_posix_shared::clock::CLOCK_MONOTONIC;
-                            use wasm_posix_shared::input::{
+                            use kandelo_shared::clock::CLOCK_MONOTONIC;
+                            use kandelo_shared::input::{
                                 EV_SYN, SYN_DROPPED, KandeloInputEvent,
                             };
                             let usable = (buf.len() / 24) * 24;
@@ -6290,7 +6290,7 @@ pub fn sys_write(
                         return Err(Errno::EPERM);
                     }
                     if !pipe.is_read_end_open() {
-                        proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
+                        proc.signals.raise(kandelo_shared::signal::SIGPIPE);
                         return Err(Errno::EPIPE);
                     }
                     // POSIX PIPE_BUF atomicity: writes ≤ PIPE_BUF must not be partial
@@ -6314,7 +6314,7 @@ pub fn sys_write(
             let sock_type = sock.sock_type;
             let shut_wr = socket_write_shutdown(&sock);
             if shut_wr {
-                proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
+                proc.signals.raise(kandelo_shared::signal::SIGPIPE);
                 return Err(Errno::EPIPE);
             }
             if sock_type != SocketType::Stream {
@@ -6328,7 +6328,7 @@ pub fn sys_write(
                         let pipes = unsafe { crate::pipe::global_pipe_table() };
                         if let Some(error) = pipes.reset_send_error(send_buf_idx, sock.recv_buf_idx) {
                             if error == Errno::EPIPE {
-                                proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
+                                proc.signals.raise(kandelo_shared::signal::SIGPIPE);
                             }
                             return Err(error);
                         }
@@ -6337,7 +6337,7 @@ pub fn sys_write(
                         }
                         let pipe = pipes.get_mut(send_buf_idx).ok_or(Errno::EBADF)?;
                         if !pipe.is_read_end_open() {
-                            proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
+                            proc.signals.raise(kandelo_shared::signal::SIGPIPE);
                             return Err(Errno::EPIPE);
                         }
                         let n = pipe.try_write(buf)?;
@@ -6352,7 +6352,7 @@ pub fn sys_write(
                             unsafe { crate::pipe::global_pipe_table().get_mut(send_buf_idx) }
                                 .ok_or(Errno::EBADF)?;
                         if !pipe.is_read_end_open() {
-                            proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
+                            proc.signals.raise(kandelo_shared::signal::SIGPIPE);
                             return Err(Errno::EPIPE);
                         }
                         let n = pipe.try_write(buf)?;
@@ -6402,7 +6402,7 @@ pub fn sys_write(
             let pty_idx = host_handle as usize;
             let pty = crate::pty::get_pty(pty_idx).ok_or(Errno::EIO)?;
             if pty.slave_refs == 0 {
-                proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
+                proc.signals.raise(kandelo_shared::signal::SIGPIPE);
                 return Err(Errno::EIO);
             }
             // Master write → line discipline → slave input
@@ -7472,14 +7472,14 @@ impl TransferOutput {
         };
         let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
         if socket_write_shutdown(&sock) {
-            proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
+            proc.signals.raise(kandelo_shared::signal::SIGPIPE);
             return Err(Errno::EPIPE);
         }
         let pipe_idx = sock.send_buf_idx.ok_or(Errno::ENOTCONN)?;
         let pipe = unsafe { crate::pipe::global_pipe_table().get_mut(pipe_idx) }
             .ok_or(Errno::EBADF)?;
         if !pipe.is_read_end_open() {
-            proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
+            proc.signals.raise(kandelo_shared::signal::SIGPIPE);
             return Err(Errno::EPIPE);
         }
 
@@ -8042,7 +8042,7 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
             | FileType::SignalFd
     ) {
         let mode = if ofd.file_type == FileType::Socket {
-            wasm_posix_shared::mode::S_IFSOCK | 0o755
+            kandelo_shared::mode::S_IFSOCK | 0o755
         } else {
             S_IFIFO | 0o600
         };
@@ -8290,7 +8290,7 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
             .unwrap_or(WasmStat {
                 st_dev: 6,
                 st_ino: 0xDE0100,
-                st_mode: wasm_posix_shared::mode::S_IFDIR | 0o755,
+                st_mode: kandelo_shared::mode::S_IFDIR | 0o755,
                 st_nlink: 2,
                 st_uid: proc.effective_uid(),
                 st_gid: proc.effective_gid(),
@@ -8734,7 +8734,7 @@ fn shareable_file_version(host: &mut dyn HostIO, handle: i64) -> Option<i32> {
         crate::hostdir::fstat(host, handle)
     };
     let mode = stat.ok()?.st_mode;
-    if mode & S_IFMT != S_IFREG || mode & wasm_posix_shared::mode::S_IROTH == 0 {
+    if mode & S_IFMT != S_IFREG || mode & kandelo_shared::mode::S_IROTH == 0 {
         return None;
     }
     i32::try_from(crate::exec_target::current_content_id(host, handle)?.get()).ok()
@@ -8970,7 +8970,7 @@ fn advisory_lock_request(
     host: &mut dyn HostIO,
     force_ofd_owner: bool,
 ) -> Result<AdvisoryLockRequest, Errno> {
-    use wasm_posix_shared::fcntl_cmd::{F_OFD_GETLK, F_OFD_SETLK, F_OFD_SETLKW};
+    use kandelo_shared::fcntl_cmd::{F_OFD_GETLK, F_OFD_SETLK, F_OFD_SETLKW};
 
     let ofd_idx = resolve_io_ofd(proc, fd)?;
     let (host_handle, file_type, status_flags, local_offset, ofd_id) = {
@@ -9228,7 +9228,7 @@ pub fn sys_flock(
 }
 
 use crate::process::{DirStream, ProcessState};
-use wasm_posix_shared::WasmDirent;
+use kandelo_shared::WasmDirent;
 
 fn pty_slave_index(resolved: &[u8]) -> Option<usize> {
     resolved
@@ -9307,7 +9307,7 @@ fn special_file_stat(resolved: &[u8], found: WasmStat) -> Option<WasmStat> {
     }
     let sockets = unsafe { crate::unix_socket::global_unix_socket_registry() };
     sockets.contains(resolved).then(|| WasmStat {
-        st_mode: wasm_posix_shared::mode::S_IFSOCK | (found.st_mode & 0o7777),
+        st_mode: kandelo_shared::mode::S_IFSOCK | (found.st_mode & 0o7777),
         ..found
     })
 }
@@ -9326,14 +9326,14 @@ fn fifo_path_stat_raw(
     // read it back rather than the pipe's creation-time snapshot.
     if crate::tmpfs::claims_path(resolved) {
         let mut st = crate::tmpfs::lstat(resolved)?;
-        st.st_mode = wasm_posix_shared::mode::S_IFIFO | (st.st_mode & 0o7777);
+        st.st_mode = kandelo_shared::mode::S_IFIFO | (st.st_mode & 0o7777);
         st.st_size = 0;
         unsafe { crate::pipe::global_pipe_table() }.get_mut(pipe_idx).ok_or(Errno::EIO)?.update_fifo_metadata(st);
         return Ok(Some(st));
     }
     if crate::rootfs::claims_path(resolved) {
         let mut st = crate::rootfs::lstat(resolved)?;
-        st.st_mode = wasm_posix_shared::mode::S_IFIFO | (st.st_mode & 0o7777);
+        st.st_mode = kandelo_shared::mode::S_IFIFO | (st.st_mode & 0o7777);
         st.st_size = 0;
         unsafe { crate::pipe::global_pipe_table() }.get_mut(pipe_idx).ok_or(Errno::EIO)?.update_fifo_metadata(st);
         return Ok(Some(st));
@@ -9343,7 +9343,7 @@ fn fifo_path_stat_raw(
     } else {
         fs_lstat(host, resolved)?
     };
-    st.st_mode = wasm_posix_shared::mode::S_IFIFO | (st.st_mode & 0o7777);
+    st.st_mode = kandelo_shared::mode::S_IFIFO | (st.st_mode & 0o7777);
     st.st_size = 0;
     let pipe = unsafe { crate::pipe::global_pipe_table().get_mut(pipe_idx) }.ok_or(Errno::EIO)?;
     st.st_nlink = pipe.fifo_name_count();
@@ -9378,7 +9378,7 @@ fn update_fifo_metadata(
 }
 
 fn realtime_timestamp(host: &mut dyn HostIO) -> Result<(i64, u32), Errno> {
-    let (sec, nsec) = host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_REALTIME)?;
+    let (sec, nsec) = host.host_clock_gettime(kandelo_shared::clock::CLOCK_REALTIME)?;
     Ok((
         sec,
         u32::try_from(nsec).map_err(|_| Errno::EINVAL)?,
@@ -9416,7 +9416,7 @@ fn procfs_entry_stat(
 pub fn sys_stat(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Result<WasmStat, Errno> {
     let request = stat_result_cache::Request::new(proc, path, true);
     if let Some(hit) = request.as_ref().and_then(stat_result_cache::Request::lookup) {
-        stat_lease::record(proc, path, wasm_posix_shared::Syscall::Stat as u32, 0, hit);
+        stat_lease::record(proc, path, kandelo_shared::Syscall::Stat as u32, 0, hit);
         return Ok(hit);
     }
     let ResolvedNamespacePath { path: resolved, stat, .. } = resolve_namespace_path(proc, host, path, PathResolveOptions::FOLLOW)?;
@@ -9467,7 +9467,7 @@ pub fn sys_stat(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Resul
     if crate::rootfs::claims_path(&resolved)
         && request.is_some_and(|request| request.remember(&resolved, metadata))
     {
-        stat_lease::record(proc, path, wasm_posix_shared::Syscall::Stat as u32, 0, metadata);
+        stat_lease::record(proc, path, kandelo_shared::Syscall::Stat as u32, 0, metadata);
     }
     Ok(metadata)
 }
@@ -9479,7 +9479,7 @@ pub fn sys_lstat(
 ) -> Result<WasmStat, Errno> {
     let request = stat_result_cache::Request::new(proc, path, false);
     if let Some(hit) = request.as_ref().and_then(stat_result_cache::Request::lookup) {
-        stat_lease::record(proc, path, wasm_posix_shared::Syscall::Lstat as u32, 0, hit);
+        stat_lease::record(proc, path, kandelo_shared::Syscall::Lstat as u32, 0, hit);
         return Ok(hit);
     }
     let ResolvedNamespacePath { path: resolved, stat, .. } = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?;
@@ -9530,7 +9530,7 @@ pub fn sys_lstat(
     if crate::rootfs::claims_path(&resolved)
         && request.is_some_and(|request| request.remember(&resolved, metadata))
     {
-        stat_lease::record(proc, path, wasm_posix_shared::Syscall::Lstat as u32, 0, metadata);
+        stat_lease::record(proc, path, kandelo_shared::Syscall::Lstat as u32, 0, metadata);
     }
     Ok(metadata)
 }
@@ -9700,7 +9700,7 @@ fn make_fifo(
             effective_mode & 0o7777,
             proc.effective_uid(),
             proc.effective_gid(),
-            wasm_posix_shared::mode::S_IFIFO,
+            kandelo_shared::mode::S_IFIFO,
         )?;
         // The pipe's stored metadata is a creation-time snapshot only; the inode
         // above is the authority that `fifo_path_stat_raw` reads back.
@@ -9722,7 +9722,7 @@ fn make_fifo(
             effective_mode & 0o7777,
             proc.effective_uid(),
             proc.effective_gid(),
-            wasm_posix_shared::mode::S_IFIFO,
+            kandelo_shared::mode::S_IFIFO,
         )?;
         let metadata = crate::rootfs::lstat(&resolved.path)?;
         let pipe = crate::pipe::PipeBuffer::new_fifo(crate::pipe::DEFAULT_PIPE_CAPACITY, metadata);
@@ -9755,7 +9755,7 @@ fn make_fifo(
             return Err(error);
         }
     };
-    metadata.st_mode = wasm_posix_shared::mode::S_IFIFO | (metadata.st_mode & 0o7777);
+    metadata.st_mode = kandelo_shared::mode::S_IFIFO | (metadata.st_mode & 0o7777);
     metadata.st_size = 0;
     let pipe = crate::pipe::PipeBuffer::new_fifo(crate::pipe::DEFAULT_PIPE_CAPACITY, metadata);
     unsafe { crate::pipe::global_pipe_table() }.publish_prepared(pipe_idx, pipe);
@@ -9769,7 +9769,7 @@ fn unlink_host_entry(host: &mut dyn HostIO, resolved: &[u8]) -> Result<(), Errno
             // Linux returns EISDIR when unlinking a directory; macOS returns EPERM.
             // musl's remove() depends on EISDIR to fall through to rmdir().
             if let Ok(st) = fs_stat(host, resolved) {
-                if st.st_mode & wasm_posix_shared::mode::S_IFMT == wasm_posix_shared::mode::S_IFDIR
+                if st.st_mode & kandelo_shared::mode::S_IFMT == kandelo_shared::mode::S_IFDIR
                 {
                     return Err(Errno::EISDIR);
                 }
@@ -10444,8 +10444,8 @@ pub fn sys_access(
 pub fn sys_chdir(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
     let resolved = resolve_namespace_path(proc, host, path, PathResolveOptions::FOLLOW)?;
     let stat = resolved.stat.ok_or(Errno::ENOENT)?;
-    let file_type = stat.st_mode & wasm_posix_shared::mode::S_IFMT;
-    if file_type != wasm_posix_shared::mode::S_IFDIR {
+    let file_type = stat.st_mode & kandelo_shared::mode::S_IFMT;
+    if file_type != kandelo_shared::mode::S_IFDIR {
         return Err(Errno::ENOTDIR);
     }
     check_access(proc, &stat, X_OK)?;
@@ -11077,7 +11077,7 @@ pub fn sys_getdents64(
             name_buf = name;
             Some((ino, d_type, true))
         } else {
-            let capacity = wasm_posix_shared::platform_limits::NAME_MAX_BYTES;
+            let capacity = kandelo_shared::platform_limits::NAME_MAX_BYTES;
             if let Err(error) = name_buf.reserve_with(capacity, |bytes| bytes.try_reserve_exact(capacity).map_err(|_| Errno::ENOMEM)) {
                 if let Some(ofd) = proc.ofd_table.get_mut(ofd_idx) {
                     ofd.dir_entry_offset = entry_offset;
@@ -11455,7 +11455,7 @@ fn sys_sigsuspend_with_kind(
     mask: u64,
     kind: crate::signal::SignalMaskWaitKind,
 ) -> Result<(), Errno> {
-    use wasm_posix_shared::signal::{SIGKILL, SIGSTOP};
+    use kandelo_shared::signal::{SIGKILL, SIGSTOP};
 
     let tid = current_tid_for_process(proc);
     let sig_guard = crate::signal::sig_bit(SIGKILL) | crate::signal::sig_bit(SIGSTOP);
@@ -11765,7 +11765,7 @@ fn record_death_by_signal(
 ) {
     use crate::host_process_failure::{log_reason, SignalDeathDetail};
     use crate::kmsg::{klog, KlogSite};
-    use wasm_posix_shared::abi::WasmIndirectCallTrap;
+    use kandelo_shared::abi::WasmIndirectCallTrap;
     if let Some(SignalDeathDetail::IndirectCallTrap(trap)) = detail {
         let cause = match trap {
             WasmIndirectCallTrap::SignatureMismatch => "signature mismatch",
@@ -11783,7 +11783,7 @@ fn record_death_by_signal(
     // burst of KMSG_RATE_BURST records per window, so routine SIGPIPE deaths
     // would spend it and a real SIGTERM or SIGKILL from the same site would be
     // dropped while the suppression record claimed only information.
-    if signum == wasm_posix_shared::signal::SIGPIPE {
+    if signum == kandelo_shared::signal::SIGPIPE {
         return;
     }
     let site = if crate::signal::is_fault_signal(signum) {
@@ -11831,7 +11831,7 @@ pub enum CpuClock {
 }
 
 pub fn cpu_clock(proc: &Process, tid: u32, clock_id: u32) -> Option<CpuClock> {
-    use wasm_posix_shared::clock::{CLOCK_PROCESS_CPUTIME_ID, CLOCK_THREAD_CPUTIME_ID};
+    use kandelo_shared::clock::{CLOCK_PROCESS_CPUTIME_ID, CLOCK_THREAD_CPUTIME_ID};
     let encoded = (!((clock_id as i32) >> 3)) as u32;
     match clock_id {
         CLOCK_PROCESS_CPUTIME_ID => Some(CpuClock::Process(proc.pid)),
@@ -11847,7 +11847,7 @@ pub fn cpu_clock(proc: &Process, tid: u32, clock_id: u32) -> Option<CpuClock> {
 }
 
 fn host_clock_id(clock_id: u32) -> Result<u32, Errno> {
-    use wasm_posix_shared::clock::*;
+    use kandelo_shared::clock::*;
 
     match clock_id {
         CLOCK_REALTIME | CLOCK_MONOTONIC | CLOCK_BOOTTIME => Ok(clock_id),
@@ -11928,7 +11928,7 @@ pub(crate) fn guest_clock_ns(host: &mut dyn HostIO, clock_id: u32) -> Result<i64
 /// Get clock resolution. Returns hardcoded values since Wasm doesn't
 /// have sub-millisecond timer guarantees.
 pub fn sys_clock_getres(_proc: &Process, clock_id: u32) -> Result<WasmTimespec, Errno> {
-    use wasm_posix_shared::clock::*;
+    use kandelo_shared::clock::*;
     match clock_id {
         CLOCK_REALTIME
         | CLOCK_MONOTONIC
@@ -12000,7 +12000,7 @@ fn resolve_file_time(seconds: i64, nanos: i64, current: (i64, u32), now: (i64, u
 /// futimens on a value that is not an open descriptor EBADF. An empty,
 /// non-NULL path is a different call, and POSIX makes it ENOENT.
 pub fn check_utimensat_null_path(dirfd: i32) -> Result<(), Errno> {
-    if dirfd == wasm_posix_shared::flags::AT_FDCWD {
+    if dirfd == kandelo_shared::flags::AT_FDCWD {
         return Err(Errno::EBADF);
     }
     Ok(())
@@ -12025,7 +12025,7 @@ pub fn sys_utimensat(
 
     // When path is empty (NULL from userspace), operate on dirfd directly.
     // This is how futimens(fd, times) works: utimensat(fd, NULL, times, 0).
-    if path.is_empty() && dirfd != wasm_posix_shared::flags::AT_FDCWD {
+    if path.is_empty() && dirfd != kandelo_shared::flags::AT_FDCWD {
         let entry = proc.fd_table.get(dirfd)?;
         let ofd = proc.ofd_table.get(entry.ofd_ref.0).ok_or(Errno::EBADF)?;
         if ofd.is_path_only() {
@@ -12122,7 +12122,7 @@ pub fn sys_utimensat(
     }
 
     let nofollow = flags & AT_SYMLINK_NOFOLLOW != 0;
-    let (resolved, found) = if path.is_empty() && dirfd != wasm_posix_shared::flags::AT_FDCWD {
+    let (resolved, found) = if path.is_empty() && dirfd != kandelo_shared::flags::AT_FDCWD {
         let entry = proc.fd_table.get(dirfd)?;
         let ofd = proc.ofd_table.get(entry.ofd_ref.0).ok_or(Errno::EBADF)?;
         (ofd.path.to_vec(), None)
@@ -12308,7 +12308,7 @@ pub fn sys_mremap(
     new_addr: usize,
 ) -> Result<usize, Errno> {
     validate_ordinary_memory_mutation(proc)?;
-    use wasm_posix_shared::mmap::{MAP_FAILED, MAP_FIXED, MAP_SHARED};
+    use kandelo_shared::mmap::{MAP_FAILED, MAP_FIXED, MAP_SHARED};
     if crate::owned_resource::has_pending_mapping(proc) {return Err(Errno::EBUSY);}
 
     const MREMAP_MAYMOVE: u32 = 1;
@@ -12497,7 +12497,7 @@ pub fn sys_mmap(
     offset: i64,
 ) -> Result<usize, Errno> {
     validate_ordinary_memory_mutation(proc)?;
-    let (cleanup, sysv_edit) = if flags & wasm_posix_shared::mmap::MAP_FIXED != 0 && addr != 0 && len != 0 {
+    let (cleanup, sysv_edit) = if flags & kandelo_shared::mmap::MAP_FIXED != 0 && addr != 0 && len != 0 {
         let aligned = len.checked_add(0xFFFF).ok_or(Errno::ENOMEM)? & !0xFFFF;
         let table = unsafe { crate::memory::global_shared_mapping_table() };
         let cleanup = table.stage_cleanup_mappings(proc.memory_pid(), addr as u64, aligned as u64)?;
@@ -12531,7 +12531,7 @@ fn sys_mmap_prepared(
     offset: i64,
 ) -> Result<usize, Errno> {
     let file = if flags & MAP_ANONYMOUS == 0 {
-        let file = mapping_file_for_fd(proc, host, fd, flags & wasm_posix_shared::mmap::MAP_SHARED != 0)?;
+        let file = mapping_file_for_fd(proc, host, fd, flags & kandelo_shared::mmap::MAP_SHARED != 0)?;
         Some(alloc::rc::Rc::try_new(file).map_err(|_| Errno::ENOMEM)?)
     } else {
         None
@@ -12624,7 +12624,7 @@ fn mmap_region_for_ofd(
         let index = match owned_index {Some(index)=>index,None=>proc.fd_table.get(fd)?.ofd_ref.0};
         // /dev/fb0 and DRI use their ordinary mapping implementation below.
         let ofd = proc.ofd_table.get(index).ok_or(Errno::EBADF)?;
-        if flags & wasm_posix_shared::mmap::MAP_SHARED != 0
+        if flags & kandelo_shared::mmap::MAP_SHARED != 0
             && (crate::kernel_file_mapping::mapping_handle_for(ofd.file_type, ofd.host_handle)
                     .is_some_and(crate::kernel_file_mapping::group_storage_committed)
                 || crate::rootfs::has_group_read_lease(ofd.host_handle)) {
@@ -12698,9 +12698,9 @@ fn mmap_region_for_ofd(
             }
             // do_mmap: a writable shared mapping needs a writable file, so
             // a dma-buf exported without DRM_RDWR maps read-only.
-            if flags & wasm_posix_shared::mmap::MAP_SHARED != 0
-                && prot & wasm_posix_shared::mmap::PROT_WRITE != 0
-                && ofd.status_flags() & wasm_posix_shared::flags::O_ACCMODE != wasm_posix_shared::flags::O_RDWR
+            if flags & kandelo_shared::mmap::MAP_SHARED != 0
+                && prot & kandelo_shared::mmap::PROT_WRITE != 0
+                && ofd.status_flags() & kandelo_shared::flags::O_ACCMODE != kandelo_shared::flags::O_RDWR
             {
                 return Err(Errno::EACCES);
             }
@@ -12836,7 +12836,7 @@ impl MappingFill {
         if ofd.status_flags() & O_ACCMODE == O_WRONLY {
             return Err(Errno::EACCES);
         }
-        let kept_equal = flags & wasm_posix_shared::mmap::MAP_SHARED != 0
+        let kept_equal = flags & kandelo_shared::mmap::MAP_SHARED != 0
             && (ofd.host_handle >= 0
                 || crate::kernel_file_mapping::mapping_handle_for(ofd.file_type, ofd.host_handle).is_some());
         if kept_equal || len == 0 {
@@ -12928,7 +12928,7 @@ fn grow_for_mapping(
     let Some(len) = len.checked_add(0xFFFF).map(|len| len & !0xFFFF).filter(|&len| len != 0) else {
         return Ok(NONE_NEW);
     };
-    let fixed = flags & wasm_posix_shared::mmap::MAP_FIXED != 0 && addr != 0;
+    let fixed = flags & kandelo_shared::mmap::MAP_FIXED != 0 && addr != 0;
     let at = if fixed { Some(addr) } else { proc.memory.placement(addr, len) };
     // A mapping that goes nowhere is refused by the allocator.
     let Some(end) = at.and_then(|at| at.checked_add(len)) else { return Ok(NONE_NEW) };
@@ -13004,7 +13004,7 @@ impl DeviceMapAllocation {
         flags: u32,
         additional_bindings: usize,
     ) -> Result<Result<Self, crate::memory::MmapRefusal>, Errno> {
-        let (previous, retirement) = if flags & wasm_posix_shared::mmap::MAP_FIXED != 0 && addr != 0
+        let (previous, retirement) = if flags & kandelo_shared::mmap::MAP_FIXED != 0 && addr != 0
         {
             if addr & 0xFFFF != 0 {
                 return Err(Errno::EINVAL);
@@ -13031,8 +13031,8 @@ impl DeviceMapAllocation {
             // Command streams belong to this image. Their driver ownership
             // does not make their bytes a cross-process shared object.
             let plan = proc.memory.prepare_memory_change(crate::memory::change::MemoryChange::Map {
-                hint: addr, len, prot, flags: (flags & !wasm_posix_shared::mmap::MAP_SHARED)
-                    | wasm_posix_shared::mmap::MAP_PRIVATE | MAP_ANONYMOUS,
+                hint: addr, len, prot, flags: (flags & !kandelo_shared::mmap::MAP_SHARED)
+                    | kandelo_shared::mmap::MAP_PRIVATE | MAP_ANONYMOUS,
             })?;
             let crate::memory::change::MemoryChangeEffect::Map { addr: mapped, .. } = plan.effect() else { unreachable!() };
             *storage = Some(plan);
@@ -13318,7 +13318,7 @@ fn attach_sysv_segment(
     addr: usize,
     read_only: bool,
 ) -> Result<usize, Errno> {
-    use wasm_posix_shared::mmap::{MAP_PRIVATE, PROT_READ, PROT_WRITE};
+    use kandelo_shared::mmap::{MAP_PRIVATE, PROT_READ, PROT_WRITE};
     let prot = if read_only { PROT_READ } else { PROT_READ | PROT_WRITE };
     let mapped = sys_mmap(proc, host, addr, size, prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)?;
     // An address that `shmat` is given is no hint: the segment goes there.
@@ -13430,7 +13430,7 @@ pub fn sys_mlock(proc: &Process, addr: usize, len: usize) -> Result<(), Errno> {
 /// a write upgrade on a shared file mapping (writeback eligibility).
 pub fn sys_mprotect(proc: &Process, addr: usize, len: usize, prot: u32) -> Result<(), Errno> {
     validate_ordinary_memory_mutation(proc)?;
-    use wasm_posix_shared::mmap::{PROT_EXEC, PROT_READ, PROT_WRITE};
+    use kandelo_shared::mmap::{PROT_EXEC, PROT_READ, PROT_WRITE};
     if prot & !(PROT_READ | PROT_WRITE | PROT_EXEC) != 0 {
         return Err(Errno::EINVAL);
     }
@@ -13499,7 +13499,7 @@ pub fn sys_socket(
     protocol: u32,
 ) -> Result<i32, Errno> {
     use crate::socket::{SocketDomain, SocketInfo, SocketType};
-    use wasm_posix_shared::socket::*;
+    use kandelo_shared::socket::*;
 
     let dom = match domain {
         AF_UNIX => SocketDomain::Unix,
@@ -13542,7 +13542,7 @@ pub fn sys_socketpair(
     _protocol: u32,
 ) -> Result<(i32, i32), Errno> {
     use crate::socket::{SocketDomain, SocketInfo, SocketState, SocketType};
-    use wasm_posix_shared::socket::*;
+    use kandelo_shared::socket::*;
 
     let base_type = sock_type & !(SOCK_NONBLOCK | SOCK_CLOEXEC);
     let stype = match (domain, base_type) {
@@ -13636,23 +13636,23 @@ fn sockaddr_family(addr: &[u8]) -> Result<u16, Errno> {
 
 pub fn checked_sockaddr_un_path(addr: &[u8]) -> Result<&[u8], Errno> {
     let path_offset =
-        wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_PATH_OFFSET_BYTES as usize;
+        kandelo_shared::kernel_scratch_wire::SOCKADDR_UNIX_PATH_OFFSET_BYTES as usize;
     if addr.len() <= path_offset
-        || addr.len() > wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
+        || addr.len() > kandelo_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
     {
         return Err(Errno::EINVAL);
     }
     // WHY: the path bytes are meaningful only after the independently supplied
     // address family selects sockaddr_un. Validate that discriminator before
     // any caller can resolve a VFS path or mutate socket/registry state.
-    if sockaddr_family(addr)? as u32 != wasm_posix_shared::socket::AF_UNIX {
+    if sockaddr_family(addr)? as u32 != kandelo_shared::socket::AF_UNIX {
         return Err(Errno::EAFNOSUPPORT);
     }
     Ok(&addr[path_offset..])
 }
 
 fn parse_sockaddr_in(addr: &[u8]) -> Result<([u8; 4], u16), Errno> {
-    use wasm_posix_shared::socket::AF_INET;
+    use kandelo_shared::socket::AF_INET;
 
     if addr.len() < 8 {
         return Err(Errno::EINVAL);
@@ -13667,7 +13667,7 @@ fn parse_sockaddr_in(addr: &[u8]) -> Result<([u8; 4], u16), Errno> {
 }
 
 fn parse_sockaddr_in6(addr: &[u8]) -> Result<([u8; 16], u16), Errno> {
-    use wasm_posix_shared::socket::AF_INET6;
+    use kandelo_shared::socket::AF_INET6;
 
     // struct sockaddr_in6:
     //   sa_family_t sin6_family (2, little-endian on wasm32)
@@ -13718,8 +13718,8 @@ fn write_sockaddr_in6(buf: &mut [u8], addr: [u8; 16], port: u16) -> usize {
 }
 
 fn write_sockaddr_un(buf: &mut [u8], path: Option<&[u8]>) -> usize {
-    use wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_PATH_OFFSET_BYTES;
-    use wasm_posix_shared::socket::AF_UNIX;
+    use kandelo_shared::kernel_scratch_wire::SOCKADDR_UNIX_PATH_OFFSET_BYTES;
+    use kandelo_shared::socket::AF_UNIX;
 
     write_sockaddr_family_prefix(buf, AF_UNIX as u16);
     let offset = SOCKADDR_UNIX_PATH_OFFSET_BYTES as usize;
@@ -13825,8 +13825,8 @@ pub(crate) fn takes_ipv4(socket: &crate::socket::SocketInfo) -> bool {
 fn ipv6_v6only(sock: &crate::socket::SocketInfo) -> bool {
     let value = sock
         .get_option(
-            wasm_posix_shared::socket::IPPROTO_IPV6,
-            wasm_posix_shared::socket::IPV6_V6ONLY,
+            kandelo_shared::socket::IPPROTO_IPV6,
+            kandelo_shared::socket::IPV6_V6ONLY,
         )
         // Dual-stack datagram routing is not yet exposed; report that honest
         // boundary as V6ONLY while stream sockets retain Linux's dual-stack
@@ -13936,7 +13936,7 @@ pub fn multicast_group_request_offsets(
     with_source: bool,
     pointer_width: u32,
 ) -> Result<(usize, Option<usize>), Errno> {
-    use wasm_posix_shared::process_layout::{
+    use kandelo_shared::process_layout::{
         multicast_group_request as layout, WASM32_POINTER_WIDTH, WASM64_POINTER_WIDTH,
     };
 
@@ -13975,12 +13975,12 @@ pub fn parse_ipv4_multicast_request(
     optname: u32,
     pointer_width: u32,
 ) -> Result<([u8; 4], [u8; 4], Option<[u8; 4]>), Errno> {
-    use wasm_posix_shared::socket::*;
+    use kandelo_shared::socket::*;
 
     if !matches!(
         pointer_width,
-        wasm_posix_shared::process_layout::WASM32_POINTER_WIDTH
-            | wasm_posix_shared::process_layout::WASM64_POINTER_WIDTH
+        kandelo_shared::process_layout::WASM32_POINTER_WIDTH
+            | kandelo_shared::process_layout::WASM64_POINTER_WIDTH
     ) {
         return Err(Errno::EINVAL);
     }
@@ -14072,7 +14072,7 @@ fn ipv4_multicast_interface_matches(interface_addr: [u8; 4], ingress_interface: 
 }
 
 fn udp_port_sharing(proc: &Process, sock_idx: usize) -> Result<crate::ports::Sharing, Errno> {
-    use wasm_posix_shared::socket::{SOL_SOCKET, SO_REUSEADDR, SO_REUSEPORT};
+    use kandelo_shared::socket::{SOL_SOCKET, SO_REUSEADDR, SO_REUSEPORT};
 
     let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
     let is_set = |option| sock.get_option(SOL_SOCKET, option).unwrap_or(0) != 0;
@@ -14243,7 +14243,7 @@ pub fn sys_setsockopt_ipv4_multicast(
     source: Option<[u8; 4]>,
 ) -> Result<(), Errno> {
     use crate::socket::{SocketDomain, SocketType};
-    use wasm_posix_shared::socket::*;
+    use kandelo_shared::socket::*;
 
     if !is_ipv4_multicast_addr(group) {
         return Err(Errno::EINVAL);
@@ -14370,7 +14370,7 @@ fn udp_purge_unaccepted_datagrams(proc: &mut Process, sock_idx: usize) -> Result
 /// Select multicast egress from socket state and the real host interface.
 /// An unconfigured host retains local-only multicast; loopback never escapes.
 fn udp_multicast_interface(sock: &crate::socket::SocketInfo, host: &mut dyn HostIO) -> [u8; 4] {
-    use wasm_posix_shared::socket::{IPPROTO_IP, IP_MULTICAST_IF};
+    use kandelo_shared::socket::{IPPROTO_IP, IP_MULTICAST_IF};
     let configured = sock
         .get_option(IPPROTO_IP, IP_MULTICAST_IF)
         .unwrap_or(0)
@@ -14511,7 +14511,7 @@ fn udp_send_datagram(
     }
     let broadcast = requires_broadcast_permission(dst_addr, host);
     if broadcast {
-        use wasm_posix_shared::socket::{SOL_SOCKET, SO_BROADCAST};
+        use kandelo_shared::socket::{SOL_SOCKET, SO_BROADCAST};
 
         let broadcast_enabled = proc
             .sockets
@@ -14563,7 +14563,7 @@ fn udp_send_datagram(
     // on a real link: the sender's own computer still gets its copy.
     let alone = |sent: Result<usize, Errno>| sent == Err(Errno::EHOSTUNREACH);
     if is_ipv4_multicast_addr(dst_addr) {
-        use wasm_posix_shared::socket::{IPPROTO_IP, IP_MULTICAST_LOOP, IP_MULTICAST_TTL};
+        use kandelo_shared::socket::{IPPROTO_IP, IP_MULTICAST_LOOP, IP_MULTICAST_TTL};
 
         let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
         let may_leave = sock.get_option(IPPROTO_IP, IP_MULTICAST_TTL).unwrap_or(1) != 0;
@@ -14640,7 +14640,7 @@ fn check_unix_datagram_target(target: &crate::socket::SocketInfo, sender_id: u64
 
 fn unix_datagram_passcred(socket: &crate::socket::SocketInfo) -> bool {
     use crate::socket::{SocketDomain, SocketType};
-    use wasm_posix_shared::socket::{SOL_SOCKET, SO_PASSCRED};
+    use kandelo_shared::socket::{SOL_SOCKET, SO_PASSCRED};
 
     socket.domain == SocketDomain::Unix && socket.sock_type == SocketType::Dgram
         && socket.get_option(SOL_SOCKET, SO_PASSCRED).unwrap_or(0) != 0
@@ -14704,8 +14704,8 @@ fn finish_datagram_send(
     flags: u32,
     result: Result<usize, Errno>,
 ) -> Result<usize, Errno> {
-    if matches!(result, Err(Errno::EPIPE)) && flags & wasm_posix_shared::socket::MSG_NOSIGNAL == 0 {
-        proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
+    if matches!(result, Err(Errno::EPIPE)) && flags & kandelo_shared::socket::MSG_NOSIGNAL == 0 {
+        proc.signals.raise(kandelo_shared::signal::SIGPIPE);
     }
     result
 }
@@ -14870,7 +14870,7 @@ fn udp6_send_datagram(
     udp6_ensure_bound(proc, sock_idx, auto_bind_addr)?;
 
     let (src_addr, src_port, traffic_class) = {
-        use wasm_posix_shared::socket::{IPPROTO_IPV6, IPV6_TCLASS};
+        use kandelo_shared::socket::{IPPROTO_IPV6, IPV6_TCLASS};
         let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
         let traffic_class = control.traffic_class.map(u32::from)
             .or_else(|| sock.get_option(IPPROTO_IPV6, IPV6_TCLASS))
@@ -15055,8 +15055,8 @@ fn write_socket_peer_address(sock: &crate::socket::SocketInfo, buf: &mut [u8]) -
         SocketDomain::Inet => write_sockaddr_in(buf, sock.peer_addr, sock.peer_port),
         SocketDomain::Inet6 => write_sockaddr_in6(buf, sock.peer_addr6, sock.peer_port),
         SocketDomain::Unix => {
-            write_sockaddr_family_prefix(buf, wasm_posix_shared::socket::AF_UNIX as u16);
-            wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_PATH_OFFSET_BYTES as usize
+            write_sockaddr_family_prefix(buf, kandelo_shared::socket::AF_UNIX as u16);
+            kandelo_shared::kernel_scratch_wire::SOCKADDR_UNIX_PATH_OFFSET_BYTES as usize
         }
         SocketDomain::Netlink => crate::netlink::write_sockaddr(buf, 0, 0),
     }
@@ -15072,7 +15072,7 @@ pub fn sys_shutdown(
     how: u32,
 ) -> Result<(), Errno> {
     use crate::socket::{SocketDomain, SocketState, SocketType};
-    use wasm_posix_shared::socket::*;
+    use kandelo_shared::socket::*;
 
     if is_netlink_socket(proc, fd) {
         return Err(Errno::EOPNOTSUPP);
@@ -15208,7 +15208,7 @@ pub fn sys_send(
     flags: u32,
 ) -> Result<usize, Errno> {
     use crate::socket::{SocketDomain, SocketState, SocketType};
-    use wasm_posix_shared::socket::{MSG_NOSIGNAL, MSG_OOB};
+    use kandelo_shared::socket::{MSG_NOSIGNAL, MSG_OOB};
 
     if is_netlink_socket(proc, fd) {
         return Err(Errno::EOPNOTSUPP);
@@ -15257,7 +15257,7 @@ pub fn sys_send(
     }
     if socket_write_shutdown(&sock) {
         if flags & MSG_NOSIGNAL == 0 {
-            proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
+            proc.signals.raise(kandelo_shared::signal::SIGPIPE);
         }
         return Err(Errno::EPIPE);
     }
@@ -15282,7 +15282,7 @@ pub fn sys_send(
             pipes.get_mut(send).ok_or(Errno::EPIPE)?.send_urgent(prefix, byte)
         });
         if result == Err(Errno::EPIPE) && flags & MSG_NOSIGNAL == 0 {
-            proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
+            proc.signals.raise(kandelo_shared::signal::SIGPIPE);
         }
         return result;
     }
@@ -15292,12 +15292,12 @@ pub fn sys_send(
             if sock.send_buf_idx.is_some() {
                 let nosignal = flags & MSG_NOSIGNAL != 0;
                 let sigpipe_was_pending =
-                    proc.signals.is_pending(wasm_posix_shared::signal::SIGPIPE);
+                    proc.signals.is_pending(kandelo_shared::signal::SIGPIPE);
                 drop(sock);
                 let result = sys_write(proc, host, fd, buf);
                 // MSG_NOSIGNAL: suppress SIGPIPE raised by write.
                 if nosignal && !sigpipe_was_pending {
-                    proc.signals.clear(wasm_posix_shared::signal::SIGPIPE);
+                    proc.signals.clear(kandelo_shared::signal::SIGPIPE);
                 }
                 return result;
             }
@@ -15307,12 +15307,12 @@ pub fn sys_send(
             // Connected datagrams returned through the family-specific path
             // above. The remaining AF_UNIX path is pipe-backed SOCK_STREAM.
             let nosignal = flags & MSG_NOSIGNAL != 0;
-            let sigpipe_was_pending = proc.signals.is_pending(wasm_posix_shared::signal::SIGPIPE);
+            let sigpipe_was_pending = proc.signals.is_pending(kandelo_shared::signal::SIGPIPE);
             drop(sock);
             let result = sys_write(proc, host, fd, buf);
             // MSG_NOSIGNAL: suppress SIGPIPE raised by write
             if nosignal && !sigpipe_was_pending {
-                proc.signals.clear(wasm_posix_shared::signal::SIGPIPE);
+                proc.signals.clear(kandelo_shared::signal::SIGPIPE);
             }
             result
         }
@@ -15331,7 +15331,7 @@ pub fn sys_recv(
     flags: u32,
 ) -> Result<usize, Errno> {
     use crate::socket::{SocketDomain, SocketState, SocketType};
-    use wasm_posix_shared::socket::{MSG_OOB, MSG_PEEK};
+    use kandelo_shared::socket::{MSG_OOB, MSG_PEEK};
 
     if is_netlink_socket(proc, fd) {
         return Err(Errno::EAGAIN);
@@ -15415,7 +15415,7 @@ pub fn sys_recv(
 /// Get socket option value.
 pub fn sys_getsockopt(proc: &mut Process, fd: i32, level: u32, optname: u32) -> Result<u32, Errno> {
     use crate::socket::{SocketDomain, SocketState, SocketType};
-    use wasm_posix_shared::socket::*;
+    use kandelo_shared::socket::*;
 
     let entry = proc.fd_table.get(fd)?;
     let ofd = proc.ofd_table.get(entry.ofd_ref.0).ok_or(Errno::EBADF)?;
@@ -15534,7 +15534,7 @@ pub fn sys_getsockopt(proc: &mut Process, fd: i32, level: u32, optname: u32) -> 
 
 /// Size of `struct tcp_info` (libc/musl/linux, wasm32).
 pub const TCP_INFO_SIZE: usize =
-    wasm_posix_shared::kernel_scratch_wire::SOCKET_OPTION_MAX_BYTES as usize;
+    kandelo_shared::kernel_scratch_wire::SOCKET_OPTION_MAX_BYTES as usize;
 
 /// Build a virtual `struct tcp_info` for a socket.
 /// Returns a byte buffer matching the musl `struct tcp_info` layout with
@@ -15597,7 +15597,7 @@ pub fn sys_getsockopt_tcp_info(proc: &Process, fd: i32) -> Result<[u8; TCP_INFO_
 /// Map musl's long64 and time64 socket-timeout numbers to the kernel's
 /// architecture-neutral time64 constants.
 pub fn canonical_socket_timeout_optname(level: u32, optname: u32) -> Option<u32> {
-    use wasm_posix_shared::socket::{
+    use kandelo_shared::socket::{
         SOL_SOCKET, SO_RCVTIMEO, SO_RCVTIMEO_OLD, SO_SNDTIMEO, SO_SNDTIMEO_OLD,
     };
 
@@ -15613,7 +15613,7 @@ pub fn canonical_socket_timeout_optname(level: u32, optname: u32) -> Option<u32>
 
 /// Get socket timeout value in microseconds (SO_RCVTIMEO / SO_SNDTIMEO).
 pub fn sys_getsockopt_timeout(proc: &Process, fd: i32, optname: u32) -> Result<u64, Errno> {
-    use wasm_posix_shared::socket::*;
+    use kandelo_shared::socket::*;
 
     let entry = proc.fd_table.get(fd)?;
     let ofd = proc.ofd_table.get(entry.ofd_ref.0).ok_or(Errno::EBADF)?;
@@ -15699,8 +15699,8 @@ pub fn sys_setsockopt_bindtodevice(
     let name = device.split(|&b| b == 0).next().unwrap_or(device);
     if name.is_empty() {
         sock.set_option(
-            wasm_posix_shared::socket::SOL_SOCKET,
-            wasm_posix_shared::socket::SO_BINDTODEVICE,
+            kandelo_shared::socket::SOL_SOCKET,
+            kandelo_shared::socket::SO_BINDTODEVICE,
             0,
         )?;
         sock.bind_device = None;
@@ -15711,8 +15711,8 @@ pub fn sys_setsockopt_bindtodevice(
     }
     let name = crate::IoBuffer::copy_from(name)?;
     sock.set_option(
-        wasm_posix_shared::socket::SOL_SOCKET,
-        wasm_posix_shared::socket::SO_BINDTODEVICE,
+        kandelo_shared::socket::SOL_SOCKET,
+        kandelo_shared::socket::SO_BINDTODEVICE,
         1,
     )?;
     sock.bind_device = Some(name);
@@ -15787,8 +15787,8 @@ pub fn sys_setsockopt_tcp_congestion(
     }
     let name = crate::IoBuffer::copy_from(name)?;
     sock.set_option(
-        wasm_posix_shared::socket::IPPROTO_TCP,
-        wasm_posix_shared::socket::TCP_CONGESTION,
+        kandelo_shared::socket::IPPROTO_TCP,
+        kandelo_shared::socket::TCP_CONGESTION,
         1,
     )?;
     sock.tcp_congestion = name;
@@ -15834,7 +15834,7 @@ pub fn sys_setsockopt_multicast_interface(
     fd: i32,
     addr: [u8; 4],
 ) -> Result<(), Errno> {
-    use wasm_posix_shared::socket::{IP_MULTICAST_IF, IPPROTO_IP};
+    use kandelo_shared::socket::{IP_MULTICAST_IF, IPPROTO_IP};
     let entry = proc.fd_table.get(fd)?;
     let ofd = proc.ofd_table.get(entry.ofd_ref.0).ok_or(Errno::EBADF)?;
     if ofd.file_type != FileType::Socket {
@@ -15856,7 +15856,7 @@ pub fn sys_setsockopt(
     optname: u32,
     value: u32,
 ) -> Result<(), Errno> {
-    use wasm_posix_shared::socket::*;
+    use kandelo_shared::socket::*;
 
     let entry = proc.fd_table.get(fd)?;
     let ofd = proc.ofd_table.get(entry.ofd_ref.0).ok_or(Errno::EBADF)?;
@@ -16004,7 +16004,7 @@ pub fn sys_setsockopt_timeout(
     optname: u32,
     timeout_us: u64,
 ) -> Result<(), Errno> {
-    use wasm_posix_shared::socket::*;
+    use kandelo_shared::socket::*;
 
     let entry = proc.fd_table.get(fd)?;
     let ofd = proc.ofd_table.get(entry.ofd_ref.0).ok_or(Errno::EBADF)?;
@@ -16179,7 +16179,7 @@ pub fn sys_bind(
                 return Err(Errno::EACCES);
             }
             if !abstract_unix && !devfs_socket_name {
-                use wasm_posix_shared::flags::{O_CREAT, O_EXCL, O_WRONLY};
+                use kandelo_shared::flags::{O_CREAT, O_EXCL, O_WRONLY};
                 // Kernel devfs owns its namespace. A name that does not exist
                 // under `/dev` already failed resolution with EROFS, so a name
                 // that got here exists — which is EADDRINUSE, the same answer
@@ -16207,7 +16207,7 @@ pub fn sys_bind(
                         socket_mode,
                         proc.effective_uid(),
                         proc.effective_gid(),
-                        wasm_posix_shared::mode::S_IFSOCK,
+                        kandelo_shared::mode::S_IFSOCK,
                     ) {
                         Ok(()) => {}
                         Err(Errno::EEXIST) => return Err(Errno::EADDRINUSE),
@@ -16221,7 +16221,7 @@ pub fn sys_bind(
                         socket_mode,
                         proc.effective_uid(),
                         proc.effective_gid(),
-                        wasm_posix_shared::mode::S_IFSOCK,
+                        kandelo_shared::mode::S_IFSOCK,
                     ) {
                         Ok(()) => {}
                         Err(Errno::EEXIST) => return Err(Errno::EADDRINUSE),
@@ -16334,12 +16334,12 @@ fn sys_listen_impl(
         match domain {
             SocketDomain::Inet => {
                 let mut wildcard = [0u8; 16];
-                wildcard[0] = wasm_posix_shared::socket::AF_INET as u8;
+                wildcard[0] = kandelo_shared::socket::AF_INET as u8;
                 sys_bind(proc, host, fd, &wildcard)?;
             }
             SocketDomain::Inet6 => {
                 let mut wildcard = [0u8; 28];
-                wildcard[0] = wasm_posix_shared::socket::AF_INET6 as u8;
+                wildcard[0] = kandelo_shared::socket::AF_INET6 as u8;
                 sys_bind(proc, host, fd, &wildcard)?;
             }
             SocketDomain::Unix => return Err(Errno::EINVAL),
@@ -16360,16 +16360,16 @@ fn sys_listen_impl(
         sock.peer_cred = Some(own_cred);
     }
     if let Some(value) = sock.get_option(
-        wasm_posix_shared::socket::IPPROTO_TCP,
-        wasm_posix_shared::socket::TCP_DEFER_ACCEPT,
+        kandelo_shared::socket::IPPROTO_TCP,
+        kandelo_shared::socket::TCP_DEFER_ACCEPT,
     ) {
         if value > 0 {
             // Linux rounds TCP_DEFER_ACCEPT to an internal retransmission
             // timeout. Preserve the observable contract that getsockopt()
             // after listen() returns a value greater than the requested one.
             sock.set_option(
-                wasm_posix_shared::socket::IPPROTO_TCP,
-                wasm_posix_shared::socket::TCP_DEFER_ACCEPT,
+                kandelo_shared::socket::IPPROTO_TCP,
+                kandelo_shared::socket::TCP_DEFER_ACCEPT,
                 value.saturating_add(1),
             )?;
         }
@@ -16401,7 +16401,7 @@ fn sys_listen_impl(
 /// for the accepted socket, and returns the new fd.
 pub fn sys_accept(proc: &mut Process, _host: &mut dyn HostIO, fd: i32) -> Result<i32, Errno> {
     use crate::socket::{SocketDomain, SocketInfo, SocketState, SocketType};
-    use wasm_posix_shared::socket::{
+    use kandelo_shared::socket::{
         IPPROTO_IP, IPPROTO_IPV6, IPV6_UNICAST_HOPS, IP_TTL, SOL_SOCKET, SO_RCVBUF, SO_SNDBUF,
     };
 
@@ -16629,7 +16629,7 @@ fn sys_connect_impl(
                     return Err(Errno::EADDRNOTAVAIL);
                 }
                 if requires_broadcast_permission(ip, host) {
-                    use wasm_posix_shared::socket::{SOL_SOCKET, SO_BROADCAST};
+                    use kandelo_shared::socket::{SOL_SOCKET, SO_BROADCAST};
 
                     let broadcast_enabled =
                         sock.get_option(SOL_SOCKET, SO_BROADCAST).unwrap_or(0) != 0;
@@ -16648,7 +16648,7 @@ fn sys_connect_impl(
                 let routed_source = if is_loopback_addr(ip) {
                     udp_route_local_addr(ip)
                 } else if is_ipv4_multicast_addr(ip) {
-                    use wasm_posix_shared::socket::{IPPROTO_IP, IP_MULTICAST_IF};
+                    use kandelo_shared::socket::{IPPROTO_IP, IP_MULTICAST_IF};
                     let selected = sock.get_option(IPPROTO_IP, IP_MULTICAST_IF)
                         .unwrap_or(0).to_le_bytes();
                     if is_loopback_addr(selected) {
@@ -17082,7 +17082,7 @@ fn ip_receive_control(
     datagram: &crate::socket::Datagram,
 ) -> IpReceiveControl {
     use crate::socket::SocketDomain;
-    use wasm_posix_shared::socket::{IPPROTO_IP, IPPROTO_IPV6, IPV6_RECVPKTINFO, IPV6_RECVTCLASS, IP_PKTINFO};
+    use kandelo_shared::socket::{IPPROTO_IP, IPPROTO_IPV6, IPV6_RECVPKTINFO, IPV6_RECVTCLASS, IP_PKTINFO};
 
     if sock.domain == SocketDomain::Inet {
         let ipv4_packet_info = (sock.get_option(IPPROTO_IP, IP_PKTINFO).unwrap_or(0) != 0)
@@ -17164,7 +17164,7 @@ fn recv_datagram_message(
     receive_ancillary: bool,
 ) -> Result<MessageReceive, Errno> {
     use crate::socket::{SocketDomain, SocketState, SocketType};
-    use wasm_posix_shared::socket::{MSG_PEEK, MSG_TRUNC};
+    use kandelo_shared::socket::{MSG_PEEK, MSG_TRUNC};
 
     let ofd_idx = resolve_io_ofd(proc, fd)?;
     let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
@@ -17356,7 +17356,7 @@ fn poll_check_depth(
     depth: u32,
     peers: &mut [&mut Process],
 ) -> i32 {
-    use wasm_posix_shared::poll::*;
+    use kandelo_shared::poll::*;
 
     let mut ready_count = 0i32;
     let tid = current_tid_for_process(proc);
@@ -17878,7 +17878,7 @@ fn resolve_at_path(
     path: &[u8],
     options: PathResolveOptions,
 ) -> Result<ResolvedNamespacePath, Errno> {
-    use wasm_posix_shared::flags::AT_FDCWD;
+    use kandelo_shared::flags::AT_FDCWD;
 
     if path.is_empty() {
         return Err(Errno::ENOENT);
@@ -18155,7 +18155,7 @@ pub fn sys_fstatat(
     };
     let request = if dirfd == AT_FDCWD || path.starts_with(b"/") { stat_result_cache::Request::new(proc, path, flags & AT_SYMLINK_NOFOLLOW == 0) } else { None };
     if let Some(hit) = request.as_ref().and_then(stat_result_cache::Request::lookup) {
-        stat_lease::record(proc, path, wasm_posix_shared::Syscall::Fstatat as u32, flags, hit);
+        stat_lease::record(proc, path, kandelo_shared::Syscall::Fstatat as u32, flags, hit);
         return Ok(hit);
     }
     let ResolvedNamespacePath { path: resolved, stat, .. } = resolve_at_path(proc, host, dirfd, path, options)?;
@@ -18210,7 +18210,7 @@ pub fn sys_fstatat(
     if crate::rootfs::claims_path(&resolved)
         && request.is_some_and(|request| request.remember(&resolved, metadata))
     {
-        stat_lease::record(proc, path, wasm_posix_shared::Syscall::Fstatat as u32, flags, metadata);
+        stat_lease::record(proc, path, kandelo_shared::Syscall::Fstatat as u32, flags, metadata);
     }
     Ok(metadata)
 }
@@ -18225,7 +18225,7 @@ pub fn sys_unlinkat(
     path: &[u8],
     flags: u32,
 ) -> Result<(), Errno> {
-    use wasm_posix_shared::flags::AT_REMOVEDIR;
+    use kandelo_shared::flags::AT_REMOVEDIR;
 
     let resolution = resolve_at_path(proc, host, dirfd, path, PathResolveOptions::NOFOLLOW)?;
     let resolved = resolution.path.as_slice();
@@ -18372,7 +18372,7 @@ pub fn sys_renameat2(
     newpath: &[u8],
     flags: u32,
 ) -> Result<(), Errno> {
-    use wasm_posix_shared::flags::RENAME_NOREPLACE;
+    use kandelo_shared::flags::RENAME_NOREPLACE;
 
     if flags & !RENAME_NOREPLACE != 0 {
         return Err(Errno::EINVAL);
@@ -18526,13 +18526,13 @@ pub(crate) fn sys_ioctl_local(
         0x5451 => {
             // FIOCLEX — set FD_CLOEXEC
             let entry = proc.fd_table.get_mut(fd)?;
-            entry.fd_flags |= wasm_posix_shared::fd_flags::FD_CLOEXEC;
+            entry.fd_flags |= kandelo_shared::fd_flags::FD_CLOEXEC;
             return Ok(());
         }
         0x5450 => {
             // FIONCLEX — clear FD_CLOEXEC
             let entry = proc.fd_table.get_mut(fd)?;
-            entry.fd_flags &= !wasm_posix_shared::fd_flags::FD_CLOEXEC;
+            entry.fd_flags &= !kandelo_shared::fd_flags::FD_CLOEXEC;
             return Ok(());
         }
         _ => {}
@@ -18556,11 +18556,11 @@ pub(crate) fn sys_ioctl_local(
         let pcm_handle = (ofd.file_type == FileType::PcmPlayback).then_some(ofd.host_handle);
         if val != 0 {
             ofd.set_status_flags_raw(
-                ofd.status_flags() | wasm_posix_shared::flags::O_NONBLOCK,
+                ofd.status_flags() | kandelo_shared::flags::O_NONBLOCK,
             );
         } else {
             ofd.set_status_flags_raw(
-                ofd.status_flags() & !wasm_posix_shared::flags::O_NONBLOCK,
+                ofd.status_flags() & !kandelo_shared::flags::O_NONBLOCK,
             );
         }
         if let Some(handle) = pcm_handle {
@@ -18577,9 +18577,9 @@ pub(crate) fn sys_ioctl_local(
         let val = i32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
         let ofd = proc.ofd_table.get_mut(ofd_idx).ok_or(Errno::EBADF)?;
         if val != 0 {
-            ofd.set_status_flags_raw(ofd.status_flags() | wasm_posix_shared::flags::O_ASYNC);
+            ofd.set_status_flags_raw(ofd.status_flags() | kandelo_shared::flags::O_ASYNC);
         } else {
-            ofd.set_status_flags_raw(ofd.status_flags() & !wasm_posix_shared::flags::O_ASYNC);
+            ofd.set_status_flags_raw(ofd.status_flags() & !kandelo_shared::flags::O_ASYNC);
         }
         return Ok(());
     }
@@ -18679,7 +18679,7 @@ pub(crate) fn sys_ioctl_local(
     // proves `fd` names an open descriptor (the `fd_table.get(fd)` above),
     // which is a strictly truthful improvement (EBADF on a bogus fd) without
     // narrowing any previously-working caller (real programs pass a socket).
-    if request == wasm_posix_shared::ioctl_contract::SIOCGIFCONF {
+    if request == kandelo_shared::ioctl_contract::SIOCGIFCONF {
         // `SIOCGIFCONF` enumerates every interface into a caller-supplied
         // buffer. Unlike its `ifreq` siblings above, its argument is a
         // `struct ifconf` holding a SECOND process-memory pointer
@@ -18757,7 +18757,7 @@ pub(crate) fn sys_ioctl_local(
         buf[0..4].copy_from_slice(&(written as i32).to_le_bytes());
         return Ok(());
     }
-    if request == wasm_posix_shared::ioctl_contract::SIOCGIFNAME {
+    if request == kandelo_shared::ioctl_contract::SIOCGIFNAME {
         if buf.len() < crate::netif::IF_NAMESIZE + 4 {
             return Err(Errno::EINVAL);
         }
@@ -18771,7 +18771,7 @@ pub(crate) fn sys_ioctl_local(
         crate::netif::write_name(buf, iface.name.as_bytes());
         return Ok(());
     }
-    if request == wasm_posix_shared::ioctl_contract::SIOCGIFHWADDR {
+    if request == kandelo_shared::ioctl_contract::SIOCGIFHWADDR {
         if buf.len() < crate::netif::IF_NAMESIZE + 8 {
             return Err(Errno::EINVAL);
         }
@@ -18792,7 +18792,7 @@ pub(crate) fn sys_ioctl_local(
         }
         return Ok(());
     }
-    if request == wasm_posix_shared::ioctl_contract::SIOCGIFADDR {
+    if request == kandelo_shared::ioctl_contract::SIOCGIFADDR {
         if buf.len() < crate::netif::IF_NAMESIZE + 8 {
             return Err(Errno::EINVAL);
         }
@@ -18809,8 +18809,8 @@ pub(crate) fn sys_ioctl_local(
     }
     // The address family queries share SIOCGIFADDR's `struct sockaddr_in`
     // reply. An interface without the address reports EADDRNOTAVAIL.
-    if request == wasm_posix_shared::ioctl_contract::SIOCGIFNETMASK
-        || request == wasm_posix_shared::ioctl_contract::SIOCGIFBRDADDR
+    if request == kandelo_shared::ioctl_contract::SIOCGIFNETMASK
+        || request == kandelo_shared::ioctl_contract::SIOCGIFBRDADDR
     {
         if buf.len() < crate::netif::IF_NAMESIZE + 8 {
             return Err(Errno::EINVAL);
@@ -18818,7 +18818,7 @@ pub(crate) fn sys_ioctl_local(
         let (name_buf, name_len) = crate::netif::read_name_bytes(buf);
         let iface =
             crate::netif::find_by_name(&name_buf[..name_len]).ok_or(Errno::ENODEV)?;
-        let addr = if request == wasm_posix_shared::ioctl_contract::SIOCGIFNETMASK {
+        let addr = if request == kandelo_shared::ioctl_contract::SIOCGIFNETMASK {
             crate::netif::interface_config(iface, host).map(|config| config.netmask)
         } else {
             crate::netif::interface_broadcast(iface, host)
@@ -18830,7 +18830,7 @@ pub(crate) fn sys_ioctl_local(
         buf[ns + 4..ns + 8].copy_from_slice(&addr);
         return Ok(());
     }
-    if request == wasm_posix_shared::ioctl_contract::SIOCGIFFLAGS {
+    if request == kandelo_shared::ioctl_contract::SIOCGIFFLAGS {
         if buf.len() < crate::netif::IF_NAMESIZE + 2 {
             return Err(Errno::EINVAL);
         }
@@ -18842,7 +18842,7 @@ pub(crate) fn sys_ioctl_local(
         buf[ns..ns + 2].copy_from_slice(&flags.to_le_bytes());
         return Ok(());
     }
-    if request == wasm_posix_shared::ioctl_contract::SIOCGIFINDEX {
+    if request == kandelo_shared::ioctl_contract::SIOCGIFINDEX {
         if buf.len() < crate::netif::IF_NAMESIZE + 4 {
             return Err(Errno::EINVAL);
         }
@@ -18926,8 +18926,8 @@ pub(crate) fn sys_ioctl_local(
             Some(crate::ofd::DriOfdState::Syncobj(_)) => return Err(Errno::ENOTTY),
             Some(crate::ofd::DriOfdState::MemGroup(_)) => return Err(Errno::ENOTTY),
             Some(crate::ofd::DriOfdState::PrimeBo(prime))
-                if request == wasm_posix_shared::dri_sync::DMA_BUF_IOCTL_EXPORT_SYNC_FILE
-                    || request == wasm_posix_shared::dri_sync::DMA_BUF_IOCTL_IMPORT_SYNC_FILE =>
+                if request == kandelo_shared::dri_sync::DMA_BUF_IOCTL_EXPORT_SYNC_FILE
+                    || request == kandelo_shared::dri_sync::DMA_BUF_IOCTL_IMPORT_SYNC_FILE =>
             {
                 let bo_id = prime.bo_id;
                 return handle_dma_buf_sync_ioctl(proc, host, bo_id, request, buf);
@@ -18982,7 +18982,7 @@ pub(crate) fn sys_ioctl_local(
     // We handle this by dispatching per-request below.
 
     use crate::terminal::*;
-    use wasm_posix_shared::ioctl_contract::{KDGKBMODE, KDGKBTYPE, KDSKBMODE};
+    use kandelo_shared::ioctl_contract::{KDGKBMODE, KDGKBTYPE, KDSKBMODE};
 
     match request {
         // The keyboard of a virtual terminal, an interface that came from
@@ -19244,7 +19244,7 @@ pub const PR_SET_CHILD_SUBREAPER: u32 = 36;
 pub const PR_GET_CHILD_SUBREAPER: u32 = 37;
 
 pub fn sys_prctl(proc: &mut Process, option: u32, _arg2: u32, buf: &mut [u8]) -> Result<(), Errno> {
-    use wasm_posix_shared::{kernel_scratch_wire, prctl};
+    use kandelo_shared::{kernel_scratch_wire, prctl};
 
     match option {
         prctl::PR_SET_NAME => {
@@ -19469,7 +19469,7 @@ pub fn clock_nanosleep_request(
     req: u64,
     rem: u64,
 ) -> Result<SleepRequest, Errno> {
-    use wasm_posix_shared::clock::*;
+    use kandelo_shared::clock::*;
     const TIMER_ABSTIME: u32 = 1;
     if clock_id != CLOCK_REALTIME && clock_id != CLOCK_MONOTONIC && clock_id != CLOCK_BOOTTIME {
         return Err(Errno::EINVAL);
@@ -19617,9 +19617,9 @@ pub fn sys_futex(
                     // (an image-build kernel's guest clocks are logical) once,
                     // at park time.
                     let clock = if op & FUTEX_CLOCK_REALTIME != 0 {
-                        wasm_posix_shared::clock::CLOCK_REALTIME
+                        kandelo_shared::clock::CLOCK_REALTIME
                     } else {
-                        wasm_posix_shared::clock::CLOCK_MONOTONIC
+                        kandelo_shared::clock::CLOCK_MONOTONIC
                     };
                     span.saturating_sub(guest_clock_ns(host, clock)?)
                 })
@@ -19749,7 +19749,7 @@ pub fn sys_ppoll_with_peers(
     // caught handler while host retries reuse the active top context.
     let tid = current_tid_for_process(proc);
     if let Some(new_mask) = mask {
-        use wasm_posix_shared::signal::{SIGKILL, SIGSTOP};
+        use kandelo_shared::signal::{SIGKILL, SIGSTOP};
         let m = new_mask & !(crate::signal::sig_bit(SIGKILL) | crate::signal::sig_bit(SIGSTOP));
         proc.enter_signal_mask_wait_for(tid, crate::signal::SignalMaskWaitKind::Ppoll, m);
         if proc.deliverable_for(tid) != 0 {
@@ -19806,7 +19806,7 @@ pub fn sys_pselect6_with_peers(
     // caught handler while host retries reuse the active top context.
     let tid = current_tid_for_process(proc);
     if let Some(new_mask) = mask {
-        use wasm_posix_shared::signal::{SIGKILL, SIGSTOP};
+        use kandelo_shared::signal::{SIGKILL, SIGSTOP};
         let m = new_mask & !(crate::signal::sig_bit(SIGKILL) | crate::signal::sig_bit(SIGSTOP));
         proc.enter_signal_mask_wait_for(tid, crate::signal::SignalMaskWaitKind::Pselect, m);
         if proc.deliverable_for(tid) != 0 {
@@ -19833,7 +19833,7 @@ pub fn sys_pselect6_with_peers(
 pub fn sys_eventfd2(proc: &mut Process, initval: u32, flags: u32) -> Result<i32, Errno> {
     use crate::ofd::FileType;
     use crate::process::EventFdState;
-    use wasm_posix_shared::fd_flags::FD_CLOEXEC;
+    use kandelo_shared::fd_flags::FD_CLOEXEC;
 
     const EFD_SEMAPHORE: u32 = 1;
 
@@ -19868,7 +19868,7 @@ pub fn sys_eventfd2(proc: &mut Process, initval: u32, flags: u32) -> Result<i32,
 pub fn sys_epoll_create1(proc: &mut Process, flags: u32) -> Result<i32, Errno> {
     use crate::ofd::FileType;
     use crate::process::EpollInstance;
-    use wasm_posix_shared::fd_flags::FD_CLOEXEC;
+    use kandelo_shared::fd_flags::FD_CLOEXEC;
 
     let cloexec = flags & O_CLOEXEC != 0;
 
@@ -20097,7 +20097,7 @@ pub fn sys_epoll_ctl(
     events: u32,
     data: u64,
 ) -> Result<(), Errno> {
-    use wasm_posix_shared::epoll::*;
+    use kandelo_shared::epoll::*;
     let ep_idx = epoll_index(proc, epfd)?;
     let target_entry = proc.fd_table.get(fd)?;
     let target = proc
@@ -20222,7 +20222,7 @@ fn epoll_backing_readiness(
     i: &crate::process::EpollInterest,
 ) -> Result<u32, Errno> {
     use crate::epoll::Source;
-    use wasm_posix_shared::epoll::*;
+    use kandelo_shared::epoll::*;
     let mut ready = 0;
     for source in &i.sources {
         match *source {
@@ -20320,7 +20320,7 @@ fn epoll_backing_readiness(
 
 fn epoll_socket_readiness(sock: &crate::socket::SocketInfo, mut ready: u32) -> u32 {
     use crate::socket::{SocketDomain, SocketState, SocketType};
-    use wasm_posix_shared::epoll::*;
+    use kandelo_shared::epoll::*;
     let stream = sock.sock_type == SocketType::Stream;
     let mut writable = EPOLLOUT | EPOLLWRNORM;
     if sock.domain == SocketDomain::Unix || !stream {
@@ -20369,7 +20369,7 @@ fn epoll_interest_readiness(
 ) -> Result<u32, Errno> {
     #[cfg(test)]
     crate::epoll::READINESS_CHECKS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-    use wasm_posix_shared::epoll::*;
+    use kandelo_shared::epoll::*;
     let mut owner_index = None;
     let fd = if let Some(fd) = fd_naming_ofd_id(proc, interest.ofd_id, interest.fd) {
         Some(fd)
@@ -20553,7 +20553,7 @@ fn epoll_interest_readiness(
     if let Some(sock) = socket_idx.and_then(|idx| owner.sockets.get(idx)) {
         ready = epoll_socket_readiness(&sock, ready);
     }
-    Ok(ready & interest.events & !(wasm_posix_shared::poll::POLLNVAL as u32))
+    Ok(ready & interest.events & !(kandelo_shared::poll::POLLNVAL as u32))
 }
 
 /// Peek or consume one fair batch. The global backing lock is never held
@@ -20568,7 +20568,7 @@ fn epoll_evaluate(
     depth: u32,
     peers: &mut [&mut Process],
 ) -> Result<Vec<(u32, u64)>, Errno> {
-    use wasm_posix_shared::epoll::*;
+    use kandelo_shared::epoll::*;
     // Only providers without complete kernel mutation notifications need
     // sampling. Ordinary idle registrations never enter the delivery walk.
     let sampled = crate::descriptor_backing::with_epolls(|t| {
@@ -20729,7 +20729,7 @@ pub fn sys_epoll_pwait_with_peers(
         );
     }
     let result = (|| {
-        if maxevents <= 0 || maxevents > wasm_posix_shared::epoll::MAX_EVENTS {
+        if maxevents <= 0 || maxevents > kandelo_shared::epoll::MAX_EVENTS {
             return Err(Errno::EINVAL);
         }
         let idx = if let Some((_, lease)) = proc.epoll_waits.iter().find(|(owner, _)| *owner == tid)
@@ -20781,7 +20781,7 @@ pub fn sys_epoll_pwait_with_peers(
 pub fn sys_timerfd_create(proc: &mut Process, clock_id: u32, flags: u32) -> Result<i32, Errno> {
     use crate::ofd::FileType;
     use crate::process::TimerFdState;
-    use wasm_posix_shared::fd_flags::FD_CLOEXEC;
+    use kandelo_shared::fd_flags::FD_CLOEXEC;
 
     // TFD_CLOEXEC = O_CLOEXEC, TFD_NONBLOCK = O_NONBLOCK
     let cloexec = flags & O_CLOEXEC != 0;
@@ -20792,7 +20792,7 @@ pub fn sys_timerfd_create(proc: &mut Process, clock_id: u32, flags: u32) -> Resu
     }
     // As for `timer_create`: no timer waits for processor time to pass.
     {
-        use wasm_posix_shared::clock::{CLOCK_BOOTTIME, CLOCK_MONOTONIC, CLOCK_REALTIME};
+        use kandelo_shared::clock::{CLOCK_BOOTTIME, CLOCK_MONOTONIC, CLOCK_REALTIME};
         if !matches!(clock_id, CLOCK_REALTIME | CLOCK_MONOTONIC | CLOCK_BOOTTIME) {
             return Err(Errno::EINVAL);
         }
@@ -21118,7 +21118,7 @@ fn timerfd_compute_expirations(
 pub fn sys_signalfd4(proc: &mut Process, fd: i32, mask: u64, flags: u32) -> Result<i32, Errno> {
     use crate::ofd::FileType;
     use crate::process::SignalFdState;
-    use wasm_posix_shared::fd_flags::FD_CLOEXEC;
+    use kandelo_shared::fd_flags::FD_CLOEXEC;
 
     // SFD_CLOEXEC = O_CLOEXEC, SFD_NONBLOCK = O_NONBLOCK
     let cloexec = flags & O_CLOEXEC != 0;
@@ -21190,13 +21190,13 @@ pub fn sys_uname(buf: &mut [u8], pointer_width: u8) -> Result<(), Errno> {
     for b in buf[..fill_len].iter_mut() {
         *b = 0;
     }
-    let modules: Vec<&str> = wasm_posix_shared::program_extensions::EXTENSIONS
+    let modules: Vec<&str> = kandelo_shared::program_extensions::EXTENSIONS
         .iter()
         .map(|(module, _)| *module)
         .collect();
     let release = uname_release(
-        wasm_posix_shared::ABI_VERSION,
-        wasm_posix_shared::abi::HOST_ADAPTER_VERSION,
+        kandelo_shared::ABI_VERSION,
+        kandelo_shared::abi::HOST_ADAPTER_VERSION,
         uname_extension_digest(modules.iter().copied()),
     );
     let version = uname_version(&modules);
@@ -21240,7 +21240,7 @@ fn uname_release(abi: u32, host_adapter: u32, extensions: u32) -> alloc::string:
 /// cut partway, so every name shown is a real module name.
 fn uname_version(modules: &[&str]) -> alloc::string::String {
     let capacity = UTSNAME_FIELD_LEN - 1;
-    let prefix = wasm_posix_shared::program_extensions::RESERVED_MODULE_PREFIX;
+    let prefix = kandelo_shared::program_extensions::RESERVED_MODULE_PREFIX;
     let mut names: Vec<&str> = modules
         .iter()
         .map(|module| module.strip_prefix(prefix).unwrap_or(module))
@@ -21292,7 +21292,7 @@ fn uname_extension_digest<'a>(modules: impl Iterator<Item = &'a str>) -> u32 {
 
 /// Most processors the computer can report: one bit for each in the raw
 /// affinity mask (`SCHED_AFFINITY_MASK_SIZE`), whose width is ABI.
-pub const MAX_ONLINE_CPUS: u32 = wasm_posix_shared::SCHED_AFFINITY_MASK_SIZE * 8;
+pub const MAX_ONLINE_CPUS: u32 = kandelo_shared::SCHED_AFFINITY_MASK_SIZE * 8;
 
 /// Processors the computer reports through `sysconf` and
 /// `sched_getaffinity`. The host sets it once at boot
@@ -21327,7 +21327,7 @@ pub fn online_cpus() -> u32 {
 
 /// The raw `sched_getaffinity` mask for `count` processors: bits 0 to
 /// `count - 1`, little-endian like Linux's kernel-word mask.
-pub fn online_cpu_mask(count: u32) -> [u8; wasm_posix_shared::SCHED_AFFINITY_MASK_SIZE as usize] {
+pub fn online_cpu_mask(count: u32) -> [u8; kandelo_shared::SCHED_AFFINITY_MASK_SIZE as usize] {
     let count = clamp_online_cpus(count);
     let bits = if count == MAX_ONLINE_CPUS {
         u32::MAX
@@ -21341,7 +21341,7 @@ pub fn online_cpu_mask(count: u32) -> [u8; wasm_posix_shared::SCHED_AFFINITY_MAS
 pub fn sys_sysconf(name: i32) -> Result<i64, Errno> {
     match name {
         // _SC_ARG_MAX: host exec argv+env aggregate cap.
-        0 => Ok(wasm_posix_shared::platform_limits::ARG_MAX_BYTES as i64),
+        0 => Ok(kandelo_shared::platform_limits::ARG_MAX_BYTES as i64),
         1 => Ok(0),      // _SC_CHILD_MAX (unspecified)
         2 => Ok(100),    // _SC_CLK_TCK
         4 => Ok(1024),   // _SC_OPEN_MAX
@@ -21367,7 +21367,7 @@ pub fn sys_syslog(
 }
 
 fn validate_pathconf_name(name: i32) -> Result<(), Errno> {
-    if wasm_posix_shared::pathconf::ABI_NAMES
+    if kandelo_shared::pathconf::ABI_NAMES
         .iter()
         .any(|(_, value)| *value == name)
     {
@@ -21382,7 +21382,7 @@ fn filesystem_pathconf_value(
     supports_symlinks: bool,
     timestamp_resolution_ns: Option<i64>,
 ) -> Result<Option<i64>, Errno> {
-    use wasm_posix_shared::pathconf as pc;
+    use kandelo_shared::pathconf as pc;
 
     match name {
         pc::LINK_MAX => Ok(None),
@@ -21450,7 +21450,7 @@ fn host_pathconf_or_default(
 }
 
 fn terminal_pathconf_value(name: i32) -> Result<Option<i64>, Errno> {
-    use wasm_posix_shared::pathconf as pc;
+    use kandelo_shared::pathconf as pc;
 
     match name {
         pc::MAX_CANON | pc::MAX_INPUT => Ok(None),
@@ -21475,7 +21475,7 @@ pub fn sys_pathconf(
 ) -> Result<Option<i64>, Errno> {
     validate_pathconf_name(name)?;
     let resolved_entry = resolve_namespace_path(proc, host, path, PathResolveOptions::FOLLOW)?;
-    if name == wasm_posix_shared::pathconf::ASYNC_IO
+    if name == kandelo_shared::pathconf::ASYNC_IO
         && resolved_entry
             .stat
             .is_some_and(|stat| stat.st_mode & S_IFMT == S_IFREG)
@@ -21549,7 +21549,7 @@ pub fn sys_fpathconf(
     fd: i32,
     name: i32,
 ) -> Result<Option<i64>, Errno> {
-    use wasm_posix_shared::pathconf as pc;
+    use kandelo_shared::pathconf as pc;
 
     validate_pathconf_name(name)?;
     let entry = proc.fd_table.get(fd)?;
@@ -22067,7 +22067,7 @@ fn validate_guest_io_ranges(
     host: &mut dyn HostIO,
     pid: i32,
     entries: &[crate::msghdr::NativeIovec],
-    access: wasm_posix_shared::ProcessMemoryAccess,
+    access: kandelo_shared::ProcessMemoryAccess,
 ) -> Result<(), Errno> {
     for entry in entries {
         if entry.len != 0 && host.proc_validate_range(pid, entry.base, entry.len, access) < 0 {
@@ -22119,7 +22119,7 @@ fn waits_for_all_of(
     fd: i32,
     kind: VectorIoKind,
 ) -> Option<&'static crate::pipe::PipeBuffer> {
-    use wasm_posix_shared::socket::{MSG_DONTWAIT, MSG_OOB};
+    use kandelo_shared::socket::{MSG_DONTWAIT, MSG_OOB};
     match kind {
         VectorIoKind::Write => {}
         VectorIoKind::Send { flags } if flags & (MSG_DONTWAIT | MSG_OOB) == 0 => {}
@@ -22202,7 +22202,7 @@ fn prepare_vector_io_request(
         FileType::Socket => {
             let pipe = match kind {
                 VectorIoKind::Recv { flags } if flags & MSG_WAITALL != 0 => None,
-                VectorIoKind::Send { flags } if flags & wasm_posix_shared::socket::MSG_OOB != 0 => {
+                VectorIoKind::Send { flags } if flags & kandelo_shared::socket::MSG_OOB != 0 => {
                     None
                 }
                 _ if kind.is_write() => written_pipe(proc, ofd),
@@ -22221,7 +22221,7 @@ fn prepare_vector_io_request(
                 host,
                 pid,
                 &entries,
-                wasm_posix_shared::ProcessMemoryAccess::Read,
+                kandelo_shared::ProcessMemoryAccess::Read,
             )?;
         }
         crate::msghdr::gather_prefix(host, pid, &entries, total)?
@@ -22245,7 +22245,7 @@ fn prepare_vector_io_request(
 pub fn sys_guest_io(proc: &mut Process, host: &mut dyn HostIO,
     locks: &mut AdvisoryLockManager, tid: u32, syscall: u32, fd: i32,
     address: u64, length: u64, offset: i64) -> Result<GuestIoOutcome, Errno> {
-    use wasm_posix_shared::{Syscall, abi::extended_syscalls::SYS_GETRANDOM};
+    use kandelo_shared::{Syscall, abi::extended_syscalls::SYS_GETRANDOM};
     if let Some(outcome) = go_on_with_entropy_read(proc, host, tid) {
         return outcome;
     }
@@ -22271,11 +22271,11 @@ pub fn sys_guest_io(proc: &mut Process, host: &mut dyn HostIO,
         Some(pending) => pending,
         None => {
             let length = usize::try_from(length).map_err(|_| Errno::EINVAL)?;
-            if length > wasm_posix_shared::platform_limits::MAX_REPORTABLE_TRANSFER_BYTES {
+            if length > kandelo_shared::platform_limits::MAX_REPORTABLE_TRANSFER_BYTES {
                 return Err(Errno::EINVAL);
             }
             if length != 0 && (address == 0
-                || host.proc_validate_range(proc.pid as i32, address, length, if kind.is_write() { wasm_posix_shared::ProcessMemoryAccess::Read } else { wasm_posix_shared::ProcessMemoryAccess::Write }) < 0) {
+                || host.proc_validate_range(proc.pid as i32, address, length, if kind.is_write() { kandelo_shared::ProcessMemoryAccess::Read } else { kandelo_shared::ProcessMemoryAccess::Write }) < 0) {
                 return Err(Errno::EFAULT);
             }
             let mut entries = crate::IoBuffer::try_with_capacity(1)?;
@@ -22372,9 +22372,9 @@ fn execute_vector_request(proc: &mut Process, host: &mut dyn HostIO,
             // while the exact OFD request was parked. Refuse before consuming
             // a pipe/socket/event or advancing a file offset.
             validate_guest_io_ranges(
-                host, pid, &request.entries, wasm_posix_shared::ProcessMemoryAccess::Write,
+                host, pid, &request.entries, kandelo_shared::ProcessMemoryAccess::Write,
             )?;
-            match crate::guest_ptr::zeroed_io_staging(request.total, wasm_posix_shared::platform_limits::MAX_REPORTABLE_TRANSFER_BYTES) {
+            match crate::guest_ptr::zeroed_io_staging(request.total, kandelo_shared::platform_limits::MAX_REPORTABLE_TRANSFER_BYTES) {
                 Err(error) => Err(error),
                 Ok(mut staging) => {
                     let read = match kind {
@@ -22382,7 +22382,7 @@ fn execute_vector_request(proc: &mut Process, host: &mut dyn HostIO,
                         VectorIoKind::Pread { offset } => {
                             sys_pread(proc, host, fd, &mut staging, offset)
                         }
-                        VectorIoKind::Recv { flags } if syscall_nr == wasm_posix_shared::Syscall::Recvfrom as u32 => {
+                        VectorIoKind::Recv { flags } if syscall_nr == kandelo_shared::Syscall::Recvfrom as u32 => {
                             sys_recvfrom(proc, host, fd, &mut staging, flags, &mut []).map(|(n, _)| n)
                         }
                         VectorIoKind::Recv { flags } => sys_recv(proc, host, fd, &mut staging, flags),
@@ -22441,7 +22441,7 @@ fn write_part(
     match kind {
         // Without an address each is the other, but for the error of a socket
         // that is not connected.
-        VectorIoKind::Send { flags } if syscall_nr == wasm_posix_shared::Syscall::Sendto as u32 => {
+        VectorIoKind::Send { flags } if syscall_nr == kandelo_shared::Syscall::Sendto as u32 => {
             sys_sendto(proc, host, fd, part, flags, &[])
         }
         VectorIoKind::Send { flags } => sys_send(proc, host, fd, part, flags),
@@ -22586,7 +22586,7 @@ fn execute_message_request(
     flags: u32,
     request: crate::blocked_retry::PendingVectorIo,
 ) -> Result<usize, Errno> {
-    let syscall = wasm_posix_shared::Syscall::Sendmsg as u32;
+    let syscall = kandelo_shared::Syscall::Sendmsg as u32;
     match go_on_writing(
         proc,
         host,
@@ -22678,10 +22678,10 @@ pub fn sys_faccessat(
     if amode & !(R_OK | W_OK | X_OK) != 0 {
         return Err(Errno::EINVAL);
     }
-    if flags & !(AT_EACCESS | wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW) != 0 {
+    if flags & !(AT_EACCESS | kandelo_shared::flags::AT_SYMLINK_NOFOLLOW) != 0 {
         return Err(Errno::EINVAL);
     }
-    let mut options = if flags & wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW != 0 {
+    let mut options = if flags & kandelo_shared::flags::AT_SYMLINK_NOFOLLOW != 0 {
         PathResolveOptions::NOFOLLOW
     } else {
         PathResolveOptions::FOLLOW
@@ -22714,7 +22714,7 @@ pub fn sys_fchmodat(
     mode: u32,
     flags: u32,
 ) -> Result<(), Errno> {
-    use wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW;
+    use kandelo_shared::flags::AT_SYMLINK_NOFOLLOW;
 
     if flags & !AT_SYMLINK_NOFOLLOW != 0 {
         return Err(Errno::EINVAL);
@@ -22764,7 +22764,7 @@ pub fn sys_fchownat(
     gid: u32,
     flags: u32,
 ) -> Result<(), Errno> {
-    use wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW;
+    use kandelo_shared::flags::AT_SYMLINK_NOFOLLOW;
 
     if flags & !AT_SYMLINK_NOFOLLOW != 0 {
         return Err(Errno::EINVAL);
@@ -22980,8 +22980,8 @@ pub fn sys_select_with_peers(
     timeout_ms: i32,
     peers: &mut [&mut Process],
 ) -> Result<i32, Errno> {
-    use wasm_posix_shared::poll::{POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT, POLLPRI};
-    use wasm_posix_shared::select::MAX_NFDS;
+    use kandelo_shared::poll::{POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT, POLLPRI};
+    use kandelo_shared::select::MAX_NFDS;
 
     if nfds < 0 || nfds as usize > MAX_NFDS {
         return Err(Errno::EINVAL);
@@ -23127,8 +23127,8 @@ pub fn sys_getrusage(
     who: i32,
     buf: &mut [u8],
 ) -> Result<(), Errno> {
-    use wasm_posix_shared::rusage::{RUSAGE_CHILDREN, RUSAGE_SELF, RUSAGE_THREAD};
-    let wire_size = wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize;
+    use kandelo_shared::rusage::{RUSAGE_CHILDREN, RUSAGE_SELF, RUSAGE_THREAD};
+    let wire_size = kandelo_shared::WASM_RUSAGE_WIRE_SIZE as usize;
 
     if buf.len() < wire_size {
         return Err(Errno::EINVAL);
@@ -23211,7 +23211,7 @@ pub(crate) fn default_statfs() -> WasmStatfs {
         f_fsid: 0,
         f_namelen: 255,
         f_frsize: 4096,
-        f_flags: wasm_posix_shared::statfs_flags::ST_NOSUID,
+        f_flags: kandelo_shared::statfs_flags::ST_NOSUID,
         _pad: 0,
     }
 }
@@ -23228,7 +23228,7 @@ fn procfs_statfs() -> WasmStatfs {
         f_fsid: 0,
         f_namelen: 255,
         f_frsize: 4096,
-        f_flags: wasm_posix_shared::statfs_flags::ST_NOSUID,
+        f_flags: kandelo_shared::statfs_flags::ST_NOSUID,
         _pad: 0,
     }
 }
@@ -23245,8 +23245,8 @@ fn sysfs_statfs() -> WasmStatfs {
         f_fsid: 0,
         f_namelen: 255,
         f_frsize: 4096,
-        f_flags: wasm_posix_shared::statfs_flags::ST_RDONLY
-            | wasm_posix_shared::statfs_flags::ST_NOSUID,
+        f_flags: kandelo_shared::statfs_flags::ST_RDONLY
+            | kandelo_shared::statfs_flags::ST_NOSUID,
         _pad: 0,
     }
 }
@@ -23263,7 +23263,7 @@ fn devfs_statfs() -> WasmStatfs {
         f_fsid: 5,
         f_namelen: 255,
         f_frsize: 4096,
-        f_flags: wasm_posix_shared::statfs_flags::ST_NOSUID,
+        f_flags: kandelo_shared::statfs_flags::ST_NOSUID,
         _pad: 0,
     }
 }
@@ -23284,7 +23284,7 @@ pub fn propose_set_id_transition(
     stat: &WasmStat,
     statfs: &WasmStatfs,
 ) -> SetIdTransitionProposal {
-    if (statfs.f_flags & wasm_posix_shared::statfs_flags::ST_NOSUID) != 0 {
+    if (statfs.f_flags & kandelo_shared::statfs_flags::ST_NOSUID) != 0 {
         return SetIdTransitionProposal::default();
     }
     SetIdTransitionProposal {
@@ -23565,7 +23565,7 @@ pub fn sys_sendmsg(
 ) -> Result<usize, Errno> {
     let mut ancillary_fds = ancillary_fds.into_ancillary()?;
     use crate::socket::{SocketDomain, SocketState, SocketType};
-    use wasm_posix_shared::socket::{MSG_NOSIGNAL, MSG_OOB};
+    use kandelo_shared::socket::{MSG_NOSIGNAL, MSG_OOB};
 
     if is_netlink_socket(proc, fd) {
         return Err(Errno::EOPNOTSUPP);
@@ -23637,7 +23637,7 @@ pub fn sys_sendmsg(
             }
             if shut_wr {
                 if flags & MSG_NOSIGNAL == 0 {
-                    proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
+                    proc.signals.raise(kandelo_shared::signal::SIGPIPE);
                 }
                 return Err(Errno::EPIPE);
             }
@@ -23658,7 +23658,7 @@ pub fn sys_sendmsg(
                 .is_read_end_open()
             {
                 if flags & MSG_NOSIGNAL == 0 {
-                    proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
+                    proc.signals.raise(kandelo_shared::signal::SIGPIPE);
                 }
                 return Err(Errno::EPIPE);
             }
@@ -23710,7 +23710,7 @@ pub(crate) fn recvmsg_output_shape(
             shape.credentials = unix_datagram_passcred(&socket);
             shape.ip = ip_receive_control(&socket, message);
         }
-    } else if socket.domain == SocketDomain::Unix && flags & wasm_posix_shared::socket::MSG_OOB == 0 {
+    } else if socket.domain == SocketDomain::Unix && flags & kandelo_shared::socket::MSG_OOB == 0 {
         if let Some(index) = socket.recv_buf_idx {
             let pipe = unsafe { crate::pipe::global_pipe_table().get(index) }.ok_or(Errno::EBADF)?;
             shape.rights = pipe.ancillary_count_within(capacity);
@@ -23728,7 +23728,7 @@ pub fn sys_recvmsg(
     addr_buf: &mut [u8],
 ) -> Result<MessageReceive, Errno> {
     use crate::socket::{SocketDomain, SocketState, SocketType};
-    use wasm_posix_shared::socket::{MSG_CMSG_CLOEXEC, MSG_OOB, MSG_PEEK};
+    use kandelo_shared::socket::{MSG_CMSG_CLOEXEC, MSG_OOB, MSG_PEEK};
 
     let sock_idx = recvmsg_socket_index(proc, fd)?;
     if proc.sockets.get(sock_idx).is_some_and(|socket| socket.domain == SocketDomain::Netlink) {
@@ -23880,7 +23880,7 @@ pub fn sys_sysinfo(host: &mut dyn HostIO) -> Result<KernelSysinfo, Errno> {
 /// MFD_CLOEXEC (0x0001) sets close-on-exec on the fd.
 pub fn sys_memfd_create(proc: &mut Process, name: &[u8], flags: u32) -> Result<i32, Errno> {
     use crate::ofd::FileType;
-    use wasm_posix_shared::fd_flags::FD_CLOEXEC;
+    use kandelo_shared::fd_flags::FD_CLOEXEC;
 
     const MFD_CLOEXEC: u32 = 0x0001;
     const MFD_ALLOW_SEALING: u32 = 0x0002;
@@ -23889,7 +23889,7 @@ pub fn sys_memfd_create(proc: &mut Process, name: &[u8], flags: u32) -> Result<i
     if flags & !MFD_KNOWN_FLAGS != 0 {
         return Err(Errno::EINVAL);
     }
-    if name.len() >= wasm_posix_shared::platform_limits::MEMFD_NAME_MAX_BYTES {
+    if name.len() >= kandelo_shared::platform_limits::MEMFD_NAME_MAX_BYTES {
         return Err(Errno::EINVAL);
     }
 
@@ -23910,13 +23910,13 @@ pub(crate) mod tests {
         include!("epoll_tests.rs");
     }
     use super::*;
-    use wasm_posix_shared::abi::extended_syscalls;
-    use wasm_posix_shared::mmap::MAP_FAILED;
-    use wasm_posix_shared::Syscall;
+    use kandelo_shared::abi::extended_syscalls;
+    use kandelo_shared::mmap::MAP_FAILED;
+    use kandelo_shared::Syscall;
     use crate::credentials::Credentials;
     use crate::process::ProcessState;
-    use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
-    use wasm_posix_shared::poll::{POLLHUP, POLLIN, POLLOUT};
+    use kandelo_shared::mode::{S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
+    use kandelo_shared::poll::{POLLHUP, POLLIN, POLLOUT};
 
     #[test]
     fn ipv4_packet_info_names_the_interface_and_local_address() {
@@ -23941,7 +23941,7 @@ pub(crate) mod tests {
     #[test]
     fn ipv4_sendmsg_packet_info_sets_the_source_and_checks_the_route() {
         use crate::socket::Ipv4DatagramSendControl;
-        use wasm_posix_shared::socket::{AF_INET, SOCK_DGRAM};
+        use kandelo_shared::socket::{AF_INET, SOCK_DGRAM};
 
         let mut proc = Process::new(81_260);
         let mut host = MockHostIO::new();
@@ -24686,7 +24686,7 @@ pub(crate) mod tests {
 
     #[test]
     fn unlinkat_removes_a_tmpfs_directory_that_rmdir_removes() {
-        use wasm_posix_shared::flags::AT_REMOVEDIR;
+        use kandelo_shared::flags::AT_REMOVEDIR;
         let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -24711,7 +24711,7 @@ pub(crate) mod tests {
 
     #[test]
     fn unlinkat_removes_a_rootfs_file_and_directory() {
-        use wasm_posix_shared::flags::AT_REMOVEDIR;
+        use kandelo_shared::flags::AT_REMOVEDIR;
         const ROOTFS_DEV: u64 = 0x7300_0000;
         let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
         crate::rootfs::reset();
@@ -24778,7 +24778,7 @@ pub(crate) mod tests {
     /// same operations through the two in-kernel filesystems.
     #[test]
     fn unprivileged_namespace_changes_obey_directory_permissions_in_kernel_filesystems() {
-        use wasm_posix_shared::flags::AT_REMOVEDIR;
+        use kandelo_shared::flags::AT_REMOVEDIR;
         let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
         let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
         crate::rootfs::reset();
@@ -25086,7 +25086,7 @@ pub(crate) mod tests {
     /// path-keyed registry; unlink removes both.
     #[test]
     fn tmpfs_af_unix_socket_bind_creates_kernel_node() {
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_DGRAM};
 
         let _guard = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
@@ -25099,7 +25099,7 @@ pub(crate) mod tests {
 
         // The node is a tmpfs S_IFSOCK and the registry knows the path.
         let st = sys_lstat(&mut proc, &mut host, b"/run/wire.sock").unwrap();
-        assert_eq!(st.st_mode & S_IFMT, wasm_posix_shared::mode::S_IFSOCK);
+        assert_eq!(st.st_mode & S_IFMT, kandelo_shared::mode::S_IFSOCK);
         assert!(
             unsafe { crate::unix_socket::global_unix_socket_registry() }
                 .contains(b"/run/wire.sock")
@@ -25133,7 +25133,7 @@ pub(crate) mod tests {
 
         sys_mkfifo(&mut proc, &mut host, b"/run/wire.fifo", 0o644).unwrap();
         let st = sys_lstat(&mut proc, &mut host, b"/run/wire.fifo").unwrap();
-        assert_eq!(st.st_mode & S_IFMT, wasm_posix_shared::mode::S_IFIFO);
+        assert_eq!(st.st_mode & S_IFMT, kandelo_shared::mode::S_IFIFO);
         assert_eq!(st.st_mode & 0o777, 0o644);
 
         // Re-create is EEXIST; the host was never asked to make a marker file.
@@ -25167,7 +25167,7 @@ pub(crate) mod tests {
         request: u32,
         buf: &mut [u8],
     ) -> Result<(), Errno> {
-        if request==wasm_posix_shared::dri_owned::REQUEST {
+        if request==kandelo_shared::dri_owned::REQUEST {
             return crate::owned_resource::request(proc, &mut AdvisoryLockManager::new(), host, fd, buf);
         }
         sys_ioctl_local(proc, host, fd, request, buf, &mut IoctlEffects::default())
@@ -25367,7 +25367,7 @@ pub(crate) mod tests {
 
     #[test]
     fn socket_timeout_options_accept_time64_and_long64_numbers() {
-        use wasm_posix_shared::socket::{
+        use kandelo_shared::socket::{
             AF_INET, IPPROTO_TCP, SOCK_STREAM, SOL_SOCKET, SO_RCVTIMEO, SO_RCVTIMEO_OLD,
             SO_SNDTIMEO, SO_SNDTIMEO_OLD,
         };
@@ -25409,7 +25409,7 @@ pub(crate) mod tests {
 
     #[test]
     fn socket_backlog_admission_precedes_connect_and_accept_consumption() {
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_STREAM};
         let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
         let mut proc = Process::new(0x6eec_0031);
         let mut host = MockHostIO::new();
@@ -25458,7 +25458,7 @@ pub(crate) mod tests {
 
     fn test_unix_addr(path: &[u8]) -> Vec<u8> {
         let mut addr = vec![0; 2 + path.len() + 1];
-        addr[0] = wasm_posix_shared::socket::AF_UNIX as u8;
+        addr[0] = kandelo_shared::socket::AF_UNIX as u8;
         addr[2..2 + path.len()].copy_from_slice(path);
         addr
     }
@@ -25468,7 +25468,7 @@ pub(crate) mod tests {
         host: &mut dyn HostIO,
         path: &[u8],
     ) -> (i32, Vec<u8>) {
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_DGRAM};
 
         let fd = sys_socket(proc, host, AF_UNIX, SOCK_DGRAM, 0).unwrap();
         let addr = test_unix_addr(path);
@@ -25660,7 +25660,7 @@ pub(crate) mod tests {
                 mode: u32,
             ) -> Result<i64, Errno> {
                 let path = mock_at(dir, name);
-                if flags & wasm_posix_shared::flags::O_DIRECTORY != 0 {
+                if flags & kandelo_shared::flags::O_DIRECTORY != 0 {
                     let handle = self.host_opendir(&path)?;
                     mock_bind_dir_anchor(handle, path);
                     return Ok(handle);
@@ -25675,7 +25675,7 @@ pub(crate) mod tests {
                 flags: u32,
             ) -> Result<WasmStat, Errno> {
                 let path = mock_at(dir, name);
-                if flags & wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW != 0 {
+                if flags & kandelo_shared::flags::AT_SYMLINK_NOFOLLOW != 0 {
                     self.host_lstat(&path)
                 } else {
                     self.host_stat(&path)
@@ -25729,7 +25729,7 @@ pub(crate) mod tests {
 
             fn host_unlinkat(&mut self, dir: i64, name: &[u8], flags: u32) -> Result<(), Errno> {
                 let path = mock_at(dir, name);
-                if flags & wasm_posix_shared::flags::AT_REMOVEDIR != 0 {
+                if flags & kandelo_shared::flags::AT_REMOVEDIR != 0 {
                     self.host_rmdir(&path)
                 } else {
                     self.host_unlink(&path)
@@ -26707,7 +26707,7 @@ pub(crate) mod tests {
             if let Some(err) = self.clock_error {
                 return Err(err);
             }
-            if clock_id == wasm_posix_shared::clock::CLOCK_MONOTONIC {
+            if clock_id == kandelo_shared::clock::CLOCK_MONOTONIC {
                 if let Some(t) = self.monotonic_time {
                     return Ok(t);
                 }
@@ -26816,8 +26816,8 @@ pub(crate) mod tests {
             0
         }
 
-        fn proc_validate_range(&mut self, _pid: i32, ptr: u64, len: usize, access: wasm_posix_shared::ProcessMemoryAccess) -> i32 {
-            let denied = match access { wasm_posix_shared::ProcessMemoryAccess::Read => &self.proc_read_denied, wasm_posix_shared::ProcessMemoryAccess::Write => &self.proc_write_denied };
+        fn proc_validate_range(&mut self, _pid: i32, ptr: u64, len: usize, access: kandelo_shared::ProcessMemoryAccess) -> i32 {
+            let denied = match access { kandelo_shared::ProcessMemoryAccess::Read => &self.proc_read_denied, kandelo_shared::ProcessMemoryAccess::Write => &self.proc_write_denied };
             if len != 0 && denied.as_ref().is_some_and(|r| ptr < r.end && r.start < ptr.saturating_add(len as u64)) { return -(Errno::EFAULT as i32); }
             if Self::proc_range(&self.proc_memory, ptr, len).is_some() { 0 }
             else { -(Errno::EFAULT as i32) }
@@ -27217,7 +27217,7 @@ pub(crate) mod tests {
         use crate::fd::FdTable;
         use crate::metadata_budget::MetadataBudget;
         use core::sync::atomic::Ordering;
-        use wasm_posix_shared::flags::AT_FDCWD;
+        use kandelo_shared::flags::AT_FDCWD;
         let _device = crate::framebuffer::lock_device_for_test();
         let _guard = crate::clipboard::TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         static BUDGET: MetadataBudget = MetadataBudget::new(4096);
@@ -27268,7 +27268,7 @@ pub(crate) mod tests {
     fn open_descriptor_admission_failure_releases_host_handles_and_ofds() {
         use crate::fd::FdTable;
         use crate::metadata_budget::MetadataBudget;
-        use wasm_posix_shared::flags::AT_FDCWD;
+        use kandelo_shared::flags::AT_FDCWD;
         static BUDGET: MetadataBudget = MetadataBudget::new(4096);
         for use_openat in [false, true] {
             for path in [b"/tmp/descriptor-admission".as_slice(), b"/dev/null".as_slice()] {
@@ -28267,7 +28267,7 @@ pub(crate) mod tests {
         assert_eq!(sys_rmdir(&mut proc, &mut host, b"/tmp/rmdir-dot/child/.."), Err(Errno::ENOTEMPTY));
         assert_eq!(sys_rmdir(&mut proc, &mut host, b"/"), Err(Errno::EBUSY));
         assert_eq!(
-            sys_unlinkat(&mut proc, &mut host, wasm_posix_shared::flags::AT_FDCWD, b"/tmp/rmdir-dot/./", wasm_posix_shared::flags::AT_REMOVEDIR),
+            sys_unlinkat(&mut proc, &mut host, kandelo_shared::flags::AT_FDCWD, b"/tmp/rmdir-dot/./", kandelo_shared::flags::AT_REMOVEDIR),
             Err(Errno::EINVAL)
         );
         // A missing prefix still reports the lookup failure first.
@@ -29062,8 +29062,8 @@ pub(crate) mod tests {
 
     #[test]
     fn fifo_path_only_open_never_becomes_an_io_endpoint() {
-        use wasm_posix_shared::flags::AT_FDCWD;
-        use wasm_posix_shared::poll::POLLNVAL;
+        use kandelo_shared::flags::AT_FDCWD;
+        use kandelo_shared::poll::POLLNVAL;
 
         let _guard = FIFO_REGISTRY_LOCK.lock().unwrap();
         let _thread_guard = THREAD_IDENTITY_LOCK.lock().unwrap();
@@ -29444,7 +29444,7 @@ pub(crate) mod tests {
 
     #[test]
     fn fifo_displaced_by_rename_keeps_latest_path_metadata() {
-        use wasm_posix_shared::flags::AT_FDCWD;
+        use kandelo_shared::flags::AT_FDCWD;
 
         let _guard = FIFO_REGISTRY_LOCK.lock().unwrap();
         let _thread_guard = THREAD_IDENTITY_LOCK.lock().unwrap();
@@ -29589,7 +29589,7 @@ pub(crate) mod tests {
 
     #[test]
     fn fifo_caught_signal_cancels_blocked_open_reservation() {
-        use wasm_posix_shared::signal::SIGUSR1;
+        use kandelo_shared::signal::SIGUSR1;
 
         let _guard = FIFO_REGISTRY_LOCK.lock().unwrap();
         let _thread_guard = THREAD_IDENTITY_LOCK.lock().unwrap();
@@ -29627,7 +29627,7 @@ pub(crate) mod tests {
 
     #[test]
     fn fifo_open_whose_writer_arrived_completes_despite_a_caught_signal() {
-        use wasm_posix_shared::signal::SIGCHLD;
+        use kandelo_shared::signal::SIGCHLD;
 
         // bash's process substitution: the reader blocks opening the FIFO,
         // the writer opens it, writes, closes and exits, and its SIGCHLD
@@ -29736,7 +29736,7 @@ pub(crate) mod tests {
         let _thread_guard = THREAD_IDENTITY_LOCK.lock().unwrap();
         set_test_current_tid(0);
 
-        for signal in [None, Some(wasm_posix_shared::signal::SIGTERM)] {
+        for signal in [None, Some(kandelo_shared::signal::SIGTERM)] {
             let suffix = if signal.is_some() {
                 b"signal"
             } else {
@@ -29805,8 +29805,8 @@ pub(crate) mod tests {
         for available in [0, descriptor_bytes + socket_default_bytes - 1] {
             let _limit = crate::io_buffer::test_budget(baseline + available);
             if available == 0 { assert_eq!(sys_pipe(&mut proc), Err(Errno::ENOMEM)); }
-            assert_eq!(sys_socketpair(&mut proc, &mut host, wasm_posix_shared::socket::AF_UNIX,
-                wasm_posix_shared::socket::SOCK_STREAM, 0), Err(Errno::ENOMEM));
+            assert_eq!(sys_socketpair(&mut proc, &mut host, kandelo_shared::socket::AF_UNIX,
+                kandelo_shared::socket::SOCK_STREAM, 0), Err(Errno::ENOMEM));
             assert_eq!(proc.fd_table.iter().count(), 4);
             assert_eq!(proc.ofd_table.iter().count(), 3);
             assert_eq!(proc.sockets.len(), 0);
@@ -29826,8 +29826,8 @@ pub(crate) mod tests {
             // checks. Reserve for descriptors and socket defaults only.
             let retained = crate::io_buffer::IO_MEMORY.usage().0;
             let _limit = crate::io_buffer::test_budget(retained + descriptor_bytes + socket_default_bytes);
-            let pair = sys_socketpair(&mut proc, &mut host, wasm_posix_shared::socket::AF_UNIX,
-                wasm_posix_shared::socket::SOCK_STREAM, 0).unwrap();
+            let pair = sys_socketpair(&mut proc, &mut host, kandelo_shared::socket::AF_UNIX,
+                kandelo_shared::socket::SOCK_STREAM, 0).unwrap();
             assert_eq!(sys_write(&mut proc, &mut host, pair.0, b"q"), Err(Errno::ENOMEM));
             pair
         };
@@ -30337,7 +30337,7 @@ pub(crate) mod tests {
         assert_eq!(sys_getdents64(&mut proc, &mut host, fd, &mut [0; 31]), Err(Errno::EINVAL));
         assert_eq!(host.dir_entry_index, 1);
         let held = crate::io_buffer::IO_MEMORY.usage().0;
-        assert_eq!(held - baseline, 2 * wasm_posix_shared::platform_limits::NAME_MAX_BYTES);
+        assert_eq!(held - baseline, 2 * kandelo_shared::platform_limits::NAME_MAX_BYTES);
         {
             let _limit = crate::io_buffer::test_budget(held);
             assert_eq!(sys_getdents64(&mut proc, &mut host, fd, &mut [0; 31]), Err(Errno::EINVAL));
@@ -30886,7 +30886,7 @@ pub(crate) mod tests {
     /// uid/gid from the host VFS.
     #[test]
     fn test_sys_fstatat_returns_host_uid_gid() {
-        use wasm_posix_shared::flags::AT_FDCWD;
+        use kandelo_shared::flags::AT_FDCWD;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         host.set_file_with_owner(b"/baz", 4242, 4343, 0o644, b"hi");
@@ -31222,7 +31222,7 @@ pub(crate) mod tests {
     /// dispatched separately by tests/libc/libc-test/util-linux chown -h paths.
     #[test]
     fn test_sys_fchownat_round_trip_through_host() {
-        use wasm_posix_shared::flags::AT_FDCWD;
+        use kandelo_shared::flags::AT_FDCWD;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         host.set_file_with_owner(b"/baz", 0, 0, 0o644, b"hi");
@@ -31234,7 +31234,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_sys_fchownat_preserves_each_sentinel() {
-        use wasm_posix_shared::flags::AT_FDCWD;
+        use kandelo_shared::flags::AT_FDCWD;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         host.set_file_with_owner(b"/at-owned", 70, 80, 0o644, b"hi");
@@ -31265,7 +31265,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_sys_fchownat_selects_follow_or_nofollow_backend() {
-        use wasm_posix_shared::flags::{AT_FDCWD, AT_SYMLINK_NOFOLLOW};
+        use kandelo_shared::flags::{AT_FDCWD, AT_SYMLINK_NOFOLLOW};
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -31295,7 +31295,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_sys_fchownat_relative_dirfd_applies_group_rules_to_selected_inode() {
-        use wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW;
+        use kandelo_shared::flags::AT_SYMLINK_NOFOLLOW;
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -31369,7 +31369,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_readlink_variants_preserve_large_caller_capacity_and_truncation_boundary() {
-        let target_len = wasm_posix_shared::channel::DATA_SIZE + 1;
+        let target_len = kandelo_shared::channel::DATA_SIZE + 1;
         let target: Vec<u8> = (0..target_len)
             .map(|index| b'a' + (index % 26) as u8)
             .collect();
@@ -31387,7 +31387,7 @@ pub(crate) mod tests {
                     sys_readlinkat(
                         proc,
                         host,
-                        wasm_posix_shared::flags::AT_FDCWD,
+                        kandelo_shared::flags::AT_FDCWD,
                         b"/tmp/link",
                         buf,
                     )
@@ -31722,7 +31722,7 @@ pub(crate) mod tests {
 
     #[test]
     fn unix_socket_registry_uses_canonical_namespace_path() {
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_DGRAM};
 
         let _guard = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut proc = Process::new(1);
@@ -31744,7 +31744,7 @@ pub(crate) mod tests {
         );
         let mut original_name = [
             0xa5;
-            wasm_posix_shared::kernel_scratch_wire::SOCKADDR_STORAGE_BYTES
+            kandelo_shared::kernel_scratch_wire::SOCKADDR_STORAGE_BYTES
                 as usize
         ];
         let original_len = sys_getsockname(&proc, server, &mut original_name).unwrap();
@@ -32003,7 +32003,7 @@ pub(crate) mod tests {
     #[test]
     fn test_readdir_host_entry_retries_after_short_dirent_or_name_buffer() {
         let dirent_size = core::mem::size_of::<WasmDirent>();
-        let maximum_name = vec![b'n'; wasm_posix_shared::platform_limits::NAME_MAX_BYTES - 1];
+        let maximum_name = vec![b'n'; kandelo_shared::platform_limits::NAME_MAX_BYTES - 1];
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         host.dir_entry_count = 2;
@@ -32372,9 +32372,9 @@ pub(crate) mod tests {
         assert_eq!(proc.exit_status, 42);
         assert_eq!(proc.exit_signal, 0);
         let event = proc.wait_event.unwrap();
-        assert_eq!(event.event_mask, wasm_posix_shared::wait::EVENT_EXITED);
+        assert_eq!(event.event_mask, kandelo_shared::wait::EVENT_EXITED);
         assert_eq!(event.wait_status, 42 << 8);
-        assert_eq!(event.si_code, wasm_posix_shared::wait::CLD_EXITED);
+        assert_eq!(event.si_code, kandelo_shared::wait::CLD_EXITED);
         assert_eq!(event.si_status, 42);
 
         // All fds should be closed - trying to read from fd should fail
@@ -32552,7 +32552,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_sigaction_with_flags_and_mask() {
-        use wasm_posix_shared::signal::SA_RESTART;
+        use kandelo_shared::signal::SA_RESTART;
         let mut proc = Process::new(1);
         let _ = sys_sigaction(&mut proc, 2, 42, SA_RESTART, 0x04).unwrap();
         let (old_h, old_f, old_m) = sys_sigaction(&mut proc, 2, 0, 0, 0).unwrap();
@@ -32848,7 +32848,7 @@ pub(crate) mod tests {
 
     #[test]
     fn advisory_lock_would_wait_answers_as_the_request_would() {
-        use wasm_posix_shared::fcntl_cmd::{F_OFD_SETLK, F_OFD_SETLKW};
+        use kandelo_shared::fcntl_cmd::{F_OFD_SETLK, F_OFD_SETLKW};
         let mut proc = Process::new(1);
         let mut locks = AdvisoryLockManager::new();
         let mut host = MockHostIO::new();
@@ -33424,7 +33424,7 @@ pub(crate) mod tests {
     fn shared_signalfd_mask_keeps_pending_queues_process_local() {
         use crate::process_table::ProcessTable;
         use crate::spawn::SpawnAttrs;
-        use wasm_posix_shared::signal::{SIGINT, SIGTERM, SIGUSR1};
+        use kandelo_shared::signal::{SIGINT, SIGTERM, SIGUSR1};
 
         const PARENT: u32 = 100;
         const FORK_CHILD: u32 = 101;
@@ -33896,7 +33896,7 @@ pub(crate) mod tests {
     fn pending_spawn_cloexec_and_action_rollback_balance_all_shared_backings() {
         use crate::process_table::ProcessTable;
         use crate::spawn::{FileAction, SpawnAttrs};
-        use wasm_posix_shared::signal::SIGINT;
+        use kandelo_shared::signal::SIGINT;
 
         const PARENT: u32 = 100;
         let mut table = ProcessTable::new();
@@ -34035,7 +34035,7 @@ pub(crate) mod tests {
             &mut proc,
             &mut locks,
             fd,
-            wasm_posix_shared::fcntl_cmd::F_OFD_SETLK,
+            kandelo_shared::fcntl_cmd::F_OFD_SETLK,
             &mut lock,
             &mut host,
         )
@@ -34222,7 +34222,7 @@ pub(crate) mod tests {
     #[test]
     fn scm_rights_snapshot_rejects_lossy_descriptions_before_retain() {
         use crate::ofd::{DriFdState, DriOfdState};
-        use wasm_posix_shared::socket::{
+        use kandelo_shared::socket::{
             AF_INET, AF_INET6, AF_NETLINK, AF_UNIX, SOCK_DGRAM, SOCK_STREAM,
         };
 
@@ -34292,7 +34292,7 @@ pub(crate) mod tests {
 
     #[test]
     fn scm_rights_send_rejects_lossy_entry_before_retain_or_publication() {
-        use wasm_posix_shared::socket::{AF_UNIX, MSG_DONTWAIT, SOCK_DGRAM, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_UNIX, MSG_DONTWAIT, SOCK_DGRAM, SOCK_STREAM};
 
         let _guard = SCM_RIGHTS_LIFETIME_LOCK
             .lock()
@@ -34362,7 +34362,7 @@ pub(crate) mod tests {
 
     impl Passing {
         fn new(name: &[u8]) -> Self {
-            use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM};
+            use kandelo_shared::socket::{AF_UNIX, SOCK_DGRAM};
             let guard = SCM_RIGHTS_LIFETIME_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let (mut sender, mut receiver) = (Process::new(70_901), Process::new(70_902));
             let mut host = MockHostIO::new();
@@ -34383,7 +34383,7 @@ pub(crate) mod tests {
         }
 
         fn take(&mut self) -> i32 {
-            use wasm_posix_shared::socket::MSG_DONTWAIT;
+            use kandelo_shared::socket::MSG_DONTWAIT;
             let message = sys_recvmsg(&mut self.receiver, &mut self.host, self.receive, &mut [0], MSG_DONTWAIT, &mut []);
             let fds = install_scm_rights_fds(&mut self.receiver, message.unwrap().ancillary_fds);
             assert_eq!(fds.len(), 1);
@@ -34406,7 +34406,7 @@ pub(crate) mod tests {
     #[test]
     fn a_passed_server_keeps_its_port_and_its_waiting_clients() {
         use crate::ports::{is_free, Transport};
-        use wasm_posix_shared::socket::{AF_INET, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_INET, SOCK_STREAM};
         const PORT: u16 = 64_921;
 
         let mut passing = Passing::new(b"passed-server");
@@ -34442,7 +34442,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_passed_connection_stays_open_until_its_receiver_closes_it() {
-        use wasm_posix_shared::socket::{AF_INET, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_INET, SOCK_STREAM};
         const PORT: u16 = 64_922;
 
         let mut passing = Passing::new(b"passed-connection");
@@ -34472,7 +34472,7 @@ pub(crate) mod tests {
     #[test]
     fn a_passed_udp_socket_keeps_its_port_and_its_queue() {
         use crate::ports::{is_free, Transport};
-        use wasm_posix_shared::socket::{AF_INET, SOCK_DGRAM};
+        use kandelo_shared::socket::{AF_INET, SOCK_DGRAM};
         const PORT: u16 = 64_923;
 
         let mut passing = Passing::new(b"passed-udp");
@@ -34499,7 +34499,7 @@ pub(crate) mod tests {
     #[test]
     fn a_server_whose_message_is_never_read_gives_its_port_back() {
         use crate::ports::{is_free, Transport};
-        use wasm_posix_shared::socket::{AF_INET, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_INET, SOCK_STREAM};
         const PORT: u16 = 64_924;
 
         let mut passing = Passing::new(b"unread-server");
@@ -34516,7 +34516,7 @@ pub(crate) mod tests {
 
     #[test]
     fn socket_rights_cycle_releases_only_after_last_external_receiver_closes() {
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_DGRAM, SOCK_STREAM};
 
         let _guard = SCM_RIGHTS_LIFETIME_LOCK
             .lock()
@@ -34555,7 +34555,7 @@ pub(crate) mod tests {
 
     #[test]
     fn socket_rights_in_pending_accept_follow_listener_reachability() {
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_STREAM};
 
         let _guard = SCM_RIGHTS_LIFETIME_LOCK
             .lock()
@@ -34671,7 +34671,7 @@ pub(crate) mod tests {
 
     #[test]
     fn zero_iovec_stream_recvmsg_preserves_carrier_and_rights() {
-        use wasm_posix_shared::socket::{AF_UNIX, MSG_DONTWAIT, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_UNIX, MSG_DONTWAIT, SOCK_STREAM};
 
         let _guard = SCM_RIGHTS_LIFETIME_LOCK
             .lock()
@@ -34747,8 +34747,8 @@ pub(crate) mod tests {
         let (sender, receiver) = sys_socketpair(
             &mut proc,
             &mut host,
-            wasm_posix_shared::socket::AF_UNIX,
-            wasm_posix_shared::socket::SOCK_DGRAM,
+            kandelo_shared::socket::AF_UNIX,
+            kandelo_shared::socket::SOCK_DGRAM,
             0,
         )
         .unwrap();
@@ -34781,7 +34781,7 @@ pub(crate) mod tests {
             &mut host,
             receiver,
             &mut [],
-            wasm_posix_shared::socket::MSG_DONTWAIT,
+            kandelo_shared::socket::MSG_DONTWAIT,
             &mut [],
         )
         .unwrap();
@@ -34807,8 +34807,8 @@ pub(crate) mod tests {
         let (sender, receiver) = sys_socketpair(
             &mut proc,
             &mut host,
-            wasm_posix_shared::socket::AF_UNIX,
-            wasm_posix_shared::socket::SOCK_DGRAM,
+            kandelo_shared::socket::AF_UNIX,
+            kandelo_shared::socket::SOCK_DGRAM,
             0,
         )
         .unwrap();
@@ -34852,7 +34852,7 @@ pub(crate) mod tests {
                 &mut host,
                 sender,
                 b"must-not-publish",
-                wasm_posix_shared::socket::MSG_DONTWAIT,
+                kandelo_shared::socket::MSG_DONTWAIT,
                 None,
                 vec![in_flight],
             ),
@@ -34887,7 +34887,7 @@ pub(crate) mod tests {
         let mut host = MockHostIO::new();
         let mut locks = AdvisoryLockManager::new();
         let (sender, receiver) = sys_socketpair(&mut proc, &mut host,
-            wasm_posix_shared::socket::AF_UNIX, wasm_posix_shared::socket::SOCK_DGRAM, 0).unwrap();
+            kandelo_shared::socket::AF_UNIX, kandelo_shared::socket::SOCK_DGRAM, 0).unwrap();
         let seed_fd = sys_memfd_create(&mut proc, b"seed", 0).unwrap();
         let first_fd = sys_memfd_create(&mut proc, b"first", 0).unwrap();
         let second_fd = sys_memfd_create(&mut proc, b"second", 0).unwrap();
@@ -34916,7 +34916,7 @@ pub(crate) mod tests {
             assert!(!crate::ofd::has_in_flight_ofd(second_id));
         }
         assert!(matches!(sys_recvmsg(&mut proc, &mut host, receiver, &mut [0u8; 32],
-            wasm_posix_shared::socket::MSG_DONTWAIT, &mut []), Err(Errno::EAGAIN)));
+            kandelo_shared::socket::MSG_DONTWAIT, &mut []), Err(Errno::EAGAIN)));
         drain_deferred_scm_rights_releases(&mut locks, &mut host);
         drop(seed);
         drain_deferred_scm_rights_releases(&mut locks, &mut host);
@@ -34942,7 +34942,7 @@ pub(crate) mod tests {
         let mut host = MockHostIO::new();
         let mut locks = AdvisoryLockManager::new();
         let (sender, receiver) = sys_socketpair(&mut proc, &mut host,
-            wasm_posix_shared::socket::AF_UNIX, wasm_posix_shared::socket::SOCK_DGRAM, 0).unwrap();
+            kandelo_shared::socket::AF_UNIX, kandelo_shared::socket::SOCK_DGRAM, 0).unwrap();
         let carried = sys_memfd_create(&mut proc, b"peek-admission", 0).unwrap();
         assert_eq!(sys_sendmsg(&mut proc, &mut host, sender, b"W", 0, None, AncillaryFds::new()), Ok(1));
         drop(sys_recvmsg(&mut proc, &mut host, receiver, &mut [0u8; 1], 0, &mut []).unwrap());
@@ -34954,7 +34954,7 @@ pub(crate) mod tests {
         {
             let _limit = crate::io_buffer::test_budget(old + 2 * core::mem::size_of::<crate::pipe::InFlightFd>());
             assert!(matches!(sys_recvmsg(&mut proc, &mut host, receiver, &mut [0u8; 1],
-                wasm_posix_shared::socket::MSG_PEEK, &mut []), Err(Errno::ENOMEM)));
+                kandelo_shared::socket::MSG_PEEK, &mut []), Err(Errno::ENOMEM)));
             assert!(crate::ofd::has_in_flight_ofd(id));
             assert_eq!(crate::pipe::deferred_in_flight_release_state().1, 1);
             assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, old);
@@ -34989,12 +34989,12 @@ pub(crate) mod tests {
         let received = install_scm_rights_fds_with_flags(
             &mut receiver,
             vec![queued],
-            wasm_posix_shared::fd_flags::FD_CLOEXEC,
+            kandelo_shared::fd_flags::FD_CLOEXEC,
         );
         assert_eq!(received.len(), 1);
         assert_ne!(
             receiver.fd_table.get(received[0]).unwrap().fd_flags
-                & wasm_posix_shared::fd_flags::FD_CLOEXEC,
+                & kandelo_shared::fd_flags::FD_CLOEXEC,
             0,
         );
 
@@ -35021,7 +35021,7 @@ pub(crate) mod tests {
             proc,
             locks,
             fd,
-            wasm_posix_shared::fcntl_cmd::F_OFD_SETLK,
+            kandelo_shared::fcntl_cmd::F_OFD_SETLK,
             &mut lock,
             host,
         )
@@ -35249,7 +35249,7 @@ pub(crate) mod tests {
                 &[],
                 &actions,
                 &SpawnAttrs {
-                    flags: wasm_posix_shared::spawn_contract::ATTR_RESETIDS,
+                    flags: kandelo_shared::spawn_contract::ATTR_RESETIDS,
                     pgrp: 0,
                     sigdef: 0,
                     sigmask: 0,
@@ -35458,7 +35458,7 @@ pub(crate) mod tests {
 
     #[test]
     fn scm_rights_peek_admission_refusal_preserves_stream_and_datagram_carriers() {
-        use wasm_posix_shared::socket::{AF_UNIX, MSG_PEEK, SOCK_DGRAM, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_UNIX, MSG_PEEK, SOCK_DGRAM, SOCK_STREAM};
         let _guard = SCM_RIGHTS_LIFETIME_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         for socket_type in [SOCK_STREAM, SOCK_DGRAM] {
             let mut proc = Process::new(70_940 + socket_type);
@@ -35748,7 +35748,7 @@ pub(crate) mod tests {
 
     #[test]
     fn forced_removal_drains_scm_rights_queued_in_unix_datagrams() {
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_DGRAM};
 
         const SENDER_PID: u32 = 100;
 
@@ -35836,7 +35836,7 @@ pub(crate) mod tests {
 
     #[test]
     fn unix_datagram_reconnect_drops_and_drains_scm_rights_ownership() {
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_DGRAM};
 
         let _scm_guard = SCM_RIGHTS_LIFETIME_LOCK
             .lock()
@@ -35913,7 +35913,7 @@ pub(crate) mod tests {
 
     #[test]
     fn unix_datagram_shutdown_modes_preserve_or_discard_scm_rights_correctly() {
-        use wasm_posix_shared::socket::{
+        use kandelo_shared::socket::{
             AF_UNIX, MSG_DONTWAIT, SHUT_RD, SHUT_RDWR, SHUT_WR, SOCK_DGRAM,
         };
 
@@ -36062,7 +36062,7 @@ pub(crate) mod tests {
 
     #[test]
     fn failed_accept_preserves_preaccepted_stream_scm_rights_for_retry() {
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_STREAM};
 
         let _scm_guard = SCM_RIGHTS_LIFETIME_LOCK
             .lock()
@@ -36136,7 +36136,7 @@ pub(crate) mod tests {
         let accepted = sys_accept(&mut proc, &mut host, listener).unwrap();
         let mut pending = [0; 10];
         assert_eq!(sys_recv(&mut proc, &mut host, accepted, &mut pending,
-            wasm_posix_shared::socket::MSG_PEEK), Ok(10));
+            kandelo_shared::socket::MSG_PEEK), Ok(10));
         assert_eq!(&pending, b"unaccepted");
         assert!(crate::ofd::has_in_flight_ofd(carried_ofd_id));
         sys_close_with_locks(&mut proc, &mut locks, &mut host, accepted).unwrap();
@@ -36146,7 +36146,7 @@ pub(crate) mod tests {
                 &mut host,
                 client,
                 b"accepted-side-was-discarded",
-                wasm_posix_shared::socket::MSG_NOSIGNAL,
+                kandelo_shared::socket::MSG_NOSIGNAL,
             ),
             Err(Errno::EPIPE),
         );
@@ -36167,7 +36167,7 @@ pub(crate) mod tests {
 
     #[test]
     fn plain_transfer_syscalls_discard_and_drain_crossed_stream_scm_rights() {
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_STREAM};
 
         let _guard = SCM_RIGHTS_LIFETIME_LOCK
             .lock()
@@ -36385,7 +36385,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_fork_child_does_not_hold_the_process_locks_of_its_parent() {
-        use wasm_posix_shared::fcntl_cmd::F_SETLK;
+        use kandelo_shared::fcntl_cmd::F_SETLK;
         let mut parent = Process::new(86);
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut parent, &mut host, b"/etc/mtab", O_RDONLY, 0).unwrap();
@@ -36451,7 +36451,7 @@ pub(crate) mod tests {
             &mut parent,
             &mut locks,
             first,
-            wasm_posix_shared::fcntl_cmd::F_OFD_SETLK,
+            kandelo_shared::fcntl_cmd::F_OFD_SETLK,
             &mut flock,
             &mut host,
         )
@@ -36533,7 +36533,7 @@ pub(crate) mod tests {
             &mut proc,
             &mut locks,
             fd,
-            wasm_posix_shared::fcntl_cmd::F_OFD_GETLK,
+            kandelo_shared::fcntl_cmd::F_OFD_GETLK,
             &mut query,
             &mut host,
         )
@@ -36581,7 +36581,7 @@ pub(crate) mod tests {
             &mut first,
             &mut locks,
             first_fd,
-            wasm_posix_shared::fcntl_cmd::F_OFD_SETLK,
+            kandelo_shared::fcntl_cmd::F_OFD_SETLK,
             &mut lock,
             &mut host,
         )
@@ -36591,7 +36591,7 @@ pub(crate) mod tests {
                 &mut second,
                 &mut locks,
                 second_fd,
-                wasm_posix_shared::fcntl_cmd::F_OFD_SETLK,
+                kandelo_shared::fcntl_cmd::F_OFD_SETLK,
                 &mut lock,
                 &mut host,
             ),
@@ -36603,7 +36603,7 @@ pub(crate) mod tests {
             &mut second,
             &mut locks,
             second_fd,
-            wasm_posix_shared::fcntl_cmd::F_OFD_GETLK,
+            kandelo_shared::fcntl_cmd::F_OFD_GETLK,
             &mut query,
             &mut host,
         )
@@ -36625,7 +36625,7 @@ pub(crate) mod tests {
         let proc = Process::new(1);
         let mut host = MockHostIO::new();
         assert!(
-            sys_clock_gettime(&proc, &mut host, 1, wasm_posix_shared::clock::CLOCK_BOOTTIME).is_ok()
+            sys_clock_gettime(&proc, &mut host, 1, kandelo_shared::clock::CLOCK_BOOTTIME).is_ok()
         );
     }
 
@@ -36635,7 +36635,7 @@ pub(crate) mod tests {
 
     #[test]
     fn cpu_clocks_read_the_accounted_time() {
-        use wasm_posix_shared::clock::{CLOCK_PROCESS_CPUTIME_ID, CLOCK_THREAD_CPUTIME_ID};
+        use kandelo_shared::clock::{CLOCK_PROCESS_CPUTIME_ID, CLOCK_THREAD_CPUTIME_ID};
         let mut proc = Process::new(7);
         proc.add_thread(crate::process::ThreadInfo::new(9, 0, 0, 0));
         proc.cpu.gone = crate::cpu_time::CpuTime::new(1_000_000_000, 0);
@@ -36668,7 +36668,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_clock_calls_map_linux_coarse_clocks_to_supported_sources() {
-        use wasm_posix_shared::clock::{
+        use kandelo_shared::clock::{
             CLOCK_MONOTONIC, CLOCK_MONOTONIC_COARSE, CLOCK_REALTIME, CLOCK_REALTIME_COARSE,
         };
 
@@ -36795,7 +36795,7 @@ pub(crate) mod tests {
 
     #[test]
     fn clock_nanosleep_converts_an_absolute_deadline_once() {
-        use wasm_posix_shared::clock::{CLOCK_BOOTTIME, CLOCK_MONOTONIC, CLOCK_REALTIME};
+        use kandelo_shared::clock::{CLOCK_BOOTTIME, CLOCK_MONOTONIC, CLOCK_REALTIME};
         const TIMER_ABSTIME: u32 = 1;
         for clock in [CLOCK_REALTIME, CLOCK_BOOTTIME, CLOCK_MONOTONIC] {
             let mut host = MockHostIO::new();
@@ -36825,7 +36825,7 @@ pub(crate) mod tests {
             sys_clock_nanosleep(
                 &mut host,
                 GuestTask::wasm32(1, 1),
-                wasm_posix_shared::clock::CLOCK_PROCESS_CPUTIME_ID,
+                kandelo_shared::clock::CLOCK_PROCESS_CPUTIME_ID,
                 0,
                 0x200,
                 0
@@ -36892,7 +36892,7 @@ pub(crate) mod tests {
                 let mut buf = value.to_le_bytes();
                 sys_ioctl(proc, host, fd, request, &mut buf).map(|()| i32::from_le_bytes(buf))
             };
-            use wasm_posix_shared::ioctl_contract::{KDGKBMODE, KDSKBMODE};
+            use kandelo_shared::ioctl_contract::{KDGKBMODE, KDSKBMODE};
             assert_eq!(mode(KDSKBMODE, 2), Ok(2));
             assert_eq!(mode(KDGKBMODE, 0), Ok(2));
             assert_eq!(mode(KDSKBMODE, 5), Err(Errno::EINVAL));
@@ -36914,7 +36914,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_new_keyboard_mode_discards_input_typed_in_the_old_one() {
-        use wasm_posix_shared::ioctl_contract::KDSKBMODE;
+        use kandelo_shared::ioctl_contract::KDSKBMODE;
         let mut fixture = PtyFixture::new();
         let raw = {
             let mut attrs = [0; crate::terminal::TERMIOS_SIZE];
@@ -37169,7 +37169,7 @@ pub(crate) mod tests {
 
     #[test]
     fn munmap_metadata_refusal_preserves_mappings_and_device_bindings() {
-        use wasm_posix_shared::mmap::MAP_PRIVATE;
+        use kandelo_shared::mmap::MAP_PRIVATE;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let base = 0x04000000;
@@ -37199,7 +37199,7 @@ pub(crate) mod tests {
 
     #[test]
     fn mremap_move_admits_both_new_mapping_and_old_mapping_split_before_mutation() {
-        use wasm_posix_shared::mmap::MAP_PRIVATE;
+        use kandelo_shared::mmap::MAP_PRIVATE;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let base = 0x04000000;
@@ -37310,7 +37310,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_mprotect_validates_protection_alignment_and_range() {
-        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_EXEC, PROT_NONE, PROT_READ, PROT_WRITE};
+        use kandelo_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_EXEC, PROT_NONE, PROT_READ, PROT_WRITE};
         let mut proc = Process::new(1);
         let page = 0x10000;
         assert_eq!(sys_mprotect(&proc, 0, 4096, PROT_READ | PROT_WRITE), Ok(()));
@@ -37327,7 +37327,7 @@ pub(crate) mod tests {
     fn pipe_and_socketpair_descriptor_failures_leave_no_published_resources() {
         use crate::fd::FdTable;
         use crate::metadata_budget::MetadataBudget;
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_DGRAM, SOCK_STREAM};
         static BUDGET: MetadataBudget = MetadataBudget::new(4096);
         for socket_type in [None, Some(SOCK_STREAM), Some(SOCK_DGRAM)] {
             for expected_error in [Errno::ENOMEM, Errno::EMFILE] {
@@ -37376,7 +37376,7 @@ pub(crate) mod tests {
     fn socket_descriptor_admission_failure_does_not_allocate_socket_or_ofd() {
         use crate::fd::FdTable;
         use crate::metadata_budget::MetadataBudget;
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_DGRAM, SOCK_STREAM};
         static BUDGET: MetadataBudget = MetadataBudget::new(0);
         for socket_type in [SOCK_STREAM, SOCK_DGRAM] {
             let mut proc = Process::new(81011);
@@ -37398,7 +37398,7 @@ pub(crate) mod tests {
     fn test_socket_creation() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
         assert!(fd >= 3);
         let entry = proc.fd_table.get(fd).unwrap();
@@ -37418,7 +37418,7 @@ pub(crate) mod tests {
     fn test_socket_unsupported_type() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::AF_UNIX;
+        use kandelo_shared::socket::AF_UNIX;
         let result = sys_socket(&mut proc, &mut host, AF_UNIX, 999, 0);
         assert_eq!(result, Err(Errno::EPROTOTYPE));
     }
@@ -37427,7 +37427,7 @@ pub(crate) mod tests {
     fn test_socketpair_unix_stream() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let (fd0, fd1) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
         assert!(fd0 >= 3);
         assert!(fd1 >= 3);
@@ -37452,7 +37452,7 @@ pub(crate) mod tests {
 
     #[test]
     fn exec_transfer_keeps_connected_socket_and_queued_bytes() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -37489,8 +37489,8 @@ pub(crate) mod tests {
 
     #[test]
     fn exec_preserves_stopped_state_and_parent_visible_status_record() {
-        use wasm_posix_shared::signal::SIGTSTP;
-        use wasm_posix_shared::wait::EVENT_STOPPED;
+        use kandelo_shared::signal::SIGTSTP;
+        use kandelo_shared::wait::EVENT_STOPPED;
 
         let mut proc = Process::new(19);
         let mut host = MockHostIO::new();
@@ -37524,7 +37524,7 @@ pub(crate) mod tests {
     #[test]
     fn exec_keeps_queued_unix_accept_state_through_surviving_listener_dup() {
         let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_CLOEXEC, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_CLOEXEC, SOCK_STREAM};
 
         const PID: u32 = 0x6eec_0010;
         let path = b"/tmp/exec-listener-survives.sock";
@@ -37592,8 +37592,8 @@ pub(crate) mod tests {
     #[test]
     fn exec_cloexec_last_unix_listener_abandons_queued_connection() {
         let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
-        use wasm_posix_shared::signal::SIGPIPE;
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_CLOEXEC, SOCK_STREAM};
+        use kandelo_shared::signal::SIGPIPE;
+        use kandelo_shared::socket::{AF_UNIX, SOCK_CLOEXEC, SOCK_STREAM};
 
         const PID: u32 = 0x6eec_0011;
         let path = b"/tmp/exec-listener-closes.sock";
@@ -37661,7 +37661,7 @@ pub(crate) mod tests {
 
     #[test]
     fn exec_keeps_eventfd_epoll_timerfd_signalfd_and_memfd_state() {
-        use wasm_posix_shared::signal::SIGINT;
+        use kandelo_shared::signal::SIGINT;
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -37763,7 +37763,7 @@ pub(crate) mod tests {
     fn exec_promotes_calling_thread_signals_and_resets_image_state() {
         use crate::process::{PosixTimerState, ThreadInfo};
         use crate::signal::SignalHandler;
-        use wasm_posix_shared::signal::{SIGINT, SIGTERM};
+        use kandelo_shared::signal::{SIGINT, SIGTERM};
 
         let mut proc = Process::new(10);
         let mut host = MockHostIO::new();
@@ -37820,7 +37820,7 @@ pub(crate) mod tests {
 
     #[test]
     fn exec_from_main_preserves_main_directed_pending_queue() {
-        use wasm_posix_shared::signal::SIGTERM;
+        use kandelo_shared::signal::SIGTERM;
 
         let mut proc = Process::new(20);
         let mut host = MockHostIO::new();
@@ -37903,7 +37903,7 @@ pub(crate) mod tests {
     fn test_socketpair_close_one_end() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let (fd0, fd1) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
 
         sys_close(&mut proc, &mut host, fd1).unwrap();
@@ -37930,28 +37930,28 @@ pub(crate) mod tests {
         // Write should fail with EPIPE and raise SIGPIPE
         let result = sys_write(&mut proc, &mut host, write_fd, b"data");
         assert_eq!(result, Err(Errno::EPIPE));
-        assert!(proc.signals.is_pending(wasm_posix_shared::signal::SIGPIPE));
+        assert!(proc.signals.is_pending(kandelo_shared::signal::SIGPIPE));
     }
 
     #[test]
     fn test_write_shutdown_socket_raises_sigpipe() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let (fd0, _fd1) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
 
         sys_shutdown(&mut proc, fd0, SHUT_WR).unwrap();
 
         let result = sys_write(&mut proc, &mut host, fd0, b"test");
         assert_eq!(result, Err(Errno::EPIPE));
-        assert!(proc.signals.is_pending(wasm_posix_shared::signal::SIGPIPE));
+        assert!(proc.signals.is_pending(kandelo_shared::signal::SIGPIPE));
     }
 
     #[test]
     fn test_write_external_tcp_epipe_raises_sigpipe() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         host.net_connect_result = Ok(());
         host.net_connect_status_result = Ok(());
@@ -37966,14 +37966,14 @@ pub(crate) mod tests {
         host.pump();
         let result = sys_write(&mut proc, &mut host, fd, b"test");
         assert_eq!(result, Err(Errno::EPIPE));
-        assert!(proc.signals.is_pending(wasm_posix_shared::signal::SIGPIPE));
+        assert!(proc.signals.is_pending(kandelo_shared::signal::SIGPIPE));
     }
 
     #[test]
     fn test_socketpair_close_both_frees_pipes() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let (fd0, fd1) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
 
         // Get the pipe indices used by these sockets
@@ -38009,7 +38009,7 @@ pub(crate) mod tests {
     fn test_socketpair_uses_global_pipes() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let (fd0, fd1) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
 
@@ -38055,7 +38055,7 @@ pub(crate) mod tests {
     fn socketpair_distinguishes_unsupported_type_operation_and_family() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         for domain in [AF_INET, AF_INET6] {
             assert_eq!(
                 sys_socketpair(&mut proc, &mut host, domain, SOCK_STREAM, 0),
@@ -38074,7 +38074,7 @@ pub(crate) mod tests {
 
     #[test]
     fn unconnected_inet_stream_shutdown_has_no_effect() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let mut v4 = [0; 16];
@@ -38103,7 +38103,7 @@ pub(crate) mod tests {
 
     #[test]
     fn host_tcp_shutdown_sends_what_was_written_then_the_end() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         host.net_connect_result = Ok(());
@@ -38128,7 +38128,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_connection_leaves_the_computer_from_its_own_address_only() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         host.net_connect_result = Ok(());
@@ -38153,7 +38153,7 @@ pub(crate) mod tests {
 
     #[test]
     fn unrelated_process_socket_slots_have_distinct_host_connections() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut first = Process::new(1);
         let mut second = Process::new(2);
         let mut host = MockHostIO::new();
@@ -38172,8 +38172,8 @@ pub(crate) mod tests {
     #[test]
     fn tcp_reset_keeps_delivered_data_and_exposes_one_error_per_socket() {
         use crate::socket::{PendingConnection, shared_listener_backlog_table};
-        use wasm_posix_shared::poll::{POLLERR, POLLRDHUP};
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::poll::{POLLERR, POLLRDHUP};
+        use kandelo_shared::socket::*;
 
         #[derive(PartialEq)]
         enum ErrorObserver { Receive, Send, SocketOption }
@@ -38253,7 +38253,7 @@ pub(crate) mod tests {
 
     #[test]
     fn tcp_reset_before_accept_preserves_the_recorded_peer_address() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -38284,7 +38284,7 @@ pub(crate) mod tests {
 
     #[test]
     fn tcp_reset_local_final_close_after_shutdown() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -38343,7 +38343,7 @@ pub(crate) mod tests {
 
     #[test]
     fn tcp_peer_read_shutdown_keeps_writes_succeeding() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         // gnulib's test-select: the peer reads, shuts its read half and
         // closes, and the next write to it must still succeed, as on macOS,
@@ -38372,7 +38372,7 @@ pub(crate) mod tests {
         assert_eq!(&buf[..5], b"reply");
         sys_close(&mut proc, &mut host, peer).unwrap();
         assert_eq!(sys_write(&mut proc, &mut host, client, b"foo"), Ok(3));
-        assert!(!proc.signals.is_pending(wasm_posix_shared::signal::SIGPIPE));
+        assert!(!proc.signals.is_pending(kandelo_shared::signal::SIGPIPE));
         assert_eq!(sys_read(&mut proc, &mut host, client, &mut buf), Err(Errno::ECONNRESET));
 
         sys_close(&mut proc, &mut host, client).unwrap();
@@ -38383,7 +38383,7 @@ pub(crate) mod tests {
     fn test_shutdown_read() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let (fd0, _fd1) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
         sys_shutdown(&mut proc, fd0, SHUT_RD).unwrap();
         let mut buf = [0u8; 4];
@@ -38395,7 +38395,7 @@ pub(crate) mod tests {
     fn test_shutdown_write() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let (fd0, _fd1) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
         sys_shutdown(&mut proc, fd0, SHUT_WR).unwrap();
         let result = sys_write(&mut proc, &mut host, fd0, b"test");
@@ -38406,7 +38406,7 @@ pub(crate) mod tests {
     fn test_shutdown_rdwr_consumes_pipe_refs_once() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let (fd0, fd1) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
 
         let (sock0_idx, send_idx, recv_idx) = {
@@ -38448,7 +38448,7 @@ pub(crate) mod tests {
     fn test_send_recv() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let (fd0, fd1) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
 
         let n = sys_send(&mut proc, &mut host, fd0, b"test", 0).unwrap();
@@ -38464,7 +38464,7 @@ pub(crate) mod tests {
     fn test_recv_msg_peek() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let (fd0, fd1) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
 
         // Write data via fd0
@@ -38490,7 +38490,7 @@ pub(crate) mod tests {
     fn test_recv_msg_waitall() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let (fd0, fd1) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
 
         // Write 10 bytes in two chunks
@@ -38508,7 +38508,7 @@ pub(crate) mod tests {
     fn test_recv_msg_waitall_peer_closed() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let (fd0, fd1) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
 
         // Write only 5 bytes, then close
@@ -38526,7 +38526,7 @@ pub(crate) mod tests {
     fn test_send_msg_nosignal() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let (fd0, fd1) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
 
         // Close peer to trigger EPIPE on write
@@ -38535,14 +38535,14 @@ pub(crate) mod tests {
         // Send with MSG_NOSIGNAL — should get EPIPE but NOT raise SIGPIPE
         let result = sys_send(&mut proc, &mut host, fd0, b"test", MSG_NOSIGNAL);
         assert_eq!(result, Err(Errno::EPIPE));
-        assert!(!proc.signals.is_pending(wasm_posix_shared::signal::SIGPIPE));
+        assert!(!proc.signals.is_pending(kandelo_shared::signal::SIGPIPE));
     }
 
     #[test]
     fn test_send_external_tcp_msg_nosignal_suppresses_sigpipe() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         host.net_connect_result = Ok(());
         host.net_connect_status_result = Ok(());
@@ -38556,7 +38556,7 @@ pub(crate) mod tests {
         host.pump();
         let result = sys_send(&mut proc, &mut host, fd, b"test", MSG_NOSIGNAL);
         assert_eq!(result, Err(Errno::EPIPE));
-        assert!(!proc.signals.is_pending(wasm_posix_shared::signal::SIGPIPE));
+        assert!(!proc.signals.is_pending(kandelo_shared::signal::SIGPIPE));
     }
 
     #[test]
@@ -38565,7 +38565,7 @@ pub(crate) mod tests {
         // external TCP send must raise SIGPIPE, mirroring sys_write's path.
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         host.net_connect_result = Ok(());
         host.net_connect_status_result = Ok(());
@@ -38579,14 +38579,14 @@ pub(crate) mod tests {
         host.pump();
         let result = sys_send(&mut proc, &mut host, fd, b"test", 0);
         assert_eq!(result, Err(Errno::EPIPE));
-        assert!(proc.signals.is_pending(wasm_posix_shared::signal::SIGPIPE));
+        assert!(proc.signals.is_pending(kandelo_shared::signal::SIGPIPE));
     }
 
     #[test]
     fn test_send_not_connected() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
         let result = sys_send(&mut proc, &mut host, fd, b"test", 0);
         assert_eq!(result, Err(Errno::ENOTCONN));
@@ -38596,7 +38596,7 @@ pub(crate) mod tests {
     fn test_getsockopt_so_type() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
         let val = sys_getsockopt(&mut proc, fd, SOL_SOCKET, SO_TYPE).unwrap();
         assert_eq!(val, SOCK_STREAM);
@@ -38606,7 +38606,7 @@ pub(crate) mod tests {
     fn test_getsockopt_so_domain() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
         let val = sys_getsockopt(&mut proc, fd, SOL_SOCKET, SO_DOMAIN).unwrap();
         assert_eq!(val, AF_UNIX);
@@ -38616,7 +38616,7 @@ pub(crate) mod tests {
     fn test_getsockopt_so_protocol() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         for (domain, sock_type, asked, expected) in [
             (AF_UNIX, SOCK_STREAM, 0, 0),
             (AF_INET, SOCK_STREAM, 0, IPPROTO_TCP),
@@ -38632,7 +38632,7 @@ pub(crate) mod tests {
     fn test_getsockopt_bindtodevice_defaults_to_empty_name() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
 
         let name = sys_getsockopt_bindtodevice(&proc, fd).unwrap();
@@ -38644,7 +38644,7 @@ pub(crate) mod tests {
     fn test_getsockopt_bindtodevice_returns_explicit_binding() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
 
         sys_setsockopt_bindtodevice(&mut proc, fd, b"lo\0").unwrap();
@@ -38657,7 +38657,7 @@ pub(crate) mod tests {
     fn test_bindtodevice_can_unbind_and_constrains_routes() {
         let mut proc = Process::new(9035);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
         sys_setsockopt_bindtodevice(&mut proc, fd, b"lo\0").unwrap();
@@ -38686,7 +38686,7 @@ pub(crate) mod tests {
     fn test_tcp_congestion_only_accepts_supported_tcp_policy() {
         let mut proc = Process::new(9036);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let tcp = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         assert_eq!(sys_getsockopt_tcp_congestion(&proc, tcp).unwrap(), b"cubic");
@@ -38710,7 +38710,7 @@ pub(crate) mod tests {
     #[test]
     fn test_getsockopt_not_socket() {
         let mut proc = Process::new(1);
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let result = sys_getsockopt(&mut proc, 0, SOL_SOCKET, SO_TYPE);
         assert_eq!(result, Err(Errno::ENOTSOCK));
     }
@@ -38722,7 +38722,7 @@ pub(crate) mod tests {
         // this same process, so pid/uid/gid are the querying process's own.
         let mut proc = Process::new(7);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let (fd0, fd1) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
         // Process::new defaults to root (uid=gid=0); pid is what we passed.
         assert_eq!(sys_getsockopt_peercred(&proc, fd0), Ok((7, 0, 0)));
@@ -38736,7 +38736,7 @@ pub(crate) mod tests {
         let mut proc = Process::new(42);
         proc.configure_ids(Some(1000), Some(1000));
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let (fd0, _fd1) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
         assert_eq!(sys_getsockopt_peercred(&proc, fd0), Ok((42, 1000, 1000)));
     }
@@ -38747,7 +38747,7 @@ pub(crate) mod tests {
         // it never substitutes the caller's own identity.
         let mut proc = Process::new(9);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let unix = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
         assert_eq!(sys_getsockopt_peercred(&proc, unix), Ok((0, u32::MAX, u32::MAX)));
         let inet = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
@@ -38760,7 +38760,7 @@ pub(crate) mod tests {
         // connect(): a later privilege change does not rewrite either side.
         let mut proc = Process::new(11);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let listener = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
         let mut addr = [0u8; 110];
         addr[0..2].copy_from_slice(&(AF_UNIX as u16).to_le_bytes());
@@ -38799,7 +38799,7 @@ pub(crate) mod tests {
     fn test_setsockopt_tcp_nodelay() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
         assert!(sys_setsockopt(&mut proc, fd, IPPROTO_TCP, TCP_NODELAY, 1).is_ok());
         let val = sys_getsockopt(&mut proc, fd, IPPROTO_TCP, TCP_NODELAY).unwrap();
@@ -38810,7 +38810,7 @@ pub(crate) mod tests {
     fn test_setsockopt_so_linger() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         for domain in [AF_INET, AF_INET6, AF_UNIX] {
             let fd = sys_socket(&mut proc, &mut host, domain, SOCK_STREAM, 0).unwrap();
             assert_eq!(sys_getsockopt_linger(&proc, fd), Ok((0, 0)));
@@ -38829,7 +38829,7 @@ pub(crate) mod tests {
 
     #[test]
     fn tcp_linger_of_no_time_resets_a_host_connection() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         host.net_connect_result = Ok(());
@@ -38875,7 +38875,7 @@ pub(crate) mod tests {
     #[test]
     fn tcp_linger_of_no_time_resets_an_accepted_host_connection() {
         use crate::socket::{PendingConnection, shared_listener_backlog_table};
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let listener = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
@@ -38924,7 +38924,7 @@ pub(crate) mod tests {
     fn tcp_linger_accept_inherits_and_drains_delivered_data() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let listener = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         let addr = [2, 0, 0x46, 0xa7, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
         sys_bind(&mut proc, &mut host, listener, &addr).unwrap();
@@ -38963,7 +38963,7 @@ pub(crate) mod tests {
     fn test_setsockopt_so_broadcast() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
         assert!(sys_setsockopt(&mut proc, fd, SOL_SOCKET, SO_BROADCAST, 1).is_ok());
     }
@@ -38972,7 +38972,7 @@ pub(crate) mod tests {
     fn test_getsockopt_default_tcp_nodelay() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
         let val = sys_getsockopt(&mut proc, fd, IPPROTO_TCP, TCP_NODELAY).unwrap();
         assert_eq!(val, 0); // default
@@ -38982,7 +38982,7 @@ pub(crate) mod tests {
     fn test_getsockopt_tcp_info_established() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         // Bind + listen + mark connected
         let mut addr = [0u8; 16];
@@ -39001,7 +39001,7 @@ pub(crate) mod tests {
     fn test_getsockopt_tcp_info_listening() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         let mut addr = [0u8; 16];
         addr[0] = 2;
@@ -39022,7 +39022,7 @@ pub(crate) mod tests {
     fn test_setsockopt_tcp_keepalive_options() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         // Set and get TCP_KEEPIDLE
         sys_setsockopt(&mut proc, fd, IPPROTO_TCP, TCP_KEEPIDLE, 60).unwrap();
@@ -39042,7 +39042,7 @@ pub(crate) mod tests {
     fn test_shutdown_not_socket() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let result = sys_shutdown(&mut proc, 0, SHUT_RDWR);
         assert_eq!(result, Err(Errno::ENOTSOCK));
     }
@@ -39051,7 +39051,7 @@ pub(crate) mod tests {
     fn test_bind_inet_succeeds() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         // sockaddr_in: family=AF_INET(2), port=8080 (BE), addr=0.0.0.0
         let mut addr = [0u8; 16];
@@ -39064,14 +39064,14 @@ pub(crate) mod tests {
 
     fn inet_sockaddr(ip: [u8; 4]) -> [u8; 16] {
         let mut addr = [0u8; 16];
-        addr[0] = wasm_posix_shared::socket::AF_INET as u8;
+        addr[0] = kandelo_shared::socket::AF_INET as u8;
         addr[4..8].copy_from_slice(&ip);
         addr
     }
 
     #[test]
     fn inet_bind_refuses_an_address_the_computer_does_not_own() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(9071);
         let mut host = MockHostIO::new();
         for sock_type in [SOCK_STREAM, SOCK_DGRAM] {
@@ -39093,7 +39093,7 @@ pub(crate) mod tests {
 
     #[test]
     fn what_is_sent_to_the_computers_own_address_stays_there() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let own = [10, 0, 2, 15];
         let mut proc = Process::new(9074);
         let mut host = MockHostIO::new();
@@ -39125,7 +39125,7 @@ pub(crate) mod tests {
 
     #[test]
     fn inet_bind_accepts_the_configured_interface_address() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(9072);
         let mut host = MockHostIO::new();
         host.network_interface =
@@ -39141,7 +39141,7 @@ pub(crate) mod tests {
 
     #[test]
     fn inet_bind_accepts_the_addresses_a_datagram_can_arrive_at() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(9073);
         let mut host = MockHostIO::new();
         let bind = |proc: &mut Process, host: &mut MockHostIO, ip: [u8; 4]| {
@@ -39180,7 +39180,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_socket_bound_to_a_group_receives_there_and_sends_from_this_host() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(9074);
         let mut host = MockHostIO::new();
         let group = [224, 0, 0, 251];
@@ -39222,7 +39222,7 @@ pub(crate) mod tests {
     #[test]
     fn test_bind_inet_stream_validates_sockaddr_before_state_mutation() {
         use crate::socket::SocketState;
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let mut proc = Process::new(9070);
         let mut host = MockHostIO::new();
@@ -39280,7 +39280,7 @@ pub(crate) mod tests {
                                                                      // sockaddr_un: family(2) + path
         let mut addr = [
             0u8;
-            wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
+            kandelo_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
         ];
         addr[0] = 1; // AF_UNIX
         addr[1] = 0;
@@ -39301,7 +39301,7 @@ pub(crate) mod tests {
     #[test]
     fn test_bind_unix_validates_family_before_vfs_or_registry_mutation() {
         use crate::socket::SocketState;
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
         let mut proc = Process::new(9071);
@@ -39314,7 +39314,7 @@ pub(crate) mod tests {
         let sock_idx = test_socket_idx(&proc, fd);
         let mut address = [
             0u8;
-            wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
+            kandelo_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
         ];
         address[0] = AF_INET as u8;
         address[2..2 + path.len()].copy_from_slice(path);
@@ -39371,7 +39371,7 @@ pub(crate) mod tests {
         let fd2 = sys_socket(&mut proc, &mut host, 1, 1, 0).unwrap();
         let mut addr = [
             0u8;
-            wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
+            kandelo_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
         ];
         addr[0] = 1; // AF_UNIX
         addr[2..2 + path.len()].copy_from_slice(path);
@@ -39388,7 +39388,7 @@ pub(crate) mod tests {
     fn test_listen_after_bind_succeeds() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         // Must bind before listen
         let mut addr = [0u8; 16];
@@ -39402,7 +39402,7 @@ pub(crate) mod tests {
     fn test_accept_eagain_on_empty_backlog() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         let mut addr = [0u8; 16];
         addr[0] = 2;
@@ -39416,7 +39416,7 @@ pub(crate) mod tests {
     fn test_connect_econnrefused() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         let mut address = [0u8; 16];
         address[0] = AF_INET as u8;
@@ -39427,7 +39427,7 @@ pub(crate) mod tests {
     #[test]
     fn test_connect_inet_stream_validates_sockaddr_before_host_or_state_mutation() {
         use crate::socket::SocketState;
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let mut proc = Process::new(9072);
         let mut host = MockHostIO::new();
@@ -39485,10 +39485,10 @@ pub(crate) mod tests {
 
     #[test]
     fn test_external_nonblocking_connect_reports_pending_errnos_once_then_writable() {
-        use wasm_posix_shared::fcntl_cmd::F_SETFL;
-        use wasm_posix_shared::poll::POLLOUT;
-        use wasm_posix_shared::socket::*;
-        use wasm_posix_shared::WasmPollFd;
+        use kandelo_shared::fcntl_cmd::F_SETFL;
+        use kandelo_shared::poll::POLLOUT;
+        use kandelo_shared::socket::*;
+        use kandelo_shared::WasmPollFd;
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -39536,7 +39536,7 @@ pub(crate) mod tests {
     }
 
     fn outside_connection(proc: &mut Process, host: &mut MockHostIO) -> i32 {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         host.net_connect_result = Ok(());
         let fd = sys_socket(proc, host, AF_INET, SOCK_STREAM, 0).unwrap();
         let address = [2, 0, 0, 80, 203, 0, 113, 6, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -39578,7 +39578,7 @@ pub(crate) mod tests {
         // It closes, and still all of it leaves, in pieces, before the end.
         sys_close(&mut proc, &mut host, fd).unwrap();
         while host.net_sent.len() < written {
-            assert!(host.net_shutdown_calls.iter().all(|call| call.1 != wasm_posix_shared::socket::SHUT_WR));
+            assert!(host.net_shutdown_calls.iter().all(|call| call.1 != kandelo_shared::socket::SHUT_WR));
             assert!(host.net_close_calls.is_empty());
             host.net_room = Some(10_000);
             host.pump();
@@ -39617,9 +39617,9 @@ pub(crate) mod tests {
 
     #[test]
     fn an_outside_connection_fails_when_and_as_the_outside_says() {
-        use wasm_posix_shared::poll::{POLLIN, POLLOUT};
-        use wasm_posix_shared::socket::*;
-        use wasm_posix_shared::WasmPollFd;
+        use kandelo_shared::poll::{POLLIN, POLLOUT};
+        use kandelo_shared::socket::*;
+        use kandelo_shared::WasmPollFd;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         host.net_connect_status_result = Err(Errno::EAGAIN);
@@ -39657,9 +39657,9 @@ pub(crate) mod tests {
 
     #[test]
     fn delegated_tcp_reset_is_consumed_once_across_io_and_socket_options() {
-        use wasm_posix_shared::poll::{POLLERR, POLLHUP, POLLIN, POLLOUT, POLLRDHUP};
-        use wasm_posix_shared::socket::*;
-        use wasm_posix_shared::WasmPollFd;
+        use kandelo_shared::poll::{POLLERR, POLLHUP, POLLIN, POLLOUT, POLLRDHUP};
+        use kandelo_shared::socket::*;
+        use kandelo_shared::WasmPollFd;
 
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum Observer { Receive, Send, Write, SocketOption }
@@ -39714,9 +39714,9 @@ pub(crate) mod tests {
                 assert_eq!(sys_read(&mut proc, &mut host, alias, &mut buffer), Ok(0));
             }
             assert_eq!(sys_send(&mut proc, &mut host, alias, b"x", MSG_NOSIGNAL), Err(Errno::EPIPE));
-            assert!(!proc.signals.is_pending(wasm_posix_shared::signal::SIGPIPE));
+            assert!(!proc.signals.is_pending(kandelo_shared::signal::SIGPIPE));
             assert_eq!(sys_write(&mut proc, &mut host, fd, b"x"), Err(Errno::EPIPE));
-            assert!(proc.signals.is_pending(wasm_posix_shared::signal::SIGPIPE));
+            assert!(proc.signals.is_pending(kandelo_shared::signal::SIGPIPE));
             sys_close(&mut proc, &mut host, alias).unwrap();
             sys_close(&mut proc, &mut host, fd).unwrap();
         }
@@ -39724,10 +39724,10 @@ pub(crate) mod tests {
 
     #[test]
     fn test_external_nonblocking_connect_poll_failure_caches_and_clears_so_error() {
-        use wasm_posix_shared::fcntl_cmd::F_SETFL;
-        use wasm_posix_shared::poll::{POLLERR, POLLOUT};
-        use wasm_posix_shared::socket::*;
-        use wasm_posix_shared::WasmPollFd;
+        use kandelo_shared::fcntl_cmd::F_SETFL;
+        use kandelo_shared::poll::{POLLERR, POLLOUT};
+        use kandelo_shared::socket::*;
+        use kandelo_shared::WasmPollFd;
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -39769,10 +39769,10 @@ pub(crate) mod tests {
 
     #[test]
     fn test_failed_external_connect_stays_reported_on_later_polls() {
-        use wasm_posix_shared::fcntl_cmd::F_SETFL;
-        use wasm_posix_shared::poll::{POLLERR, POLLIN, POLLOUT};
-        use wasm_posix_shared::socket::*;
-        use wasm_posix_shared::WasmPollFd;
+        use kandelo_shared::fcntl_cmd::F_SETFL;
+        use kandelo_shared::poll::{POLLERR, POLLIN, POLLOUT};
+        use kandelo_shared::socket::*;
+        use kandelo_shared::WasmPollFd;
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -39812,8 +39812,8 @@ pub(crate) mod tests {
     fn test_poll_regular_file_always_ready() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::poll::*;
-        use wasm_posix_shared::WasmPollFd;
+        use kandelo_shared::poll::*;
+        use kandelo_shared::WasmPollFd;
         // stdout (fd 1) should be ready for writing
         let mut pollfd = WasmPollFd {
             fd: 1,
@@ -39829,8 +39829,8 @@ pub(crate) mod tests {
     fn test_poll_pipe_readable() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::poll::*;
-        use wasm_posix_shared::WasmPollFd;
+        use kandelo_shared::poll::*;
+        use kandelo_shared::WasmPollFd;
         let (read_fd, write_fd) = sys_pipe(&mut proc).unwrap();
 
         // Pipe is empty — not readable yet
@@ -39861,8 +39861,8 @@ pub(crate) mod tests {
     fn test_poll_pipe_writable() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::poll::*;
-        use wasm_posix_shared::WasmPollFd;
+        use kandelo_shared::poll::*;
+        use kandelo_shared::WasmPollFd;
         let (_read_fd, write_fd) = sys_pipe(&mut proc).unwrap();
 
         let mut pollfd = WasmPollFd {
@@ -39879,9 +39879,9 @@ pub(crate) mod tests {
     fn test_poll_connected_inet6_datagram_matches_recv_filter() {
         let mut proc = Process::new(9032);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::poll::POLLIN;
-        use wasm_posix_shared::socket::*;
-        use wasm_posix_shared::WasmPollFd;
+        use kandelo_shared::poll::POLLIN;
+        use kandelo_shared::socket::*;
+        use kandelo_shared::WasmPollFd;
 
         let fd = sys_socket(&mut proc, &mut host, AF_INET6, SOCK_DGRAM, 0).unwrap();
         let entry = proc.fd_table.get(fd).unwrap();
@@ -39949,9 +39949,9 @@ pub(crate) mod tests {
         let mut proc = Process::new(9033);
         let owner_pid = proc.pid;
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::poll::POLLIN;
-        use wasm_posix_shared::socket::*;
-        use wasm_posix_shared::WasmPollFd;
+        use kandelo_shared::poll::POLLIN;
+        use kandelo_shared::socket::*;
+        use kandelo_shared::WasmPollFd;
 
         let fd = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_DGRAM, 0).unwrap();
         let entry = proc.fd_table.get(fd).unwrap();
@@ -40017,8 +40017,8 @@ pub(crate) mod tests {
     fn test_poll_pipe_hangup() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::poll::*;
-        use wasm_posix_shared::WasmPollFd;
+        use kandelo_shared::poll::*;
+        use kandelo_shared::WasmPollFd;
         let (read_fd, write_fd) = sys_pipe(&mut proc).unwrap();
 
         sys_close(&mut proc, &mut host, write_fd).unwrap();
@@ -40037,8 +40037,8 @@ pub(crate) mod tests {
     fn test_poll_invalid_fd() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::poll::*;
-        use wasm_posix_shared::WasmPollFd;
+        use kandelo_shared::poll::*;
+        use kandelo_shared::WasmPollFd;
         let mut pollfd = WasmPollFd {
             fd: 99,
             events: POLLIN,
@@ -40053,8 +40053,8 @@ pub(crate) mod tests {
     fn test_poll_negative_fd_ignored() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::poll::*;
-        use wasm_posix_shared::WasmPollFd;
+        use kandelo_shared::poll::*;
+        use kandelo_shared::WasmPollFd;
         let mut pollfd = WasmPollFd {
             fd: -1,
             events: POLLIN,
@@ -40067,7 +40067,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_ppoll_zero_timeout_clears_revents_and_restores_mask() {
-        use wasm_posix_shared::poll::POLLIN;
+        use kandelo_shared::poll::POLLIN;
 
         let mut proc = Process::new(81_006);
         let mut host = MockHostIO::new();
@@ -40101,9 +40101,9 @@ pub(crate) mod tests {
     fn test_poll_socket_pair() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::poll::*;
-        use wasm_posix_shared::socket::*;
-        use wasm_posix_shared::WasmPollFd;
+        use kandelo_shared::poll::*;
+        use kandelo_shared::socket::*;
+        use kandelo_shared::WasmPollFd;
         let (fd0, fd1) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
 
         // Socket is writable (send buffer has space)
@@ -40141,9 +40141,9 @@ pub(crate) mod tests {
     fn test_poll_multiple_fds() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::poll::*;
-        use wasm_posix_shared::socket::*;
-        use wasm_posix_shared::WasmPollFd;
+        use kandelo_shared::poll::*;
+        use kandelo_shared::socket::*;
+        use kandelo_shared::WasmPollFd;
         let (fd0, _fd1) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
 
         let mut pollfds = [
@@ -40278,7 +40278,7 @@ pub(crate) mod tests {
     fn test_pread_espipe_on_socket() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
         let mut buf = [0u8; 4];
         let result = sys_pread(&mut proc, &mut host, fd, &mut buf, 0);
@@ -40307,7 +40307,7 @@ pub(crate) mod tests {
     fn test_openat_at_fdcwd() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::flags::AT_FDCWD;
+        use kandelo_shared::flags::AT_FDCWD;
         // AT_FDCWD should work like open()
         let result = sys_openat(&mut proc, &mut host, AT_FDCWD, b"/tmp/test", O_RDONLY, 0);
         // MockHostIO.host_open returns Ok(100), so we get a valid fd
@@ -41019,7 +41019,7 @@ pub(crate) mod tests {
                 revents: 0,
             }];
             assert_eq!(sys_poll(&mut fixture.proc, &mut fixture.host, &mut fds, 0), Ok(1));
-            assert_ne!(fds[0].revents & wasm_posix_shared::poll::POLLHUP, 0);
+            assert_ne!(fds[0].revents & kandelo_shared::poll::POLLHUP, 0);
         }
     }
 
@@ -41234,7 +41234,7 @@ pub(crate) mod tests {
             .get(proc.fd_table.get(1).unwrap().ofd_ref.0)
             .unwrap();
         assert_ne!(
-            ofd.status_flags() & wasm_posix_shared::flags::O_NONBLOCK,
+            ofd.status_flags() & kandelo_shared::flags::O_NONBLOCK,
             0
         );
         // Clear it
@@ -41245,7 +41245,7 @@ pub(crate) mod tests {
             .get(proc.fd_table.get(1).unwrap().ofd_ref.0)
             .unwrap();
         assert_eq!(
-            ofd.status_flags() & wasm_posix_shared::flags::O_NONBLOCK,
+            ofd.status_flags() & kandelo_shared::flags::O_NONBLOCK,
             0
         );
     }
@@ -41258,13 +41258,13 @@ pub(crate) mod tests {
         // Set FD_CLOEXEC via FIOCLEX on fd 0
         sys_ioctl(&mut proc, &mut host, 0, 0x5451, &mut buf).unwrap();
         assert_ne!(
-            proc.fd_table.get(0).unwrap().fd_flags & wasm_posix_shared::fd_flags::FD_CLOEXEC,
+            proc.fd_table.get(0).unwrap().fd_flags & kandelo_shared::fd_flags::FD_CLOEXEC,
             0
         );
         // Clear via FIONCLEX
         sys_ioctl(&mut proc, &mut host, 0, 0x5450, &mut buf).unwrap();
         assert_eq!(
-            proc.fd_table.get(0).unwrap().fd_flags & wasm_posix_shared::fd_flags::FD_CLOEXEC,
+            proc.fd_table.get(0).unwrap().fd_flags & kandelo_shared::fd_flags::FD_CLOEXEC,
             0
         );
     }
@@ -41285,7 +41285,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_udp_fionread_preserves_next_packet_and_empty_datagrams() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(9051);
         let mut host = MockHostIO::new();
         let (sender, receiver) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_DGRAM, 0).unwrap();
@@ -41310,7 +41310,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_udp_reconnect_checks_routes_even_after_loopback_auto_bind() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(9054);
         let mut host = MockHostIO::new();
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
@@ -41333,7 +41333,7 @@ pub(crate) mod tests {
 
     #[test]
     fn hop_limits_have_defaults_and_bounds() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(9064);
         let mut host = MockHostIO::new();
         const RESET: u32 = u32::MAX;
@@ -41363,7 +41363,7 @@ pub(crate) mod tests {
 
     #[test]
     fn accepted_stream_socket_inherits_the_listeners_hop_limit() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(9310);
         let mut host = MockHostIO::new();
         let limit = |proc: &mut Process, fd| sys_getsockopt(proc, fd, IPPROTO_IP, IP_TTL).unwrap();
@@ -41378,7 +41378,7 @@ pub(crate) mod tests {
 
     #[test]
     fn multicast_with_no_hops_stays_on_the_computer() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(9065);
         let mut host = MockHostIO::new();
         host.network_interface =
@@ -41403,7 +41403,7 @@ pub(crate) mod tests {
 
     #[test]
     fn multicast_membership_changes_report_what_is_not_there_to_change() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(9066);
         let mut host = MockHostIO::new();
         let (group, lo) = ([224, 0, 0, 25], [127, 0, 0, 1]);
@@ -41455,7 +41455,7 @@ pub(crate) mod tests {
     /// A process with a UDP socket on `port` of each address in `bound`, on
     /// a computer whose network answers `answer`; and a sender.
     fn computer_with_udp_sockets(pid: u32, port: u16, bound: &[[u8; 4]], answer: Result<(), Errno>) -> (Process, MockHostIO, Vec<i32>, i32) {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(pid);
         let mut host = MockHostIO::new();
         host.network_interface =
@@ -41481,7 +41481,7 @@ pub(crate) mod tests {
     /// The payload that `fd` has received and the address that sent it.
     fn received_from(proc: &mut Process, host: &mut MockHostIO, fd: i32) -> Result<(Vec<u8>, [u8; 4]), Errno> {
         let (mut buf, mut from) = ([0u8; 16], [0u8; 16]);
-        let (n, _) = sys_recvfrom(proc, host, fd, &mut buf, wasm_posix_shared::socket::MSG_DONTWAIT, &mut from)?;
+        let (n, _) = sys_recvfrom(proc, host, fd, &mut buf, kandelo_shared::socket::MSG_DONTWAIT, &mut from)?;
         Ok((buf[..n].to_vec(), from[4..8].try_into().unwrap()))
     }
 
@@ -41503,7 +41503,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_broadcast_reaches_the_computers_own_sockets_when_it_is_alone() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         const ALL: [u8; 4] = [255; 4];
         for (pid, to) in [(9068, ALL), (9069, [10, 89, 0, 255])] {
             let (mut proc, mut host, receivers, sender) =
@@ -41531,7 +41531,7 @@ pub(crate) mod tests {
 
     #[test]
     fn multicast_reaches_the_computers_own_members_when_it_is_alone() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let group = [224, 0, 0, 26];
         let (mut proc, mut host, receivers, sender) =
             computer_with_udp_sockets(9070, 6070, &[[0; 4]], Err(Errno::EHOSTUNREACH));
@@ -41546,7 +41546,7 @@ pub(crate) mod tests {
 
     #[test]
     fn multicast_leaves_from_an_address_of_this_computer() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(9055);
         let mut host = MockHostIO::new();
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
@@ -41574,7 +41574,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_udp_connected_multicast_uses_the_existing_loopback_interface() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(9053);
         let mut host = MockHostIO::new();
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
@@ -41592,7 +41592,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_udp_connect_source_is_host_owned_and_disconnect_restores_binding() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(9052);
         let mut host = MockHostIO::new();
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
@@ -41653,7 +41653,7 @@ pub(crate) mod tests {
     fn test_send_recv_msg_oob() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let (fd0, fd1) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
 
@@ -41685,7 +41685,7 @@ pub(crate) mod tests {
 
     #[test]
     fn tcp_msg_oob_delivers_the_regular_prefix_and_one_urgent_byte() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -41712,8 +41712,8 @@ pub(crate) mod tests {
 
     #[test]
     fn host_delegated_tcp_rejects_msg_oob_on_an_open_stream() {
-        use wasm_posix_shared::signal::SIGPIPE;
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::signal::SIGPIPE;
+        use kandelo_shared::socket::*;
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -41746,8 +41746,8 @@ pub(crate) mod tests {
     #[test]
     fn host_injected_tcp_msg_oob_keeps_bridge_queues_unchanged() {
         use crate::socket::{PendingConnection, shared_listener_backlog_table};
-        use wasm_posix_shared::signal::SIGPIPE;
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::signal::SIGPIPE;
+        use kandelo_shared::socket::*;
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -41806,7 +41806,7 @@ pub(crate) mod tests {
     fn test_recv_msg_oob_no_data() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let (_fd0, fd1) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
 
@@ -41820,7 +41820,7 @@ pub(crate) mod tests {
     fn test_send_msg_oob_closed_peer_cannot_target_reused_socket_slot() {
         let mut proc = Process::new(9040);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let (sender_fd, peer_fd) =
             sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
@@ -41839,7 +41839,7 @@ pub(crate) mod tests {
             sys_send(&mut proc, &mut host, sender_fd, b"X", MSG_OOB).unwrap_err(),
             Errno::EPIPE,
         );
-        assert!(proc.signals.is_pending(wasm_posix_shared::signal::SIGPIPE));
+        assert!(proc.signals.is_pending(kandelo_shared::signal::SIGPIPE));
         let mut atmark = [0; 4];
         sys_ioctl(&mut proc, &mut host, replacement_fd, 0x8905, &mut atmark).unwrap();
         assert_eq!(i32::from_le_bytes(atmark), 0);
@@ -41847,7 +41847,7 @@ pub(crate) mod tests {
 
     #[test]
     fn forked_stream_consumes_pending_urgent_data_once() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let mut host = MockHostIO::new();
         let mut table = crate::process_table::ProcessTable::new();
@@ -41879,7 +41879,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_prctl_set_get_name() {
-        use wasm_posix_shared::{kernel_scratch_wire, prctl};
+        use kandelo_shared::{kernel_scratch_wire, prctl};
 
         let mut proc = Process::new(1);
         let mut buf = [0u8; kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
@@ -41896,7 +41896,7 @@ pub(crate) mod tests {
     // each task reads back its own name.
     #[test]
     fn test_prctl_name_is_per_thread() {
-        use wasm_posix_shared::{kernel_scratch_wire, prctl};
+        use kandelo_shared::{kernel_scratch_wire, prctl};
         const N: usize = kernel_scratch_wire::PRCTL_NAME_BYTES as usize;
         let named = |name: &[u8]| {
             let mut buf = [0u8; N];
@@ -41946,7 +41946,7 @@ pub(crate) mod tests {
     #[test]
     fn test_prctl_unknown_is_noop() {
         let mut proc = Process::new(1);
-        let mut buf = [0u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
+        let mut buf = [0u8; kandelo_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
         assert!(sys_prctl(&mut proc, 999, 0, &mut buf).is_ok());
     }
 
@@ -41983,7 +41983,7 @@ pub(crate) mod tests {
     fn test_open_nofollow_passed_through() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::flags::O_NOFOLLOW;
+        use kandelo_shared::flags::O_NOFOLLOW;
         // Open with O_NOFOLLOW should work for regular files
         let result = sys_open(&mut proc, &mut host, b"/tmp/test", O_RDONLY | O_NOFOLLOW, 0);
         assert!(result.is_ok());
@@ -42113,9 +42113,9 @@ pub(crate) mod tests {
             let end = f.iter().position(|&b| b == 0).expect("NUL-terminated");
             core::str::from_utf8(&f[..end]).unwrap().to_owned()
         };
-        let abi = wasm_posix_shared::ABI_VERSION;
-        let host = wasm_posix_shared::abi::HOST_ADAPTER_VERSION;
-        let modules: Vec<&str> = wasm_posix_shared::program_extensions::EXTENSIONS
+        let abi = kandelo_shared::ABI_VERSION;
+        let host = kandelo_shared::abi::HOST_ADAPTER_VERSION;
+        let modules: Vec<&str> = kandelo_shared::program_extensions::EXTENSIONS
             .iter()
             .map(|(m, _)| *m)
             .collect();
@@ -42222,7 +42222,7 @@ pub(crate) mod tests {
     fn test_sysconf_arg_max_matches_exec_metadata_boundary() {
         assert_eq!(
             sys_sysconf(0),
-            Ok(wasm_posix_shared::platform_limits::ARG_MAX_BYTES as i64)
+            Ok(kandelo_shared::platform_limits::ARG_MAX_BYTES as i64)
         ); // _SC_ARG_MAX
     }
 
@@ -42305,7 +42305,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_pathconf_delegates_resolved_path_and_value() {
-        use wasm_posix_shared::pathconf as pc;
+        use kandelo_shared::pathconf as pc;
 
         let proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -42328,7 +42328,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_pathconf_preserves_indeterminate_result() {
-        use wasm_posix_shared::pathconf as pc;
+        use kandelo_shared::pathconf as pc;
 
         let proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -42342,7 +42342,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_pathconf_async_io_is_supported_for_regular_files_only() {
-        use wasm_posix_shared::pathconf as pc;
+        use kandelo_shared::pathconf as pc;
 
         let proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -42361,7 +42361,7 @@ pub(crate) mod tests {
 
     #[test]
     fn pipe_buf_is_a_definite_limit_wherever_posix_makes_it_applicable() {
-        use wasm_posix_shared::pathconf as pc;
+        use kandelo_shared::pathconf as pc;
 
         // POSIX makes `_PC_PIPE_BUF` mandatory for a FIFO and for a directory
         // (where it describes FIFOs creatable inside it), and `{PIPE_BUF}` has
@@ -42385,7 +42385,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_host_that_cannot_answer_pathconf_defers_to_the_kernels_own_table() {
-        use wasm_posix_shared::pathconf as pc;
+        use kandelo_shared::pathconf as pc;
 
         // The JavaScript hosts have no `fpathconf(3)`; they answer only the two
         // names that are facts about the backend itself and refuse the rest
@@ -42437,7 +42437,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_pathconf_reports_missing_path() {
-        use wasm_posix_shared::pathconf as pc;
+        use kandelo_shared::pathconf as pc;
 
         let proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -42452,7 +42452,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_namespace_component_limit_is_enforced_in_bytes() {
-        use wasm_posix_shared::pathconf as pc;
+        use kandelo_shared::pathconf as pc;
 
         let proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -42482,7 +42482,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_namespace_path_limit_includes_terminating_nul() {
-        use wasm_posix_shared::pathconf as pc;
+        use kandelo_shared::pathconf as pc;
 
         let proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -42504,7 +42504,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_namespace_rejects_symlink_expansion_past_path_max() {
-        use wasm_posix_shared::pathconf as pc;
+        use kandelo_shared::pathconf as pc;
 
         let proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -42519,7 +42519,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_namespace_allows_short_relative_path_from_deep_cwd() {
-        use wasm_posix_shared::pathconf as pc;
+        use kandelo_shared::pathconf as pc;
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -42545,7 +42545,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_fpathconf_uses_live_host_handle_after_path_disappears() {
-        use wasm_posix_shared::pathconf as pc;
+        use kandelo_shared::pathconf as pc;
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -42563,7 +42563,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_fpathconf_invalid_fd_does_not_call_host() {
-        use wasm_posix_shared::pathconf as pc;
+        use kandelo_shared::pathconf as pc;
 
         let proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -42577,7 +42577,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_fpathconf_kernel_pipe_reports_pipe_buf_without_host() {
-        use wasm_posix_shared::pathconf as pc;
+        use kandelo_shared::pathconf as pc;
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -42592,7 +42592,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_fpathconf_host_pipe_reports_the_kernels_atomic_write_limit() {
-        use wasm_posix_shared::pathconf as pc;
+        use kandelo_shared::pathconf as pc;
 
         // A pipe whose bytes are held on the host side still gets its
         // atomicity from the kernel's own pipe layer, and POSIX gives
@@ -42610,7 +42610,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_fpathconf_async_io_regular_and_memfd_support() {
-        use wasm_posix_shared::pathconf as pc;
+        use kandelo_shared::pathconf as pc;
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -42636,7 +42636,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_fpathconf_terminal_stdio_reports_terminal_and_namespace_values() {
-        use wasm_posix_shared::pathconf as pc;
+        use kandelo_shared::pathconf as pc;
 
         let proc = terminal_process(1);
         let mut host = MockHostIO::new();
@@ -42655,7 +42655,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_pathconf_dev_stdin_uses_terminal_ofd() {
-        use wasm_posix_shared::pathconf as pc;
+        use kandelo_shared::pathconf as pc;
 
         let proc = terminal_process(1);
         let mut host = MockHostIO::new();
@@ -42669,7 +42669,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_pathconf_dev_tty_matches_controlling_stdio_kind() {
-        use wasm_posix_shared::pathconf as pc;
+        use kandelo_shared::pathconf as pc;
 
         let captured = Process::new(1);
         let mut captured_host = MockHostIO::new();
@@ -42692,8 +42692,8 @@ pub(crate) mod tests {
 
     #[test]
     fn test_fpathconf_socket_buffer_limit_is_indeterminate() {
-        use wasm_posix_shared::pathconf as pc;
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM};
+        use kandelo_shared::pathconf as pc;
+        use kandelo_shared::socket::{AF_UNIX, SOCK_STREAM};
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -42708,7 +42708,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_synthetic_pathconf_and_fpathconf_are_answered_by_the_kernel() {
-        use wasm_posix_shared::pathconf as pc;
+        use kandelo_shared::pathconf as pc;
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -42753,7 +42753,7 @@ pub(crate) mod tests {
     #[test]
     fn test_pathconf_name_table_is_complete_and_unique() {
         let mut values = std::collections::HashSet::new();
-        for &(_, value) in wasm_posix_shared::pathconf::ABI_NAMES {
+        for &(_, value) in kandelo_shared::pathconf::ABI_NAMES {
             assert!(validate_pathconf_name(value).is_ok());
             assert!(values.insert(value), "duplicate pathconf value {value}");
         }
@@ -42764,7 +42764,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_getsockname_socket() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let (fd0, _fd1) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
@@ -42785,7 +42785,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_getpeername_connected() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let (fd0, _fd1) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
@@ -42797,8 +42797,8 @@ pub(crate) mod tests {
 
     #[test]
     fn test_unix_socket_name_family_truncates_at_every_prefix() {
-        use wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_PATH_OFFSET_BYTES;
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM};
+        use kandelo_shared::kernel_scratch_wire::SOCKADDR_UNIX_PATH_OFFSET_BYTES;
+        use kandelo_shared::socket::{AF_UNIX, SOCK_STREAM};
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -42844,8 +42844,8 @@ pub(crate) mod tests {
 
     #[test]
     fn test_accept_peer_address_truncates_without_touching_the_tail() {
-        use wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_PATH_OFFSET_BYTES;
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM};
+        use kandelo_shared::kernel_scratch_wire::SOCKADDR_UNIX_PATH_OFFSET_BYTES;
+        use kandelo_shared::socket::{AF_UNIX, SOCK_STREAM};
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -43492,7 +43492,7 @@ pub(crate) mod tests {
 
     #[test]
     fn regular_file_io_makes_short_progress_under_staging_pressure() {
-        use wasm_posix_shared::Syscall;
+        use kandelo_shared::Syscall;
 
         for vectored in [false, true] {
             let mut proc = Process::new(81_156);
@@ -43559,7 +43559,7 @@ pub(crate) mod tests {
 
     #[test]
     fn nonblocking_guest_pipe_io_progress_is_bounded_by_the_queue_capacity() {
-        use wasm_posix_shared::Syscall;
+        use kandelo_shared::Syscall;
 
         let capacity = crate::pipe::DEFAULT_PIPE_CAPACITY;
         let requested = 8 * capacity;
@@ -43613,8 +43613,8 @@ pub(crate) mod tests {
 
     /// Every way to write to a pipe or stream, on the same bytes of the
     /// program's: the call, its flags, and whether `reader` is a socket.
-    fn long_writes() -> [(wasm_posix_shared::Syscall, u32, bool); 5] {
-        use wasm_posix_shared::{Syscall, socket::MSG_NOSIGNAL};
+    fn long_writes() -> [(kandelo_shared::Syscall, u32, bool); 5] {
+        use kandelo_shared::{Syscall, socket::MSG_NOSIGNAL};
         [
             (Syscall::Write, 0, false),
             (Syscall::Writev, 0, false),
@@ -43629,15 +43629,15 @@ pub(crate) mod tests {
         proc: Process,
         host: MockHostIO,
         locks: AdvisoryLockManager,
-        call: (wasm_posix_shared::Syscall, u32, bool),
+        call: (kandelo_shared::Syscall, u32, bool),
         reader: i32,
         writer: i32,
         input: Vec<u8>,
     }
 
     impl LongWrite {
-        fn new(pid: u32, call: (wasm_posix_shared::Syscall, u32, bool), length: usize) -> Self {
-            use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM};
+        fn new(pid: u32, call: (kandelo_shared::Syscall, u32, bool), length: usize) -> Self {
+            use kandelo_shared::socket::{AF_UNIX, SOCK_STREAM};
             let (mut proc, mut host) = (Process::new(pid), MockHostIO::new());
             let (reader, writer) = if call.2 {
                 sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap()
@@ -43679,7 +43679,7 @@ pub(crate) mod tests {
                     .activate(tid, token, operation)
                     .unwrap();
             }
-            let result = if nr == wasm_posix_shared::Syscall::Writev {
+            let result = if nr == kandelo_shared::Syscall::Writev {
                 sys_vector_io(
                     &mut self.proc,
                     &mut self.host,
@@ -43778,7 +43778,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_long_write_that_cannot_go_on_answers_what_it_wrote() {
-        use wasm_posix_shared::signal::SIGPIPE;
+        use kandelo_shared::signal::SIGPIPE;
         for call in long_writes() {
             let mut write = LongWrite::new(81_161, call, 300_000);
             assert_eq!(write.step(), Err(Errno::EAGAIN));
@@ -43838,7 +43838,7 @@ pub(crate) mod tests {
     /// for a write that waits.
     #[test]
     fn a_long_write_goes_on_when_a_socket_buffer_grows() {
-        use wasm_posix_shared::socket::{SOL_SOCKET, SO_RCVBUF, SO_SNDBUF};
+        use kandelo_shared::socket::{SOL_SOCKET, SO_RCVBUF, SO_SNDBUF};
         for call in long_writes().into_iter().filter(|call| call.2) {
             let mut write = LongWrite::new(81_164, call, 300_000);
             assert_eq!((write.step(), write.written()), (Err(Errno::EAGAIN), 65_536));
@@ -43863,7 +43863,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_write_that_must_not_wait_answers_a_part() {
-        use wasm_posix_shared::{Syscall, socket::MSG_DONTWAIT};
+        use kandelo_shared::{Syscall, socket::MSG_DONTWAIT};
         for call in long_writes() {
             let mut write = LongWrite::new(81_163, call, 300_000);
             let writer = write.writer;
@@ -43911,7 +43911,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_write_of_pipe_buf_bytes_stays_whole() {
-        use wasm_posix_shared::Syscall;
+        use kandelo_shared::Syscall;
         let mut proc = Process::new(81_167);
         let (mut host, mut locks, tid) = (MockHostIO::new(), AdvisoryLockManager::new(), proc.pid);
         let (reader, writer) = sys_pipe(&mut proc).unwrap();
@@ -43949,7 +43949,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_rest_of_a_stream_message_follows_the_part_its_descriptors_went_with() {
-        use wasm_posix_shared::Syscall;
+        use kandelo_shared::Syscall;
         let mut write = LongWrite::new(81_168, (Syscall::Sendmsg, 0, true), 300_000);
         let tid = write.proc.pid;
         let entries =
@@ -44366,7 +44366,7 @@ pub(crate) mod tests {
 
     #[test]
     fn vector_io_keeps_one_unix_datagram_boundary() {
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_DGRAM};
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -44410,12 +44410,12 @@ pub(crate) mod tests {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let (_read_fd, write_fd) = sys_pipe(&mut proc).unwrap();
-        let exact = vec![&[][..]; wasm_posix_shared::platform_limits::IOV_MAX];
+        let exact = vec![&[][..]; kandelo_shared::platform_limits::IOV_MAX];
         assert_eq!(
             vector_bufs(&mut proc, &mut host, Syscall::Writev as u32, write_fd, &exact, VectorIoKind::Write),
             Ok(0),
         );
-        let iovecs = vec![&[][..]; wasm_posix_shared::platform_limits::IOV_MAX + 1];
+        let iovecs = vec![&[][..]; kandelo_shared::platform_limits::IOV_MAX + 1];
         assert_eq!(
             vector_bufs(&mut proc, &mut host, Syscall::Writev as u32, write_fd, &iovecs, VectorIoKind::Write),
             Err(Errno::EINVAL),
@@ -44424,13 +44424,13 @@ pub(crate) mod tests {
 
     #[test]
     fn epoll_keeps_main_readiness_and_mask_semantics_under_filesystem_cache_pressure() {
-        use wasm_posix_shared::poll::POLLIN;
+        use kandelo_shared::poll::POLLIN;
         let mut proc = Process::new(81_130);
         let mut host = MockHostIO::new();
         let epfd = sys_epoll_create1(&mut proc, 0).unwrap();
         let eventfd = sys_eventfd2(&mut proc, 0, O_NONBLOCK).unwrap();
         let tid = current_tid_for_process(&proc);
-        let original = crate::signal::sig_bit(wasm_posix_shared::signal::SIGUSR1);
+        let original = crate::signal::sig_bit(kandelo_shared::signal::SIGUSR1);
         proc.set_blocked_for(tid, original);
         {
             let held = crate::io_buffer::IO_MEMORY.usage().0;
@@ -44588,7 +44588,7 @@ pub(crate) mod tests {
 
     #[test]
     fn guest_scalar_write_keeps_one_datagram_and_positioned_offset() {
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_DGRAM};
         let mut proc = Process::new(81_152);
         let tid = proc.pid;
         let mut host = MockHostIO::new();
@@ -44668,7 +44668,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_blocked_guest_receive_keeps_its_socket_after_close_and_reuse() {
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_STREAM};
         let mut proc = Process::new(81_156); let tid = proc.pid;
         let mut host = MockHostIO::new(); let mut locks = AdvisoryLockManager::new();
         for (nr, operation) in [
@@ -44710,7 +44710,7 @@ pub(crate) mod tests {
     fn every_unix_stream_change_wakes_its_in_thread_sleepers() {
         use crate::kernel_sync::WakeWord;
         use crate::sleepq::{self, WaitChannel};
-        use wasm_posix_shared::socket::{AF_UNIX, SHUT_RD, SHUT_WR, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_UNIX, SHUT_RD, SHUT_WR, SOCK_STREAM};
         type Change = fn(&mut Process, &mut MockHostIO, i32, i32);
         let pipes = |proc: &Process, fd: i32| {
             let ofd = proc.ofd_table.get(proc.fd_table.get(fd).unwrap().ofd_ref.0).unwrap();
@@ -44758,7 +44758,7 @@ pub(crate) mod tests {
     /// A connected TCP pair within one process: the client and the accepted
     /// end, and the listener.
     fn local_tcp_pair(proc: &mut Process, host: &mut MockHostIO) -> (i32, i32, i32) {
-        use wasm_posix_shared::socket::{AF_INET, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_INET, SOCK_STREAM};
         let listener = sys_socket(proc, host, AF_INET, SOCK_STREAM, 0).unwrap();
         sys_bind(proc, host, listener, &[2, 0, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
         sys_listen(proc, host, listener, 1).unwrap();
@@ -44782,7 +44782,7 @@ pub(crate) mod tests {
     fn every_local_tcp_change_wakes_its_in_thread_sleepers() {
         use crate::kernel_sync::WakeWord;
         use crate::sleepq::{self, WaitChannel};
-        use wasm_posix_shared::socket::{SHUT_RD, SHUT_WR};
+        use kandelo_shared::socket::{SHUT_RD, SHUT_WR};
         type Change = fn(&mut Process, &mut MockHostIO, i32, i32);
         let receiver: [(&str, Change); 5] = [
             ("the peer sends", |p, h, _, peer| { sys_write(p, h, peer, b"x").unwrap(); }),
@@ -44857,7 +44857,7 @@ pub(crate) mod tests {
     /// computer, a forked copy included, as well as those with one inside.
     #[test]
     fn connected_stream_sockets_are_pipes() {
-        use wasm_posix_shared::socket::{AF_INET, SOCK_DGRAM, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_INET, SOCK_DGRAM, SOCK_STREAM};
         let mut proc = Process::new(81_163);
         let mut host = MockHostIO::new();
         let (client, server, listener) = local_tcp_pair(&mut proc, &mut host);
@@ -44919,7 +44919,7 @@ pub(crate) mod tests {
         use crate::kernel_sync::WakeWord;
         use crate::sleepq::{self, WaitChannel};
         use crate::syscalls::GuestTask;
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_STREAM};
         let mut proc = Process::new(81_160);
         let mut host = MockHostIO::new();
         let task = GuestTask { pid: proc.pid, tid: proc.pid, pointer_width: 4 };
@@ -44940,7 +44940,7 @@ pub(crate) mod tests {
             if watched >= 0 {
                 // Edge-triggered, so what earlier changes left ready is
                 // consumed below and only the new change is reported.
-                sys_epoll_ctl(&mut proc, ep, 1, watched, POLLIN as u32 | wasm_posix_shared::epoll::EPOLLET, 0).unwrap();
+                sys_epoll_ctl(&mut proc, ep, 1, watched, POLLIN as u32 | kandelo_shared::epoll::EPOLLET, 0).unwrap();
             }
             let wait = |proc: &mut Process, host: &mut MockHostIO| {
                 crate::wait_epoll::Request::attempt_unparked(proc, &mut [], host, task, ep, events, 4, -1)
@@ -44966,7 +44966,7 @@ pub(crate) mod tests {
     /// channel, and removing it brings them back.
     #[test]
     fn an_epoll_instance_is_kernel_owned_only_while_all_its_descriptions_are() {
-        use wasm_posix_shared::socket::{AF_INET, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_INET, SOCK_STREAM};
         let mut proc = Process::new(81_161);
         let mut host = MockHostIO::new();
         let ep = sys_epoll_create1(&mut proc, 0).unwrap();
@@ -45059,7 +45059,7 @@ pub(crate) mod tests {
 
     #[test]
     fn vector_io_allocation_failure_is_enomem() {
-        use wasm_posix_shared::Syscall;
+        use kandelo_shared::Syscall;
         let mut proc = Process::new(81_090);
         let mut host = MockHostIO::new();
         let mut locks = AdvisoryLockManager::new();
@@ -45108,7 +45108,7 @@ pub(crate) mod tests {
         const PAGE: usize = 0x10000;
         let mut proc = Process::new(1);
         proc.memory.set_address_space_end(3 << 30);
-        let (access, flags) = (3, wasm_posix_shared::mmap::MAP_PRIVATE | MAP_ANONYMOUS);
+        let (access, flags) = (3, kandelo_shared::mmap::MAP_PRIVATE | MAP_ANONYMOUS);
         let at = proc.memory.mmap_anonymous(0, 2 * PAGE, access, flags);
         assert_eq!(sys_mlock(&proc, at, 2 * PAGE), Ok(()));
         // A part of a page, and nothing.
@@ -45682,8 +45682,8 @@ pub(crate) mod tests {
 
     #[test]
     fn test_poll_socket_shutdown_hup() {
-        use wasm_posix_shared::poll::*;
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::poll::*;
+        use kandelo_shared::socket::*;
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -46033,7 +46033,7 @@ pub(crate) mod tests {
         assert_eq!(fd, 3);
 
         // Set fd 3 in readfds
-        let mut readfds = [0u8; wasm_posix_shared::select::FD_SET_BYTES];
+        let mut readfds = [0u8; kandelo_shared::select::FD_SET_BYTES];
         readfds[0] = 0b1000; // bit 3
         let result = sys_select(&mut proc, &mut host, 4, Some(&mut readfds), None, None, 0);
         assert_eq!(result, Ok(1));
@@ -46065,7 +46065,7 @@ pub(crate) mod tests {
         // Write data to pipe
         sys_write(&mut proc, &mut host, wfd, b"hello").unwrap();
 
-        let mut readfds = [0u8; wasm_posix_shared::select::FD_SET_BYTES];
+        let mut readfds = [0u8; kandelo_shared::select::FD_SET_BYTES];
         let byte = rfd as usize / 8;
         let bit = rfd as usize % 8;
         readfds[byte] = 1 << bit;
@@ -46090,7 +46090,7 @@ pub(crate) mod tests {
 
         let (_rfd, wfd) = sys_pipe(&mut proc).unwrap();
 
-        let mut writefds = [0u8; wasm_posix_shared::select::FD_SET_BYTES];
+        let mut writefds = [0u8; kandelo_shared::select::FD_SET_BYTES];
         let byte = wfd as usize / 8;
         let bit = wfd as usize % 8;
         writefds[byte] = 1 << bit;
@@ -46116,7 +46116,7 @@ pub(crate) mod tests {
         let fd1 = sys_open(&mut proc, &mut host, b"/file1", 0, 0o644).unwrap();
         let fd2 = sys_open(&mut proc, &mut host, b"/file2", 0, 0o644).unwrap();
 
-        let mut readfds = [0u8; wasm_posix_shared::select::FD_SET_BYTES];
+        let mut readfds = [0u8; kandelo_shared::select::FD_SET_BYTES];
         readfds[fd1 as usize / 8] |= 1 << (fd1 as usize % 8);
         readfds[fd2 as usize / 8] |= 1 << (fd2 as usize % 8);
 
@@ -46135,7 +46135,7 @@ pub(crate) mod tests {
 
     #[test]
     fn wide_select_counts_each_ready_bit_and_checks_closed_descriptors() {
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_STREAM};
         let mut proc = Process::new(81_085);
         let mut host = MockHostIO::new();
         let (left, right) = sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
@@ -46301,14 +46301,14 @@ pub(crate) mod tests {
 
     #[test]
     fn getrusage_self_sums_live_and_gone_threads() {
-        use wasm_posix_shared::rusage::RUSAGE_SELF;
+        use kandelo_shared::rusage::RUSAGE_SELF;
         let mut proc = Process::new(1);
         proc.add_thread(crate::process::ThreadInfo::new(2, 0, 0, 0));
         proc.cpu.gone = crate::cpu_time::CpuTime::new(1_000_000_000, 0);
         let mut host = MockHostIO::new();
         proc.cpu.set_used(1, 1_500_000_000, 250_000_000);
         proc.cpu.set_used(2, 500_000_000, 0);
-        let mut buf = [0xFFu8; wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize];
+        let mut buf = [0xFFu8; kandelo_shared::WASM_RUSAGE_WIRE_SIZE as usize];
         sys_getrusage(&mut proc, &mut host, 1, RUSAGE_SELF, &mut buf).unwrap();
         assert_eq!(rusage_times(&buf), (3, 0, 0, 250_000));
         assert!((4..18).all(|slot| rusage_slot(&buf, slot) == 0));
@@ -46316,37 +46316,37 @@ pub(crate) mod tests {
 
     #[test]
     fn getrusage_thread_reports_only_the_caller() {
-        use wasm_posix_shared::rusage::RUSAGE_THREAD;
+        use kandelo_shared::rusage::RUSAGE_THREAD;
         let mut proc = Process::new(1);
         proc.add_thread(crate::process::ThreadInfo::new(2, 0, 0, 0));
         let mut host = MockHostIO::new();
         proc.cpu.set_used(1, 9_000_000_000, 0);
         proc.cpu.set_used(2, 500_000_000, 7_000);
-        let mut buf = [0u8; wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize];
+        let mut buf = [0u8; kandelo_shared::WASM_RUSAGE_WIRE_SIZE as usize];
         sys_getrusage(&mut proc, &mut host, 2, RUSAGE_THREAD, &mut buf).unwrap();
         assert_eq!(rusage_times(&buf), (0, 500_000, 0, 7));
     }
 
     #[test]
     fn getrusage_children_reports_reaped_children_only() {
-        use wasm_posix_shared::rusage::RUSAGE_CHILDREN;
+        use kandelo_shared::rusage::RUSAGE_CHILDREN;
         let mut proc = Process::new(1);
         proc.cpu.children = crate::cpu_time::CpuTime::new(2_000_001_000, 3_000);
         let mut host = MockHostIO::new();
         proc.cpu.set_used(1, 9_000_000_000, 0);
-        let mut buf = [0u8; wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize];
+        let mut buf = [0u8; kandelo_shared::WASM_RUSAGE_WIRE_SIZE as usize];
         sys_getrusage(&mut proc, &mut host, 1, RUSAGE_CHILDREN, &mut buf).unwrap();
         assert_eq!(rusage_times(&buf), (2, 1, 0, 3));
     }
 
     #[test]
     fn getrusage_counts_a_thread_that_made_no_call_as_idle() {
-        use wasm_posix_shared::rusage::RUSAGE_SELF;
+        use kandelo_shared::rusage::RUSAGE_SELF;
         let mut proc = Process::new(1);
         proc.add_thread(crate::process::ThreadInfo::new(2, 0, 0, 0));
         let mut host = MockHostIO::new();
         proc.cpu.set_used(1, 1_000, 0);
-        let mut buf = [0u8; wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize];
+        let mut buf = [0u8; kandelo_shared::WASM_RUSAGE_WIRE_SIZE as usize];
         sys_getrusage(&mut proc, &mut host, 1, RUSAGE_SELF, &mut buf).unwrap();
         assert_eq!(rusage_times(&buf), (0, 1, 0, 0));
     }
@@ -46355,7 +46355,7 @@ pub(crate) mod tests {
     fn getrusage_rejects_bad_requests_without_writing() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        let mut buf = [0xFFu8; wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize];
+        let mut buf = [0xFFu8; kandelo_shared::WASM_RUSAGE_WIRE_SIZE as usize];
         assert_eq!(sys_getrusage(&mut proc, &mut host, 1, 5, &mut buf), Err(Errno::EINVAL));
         assert!(buf.iter().all(|&b| b == 0xFF));
         let mut small = [0u8; 10];
@@ -46481,7 +46481,7 @@ pub(crate) mod tests {
         assert_eq!(&one_extra[..n], path.as_slice());
         assert_eq!(one_extra[n], 0xa5);
 
-        let mut channel_plus_one = vec![0xa5; wasm_posix_shared::channel::DATA_SIZE + 1];
+        let mut channel_plus_one = vec![0xa5; kandelo_shared::channel::DATA_SIZE + 1];
         let n = sys_realpath(&mut proc, &mut host, &path, &mut channel_plus_one).unwrap();
         assert_eq!(n, path.len());
         assert_eq!(&channel_plus_one[..n], path.as_slice());
@@ -47098,7 +47098,7 @@ impl HostIO for TrackingHostIO {
     fn test_inet_socket_creation() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         assert!(fd >= 0);
     }
@@ -47108,7 +47108,7 @@ impl HostIO for TrackingHostIO {
         // MockHostIO returns ECONNREFUSED for host_net_connect
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         // sockaddr_in: AF_INET(2) + port(80) + IP(127.0.0.1)
         let addr = [2, 0, 0, 80, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -47120,7 +47120,7 @@ impl HostIO for TrackingHostIO {
     fn test_inet_dgram_disconnect_accepts_full_sockaddr_storage() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
         let peer = [2, 0, 0xff, 0xff, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -47133,7 +47133,7 @@ impl HostIO for TrackingHostIO {
 
         let unspecified = [
             0u8;
-            wasm_posix_shared::kernel_scratch_wire::SOCKADDR_STORAGE_BYTES as usize
+            kandelo_shared::kernel_scratch_wire::SOCKADDR_STORAGE_BYTES as usize
         ];
         sys_connect(&mut proc, &mut host, fd, &unspecified).unwrap();
         let socket = proc.sockets.get(sock_idx).unwrap();
@@ -47146,7 +47146,7 @@ impl HostIO for TrackingHostIO {
     fn test_inet_send_on_unconnected_returns_enotconn() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         let err = sys_send(&mut proc, &mut host, fd, b"hello", 0).unwrap_err();
         assert_eq!(err, Errno::ENOTCONN);
@@ -47157,11 +47157,11 @@ impl HostIO for TrackingHostIO {
         // AF_UNIX SOCK_STREAM connect to nonexistent path should fail with ECONNREFUSED
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
         let mut addr = [
             0u8;
-            wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
+            kandelo_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
         ];
         addr[0] = 1; // AF_UNIX
         let path = b"/tmp/noexist.sock";
@@ -47174,7 +47174,7 @@ impl HostIO for TrackingHostIO {
     #[test]
     fn test_unix_stream_connect_validates_family_before_resolution_or_state_mutation() {
         use crate::socket::SocketState;
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
         let mut proc = Process::new(9073);
@@ -47185,7 +47185,7 @@ impl HostIO for TrackingHostIO {
         registry.unregister(&resolved);
         let mut address = [
             0u8;
-            wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
+            kandelo_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
         ];
         address[0] = AF_UNIX as u8;
         address[2..2 + path.len()].copy_from_slice(path);
@@ -47240,7 +47240,7 @@ impl HostIO for TrackingHostIO {
     fn test_unix_dgram_connect_missing_peer_is_econnrefused() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_DGRAM, 0).unwrap();
         let mut addr = [0u8; 64];
         addr[0] = 1;
@@ -47256,12 +47256,12 @@ impl HostIO for TrackingHostIO {
     fn test_unix_connect_rejects_address_larger_than_sockaddr_un() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let fd = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_DGRAM, 0).unwrap();
         let mut exact = vec![
             0u8;
-            wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES
+            kandelo_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES
                 as usize
         ];
         exact[0] = AF_UNIX as u8;
@@ -47294,7 +47294,7 @@ impl HostIO for TrackingHostIO {
         let server_fd = sys_socket(&mut proc, &mut host, 1, 1, 0).unwrap(); // AF_UNIX, SOCK_STREAM
         let mut addr = [
             0u8;
-            wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
+            kandelo_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
         ];
         addr[0] = 1; // AF_UNIX
         addr[2..2 + path.len()].copy_from_slice(path);
@@ -47326,7 +47326,7 @@ impl HostIO for TrackingHostIO {
             &mut host,
             client_fd,
             b"X",
-            wasm_posix_shared::socket::MSG_OOB,
+            kandelo_shared::socket::MSG_OOB,
         )
         .unwrap();
         let mut oob = [0u8; 1];
@@ -47336,7 +47336,7 @@ impl HostIO for TrackingHostIO {
                 &mut host,
                 accepted_fd,
                 &mut oob,
-                wasm_posix_shared::socket::MSG_OOB,
+                kandelo_shared::socket::MSG_OOB,
             )
             .unwrap(),
             1,
@@ -47364,7 +47364,7 @@ impl HostIO for TrackingHostIO {
         let server_fd = sys_socket(table.get_mut(PARENT).unwrap(), &mut host, 1, 1, 0).unwrap();
         let mut addr = [
             0u8;
-            wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
+            kandelo_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
         ];
         addr[0] = 1;
         addr[2..2 + path.len()].copy_from_slice(path);
@@ -47441,7 +47441,7 @@ impl HostIO for TrackingHostIO {
         let server_fd = sys_socket(&mut proc, &mut host, 1, 1, 0).unwrap();
         let mut addr = [
             0u8;
-            wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
+            kandelo_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
         ];
         addr[0] = 1; // AF_UNIX
         addr[2..2 + path.len()].copy_from_slice(path);
@@ -47475,7 +47475,7 @@ impl HostIO for TrackingHostIO {
         let client_fd = sys_socket(&mut proc, &mut host, 1, 1, 0).unwrap();
         let mut addr = [
             0u8;
-            wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
+            kandelo_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
         ];
         addr[0] = 1; // AF_UNIX
         let path = b"/tmp/noexist_9002.sock";
@@ -47499,7 +47499,7 @@ impl HostIO for TrackingHostIO {
         let server_fd = sys_socket(&mut proc, &mut host, 1, 1, 0).unwrap();
         let mut addr = [
             0u8;
-            wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
+            kandelo_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
         ];
         addr[0] = 1;
         addr[2..2 + path.len()].copy_from_slice(path);
@@ -47533,8 +47533,8 @@ impl HostIO for TrackingHostIO {
 
     #[test]
     fn test_stat_unix_socket_path() {
-        use wasm_posix_shared::flags::AT_FDCWD;
-        use wasm_posix_shared::mode::{S_IFMT, S_IFSOCK};
+        use kandelo_shared::flags::AT_FDCWD;
+        use kandelo_shared::mode::{S_IFMT, S_IFSOCK};
 
         fn assert_socket_metadata(st: WasmStat, mode: u32, uid: u32, gid: u32) {
             assert_eq!(st.st_mode & S_IFMT, S_IFSOCK);
@@ -47551,7 +47551,7 @@ impl HostIO for TrackingHostIO {
         let fd = sys_socket(&mut proc, &mut host, 1, 1, 0).unwrap();
         let mut addr = [
             0u8;
-            wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
+            kandelo_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
         ];
         addr[0] = 1;
         let path = b"/tmp/stat.sock";
@@ -47602,7 +47602,7 @@ impl HostIO for TrackingHostIO {
         let fd = sys_socket(&mut proc, &mut host, 1, 1, 0).unwrap();
         let mut addr = [
             0u8;
-            wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
+            kandelo_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
         ];
         addr[0] = 1;
         let path = b"/dev/null";
@@ -47623,7 +47623,7 @@ impl HostIO for TrackingHostIO {
         let fd = sys_socket(&mut proc, &mut host, 1, 1, 0).unwrap();
         let mut addr = [
             0u8;
-            wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
+            kandelo_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
         ];
         addr[0] = 1;
         let path = b"/tmp/unlink.sock";
@@ -47649,8 +47649,8 @@ impl HostIO for TrackingHostIO {
         let fd = sys_socket(&mut proc, &mut host, 1, 1, 0).unwrap();
         let st = sys_fstat(&mut proc, &mut host, fd).unwrap();
         assert_eq!(
-            st.st_mode & wasm_posix_shared::mode::S_IFMT,
-            wasm_posix_shared::mode::S_IFSOCK
+            st.st_mode & kandelo_shared::mode::S_IFMT,
+            kandelo_shared::mode::S_IFSOCK
         );
     }
 
@@ -47663,7 +47663,7 @@ impl HostIO for TrackingHostIO {
         let fd = sys_socket(&mut proc, &mut host, 1, 1, 0).unwrap();
         let mut addr = [
             0u8;
-            wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
+            kandelo_shared::kernel_scratch_wire::SOCKADDR_UNIX_BYTES as usize
         ];
         addr[0] = 1;
         let path = b"/tmp/getsockname.sock";
@@ -47672,7 +47672,7 @@ impl HostIO for TrackingHostIO {
 
         let mut buf = [
             0u8;
-            wasm_posix_shared::kernel_scratch_wire::SOCKADDR_STORAGE_BYTES
+            kandelo_shared::kernel_scratch_wire::SOCKADDR_STORAGE_BYTES
                 as usize
         ];
         let n = sys_getsockname(&proc, fd, &mut buf).unwrap();
@@ -47684,7 +47684,7 @@ impl HostIO for TrackingHostIO {
 
     #[test]
     fn test_getsockname_unix_exact_nonterminated_path_fits_sockaddr_storage() {
-        use wasm_posix_shared::kernel_scratch_wire::{
+        use kandelo_shared::kernel_scratch_wire::{
             SOCKADDR_STORAGE_BYTES, SOCKADDR_UNIX_BYTES, SOCKADDR_UNIX_PATH_BYTES,
             SOCKADDR_UNIX_PATH_OFFSET_BYTES,
         };
@@ -47703,14 +47703,14 @@ impl HostIO for TrackingHostIO {
         host.set_missing_path(&path);
 
         let mut addr = vec![0; SOCKADDR_UNIX_BYTES as usize];
-        addr[0] = wasm_posix_shared::socket::AF_UNIX as u8;
+        addr[0] = kandelo_shared::socket::AF_UNIX as u8;
         let path_offset = SOCKADDR_UNIX_PATH_OFFSET_BYTES as usize;
         addr[path_offset..].copy_from_slice(&path);
         let fd = sys_socket(
             &mut proc,
             &mut host,
-            wasm_posix_shared::socket::AF_UNIX,
-            wasm_posix_shared::socket::SOCK_DGRAM,
+            kandelo_shared::socket::AF_UNIX,
+            kandelo_shared::socket::SOCK_DGRAM,
             0,
         )
         .unwrap();
@@ -47745,8 +47745,8 @@ impl HostIO for TrackingHostIO {
         let fd = sys_socket(
             &mut proc,
             &mut host,
-            wasm_posix_shared::socket::AF_UNIX,
-            wasm_posix_shared::socket::SOCK_DGRAM,
+            kandelo_shared::socket::AF_UNIX,
+            kandelo_shared::socket::SOCK_DGRAM,
             0,
         )
         .unwrap();
@@ -47993,7 +47993,7 @@ impl HostIO for NetMock {
 
         let mut proc = Process::new(1);
         let mut host = NetMock;
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         // Create socket
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
@@ -48109,7 +48109,7 @@ impl HostIO for NetMock {
 
     #[test]
     fn unix_stream_transfer_preserves_input_on_backing_refusal_and_backpressure() {
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_STREAM};
         let mut proc = Process::new(81_081);
         let mut host = MockHostIO::new();
         let source = sys_memfd_create(&mut proc, b"transfer", 0).unwrap();
@@ -48156,7 +48156,7 @@ impl HostIO for NetMock {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let st = sys_stat(&mut proc, &mut host, b"/dev/null").unwrap();
-        assert_eq!(st.st_mode & 0xF000, wasm_posix_shared::mode::S_IFCHR);
+        assert_eq!(st.st_mode & 0xF000, kandelo_shared::mode::S_IFCHR);
         assert_eq!(st.st_mode & 0o777, 0o666);
         assert_eq!(st.st_ino, 1);
         assert_eq!(st.st_dev, 5);
@@ -48168,7 +48168,7 @@ impl HostIO for NetMock {
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/zero", O_RDONLY, 0).unwrap();
         let st = sys_fstat(&mut proc, &mut host, fd).unwrap();
-        assert_eq!(st.st_mode & 0xF000, wasm_posix_shared::mode::S_IFCHR);
+        assert_eq!(st.st_mode & 0xF000, kandelo_shared::mode::S_IFCHR);
         assert_eq!(st.st_ino, 2);
     }
 
@@ -48542,7 +48542,7 @@ impl HostIO for NetMock {
     fn test_bind_inet_ephemeral_port() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
         // Bind with port=0 → ephemeral
         let addr = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -48563,7 +48563,7 @@ impl HostIO for NetMock {
 
     #[test]
     fn tcp_ephemeral_bind_skips_ports_reserved_by_another_process() {
-        use wasm_posix_shared::socket::{AF_INET, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_INET, SOCK_STREAM};
 
         let mut first = Process::new(9051);
         let mut second = Process::new(9052);
@@ -48599,7 +48599,7 @@ impl HostIO for NetMock {
 
     #[test]
     fn udp_ephemeral_bind_skips_a_port_another_reuseaddr_socket_has() {
-        use wasm_posix_shared::socket::{AF_INET, AF_INET6, SO_REUSEADDR, SOCK_DGRAM, SOL_SOCKET};
+        use kandelo_shared::socket::{AF_INET, AF_INET6, SO_REUSEADDR, SOCK_DGRAM, SOL_SOCKET};
 
         for (family, len) in [(AF_INET, 16), (AF_INET6, 28)] {
             let mut first = Process::new(9053);
@@ -48642,7 +48642,7 @@ impl HostIO for NetMock {
     /// whichever process opens it.
     #[test]
     fn a_closed_sockets_port_is_the_last_to_be_given_out_again() {
-        use wasm_posix_shared::socket::{AF_INET, AF_INET6, SOCK_DGRAM, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_INET, AF_INET6, SOCK_DGRAM, SOCK_STREAM};
 
         for (family, kind, len) in [
             (AF_INET, SOCK_DGRAM, 16),
@@ -48679,7 +48679,7 @@ impl HostIO for NetMock {
     fn test_getsockname_inet_explicit_port() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         // Bind to port 8080
         let mut addr = [0u8; 16];
@@ -48701,7 +48701,7 @@ impl HostIO for NetMock {
 
     #[test]
     fn tcp_listener_rejects_connect_without_changing_its_state() {
-        use wasm_posix_shared::socket::{AF_INET, AF_INET6, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_INET, AF_INET6, SOCK_STREAM};
 
         let mut proc = Process::new(9053);
         let mut host = MockHostIO::new();
@@ -48737,7 +48737,7 @@ impl HostIO for NetMock {
 
     #[test]
     fn local_tcp_listener_shares_pending_connections_and_closes_abandoned_halves() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         for domain in [AF_INET, AF_INET6] {
             let mut table = crate::process_table::ProcessTable::new();
@@ -48798,7 +48798,7 @@ impl HostIO for NetMock {
     fn test_tcp_loopback() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         // Server: socket → bind → listen
         let server_fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
@@ -48844,7 +48844,7 @@ impl HostIO for NetMock {
     // ── Stream socket buffer sizes (SO_SNDBUF / SO_RCVBUF) ──────────────
 
     fn socket_buffer_sizes(proc: &mut Process, fd: i32) -> (u32, u32) {
-        use wasm_posix_shared::socket::{SOL_SOCKET, SO_RCVBUF, SO_SNDBUF};
+        use kandelo_shared::socket::{SOL_SOCKET, SO_RCVBUF, SO_SNDBUF};
         (
             sys_getsockopt(proc, fd, SOL_SOCKET, SO_SNDBUF).unwrap(),
             sys_getsockopt(proc, fd, SOL_SOCKET, SO_RCVBUF).unwrap(),
@@ -48852,13 +48852,13 @@ impl HostIO for NetMock {
     }
 
     fn set_socket_buffer(proc: &mut Process, fd: i32, optname: u32, size: u32) -> Result<(), Errno> {
-        sys_setsockopt(proc, fd, wasm_posix_shared::socket::SOL_SOCKET, optname, size)
+        sys_setsockopt(proc, fd, kandelo_shared::socket::SOL_SOCKET, optname, size)
     }
 
     /// A listening non-blocking loopback TCP socket on `port`, configured
     /// before `listen()`.
     fn buffer_test_listener(proc: &mut Process, host: &mut MockHostIO, port: u16, configure: impl FnOnce(&mut Process, i32)) -> i32 {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let listener = sys_socket(proc, host, AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0).unwrap();
         configure(proc, listener);
         let mut addr = [0u8; 16];
@@ -48878,8 +48878,8 @@ impl HostIO for NetMock {
         port: u16,
         configure: impl FnOnce(&mut Process, i32),
     ) -> (i32, i32) {
-        use wasm_posix_shared::fcntl_cmd::F_SETFL;
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::fcntl_cmd::F_SETFL;
+        use kandelo_shared::socket::*;
         let client = sys_socket(proc, host, AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0).unwrap();
         configure(proc, client);
         let mut addr = [0u8; 16];
@@ -48908,7 +48908,7 @@ impl HostIO for NetMock {
     }
 
     fn writable(proc: &mut Process, host: &mut MockHostIO, fd: i32) -> bool {
-        use wasm_posix_shared::poll::POLLOUT;
+        use kandelo_shared::poll::POLLOUT;
         let mut polls = [WasmPollFd { fd, events: POLLOUT, revents: 0 }];
         sys_poll(proc, host, &mut polls, 0).unwrap();
         polls[0].revents & POLLOUT != 0
@@ -48916,7 +48916,7 @@ impl HostIO for NetMock {
 
     #[test]
     fn stream_socket_buffer_defaults_are_reported() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(9301);
         let mut host = MockHostIO::new();
         for domain in [AF_INET, AF_INET6] {
@@ -48932,7 +48932,7 @@ impl HostIO for NetMock {
 
     #[test]
     fn stream_socket_buffer_requests_round_trip_with_clamping() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(9302);
         let mut host = MockHostIO::new();
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
@@ -48956,7 +48956,7 @@ impl HostIO for NetMock {
 
     #[test]
     fn loopback_tcp_holds_send_plus_receive_buffer_before_eagain() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(9303);
         let mut host = MockHostIO::new();
         let listener = buffer_test_listener(&mut proc, &mut host, 9303, |_, _| {});
@@ -48999,7 +48999,7 @@ impl HostIO for NetMock {
 
     #[test]
     fn raising_the_readers_receive_buffer_lets_a_blocked_writer_continue() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(9306);
         let mut host = MockHostIO::new();
         let listener = buffer_test_listener(&mut proc, &mut host, 9306, |_, _| {});
@@ -49029,7 +49029,7 @@ impl HostIO for NetMock {
 
     #[test]
     fn shrinking_a_stream_buffer_below_queued_bytes_keeps_every_byte() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(9307);
         let mut host = MockHostIO::new();
         let listener = buffer_test_listener(&mut proc, &mut host, 9307, |_, _| {});
@@ -49060,7 +49060,7 @@ impl HostIO for NetMock {
 
     #[test]
     fn accepted_stream_socket_inherits_the_listeners_buffer_sizes() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(9308);
         let mut host = MockHostIO::new();
         let listener = buffer_test_listener(&mut proc, &mut host, 9308, |proc, fd| {
@@ -49090,7 +49090,7 @@ impl HostIO for NetMock {
 
     #[test]
     fn unix_stream_keeps_its_64_kib_direction_capacity() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(9309);
         let mut host = MockHostIO::new();
         let (first, second) =
@@ -49109,8 +49109,8 @@ impl HostIO for NetMock {
     fn test_accept_does_not_inherit_listener_nonblock_status() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::fcntl_cmd::F_SETFL;
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::fcntl_cmd::F_SETFL;
+        use kandelo_shared::socket::*;
 
         let server_fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         sys_fcntl(&mut proc, server_fd, F_SETFL, O_NONBLOCK).unwrap();
@@ -49144,7 +49144,7 @@ impl HostIO for NetMock {
     fn test_tcp_loopback_close_drains_then_resets_on_a_later_write() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let server_fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         let mut addr = [0u8; 16];
@@ -49215,7 +49215,7 @@ impl HostIO for NetMock {
     fn test_udp_loopback() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         // Create and bind a UDP socket (receiver)
         let recv_fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
@@ -49262,7 +49262,7 @@ impl HostIO for NetMock {
 
     #[test]
     fn test_udp_loopback_cross_process() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let mut table = crate::process_table::ProcessTable::new();
         let sender_pid = table.create_process().unwrap();
@@ -49365,7 +49365,7 @@ impl HostIO for NetMock {
 
     #[test]
     fn test_udp6_loopback_cross_process() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let mut table = crate::process_table::ProcessTable::new();
         let [client_pid, server_pid] = [(); 2].map(|()| table.create_process().unwrap());
@@ -49419,7 +49419,7 @@ impl HostIO for NetMock {
     /// `syslog(3)` sequence work against a daemon bound to `/dev/log`.
     mod cross_process_unix_datagram {
         use super::*;
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_DGRAM, SOCK_STREAM};
 
         // /dev/log remains a devfs pathname after the socket closes.
         struct DevLogCleanup;
@@ -50102,7 +50102,7 @@ impl HostIO for NetMock {
             sys_shutdown(
                 table.get_mut(receiver_pid).unwrap(),
                 recv_fd,
-                wasm_posix_shared::socket::SHUT_RD,
+                kandelo_shared::socket::SHUT_RD,
             )
             .unwrap();
 
@@ -50124,14 +50124,14 @@ impl HostIO for NetMock {
                 .get(sender_pid)
                 .unwrap()
                 .signals
-                .is_pending(wasm_posix_shared::signal::SIGPIPE));
+                .is_pending(kandelo_shared::signal::SIGPIPE));
 
             // MSG_NOSIGNAL keeps the errno and suppresses the signal.
             table
                 .get_mut(sender_pid)
                 .unwrap()
                 .signals
-                .clear(wasm_posix_shared::signal::SIGPIPE);
+                .clear(kandelo_shared::signal::SIGPIPE);
             assert_eq!(
                 cross_process_unix_dgram_send(
                     &mut table,
@@ -50139,7 +50139,7 @@ impl HostIO for NetMock {
                     &mut host,
                     send_fd,
                     b"x",
-                    wasm_posix_shared::socket::MSG_NOSIGNAL,
+                    kandelo_shared::socket::MSG_NOSIGNAL,
                     Some(&recv_addr),
                 )
                 .unwrap_err(),
@@ -50149,7 +50149,7 @@ impl HostIO for NetMock {
                 .get(sender_pid)
                 .unwrap()
                 .signals
-                .is_pending(wasm_posix_shared::signal::SIGPIPE));
+                .is_pending(kandelo_shared::signal::SIGPIPE));
         }
 
         #[test]
@@ -50200,7 +50200,7 @@ impl HostIO for NetMock {
 
         #[test]
         fn a_full_cross_process_peer_queue_reports_eagain_and_withholds_pollout() {
-            use wasm_posix_shared::poll::POLLOUT;
+            use kandelo_shared::poll::POLLOUT;
 
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let (mut table, receiver_pid, sender_pid) = two_process_table();
@@ -50227,7 +50227,7 @@ impl HostIO for NetMock {
                 Errno::EAGAIN,
             );
 
-            use wasm_posix_shared::epoll::{EPOLLET, EPOLLOUT};
+            use kandelo_shared::epoll::{EPOLLET, EPOLLOUT};
 
             let sender = table.get_mut(sender_pid).unwrap();
             let epfd = sys_epoll_create1(sender, 0).unwrap();
@@ -50399,7 +50399,7 @@ impl HostIO for NetMock {
     fn test_ipv4_limited_broadcast_requires_so_broadcast() {
         let mut proc = Process::new(9060);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
         let mut dest = [0u8; 16];
@@ -50471,7 +50471,7 @@ impl HostIO for NetMock {
     fn test_subnet_broadcast_requires_so_broadcast() {
         let mut proc = Process::new(9061);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         host.network_interface = crate::netif::InterfaceConfig::validated([10, 89, 0, 2], [255, 255, 255, 0]);
 
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
@@ -50501,7 +50501,7 @@ impl HostIO for NetMock {
     #[test]
     fn test_sendto_validates_sockaddr_before_datagram_state_mutation() {
         use crate::socket::SocketState;
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
         let mut proc = Process::new(9074);
@@ -50602,7 +50602,7 @@ impl HostIO for NetMock {
         let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
         let mut proc = Process::new(9061);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         for (domain, defaults) in [
             (AF_INET, (64 * 1024, 786_896)),
@@ -50627,7 +50627,7 @@ impl HostIO for NetMock {
     fn test_ipv4_datagram_msg_trunc_reports_full_length() {
         let mut proc = Process::new(9062);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let recv_fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
         let mut recv_addr = [0u8; 16];
@@ -50711,7 +50711,7 @@ impl HostIO for NetMock {
     fn test_ipv6_datagram_msg_trunc_reports_full_length() {
         let mut proc = Process::new(9063);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let recv_fd = sys_socket(&mut proc, &mut host, AF_INET6, SOCK_DGRAM, 0).unwrap();
         let mut recv_addr = [0u8; 28];
@@ -50746,7 +50746,7 @@ impl HostIO for NetMock {
         let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
         let mut proc = Process::new(9064);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::MSG_TRUNC;
+        use kandelo_shared::socket::MSG_TRUNC;
 
         let recv_path = b"/tmp/udg-msg-trunc-recv.sock";
         let send_path = b"/tmp/udg-msg-trunc-send.sock";
@@ -50762,7 +50762,7 @@ impl HostIO for NetMock {
             &mut host,
             recv_fd,
             &mut buf,
-            wasm_posix_shared::socket::MSG_PEEK | MSG_TRUNC,
+            kandelo_shared::socket::MSG_PEEK | MSG_TRUNC,
             &mut from,
         )
         .unwrap();
@@ -50844,7 +50844,7 @@ impl HostIO for NetMock {
 
     #[test]
     fn unix_datagram_sender_name_follows_bind_and_survives_close() {
-        use wasm_posix_shared::socket::{AF_UNIX, MSG_PEEK, SOCK_DGRAM};
+        use kandelo_shared::socket::{AF_UNIX, MSG_PEEK, SOCK_DGRAM};
 
         let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
         let mut proc = Process::new(9050);
@@ -50887,8 +50887,8 @@ impl HostIO for NetMock {
         let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
         let mut proc = Process::new(9065);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::poll::POLLOUT;
-        use wasm_posix_shared::socket::{MSG_PEEK, MSG_TRUNC};
+        use kandelo_shared::poll::POLLOUT;
+        use kandelo_shared::socket::{MSG_PEEK, MSG_TRUNC};
 
         let recv_path = b"/tmp/udg-msg-trunc-full-recv.sock";
         let send_path = b"/tmp/udg-msg-trunc-full-send.sock";
@@ -50954,7 +50954,7 @@ impl HostIO for NetMock {
 
     #[test]
     fn test_multicast_cross_process_fanout_filters_and_loop_suppression() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut table = crate::process_table::ProcessTable::new();
         let pids = [
             table.create_process().unwrap(),
@@ -51026,7 +51026,7 @@ impl HostIO for NetMock {
     fn test_ipv4_multicast_loopback_membership_and_filters() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let recv_fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
         let mut bind_any = [0u8; 16];
@@ -51120,7 +51120,7 @@ impl HostIO for NetMock {
 
     #[test]
     fn test_multicast_group_request_offsets_cover_wasm32_and_wasm64() {
-        use wasm_posix_shared::process_layout::{
+        use kandelo_shared::process_layout::{
             multicast_group_request as layout, WASM32_POINTER_WIDTH, WASM64_POINTER_WIDTH,
         };
 
@@ -51181,8 +51181,8 @@ impl HostIO for NetMock {
 
         // Alternate-offset family-looking padding can never steer the model.
         let mut oversized = [0u8; 264];
-        oversized[4] = wasm_posix_shared::socket::AF_INET as u8;
-        oversized[8] = wasm_posix_shared::socket::AF_INET as u8;
+        oversized[4] = kandelo_shared::socket::AF_INET as u8;
+        oversized[8] = kandelo_shared::socket::AF_INET as u8;
         assert_eq!(
             multicast_group_request_offsets(&oversized, false, WASM32_POINTER_WIDTH).unwrap(),
             (4, None)
@@ -51199,10 +51199,10 @@ impl HostIO for NetMock {
 
     #[test]
     fn test_parse_ipv4_multicast_request_covers_every_structured_option_and_model() {
-        use wasm_posix_shared::process_layout::{
+        use kandelo_shared::process_layout::{
             multicast_group_request as layout, WASM32_POINTER_WIDTH, WASM64_POINTER_WIDTH,
         };
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         const GROUP: [u8; 4] = [239, 1, 2, 3];
         const INTERFACE: [u8; 4] = [127, 0, 0, 1];
@@ -51348,7 +51348,7 @@ impl HostIO for NetMock {
     fn test_ipv4_multicast_source_membership_and_interface_match() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let recv_fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
         let mut bind_any = [0u8; 16];
@@ -51488,7 +51488,7 @@ impl HostIO for NetMock {
     fn test_udp_connect_to_inaddr_any_routes_to_loopback() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
         let mut addr = [0u8; 16];
@@ -51509,8 +51509,8 @@ impl HostIO for NetMock {
     fn test_datagram_shutdown_send_obeys_msg_nosignal() {
         let mut proc = Process::new(9034);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::signal::SIGPIPE;
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::signal::SIGPIPE;
+        use kandelo_shared::socket::*;
 
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
         let mut peer = [0u8; 16];
@@ -51537,7 +51537,7 @@ impl HostIO for NetMock {
     fn test_inet6_udp_loopback_datagram_delivery() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let server_fd = sys_socket(&mut proc, &mut host, AF_INET6, SOCK_DGRAM, 0).unwrap();
         let mut server_addr = [0u8; 28];
@@ -51571,7 +51571,7 @@ impl HostIO for NetMock {
         let mut first = Process::new(9037);
         let mut second = Process::new(9038);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let fd1 = sys_socket(&mut first, &mut host, AF_INET6, SOCK_DGRAM, 0).unwrap();
         assert_eq!(
@@ -51603,7 +51603,7 @@ impl HostIO for NetMock {
         let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         proc.set_pid_for_test(9025);
         let server_fd = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_DGRAM, 0).unwrap();
@@ -51632,7 +51632,7 @@ impl HostIO for NetMock {
         let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
         let mut proc = Process::new(9052);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let recv_fd = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_DGRAM, 0).unwrap();
         let recv_path = b"/tmp/udg-overflow-recv.sock";
@@ -51729,7 +51729,7 @@ impl HostIO for NetMock {
             Errno::EAGAIN,
         );
 
-        use wasm_posix_shared::poll::POLLOUT;
+        use kandelo_shared::poll::POLLOUT;
         let mut pollfd = WasmPollFd {
             fd: send_fd,
             events: POLLOUT,
@@ -51783,7 +51783,7 @@ impl HostIO for NetMock {
         let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
         let mut proc = Process::new(9053);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::poll::POLLOUT;
+        use kandelo_shared::poll::POLLOUT;
 
         let recv_path = b"/tmp/udg-connect-state-recv.sock";
         let first_path = b"/tmp/udg-connect-state-first.sock";
@@ -51883,9 +51883,9 @@ impl HostIO for NetMock {
         let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
         let mut proc = Process::new(9054);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::poll::POLLOUT;
-        use wasm_posix_shared::signal::SIGPIPE;
-        use wasm_posix_shared::socket::{MSG_NOSIGNAL, SHUT_RD};
+        use kandelo_shared::poll::POLLOUT;
+        use kandelo_shared::signal::SIGPIPE;
+        use kandelo_shared::socket::{MSG_NOSIGNAL, SHUT_RD};
 
         let recv_path = b"/tmp/udg-shutdown-recv.sock";
         let send_path = b"/tmp/udg-shutdown-send.sock";
@@ -51949,7 +51949,7 @@ impl HostIO for NetMock {
         let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
         let mut proc = Process::new(9055);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::poll::POLLOUT;
+        use kandelo_shared::poll::POLLOUT;
 
         let recv_path = b"/tmp/udg-close-recv.sock";
         let send_path = b"/tmp/udg-close-send.sock";
@@ -51998,7 +51998,7 @@ impl HostIO for NetMock {
         let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
         let mut proc = Process::new(9026);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let stream_fd = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
         let mut addr = [0u8; 64];
@@ -52026,7 +52026,7 @@ impl HostIO for NetMock {
         let mut receiver = Process::new(9027);
         let mut sender = Process::new(9028);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let recv_fd = sys_socket(&mut receiver, &mut host, AF_UNIX, SOCK_DGRAM, 0).unwrap();
         let mut addr = [0u8; 64];
@@ -52065,7 +52065,7 @@ impl HostIO for NetMock {
         let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
         let mut proc = Process::new(9039);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let server_fd = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_DGRAM, 0).unwrap();
         let mut server_addr = [0u8; 64];
@@ -52114,7 +52114,7 @@ impl HostIO for NetMock {
         let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
         let mut proc = Process::new(9029);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let addr = [1, 0, 0, b'r', b'e', b'u', b's', b'e'];
         let first = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_DGRAM, 0).unwrap();
@@ -52130,7 +52130,7 @@ impl HostIO for NetMock {
     fn test_inet6_loopback_bind_getsockname_and_connect_refused() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let fd = sys_socket(&mut proc, &mut host, AF_INET6, SOCK_STREAM, 0).unwrap();
         let mut addr = [0u8; 28];
@@ -52194,7 +52194,7 @@ impl HostIO for NetMock {
     fn test_dual_stack_wildcard_accepts_ipv4_as_mapped_ipv6() {
         let mut proc = Process::new(9030);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let port = 23101u16;
         let mut v6_any = [0u8; 28];
@@ -52243,7 +52243,7 @@ impl HostIO for NetMock {
     fn inet_stream_connect_to_this_host_stays_on_the_computer() {
         let mut proc = Process::new(9091);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let port = 23109u16;
         let inet = |ip: [u8; 4]| {
@@ -52293,7 +52293,7 @@ impl HostIO for NetMock {
     fn test_v6only_wildcard_isolated_from_ipv4_and_reserves_ipv6() {
         let mut proc = Process::new(9031);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let port = 23102u16;
         let mut v6_any = [0u8; 28];
@@ -52385,7 +52385,7 @@ impl HostIO for NetMock {
 
     /// A sender and a receiver of `domain` datagrams, connected both ways.
     fn connected_datagram_sockets(proc: &mut Process, host: &mut MockHostIO, domain: u32) -> (i32, i32) {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         if domain == AF_UNIX {
             return sys_socketpair(proc, host, AF_UNIX, SOCK_DGRAM, 0).unwrap();
         }
@@ -52403,7 +52403,7 @@ impl HostIO for NetMock {
 
     #[test]
     fn a_datagram_over_the_send_buffer_is_refused() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
         let mut proc = Process::new(9061);
         let mut host = MockHostIO::new();
@@ -52429,7 +52429,7 @@ impl HostIO for NetMock {
 
     #[test]
     fn a_receive_buffer_drops_udp_datagrams_once_it_is_full() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(9062);
         let mut host = MockHostIO::new();
         let (sender, receiver) = connected_datagram_sockets(&mut proc, &mut host, AF_INET);
@@ -52449,8 +52449,8 @@ impl HostIO for NetMock {
 
     #[test]
     fn a_unix_datagram_sender_waits_for_room_in_the_receive_buffer() {
-        use wasm_posix_shared::poll::POLLOUT;
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::poll::POLLOUT;
+        use kandelo_shared::socket::*;
         let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
         let mut proc = Process::new(9063);
         let mut host = MockHostIO::new();
@@ -52477,7 +52477,7 @@ impl HostIO for NetMock {
 
     #[test]
     fn test_udp_recv_queue_tail_drops_on_overflow() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
 
         let mut proc = Process::new(9051);
         let mut host = MockHostIO::new();
@@ -52950,7 +52950,7 @@ impl HostIO for NetMock {
         // when the sigmask unblocks it, with the temp mask kept active for
         // the dequeue (sigsuspend_saved_mask pattern), and the EAGAIN park
         // must keep the swapped mask so the host sees it deliverable.
-        use wasm_posix_shared::signal::SIGCHLD;
+        use kandelo_shared::signal::SIGCHLD;
         let mut proc = Process::new(100);
         let mut host = MockHostIO::new();
 
@@ -53047,11 +53047,11 @@ impl HostIO for NetMock {
 
     #[test]
     fn epoll_copyout_delivers_one_shot_events_in_bounded_batches() {
-        use wasm_posix_shared::epoll::{EPOLLET, EPOLLIN, EPOLLONESHOT};
+        use kandelo_shared::epoll::{EPOLLET, EPOLLIN, EPOLLONESHOT};
 
         const COUNT: usize = 65;
         const ADDRESS: usize = 16;
-        const STRIDE: usize = size_of::<wasm_posix_shared::WasmEpollEvent>();
+        const STRIDE: usize = size_of::<kandelo_shared::WasmEpollEvent>();
         const TAG: u64 = 0xfeed_abcd_0000_0000;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -53766,7 +53766,7 @@ impl HostIO for NetMock {
 
     #[test]
     fn test_timerfd_create_refuses_clocks_without_timers() {
-        use wasm_posix_shared::clock::*;
+        use kandelo_shared::clock::*;
         let mut proc = Process::new(1);
         for clock in [CLOCK_REALTIME, CLOCK_MONOTONIC, CLOCK_BOOTTIME] {
             assert!(sys_timerfd_create(&mut proc, clock, 0).is_ok(), "{clock}");
@@ -53784,8 +53784,8 @@ impl HostIO for NetMock {
         // parked across an expiry never woke — libinput's button-debounce
         // timer (which gates button RELEASE delivery to Wayland clients)
         // hung on exactly this.
-        use wasm_posix_shared::WasmPollFd;
-        use wasm_posix_shared::poll::POLLIN;
+        use kandelo_shared::WasmPollFd;
+        use kandelo_shared::poll::POLLIN;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let fd = sys_timerfd_create(&mut proc, 0, 0).unwrap();
@@ -53830,9 +53830,9 @@ impl HostIO for NetMock {
         // already-expired the instant it was armed — libinput's 25 ms button
         // debounce fired immediately and its dispatch loop then never saw the
         // real expiry.
-        use wasm_posix_shared::WasmPollFd;
-        use wasm_posix_shared::clock::CLOCK_MONOTONIC;
-        use wasm_posix_shared::poll::POLLIN;
+        use kandelo_shared::WasmPollFd;
+        use kandelo_shared::clock::CLOCK_MONOTONIC;
+        use kandelo_shared::poll::POLLIN;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         // Realtime is far in the "future" relative to monotonic, as on Node.
@@ -53887,7 +53887,7 @@ impl HostIO for NetMock {
         // libinput waits on its timerfd through epoll (not bare poll), which
         // reaches the lazy refresh via the epoll→poll_check_depth recursion
         // arm — cover that shape, not just direct sys_poll.
-        use wasm_posix_shared::clock::CLOCK_MONOTONIC;
+        use kandelo_shared::clock::CLOCK_MONOTONIC;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         host.clock_time = (1_700_000_000, 0);
@@ -54086,7 +54086,7 @@ impl HostIO for NetMock {
 
     #[test]
     fn test_timerfd_poll_not_expired() {
-        use wasm_posix_shared::WasmPollFd;
+        use kandelo_shared::WasmPollFd;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let fd = sys_timerfd_create(&mut proc, 0, O_NONBLOCK).unwrap();
@@ -54139,7 +54139,7 @@ impl HostIO for NetMock {
     #[test]
     fn test_signalfd4_create() {
         let mut proc = Process::new(1);
-        use wasm_posix_shared::signal::SIGINT;
+        use kandelo_shared::signal::SIGINT;
         let mask = crate::signal::sig_bit(SIGINT);
         let fd = sys_signalfd4(&mut proc, -1, mask, 0).unwrap();
         assert!(fd >= 3);
@@ -54170,7 +54170,7 @@ impl HostIO for NetMock {
     #[test]
     fn test_signalfd4_update_existing() {
         let mut proc = Process::new(1);
-        use wasm_posix_shared::signal::{SIGINT, SIGTERM};
+        use kandelo_shared::signal::{SIGINT, SIGTERM};
         let mask1 = crate::signal::sig_bit(SIGINT);
         let fd = sys_signalfd4(&mut proc, -1, mask1, 0).unwrap();
 
@@ -54184,7 +54184,7 @@ impl HostIO for NetMock {
     fn test_signalfd4_read_no_signal_eagain() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::signal::SIGINT;
+        use kandelo_shared::signal::SIGINT;
         let mask = crate::signal::sig_bit(SIGINT);
         let fd = sys_signalfd4(&mut proc, -1, mask, O_NONBLOCK).unwrap();
 
@@ -54198,7 +54198,7 @@ impl HostIO for NetMock {
     fn test_signalfd4_read_with_pending_signal() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::signal::SIGINT;
+        use kandelo_shared::signal::SIGINT;
         let mask = crate::signal::sig_bit(SIGINT);
         let fd = sys_signalfd4(&mut proc, -1, mask, O_NONBLOCK).unwrap();
 
@@ -54218,8 +54218,8 @@ impl HostIO for NetMock {
 
     #[test]
     fn test_signalfd4_reads_main_directed_signal_without_exposing_it_to_workers() {
-        use wasm_posix_shared::signal::SIGXFSZ;
-        use wasm_posix_shared::WasmPollFd;
+        use kandelo_shared::signal::SIGXFSZ;
+        use kandelo_shared::WasmPollFd;
 
         let _guard = THREAD_IDENTITY_LOCK.lock().unwrap();
         set_test_current_tid(0);
@@ -54302,7 +54302,7 @@ impl HostIO for NetMock {
     fn test_signalfd4_read_ignores_unmasked_signals() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::signal::{SIGINT, SIGTERM};
+        use kandelo_shared::signal::{SIGINT, SIGTERM};
         let mask = crate::signal::sig_bit(SIGINT); // only watching SIGINT
         let fd = sys_signalfd4(&mut proc, -1, mask, O_NONBLOCK).unwrap();
 
@@ -54320,8 +54320,8 @@ impl HostIO for NetMock {
 
     #[test]
     fn test_signalfd4_poll_with_signal() {
-        use wasm_posix_shared::signal::SIGINT;
-        use wasm_posix_shared::WasmPollFd;
+        use kandelo_shared::signal::SIGINT;
+        use kandelo_shared::WasmPollFd;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let mask = crate::signal::sig_bit(SIGINT);
@@ -54975,7 +54975,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn test_sa_siginfo_flag_stored() {
-        use wasm_posix_shared::signal::*;
+        use kandelo_shared::signal::*;
         let mut proc = Process::new(1);
         // Set handler with SA_SIGINFO flag
         let (_, old_flags, _) = sys_sigaction(&mut proc, SIGUSR1, 42, SA_SIGINFO, 0).unwrap();
@@ -55007,7 +55007,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn test_standard_signal_coalesced() {
         let mut state = crate::signal::SignalState::new();
-        use wasm_posix_shared::signal::SIGUSR1;
+        use kandelo_shared::signal::SIGUSR1;
 
         // Raise SIGUSR1 (standard, signal 10) 3 times
         state.raise(SIGUSR1);
@@ -55052,7 +55052,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn test_mixed_standard_and_rt_signals() {
-        use wasm_posix_shared::signal::SIGINT;
+        use kandelo_shared::signal::SIGINT;
         let mut state = crate::signal::SignalState::new();
         let rt_sig = 40u32;
 
@@ -55326,7 +55326,7 @@ impl HostIO for RelSymlinkMock {
     fn test_mremap_shrink_in_place() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
+        use kandelo_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
         // mmap 3 pages
         let addr = proc.memory.mmap_anonymous(
             0,
@@ -55345,7 +55345,7 @@ impl HostIO for RelSymlinkMock {
     fn test_mremap_grow_in_place() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
+        use kandelo_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
         // mmap 1 page
         let addr = proc.memory.mmap_anonymous(
             0,
@@ -55363,7 +55363,7 @@ impl HostIO for RelSymlinkMock {
     fn test_mremap_grow_requires_matching_mapping_metadata() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
+        use kandelo_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
         let addr = proc.memory.mmap_anonymous(
             0,
             0x10000,
@@ -55393,7 +55393,7 @@ impl HostIO for RelSymlinkMock {
     fn test_mremap_maymove() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
+        use kandelo_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
         // mmap 1 page
         let addr1 = proc.memory.mmap_anonymous(
             0,
@@ -55423,7 +55423,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn test_mremap_move_keeps_shared_publication_and_protection_metadata() {
-        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, MAP_SHARED, PROT_READ, PROT_WRITE};
+        use kandelo_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, MAP_SHARED, PROT_READ, PROT_WRITE};
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let page = 65536;
@@ -55446,7 +55446,7 @@ impl HostIO for RelSymlinkMock {
     fn test_mremap_rejects_unsupported_flags() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
+        use kandelo_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
         let addr = proc.memory.mmap_anonymous(
             0,
             0x10000,
@@ -55470,7 +55470,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn test_mremap_grows_a_mapping_tail_in_place() {
-        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
+        use kandelo_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let page = 0x10000;
@@ -55486,7 +55486,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn test_mremap_fixed_replaces_the_destination_and_unmaps_the_source() {
-        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
+        use kandelo_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let page = 0x10000;
@@ -55515,7 +55515,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn test_mremap_refuses_part_of_a_shared_mapping() {
-        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_SHARED, PROT_READ, PROT_WRITE};
+        use kandelo_shared::mmap::{MAP_ANONYMOUS, MAP_SHARED, PROT_READ, PROT_WRITE};
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let page = 0x10000;
@@ -55529,7 +55529,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn psync_anonymous_keys_follow_split_and_move_but_not_replacement() {
-        use wasm_posix_shared::mmap::*;
+        use kandelo_shared::mmap::*;
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -55552,7 +55552,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn psync_kernel_file_keys_follow_offsets_and_survive_descriptor_close() {
-        use wasm_posix_shared::mmap::*;
+        use kandelo_shared::mmap::*;
 
         let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
         let mut proc = Process::new(1);
@@ -55571,7 +55571,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn psync_host_identity_hold_survives_close_and_unmap() {
-        use wasm_posix_shared::mmap::*;
+        use kandelo_shared::mmap::*;
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -55599,7 +55599,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn psync_exec_replaces_private_identity_and_discards_mappings() {
-        use wasm_posix_shared::mmap::*;
+        use kandelo_shared::mmap::*;
 
         let mut proc = Process::new(1);
         proc.psync_admitted = true;
@@ -55615,7 +55615,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn test_mremap_does_not_grow_a_private_file_mapping() {
-        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ};
+        use kandelo_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ};
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let page = 0x10000;
@@ -55634,7 +55634,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn test_madvise_validates_advice_alignment_and_mapping() {
-        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
+        use kandelo_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let page = 0x10000;
@@ -55661,7 +55661,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn test_madvise_dontneed_zero_fills_private_anonymous_memory_only() {
-        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_FIXED, MAP_PRIVATE, MAP_SHARED, PROT_READ, PROT_WRITE};
+        use kandelo_shared::mmap::{MAP_ANONYMOUS, MAP_FIXED, MAP_PRIVATE, MAP_SHARED, PROT_READ, PROT_WRITE};
         let page = 0x10000;
         let rw = PROT_READ | PROT_WRITE;
         let mut proc = Process::new(1);
@@ -56022,7 +56022,7 @@ impl HostIO for RelSymlinkMock {
         stat.st_uid = 100;
         stat.st_gid = 200;
         let mut statfs = default_statfs();
-        statfs.f_flags &= !wasm_posix_shared::statfs_flags::ST_NOSUID;
+        statfs.f_flags &= !kandelo_shared::statfs_flags::ST_NOSUID;
 
         assert_eq!(
             propose_set_id_transition(&stat, &statfs),
@@ -56165,11 +56165,11 @@ impl HostIO for RelSymlinkMock {
             sys_fstat(&proc, &mut host, fd).unwrap().st_ino,
         );
         // Two descriptions of one file conflict over a lock on it.
-        sys_flock(&mut proc, &mut locks, fd, wasm_posix_shared::flock_op::LOCK_EX, &mut host).unwrap();
+        sys_flock(&mut proc, &mut locks, fd, kandelo_shared::flock_op::LOCK_EX, &mut host).unwrap();
         assert_eq!(
             sys_flock(
                 &mut proc, &mut locks, reader,
-                wasm_posix_shared::flock_op::LOCK_EX | wasm_posix_shared::flock_op::LOCK_NB, &mut host,
+                kandelo_shared::flock_op::LOCK_EX | kandelo_shared::flock_op::LOCK_NB, &mut host,
             ),
             Err(Errno::EAGAIN),
         );
@@ -56207,7 +56207,7 @@ impl HostIO for RelSymlinkMock {
         let mut proc = Process::new(42);
         let mut host = MockHostIO::new();
         let (socket, _peer) = {
-            use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM};
+            use kandelo_shared::socket::{AF_UNIX, SOCK_STREAM};
             sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap()
         };
         let event = sys_eventfd2(&mut proc, 0, 0).unwrap();
@@ -56421,15 +56421,15 @@ impl HostIO for RelSymlinkMock {
     fn fb0_stat_is_chr() {
         let st = virtual_device_stat(VirtualDevice::Fb0, 0, 0);
         assert_eq!(
-            st.st_mode & wasm_posix_shared::mode::S_IFMT,
-            wasm_posix_shared::mode::S_IFCHR
+            st.st_mode & kandelo_shared::mode::S_IFMT,
+            kandelo_shared::mode::S_IFCHR
         );
         assert_eq!(st.st_ino, VirtualDevice::Fb0.ino());
     }
 
     #[test]
     fn fbioget_vscreeninfo_returns_640x400_bgra32() {
-        use wasm_posix_shared::fbdev::*;
+        use kandelo_shared::fbdev::*;
         let _device = crate::framebuffer::lock_device_for_test();
 
         let mut proc = Process::new(1);
@@ -56455,7 +56455,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn fbioget_fscreeninfo_reports_correct_smem_len() {
-        use wasm_posix_shared::fbdev::*;
+        use kandelo_shared::fbdev::*;
         let _device = crate::framebuffer::lock_device_for_test();
 
         let mut proc = Process::new(1);
@@ -56475,7 +56475,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn fbiopan_display_succeeds() {
-        use wasm_posix_shared::fbdev::*;
+        use kandelo_shared::fbdev::*;
         let _device = crate::framebuffer::lock_device_for_test();
 
         let mut proc = Process::new(1);
@@ -56495,7 +56495,7 @@ impl HostIO for RelSymlinkMock {
         bits_per_pixel: u32,
         activate: u32,
     ) -> Result<(), Errno> {
-        let mut v = wasm_posix_shared::fbdev::FbVarScreenInfo::default();
+        let mut v = kandelo_shared::fbdev::FbVarScreenInfo::default();
         v.xres = xres;
         v.yres = yres;
         v.bits_per_pixel = bits_per_pixel;
@@ -56504,7 +56504,7 @@ impl HostIO for RelSymlinkMock {
         unsafe {
             core::ptr::write_unaligned(buf.as_mut_ptr() as *mut _, v);
         }
-        sys_ioctl(proc, host, fd, wasm_posix_shared::fbdev::FBIOPUT_VSCREENINFO, &mut buf)
+        sys_ioctl(proc, host, fd, kandelo_shared::fbdev::FBIOPUT_VSCREENINFO, &mut buf)
     }
 
     #[test]
@@ -56544,9 +56544,9 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn fbioput_vscreeninfo_selects_the_mode_screeninfo_and_mmap_follow() {
-        use wasm_posix_shared::fbdev::*;
-        use wasm_posix_shared::flags::O_RDWR;
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
+        use kandelo_shared::fbdev::*;
+        use kandelo_shared::flags::O_RDWR;
+        use kandelo_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
         let _device = crate::framebuffer::lock_device_for_test();
 
         let mut proc = Process::new(1);
@@ -56588,7 +56588,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn fbioput_vscreeninfo_mode_drives_write_binding_and_seek_end() {
-        use wasm_posix_shared::flags::O_RDWR;
+        use kandelo_shared::flags::O_RDWR;
         let _device = crate::framebuffer::lock_device_for_test();
 
         let mut proc = Process::new(1);
@@ -56623,7 +56623,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn fb0_owned_by_another_process_refuses_mode_change_and_binding() {
         use core::sync::atomic::Ordering;
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
+        use kandelo_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
         let _device = crate::framebuffer::lock_device_for_test();
 
         // A fork child keeps the parent's fb fd but not its ownership.
@@ -56660,7 +56660,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn write_fb0_lazy_binds_and_forwards_pixels() {
-        use wasm_posix_shared::flags::O_RDWR;
+        use kandelo_shared::flags::O_RDWR;
         let _device = crate::framebuffer::lock_device_for_test();
 
         let mut proc = Process::new(1);
@@ -56705,8 +56705,8 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn mmap_fb0_records_binding_and_calls_host() {
-        use wasm_posix_shared::flags::O_RDWR;
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
+        use kandelo_shared::flags::O_RDWR;
+        use kandelo_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
         let _device = crate::framebuffer::lock_device_for_test();
 
         let mut proc = Process::new(1);
@@ -56747,8 +56747,8 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn second_mmap_of_fb0_returns_einval() {
-        use wasm_posix_shared::flags::O_RDWR;
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
+        use kandelo_shared::flags::O_RDWR;
+        use kandelo_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
         let _device = crate::framebuffer::lock_device_for_test();
 
         let mut proc = Process::new(1);
@@ -56784,8 +56784,8 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn mmap_fb0_with_wrong_length_returns_einval() {
-        use wasm_posix_shared::flags::O_RDWR;
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
+        use kandelo_shared::flags::O_RDWR;
+        use kandelo_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
         let _device = crate::framebuffer::lock_device_for_test();
 
         let mut proc = Process::new(1);
@@ -56812,8 +56812,8 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn a_vfork_child_cannot_show_its_parents_memory() {
-        use wasm_posix_shared::flags::O_RDWR;
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_WRITE};
+        use kandelo_shared::flags::O_RDWR;
+        use kandelo_shared::mmap::{MAP_SHARED, PROT_WRITE};
         let _device = crate::framebuffer::lock_device_for_test();
 
         let mut proc = Process::new(1);
@@ -56829,8 +56829,8 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn munmap_of_fb_region_clears_binding_and_unbinds_host() {
         use core::sync::atomic::Ordering;
-        use wasm_posix_shared::flags::O_RDWR;
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
+        use kandelo_shared::flags::O_RDWR;
+        use kandelo_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
         let _device = crate::framebuffer::lock_device_for_test();
 
         let mut proc = Process::new(1);
@@ -56860,8 +56860,8 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn exec_commit_unbinds_fb_mapping_but_keeps_open_fd_owner() {
         use core::sync::atomic::Ordering;
-        use wasm_posix_shared::flags::O_RDWR;
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
+        use kandelo_shared::flags::O_RDWR;
+        use kandelo_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
         let _device = crate::framebuffer::lock_device_for_test();
 
         let mut proc = Process::new(1);
@@ -56893,8 +56893,8 @@ impl HostIO for RelSymlinkMock {
     /// Map `/dev/fb0` in `proc`, leaving the fd open unless `close_fd`.
     fn map_fb0_for_exit_test(proc: &mut Process, host: &mut TrackingHostIO, close_fd: bool) {
         use core::sync::atomic::Ordering;
-        use wasm_posix_shared::flags::O_RDWR;
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
+        use kandelo_shared::flags::O_RDWR;
+        use kandelo_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
         crate::process_table::FB0_OWNER.store(-1, Ordering::SeqCst);
 
         let fd = sys_open(proc, host, b"/dev/fb0", O_RDWR, 0).unwrap();
@@ -56945,7 +56945,7 @@ impl HostIO for RelSymlinkMock {
         let mut host = TrackingHostIO::new();
         map_fb0_for_exit_test(&mut proc, &mut host, true);
 
-        sys_exit_by_signal(&mut proc, &mut host, wasm_posix_shared::signal::SIGKILL);
+        sys_exit_by_signal(&mut proc, &mut host, kandelo_shared::signal::SIGKILL);
 
         assert_eq!(proc.state, ProcessState::Exited);
         assert!(proc.fb_binding.is_none());
@@ -56958,9 +56958,9 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn releasing_fb0_restores_the_boot_mode() {
         use core::sync::atomic::Ordering;
-        use wasm_posix_shared::fbdev::*;
-        use wasm_posix_shared::flags::O_RDWR;
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
+        use kandelo_shared::fbdev::*;
+        use kandelo_shared::flags::O_RDWR;
+        use kandelo_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
         let _device = crate::framebuffer::lock_device_for_test();
         let boot = crate::framebuffer::Geometry { width: 640, height: 400 };
         let selected = crate::framebuffer::Geometry { width: 1280, height: 800 };
@@ -57057,8 +57057,8 @@ impl HostIO for RelSymlinkMock {
     fn mice_stat_is_chr() {
         let st = virtual_device_stat(VirtualDevice::Mice, 0, 0);
         assert_eq!(
-            st.st_mode & wasm_posix_shared::mode::S_IFMT,
-            wasm_posix_shared::mode::S_IFCHR
+            st.st_mode & kandelo_shared::mode::S_IFMT,
+            kandelo_shared::mode::S_IFCHR
         );
         assert_eq!(st.st_ino, VirtualDevice::Mice.ino());
     }
@@ -57141,7 +57141,7 @@ impl HostIO for RelSymlinkMock {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let st = sys_stat(&mut proc, &mut host, b"/dev/kandelo/clipboard").unwrap();
-        assert_eq!(st.st_mode & wasm_posix_shared::mode::S_IFMT, wasm_posix_shared::mode::S_IFCHR);
+        assert_eq!(st.st_mode & kandelo_shared::mode::S_IFMT, kandelo_shared::mode::S_IFCHR);
         assert_eq!(st.st_rdev, makedev(10, 250));
         assert_eq!(st.st_ino, VirtualDevice::Clipboard.ino());
         assert_eq!(
@@ -57232,7 +57232,7 @@ impl HostIO for RelSymlinkMock {
         ack[..4].copy_from_slice(&seq.to_le_bytes());
         assert_eq!(sys_write(&mut proc, &mut host, fd, &ack), Ok(8));
         let answered = crate::device_notice::DeviceNotice {
-            kind: wasm_posix_shared::device_notice_wire::KIND_COMPUTER_REQUEST,
+            kind: kandelo_shared::device_notice_wire::KIND_COMPUTER_REQUEST,
             id: 1,
             status: 0,
         };
@@ -57241,7 +57241,7 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(sys_write(&mut proc, &mut host, fd, &ack[..4]), Err(Errno::EINVAL));
         // The agent's report of the desktop selection is one write too.
         let mut rec = Vec::new();
-        for w in [1u32, wasm_posix_shared::clipboard::KIND_GUEST_TEXT, 0, 3] {
+        for w in [1u32, kandelo_shared::clipboard::KIND_GUEST_TEXT, 0, 3] {
             rec.extend_from_slice(&w.to_le_bytes());
         }
         rec.extend_from_slice(b"out");
@@ -57372,8 +57372,8 @@ impl HostIO for RelSymlinkMock {
     fn dsp_stat_is_chr() {
         let st = virtual_device_stat(VirtualDevice::Dsp, 0, 0);
         assert_eq!(
-            st.st_mode & wasm_posix_shared::mode::S_IFMT,
-            wasm_posix_shared::mode::S_IFCHR
+            st.st_mode & kandelo_shared::mode::S_IFMT,
+            kandelo_shared::mode::S_IFCHR
         );
         assert_eq!(st.st_ino, VirtualDevice::Dsp.ino());
     }
@@ -57395,8 +57395,8 @@ impl HostIO for RelSymlinkMock {
         .unwrap();
         let st = sys_fstat(&mut proc, &mut host, fd).unwrap();
         assert_eq!(
-            st.st_mode & wasm_posix_shared::mode::S_IFMT,
-            wasm_posix_shared::mode::S_IFCHR
+            st.st_mode & kandelo_shared::mode::S_IFMT,
+            kandelo_shared::mode::S_IFCHR
         );
         assert_eq!(st.st_ino, VirtualDevice::Dsp.ino());
         sys_close(&mut proc, &mut host, fd).unwrap();
@@ -57620,8 +57620,8 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn caught_signal_interrupts_only_unprogressed_dsp_waits_and_keeps_close_live() {
-        use wasm_posix_shared::oss::{SNDCTL_DSP_RESET, SNDCTL_DSP_SETFRAGMENT, SNDCTL_DSP_SYNC};
-        use wasm_posix_shared::signal::{SA_RESTART, SIGUSR1};
+        use kandelo_shared::oss::{SNDCTL_DSP_RESET, SNDCTL_DSP_SETFRAGMENT, SNDCTL_DSP_SYNC};
+        use kandelo_shared::signal::{SA_RESTART, SIGUSR1};
 
         let _g = TEST_AUDIO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::audio::reset_for_test();
@@ -57730,7 +57730,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dsp_reconfiguration_and_unsupported_operations_fail_truthfully() {
-        use wasm_posix_shared::oss::*;
+        use kandelo_shared::oss::*;
 
         let _g = TEST_AUDIO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::audio::reset_for_test();
@@ -57800,7 +57800,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dsp_ioctl_negotiation_geometry_and_queries_are_truthful() {
-        use wasm_posix_shared::oss::*;
+        use kandelo_shared::oss::*;
         let _g = TEST_AUDIO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::audio::reset_for_test();
 
@@ -57843,7 +57843,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dsp_backpressure_poll_reset_and_final_close_follow_audio_clock() {
-        use wasm_posix_shared::oss::*;
+        use kandelo_shared::oss::*;
         let _g = TEST_AUDIO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::audio::reset_for_test();
         let mut proc = Process::new(1);
@@ -57882,8 +57882,8 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dsp_fatal_sink_polls_error_and_final_close_releases_ownership() {
-        use wasm_posix_shared::oss::SNDCTL_DSP_GETOSPACE;
-        use wasm_posix_shared::poll::{POLLERR, POLLOUT};
+        use kandelo_shared::oss::SNDCTL_DSP_GETOSPACE;
+        use kandelo_shared::poll::{POLLERR, POLLOUT};
 
         let _g = TEST_AUDIO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::audio::reset_for_test();
@@ -57911,7 +57911,7 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(pollfd.revents, POLLERR);
 
         let mut output_space =
-            [0; core::mem::size_of::<wasm_posix_shared::oss::AudioBufInfo>()];
+            [0; core::mem::size_of::<kandelo_shared::oss::AudioBufInfo>()];
         assert_eq!(
             sys_ioctl(
                 &mut owner,
@@ -58020,7 +58020,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dri_ioctl_version_reports_the_driver_strings_with_full_lengths() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
@@ -58060,7 +58060,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dri_ioctl_version_uses_native_wasm64_layout_without_pointer_truncation() {
-        use wasm_posix_shared::dri::DRM_IOCTL_VERSION_WASM64;
+        use kandelo_shared::dri::DRM_IOCTL_VERSION_WASM64;
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -58136,7 +58136,7 @@ impl HostIO for RelSymlinkMock {
                 &mut proc,
                 &mut host,
                 fd,
-                wasm_posix_shared::ioctl_contract::SIOCGIFCONF,
+                kandelo_shared::ioctl_contract::SIOCGIFCONF,
                 &mut buf,
             )
             .unwrap();
@@ -58164,7 +58164,7 @@ impl HostIO for RelSymlinkMock {
                 &mut proc,
                 &mut host,
                 fd,
-                wasm_posix_shared::ioctl_contract::SIOCGIFCONF,
+                kandelo_shared::ioctl_contract::SIOCGIFCONF,
                 &mut buf,
             )
             .unwrap();
@@ -58197,7 +58197,7 @@ impl HostIO for RelSymlinkMock {
                 &mut proc,
                 &mut host,
                 fd,
-                wasm_posix_shared::ioctl_contract::SIOCGIFCONF,
+                kandelo_shared::ioctl_contract::SIOCGIFCONF,
                 &mut buf,
             )
             .unwrap();
@@ -58223,7 +58223,7 @@ impl HostIO for RelSymlinkMock {
                 &mut proc,
                 &mut host,
                 fd,
-                wasm_posix_shared::ioctl_contract::SIOCGIFCONF,
+                kandelo_shared::ioctl_contract::SIOCGIFCONF,
                 &mut buf,
             )
             .unwrap();
@@ -58245,7 +58245,7 @@ impl HostIO for RelSymlinkMock {
                 &mut proc,
                 &mut host,
                 fd,
-                wasm_posix_shared::ioctl_contract::SIOCGIFCONF,
+                kandelo_shared::ioctl_contract::SIOCGIFCONF,
                 &mut negative,
             ),
             Err(Errno::EINVAL),
@@ -58264,7 +58264,7 @@ impl HostIO for RelSymlinkMock {
                 &mut proc,
                 &mut host,
                 fd,
-                wasm_posix_shared::ioctl_contract::SIOCGIFCONF,
+                kandelo_shared::ioctl_contract::SIOCGIFCONF,
                 &mut wide,
             ),
             Err(Errno::EFAULT),
@@ -58273,7 +58273,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dri_nested_u64_pointer_rejects_instead_of_aliasing_low_memory() {
-        use wasm_posix_shared::dri::{
+        use kandelo_shared::dri::{
             KandeloDrmModeCardRes, KandeloDrmModeGetConnector, DRM_IOCTL_MODE_GETCONNECTOR,
             DRM_IOCTL_MODE_GETRESOURCES,
         };
@@ -58337,7 +58337,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dri_connector_mode_query_respects_capacity_and_validates_all_outputs() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
@@ -58387,7 +58387,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dri_ioctl_get_cap_known_and_unknown() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
@@ -58440,7 +58440,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dri_ioctl_permit_rejects_unknown_drm_requests_and_applies_node_rules() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         crate::dri::kms::reset_for_test();
         let mut proc = Process::new(1);
@@ -58491,7 +58491,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn kms_property_outputs_are_probed_before_any_write() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         use crate::dri::kms;
         let _g_master = crate::dri::master::lock_for_test();
         let mut proc = Process::new(1);
@@ -58512,7 +58512,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn kms_property_enum_outputs_are_probed_before_any_write() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         use crate::dri::kms;
         let _g_master = crate::dri::master::lock_for_test();
         let mut proc = Process::new(1);
@@ -58533,7 +58533,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn kms_connector_all_outputs_are_probed_before_any_write() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         use crate::dri::kms;
         let _g_master = crate::dri::master::lock_for_test();
         let mut proc = Process::new(1);
@@ -58570,15 +58570,15 @@ impl HostIO for RelSymlinkMock {
     pub(crate) fn kms_master_card0(proc: &mut Process, host: &mut MockHostIO) -> i32 {
         let fd = sys_open(proc, host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
         let mut buf = [0u8; 16];
-        sys_ioctl(proc, host, fd, wasm_posix_shared::dri::DRM_IOCTL_SET_MASTER, &mut buf).unwrap();
+        sys_ioctl(proc, host, fd, kandelo_shared::dri::DRM_IOCTL_SET_MASTER, &mut buf).unwrap();
         fd
     }
 
     const KMS_TEST_CONNECTORS_PTR: u32 = 0x1000;
 
-    pub(crate) fn kms_modeset(host: &mut MockHostIO, fb_id: u32) -> wasm_posix_shared::dri::KandeloDrmModeGetCrtc {
+    pub(crate) fn kms_modeset(host: &mut MockHostIO, fb_id: u32) -> kandelo_shared::dri::KandeloDrmModeGetCrtc {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let at = KMS_TEST_CONNECTORS_PTR as usize;
         host.proc_memory[at..at + 4].copy_from_slice(&kms::CONNECTOR_ID.to_le_bytes());
         KandeloDrmModeGetCrtc {
@@ -58594,7 +58594,7 @@ impl HostIO for RelSymlinkMock {
 
     /// The connector's 640x480 mode (the mock host reports no preferred
     /// mode, so it comes first).
-    pub(crate) fn kms_test_mode() -> wasm_posix_shared::dri::KandeloDrmModeModeinfo {
+    pub(crate) fn kms_test_mode() -> kandelo_shared::dri::KandeloDrmModeModeinfo {
         let mode = crate::dri::modes::connector_modes(Default::default())[0];
         assert_eq!((mode.hdisplay, mode.vdisplay), (640, 480));
         mode
@@ -58607,7 +58607,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn kms_reports_the_caps_a_legacy_compositor_requires() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -58635,7 +58635,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn kms_client_caps_follow_linux() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -58659,7 +58659,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn kms_lists_the_primary_plane_only_with_universal_planes() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -58700,7 +58700,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn kms_cursor_discovery_includes_the_negotiated_cursor_plane() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _master = crate::dri::master::lock_for_test();
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -58728,7 +58728,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_cursor_discovery_probes_outputs_and_preserves_immutable_type() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _master = crate::dri::master::lock_for_test();
         let mut proc = Process::new(1); let mut host = MockHostIO::new();
         host.cursor_supported = true;
@@ -58767,7 +58767,7 @@ impl HostIO for RelSymlinkMock {
 
     fn kms_cursor_fb(proc: &mut Process, host: &mut MockHostIO, fd: i32,
         width: u32, height: u32, offset: u32) -> (u32, u32, u32) {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let dumb = kms_ioctl(proc, host, fd, DRM_IOCTL_MODE_CREATE_DUMB,
             KandeloDrmModeCreateDumb { width: 64, height: 64, bpp: 32, ..Default::default() }).unwrap();
         let mut fb = KandeloDrmModeFbCmd2 { width, height,
@@ -58785,7 +58785,7 @@ impl HostIO for RelSymlinkMock {
     /// created through `fd`, so planes are scanned out (a dark CRTC shows
     /// no cursor). Returns the primary framebuffer.
     fn kms_light_crtc(proc: &mut Process, host: &mut MockHostIO, fd: i32) -> u32 {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let dumb = kms_ioctl(proc, host, fd, DRM_IOCTL_MODE_CREATE_DUMB,
             KandeloDrmModeCreateDumb { width: 640, height: 480, bpp: 32, ..Default::default() }).unwrap();
         let mut fb = KandeloDrmModeFbCmd2 { width: 640, height: 480,
@@ -58804,8 +58804,8 @@ impl HostIO for RelSymlinkMock {
     }
 
     fn kms_cursor_plane(proc: &mut Process, host: &mut MockHostIO, fd: i32)
-        -> wasm_posix_shared::dri::KandeloDrmModeGetPlane {
-        use wasm_posix_shared::dri::*;
+        -> kandelo_shared::dri::KandeloDrmModeGetPlane {
+        use kandelo_shared::dri::*;
         kms_ioctl(proc, host, fd, DRM_IOCTL_MODE_GETPLANE,
             KandeloDrmModeGetPlane { plane_id: crate::dri::kms::CURSOR_PLANE_ID,
                 ..Default::default() }).unwrap()
@@ -58814,7 +58814,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_getfb_cursor_chain_owns_fresh_handles_and_actual_plane_state() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _master = crate::dri::master::lock_for_test();
         let _bo = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut proc = Process::new(1);
@@ -58871,7 +58871,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_getfb_is_device_wide_but_mutations_remain_creator_owned() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _master = crate::dri::master::lock_for_test();
         let _bo = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         for cleanup in ["rmfb", "closefb", "close"] {
@@ -58930,7 +58930,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_cursor_plane_rejects_unsupported_layouts_before_mutation() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _master = crate::dri::master::lock_for_test();
         let _bo = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut proc = Process::new(1);
@@ -58968,7 +58968,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_cursor_records_preserve_actual_same_bo_framebuffer_identity() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _master = crate::dri::master::lock_for_test();
         let _bo = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut proc = Process::new(1); let mut host = MockHostIO::new();
@@ -59004,7 +59004,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_cursor_delayed_removal_does_not_hide_a_replacement_image() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _master = crate::dri::master::lock_for_test();
         let _bo = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut proc = Process::new(1); let mut host = MockHostIO::new();
@@ -59038,7 +59038,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn kms_getfb_rejections_do_not_allocate_handles_or_references() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _master = crate::dri::master::lock_for_test();
         let _bo = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut proc = Process::new(1); let mut host = MockHostIO::new();
@@ -59060,7 +59060,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn kms_rejects_framebuffer_views_outside_their_backing_before_publication() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _master = crate::dri::master::lock_for_test();
         let _bo = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         for gpu in [false, true] {
@@ -59120,7 +59120,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn kms_accepts_each_advertised_scanout_format_and_rejects_unknown_formats() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _master = crate::dri::master::lock_for_test();
         let _bo = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut proc = Process::new(1);
@@ -59147,7 +59147,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn kms_addfb2_takes_single_and_two_channel_planes_at_their_own_pitch() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -59186,7 +59186,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_properties_resolve_through_object_any() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -59249,7 +59249,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_dpms_and_cursor_require_master_and_validate_handles() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         kms::reset_for_test();
         let mut proc = Process::new(1);
@@ -59289,7 +59289,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_obj_setproperty_cursor2_and_propblob_follow_linux() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         kms::reset_for_test();
         let mut proc = Process::new(1);
@@ -59342,7 +59342,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn kms_master_authenticates_a_reopened_node_and_rejects_magic_zero() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         crate::dri::kms::reset_for_test();
         let mut proc = Process::new(1);
@@ -59398,7 +59398,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_setcrtc_needs_a_known_fb_and_getcrtc_reports_the_mode() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         kms::reset_for_test();
@@ -59445,7 +59445,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_setcrtc_rejects_a_bad_connector_list() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -59535,7 +59535,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dri_ioctl_create_dumb_returns_handle_pitch_size() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
@@ -59569,7 +59569,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dri_ioctl_create_dumb_rejects_invalid_inputs() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
@@ -59655,7 +59655,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dri_ioctl_map_dumb_rejects_gpu_tier_bo() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
         // A GPU bo is a kgpu bo, which only a kgpu display computer has.
@@ -59685,7 +59685,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dri_ioctl_map_dumb_returns_bo_id_shifted_offset() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
@@ -59731,7 +59731,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dri_ioctl_map_dumb_unknown_handle_returns_enoent() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
@@ -59751,7 +59751,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dri_ioctl_destroy_dumb_releases_handle_and_bo() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
@@ -59828,7 +59828,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dri_ioctl_gem_close_is_equivalent_to_destroy_dumb() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
@@ -59875,7 +59875,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dri_ioctl_prime_handle_to_fd_returns_new_fd_with_prime_state() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g = crate::dri::bo::TEST_REGISTRY_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -59908,7 +59908,7 @@ impl HostIO for RelSymlinkMock {
         // PRIME_HANDLE_TO_FD on that handle.
         let req = KandeloDrmPrimeHandle {
             handle: created.handle,
-            flags: wasm_posix_shared::flags::O_CLOEXEC,
+            flags: kandelo_shared::flags::O_CLOEXEC,
             fd: -1,
         };
         let mut pbuf = [0u8; core::mem::size_of::<KandeloDrmPrimeHandle>()];
@@ -59934,14 +59934,14 @@ impl HostIO for RelSymlinkMock {
 
         // O_CLOEXEC propagates to FD_CLOEXEC.
         assert_ne!(
-            prime_entry.fd_flags & wasm_posix_shared::fd_flags::FD_CLOEXEC,
+            prime_entry.fd_flags & kandelo_shared::fd_flags::FD_CLOEXEC,
             0
         );
 
         // It seeks like a Linux dma-buf: SEEK_END reports the buffer's real
         // size (what a compositor checks a claimed pool size against),
         // SEEK_SET 0 rewinds, anything else is EINVAL.
-        use wasm_posix_shared::seek::{SEEK_CUR, SEEK_END, SEEK_SET};
+        use kandelo_shared::seek::{SEEK_CUR, SEEK_END, SEEK_SET};
         assert_eq!(
             sys_lseek(&mut proc, &mut host, out.fd, 0, SEEK_END),
             Ok(created.size as i64)
@@ -59959,7 +59959,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dri_ioctl_prime_fd_to_handle_roundtrip() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g = crate::dri::bo::TEST_REGISTRY_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -60055,7 +60055,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dri_ioctl_prime_fd_to_handle_rejects_non_prime_fd() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g = crate::dri::bo::TEST_REGISTRY_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -60088,7 +60088,7 @@ impl HostIO for RelSymlinkMock {
     fn close_releases_dri_handles_and_destroys_host_bo() {
         // Closing the last fd that references a bo must decref the bo
         // to 0 and ask the host to destroy its SAB backing.
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g = crate::dri::bo::TEST_REGISTRY_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -60132,7 +60132,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn fstat_of_a_prime_fd_reports_an_untyped_inode_of_the_buffer_size() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g = crate::dri::bo::TEST_REGISTRY_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -60171,7 +60171,7 @@ impl HostIO for RelSymlinkMock {
     /// never composited.
     #[test]
     fn queued_prime_fd_holds_its_own_bo_reference_across_sender_close() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g = crate::dri::bo::TEST_REGISTRY_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -60233,7 +60233,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn queued_dri_file_keeps_namespace_across_sender_close_peek_and_discard() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _guard = SCM_RIGHTS_LIFETIME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         for receive in [false, true] {
@@ -60271,8 +60271,8 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn forced_removal_drains_queued_dri_and_prime_namespaces() {
-        use wasm_posix_shared::dri::*;
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM};
+        use kandelo_shared::dri::*;
+        use kandelo_shared::socket::{AF_UNIX, SOCK_DGRAM};
         let _g = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _guard = SCM_RIGHTS_LIFETIME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         for prime in [false, true] {
@@ -60332,7 +60332,7 @@ impl HostIO for RelSymlinkMock {
         // After PRIME_HANDLE_TO_FD, the bo refcount is 2 (original +
         // prime). Closing only the prime fd decrements to 1; closing
         // the original fd then destroys the bo.
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g = crate::dri::bo::TEST_REGISTRY_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -60400,7 +60400,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn kms_set_and_drop_master_round_trip() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK
             .lock()
@@ -60477,7 +60477,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn kms_second_set_master_from_other_pid_is_ebusy() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK
             .lock()
@@ -60497,7 +60497,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn kms_close_releases_master() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK
             .lock()
@@ -60514,7 +60514,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn kms_getresources_reports_one_crtc_one_connector_one_encoder() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK
             .lock()
@@ -60549,7 +60549,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn kms_getcrtc_only_id_one_else_enoent() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK
             .lock()
@@ -60582,7 +60582,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn kms_cursor_gates_requests_and_retains_bo_until_hidden_or_closed() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _master = crate::dri::master::lock_for_test();
         let _registry = crate::dri::bo::TEST_REGISTRY_LOCK
             .lock()
@@ -60726,7 +60726,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn kms_addfb_then_setcrtc_then_page_flip_happy_path() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK
             .lock()
@@ -60931,7 +60931,7 @@ impl HostIO for RelSymlinkMock {
         // via `kms_set_fb`, the pump keeps scanning out the SETCRTC-era
         // fb forever, which is the client's BACK buffer every other
         // frame, and the desktop flickers with half-composited frames.
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK
             .lock()
@@ -61019,7 +61019,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn kms_setcrtc_without_master_returns_eacces() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK
             .lock()
@@ -61051,7 +61051,7 @@ impl HostIO for RelSymlinkMock {
     }
 
     fn kms_dumb_fb(proc: &mut Process, host: &mut MockHostIO, fd: i32) -> (u32, crate::dri::BoId) {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let created = kms_ioctl(
             proc,
             host,
@@ -61070,7 +61070,7 @@ impl HostIO for RelSymlinkMock {
     }
 
     fn kms_scan_out(proc: &mut Process, host: &mut MockHostIO, fd: i32, fb_id: u32) {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let crtc = kms_modeset(host, fb_id);
         kms_ioctl(proc, host, fd, DRM_IOCTL_MODE_SETCRTC, crtc).unwrap();
     }
@@ -61082,7 +61082,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_closefb_keeps_the_scanout_fb_until_the_crtc_replaces_it() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -61116,7 +61116,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_rmfb_of_the_scanout_fb_disables_the_crtc() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -61137,7 +61137,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_fb_ids_are_unique_across_card_files() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -61184,7 +61184,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_setcrtc_without_a_mode_disables_the_crtc() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -61213,7 +61213,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_getplane_with_a_null_format_pointer_fails_with_efault() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -61261,13 +61261,13 @@ impl HostIO for RelSymlinkMock {
     fn wait_vblank(proc: &mut Process, host: &mut MockHostIO, fd: i32, request: [u8; 16])
         -> Result<[u8; 16], Errno> {
         let mut buf = request;
-        sys_ioctl(proc, host, fd, wasm_posix_shared::dri::DRM_IOCTL_WAIT_VBLANK, &mut buf).map(|()| buf)
+        sys_ioctl(proc, host, fd, kandelo_shared::dri::DRM_IOCTL_WAIT_VBLANK, &mut buf).map(|()| buf)
     }
 
     /// Look whether a wait is over, as the kernel does with the call it keeps:
     /// on the request as the last look left it.
     fn look_at_vblank(proc: &mut Process, host: &mut MockHostIO, fd: i32, request: &mut [u8; 16]) -> Result<(), Errno> {
-        sys_ioctl(proc, host, fd, wasm_posix_shared::dri::DRM_IOCTL_WAIT_VBLANK, request)
+        sys_ioctl(proc, host, fd, kandelo_shared::dri::DRM_IOCTL_WAIT_VBLANK, request)
     }
 
     fn le_u32(bytes: &[u8], at: usize) -> u32 {
@@ -61293,7 +61293,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_wait_vblank_rejects_a_disabled_crtc_signal_and_unknown_or_high_crtc_bits() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -61319,7 +61319,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_wait_vblank_blocks_until_the_host_vblank_reaches_a_relative_target() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -61375,7 +61375,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_wait_vblank_absolute_nextonmiss_and_the_three_second_timeout() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -61408,7 +61408,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_wait_vblank_event_is_queued_for_its_target_vblank() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -61451,7 +61451,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_wait_vblank_wasm64_uses_the_lp64_union() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -61480,7 +61480,7 @@ impl HostIO for RelSymlinkMock {
     // -----------------------------------------------------------------
 
     fn kms_fb(proc: &mut Process, host: &mut MockHostIO, fd: i32, width: u32, height: u32, format: u32) -> u32 {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let created = kms_ioctl(proc, host, fd, DRM_IOCTL_MODE_CREATE_DUMB,
             KandeloDrmModeCreateDumb { width, height, bpp: 32, ..Default::default() }).unwrap();
         let mut fb = KandeloDrmModeFbCmd2 { width, height, pixel_format: format, ..Default::default() };
@@ -61490,7 +61490,7 @@ impl HostIO for RelSymlinkMock {
     }
 
     fn page_flip(proc: &mut Process, host: &mut MockHostIO, fd: i32, fb_id: u32, flags: u32) -> Result<(), Errno> {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         kms_ioctl(proc, host, fd, DRM_IOCTL_MODE_PAGE_FLIP, KandeloDrmModeCrtcPageFlip {
             crtc_id: crate::dri::kms::CRTC_ID, fb_id, flags, reserved: 0, user_data: 0x77 }).map(|_| ())
     }
@@ -61498,7 +61498,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_page_flip_checks_master_flags_reserved_and_crtc_before_any_state() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -61528,7 +61528,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_page_flip_needs_a_bound_crtc_a_covering_fb_and_the_same_format() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -61562,7 +61562,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_page_flip_sends_an_event_only_when_asked_and_is_busy_per_crtc() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -61612,7 +61612,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_turning_the_crtc_off_ends_vblank_waits_and_sends_queued_events() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -61660,7 +61660,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_addfb2_checks_every_plane_before_the_driver_refuses_a_format() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -61712,7 +61712,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_addfb2_follows_linux_flag_modifier_pitch_and_size_rules() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -61821,7 +61821,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_setcrtc_validates_the_mode_against_basic_rules_and_the_connector() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -61872,7 +61872,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_setcrtc_resolves_fbs_device_wide_keeps_fb_minus_one_and_pans() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -61931,7 +61931,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_read_returns_whole_events_and_never_splits_one() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -61964,7 +61964,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_getresources_lists_the_files_fbs_and_faults_null_destinations() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -62003,7 +62003,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_encoder_and_connector_report_their_link_only_while_the_crtc_is_enabled() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -62030,7 +62030,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_set_and_drop_master_need_a_former_master_opener_or_root() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         kms::reset_for_test();
         let mut proc = Process::new(1);
@@ -62069,7 +62069,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_legacy_addfb_maps_bpp_depth_and_getfb2_reports_the_plane() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -62116,7 +62116,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_dirtyfb_and_unique_follow_linux() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -62152,7 +62152,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_property_blob_accepts_readonly_guest_input() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _master = crate::dri::master::lock_for_test(); kms::reset_for_test();
         let mut proc = Process::new(81_166); let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
@@ -62169,7 +62169,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_property_blobs_are_file_owned_and_readable_device_wide() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         kms::reset_for_test();
         let mut proc = Process::new(1);
@@ -62211,9 +62211,9 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dri_prime_export_checks_flags_and_access_before_storage() {
-        use wasm_posix_shared::dri::*;
-        use wasm_posix_shared::flags::{O_ACCMODE, O_CLOEXEC, O_RDONLY, O_WRONLY};
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
+        use kandelo_shared::dri::*;
+        use kandelo_shared::flags::{O_ACCMODE, O_CLOEXEC, O_RDONLY, O_WRONLY};
+        use kandelo_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
         let _guard = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
         let mut proc = Process::new(1);
@@ -62250,7 +62250,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_primary_setplane_is_a_full_crtc_unscaled_update() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -62294,7 +62294,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_cursor_plane_is_device_state_across_a_master_handoff() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -62362,7 +62362,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn kms_legacy_gamma_is_a_real_crtc_lut_like_linux_color_mgmt() {
         use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
@@ -62524,7 +62524,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn kms_rmfb_releases_fb_and_bo_refcount() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _g_master = crate::dri::master::lock_for_test();
         let _g_reg = crate::dri::bo::TEST_REGISTRY_LOCK
             .lock()
@@ -62609,7 +62609,7 @@ impl HostIO for RelSymlinkMock {
     fn dri_handles_are_per_fd_not_per_process() {
         // Two opens of the same node from the same pid must get
         // independent handle namespaces (Linux semantics).
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let fd_a = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
@@ -62677,7 +62677,7 @@ impl HostIO for RelSymlinkMock {
         width: u32,
         height: u32,
     ) -> (i32, u64, usize) {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let fd = sys_open(proc, host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
         let create = KandeloDrmModeCreateDumb {
             width,
@@ -62735,7 +62735,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn mmap_dri_past_storage_returns_einval_and_skips_host() {
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
+        use kandelo_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
         let _g = crate::dri::bo::TEST_REGISTRY_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -62763,7 +62763,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn mmap_dri_with_unknown_bo_offset_returns_einval() {
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
+        use kandelo_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
         let _g = crate::dri::bo::TEST_REGISTRY_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -62791,7 +62791,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn mmap_dri_requires_bo_handle_on_same_ofd() {
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
+        use kandelo_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
         let _g = crate::dri::bo::TEST_REGISTRY_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -62824,8 +62824,8 @@ impl HostIO for RelSymlinkMock {
         // hand out an offset for it, but a caller could forge the encoded
         // offset (bo_id << 12) directly — the mmap path must still reject
         // it rather than bind a nonexistent SAB slice.
-        use wasm_posix_shared::dri::*;
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
+        use kandelo_shared::dri::*;
+        use kandelo_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
         let _g = crate::dri::bo::TEST_REGISTRY_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -63097,7 +63097,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn blocked_accept_and_connect_do_not_follow_reused_descriptor_numbers() {
-        use wasm_posix_shared::socket::{AF_INET, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_INET, SOCK_STREAM};
 
         let mut locks = AdvisoryLockManager::new();
 
@@ -63224,7 +63224,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn blocked_advisory_locks_do_not_follow_reused_descriptor_numbers() {
-        use wasm_posix_shared::fcntl_cmd::F_OFD_SETLKW;
+        use kandelo_shared::fcntl_cmd::F_OFD_SETLKW;
 
         let mut locks = AdvisoryLockManager::new();
         let mut host = MockHostIO::new();
@@ -63288,7 +63288,7 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn a_parked_lock_re_execution_acts_on_the_pinned_file_not_a_reused_number() {
         use crate::wait_retry::RetryOp;
-        use wasm_posix_shared::flock_op::{LOCK_EX, LOCK_NB};
+        use kandelo_shared::flock_op::{LOCK_EX, LOCK_NB};
 
         let mut locks = AdvisoryLockManager::new();
         let mut host = MockHostIO::new();
@@ -63304,7 +63304,7 @@ impl HostIO for RelSymlinkMock {
             &mut locks,
             &mut host,
             tid,
-            wasm_posix_shared::abi::extended_syscalls::SYS_FLOCK,
+            kandelo_shared::abi::extended_syscalls::SYS_FLOCK,
             fd,
             None,
         )
@@ -63332,7 +63332,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn blocked_advisory_lock_seek_end_does_not_follow_reused_descriptor_numbers() {
-        use wasm_posix_shared::fcntl_cmd::F_OFD_SETLKW;
+        use kandelo_shared::fcntl_cmd::F_OFD_SETLKW;
 
         for old_is_memfd in [false, true] {
             let mut locks = AdvisoryLockManager::new();
@@ -63558,7 +63558,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn blocked_recvfrom_keeps_original_socket_type_across_fd_reuse() {
-        use wasm_posix_shared::socket::{AF_INET, SOCK_DGRAM, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_INET, SOCK_DGRAM, SOCK_STREAM};
 
         for replacement_is_socket in [false, true] {
             let mut proc = Process::new(93 + replacement_is_socket as u32);
@@ -63632,7 +63632,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn normal_and_signal_exit_release_retry_bindings_before_publishing_exit() {
-        for signal in [None, Some(wasm_posix_shared::signal::SIGTERM)] {
+        for signal in [None, Some(kandelo_shared::signal::SIGTERM)] {
             let mut proc = Process::new(76 + signal.is_some() as u32);
             let mut host = MockHostIO::new();
             let mut locks = AdvisoryLockManager::new();
@@ -63717,7 +63717,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn releasing_blocked_receive_drains_rights_queued_on_its_final_socket_ref() {
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_DGRAM};
 
         let _guard = SCM_RIGHTS_LIFETIME_LOCK
             .lock()
@@ -64187,7 +64187,7 @@ impl HostIO for RelSymlinkMock {
             Some(Errno::EFAULT)
         );
         // One entry that alone is as long as all may be is E2BIG.
-        let long = alloc::vec![b'a'; wasm_posix_shared::platform_limits::ARG_MAX_BYTES];
+        let long = alloc::vec![b'a'; kandelo_shared::platform_limits::ARG_MAX_BYTES];
         let big = blob(&[b"prog", &long]);
         host.proc_memory.resize(0x200 + big.len(), 0);
         host.proc_memory[0x200..0x200 + big.len()].copy_from_slice(&big);
@@ -64222,7 +64222,7 @@ impl HostIO for RelSymlinkMock {
         let mut host = MockHostIO::new();
         host.freeze_exec_handles = true;
         let admit = |proc: &Process, token| {
-            crate::exec_target::admit(proc, pid, token, wasm_posix_shared::ABI_VERSION)
+            crate::exec_target::admit(proc, pid, token, kandelo_shared::ABI_VERSION)
         };
         let observe = |proc: &mut Process, host: &mut MockHostIO, token, len| {
             let mut bytes = alloc::vec![0u8; len];
@@ -64711,7 +64711,7 @@ impl HostIO for RelSymlinkMock {
         // Failed-vfork children converge on the normal exit half; worker traps
         // and containment call kernel_mark_process_failed, which converges
         // on the signal half. Host-route tests assert those entry paths.
-        for signal in [None, Some(wasm_posix_shared::signal::SIGTERM)] {
+        for signal in [None, Some(kandelo_shared::signal::SIGTERM)] {
             let mut proc = Process::new(88 + signal.is_some() as u32);
             let pid = proc.pid;
             let mut locks = AdvisoryLockManager::new();
@@ -64788,11 +64788,11 @@ impl HostIO for RelSymlinkMock {
             &mut proc,
             &mut locks,
             &mut host,
-            wasm_posix_shared::signal::SIGTERM,
+            kandelo_shared::signal::SIGTERM,
         );
 
         assert_eq!(proc.state, ProcessState::Exited);
-        assert_eq!(proc.exit_signal, wasm_posix_shared::signal::SIGTERM);
+        assert_eq!(proc.exit_signal, kandelo_shared::signal::SIGTERM);
         assert!(proc.prepared_exec_targets.is_empty());
         assert_eq!(
             host.closed_handles
@@ -65018,19 +65018,19 @@ impl HostIO for RelSymlinkMock {
         proc.environ = crate::process::ProcessStrings::copy_from(&[b"OLD=value".as_slice()]).unwrap();
         sys_sigaction(
             &mut proc,
-            wasm_posix_shared::signal::SIGUSR1,
+            kandelo_shared::signal::SIGUSR1,
             0x1234,
-            wasm_posix_shared::signal::SA_RESTART,
-            crate::signal::sig_bit(wasm_posix_shared::signal::SIGTERM),
+            kandelo_shared::signal::SA_RESTART,
+            crate::signal::sig_bit(kandelo_shared::signal::SIGTERM),
         )
         .unwrap();
-        proc.signals.raise(wasm_posix_shared::signal::SIGUSR1);
+        proc.signals.raise(kandelo_shared::signal::SIGUSR1);
         let original_credentials = proc.credentials().clone();
         let original_argv = proc.argv.clone();
         let original_environment = proc.environ.clone();
         let original_action = proc
             .signals
-            .get_action(wasm_posix_shared::signal::SIGUSR1);
+            .get_action(kandelo_shared::signal::SIGUSR1);
         let original_pending = proc.signals.pending;
         let mut locks = AdvisoryLockManager::new();
         let mut host = MockHostIO::new();
@@ -65061,7 +65061,7 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(proc.environ, original_environment);
         let action = proc
             .signals
-            .get_action(wasm_posix_shared::signal::SIGUSR1);
+            .get_action(kandelo_shared::signal::SIGUSR1);
         assert_eq!(action.handler, original_action.handler);
         assert_eq!(action.flags, original_action.flags);
         assert_eq!(action.mask, original_action.mask);
@@ -65423,8 +65423,8 @@ impl HostIO for RelSymlinkMock {
     #[test]
     fn exec_target_diagnostic_path_cannot_change_exact_mount_policy() {
         for (pid, prepared_flags, replacement_flags, expected_uid) in [
-            (97, 0, wasm_posix_shared::statfs_flags::ST_NOSUID, 42),
-            (98, wasm_posix_shared::statfs_flags::ST_NOSUID, 0, 1000),
+            (97, 0, kandelo_shared::statfs_flags::ST_NOSUID, 42),
+            (98, kandelo_shared::statfs_flags::ST_NOSUID, 0, 1000),
         ] {
             let mut proc = Process::new(pid);
             set_test_credentials(&mut proc, 1000, 1000, 1000, 1000, &[]);
@@ -65693,7 +65693,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn evioc_gversion_returns_010001() {
-        use wasm_posix_shared::input::EVIOCGVERSION;
+        use kandelo_shared::input::EVIOCGVERSION;
         let (mut proc, mut host, fd) = open_evdev(601, b"/dev/input/event0");
         let mut buf = [0u8; 4];
         sys_ioctl(&mut proc, &mut host, fd, EVIOCGVERSION, &mut buf).unwrap();
@@ -65702,7 +65702,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn evioc_gid_keyboard_vs_pointer_differs_by_product() {
-        use wasm_posix_shared::input::{EVIOCGID, KandeloInputId, BUS_VIRTUAL};
+        use kandelo_shared::input::{EVIOCGID, KandeloInputId, BUS_VIRTUAL};
         let (mut proc, mut host, kfd) = open_evdev(602, b"/dev/input/event0");
         let pfd = sys_open(&mut proc, &mut host, b"/dev/input/event1", O_RDWR, 0).unwrap();
         let mut kbuf = [0u8; core::mem::size_of::<KandeloInputId>()];
@@ -65721,7 +65721,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn evioc_gname_event0_returns_keyboard_string() {
-        use wasm_posix_shared::input::EVIOCGNAME_NR;
+        use kandelo_shared::input::EVIOCGNAME_NR;
         let (mut proc, mut host, fd) = open_evdev(603, b"/dev/input/event0");
         let mut buf = [0u8; 64];
         let req = evioc(2, EVIOCGNAME_NR, buf.len() as u32);
@@ -65732,7 +65732,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn evioc_gname_event1_returns_pointer_string() {
-        use wasm_posix_shared::input::EVIOCGNAME_NR;
+        use kandelo_shared::input::EVIOCGNAME_NR;
         let (mut proc, mut host, fd) = open_evdev(604, b"/dev/input/event1");
         let mut buf = [0u8; 64];
         let req = evioc(2, EVIOCGNAME_NR, buf.len() as u32);
@@ -65743,7 +65743,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn evioc_gname_truncates_to_caller_buffer() {
-        use wasm_posix_shared::input::EVIOCGNAME_NR;
+        use kandelo_shared::input::EVIOCGNAME_NR;
         let (mut proc, mut host, fd) = open_evdev(605, b"/dev/input/event0");
         // "Kandelo virtual keyboard" is 24 characters; a 5-byte buffer fills with
         // the prefix and no NUL terminator — caller handles the cut-off.
@@ -65755,7 +65755,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn evioc_gbit_keyboard_evtype_query_advertises_syn_and_key_only() {
-        use wasm_posix_shared::input::{EVIOCGBIT_NR_BASE, EV_KEY, EV_REL, EV_SYN};
+        use kandelo_shared::input::{EVIOCGBIT_NR_BASE, EV_KEY, EV_REL, EV_SYN};
         let (mut proc, mut host, fd) = open_evdev(606, b"/dev/input/event0");
         let mut buf = [0u8; 4];
         let req = evioc(2, EVIOCGBIT_NR_BASE, buf.len() as u32);
@@ -65767,7 +65767,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn evioc_gbit_pointer_evtype_query_adds_rel_and_abs() {
-        use wasm_posix_shared::input::{EVIOCGBIT_NR_BASE, EV_ABS, EV_REL};
+        use kandelo_shared::input::{EVIOCGBIT_NR_BASE, EV_ABS, EV_REL};
         let (mut proc, mut host, fd) = open_evdev(607, b"/dev/input/event1");
         let mut buf = [0u8; 4];
         let req = evioc(2, EVIOCGBIT_NR_BASE, buf.len() as u32);
@@ -65778,7 +65778,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn evioc_gbit_keyboard_ev_key_lists_key_a() {
-        use wasm_posix_shared::input::{EVIOCGBIT_NR_BASE, EV_KEY, KEY_A};
+        use kandelo_shared::input::{EVIOCGBIT_NR_BASE, EV_KEY, KEY_A};
         let (mut proc, mut host, fd) = open_evdev(608, b"/dev/input/event0");
         let mut buf = [0u8; 32];
         let req = evioc(2, EVIOCGBIT_NR_BASE + EV_KEY as u32, buf.len() as u32);
@@ -65789,7 +65789,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn evioc_gabs_keyboard_returns_enotty() {
-        use wasm_posix_shared::input::{EVIOCGABS_NR_BASE, ABS_X, KandeloInputAbsinfo};
+        use kandelo_shared::input::{EVIOCGABS_NR_BASE, ABS_X, KandeloInputAbsinfo};
         let (mut proc, mut host, fd) = open_evdev(609, b"/dev/input/event0");
         let mut buf = [0u8; core::mem::size_of::<KandeloInputAbsinfo>()];
         let req = evioc(2, EVIOCGABS_NR_BASE + ABS_X as u32, buf.len() as u32);
@@ -65804,7 +65804,7 @@ impl HostIO for RelSymlinkMock {
         // an EVIOCGABS on the keyboard is ENOTTY regardless of buffer size,
         // so SDL2's probe keeps going. A too-small buffer must not turn that
         // into the fatal EINVAL.
-        use wasm_posix_shared::input::{EVIOCGABS_NR_BASE, ABS_X};
+        use kandelo_shared::input::{EVIOCGABS_NR_BASE, ABS_X};
         let (mut proc, mut host, fd) = open_evdev(621, b"/dev/input/event0");
         let mut buf = [0u8; 4];
         let req = evioc(2, EVIOCGABS_NR_BASE + ABS_X as u32, buf.len() as u32);
@@ -65817,7 +65817,7 @@ impl HostIO for RelSymlinkMock {
         // Likewise for a supported device but an axis we do not model
         // (only ABS_X/ABS_Y): unsupported → ENOTTY, never EINVAL, even
         // when the caller buffer is too small.
-        use wasm_posix_shared::input::EVIOCGABS_NR_BASE;
+        use kandelo_shared::input::EVIOCGABS_NR_BASE;
         let (mut proc, mut host, fd) = open_evdev(622, b"/dev/input/event1");
         let mut buf = [0u8; 4];
         // Axis 5 is not ABS_X (0) or ABS_Y (1).
@@ -65828,7 +65828,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn evioc_gkey_reports_currently_pressed_keys() {
-        use wasm_posix_shared::input::{EVIOCGKEY_NR, EV_KEY, KEY_A, KEY_CNT};
+        use kandelo_shared::input::{EVIOCGKEY_NR, EV_KEY, KEY_A, KEY_CNT};
         crate::input::reset_key_state();
         let (mut proc, mut host, fd) = open_evdev(623, b"/dev/input/event0");
         // Inject a key-down through the normal producer path.
@@ -65845,7 +65845,7 @@ impl HostIO for RelSymlinkMock {
     fn evioc_gled_and_gsw_return_zeroed_success() {
         // No LEDs / switches on the virtual devices: a zeroed bitmap is
         // the honest state and a valid resync reply (not ENOTTY).
-        use wasm_posix_shared::input::{EVIOCGLED_NR, EVIOCGSW_NR};
+        use kandelo_shared::input::{EVIOCGLED_NR, EVIOCGSW_NR};
         let (mut proc, mut host, fd) = open_evdev(625, b"/dev/input/event0");
         for nr in [EVIOCGLED_NR, EVIOCGSW_NR] {
             let mut buf = [0xffu8; 8];
@@ -65857,7 +65857,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn evioc_gabs_reports_the_range_of_an_axis() {
-        use wasm_posix_shared::input::{EVIOCGABS_NR_BASE, ABS_X, ABS_Y, KandeloInputAbsinfo};
+        use kandelo_shared::input::{EVIOCGABS_NR_BASE, ABS_X, ABS_Y, KandeloInputAbsinfo};
         crate::input::set_pointer_range(800, 600);
         let (mut proc, mut host, fd) = open_evdev(610, b"/dev/input/event1");
         let mut buf = [0u8; core::mem::size_of::<KandeloInputAbsinfo>()];
@@ -65878,7 +65878,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn evioc_gabs_reports_device_position_before_and_after_open() {
-        use wasm_posix_shared::input::{ABS_X, ABS_Y, EVIOCGABS_NR_BASE, KandeloInputAbsinfo};
+        use kandelo_shared::input::{ABS_X, ABS_Y, EVIOCGABS_NR_BASE, KandeloInputAbsinfo};
 
         crate::input::dispatch::push_event(1, 3, ABS_X, 317, 0, 0);
         let (mut proc, mut host, fd) = open_evdev(618, b"/dev/input/event1");
@@ -65903,7 +65903,7 @@ impl HostIO for RelSymlinkMock {
         // success while ignoring the exclusivity a caller asked for. It
         // must fail honestly with ENOTTY (not succeed, not EINVAL) so a
         // program that genuinely needs an exclusive grab fails loudly.
-        use wasm_posix_shared::input::EVIOCGRAB;
+        use kandelo_shared::input::EVIOCGRAB;
         for path in [b"/dev/input/event0".as_slice(), b"/dev/input/event1"] {
             let (mut proc, mut host, fd) = open_evdev(611, path);
             let mut on = 1i32.to_le_bytes();
@@ -65918,7 +65918,7 @@ impl HostIO for RelSymlinkMock {
     }
 
     fn uevent_monitor(proc: &mut Process, host: &mut MockHostIO, sock_type: u32) -> i32 {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         sys_socket(
             proc,
             host,
@@ -65931,7 +65931,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn netlink_accepts_only_uevent_datagram_or_raw_sockets() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         assert_eq!(
@@ -65949,8 +65949,8 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn netlink_monitor_binds_to_its_pid_and_never_receives() {
-        use wasm_posix_shared::poll::*;
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::poll::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(42);
         let mut host = MockHostIO::new();
         let fd = uevent_monitor(&mut proc, &mut host, SOCK_DGRAM);
@@ -65975,7 +65975,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn netlink_rejects_foreign_addresses_and_connection_operations() {
-        use wasm_posix_shared::socket::*;
+        use kandelo_shared::socket::*;
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let fd = uevent_monitor(&mut proc, &mut host, SOCK_RAW);
@@ -66039,7 +66039,7 @@ impl HostIO for RelSymlinkMock {
         let mut host = MockHostIO::new();
         let st = sys_statfs(&mut proc, &mut host, b"/sys").unwrap();
         assert_eq!(st.f_type, 0x6265_6572);
-        assert_ne!(st.f_flags & wasm_posix_shared::statfs_flags::ST_RDONLY, 0);
+        assert_ne!(st.f_flags & kandelo_shared::statfs_flags::ST_RDONLY, 0);
 
         let uevent = b"/sys/class/drm/card0/uevent";
         assert_eq!(
@@ -66188,7 +66188,7 @@ impl HostIO for RelSymlinkMock {
     fn evioc_gphys_and_guniq_return_enoent() {
         // Virtual devices have no physical location / unique-id node.
         // libevdev tolerates ENOENT here; ENOTTY would fatal its probe.
-        use wasm_posix_shared::input::{EVIOCGPHYS_NR, EVIOCGUNIQ_NR};
+        use kandelo_shared::input::{EVIOCGPHYS_NR, EVIOCGUNIQ_NR};
         let (mut proc, mut host, fd) = open_evdev(620, b"/dev/input/event0");
         let mut buf = [0u8; 64];
         for nr in [EVIOCGPHYS_NR, EVIOCGUNIQ_NR] {
@@ -66203,7 +66203,7 @@ impl HostIO for RelSymlinkMock {
         // No input properties, no keys latched, no LEDs, no switches:
         // the honest current state is all-zero, and the ioctl succeeds
         // (real Linux never returns ENOTTY for these).
-        use wasm_posix_shared::input::{
+        use kandelo_shared::input::{
             EVIOCGKEY_NR, EVIOCGLED_NR, EVIOCGPROP_NR, EVIOCGSW_NR,
         };
         let (mut proc, mut host, fd) = open_evdev(621, b"/dev/input/event0");
@@ -66242,7 +66242,7 @@ impl HostIO for RelSymlinkMock {
         // The standalone serialize/deserialize path has no live parent to
         // relink from, so the child gets a point-in-time copy of the ring;
         // closing the child's fd must not disturb the parent's ring.
-        use wasm_posix_shared::input::{EV_KEY, EV_SYN, KEY_A, SYN_REPORT};
+        use kandelo_shared::input::{EV_KEY, EV_SYN, KEY_A, SYN_REPORT};
         let (mut parent, mut host, parent_fd) =
             open_evdev(617, b"/dev/input/event0");
         let ofd_idx = parent.fd_table.get(parent_fd).unwrap().ofd_ref.0;
@@ -66298,7 +66298,7 @@ impl HostIO for RelSymlinkMock {
         code: u16,
         value: i32,
     ) {
-        use wasm_posix_shared::input::KandeloInputEvent;
+        use kandelo_shared::input::KandeloInputEvent;
         let input = proc
             .ofd_table
             .get_mut(ofd_idx)
@@ -66323,10 +66323,10 @@ impl HostIO for RelSymlinkMock {
     fn extract_record_at(
         buf: &[u8],
         off: usize,
-    ) -> wasm_posix_shared::input::KandeloInputEvent {
+    ) -> kandelo_shared::input::KandeloInputEvent {
         unsafe {
             core::ptr::read_unaligned(
-                buf.as_ptr().add(off) as *const wasm_posix_shared::input::KandeloInputEvent,
+                buf.as_ptr().add(off) as *const kandelo_shared::input::KandeloInputEvent,
             )
         }
     }
@@ -66343,7 +66343,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn read_drains_whole_records_from_ring() {
-        use wasm_posix_shared::input::{EV_KEY, EV_SYN, KEY_A, SYN_REPORT};
+        use kandelo_shared::input::{EV_KEY, EV_SYN, KEY_A, SYN_REPORT};
         let (mut proc, mut host, fd) = open_evdev(702, b"/dev/input/event0");
         let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
         push_event_into_ofd(&mut proc, ofd_idx, EV_KEY, KEY_A, 1);
@@ -66364,7 +66364,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn read_truncates_to_whole_record_boundary_and_leaves_remainder() {
-        use wasm_posix_shared::input::{EV_KEY, KEY_A};
+        use kandelo_shared::input::{EV_KEY, KEY_A};
         let (mut proc, mut host, fd) = open_evdev(703, b"/dev/input/event0");
         let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
         for v in 0..3 {
@@ -66388,7 +66388,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn read_with_dropped_flag_emits_syn_dropped_and_clears_flag() {
-        use wasm_posix_shared::input::{EV_SYN, SYN_DROPPED};
+        use kandelo_shared::input::{EV_SYN, SYN_DROPPED};
         let (mut proc, mut host, fd) = open_evdev(704, b"/dev/input/event0");
         let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
         proc.ofd_table
@@ -66412,7 +66412,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn read_after_overflow_emits_syn_dropped_then_real_records() {
-        use wasm_posix_shared::input::{EV_KEY, EV_SYN, KEY_A, SYN_DROPPED};
+        use kandelo_shared::input::{EV_KEY, EV_SYN, KEY_A, SYN_DROPPED};
         let (mut proc, mut host, fd) = open_evdev(705, b"/dev/input/event0");
         let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
         push_event_into_ofd(&mut proc, ofd_idx, EV_KEY, KEY_A, 100);
@@ -66462,7 +66462,7 @@ impl HostIO for RelSymlinkMock {
     /// park a blocking read until an event arrives.
     #[test]
     fn a_blocking_read_of_an_empty_ring_waits() {
-        use wasm_posix_shared::input::{EV_KEY, KEY_A};
+        use kandelo_shared::input::{EV_KEY, KEY_A};
         let (mut proc, mut host, fd) = open_evdev(713, b"/dev/input/event0");
         let mut buf = [0u8; 24];
         assert_eq!(sys_read(&mut proc, &mut host, fd, &mut buf), Err(Errno::EAGAIN));
@@ -66473,9 +66473,9 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn poll_pollin_idle_then_ready_after_event_pushed() {
-        use wasm_posix_shared::WasmPollFd;
-        use wasm_posix_shared::input::{EV_KEY, KEY_A};
-        use wasm_posix_shared::poll::POLLIN;
+        use kandelo_shared::WasmPollFd;
+        use kandelo_shared::input::{EV_KEY, KEY_A};
+        use kandelo_shared::poll::POLLIN;
         let (mut proc, mut host, fd) = open_evdev(707, b"/dev/input/event0");
         let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
         let mut pollfd = WasmPollFd { fd, events: POLLIN, revents: 0 };
@@ -66493,8 +66493,8 @@ impl HostIO for RelSymlinkMock {
     fn poll_pollin_ready_when_only_dropped_flag_is_set() {
         // The SYN_DROPPED marker alone is a readable 24-byte record;
         // poll must fire even with an empty ring.
-        use wasm_posix_shared::WasmPollFd;
-        use wasm_posix_shared::poll::POLLIN;
+        use kandelo_shared::WasmPollFd;
+        use kandelo_shared::poll::POLLIN;
         let (mut proc, mut host, fd) = open_evdev(708, b"/dev/input/event0");
         let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
         proc.ofd_table
@@ -66513,8 +66513,8 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn poll_never_reports_pollout_for_evdev_fd() {
-        use wasm_posix_shared::WasmPollFd;
-        use wasm_posix_shared::poll::{POLLIN, POLLOUT};
+        use kandelo_shared::WasmPollFd;
+        use kandelo_shared::poll::{POLLIN, POLLOUT};
         let (mut proc, mut host, fd) = open_evdev(709, b"/dev/input/event0");
         let mut pollfd = WasmPollFd {
             fd,
@@ -66744,7 +66744,7 @@ impl HostIO for RelSymlinkMock {
             // An agent may wait on `events` with epoll as well as poll. Each
             // queued line is a readiness edge for it, including the line
             // that announces whether outputs are accepted.
-            use wasm_posix_shared::epoll::{EPOLLET, EPOLLIN};
+            use kandelo_shared::epoll::{EPOLLET, EPOLLIN};
             let _exchange = ExchangeGuard::acquire();
             let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
             let mut proc = Process::new(1);
@@ -67016,7 +67016,7 @@ impl HostIO for RelSymlinkMock {
             let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
             use crate::exchange::batches::{self, Notification};
             use crate::exchange::streams;
-            use wasm_posix_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
+            use kandelo_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
             let mut proc = Process::new(9);
             set_test_credentials(&mut proc, 1000, 1000, 1000, 1000, &[EXCHANGE_GID]);
             let mut host = MockHostIO::new();
@@ -67145,7 +67145,7 @@ impl HostIO for RelSymlinkMock {
             use crate::exchange::batches::{self, Notification};
             use crate::exchange::outputs;
             use crate::exchange::streams;
-            use wasm_posix_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
+            use kandelo_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
             use crate::xattr::{sys_setxattr, XattrTarget};
             let mut proc = Process::new(11);
             set_test_credentials(&mut proc, 1000, 1000, 1000, 1000, &[EXCHANGE_GID]);
@@ -67249,7 +67249,7 @@ impl HostIO for RelSymlinkMock {
             let writer = sys_open(&mut proc, &mut host, published, O_WRONLY | O_NONBLOCK, 0).unwrap();
             outputs::release_output(&output).unwrap();
             assert_eq!(sys_write(&mut proc, &mut host, writer, b"x"), Err(Errno::EPIPE));
-            assert!(proc.signals.is_pending(wasm_posix_shared::signal::SIGPIPE));
+            assert!(proc.signals.is_pending(kandelo_shared::signal::SIGPIPE));
             sys_close(&mut proc, &mut host, writer).unwrap();
 
             // At most 8 unfinished streams await the host.
@@ -67353,7 +67353,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn forked_dri_file_shares_gem_handle_removal() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _guard = crate::dri::bo::TEST_REGISTRY_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -67429,8 +67429,8 @@ impl HostIO for RelSymlinkMock {
     }
     #[test]
     fn inherited_dri_namespace_shares_allocator_and_retires_on_last_close() {
-        use wasm_posix_shared::dri::*;
-        use wasm_posix_shared::fork_contract::Mode;
+        use kandelo_shared::dri::*;
+        use kandelo_shared::fork_contract::Mode;
         use crate::spawn::SpawnAttrs;
         fn create(proc: &mut Process, host: &mut MockHostIO, fd: i32) -> u32 {
             let mut req = [0u8; 32];
@@ -67496,7 +67496,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn dri_prime_reimport_reuses_the_live_file_handle_across_fork() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         fn import(proc: &mut Process, host: &mut MockHostIO, fd: i32, prime: i32) -> u32 {
             let mut request = [0u8; 12];
             request[8..12].copy_from_slice(&prime.to_le_bytes());
@@ -67547,7 +67547,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn inherited_kms_file_keeps_master_authority_across_fork() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _guard = crate::dri::master::lock_for_test();
         let mut table = crate::process_table::ProcessTable::new();
         let pid = table.create_process().unwrap();
@@ -67572,7 +67572,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn inherited_kms_file_shares_client_caps_and_magic() {
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
         let _guard = crate::dri::master::lock_for_test();
         let mut table = crate::process_table::ProcessTable::new();
         let pid = table.create_process().unwrap();
@@ -67613,7 +67613,7 @@ impl HostIO for RelSymlinkMock {
             reset_test_ring();
             with_ring(|ring| ring.set_clock_baseline(1_000_000_000));
         }
-        use wasm_posix_shared::mmap::{MAP_PRIVATE, PROT_READ, PROT_WRITE};
+        use kandelo_shared::mmap::{MAP_PRIVATE, PROT_READ, PROT_WRITE};
 
         fn log() -> Vec<(u8, u64, String)> {
             with_ring(|ring| {
@@ -67666,7 +67666,7 @@ impl HostIO for RelSymlinkMock {
             // by whom; the second is not news.
             let mut other = Process::new(8);
             sys_open(&mut other, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
-            sys_openat(&mut other, &mut host, wasm_posix_shared::flags::AT_FDCWD, b"/dev/input/event0", O_RDONLY, 0).unwrap();
+            sys_openat(&mut other, &mut host, kandelo_shared::flags::AT_FDCWD, b"/dev/input/event0", O_RDONLY, 0).unwrap();
             assert_eq!(log().len(), 6);
 
             // Devices that are always there, and nodes that are not devices of
@@ -67680,7 +67680,7 @@ impl HostIO for RelSymlinkMock {
             for fd in fds {
                 sys_close(&mut proc, &mut host, fd).unwrap();
             }
-            sys_openat(&mut proc, &mut host, wasm_posix_shared::flags::AT_FDCWD, b"/dev/dri/card0", O_RDWR, 0).unwrap();
+            sys_openat(&mut proc, &mut host, kandelo_shared::flags::AT_FDCWD, b"/dev/dri/card0", O_RDWR, 0).unwrap();
             assert_eq!(log().len(), 1);
 
             // A device that fails to open was not opened.
@@ -67741,7 +67741,7 @@ impl HostIO for RelSymlinkMock {
             fresh_log();
             let mut proc = Process::new(23);
             let past = proc.memory.layout_metadata().max_addr;
-            assert_eq!(map(&mut proc, &mut host, past, page, anon | wasm_posix_shared::mmap::MAP_FIXED), Err(Errno::ENOMEM));
+            assert_eq!(map(&mut proc, &mut host, past, page, anon | kandelo_shared::mmap::MAP_FIXED), Err(Errno::ENOMEM));
             assert!(log().is_empty());
 
             // A mapping that succeeds says nothing.
@@ -67954,7 +67954,7 @@ impl HostIO for RelSymlinkMock {
             let listed = entries.iter().find(|(name, _, _)| name.as_slice() == b"kmsg");
             assert_eq!(listed.map(|(_, dtype, _)| *dtype), Some(2), "DT_CHR");
             let st = sys_stat(&mut proc, &mut host, KMSG).unwrap();
-            assert_eq!(st.st_mode & S_IFMT, wasm_posix_shared::mode::S_IFCHR);
+            assert_eq!(st.st_mode & S_IFMT, kandelo_shared::mode::S_IFCHR);
             assert_eq!(st.st_ino, VirtualDevice::Kmsg.ino());
             // Everyone may read it and nobody may write it.
             assert_eq!(st.st_mode & 0o777, 0o444);
@@ -68085,7 +68085,7 @@ impl HostIO for RelSymlinkMock {
         /// told the waiters a record arrived": a level-triggered one
         /// re-evaluates readiness every wait and would pass without it.
         fn tail_waiter(proc: &mut Process, host: &mut MockHostIO) -> (i32, i32) {
-            use wasm_posix_shared::epoll::{EPOLLET, EPOLLIN};
+            use kandelo_shared::epoll::{EPOLLET, EPOLLIN};
             let fd = open_kmsg(proc, host);
             let ep = sys_epoll_create1(proc, 0).unwrap();
             sys_epoll_ctl(proc, ep, 1, fd, EPOLLIN | EPOLLET, 7).unwrap();
@@ -68100,7 +68100,7 @@ impl HostIO for RelSymlinkMock {
         fn a_logged_record_wakes_an_edge_triggered_waiter_at_the_tail() {
             use crate::kmsg::{klog, with_global_ring_selected, KlogSite};
             use crate::test_fixtures::ClockHost;
-            use wasm_posix_shared::epoll::EPOLLIN;
+            use kandelo_shared::epoll::EPOLLIN;
             let (_guard, _ring) = lock_ring();
             let mut proc = Process::new(1);
             let mut host = MockHostIO::new();
@@ -68188,7 +68188,7 @@ impl HostIO for RelSymlinkMock {
         use super::*;
         use crate::kmsg::{global_kmsg_ring, klog, with_global_ring_selected, KlogSite};
         use crate::kmsg_device::TEST_LOCK;
-        use wasm_posix_shared::flags::O_NOCTTY;
+        use kandelo_shared::flags::O_NOCTTY;
 
         const CONSOLE: &[u8] = b"/dev/console";
 
@@ -68218,7 +68218,7 @@ impl HostIO for RelSymlinkMock {
             let mut proc = Process::new(1);
             let mut host = MockHostIO::new();
             let st = sys_stat(&mut proc, &mut host, CONSOLE).unwrap();
-            assert_eq!(st.st_mode & S_IFMT, wasm_posix_shared::mode::S_IFCHR);
+            assert_eq!(st.st_mode & S_IFMT, kandelo_shared::mode::S_IFCHR);
             assert_eq!(st.st_ino, VirtualDevice::Console.ino());
         }
 
@@ -68346,8 +68346,8 @@ impl HostIO for RelSymlinkMock {
     /// `/dev/log`: the one name under `/dev` that `bind(2)` may create.
     mod dev_log {
         use super::*;
-        use wasm_posix_shared::mode::{S_IFMT, S_IFSOCK};
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM};
+        use kandelo_shared::mode::{S_IFMT, S_IFSOCK};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_DGRAM};
 
         fn sockaddr(path: &[u8]) -> Vec<u8> {
             let mut addr = alloc::vec![0u8; 2 + path.len() + 1];
@@ -68429,7 +68429,7 @@ impl HostIO for RelSymlinkMock {
 
         #[test]
         fn dev_log_appears_in_dev_listings_and_stats_as_a_socket() {
-            use wasm_posix_shared::flags::AT_FDCWD;
+            use kandelo_shared::flags::AT_FDCWD;
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let _release = Release::new();
             let mut proc = Process::new(1);
@@ -68519,7 +68519,7 @@ impl HostIO for RelSymlinkMock {
 
             bind_dgram(&mut proc, &mut host, b"/dev/log").unwrap();
             // unlinkat is the same operation under another name.
-            sys_unlinkat(&mut proc, &mut host, wasm_posix_shared::flags::AT_FDCWD, b"/dev/log", 0)
+            sys_unlinkat(&mut proc, &mut host, kandelo_shared::flags::AT_FDCWD, b"/dev/log", 0)
                 .unwrap();
             bind_dgram(&mut proc, &mut host, b"/dev/log").unwrap();
         }
@@ -68653,7 +68653,7 @@ impl HostIO for RelSymlinkMock {
         use super::*;
         use crate::dri::BoTier;
         use crate::dri::kgpu::DisplayGuard;
-        use wasm_posix_shared::dri::*;
+        use kandelo_shared::dri::*;
 
         fn registry() -> std::sync::MutexGuard<'static, ()> {
             let guard = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -68742,7 +68742,7 @@ impl HostIO for RelSymlinkMock {
         fn kgpu_bo_cpu_paths_refused() {
             // Both CPU mmap paths: a PRIME fd at offset 0, and the DRM
             // file's encoded offset forged without MAP_DUMB.
-            use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ};
+            use kandelo_shared::mmap::{MAP_SHARED, PROT_READ};
             let _r = registry();
             let _display = DisplayGuard::on();
             let mut proc = Process::new(1);
@@ -68869,8 +68869,8 @@ impl HostIO for RelSymlinkMock {
             // without its own refused CREATE_DUMB (here made with no display
             // attached) cannot be mapped through the render node, the card
             // node or a PRIME descriptor, and the host binds nothing.
-            use wasm_posix_shared::dri::{DRM_IOCTL_PRIME_HANDLE_TO_FD, KandeloDrmPrimeHandle};
-            use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
+            use kandelo_shared::dri::{DRM_IOCTL_PRIME_HANDLE_TO_FD, KandeloDrmPrimeHandle};
+            use kandelo_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
             let _r = registry();
             crate::kmsg::reset_test_ring();
             let mut proc = Process::new(9);

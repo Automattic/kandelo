@@ -19,7 +19,7 @@ source "$REPO_ROOT/scripts/install-package-man-pages.sh"
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/llvm-command-guide-man-pages.sh"
 kandelo_man_pages_stage_source "$HERE"
-VERSION="$WASM_POSIX_DEP_VERSION"
+VERSION="$KANDELO_DEP_VERSION"
 DATE="$(kandelo_man_pages_release_date "$VERSION" 23.1.3=2026-10-06)"
 
 OUT="$KANDELO_PACKAGE_WORK_DIR/sphinx-man"

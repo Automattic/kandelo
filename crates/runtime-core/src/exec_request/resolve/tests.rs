@@ -3,8 +3,8 @@ use super::*;
 use crate::process::ProcessStrings;
 use crate::syscalls::tests::MockHostIO;
 use alloc::{format, vec, vec::Vec};
-use wasm_posix_shared::flags::AT_FDCWD;
-use wasm_posix_shared::{ABI_VERSION, platform_limits, process_metadata_contract as kind};
+use kandelo_shared::flags::AT_FDCWD;
+use kandelo_shared::{ABI_VERSION, platform_limits, process_metadata_contract as kind};
 
 struct Computer {
     table: ProcessTable,
@@ -303,7 +303,7 @@ fn a_program_the_host_holds_may_be_larger_than_the_io_budget() {
     let mut computer = Computer::new();
     let mut program = wat::parse_str("(module (import \"env\" \"memory\" (memory 18 1024 shared)))").unwrap();
     // An unnamed custom section. The budget charges two bytes for each.
-    let padding = wasm_posix_shared::platform_limits::LIVE_IO_BUDGET_BYTES / 2 + 1;
+    let padding = kandelo_shared::platform_limits::LIVE_IO_BUDGET_BYTES / 2 + 1;
     program.push(0);
     let mut size = padding;
     while size >= 0x80 {

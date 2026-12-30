@@ -7,8 +7,8 @@ kandelo_package_load_source_metadata "$here"
 kandelo_package_prepare_build_roots "$here" wasm32
 work="$KANDELO_PACKAGE_WORK_DIR"
 src="$work/rust-source"
-libcxx="${WASM_POSIX_DEP_LIBCXX_DIR:?missing declared libcxx dependency}"
-: "${WASM_POSIX_DEP_RUST_LLVM_DIR:?missing declared rust-llvm dependency}"
+libcxx="${KANDELO_DEP_LIBCXX_DIR:?missing declared libcxx dependency}"
+: "${KANDELO_DEP_RUST_LLVM_DIR:?missing declared rust-llvm dependency}"
 source "$repo/sdk/activate.sh"
 # rustc's internal APIs and the standard-library metadata require the exact
 # compiler revision used to build this source tree, not merely its version.
@@ -24,9 +24,9 @@ done
 # Use the exact compiler libraries for all tools, without a host rustc-dev
 # sysroot or optional upstream workspace submodules.
 python3 "$here/prepare-tools.py" "$src"
-export WASM_POSIX_DEP_WORK_DIR="$work" WASM_POSIX_DEP_LIBCXX_DIR="$libcxx"
-export WASM_POSIX_SYSROOT
-WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot rustc "$repo/sysroot" libcxx)"
+export KANDELO_DEP_WORK_DIR="$work" KANDELO_DEP_LIBCXX_DIR="$libcxx"
+export KANDELO_SYSROOT
+KANDELO_SYSROOT="$(kandelo_package_prepare_private_sysroot rustc "$repo/sysroot" libcxx)"
 # Guest programs get the ordinary Kandelo std, which keeps fork for commands
 # posix_spawn cannot express. Build it before the compiler's Cargo config
 # exists, which would redirect its dependencies to the compiler's vendor tree.
@@ -52,9 +52,9 @@ WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot rustc "$repo/sysro
   export CFG_COMPILER_HOST_TRIPLE=wasm32-unknown-kandelo-std
   export CFG_DEFAULT_CODEGEN_BACKEND=llvm CFG_LIBDIR_RELATIVE=lib RUSTC_INSTALL_BINDIR=bin
   export RUSTC_BOOTSTRAP=1
-  export CC_wasm32_unknown_kandelo_std="$(command -v wasm32posix-cc)"
-  export CXX_wasm32_unknown_kandelo_std="$(command -v wasm32posix-c++)"
-  export AR_wasm32_unknown_kandelo_std="$(command -v wasm32posix-ar)"
+  export CC_wasm32_unknown_kandelo_std="$(command -v wasm32-kandelo-cc)"
+  export CXX_wasm32_unknown_kandelo_std="$(command -v wasm32-kandelo-c++)"
+  export AR_wasm32_unknown_kandelo_std="$(command -v wasm32-kandelo-ar)"
   case "$(rustc -vV | sed -n 's/^host: //p')" in
     *-apple-darwin) export REAL_LIBRARY_PATH_VAR=DYLD_LIBRARY_PATH ;;
     *) export REAL_LIBRARY_PATH_VAR=LD_LIBRARY_PATH ;;
@@ -72,8 +72,8 @@ WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot rustc "$repo/sysro
     --bin cargo-fmt --bin cargo-clippy --bin clippy-driver \
     --target wasm32-unknown-kandelo-std --target-dir "$work/target"
 )
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+export KANDELO_INSTALL_LOCAL_MIRROR=0
+export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 source "$repo/scripts/install-local-binary.sh"
 source "$repo/scripts/wasm-artifact-guards.sh"
 for tool in rustc rustdoc rustfmt cargo-fmt cargo-clippy clippy-driver; do

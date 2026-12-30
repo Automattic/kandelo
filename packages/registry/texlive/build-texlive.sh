@@ -5,9 +5,9 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
-TEXLIVE_VERSION="$WASM_POSIX_DEP_VERSION"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+TEXLIVE_VERSION="$KANDELO_DEP_VERSION"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 # Exported so build-texlive-bundle.sh's tlnet-final URL pins to the
 # same release as the source tarball below — keeps the engine and
 # its texmf-dist macros from drifting across upstream rollovers.
@@ -29,11 +29,11 @@ BIN_DIR="$WORK_DIR/bin"
 # shellcheck source=/dev/null
 source "$REPO_ROOT/sdk/activate.sh"
 # Explicit env wins; else the in-tree sysroot. Matches build-git.sh.
-SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
+export KANDELO_SYSROOT="$SYSROOT"
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found after sourcing sdk/activate.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found after sourcing sdk/activate.sh." >&2
     exit 1
 fi
 
@@ -44,12 +44,12 @@ resolve_dep() {
     (cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TARGET" --quiet -- build-deps resolve "$name")
 }
 
-ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:-}"
+ZLIB_PREFIX="${KANDELO_DEP_ZLIB_DIR:-}"
 if [ -z "$ZLIB_PREFIX" ]; then
     echo "==> Resolving zlib via cargo xtask build-deps..."
     ZLIB_PREFIX="$(resolve_dep zlib)"
 fi
-LIBPNG_PREFIX="${WASM_POSIX_DEP_LIBPNG_DIR:-}"
+LIBPNG_PREFIX="${KANDELO_DEP_LIBPNG_DIR:-}"
 if [ -z "$LIBPNG_PREFIX" ]; then
     echo "==> Resolving libpng via cargo xtask build-deps..."
     LIBPNG_PREFIX="$(resolve_dep libpng)"
@@ -199,7 +199,7 @@ SITE
     # a different mechanism — TeX Live doesn't read it, so setting it
     # here had no effect on the recurse.)
     "$SRC_DIR/configure" \
-        --host="$(wasm32posix-configure --print-host)" \
+        --host="$(wasm32-kandelo-configure --print-host)" \
         --build="$(cc -dumpmachine)" \
         --disable-all-pkgs \
         --enable-pdftex \
@@ -213,10 +213,10 @@ SITE
         --enable-static \
         --with-system-zlib \
         --with-system-libpng \
-        CC=wasm32posix-cc \
-        CXX=wasm32posix-c++ \
-        AR=wasm32posix-ar \
-        RANLIB=wasm32posix-ranlib \
+        CC=wasm32-kandelo-cc \
+        CXX=wasm32-kandelo-c++ \
+        AR=wasm32-kandelo-ar \
+        RANLIB=wasm32-kandelo-ranlib \
         BUILDCC=cc \
         BUILDCXX=c++ \
         BUILDCFLAGS=-O2 \
@@ -243,7 +243,7 @@ SITE
     # assignments. xpdf's sub-configure ignores the top-level AR
     # setting and hardcodes native `ar`, which produces empty
     # archives for wasm object files.
-    WASM_AR="AR=wasm32posix-ar RANLIB=wasm32posix-ranlib"
+    WASM_AR="AR=wasm32-kandelo-ar RANLIB=wasm32-kandelo-ranlib"
 
     echo "==> Cross build step 1/4: top-level recurse"
     make -j"$NPROC" $WASM_AR
@@ -290,9 +290,9 @@ echo "==> Done."
 # engine) + texlive-bundle.json (its runtime distribution).
 # A resolver caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 install_local_binary texlive "$BIN_DIR/pdftex.wasm"

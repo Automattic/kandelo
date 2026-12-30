@@ -17,7 +17,7 @@ let wasm64BuildContract: ReturnType<
 
 function fixtureBuildContract() {
   if (wasm64BuildContract) return wasm64BuildContract;
-  const compilerVersion = execFileSync("wasm64posix-cc", ["--version"], {
+  const compilerVersion = execFileSync("wasm64-kandelo-cc", ["--version"], {
     cwd: repoRoot,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
@@ -40,7 +40,7 @@ export function ensureWasm64ExampleFixture(cFile: string): string {
   const contract = fixtureBuildContract();
   if (programFixtureNeedsRebuild(src, out, contract)) {
     console.log(`[fixture] Compiling ${cFile} for wasm64...`);
-    execFileSync("wasm64posix-cc", [src, "-o", out], {
+    execFileSync("wasm64-kandelo-cc", [src, "-o", out], {
       cwd: repoRoot,
       stdio: "pipe",
     });

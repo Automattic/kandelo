@@ -16,19 +16,19 @@ set -euo pipefail
 # `cargo xtask build-deps resolve libcxx`, these env vars are set by
 # the resolver:
 #
-#     WASM_POSIX_DEP_OUT_DIR        # where to install (lib/, include/c++/v1/)
-#     WASM_POSIX_DEP_VERSION        # exact LLVM version from flake.nix (e.g. "23.1.3")
-#     WASM_POSIX_DEP_TARGET_ARCH    # "wasm32" or "wasm64"
+#     KANDELO_DEP_OUT_DIR        # where to install (lib/, include/c++/v1/)
+#     KANDELO_DEP_VERSION        # exact LLVM version from flake.nix (e.g. "23.1.3")
+#     KANDELO_DEP_TARGET_ARCH    # "wasm32" or "wasm64"
 #
 # Prerequisites:
 #   - scripts/dev-shell.sh / flake.nix, which provides:
 #       LLVM_PREFIX, LLVM_VERSION,
-#       WASM_POSIX_LLVM_LIBCXX_SOURCE, WASM_POSIX_LLVM_LIBUNWIND_SOURCE
+#       KANDELO_LLVM_LIBCXX_SOURCE, KANDELO_LLVM_LIBUNWIND_SOURCE
 #   - CMake
 #   - kandelo sysroot built (bash build.sh)
 #
 # Output layout:
-#   $WASM_POSIX_DEP_OUT_DIR/
+#   $KANDELO_DEP_OUT_DIR/
 #     lib/libc++.a
 #     lib/libc++abi.a              ← bundles libunwind contents
 #     include/c++/v1/__config_site
@@ -40,18 +40,18 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/sdk/activate.sh"
 
 # --- Inputs from resolver ---
-LLVM_VERSION_EXPECTED="${WASM_POSIX_DEP_VERSION:?WASM_POSIX_DEP_VERSION not set (must be invoked via cargo xtask build-deps resolve)}"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:?WASM_POSIX_DEP_OUT_DIR not set (must be invoked via cargo xtask build-deps resolve)}"
-ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
+LLVM_VERSION_EXPECTED="${KANDELO_DEP_VERSION:?KANDELO_DEP_VERSION not set (must be invoked via cargo xtask build-deps resolve)}"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:?KANDELO_DEP_OUT_DIR not set (must be invoked via cargo xtask build-deps resolve)}"
+ARCH="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
 
 case "$ARCH" in
     wasm32)
-        SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+        SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
         WASM_TARGET="wasm32-unknown-unknown"
         SIZEOF_VOID_P=4
         ;;
     wasm64)
-        SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot64}"
+        SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot64}"
         WASM_TARGET="wasm64-unknown-unknown"
         SIZEOF_VOID_P=8
         ;;
@@ -63,8 +63,8 @@ esac
 
 LLVM_PREFIX="${LLVM_PREFIX:?LLVM_PREFIX not set. Run this build through scripts/dev-shell.sh so flake.nix supplies LLVM.}"
 LLVM_VERSION_ACTUAL="${LLVM_VERSION:?LLVM_VERSION not set. Run this build through scripts/dev-shell.sh so flake.nix declares the LLVM version.}"
-NIX_LIBCXX_SOURCE="${WASM_POSIX_LLVM_LIBCXX_SOURCE:?WASM_POSIX_LLVM_LIBCXX_SOURCE not set. Run this build through scripts/dev-shell.sh.}"
-NIX_LIBUNWIND_SOURCE="${WASM_POSIX_LLVM_LIBUNWIND_SOURCE:?WASM_POSIX_LLVM_LIBUNWIND_SOURCE not set. Run this build through scripts/dev-shell.sh.}"
+NIX_LIBCXX_SOURCE="${KANDELO_LLVM_LIBCXX_SOURCE:?KANDELO_LLVM_LIBCXX_SOURCE not set. Run this build through scripts/dev-shell.sh.}"
+NIX_LIBUNWIND_SOURCE="${KANDELO_LLVM_LIBUNWIND_SOURCE:?KANDELO_LLVM_LIBUNWIND_SOURCE not set. Run this build through scripts/dev-shell.sh.}"
 LLVM_CLANG="$LLVM_PREFIX/bin/clang"
 LLVM_AR="$LLVM_PREFIX/bin/llvm-ar"
 LLVM_RANLIB="$LLVM_PREFIX/bin/llvm-ranlib"
@@ -106,7 +106,7 @@ fi
 # keeps its source and build trees under its own resolver work root so
 # neither's `rm -rf` deletes the other's. A run without one keeps them
 # beside this script.
-WORK_DIR="${WASM_POSIX_DEP_WORK_DIR:-$SCRIPT_DIR}"
+WORK_DIR="${KANDELO_DEP_WORK_DIR:-$SCRIPT_DIR}"
 BUILD_DIR="$WORK_DIR/build-${ARCH}"
 # Assembled source tree lives OUTSIDE the build dirs so both the default
 # (static, non-PIC) build and the position-independent build below can share it
@@ -116,7 +116,7 @@ LLVM_SRC_DIR="$WORK_DIR/llvm-source-${ARCH}"
 # --- Verify prerequisites ---
 if [ ! -f "$SYSROOT/lib/libc.a" ]; then
     if [ "$ARCH" = "wasm64" ]; then
-        echo "ERROR: sysroot64 not found at $SYSROOT. Run: bash scripts/build-musl.sh --arch wasm64posix" >&2
+        echo "ERROR: sysroot64 not found at $SYSROOT. Run: bash scripts/build-musl.sh --arch wasm64-kandelo" >&2
     else
         echo "ERROR: sysroot not found at $SYSROOT. Run: bash build.sh" >&2
     fi
@@ -161,7 +161,7 @@ echo "==> Building libc++ and libc++abi for ${ARCH}..."
 # the worktree map so it wins where the two overlap. Without these, libc++abi.a
 # and every side module absorbing it differ by the caller's paths.
 REPRODUCIBLE_PREFIX_MAPS="-ffile-prefix-map=${REPO_ROOT}=/usr/src/kandelo -fdebug-prefix-map=${REPO_ROOT}=/usr/src/kandelo -fmacro-prefix-map=${REPO_ROOT}=/usr/src/kandelo"
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ]; then
     REPRODUCIBLE_PREFIX_MAPS="${REPRODUCIBLE_PREFIX_MAPS} -ffile-prefix-map=${WORK_DIR}=/usr/src/kandelo-build/libcxx -fdebug-prefix-map=${WORK_DIR}=/usr/src/kandelo-build/libcxx -fmacro-prefix-map=${WORK_DIR}=/usr/src/kandelo-build/libcxx"
 fi
 WASM_C_FLAGS="--target=${WASM_TARGET} -matomics -mbulk-memory -mexception-handling -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false -fexceptions -fwasm-exceptions -fno-trapping-math --sysroot=${SYSROOT} -O2 -DNDEBUG ${REPRODUCIBLE_PREFIX_MAPS}"

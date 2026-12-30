@@ -4,7 +4,7 @@ use crate::{
     grouped_exec::tests::{grouped, Fixture as ProcessFixture},
     memory_group::{ImageLayout, MemoryGroupLimits},
 };
-use wasm_posix_shared::{group_storage::Action, memory_group::TaskAction};
+use kandelo_shared::{group_storage::Action, memory_group::TaskAction};
 use Effect as E;
 use crate::group_test_host::Host;
 /// Stands for the launch of a child, which ends as `launch` says.
@@ -32,7 +32,7 @@ impl Forks for Launches {
 }
 /// The number of a child's launch.
 const LAUNCH: u64 = 7;
-const FORK: Request = Request { kind: Kind::Fork, syscall: wasm_posix_shared::abi::host_intercepted::SYS_FORK, args: [0; 6] };
+const FORK: Request = Request { kind: Kind::Fork, syscall: kandelo_shared::abi::host_intercepted::SYS_FORK, args: [0; 6] };
 
 struct Fixture<H> {
     process: ProcessFixture,
@@ -86,13 +86,13 @@ fn fixture() -> Fixture<Host> {
     // Seed both channel pages so the operation tests catch stale requests.
     for address in [
         layout.0[4] as u32,
-        layout.0[4] as u32 + wasm_posix_shared::channel::MIN_CHANNEL_SIZE as u32 - 4,
+        layout.0[4] as u32 + kandelo_shared::channel::MIN_CHANNEL_SIZE as u32 - 4,
     ] {
         let entry = host
             .group_memory_atomic_load(
                 descriptor.resource,
                 descriptor.root
-                    + wasm_posix_shared::program_extensions::memory_group_v3::ROOT_HEADER_BYTES
+                    + kandelo_shared::program_extensions::memory_group_v3::ROOT_HEADER_BYTES
                     + address / 65536 * 4,
             )
             .unwrap();
@@ -103,12 +103,12 @@ fn fixture() -> Fixture<Host> {
         )
         .unwrap();
     }
-    let anchor = layout.0[4] as u32 - wasm_posix_shared::process_memory::FORK_SAVE_BUFFER_SIZE;
+    let anchor = layout.0[4] as u32 - kandelo_shared::process_memory::FORK_SAVE_BUFFER_SIZE;
     let entry = host
         .group_memory_atomic_load(
             descriptor.resource,
             descriptor.root
-                + wasm_posix_shared::program_extensions::memory_group_v3::ROOT_HEADER_BYTES
+                + kandelo_shared::program_extensions::memory_group_v3::ROOT_HEADER_BYTES
                 + anchor / 65536 * 4,
         )
         .unwrap();
@@ -124,13 +124,13 @@ fn fixture() -> Fixture<Host> {
         .group_memory_atomic_load(
             descriptor.resource,
             descriptor.replica
-                + wasm_posix_shared::program_extensions::memory_group_v3::REPLICA_REQUEST,
+                + kandelo_shared::program_extensions::memory_group_v3::REPLICA_REQUEST,
         )
         .unwrap();
     host.group_memory_atomic_store(
         descriptor.resource,
         descriptor.replica
-            + wasm_posix_shared::program_extensions::memory_group_v3::REPLICA_ACK,
+            + kandelo_shared::program_extensions::memory_group_v3::REPLICA_ACK,
         epoch,
     )
     .unwrap();
@@ -159,9 +159,9 @@ fn clone_fixture() -> Fixture<Host> {
     let mut f = fixture();
     let channel = f.process.table.group_task_channel(f.parent).unwrap();
     for (address, value) in [
-        (channel + wasm_posix_shared::channel::DATA_OFFSET as u32, 37),
+        (channel + kandelo_shared::channel::DATA_OFFSET as u32, 37),
         (
-            channel + wasm_posix_shared::channel::DATA_OFFSET as u32 + 4,
+            channel + kandelo_shared::channel::DATA_OFFSET as u32 + 4,
             91,
         ),
         (0x12000, 0x1234),
@@ -195,9 +195,9 @@ fn completion_capture<H: HostIO>(f: &mut Fixture<H>, syscall: u32, flags: u32)
     -> crate::group_completion::Captured {
     let channel = f.process.table.group_task_channel(f.parent).unwrap();
     f.process.table.bind_group_completion_channel(f.parent, channel).unwrap();
-    for (offset, value) in [(wasm_posix_shared::channel::STATUS_OFFSET, wasm_posix_shared::ChannelStatus::Pending as u32),
-        (wasm_posix_shared::channel::SYSCALL_OFFSET, syscall),
-        (wasm_posix_shared::channel::REQUEST_FLAGS_OFFSET, flags)] {
+    for (offset, value) in [(kandelo_shared::channel::STATUS_OFFSET, kandelo_shared::ChannelStatus::Pending as u32),
+        (kandelo_shared::channel::SYSCALL_OFFSET, syscall),
+        (kandelo_shared::channel::REQUEST_FLAGS_OFFSET, flags)] {
         clone_word(f, channel + offset as u32, Some(value));
     }
     let call = f.process.table.capture_group_channel_request(f.parent, &mut f.host).unwrap();
@@ -209,15 +209,15 @@ fn completion_capture<H: HostIO>(f: &mut Fixture<H>, syscall: u32, flags: u32)
 #[test]
 fn grouped_completion_growth_waits_for_kernel_permission_and_allocates_once() {
     use crate::group_completion::Effect as F;
-    use wasm_posix_shared::{channel as CH, program_extensions::memory_group_v3 as G};
+    use kandelo_shared::{channel as CH, program_extensions::memory_group_v3 as G};
     let mut f = clone_fixture();
     let channel = f.process.table.group_task_channel(f.parent).unwrap();
     f.process.table.bind_group_completion_channel(f.parent, channel).unwrap();
     let (store, admission) = f.process.table.memory_groups().storage_owner(f.parent).unwrap();
     let descriptor = store.descriptor(admission).unwrap();
     let old = f.host.group_memory_atomic_load(f.resource, descriptor.root).unwrap();
-    for (offset, value) in [(CH::STATUS_OFFSET, wasm_posix_shared::ChannelStatus::Pending as u32),
-        (CH::SYSCALL_OFFSET, wasm_posix_shared::extension_requests::MEMORY_GROUP_GROW_V1),
+    for (offset, value) in [(CH::STATUS_OFFSET, kandelo_shared::ChannelStatus::Pending as u32),
+        (CH::SYSCALL_OFFSET, kandelo_shared::extension_requests::MEMORY_GROUP_GROW_V1),
         (CH::REQUEST_FLAGS_OFFSET, 0), (CH::ARGS_OFFSET, 2), (CH::ARGS_OFFSET + 4, 0)] {
         clone_word(&mut f, channel + offset as u32, Some(value));
     }
@@ -244,7 +244,7 @@ fn grouped_completion_growth_waits_for_kernel_permission_and_allocates_once() {
     f.process.table.acknowledge_group_channel_completion(f.parent, call.token).unwrap();
     assert_eq!(completion_count(&mut f), 0);
     assert!(f.process.table.get(f.parent.pid).unwrap().signal_pending_for(f.parent.tid, 10));
-    let ordinary = completion_capture(&mut f, wasm_posix_shared::Syscall::Read as u32, 0);
+    let ordinary = completion_capture(&mut f, kandelo_shared::Syscall::Read as u32, 0);
     f.process.table.complete_group_channel_request(f.parent, ordinary.token, 0, 0).unwrap();
     assert!(matches!(f.process.table.poll_group_channel_completion(f.parent, ordinary.token, &mut f.host).unwrap(), F::Published { .. }));
     assert!(!f.process.table.get(f.parent.pid).unwrap().signal_pending_for(f.parent.tid, 10));
@@ -259,7 +259,7 @@ fn completion_count<H: HostIO>(f: &mut Fixture<H>) -> u32 {
 
 #[test]
 fn grouped_mapping_defers_orphan_collection_while_notification_queue_is_locked() {
-    use wasm_posix_shared::{mmap, program_extensions::memory_group_v3 as L};
+    use kandelo_shared::{mmap, program_extensions::memory_group_v3 as L};
     fn mapping<H: HostIO>(f: &mut Fixture<H>, syscall: Syscall, args: [u64; 6], mut contend: bool) -> u32 {
         let request = Request { kind: Kind::Mapping, syscall: syscall as u32, args };
         let table = &mut f.process.table;
@@ -296,7 +296,7 @@ fn grouped_mapping_defers_orphan_collection_while_notification_queue_is_locked()
     fn count<H: HostIO>(f: &mut Fixture<H>, name: &str) -> u32 {
         let (store, _) = f.process.table.memory_groups().storage_owner(f.parent).unwrap();
         let values = store.snapshot(&mut HostMemory { resource: f.resource, host: &mut f.host }).unwrap();
-        values[wasm_posix_shared::group_storage::SNAPSHOT_FIELDS.iter().position(|field| *field == name).unwrap()]
+        values[kandelo_shared::group_storage::SNAPSHOT_FIELDS.iter().position(|field| *field == name).unwrap()]
     }
     let mut f = clone_fixture();
     let before = count(&mut f, "allocatedPages");
@@ -349,14 +349,14 @@ fn grouped_completion_admission_reservation_binds_exact_channels_at_full_budget(
 fn grouped_completion_actual_kernel_publishes_once_and_holds_until_ack() {
     use crate::group_completion::Effect as F;
     let mut f = clone_fixture();
-    let call = completion_capture(&mut f, wasm_posix_shared::Syscall::Read as u32, 0);
+    let call = completion_capture(&mut f, kandelo_shared::Syscall::Read as u32, 0);
     assert_eq!(completion_count(&mut f), 1);
     f.process.table.complete_group_channel_request(f.parent, call.token, 0x1234567800000042, 0).unwrap();
     assert!(matches!(f.process.table.poll_group_channel_completion(f.parent, call.token, &mut f.host).unwrap(), F::Published { relisten: true, terminal: false }));
     let channel = f.process.table.group_task_channel(f.parent).unwrap();
-    assert_eq!(clone_word(&mut f, channel, None), wasm_posix_shared::ChannelStatus::Complete as u32);
-    assert_eq!(clone_word(&mut f, channel + wasm_posix_shared::channel::RETURN_OFFSET as u32, None), 0x42);
-    assert_eq!(clone_word(&mut f, channel + wasm_posix_shared::channel::RETURN_OFFSET as u32 + 4, None), 0x12345678);
+    assert_eq!(clone_word(&mut f, channel, None), kandelo_shared::ChannelStatus::Complete as u32);
+    assert_eq!(clone_word(&mut f, channel + kandelo_shared::channel::RETURN_OFFSET as u32, None), 0x42);
+    assert_eq!(clone_word(&mut f, channel + kandelo_shared::channel::RETURN_OFFSET as u32 + 4, None), 0x12345678);
     assert_eq!(completion_count(&mut f), 1);
     assert!(matches!(f.process.table.poll_group_channel_completion(f.parent, call.token, &mut f.host).unwrap(), F::Published { relisten: true, terminal: false }));
     f.process.table.acknowledge_group_channel_completion(f.parent, call.token).unwrap();
@@ -367,9 +367,9 @@ fn grouped_completion_actual_kernel_publishes_once_and_holds_until_ack() {
 fn grouped_completion_observation_settlement_never_grants_cancelled_result_publication() {
     use crate::group_completion::Effect as F;
     let mut f = clone_fixture();
-    let call = completion_capture(&mut f, wasm_posix_shared::Syscall::Read as u32, 0);
+    let call = completion_capture(&mut f, kandelo_shared::Syscall::Read as u32, 0);
     f.process.table.complete_group_channel_request(f.parent, call.token, 51, 0).unwrap();
-    f.host.group_memory_atomic_store(f.resource, wasm_posix_shared::program_extensions::memory_group_v3::WAIT_HEADER, 1).unwrap();
+    f.host.group_memory_atomic_store(f.resource, kandelo_shared::program_extensions::memory_group_v3::WAIT_HEADER, 1).unwrap();
     let F::Observe { wait, .. } = f.process.table.poll_group_channel_completion(f.parent, call.token, &mut f.host).unwrap() else { panic!("missing native observation"); };
     assert_eq!(f.process.table.acknowledge_group_channel_completion(f.parent, call.token), Err(Errno::EBUSY));
     f.process.table.detach_group_completion_channel(f.parent).unwrap();
@@ -379,15 +379,15 @@ fn grouped_completion_observation_settlement_never_grants_cancelled_result_publi
     f.process.table.settle_group_completion_observation(f.parent, call.token, wait.token).unwrap();
     assert!(matches!(f.process.table.poll_group_channel_completion(f.parent, call.token, &mut f.host).unwrap(), F::Discarded));
     let channel = f.process.table.group_task_channel(f.parent).unwrap();
-    assert_eq!(clone_word(&mut f, channel, None), wasm_posix_shared::ChannelStatus::Pending as u32);
+    assert_eq!(clone_word(&mut f, channel, None), kandelo_shared::ChannelStatus::Pending as u32);
     f.process.table.acknowledge_group_channel_completion(f.parent, call.token).unwrap();
-    f.host.group_memory_atomic_store(f.resource, wasm_posix_shared::program_extensions::memory_group_v3::WAIT_HEADER, 0).unwrap();
+    f.host.group_memory_atomic_store(f.resource, kandelo_shared::program_extensions::memory_group_v3::WAIT_HEADER, 0).unwrap();
 }
 #[test]
 fn grouped_completion_stop_holds_result_and_replacement_discards_it() {
     use crate::group_completion::Effect as F;
     let mut f = clone_fixture();
-    let call = completion_capture(&mut f, wasm_posix_shared::Syscall::Read as u32, 0);
+    let call = completion_capture(&mut f, kandelo_shared::Syscall::Read as u32, 0);
     f.process.table.complete_group_channel_request(f.parent, call.token, 51, 0).unwrap();
     f.process.table.get_mut(f.parent.pid).unwrap().state = crate::process::ProcessState::Stopped;
     assert!(matches!(f.process.table.poll_group_channel_completion(f.parent, call.token, &mut f.host).unwrap(), F::WaitStopped));
@@ -401,7 +401,7 @@ fn grouped_completion_stop_holds_result_and_replacement_discards_it() {
 fn grouped_completion_stop_continues_through_actual_rust_selection() {
     use crate::group_completion::Effect as F;
     let mut f = clone_fixture();
-    let call = completion_capture(&mut f, wasm_posix_shared::Syscall::Read as u32, 0);
+    let call = completion_capture(&mut f, kandelo_shared::Syscall::Read as u32, 0);
     f.process.table.get_mut(f.parent.pid).unwrap().state = crate::process::ProcessState::Stopped;
     f.process.table.complete_group_channel_request(f.parent, call.token, 51, 0).unwrap();
     assert!(matches!(f.process.table.poll_group_channel_completion(f.parent, call.token, &mut f.host).unwrap(), F::WaitStopped));
@@ -413,11 +413,11 @@ fn grouped_completion_stop_continues_through_actual_rust_selection() {
 fn grouped_completion_bad_flags_are_retained_guest_einval_not_kernel_fatal() {
     use crate::group_completion::Effect as F;
     let mut f = clone_fixture();
-    let call = completion_capture(&mut f, wasm_posix_shared::Syscall::Read as u32, wasm_posix_shared::channel::REQUEST_FLAG_OPAQUE_RECORD);
+    let call = completion_capture(&mut f, kandelo_shared::Syscall::Read as u32, kandelo_shared::channel::REQUEST_FLAG_OPAQUE_RECORD);
     assert!(call.invalid);
     assert!(matches!(f.process.table.poll_group_channel_completion(f.parent, call.token, &mut f.host).unwrap(), F::Published { .. }));
     let channel = f.process.table.group_task_channel(f.parent).unwrap();
-    assert_eq!(clone_word(&mut f, channel + wasm_posix_shared::channel::ERRNO_OFFSET as u32, None), Errno::EINVAL as u32);
+    assert_eq!(clone_word(&mut f, channel + kandelo_shared::channel::ERRNO_OFFSET as u32, None), Errno::EINVAL as u32);
     f.process.table.acknowledge_group_channel_completion(f.parent, call.token).unwrap();
     assert_eq!(completion_count(&mut f), 0);
 }
@@ -426,9 +426,9 @@ fn grouped_completion_bad_flags_are_retained_guest_einval_not_kernel_fatal() {
 fn grouped_completion_natural_exit_permit_comes_from_actual_task_removal() {
     use crate::group_completion::Effect as F;
     let (mut f, child, channel) = completion_running_child();
-    for (offset, value) in [(wasm_posix_shared::channel::STATUS_OFFSET, wasm_posix_shared::ChannelStatus::Pending as u32),
-        (wasm_posix_shared::channel::SYSCALL_OFFSET, wasm_posix_shared::Syscall::Exit as u32),
-        (wasm_posix_shared::channel::REQUEST_FLAGS_OFFSET, 0)] { clone_word(&mut f, channel + offset as u32, Some(value)); }
+    for (offset, value) in [(kandelo_shared::channel::STATUS_OFFSET, kandelo_shared::ChannelStatus::Pending as u32),
+        (kandelo_shared::channel::SYSCALL_OFFSET, kandelo_shared::Syscall::Exit as u32),
+        (kandelo_shared::channel::REQUEST_FLAGS_OFFSET, 0)] { clone_word(&mut f, channel + offset as u32, Some(value)); }
     let call = f.process.table.capture_group_channel_request(child, &mut f.host).unwrap();
     assert!(matches!(f.process.table.dispatch_group_channel_request(child, call.token, &mut f.host).unwrap(), crate::group_completion::Effect::Dispatch));
     // This early attempted claim cannot mint a natural-exit permit.
@@ -438,8 +438,8 @@ fn grouped_completion_natural_exit_permit_comes_from_actual_task_removal() {
     f.process.table.detach_group_completion_channel(child).unwrap();
     f.process.table.complete_group_channel_request(child, call.token, -1, Errno::EFAULT as u32).unwrap();
     assert!(matches!(f.process.table.poll_group_channel_completion(child, call.token, &mut f.host).unwrap(), F::Published { relisten: false, terminal: true }));
-    assert_eq!(clone_word(&mut f, channel + wasm_posix_shared::channel::RETURN_OFFSET as u32, None), 0);
-    assert_eq!(clone_word(&mut f, channel + wasm_posix_shared::channel::ERRNO_OFFSET as u32, None), 0);
+    assert_eq!(clone_word(&mut f, channel + kandelo_shared::channel::RETURN_OFFSET as u32, None), 0);
+    assert_eq!(clone_word(&mut f, channel + kandelo_shared::channel::ERRNO_OFFSET as u32, None), 0);
     f.process.table.acknowledge_group_channel_completion(child, call.token).unwrap();
     assert!(matches!(f.process.table.poll_group_channel_completion(child, call.token, &mut f.host), Err(Errno::ESRCH)));
 }
@@ -459,7 +459,7 @@ fn a_host_may_finish_with_the_channel_of_a_thread_that_gave_back_its_place() {
 fn grouped_completion_early_exit_claim_cannot_publish_a_detached_live_task() {
     use crate::group_completion::Effect as F;
     let mut f = clone_fixture();
-    let call = completion_capture(&mut f, wasm_posix_shared::Syscall::Exit as u32, 0);
+    let call = completion_capture(&mut f, kandelo_shared::Syscall::Exit as u32, 0);
     f.process.table.note_group_completion_thread_exit(f.parent.pid, f.parent.tid, f.parent.generation, true);
     f.process.table.complete_group_channel_request(f.parent, call.token, 51, 0).unwrap();
     f.process.table.detach_group_completion_channel(f.parent).unwrap();
@@ -470,7 +470,7 @@ fn grouped_completion_early_exit_claim_cannot_publish_a_detached_live_task() {
 #[test]
 fn grouped_completion_process_exit_then_reaped_terminal_requests_never_dispatch_again() {
     use crate::group_completion::Effect as F;
-    use wasm_posix_shared::{channel as C, abi::extended_syscalls::SYS_EXIT_GROUP};
+    use kandelo_shared::{channel as C, abi::extended_syscalls::SYS_EXIT_GROUP};
     for reap in [false, true] {
         let mut f = clone_fixture();
         let channel = f.process.table.group_task_channel(f.parent).unwrap();
@@ -484,8 +484,8 @@ fn grouped_completion_process_exit_then_reaped_terminal_requests_never_dispatch_
             // This native fixture never constructs a Worker. Retire its
             // exact execution admission before asking init to reap; the
             // separate physical completion hold must survive that step.
-            f.process.table.memory_group_task_action(f.parent, wasm_posix_shared::memory_group::TaskAction::BeginRetirement).unwrap();
-            f.process.table.memory_group_task_action(f.parent, wasm_posix_shared::memory_group::TaskAction::RetireQuiescent).unwrap();
+            f.process.table.memory_group_task_action(f.parent, kandelo_shared::memory_group::TaskAction::BeginRetirement).unwrap();
+            f.process.table.memory_group_task_action(f.parent, kandelo_shared::memory_group::TaskAction::RetireQuiescent).unwrap();
             let publication = f.process.table.publish_process_exit_with_io(f.parent.pid, &mut f.host).unwrap();
             assert!(publication.reaped_by_init.is_some());
             // A reaped session leader can remain as the kernel's Limbo
@@ -497,16 +497,16 @@ fn grouped_completion_process_exit_then_reaped_terminal_requests_never_dispatch_
         f.process.table.complete_group_channel_request(f.parent, call.token, -1, Errno::EFAULT as u32).unwrap();
         assert!(matches!(f.process.table.poll_group_channel_completion(f.parent, call.token, &mut f.host).unwrap(), F::Published { relisten: true, terminal: true }));
         f.process.table.acknowledge_group_channel_completion(f.parent, call.token).unwrap();
-        for syscall in [wasm_posix_shared::Syscall::Read as u32, wasm_posix_shared::Syscall::Exit as u32] {
-            for (offset, value) in [(C::STATUS_OFFSET, wasm_posix_shared::ChannelStatus::Pending as u32),
+        for syscall in [kandelo_shared::Syscall::Read as u32, kandelo_shared::Syscall::Exit as u32] {
+            for (offset, value) in [(C::STATUS_OFFSET, kandelo_shared::ChannelStatus::Pending as u32),
                 (C::SYSCALL_OFFSET, syscall), (C::REQUEST_FLAGS_OFFSET, 0)] {
                 clone_word(&mut f, channel + offset as u32, Some(value));
             }
             let terminal = f.process.table.capture_group_channel_request(f.parent, &mut f.host).unwrap();
             assert!(terminal.automatic);
             assert_eq!(f.process.table.complete_group_channel_request(f.parent, terminal.token, 99, 0), Err(Errno::EBUSY));
-            assert!(matches!(f.process.table.poll_group_channel_completion(f.parent, terminal.token, &mut f.host).unwrap(), F::Published { relisten, terminal: true } if relisten == (syscall != wasm_posix_shared::Syscall::Exit as u32)));
-            if syscall == wasm_posix_shared::Syscall::Read as u32 {
+            assert!(matches!(f.process.table.poll_group_channel_completion(f.parent, terminal.token, &mut f.host).unwrap(), F::Published { relisten, terminal: true } if relisten == (syscall != kandelo_shared::Syscall::Exit as u32)));
+            if syscall == kandelo_shared::Syscall::Read as u32 {
                 assert_eq!(clone_word(&mut f, channel + C::ERRNO_OFFSET as u32, None), Errno::EINTR as u32);
                 assert_eq!(clone_word(&mut f, channel + C::SIG_SI_CODE as u32, None), 0x4b455854);
             } else {
@@ -552,9 +552,9 @@ fn reaped_group_leader_limbo_does_not_block_exact_image_retirement() {
 #[test]
 fn grouped_completion_of_a_thread_needs_its_request_dispatched_first() {
     let (mut f, child, channel) = completion_running_child();
-    for (offset, value) in [(wasm_posix_shared::channel::STATUS_OFFSET, wasm_posix_shared::ChannelStatus::Pending as u32),
-        (wasm_posix_shared::channel::SYSCALL_OFFSET, wasm_posix_shared::Syscall::Read as u32),
-        (wasm_posix_shared::channel::REQUEST_FLAGS_OFFSET, 0)] { clone_word(&mut f, channel + offset as u32, Some(value)); }
+    for (offset, value) in [(kandelo_shared::channel::STATUS_OFFSET, kandelo_shared::ChannelStatus::Pending as u32),
+        (kandelo_shared::channel::SYSCALL_OFFSET, kandelo_shared::Syscall::Read as u32),
+        (kandelo_shared::channel::REQUEST_FLAGS_OFFSET, 0)] { clone_word(&mut f, channel + offset as u32, Some(value)); }
     let call = f.process.table.capture_group_channel_request(child, &mut f.host).unwrap();
     assert_eq!(f.process.table.complete_group_channel_request(child, call.token, 1, 0), Err(Errno::EBUSY));
     assert!(matches!(f.process.table.dispatch_group_channel_request(child, call.token, &mut f.host).unwrap(), crate::group_completion::Effect::Dispatch));
@@ -566,7 +566,7 @@ fn grouped_completion_of_a_thread_needs_its_request_dispatched_first() {
 fn grouped_completion_publishes_with_no_signal_scan_allocation_headroom() {
     use crate::group_completion::Effect as F;
     let (mut f, _, _) = completion_running_child();
-    let call = completion_capture(&mut f, wasm_posix_shared::Syscall::Read as u32, 0);
+    let call = completion_capture(&mut f, kandelo_shared::Syscall::Read as u32, 0);
     f.process.table.complete_group_channel_request(f.parent, call.token, 51, 0).unwrap();
     let held = crate::io_buffer::IO_MEMORY.usage().0;
     let _budget = crate::io_buffer::test_budget(held);
@@ -578,21 +578,21 @@ fn grouped_completion_publishes_with_no_signal_scan_allocation_headroom() {
 fn grouped_completion_preflights_a_siblings_fatal_signal_before_publishing_any_result() {
     use crate::group_completion::Effect as F;
     let (mut f, child, _) = completion_running_child();
-    let call = completion_capture(&mut f, wasm_posix_shared::Syscall::Read as u32, 0);
+    let call = completion_capture(&mut f, kandelo_shared::Syscall::Read as u32, 0);
     f.process.table.complete_group_channel_request(f.parent, call.token, 51, 0).unwrap();
     assert!(f.process.table.get_mut(child.pid).unwrap().raise_for_thread(child.tid, 15));
     assert!(matches!(f.process.table.poll_group_channel_completion(f.parent, call.token, &mut f.host).unwrap(), F::Discarded));
     assert_eq!(f.process.table.get(child.pid).unwrap().exit_signal, 15);
     let channel = f.process.table.group_task_channel(f.parent).unwrap();
-    assert_eq!(clone_word(&mut f, channel, None), wasm_posix_shared::ChannelStatus::Pending as u32);
+    assert_eq!(clone_word(&mut f, channel, None), kandelo_shared::ChannelStatus::Pending as u32);
     f.process.table.acknowledge_group_channel_completion(f.parent, call.token).unwrap();
 }
 #[test]
 fn grouped_completion_idle_sibling_keeps_caught_signal_until_its_own_completion() {
     use crate::group_completion::Effect as F;
-    use wasm_posix_shared::channel as C;
+    use kandelo_shared::channel as C;
     let (mut f, child, channel) = completion_running_child();
-    let parent = completion_capture(&mut f, wasm_posix_shared::Syscall::Read as u32, 0);
+    let parent = completion_capture(&mut f, kandelo_shared::Syscall::Read as u32, 0);
     let process = f.process.table.get_mut(child.pid).unwrap();
     process.signals.set_action(10, crate::signal::SignalAction {
         handler: crate::signal::SignalHandler::Handler(37), flags: 0, mask: 0,
@@ -603,8 +603,8 @@ fn grouped_completion_idle_sibling_keeps_caught_signal_until_its_own_completion(
     assert!(f.process.table.get(child.pid).unwrap().signal_pending_for(child.tid, 10));
     assert_eq!(clone_word(&mut f, channel + C::SIG_SIGNUM as u32, None), 0);
     f.process.table.acknowledge_group_channel_completion(f.parent, parent.token).unwrap();
-    for (offset, value) in [(C::STATUS_OFFSET, wasm_posix_shared::ChannelStatus::Pending as u32),
-        (C::SYSCALL_OFFSET, wasm_posix_shared::Syscall::Read as u32), (C::REQUEST_FLAGS_OFFSET, 0)] {
+    for (offset, value) in [(C::STATUS_OFFSET, kandelo_shared::ChannelStatus::Pending as u32),
+        (C::SYSCALL_OFFSET, kandelo_shared::Syscall::Read as u32), (C::REQUEST_FLAGS_OFFSET, 0)] {
         clone_word(&mut f, channel + offset as u32, Some(value));
     }
     let call = f.process.table.capture_group_channel_request(child, &mut f.host).unwrap();
@@ -619,11 +619,11 @@ fn grouped_completion_idle_sibling_keeps_caught_signal_until_its_own_completion(
 #[test]
 fn grouped_completion_detached_sibling_is_not_selected_for_transport_interrupt() {
     use crate::group_completion::Effect as F;
-    use wasm_posix_shared::channel as C;
+    use kandelo_shared::channel as C;
     let (mut f, child, channel) = completion_running_child();
-    let parent = completion_capture(&mut f, wasm_posix_shared::Syscall::Read as u32, 0);
-    for (offset, value) in [(C::STATUS_OFFSET, wasm_posix_shared::ChannelStatus::Pending as u32),
-        (C::SYSCALL_OFFSET, wasm_posix_shared::Syscall::Read as u32), (C::REQUEST_FLAGS_OFFSET, 0)] {
+    let parent = completion_capture(&mut f, kandelo_shared::Syscall::Read as u32, 0);
+    for (offset, value) in [(C::STATUS_OFFSET, kandelo_shared::ChannelStatus::Pending as u32),
+        (C::SYSCALL_OFFSET, kandelo_shared::Syscall::Read as u32), (C::REQUEST_FLAGS_OFFSET, 0)] {
         clone_word(&mut f, channel + offset as u32, Some(value));
     }
     let call = f.process.table.capture_group_channel_request(child, &mut f.host).unwrap();
@@ -646,10 +646,10 @@ fn grouped_completion_detached_sibling_is_not_selected_for_transport_interrupt()
 fn grouped_completion_prepares_all_signals_and_selects_transport_interruption_in_rust() {
     use crate::group_completion::Effect as F;
     let (mut f, child, channel) = completion_running_child();
-    let call = completion_capture(&mut f, wasm_posix_shared::Syscall::Read as u32, 0);
-    for (offset, value) in [(wasm_posix_shared::channel::STATUS_OFFSET, wasm_posix_shared::ChannelStatus::Pending as u32),
-        (wasm_posix_shared::channel::SYSCALL_OFFSET, wasm_posix_shared::Syscall::Read as u32),
-        (wasm_posix_shared::channel::REQUEST_FLAGS_OFFSET, 0)] { clone_word(&mut f, channel + offset as u32, Some(value)); }
+    let call = completion_capture(&mut f, kandelo_shared::Syscall::Read as u32, 0);
+    for (offset, value) in [(kandelo_shared::channel::STATUS_OFFSET, kandelo_shared::ChannelStatus::Pending as u32),
+        (kandelo_shared::channel::SYSCALL_OFFSET, kandelo_shared::Syscall::Read as u32),
+        (kandelo_shared::channel::REQUEST_FLAGS_OFFSET, 0)] { clone_word(&mut f, channel + offset as u32, Some(value)); }
     let child_call = f.process.table.capture_group_channel_request(child, &mut f.host).unwrap();
     assert!(matches!(f.process.table.dispatch_group_channel_request(child, child_call.token, &mut f.host).unwrap(), crate::group_completion::Effect::Dispatch));
     f.process.table.complete_group_channel_request(f.parent, call.token, 51, 0).unwrap();
@@ -662,20 +662,20 @@ fn grouped_completion_prepares_all_signals_and_selects_transport_interruption_in
         f.process.table.poll_group_channel_completion(f.parent, call.token, &mut f.host).unwrap() else { panic!("no interrupt") };
     assert_eq!((receipt, token, at), (child, child_call.token, channel));
     let parent_channel = f.process.table.group_task_channel(f.parent).unwrap();
-    assert_eq!(clone_word(&mut f, parent_channel, None), wasm_posix_shared::ChannelStatus::Pending as u32);
-    assert_eq!(clone_word(&mut f, channel + wasm_posix_shared::channel::SIG_SIGNUM as u32, None), 10);
+    assert_eq!(clone_word(&mut f, parent_channel, None), kandelo_shared::ChannelStatus::Pending as u32);
+    assert_eq!(clone_word(&mut f, channel + kandelo_shared::channel::SIG_SIGNUM as u32, None), 10);
     f.process.table.report_group_completion_interrupt(child, child_call.token, true).unwrap();
     assert!(matches!(f.process.table.poll_group_channel_completion(f.parent, call.token, &mut f.host).unwrap(), F::Published { .. }));
     assert!(matches!(f.process.table.poll_group_channel_completion(child, child_call.token, &mut f.host).unwrap(), F::Published { .. }));
-    assert_eq!(clone_word(&mut f, channel + wasm_posix_shared::channel::ERRNO_OFFSET as u32, None), Errno::EINTR as u32);
+    assert_eq!(clone_word(&mut f, channel + kandelo_shared::channel::ERRNO_OFFSET as u32, None), Errno::EINTR as u32);
     f.process.table.acknowledge_group_channel_completion(f.parent, call.token).unwrap();
     f.process.table.acknowledge_group_channel_completion(child, child_call.token).unwrap();
     // ACK is a host observation, not proof that the guest has consumed its
     // first handler record. A sibling cannot overwrite it with SIGUSR2.
-    let next = completion_capture(&mut f, wasm_posix_shared::Syscall::Read as u32, 0);
+    let next = completion_capture(&mut f, kandelo_shared::Syscall::Read as u32, 0);
     f.process.table.complete_group_channel_request(f.parent, next.token, 52, 0).unwrap();
     assert!(matches!(f.process.table.poll_group_channel_completion(f.parent, next.token, &mut f.host).unwrap(), F::Published { .. }));
-    assert_eq!(clone_word(&mut f, channel + wasm_posix_shared::channel::SIG_SIGNUM as u32, None), 10);
+    assert_eq!(clone_word(&mut f, channel + kandelo_shared::channel::SIG_SIGNUM as u32, None), 10);
     assert!(f.process.table.get(child.pid).unwrap().signal_pending_for(child.tid, 12));
     f.process.table.acknowledge_group_channel_completion(f.parent, next.token).unwrap();
 }
@@ -690,7 +690,7 @@ required! {
     fn host_close(h: i64) -> Result<(), Errno>;
     fn host_read(h: i64, b: &mut [u8]) -> Result<usize, Errno>;
     fn host_write(h: i64, b: &[u8]) -> Result<usize, Errno>;
-    fn host_fstat(h: i64) -> Result<wasm_posix_shared::WasmStat, Errno>;
+    fn host_fstat(h: i64) -> Result<kandelo_shared::WasmStat, Errno>;
     fn host_readdir(h: i64, b: &mut [u8]) -> Result<Option<(u64, u32, usize)>, Errno>;
     fn host_clock_gettime(c: u32) -> Result<(i64, i64), Errno>;
     fn host_ftruncate(h: i64, l: i64) -> Result<(), Errno>;
@@ -721,7 +721,7 @@ required! {
     fn host_close(h: i64) -> Result<(), Errno>;
     fn host_read(h: i64, b: &mut [u8]) -> Result<usize, Errno>;
     fn host_write(h: i64, b: &[u8]) -> Result<usize, Errno>;
-    fn host_fstat(h: i64) -> Result<wasm_posix_shared::WasmStat, Errno>;
+    fn host_fstat(h: i64) -> Result<kandelo_shared::WasmStat, Errno>;
     fn host_readdir(h: i64, b: &mut [u8]) -> Result<Option<(u64, u32, usize)>, Errno>;
     fn host_clock_gettime(c: u32) -> Result<(i64, i64), Errno>;
     fn host_ftruncate(h: i64, l: i64) -> Result<(), Errno>;
@@ -752,7 +752,7 @@ required! {
             if self.2 == 2 {
                 // A participant acquires Q after removed-page inspection
                 // releases the root lock and before the optional sweep.
-                self.0.group_memory_atomic_store(r, wasm_posix_shared::program_extensions::memory_group_v3::WAIT_HEADER, 1)?;
+                self.0.group_memory_atomic_store(r, kandelo_shared::program_extensions::memory_group_v3::WAIT_HEADER, 1)?;
             }
         }
         Ok(())
@@ -764,7 +764,7 @@ required! {
 fn grouped_completion_foreign_eagain_is_uncertain_and_never_becomes_a_lock_retry() {
     use crate::group_completion::Effect as F;
     let mut f = clone_fixture();
-    let call = completion_capture(&mut f, wasm_posix_shared::Syscall::Read as u32, 0);
+    let call = completion_capture(&mut f, kandelo_shared::Syscall::Read as u32, 0);
     f.process.table.complete_group_channel_request(f.parent, call.token, 0xabcd, 0).unwrap();
     let mut host = CompletionFaultHost(&mut f.host, 0);
     assert!(matches!(f.process.table.poll_group_channel_completion(f.parent, call.token, &mut host).unwrap(), F::Fatal));
@@ -772,13 +772,13 @@ fn grouped_completion_foreign_eagain_is_uncertain_and_never_becomes_a_lock_retry
     assert_eq!(host.1, 1);
     assert_eq!(completion_count(&mut f), 1);
     assert_eq!(f.process.table.acknowledge_group_channel_completion(f.parent, call.token), Err(Errno::EBUSY));
-    assert_eq!(f.host.group_memory_atomic_load(f.resource, wasm_posix_shared::program_extensions::memory_group_v3::WAIT_HEADER).unwrap(), 0);
+    assert_eq!(f.host.group_memory_atomic_load(f.resource, kandelo_shared::program_extensions::memory_group_v3::WAIT_HEADER).unwrap(), 0);
 }
 
 #[test]
 fn grouped_completion_failed_signal_copy_retains_first_handler_and_never_dequeues_again() {
     let mut f = clone_fixture();
-    let call = completion_capture(&mut f, wasm_posix_shared::Syscall::Read as u32, 0);
+    let call = completion_capture(&mut f, kandelo_shared::Syscall::Read as u32, 0);
     let process = f.process.table.get_mut(f.parent.pid).unwrap();
     for (signal, handler) in [(10, 0xabcd), (12, 0xabce)] {
         process.signals.set_action(signal, crate::signal::SignalAction {
@@ -797,13 +797,13 @@ fn grouped_completion_failed_signal_copy_retains_first_handler_and_never_dequeue
 
 /// Let the parent ask for a thread in its channel.
 fn ask_for_thread(f: &mut Fixture<Host>, flags: u32, parent_word: u32) -> Request {
-    use wasm_posix_shared::channel::{ARG_SIZE, ARGS_OFFSET};
+    use kandelo_shared::channel::{ARG_SIZE, ARGS_OFFSET};
     let channel = f.process.table.group_task_channel(f.parent).unwrap();
     for (index, value) in [flags, 0x17000, parent_word, 0x13000, CHILD_WORD].into_iter().enumerate() {
         clone_word(f, channel + (ARGS_OFFSET + index * ARG_SIZE) as u32, Some(value));
         clone_word(f, channel + (ARGS_OFFSET + index * ARG_SIZE) as u32 + 4, Some(0));
     }
-    Request { kind: Kind::Clone, syscall: wasm_posix_shared::abi::extended_syscalls::SYS_CLONE, args: [0; 6] }
+    Request { kind: Kind::Clone, syscall: kandelo_shared::abi::extended_syscalls::SYS_CLONE, args: [0; 6] }
 }
 #[test]
 fn an_operation_waits_for_the_pages_of_a_program_that_has_ended() {
@@ -833,7 +833,7 @@ const CHILD_WORD: u32 = 0x12004;
 
 /// Go on with an operation of the parent, whose Workers stand still when asked.
 fn go_on(f: &mut Fixture<Host>, reply: &Step, cancel: Option<Errno>) -> Step {
-    use wasm_posix_shared::program_extensions::memory_group_v3 as G;
+    use kandelo_shared::program_extensions::memory_group_v3 as G;
     let table = &mut f.process.table;
     if reply.wait_token != 0 && reply.effect == E::WaitWord {
         table.group_memory_woken(f.resource, reply.wait_token).unwrap();
@@ -918,7 +918,7 @@ fn an_operation_waits_for_what_a_thread_that_has_ended_still_has() {
 
 #[test]
 fn a_thread_starts_as_any_other_does() {
-    use wasm_posix_shared::process_memory::{PAGES_PER_THREAD_SLOT, WASM_PAGE_SIZE as PAGE};
+    use kandelo_shared::process_memory::{PAGES_PER_THREAD_SLOT, WASM_PAGE_SIZE as PAGE};
     let mut f = clone_fixture();
     let request = ask_for_thread(&mut f, THREAD_FLAGS, PARENT_WORD);
     let reply = begin(&mut f, request);
@@ -947,7 +947,7 @@ fn a_thread_starts_as_any_other_does() {
 
 #[test]
 fn a_bad_request_makes_no_thread() {
-    use wasm_posix_shared::program_extensions::memory_group_v3::ROOT_HEADER_BYTES;
+    use kandelo_shared::program_extensions::memory_group_v3::ROOT_HEADER_BYTES;
     let mut f = clone_fixture();
     let before = in_use(&mut f);
     let refused = |f: &mut Fixture<Host>, flags, parent_word, errno: Errno| {
@@ -1006,7 +1006,7 @@ fn a_clone_that_is_cancelled_leaves_nothing() {
 
 #[test]
 fn a_thread_gives_back_its_slot_for_the_next_one() {
-    use wasm_posix_shared::program_extensions::memory_group_v3::WAIT_HEADER;
+    use kandelo_shared::program_extensions::memory_group_v3::WAIT_HEADER;
     let mut f = clone_fixture();
     let (first, slot) = make_thread(&mut f);
     let full = in_use(&mut f);
@@ -1064,7 +1064,7 @@ fn a_child_of_a_thread_keeps_that_threads_memory() {
     let (thread, _) = make_thread(&mut f);
     let main = f.parent;
     let channel = f.process.table.group_task_channel(thread).unwrap();
-    clone_word(&mut f, channel - wasm_posix_shared::process_memory::FORK_SAVE_BUFFER_SIZE, Some(65536 + 32));
+    clone_word(&mut f, channel - kandelo_shared::process_memory::FORK_SAVE_BUFFER_SIZE, Some(65536 + 32));
     f.parent = thread;
     let (reply, made, _) = fork_again(&mut f, Ok(()));
     assert_eq!(reply.errno, 0);
@@ -1078,7 +1078,7 @@ fn a_child_of_a_thread_keeps_that_threads_memory() {
 /// The parent's words at the ends of its mailbox, and the child's.
 fn mailbox(f: &mut Fixture<impl HostIO>, program: ReceiptRecord) -> [u32; 2] {
     let channel = f.process.table.get(f.parent.pid).unwrap().main_channel_addr as u32;
-    let last = channel + wasm_posix_shared::channel::MIN_CHANNEL_SIZE as u32 - 4;
+    let last = channel + kandelo_shared::channel::MIN_CHANNEL_SIZE as u32 - 4;
     let (store, admission) = f.process.table.memory_groups().storage_owner(program).unwrap();
     let memory = HostMemory { resource: store.resource(), host: &mut f.host };
     [channel, last].map(|address| store.execution_word(&memory, admission, address).unwrap())
@@ -1131,7 +1131,7 @@ fn a_child_that_cannot_be_launched_leaves_nothing() {
 fn a_broken_stack_makes_no_child() {
     let mut f = fixture();
     let channel = f.process.table.group_task_channel(f.parent).unwrap();
-    let anchor = channel - wasm_posix_shared::process_memory::FORK_SAVE_BUFFER_SIZE;
+    let anchor = channel - kandelo_shared::process_memory::FORK_SAVE_BUFFER_SIZE;
     for stack in [0, 32, 65536 + 33, 0xffff_0020] {
         clone_word(&mut f, anchor, Some(stack));
         let (reply, made, removed) = fork_again(&mut f, Ok(()));
@@ -1143,7 +1143,7 @@ fn a_broken_stack_makes_no_child() {
 /// Let every thread of the parent that was asked to stand still do so, and
 /// end the engine's waits.
 fn stand_still(f: &mut Fixture<Host>) {
-    use wasm_posix_shared::program_extensions::memory_group_v3 as G;
+    use kandelo_shared::program_extensions::memory_group_v3 as G;
     let threads = f.process.table.get(f.parent.pid).unwrap().threads.iter().map(|thread| thread.tid);
     for tid in core::iter::once(f.parent.pid).chain(threads).collect::<alloc::vec::Vec<_>>() {
         let task = f.process.table.memory_group_task(f.parent.pid, tid).unwrap().unwrap();
@@ -1162,7 +1162,7 @@ fn call(f: &mut Fixture<Host>, tid: u32, syscall: Syscall, args: [i64; 6]) -> Re
 
 /// What the kernel has to say of calls that waited: task, value and flags.
 fn told() -> alloc::vec::Vec<(u32, i32, u32)> {
-    use wasm_posix_shared::wait_completion_wire as wire;
+    use kandelo_shared::wait_completion_wire as wire;
     let mut out = [0; 8 * wire::RECORD_BYTES];
     let count = crate::wait_park::with(|parks| parks.drain(&mut out, 8, 0, &|_| false, &mut |_, _, _| true));
     let word = |record: &[u8], at: usize| u32::from_le_bytes(record[at..at + 4].try_into().unwrap());
@@ -1295,16 +1295,16 @@ fn restarting_signal(f: &mut Fixture<Host>) {
     let ReceiptRecord { pid, tid, .. } = f.parent;
     let process = f.process.table.get_mut(pid).unwrap();
     process.signals.set_action(10, crate::signal::SignalAction {
-        handler: crate::signal::SignalHandler::Handler(0xabcd), flags: wasm_posix_shared::signal::SA_RESTART, mask: 0,
+        handler: crate::signal::SignalHandler::Handler(0xabcd), flags: kandelo_shared::signal::SA_RESTART, mask: 0,
     }).unwrap();
     assert!(process.raise_for_thread(tid, 10));
 }
 
 fn told_to_restart(f: &mut Fixture<Host>) -> bool {
-    use wasm_posix_shared::channel::{SIG_FLAGS, SIG_SIGNUM};
+    use kandelo_shared::channel::{SIG_FLAGS, SIG_SIGNUM};
     let channel = f.process.table.group_task_channel(f.parent).unwrap();
     assert_eq!(clone_word(f, channel + SIG_SIGNUM as u32, None), 10);
-    clone_word(f, channel + SIG_FLAGS as u32, None) & wasm_posix_shared::signal::SA_RESTART != 0
+    clone_word(f, channel + SIG_FLAGS as u32, None) & kandelo_shared::signal::SA_RESTART != 0
 }
 
 #[test]
@@ -1333,7 +1333,7 @@ fn a_signal_that_came_with_an_answer_does_not_end_the_next_wait() {
 #[test]
 fn an_answer_is_kept_for_a_signal_that_comes_while_it_waits() {
     use crate::group_completion::Left;
-    use wasm_posix_shared::program_extensions::memory_group_v3::WAIT_HEADER;
+    use kandelo_shared::program_extensions::memory_group_v3::WAIT_HEADER;
     let mut f = clone_fixture();
     let request = completion_capture(&mut f, Syscall::Write as u32, 0);
     f.process.table.complete_group_channel_request(f.parent, request.token, 51, 0).unwrap();
@@ -1351,7 +1351,7 @@ fn an_answer_is_kept_for_a_signal_that_comes_while_it_waits() {
 #[test]
 fn an_answer_that_waits_for_room_goes_out_by_itself() {
     use crate::group_completion::Left;
-    use wasm_posix_shared::program_extensions::memory_group_v3::WAIT_HEADER;
+    use kandelo_shared::program_extensions::memory_group_v3::WAIT_HEADER;
     let mut f = clone_fixture();
     let request = completion_capture(&mut f, Syscall::Read as u32, 0);
     f.process.table.complete_group_channel_request(f.parent, request.token, 51, 0).unwrap();
@@ -1370,8 +1370,8 @@ fn an_answer_that_waits_for_room_goes_out_by_itself() {
     assert!(!f.process.table.take_sooner_group_call(), "it says so once");
     f.process.table.settle_group_requests(0, &mut f.host).unwrap();
     let channel = f.process.table.group_task_channel(f.parent).unwrap();
-    assert_eq!(clone_word(&mut f, channel, None), wasm_posix_shared::ChannelStatus::Complete as u32);
-    assert_eq!(clone_word(&mut f, channel + wasm_posix_shared::channel::RETURN_OFFSET as u32, None), 51);
+    assert_eq!(clone_word(&mut f, channel, None), kandelo_shared::ChannelStatus::Complete as u32);
+    assert_eq!(clone_word(&mut f, channel + kandelo_shared::channel::RETURN_OFFSET as u32, None), 51);
     assert_eq!((completion_count(&mut f), f.process.table.next_group_call()), (0, None));
 }
 
@@ -1395,7 +1395,7 @@ fn a_mapping_call_of_a_program_that_ends_is_undone() {
 
 #[test]
 fn a_clone_waits_and_then_asks_again_for_its_thread() {
-    use wasm_posix_shared::wait_completion_wire::FLAG_CONTINUED;
+    use kandelo_shared::wait_completion_wire::FLAG_CONTINUED;
     let mut f = clone_fixture();
     let (pid, before) = (f.parent.pid, in_use(&mut f));
     let ask = |f: &mut Fixture<Host>| {
@@ -1435,7 +1435,7 @@ fn a_clone_that_waits_can_fail() {
 
 #[test]
 fn the_wait_of_a_fork_becomes_that_of_the_launch() {
-    use wasm_posix_shared::wait_completion_wire::FLAG_LAUNCH;
+    use kandelo_shared::wait_completion_wire::FLAG_LAUNCH;
     let mut f = clone_fixture();
     let (pid, mut launches) = (f.parent.pid, Launches::new(Ok(())));
     let fork = |f: &mut Fixture<Host>, launches: &mut Launches| {

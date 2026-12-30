@@ -399,7 +399,7 @@ fn write_overlay(
          # shell composer reads its members' runtime-file metadata, and those\n\
          # members live in the main registry, so restore the search path this\n\
          # build was configured with: this root, then the main registry.\n\
-         export WASM_POSIX_DEPS_REGISTRY=\"$(dirname \"$here\"):$repo/packages/registry\"\n\
+         export KANDELO_DEPS_REGISTRY=\"$(dirname \"$here\"):$repo/packages/registry\"\n\
          exec bash \"$repo/packages/registry/shell/build-shell.sh\" --selection \"$here/selection.json\"\n",
     )?;
     Ok(root)
@@ -459,8 +459,8 @@ fn xtask_with_overlay(repo: &Path, overlay: &Path, args: &[&str]) -> Result<Stri
     let output = Command::new(exe)
         .current_dir(repo)
         .args(args)
-        .env("WASM_POSIX_DEPS_REGISTRY", registry_path)
-        .env("WASM_POSIX_RESOLUTION_POLICY", "source-only-v1")
+        .env("KANDELO_DEPS_REGISTRY", registry_path)
+        .env("KANDELO_RESOLUTION_POLICY", "source-only-v1")
         .stderr(std::process::Stdio::inherit())
         .output()
         .map_err(|error| format!("run xtask {}: {error}", args.join(" ")))?;
@@ -505,7 +505,7 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), String> {
     // program index and republishes the view, about a minute when cached.
     let jobs = crate::local_build::select_job_count(
         request.jobs.as_deref(),
-        std::env::var("WASM_POSIX_LOCAL_BUILD_JOBS").ok().as_deref(),
+        std::env::var("KANDELO_LOCAL_BUILD_JOBS").ok().as_deref(),
         std::thread::available_parallelism().ok(),
     )?;
     crate::local_build::run_bootstrap_step(&repo, "sdk", jobs, false, false, Vec::new())?;
@@ -639,9 +639,9 @@ fn run_package_tests(repo: &Path, packages: &[String]) -> Result<(), String> {
     vitest
         .current_dir(repo.join("host"))
         .args(["vitest", "run"])
-        .env("WASM_POSIX_RESOLUTION_POLICY", "source-only-v1")
+        .env("KANDELO_RESOLUTION_POLICY", "source-only-v1")
         .env(
-            "WASM_POSIX_SOURCE_ONLY_BINARY_ROOT",
+            "KANDELO_SOURCE_ONLY_BINARY_ROOT",
             repo.join("local-binaries/source-only-v1"),
         );
     for dir in &dirs {

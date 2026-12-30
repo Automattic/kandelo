@@ -1,5 +1,5 @@
 /*
- * Compatibility shim for wasm-posix-kernel's wasm32 sysroot.
+ * Compatibility shim for Kandelo's wasm32 sysroot.
  *
  * The vendored Linux UAPI DRM headers (libc/musl-overlay/include/drm/)
  * use a triple-branch include strategy:

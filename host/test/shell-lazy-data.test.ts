@@ -24,9 +24,9 @@ const command = [
 
 describe("shell optional data on Node", () => {
   beforeAll(() => {
-    vi.stubEnv("WASM_POSIX_RESOLUTION_POLICY", "source-only-v1");
-    vi.stubEnv("WASM_POSIX_SOURCE_ONLY_BINARY_ROOT", join(repoRoot, "local-binaries/source-only-v1"));
-    vi.stubEnv("WASM_POSIX_BINARY_RESOLVER_REPO_ROOT", repoRoot);
+    vi.stubEnv("KANDELO_RESOLUTION_POLICY", "source-only-v1");
+    vi.stubEnv("KANDELO_SOURCE_ONLY_BINARY_ROOT", join(repoRoot, "local-binaries/source-only-v1"));
+    vi.stubEnv("KANDELO_BINARY_RESOLVER_REPO_ROOT", repoRoot);
   });
   afterAll(() => vi.unstubAllEnvs());
 

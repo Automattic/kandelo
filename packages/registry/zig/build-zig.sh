@@ -11,7 +11,7 @@ kandelo_package_load_source_metadata "$script_dir"
 kandelo_package_prepare_build_roots "$script_dir" wasm32
 
 work="$KANDELO_PACKAGE_WORK_DIR"
-source_dir="$work/zig-$WASM_POSIX_DEP_VERSION"
+source_dir="$work/zig-$KANDELO_DEP_VERSION"
 install="$work/install"
 kandelo_package_stage_primary_source zig "$source_dir" "$work"
 
@@ -33,7 +33,7 @@ for tree in libc libcxx libcxxabi libunwind libtsan; do
     rm -rf "$install/lib/zig/$tree"
 done
 
-out="${WASM_POSIX_DEP_OUT_DIR:?build-zig.sh runs through the package resolver}"
+out="${KANDELO_DEP_OUT_DIR:?build-zig.sh runs through the package resolver}"
 rm -rf "$out/lib/zig" "$out/share/licenses/zig"
 mkdir -p "$out/lib" "$out/share/licenses/zig"
 cp -R "$install/lib/zig" "$out/lib/zig"
@@ -41,6 +41,6 @@ cp "$source_dir/LICENSE" "$out/share/licenses/zig/LICENSE"
 
 # build-guest-compiler.sh already fork-instrumented bin/zig; `auto` checks
 # that the result carries the complete contract its fork import needs.
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0 WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+export KANDELO_INSTALL_LOCAL_MIRROR=0 KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 source "$repo/scripts/install-local-binary.sh"
 install_local_binary zig "$install/bin/zig" zig.wasm

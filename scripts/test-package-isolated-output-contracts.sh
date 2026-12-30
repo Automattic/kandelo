@@ -20,17 +20,17 @@ tree_digest() {
 tcl="$REPO_ROOT/packages/registry/tcl/build-tcl.sh"
 grep -F 'ls -lh "$TCLSH"' "$tcl" >/dev/null ||
     fail "Tcl does not inspect the resolver-owned tclsh"
-if awk '/if \[ -n "\$\{WASM_POSIX_DEP_OUT_DIR:-\}" \]; then/,/else/' \
+if awk '/if \[ -n "\$\{KANDELO_DEP_OUT_DIR:-\}" \]; then/,/else/' \
     "$tcl" | grep -F '$SCRIPT_DIR/bin/tclsh.wasm' >/dev/null; then
     fail "Tcl resolver mode still reads a checkout-local output"
 fi
-awk '/if \[ -n "\$\{WASM_POSIX_DEP_OUT_DIR:-\}" \]; then/,/else/' \
-    "$tcl" | grep -F 'WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto' \
+awk '/if \[ -n "\$\{KANDELO_DEP_OUT_DIR:-\}" \]; then/,/else/' \
+    "$tcl" | grep -F 'KANDELO_INSTALL_FORK_INSTRUMENTATION=auto' \
     >/dev/null || fail "Tcl sealed install lacks explicit fork policy"
 
 php="$REPO_ROOT/packages/registry/php/build-php.sh"
-awk '/if \[ -n "\$\{WASM_POSIX_DEP_OUT_DIR:-\}" \]; then/,/else/' \
-    "$php" | grep -F 'WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto' \
+awk '/if \[ -n "\$\{KANDELO_DEP_OUT_DIR:-\}" \]; then/,/else/' \
+    "$php" | grep -F 'KANDELO_INSTALL_FORK_INSTRUMENTATION=auto' \
     >/dev/null || fail "PHP sealed install lacks explicit fork policy"
 # PHP 8.5 builds OPcache into CLI and FPM. The prepared PHP runtime test
 # checks extension_loaded("Zend OPcache") with php -n.
@@ -46,15 +46,15 @@ assert "opcache.so" not in outputs, "PHP must not publish OPcache separately"
 PYTHON
 
 spidermonkey="$REPO_ROOT/packages/registry/spidermonkey/build-spidermonkey.sh"
-grep -F 'if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then' \
+grep -F 'if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then' \
     "$spidermonkey" >/dev/null ||
     fail "SpiderMonkey does not publish to resolver output"
 grep -F 'install_local_binary spidermonkey "$BIN_DIR/js.wasm" js.wasm' \
     "$spidermonkey" >/dev/null ||
     fail "SpiderMonkey resolver output omits its declared js.wasm"
-grep -F 'WASM_POSIX_DEP_WORK_DIR' "$spidermonkey" >/dev/null ||
+grep -F 'KANDELO_DEP_WORK_DIR' "$spidermonkey" >/dev/null ||
     fail "SpiderMonkey sealed builds do not use the resolver work root"
-grep -F 'WASM_POSIX_DEP_SOURCE_DIR' "$spidermonkey" >/dev/null ||
+grep -F 'KANDELO_DEP_SOURCE_DIR' "$spidermonkey" >/dev/null ||
     fail "SpiderMonkey sealed builds do not use the Formula-owned source"
 grep -F 'source "$REPO_ROOT/scripts/package-build-roots.sh"' \
     "$spidermonkey" >/dev/null ||
@@ -62,10 +62,10 @@ grep -F 'source "$REPO_ROOT/scripts/package-build-roots.sh"' \
 grep -F 'kandelo_package_stage_primary_source spidermonkey' \
     "$spidermonkey" >/dev/null ||
     fail "SpiderMonkey patches the resolver-owned source instead of a caller-owned copy"
-grep -F 'WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto' \
+grep -F 'KANDELO_INSTALL_FORK_INSTRUMENTATION=auto' \
     "$spidermonkey" >/dev/null ||
     fail "SpiderMonkey sealed install lacks explicit fork policy auto"
-if grep -F 'WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled' \
+if grep -F 'KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled' \
     "$spidermonkey" >/dev/null; then
     fail "SpiderMonkey build still disables fork instrumentation"
 fi
@@ -74,10 +74,10 @@ spidermonkey_node="$REPO_ROOT/packages/registry/spidermonkey-node/build-spidermo
 spidermonkey_node_profile="$REPO_ROOT/packages/registry/spidermonkey-node/build-node-profile.sh"
 grep -Fx 'bash "$SCRIPT_DIR/build-node-profile.sh"' "$spidermonkey_node" >/dev/null ||
     fail "SpiderMonkey Node does not delegate to the standard Node profile"
-grep -F 'WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto install_local_binary' \
+grep -F 'KANDELO_INSTALL_FORK_INSTRUMENTATION=auto install_local_binary' \
     "$spidermonkey_node_profile" >/dev/null ||
     fail "SpiderMonkey Node install lacks explicit fork policy auto"
-if grep -F 'WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled' \
+if grep -F 'KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled' \
     "$spidermonkey_node" "$spidermonkey_node_profile" >/dev/null; then
     fail "SpiderMonkey Node build still disables fork instrumentation"
 fi
@@ -90,8 +90,8 @@ for manifest in \
 done
 
 perl="$REPO_ROOT/packages/registry/perl/build-perl.sh"
-awk '/if \[ -n "\$\{WASM_POSIX_DEP_OUT_DIR:-\}" \]; then/,/else/' \
-    "$perl" | grep -F 'WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto' \
+awk '/if \[ -n "\$\{KANDELO_DEP_OUT_DIR:-\}" \]; then/,/else/' \
+    "$perl" | grep -F 'KANDELO_INSTALL_FORK_INSTRUMENTATION=auto' \
     >/dev/null || fail "Perl sealed install lacks explicit fork policy"
 
 fake_bin="$TEST_ROOT/fake-bin"
@@ -110,10 +110,10 @@ spidermonkey_curl="$TEST_ROOT/spidermonkey-curl"
 if env \
     PATH="$fake_bin:$PATH" \
     KANDELO_UNEXPECTED_CURL="$spidermonkey_curl" \
-    WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
-    WASM_POSIX_DEP_WORK_DIR="$spidermonkey_work" \
-    WASM_POSIX_DEP_OUT_DIR="$spidermonkey_out" \
-    WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
+    KANDELO_RESOLUTION_POLICY=source-only-v1 \
+    KANDELO_DEP_WORK_DIR="$spidermonkey_work" \
+    KANDELO_DEP_OUT_DIR="$spidermonkey_out" \
+    KANDELO_DEP_TARGET_ARCH=wasm32 \
     bash "$spidermonkey" >"$TEST_ROOT/spidermonkey-missing.out" \
         2>"$TEST_ROOT/spidermonkey-missing.err"; then
     fail "SpiderMonkey accepted missing SourceOnly source authority"
@@ -209,17 +209,17 @@ env \
     KANDELO_EXPECTED_STAGED_SOURCE="$spidermonkey_valid_work/spidermonkey-source" \
     KANDELO_VALID_PATCH_MARKER="$spidermonkey_patch_marker" \
     KANDELO_VALID_MACH_MARKER="$spidermonkey_mach_marker" \
-    WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
-    WASM_POSIX_DEP_WORK_DIR="$spidermonkey_valid_work" \
-    WASM_POSIX_DEP_OUT_DIR="$spidermonkey_valid_out" \
-    WASM_POSIX_DEP_SOURCE_DIR="$spidermonkey_valid_source" \
-    WASM_POSIX_DEP_SOURCE_ARCHIVE="$spidermonkey_valid_archive" \
-    WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
-    WASM_POSIX_SYSROOT="$spidermonkey_valid_sysroot" \
-    WASM_POSIX_DEP_LIBCXX_DIR="$spidermonkey_valid_libcxx" \
-    WASM_POSIX_DEP_OPENSSL_DIR="$spidermonkey_valid_openssl" \
-    WASM_POSIX_DEP_ZLIB_DIR="$spidermonkey_valid_zlib" \
-    WASM_POSIX_DEP_LIBZSTD_DIR="$spidermonkey_valid_zstd" \
+    KANDELO_RESOLUTION_POLICY=source-only-v1 \
+    KANDELO_DEP_WORK_DIR="$spidermonkey_valid_work" \
+    KANDELO_DEP_OUT_DIR="$spidermonkey_valid_out" \
+    KANDELO_DEP_SOURCE_DIR="$spidermonkey_valid_source" \
+    KANDELO_DEP_SOURCE_ARCHIVE="$spidermonkey_valid_archive" \
+    KANDELO_DEP_TARGET_ARCH=wasm32 \
+    KANDELO_SYSROOT="$spidermonkey_valid_sysroot" \
+    KANDELO_DEP_LIBCXX_DIR="$spidermonkey_valid_libcxx" \
+    KANDELO_DEP_OPENSSL_DIR="$spidermonkey_valid_openssl" \
+    KANDELO_DEP_ZLIB_DIR="$spidermonkey_valid_zlib" \
+    KANDELO_DEP_LIBZSTD_DIR="$spidermonkey_valid_zstd" \
     bash "$spidermonkey" >"$TEST_ROOT/spidermonkey-valid.out" \
         2>"$TEST_ROOT/spidermonkey-valid.err" || {
         cat "$TEST_ROOT/spidermonkey-valid.err" >&2
@@ -263,17 +263,17 @@ for perl_case in missing mismatch; do
     perl_args=(
         PATH="$fake_bin:$PATH"
         KANDELO_UNEXPECTED_CURL="$perl_curl"
-        WASM_POSIX_RESOLUTION_POLICY=source-only-v1
-        WASM_POSIX_DEP_WORK_DIR="$perl_work"
-        WASM_POSIX_DEP_OUT_DIR="$perl_out"
-        WASM_POSIX_DEP_SOURCE_DIR="$perl_source"
-        WASM_POSIX_DEP_SOURCE_ARCHIVE="$perl_archive"
-        WASM_POSIX_DEP_TARGET_ARCH=wasm32
+        KANDELO_RESOLUTION_POLICY=source-only-v1
+        KANDELO_DEP_WORK_DIR="$perl_work"
+        KANDELO_DEP_OUT_DIR="$perl_out"
+        KANDELO_DEP_SOURCE_DIR="$perl_source"
+        KANDELO_DEP_SOURCE_ARCHIVE="$perl_archive"
+        KANDELO_DEP_TARGET_ARCH=wasm32
     )
     if [ "$perl_case" = mismatch ]; then
         perl_args+=(
-            WASM_POSIX_BUILD_GIT_PERL_CROSS_DIR="$perl_git"
-            WASM_POSIX_BUILD_GIT_PERL_CROSS_COMMIT=0000000000000000000000000000000000000000
+            KANDELO_BUILD_GIT_PERL_CROSS_DIR="$perl_git"
+            KANDELO_BUILD_GIT_PERL_CROSS_COMMIT=0000000000000000000000000000000000000000
         )
     fi
     if env "${perl_args[@]}" bash "$perl" \
@@ -319,7 +319,7 @@ source "${KANDELO_REAL_INSTALL_SCRIPT:?}"
 eval "$(declare -f install_local_binary | sed \
     '1s/install_local_binary/_kandelo_real_install_local_binary/')"
 install_local_binary() {
-    if [ "${WASM_POSIX_INSTALL_FORK_INSTRUMENTATION:-}" != auto ]; then
+    if [ "${KANDELO_INSTALL_FORK_INSTRUMENTATION:-}" != auto ]; then
         echo "fixture: Perl install did not bind fork policy auto" >&2
         return 98
     fi
@@ -342,8 +342,8 @@ if [ "${1:-}" = install.perl ]; then
     for arg in "$@"; do
         case "$arg" in DESTDIR=*) stage="${arg#DESTDIR=}" ;; esac
     done
-    [ "$stage" = "$WASM_POSIX_DEP_WORK_DIR/install-stage" ] || exit 96
-    archlib="$stage/usr/lib/perl5/${WASM_POSIX_DEP_VERSION:?}/fixture-arch"
+    [ "$stage" = "$KANDELO_DEP_WORK_DIR/install-stage" ] || exit 96
+    archlib="$stage/usr/lib/perl5/${KANDELO_DEP_VERSION:?}/fixture-arch"
     mkdir -p "$archlib"
     printf 'package XSLoader; 1;\n' > "$archlib/XSLoader.pm"
     # The recipe also publishes Perl's own tools and requires shasum.
@@ -353,23 +353,23 @@ fi
 exit 0
 SH
 chmod 0755 "$fake_bin/make"
-cat >"$fake_bin/wasm32posix-cc" <<'SH'
+cat >"$fake_bin/wasm32-kandelo-cc" <<'SH'
 #!/usr/bin/env bash
 exit 0
 SH
-chmod 0755 "$fake_bin/wasm32posix-cc"
+chmod 0755 "$fake_bin/wasm32-kandelo-cc"
 env \
     PATH="$fake_bin:$PATH" \
     KANDELO_REAL_INSTALL_SCRIPT="$REPO_ROOT/scripts/install-local-binary.sh" \
     KANDELO_PERL_POLICY_MARKER="$perl_policy_marker" \
-    WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
-    WASM_POSIX_DEP_WORK_DIR="$perl_valid_work" \
-    WASM_POSIX_DEP_OUT_DIR="$perl_valid_out" \
-    WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
-    WASM_POSIX_DEP_VERSION="$perl_fixture_version" \
-    WASM_POSIX_SYSROOT="$perl_valid_sysroot" \
-    WASM_POSIX_BUILD_GIT_PERL_CROSS_DIR="$perl_valid_git" \
-    WASM_POSIX_BUILD_GIT_PERL_CROSS_COMMIT=0cc3a1c5432cab8f121f7a629f61893713e7d27a \
+    KANDELO_RESOLUTION_POLICY=source-only-v1 \
+    KANDELO_DEP_WORK_DIR="$perl_valid_work" \
+    KANDELO_DEP_OUT_DIR="$perl_valid_out" \
+    KANDELO_DEP_TARGET_ARCH=wasm32 \
+    KANDELO_DEP_VERSION="$perl_fixture_version" \
+    KANDELO_SYSROOT="$perl_valid_sysroot" \
+    KANDELO_BUILD_GIT_PERL_CROSS_DIR="$perl_valid_git" \
+    KANDELO_BUILD_GIT_PERL_CROSS_COMMIT=0cc3a1c5432cab8f121f7a629f61893713e7d27a \
     bash "$perl_valid_repo/packages/registry/perl/build-perl.sh" \
         >"$TEST_ROOT/perl-valid.out" \
         2>"$TEST_ROOT/perl-valid.err" || {
@@ -399,10 +399,10 @@ grep -F 'url = "'"$msmtpd_source"'"' \
     fail "msmtpd manifest does not use its immutable source snapshot"
 
 mariadb="$REPO_ROOT/packages/registry/mariadb/build-mariadb.sh"
-awk '/if \[ -n "\$\{WASM_POSIX_DEP_OUT_DIR:-\}" \]; then/,/else/' \
-    "$mariadb" | grep -F 'WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto' \
+awk '/if \[ -n "\$\{KANDELO_DEP_OUT_DIR:-\}" \]; then/,/else/' \
+    "$mariadb" | grep -F 'KANDELO_INSTALL_FORK_INSTRUMENTATION=auto' \
     >/dev/null || fail "MariaDB sealed install lacks explicit fork policy"
-grep -F 'PCRE2_PREFIX="${WASM_POSIX_DEP_PCRE2_DIR:-}"' "$mariadb" >/dev/null ||
+grep -F 'PCRE2_PREFIX="${KANDELO_DEP_PCRE2_DIR:-}"' "$mariadb" >/dev/null ||
     fail "MariaDB cannot consume the exact pcre2 bottle prefix"
 grep -F '"$PCRE2_PREFIX/lib/libpcre2-8.a"' "$mariadb" >/dev/null ||
     fail "MariaDB does not validate the pcre2 bottle library"
@@ -512,7 +512,7 @@ if [ "$1" = "${EXPECTED_MARIADB_PCRE2_SOURCE:?}" ]; then
     exit 0
 fi
 [ -f "${OBSERVED_PCRE2_CONFIGURE:?}" ] || exit 72
-openssl="${WASM_POSIX_DEP_OPENSSL_DIR:?}"
+openssl="${KANDELO_DEP_OPENSSL_DIR:?}"
 for flag in -DWITH_SSL=system -DCONC_WITH_SSL=OPENSSL \
     "-DOPENSSL_ROOT_DIR=$openssl" "-DOPENSSL_INCLUDE_DIR=$openssl/include" \
     "-DOPENSSL_SSL_LIBRARY=$openssl/lib/libssl.a" \
@@ -529,17 +529,17 @@ if [ -e "${EXPECTED_MARIADB_CROSS_BUILD:?}/CMakeCache.txt" ]; then
     echo "fixture: MariaDB reused its stale cross CMake cache" >&2
     exit 78
 fi
-case "${WASM_POSIX_SYSROOT:?}/" in
+case "${KANDELO_SYSROOT:?}/" in
     "${EXPECTED_MARIADB_WORK:?}/.kandelo-mariadb-sysroot."*/) ;;
     *) exit 74 ;;
 esac
-[ "$WASM_POSIX_SYSROOT" != "${EXPECTED_MARIADB_SEED:?}" ] || exit 75
-[ -f "$WASM_POSIX_SYSROOT/include/c++/v1/atomic" ] || exit 76
-[ -f "$WASM_POSIX_SYSROOT/lib/libpcre2-8.a" ] || exit 76
-[ -f "$WASM_POSIX_SYSROOT/lib/libtinfow.a" ] || exit 76
-printf 'configured-sysroot=%s\n' "$WASM_POSIX_SYSROOT" \
+[ "$KANDELO_SYSROOT" != "${EXPECTED_MARIADB_SEED:?}" ] || exit 75
+[ -f "$KANDELO_SYSROOT/include/c++/v1/atomic" ] || exit 76
+[ -f "$KANDELO_SYSROOT/lib/libpcre2-8.a" ] || exit 76
+[ -f "$KANDELO_SYSROOT/lib/libtinfow.a" ] || exit 76
+printf 'configured-sysroot=%s\n' "$KANDELO_SYSROOT" \
     >"$EXPECTED_MARIADB_CROSS_BUILD/CMakeCache.txt"
-printf '%s\n' "$WASM_POSIX_SYSROOT" >"${OBSERVED_MARIADB_SYSROOT:?}"
+printf '%s\n' "$KANDELO_SYSROOT" >"${OBSERVED_MARIADB_SYSROOT:?}"
 exit 0
 SH
 cat >"$mariadb_fake_bin/make" <<'SH'
@@ -602,13 +602,13 @@ SH
 cat >"$mariadb_repo/scripts/install-local-binary.sh" <<'SH'
 #!/usr/bin/env bash
 install_local_binary() {
-    [ "${WASM_POSIX_INSTALL_LOCAL_MIRROR:-}" = 0 ] || return 80
-    cp "$2" "${WASM_POSIX_DEP_OUT_DIR:?}/$3"
+    [ "${KANDELO_INSTALL_LOCAL_MIRROR:-}" = 0 ] || return 80
+    cp "$2" "${KANDELO_DEP_OUT_DIR:?}/$3"
 }
 install_local_runtime_file() {
-    [ "${WASM_POSIX_INSTALL_LOCAL_MIRROR:-}" = 0 ] || return 81
-    mkdir -p "${WASM_POSIX_DEP_OUT_DIR:?}/$(dirname "$3")"
-    cp "$2" "$WASM_POSIX_DEP_OUT_DIR/$3"
+    [ "${KANDELO_INSTALL_LOCAL_MIRROR:-}" = 0 ] || return 81
+    mkdir -p "${KANDELO_DEP_OUT_DIR:?}/$(dirname "$3")"
+    cp "$2" "$KANDELO_DEP_OUT_DIR/$3"
 }
 SH
 chmod 0755 \
@@ -627,17 +627,17 @@ env \
     EXPECTED_MARIADB_CROSS_BUILD="$mariadb_work/cross-build" \
     EXPECTED_MARIADB_SEED="$mariadb_seed" \
     OBSERVED_MARIADB_SYSROOT="$mariadb_fixture/observed-sysroot" \
-    WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
-    WASM_POSIX_DEP_NAME=mariadb \
-    WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
-    WASM_POSIX_DEP_WORK_DIR="$mariadb_work" \
-    WASM_POSIX_DEP_OUT_DIR="$mariadb_out" \
-    WASM_POSIX_DEP_SOURCE_DIR="$mariadb_source" \
-    WASM_POSIX_DEP_LIBCXX_DIR="$mariadb_libcxx" \
-    WASM_POSIX_DEP_OPENSSL_DIR="$mariadb_openssl" \
-    WASM_POSIX_DEP_K_70637265322D736F75726365_SRC_DIR="$mariadb_pcre2" \
-    WASM_POSIX_DEP_K_6E6375727365732D736F75726365_SRC_DIR="$mariadb_ncurses" \
-    WASM_POSIX_SYSROOT="$mariadb_seed" \
+    KANDELO_RESOLUTION_POLICY=source-only-v1 \
+    KANDELO_DEP_NAME=mariadb \
+    KANDELO_DEP_TARGET_ARCH=wasm32 \
+    KANDELO_DEP_WORK_DIR="$mariadb_work" \
+    KANDELO_DEP_OUT_DIR="$mariadb_out" \
+    KANDELO_DEP_SOURCE_DIR="$mariadb_source" \
+    KANDELO_DEP_LIBCXX_DIR="$mariadb_libcxx" \
+    KANDELO_DEP_OPENSSL_DIR="$mariadb_openssl" \
+    KANDELO_DEP_K_70637265322D736F75726365_SRC_DIR="$mariadb_pcre2" \
+    KANDELO_DEP_K_6E6375727365732D736F75726365_SRC_DIR="$mariadb_ncurses" \
+    KANDELO_SYSROOT="$mariadb_seed" \
     bash "$mariadb_recipe/build-mariadb.sh" \
         >"$mariadb_fixture/stdout" 2>"$mariadb_fixture/stderr"
 mariadb_status=$?
@@ -725,9 +725,9 @@ cat >"$nano_repo/scripts/install-local-binary.sh" <<'SH'
 install_local_binary() {
     test "$1" = nano
     test "$3" = nano.wasm
-    test "${WASM_POSIX_INSTALL_LOCAL_MIRROR:-}" = 0
-    test "${WASM_POSIX_INSTALL_FORK_INSTRUMENTATION:-}" = auto
-    cp "$2" "${WASM_POSIX_DEP_OUT_DIR:?}/$3"
+    test "${KANDELO_INSTALL_LOCAL_MIRROR:-}" = 0
+    test "${KANDELO_INSTALL_FORK_INSTRUMENTATION:-}" = auto
+    cp "$2" "${KANDELO_DEP_OUT_DIR:?}/$3"
 }
 SH
 cat >"$nano_source/configure" <<'SH'
@@ -753,11 +753,11 @@ chmod 0555 "$nano_source/configure"
 chmod 0444 "$nano_source/fixture-source-state"
 chmod 0555 "$nano_source" "$nano_source/src"
 
-cat >"$nano_fake_bin/wasm32posix-cc" <<'SH'
+cat >"$nano_fake_bin/wasm32-kandelo-cc" <<'SH'
 #!/usr/bin/env bash
 exit 0
 SH
-cat >"$nano_fake_bin/wasm32posix-configure" <<'SH'
+cat >"$nano_fake_bin/wasm32-kandelo-configure" <<'SH'
 #!/usr/bin/env bash
 exec ./configure "$@"
 SH
@@ -777,8 +777,8 @@ SH
 done
 chmod 0755 "$nano_repo/sdk/activate.sh" \
     "$nano_repo/scripts/install-local-binary.sh" \
-    "$nano_fake_bin/wasm32posix-cc" \
-    "$nano_fake_bin/wasm32posix-configure" \
+    "$nano_fake_bin/wasm32-kandelo-cc" \
+    "$nano_fake_bin/wasm32-kandelo-configure" \
     "$nano_fake_bin/make" \
     "$nano_fake_bin/cargo" \
     "$nano_fake_bin/curl"
@@ -791,14 +791,14 @@ if ! env \
     EXPECTED_NANO_BUILD_DIR="$nano_work/nano-src" \
     EXPECTED_NANO_NCURSES_PREFIX="$nano_ncurses" \
     KANDELO_UNEXPECTED_TOOL="$nano_fixture/unexpected-tool" \
-    WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
-    WASM_POSIX_DEP_NAME=nano \
-    WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
-    WASM_POSIX_DEP_WORK_DIR="$nano_work" \
-    WASM_POSIX_DEP_OUT_DIR="$nano_out" \
-    WASM_POSIX_DEP_SOURCE_ARCHIVE="$nano_fixture/source.tar.xz" \
-    WASM_POSIX_DEP_SOURCE_DIR="$nano_source" \
-    WASM_POSIX_DEP_NCURSES_DIR="$nano_ncurses" \
+    KANDELO_RESOLUTION_POLICY=source-only-v1 \
+    KANDELO_DEP_NAME=nano \
+    KANDELO_DEP_TARGET_ARCH=wasm32 \
+    KANDELO_DEP_WORK_DIR="$nano_work" \
+    KANDELO_DEP_OUT_DIR="$nano_out" \
+    KANDELO_DEP_SOURCE_ARCHIVE="$nano_fixture/source.tar.xz" \
+    KANDELO_DEP_SOURCE_DIR="$nano_source" \
+    KANDELO_DEP_NCURSES_DIR="$nano_ncurses" \
     bash "$nano_recipe/build-nano.sh" \
         >"$nano_fixture/stdout" 2>"$nano_fixture/stderr"; then
     cat "$nano_fixture/stdout" >&2
@@ -834,13 +834,13 @@ set +e
 env \
     PATH="$nano_fake_bin:$PATH" \
     KANDELO_UNEXPECTED_TOOL="$nano_fixture/unexpected-missing-tool" \
-    WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
-    WASM_POSIX_DEP_NAME=nano \
-    WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
-    WASM_POSIX_DEP_WORK_DIR="$nano_missing_work" \
-    WASM_POSIX_DEP_OUT_DIR="$nano_missing_out" \
-    WASM_POSIX_DEP_SOURCE_ARCHIVE="$nano_fixture/source.tar.xz" \
-    WASM_POSIX_DEP_SOURCE_DIR="$nano_source" \
+    KANDELO_RESOLUTION_POLICY=source-only-v1 \
+    KANDELO_DEP_NAME=nano \
+    KANDELO_DEP_TARGET_ARCH=wasm32 \
+    KANDELO_DEP_WORK_DIR="$nano_missing_work" \
+    KANDELO_DEP_OUT_DIR="$nano_missing_out" \
+    KANDELO_DEP_SOURCE_ARCHIVE="$nano_fixture/source.tar.xz" \
+    KANDELO_DEP_SOURCE_DIR="$nano_source" \
     bash "$nano_recipe/build-nano.sh" \
         >"$nano_fixture/missing.out" 2>"$nano_fixture/missing.err"
 nano_missing_status=$?
@@ -876,10 +876,10 @@ mkdir -p \
 cat >"$ncurses_source/configure" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
-if inode="$(stat -f '%i' "$WASM_POSIX_DEP_OUT_DIR" 2>/dev/null)"; then
+if inode="$(stat -f '%i' "$KANDELO_DEP_OUT_DIR" 2>/dev/null)"; then
     :
 else
-    inode="$(stat -c '%i' "$WASM_POSIX_DEP_OUT_DIR")"
+    inode="$(stat -c '%i' "$KANDELO_DEP_OUT_DIR")"
 fi
 test "$inode" = "$EXPECTED_OUT_INODE"
 exit 73
@@ -896,11 +896,11 @@ done
 # This fixture stops at cross-configure to inspect output-directory ownership.
 # Both prebuilt databases are prerequisites; it does not test tic compilation.
 : >"$ncurses_work/terminfo-runtime/x/xterm-256color"
-cat >"$ncurses_bin/wasm32posix-cc" <<'SH'
+cat >"$ncurses_bin/wasm32-kandelo-cc" <<'SH'
 #!/usr/bin/env bash
 exit 0
 SH
-chmod +x "$ncurses_bin/wasm32posix-cc"
+chmod +x "$ncurses_bin/wasm32-kandelo-cc"
 if expected_out_inode="$(stat -f '%i' "$ncurses_out" 2>/dev/null)"; then
     :
 else
@@ -909,11 +909,11 @@ fi
 set +e
 PATH="$ncurses_bin:$PATH" \
 EXPECTED_OUT_INODE="$expected_out_inode" \
-WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
-WASM_POSIX_DEP_WORK_DIR="$ncurses_work" \
-WASM_POSIX_DEP_OUT_DIR="$ncurses_out" \
-WASM_POSIX_DEP_SOURCE_ARCHIVE="$ncurses_archive" \
-WASM_POSIX_DEP_SOURCE_DIR="$ncurses_source" \
+KANDELO_RESOLUTION_POLICY=source-only-v1 \
+KANDELO_DEP_WORK_DIR="$ncurses_work" \
+KANDELO_DEP_OUT_DIR="$ncurses_out" \
+KANDELO_DEP_SOURCE_ARCHIVE="$ncurses_archive" \
+KANDELO_DEP_SOURCE_DIR="$ncurses_source" \
     bash "$REPO_ROOT/packages/registry/ncurses/build-ncurses.sh" \
     >"$ncurses_fixture/stdout" 2>"$ncurses_fixture/stderr"
 ncurses_status=$?
@@ -954,13 +954,13 @@ assert_compressor_sysroot_isolation() {
 #!/usr/bin/env bash
 set -euo pipefail
 install_local_binary() {
-    if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-        cp "$2" "$WASM_POSIX_DEP_OUT_DIR/$(basename "$2")"
+    if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+        cp "$2" "$KANDELO_DEP_OUT_DIR/$(basename "$2")"
     fi
 }
 SH
     chmod 0755 "$repo/scripts/install-local-binary.sh"
-    cat >"$fake_bin/wasm32posix-cc" <<'SH'
+    cat >"$fake_bin/wasm32-kandelo-cc" <<'SH'
 #!/usr/bin/env bash
 exit 0
 SH
@@ -968,7 +968,7 @@ SH
 #!/usr/bin/env bash
 exit 0
 SH
-    chmod 0755 "$fake_bin/wasm32posix-cc" "$fake_bin/make"
+    chmod 0755 "$fake_bin/wasm32-kandelo-cc" "$fake_bin/make"
     : >"$seed/lib/libc.a"
     printf 'shared SDK seed\n' >"$seed/include/seed.h"
 
@@ -1006,13 +1006,13 @@ SH
     before="$(tree_digest "$seed")"
     if ! env \
         PATH="$fake_bin:$PATH" \
-        WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
-        WASM_POSIX_DEP_NAME="$package" \
-        WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
-        WASM_POSIX_DEP_WORK_DIR="$work" \
-        WASM_POSIX_DEP_OUT_DIR="$out" \
-        WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
-        WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled \
+        KANDELO_RESOLUTION_POLICY=source-only-v1 \
+        KANDELO_DEP_NAME="$package" \
+        KANDELO_DEP_TARGET_ARCH=wasm32 \
+        KANDELO_DEP_WORK_DIR="$work" \
+        KANDELO_DEP_OUT_DIR="$out" \
+        KANDELO_INSTALL_LOCAL_MIRROR=0 \
+        KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled \
         bash "$recipe" >"$fixture/resolver.out" 2>"$fixture/resolver.err"; then
         cat "$fixture/resolver.out" >&2
         cat "$fixture/resolver.err" >&2
@@ -1028,11 +1028,11 @@ SH
 
     # Direct invocation retains the historical library installation behavior.
     if ! env \
-        -u WASM_POSIX_DEP_WORK_DIR \
-        -u WASM_POSIX_DEP_OUT_DIR \
+        -u KANDELO_DEP_WORK_DIR \
+        -u KANDELO_DEP_OUT_DIR \
         PATH="$fake_bin:$PATH" \
-        WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
-        WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled \
+        KANDELO_INSTALL_LOCAL_MIRROR=0 \
+        KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled \
         bash "$recipe" >"$fixture/direct.out" 2>"$fixture/direct.err"; then
         cat "$fixture/direct.out" >&2
         cat "$fixture/direct.err" >&2
@@ -1046,7 +1046,7 @@ SH
 
 assert_compressor_sysroot_isolation bzip2
 assert_compressor_sysroot_isolation xz
-unset WASM_POSIX_DEP_SOURCE_DIR WASM_POSIX_DEP_SOURCE_ARCHIVE
+unset KANDELO_DEP_SOURCE_DIR KANDELO_DEP_SOURCE_ARCHIVE
 
 # ICU's C++ toolchain projection must be mutable only below the resolver work
 # root. Stop at its fetch boundary after the projection so this remains a fast
@@ -1075,14 +1075,14 @@ set +e
 env \
     PATH="$icu_fake_bin:$PATH" \
     KANDELO_UNEXPECTED_CURL="$icu_fixture/curl-was-called" \
-    WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
-    WASM_POSIX_DEP_NAME=icu \
-    WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
-    WASM_POSIX_DEP_WORK_DIR="$icu_work" \
-    WASM_POSIX_DEP_OUT_DIR="$icu_out" \
-    WASM_POSIX_DEP_LIBCXX_DIR="$icu_libcxx" \
-    WASM_POSIX_SYSROOT="$icu_seed" \
-    WASM_POSIX_KEEP_BUILD_DIR=1 \
+    KANDELO_RESOLUTION_POLICY=source-only-v1 \
+    KANDELO_DEP_NAME=icu \
+    KANDELO_DEP_TARGET_ARCH=wasm32 \
+    KANDELO_DEP_WORK_DIR="$icu_work" \
+    KANDELO_DEP_OUT_DIR="$icu_out" \
+    KANDELO_DEP_LIBCXX_DIR="$icu_libcxx" \
+    KANDELO_SYSROOT="$icu_seed" \
+    KANDELO_KEEP_BUILD_DIR=1 \
     bash "$REPO_ROOT/packages/registry/icu/build-icu.sh" \
     >"$icu_fixture/stdout" 2>"$icu_fixture/stderr"
 icu_status=$?
@@ -1137,9 +1137,9 @@ cat >"$kandelo_sdk_repo/scripts/build-dri-stubs.sh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 [ "$1" = --stage ]
-[ "$3" = "${WASM_POSIX_DEP_LIBDRM_DIR:?}" ]
+[ "$3" = "${KANDELO_DEP_LIBDRM_DIR:?}" ]
 case "$2" in
-    "${WASM_POSIX_DEP_WORK_DIR:?}"/.kandelo-kandelo-sdk-sysroot.*) ;;
+    "${KANDELO_DEP_WORK_DIR:?}"/.kandelo-kandelo-sdk-sysroot.*) ;;
     *) exit 1 ;;
 esac
 cp "$3/lib/libdrm.a" "$2/lib/libdrm.a"
@@ -1160,15 +1160,15 @@ printf 'profiling runtime\n' >"$kandelo_sdk_profile_runtime/lib/libclang_rt.prof
 cat >"$kandelo_sdk_repo/images/vfs/scripts/build-kandelo-sdk-vfs-image.sh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
-[ "${KANDELO_SDK_DRIVER:?}" = "${WASM_POSIX_DEP_KANDELO_CC_DIR:?}/kandelo-cc.wasm" ] || exit 91
-[ "${KANDELO_SDK_WASM_OPT:?}" = "${WASM_POSIX_DEP_BINARYEN_DIR:?}/wasm-opt.wasm" ] || exit 93
-[ "${KANDELO_SDK_LIBCXX_DIR:?}" = "${WASM_POSIX_DEP_LIBCXX_DIR:?}" ] || exit 94
-case "${WASM_POSIX_SYSROOT:?}" in
-    "${WASM_POSIX_DEP_WORK_DIR:?}"/.kandelo-kandelo-sdk-sysroot.*) ;;
+[ "${KANDELO_SDK_DRIVER:?}" = "${KANDELO_DEP_KANDELO_CC_DIR:?}/kandelo-cc.wasm" ] || exit 91
+[ "${KANDELO_SDK_WASM_OPT:?}" = "${KANDELO_DEP_BINARYEN_DIR:?}/wasm-opt.wasm" ] || exit 93
+[ "${KANDELO_SDK_LIBCXX_DIR:?}" = "${KANDELO_DEP_LIBCXX_DIR:?}" ] || exit 94
+case "${KANDELO_SYSROOT:?}" in
+    "${KANDELO_DEP_WORK_DIR:?}"/.kandelo-kandelo-sdk-sysroot.*) ;;
     *) exit 95 ;;
 esac
 case "${KANDELO_SDK_VFS_OUT:?}" in
-    "${WASM_POSIX_DEP_OUT_DIR:?}"/*) ;;
+    "${KANDELO_DEP_OUT_DIR:?}"/*) ;;
     *) exit 92 ;;
 esac
 mkdir -p "$(dirname "$KANDELO_SDK_VFS_OUT")"
@@ -1214,16 +1214,16 @@ printf 'kandelo-sdk libcxx header\n' >"$kandelo_sdk_libcxx/include/c++/v1/memory
 kandelo_sdk_before="$(tree_digest "$kandelo_sdk_seed")"
 set +e
 env \
-    WASM_POSIX_DEP_NAME=kandelo-sdk \
-    WASM_POSIX_DEP_WORK_DIR="$kandelo_sdk_work" \
-    WASM_POSIX_DEP_OUT_DIR="$kandelo_sdk_out" \
-    WASM_POSIX_DEP_LIBCXX_DIR="$kandelo_sdk_libcxx" \
-    WASM_POSIX_DEP_LIBDRM_DIR="$kandelo_sdk_libdrm" \
-    WASM_POSIX_DEP_KANDELO_CC_DIR="$kandelo_sdk_driver" \
-    WASM_POSIX_DEP_BINARYEN_DIR="$kandelo_sdk_binaryen" \
-    WASM_POSIX_DEP_KANDELO_CONTINUATION_DIR="$kandelo_sdk_continuation" \
-    WASM_POSIX_DEP_CLANG_PROFILE_RUNTIME_DIR="$kandelo_sdk_profile_runtime" \
-    WASM_POSIX_SYSROOT="$kandelo_sdk_seed" \
+    KANDELO_DEP_NAME=kandelo-sdk \
+    KANDELO_DEP_WORK_DIR="$kandelo_sdk_work" \
+    KANDELO_DEP_OUT_DIR="$kandelo_sdk_out" \
+    KANDELO_DEP_LIBCXX_DIR="$kandelo_sdk_libcxx" \
+    KANDELO_DEP_LIBDRM_DIR="$kandelo_sdk_libdrm" \
+    KANDELO_DEP_KANDELO_CC_DIR="$kandelo_sdk_driver" \
+    KANDELO_DEP_BINARYEN_DIR="$kandelo_sdk_binaryen" \
+    KANDELO_DEP_KANDELO_CONTINUATION_DIR="$kandelo_sdk_continuation" \
+    KANDELO_DEP_CLANG_PROFILE_RUNTIME_DIR="$kandelo_sdk_profile_runtime" \
+    KANDELO_SYSROOT="$kandelo_sdk_seed" \
     KANDELO_UNEXPECTED_LOCAL_MIRROR="$kandelo_sdk_fixture/local-mirror-called" \
     bash "$kandelo_sdk_recipe_dir/build-kandelo-sdk.sh" \
     >"$kandelo_sdk_fixture/stdout" 2>"$kandelo_sdk_fixture/stderr"
@@ -1278,17 +1278,17 @@ kandelo_sdk_rejects() {
     mkdir -p "$work" "$out"
     set +e
     env \
-        WASM_POSIX_DEP_NAME=kandelo-sdk \
-        WASM_POSIX_DEP_WORK_DIR="$work" \
-        WASM_POSIX_DEP_OUT_DIR="$out" \
-        WASM_POSIX_DEP_SOURCE_DIR="$source" \
-        WASM_POSIX_DEP_LIBCXX_DIR="$kandelo_sdk_libcxx" \
-        WASM_POSIX_DEP_LIBDRM_DIR="$kandelo_sdk_libdrm" \
-        WASM_POSIX_DEP_KANDELO_CC_DIR="$kandelo_sdk_driver" \
-        WASM_POSIX_DEP_BINARYEN_DIR="$kandelo_sdk_binaryen" \
-        WASM_POSIX_DEP_KANDELO_CONTINUATION_DIR="$kandelo_sdk_continuation" \
-        WASM_POSIX_DEP_CLANG_PROFILE_RUNTIME_DIR="$kandelo_sdk_profile_runtime" \
-        WASM_POSIX_SYSROOT="$sysroot" \
+        KANDELO_DEP_NAME=kandelo-sdk \
+        KANDELO_DEP_WORK_DIR="$work" \
+        KANDELO_DEP_OUT_DIR="$out" \
+        KANDELO_DEP_SOURCE_DIR="$source" \
+        KANDELO_DEP_LIBCXX_DIR="$kandelo_sdk_libcxx" \
+        KANDELO_DEP_LIBDRM_DIR="$kandelo_sdk_libdrm" \
+        KANDELO_DEP_KANDELO_CC_DIR="$kandelo_sdk_driver" \
+        KANDELO_DEP_BINARYEN_DIR="$kandelo_sdk_binaryen" \
+        KANDELO_DEP_KANDELO_CONTINUATION_DIR="$kandelo_sdk_continuation" \
+        KANDELO_DEP_CLANG_PROFILE_RUNTIME_DIR="$kandelo_sdk_profile_runtime" \
+        KANDELO_SYSROOT="$sysroot" \
         KANDELO_UNEXPECTED_LOCAL_MIRROR="$kandelo_sdk_fixture/local-mirror-called" \
         bash "$kandelo_sdk_recipe_dir/build-kandelo-sdk.sh" \
         >"$kandelo_sdk_fixture/stdout" 2>"$kandelo_sdk_fixture/stderr"
@@ -1306,11 +1306,11 @@ kandelo_sdk_rejects "SDK sysroot must use its canonical path" \
     "a non-canonical sysroot" "$kandelo_sdk_variant/fixture-link/seed" \
     "$kandelo_sdk_variant/work" "$kandelo_sdk_variant/out" ""
 cp -R "$kandelo_sdk_seed" "$kandelo_sdk_variant/out-root/sysroot"
-kandelo_sdk_rejects "SDK sysroot must not overlap WASM_POSIX_DEP_OUT_DIR" \
+kandelo_sdk_rejects "SDK sysroot must not overlap KANDELO_DEP_OUT_DIR" \
     "a sysroot inside its output root" "$kandelo_sdk_variant/out-root/sysroot" \
     "$kandelo_sdk_variant/work" "$kandelo_sdk_variant/out-root" ""
 cp -R "$kandelo_sdk_seed" "$kandelo_sdk_variant/source/sysroot"
-kandelo_sdk_rejects "SDK sysroot must not overlap WASM_POSIX_DEP_SOURCE_DIR" \
+kandelo_sdk_rejects "SDK sysroot must not overlap KANDELO_DEP_SOURCE_DIR" \
     "a sysroot inside its source root" "$kandelo_sdk_variant/source/sysroot" \
     "$kandelo_sdk_variant/work" "$kandelo_sdk_variant/out" \
     "$kandelo_sdk_variant/source"
@@ -1366,24 +1366,24 @@ env \
     PATH="$php_fake_bin:$PATH" \
     KANDELO_UNEXPECTED_CURL="$php_fixture/curl-was-called" \
     KANDELO_UNEXPECTED_CARGO="$php_fixture/cargo-was-called" \
-    WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
-    WASM_POSIX_DEP_NAME=php \
-    WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
-    WASM_POSIX_DEP_WORK_DIR="$php_work" \
-    WASM_POSIX_DEP_OUT_DIR="$php_out" \
-    WASM_POSIX_DEP_ZLIB_DIR="$php_fixture/zlib" \
-    WASM_POSIX_DEP_SQLITE_DIR="$php_fixture/sqlite" \
-    WASM_POSIX_DEP_OPENSSL_DIR="$php_fixture/openssl" \
-    WASM_POSIX_DEP_LIBXML2_DIR="$php_fixture/libxml2" \
-    WASM_POSIX_DEP_LIBICONV_DIR="$php_fixture/libiconv" \
-    WASM_POSIX_DEP_LIBZIP_DIR="$php_fixture/libzip" \
-    WASM_POSIX_DEP_LIBCURL_DIR="$php_fixture/libcurl" \
-    WASM_POSIX_DEP_ICU_DIR="$php_fixture/icu" \
-    WASM_POSIX_DEP_LIBPNG_DIR="$php_fixture/libpng" \
-    WASM_POSIX_DEP_LIBJPEG_TURBO_DIR="$php_fixture/libjpeg-turbo" \
-    WASM_POSIX_DEP_LIBCXX_DIR="$php_libcxx" \
-    WASM_POSIX_SYSROOT="$php_seed" \
-    WASM_POSIX_KEEP_BUILD_DIR=1 \
+    KANDELO_RESOLUTION_POLICY=source-only-v1 \
+    KANDELO_DEP_NAME=php \
+    KANDELO_DEP_TARGET_ARCH=wasm32 \
+    KANDELO_DEP_WORK_DIR="$php_work" \
+    KANDELO_DEP_OUT_DIR="$php_out" \
+    KANDELO_DEP_ZLIB_DIR="$php_fixture/zlib" \
+    KANDELO_DEP_SQLITE_DIR="$php_fixture/sqlite" \
+    KANDELO_DEP_OPENSSL_DIR="$php_fixture/openssl" \
+    KANDELO_DEP_LIBXML2_DIR="$php_fixture/libxml2" \
+    KANDELO_DEP_LIBICONV_DIR="$php_fixture/libiconv" \
+    KANDELO_DEP_LIBZIP_DIR="$php_fixture/libzip" \
+    KANDELO_DEP_LIBCURL_DIR="$php_fixture/libcurl" \
+    KANDELO_DEP_ICU_DIR="$php_fixture/icu" \
+    KANDELO_DEP_LIBPNG_DIR="$php_fixture/libpng" \
+    KANDELO_DEP_LIBJPEG_TURBO_DIR="$php_fixture/libjpeg-turbo" \
+    KANDELO_DEP_LIBCXX_DIR="$php_libcxx" \
+    KANDELO_SYSROOT="$php_seed" \
+    KANDELO_KEEP_BUILD_DIR=1 \
     bash "$REPO_ROOT/packages/registry/php/build-php.sh" \
     >"$php_fixture/stdout" 2>"$php_fixture/stderr"
 php_status=$?
@@ -1420,11 +1420,11 @@ cat >"$php_direct_repo/sdk/activate.sh" <<'SH'
 #!/usr/bin/env bash
 :
 SH
-cat >"$php_fake_bin/wasm32posix-cc" <<'SH'
+cat >"$php_fake_bin/wasm32-kandelo-cc" <<'SH'
 #!/usr/bin/env bash
 exit 0
 SH
-chmod 0755 "$php_fake_bin/wasm32posix-cc"
+chmod 0755 "$php_fake_bin/wasm32-kandelo-cc"
 : >"$php_direct_seed/lib/libc.a"
 printf 'php direct shared seed\n' >"$php_direct_seed/include/seed.h"
 php_direct_before="$(tree_digest "$php_direct_seed")"
@@ -1434,19 +1434,19 @@ env \
     TMPDIR="$php_direct_tmp_link" \
     KANDELO_UNEXPECTED_CURL="$php_fixture/direct-curl-was-called" \
     KANDELO_UNEXPECTED_CARGO="$php_fixture/cargo-was-called" \
-    WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
-    WASM_POSIX_DEP_ZLIB_DIR="$php_fixture/zlib" \
-    WASM_POSIX_DEP_SQLITE_DIR="$php_fixture/sqlite" \
-    WASM_POSIX_DEP_OPENSSL_DIR="$php_fixture/openssl" \
-    WASM_POSIX_DEP_LIBXML2_DIR="$php_fixture/libxml2" \
-    WASM_POSIX_DEP_LIBICONV_DIR="$php_fixture/libiconv" \
-    WASM_POSIX_DEP_LIBZIP_DIR="$php_fixture/libzip" \
-    WASM_POSIX_DEP_LIBCURL_DIR="$php_fixture/libcurl" \
-    WASM_POSIX_DEP_ICU_DIR="$php_fixture/icu" \
-    WASM_POSIX_DEP_LIBPNG_DIR="$php_fixture/libpng" \
-    WASM_POSIX_DEP_LIBJPEG_TURBO_DIR="$php_fixture/libjpeg-turbo" \
-    WASM_POSIX_DEP_LIBCXX_DIR="$php_libcxx" \
-    WASM_POSIX_SYSROOT="$php_direct_seed" \
+    KANDELO_DEP_TARGET_ARCH=wasm32 \
+    KANDELO_DEP_ZLIB_DIR="$php_fixture/zlib" \
+    KANDELO_DEP_SQLITE_DIR="$php_fixture/sqlite" \
+    KANDELO_DEP_OPENSSL_DIR="$php_fixture/openssl" \
+    KANDELO_DEP_LIBXML2_DIR="$php_fixture/libxml2" \
+    KANDELO_DEP_LIBICONV_DIR="$php_fixture/libiconv" \
+    KANDELO_DEP_LIBZIP_DIR="$php_fixture/libzip" \
+    KANDELO_DEP_LIBCURL_DIR="$php_fixture/libcurl" \
+    KANDELO_DEP_ICU_DIR="$php_fixture/icu" \
+    KANDELO_DEP_LIBPNG_DIR="$php_fixture/libpng" \
+    KANDELO_DEP_LIBJPEG_TURBO_DIR="$php_fixture/libjpeg-turbo" \
+    KANDELO_DEP_LIBCXX_DIR="$php_libcxx" \
+    KANDELO_SYSROOT="$php_direct_seed" \
     bash "$php_direct_repo/packages/registry/php/build-php.sh" \
     >"$php_fixture/direct-stdout" 2>"$php_fixture/direct-stderr"
 php_direct_status=$?

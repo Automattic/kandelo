@@ -16,9 +16,9 @@
 
 use super::ending::{Program, Succession};
 use alloc::{collections::BTreeMap, vec::Vec};
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::fork_contract::Mode;
-use wasm_posix_shared::program_control::{Record, drop, effect, fact};
+use kandelo_shared::Errno;
+use kandelo_shared::fork_contract::Mode;
+use kandelo_shared::program_control::{Record, drop, effect, fact};
 
 /// How long a launch waits for bytes while nothing says that they are coming.
 /// A fetch has deadlines of its own.

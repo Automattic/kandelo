@@ -14,7 +14,7 @@ function xtask(args: string[], env = process.env): string {
     // A cold resolve's build log exceeds spawnSync's 1 MiB default buffer.
     maxBuffer: 256 * 1024 * 1024,
   };
-  const configured = env.WASM_POSIX_XTASK_BIN;
+  const configured = env.KANDELO_XTASK_BIN;
   if (configured) return execFileSync(configured, args, options).trim();
 
   const hostTarget = execFileSync("rustc", ["-vV"], { encoding: "utf8" })
@@ -38,7 +38,7 @@ export function packagePrefixForBinary(name: string, binaryPath: string): string
   // even when the caller has not explicitly opted into its strict policy.
   const sourceOnly = binaryPath.startsWith(join(localBinariesDir(), "source-only-v1") + sep);
   const env = sourceOnly
-    ? { ...process.env, WASM_POSIX_RESOLUTION_POLICY: "source-only-v1" }
+    ? { ...process.env, KANDELO_RESOLUTION_POLICY: "source-only-v1" }
     : process.env;
   return xtask(["build-deps", "--arch", "wasm32", "path", name], env);
 }

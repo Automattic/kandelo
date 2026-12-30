@@ -18,9 +18,9 @@ kandelo_package_stage_primary_source termchat "$SRC" "$WORK"
     cargo build --locked --release --no-default-features \
         --target wasm32-unknown-kandelo-std --target-dir "$WORK/target"
 )
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 install_local_binary termchat "$WORK/target/wasm32-unknown-kandelo-std/release/termchat.wasm" termchat.wasm

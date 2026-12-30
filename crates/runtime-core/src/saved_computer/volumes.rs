@@ -1,7 +1,7 @@
 //! Disks are KIFS v3 volumes, each with a redo journal beside it: making
 //! one of an image, mounting it, and compacting it into the next generation.
 use core::sync::atomic::{AtomicBool, Ordering};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use super::controls::Controls;
 use super::files::{DiskHost, File, FileHost, Files};

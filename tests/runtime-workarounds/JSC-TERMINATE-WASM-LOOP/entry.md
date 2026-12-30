@@ -28,7 +28,7 @@ computing by `exec`, or by another thread's `exit`, stayed the same way.
 ## Workaround and its cost
 
 The thread leaves Wasm by itself. Beside the thread's channel is a
-*retirement word* (`wasm_posix_shared::retirement`), which the host clears
+*retirement word* (`kandelo_shared::retirement`), which the host clears
 when it retires the thread. On JavaScriptCore the host rewrites the programs
 it loads to read that word and trap when it is clear
 (`crates/retirement-checks`):
@@ -191,7 +191,7 @@ Then a killed thread's Worker can be terminated at once, as on other engines.
   `scripts/ci-vitest-evidence-classes.tsv`,
   `host/test/wasm-instance-retention.test.ts` and the allowances in
   `host/test/kernel-scratch-contract.test.ts`.
-- `wasm_posix_shared::retirement`, its output in `tools/xtask/src/dump_abi.rs`,
+- `kandelo_shared::retirement`, its output in `tools/xtask/src/dump_abi.rs`,
   and the kernel's `kernel_retirement_checks_module32_*` exports. This bumps
   `HOST_ADAPTER_VERSION`, not the program ABI: programs do not know the word,
   so no package is rebuilt.

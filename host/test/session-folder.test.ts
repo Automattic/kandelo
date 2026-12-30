@@ -22,7 +22,7 @@ function image(): Uint8Array {
   for (const directory of ["/tmp", "/seed"]) fs.mkdir(directory, 0o755);
   return fs.exportImage();
 }
-const folders = () => readdirSync(join(parent, "tmp")).filter((name) => name.startsWith("wasm-posix-session-"));
+const folders = () => readdirSync(join(parent, "tmp")).filter((name) => name.startsWith("kandelo-session-"));
 
 // What a killed process leaves behind is what is there while it runs.
 it.each([["an unsaved", false], ["a saved", true]])("%s computer that runs has no folder of its own", async (_kind, saved) => {

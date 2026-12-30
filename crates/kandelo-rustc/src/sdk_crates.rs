@@ -8,7 +8,7 @@
 //! says so on stderr, `cargo tree` and `cargo metadata` show the ports the
 //! build uses, and each build lists them in
 //! `<target-dir>/kandelo-sdk-crates/ports.txt`. Kandelo's `cargo` and the
-//! build machine's wasm32posix-cargo are this same code (sdk/rust/README.md,
+//! build machine's wasm32-kandelo-cargo are this same code (sdk/rust/README.md,
 //! "SDK-owned crate ports").
 
 use sha2::{Digest, Sha256};

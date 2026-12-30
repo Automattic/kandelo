@@ -48,7 +48,7 @@ export interface SendHttpRequestOptions {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-/** A request without its body, as `wasm_posix_shared::host_request_wire` has it. */
+/** A request without its body, as `kandelo_shared::host_request_wire` has it. */
 export function describeHttpRequest(request: HttpRequest): Uint8Array {
   const parts = [request.method, request.url, ...Object.entries(request.headers).flat()];
   if (parts.some((part) => part.includes("\0"))) throw new Error("HTTP request holds a zero byte");

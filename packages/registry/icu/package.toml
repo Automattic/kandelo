@@ -82,5 +82,5 @@ headers = ["include/unicode"]
 pkgconfig = ["lib/pkgconfig/icu-uc.pc", "lib/pkgconfig/icu-i18n.pc", "lib/pkgconfig/icu-io.pc"]
 # ICU common data is a first-class declared runtime file, staged from
 # icudt<ver>l.dat. Consumers read it from the resolved dependency directory at
-# $WASM_POSIX_DEP_ICU_DIR/share/icu.dat and load it with udata_setCommonData().
+# $KANDELO_DEP_ICU_DIR/share/icu.dat and load it with udata_setCommonData().
 files = ["share/icu.dat"]

@@ -37,8 +37,8 @@
 #
 #   kandelo_man_pages_capture_help <spec.json> <capture-dir>
 #       For programs with no upstream manual: boot the declared kernel
-#       (WASM_POSIX_DEP_KERNEL_DIR) over the declared base rootfs
-#       (WASM_POSIX_DEP_ROOTFS_DIR) plus the files the spec names, and
+#       (KANDELO_DEP_KERNEL_DIR) over the declared base rootfs
+#       (KANDELO_DEP_ROOTFS_DIR) plus the files the spec names, and
 #       record what each command prints for --help and --version
 #       (images/vfs/scripts/capture-help-output.ts documents the spec).
 #
@@ -105,8 +105,8 @@ kandelo_man_pages_stage_source() {
     src="$KANDELO_PACKAGE_WORK_DIR/upstream-src"
     rm -rf "$src"
     kandelo_package_stage_verified_source "$label" "$src" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$WASM_POSIX_DEP_SOURCE_URL" \
-        "$WASM_POSIX_DEP_SOURCE_SHA256" "$KANDELO_PACKAGE_WORK_DIR" || return
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$KANDELO_DEP_SOURCE_URL" \
+        "$KANDELO_DEP_SOURCE_SHA256" "$KANDELO_PACKAGE_WORK_DIR" || return
     KANDELO_MAN_PAGES_SOURCE="$src"
 }
 
@@ -208,8 +208,8 @@ kandelo_man_pages_capture_help() {
     fi
     local repo_root kernel rootfs tsx_tmp status=0
     repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-    kernel="${WASM_POSIX_DEP_KERNEL_DIR:?kernel dependency dir required}/kandelo-kernel.wasm"
-    rootfs="${WASM_POSIX_DEP_ROOTFS_DIR:?rootfs dependency dir required}/rootfs.kandelo-disk"
+    kernel="${KANDELO_DEP_KERNEL_DIR:?kernel dependency dir required}/kandelo-kernel.wasm"
+    rootfs="${KANDELO_DEP_ROOTFS_DIR:?rootfs dependency dir required}/rootfs.kandelo-disk"
     [ -f "$kernel" ] || { echo "kandelo_man_pages_capture_help: no $kernel" >&2; return 2; }
     [ -f "$rootfs" ] || { echo "kandelo_man_pages_capture_help: no $rootfs" >&2; return 2; }
     rm -rf "$out"
@@ -239,12 +239,12 @@ kandelo_man_pages_capture_native_program() {
     fi
     local repo_root kernel rootfs work host_target runner action
     repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-    kernel="${WASM_POSIX_DEP_KERNEL_DIR:?kernel dependency dir required}/kandelo-kernel.wasm"
-    rootfs="${WASM_POSIX_DEP_ROOTFS_DIR:?rootfs dependency dir required}/rootfs.kandelo-disk"
+    kernel="${KANDELO_DEP_KERNEL_DIR:?kernel dependency dir required}/kandelo-kernel.wasm"
+    rootfs="${KANDELO_DEP_ROOTFS_DIR:?rootfs dependency dir required}/rootfs.kandelo-disk"
     work="${KANDELO_PACKAGE_WORK_DIR:?package work dir required}/native-help-capture"
     mkdir -p "$work" "$out" || return
-    runner="${WASM_POSIX_NATIVE_HELP_RUNNER:-}"
-    if [ -z "$runner" ] || [ -z "${WASM_POSIX_XTASK_BIN:-}" ]; then
+    runner="${KANDELO_NATIVE_HELP_RUNNER:-}"
+    if [ -z "$runner" ] || [ -z "${KANDELO_XTASK_BIN:-}" ]; then
         host_target="$(rustc -vV | awk '/^host: / {print $2}')"
         [ -n "$host_target" ] || { echo "rustc did not report its host target" >&2; return 1; }
     fi
@@ -262,7 +262,7 @@ kandelo_man_pages_capture_native_program() {
         return 1
     fi
     local xtask
-    xtask=("${WASM_POSIX_XTASK_BIN:-}")
+    xtask=("${KANDELO_XTASK_BIN:-}")
     if [ -z "${xtask[0]}" ]; then
         xtask=(cargo run --locked --quiet --manifest-path "$repo_root/Cargo.toml" -p xtask --target "$host_target" --)
     fi
@@ -329,7 +329,7 @@ kandelo_man_pages_own_commands() {
         return 2
     fi
     shift 3
-    local work="${KANDELO_PACKAGE_WORK_DIR:-${WASM_POSIX_DEP_WORK_DIR:-}}"
+    local work="${KANDELO_PACKAGE_WORK_DIR:-${KANDELO_DEP_WORK_DIR:-}}"
     local repo_root epoch spec cap pages entry page name file files="" commands="" sep=""
     repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     # Kandelo's own tools have no release dates; Kandelo's one fixed
@@ -339,8 +339,8 @@ kandelo_man_pages_own_commands() {
     [ -n "$epoch" ] || { echo "kandelo_man_pages_own_commands: no reference epoch" >&2; return 1; }
     if [ "$native" = 0 ]; then
         # Script commands also need resident Bash and coreutils.
-        files="{\"from\": \"${WASM_POSIX_DEP_BASH_DIR:?bash dependency dir required}/bash.wasm\", \"to\": \"/bin/bash\"}"
-        files="$files, {\"from\": \"${WASM_POSIX_DEP_COREUTILS_DIR:?coreutils dependency dir required}/coreutils.wasm\", \"to\": \"/bin/coreutils\"}"
+        files="{\"from\": \"${KANDELO_DEP_BASH_DIR:?bash dependency dir required}/bash.wasm\", \"to\": \"/bin/bash\"}"
+        files="$files, {\"from\": \"${KANDELO_DEP_COREUTILS_DIR:?coreutils dependency dir required}/coreutils.wasm\", \"to\": \"/bin/coreutils\"}"
     fi
     cap="$work/help-capture"
     local aliases=()
@@ -424,10 +424,10 @@ install_package_man_pages() {
         return 1
     fi
 
-    local work="${KANDELO_PACKAGE_WORK_DIR:-${WASM_POSIX_DEP_WORK_DIR:-}}"
+    local work="${KANDELO_PACKAGE_WORK_DIR:-${KANDELO_DEP_WORK_DIR:-}}"
     if [ -z "$work" ]; then
         echo "install_package_man_pages: requires KANDELO_PACKAGE_WORK_DIR or" \
-            "WASM_POSIX_DEP_WORK_DIR" >&2
+            "KANDELO_DEP_WORK_DIR" >&2
         return 2
     fi
 
@@ -521,12 +521,12 @@ install_package_man_pages() {
 
     # shellcheck source=/dev/null
     source "$repo_root/scripts/install-local-binary.sh"
-    if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-        WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
-        WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled \
+    if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+        KANDELO_INSTALL_LOCAL_MIRROR=0 \
+        KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled \
             install_local_binary "$pkg" "$archive" "$pkg.zip"
     else
-        WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled \
+        KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled \
             install_local_binary "$pkg" "$archive" "$pkg.zip"
     fi
 }

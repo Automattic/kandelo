@@ -8,9 +8,9 @@ kandelo_package_prepare_build_roots "$here" wasm32
 source "$repo/scripts/install-package-man-pages.sh"
 
 work="$KANDELO_PACKAGE_WORK_DIR"
-version="${WASM_POSIX_DEP_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$here/package.toml")}"
+version="${KANDELO_DEP_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$here/package.toml")}"
 page_date="$(kandelo_man_pages_release_date "$version" 0.7.0-dev.20261009=2026-10-09)"
-programs="${WASM_POSIX_DEP_ZIGCLI_DIR:?zigcli dependency dir required}"
+programs="${KANDELO_DEP_ZIGCLI_DIR:?zigcli dependency dir required}"
 spec="$work/help-capture.json"
 python3 -I - "$programs" > "$spec" <<'PYTHON'
 import json

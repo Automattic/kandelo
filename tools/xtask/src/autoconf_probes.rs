@@ -174,7 +174,7 @@ struct ProbePackage {
     #[serde(default)]
     args: Vec<String>,
     /// Environment for configure, as the package's build script sets it. A
-    /// value may name `${WASM_POSIX_DEP_<NAME>_DIR}` for a library the
+    /// value may name `${KANDELO_DEP_<NAME>_DIR}` for a library the
     /// package declares in `depends_on`; the tool resolves that library for
     /// the arch being measured, as the package resolver does for a build.
     #[serde(default)]
@@ -204,8 +204,8 @@ impl Arch {
     /// An SDK command for this architecture.
     fn tool(self, name: &str) -> String {
         let prefix = match self {
-            Arch::Wasm32 => "wasm32posix",
-            Arch::Wasm64 => "wasm64posix",
+            Arch::Wasm32 => "wasm32-kandelo",
+            Arch::Wasm64 => "wasm64-kandelo",
         };
         format!("{prefix}-{name}")
     }
@@ -383,7 +383,7 @@ fn measure_all(manifest: &ProbeManifest, opts: &Options, subset_allowed: bool) -
     Ok(results)
 }
 
-/// The `WASM_POSIX_DEP_<NAME>_DIR` variables a package's `env` names, each
+/// The `KANDELO_DEP_<NAME>_DIR` variables a package's `env` names, each
 /// set to its library resolved for `arch` (`xtask build-deps resolve`), and
 /// the package's `env` with those references expanded. `None` when one of
 /// those libraries does not declare `arch` in its `arches`: the package is
@@ -441,10 +441,10 @@ fn resolve_dependency_env(package: &ProbePackage, arch: Arch) -> Result<Option<B
 }
 
 fn dependency_dir_variable(name: &str) -> String {
-    format!("WASM_POSIX_DEP_{}_DIR", name.to_uppercase().replace('-', "_"))
+    format!("KANDELO_DEP_{}_DIR", name.to_uppercase().replace('-', "_"))
 }
 
-/// Every `${WASM_POSIX_DEP_<NAME>_DIR}` in a value. Any other `${...}` is an
+/// Every `${KANDELO_DEP_<NAME>_DIR}` in a value. Any other `${...}` is an
 /// error: the tool expands nothing else.
 fn dependency_references(value: &str) -> Result<Vec<String>, String> {
     let mut found = Vec::new();
@@ -452,8 +452,8 @@ fn dependency_references(value: &str) -> Result<Vec<String>, String> {
     while let Some(start) = rest.find("${") {
         let end = rest[start..].find('}').ok_or_else(|| format!("unclosed ${{ in {value:?}"))?;
         let name = &rest[start + 2..start + end];
-        if !(name.starts_with("WASM_POSIX_DEP_") && name.ends_with("_DIR")) {
-            return Err(format!("{value:?}: only ${{WASM_POSIX_DEP_<NAME>_DIR}} is expanded"));
+        if !(name.starts_with("KANDELO_DEP_") && name.ends_with("_DIR")) {
+            return Err(format!("{value:?}: only ${{KANDELO_DEP_<NAME>_DIR}} is expanded"));
         }
         found.push(name.to_owned());
         rest = &rest[start + end + 1..];
@@ -480,13 +480,13 @@ fn package_archive(package: &ProbePackage, work: &Path) -> Result<(PathBuf, Stri
 fn build_probe_wrapper(work: &Path) -> Result<PathBuf, String> {
     let source = repo_root().join("scripts/autoconf-probe-wrap.c");
     let output = work.join("autoconf-probe-wrap.wasm");
-    let status = Command::new("wasm32posix-cc")
+    let status = Command::new("wasm32-kandelo-cc")
         .arg("-O2")
         .arg(&source)
         .arg("-o")
         .arg(&output)
         .status()
-        .map_err(|e| format!("run wasm32posix-cc (run inside scripts/dev-shell.sh): {e}"))?;
+        .map_err(|e| format!("run wasm32-kandelo-cc (run inside scripts/dev-shell.sh): {e}"))?;
     if !status.success() {
         return Err(format!("compile {} failed", source.display()));
     }
@@ -1030,7 +1030,7 @@ fn link_checks(cc: &str, dir: &Path, functions: &BTreeSet<String>) -> Result<BTr
 fn evaluate_site(site: &str, arch: Arch, work: &Path) -> Result<BTreeMap<String, String>, String> {
     let path = work.join(format!(".evaluate-config-site-{}.sh", arch.name()));
     fs::write(&path, site).map_err(|e| format!("write {}: {e}", path.display()))?;
-    let script = r#"WASM_POSIX_TARGET_ARCH=$1; export WASM_POSIX_TARGET_ARCH
+    let script = r#"KANDELO_TARGET_ARCH=$1; export KANDELO_TARGET_ARCH
 site=$2; shift 2
 . "$site"
 for v do
@@ -1449,7 +1449,7 @@ fn render_section(merged: &BTreeMap<String, BTreeMap<Arch, String>>) -> String {
     let mut block = String::new();
     // A shell branch may not be empty, so a target with no values of its
     // own gets no branch.
-    let arch_test = |op: &str| format!("if [ \"${{WASM_POSIX_TARGET_ARCH:-wasm32}}\" {op} \"wasm64\" ]; then\n");
+    let arch_test = |op: &str| format!("if [ \"${{KANDELO_TARGET_ARCH:-wasm32}}\" {op} \"wasm64\" ]; then\n");
     match (only32.is_empty(), only64.is_empty()) {
         (true, true) => {}
         (false, false) => {
@@ -1815,13 +1815,13 @@ mod tests {
     #[test]
     fn dependency_references_name_only_resolver_dirs() {
         assert_eq!(
-            dependency_references("-L${WASM_POSIX_DEP_NCURSES_DIR}/lib -lncursesw").unwrap(),
-            vec!["WASM_POSIX_DEP_NCURSES_DIR".to_owned()]
+            dependency_references("-L${KANDELO_DEP_NCURSES_DIR}/lib -lncursesw").unwrap(),
+            vec!["KANDELO_DEP_NCURSES_DIR".to_owned()]
         );
         assert_eq!(dependency_references("-lncursesw").unwrap(), Vec::<String>::new());
         assert!(dependency_references("${HOME}/lib").is_err());
-        assert!(dependency_references("${WASM_POSIX_DEP_NCURSES_DIR").is_err());
-        assert_eq!(dependency_dir_variable("libxml2-utils"), "WASM_POSIX_DEP_LIBXML2_UTILS_DIR");
+        assert!(dependency_references("${KANDELO_DEP_NCURSES_DIR").is_err());
+        assert_eq!(dependency_dir_variable("libxml2-utils"), "KANDELO_DEP_LIBXML2_UTILS_DIR");
     }
     #[test]
     fn finds_run_test_variables_and_messages() {
@@ -1971,12 +1971,12 @@ fi
 
     #[test]
     fn recipe_override_check_skips_scripts_without_config_site() {
-        assert!(loads_config_site("wasm32posix-configure --prefix=/x\n"));
+        assert!(loads_config_site("wasm32-kandelo-configure --prefix=/x\n"));
         assert!(loads_config_site("CONFIG_SITE=/x ./configure\n"));
         assert!(loads_config_site("\"$KANDELO_PACKAGE_SDK_TARGET-configure\" --prefix=/x\n"));
         assert!(!loads_config_site("./configure --host=\"$(\"$KANDELO_PACKAGE_SDK_TARGET-configure\" --print-host)\"\n"));
-        assert!(!loads_config_site("./configure --host=\"$(wasm32posix-configure --print-host)\"\n"));
-        assert!(!loads_config_site("# wasm32posix-configure sets CONFIG_SITE\n./configure\n"));
+        assert!(!loads_config_site("./configure --host=\"$(wasm32-kandelo-configure --print-host)\"\n"));
+        assert!(!loads_config_site("# wasm32-kandelo-configure sets CONFIG_SITE\n./configure\n"));
     }
 
     #[test]
@@ -2018,13 +2018,13 @@ fi
     fn measurement_site_drops_facts_without_leaving_empty_branches() {
         let site = format!(
             "{BLOCK_BEGIN}\ngl_cv_a=${{gl_cv_a=yes}}\n{BLOCK_END}\n\
-             if [ \"${{WASM_POSIX_TARGET_ARCH:-wasm32}}\" = \"wasm64\" ]; then\n    ac_cv_sizeof_long=${{ac_cv_sizeof_long=8}}\nfi\n\
+             if [ \"${{KANDELO_TARGET_ARCH:-wasm32}}\" = \"wasm64\" ]; then\n    ac_cv_sizeof_long=${{ac_cv_sizeof_long=8}}\nfi\n\
              ac_cv_sizeof_long=${{ac_cv_sizeof_long=4}}\nac_cv_header_x_h=${{ac_cv_header_x_h=yes}}\ngl_cv_host_operating_system=${{gl_cv_host_operating_system=Kandelo}}\n"
         );
         let out = measurement_site(&site, &BTreeSet::new()).unwrap();
         assert_eq!(
             out,
-            "if [ \"${WASM_POSIX_TARGET_ARCH:-wasm32}\" = \"wasm64\" ]; then\n    :\nfi\ngl_cv_host_operating_system=${gl_cv_host_operating_system=Kandelo}\n"
+            "if [ \"${KANDELO_TARGET_ARCH:-wasm32}\" = \"wasm64\" ]; then\n    :\nfi\ngl_cv_host_operating_system=${gl_cv_host_operating_system=Kandelo}\n"
         );
         let status = Command::new("sh").arg("-n").arg("-c").arg(&out).status().unwrap();
         assert!(status.success());
@@ -2034,7 +2034,7 @@ fi
     fn evaluates_config_site_per_arch() {
         let work = std::env::temp_dir().join(format!("autoconf-probes-eval-{}", std::process::id()));
         fs::create_dir_all(&work).unwrap();
-        let site = "if [ \"${WASM_POSIX_TARGET_ARCH:-wasm32}\" = \"wasm64\" ]; then\n    ac_cv_sizeof_long=${ac_cv_sizeof_long=8}\nfi\n\
+        let site = "if [ \"${KANDELO_TARGET_ARCH:-wasm32}\" = \"wasm64\" ]; then\n    ac_cv_sizeof_long=${ac_cv_sizeof_long=8}\nfi\n\
                     ac_cv_sizeof_long=${ac_cv_sizeof_long=4}\ncurl_cv_x=${curl_cv_x=\"int,void *\"}\n";
         let w32 = evaluate_site(site, Arch::Wasm32, &work).unwrap();
         let w64 = evaluate_site(site, Arch::Wasm64, &work).unwrap();

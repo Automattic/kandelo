@@ -2,7 +2,7 @@
 //!
 //! The kernel builds and embeds it (`crates/kernel/build/
 //! private_module.rs`); the names and limits are
-//! `wasm_posix_shared::retirement::module`. It imports:
+//! `kandelo_shared::retirement::module`. It imports:
 //!
 //! - `env.memory`: its private memory.
 //! - `env.rc_read(offset, length, destination) -> i32`: copy the program's
@@ -39,7 +39,7 @@ mod module {
         cell::UnsafeCell,
     };
     use retirement_checks::{Base, Plan, Sink, Skip, Source};
-    use wasm_posix_shared::retirement::module as abi;
+    use kandelo_shared::retirement::module as abi;
 
     // The names must equal `abi::IMPORT_READ` and `abi::IMPORT_WRITE`; the
     // kernel build checks them.

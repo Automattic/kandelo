@@ -13,8 +13,8 @@
 use super::*;
 use crate::dri::fence::{SwTimeline, Timeline};
 use crate::dri::sync_file::{self, SyncFile};
-use wasm_posix_shared::dri_sync::*;
-use wasm_posix_shared::poll::{POLLIN, POLLOUT};
+use kandelo_shared::dri_sync::*;
+use kandelo_shared::poll::{POLLIN, POLLOUT};
 
 const HANDLES_AT: u64 = 0x2000;
 const POINTS_AT: u64 = 0x3000;
@@ -207,7 +207,7 @@ fn name_of(bytes: &[u8]) -> &str {
 
 #[test]
 fn syncobj_caps_are_advertised_on_render_and_primary_nodes() {
-    use wasm_posix_shared::dri::*;
+    use kandelo_shared::dri::*;
     let mut d = drm();
     for capability in [DRM_CAP_SYNCOBJ, DRM_CAP_SYNCOBJ_TIMELINE] {
         let cap = d.io(d.fd, DRM_IOCTL_GET_CAP, KandeloDrmGetCap { capability, value: 7 }).unwrap();
@@ -229,7 +229,7 @@ fn syncobj_ioctls_have_marshalling_contracts() {
         DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL, DRM_IOCTL_SYNCOBJ_EVENTFD, SYNC_IOC_MERGE,
         SYNC_IOC_FILE_INFO, SYNC_IOC_SET_DEADLINE, DMA_BUF_IOCTL_EXPORT_SYNC_FILE,
         DMA_BUF_IOCTL_IMPORT_SYNC_FILE] {
-        let contract = wasm_posix_shared::ioctl_contract::request_contract(request)
+        let contract = kandelo_shared::ioctl_contract::request_contract(request)
             .unwrap_or_else(|| panic!("{request:#x} has no contract"));
         let encoded = (request >> 16) & 0x3fff;
         assert_eq!(contract.size_for_pointer_width(4), Some(encoded));
@@ -306,7 +306,7 @@ fn igt_syncobj_basic_test_valid_cycle() {
         DrmSyncobjHandle { handle: first, ..Default::default() }).unwrap().fd;
     // A syncobj fd is close-on-exec, read-only and an anonymous inode.
     let entry = d.proc.fd_table.get(shared).unwrap();
-    assert_ne!(entry.fd_flags & wasm_posix_shared::fd_flags::FD_CLOEXEC, 0);
+    assert_ne!(entry.fd_flags & kandelo_shared::fd_flags::FD_CLOEXEC, 0);
     assert_eq!(sys_fstat(&d.proc, &mut d.host, shared).unwrap().st_mode, 0o600);
     let second = d.io(d.fd, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE,
         DrmSyncobjHandle { fd: shared, ..Default::default() }).unwrap().handle;
@@ -852,7 +852,7 @@ fn igt_sw_sync_alloc_fence_and_merge_fence() {
     assert_eq!(name_of(&fences[0].obj_name), "a");
     // A merged file is close-on-exec.
     let entry = d.proc.fd_table.get(merged).unwrap();
-    assert_ne!(entry.fd_flags & wasm_posix_shared::fd_flags::FD_CLOEXEC, 0);
+    assert_ne!(entry.fd_flags & kandelo_shared::fd_flags::FD_CLOEXEC, 0);
 }
 
 #[test]
@@ -1014,8 +1014,8 @@ fn sync_file_info_and_deadline_follow_sync_file_c() {
     let file = sync_file::from_fd(&d.proc, fd).unwrap();
     assert_eq!(file.fence().deadline_ns(), Some(5));
     // Unknown request: ENOTTY.
-    assert_eq!(d.io(fd, wasm_posix_shared::dri::DRM_IOCTL_GET_CAP,
-        wasm_posix_shared::dri::KandeloDrmGetCap::default()).map(drop), Err(Errno::ENOTTY));
+    assert_eq!(d.io(fd, kandelo_shared::dri::DRM_IOCTL_GET_CAP,
+        kandelo_shared::dri::KandeloDrmGetCap::default()).map(drop), Err(Errno::ENOTTY));
 }
 
 #[test]
@@ -1083,11 +1083,11 @@ fn syncobj_handles_are_shared_by_fork_and_scm_rights() {
 // ── dma-buf implicit fences ────────────────────────────────────────────────
 
 fn prime_fd(d: &mut Drm) -> i32 {
-    use wasm_posix_shared::dri::*;
+    use kandelo_shared::dri::*;
     let created = d.io(d.fd, DRM_IOCTL_MODE_CREATE_DUMB, KandeloDrmModeCreateDumb { width: 4,
         height: 4, bpp: 32, ..Default::default() }).unwrap();
     d.io(d.fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, KandeloDrmPrimeHandle { handle: created.handle,
-        flags: wasm_posix_shared::flags::O_RDWR, fd: -1 }).unwrap().fd
+        flags: kandelo_shared::flags::O_RDWR, fd: -1 }).unwrap().fd
 }
 
 #[test]

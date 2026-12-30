@@ -6,7 +6,7 @@ inputs = [
   "packages/registry/sfwbar/build-sfwbar.sh",
   "packages/registry/sfwbar/config",
   "packages/registry/sfwbar/patches",
-  "sdk/meson/wasm32posix.ini",
+  "sdk/meson/wasm32-kandelo.ini",
   "scripts/package-build-roots.sh",
   "scripts/install-local-binary.sh",
   "scripts/run-wasm-fork-instrument.sh",

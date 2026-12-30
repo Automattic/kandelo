@@ -4,8 +4,8 @@
 use super::*;
 use runtime_core::group_place::Gone;
 use runtime_core::memory_group::StorageReply;
-use wasm_posix_shared::group_place::{LAYOUT_OFFSET, RESERVED_BYTES};
-use wasm_posix_shared::group_storage::REPLY_BYTES;
+use kandelo_shared::group_place::{LAYOUT_OFFSET, RESERVED_BYTES};
+use kandelo_shared::group_storage::REPLY_BYTES;
 
 /// Reserve a place in `group` for the exec target `target` of process `pid`,
 /// or for the program the host attached to it if `target` is 0. The arguments

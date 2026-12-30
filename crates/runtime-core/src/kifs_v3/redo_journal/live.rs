@@ -14,7 +14,7 @@ use crate::kifs_v3::{
 };
 use crate::positioned_storage::{LookAtPage, PositionedStorage};
 use alloc::boxed::Box;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 const LIVE_TAIL_LIMIT: usize = 8 * 1024 * 1024;
 /// The largest single edit fits into this: a write of

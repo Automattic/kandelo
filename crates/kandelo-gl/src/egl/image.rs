@@ -194,7 +194,7 @@ impl Driver {
             (None, None) => DRM_FORMAT_MOD_LINEAR,
             (lo, hi) => u64::from(lo.unwrap_or(0)) | u64::from(hi.unwrap_or(0)) << 32,
         };
-        let rgb_only = match wasm_posix_shared::kgpu::kgpu_bo_rgb_only(fourcc) {
+        let rgb_only = match kandelo_shared::kgpu::kgpu_bo_rgb_only(fourcc) {
             Some(rgb) if DMABUF_FORMATS.contains(&fourcc) => rgb,
             _ => return Err(EGL_BAD_MATCH),
         };

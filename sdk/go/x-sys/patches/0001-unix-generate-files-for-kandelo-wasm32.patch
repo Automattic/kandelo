@@ -17,7 +17,7 @@
 #   logrus, grpc and others) fail with undefined unix.* symbols.
 # Justification: x/sys generates each port from its C library's headers
 #   and runs its helpers on the target. The kandelo case does the same
-#   with wasm32posix-cc, `go tool cgo -godefs`, and a GORUN that runs
+#   with wasm32-kandelo-cc, `go tool cgo -godefs`, and a GORUN that runs
 #   mkerrors' string-table program inside a Kandelo kernel
 #   (scripts/kandelo-go-x-sys.sh). The generated files are derived at
 #   build time from the sysroot and are not checked in.
@@ -39,7 +39,7 @@ index f6ddee1a..32136285 100755
  	mktypes="GOARCH=$GOARCH go tool cgo -godefs -- -fsigned-char"
  	;;
 +kandelo_wasm32)
-+	# CC must be Kandelo's C compiler (wasm32posix-cc), and go must be
++	# CC must be Kandelo's C compiler (wasm32-kandelo-cc), and go must be
 +	# Kandelo's Go toolchain, whose cgo reads Wasm debug information.
 +	# GORUN must run a Kandelo program, for mkerrors.sh's string table.
 +	# The generators themselves run on the development machine.

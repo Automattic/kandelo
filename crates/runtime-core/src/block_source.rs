@@ -1,6 +1,6 @@
 //! A positioned, read-only source of bytes, such as an image.
 use alloc::vec::Vec;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 /// A positioned, read-only byte source for one image.
 ///

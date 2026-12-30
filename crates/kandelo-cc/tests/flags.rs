@@ -267,7 +267,7 @@ fn parse_reads_explicit_thread_slot_declarations() {
         Some(3)
     );
     assert_eq!(
-        parsed(&["--wasm-posix-thread-slots", "0", "foo.c"]).thread_slots,
+        parsed(&["--kandelo-thread-slots", "0", "foo.c"]).thread_slots,
         Some(0)
     );
     assert_eq!(

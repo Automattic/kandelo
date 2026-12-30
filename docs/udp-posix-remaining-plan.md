@@ -35,8 +35,8 @@ platform limits.
      treating the suite as passed.
 
 5. Verification. **Done.**
-   - `cargo fmt --check -p wasm-posix-kernel`
-   - `cargo test -p wasm-posix-kernel --target aarch64-apple-darwin --lib`
+   - `cargo fmt --check -p kandelo`
+   - `cargo test -p kandelo --target aarch64-apple-darwin --lib`
    - Focused Sortix socket/API targets from the PR request.
    - `scripts/run-sortix-tests.sh udp`
    - Broader suites when practical.

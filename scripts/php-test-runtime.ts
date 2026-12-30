@@ -21,7 +21,7 @@ export function resolvePhpTestRuntime(repoRoot: string, env = process.env): {
   extensions: Map<string, string>;
   icuData: PhpTestIcuData | undefined;
 } {
-  const packageDir = env.WASM_POSIX_DEP_PHP_DIR;
+  const packageDir = env.KANDELO_DEP_PHP_DIR;
   const explicitPhp = env.PHP_WASM ?? (packageDir === undefined ? undefined : join(packageDir, "php.wasm"));
   // An explicitly selected executable owns the default runtime files beside
   // it. Do not replace those files with a different package's resolver tier.

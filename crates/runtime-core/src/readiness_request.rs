@@ -8,10 +8,10 @@
 //! meanwhile. The dispatcher overwrites its input with the answer; each
 //! attempt starts from the original.
 
-use wasm_posix_shared::abi::extended_syscalls::{SYS_PPOLL, SYS_PSELECT6};
-use wasm_posix_shared::kernel_scratch_wire::SIGNAL_MASK_BYTES;
-use wasm_posix_shared::platform_limits::MAX_REPORTABLE_TRANSFER_BYTES;
-use wasm_posix_shared::{Errno, ProcessMemoryAccess, Syscall, WasmPollFd};
+use kandelo_shared::abi::extended_syscalls::{SYS_PPOLL, SYS_PSELECT6};
+use kandelo_shared::kernel_scratch_wire::SIGNAL_MASK_BYTES;
+use kandelo_shared::platform_limits::MAX_REPORTABLE_TRANSFER_BYTES;
+use kandelo_shared::{Errno, ProcessMemoryAccess, Syscall, WasmPollFd};
 
 use crate::IoBuffer;
 use crate::channel_scratch::ChannelScratchRegion;
@@ -153,7 +153,7 @@ impl Readiness {
 
     fn read_select(guest: &mut Guest, nr: u32, raw: &[i64; 6]) -> Result<Self, Errno> {
         let count = i64::from(raw[0] as i32);
-        let slot = wasm_posix_shared::select::slot_bytes(count)?;
+        let slot = kandelo_shared::select::slot_bytes(count)?;
         // A program's `fd_set` is an array of its `long`s.
         let word = usize::from(guest.pointer_width);
         let size = (count as usize).div_ceil(8 * word) * word;
@@ -316,7 +316,7 @@ mod tests {
         let mut request = read(&mut host, 4, select, [10, A, 0, B, C, 0]).unwrap();
         assert_eq!(request.timeout_ns, Some(2_000_005_000));
         assert_eq!(request.descriptors(select).collect::<Vec<_>>(), [3, 9]);
-        let slot = wasm_posix_shared::select::slot_bytes(10).unwrap();
+        let slot = kandelo_shared::select::slot_bytes(10).unwrap();
         let start = request.start() as i64;
         assert_eq!(request.attempt(select, false)[..5], [10, start, 0, start + 2 * slot as i64, 1]);
         request.bytes_mut()[0] = 0;

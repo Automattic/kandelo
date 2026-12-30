@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
-# Build PCRE2 10.44 (libpcre2-8.a) for wasm32-posix-kernel.
+# Build PCRE2 10.44 (libpcre2-8.a) for Kandelo.
 #
 # 8-bit code unit width only, static, no JIT (wasm has no runtime code
 # generation) and no pcre2grep/pcre2test. Cross-compiled through cmake
-# with the wasm32posix-* toolchain drivers, the same shape as
+# with the wasm32-kandelo-* toolchain drivers, the same shape as
 # packages/registry/jsoncpp/build-jsoncpp.sh; PCRE2 ships prebuilt
 # character tables, so no host executable runs during the build.
 #
@@ -13,10 +13,10 @@
 # `cargo xtask build-deps resolve pcre2`, env vars are set by the
 # resolver:
 #
-#     WASM_POSIX_DEP_OUT_DIR         # install prefix
-#     WASM_POSIX_DEP_VERSION         # upstream version
-#     WASM_POSIX_DEP_SOURCE_URL      # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256   # expected sha256 of the tarball
+#     KANDELO_DEP_OUT_DIR         # install prefix
+#     KANDELO_DEP_VERSION         # upstream version
+#     KANDELO_DEP_SOURCE_URL      # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256   # expected sha256 of the tarball
 
 set -euo pipefail
 
@@ -32,15 +32,15 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/pcre2-src"
 
-PCRE2_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/pcre2-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+PCRE2_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/pcre2-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/pcre2-build"
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Enter scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Enter scripts/dev-shell.sh." >&2
     exit 1
 fi
 
@@ -48,14 +48,14 @@ fi
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified pcre2 $PCRE2_VERSION source..."
     kandelo_package_stage_verified_source pcre2 "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
 fi
 
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: pcre2 resolver output directory must start empty" >&2
         exit 1
@@ -69,9 +69,9 @@ cmake -S "$SRC_DIR" -B "$BUILD_DIR" \
     -DCMAKE_SYSTEM_NAME=Kandelo \
     -DCMAKE_MODULE_PATH="$REPO_ROOT/sdk/cmake" \
     -DCMAKE_SYSTEM_PROCESSOR=wasm32 \
-    -DCMAKE_C_COMPILER=wasm32posix-cc \
-    -DCMAKE_AR="$(command -v wasm32posix-ar)" \
-    -DCMAKE_RANLIB="$(command -v wasm32posix-ranlib)" \
+    -DCMAKE_C_COMPILER=wasm32-kandelo-cc \
+    -DCMAKE_AR="$(command -v wasm32-kandelo-ar)" \
+    -DCMAKE_RANLIB="$(command -v wasm32-kandelo-ranlib)" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
     -DCMAKE_INSTALL_PREFIX=/usr \

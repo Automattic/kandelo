@@ -15,7 +15,7 @@ it('preserves every record when the compiler packs a large facts chunk', async (
     writeFileSync(source, names.map(name =>
       `void ${name}(void (*callback)(int)) { callback(3); callback(5); callback(9); }`
     ).join('\n'));
-    await promisify(execFile)('wasm32posix-cc', ['-O1', '-c', source, '-o', object], {
+    await promisify(execFile)('wasm32-kandelo-cc', ['-O1', '-c', source, '-o', object], {
       maxBuffer: 1024 * 1024,
     });
     const sections = WebAssembly.Module.customSections(
@@ -64,7 +64,7 @@ it('remaps lambda locations in IR record fields across build directories', async
       const source = join(directory, 'record.cc');
       const object = join(directory, 'record.o');
       writeFileSync(source, sourceText);
-      await promisify(execFile)('wasm32posix-c++', [
+      await promisify(execFile)('wasm32-kandelo-c++', [
         '-O1', '-c', '-ffile-prefix-map=' + directory + '=/kandelo/record-facts',
         source, '-o', object,
       ]);

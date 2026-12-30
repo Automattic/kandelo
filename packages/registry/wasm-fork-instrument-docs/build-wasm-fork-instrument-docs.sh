@@ -14,7 +14,7 @@ kandelo_package_prepare_build_roots "$HERE" wasm32
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/install-package-man-pages.sh"
 WORK="$KANDELO_PACKAGE_WORK_DIR"
-OWNER="${WASM_POSIX_DEP_WASM_FORK_INSTRUMENT_DIR:?wasm-fork-instrument dependency dir required}"
+OWNER="${KANDELO_DEP_WASM_FORK_INSTRUMENT_DIR:?wasm-fork-instrument dependency dir required}"
 # Kandelo's own tool has no release date; Kandelo's one fixed reference
 # time dates its page.
 EPOCH="$(sed -nE 's/^pub const KANDELO_REFERENCE_EPOCH_SECONDS: u64 = ([0-9_]+);$/\1/p' \

@@ -1,5 +1,5 @@
 {
-  "name": "wasm-posix-libiconv-example",
+  "name": "kandelo-libiconv-example",
   "version": "0.0.1",
   "private": true,
   "type": "module",

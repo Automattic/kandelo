@@ -7,7 +7,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use wasm_posix_program_abi::program_extensions::stack_v2 as wire;
+use kandelo_program_abi::program_extensions::stack_v2 as wire;
 
 use crate::DebugInfo;
 

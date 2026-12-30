@@ -11,10 +11,10 @@ kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/install-local-binary.sh"
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
 fi
-WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled \
+KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled \
     install_local_binary game-import "$SCRIPT_DIR/game-import.py" game-import.py
 install_local_runtime_file game-import "$SCRIPT_DIR/game-play" game-play
 install_local_runtime_file game-import "$SCRIPT_DIR/game-import" game-import

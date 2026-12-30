@@ -3,7 +3,7 @@
 //! Phase 2 of the Rust-first runtime takes the host out of the syscall data
 //! path: the guest glue self-marshals its pointer arguments into a single,
 //! bounded, self-describing record (see
-//! [`wasm_posix_shared::channel_record`]) placed at the channel data region.
+//! [`kandelo_shared::channel_record`]) placed at the channel data region.
 //! The host transports that byte region blindly. This module is the SOLE
 //! validator of that region.
 //!
@@ -37,7 +37,7 @@
 
 use crate::{InlineList, IoBuffer};
 
-use wasm_posix_shared::channel_record::{
+use kandelo_shared::channel_record::{
     span_kind_is_valid, IOVEC_ARRAY_COUNT_OFFSET, IOVEC_ARRAY_ENTRIES_OFFSET,
     IOVEC_ARRAY_ENTRY_BYTES, MAX_IOVEC, MAX_SPANS, MSGHDR_IOVEC_BLOCK_OFFSET,
     MSGHDR_NAME_LEN_OFFSET, MSGHDR_NAME_OFF_OFFSET, RECORD_ABI, RECORD_HEADER_BYTES, RECORD_MAGIC,
@@ -45,7 +45,7 @@ use wasm_posix_shared::channel_record::{
 };
 
 // Field byte offsets within `RecordHeader` (mirrors the documented `#[repr(C)]`
-// layout in `wasm_posix_shared::channel_record`: magic 0, record_abi 4,
+// layout in `kandelo_shared::channel_record`: magic 0, record_abi 4,
 // syscall 6, span_count 8, flags 10, record_len 12, scalar_args 16..64).
 const H_MAGIC: usize = 0;
 const H_RECORD_ABI: usize = 4;
@@ -420,7 +420,7 @@ mod tests {
     use super::*;
     use alloc::vec;
     use alloc::vec::Vec;
-    use wasm_posix_shared::channel_record::{
+    use kandelo_shared::channel_record::{
         SPAN_KIND_IN_PTR, SPAN_KIND_OUT_PTR,
     };
 

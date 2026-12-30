@@ -19,7 +19,7 @@ export function prepareSharedMemorySdkFixture(): SdkImageFixture {
     const compiled = compileSdkFixture(pathToFileURL(source), ['-Wl,-z,stack-size=65536'], { forkInstrument: true });
     try {
       const output = join(root, 'probe.grouped.wasm');
-      execFileSync(fileURLToPath(new URL('../../../sdk/bin/wasm32posix-shared-memory', import.meta.url)), [compiled.programPath, '-o', output], { stdio: 'pipe' });
+      execFileSync(fileURLToPath(new URL('../../../sdk/bin/wasm32-kandelo-shared-memory', import.meta.url)), [compiled.programPath, '-o', output], { stdio: 'pipe' });
       const ordinary = new Uint8Array(readFileSync(compiled.programPath));
       const grouped = new Uint8Array(readFileSync(output));
       const zip = zipSync({ 'program.wasm': [grouped, { os: 3, attrs: 0o100755 << 16 }] }, { level: 1, mtime: new Date('2020-01-01T00:00:00Z') });

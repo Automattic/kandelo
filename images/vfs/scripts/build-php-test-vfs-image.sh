@@ -12,8 +12,8 @@ elif [ "$#" -ne 0 ]; then
   exit 2
 fi
 
-if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
-  xtask=("$WASM_POSIX_XTASK_BIN")
+if [ -n "${KANDELO_XTASK_BIN:-}" ]; then
+  xtask=("$KANDELO_XTASK_BIN")
 else
   host_target="$(rustc -vV | awk '/^host: / {print $2}')"
   [ -n "$host_target" ] || { echo "ERROR: rustc did not report its host target" >&2; exit 1; }

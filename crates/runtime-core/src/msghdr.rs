@@ -31,9 +31,9 @@
 #[cfg(test)]
 use alloc::vec::Vec;
 
-use wasm_posix_shared::process_layout;
-use wasm_posix_shared::socket::{SCM_RIGHTS, SCM_RIGHTS_FD_BYTES, SOL_SOCKET};
-use wasm_posix_shared::{platform_limits, Errno};
+use kandelo_shared::process_layout;
+use kandelo_shared::socket::{SCM_RIGHTS, SCM_RIGHTS_FD_BYTES, SOL_SOCKET};
+use kandelo_shared::{platform_limits, Errno};
 
 use crate::guest_ptr;
 use crate::process::HostIO;
@@ -226,7 +226,7 @@ pub(crate) fn prepare_receive_outputs(host: &mut dyn HostIO, pid: i32, addr: u64
     shape: &crate::syscalls::RecvmsgOutputShape) -> Result<(), Errno> {
     let layout = msghdr_layout(width)?;
     let mut check = |address: u64, len: usize| {
-        if len != 0 && host.proc_validate_range(pid, address, len, wasm_posix_shared::ProcessMemoryAccess::Write) < 0 {
+        if len != 0 && host.proc_validate_range(pid, address, len, kandelo_shared::ProcessMemoryAccess::Write) < 0 {
             Err(Errno::EFAULT)
         } else { Ok(()) }
     };
@@ -515,7 +515,7 @@ pub fn read_control(
 pub fn ipv4_datagram_send_control(
     records: &[NativeCmsg],
 ) -> Result<Option<crate::socket::Ipv4DatagramSendControl>, Errno> {
-    use wasm_posix_shared::socket::{IPPROTO_IP, IP_PKTINFO};
+    use kandelo_shared::socket::{IPPROTO_IP, IP_PKTINFO};
 
     let mut control = None;
     for record in records
@@ -536,7 +536,7 @@ pub fn ipv4_datagram_send_control(
 pub fn ipv6_datagram_send_control(
     records: &[NativeCmsg],
 ) -> Result<Option<crate::socket::Ipv6DatagramSendControl>, Errno> {
-    use wasm_posix_shared::socket::{IPPROTO_IPV6, IPV6_PKTINFO, IPV6_TCLASS};
+    use kandelo_shared::socket::{IPPROTO_IPV6, IPV6_PKTINFO, IPV6_TCLASS};
 
     let mut control = None;
     for record in records.iter().filter(|record| record.level == IPPROTO_IPV6) {
@@ -599,7 +599,7 @@ fn credential_control_span(pointer_width: u8, capacity: u32) -> Result<u32, Errn
 }
 
 fn ip_control_records(control: &crate::syscalls::IpReceiveControl) -> impl Iterator<Item = (u32, u32, &[u8])> {
-    use wasm_posix_shared::socket::{IPPROTO_IP, IPPROTO_IPV6, IP_PKTINFO, IPV6_PKTINFO, IPV6_TCLASS};
+    use kandelo_shared::socket::{IPPROTO_IP, IPPROTO_IPV6, IP_PKTINFO, IPV6_PKTINFO, IPV6_TCLASS};
 
     [
         (IPPROTO_IP, IP_PKTINFO, control.ipv4_packet_info.as_ref().map(|bytes| bytes.as_slice())),
@@ -666,7 +666,7 @@ pub(crate) fn write_scm_credentials(
     }
     write_fixed_control(
         host, pid, addr, capacity, pointer_width, SOL_SOCKET,
-        wasm_posix_shared::socket::SCM_CREDENTIALS, &data,
+        kandelo_shared::socket::SCM_CREDENTIALS, &data,
     )
 }
 
@@ -838,7 +838,7 @@ mod tests {
     #[test]
     fn ipv6_loopback_recvmsg_returns_destination_and_traffic_class() {
         use crate::{guest_recvmsg::GuestRecvmsg, lock::AdvisoryLockManager, process::Process, syscalls};
-        use wasm_posix_shared::socket::{
+        use kandelo_shared::socket::{
             AF_INET6, IPPROTO_IPV6, IPV6_PKTINFO, IPV6_RECVPKTINFO, IPV6_RECVTCLASS,
             IPV6_TCLASS, SOCK_DGRAM,
         };
@@ -890,7 +890,7 @@ mod tests {
     #[test]
     fn ipv4_recvmsg_returns_packet_info_when_enabled() {
         use crate::{guest_recvmsg::GuestRecvmsg, lock::AdvisoryLockManager, process::Process, syscalls};
-        use wasm_posix_shared::socket::{AF_INET, IPPROTO_IP, IP_PKTINFO, MSG_CTRUNC, SOCK_DGRAM};
+        use kandelo_shared::socket::{AF_INET, IPPROTO_IP, IP_PKTINFO, MSG_CTRUNC, SOCK_DGRAM};
 
         for width in [4, 8] {
             let mut proc = Process::new(81_240 + u32::from(width));
@@ -950,7 +950,7 @@ mod tests {
 
     #[test]
     fn ipv4_sendmsg_control_reads_in_pktinfo() {
-        use wasm_posix_shared::socket::{IPPROTO_IP, IP_PKTINFO, IP_TOS};
+        use kandelo_shared::socket::{IPPROTO_IP, IP_PKTINFO, IP_TOS};
 
         let record = |kind, data: &[u8]| NativeCmsg {
             level: IPPROTO_IP, cmsg_type: kind, data: crate::IoBuffer::copy_from(data).unwrap(),
@@ -972,7 +972,7 @@ mod tests {
 
     #[test]
     fn ipv6_sendmsg_control_preserves_packet_source_and_traffic_class() {
-        use wasm_posix_shared::socket::{IPPROTO_IPV6, IPV6_PKTINFO, IPV6_TCLASS};
+        use kandelo_shared::socket::{IPPROTO_IPV6, IPV6_PKTINFO, IPV6_TCLASS};
 
         let mut packet_info = [0; 20];
         packet_info[15] = 1;
@@ -997,7 +997,7 @@ mod tests {
     #[test]
     fn unix_datagram_recvmsg_carries_credentials_before_rights() {
         use crate::{guest_recvmsg::GuestRecvmsg, lock::AdvisoryLockManager, process::Process, syscalls};
-        use wasm_posix_shared::socket::{AF_UNIX, MSG_CTRUNC, SCM_CREDENTIALS, SO_PASSCRED, SOCK_DGRAM};
+        use kandelo_shared::socket::{AF_UNIX, MSG_CTRUNC, SCM_CREDENTIALS, SO_PASSCRED, SOCK_DGRAM};
 
         for width in [4, 8] {
             let mut proc = Process::new(81_168);
@@ -1083,7 +1083,7 @@ mod tests {
     #[test]
     fn recvmsg_output_faults_preserve_queued_bytes_and_descriptor_ownership() {
         use crate::{guest_recvmsg::GuestRecvmsg, process::Process, lock::AdvisoryLockManager, syscalls};
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM, SOCK_STREAM, MSG_CMSG_CLOEXEC, MSG_DONTWAIT};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_DGRAM, SOCK_STREAM, MSG_CMSG_CLOEXEC, MSG_DONTWAIT};
         for width in [4, 8] { for kind in [SOCK_DGRAM, SOCK_STREAM] { for fault in 0..4 {
             let mut proc = Process::new(81_160); proc.pointer_width = width;
             let tid = proc.pid; let mut host = GuestMemoryHost::new(BASE, 4096); host.memory.fill(0xa5);
@@ -1115,7 +1115,7 @@ mod tests {
             let output = read_msghdr(&mut host, tid as i32, BASE, width).unwrap();
             let records = read_control(&mut host, tid as i32, control, output.control_len, width).unwrap();
             let fd = i32::from_le_bytes(records[0].data[..4].try_into().unwrap());
-            assert_ne!(proc.fd_table.get(fd).unwrap().fd_flags & wasm_posix_shared::fd_flags::FD_CLOEXEC, 0);
+            assert_ne!(proc.fd_table.get(fd).unwrap().fd_flags & kandelo_shared::fd_flags::FD_CLOEXEC, 0);
             let mut bytes = [0; 8]; assert_eq!(syscalls::sys_pread(&mut proc, &mut host, fd, &mut bytes, 0), Ok(8)); assert_eq!(&bytes, b"retained");
             for fd in [sender, receiver, fd] { syscalls::sys_close_with_locks(&mut proc, &mut locks, &mut host, fd).unwrap(); }
         } } }
@@ -1124,7 +1124,7 @@ mod tests {
     #[test]
     fn recvmsg_ignores_unused_capacity_and_readonly_header_inputs() {
         use crate::{guest_recvmsg::GuestRecvmsg, process::Process, lock::AdvisoryLockManager, syscalls};
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_DGRAM};
         for width in [4, 8] { for unused in 0..3 {
             let mut proc = Process::new(81_161); proc.pointer_width = width; let tid = proc.pid;
             let mut host = GuestMemoryHost::new(BASE, 4096); let mut locks = AdvisoryLockManager::new();
@@ -1152,7 +1152,7 @@ mod tests {
     #[test]
     fn recvmsg_checks_exact_socket_before_guest_metadata_and_keeps_retry_after_fd_reuse() {
         use crate::{guest_recvmsg::GuestRecvmsg, process::Process, lock::AdvisoryLockManager, syscalls, blocked_retry::BlockingRetryOperation};
-        use wasm_posix_shared::socket::{AF_UNIX, AF_NETLINK, SOCK_DGRAM};
+        use kandelo_shared::socket::{AF_UNIX, AF_NETLINK, SOCK_DGRAM};
         for width in [4, 8] {
             let mut proc = Process::new(81_162); proc.pointer_width = width; let tid = proc.pid;
             let mut host = GuestMemoryHost::new(BASE, 4096); let mut locks = AdvisoryLockManager::new();
@@ -1183,7 +1183,7 @@ mod tests {
     #[test]
     fn recvmsg_peek_and_zero_payload_keep_rights_and_owner_refuses_stale_image() {
         use crate::{guest_recvmsg::GuestRecvmsg, process::Process, lock::AdvisoryLockManager, syscalls};
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM, MSG_PEEK};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_DGRAM, MSG_PEEK};
         for width in [4, 8] {
             let mut proc = Process::new(81_163); proc.pointer_width = width; let tid = proc.pid;
             let mut host = GuestMemoryHost::new(BASE, 4096); let mut locks = AdvisoryLockManager::new();
@@ -1214,7 +1214,7 @@ mod tests {
     #[test]
     fn recvmsg_staging_admission_refuses_before_removing_a_carrier() {
         use crate::{guest_recvmsg::GuestRecvmsg, process::Process, lock::AdvisoryLockManager, syscalls};
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_DGRAM};
         let mut proc = Process::new(81_164); let tid = proc.pid;
         let mut host = GuestMemoryHost::new(BASE, 131072); let mut locks = AdvisoryLockManager::new();
         let (sender, receiver) = syscalls::sys_socketpair(&mut proc, &mut host, AF_UNIX, SOCK_DGRAM, 0).unwrap();
@@ -1233,7 +1233,7 @@ mod tests {
     #[test]
     fn recvmsg_zero_stream_capacity_does_not_consume_the_queued_rights() {
         use crate::{guest_recvmsg::GuestRecvmsg, process::Process, lock::AdvisoryLockManager, syscalls};
-        use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM};
+        use kandelo_shared::socket::{AF_UNIX, SOCK_STREAM};
         for width in [4, 8] {
             let mut proc = Process::new(81_165); proc.pointer_width = width; let tid = proc.pid;
             let mut host = GuestMemoryHost::new(BASE, 4096); let mut locks = AdvisoryLockManager::new();
@@ -1652,7 +1652,7 @@ mod tests {
     fn received_rights_copyout_and_header_rollback_preserve_existing_process_locks() {
         use crate::lock::{AdvisoryLockType, LockOwner, LockRange};
         use crate::syscalls;
-        use wasm_posix_shared::fd_flags::FD_CLOEXEC;
+        use kandelo_shared::fd_flags::FD_CLOEXEC;
         for width in [4u8, 8] {
             for failure in 0..5 {
                 let mut guest = GuestMemoryHost::new(BASE, 8192);
@@ -1663,13 +1663,13 @@ mod tests {
                 let description = proc.ofd_table.get(original_ofd).unwrap();
                 let ofd_id = description.ofd_id;
                 let shared_refs = description.shared_state_ref_count();
-                let mut lock = wasm_posix_shared::WasmFlock {
-                    l_type: wasm_posix_shared::lock_type::F_WRLCK as i16,
-                    l_whence: wasm_posix_shared::seek::SEEK_SET as i16, _pad1: 0,
+                let mut lock = kandelo_shared::WasmFlock {
+                    l_type: kandelo_shared::lock_type::F_WRLCK as i16,
+                    l_whence: kandelo_shared::seek::SEEK_SET as i16, _pad1: 0,
                     l_start: 0, l_len: 0, l_pid: 0, _pad2: 0,
                 };
                 syscalls::sys_fcntl_lock(&mut proc, &mut locks, original,
-                    wasm_posix_shared::fcntl_cmd::F_SETLK, &mut lock, &mut guest).unwrap();
+                    kandelo_shared::fcntl_cmd::F_SETLK, &mut lock, &mut guest).unwrap();
                 let file_id = proc.ofd_table.get(original_ofd).unwrap().file_id.unwrap();
                 let range = LockRange::normalize(0, 0).unwrap();
                 let contender = LockOwner::Process(proc.pid + 1);

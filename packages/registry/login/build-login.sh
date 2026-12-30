@@ -15,15 +15,15 @@ if [ ! -f "$SOURCE" ] || [ -L "$SOURCE" ]; then
     exit 1
 fi
 
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] &&
-   [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] &&
+   [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled
 fi
 
 source "$REPO_ROOT/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
-wasm32posix-cc -std=c11 -O2 -Wall -Wextra "$SOURCE" -lcrypt -o "$OUTPUT"
+export KANDELO_SYSROOT="$REPO_ROOT/sysroot"
+wasm32-kandelo-cc -std=c11 -O2 -Wall -Wextra "$SOURCE" -lcrypt -o "$OUTPUT"
 
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 install_local_binary login "$OUTPUT" login.wasm

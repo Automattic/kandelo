@@ -27,7 +27,7 @@ use alloc::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use wasm_encoder::{Instruction, reencode::Reencode};
-use wasm_posix_program_abi::abi;
+use kandelo_program_abi::abi;
 use wasmparser::{BlockType, FrameKind, FunctionBody, Operator, ValType};
 
 /// Upper bound on a function's locals, the limit engines share.

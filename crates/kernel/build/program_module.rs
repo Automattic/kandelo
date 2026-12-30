@@ -28,7 +28,7 @@
 //! of its width.
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use wasm_posix_shared::{syscall_submit as submit, wasi};
+use kandelo_shared::{syscall_submit as submit, wasi};
 use wasmparser::{
     CompositeInnerType, ExternalKind, FuncType, Operator, Parser, Payload, TypeRef, ValType,
 };

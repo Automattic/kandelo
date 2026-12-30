@@ -37,7 +37,7 @@ The output is laid out as the `/usr` tree the compiler runs from:
 | `share/licenses/{swift,cmark}/` | Upstream licenses; Swift's LLVM license is `swift/LLVM-LICENSE.TXT` |
 
 The output carries no driver (`swiftc`): compiles run `swift-frontend
--frontend -c` and links run the guest `wasm32posix-cc`, as
+-frontend -c` and links run the guest `wasm32-kandelo-cc`, as
 [`sdk/swift/README.md`](../../../sdk/swift/README.md#the-compiler-inside-a-guest)
 shows. A guest also needs the Kandelo C/C++ SDK
 (`kandelo-sdk-browser-bundle`) and `wasm-fork-instrument` on `PATH`.

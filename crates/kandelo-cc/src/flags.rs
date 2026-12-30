@@ -539,7 +539,7 @@ pub fn requested_stack_size(
                     // SIGSEGV at the overflow; the default only reserves the
                     // capacity Linux programs usually assume.
                     eprintln!(
-                        "wasm32posix: stack-size={requested} is below the SDK floor of \
+                        "wasm32-kandelo: stack-size={requested} is below the SDK floor of \
                          {DEFAULT_MAIN_THREAD_STACK_SIZE}. Honouring it. Overflow of this \
                          stack raises SIGSEGV; the stack does not grow."
                     );
@@ -860,7 +860,7 @@ const IGNORED_PREFIXES: &[&str] = &[
 const WARN_FLAGS: &[&str] = &["-dynamiclib"];
 
 /// Target spellings that name this SDK's own target. Configure scripts pass
-/// Kandelo's GNU host, its older `-unknown-kandelo` spelling or the Linux
+/// Kandelo's GNU host in its short or full form, its older `-unknown-kandelo` spelling or the Linux
 /// musl aliases. D, Swift and Zig name the Kandelo target itself; their build
 /// systems pass it to the C compiler for runtime sources.
 fn is_equivalent_wasm_target(value: &str, arch: WasmArch) -> bool {
@@ -870,6 +870,7 @@ fn is_equivalent_wasm_target(value: &str, arch: WasmArch) -> bool {
         || value == format!("{}-unknown-linux-musl", arch.as_str())
         || value == format!("{}-linux-musl", arch.as_str())
         || value == format!("{}-kandelo-musl", arch.as_str())
+        || value == tool_prefix(arch)
 }
 
 /// Libraries a shared library leaves to the program: a copy of libc or the C++
@@ -1195,7 +1196,7 @@ pub fn parse_args(args: &[String]) -> Result<ParsedArgs> {
             result.link_dl = true;
         } else if let Some(jobs) = arg.strip_prefix("-flto-jobs=") {
             result.lto_jobs = Some(jobs.to_string());
-        } else if arg == "--kandelo-thread-slots" || arg == "--wasm-posix-thread-slots" {
+        } else if arg == "--kandelo-thread-slots" {
             i += 1;
             result.thread_slots = Some(parse_thread_slot_declaration(
                 args.get(i).map(String::as_str),
@@ -1205,11 +1206,6 @@ pub fn parse_args(args: &[String]) -> Result<ParsedArgs> {
             result.thread_slots = Some(parse_thread_slot_declaration(
                 Some(value),
                 "--kandelo-thread-slots",
-            )?);
-        } else if let Some(value) = arg.strip_prefix("--wasm-posix-thread-slots=") {
-            result.thread_slots = Some(parse_thread_slot_declaration(
-                Some(value),
-                "--wasm-posix-thread-slots",
             )?);
         } else if arg == crate::fictions::FLAG {
             i += 1;
@@ -1315,7 +1311,7 @@ pub const THREAD_SLOT_USE_HOST_DEFAULT: i64 = -1;
 pub const THREAD_SLOT_NONE: i64 = 0;
 
 pub fn thread_slot_declaration_define(value: i64) -> String {
-    format!("-DWASM_POSIX_THREAD_SLOT_DECL={value}")
+    format!("-DKANDELO_THREAD_SLOT_DECL={value}")
 }
 
 const MAX_SAFE_INTEGER: i128 = (1 << 53) - 1;

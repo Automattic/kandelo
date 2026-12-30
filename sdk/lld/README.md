@@ -30,6 +30,6 @@ scripts/dev-shell.sh bash -c '
 '
 ```
 
-Pass `wasm64posix` to the build script and set
-`KANDELO_LOADER_FIXTURE_ARCH=wasm64posix` inside each test command to select
+Pass `wasm64-kandelo` to the build script and set
+`KANDELO_LOADER_FIXTURE_ARCH=wasm64-kandelo` inside each test command to select
 the memory64 fixtures.

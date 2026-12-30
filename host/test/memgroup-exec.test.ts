@@ -27,7 +27,7 @@ beforeAll(async () => {
   const plain = compileSdkFixture(source('memgroup-member.c'), ['-DNO_GROUPED_BUILD=1'], { forkInstrument: true });
   cleanups.push(launcher.cleanup, member.cleanup, plain.cleanup);
   const groupedPath = `${member.programPath}.grouped.wasm`;
-  execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url)),
+  execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32-kandelo-shared-memory', import.meta.url)),
     [member.programPath, '-o', groupedPath], { stdio: 'pipe' });
   const memberBytes = new Uint8Array(readFileSync(member.programPath));
   const fs = KandeloImageFs.create();

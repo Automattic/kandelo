@@ -26,7 +26,7 @@ scripts/dev-shell.sh bash -c \
 Link the archive with the program and instrument the result:
 
 ```sh
-wasm32posix-cc -O2 -pthread -Isdk/kandelo/continuation program.c \
+wasm32-kandelo-cc -O2 -pthread -Isdk/kandelo/continuation program.c \
   libkandelo-continuation.a -o program.linked.wasm
 scripts/run-wasm-fork-instrument.sh program.linked.wasm -o program.wasm
 ```

@@ -24,7 +24,7 @@ index 228d3ca1..d1b51c50 100644
 +		// The host runs a thread with one call in a new instance:
 +		// __kandelo_thread_start(function, argument, stack, tls, thread
 +		// pointer). A C program has it from libc
-+		// (libc/musl-overlay/src/thread/wasm32posix/__kandelo_thread_start.S).
++		// (libc/musl-overlay/src/thread/wasm32-kandelo/__kandelo_thread_start.S).
 +		// Go code brings its own stack (wasmThreadTramp); the rest is for C.
 +		startType := lookupType(&wasmFuncType{Params: []byte{I32, I32, I32, I32, I32}, Results: []byte{I32}}, &types)
 +		entryType := lookupType(&wasmFuncType{Params: []byte{I32}, Results: []byte{I32}}, &types)
@@ -204,7 +204,7 @@ index 60afba1f..d1e42ac1 100644
  //     wasm globals are ZERO. The trampoline (asm) installs g and SP from the
  //     handoff words, then calls kandeloThreadEntry.
 @@ -222,7 +222,7 @@ const (
- // musl's __clone (libc/musl/src/thread/wasm64posix/clone.c) and the Kandelo host
+ // musl's __clone (libc/musl/src/thread/wasm64-kandelo/clone.c) and the Kandelo host
  // kernel_clone (host/src/program/main.ts): the host records fnPtr in the channel
  // data area and, after the SYS_CLONE channel transaction returns the new tid,
 -// instantiates the thread and calls table.get(fnPtr)(). Returns the child tid,

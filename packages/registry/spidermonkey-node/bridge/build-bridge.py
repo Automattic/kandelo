@@ -286,7 +286,7 @@ def build(args):
         ['pkg-config', '--cflags', str(core / 'lib/pkgconfig/mozjs-153.pc')], text=True))
     # Exact library define in pinned js/src/build/moz.build. Together with the
     # actual generated configuration, it enables the already linked jsrust API.
-    common = ['wasm32posix-c++', '-std=c++20', '-c', '-O2', '-fexceptions',
+    common = ['wasm32-kandelo-c++', '-std=c++20', '-c', '-O2', '-fexceptions',
               '-fno-rtti', '-ferror-limit=0', '-DMOZ_HAS_MOZGLUE=1',
               '-nostdinc++', '-isystem', str(args.libcxx / 'include/c++/v1'),
               *cflags, '-I' + str(args.tracing / 'include'),
@@ -316,7 +316,7 @@ def build(args):
     forbidden = ['kandelo_node_codec_impl::', 'kandelo::node::CreateCodecState(',
                  'kandelo::node::GetRealmRuntime(', 'js::shell::GetShellContext(']
     for row in compiled:
-        symbols = subprocess.check_output(['wasm32posix-nm', '--demangle',
+        symbols = subprocess.check_output(['wasm32-kandelo-nm', '--demangle',
                                           str(row['object'])], text=True)
         if any(name in symbols for name in forbidden):
             raise ValueError('preserved frontend symbol in native object: ' + row['source'])
@@ -327,7 +327,7 @@ def build(args):
 
     library = output / 'lib/libkandelo-node-bridge.a'
     library.parent.mkdir(parents=True)
-    subprocess.run(['wasm32posix-ar', 'rcs', str(library),
+    subprocess.run(['wasm32-kandelo-ar', 'rcs', str(library),
                     *[str(row['object']) for row in compiled]], check=True)
     include = output / 'include/kandelo-node-engine'
     include.mkdir(parents=True)

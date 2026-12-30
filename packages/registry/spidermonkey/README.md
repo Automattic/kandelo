@@ -6,7 +6,7 @@ upstream SpiderMonkey JavaScript shell from Firefox ESR as `js.wasm`.
 Current scope:
 
 - standalone SpiderMonkey shell (`js -e 'print(1+1)'`)
-- wasm32 POSIX cross-build through `wasm32posix-cc` / `wasm32posix-c++`
+- wasm32 POSIX cross-build through `wasm32-kandelo-cc` / `wasm32-kandelo-c++`
 - ECMAScript `Intl` support through Mozilla's in-tree ICU/ICU4X
 - JS shared memory and shell worker support
 - JIT disabled and C++ exceptions enabled

@@ -151,7 +151,7 @@ pub mod kgpu_v2 {
 /// is refused on a host that cannot serve it instead of failing at first
 /// use, and every other program keeps its base identity.
 ///
-/// The ops and their records are in `wasm_posix_shared::memgroup`, from
+/// The ops and their records are in `kandelo_shared::memgroup`, from
 /// which `<kandelo/memgroup.h>` is generated.
 pub mod memgroup_v1 {
     pub const MODULE: &str = "kandelo.memgroup.v1";

@@ -10,8 +10,8 @@ routed to an honest new `target_os = "kandelo"` backed by Kandelo's musl.
 From a Rust package directory, inside `scripts/dev-shell.sh`:
 
 ```
-wasm32posix-cargo run --release -- [program args]   # build + run
-wasm32posix-cargo build --release                   # build only
+wasm32-kandelo-cargo run --release -- [program args]   # build + run
+wasm32-kandelo-cargo build --release                   # build only
 ```
 
 Write ordinary Rust with a normal `fn main`. The first invocation
@@ -38,7 +38,7 @@ Verified on the kernel (see `programs/rust/*`):
 Upstream `libc` has no Kandelo module, and upstream `psm` (which `stacker`
 uses to grow the stack) does not move Kandelo's stack window. Crates.io
 copies of either fail: `libc` does not build, and `psm` raises `SIGSEGV` at
-its first stack switch. `wasm32posix-cargo` and the in-guest `cargo` build
+its first stack switch. `wasm32-kandelo-cargo` and the in-guest `cargo` build
 them as the SDK's Kandelo ports instead, from a private copy of the
 project's lockfile under the target directory. The project's `Cargo.toml`
 and `Cargo.lock` are unchanged. Every build says which ports it uses on
@@ -71,7 +71,7 @@ opt-out are in
 ## Experimental compiler inside Kandelo
 
 The experimental `rustc` package builds the compiler itself for Kandelo,
-separately from host-side `wasm32posix-cargo`. It pins the repository's
+separately from host-side `wasm32-kandelo-cargo`. It pins the repository's
 nightly compiler revision, statically links its matching LLVM 23 WebAssembly
 backend through the `rust-llvm` library package, and supplies matching
 prebuilt `std` in `rust-std.zip`. The shell carries these as lazy tools;
@@ -87,7 +87,7 @@ bash .agents/skills/porting-software-to-kandelo/scripts/build-package.sh rustc w
 
 A guest image needs `/usr/bin/rustc`, `rust-std.zip` mounted at `/usr`,
 and `kandelo-sdk.zip` mounted at `/usr` for the existing
-`wasm32posix-cc` linker driver, Clang and wasm-ld. Compiler and standard
+`wasm32-kandelo-cc` linker driver, Clang and wasm-ld. Compiler and standard
 library must come from the same pinned revision. Select the installed
 target by name:
 
@@ -366,14 +366,14 @@ preparation produces a verified ZIP; no build-machine executables enter
 the fixture.
 
 The SDK's `cargo` sets `CC_`, `CXX_`, `AR_` and
-`CXXSTDLIB_wasm32_unknown_kandelo_std` to its drivers (`wasm32posix-cc`,
-`wasm32posix-c++`, `wasm32posix-ar`) and its C++ runtime (`c++`) unless the
+`CXXSTDLIB_wasm32_unknown_kandelo_std` to its drivers (`wasm32-kandelo-cc`,
+`wasm32-kandelo-c++`, `wasm32-kandelo-ar`) and its C++ runtime (`c++`) unless the
 caller sets that tool, so `cargo run --offline --locked -j1` needs no
 settings. Without them, `cc` would look for `clang` on PATH, which the SDK
 does not install under that name. Explicit settings still take precedence:
 
 ```sh
-export CC=wasm32posix-cc CXX=wasm32posix-c++ AR=wasm32posix-ar
+export CC=wasm32-kandelo-cc CXX=wasm32-kandelo-c++ AR=wasm32-kandelo-ar
 export CXXSTDLIB=c++
 cargo run --offline --locked -j1
 ```
@@ -479,7 +479,7 @@ from DWARF ([source-line maps](fork-instrumentation.md#optional-source-line-maps
 Like source lines, they need the engine's instruction offset, so WebKit
 traces show only the enclosing function.
 
-Build through the normal `wasm32posix-cargo` wrapper. The SDK's rustc, the
+Build through the normal `wasm32-kandelo-cargo` wrapper. The SDK's rustc, the
 same program on the build machine and inside Kandelo, prepares each linked
 program once, when it links: it retains function names and prepares
 available DWARF source lines. It also optimizes a program that cannot fork
@@ -525,8 +525,8 @@ on the kernel.
 
 **C or C++ calls Rust.** Build the crate as a static library
 (`crate-type = ["staticlib"]`) that exports `#[no_mangle] extern "C"`
-functions, and link the `.a` into the program with `wasm32posix-cc` or
-`wasm32posix-c++`. `cargo cinstall` (see "Rust libraries with a C API"
+functions, and link the `.a` into the program with `wasm32-kandelo-cc` or
+`wasm32-kandelo-c++`. `cargo cinstall` (see "Rust libraries with a C API"
 below) also installs a `.pc` file, so build systems can find the library
 through pkg-config. C++ declares the Rust functions `extern "C"`.
 
@@ -540,15 +540,15 @@ entry point, which a C program never runs; pass them in explicitly.
 with the SDK and link it from the crate. A `build.rs` can do it:
 
 ```rust
-Command::new("wasm32posix-cc").args(["-O2", "-c", "c/foo.c", "-o", &obj]).status()?;
-Command::new("wasm32posix-ar").args(["rcs", &lib, &obj]).status()?;
+Command::new("wasm32-kandelo-cc").args(["-O2", "-c", "c/foo.c", "-o", &obj]).status()?;
+Command::new("wasm32-kandelo-ar").args(["rcs", &lib, &obj]).status()?;
 println!("cargo:rustc-link-search=native={out}");
 println!("cargo:rustc-link-lib=static=foo");
 ```
 
-For C++, compile with `wasm32posix-c++` (C++ exceptions are on by
+For C++, compile with `wasm32-kandelo-c++` (C++ exceptions are on by
 default) and also link `c++` and `c++abi`: rustc links
-through `wasm32posix-cc`, a C driver, which does not add the C++
+through `wasm32-kandelo-cc`, a C driver, which does not add the C++
 runtime. C++ exceptions work inside the C++ code but must not propagate
 into Rust frames (Rust here is `panic = "abort"` and does not unwind),
 so a C++ API called from Rust catches its exceptions and returns
@@ -610,7 +610,7 @@ in a private sysroot:
 
 - `sdk/rust/wasm32-unknown-kandelo{,-std}.json` — target specs. The std
   spec uses `target-family = ["unix","wasm"]`, links via the SDK driver
-  (`linker = wasm32posix-cc`, `entry-name = __main_argc_argv`), and bakes
+  (`linker = wasm32-kandelo-cc`, `entry-name = __main_argc_argv`), and bakes
   in `+atomics,+bulk-memory`. Self-contained CRT/linker fallback is disabled:
   the SDK driver supplies those files. Rust's own bundled `gcc-ld` directory
   is not required, including when rustc itself runs inside Kandelo.
@@ -640,7 +640,7 @@ in a private sysroot:
 - `crates/kandelo-rustc` — the SDK's `rustc`, `cargo`, `rustdoc` and
   `clippy-driver` entry points: one program, built for Kandelo by the
   `kandelo-rustc` package and for the build machine by
-  `sdk/bin/wasm32posix-cargo` and `scripts/build-rust-sysroot.sh`. Its
+  `sdk/bin/wasm32-kandelo-cargo` and `scripts/build-rust-sysroot.sh`. Its
   `src/layout.rs` is the only place the two differ: where the toolchain,
   sysroot, crate ports and fork instrumenter are, and whether Cargo needs
   a runner. On the build machine `src/sysroot.rs` assembles the fork
@@ -662,16 +662,16 @@ First checkout: `git submodule update --init sdk/rust/libc-upstream`.
 With the prebuilt `std` in the sysroot, the target behaves like an
 installed Rust target: builds need only the `RUSTC` wrapper and
 `--target wasm32-unknown-kandelo-std` — no per-build `-Z build-std` or
-`-Z json-target-spec`. `wasm32posix-cargo` supplies these. The target
+`-Z json-target-spec`. `wasm32-kandelo-cargo` supplies these. The target
 must be selected by name, not by JSON path: rlibs record their target
 identity, and the prebuilt `std` does not load into a build that names
 the target by path (E0461). The sysroot records a digest of its inputs
 (`src/sysroot.rs`, the target spec, libc submodule commit and patch, std
 overlay and patch, and toolchain) and rebuilds only when it changes, so
-`wasm32posix-cargo` brings it up to date before every command. As inside
+`wasm32-kandelo-cargo` brings it up to date before every command. As inside
 Kandelo, the SDK's rustc adds the SDK's identity (that digest and the
 program's own source) to `rustc -vV`, which Cargo fingerprints, so a
-changed SDK rebuilds the crates built with the old one. `wasm32posix-cargo
+changed SDK rebuilds the crates built with the old one. `wasm32-kandelo-cargo
 run` and `test` run programs with `examples/run-wasm.ts` through Cargo's
 `target.wasm32-unknown-kandelo-std.runner` setting, unless
 `CARGO_TARGET_WASM32_UNKNOWN_KANDELO_STD_RUNNER` names another runner.
@@ -725,7 +725,7 @@ other ELF-style unix OSes). For example:
 RUSTC=$HOME/.kandelo/rust/rustc-kandelo \
   cargo cinstall --release --target wasm32-unknown-kandelo-std \
     --library-type staticlib --prefix "$PREFIX"
-wasm32posix-cc main.c \
+wasm32-kandelo-cc main.c \
   $(PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig" pkg-config --static --cflags --libs <name>) \
   -o main.wasm
 ```

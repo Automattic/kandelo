@@ -18,7 +18,7 @@ use super::{
 use crate::runtime::{
     PREFIX_TAIL_SIZE, STATE_NORMAL, STATE_REWINDING, STATE_UNWINDING, names,
 };
-use wasm_posix_program_abi::program_extensions::fork_resume_v1;
+use kandelo_program_abi::program_extensions::fork_resume_v1;
 
 #[derive(Clone, Copy, Debug)]
 pub struct CodecPair {
@@ -187,7 +187,7 @@ pub const CONTROLS: u32 = 5;
 /// resume code calls them instead of addressing program memory itself, so
 /// a later rewrite of the program's accesses (shared-memory translation)
 /// rewrites them too.
-pub const RESUME_ACCESSORS: u32 = wasm_posix_program_abi::abi::KANDELO_FORK_RESUME_MAP_ACCESSORS as u32;
+pub const RESUME_ACCESSORS: u32 = kandelo_program_abi::abi::KANDELO_FORK_RESUME_MAP_ACCESSORS as u32;
 
 /// An index nothing may use. One that escapes fails validation.
 /// No function: this module has no such reference to save, or no fork.
@@ -322,7 +322,7 @@ impl NativeRuntime {
         let commit = fork_function(fork_resume_v1::MODULE, fork_resume_v1::FRAME_COMMIT, pv)?;
         let in_place = fork_function(fork_resume_v1::MODULE, fork_resume_v1::RESUME_IN_PLACE, vv)?;
         {
-            use wasm_posix_program_abi::program_extensions::fork_functions_v1 as functions;
+            use kandelo_program_abi::program_extensions::fork_functions_v1 as functions;
             function(functions::MODULE, functions::DECLARATION, vv)?;
         }
         // The SDK provider asks the host for the resume code of saved frames.
@@ -330,7 +330,7 @@ impl NativeRuntime {
         // surface, which a program that cannot fork does not have.
         let continuation_sites = sites_type
             .map(|ty| {
-                use wasm_posix_program_abi::program_extensions::continuation_resume_v3 as resume;
+                use kandelo_program_abi::program_extensions::continuation_resume_v3 as resume;
                 function(resume::MODULE, resume::SITES, ty)
             })
             .transpose()?;

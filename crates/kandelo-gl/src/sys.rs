@@ -130,7 +130,7 @@ pub struct Errno(pub i32);
 
 impl fmt::Display for Errno {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match u32::try_from(-i64::from(self.0)).ok().and_then(wasm_posix_shared::Errno::from_u32) {
+        match u32::try_from(-i64::from(self.0)).ok().and_then(kandelo_shared::Errno::from_u32) {
             Some(name) => write!(f, "{name:?}"),
             None => write!(f, "{}", self.0),
         }

@@ -36,7 +36,7 @@ gateway = [
 standalone = ["gateway", "dep:dlmalloc"]
 
 [dependencies]
-wasm-posix-shared = { path = "../shared" }
+kandelo-shared = { path = "../shared" }
 # rustls has the protocol; the crates below have the cryptography, in Rust
 # alone, so that it runs as Wasm without imports.
 rustls = { version = "0.23.49", default-features = false, optional = true, features = ["tls12"] }

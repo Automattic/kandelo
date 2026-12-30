@@ -9,7 +9,7 @@ inputs = [
   "libc/glue/drm_format_info.h",
   "scripts/build-dri-stubs.sh",
   "scripts/write-graphics-pkgconfig.sh",
-  "sdk/meson/wasm32posix.ini",
+  "sdk/meson/wasm32-kandelo.ini",
   "scripts/package-build-roots.sh",
   # The GL driver, the SDK sysroot's libEGL.a and libGLESv2.a
   # (scripts/build-gl-driver.sh). It is not a global toolchain input.

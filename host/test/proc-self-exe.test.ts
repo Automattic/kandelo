@@ -37,7 +37,7 @@ import {
  */
 
 const repoRoot = join(import.meta.dirname, "..", "..");
-const cc = join(repoRoot, "sdk", "bin", "wasm32posix-cc");
+const cc = join(repoRoot, "sdk", "bin", "wasm32-kandelo-cc");
 const instrument = join(repoRoot, "scripts", "run-wasm-fork-instrument.sh");
 // Under `<repoRoot>/target`, so the guest reaches the real host file through
 // NodePlatformIO rather than an in-kernel tmpfs shadowing `/tmp`.

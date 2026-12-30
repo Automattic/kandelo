@@ -30,10 +30,10 @@ use core::cell::UnsafeCell;
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 
-use wasm_posix_shared::mode::{S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::WasmStat;
-use wasm_posix_shared::WasmStatfs;
+use kandelo_shared::mode::{S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
+use kandelo_shared::Errno;
+use kandelo_shared::WasmStat;
+use kandelo_shared::WasmStatfs;
 
 use crate::kernel_memory::with_spare_memory;
 
@@ -428,7 +428,7 @@ impl Inode {
         let blocks = match &self.kind {
             InodeKind::Regular(data) if self.group_storage.is_none() => memory_blocks(data.stored()),
             InodeKind::Regular(_) => memory_blocks(size),
-            InodeKind::HostBacked { .. } => wasm_posix_shared::STAT_BLOCKS_UNKNOWN,
+            InodeKind::HostBacked { .. } => kandelo_shared::STAT_BLOCKS_UNKNOWN,
             InodeKind::Dir(_) | InodeKind::Symlink(_) | InodeKind::Special(_) => 0,
         };
         WasmStat {
@@ -1972,7 +1972,7 @@ fn statfs_for_mount(mount_idx: usize) -> Result<WasmStatfs, Errno> {
         f_fsid: 0,
         f_namelen: 255,
         f_frsize: 4096,
-        f_flags: wasm_posix_shared::statfs_flags::ST_NOSUID,
+        f_flags: kandelo_shared::statfs_flags::ST_NOSUID,
         _pad: 0,
     })
 }

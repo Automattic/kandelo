@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build atk 2.36.0 (libatk-1.0.a) for wasm32-posix-kernel.
+# Build atk 2.36.0 (libatk-1.0.a) for Kandelo.
 #
 # GTK 3.24.34 requires atk >= 2.32; the last autotools atk is 2.28, so
 # this port bypasses meson the same way build-glib.sh does: hand-written
@@ -13,12 +13,12 @@
 # `cargo xtask build-deps resolve atk`, env vars are set by the
 # resolver:
 #
-#     WASM_POSIX_DEP_OUT_DIR          # install prefix
-#     WASM_POSIX_DEP_VERSION          # upstream version
-#     WASM_POSIX_DEP_SOURCE_URL       # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256    # expected sha256 of the tarball
-#     WASM_POSIX_DEP_GLIB_DIR         # resolved glib prefix
-#     WASM_POSIX_DEP_WORK_DIR         # private source/build root
+#     KANDELO_DEP_OUT_DIR          # install prefix
+#     KANDELO_DEP_VERSION          # upstream version
+#     KANDELO_DEP_SOURCE_URL       # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256    # expected sha256 of the tarball
+#     KANDELO_DEP_GLIB_DIR         # resolved glib prefix
+#     KANDELO_DEP_WORK_DIR         # private source/build root
 
 set -euo pipefail
 
@@ -34,25 +34,25 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/atk-src"
 
-ATK_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/atk-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+ATK_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/atk-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/atk-build"
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Enter scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Enter scripts/dev-shell.sh." >&2
     exit 1
 fi
 
-GLIB_PREFIX="${WASM_POSIX_DEP_GLIB_DIR:?WASM_POSIX_DEP_GLIB_DIR not set (must be invoked via cargo xtask build-deps resolve atk)}"
+GLIB_PREFIX="${KANDELO_DEP_GLIB_DIR:?KANDELO_DEP_GLIB_DIR not set (must be invoked via cargo xtask build-deps resolve atk)}"
 
 # --- Stage verified source ---
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified atk $ATK_VERSION source..."
     kandelo_package_stage_verified_source atk "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
     # Hand-written get_type functions cast 1-argument class/iface init
     # functions to the 2-argument GClassInitFunc / GInterfaceInitFunc.
@@ -66,7 +66,7 @@ fi
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: atk resolver output directory must start empty" >&2
         exit 1
@@ -164,18 +164,18 @@ OBJS=()
 for tu in "${ATK_TUS[@]}"; do
     echo "    atk/$tu"
     obj="$BUILD_DIR/${tu%.c}.o"
-    wasm32posix-cc -c "${CFLAGS[@]}" "$SRC_DIR/atk/$tu" -o "$obj"
+    wasm32-kandelo-cc -c "${CFLAGS[@]}" "$SRC_DIR/atk/$tu" -o "$obj"
     OBJS+=("$obj")
 done
 for tu in atk-enum-types.c atkmarshal.c; do
     echo "    $tu"
     obj="$BUILD_DIR/${tu%.c}.o"
-    wasm32posix-cc -c "${CFLAGS[@]}" "$BUILD_DIR/$tu" -o "$obj"
+    wasm32-kandelo-cc -c "${CFLAGS[@]}" "$BUILD_DIR/$tu" -o "$obj"
     OBJS+=("$obj")
 done
 
 echo "==> Archiving..."
-wasm32posix-ar rcs "$INSTALL_DIR/lib/libatk-1.0.a" "${OBJS[@]}"
+wasm32-kandelo-ar rcs "$INSTALL_DIR/lib/libatk-1.0.a" "${OBJS[@]}"
 
 echo "==> Installing headers..."
 INC="$INSTALL_DIR/include/atk-1.0/atk"
@@ -194,7 +194,7 @@ libdir=\${prefix}/lib
 includedir=\${prefix}/include
 
 Name: Atk
-Description: Accessibility Toolkit for wasm32-posix-kernel (static)
+Description: Accessibility Toolkit for Kandelo (static)
 Version: $ATK_VERSION
 Requires: gobject-2.0
 Libs: -L\${libdir} -latk-1.0

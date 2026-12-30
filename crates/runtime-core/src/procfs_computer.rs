@@ -18,7 +18,7 @@ use crate::IoBuffer;
 use crate::cpu_time::{self, CpuTime};
 use crate::process::{HostIO, Process, ProcessState};
 use crate::syscalls::{ComputerUsage, online_cpus};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComputerFile {
@@ -75,7 +75,7 @@ impl Computer {
         let usage = host.host_computer_usage()?;
         let now = cpu_time::now_ns(host).ok_or(Errno::EIO)?;
         let uptime_ns = crate::kmsg::uptime_at(now);
-        let (realtime, _) = host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_REALTIME)?;
+        let (realtime, _) = host.host_clock_gettime(kandelo_shared::clock::CLOCK_REALTIME)?;
         let table = crate::process_table::global_table();
         let mut computer = Computer {
             usage: ComputerUsage::default(), uptime_ns, cpus: online_cpus(), cpu: table.gone_cpu(),

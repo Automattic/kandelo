@@ -49,13 +49,13 @@ kandelo_node_provider_make() {
     [ "${#targets[@]}" -gt 0 ] || { echo 'ERROR: no Node provider targets selected' >&2; return 2; }
     (
         cd "$source"
-        export CC="wasm32posix-cc -D__kandelo__=1" CXX="wasm32posix-c++ -D__kandelo__=1"
-        export AR=wasm32posix-ar RANLIB=wasm32posix-ranlib
+        export CC="wasm32-kandelo-cc -D__kandelo__=1" CXX="wasm32-kandelo-c++ -D__kandelo__=1"
+        export AR=wasm32-kandelo-ar RANLIB=wasm32-kandelo-ranlib
         export CC_host="${HOST_CC:-cc}" CXX_host="${HOST_CXX:-c++}"
         python3 configure.py --dest-cpu=wasm32 --dest-os=kandelo --cross-compiling \
             --without-bundled-v8 --without-inspector --without-node-snapshot \
             --without-ffi "${configure[@]}"
-        make -C out -k --output-sync=target -j"${WASM_POSIX_BUILD_JOBS:-8}" V=1 \
+        make -C out -k --output-sync=target -j"${KANDELO_BUILD_JOBS:-8}" V=1 \
             BUILDTYPE=Release "${targets[@]}"
     )
 }
@@ -79,9 +79,9 @@ kandelo_node_provider_archive() {
         esac
         [ -f "$release/$member" ] || { echo "ERROR: missing archive member $member" >&2; return 1; }
         printf '%s\n' "$member" >> "$list"
-    done < <(wasm32posix-ar t "$thin")
+    done < <(wasm32-kandelo-ar t "$thin")
     [ -s "$list" ] || { echo "ERROR: $thin has no members" >&2; return 1; }
     rm -f "$output"
-    (cd "$release" && wasm32posix-ar crs "$output" @"$list")
+    (cd "$release" && wasm32-kandelo-ar crs "$output" @"$list")
     rm -f "$list"
 }

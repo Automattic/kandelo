@@ -289,7 +289,7 @@ fn wrapper_script(packages: &BTreeSet<String>) -> String {
          # shell composer reads its members' runtime-file metadata, and those\n\
          # members live in the main registry, so restore the search path this\n\
          # build was configured with: this root, then the main registry.\n\
-         export WASM_POSIX_DEPS_REGISTRY=\"$(dirname \"$here\"):$repo/packages/registry\"\n\
+         export KANDELO_DEPS_REGISTRY=\"$(dirname \"$here\"):$repo/packages/registry\"\n\
          exec bash \"$repo/packages/registry/shell/build-shell.sh\"",
     );
     for name in packages {

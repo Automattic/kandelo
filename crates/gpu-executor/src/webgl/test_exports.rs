@@ -18,7 +18,7 @@ use kgpu_stream::{
     TexImage, TexStorage, TexSubImage, TexSubImageFromBuffer, TextureCopy, TextureCopySub, TextureImage, TextureKeep,
     TextureSubImage,
 };
-use wasm_posix_shared::kgpu::Extent;
+use kandelo_shared::kgpu::Extent;
 
 use super::WebglBackend;
 use super::objects::bytes_of;

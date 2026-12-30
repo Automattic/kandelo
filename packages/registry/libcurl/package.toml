@@ -2,7 +2,7 @@
 #
 # The logical name is "libcurl" (matches the directory). Consumers
 # reference it as `libcurl@8.11.1` in their own `depends_on`, and the
-# resolver surfaces the install path via `WASM_POSIX_DEP_LIBCURL_DIR`.
+# resolver surfaces the install path via `KANDELO_DEP_LIBCURL_DIR`.
 # This manifest publishes only the library package. The separate `curl`
 # program manifest invokes the same upstream build recipe in its own resolver
 # transaction and publishes only curl.wasm; direct legacy invocations remain

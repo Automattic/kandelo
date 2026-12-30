@@ -21,11 +21,11 @@ require_real_directory() {
     [ -d "$path" ] && [ ! -L "$path" ] || fail "$label must be a real directory: $path"
 }
 
-[ "${WASM_POSIX_DEP_TARGET_ARCH:-}" = wasm32 ] || fail "bundle supports only wasm32"
-require_real_directory WASM_POSIX_DEP_OUT_DIR "${WASM_POSIX_DEP_OUT_DIR:-}"
-require_real_directory WASM_POSIX_DEP_WORK_DIR "${WASM_POSIX_DEP_WORK_DIR:-}"
-require_real_directory WASM_POSIX_DEP_LDC_DIR "${WASM_POSIX_DEP_LDC_DIR:-}"
-ldc_dir="$WASM_POSIX_DEP_LDC_DIR"
+[ "${KANDELO_DEP_TARGET_ARCH:-}" = wasm32 ] || fail "bundle supports only wasm32"
+require_real_directory KANDELO_DEP_OUT_DIR "${KANDELO_DEP_OUT_DIR:-}"
+require_real_directory KANDELO_DEP_WORK_DIR "${KANDELO_DEP_WORK_DIR:-}"
+require_real_directory KANDELO_DEP_LDC_DIR "${KANDELO_DEP_LDC_DIR:-}"
+ldc_dir="$KANDELO_DEP_LDC_DIR"
 for member in ldc2.wasm dub.wasm kandelo-d-link.wasm bin/ldc2.conf; do
     [ -f "$ldc_dir/$member" ] && [ ! -L "$ldc_dir/$member" ] || fail "missing regular ldc output: $member"
 done
@@ -33,7 +33,7 @@ for tree in include/d lib/d share/man/man1 share/licenses; do
     require_real_directory "ldc $tree" "$ldc_dir/$tree"
 done
 
-stage="$(mktemp -d "$WASM_POSIX_DEP_WORK_DIR/d-stage.XXXXXX")"
+stage="$(mktemp -d "$KANDELO_DEP_WORK_DIR/d-stage.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/bin" "$stage/libexec"
 cp "$ldc_dir/ldc2.wasm" "$stage/bin/ldc2"
@@ -55,9 +55,9 @@ for program in bin/ldc2 bin/dub libexec/kandelo-d-link; do
     chmod 0755 "$wasm"
 done
 
-archive="$WASM_POSIX_DEP_WORK_DIR/d.zip"
+archive="$KANDELO_DEP_WORK_DIR/d.zip"
 bash "$repo/images/vfs/scripts/create-deterministic-zip.sh" "$stage" "$archive"
 
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0 WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
+export KANDELO_INSTALL_LOCAL_MIRROR=0 KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled
 source "$repo/scripts/install-local-binary.sh"
 install_local_binary d-browser-bundle "$archive" d.zip

@@ -3,7 +3,7 @@
 //! Most kernel-dispatched syscall scalars intentionally use the low signed
 //! i32 word. The entries below describe every exception, plus successful
 //! results that need a different host interpretation. Keeping the contract in
-//! `wasm-posix-shared` lets Rust consume it directly while `xtask dump-abi`
+//! `kandelo-shared` lets Rust consume it directly while `xtask dump-abi`
 //! generates the TypeScript host maps and musl number assertions.
 
 use crate::{abi::extended_syscalls, Syscall};

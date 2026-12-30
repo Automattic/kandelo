@@ -128,7 +128,7 @@ fn is_package_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
 }
 
-/// During a package build the local-build engine sets WASM_POSIX_DEP_WORK_DIR
+/// During a package build the local-build engine sets KANDELO_DEP_WORK_DIR
 /// to the recipe's per-build work directory. Its absolute path embeds the
 /// build scratch location and a process-PID-suffixed component, so it varies
 /// with the build location and on every rebuild. That path leaks into DWARF,
@@ -144,14 +144,14 @@ fn is_package_name(name: &str) -> bool {
 ///      takes precedence and strips the PID-suffixed component.
 fn recipe_work_prefix_map_flags() -> Vec<String> {
     let mut flags = Vec::new();
-    if let Some(cache_root) = absolute_env("WASM_POSIX_SOURCE_ONLY_CACHE_ROOT") {
+    if let Some(cache_root) = absolute_env("KANDELO_SOURCE_ONLY_CACHE_ROOT") {
         flags.extend(source_prefix_map_flags(
             &cache_root,
             &format!("{STABLE_BUILD_SOURCE_ROOT}-deps"),
         ));
     }
-    if let Some(work_dir) = absolute_env("WASM_POSIX_DEP_WORK_DIR") {
-        let destination = match std::env::var("WASM_POSIX_DEP_NAME") {
+    if let Some(work_dir) = absolute_env("KANDELO_DEP_WORK_DIR") {
+        let destination = match std::env::var("KANDELO_DEP_NAME") {
             Ok(name) if is_package_name(&name) => format!("{STABLE_BUILD_SOURCE_ROOT}/{name}"),
             _ => STABLE_BUILD_SOURCE_ROOT.to_string(),
         };
@@ -1713,7 +1713,7 @@ pub fn post_link_wasm_opt_job(job: &[String], keep_names: bool) -> Vec<String> {
 /// Is this a package recipe's build, whose output `install_local_binary`
 /// installs without its DWARF?
 fn is_package_build() -> bool {
-    absolute_env("WASM_POSIX_DEP_OUT_DIR").is_some()
+    absolute_env("KANDELO_DEP_OUT_DIR").is_some()
 }
 
 /// The optimization level of a link that names none, for the program's
@@ -2116,7 +2116,7 @@ fn run_compiler_link(
 /// Does this program map modules, without being able to fork or using
 /// guest-local continuations? Then nothing needs its code as wasm-ld wrote it.
 fn is_plain_module_host(module: &[u8]) -> Result<bool> {
-    use wasm_posix_program_abi::program_extensions::is_process_loader_import;
+    use kandelo_program_abi::program_extensions::is_process_loader_import;
     let facts = wasm_artifact::read_artifact_facts(module).map_err(|error| error.0)?;
     Ok(!facts.is_relocatable
         && !facts.is_relocatable_object
@@ -2164,7 +2164,7 @@ fn prepare_dynamic_link(
 
     if matches!(target, LinkTarget::Guest { .. }) {
         use fork_instrument::{Options, SideModules, native, pipeline};
-        use wasm_posix_program_abi::program_extensions::is_process_loader_import;
+        use kandelo_program_abi::program_extensions::is_process_loader_import;
         // Private spool files for the instrumenter: memfd in the guest, an
         // unlinked temporary file on the build machine. The bytes are the
         // same either way.
@@ -2449,7 +2449,7 @@ pub fn may_compile(user_args: &[String], arch: WasmArch) -> Result<bool> {
         || needs_linking(&parsed))
 }
 
-/// The shared entry of wasm{32,64}posix-cc and -c++: the exit status.
+/// The shared entry of wasm{32,64}-kandelo-cc and -c++: the exit status.
 pub fn compiler_main(arch: WasmArch, language: Language, user_args: &[String]) -> Result<i32> {
     // Build systems use compiler response files once their link command grows.
     // Apply the same SDK target/flag/glue contract inside them as on argv.

@@ -1,7 +1,7 @@
 script_path = "packages/registry/erlang/build-erlang.sh"
 inputs = [
   "packages/registry/erlang/build-erlang.sh",
-  "packages/registry/erlang/config.site-wasm32-posix",
+  "packages/registry/erlang/config.site-wasm32-kandelo",
   "packages/registry/erlang/patches",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"

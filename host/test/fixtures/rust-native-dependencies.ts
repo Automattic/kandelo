@@ -45,7 +45,7 @@ export async function exerciseRustNativeDependencies(host: GuestHost, env: strin
   }
   // A project's own settings still take effect.
   const configured = await run("native-configured-sdk", [
-    "CC=wasm32posix-cc", "CXX=wasm32posix-c++", "AR=wasm32posix-ar", "CXXSTDLIB=c++",
+    "CC=wasm32-kandelo-cc", "CXX=wasm32-kandelo-c++", "AR=wasm32-kandelo-ar", "CXXSTDLIB=c++",
   ], 0);
   if (configured.stdout !== "cc-rs native execution=42/7\n") {
     throw new Error(`native dependency output did not execute: ${configured.stdout}`);

@@ -986,7 +986,7 @@ fn preserves_the_relative_order_of_link_inputs_and_l_flags() {
 #[test]
 fn emits_explicit_process_thread_slot_declarations_into_the_glue_compile() {
     let args = build(&["--kandelo-thread-slots=2", "foo.c", "-o", "foo.wasm"]);
-    assert!(has(&args, "-DWASM_POSIX_THREAD_SLOT_DECL=2"));
+    assert!(has(&args, "-DKANDELO_THREAD_SLOT_DECL=2"));
     assert!(!has(&args, "--kandelo-thread-slots=2"));
 }
 

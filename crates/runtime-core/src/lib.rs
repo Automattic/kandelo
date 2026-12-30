@@ -13,7 +13,7 @@
 )]
 
 extern crate alloc;
-extern crate wasm_posix_shared;
+extern crate kandelo_shared;
 // Test support files are shared with the tests outside this crate.
 #[cfg(test)]
 extern crate self as runtime_core;

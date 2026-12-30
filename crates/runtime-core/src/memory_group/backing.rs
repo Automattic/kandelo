@@ -5,7 +5,7 @@ use super::{
     MemoryGroups, Phase, ReplicaDescriptor,
 };
 use crate::{process::HostIO, IoBox};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 pub struct StorageReply {
     pub descriptor: Option<ReplicaDescriptor>,
@@ -14,7 +14,7 @@ pub struct StorageReply {
 }
 impl StorageReply {
     pub fn encode(&self, output: &mut [u8]) -> Result<(), Errno> {
-        use wasm_posix_shared::group_storage::REPLY_BYTES;
+        use kandelo_shared::group_storage::REPLY_BYTES;
         if output.len() != REPLY_BYTES {
             return Err(Errno::EINVAL);
         }
@@ -46,7 +46,7 @@ impl MemoryGroups {
     pub fn storage_snapshot(&mut self, group: MemoryGroupId, host: &mut dyn HostIO,
         output: &mut [u8],
     ) -> Result<(), Errno> {
-        if output.len() != wasm_posix_shared::group_storage::SNAPSHOT_BYTES { return Err(Errno::EINVAL); }
+        if output.len() != kandelo_shared::group_storage::SNAPSHOT_BYTES { return Err(Errno::EINVAL); }
         let store = self.storage_mut(group)?;
         let snapshot = store.snapshot(&mut HostMemory { resource: store.resource(), host })?;
         for (bytes, value) in output.chunks_exact_mut(4).zip(snapshot) { bytes.copy_from_slice(&value.to_le_bytes()); }
@@ -59,7 +59,7 @@ impl MemoryGroups {
         self.snapshot(group)?;
         let Ok(store) = self.storage_mut(group) else { return Ok(0) };
         let snapshot = store.snapshot(&mut HostMemory { resource: store.resource(), host })?;
-        let index = wasm_posix_shared::group_storage::SNAPSHOT_FIELDS
+        let index = kandelo_shared::group_storage::SNAPSHOT_FIELDS
             .iter()
             .position(|name| *name == "allocatedPages")
             .expect("storage snapshot reports allocated pages");
@@ -72,13 +72,13 @@ impl MemoryGroups {
     }
     pub fn storage_action(
         &mut self,
-        record: wasm_posix_shared::memory_group::ReceiptRecord,
-        action: wasm_posix_shared::group_storage::Action,
+        record: kandelo_shared::memory_group::ReceiptRecord,
+        action: kandelo_shared::group_storage::Action,
         token: u64,
         argument: u32,
         host: &mut dyn HostIO,
     ) -> Result<StorageReply, Errno> {
-        use wasm_posix_shared::group_storage::Action as A;
+        use kandelo_shared::group_storage::Action as A;
         let group = self.resolve_group(record.group)?;
         let admission = self.storage(group)?.resolve(record)?;
         let mut descriptor = None;
@@ -251,7 +251,7 @@ impl MemoryGroups {
 
     pub(crate) fn storage_owner(
         &mut self,
-        record: wasm_posix_shared::memory_group::ReceiptRecord,
+        record: kandelo_shared::memory_group::ReceiptRecord,
     ) -> Result<(&mut Storage, GroupAdmission), Errno> {
         let group = self.resolve_group(record.group)?;
         let store = self.storage_mut(group)?;
@@ -289,7 +289,7 @@ impl MemoryGroups {
     }
 
     pub(crate) fn initialize_storage_thread_control(&mut self,
-        record: wasm_posix_shared::memory_group::ReceiptRecord, address: u32, length: u32,
+        record: kandelo_shared::memory_group::ReceiptRecord, address: u32, length: u32,
         host: &mut dyn HostIO,
     ) -> Result<(), Errno> {
         let admission = self.resolve_receipt(record)?;
@@ -302,8 +302,8 @@ impl MemoryGroups {
     }
 
     pub fn prepare_storage_fork(&mut self,
-        parent: wasm_posix_shared::memory_group::ReceiptRecord,
-        child: wasm_posix_shared::memory_group::ReceiptRecord,
+        parent: kandelo_shared::memory_group::ReceiptRecord,
+        child: kandelo_shared::memory_group::ReceiptRecord,
         epoch: u32, host: &mut dyn HostIO,
     ) -> Result<ReplicaDescriptor, Errno> {
         if parent.group != child.group { return Err(Errno::EACCES); }
@@ -360,10 +360,10 @@ impl MemoryGroups {
     /// none. After `EAGAIN` the same call goes on where this one stopped.
     pub(crate) fn release_image(
         &mut self,
-        root: wasm_posix_shared::memory_group::ReceiptRecord,
+        root: kandelo_shared::memory_group::ReceiptRecord,
         host: &mut dyn HostIO,
     ) -> Result<(), Errno> {
-        use wasm_posix_shared::group_storage::status::IMAGE_UNEXPOSED;
+        use kandelo_shared::group_storage::status::IMAGE_UNEXPOSED;
         let (store, admission) = self.storage_owner(root)?;
         let mut memory = HostMemory { resource: store.resource(), host };
         if store.status(admission)? & IMAGE_UNEXPOSED != 0 {
@@ -401,13 +401,13 @@ impl MemoryGroups {
     /// may refuse the request after translation, before anything is pinned.
     pub(crate) fn device_translate_and_pin(
         &mut self,
-        record: wasm_posix_shared::memory_group::ReceiptRecord,
+        record: kandelo_shared::memory_group::ReceiptRecord,
         ranges: &[super::storage::DeviceRange],
         host: &mut dyn HostIO,
-        admit: impl FnOnce(&[alloc::vec::Vec<wasm_posix_shared::kgpu::Extent>]) -> Result<(), Errno>,
+        admit: impl FnOnce(&[alloc::vec::Vec<kandelo_shared::kgpu::Extent>]) -> Result<(), Errno>,
     ) -> Result<
         (
-            alloc::vec::Vec<alloc::vec::Vec<wasm_posix_shared::kgpu::Extent>>,
+            alloc::vec::Vec<alloc::vec::Vec<kandelo_shared::kgpu::Extent>>,
             super::storage::DevicePinId,
         ),
         Errno,
@@ -420,7 +420,7 @@ impl MemoryGroups {
     /// Read request metadata from the caller's memory into kernel memory.
     pub(crate) fn device_read(
         &mut self,
-        record: wasm_posix_shared::memory_group::ReceiptRecord,
+        record: kandelo_shared::memory_group::ReceiptRecord,
         addr: u64,
         out: &mut [u8],
         host: &mut dyn HostIO,

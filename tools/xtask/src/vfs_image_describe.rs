@@ -35,7 +35,7 @@ use sha2::{Digest, Sha256};
 use crate::vfs_image_build::image_file::{ImageFile, work_disk};
 use runtime_core::block_source::BlockSource;
 use runtime_core::{image_reader::{ImageReader, file_type}, kifs_v3::ROOT_INODE};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 
 #[derive(Serialize)]

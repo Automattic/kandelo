@@ -17,7 +17,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use wasm_posix_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS, WasmStat, mode};
+use kandelo_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS, WasmStat, mode};
 
 const SIDECAR: &str = "image.kandelo-manifest";
 
@@ -54,7 +54,7 @@ fn checked(path: &Path, image: &ImageFile, loaded: Result<usize, Errno>) -> Resu
         Err(Errno::EPROTO) => {
             let reader = ImageReader::open(image).ok();
             let metadata = reader.as_ref().and_then(ImageReader::metadata);
-            match image_policy::check_declared_abi(metadata, wasm_posix_shared::ABI_VERSION) {
+            match image_policy::check_declared_abi(metadata, kandelo_shared::ABI_VERSION) {
                 Err(image_policy::PolicyViolation::DeclaredAbi { declared, expected }) => {
                     Err(format!(
                         "{label} was built for kernel ABI {declared}; this tool reads ABI {expected}. \
@@ -728,7 +728,7 @@ mod tests {
                 ("usr/bin/tool", b"\0asm tool"),
                 ("readonly/data", b"fixed"),
             ],
-            wasm_posix_shared::ABI_VERSION,
+            kandelo_shared::ABI_VERSION,
         )
     }
 
@@ -756,7 +756,7 @@ mod tests {
             lines[0],
             format!(
                 "metadata {{\"version\":1,\"kernelAbi\":{},\"createdBy\":\"mkrootfs build\"}}",
-                wasm_posix_shared::ABI_VERSION
+                kandelo_shared::ABI_VERSION
             )
         );
         assert!(
@@ -880,7 +880,7 @@ mod tests {
             "/usr d 0755\n/usr/bin d 0755\n\
              /usr/bin/bash f 0755 lazy_url=kandelo-lazy:programs/bash/bash.wasm lazy_size=1234\n",
             &[],
-            wasm_posix_shared::ABI_VERSION,
+            kandelo_shared::ABI_VERSION,
         );
         let out = dir.path().join("out");
         let error = run_extract(&args(&[
@@ -910,7 +910,7 @@ mod tests {
             dir.path(),
             "/image.kandelo-manifest f 0644\n",
             &[("image.kandelo-manifest", b"/x d 0755\n")],
-            wasm_posix_shared::ABI_VERSION,
+            kandelo_shared::ABI_VERSION,
         );
         let out = dir.path().join("out");
         let image_arg = image_path.to_str().unwrap();
@@ -1084,7 +1084,7 @@ mod tests {
     #[test]
     fn verbs_name_an_image_for_another_kernel_abi_as_stale() {
         let dir = tempfile::tempdir().unwrap();
-        let declared = wasm_posix_shared::ABI_VERSION - 1;
+        let declared = kandelo_shared::ABI_VERSION - 1;
         let image_path = image(dir.path(), "/etc d 0755\n", &[], declared);
         let out = dir.path().join("out");
         let error = run_extract(&args(&[
@@ -1094,7 +1094,7 @@ mod tests {
         .unwrap_err();
         assert!(
             error.contains(&format!("kernel ABI {declared}"))
-                && error.contains(&format!("reads ABI {}", wasm_posix_shared::ABI_VERSION))
+                && error.contains(&format!("reads ABI {}", kandelo_shared::ABI_VERSION))
                 && error.contains("stale"),
             "{error}"
         );

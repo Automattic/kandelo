@@ -3,7 +3,7 @@
 # Build the native Kandelo LÖVE runtime.
 #
 # This intentionally does not use Emscripten. The result is a POSIX/Wasm
-# program linked by wasm32posix-c++ with SDL2 Wayland/EGL and KMSDRM/EGL
+# program linked by wasm32-kandelo-c++ with SDL2 Wayland/EGL and KMSDRM/EGL
 # presentation. The runtime fails explicitly if native rendering is unavailable.
 
 set -euo pipefail
@@ -22,12 +22,12 @@ STB_SRC="$WORK/stb-src"
 GAME_DEMOS_SRC="$HERE/game-demos"
 
 source "$REPO_ROOT/sdk/activate.sh"
-LIBCXX_PREFIX="${WASM_POSIX_DEP_LIBCXX_DIR:?resolve love through the package resolver}"
-LIBDRM_PREFIX="${WASM_POSIX_DEP_LIBDRM_DIR:?missing libdrm dependency}"
-LUA_PREFIX="${WASM_POSIX_DEP_LUA_DIR:?missing lua dependency}"
-FREETYPE_PREFIX="${WASM_POSIX_DEP_FREETYPE_DIR:?missing freetype dependency}"
-ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:?missing zlib dependency}"
-SDL2_PREFIX="${WASM_POSIX_DEP_SDL2_DIR:?missing sdl2 dependency}"
+LIBCXX_PREFIX="${KANDELO_DEP_LIBCXX_DIR:?resolve love through the package resolver}"
+LIBDRM_PREFIX="${KANDELO_DEP_LIBDRM_DIR:?missing libdrm dependency}"
+LUA_PREFIX="${KANDELO_DEP_LUA_DIR:?missing lua dependency}"
+FREETYPE_PREFIX="${KANDELO_DEP_FREETYPE_DIR:?missing freetype dependency}"
+ZLIB_PREFIX="${KANDELO_DEP_ZLIB_DIR:?missing zlib dependency}"
+SDL2_PREFIX="${KANDELO_DEP_SDL2_DIR:?missing sdl2 dependency}"
 # SDL opens libudev.so.1 at run time, and a side module takes its libc
 # from the program that loads it, so this program exports every function
 # the resolver's list names (docs/package-management.md, "Run-time side
@@ -35,31 +35,31 @@ SDL2_PREFIX="${WASM_POSIX_DEP_SDL2_DIR:?missing sdl2 dependency}"
 # The list is checked here, in this shell: a failure inside the process
 # substitution below would not stop the build, and mapfile would succeed
 # with no flags.
-RUNTIME_LIBRARY_IMPORTS="${WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS:?resolver did not list what the sdl2 run-time libraries import}"
+RUNTIME_LIBRARY_IMPORTS="${KANDELO_DEP_RUNTIME_LIBRARY_IMPORTS:?resolver did not list what the sdl2 run-time libraries import}"
 if [ ! -r "$RUNTIME_LIBRARY_IMPORTS" ]; then
     echo "cannot read the run-time library import list $RUNTIME_LIBRARY_IMPORTS" >&2
     exit 1
 fi
 mapfile -t RUNTIME_EXPORT_FLAGS < <(awk '{ print "-Wl,-u," $0; print "-Wl,--export=" $0 }' \
     "$RUNTIME_LIBRARY_IMPORTS")
-WAYLAND_PREFIX="${WASM_POSIX_DEP_LIBWAYLAND_DIR:?missing libwayland dependency}"
-XKB_PREFIX="${WASM_POSIX_DEP_LIBXKBCOMMON_DIR:?missing libxkbcommon dependency}"
-FFI_PREFIX="${WASM_POSIX_DEP_LIBFFI_DIR:?missing libffi dependency}"
+WAYLAND_PREFIX="${KANDELO_DEP_LIBWAYLAND_DIR:?missing libwayland dependency}"
+XKB_PREFIX="${KANDELO_DEP_LIBXKBCOMMON_DIR:?missing libxkbcommon dependency}"
+FFI_PREFIX="${KANDELO_DEP_LIBFFI_DIR:?missing libffi dependency}"
 # The private sysroot is this build's own copy of the SDK sysroot with
 # libcxx overlaid. Its libEGL.a and libGLESv2.a are the Rust GL driver
 # (crates/kandelo-gl; Rust GPU slice 8, ruling F16), so every GL and EGL
 # symbol can only come from it. The seed is this checkout's sysroot, never
-# an inherited WASM_POSIX_SYSROOT, which the cache key does not cover.
-WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot love "$REPO_ROOT/sysroot" libcxx)"
-export WASM_POSIX_SYSROOT
+# an inherited KANDELO_SYSROOT, which the cache key does not cover.
+KANDELO_SYSROOT="$(kandelo_package_prepare_private_sysroot love "$REPO_ROOT/sysroot" libcxx)"
+export KANDELO_SYSROOT
 # Lua exposes os.execute, so let the normal installer detect/instrument
 # the linked fork-call closure instead of disabling it for these games.
-export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
+export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
+export KANDELO_INSTALL_LOCAL_MIRROR=0
 
 # The SDK owns target, exception, memory, syscall and ABI flags.
-CC=wasm32posix-cc
-CXX=wasm32posix-c++
+CC=wasm32-kandelo-cc
+CXX=wasm32-kandelo-c++
 COMMON_NATIVE_FLAGS=(-DLOVE_LINUX=1 -DLOVE_KANDELO=1 -DENABLE_OPT=0)
 CFLAGS_NATIVE=(
     "${COMMON_NATIVE_FLAGS[@]}"
@@ -76,7 +76,7 @@ CXXFLAGS_NATIVE=(
     "${COMMON_NATIVE_FLAGS[@]}"
     -fwasm-exceptions
     -Wno-c++11-narrowing
-    -isystem "$WASM_POSIX_SYSROOT/include/c++/v1"
+    -isystem "$KANDELO_SYSROOT/include/c++/v1"
     -I"$STB_SRC"
     -DSTB_VORBIS_NO_PUSHDATA_API
     -I"$SRC/src"
@@ -105,10 +105,10 @@ CXXFLAGS_NATIVE+=(
 )
 
 DRI_LIBS=(
-    "$WASM_POSIX_SYSROOT/lib/libgbm.a"
+    "$KANDELO_SYSROOT/lib/libgbm.a"
     "$LIBDRM_PREFIX/lib/libdrm.a"
-    "$WASM_POSIX_SYSROOT/lib/libEGL.a"
-    "$WASM_POSIX_SYSROOT/lib/libGLESv2.a"
+    "$KANDELO_SYSROOT/lib/libEGL.a"
+    "$KANDELO_SYSROOT/lib/libGLESv2.a"
 )
 for lib in "${DRI_LIBS[@]}"; do
     if [ ! -f "$lib" ]; then

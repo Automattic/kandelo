@@ -18,7 +18,7 @@ set -euo pipefail
 # cache would leave that copy dangling.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-ARCH="wasm32posix"
+ARCH="wasm32-kandelo"
 STAGED_SYSROOT=""
 LIBDRM_PREFIX=""
 while [ $# -gt 0 ]; do
@@ -38,9 +38,9 @@ while [ $# -gt 0 ]; do
     esac
 done
 case "$ARCH" in
-    wasm32posix) TARGET_ARCH=wasm32; SYSROOT="$REPO_ROOT/sysroot" ;;
-    wasm64posix) TARGET_ARCH=wasm64; SYSROOT="$REPO_ROOT/sysroot64" ;;
-    *) echo "Error: unsupported arch '$ARCH'. Use wasm32posix or wasm64posix." >&2; exit 1 ;;
+    wasm32-kandelo) TARGET_ARCH=wasm32; SYSROOT="$REPO_ROOT/sysroot" ;;
+    wasm64-kandelo) TARGET_ARCH=wasm64; SYSROOT="$REPO_ROOT/sysroot64" ;;
+    *) echo "Error: unsupported arch '$ARCH'. Use wasm32-kandelo or wasm64-kandelo." >&2; exit 1 ;;
 esac
 SYSROOT="${STAGED_SYSROOT:-$SYSROOT}"
 GLUE_DIR="$REPO_ROOT/libc/glue"

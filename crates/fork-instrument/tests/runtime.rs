@@ -17,13 +17,13 @@ use fork_instrument::linked_frames::{
 use fork_instrument::runtime::names;
 use fork_instrument::{Options, UNWIND_TRANSPORT_SECTION, UNWIND_TRANSPORT_VERSION, instrument};
 use walrus::{ExportItem, ImportKind, Module, ValType};
-use wasm_posix_program_abi::abi::{
+use kandelo_program_abi::abi::{
     KANDELO_FORK_CAP_ACTIVATION_STATE_SAFE, KANDELO_FORK_CAP_DYLINK_MAIN, KANDELO_FORK_CAP_ON_DEMAND_RESUME,
     KANDELO_FORK_CAP_SIDE_ENTRY, KANDELO_FORK_CAPABILITIES_SECTION, KANDELO_FORK_CAPABILITIES_VERSION,
     KANDELO_FORK_REFERENCE_CODEC_IMPORT_MODULE, KANDELO_FORK_IMPORTED_GLOBALS_SECTION,
     KANDELO_FORK_MODULE_STATE_FORMAT_SECTION,
 };
-use wasm_posix_program_abi::program_extensions::{continuation_library_v1, fork_resume_v1};
+use kandelo_program_abi::program_extensions::{continuation_library_v1, fork_resume_v1};
 use wasmparser::{Parser, Payload};
 
 const CONTROLS: [&str; 5] = [

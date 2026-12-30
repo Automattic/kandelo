@@ -8,7 +8,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
-TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
+TARGET_ARCH="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
 case "$TARGET_ARCH" in
     wasm32|wasm64) ;;
     *) echo "ERROR: libzstd supports wasm32 and wasm64, got $TARGET_ARCH" >&2; exit 1 ;;
@@ -20,15 +20,15 @@ SRC_DIR="$WORK_DIR/zstd-src"
 # shellcheck source=/dev/null
 source "$REPO_ROOT/sdk/activate.sh"
 
-ZSTD_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/libzstd-install}"
+ZSTD_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/libzstd-install}"
 
 case "$TARGET_ARCH" in
-    wasm32) SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}" ;;
-    wasm64) SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot64}" ;;
+    wasm32) SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}" ;;
+    wasm64) SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot64}" ;;
     *) echo "ERROR: libzstd supports wasm32 and wasm64, got $TARGET_ARCH" >&2; exit 1 ;;
 esac
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 CC="$KANDELO_PACKAGE_SDK_TARGET-cc"
 AR="$KANDELO_PACKAGE_SDK_TARGET-ar"

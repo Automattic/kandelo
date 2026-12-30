@@ -19,7 +19,7 @@ its drivers, so a plain `cargo run --offline --locked -j1` builds this case.
 Explicit settings still take precedence:
 
 ```sh
-export CC=wasm32posix-cc CXX=wasm32posix-c++ AR=wasm32posix-ar
+export CC=wasm32-kandelo-cc CXX=wasm32-kandelo-c++ AR=wasm32-kandelo-ar
 export CXXSTDLIB=c++
 cargo run --offline --locked -j1
 ```

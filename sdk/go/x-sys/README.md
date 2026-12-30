@@ -19,7 +19,7 @@ runs upstream's `mkall.sh` against the Kandelo sysroot. See
    as whole or split 64-bit words are listed in
    `crates/shared/src/channel_scalar.rs`.
 3. Generate the files with `GOOS=kandelo GOARCH=wasm32 ./mkall.sh`, using
-   Kandelo's Go toolchain, `CC=wasm32posix-cc`, and a `GORUN` that runs a
+   Kandelo's Go toolchain, `CC=wasm32-kandelo-cc`, and a `GORUN` that runs a
    program in a Kandelo kernel. Build the package for kandelo/wasm32.
 4. Regenerate `patches/` from the result. Update `upstream.env` and the
    `x_sys` Git input of every recipe that uses the port.

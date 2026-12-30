@@ -20,7 +20,7 @@ class SelectionTests(unittest.TestCase):
     def test_changed_crate_and_interface(self):
         self.assertEqual(checks("crates/shared/src/lib.rs")[0], {
             # The host's TypeScript constants are generated from this crate.
-            "host": [], "package-inputs": [], "rust": ["wasm-posix-shared"], "source-tests": [],
+            "host": [], "package-inputs": [], "rust": ["kandelo-shared"], "source-tests": [],
         })
 
     def test_image_scripts_are_type_checked_with_the_host(self):
@@ -86,7 +86,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_libc_changes_check_what_the_shared_libc_needs(self):
         # libc/musl is the submodule itself: Git reports it as one path.
-        for path in ("libc/musl", "libc/musl-overlay/src/thread/wasm32posix/__unmapself.S",
+        for path in ("libc/musl", "libc/musl-overlay/src/thread/wasm32-kandelo/__unmapself.S",
                      "libc/glue/compiler_rt.c", "scripts/build-musl.sh",
                      "packages/registry/libc-shared/compile-objects.sh",
                      "crates/kandelo-cc/src/flags.rs", "sdk/src/plugin/KandeloCallTypes.cpp"):
@@ -95,7 +95,7 @@ class SelectionTests(unittest.TestCase):
             self.assertLessEqual({"libc-shared", "libc-shared-programs"}, selected.keys(), path)
             self.assertEqual(unmatched, [])
         # These cannot change what libc.so needs, only whether programs work with it.
-        for path in ("sdk/lld/0001-kandelo-dynamic-symbol-index.patch", "sdk/bin/wasm32posix-cc",
+        for path in ("sdk/lld/0001-kandelo-dynamic-symbol-index.patch", "sdk/bin/wasm32-kandelo-cc",
                      "host/test/libc-shared.test.ts", "host/test/fixtures/libc-shared/host.c",
                      "host/test/support/shared-library-computer.ts", "scripts/run-wasm-fork-instrument.sh"):
             self.assertTrue((Path(selector["ROOT"]) / path).exists(), path)

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Format {
@@ -740,7 +740,7 @@ mod tests {
     use crate::vfs_image_build::{build, read_manifest};
     use ::zip::{ZipWriter, write::SimpleFileOptions};
     use std::io::{Cursor, Write};
-    use wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS;
+    use kandelo_shared::KANDELO_REFERENCE_EPOCH_MILLIS;
 
     fn zip_fixture() -> Vec<u8> {
         let mut archive = ZipWriter::new(Cursor::new(Vec::new()));

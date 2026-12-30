@@ -86,7 +86,7 @@ def produce(source, manifest, output, capture=False):
     for fixture in records(manifest):
         final = output / fixture["file"]
         raw = final.with_suffix(".raw.wasm") if fixture in manifest["fixtures"] else final
-        run("sdk/bin/wasm32posix-cc", *manifest["compileFlags"], fixture["sourcePath"], "-o", raw, cwd=source)
+        run("sdk/bin/wasm32-kandelo-cc", *manifest["compileFlags"], fixture["sourcePath"], "-o", raw, cwd=source)
         if raw != final:
             run("scripts/run-wasm-fork-instrument.sh", raw, "-o", final, cwd=source)
     # Only freshly compiled outputs of this invocation are stamp inputs.

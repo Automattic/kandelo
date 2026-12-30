@@ -15,7 +15,7 @@ if [ "${KANDELO_ABI_STAGING_PRODUCT:-0}" != 1 ]; then
     exit 2
 fi
 if [ "${KANDELO_VFS_PRODUCT_PACKAGE:-}" != sqlite ] || \
-   [ "${WASM_POSIX_DEP_NAME:-}" != sqlite ]; then
+   [ "${KANDELO_DEP_NAME:-}" != sqlite ]; then
     echo "ERROR: SQLite VFS product adapter lacks its manifest-derived package scope" >&2
     exit 2
 fi
@@ -34,7 +34,7 @@ SQLITE_FULL_SOURCE="$({ kandelo_package_require_existing_real_dir \
     "exact SQLite full source" \
     "${KANDELO_SQLITE_FULL_SOURCE:-}"; })"
 SYSROOT="$({ kandelo_package_require_existing_real_dir \
-    "exact SQLite sysroot" "${WASM_POSIX_SYSROOT:-}"; })"
+    "exact SQLite sysroot" "${KANDELO_SYSROOT:-}"; })"
 
 for required_file in \
     "$SQLITE_DEVELOPMENT/sqlite3.c" \
@@ -55,8 +55,8 @@ fi
 # Rebuild the ordinary SQLite package from the exact selected source. The
 # selector environment causes that recipe to project development-files and the
 # sqlite3 program only when the product manifest asks for them.
-WASM_POSIX_DEP_SOURCE_DIR="$SQLITE_DEVELOPMENT" \
-WASM_POSIX_SYSROOT="$SYSROOT" \
+KANDELO_DEP_SOURCE_DIR="$SQLITE_DEVELOPMENT" \
+KANDELO_SYSROOT="$SYSROOT" \
     bash "$SCRIPT_DIR/build-sqlite.sh"
 
 testfixture="$KANDELO_PACKAGE_WORK_DIR/testfixture.wasm"
@@ -80,7 +80,7 @@ KANDELO_SQLITE_ZLIB_ROOT="$ZLIB_ROOT" \
 KANDELO_SQLITE_FULL_SOURCE="$SQLITE_FULL_SOURCE" \
 KANDELO_SQLITE_TESTFIXTURE_WORK_DIR="$KANDELO_PACKAGE_WORK_DIR/testfixture-build" \
 KANDELO_SQLITE_TESTFIXTURE_OUT="$testfixture" \
-WASM_POSIX_SYSROOT="$SYSROOT" \
+KANDELO_SYSROOT="$SYSROOT" \
     bash "$builder"
 kandelo_package_project_requested_vfs_output testfixture "$testfixture"
 

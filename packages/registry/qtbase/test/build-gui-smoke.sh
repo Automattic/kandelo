@@ -34,7 +34,7 @@ OUT="${1:?usage: build-gui-smoke.sh <out.wasm>}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 
-for tool in wasm32posix-c++ cargo; do
+for tool in wasm32-kandelo-c++ cargo; do
     if ! command -v "$tool" &>/dev/null; then
         echo "ERROR: $tool not found. Enter scripts/dev-shell.sh." >&2
         exit 1
@@ -44,7 +44,7 @@ done
 HOST_TRIPLE="$(rustc -vV | awk '/^host/ {print $2}')"
 
 # `build-deps path` answers a different cache root than `resolve` writes
-# under WASM_POSIX_RESOLUTION_POLICY=source-only-v1, so take the prefix
+# under KANDELO_RESOLUTION_POLICY=source-only-v1, so take the prefix
 # from resolve, which prints it and is a no-op once cached.
 prefix() {
     (cd "$REPO_ROOT" && cargo run --release -p xtask --target "$HOST_TRIPLE" --quiet \
@@ -68,7 +68,7 @@ LIBCXX="$(prefix libcxx)"
 RAW="${OUT%.wasm}.raw.wasm"
 rm -f "$OUT" "$RAW"
 
-wasm32posix-c++ \
+wasm32-kandelo-c++ \
     -O2 -std=c++17 -fwasm-exceptions \
     -nostdinc++ -isystem "$LIBCXX/include/c++/v1" -L"$LIBCXX/lib" \
     -D__linux__=1 -DQT_LINUXBASE \
@@ -96,8 +96,8 @@ wasm32posix-c++ \
     "$LIBXKBCOMMON/lib/libxkbcommon.a" \
     "$LIBWAYLAND/lib/libwayland-client.a" \
     "$LIBWAYLAND/lib/libwayland-cursor.a" \
-    "${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}/lib/libgbm.a" \
-    "${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}/lib/libdrm.a" \
+    "${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}/lib/libgbm.a" \
+    "${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}/lib/libdrm.a" \
     "$ZLIB/lib/libz.a" \
     "$LIBCXX/lib/libc++.a" \
     "$LIBCXX/lib/libc++abi.a" \

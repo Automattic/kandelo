@@ -18,7 +18,7 @@
 //! cancellation, a thread exit, or the deadline -- decides the result and
 //! queues a completion record. Hosts only transport it: they publish the
 //! recorded result into the named channel and re-enter the kernel at
-//! [`next_timeout_ns`]. The wire is `wasm_posix_shared::wait_completion_wire`.
+//! [`next_timeout_ns`]. The wire is `kandelo_shared::wait_completion_wire`.
 //!
 //! # How a park ends, and why each way is decided here
 //!
@@ -65,9 +65,9 @@ use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 
-use wasm_posix_shared::abi::extended_syscalls as ext;
-use wasm_posix_shared::wait_completion_wire as wire;
-use wasm_posix_shared::Errno;
+use kandelo_shared::abi::extended_syscalls as ext;
+use kandelo_shared::wait_completion_wire as wire;
+use kandelo_shared::Errno;
 
 use crate::blocked_call::BlockedCall;
 use crate::process::{Process, ProcessState};
@@ -101,7 +101,7 @@ pub struct Request {
     pub state: RequestState,
     /// The thread and the call in the books of its memory group, if the
     /// program is in one (`crate::group_completion`).
-    pub group: Option<(wasm_posix_shared::memory_group::ReceiptRecord, u64)>,
+    pub group: Option<(kandelo_shared::memory_group::ReceiptRecord, u64)>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1639,7 +1639,7 @@ fn apply_parked_stops(table: &mut ProcessTable, stops: &[(u32, u32, u32)]) -> bo
 fn ignored_signals(proc: &Process) -> u64 {
     use crate::signal::{default_action, DefaultAction, SignalHandler};
     let mut mask = 0u64;
-    for signum in 1..wasm_posix_shared::signal::NSIG {
+    for signum in 1..kandelo_shared::signal::NSIG {
         let ignored = match proc.signals.get_action(signum).handler {
             SignalHandler::Ignore => true,
             SignalHandler::Default => matches!(
@@ -2286,7 +2286,7 @@ mod tests {
         parks.sweep_signals(&table);
         assert!(parks.take_completions().is_empty(), "nothing pending yet");
 
-        table.get_mut(pid).unwrap().raise_signal(wasm_posix_shared::signal::SIGUSR1);
+        table.get_mut(pid).unwrap().raise_signal(kandelo_shared::signal::SIGUSR1);
         parks.note_signal_generated();
         parks.sweep_signals(&table);
         assert_eq!(
@@ -2311,7 +2311,7 @@ mod tests {
     fn a_park_made_with_its_signal_already_pending_is_decided_at_park() {
         let (mut table, pid) = table_with_process();
         let mut parks = Parks::new();
-        table.get_mut(pid).unwrap().raise_signal(wasm_posix_shared::signal::SIGUSR1);
+        table.get_mut(pid).unwrap().raise_signal(kandelo_shared::signal::SIGUSR1);
         // No note_signal_generated: the signal predates the park.
         let generation = futex(&mut parks, pid, pid, 0x10, None);
         assert_eq!(parks.pending_completions(), 0, "parking alone decides nothing");
@@ -2355,7 +2355,7 @@ mod tests {
         let (mut table, pid) = table_with_process();
         let mut parks = Parks::new();
         futex(&mut parks, pid, pid, 0x10, None);
-        let usr1 = wasm_posix_shared::signal::SIGUSR1;
+        let usr1 = kandelo_shared::signal::SIGUSR1;
         let proc = table.get_mut(pid).unwrap();
         proc.set_blocked_for(pid, crate::signal::sig_bit(usr1));
         proc.raise_signal(usr1);
@@ -2373,7 +2373,7 @@ mod tests {
             parks.park(pid, pid, WaitKind::Launch, vec![WakeSource::Launch(id)], None, Resume::Launch(id)).unwrap()
         };
         let generation = launch(7);
-        table.get_mut(pid).unwrap().raise_signal(wasm_posix_shared::signal::SIGUSR1);
+        table.get_mut(pid).unwrap().raise_signal(kandelo_shared::signal::SIGUSR1);
         parks.note_signal_generated();
         parks.sweep_signals(&table);
         parks.finish_launch(8, 0);
@@ -2392,7 +2392,7 @@ mod tests {
     #[test]
     fn an_ignored_signal_leaves_the_park_alone() {
         use crate::signal::{SignalAction, SignalHandler};
-        use wasm_posix_shared::signal::{SIGCHLD, SIGCONT};
+        use kandelo_shared::signal::{SIGCHLD, SIGCONT};
         let (mut table, pid) = table_with_process();
         let mut parks = Parks::new();
         futex(&mut parks, pid, pid, 0x10, None);
@@ -2425,7 +2425,7 @@ mod tests {
         futex(&mut parks, pid, pid, 0x10, None);
         let proc = table.get_mut(pid).unwrap();
         proc.state = ProcessState::Stopped;
-        proc.raise_signal(wasm_posix_shared::signal::SIGUSR1);
+        proc.raise_signal(kandelo_shared::signal::SIGUSR1);
         parks.note_signal_generated();
         parks.sweep_signals(&table);
         assert!(parks.take_completions().is_empty());
@@ -2434,7 +2434,7 @@ mod tests {
     #[test]
     fn a_default_stop_leaves_all_threads_parked_through_continue() {
         use crate::process::ThreadInfo;
-        use wasm_posix_shared::signal::{SIGCONT, SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU};
+        use kandelo_shared::signal::{SIGCONT, SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU};
 
         for (signum, directed) in [
             (SIGTSTP, false),
@@ -2480,7 +2480,7 @@ mod tests {
     #[test]
     fn a_caught_stop_still_interrupts_the_park() {
         use crate::signal::{SignalAction, SignalHandler};
-        use wasm_posix_shared::signal::SIGTSTP;
+        use kandelo_shared::signal::SIGTSTP;
         let (mut table, pid) = table_with_process();
         let mut parks = Parks::new();
         futex(&mut parks, pid, pid, 0x10, None);
@@ -2546,7 +2546,7 @@ mod tests {
         let (mut table, pid) = table_with_process();
         let mut parks = Parks::new();
         let generation = sleep(&mut parks, pid, pid, 3_250 * MS, Some(0x40));
-        table.get_mut(pid).unwrap().raise_signal(wasm_posix_shared::signal::SIGUSR1);
+        table.get_mut(pid).unwrap().raise_signal(kandelo_shared::signal::SIGUSR1);
         parks.note_signal_generated();
         parks.sweep_signals(&table);
 
@@ -2579,7 +2579,7 @@ mod tests {
         let (mut table, pid) = table_with_process();
         let mut parks = Parks::new();
         sleep(&mut parks, pid, pid, 5 * MS, Some(0x40));
-        table.get_mut(pid).unwrap().raise_signal(wasm_posix_shared::signal::SIGUSR1);
+        table.get_mut(pid).unwrap().raise_signal(kandelo_shared::signal::SIGUSR1);
         parks.note_signal_generated();
         parks.sweep_signals(&table);
         let mut out = [0u8; wire::RECORD_BYTES];
@@ -2607,7 +2607,7 @@ mod tests {
     #[test]
     fn process_exit_is_reported_and_retires_its_child_waits_without_touching_live_waiters() {
         use crate::wait_child::{ChildWait, P_ALL};
-        use wasm_posix_shared::{signal::{SIGKILL, SIGTERM}, wait::WEXITED};
+        use kandelo_shared::{signal::{SIGKILL, SIGTERM}, wait::WEXITED};
 
         for signal in [None, Some(SIGTERM), Some(SIGKILL)] {
             for wait in [
@@ -2669,7 +2669,7 @@ mod tests {
         let (mut table, pid) = table_with_process();
         let mut parks = Parks::new();
         child_wait(&mut parks, pid, pid);
-        table.get_mut(pid).unwrap().raise_signal(wasm_posix_shared::signal::SIGUSR1);
+        table.get_mut(pid).unwrap().raise_signal(kandelo_shared::signal::SIGUSR1);
         parks.note_signal_generated();
         parks.sweep_signals(&table);
         let done = parks.take_completions();
@@ -2743,7 +2743,7 @@ mod tests {
         parks
             .park(pid, pid, WaitKind::SigTimedWait { mask: 0 }, Vec::new(), None, Resume::Suspend)
             .unwrap();
-        table.get_mut(pid).unwrap().raise_signal(wasm_posix_shared::signal::SIGUSR1);
+        table.get_mut(pid).unwrap().raise_signal(kandelo_shared::signal::SIGUSR1);
         parks.note_signal_generated();
         parks.sweep_signals(&table);
         let done = parks.take_completions();

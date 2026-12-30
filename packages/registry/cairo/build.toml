@@ -8,5 +8,5 @@ revision    = 1
 inputs = [
   "packages/registry/cairo/build-cairo.sh",
   "scripts/package-build-roots.sh",
-  "sdk/meson/wasm32posix.ini",
+  "sdk/meson/wasm32-kandelo.ini",
 ]

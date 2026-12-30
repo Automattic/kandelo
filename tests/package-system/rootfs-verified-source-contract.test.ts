@@ -119,18 +119,18 @@ describe("source-rootfs verified archive contract", () => {
       expect(buildScript).toContain(
         'kandelo_package_load_source_metadata "$SCRIPT_DIR"',
       );
-      expect(buildScript).toContain(`${versionVariable}="$WASM_POSIX_DEP_VERSION"`);
-      expect(buildScript).toContain('SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"');
-      expect(buildScript).toContain('SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"');
+      expect(buildScript).toContain(`${versionVariable}="$KANDELO_DEP_VERSION"`);
+      expect(buildScript).toContain('SOURCE_URL="$KANDELO_DEP_SOURCE_URL"');
+      expect(buildScript).toContain('SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"');
       const loader = resolve(repoRoot, "scripts/package-build-roots.sh");
       const recipe = resolve(repoRoot, `packages/registry/${packageName}`);
       const command =
         'source "$1"; kandelo_package_load_source_metadata "$2"; '
-        + "printf '%s\\n' \"$WASM_POSIX_DEP_VERSION\" \"$WASM_POSIX_DEP_SOURCE_URL\" \"$WASM_POSIX_DEP_SOURCE_SHA256\"";
+        + "printf '%s\\n' \"$KANDELO_DEP_VERSION\" \"$KANDELO_DEP_SOURCE_URL\" \"$KANDELO_DEP_SOURCE_SHA256\"";
       const env = { ...process.env };
-      delete env.WASM_POSIX_DEP_VERSION;
-      delete env.WASM_POSIX_DEP_SOURCE_URL;
-      delete env.WASM_POSIX_DEP_SOURCE_SHA256;
+      delete env.KANDELO_DEP_VERSION;
+      delete env.KANDELO_DEP_SOURCE_URL;
+      delete env.KANDELO_DEP_SOURCE_SHA256;
       const args = ["-euc", command, "source-contract", loader, recipe];
       const identity = execFileSync("bash", args, { encoding: "utf8", env });
       expect(identity.trimEnd().split("\n")).toEqual([
@@ -138,20 +138,20 @@ describe("source-rootfs verified archive contract", () => {
       ]);
       // A resolver may repeat the manifest identity, but cannot override it.
       expect(() => execFileSync("bash", args, {
-        env: { ...env, WASM_POSIX_DEP_SOURCE_SHA256: "0".repeat(64) },
+        env: { ...env, KANDELO_DEP_SOURCE_SHA256: "0".repeat(64) },
         stdio: "pipe",
       })).toThrow();
       expect(buildScript).toContain(
-        'VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"',
+        'VERIFIED_SOURCE_DIR="${KANDELO_DEP_SOURCE_DIR:-}"',
       );
       expect(buildScript).toContain("scripts/package-build-roots.sh");
       expect(buildScript).toContain("kandelo_package_prepare_build_roots");
       expect(buildScript).toContain(
         `kandelo_package_stage_verified_source ${packageName}`,
       );
-      expect(buildScript).toContain("WASM_POSIX_INSTALL_LOCAL_MIRROR=0");
+      expect(buildScript).toContain("KANDELO_INSTALL_LOCAL_MIRROR=0");
       expect(buildScript).toContain(
-        `WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=${forkInstrumentation}`,
+        `KANDELO_INSTALL_FORK_INSTRUMENTATION=${forkInstrumentation}`,
       );
       expect(buildScript).toMatch(/^SRC_DIR="\$WORK_DIR\//m);
       expect(buildScript).not.toContain('SRC_DIR="$SCRIPT_DIR/');
@@ -233,7 +233,7 @@ describe("source-rootfs verified archive contract", () => {
       "utf8",
     );
 
-    expect(wrapper).toContain("WASM_POSIX_DEP_WORK_DIR");
+    expect(wrapper).toContain("KANDELO_DEP_WORK_DIR");
     expect(wrapper).toContain('ROOTFS_OUT="$VFS"');
     expect(wrapper).toContain(
       'ROOTFS_BINARIES_DIR="$work_real/rootfs-binaries"',

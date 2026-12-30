@@ -18,13 +18,13 @@ kandelo_package_prepare_build_roots "$HERE" wasm32
 source "$REPO_ROOT/scripts/install-package-man-pages.sh"
 WORK="$KANDELO_PACKAGE_WORK_DIR"
 # The resolver passes the package version; a direct run reads the manifest.
-VERSION="${WASM_POSIX_DEP_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$HERE/package.toml")}"
+VERSION="${KANDELO_DEP_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$HERE/package.toml")}"
 DATE="$(kandelo_man_pages_release_date "$VERSION" 1.3.1=2021-12-15)"
 
 SPEC="$WORK/help-capture.json"
 cat > "$SPEC" <<EOF
 {
-  "files": [{"from": "${WASM_POSIX_DEP_TERMCHAT_DIR:?}/termchat.wasm", "to": "/usr/bin/termchat"}],
+  "files": [{"from": "${KANDELO_DEP_TERMCHAT_DIR:?}/termchat.wasm", "to": "/usr/bin/termchat"}],
   "commands": [{"name": "termchat", "path": "/usr/bin/termchat"}]
 }
 EOF

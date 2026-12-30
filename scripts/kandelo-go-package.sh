@@ -26,20 +26,20 @@ kandelo_go_repo_root() {
 }
 
 # Build the patched Go toolchain from the recipe's `upstream_go` Git input
-# and export the environment wasm32posix-go reads.
+# and export the environment wasm32-kandelo-go reads.
 kandelo_go_prepare_toolchain() {
     local repo work toolchain upstream
     repo="$(kandelo_go_repo_root)" || return
     work="${KANDELO_PACKAGE_WORK_DIR:?prepare the package build roots first}"
-    : "${WASM_POSIX_BUILD_GIT_UPSTREAM_GO_DIR:?declare the upstream_go Git input in build.toml}"
-    upstream="${WASM_POSIX_BUILD_GIT_UPSTREAM_GO_COMMIT:?missing resolved upstream Go revision}"
+    : "${KANDELO_BUILD_GIT_UPSTREAM_GO_DIR:?declare the upstream_go Git input in build.toml}"
+    upstream="${KANDELO_BUILD_GIT_UPSTREAM_GO_COMMIT:?missing resolved upstream Go revision}"
     toolchain="$work/go"
     # shellcheck source=scripts/kandelo-go-bootstrap.sh
     source "$repo/scripts/kandelo-go-bootstrap.sh"
     if [ -d "$toolchain" ]; then
         kandelo_package_remove_private_tree "$toolchain" || return
     fi
-    git clone --quiet --shared --no-checkout "$WASM_POSIX_BUILD_GIT_UPSTREAM_GO_DIR" "$toolchain" || return
+    git clone --quiet --shared --no-checkout "$KANDELO_BUILD_GIT_UPSTREAM_GO_DIR" "$toolchain" || return
     git -C "$toolchain" checkout --quiet --detach "$upstream" || return
     kandelo_go_patch_sources "$toolchain" "$repo/sdk/go" || return
     kandelo_go_build_host_tools "$toolchain" "$work" "$upstream" || return
@@ -136,10 +136,10 @@ kandelo_go_port_x_sys() {
     repo="$(kandelo_go_repo_root)" || return
     work="${KANDELO_PACKAGE_WORK_DIR:?prepare the package build roots first}"
     : "${KANDELO_GO_ROOT:?run kandelo_go_prepare_toolchain first}"
-    : "${WASM_POSIX_BUILD_GIT_X_SYS_DIR:?declare the x_sys Git input in build.toml}"
+    : "${KANDELO_BUILD_GIT_X_SYS_DIR:?declare the x_sys Git input in build.toml}"
     kandelo_go_port_pin x-sys || return
-    if [ "${WASM_POSIX_BUILD_GIT_X_SYS_COMMIT:-}" != "$KANDELO_GO_PORT_COMMIT" ]; then
-        echo "ERROR: build.toml's x_sys input is ${WASM_POSIX_BUILD_GIT_X_SYS_COMMIT:-unset};" \
+    if [ "${KANDELO_BUILD_GIT_X_SYS_COMMIT:-}" != "$KANDELO_GO_PORT_COMMIT" ]; then
+        echo "ERROR: build.toml's x_sys input is ${KANDELO_BUILD_GIT_X_SYS_COMMIT:-unset};" \
             "sdk/go/x-sys is for $KANDELO_GO_PORT_COMMIT" >&2
         return 2
     fi
@@ -149,14 +149,14 @@ kandelo_go_port_x_sys() {
     if [ -d "$xsys" ]; then
         kandelo_package_remove_private_tree "$xsys" || return
     fi
-    git clone --quiet --shared --no-checkout "$WASM_POSIX_BUILD_GIT_X_SYS_DIR" "$xsys" || return
+    git clone --quiet --shared --no-checkout "$KANDELO_BUILD_GIT_X_SYS_DIR" "$xsys" || return
     git -C "$xsys" checkout --quiet --detach "$KANDELO_GO_PORT_COMMIT" || return
     for patch in "$repo"/sdk/go/x-sys/patches/*.patch; do
         git -C "$xsys" apply --whitespace=error-all -- "$patch" || return
     done
 
-    kernel="${WASM_POSIX_DEP_KERNEL_DIR:?declare the kernel dependency}/kandelo-kernel.wasm"
-    runner="${WASM_POSIX_NATIVE_HELP_RUNNER:?declare cargo:host-native in build.toml inputs}"
+    kernel="${KANDELO_DEP_KERNEL_DIR:?declare the kernel dependency}/kandelo-kernel.wasm"
+    runner="${KANDELO_NATIVE_HELP_RUNNER:?declare cargo:host-native in build.toml inputs}"
     [ -f "$kernel" ] || { echo "ERROR: missing kernel $kernel" >&2; return 2; }
     [ -x "$runner" ] || { echo "ERROR: host-native runner is not executable: $runner" >&2; return 2; }
     image="$work/x-sys-gorun.kandelo-disk"
@@ -173,7 +173,7 @@ kandelo_go_port_x_sys() {
         # toolchain (whose cgo reads Wasm debug information) and C compiler.
         export PATH="$KANDELO_GO_ROOT/bin:$PATH"
         export GOROOT="$KANDELO_GO_ROOT" GOOS=kandelo GOARCH=wasm32
-        export CGO_ENABLED=1 CC=wasm32posix-cc GORUN="$work/x-sys-gorun"
+        export CGO_ENABLED=1 CC=wasm32-kandelo-cc GORUN="$work/x-sys-gorun"
         # mkall.sh runs its commands with `sh` and ignores their failures.
         # Run each command it prints under errexit and pipefail instead.
         ./mkall.sh -n > "$work/x-sys-mkall.txt"

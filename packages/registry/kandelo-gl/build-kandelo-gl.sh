@@ -19,8 +19,8 @@ mkdir -p "$LIB"
 # local-build names the xtask it runs. Parallel packages that each ran Cargo
 # would replace that file while others start it (scripts/build-gl-driver.sh).
 xtask() {
-    if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
-        (cd "$REPO_ROOT" && "$WASM_POSIX_XTASK_BIN" "$@")
+    if [ -n "${KANDELO_XTASK_BIN:-}" ]; then
+        (cd "$REPO_ROOT" && "$KANDELO_XTASK_BIN" "$@")
     else
         (cd "$REPO_ROOT" && cargo xtask "$@")
     fi
@@ -31,7 +31,7 @@ CARGO_TARGET_DIR="$WORK/pic-target" \
 
 # Programs follow this link's default when they name no choice. The
 # library takes its libc from the program.
-wasm32posix-cc -fkandelo-shared-libraries -fkandelo-link-default=shared -shared \
+wasm32-kandelo-cc -fkandelo-shared-libraries -fkandelo-link-default=shared -shared \
     -Wl,-soname,libkandelo-gl.so.1 \
     -Wl,--whole-archive "$WORK/libkandelo-gl-pic.a" -Wl,--no-whole-archive \
     -o "$WORK/libkandelo-gl.linked.so"

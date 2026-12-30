@@ -114,13 +114,13 @@ pub(crate) fn fetch_url(url: &str) -> Result<Vec<u8>, FetchError> {
         return fs::read(rest).map_err(|e| FetchError::Http(format!("file://{rest}: {e}")));
     }
     if url.starts_with("http://") || url.starts_with("https://") {
-        // Honor WASM_POSIX_OFFLINE: when set to a non-empty, non-"0"
+        // Honor KANDELO_OFFLINE: when set to a non-empty, non-"0"
         // value, refuse to issue HTTP requests. Surfaces as `FetchError::Http` so the
         // caller falls through to source build the same way a network
         // failure would.
-        if std::env::var_os("WASM_POSIX_OFFLINE").is_some_and(|v| !v.is_empty() && v != "0") {
+        if std::env::var_os("KANDELO_OFFLINE").is_some_and(|v| !v.is_empty() && v != "0") {
             return Err(FetchError::Http(format!(
-                "WASM_POSIX_OFFLINE is set; refusing to fetch {url}. \
+                "KANDELO_OFFLINE is set; refusing to fetch {url}. \
                  Run without --offline or pre-populate the cache."
             )));
         }
@@ -211,9 +211,9 @@ fn stream_archive_to_file_with_limit(
         return copy_file_url_to_temp_with_limit(rest, file, max_bytes);
     }
     if url.starts_with("http://") || url.starts_with("https://") {
-        if std::env::var_os("WASM_POSIX_OFFLINE").is_some_and(|v| !v.is_empty() && v != "0") {
+        if std::env::var_os("KANDELO_OFFLINE").is_some_and(|v| !v.is_empty() && v != "0") {
             return Err(FetchError::Http(format!(
-                "WASM_POSIX_OFFLINE is set; refusing to fetch {url}. \
+                "KANDELO_OFFLINE is set; refusing to fetch {url}. \
                  Run without --offline or pre-populate the cache."
             )));
         }
@@ -2141,7 +2141,7 @@ l/XQs2Jqii5ft7iIbA3k5ceMu9NknwzTFhLdbMfUZDeyBN3/mmBSyx0K
         stream.write_all(&response.body).unwrap();
     }
 
-    /// `WASM_POSIX_OFFLINE=1` (or any non-empty, non-"0" value) must
+    /// `KANDELO_OFFLINE=1` (or any non-empty, non-"0" value) must
     /// short-circuit `fetch_url` for http(s) URLs before any network
     /// I/O. We verify by setting the env var, calling fetch_url with a
     /// URL whose hostname (.test TLD per RFC 2606) cannot resolve, and
@@ -2152,7 +2152,7 @@ l/XQs2Jqii5ft7iIbA3k5ceMu9NknwzTFhLdbMfUZDeyBN3/mmBSyx0K
     fn offline_env_var_blocks_fetch() {
         // `set_var` is process-global; serialize with the env-mutex
         // pattern established in host_tool_probe so parallel tests
-        // don't observe a leaked WASM_POSIX_OFFLINE.
+        // don't observe a leaked KANDELO_OFFLINE.
         let _g = OFFLINE_MUTEX.lock().unwrap();
 
         struct OfflineGuard {
@@ -2160,12 +2160,12 @@ l/XQs2Jqii5ft7iIbA3k5ceMu9NknwzTFhLdbMfUZDeyBN3/mmBSyx0K
         }
         impl OfflineGuard {
             fn install(value: &str) -> Self {
-                let prior = std::env::var_os("WASM_POSIX_OFFLINE");
+                let prior = std::env::var_os("KANDELO_OFFLINE");
                 // SAFETY (edition 2024): set_var is unsafe because it
                 // mutates process-global env. We hold OFFLINE_MUTEX,
                 // and Drop restores the prior value even on panic.
                 unsafe {
-                    std::env::set_var("WASM_POSIX_OFFLINE", value);
+                    std::env::set_var("KANDELO_OFFLINE", value);
                 }
                 Self { prior }
             }
@@ -2175,8 +2175,8 @@ l/XQs2Jqii5ft7iIbA3k5ceMu9NknwzTFhLdbMfUZDeyBN3/mmBSyx0K
                 // SAFETY: see OfflineGuard::install.
                 unsafe {
                     match &self.prior {
-                        Some(v) => std::env::set_var("WASM_POSIX_OFFLINE", v),
-                        None => std::env::remove_var("WASM_POSIX_OFFLINE"),
+                        Some(v) => std::env::set_var("KANDELO_OFFLINE", v),
+                        None => std::env::remove_var("KANDELO_OFFLINE"),
                     }
                 }
             }
@@ -2188,7 +2188,7 @@ l/XQs2Jqii5ft7iIbA3k5ceMu9NknwzTFhLdbMfUZDeyBN3/mmBSyx0K
         match err {
             FetchError::Http(s) => {
                 assert!(
-                    s.contains("WASM_POSIX_OFFLINE"),
+                    s.contains("KANDELO_OFFLINE"),
                     "expected offline guard message, got: {s}"
                 );
                 assert!(s.contains(url), "expected URL in offline error, got: {s}");

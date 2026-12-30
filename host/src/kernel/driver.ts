@@ -41,7 +41,7 @@ import type { GroupPlace } from "./group-place";
  *   - On syscall: copy args from process Memory → kernel scratch,
  *     call kernel_handle_channel, copy result back, notify process
  *
- * Channel layout in process Memory (matches wasm_posix_shared::channel):
+ * Channel layout in process Memory (matches kandelo_shared::channel):
  *   Offset  Size  Field
  *   0       4B    status (IDLE=0, PENDING=1, COMPLETE=2, ERROR=3)
  *   4       4B    syscall number

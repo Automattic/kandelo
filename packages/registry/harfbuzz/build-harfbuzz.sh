@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build harfbuzz (libharfbuzz.a) for wasm32-posix-kernel.
+# Build harfbuzz (libharfbuzz.a) for Kandelo.
 #
 # Upstream builds with meson only; the dist tarball ships a single-TU
 # amalgam (src/harfbuzz.cc) intended for exactly this kind of embed,
@@ -14,13 +14,13 @@
 # `cargo xtask build-deps resolve harfbuzz`, env vars are set by the
 # resolver:
 #
-#     WASM_POSIX_DEP_OUT_DIR         # install prefix
-#     WASM_POSIX_DEP_VERSION         # upstream version
-#     WASM_POSIX_DEP_SOURCE_URL      # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256   # expected sha256 of the tarball
-#     WASM_POSIX_DEP_FREETYPE_DIR    # resolved freetype prefix
-#     WASM_POSIX_DEP_GLIB_DIR        # resolved glib prefix
-#     WASM_POSIX_DEP_LIBCXX_DIR      # resolved libc++/libc++abi prefix
+#     KANDELO_DEP_OUT_DIR         # install prefix
+#     KANDELO_DEP_VERSION         # upstream version
+#     KANDELO_DEP_SOURCE_URL      # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256   # expected sha256 of the tarball
+#     KANDELO_DEP_FREETYPE_DIR    # resolved freetype prefix
+#     KANDELO_DEP_GLIB_DIR        # resolved glib prefix
+#     KANDELO_DEP_LIBCXX_DIR      # resolved libc++/libc++abi prefix
 
 set -euo pipefail
 
@@ -36,44 +36,44 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/harfbuzz-src"
 
-HARFBUZZ_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/harfbuzz-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+HARFBUZZ_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/harfbuzz-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/harfbuzz-build"
 
-if ! command -v wasm32posix-c++ &>/dev/null; then
-    echo "ERROR: wasm32posix-c++ not found. Enter scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-c++ &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-c++ not found. Enter scripts/dev-shell.sh." >&2
     exit 1
 fi
 
-FREETYPE_PREFIX="${WASM_POSIX_DEP_FREETYPE_DIR:?WASM_POSIX_DEP_FREETYPE_DIR not set (must be invoked via cargo xtask build-deps resolve harfbuzz)}"
-GLIB_PREFIX="${WASM_POSIX_DEP_GLIB_DIR:?WASM_POSIX_DEP_GLIB_DIR not set}"
-LIBCXX_PREFIX="${WASM_POSIX_DEP_LIBCXX_DIR:?WASM_POSIX_DEP_LIBCXX_DIR not set}"
+FREETYPE_PREFIX="${KANDELO_DEP_FREETYPE_DIR:?KANDELO_DEP_FREETYPE_DIR not set (must be invoked via cargo xtask build-deps resolve harfbuzz)}"
+GLIB_PREFIX="${KANDELO_DEP_GLIB_DIR:?KANDELO_DEP_GLIB_DIR not set}"
+LIBCXX_PREFIX="${KANDELO_DEP_LIBCXX_DIR:?KANDELO_DEP_LIBCXX_DIR not set}"
 
-# The amalgam includes <cassert>. wasm32posix-c++ resolves libc++ headers
+# The amalgam includes <cassert>. wasm32-kandelo-c++ resolves libc++ headers
 # through the sysroot, so project a private sysroot with the resolved libcxx
 # overlaid: the worktree SDK seed is an input tree for every package build and
 # must hold no symlink (mariadb pattern — see scripts/package-build-roots.sh).
-SDK_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+SDK_SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 SYSROOT="$(
     kandelo_package_prepare_private_sysroot harfbuzz "$SDK_SYSROOT" libcxx
 )"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # --- Stage verified source ---
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified harfbuzz $HARFBUZZ_VERSION source..."
     kandelo_package_stage_verified_source harfbuzz "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
 fi
 
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: harfbuzz resolver output directory must start empty" >&2
         exit 1
@@ -84,15 +84,15 @@ fi
 mkdir -p "$BUILD_DIR" "$INSTALL_DIR/lib/pkgconfig" "$INSTALL_DIR/include/harfbuzz"
 
 echo "==> Compiling harfbuzz amalgam (freetype at $FREETYPE_PREFIX)..."
-wasm32posix-c++ -O2 \
+wasm32-kandelo-c++ -O2 \
     -DHAVE_FREETYPE=1 \
     -DHAVE_GLIB=1 \
     -I"$FREETYPE_PREFIX/include/freetype2" \
     -I"$GLIB_PREFIX/include/glib-2.0" \
     -c "$SRC_DIR/src/harfbuzz.cc" -o "$BUILD_DIR/harfbuzz.o"
 
-wasm32posix-ar rcs "$INSTALL_DIR/lib/libharfbuzz.a" "$BUILD_DIR/harfbuzz.o"
-wasm32posix-ranlib "$INSTALL_DIR/lib/libharfbuzz.a"
+wasm32-kandelo-ar rcs "$INSTALL_DIR/lib/libharfbuzz.a" "$BUILD_DIR/harfbuzz.o"
+wasm32-kandelo-ranlib "$INSTALL_DIR/lib/libharfbuzz.a"
 
 echo "==> Installing headers..."
 # The public header set meson installs for this configuration: the
@@ -120,7 +120,7 @@ libdir=\${prefix}/lib
 includedir=\${prefix}/include
 
 Name: harfbuzz
-Description: harfbuzz for wasm32-posix-kernel (static, freetype backend)
+Description: harfbuzz for Kandelo (static, freetype backend)
 Version: $HARFBUZZ_VERSION
 Libs: -L\${libdir} -lharfbuzz -L$LIBCXX_PREFIX/lib -lc++ -lc++abi
 Cflags: -I\${includedir}/harfbuzz

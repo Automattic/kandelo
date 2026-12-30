@@ -9,7 +9,7 @@
 use crate::io_buffer::IO_MEMORY;
 use crate::prepared_map::{MapMemory, PreparedMap, PreparedMapSlot};
 use core::sync::atomic::{AtomicU32, Ordering};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 pub mod physical;
 pub(crate) mod object;
@@ -73,14 +73,14 @@ pub struct MemoryGroupAttributes {
     pub maximum_processes: u32,
     /// Zero means no task quota of its own.
     pub maximum_tasks: u32,
-    /// `wasm_posix_shared::memgroup::MEMGROUP_GPU`.
+    /// `kandelo_shared::memgroup::MEMGROUP_GPU`.
     pub flags: u32,
     /// Permission bits; only the low nine are kept.
     pub mode: u32,
     pub uid: u32,
     pub gid: u32,
     /// NUL-terminated, or empty for an unnamed group.
-    pub name: [u8; wasm_posix_shared::memgroup::MEMGROUP_NAME_BYTES],
+    pub name: [u8; kandelo_shared::memgroup::MEMGROUP_NAME_BYTES],
 }
 
 /// Who a group belongs to and how it is named.
@@ -88,7 +88,7 @@ pub struct MemoryGroupAttributes {
 pub struct MemoryGroupIdentity {
     /// NUL-terminated. Empty for an unnamed group, and after the group is
     /// sealed: a sealed group's name is free for a new group.
-    pub name: [u8; wasm_posix_shared::memgroup::MEMGROUP_NAME_BYTES],
+    pub name: [u8; kandelo_shared::memgroup::MEMGROUP_NAME_BYTES],
     pub uid: u32,
     pub gid: u32,
     pub mode: u32,
@@ -100,7 +100,7 @@ pub struct MemoryGroupIdentity {
 
 impl MemoryGroupIdentity {
     pub fn name(&self) -> &[u8] {
-        wasm_posix_shared::memgroup::name_bytes(&self.name).unwrap_or(&[])
+        kandelo_shared::memgroup::name_bytes(&self.name).unwrap_or(&[])
     }
 
     /// The `MEMGROUP_RIGHT_*` bits a caller with these credentials is
@@ -108,7 +108,7 @@ impl MemoryGroupIdentity {
     /// file open selects them. Effective uid 0 is granted every right.
     pub fn rights_for(&self, euid: u32, egid: u32, supplementary: &[u32]) -> u32 {
         if euid == 0 {
-            return wasm_posix_shared::memgroup::MEMGROUP_RIGHTS;
+            return kandelo_shared::memgroup::MEMGROUP_RIGHTS;
         }
         let shift = if euid == self.uid {
             6
@@ -174,8 +174,8 @@ impl MapMemory for GroupBackingLease {
 }
 
 impl GroupAdmission {
-    pub fn record(self) -> wasm_posix_shared::memory_group::ReceiptRecord {
-        wasm_posix_shared::memory_group::ReceiptRecord {
+    pub fn record(self) -> kandelo_shared::memory_group::ReceiptRecord {
+        kandelo_shared::memory_group::ReceiptRecord {
             group: self.group.0,
             pid: self.execution.pid,
             tid: self.execution.tid,
@@ -269,7 +269,7 @@ impl MemoryGroups {
 
     pub fn resolve_receipt(
         &self,
-        record: wasm_posix_shared::memory_group::ReceiptRecord,
+        record: kandelo_shared::memory_group::ReceiptRecord,
     ) -> Result<GroupAdmission, Errno> {
         let task = self.tasks.get(&record.serial).ok_or(Errno::ESRCH)?;
         if task.receipt.record() != record {
@@ -281,9 +281,9 @@ impl MemoryGroups {
     pub fn apply_task_action(
         &mut self,
         receipt: GroupAdmission,
-        action: wasm_posix_shared::memory_group::TaskAction,
+        action: kandelo_shared::memory_group::TaskAction,
     ) -> Result<(), Errno> {
-        use wasm_posix_shared::memory_group::TaskAction;
+        use kandelo_shared::memory_group::TaskAction;
         match action {
             TaskAction::Start => self.start(receipt),
             TaskAction::BeginRetirement => self.begin_retirement(receipt),
@@ -363,7 +363,7 @@ impl MemoryGroups {
     /// Create a group for a guest. The whole budget is reserved now, never
     /// clamped: a request that does not fit fails with `ENOMEM`.
     pub fn create_owned(&mut self, attributes: MemoryGroupAttributes) -> Result<MemoryGroupId, Errno> {
-        use wasm_posix_shared::memgroup;
+        use kandelo_shared::memgroup;
         if attributes.flags & !memgroup::MEMGROUP_FLAGS != 0 || attributes.mode & !0o777 != 0 {
             return Err(Errno::EINVAL);
         }
@@ -427,7 +427,7 @@ impl MemoryGroups {
             let ended = group.snapshot.tasks == 0
                 && group.snapshot.images == 0
                 && !hold::held(*raw);
-            (group.identity.flags & wasm_posix_shared::memgroup::MEMGROUP_GPU != 0 && !ended)
+            (group.identity.flags & kandelo_shared::memgroup::MEMGROUP_GPU != 0 && !ended)
                 .then_some(group.snapshot.id)
         })
     }
@@ -437,7 +437,7 @@ impl MemoryGroups {
     /// so no other group's memory can reach it.
     pub fn serves_gpu(&self, group: MemoryGroupId) -> Result<bool, Errno> {
         let entry = self.groups.get(&group.0).ok_or(Errno::ENOENT)?;
-        Ok(entry.identity.flags & wasm_posix_shared::memgroup::MEMGROUP_GPU != 0)
+        Ok(entry.identity.flags & kandelo_shared::memgroup::MEMGROUP_GPU != 0)
     }
 
     /// Whether the image `(pid, generation)` runs in the group the GPU
@@ -460,7 +460,7 @@ impl MemoryGroups {
 
     /// `MEMGROUP_STATE_*`.
     pub fn state(&self, group: MemoryGroupId) -> Result<u32, Errno> {
-        use wasm_posix_shared::memgroup::*;
+        use kandelo_shared::memgroup::*;
         let snapshot = self.snapshot(group)?;
         Ok(if snapshot.accepting {
             MEMGROUP_STATE_OPEN
@@ -478,7 +478,7 @@ impl MemoryGroups {
         &mut self,
         group: MemoryGroupId,
         host: Option<&mut dyn crate::process::HostIO>,
-    ) -> Result<wasm_posix_shared::memgroup::MemgroupStat, Errno> {
+    ) -> Result<kandelo_shared::memgroup::MemgroupStat, Errno> {
         let snapshot = self.snapshot(group)?;
         let identity = self.identity(group)?;
         let state = self.state(group)?;
@@ -486,7 +486,7 @@ impl MemoryGroups {
             Some(host) => self.storage_allocated_pages(group, host)?,
             None => 0,
         };
-        Ok(wasm_posix_shared::memgroup::MemgroupStat {
+        Ok(kandelo_shared::memgroup::MemgroupStat {
             fd: 0,
             id: group.as_raw(),
             state,
@@ -515,7 +515,7 @@ impl MemoryGroups {
             computer.reserved_bytes,
             computer.groups,
             computer.maximum_groups,
-            wasm_posix_shared::memgroup::MEMGROUP_DEFAULT_MEMORY_BYTES,
+            kandelo_shared::memgroup::MEMGROUP_DEFAULT_MEMORY_BYTES,
         ))?;
         Ok(out)
     }
@@ -526,7 +526,7 @@ impl MemoryGroups {
         group: MemoryGroupId,
         host: Option<&mut dyn crate::process::HostIO>,
     ) -> Result<crate::IoBuffer<u8>, Errno> {
-        use wasm_posix_shared::memgroup::*;
+        use kandelo_shared::memgroup::*;
         let stat = self.stat(group, host)?;
         let snapshot = self.snapshot(group)?;
         let name = core::str::from_utf8(name_bytes(&stat.name).unwrap_or(&[])).map_err(|_| Errno::EIO)?;
@@ -598,7 +598,7 @@ impl MemoryGroups {
             {
                 let group = self.groups.get_mut(&id.0).expect("enumerated group vanished");
                 room |= core::mem::replace(&mut group.snapshot.accepting, false);
-                group.identity.name = [0; wasm_posix_shared::memgroup::MEMGROUP_NAME_BYTES];
+                group.identity.name = [0; kandelo_shared::memgroup::MEMGROUP_NAME_BYTES];
             }
             if has_storage {
                 // Shared objects that outlived their mappers keep the backing,
@@ -621,7 +621,7 @@ impl MemoryGroups {
         self.create_group(
             limits,
             MemoryGroupIdentity {
-                name: [0; wasm_posix_shared::memgroup::MEMGROUP_NAME_BYTES],
+                name: [0; kandelo_shared::memgroup::MEMGROUP_NAME_BYTES],
                 uid: 0,
                 gid: 0,
                 mode: 0o700,
@@ -1086,7 +1086,7 @@ impl MemoryGroups {
 
     /// Fatal image uncertainty retains every exact task budget, independently
     /// of whether a host can still observe a native Worker handle.
-    pub(crate) fn quarantine_image_tasks(&mut self, record: wasm_posix_shared::memory_group::ReceiptRecord) -> Result<(), Errno> {
+    pub(crate) fn quarantine_image_tasks(&mut self, record: kandelo_shared::memory_group::ReceiptRecord) -> Result<(), Errno> {
         let group = self.image_group(record.pid, record.generation).ok_or(Errno::ESRCH)?;
         if group.as_raw() != record.group { return Err(Errno::ESRCH); }
         let mut added = 0;
@@ -1158,7 +1158,7 @@ mod tests {
     #[test]
     fn stopping_a_group_ends_its_members_and_leaves_them_their_places() {
         use crate::process::{ProcessState, test_host::NoopHost};
-        use wasm_posix_shared::signal::{SIGKILL, SIGSTOP};
+        use kandelo_shared::signal::{SIGKILL, SIGSTOP};
         let (mut table, group, main) = grouped_table();
         let pending = table.create_process().unwrap();
         table.join_memory_group_for_test(group, pending);
@@ -1209,7 +1209,7 @@ mod tests {
 
     #[test]
     fn wire_actions_reject_forgery_and_late_start_but_allow_exact_old_cleanup() {
-        use wasm_posix_shared::memory_group::TaskAction;
+        use kandelo_shared::memory_group::TaskAction;
         let (mut table, group, main) = grouped_table();
         let pid = main.execution.pid;
         let tid = table.create_thread(pid, pid, 0x8000, 0, 0).unwrap();
@@ -1219,7 +1219,7 @@ mod tests {
         let before = table.memory_groups().snapshot(group).unwrap();
         assert_eq!(
             table.memory_group_task_action(
-                wasm_posix_shared::memory_group::ReceiptRecord {
+                kandelo_shared::memory_group::ReceiptRecord {
                     group: other.as_raw(),
                     ..record
                 },
@@ -1229,7 +1229,7 @@ mod tests {
         );
         assert_eq!(
             table.memory_group_task_action(
-                wasm_posix_shared::memory_group::ReceiptRecord {
+                kandelo_shared::memory_group::ReceiptRecord {
                     serial: u64::MAX,
                     ..record
                 },
@@ -1429,8 +1429,8 @@ mod tests {
 
     #[test]
     fn a_parent_learns_of_an_end_before_the_workers_have_stopped() {
-        use wasm_posix_shared::memory_group::TaskAction;
-        use wasm_posix_shared::wait::{EVENT_EXITED, WNOWAIT};
+        use kandelo_shared::memory_group::TaskAction;
+        use kandelo_shared::wait::{EVENT_EXITED, WNOWAIT};
         let (mut table, group, parent) = grouped_table();
         let parent_pid = parent.execution.pid;
         let child = table.fork_process_for_caller(parent_pid, parent_pid).unwrap();
@@ -1515,7 +1515,7 @@ mod tests {
             table.fork_process_for_caller_with_mode(
                 pid,
                 pid,
-                wasm_posix_shared::fork_contract::Mode::Vfork
+                kandelo_shared::fork_contract::Mode::Vfork
             ),
             Err(Errno::EOPNOTSUPP)
         );
@@ -1524,7 +1524,7 @@ mod tests {
             .fork_process_for_caller_with_mode(
                 ordinary,
                 ordinary,
-                wasm_posix_shared::fork_contract::Mode::Vfork,
+                kandelo_shared::fork_contract::Mode::Vfork,
             )
             .unwrap();
         assert_eq!(table.process_memory_group(child), Ok(None));
@@ -1765,7 +1765,7 @@ mod tests {
         assert_eq!(groups.prepare_process(id, 100, 0), Err(Errno::EBUSY));
     }
     fn attributes(name: &[u8], memory_bytes: u64) -> MemoryGroupAttributes {
-        let mut field = [0u8; wasm_posix_shared::memgroup::MEMGROUP_NAME_BYTES];
+        let mut field = [0u8; kandelo_shared::memgroup::MEMGROUP_NAME_BYTES];
         field[..name.len()].copy_from_slice(name);
         MemoryGroupAttributes {
             memory_bytes,
@@ -1824,7 +1824,7 @@ mod tests {
             assert_eq!(groups.create_owned(attributes(name, size)), Err(Errno::EINVAL), "{name:?}");
         }
         let mut unterminated = attributes(b"", size);
-        unterminated.name = [b'a'; wasm_posix_shared::memgroup::MEMGROUP_NAME_BYTES];
+        unterminated.name = [b'a'; kandelo_shared::memgroup::MEMGROUP_NAME_BYTES];
         assert_eq!(groups.create_owned(unterminated), Err(Errno::EINVAL));
         let mut trailing = attributes(b"ok", size);
         trailing.name[5] = b'z';
@@ -1888,7 +1888,7 @@ mod tests {
     #[test]
     fn one_live_group_holds_the_gpu_attribute() {
         use crate::process::test_host::NoopHost;
-        use wasm_posix_shared::memgroup::MEMGROUP_GPU;
+        use kandelo_shared::memgroup::MEMGROUP_GPU;
         let mut groups = computer_groups();
         let mut gpu = attributes(b"display", 4 * GRANULE_BYTES);
         gpu.flags = MEMGROUP_GPU;
@@ -1912,7 +1912,7 @@ mod tests {
 
     #[test]
     fn rights_follow_owner_group_and_other_mode_bits() {
-        use wasm_posix_shared::memgroup::*;
+        use kandelo_shared::memgroup::*;
         let mut groups = computer_groups();
         let mut attrs = attributes(b"", 4 * GRANULE_BYTES);
         attrs.mode = 0o750;
@@ -1952,7 +1952,7 @@ mod tests {
         table.memory_groups().settle_lifetimes(&mut NoopHost);
         let snapshot = table.memory_groups().snapshot(group).unwrap();
         assert!(snapshot.accepting, "a running member keeps its group open");
-        assert_eq!(table.memory_groups().state(group), Ok(wasm_posix_shared::memgroup::MEMGROUP_STATE_OPEN));
+        assert_eq!(table.memory_groups().state(group), Ok(kandelo_shared::memgroup::MEMGROUP_STATE_OPEN));
         assert_eq!(table.memory_groups().identity(group).unwrap().name(), b"g");
 
         // A stop that cannot be proven keeps the group charged.

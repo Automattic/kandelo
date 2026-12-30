@@ -4,7 +4,7 @@ use crate::kifs_v3::{
     BLOCK_BYTES, DEFERRED_FILE, InodeRecord, Key, KifsVolume, KifsVolumeBuilder, SYMLINK_TARGET,
     Timestamp,
 };
-use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK, S_IFREG};
+use kandelo_shared::mode::{S_IFDIR, S_IFLNK, S_IFREG};
 
 const CAPACITY_BLOCKS: u64 = 4096;
 const IDENTITY: [u8; 32] = [0; 32];
@@ -39,7 +39,7 @@ pub(super) fn describe(path: &[u8]) -> String {
     let stat = lstat(path).unwrap();
     alloc::format!(
         "{:?}",
-        wasm_posix_shared::WasmStat {
+        kandelo_shared::WasmStat {
             st_blocks: 0,
             ..stat
         }
@@ -63,7 +63,7 @@ pub(super) fn build_every_kind_of_entry() {
     utimensat(b"/dir/dense", -5, 1, 1_700_000_000, 999_999_999, 3, 4).unwrap();
     let metadata = alloc::format!(
         r#"{{"version":1,"kernelAbi":{}}}"#,
-        wasm_posix_shared::ABI_VERSION,
+        kandelo_shared::ABI_VERSION,
     );
     ROOTFS.with(|state| {
         state.image_metadata = Some(own_metadata(metadata.as_bytes()).unwrap());

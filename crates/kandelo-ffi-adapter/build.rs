@@ -21,7 +21,7 @@ fn main() {
         Ok(value) => value,
         Err(_) => local_abi_identity::local_abi_contract_digest(
             &root,
-            wasm_posix_program_abi::ABI_VERSION,
+            kandelo_program_abi::ABI_VERSION,
         )
         .expect("canonical SDK program ABI digest")
         .iter()

@@ -7,7 +7,7 @@
 -  g_list_foreach (list, (GFunc) free_func, NULL);
 +  GList *l;
 +
-+  /* wasm32-posix-kernel: call free_func through its own type. Casting
++  /* Kandelo: call free_func through its own type. Casting
 +   * GDestroyNotify to GFunc changes the call_indirect arity, which
 +   * traps on wasm. */
 +  for (l = list; l != NULL; l = l->next)
@@ -19,7 +19,7 @@
   *
   * Returns: the (possibly changed) start of the #GList
   */
-+/* wasm32-posix-kernel: adapter so GCompareFunc callers never flow a
++/* Kandelo: adapter so GCompareFunc callers never flow a
 + * two-argument function through a three-argument call_indirect. */
 +static gint
 +wasm_compare_data_thunk (gconstpointer a,
@@ -57,7 +57,7 @@
 -  g_slist_foreach (list, (GFunc) free_func, NULL);
 +  GSList *l;
 +
-+  /* wasm32-posix-kernel: call free_func through its own type. Casting
++  /* Kandelo: call free_func through its own type. Casting
 +   * GDestroyNotify to GFunc changes the call_indirect arity, which
 +   * traps on wasm. */
 +  for (l = list; l != NULL; l = l->next)
@@ -69,7 +69,7 @@
   *
   * Returns: the new start of the #GSList
   */
-+/* wasm32-posix-kernel: adapter so GCompareFunc callers never flow a
++/* Kandelo: adapter so GCompareFunc callers never flow a
 + * two-argument function through a three-argument call_indirect. */
 +static gint
 +wasm_compare_data_thunk (gconstpointer a,
@@ -107,7 +107,7 @@
 -  g_queue_foreach (queue, (GFunc) free_func, NULL);
 +  GList *l;
 +
-+  /* wasm32-posix-kernel: call free_func through its own type. Casting
++  /* Kandelo: call free_func through its own type. Casting
 +   * GDestroyNotify to GFunc changes the call_indirect arity, which
 +   * traps on wasm. */
 +  for (l = queue->head; l != NULL; l = l->next)
@@ -123,7 +123,7 @@
 +    {
 +      GList *l;
 +
-+      /* wasm32-posix-kernel: same call_indirect arity constraint as
++      /* Kandelo: same call_indirect arity constraint as
 +       * g_queue_free_full. */
 +      for (l = queue->head; l != NULL; l = l->next)
 +        free_func (l->data);
@@ -141,7 +141,7 @@
 +        {
 +          GList *l;
 +
-+          /* wasm32-posix-kernel: call the GDestroyNotify through its
++          /* Kandelo: call the GDestroyNotify through its
 +           * own type; the GFunc cast traps on wasm. */
 +          for (l = queue->queue.head; l != NULL; l = l->next)
 +            queue->item_free_func (l->data);
@@ -156,7 +156,7 @@
  #include "gtestutils.h"
  #include "gthread.h"
 +
-+/* wasm32-posix-kernel: adapter so GCompareFunc callers never flow a
++/* Kandelo: adapter so GCompareFunc callers never flow a
 + * two-argument function through a three-argument call_indirect. */
 +static gint
 +wasm_compare_data_thunk (gconstpointer a,
@@ -196,7 +196,7 @@
   * 
   * Returns: a newly allocated #GTree
   */
-+/* wasm32-posix-kernel: adapter so GCompareFunc callers never flow a
++/* Kandelo: adapter so GCompareFunc callers never flow a
 + * two-argument function through a three-argument call_indirect. */
 +static gint
 +wasm_compare_data_thunk (gconstpointer a,
@@ -254,7 +254,7 @@
    GClosure *closures[1]; /* flexible array */
  } CArray;
  
-+/* wasm32-posix-kernel: GClosureNotify takes two arguments; casting
++/* Kandelo: GClosureNotify takes two arguments; casting
 + * g_object_ref / g_object_unref (one argument, and ref returns a
 + * value) changes the call_indirect signature, which traps on wasm. */
  static void
@@ -293,7 +293,7 @@
   */
  #define G_DEFINE_INTERFACE_WITH_CODE(TN, t_n, T_P, _C_)     _G_DEFINE_INTERFACE_EXTENDED_BEGIN(TN, t_n, T_P) {_C_;} _G_DEFINE_INTERFACE_EXTENDED_END()
 +
-+/* wasm32-posix-kernel: GInterfaceInitFunc-shaped trampoline that calls
++/* Kandelo: GInterfaceInitFunc-shaped trampoline that calls
 + * the conventional one-argument interface init function passed as
 + * @init_func. Casting a one-argument init to GInterfaceInitFunc changes
 + * the call_indirect signature, which traps on wasm. */
@@ -498,7 +498,7 @@
   *
   * Returns: The new type identifier.
   */
-+/* wasm32-posix-kernel: GParamSpecTypeInfo.instance_init takes one
++/* Kandelo: GParamSpecTypeInfo.instance_init takes one
 + * argument; GInstanceInitFunc takes two, and the cast traps on wasm.
 + * Pspec types registered here always derive directly from G_TYPE_PARAM
 + * and are leaves, so the exact instance type keys the real init. */
@@ -586,7 +586,7 @@
  
 -      closure = g_cclosure_new (callback, g_steal_pointer (&data),
 -                                (GClosureNotify) g_steal_pointer (&data_destroy_func));
-+      /* wasm32-posix-kernel: GClosureNotify takes two arguments;
++      /* Kandelo: GClosureNotify takes two arguments;
 +       * casting the one-argument GDestroyNotify changes the
 +       * call_indirect signature, which traps on wasm. Route the
 +       * callback and destroy through typed trampolines. */
@@ -607,7 +607,7 @@
    g_source_unref (source);
 +}
 +
-+/* wasm32-posix-kernel: two-argument GClosureNotify wrapper around
++/* Kandelo: two-argument GClosureNotify wrapper around
 + * g_free; the direct cast traps on wasm. */
 +static void
 +wasm_closure_free_data (gpointer  data,
@@ -957,7 +957,7 @@
    void   (*fixture_test)     (void*, gconstpointer);
    void   (*fixture_teardown) (void*, gconstpointer);
    gpointer test_data;
-+  /* wasm32-posix-kernel: the typed callbacks g_test_add_func() and
++  /* Kandelo: the typed callbacks g_test_add_func() and
 +   * g_test_add_data_func{,_full}() were given. Upstream stores them only
 +   * cast to GTestFixtureFunc and calls them with two arguments; wasm's
 +   * typed call_indirect traps on that arity change. */
@@ -1056,7 +1056,7 @@
  static gboolean test_should_run (const char *test_path,
                                   const char *cmp_path);
 +
-+/* wasm32-posix-kernel: call a case's test and teardown through the
++/* Kandelo: call a case's test and teardown through the
 + * types they were registered with. fixture is tc->test_data whenever
 + * fixture_size is 0, which is the only shape the typed adders create,
 + * so each typed callback receives the argument upstream passes first. */

@@ -47,7 +47,7 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const nativeDriver = join(repoRoot, "sdk/.build/bin/kandelo-cc");
 
 const artifactNames = ["kernel.wasm", "programs/wasm32/shell.kandelo-disk"];
-const sourceOnly = process.env.WASM_POSIX_RESOLUTION_POLICY === "source-only-v1";
+const sourceOnly = process.env.KANDELO_RESOLUTION_POLICY === "source-only-v1";
 const artifacts = sourceOnly
   ? createSourceOnlyBinarySnapshotSession().snapshots(artifactNames, 512 * 1024 * 1024)
     .map((snapshot) => snapshot?.bytes ?? null)
@@ -116,9 +116,9 @@ run cc -O2 -fmacro-prefix-map="$PWD"=src "$PWD/hello.c" -o hello-map.wasm
 run cc -O2 hello.c -o hello.wasm
 run c++ -O2 io.cpp -o io.wasm
 run cc -O2 -c util.c main.c
-run wasm32posix-ar rc libsum.a util.o
-run wasm32posix-ranlib libsum.a
-wasm32posix-nm libsum.a main.o > symbols.txt; echo "status $?: nm" >> transcript
+run wasm32-kandelo-ar rc libsum.a util.o
+run wasm32-kandelo-ranlib libsum.a
+wasm32-kandelo-nm libsum.a main.o > symbols.txt; echo "status $?: nm" >> transcript
 run cc -O2 main.o -L. -lsum -o archive.wasm
 run cc -O2 -c "$PWD/util.c" -o "$PWD/abs-util.o"
 run cc -O2 "$PWD/main.c" "$PWD/abs-util.o" -o "$PWD/abs.wasm"
@@ -469,7 +469,7 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
         "cc -c hello.c -o ../../tmp/x5.o",
         "CPATH=/work/c cc -c hello.c -o x6.o",
         "cc -Xclang -load -Xclang /work/c/plugin.so -c hello.c -o x7.o",
-        "wasm32posix-ar rcT thin.a hello.c",
+        "wasm32-kandelo-ar rcT thin.a hello.c",
         "cc --sysroot /work/c -c hello.c -o x8.o",
         "cc -c hello.c -o x9.o -dependency-file x9.d",
         "cc -c hello.c -o x10.o --serialize-diagnostics x10.dia",
@@ -597,7 +597,7 @@ wait $pid; echo "status=$?"
 mkdir -p /usr/local/include/kdemo /usr/local/lib
 printf 'int kdemo_value(void);\n' > /usr/local/include/kdemo/kdemo.h
 cc -O2 -c kdemo.c -o kdemo.o
-wasm32posix-ar rc /usr/local/lib/libkdemo.a kdemo.o
+wasm32-kandelo-ar rc /usr/local/lib/libkdemo.a kdemo.o
 `;
     const build = "set -e; cc -O2 use.c -lkdemo -o use.wasm; ./use.wasm";
     const programs: Record<string, string> = {};

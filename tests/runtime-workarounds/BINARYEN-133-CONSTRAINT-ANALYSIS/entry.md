@@ -136,7 +136,7 @@ because its heavier inlining changes the function; it schedules the pass
 all the same.
 
 After the change (2026-11-15): a logging `wasm-opt` shim showed that both
-`wasm32posix-cc -Os` on a program that does not fork and
+`wasm32-kandelo-cc -Os` on a program that does not fork and
 `wasm-fork-instrument` on a forking program pass
 `--skip-pass=constraint-analysis` to the dev shell's 133, and the ffmpeg
 package (with `ffplay`) builds and installs.

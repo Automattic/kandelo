@@ -5,7 +5,7 @@
 //! first one is the image, whose record is checked with SHA-256.
 use super::{ActivationRecord, Checksum, next_activation, read_u64};
 use crate::kifs_v3::checksum;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 pub(crate) const SEAL_BYTES: usize = 136;
 // Seal version 1 named SHA-256 KIFS volumes, which

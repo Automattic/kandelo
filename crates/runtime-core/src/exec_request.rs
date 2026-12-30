@@ -15,8 +15,8 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use wasm_posix_shared::flags::{AT_EMPTY_PATH, AT_FDCWD};
-use wasm_posix_shared::{Errno, platform_limits, process_metadata_contract};
+use kandelo_shared::flags::{AT_EMPTY_PATH, AT_FDCWD};
+use kandelo_shared::{Errno, platform_limits, process_metadata_contract};
 
 use crate::guest_ptr::{GuestWindow, native_pointer};
 use crate::ofd::FileType;
@@ -175,7 +175,7 @@ impl ExecRequest {
     pub(crate) fn check_room(&self, pointer_width: u8, room: u64) -> Result<(), Errno> {
         let needed = crate::startup::size(&self.argv, &self.envp, usize::from(pointer_width)) as u64;
         // Memory comes in whole pages.
-        let page = wasm_posix_shared::process_memory::WASM_PAGE_SIZE as u64;
+        let page = kandelo_shared::process_memory::WASM_PAGE_SIZE as u64;
         if needed.next_multiple_of(page) > room { Err(Errno::E2BIG) } else { Ok(()) }
     }
 

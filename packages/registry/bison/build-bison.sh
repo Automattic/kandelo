@@ -11,7 +11,7 @@ WORK="$KANDELO_PACKAGE_WORK_DIR"
 SRC="$WORK/bison-src"
 STAGE="$WORK/bison-stage"
 source "$REPO_ROOT/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
+export KANDELO_SYSROOT="$REPO_ROOT/sysroot"
 
 rm -rf "$SRC" "$STAGE"
 kandelo_package_stage_primary_source bison "$SRC" "$WORK"
@@ -25,7 +25,7 @@ export ac_cv_prog_gnu_m4_debugfile=--debugfile
 
 cd "$SRC"
 echo "==> Configuring bison..."
-wasm32posix-configure \
+wasm32-kandelo-configure \
     --prefix=/usr \
     --disable-nls \
     --disable-yacc \
@@ -45,11 +45,11 @@ cp -R "$STAGE/usr/share/bison" "$DATA/share/bison"
 bash "$REPO_ROOT/images/vfs/scripts/create-deterministic-zip.sh" "$DATA" "$WORK/bison-data.zip"
 
 cd "$REPO_ROOT"
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
 fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
-WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
+KANDELO_INSTALL_FORK_INSTRUMENTATION=auto \
     install_local_binary bison "$WORK/bison.wasm" bison.wasm
-WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled \
+KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled \
     install_local_binary bison "$WORK/bison-data.zip" bison-data.zip

@@ -1,7 +1,7 @@
 //! How a computer starts.
 //!
 //! The host says all it knows in one record
-//! ([`wasm_posix_shared::computer_start_wire`]) before the first program. Which
+//! ([`kandelo_shared::computer_start_wire`]) before the first program. Which
 //! step comes first, what is allowed and what a missing field means is decided
 //! here, so that every host starts a computer the same way. If anything is
 //! refused, the computer does not start, and the host shows why.
@@ -14,9 +14,9 @@ use alloc::format;
 use alloc::string::String;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::computer_start_wire::{self as wire, MAX_KERNEL_PAGES};
-use wasm_posix_shared::platform_limits::MAX_KERNEL_IO_BUDGET_BYTES;
+use kandelo_shared::Errno;
+use kandelo_shared::computer_start_wire::{self as wire, MAX_KERNEL_PAGES};
+use kandelo_shared::platform_limits::MAX_KERNEL_IO_BUDGET_BYTES;
 
 use crate::positioned_storage::PositionedStorage;
 use crate::process::HostIO;
@@ -146,7 +146,7 @@ pub fn start(
         Some(epoch) => rootfs::set_now(epoch as i64, 0),
         None => {
             let (seconds, nanoseconds) =
-                host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_REALTIME).named("reading the clock")?;
+                host.host_clock_gettime(kandelo_shared::clock::CLOCK_REALTIME).named("reading the clock")?;
             rootfs::set_now(seconds, nanoseconds as u32);
         }
     }
@@ -185,7 +185,7 @@ pub fn start(
         table.kgpu_attach(record.has(wire::GPU_RUNS), record.has(wire::GPU_RENDERS));
     }
     let sound = record.number(wire::SOUND, "the way to play sound")?;
-    if sound != wasm_posix_shared::pcm::PCM_TRANSPORT_UNCLAIMED {
+    if sound != kandelo_shared::pcm::PCM_TRANSPORT_UNCLAIMED {
         audio::claim_transport(sound).named("the way to play sound")?;
     }
     Ok(disk)
@@ -301,7 +301,7 @@ fn refuse_image<T>(errno: Errno) -> Result<T, Refusal> {
 pub fn other_abi() -> String {
     format!(
         "the image was built for a different kernel ABI than this build runs (ABI {}); rebuild the image",
-        wasm_posix_shared::ABI_VERSION,
+        kandelo_shared::ABI_VERSION,
     )
 }
 
@@ -449,7 +449,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(log.len(), 2, "{log:?}");
-        assert!(log[0].starts_with(&format!("kernel ABI {}", wasm_posix_shared::ABI_VERSION)), "{log:?}");
+        assert!(log[0].starts_with(&format!("kernel ABI {}", kandelo_shared::ABI_VERSION)), "{log:?}");
         assert!(log[1].starts_with(&format!("rootfs: mounted VFS image of {length} bytes")), "{log:?}");
     }
 

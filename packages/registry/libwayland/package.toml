@@ -1,7 +1,7 @@
 # Per-library manifest for libwayland. See docs/package-management.md.
 #
 # Ports wayland 1.26.0's client + server libraries (libwayland-client.a +
-# libwayland-server.a) to wasm32-posix-kernel. This is a REAL upstream
+# libwayland-server.a) to Kandelo. This is a REAL upstream
 # port (tarball fetched + verified), not a shim: it exercises the kernel's
 # AF_UNIX / SCM_RIGHTS / epoll surface with a large unmodified C codebase.
 #

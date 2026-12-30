@@ -19,8 +19,8 @@ and SDK data here:
 ```text
 /usr/include                              the sysroot's headers
 /usr/lib                                  the sysroot's libraries
-/usr/lib/kandelo/wasm32posix/glue
-/usr/lib/kandelo/wasm32posix/config.site
+/usr/lib/kandelo/wasm32-kandelo/glue
+/usr/lib/kandelo/wasm32-kandelo/config.site
 ```
 
 The wasm32 sysroot is `/usr`, where a Unix system keeps its C library, so
@@ -28,9 +28,9 @@ build systems that search `/usr/include` and `/usr/lib` find it. The
 overrides name the same directories as the host SDK's:
 
 ```sh
-WASM_POSIX_LLVM_DIR=/usr/lib/llvm/bin
-WASM_POSIX_SYSROOT=/usr
-WASM_POSIX_GLUE_DIR=/usr/lib/kandelo/wasm32posix/glue
+KANDELO_LLVM_DIR=/usr/lib/llvm/bin
+KANDELO_SYSROOT=/usr
+KANDELO_GLUE_DIR=/usr/lib/kandelo/wasm32-kandelo/glue
 ```
 
 The driver shares argument handling with the build-machine SDK. Its guest

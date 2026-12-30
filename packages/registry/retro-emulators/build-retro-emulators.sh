@@ -16,8 +16,8 @@ REPO_ROOT="$(cd "$HERE/../../.." && pwd)"
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 
-: "${WASM_POSIX_DEP_WORK_DIR:?retro-emulators is built through the package resolver (no work root)}"
-: "${WASM_POSIX_DEP_OUT_DIR:?retro-emulators is built through the package resolver (no output root)}"
+: "${KANDELO_DEP_WORK_DIR:?retro-emulators is built through the package resolver (no work root)}"
+: "${KANDELO_DEP_OUT_DIR:?retro-emulators is built through the package resolver (no output root)}"
 kandelo_package_load_source_metadata "$HERE"
 kandelo_package_prepare_build_roots "$HERE" wasm32
 WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
@@ -25,11 +25,11 @@ WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 # A resolver caller owns the declared work and output roots. Keep the reviewed
 # checkout read-only and suppress the developer-only local mirror. None of the
 # three programs forks, so none is fork-instrumented.
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
+export KANDELO_INSTALL_LOCAL_MIRROR=0
+export KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled
 
-ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:?resolver did not provide the direct zlib dependency}"
-LIBCXX_PREFIX="${WASM_POSIX_DEP_LIBCXX_DIR:?resolver did not provide the direct libcxx dependency}"
+ZLIB_PREFIX="${KANDELO_DEP_ZLIB_DIR:?resolver did not provide the direct zlib dependency}"
+LIBCXX_PREFIX="${KANDELO_DEP_LIBCXX_DIR:?resolver did not provide the direct libcxx dependency}"
 GENESIS_SOURCE="$(kandelo_package_source_dependency_dir genesis-plus-gx-source)"
 SNES9X_SOURCE="$(kandelo_package_source_dependency_dir snes9x-source)"
 MD_ROM_SOURCE="$(kandelo_package_source_dependency_dir retro-rom-240p-md)"
@@ -38,7 +38,7 @@ SNES_ROM_SOURCE="$(kandelo_package_source_dependency_dir retro-rom-240p-snes)"
 # The upstream Makefiles report `git describe` output as the core version.
 # There is no checkout here, so pass the pinned commits. The quotes keep the
 # leading space each Makefile expects inside its GIT_VERSION definition.
-fceumm_archive="${WASM_POSIX_DEP_SOURCE_URL##*/}"
+fceumm_archive="${KANDELO_DEP_SOURCE_URL##*/}"
 fceumm_revision="${fceumm_archive%.tar.gz}"
 FCEUMM_CORE_VERSION="\" ${fceumm_revision:0:7}\""
 GENESIS_CORE_VERSION='" fa4dca56"'
@@ -108,7 +108,7 @@ require_file "$FCEUMM_SRC/Copying"
 # into that sysroot; their resolver prefixes are passed explicitly below.
 # shellcheck source=/dev/null
 source "$REPO_ROOT/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+export KANDELO_SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 
 # libretro-common sources a static frontend must provide. A core built with
 # STATIC_LINKING=1 leaves these objects out, on the assumption that the
@@ -145,7 +145,7 @@ link_binary() {
     fi
 
     echo "==> Linking $(basename "$out")..."
-    wasm32posix-cc -O2 -Wall \
+    wasm32-kandelo-cc -O2 -Wall \
         -ffile-prefix-map="$WORK_DIR"=/usr/src/retro-emulators \
         -ffile-prefix-map="$HERE"=/usr/src/retro-emulators \
         -I"$incdir" \
@@ -158,7 +158,7 @@ link_binary() {
     # a wasm import that traps when called, and the kernel reports that trap
     # as a segmentation fault. Fail the build instead.
     local unresolved
-    unresolved="$(wasm32posix-nm "$out" 2>/dev/null \
+    unresolved="$(wasm32-kandelo-nm "$out" 2>/dev/null \
         | awk '$1=="U"{print $2}' | grep -v '^kernel_' | grep -v '__channel_base' || true)"
     if [ -n "$unresolved" ]; then
         echo "ERROR: unresolved non-kernel wasm imports in $(basename "$out"):" >&2
@@ -177,7 +177,7 @@ make_core_archive() {
     # are switched off: the cores are archived, not linked as shared objects.
     make -C "$src" -f "$makefile" -j"$jobs" \
         platform=unix STATIC_LINKING=1 fpic= SHARED= \
-        CC=wasm32posix-cc CXX=wasm32posix-c++ AR=wasm32posix-ar "$@"
+        CC=wasm32-kandelo-cc CXX=wasm32-kandelo-c++ AR=wasm32-kandelo-ar "$@"
     if [ ! -f "$src/$archive_name" ] || [ "$(head -c7 "$src/$archive_name")" != "!<arch>" ]; then
         echo "ERROR: static archive $archive_name not found or not an archive" >&2
         exit 1
@@ -242,11 +242,11 @@ install_local_runtime_file retro-emulators "$HERE/retro-load-rom" libexec/retro-
 
 # Upstream notices travel with the archive; LICENSE-MAP.md says which notice
 # covers which output and ROM.
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/licenses"
-cp "$FCEUMM_SRC/Copying" "$WASM_POSIX_DEP_OUT_DIR/licenses/FCEUMM-COPYING.txt"
-cp "$GENESIS_SRC/LICENSE.txt" "$WASM_POSIX_DEP_OUT_DIR/licenses/GENESIS-PLUS-GX-LICENSE.txt"
-cp "$SNES9X_SRC/LICENSE" "$WASM_POSIX_DEP_OUT_DIR/licenses/SNES9X-LICENSE.txt"
-cp "$SNES_ROM_SOURCE/GPLv2.txt" "$WASM_POSIX_DEP_OUT_DIR/licenses/240P-TEST-SUITE-GPLv2.txt"
-cp "$HERE/LICENSE-MAP.md" "$WASM_POSIX_DEP_OUT_DIR/licenses/LICENSE-MAP.md"
+mkdir -p "$KANDELO_DEP_OUT_DIR/licenses"
+cp "$FCEUMM_SRC/Copying" "$KANDELO_DEP_OUT_DIR/licenses/FCEUMM-COPYING.txt"
+cp "$GENESIS_SRC/LICENSE.txt" "$KANDELO_DEP_OUT_DIR/licenses/GENESIS-PLUS-GX-LICENSE.txt"
+cp "$SNES9X_SRC/LICENSE" "$KANDELO_DEP_OUT_DIR/licenses/SNES9X-LICENSE.txt"
+cp "$SNES_ROM_SOURCE/GPLv2.txt" "$KANDELO_DEP_OUT_DIR/licenses/240P-TEST-SUITE-GPLv2.txt"
+cp "$HERE/LICENSE-MAP.md" "$KANDELO_DEP_OUT_DIR/licenses/LICENSE-MAP.md"
 
 echo "==> Built fceumm.wasm, genesis-plus-gx.wasm, snes9x.wasm and three starter ROMs"

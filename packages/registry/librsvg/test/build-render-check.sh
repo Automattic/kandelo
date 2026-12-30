@@ -43,8 +43,8 @@ done
 
 RAW="${OUT%.wasm}.raw.wasm"
 # shellcheck disable=SC2046 # pkg-config output is a flag list
-wasm32posix-cc -O2 "$SCRIPT_DIR/render-check.c" \
-    $(PKG_CONFIG_PATH="$pc_path" wasm32posix-pkg-config --static --cflags --libs librsvg-2.0) \
+wasm32-kandelo-cc -O2 "$SCRIPT_DIR/render-check.c" \
+    $(PKG_CONFIG_PATH="$pc_path" wasm32-kandelo-pkg-config --static --cflags --libs librsvg-2.0) \
     -o "$RAW"
 bash "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" "$RAW" -o "$OUT"
 rm -f "$RAW"

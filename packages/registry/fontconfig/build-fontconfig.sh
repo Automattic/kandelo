@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build fontconfig (libfontconfig.a) for wasm32-posix-kernel.
+# Build fontconfig (libfontconfig.a) for Kandelo.
 #
 # Honors the dep-resolver build-script contract (see
 # docs/package-management.md). Autotools cross-build. The XML backend
@@ -32,22 +32,22 @@ kandelo_package_prepare_build_roots "$SCRIPT_DIR/fontconfig-work" wasm32
 WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 SRC_DIR="$WORK_DIR/fontconfig-src"
 
-FONTCONFIG_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/fontconfig-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
+FONTCONFIG_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/fontconfig-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+VERIFIED_SOURCE_DIR="${KANDELO_DEP_SOURCE_DIR:-}"
 
 # Under the work root so a concurrent resolve cannot delete this tree.
 BUILD_DIR="$WORK_DIR/fontconfig-build"
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Enter scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Enter scripts/dev-shell.sh." >&2
     exit 1
 fi
 
-FREETYPE_PREFIX="${WASM_POSIX_DEP_FREETYPE_DIR:?WASM_POSIX_DEP_FREETYPE_DIR not set (must be invoked via cargo xtask build-deps resolve fontconfig)}"
-LIBXML2_PREFIX="${WASM_POSIX_DEP_LIBXML2_DIR:?WASM_POSIX_DEP_LIBXML2_DIR not set (must be invoked via cargo xtask build-deps resolve fontconfig)}"
+FREETYPE_PREFIX="${KANDELO_DEP_FREETYPE_DIR:?KANDELO_DEP_FREETYPE_DIR not set (must be invoked via cargo xtask build-deps resolve fontconfig)}"
+LIBXML2_PREFIX="${KANDELO_DEP_LIBXML2_DIR:?KANDELO_DEP_LIBXML2_DIR not set (must be invoked via cargo xtask build-deps resolve fontconfig)}"
 
 # --- Stage the resolver-verified source ---
 # The resolver acquires and verifies the archive before this script runs, so
@@ -60,7 +60,7 @@ kandelo_package_stage_verified_source fontconfig "$SRC_DIR" \
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: fontconfig resolver output directory must start empty" >&2
         exit 1
@@ -88,7 +88,7 @@ echo "==> Configuring fontconfig for wasm32 (freetype at $FREETYPE_PREFIX, libxm
     ac_cv_func_getexecname=no \
     ac_cv_func_fstatfs=no \
     "$SRC_DIR/configure" \
-        --host="$(wasm32posix-configure --print-host)" \
+        --host="$(wasm32-kandelo-configure --print-host)" \
         --prefix="$INSTALL_DIR" \
         --enable-static \
         --disable-shared \
@@ -101,10 +101,10 @@ echo "==> Configuring fontconfig for wasm32 (freetype at $FREETYPE_PREFIX, libxm
         --with-baseconfigdir=/etc/fonts \
         --with-configdir=/etc/fonts/conf.d \
         --with-templatedir=/usr/share/fontconfig/conf.avail \
-        CC=wasm32posix-cc \
-        AR=wasm32posix-ar \
-        RANLIB=wasm32posix-ranlib \
-        PKG_CONFIG=wasm32posix-pkg-config \
+        CC=wasm32-kandelo-cc \
+        AR=wasm32-kandelo-ar \
+        RANLIB=wasm32-kandelo-ranlib \
+        PKG_CONFIG=wasm32-kandelo-pkg-config \
         FREETYPE_CFLAGS="-I$FREETYPE_PREFIX/include/freetype2" \
         FREETYPE_LIBS="-L$FREETYPE_PREFIX/lib -lfreetype" \
         LIBXML2_CFLAGS="-I$LIBXML2_PREFIX/include/libxml2" \

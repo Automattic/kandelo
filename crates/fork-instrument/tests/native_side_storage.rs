@@ -84,7 +84,7 @@ fn injected_storage_preserves_original_side_transform_and_result_lifetime() {
     assert_eq!(output.bytes.bytes(), expected.as_slice());
     assert_eq!(
         artifact_identity(output.bytes.bytes()).unwrap().abi_version,
-        ArtifactAbiVersion::Present(wasm_posix_program_abi::ABI_VERSION)
+        ArtifactAbiVersion::Present(kandelo_program_abi::ABI_VERSION)
     );
     assert!(output.decision.side_module && output.decision.participates);
     assert!(output.decision.facts.is_none());
@@ -92,7 +92,7 @@ fn injected_storage_preserves_original_side_transform_and_result_lifetime() {
     assert!(output.source_map.is_none());
     let scan = streaming::scan(output.bytes.bytes()).unwrap();
     assert!(
-        scan.custom_data(wasm_posix_program_abi::abi::KANDELO_FORK_CAPABILITIES_SECTION)
+        scan.custom_data(kandelo_program_abi::abi::KANDELO_FORK_CAPABILITIES_SECTION)
             .next()
             .is_some()
     );

@@ -5,7 +5,7 @@ use alloc::{collections::VecDeque, vec::Vec};
 use core::cell::Cell;
 use core::mem::size_of;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use wasm_posix_shared::{epoll::{EPOLLIN, EPOLLRDNORM}, Errno, WasmStat};
+use kandelo_shared::{epoll::{EPOLLIN, EPOLLRDNORM}, Errno, WasmStat};
 
 use crate::{
     lock::{FileId, OfdId},

@@ -2,7 +2,7 @@
 #
 #   source "$REPO_ROOT/sdk/activate.sh"
 #
-# This puts <worktree>/sdk/bin on PATH so any wasm{32,64}posix-* tool
+# This puts <worktree>/sdk/bin on PATH so any wasm{32,64}-kandelo-* tool
 # the build script invokes resolves to THIS worktree's SDK source —
 # no global npm-link required, and no risk of a sibling worktree's
 # linked binary masking ours.

@@ -9,11 +9,11 @@ pub(super) use grouped::{attach, lost};
 use super::*;
 use crate::cpu_time::At;
 use crate::wait_park::{Answer, Request, RequestState};
-use wasm_posix_shared::abi::{channel_request as left, extended_syscalls as ext, host_intercepted as host, serve_call};
-use wasm_posix_shared::channel::*;
-use wasm_posix_shared::channel_record::{RECORD_HEADER_BYTES, RECORD_INLINE_BUDGET, RECORD_LEN_OFFSET};
-use wasm_posix_shared::kernel_scratch_wire as signal_wire;
-use wasm_posix_shared::{ChannelStatus, Syscall};
+use kandelo_shared::abi::{channel_request as left, extended_syscalls as ext, host_intercepted as host, serve_call};
+use kandelo_shared::channel::*;
+use kandelo_shared::channel_record::{RECORD_HEADER_BYTES, RECORD_INLINE_BUDGET, RECORD_LEN_OFFSET};
+use kandelo_shared::kernel_scratch_wire as signal_wire;
+use kandelo_shared::{ChannelStatus, Syscall};
 
 const SIGNAL_BYTES: usize = signal_wire::SIGNAL_DELIVERY_BYTES as usize;
 const CANCEL: u32 = REQUEST_FLAG_CANCELLATION_POINT | REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED;
@@ -118,7 +118,7 @@ fn leave_unasked(pid: u32, tid: u32, channel: u64, status: u32, reason: u32, end
     let asleep = stops && direct::end_sleep(pid, tid);
     if !asleep || ended {
         // One that computes leaves at its next look at this word.
-        WasmHostIO.proc_write_bytes(pid as i32, channel + wasm_posix_shared::retirement::WORD_OFFSET as u64, &[0; 8]);
+        WasmHostIO.proc_write_bytes(pid as i32, channel + kandelo_shared::retirement::WORD_OFFSET as u64, &[0; 8]);
         if stops {
             // SAFETY: a host import without pointers.
             unsafe { host_close_channel(pid as i32, channel) };
@@ -210,7 +210,7 @@ fn request(scratch: usize, pid: u32, tid: u32, channel: u64, generation: u64) ->
     let is_record = flags & REQUEST_FLAG_OPAQUE_RECORD != 0;
     if flags & !REQUEST_FLAGS_KNOWN_MASK != 0
         || flags & CANCEL == REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED
-        || is_record && wasm_posix_shared::host_raw_syscalls::is_host_raw_syscall(nr)
+        || is_record && kandelo_shared::host_raw_syscalls::is_host_raw_syscall(nr)
     {
         return finish(pid, tid, request, -1, Errno::EINVAL as u32, false).map(|state| state | news());
     }
@@ -299,7 +299,7 @@ fn act(scratch: usize, pid: u32, tid: u32, request: Request, header: &Header) ->
 fn clone(scratch: usize, pid: u32, tid: u32, request: Request) -> Result<u32, Errno> {
     use runtime_core::group_operation::GroupThread;
     use crate::memory_group::StorageReply;
-    use wasm_posix_shared::thread_slot_contract::{GROUP_LAUNCH_BYTES, LAUNCH_RECORD_BYTES};
+    use kandelo_shared::thread_slot_contract::{GROUP_LAUNCH_BYTES, LAUNCH_RECORD_BYTES};
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     // SAFETY: the host lends a whole channel, and nothing else uses it now.
@@ -350,12 +350,12 @@ fn tell_of_limit(pid: u32) {
 
 /// Start a program for the calling thread, or in its place.
 fn launch(pid: u32, tid: u32, request: Request, nr: u32, raw: &[i64; 6]) -> Result<u32, Errno> {
-    use wasm_posix_shared::fork_contract::{MODE_FORK, MODE_VFORK};
+    use kandelo_shared::fork_contract::{MODE_FORK, MODE_VFORK};
     let word = |index: usize| raw[index] as u64;
     let begun = match nr {
         host::SYS_SPAWN => program_launch::kernel_launch_spawn(pid, tid, word(0), word(1), word(2), word(3), word(4)),
         host::SYS_EXECVE => {
-            program_launch::kernel_launch_exec(pid, tid, wasm_posix_shared::flags::AT_FDCWD, word(0), word(1), word(2), 0)
+            program_launch::kernel_launch_exec(pid, tid, kandelo_shared::flags::AT_FDCWD, word(0), word(1), word(2), 0)
         }
         host::SYS_EXECVEAT => {
             program_launch::kernel_launch_exec(pid, tid, raw[0] as i32, word(1), word(2), word(3), raw[4] as u32)
@@ -411,7 +411,7 @@ fn serve(scratch: usize, pid: u32, tid: u32, request: Request, nr: u32, header: 
     let long = |at: usize| i64::from_le_bytes(room()[at..at + 8].try_into().unwrap());
     let word = |at: usize| u32::from_le_bytes(room()[at..at + 4].try_into().unwrap());
     let (value, errno) = (long(RETURN_OFFSET), word(ERRNO_OFFSET));
-    if errno == wasm_posix_shared::wait_completion_wire::PARKED_ERRNO {
+    if errno == kandelo_shared::wait_completion_wire::PARKED_ERRNO {
         let next = long(ARGS_OFFSET + serve_call::NEXT_TIMEOUT_ARGUMENT * ARG_SIZE);
         // -1: nothing is timed. -2: some wait is over already. 0: a time is
         // up, which the kernel says only once, and others may follow.
@@ -502,7 +502,7 @@ fn conclude(pid: u32, tid: u32, request: Request, answer: Answer) -> u32 {
 /// has to hear of it: it listens to no channel whose request waits, and looks
 /// for the thread's next request now.
 pub(super) fn deliver(pid: u32, tid: u32, value: i32, flags: u32) -> bool {
-    use wasm_posix_shared::wait_completion_wire::*;
+    use kandelo_shared::wait_completion_wire::*;
     // `publish_directly` has answered it.
     if flags & FLAG_PUBLISHED != 0 {
         return true;
@@ -544,7 +544,7 @@ fn has_answer(left: Result<u32, Errno>) -> bool {
 /// Tell a thread that it is to leave its program: with the answer to its last
 /// call if that was `exit`, and otherwise with a signal that no handler gets.
 fn retire(pid: u32, channel: u64, nr: u32, reason: u32) {
-    use wasm_posix_shared::group_completion::{RETIRE_EXEC_CODE, RETIRE_EXIT_CODE};
+    use kandelo_shared::group_completion::{RETIRE_EXEC_CODE, RETIRE_EXIT_CODE};
     if reason == left::PROCESS_ENDED && exits(nr) {
         return publish(pid, channel, 0, 0);
     }
@@ -554,7 +554,7 @@ fn retire(pid: u32, channel: u64, nr: u32, reason: u32) {
         // The program still runs, and ends with its thread's exit.
         _ => 0,
     };
-    for (at, word) in [(SIG_SIGNUM, wasm_posix_shared::signal::SIGKILL), (SIG_HANDLER, 0), (SIG_SI_CODE, code)] {
+    for (at, word) in [(SIG_SIGNUM, kandelo_shared::signal::SIGKILL), (SIG_HANDLER, 0), (SIG_SI_CODE, code)] {
         WasmHostIO.proc_write_bytes(pid as i32, channel + at as u64, &word.to_le_bytes());
     }
     publish(pid, channel, -1, Errno::EINTR as u32);
@@ -594,5 +594,5 @@ fn news() -> u32 {
 }
 
 fn events(settled: u32) -> u32 {
-    if settled & !wasm_posix_shared::settled::NOT_SHARED != 0 { left::EVENTS } else { 0 }
+    if settled & !kandelo_shared::settled::NOT_SHARED != 0 { left::EVENTS } else { 0 }
 }

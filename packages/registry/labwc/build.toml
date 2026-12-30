@@ -11,7 +11,7 @@ inputs = [
   "libc/glue/drm_format_info.h",
   "scripts/build-dri-stubs.sh",
   "scripts/write-graphics-pkgconfig.sh",
-  "sdk/meson/wasm32posix.ini",
+  "sdk/meson/wasm32-kandelo.ini",
   "scripts/package-build-roots.sh",
   "scripts/install-local-binary.sh",
   "scripts/wasm-artifact-guards.sh",

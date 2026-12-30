@@ -24,7 +24,7 @@ function install(
   fs.writeFile(path, bytes, 0o755);
   if (grouped) {
     const output = file + ".grouped";
-    sdk("wasm32posix-shared-memory", [
+    sdk("wasm32-kandelo-shared-memory", [
       ...(sideModule ? ["--side-module"] : []), file, "-o", output,
     ]);
     const variant = sharedMemoryProgramPath(createHash("sha256").update(bytes).digest("hex"));
@@ -47,7 +47,7 @@ export async function pthreadProcessImage(
     install(fs, PTHREAD_PROGRAM, fixture.programPath, grouped);
     if (source === "pthread-dlopen") {
       const library = join(dirname(fixture.programPath), "probe.so");
-      sdk("wasm32posix-cc", [
+      sdk("wasm32-kandelo-cc", [
         "-shared", "-fPIC", "-O2", "-Wl,--export=__tls_base",
         fileURLToPath(new URL("../fixtures/pthread-dlopen-lib.c", import.meta.url)),
         "-o", library + ".linked",

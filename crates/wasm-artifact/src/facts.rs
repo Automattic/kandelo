@@ -18,7 +18,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use alloc::format;
 
-use wasm_posix_program_abi::abi;
+use kandelo_program_abi::abi;
 use wasmparser::{
     CompositeInnerType, ExternalKind, HeapType, Parser, Payload, RefType, TableType, TypeRef,
     ValType,

@@ -9,7 +9,7 @@ export function writeGroupHolder(image: { writeFile(path: string, bytes: Uint8Ar
   const fixture = compileSdkFixture(new URL('../fixtures/group-holder.c', import.meta.url), [], { forkInstrument: true });
   try {
     const grouped = `${fixture.programPath}.grouped.wasm`;
-    execFileSync(fileURLToPath(new URL('../../../sdk/bin/wasm32posix-shared-memory', import.meta.url)),
+    execFileSync(fileURLToPath(new URL('../../../sdk/bin/wasm32-kandelo-shared-memory', import.meta.url)),
       [fixture.programPath, '-o', grouped], { stdio: 'pipe' });
     image.writeFile(GROUP_HOLDER_PATH, new Uint8Array(readFileSync(grouped)), 0o755);
   } finally { fixture.cleanup(); }

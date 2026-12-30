@@ -80,7 +80,7 @@ esac
 # starts a competing Cargo build or waits on Cargo's target-directory lock.
 case "$suite" in
     vitest|browser|libc|posix|sortix)
-        prepared_xtask="${WASM_POSIX_XTASK_BIN:-}"
+        prepared_xtask="${KANDELO_XTASK_BIN:-}"
         if [ -z "$prepared_xtask" ]; then
             host="$(host_target)"
             cargo build --release -p xtask --target "$host" --quiet
@@ -89,7 +89,7 @@ case "$suite" in
         if [ ! -f "$prepared_xtask" ] || [ ! -x "$prepared_xtask" ]; then
             conformance_setup_error "missing executable prepared package checker: $prepared_xtask. Run ./run.sh setup."
         fi
-        export WASM_POSIX_XTASK_BIN="$prepared_xtask"
+        export KANDELO_XTASK_BIN="$prepared_xtask"
         ;;
 esac
 
@@ -474,7 +474,7 @@ case "$suite" in
     cargo-workspace)
         python3 "$REPO_ROOT/scripts/build-program-baseline.py"
         # Host-run unit + integration tests for every workspace crate EXCEPT
-        # xtask: kandelo (kernel), fork-instrument, wasm-posix-shared,
+        # xtask: kandelo (kernel), fork-instrument, kandelo-shared,
         # wasm-local-root-spill. `--workspace` is
         # closed-by-default: a new crate under crates/ is gated with no
         # allow-list edit, and each crate's integration tests run too (no
@@ -530,7 +530,7 @@ case "$suite" in
         # sysroots' libc.a, so prepare both before running any tests.
         python3 "$REPO_ROOT/scripts/build-program-baseline.py"
         bash "$REPO_ROOT/scripts/build-musl.sh" --ensure
-        bash "$REPO_ROOT/scripts/build-musl.sh" --ensure --arch wasm64posix
+        bash "$REPO_ROOT/scripts/build-musl.sh" --ensure --arch wasm64-kandelo
         HOST_TARGET="$(host_target)"
         cargo test -p xtask --target "$HOST_TARGET" -- \
             "${disabled_software_cargo_test_args[@]}"
@@ -789,14 +789,14 @@ case "$suite" in
             PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --no-audit --no-fund
         )
         # The product asset check reads the projection that run.sh prepares.
-        WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
-            WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$REPO_ROOT/local-binaries/source-only-v1" \
+        KANDELO_RESOLUTION_POLICY=source-only-v1 \
+            KANDELO_SOURCE_ONLY_BINARY_ROOT="$REPO_ROOT/local-binaries/source-only-v1" \
             bash scripts/ci-check-browser-assets.sh
         (
             cd apps/browser-demos
             # Playwright exercises both product artifacts and SDK-built
             # standalone programs that live outside the package projection.
-            unset WASM_POSIX_RESOLUTION_POLICY WASM_POSIX_SOURCE_ONLY_BINARY_ROOT
+            unset KANDELO_RESOLUTION_POLICY KANDELO_SOURCE_ONLY_BINARY_ROOT
             if [ "$(uname -s)" = "Linux" ]; then
                 run_timed 30m "Install Playwright browsers" \
                     env PATH="/usr/bin:/bin:$PATH" \

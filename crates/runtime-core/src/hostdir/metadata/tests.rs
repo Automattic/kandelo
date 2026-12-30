@@ -1,5 +1,5 @@
 use super::*;
-use wasm_posix_shared::mode::S_IFDIR;
+use kandelo_shared::mode::S_IFDIR;
 
 const NOW: Time = (900, 5);
 

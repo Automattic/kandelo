@@ -9,12 +9,12 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 source "$REPO_ROOT/sdk/activate.sh"
-LIBJPEG_TURBO_VERSION="$WASM_POSIX_DEP_VERSION"
+LIBJPEG_TURBO_VERSION="$KANDELO_DEP_VERSION"
 WORK_DIR="$(kandelo_package_make_work_dir libjpeg-turbo)"
 cleanup() {
     status=$?
     trap - EXIT
-    if [ "${WASM_POSIX_KEEP_BUILD_DIR:-0}" = "1" ]; then
+    if [ "${KANDELO_KEEP_BUILD_DIR:-0}" = "1" ]; then
         echo "==> Preserving libjpeg-turbo build directory: $WORK_DIR" >&2
     else
         rm -rf "$WORK_DIR"
@@ -23,8 +23,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
-OUT_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/libjpeg-turbo-install}"
+TARGET_ARCH="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
+OUT_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/libjpeg-turbo-install}"
 SRC_DIR="$WORK_DIR/source"
 BUILD_DIR="$WORK_DIR/build"
 STAGE_DIR="$WORK_DIR/stage"
@@ -34,8 +34,8 @@ if [ "$TARGET_ARCH" != "wasm32" ]; then
     exit 1
 fi
 
-SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
+export KANDELO_SYSROOT="$SYSROOT"
 if ! command -v cmake >/dev/null 2>&1; then
     echo "ERROR: required libjpeg-turbo build tool is unavailable: cmake" >&2
     exit 1
@@ -45,11 +45,11 @@ if [ ! -f "$SYSROOT/lib/libc.a" ]; then
     exit 1
 fi
 
-CC="$(command -v wasm32posix-cc || true)"
-AR="$(command -v wasm32posix-ar || true)"
-RANLIB="$(command -v wasm32posix-ranlib || true)"
-NM="$(command -v wasm32posix-nm || true)"
-STRIP="$(command -v wasm32posix-strip || true)"
+CC="$(command -v wasm32-kandelo-cc || true)"
+AR="$(command -v wasm32-kandelo-ar || true)"
+RANLIB="$(command -v wasm32-kandelo-ranlib || true)"
+NM="$(command -v wasm32-kandelo-nm || true)"
+STRIP="$(command -v wasm32-kandelo-strip || true)"
 for tool in "$CC" "$AR" "$RANLIB" "$NM" "$STRIP"; do
     if [ -z "$tool" ] || ! command -v "$tool" >/dev/null 2>&1; then
         echo "ERROR: required libjpeg-turbo SDK tool is unavailable: ${tool:-<empty>}" >&2

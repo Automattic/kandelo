@@ -21,10 +21,10 @@ extern crate alloc;
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use core::mem::size_of;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 #[cfg(test)]
-use wasm_posix_shared::fd_flags::FD_CLOEXEC;
-use wasm_posix_shared::fd_flags::FD_CLOFORK;
+use kandelo_shared::fd_flags::FD_CLOEXEC;
+use kandelo_shared::fd_flags::FD_CLOFORK;
 
 use crate::credentials::{Credentials, NGROUPS_MAX};
 use crate::fd::{FdEntry, FdTable, OpenFileDescRef};
@@ -298,7 +298,7 @@ fn read_directed_signal_state(r: &mut Reader<'_>) -> Result<PerThreadSignalState
     for _ in 0..count {
         let signum = r.read_u32()?;
         if signum == 0
-            || signum >= wasm_posix_shared::signal::NSIG
+            || signum >= kandelo_shared::signal::NSIG
             || pending & crate::signal::sig_bit(signum) == 0
         {
             return Err(Errno::EINVAL);
@@ -951,7 +951,7 @@ fn read_input_state(
             // corrupted/forged fork stream.
             if ring_len > crate::ofd::INPUT_RING_MAX_BYTES
                 || ring_len % core::mem::size_of::<
-                    wasm_posix_shared::input::KandeloInputEvent,
+                    kandelo_shared::input::KandeloInputEvent,
                 >() != 0
             {
                 return Err(Errno::EINVAL);
@@ -1394,7 +1394,7 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
         let ofd_index = r.read_u32()? as usize;
         let fd_flags = r.read_u32()?;
         // FD_CLOFORK: skip FDs marked close-on-fork
-        if fd_flags & wasm_posix_shared::fd_flags::FD_CLOFORK != 0 {
+        if fd_flags & kandelo_shared::fd_flags::FD_CLOFORK != 0 {
             continue;
         }
         fd_table.restore_entry(fd_num, FdEntry {
@@ -1715,7 +1715,7 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
     child.real_timer = Default::default();
     child.interrupt = Default::default();
     child.thread_name =
-        [0u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
+        [0u8; kandelo_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
     // The host selects ordinary versus vfork only after this common POSIX
     // state snapshot has been installed. Never inherit a parent's transient
     // borrowing marker through serialized process state.
@@ -2160,7 +2160,7 @@ pub fn deserialize_exec_state(buf: &[u8], pid: u32) -> Result<Process, Errno> {
     process.real_timer = Default::default();
     process.interrupt = Default::default();
     process.thread_name =
-        [0u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
+        [0u8; kandelo_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
     process.vfork_child = false;
     process.mask_waits.clear();
     process.caught_handler_depth = 0;
@@ -2219,7 +2219,7 @@ mod tests {
         }
         let kms = read_kms_fd_state(&mut Reader::new(&wire)).unwrap();
         let mut proc = Process::new(1);
-        let index = proc.ofd_table.create(FileType::CharDevice, wasm_posix_shared::flags::O_RDWR, -9, b"/dev/dri/card0".to_vec());
+        let index = proc.ofd_table.create(FileType::CharDevice, kandelo_shared::flags::O_RDWR, -9, b"/dev/dri/card0".to_vec());
         proc.ofd_table.get_mut(index).unwrap().dri_state = Some(crate::IoBox::try_new(
             crate::ofd::DriOfdState::Card { dri: crate::ofd::DriFdState::default(), kms: kms.into() }).unwrap());
         {
@@ -2268,7 +2268,7 @@ mod tests {
         let socket_index = proc.sockets.alloc(socket);
         let ofd_index = proc.ofd_table.create(
             FileType::Socket,
-            wasm_posix_shared::flags::O_RDWR,
+            kandelo_shared::flags::O_RDWR,
             -((socket_index as i64) + 1),
             b"/dev/socket".to_vec(),
         );
@@ -2534,7 +2534,7 @@ mod tests {
         let mut parent = Process::new(1);
         let ofd_idx = parent.ofd_table.create(
             FileType::Directory,
-            wasm_posix_shared::flags::O_RDONLY,
+            kandelo_shared::flags::O_RDONLY,
             700,
             b"/dir".to_vec(),
         );
@@ -2776,7 +2776,7 @@ mod tests {
 
     #[test]
     fn test_exec_state_filters_cloexec_fds() {
-        use wasm_posix_shared::fd_flags::FD_CLOEXEC;
+        use kandelo_shared::fd_flags::FD_CLOEXEC;
         let mut proc = Process::new(1);
         // fd 3 with CLOEXEC
         let ofd_ref = proc.ofd_table.create(
@@ -2800,7 +2800,7 @@ mod tests {
 
     #[test]
     fn exec_recomputes_ofd_ref_count_after_filtering_cloexec_alias() {
-        use wasm_posix_shared::fd_flags::FD_CLOEXEC;
+        use kandelo_shared::fd_flags::FD_CLOEXEC;
 
         let mut proc = Process::new(1);
         let ofd_idx = proc.ofd_table.create(
@@ -3065,7 +3065,7 @@ mod tests {
 
     #[test]
     fn test_fork_inherits_compact_memory_layout() {
-        use wasm_posix_shared::mmap::*;
+        use kandelo_shared::mmap::*;
         let mut proc = Process::new(1);
         let brk_base = 0x00200000;
         proc.memory.set_brk_base(brk_base);
@@ -3106,7 +3106,7 @@ mod tests {
 
     #[test]
     fn fork_inherits_more_mappings_than_a_heap_grown_in_pages_needs() {
-        use wasm_posix_shared::mmap::*;
+        use kandelo_shared::mmap::*;
         // A program that grows its heap one 64 KiB page at a time holds one
         // mapping per page, 4,096 of them at 256 MiB.
         const COUNT: usize = 6000;
@@ -3127,7 +3127,7 @@ mod tests {
 
     #[test]
     fn test_fork_inherits_mmap_mappings() {
-        use wasm_posix_shared::mmap::*;
+        use kandelo_shared::mmap::*;
         let mut proc = Process::new(1);
         // Parent has several mmap allocations
         let a1 = proc.memory.mmap_anonymous(
@@ -3181,14 +3181,14 @@ mod tests {
 
     #[test]
     fn test_fork_from_main_treats_parent_pthread_slots_as_free_memory() {
-        use wasm_posix_shared::mmap::*;
+        use kandelo_shared::mmap::*;
 
         let mut proc = Process::new(1);
         let slot_len = 0x40000;
         let first = proc.memory.reserve_host_region(slot_len);
         let second = proc.memory.reserve_host_region(slot_len);
-        assert_ne!(first, wasm_posix_shared::mmap::MAP_FAILED);
-        assert_ne!(second, wasm_posix_shared::mmap::MAP_FAILED);
+        assert_ne!(first, kandelo_shared::mmap::MAP_FAILED);
+        assert_ne!(second, kandelo_shared::mmap::MAP_FAILED);
         assert_eq!(proc.memory.reserved_regions().len(), 2);
 
         let mut buf = vec![0u8; 64 * 1024];
@@ -3219,7 +3219,7 @@ mod tests {
 
     #[test]
     fn test_fork_from_pthread_can_keep_one_region() {
-        use wasm_posix_shared::mmap::*;
+        use kandelo_shared::mmap::*;
 
         let mut proc = Process::new(1);
         let slot_len = 0x40000;

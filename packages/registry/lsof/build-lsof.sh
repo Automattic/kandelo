@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the in-tree lsof.c (a small /proc reader) for wasm32-posix-kernel.
+# Build the in-tree lsof.c (a small /proc reader) for Kandelo.
 # Source: examples/lsof.c.  Not the upstream lsof — this is a minimal
 # implementation tailored to this kernel's procfs.
 
@@ -18,9 +18,9 @@ OUT_BIN="$WORK_DIR/lsof.wasm"
 
 # A resolver/Formula caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
 if [ ! -f "$SRC" ] || [ -L "$SRC" ]; then
@@ -31,7 +31,7 @@ fi
 source "$REPO_ROOT/sdk/activate.sh"
 
 echo "==> Building lsof.wasm from $SRC"
-wasm32posix-cc -O2 "$SRC" -o "$OUT_BIN"
+wasm32-kandelo-cc -O2 "$SRC" -o "$OUT_BIN"
 
 ls -lh "$OUT_BIN"
 echo "==> lsof built successfully!"

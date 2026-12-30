@@ -20,17 +20,17 @@ for variable in CC CXX AR RANLIB AS LD NM ARFLAGS CFLAGS CXXFLAGS CPPFLAGS LDFLA
     fi
 done
 [ "$CARGO_TARGET_DIR" = "$KANDELO_AUDIT_FIXTURE_ROOT/target" ]
-[ "$WASM_POSIX_DEP_WORK_DIR" = "$KANDELO_AUDIT_FIXTURE_ROOT/work" ]
+[ "$KANDELO_DEP_WORK_DIR" = "$KANDELO_AUDIT_FIXTURE_ROOT/work" ]
 [ "$*" = 'run -p xtask --target fixture-host --quiet -- check-package-imports --require-startup fixture.wasm' ]
 printf 'native boundary accepted\n' > "$KANDELO_AUDIT_FIXTURE_ROOT/marker"
 SH
 chmod 0755 "$test_root/bin/rustc" "$test_root/bin/cargo"
 env PATH="$test_root/bin:$PATH" KANDELO_AUDIT_FIXTURE_ROOT="$test_root" \
-    CARGO_TARGET_DIR="$test_root/target" WASM_POSIX_DEP_WORK_DIR="$test_root/work" \
-    CC=wasm32posix-cc CXX=wasm32posix-c++ AR=wasm32posix-ar RANLIB=wasm32posix-ranlib \
+    CARGO_TARGET_DIR="$test_root/target" KANDELO_DEP_WORK_DIR="$test_root/work" \
+    CC=wasm32-kandelo-cc CXX=wasm32-kandelo-c++ AR=wasm32-kandelo-ar RANLIB=wasm32-kandelo-ranlib \
     AS=cross-as LD=cross-ld NM=cross-nm ARFLAGS=cross-ar-flags \
     CFLAGS=-matomics CXXFLAGS=-matomics CPPFLAGS=-matomics LDFLAGS=-matomics \
-    TARGET_CC=wasm32posix-cc TARGET_CXX=wasm32posix-c++ TARGET_AR=wasm32posix-ar \
+    TARGET_CC=wasm32-kandelo-cc TARGET_CXX=wasm32-kandelo-c++ TARGET_AR=wasm32-kandelo-ar \
     TARGET_CFLAGS=-matomics TARGET_CXXFLAGS=-matomics \
     RUSTFLAGS=cross-rust-flags CARGO_ENCODED_RUSTFLAGS=cross-rust-flags \
     bash "$REPO_ROOT/scripts/check-package-imports.sh" --require-startup fixture.wasm

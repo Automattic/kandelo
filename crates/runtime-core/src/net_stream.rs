@@ -13,7 +13,7 @@
 
 use alloc::collections::BTreeMap;
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use crate::outside_pipes::{self, Owner};
 use crate::pipe::{DEFAULT_PIPE_CAPACITY, PipeBuffer, PipeTable};
@@ -354,7 +354,7 @@ impl Carried {
         let incoming = self.pipes.incoming();
         if !incoming.has_readers() || incoming.read_shutdown() {
             if !core::mem::replace(&mut self.unread, true) {
-                let _ = host.host_net_shutdown(handle, wasm_posix_shared::socket::SHUT_RD);
+                let _ = host.host_net_shutdown(handle, kandelo_shared::socket::SHUT_RD);
             }
             return Ok(());
         }
@@ -388,7 +388,7 @@ impl Carried {
         }
         if !self.written && !outgoing.is_write_end_open() {
             self.written = true;
-            host.host_net_shutdown(handle, wasm_posix_shared::socket::SHUT_WR)?;
+            host.host_net_shutdown(handle, kandelo_shared::socket::SHUT_WR)?;
         }
         Ok(())
     }

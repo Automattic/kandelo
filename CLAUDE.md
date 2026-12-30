@@ -308,7 +308,7 @@ Read [package and build guidance](docs/agent-guidance/packages-and-builds.md)
 before changing recipes, patches, build scripts, resolver/cache behavior,
 indexes or package artifacts. `package.toml` owns the portable recipe;
 `build.toml` owns project build/publish state. Declare every dependency,
-install only into `WASM_POSIX_DEP_OUT_DIR`, honor the resolver contract and
+install only into `KANDELO_DEP_OUT_DIR`, honor the resolver contract and
 produce declared outputs. SDK/sysroot-free recipes may declare
 `[build].toolchain = "none"` only after reviewing the script and helpers.
 Fork-using packages must use `scripts/run-wasm-fork-instrument.sh`.

@@ -27,7 +27,7 @@ vi.mock('node:child_process', async original => {
   return {
     ...actual,
     execFileSync: ((file: string, ...rest: unknown[]) => {
-      if (String(file).endsWith('wasm32posix-shared-memory')) translatorRuns.count++;
+      if (String(file).endsWith('wasm32-kandelo-shared-memory')) translatorRuns.count++;
       return (actual.execFileSync as (...args: unknown[]) => unknown)(file, ...rest);
     }) as typeof actual.execFileSync,
   };

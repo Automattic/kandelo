@@ -19,7 +19,7 @@ REPO_ROOT="$(cd "$HERE/../../.." && pwd)"
 source "$REPO_ROOT/scripts/install-package-man-pages.sh"
 kandelo_man_pages_stage_source "$HERE"
 SRC="$KANDELO_MAN_PAGES_SOURCE"
-VERSION="${WASM_POSIX_DEP_VERSION:?}"
+VERSION="${KANDELO_DEP_VERSION:?}"
 # help2man dates each page from SOURCE_DATE_EPOCH; the dev shell's clock
 # reads 1980.
 DATE="$(kandelo_man_pages_release_date "$VERSION" 1.20=2026-11-07)"

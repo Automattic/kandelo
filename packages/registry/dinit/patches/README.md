@@ -1,7 +1,7 @@
 # dinit patches
 
 `build-dinit.sh` applies every `*.patch` here, in lexical order, to the
-verified upstream dinit source before cross-compiling it for wasm32-posix.
+verified upstream dinit source before cross-compiling it for wasm32-kandelo.
 
 Patches 0001 and 0002 are **platform-level adaptations/optimizations for
 Kandelo**, not package-specific hacks or workarounds for a single demo. They

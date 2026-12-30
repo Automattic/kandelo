@@ -1,8 +1,8 @@
 use super::*;
 use crate::process::test_host::GuestMemoryHost;
 use alloc::vec;
-use wasm_posix_shared::flags::{O_DIRECTORY, O_RDONLY};
-use wasm_posix_shared::platform_limits::{
+use kandelo_shared::flags::{O_DIRECTORY, O_RDONLY};
+use kandelo_shared::platform_limits::{
     ARG_MAX_BYTES, PATH_MAX_BYTES, TEXT_PIECE_BYTES,
 };
 

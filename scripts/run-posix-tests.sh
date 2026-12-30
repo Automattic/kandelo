@@ -97,7 +97,7 @@ LLVM_BIN="$(find_llvm_bin)"
 # ── Toolchain: the SDK owns the target/link contract ──
 #
 # Conformance binaries must be built the way user software is built.
-# `crates/kandelo-cc/src/flags.rs` is the single authority for the wasm32posix
+# `crates/kandelo-cc/src/flags.rs` is the single authority for the wasm32-kandelo
 # target triple, the guest syscall glue, crt1/libc ordering, the pinned
 # wasm-ld, the host-imports allowance file that bounds what may stay
 # undefined, and the process memory layout (8 MiB main-thread shadow
@@ -108,12 +108,12 @@ LLVM_BIN="$(find_llvm_bin)"
 #
 # Deliberately NOT named CC. That name is already exported in the dev
 # shell, and bash keeps the export attribute when you assign to an
-# exported name, so `CC=.../wasm32posix-cc` would reach every child this
+# exported name, so `CC=.../wasm32-kandelo-cc` would reach every child this
 # script starts -- including the `cargo build -p xtask` that
 # abi_contract_stamp_prepare and scripts/resolve-binary.sh run, whose
 # cc-rs build scripts would then compile host objects with a wasm
 # cross-compiler.
-WASM32_CC="$REPO_ROOT/sdk/bin/wasm32posix-cc"
+WASM32_CC="$REPO_ROOT/sdk/bin/wasm32-kandelo-cc"
 
 # ── Compile flags ─────────────────────────────────────────
 #
@@ -428,7 +428,7 @@ conformance_preflight posix node || exit 1
 abi_contract_stamp_prepare || exit 1
 # Every case starts its own Node process. Give them all this xtask, so none
 # builds its own.
-export WASM_POSIX_XTASK_BIN="$KANDELO_ABI_STAMP_XTASK"
+export KANDELO_XTASK_BIN="$KANDELO_ABI_STAMP_XTASK"
 conformance_check_node_rootfs || exit 1
 CASE_SETUP_FILE="$(mktemp)"
 trap 'rm -f "$CASE_SETUP_FILE"' EXIT

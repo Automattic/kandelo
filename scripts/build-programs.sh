@@ -163,16 +163,16 @@ LLVM_BIN="$(find_llvm_bin)"
 # guess each program's heap base. CLAUDE.md requires build scripts to use
 # the worktree-local SDK; one copy of a rule cannot disagree with itself.
 #
-# Absolute paths, never bare names: a bare `wasm32posix-c++` resolves through
+# Absolute paths, never bare names: a bare `wasm32-kandelo-c++` resolves through
 # PATH and can pick up a different worktree's SDK.
 #
 # Deliberately NOT named CC/CXX. Those names are already exported in the dev
 # shell, and bash keeps the export attribute when you assign to an exported
-# name -- so `CC=.../wasm32posix-cc` would reach every child process,
+# name -- so `CC=.../wasm32-kandelo-cc` would reach every child process,
 # including the host `cargo run -p xtask` calls below, whose cc-rs build
 # scripts would then try to compile host objects with a wasm cross-compiler.
-WASM64_CC="$REPO_ROOT/sdk/bin/wasm64posix-cc"
-WASM64_CXX="$REPO_ROOT/sdk/bin/wasm64posix-c++"
+WASM64_CC="$REPO_ROOT/sdk/bin/wasm64-kandelo-cc"
+WASM64_CXX="$REPO_ROOT/sdk/bin/wasm64-kandelo-c++"
 WASM_OPT="$(command -v wasm-opt 2>/dev/null || true)"
 
 # Stage fixture libraries over a fresh SDK copy so package builds see only
@@ -184,8 +184,8 @@ cp -RL "$SDK_SYSROOT/." "$SYSROOT/"
 
 # Scope the override to wasm32 fixture compiles. Package resolves and wasm64
 # fixture compiles continue to select their own SDK sysroots.
-WASM32_CC=(env "WASM_POSIX_SYSROOT=$SYSROOT" "$REPO_ROOT/sdk/bin/wasm32posix-cc")
-WASM32_CXX=(env "WASM_POSIX_SYSROOT=$SYSROOT" "$REPO_ROOT/sdk/bin/wasm32posix-c++")
+WASM32_CC=(env "KANDELO_SYSROOT=$SYSROOT" "$REPO_ROOT/sdk/bin/wasm32-kandelo-cc")
+WASM32_CXX=(env "KANDELO_SYSROOT=$SYSROOT" "$REPO_ROOT/sdk/bin/wasm32-kandelo-c++")
 
 # Everything the SDK already supplies is deliberately absent here. Its
 # compile_flags() (crates/kandelo-cc/src/flags.rs) owns --target, -matomics,
@@ -273,7 +273,7 @@ build_program() {
     rm -f "$raw_wasm"
 }
 
-# Build a C++ program via the SDK's wasm32posix-c++ wrapper. The SDK
+# Build a C++ program via the SDK's wasm32-kandelo-c++ wrapper. The SDK
 # injects the toolchain's standard compile + link flags, the channel
 # syscall glue, the C++ runtime stubs (cxxrt.c), and the sysroot path.
 # libc++ comes from the resolved libcxx package (libcxx_flags), not from
@@ -406,7 +406,7 @@ if ls "$REPO_ROOT"/programs/sdl2_*.c >/dev/null 2>&1 \
     # sdl2.pc carries those flags (-Wl,-u and -Wl,--export); these fixtures
     # name SDL's archives by hand, so they take only those.
     read -r -a SDL2_RUNTIME_EXPORT_FLAGS <<< "$(PKG_CONFIG_PATH="$SDL2_PREFIX/lib/pkgconfig" \
-        wasm32posix-pkg-config --libs-only-other sdl2)"
+        wasm32-kandelo-pkg-config --libs-only-other sdl2)"
     if [ "${#SDL2_RUNTIME_EXPORT_FLAGS[@]}" -eq 0 ]; then
         echo "Error: sdl2.pc carries no export flags for libudev.so" >&2
         exit 1

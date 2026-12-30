@@ -308,7 +308,7 @@ digest.
 **Bounded staging.** The descriptor sizes its buffer from `size`. Before
 issuing 605, the import answers `-22` unless `op` is 1 to 6 and `size` is
 that op's struct size, read from `KGPU2_OP_ARG_SIZES`, which `dump-abi`
-generates from `wasm_posix_shared::kgpu` into `host/src/generated/abi.ts`.
+generates from `kandelo_shared::kgpu` into `host/src/generated/abi.ts`.
 The host therefore never stages more than the largest op struct. The
 kernel checks the size again.
 
@@ -535,7 +535,7 @@ GPU branch merges: any later change is a new version. Its wire
 contract (op numbers, argument struct sizes and field offsets, buffer
 access bits and reset classes) is recorded as the kgpu2 entry's `wire` map
 in `abi/program-extensions.json`, generated from
-`wasm_posix_shared::kgpu`. A change to any of them fails
+`kandelo_shared::kgpu`. A change to any of them fails
 `cargo xtask program-extensions --check` until the record is regenerated,
 so it shows in review as the ABI change it is. The record is not a
 program-digest input.

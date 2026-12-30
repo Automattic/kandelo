@@ -2,7 +2,7 @@
 //! no_std + alloc. Parses ZIP central-directory metadata and extracts
 //! member bytes in stored, Deflate, and Zstandard archives.
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 /// End Of Central Directory record signature ("PK\x05\x06" LE).
 const EOCD_SIG: u32 = 0x0605_4b50;

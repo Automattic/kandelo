@@ -6,7 +6,7 @@ use crate::{
 };
 use alloc::{borrow::Cow, format, string::String, vec::Vec};
 use serde::Deserialize;
-use wasm_posix_program_abi::program_extensions::{
+use kandelo_program_abi::program_extensions::{
     memory_group_growth_v1 as growth, memory_group_v3 as G,
 };
 use wasmparser::{Parser, Payload, TypeRef};

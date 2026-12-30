@@ -45,7 +45,7 @@ function loadProgramWasm(path: string): ArrayBuffer {
 }
 
 function createProcessMemory(initialPages: number): WebAssembly.Memory {
-  // fbtest is wasm32 (compiled with wasm32posix-cc).
+  // fbtest is wasm32 (compiled with wasm32-kandelo-cc).
   return new WebAssembly.Memory({
     initial: initialPages,
     maximum: MAX_PAGES,

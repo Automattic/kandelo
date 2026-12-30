@@ -9,7 +9,7 @@ use std::println;
 use std::string::String;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::vec::Vec;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 pub type Names = BTreeMap<String, Arc<Mutex<Bytes>>>;
 

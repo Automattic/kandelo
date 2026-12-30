@@ -43,34 +43,34 @@ if [ ! -f "$SOURCE" ] || [ -L "$SOURCE" ]; then
     exit 1
 fi
 
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
-QTBASE="${WASM_POSIX_DEP_QTBASE_DIR:?WASM_POSIX_DEP_QTBASE_DIR not set (must be invoked via cargo xtask build-deps resolve qtgallery)}"
-LIBDBUS="${WASM_POSIX_DEP_LIBDBUS_DIR:?WASM_POSIX_DEP_LIBDBUS_DIR not set}"
-FONTCONFIG="${WASM_POSIX_DEP_FONTCONFIG_DIR:?WASM_POSIX_DEP_FONTCONFIG_DIR not set}"
-FREETYPE="${WASM_POSIX_DEP_FREETYPE_DIR:?WASM_POSIX_DEP_FREETYPE_DIR not set}"
-HARFBUZZ="${WASM_POSIX_DEP_HARFBUZZ_DIR:?WASM_POSIX_DEP_HARFBUZZ_DIR not set}"
-LIBPNG="${WASM_POSIX_DEP_LIBPNG_DIR:?WASM_POSIX_DEP_LIBPNG_DIR not set}"
-LIBXML2="${WASM_POSIX_DEP_LIBXML2_DIR:?WASM_POSIX_DEP_LIBXML2_DIR not set}"
-LIBFFI="${WASM_POSIX_DEP_LIBFFI_DIR:?WASM_POSIX_DEP_LIBFFI_DIR not set}"
-LIBICONV="${WASM_POSIX_DEP_LIBICONV_DIR:?WASM_POSIX_DEP_LIBICONV_DIR not set}"
-LIBXKBCOMMON="${WASM_POSIX_DEP_LIBXKBCOMMON_DIR:?WASM_POSIX_DEP_LIBXKBCOMMON_DIR not set}"
-LIBWAYLAND="${WASM_POSIX_DEP_LIBWAYLAND_DIR:?WASM_POSIX_DEP_LIBWAYLAND_DIR not set}"
-ZLIB="${WASM_POSIX_DEP_ZLIB_DIR:?WASM_POSIX_DEP_ZLIB_DIR not set}"
-LIBCXX="${WASM_POSIX_DEP_LIBCXX_DIR:?WASM_POSIX_DEP_LIBCXX_DIR not set}"
+QTBASE="${KANDELO_DEP_QTBASE_DIR:?KANDELO_DEP_QTBASE_DIR not set (must be invoked via cargo xtask build-deps resolve qtgallery)}"
+LIBDBUS="${KANDELO_DEP_LIBDBUS_DIR:?KANDELO_DEP_LIBDBUS_DIR not set}"
+FONTCONFIG="${KANDELO_DEP_FONTCONFIG_DIR:?KANDELO_DEP_FONTCONFIG_DIR not set}"
+FREETYPE="${KANDELO_DEP_FREETYPE_DIR:?KANDELO_DEP_FREETYPE_DIR not set}"
+HARFBUZZ="${KANDELO_DEP_HARFBUZZ_DIR:?KANDELO_DEP_HARFBUZZ_DIR not set}"
+LIBPNG="${KANDELO_DEP_LIBPNG_DIR:?KANDELO_DEP_LIBPNG_DIR not set}"
+LIBXML2="${KANDELO_DEP_LIBXML2_DIR:?KANDELO_DEP_LIBXML2_DIR not set}"
+LIBFFI="${KANDELO_DEP_LIBFFI_DIR:?KANDELO_DEP_LIBFFI_DIR not set}"
+LIBICONV="${KANDELO_DEP_LIBICONV_DIR:?KANDELO_DEP_LIBICONV_DIR not set}"
+LIBXKBCOMMON="${KANDELO_DEP_LIBXKBCOMMON_DIR:?KANDELO_DEP_LIBXKBCOMMON_DIR not set}"
+LIBWAYLAND="${KANDELO_DEP_LIBWAYLAND_DIR:?KANDELO_DEP_LIBWAYLAND_DIR not set}"
+ZLIB="${KANDELO_DEP_ZLIB_DIR:?KANDELO_DEP_ZLIB_DIR not set}"
+LIBCXX="${KANDELO_DEP_LIBCXX_DIR:?KANDELO_DEP_LIBCXX_DIR not set}"
 
 source "$REPO_ROOT/sdk/activate.sh"
 # WHY a private sysroot: the SDK sysroot carries libc only. libc++'s headers
 # live in the resolved libcxx package, so project them over the SDK seed for
 # this build (the pattern every C++ recipe uses), or <type_traits> and the
 # rest of the C++ library are not found.
-WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot qtgallery "$REPO_ROOT/sysroot" libcxx)"
-export WASM_POSIX_SYSROOT
+KANDELO_SYSROOT="$(kandelo_package_prepare_private_sysroot qtgallery "$REPO_ROOT/sysroot" libcxx)"
+export KANDELO_SYSROOT
 
-for tool in wasm32posix-c++; do
+for tool in wasm32-kandelo-c++; do
     command -v "$tool" >/dev/null || {
         echo "ERROR: $tool not found — run through scripts/dev-shell.sh" >&2
         exit 1
@@ -79,7 +79,7 @@ done
 
 echo "==> Building qtgallery (the Omarchy theme gallery)..."
 RAW="$WORK_DIR/qtgallery.raw.wasm"
-wasm32posix-c++ \
+wasm32-kandelo-c++ \
     -O2 -std=c++17 -fwasm-exceptions \
     -nostdinc++ -isystem "$LIBCXX/include/c++/v1" -L"$LIBCXX/lib" \
     -D__linux__=1 -DQT_LINUXBASE \
@@ -107,8 +107,8 @@ wasm32posix-c++ \
     "$LIBXKBCOMMON/lib/libxkbcommon.a" \
     "$LIBWAYLAND/lib/libwayland-client.a" \
     "$LIBWAYLAND/lib/libwayland-cursor.a" \
-    "$WASM_POSIX_SYSROOT/lib/libgbm.a" \
-    "$WASM_POSIX_SYSROOT/lib/libdrm.a" \
+    "$KANDELO_SYSROOT/lib/libgbm.a" \
+    "$KANDELO_SYSROOT/lib/libdrm.a" \
     "$ZLIB/lib/libz.a" \
     "$LIBCXX/lib/libc++.a" \
     "$LIBCXX/lib/libc++abi.a" \

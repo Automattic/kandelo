@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Build libevdev (libevdev.a) for wasm32-posix-kernel through upstream's
-# meson build with the SDK cross file (sdk/meson/wasm32posix.ini).
+# Build libevdev (libevdev.a) for Kandelo through upstream's
+# meson build with the SDK cross file (sdk/meson/wasm32-kandelo.ini).
 #
 # libevdev compiles against its own bundled Linux UAPI headers
 # (include/linux/linux/), not the build host's. patches/0001 lets
@@ -15,10 +15,10 @@
 # `cargo xtask build-deps resolve libevdev`, env vars are set by the
 # resolver:
 #
-#     WASM_POSIX_DEP_OUT_DIR          # install prefix
-#     WASM_POSIX_DEP_VERSION          # upstream version
-#     WASM_POSIX_DEP_SOURCE_URL       # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256    # expected sha256 of the tarball
+#     KANDELO_DEP_OUT_DIR          # install prefix
+#     KANDELO_DEP_VERSION          # upstream version
+#     KANDELO_DEP_SOURCE_URL       # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256    # expected sha256 of the tarball
 
 set -euo pipefail
 
@@ -30,17 +30,17 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/libevdev-src"
 
-LIBEVDEV_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/libevdev-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+LIBEVDEV_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/libevdev-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/libevdev-build"
 UAPI_DIR="$KANDELO_PACKAGE_WORK_DIR/libevdev-uapi"
-CROSS_FILE="$REPO_ROOT/sdk/meson/wasm32posix.ini"
+CROSS_FILE="$REPO_ROOT/sdk/meson/wasm32-kandelo.ini"
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Enter scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Enter scripts/dev-shell.sh." >&2
     exit 1
 fi
 
@@ -48,7 +48,7 @@ fi
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified libevdev $LIBEVDEV_VERSION source..."
     kandelo_package_stage_verified_source libevdev "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
     patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0001-linux-uapi-headers-off-linux-and-freebsd.patch"
 fi
@@ -57,7 +57,7 @@ fi
 rm -rf "$BUILD_DIR" "$UAPI_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: libevdev resolver output directory must start empty" >&2
         exit 1

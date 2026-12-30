@@ -4,7 +4,7 @@ use crate::terminal::TerminalState;
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use core::cell::UnsafeCell;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 /// Maximum number of concurrent PTY pairs.
 pub const MAX_PTYS: usize = 64;
@@ -270,7 +270,7 @@ impl PtyPair {
         if !took_output && self.takes_output() {
             // One long write must not keep its memory for the terminal's life.
             self.output_buf.shrink_to(OUTPUT_LIMIT);
-            use wasm_posix_shared::epoll::{EPOLLOUT, EPOLLWRNORM};
+            use kandelo_shared::epoll::{EPOLLOUT, EPOLLWRNORM};
             crate::epoll::notify(crate::epoll::Source::Pty(self.index, false), EPOLLOUT | EPOLLWRNORM);
         }
     }
@@ -314,7 +314,7 @@ impl PtyPair {
     /// nobody writes any more.
     pub fn tell_host(&mut self) {
         if self.started_with != 0 && !core::mem::replace(&mut self.host_told, true) {
-            crate::device_notice::push(wasm_posix_shared::device_notice_wire::KIND_TERMINAL, self.started_with, 0);
+            crate::device_notice::push(kandelo_shared::device_notice_wire::KIND_TERMINAL, self.started_with, 0);
         }
     }
 
@@ -326,7 +326,7 @@ impl PtyPair {
         }
         self.master_refs -= 1;
         if self.master_refs == 0 {
-            crate::epoll::notify(crate::epoll::Source::Pty(self.index, false), wasm_posix_shared::epoll::EPOLLHUP);
+            crate::epoll::notify(crate::epoll::Source::Pty(self.index, false), kandelo_shared::epoll::EPOLLHUP);
             crate::wakeup::push_pty_readiness();
             if let Ok(leader @ 1..) = u32::try_from(self.terminal.session_id) {
                 crate::process_table::queue_terminal_hangup(leader);
@@ -338,7 +338,7 @@ impl PtyPair {
     pub fn close_slave(&mut self) {
         self.slave_refs = self.slave_refs.saturating_sub(1);
         if self.slave_refs == 0 {
-            crate::epoll::notify(crate::epoll::Source::Pty(self.index, true), wasm_posix_shared::epoll::EPOLLHUP);
+            crate::epoll::notify(crate::epoll::Source::Pty(self.index, true), kandelo_shared::epoll::EPOLLHUP);
             crate::wakeup::push_pty_readiness();
             self.tell_host();
         }
@@ -611,7 +611,7 @@ mod tests {
         let _pty_table = test_table_lock();
         reset_table();
         let notices = || crate::device_notice::take(9).into_iter().map(|notice| (notice.kind, notice.id)).collect::<alloc::vec::Vec<_>>();
-        const TOLD: (u32, u32) = (wasm_posix_shared::device_notice_wire::KIND_TERMINAL, 41);
+        const TOLD: (u32, u32) = (kandelo_shared::device_notice_wire::KIND_TERMINAL, 41);
         notices();
         let guests_own = get_pty(alloc_pty(0, 0).unwrap()).unwrap();
         guests_own.slave_write(b"x");
@@ -969,7 +969,7 @@ mod tests {
             assert!(pty.process_master_input(b).is_none());
         }
         let sig = pty.process_master_input(0x03); // Ctrl-C
-        assert_eq!(sig, Some(wasm_posix_shared::signal::SIGINT));
+        assert_eq!(sig, Some(kandelo_shared::signal::SIGINT));
 
         // Input buffers should be flushed
         assert!(!pty.slave_has_data());
@@ -995,7 +995,7 @@ mod tests {
 
         // Ctrl-C in raw mode with ISIG should still generate signal
         let sig = pty.process_master_input(0x03);
-        assert_eq!(sig, Some(wasm_posix_shared::signal::SIGINT));
+        assert_eq!(sig, Some(kandelo_shared::signal::SIGINT));
 
         // No data passed to slave (signal consumed the byte)
         assert!(!pty.slave_has_data());

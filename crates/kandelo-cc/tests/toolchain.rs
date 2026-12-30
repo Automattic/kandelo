@@ -87,7 +87,7 @@ fn finds_llvm_from_auto_detection() {
     let bin_dir = bin.path().to_str().unwrap();
 
     let mut env = EnvGuard::new();
-    env.set("WASM_POSIX_LLVM_DIR", None);
+    env.set("KANDELO_LLVM_DIR", None);
     env.set("LLVM_BIN", None);
     env.set("LLVM_PREFIX", None);
     env.set("PATH", Some(bin_dir));
@@ -99,14 +99,14 @@ fn finds_llvm_from_auto_detection() {
 #[test]
 fn resolves_sysroot_relative_to_the_sdk_root() {
     let mut env = EnvGuard::new();
-    env.set("WASM_POSIX_SYSROOT", None);
+    env.set("KANDELO_SYSROOT", None);
     assert!(find_sysroot(WasmArch::Wasm32).unwrap().contains("sysroot"));
 }
 
 #[test]
 fn selects_the_sysroot_matching_the_compiler_architecture() {
     let mut env = EnvGuard::new();
-    env.set("WASM_POSIX_SYSROOT", None);
+    env.set("KANDELO_SYSROOT", None);
     assert_eq!(
         basename(&find_sysroot(WasmArch::Wasm32).unwrap()),
         "sysroot"
@@ -122,7 +122,7 @@ fn selects_the_sysroot_matching_the_compiler_architecture() {
 #[test]
 fn resolves_glue_dir_relative_to_the_sdk_root() {
     let mut env = EnvGuard::new();
-    env.set("WASM_POSIX_GLUE_DIR", None);
+    env.set("KANDELO_GLUE_DIR", None);
     assert!(find_glue_dir().unwrap().contains("libc/glue"));
 }
 
@@ -167,7 +167,7 @@ fn a_glue_directory_without_the_digest_is_an_error() {
 
 #[test]
 fn archive_tools_do_not_require_any_sysroot() {
-    // wasm{32,64}posix-ar/-ranlib/-nm only run the LLVM binutils. Neither
+    // wasm{32,64}-kandelo-ar/-ranlib/-nm only run the LLVM binutils. Neither
     // architecture's libc is an input, so a tree with only sysroot64 (or no
     // sysroot at all) must still archive objects.
     let bin = TempDir::new("kandelo-cc-llvm-").unwrap();
@@ -184,9 +184,9 @@ fn archive_tools_do_not_require_any_sysroot() {
     let missing_sysroot = bin.path().join("no-such-sysroot");
 
     let mut env = EnvGuard::new();
-    env.set("WASM_POSIX_LLVM_DIR", Some(bin.path().to_str().unwrap()));
+    env.set("KANDELO_LLVM_DIR", Some(bin.path().to_str().unwrap()));
     env.set(
-        "WASM_POSIX_SYSROOT",
+        "KANDELO_SYSROOT",
         Some(missing_sysroot.to_str().unwrap()),
     );
     for tool in ["llvm-ar", "llvm-ranlib", "llvm-nm"] {

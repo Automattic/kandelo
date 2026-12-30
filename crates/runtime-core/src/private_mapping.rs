@@ -5,7 +5,7 @@
 use crate::{IoBox, io_owner::IoRc, process::{HostIO, Process}};
 use crate::descriptor_backing::BackingReleaseEffects;
 use crate::ofd::FileType;
-use wasm_posix_shared::{Errno, WasmStat, flags};
+use kandelo_shared::{Errno, WasmStat, flags};
 
 struct Release {
     effects: BackingReleaseEffects,
@@ -117,7 +117,7 @@ impl Source {
             _ => return Err(Errno::ENODEV),
         };
         let stat = crate::syscalls::fstat_ofd(proc, host, entry.ofd_ref.0)?;
-        if stat.st_mode & wasm_posix_shared::mode::S_IFMT != wasm_posix_shared::mode::S_IFREG { return Err(Errno::ENODEV); }
+        if stat.st_mode & kandelo_shared::mode::S_IFMT != kandelo_shared::mode::S_IFREG { return Err(Errno::ENODEV); }
         // Pay for the file label/Rc as well as the separately admitted source
         // and close node. Cloned VMAs share these credits rather than re-pin.
         let metadata = ofd.path.len().checked_add(11 + core::mem::size_of::<crate::memory::MappingFile>() + 4 * core::mem::size_of::<usize>())

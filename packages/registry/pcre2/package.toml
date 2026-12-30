@@ -1,6 +1,6 @@
 # Per-library manifest for pcre2. See docs/package-management.md.
 #
-# Ports PCRE2 10.44's 8-bit library (libpcre2-8.a) to wasm32-posix-kernel.
+# Ports PCRE2 10.44's 8-bit library (libpcre2-8.a) to Kandelo.
 # glib's gregex.c compiles against it, so GRegex — and the
 # g_regex_error_quark that glibmm's Glib::Error::register_init() calls
 # at startup — resolve inside libglib-2.0.a instead of staying imports.

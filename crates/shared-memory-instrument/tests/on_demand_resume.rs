@@ -8,7 +8,7 @@ use fork_instrument::{Options, pipeline};
 use shared_memory_instrument::{translate, translate_side_module};
 use std::{borrow::Cow, fs, path::Path, process::Command};
 use wasm_encoder::{CustomSection, Encode};
-use wasm_posix_program_abi::abi;
+use kandelo_program_abi::abi;
 use wasmparser::{Operator, Parser, Payload, Validator, WasmFeatures};
 
 const DIGEST: [u8; 32] = [0x42; 32];
@@ -58,7 +58,7 @@ fn source() -> String {
         (br_if $again (i32.lt_u (local.get $i) (i32.const 4)))))
     (i32.store (i32.const 512) (local.get $acc))
     (local.get $acc)))"#,
-        wasm_posix_program_abi::ABI_VERSION
+        kandelo_program_abi::ABI_VERSION
     )
 }
 
@@ -81,7 +81,7 @@ fn side_source() -> Vec<u8> {
     (call $callback (local.get $x))
     i32.add
     (global.set $sp (i32.add (local.get $fp) (i32.const 16)))))"#,
-        wasm_posix_program_abi::ABI_VERSION
+        kandelo_program_abi::ABI_VERSION
     ))
     .unwrap();
     // `dylink.0` must be the first section.

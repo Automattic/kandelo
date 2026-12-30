@@ -28,7 +28,7 @@ for page in file:1 magic:5; do
     kandelo_man_pages_substitute "$SRC/doc/${page%%:*}.man" \
         "$SRC/doc/${page%%:*}.${page#*:}" \
         '__CSECTION__=1' '__FSECTION__=5' \
-        "__VERSION__=$WASM_POSIX_DEP_VERSION" \
+        "__VERSION__=$KANDELO_DEP_VERSION" \
         '__MAGIC__=/usr/share/misc/magic'
 done
 

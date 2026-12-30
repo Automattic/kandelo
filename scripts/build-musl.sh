@@ -4,8 +4,8 @@ set -euo pipefail
 # Build musl libc as a static library targeting wasm32 or wasm64.
 #
 # Usage:
-#   scripts/build-musl.sh              # build wasm32posix (default)
-#   scripts/build-musl.sh --arch wasm64posix   # build wasm64posix
+#   scripts/build-musl.sh              # build wasm32-kandelo (default)
+#   scripts/build-musl.sh --arch wasm64-kandelo   # build wasm64-kandelo
 #   scripts/build-musl.sh --shared-objects <dir>   # compile libc.so's objects
 #
 # Approach:
@@ -19,7 +19,7 @@ MUSL_DIR="$REPO_ROOT/libc/musl"
 OVERLAY_DIR="$REPO_ROOT/libc/musl-overlay"
 
 # Parse arguments
-ARCH="wasm32posix"
+ARCH="wasm32-kandelo"
 ENSURE=0
 CORE_ONLY=0
 SHARED_OBJECTS=
@@ -36,20 +36,20 @@ while [ $# -gt 0 ]; do
 done
 
 case "$ARCH" in
-    wasm32posix)
+    wasm32-kandelo)
         TARGET="wasm32-unknown-unknown"
         SYSROOT="$REPO_ROOT/sysroot"
         SETJMP_DIR="wasm32"
-        SIGSETJMP_DIR="wasm32posix"
+        SIGSETJMP_DIR="wasm32-kandelo"
         ;;
-    wasm64posix)
+    wasm64-kandelo)
         TARGET="wasm64-unknown-unknown"
         SYSROOT="$REPO_ROOT/sysroot64"
         SETJMP_DIR="wasm32"  # TODO: may need wasm64 variant
-        SIGSETJMP_DIR="wasm32posix"  # Same signal implementation
+        SIGSETJMP_DIR="wasm32-kandelo"  # Same signal implementation
         ;;
     *)
-        echo "Error: unsupported arch '$ARCH'. Use wasm32posix or wasm64posix." >&2
+        echo "Error: unsupported arch '$ARCH'. Use wasm32-kandelo or wasm64-kandelo." >&2
         exit 1
         ;;
 esac
@@ -167,20 +167,20 @@ cp -r "$OVERLAY_DIR/arch/$ARCH" "$MUSL_DIR/arch/"
 # Copy source file overlays (e.g., Wasm-specific __libc_start_main.c)
 # First, clean arch-specific dirs in musl tree to remove stale overlay files
 if [ -d "$OVERLAY_DIR/src" ]; then
-    find "$OVERLAY_DIR/src" -type d -name wasm32posix | while read dir; do
+    find "$OVERLAY_DIR/src" -type d -name wasm32-kandelo | while read dir; do
         rel="${dir#$OVERLAY_DIR/src/}"
         rm -rf "$MUSL_DIR/src/$rel"
     done
     cp -r "$OVERLAY_DIR/src/"* "$MUSL_DIR/src/"
 
-    # For wasm64posix: copy wasm32posix source overrides as wasm64posix
+    # For wasm64-kandelo: copy wasm32-kandelo source overrides as wasm64-kandelo
     # (same source code, just different arch dir name for musl's build system)
-    if [ "$ARCH" = "wasm64posix" ]; then
-        find "$OVERLAY_DIR/src" -type d -name wasm32posix | while read dir; do
+    if [ "$ARCH" = "wasm64-kandelo" ]; then
+        find "$OVERLAY_DIR/src" -type d -name wasm32-kandelo | while read dir; do
             rel="${dir#$OVERLAY_DIR/src/}"
             parent="$(dirname "$rel")"
-            rm -rf "$MUSL_DIR/src/$parent/wasm64posix"
-            cp -r "$dir" "$MUSL_DIR/src/$parent/wasm64posix"
+            rm -rf "$MUSL_DIR/src/$parent/wasm64-kandelo"
+            cp -r "$dir" "$MUSL_DIR/src/$parent/wasm64-kandelo"
         done
     fi
 fi
@@ -216,7 +216,7 @@ rm -f "$MUSL_DIR/include/stropts.h" "$MUSL_DIR/include/sys/stropts.h" \
 
 # musl's src/internal/syscall.h uses syscall_arg_t for the public
 # varargs syscall() path and also hard-codes it into the non-varargs
-# __syscall_cp() cancellation-point prototype. On wasm32posix those
+# __syscall_cp() cancellation-point prototype. On wasm32-kandelo those
 # two paths intentionally differ:
 #
 #   - syscall_arg_t must remain long/i32 because syscall(long, ...)
@@ -502,7 +502,7 @@ EOF
 # therefore needs a new ABI version, and then this line.
 ABI_LIBC_STATE="57 21c9102dfcc31a0a"
 ABI_VERSION="$(sed -nE 's/^pub const ABI_VERSION: u32 = ([0-9]+);$/\1/p' "$REPO_ROOT/crates/program-abi/src/lib.rs")"
-if [ "$ARCH" = wasm32posix ] && [ "$ABI_VERSION $LIBC_STATE" != "$ABI_LIBC_STATE" ]; then
+if [ "$ARCH" = wasm32-kandelo ] && [ "$ABI_VERSION $LIBC_STATE" != "$ABI_LIBC_STATE" ]; then
     echo "The libc's structures are \"$ABI_VERSION $LIBC_STATE\", expected \"$ABI_LIBC_STATE\" (ABI version, layouts)." >&2
     echo "With other layouts, existing programs cannot use libc.so. Keep them, or bump ABI_VERSION." >&2
     echo "After a bump, set ABI_LIBC_STATE in scripts/build-musl.sh." >&2

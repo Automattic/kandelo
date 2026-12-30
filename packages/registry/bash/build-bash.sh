@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build bash 5.2 for wasm32-posix-kernel.
+# Build bash 5.2 for Kandelo.
 #
-# Uses the SDK's wasm32posix-configure wrapper for cross-compilation.
+# Uses the SDK's wasm32-kandelo-configure wrapper for cross-compilation.
 # Applies fork instrumentation so fork works (pipes, $(cmd), subshells).
 #
 # Output: packages/registry/bash/bin/bash.wasm for a direct build, or the
-# resolver-owned WASM_POSIX_DEP_OUT_DIR.
+# resolver-owned KANDELO_DEP_OUT_DIR.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -19,20 +19,20 @@ WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 SRC_DIR="$WORK_DIR/bash-src"
 BIN_DIR="$WORK_DIR/bin"
 SYSROOT="$REPO_ROOT/sysroot"
-BASH_VERSION_PKG="$WASM_POSIX_DEP_VERSION"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
+BASH_VERSION_PKG="$KANDELO_DEP_VERSION"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+VERIFIED_SOURCE_DIR="${KANDELO_DEP_SOURCE_DIR:-}"
 SOURCE_MARKER="$SRC_DIR/.kandelo-bash-source"
 
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
 # --- Prerequisites ---
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Run 'npm link' in sdk/ first." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Run 'npm link' in sdk/ first." >&2
     exit 1
 fi
 
@@ -41,18 +41,18 @@ if [ ! -f "$SYSROOT/lib/libc.a" ]; then
     exit 1
 fi
 
-export WASM_POSIX_SYSROOT="$SYSROOT"
-export WASM_POSIX_GLUE_DIR="$REPO_ROOT/libc/glue"
+export KANDELO_SYSROOT="$SYSROOT"
+export KANDELO_GLUE_DIR="$REPO_ROOT/libc/glue"
 
 # --- Resolve ncurses via the dep cache (provides libtinfo for bash readline) ---
-NCURSES_PREFIX="${WASM_POSIX_DEP_NCURSES_DIR:-}"
+NCURSES_PREFIX="${KANDELO_DEP_NCURSES_DIR:-}"
 if [ -z "$NCURSES_PREFIX" ]; then
     echo "==> Resolving ncurses via cargo xtask build-deps..."
     HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
     NCURSES_PREFIX="$(cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TARGET" --quiet -- build-deps resolve ncurses)"
 fi
 if [ ! -f "$NCURSES_PREFIX/lib/libtinfo.a" ] || [ ! -f "$NCURSES_PREFIX/include/termcap.h" ]; then
-    echo "ERROR: $WASM_POSIX_DEP_NCURSES_DIR at '$NCURSES_PREFIX' must provide libtinfo.a and termcap.h" >&2
+    echo "ERROR: $KANDELO_DEP_NCURSES_DIR at '$NCURSES_PREFIX' must provide libtinfo.a and termcap.h" >&2
     exit 1
 fi
 echo "==> ncurses at $NCURSES_PREFIX"
@@ -85,7 +85,7 @@ cd "$SRC_DIR"
 if [ ! -f Makefile ]; then
     echo "==> Configuring bash for wasm32..."
 
-    # Most cache variables come from sdk/config.site via wasm32posix-configure.
+    # Most cache variables come from sdk/config.site via wasm32-kandelo-configure.
     # Only override bash-specific cache here.
 
     # Bash-specific cache — configure probes these with runtime tests we can't execute
@@ -145,7 +145,7 @@ if [ ! -f Makefile ]; then
     # Stock shell startup uses compgen while resetting Bash's builtin command set
     # during every invocation. Keep programmable completion enabled even when
     # the image does not install interactive completion scripts.
-    wasm32posix-configure \
+    wasm32-kandelo-configure \
         --prefix=/usr \
         --without-bash-malloc \
         --enable-readline \

@@ -10,16 +10,16 @@
 //! Keeping that seam a trait lets native tests run the same driver code over
 //! `FakeDevice` and count exactly how many kgpu trips each GL call makes.
 //!
-//! The argument structs and constants come from `wasm_posix_shared::kgpu`,
+//! The argument structs and constants come from `kandelo_shared::kgpu`,
 //! the definition `<kandelo/kgpu_v2.h>` is generated from, so the driver, the
 //! kernel and C clients read one layout. The asserts below pin it to the
 //! header's sizes and offsets as well.
 
 use core::mem::{offset_of, size_of};
-use wasm_posix_shared::kgpu::{
+use kandelo_shared::kgpu::{
     KgpuContextCreate, KgpuContextDestroy, KgpuContextStatus, KgpuFenceExport, KgpuSubmit, KgpuWait,
 };
-pub use wasm_posix_shared::kgpu::{
+pub use kandelo_shared::kgpu::{
     KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_MAX_BUFFERS, KGPU_MAX_STREAM, KGPU_RESET_GUILTY,
     KGPU_RESET_INNOCENT, KGPU_RESET_NONE, KGPU_RESET_UNKNOWN, KGPU2_OP_CONTEXT_CREATE,
     KGPU2_OP_CONTEXT_DESTROY, KGPU2_OP_CONTEXT_STATUS, KGPU2_OP_FENCE_EXPORT, KGPU2_OP_SUBMIT,
@@ -28,7 +28,7 @@ pub use wasm_posix_shared::kgpu::{
 
 /// One submission buffer-table entry (`struct kgpu_buffer_v2`); the driver
 /// lists only guest memory so far (`Buffer::memory`).
-pub type Buffer = wasm_posix_shared::kgpu::KgpuBufferV2;
+pub type Buffer = kandelo_shared::kgpu::KgpuBufferV2;
 
 const _: () = {
     assert!(size_of::<KgpuContextCreate>() == 8);
@@ -280,24 +280,24 @@ impl Device for KgpuDevice {
     fn prime_to_handle(&mut self, drm: i32, prime_fd: i32) -> Result<u32, i32> {
         // struct drm_prime_handle { u32 handle; u32 flags; s32 fd; }
         let mut arg = [0u32, 0, prime_fd as u32];
-        fdio::drm_ioctl(drm, wasm_posix_shared::dri::DRM_IOCTL_PRIME_FD_TO_HANDLE, arg.as_mut_ptr().cast())?;
+        fdio::drm_ioctl(drm, kandelo_shared::dri::DRM_IOCTL_PRIME_FD_TO_HANDLE, arg.as_mut_ptr().cast())?;
         Ok(arg[0])
     }
 
     fn gem_close(&mut self, drm: i32, handle: u32) {
         let mut arg = [handle, 0u32];
-        let _ = fdio::drm_ioctl(drm, wasm_posix_shared::dri::DRM_IOCTL_GEM_CLOSE, arg.as_mut_ptr().cast());
+        let _ = fdio::drm_ioctl(drm, kandelo_shared::dri::DRM_IOCTL_GEM_CLOSE, arg.as_mut_ptr().cast());
     }
 
     fn bo_is_cpu(&mut self, drm: i32, handle: u32) -> bool {
         // struct drm_mode_map_dumb { u32 handle; u32 pad; u64 offset; }
         let mut arg = [handle, 0u32, 0, 0];
-        fdio::drm_ioctl(drm, wasm_posix_shared::dri::DRM_IOCTL_MODE_MAP_DUMB, arg.as_mut_ptr().cast()).is_ok()
+        fdio::drm_ioctl(drm, kandelo_shared::dri::DRM_IOCTL_MODE_MAP_DUMB, arg.as_mut_ptr().cast()).is_ok()
     }
 
     fn bo_check_format(&mut self, drm: i32, handle: u32, fourcc: u32) -> Result<(), i32> {
         let mut arg = [handle, fourcc];
-        fdio::drm_ioctl(drm, wasm_posix_shared::dri::DRM_IOCTL_KANDELO_CHECK_BO_FORMAT, arg.as_mut_ptr().cast())
+        fdio::drm_ioctl(drm, kandelo_shared::dri::DRM_IOCTL_KANDELO_CHECK_BO_FORMAT, arg.as_mut_ptr().cast())
     }
 
     fn dmabuf_size(&mut self, fd: i32) -> Result<u64, i32> {
@@ -340,9 +340,9 @@ mod fdio {
     const POLLHUP: i16 = 0x010;
     const POLLNVAL: i16 = 0x020;
     const EIO: i32 = 5;
-    /// `SYNC_IOC_FILE_INFO` (`wasm_posix_shared::dri_sync`), with its
+    /// `SYNC_IOC_FILE_INFO` (`kandelo_shared::dri_sync`), with its
     /// 56-byte `struct sync_file_info`.
-    const SYNC_IOC_FILE_INFO: u32 = wasm_posix_shared::dri_sync::SYNC_IOC_FILE_INFO;
+    const SYNC_IOC_FILE_INFO: u32 = kandelo_shared::dri_sync::SYNC_IOC_FILE_INFO;
     const SYNC_FILE_INFO_BYTES: usize = 56;
     const F_DUPFD_CLOEXEC: c_int = 1030;
     const CLOCK_MONOTONIC: c_int = 1;
@@ -1253,7 +1253,7 @@ mod fake {
             self.model_stores(context, buffers);
             self.unread.push((context, self.next_seqno, stream.as_ptr() as usize, stream.to_vec()));
             // A BO entry names device storage, not memory (ruling G9).
-            let bo = wasm_posix_shared::kgpu::KGPU_ACCESS_BO;
+            let bo = kandelo_shared::kgpu::KGPU_ACCESS_BO;
             for b in buffers.iter().filter(|b| b.access & super::KGPU_ACCESS_READ != 0 && b.access & bo == 0) {
                 // SAFETY: the driver hands the kernel only live ranges it
                 // owns; the fake reads them as the GPU would.
@@ -1366,7 +1366,7 @@ mod fake {
         fn bo_check_format(&mut self, drm: i32, handle: u32, fourcc: u32) -> Result<(), i32> {
             self.log.push(Call::BoCheckFormat { drm, handle, fourcc });
             let d = self.handle_bo(handle).ok_or(-2)?;
-            match wasm_posix_shared::kgpu::kgpu_bo_rgb_only(fourcc) {
+            match kandelo_shared::kgpu::kgpu_bo_rgb_only(fourcc) {
                 _ if d.cpu => Ok(()),
                 Some(rgb) if rgb == d.rgb_only => Ok(()),
                 _ => Err(-22),

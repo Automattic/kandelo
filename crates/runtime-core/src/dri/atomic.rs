@@ -27,8 +27,8 @@
 //! request arrays are copied in bounded stack chunks, and blobs and the
 //! connector's mode list are consulted only when the commit changes them.
 
-use wasm_posix_shared::dri::*;
-use wasm_posix_shared::Errno;
+use kandelo_shared::dri::*;
+use kandelo_shared::Errno;
 
 use super::fence::Fence;
 use super::kms::{self, CrtcState, PlaneGeometry};
@@ -158,7 +158,7 @@ fn display_source(bo: crate::dri::BoId) -> crate::dri::kgpu::DisplaySource {
 /// Note the primary plane's display record: what `presented_primary`
 /// scans out, or `Dark` (slice 5 Task 8a).
 fn note_primary((fb_id, viewport): (u32, [u32; 4])) {
-    use wasm_posix_shared::kgpu::{DisplayOp, ScanoutSource};
+    use kandelo_shared::kgpu::{DisplayOp, ScanoutSource};
     use crate::dri::kgpu::{DisplayPlane, DisplaySource, note_display};
     let Some(fb) = kms::framebuffer(fb_id).filter(|_| fb_id != 0) else {
         note_display(DisplayPlane::Primary, DisplayOp::Dark { crtc: kms::CRTC_ID }, None);
@@ -178,7 +178,7 @@ fn note_primary((fb_id, viewport): (u32, [u32; 4])) {
 /// Note the cursor plane's display record: its image, position and
 /// hotspot, or hidden.
 fn note_cursor(((fb_id, bo, width, height, hot_x, hot_y), (x, y)): PresentedCursor) {
-    use wasm_posix_shared::kgpu::{DISPLAY_BUFFER_NONE, DisplayOp};
+    use kandelo_shared::kgpu::{DISPLAY_BUFFER_NONE, DisplayOp};
     use crate::dri::kgpu::{DisplayPlane, note_display};
     let crtc = kms::CRTC_ID;
     if fb_id == 0 {
@@ -192,7 +192,7 @@ fn note_cursor(((fb_id, bo, width, height, hot_x, hot_y), (x, y)): PresentedCurs
 
 /// Note the color stage's display record: the effective LUT, or none.
 fn note_gamma() {
-    use wasm_posix_shared::kgpu::{DISPLAY_GAMMA_ENTRIES, DisplayOp};
+    use kandelo_shared::kgpu::{DISPLAY_GAMMA_ENTRIES, DisplayOp};
     let lut = kms::effective_gamma_lut().and_then(|lut| <[u16; DISPLAY_GAMMA_ENTRIES * 3]>::try_from(lut).ok());
     crate::dri::kgpu::note_display(crate::dri::kgpu::DisplayPlane::Gamma, DisplayOp::Gamma { crtc: kms::CRTC_ID, lut }, None);
 }
@@ -872,7 +872,7 @@ impl Commit {
         let now_active = kms::crtc_active();
         if now_active && !was_active {
             // Enabling the CRTC starts its vblank counter at a real time.
-            if let Ok((sec, nsec)) = ctx.host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_MONOTONIC) {
+            if let Ok((sec, nsec)) = ctx.host.host_clock_gettime(kandelo_shared::clock::CLOCK_MONOTONIC) {
                 crate::dri::stamp_vblank_if_unset(sec as u32, (nsec / 1000) as u32);
             }
         }
@@ -899,7 +899,7 @@ impl Commit {
         if flip {
             // Frame statistics for embedders: a clock failure only skips
             // the sample.
-            if let Ok((sec, nsec)) = ctx.host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_MONOTONIC) {
+            if let Ok((sec, nsec)) = ctx.host.host_clock_gettime(kandelo_shared::clock::CLOCK_MONOTONIC) {
                 let now_us = (sec as u64).wrapping_mul(1_000_000) + (nsec as u64) / 1000;
                 crate::dri::record_kms_commit(kms::CRTC_ID, now_us);
             }

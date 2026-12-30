@@ -3,7 +3,7 @@
 //! Physical group extent is never an input to this metadata.
 use super::{MemoryManager, ReservedRegion};
 use crate::{IoBox, IoBuffer};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 pub(crate) const PAGE: usize = 65536;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,7 +13,7 @@ pub(crate) struct LinearRegion { pub start: usize, pub end: usize, pub prot: u32
 pub(crate) struct GroupThreadControl {
     pub address: usize,
     pub length: usize,
-    pub owner: Option<wasm_posix_shared::memory_group::ReceiptRecord>,
+    pub owner: Option<kandelo_shared::memory_group::ReceiptRecord>,
 }
 
 pub(crate) struct GroupLinearMemory {
@@ -124,16 +124,16 @@ impl MemoryManager {
         linear.map_missing(linear.extent_pages as usize * PAGE, pages as usize * PAGE)?;
         linear.extent_pages = pages; Ok(())
     }
-    pub(crate) fn has_group_thread_control(&self, owner: wasm_posix_shared::memory_group::ReceiptRecord) -> bool {
+    pub(crate) fn has_group_thread_control(&self, owner: kandelo_shared::memory_group::ReceiptRecord) -> bool {
         self.grouped_linear.as_deref().is_some_and(|linear| linear.controls.iter().any(|slot| slot.owner == Some(owner)))
     }
-    pub(crate) fn group_thread_control_interval(&self, owner: wasm_posix_shared::memory_group::ReceiptRecord) -> Result<(usize, usize), Errno> {
+    pub(crate) fn group_thread_control_interval(&self, owner: kandelo_shared::memory_group::ReceiptRecord) -> Result<(usize, usize), Errno> {
         if self.pending_change.is_some() { return Err(Errno::EBUSY); }
         let slot = self.grouped_linear.as_deref().ok_or(Errno::EOPNOTSUPP)?.controls.iter()
             .find(|slot| slot.owner == Some(owner)).ok_or(Errno::ESRCH)?;
         Ok((slot.address, slot.length))
     }
-    pub(crate) fn claim_group_thread_control(&mut self, owner: wasm_posix_shared::memory_group::ReceiptRecord) -> Result<usize, Errno> {
+    pub(crate) fn claim_group_thread_control(&mut self, owner: kandelo_shared::memory_group::ReceiptRecord) -> Result<usize, Errno> {
         if self.pending_change.is_some() { return Err(Errno::EBUSY); }
         if self.has_group_thread_control(owner) { return Err(Errno::EBUSY); }
         let linear = self.grouped_linear.as_deref_mut().ok_or(Errno::EOPNOTSUPP)?;
@@ -141,7 +141,7 @@ impl MemoryManager {
         slot.owner = Some(owner);
         Ok(slot.address)
     }
-    pub(crate) fn release_group_thread_control(&mut self, owner: wasm_posix_shared::memory_group::ReceiptRecord) -> Result<(), Errno> {
+    pub(crate) fn release_group_thread_control(&mut self, owner: kandelo_shared::memory_group::ReceiptRecord) -> Result<(), Errno> {
         if self.pending_change.is_some() { return Err(Errno::EBUSY); }
         let linear = self.grouped_linear.as_deref_mut().ok_or(Errno::EOPNOTSUPP)?;
         let slot = linear.controls.iter_mut().find(|slot| slot.owner == Some(owner)).ok_or(Errno::ESRCH)?;
@@ -168,7 +168,7 @@ impl MemoryManager {
 mod tests {
     use super::*;
     use crate::memory::change::{MemoryChange, MemoryChangeEffect};
-    use wasm_posix_shared::mmap;
+    use kandelo_shared::mmap;
     fn layout() -> InitialLayout { InitialLayout { initial_pages: 6, maximum_pages: 64,
         brk_base: 5 * PAGE, mmap_base: 8 * PAGE, brk_limit: 64 * PAGE,
         control_start: 3 * PAGE, control_end: 5 * PAGE } }

@@ -27,7 +27,7 @@ const PREPARE: &str = "KANDELO_RUSTC_PREPARE";
 
 pub fn tool_main(tool: &str, args: &[String]) -> Result<i32> {
     match tool {
-        "cargo" | "wasm32posix-cargo" => sdk_cargo::run(args),
+        "cargo" | "wasm32-kandelo-cargo" => sdk_cargo::run(args),
         "rustdoc" => rustdoc_main(args),
         "clippy-driver" => clippy_main(args),
         #[cfg(not(target_os = "kandelo"))]
@@ -131,7 +131,7 @@ fn clippy_arguments(args: &[String]) -> &[String] {
         .and_then(|arg| Path::new(arg).file_stem())
         .and_then(|name| name.to_str())
     {
-        Some("rustc" | "kandelo-rustc" | "wasm32posix-rustc" | "rustc-kandelo") => &args[1..],
+        Some("rustc" | "kandelo-rustc" | "wasm32-kandelo-rustc" | "rustc-kandelo") => &args[1..],
         _ => args,
     }
 }

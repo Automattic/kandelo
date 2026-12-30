@@ -10,7 +10,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use crate::http::{
     BodyLength, Chunks, Framing, Header, LAST_CHUNK, RequestHead, last, request_head, write_chunk,

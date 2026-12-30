@@ -22,7 +22,7 @@ test.beforeAll(() => {
   fixture = compileSdkFixture(new URL("../../../host/test/fixtures/gbm-rendered-ring.c", import.meta.url),
     ["-lEGL", "-lGLESv2", "-lgbm", "-ldrm"], { arch: "wasm32" });
   grouped = `${fixture.programPath}.grouped.wasm`;
-  execFileSync(`${root}/sdk/bin/wasm32posix-shared-memory`, [fixture.programPath, "-o", grouped], { stdio: "pipe" });
+  execFileSync(`${root}/sdk/bin/wasm32-kandelo-shared-memory`, [fixture.programPath, "-o", grouped], { stdio: "pipe" });
 });
 test.afterAll(() => fixture?.cleanup());
 

@@ -9,7 +9,7 @@ extern crate alloc;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use crate::guest_ptr::write_guest_bytes;
 use crate::kmsg::{KmsgRecordRef, KmsgRing};

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use wasm_posix_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS};
+use kandelo_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS};
 
 mod archives;
 mod artifact;
@@ -1154,7 +1154,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         );
     }
     let metadata = standalone_product
-        .then_some(wasm_posix_shared::ABI_VERSION)
+        .then_some(kandelo_shared::ABI_VERSION)
         .or(kernel_abi)
         .map(|kernel_abi| {
             serde_json::to_vec(&Metadata {
@@ -1302,7 +1302,7 @@ fn validate_product_image(image: &ImageFile, capacity: Option<u64>) -> Result<()
         image_policy::check_capacity(&fs, capacity)
             .map_err(|error| format!("validate product image capacity: {error:?}"))?;
     }
-    let abi = wasm_posix_shared::ABI_VERSION;
+    let abi = kandelo_shared::ABI_VERSION;
     let contract = crate::local_abi_identity::local_abi_contract_digest(&crate::repo_root(), abi)?;
     image_policy::check_wasm_artifacts(&fs, abi, Some(&contract), &[]).map_err(
         |violation| match violation {
@@ -1735,14 +1735,14 @@ mod tests {
         .unwrap();
         let metadata = format!(
             r#"{{"version":1,"kernelAbi":{},"createdBy":"build-source-rootfs-shell-image","shellComposition":{{"schema":1,"kind":"package-rootfs-shell"}}}}"#,
-            wasm_posix_shared::ABI_VERSION
+            kandelo_shared::ABI_VERSION
         );
         let shell = build(
             &read_manifest(&[shell_manifest.to_str().unwrap()]).unwrap(),
             dir,
             dir,
             4 << 20,
-            wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS,
+            kandelo_shared::KANDELO_REFERENCE_EPOCH_MILLIS,
             metadata.as_bytes(),
         )
         .unwrap();

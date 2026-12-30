@@ -3,7 +3,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use runtime_core::positioned_storage::PositionedStorage;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 /// Growing one buffer would copy the bytes and need room for both copies.
 const CHUNK_BYTES: usize = 64 * 1024;

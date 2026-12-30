@@ -58,9 +58,9 @@ export function buildNoForkDlopenFixture(): NoForkDlopenFixture {
   const buildDir = mkdtempSync(join(outputRoot, "no-fork-dlopen-"));
   const cleanup = (): void => rmSync(buildDir, { recursive: true, force: true });
   try {
-    // Absolute path, never a bare `wasm32posix-cc`: a bare name resolves
+    // Absolute path, never a bare `wasm32-kandelo-cc`: a bare name resolves
     // through PATH and can pick up a different worktree's SDK.
-    const cc = join(repoRoot, "sdk", "bin", "wasm32posix-cc");
+    const cc = join(repoRoot, "sdk", "bin", "wasm32-kandelo-cc");
     const instrument = join(repoRoot, "scripts", "run-wasm-fork-instrument.sh");
     const glueDir = join(repoRoot, "libc", "glue");
     const plugin = join(testDir, "fixtures", "no-fork-dlopen-plugin.c");

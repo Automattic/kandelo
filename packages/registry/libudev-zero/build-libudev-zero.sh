@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
-# Build libudev-zero for wasm32-posix-kernel: the static libudev.a and
+# Build libudev-zero for Kandelo: the static libudev.a and
 # the side module libudev.so.
 #
 # Builds through upstream's meson build with the SDK cross file
-# (sdk/meson/wasm32posix.ini), which selects static libraries. The
+# (sdk/meson/wasm32-kandelo.ini), which selects static libraries. The
 # library reads /sys and the uevent netlink socket at run time; it has
 # no build-time dependencies.
 #
@@ -22,10 +22,10 @@
 # `cargo xtask build-deps resolve libudev-zero`, env vars are set by the
 # resolver:
 #
-#     WASM_POSIX_DEP_OUT_DIR          # install prefix
-#     WASM_POSIX_DEP_VERSION          # upstream version
-#     WASM_POSIX_DEP_SOURCE_URL       # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256    # expected sha256 of the tarball
+#     KANDELO_DEP_OUT_DIR          # install prefix
+#     KANDELO_DEP_VERSION          # upstream version
+#     KANDELO_DEP_SOURCE_URL       # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256    # expected sha256 of the tarball
 
 set -euo pipefail
 
@@ -37,15 +37,15 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/libudev-zero-src"
 
-LIBUDEV_ZERO_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/libudev-zero-install}"
+LIBUDEV_ZERO_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/libudev-zero-install}"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/libudev-zero-build"
 PIC_BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/libudev-zero-pic-build"
-CROSS_FILE="$REPO_ROOT/sdk/meson/wasm32posix.ini"
+CROSS_FILE="$REPO_ROOT/sdk/meson/wasm32-kandelo.ini"
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Enter scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Enter scripts/dev-shell.sh." >&2
     exit 1
 fi
 
@@ -57,7 +57,7 @@ kandelo_package_stage_primary_source libudev-zero "$SRC_DIR" "$KANDELO_PACKAGE_W
 rm -rf "$BUILD_DIR" "$PIC_BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: libudev-zero resolver output directory must start empty" >&2
         exit 1
@@ -107,7 +107,7 @@ ninja -C "$PIC_BUILD_DIR"
 echo "==> Linking the libudev.so side module..."
 # Programs that link -ludev take the archive beside it: this file is for SDL's
 # dlopen, and images carry it only for SDL.
-wasm32posix-cc -shared -fkandelo-link-default=static \
+wasm32-kandelo-cc -shared -fkandelo-link-default=static \
     -Wl,--whole-archive "$PIC_BUILD_DIR/libudev.a" -Wl,--no-whole-archive \
     -o "$PIC_BUILD_DIR/libudev.raw.so"
 # A side module is fork-instrumented like an executable, so a process

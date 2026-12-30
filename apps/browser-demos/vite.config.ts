@@ -348,7 +348,7 @@ function injectBlobIframeInterceptorPlaceholder(content: string): string {
  *
  * `@kernel-wasm` resolves through the same authoritative path as every other
  * host consumer: the SourceOnly-v1 projection when
- * `WASM_POSIX_SOURCE_ONLY_BINARY_ROOT` is configured, otherwise
+ * `KANDELO_SOURCE_ONLY_BINARY_ROOT` is configured, otherwise
  * `tryResolveBinary("kernel.wasm")` (the shared resolver's ordered
  * `local-binaries/source-only-v1` → `local-binaries` → `binaries` →
  * installed-package tiers). There is no legacy fallback path; a missing

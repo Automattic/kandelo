@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build gdk-pixbuf 2.36.12 (libgdk_pixbuf-2.0.a) for wasm32-posix-kernel.
+# Build gdk-pixbuf 2.36.12 (libgdk_pixbuf-2.0.a) for Kandelo.
 #
 # 2.36.12 is the last autotools release (2.38 moved to meson), so the
 # port rides the standard configure cross-compile pattern. Scope per
@@ -12,12 +12,12 @@
 # `cargo xtask build-deps resolve gdk-pixbuf`, env vars are set by the
 # resolver:
 #
-#     WASM_POSIX_DEP_OUT_DIR          # install prefix
-#     WASM_POSIX_DEP_VERSION          # upstream version
-#     WASM_POSIX_DEP_SOURCE_URL       # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256    # expected sha256 of the tarball
-#     WASM_POSIX_DEP_GLIB_DIR         # resolved glib prefix
-#     WASM_POSIX_DEP_LIBPNG_DIR       # resolved libpng prefix
+#     KANDELO_DEP_OUT_DIR          # install prefix
+#     KANDELO_DEP_VERSION          # upstream version
+#     KANDELO_DEP_SOURCE_URL       # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256    # expected sha256 of the tarball
+#     KANDELO_DEP_GLIB_DIR         # resolved glib prefix
+#     KANDELO_DEP_LIBPNG_DIR       # resolved libpng prefix
 
 set -euo pipefail
 
@@ -33,28 +33,28 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/gdk-pixbuf-src"
 
-GDK_PIXBUF_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/gdk-pixbuf-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+GDK_PIXBUF_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/gdk-pixbuf-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/gdk-pixbuf-build"
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Enter scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Enter scripts/dev-shell.sh." >&2
     exit 1
 fi
 
-GLIB_PREFIX="${WASM_POSIX_DEP_GLIB_DIR:?WASM_POSIX_DEP_GLIB_DIR not set (must be invoked via cargo xtask build-deps resolve gdk-pixbuf)}"
-LIBPNG_PREFIX="${WASM_POSIX_DEP_LIBPNG_DIR:?WASM_POSIX_DEP_LIBPNG_DIR not set}"
-LIBFFI_PREFIX="${WASM_POSIX_DEP_LIBFFI_DIR:?WASM_POSIX_DEP_LIBFFI_DIR not set}"
-ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:?WASM_POSIX_DEP_ZLIB_DIR not set}"
+GLIB_PREFIX="${KANDELO_DEP_GLIB_DIR:?KANDELO_DEP_GLIB_DIR not set (must be invoked via cargo xtask build-deps resolve gdk-pixbuf)}"
+LIBPNG_PREFIX="${KANDELO_DEP_LIBPNG_DIR:?KANDELO_DEP_LIBPNG_DIR not set}"
+LIBFFI_PREFIX="${KANDELO_DEP_LIBFFI_DIR:?KANDELO_DEP_LIBFFI_DIR not set}"
+ZLIB_PREFIX="${KANDELO_DEP_ZLIB_DIR:?KANDELO_DEP_ZLIB_DIR not set}"
 
 # --- Stage verified source ---
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified gdk-pixbuf $GDK_PIXBUF_VERSION source..."
     kandelo_package_stage_verified_source gdk-pixbuf "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
     # These icon initializers are unary; the public GLib macro preserves
     # genuine two-argument GInterfaceInitFunc callbacks.
@@ -65,7 +65,7 @@ fi
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: gdk-pixbuf resolver output directory must start empty" >&2
         exit 1
@@ -94,7 +94,7 @@ echo "==> Configuring gdk-pixbuf for wasm32..."
     PKG_CONFIG_PATH="$PC_PATH" \
     gio_can_sniff=no \
     "$SRC_DIR/configure" \
-        --host="$(wasm32posix-configure --print-host)" \
+        --host="$(wasm32-kandelo-configure --print-host)" \
         --prefix="$INSTALL_DIR" \
         --enable-static \
         --disable-shared \
@@ -107,9 +107,9 @@ echo "==> Configuring gdk-pixbuf for wasm32..."
         --disable-gtk-doc \
         --disable-nls \
         --localedir=/usr/share/locale \
-        CC=wasm32posix-cc \
-        AR=wasm32posix-ar \
-        RANLIB=wasm32posix-ranlib
+        CC=wasm32-kandelo-cc \
+        AR=wasm32-kandelo-ar \
+        RANLIB=wasm32-kandelo-ranlib
 
     echo "==> Building gdk-pixbuf..."
     make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" -C gdk-pixbuf
@@ -128,7 +128,7 @@ rm -rf "$INSTALL_DIR/bin"
 # resolver that path is the work root, whose name carries the builder's
 # PID. Map it to the name the SDK driver gives the same tree in compiled
 # objects, and fail if the work root reaches any other installed file.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ]; then
     while IFS= read -r -d '' header; do
         if grep -qF "$KANDELO_PACKAGE_WORK_DIR" "$header"; then
             KANDELO_FROM="$KANDELO_PACKAGE_WORK_DIR" \

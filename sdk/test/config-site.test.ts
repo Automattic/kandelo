@@ -183,7 +183,7 @@ describe('config.site operating-system identity', () => {
 function siteFacts(names: readonly string[], overrides: Record<string, string> = {}): string[] {
   const printFacts = ['. "$1";', 'printf "%s\\n"', ...names.map((name) => `"$${name}"`)].join(' ');
   const env: Record<string, string | undefined> = { ...process.env, ...overrides };
-  if (!('WASM_POSIX_TARGET_ARCH' in overrides)) delete env.WASM_POSIX_TARGET_ARCH;
+  if (!('KANDELO_TARGET_ARCH' in overrides)) delete env.KANDELO_TARGET_ARCH;
   for (const name of names) if (!(name in overrides)) delete env[name];
   const output = execFileSync('bash', ['-c', printFacts, 'bash', CONFIG_SITE], {
     encoding: 'utf8',
@@ -196,8 +196,8 @@ describe('config.site answers that agree with the sysroot and kernel', () => {
   // musl's clock_t is long.
   it('sizes clock_t for each target', () => {
     expect(siteFacts(['ac_cv_sizeof_clock_t'])).toEqual(['4']);
-    expect(siteFacts(['ac_cv_sizeof_clock_t'], { WASM_POSIX_TARGET_ARCH: 'wasm32' })).toEqual(['4']);
-    expect(siteFacts(['ac_cv_sizeof_clock_t'], { WASM_POSIX_TARGET_ARCH: 'wasm64' })).toEqual(['8']);
+    expect(siteFacts(['ac_cv_sizeof_clock_t'], { KANDELO_TARGET_ARCH: 'wasm32' })).toEqual(['4']);
+    expect(siteFacts(['ac_cv_sizeof_clock_t'], { KANDELO_TARGET_ARCH: 'wasm64' })).toEqual(['8']);
   });
 
   it('reports functions present that link and work', () => {

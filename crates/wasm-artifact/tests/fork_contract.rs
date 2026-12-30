@@ -6,8 +6,8 @@ use wasm_artifact::fork_contract::{
 };
 use wasm_artifact::fork_support::{ForkSupport, fork_support};
 use wasm_artifact::{ArtifactPolicy, ForkContractCheck, describe_artifact_policy_failures};
-use wasm_posix_program_abi::abi::{self, ProgramArtifactValueType as P};
-use wasm_posix_program_abi::program_extensions::fork_resume_v1 as fork_resume;
+use kandelo_program_abi::abi::{self, ProgramArtifactValueType as P};
+use kandelo_program_abi::program_extensions::fork_resume_v1 as fork_resume;
 
 /// In bytes.
 const LARGEST_FRAME: u32 = 200;
@@ -128,7 +128,7 @@ impl Fixture {
         if self.abi_marker {
             out.push_str(&format!(
                 "  (func (export \"__abi_version\") (result i32) i32.const {})\n",
-                wasm_posix_program_abi::ABI_VERSION
+                kandelo_program_abi::ABI_VERSION
             ));
         }
         if self.native_start {
@@ -245,7 +245,7 @@ fn accepts_the_complete_contract_for_both_pointer_widths() {
         assert_eq!(contract(&fixture), Vec::<String>::new(), "{pointer_width}");
         assert!(has_complete_fork_instrumentation(&fixture.bytes()));
         let policy = ArtifactPolicy {
-            expected_abi: Some(wasm_posix_program_abi::ABI_VERSION),
+            expected_abi: Some(kandelo_program_abi::ABI_VERSION),
             fork_contract: ForkContractCheck::Always,
             ..ArtifactPolicy::default()
         };
@@ -531,7 +531,7 @@ fn a_fork_artifact_without_its_abi_marker_cannot_claim_the_epoch() {
     let report = describe_artifact_policy_failures(
         &fixture.bytes(),
         &ArtifactPolicy {
-            expected_abi: Some(wasm_posix_program_abi::ABI_VERSION),
+            expected_abi: Some(kandelo_program_abi::ABI_VERSION),
             ..ArtifactPolicy::default()
         },
     );
@@ -541,7 +541,7 @@ fn a_fork_artifact_without_its_abi_marker_cannot_claim_the_epoch() {
         vec![format!(
             "ABI {} fork artifact is missing __abi_version; the activation-state capability \
              epoch cannot be verified",
-            wasm_posix_program_abi::ABI_VERSION
+            kandelo_program_abi::ABI_VERSION
         )]
     );
 }
@@ -564,7 +564,7 @@ fn a_library_that_a_forking_program_enters_must_allow_that() {
         let fork = if forks { r#"(module (import "env" "fork" (func (result i32)))"# } else { "(module" };
         let bytes = wat::parse_str(fixture.wat().replacen("(module", fork, 1)).unwrap();
         let facts = wasm_artifact::read_artifact_facts(&bytes).unwrap();
-        refusals(&facts, Some(wasm_posix_program_abi::ABI_VERSION as i32)).map(Option::unwrap_or_default)
+        refusals(&facts, Some(kandelo_program_abi::ABI_VERSION as i32)).map(Option::unwrap_or_default)
     };
     const BOUNDARY: &str = "fork-capable process requires the versioned side-entry boundary capability; rebuild the side module";
     const ENTRY: &str = "env.fork requires the versioned side-entry capability; rebuild with the current wasm-fork-instrument --entry env.fork";

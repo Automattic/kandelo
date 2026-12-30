@@ -13,7 +13,7 @@ use crate::process::{HostIO, ProcessState};
 use crate::process_table::{ProcessTable, ProcessRemovalState};
 use crate::syscalls;
 use crate::host_process_failure::SignalDeathDetail;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Request {
@@ -201,7 +201,7 @@ mod tests {
             mode: 0o700,
             uid: 0,
             gid: 0,
-            name: [0; wasm_posix_shared::memgroup::MEMGROUP_NAME_BYTES],
+            name: [0; kandelo_shared::memgroup::MEMGROUP_NAME_BYTES],
         };
         match table.launch_create_memory_group(host, pid, attributes, false) {
             // The kernel singleton is configured once for all these tests.
@@ -284,7 +284,7 @@ mod tests {
     };
     use alloc::{vec, vec::Vec};
     use core::sync::atomic::{AtomicI64, Ordering};
-    use wasm_posix_shared::{WasmStat, WasmStatfs, flags::O_RDONLY, mode::S_IFREG};
+    use kandelo_shared::{WasmStat, WasmStatfs, flags::O_RDONLY, mode::S_IFREG};
     static HANDLES: AtomicI64 = AtomicI64::new(50000);
     const IMAGE: &[u8] = b"\0asm\x01\0\0\0";
 
@@ -331,7 +331,7 @@ mod tests {
         WasmStatfs {
             f_type: 1,
             f_fsid: 19,
-            f_flags: wasm_posix_shared::statfs_flags::ST_NOSUID,
+            f_flags: kandelo_shared::statfs_flags::ST_NOSUID,
             f_bsize: 4096,
             f_blocks: 1,
             f_bfree: 0,

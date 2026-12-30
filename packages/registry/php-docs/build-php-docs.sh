@@ -15,7 +15,7 @@ SRC="$KANDELO_MAN_PAGES_SOURCE"
 # configure fills php.1.in from sapi/cli/config.m4. The php package
 # configures without --program-prefix, so program_prefix is empty.
 kandelo_man_pages_substitute "$SRC/sapi/cli/php.1.in" "$SRC/php.1" \
-    '@program_prefix@=' "@PHP_VERSION@=$WASM_POSIX_DEP_VERSION"
+    '@program_prefix@=' "@PHP_VERSION@=$KANDELO_DEP_VERSION"
 
 install_package_man_pages php-docs "$SRC" \
     php.1

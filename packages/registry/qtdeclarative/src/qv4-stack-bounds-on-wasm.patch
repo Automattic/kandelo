@@ -1,4 +1,4 @@
-Report the linear-memory stack bounds to QV4 on wasm32posix.
+Report the linear-memory stack bounds to QV4 on wasm32-kandelo.
 
 QV4 refuses to recurse past the stack limits this file computes. The
 build defines __linux__, so the Linux paths run, and both misreport

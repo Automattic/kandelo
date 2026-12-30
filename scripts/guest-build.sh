@@ -18,8 +18,8 @@
 #   depends_on = ["kernel@0.1.0", "rootfs@0.1.0", ...]
 #
 # The workspace is mounted read-write at /build and must live under
-# WASM_POSIX_DEP_WORK_DIR. Inputs are mounted read-only. Guest output is
-# streamed to stderr and kept in $WASM_POSIX_DEP_WORK_DIR/guest-build.log.
+# KANDELO_DEP_WORK_DIR. Inputs are mounted read-only. Guest output is
+# streamed to stderr and kept in $KANDELO_DEP_WORK_DIR/guest-build.log.
 # Returns the guest command's exit status (124 when it timed out).
 #
 # Files the guest creates on the workspace mount reach the host as mode 0600;
@@ -37,19 +37,19 @@ kandelo_guest_build() {
     local repo_root
     repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-    local kernel_dir="${WASM_POSIX_DEP_KERNEL_DIR:-}"
-    local work_dir="${WASM_POSIX_DEP_WORK_DIR:-}"
+    local kernel_dir="${KANDELO_DEP_KERNEL_DIR:-}"
+    local work_dir="${KANDELO_DEP_WORK_DIR:-}"
     local image=""
-    if [ -n "${WASM_POSIX_DEP_KANDELO_BUILD_IMAGE_DIR:-}" ]; then
-        image="$WASM_POSIX_DEP_KANDELO_BUILD_IMAGE_DIR/kandelo-build-image.kandelo-disk"
-    elif [ -n "${WASM_POSIX_DEP_ROOTFS_DIR:-}" ]; then
-        image="$WASM_POSIX_DEP_ROOTFS_DIR/rootfs.kandelo-disk"
+    if [ -n "${KANDELO_DEP_KANDELO_BUILD_IMAGE_DIR:-}" ]; then
+        image="$KANDELO_DEP_KANDELO_BUILD_IMAGE_DIR/kandelo-build-image.kandelo-disk"
+    elif [ -n "${KANDELO_DEP_ROOTFS_DIR:-}" ]; then
+        image="$KANDELO_DEP_ROOTFS_DIR/rootfs.kandelo-disk"
     fi
     if [ -z "$kernel_dir" ] || [ -z "$image" ] || [ -z "$work_dir" ]; then
         echo "kandelo_guest_build: needs the kernel and an image dependency" \
             "(kandelo-build-image or rootfs) and a resolver work dir" \
-            "(WASM_POSIX_DEP_KERNEL_DIR, WASM_POSIX_DEP_KANDELO_BUILD_IMAGE_DIR" \
-            "or WASM_POSIX_DEP_ROOTFS_DIR, WASM_POSIX_DEP_WORK_DIR)" >&2
+            "(KANDELO_DEP_KERNEL_DIR, KANDELO_DEP_KANDELO_BUILD_IMAGE_DIR" \
+            "or KANDELO_DEP_ROOTFS_DIR, KANDELO_DEP_WORK_DIR)" >&2
         return 2
     fi
     local kernel="$kernel_dir/kandelo-kernel.wasm"

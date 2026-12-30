@@ -9,7 +9,7 @@ const programs=new Map<string,string>();
 function program(name:string):string {
  let path=programs.get(name);
  if(!path){
-  const own=process.env.WASM_POSIX_XTASK_BIN;
+  const own=process.env.KANDELO_XTASK_BIN;
   const mirror=execFileSync(own??"cargo",[
    ...(own?[]:["xtask"]),"build-deps","--arch","wasm32","output-path",
    "gobject-callback-tests",`gobject-${name}.wasm`,

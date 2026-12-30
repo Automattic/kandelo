@@ -445,7 +445,7 @@ no memory; the one page a process's first refusal can leave is its dlopen
 archive header, which the first loader operation of any kind creates and
 later ones reuse), and `dlerror()`
 leads with the boundary and the tool that produces a variant
-(`wasm32posix-shared-memory --side-module`), then a reason, then the
+(`wasm32-kandelo-shared-memory --side-module`), then a reason, then the
 library. Install a library stamped (`cargo xtask stamp-abi-contract`)
 before translating it: the translator records the stamped bytes' digest.
 Ordinary processes load the ordinary library unchanged.
@@ -686,8 +686,8 @@ flag:
 
 ```sh
 scripts/dev-shell.sh bash -c '
-  export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
-  export WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$PWD/local-binaries/source-only-v1"
+  export KANDELO_RESOLUTION_POLICY=source-only-v1
+  export KANDELO_SOURCE_ONLY_BINARY_ROOT="$PWD/local-binaries/source-only-v1"
   unset KANDELO_TEST_COMPUTER_URLS KANDELO_TEST_PARTIAL_LIBRARY_MANIFEST
   cd apps/browser-demos
   npx playwright test --config playwright.shell-shared-desktop.config.ts --project chromium --project firefox --project webkit
@@ -853,8 +853,8 @@ RSS remains `uv_getrusage`'s unsupported `ru_maxrss`, not this measurement.
 
 ## SDK contract checks
 
-The maintained SDK cases prepare real C programs through `wasm32posix-cc`,
-the normal fork instrumenter and `wasm32posix-shared-memory`. They cover
+The maintained SDK cases prepare real C programs through `wasm32-kandelo-cc`,
+the normal fork instrumenter and `wasm32-kandelo-shared-memory`. They cover
 admission, private/shared mappings, protection, fork, exec, pthreads, waits,
 rollback and executable identity. They run through the public Node/browser
 launchers and disposable kernel workers. These bounded checks do not replace
@@ -872,8 +872,8 @@ retirement and allocator contention. Rust tests own allocation, barrier,
 mapping and reclamation coverage; copied wire replies test transport only.
 
 After normal artifact preparation, run them through `scripts/dev-shell.sh`
-with `WASM_POSIX_RESOLUTION_POLICY=source-only-v1` and
-`WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$PWD/local-binaries/source-only-v1"`:
+with `KANDELO_RESOLUTION_POLICY=source-only-v1` and
+`KANDELO_SOURCE_ONLY_BINARY_ROOT="$PWD/local-binaries/source-only-v1"`:
 
 ```sh
 (cd host && npx vitest run --config vitest.grouped-sdk.config.ts)

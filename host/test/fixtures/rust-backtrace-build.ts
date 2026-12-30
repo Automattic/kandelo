@@ -23,7 +23,7 @@ export function buildRustBacktraceFixture(directory: string): string {
     },
     maxBuffer: 64 * 1024 ** 2,
   };
-  const build = () => execFileSync("bash", [join(repo, "sdk/bin/wasm32posix-cargo"), "build"], options);
+  const build = () => execFileSync("bash", [join(repo, "sdk/bin/wasm32-kandelo-cargo"), "build"], options);
   build();
   const digest = () => createHash("sha256").update(readFileSync(program)).digest("hex");
   const first = digest();

@@ -1,7 +1,7 @@
 //! Detect a package recipe that writes into its own reviewed directory.
 //!
-//! WHY: the resolver gives every build a private `WASM_POSIX_DEP_WORK_DIR`
-//! and a private `WASM_POSIX_DEP_OUT_DIR`. A recipe that instead configures,
+//! WHY: the resolver gives every build a private `KANDELO_DEP_WORK_DIR`
+//! and a private `KANDELO_DEP_OUT_DIR`. A recipe that instead configures,
 //! fetches, or compiles under its package directory shares that tree with
 //! every other resolve of the same recipe in the same checkout. Two Vitest
 //! files that both miss one package's cache, or a wasm32 and a wasm64 build

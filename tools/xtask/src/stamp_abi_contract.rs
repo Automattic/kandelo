@@ -25,7 +25,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let repo_root = crate::repo_root();
     let digest = crate::local_abi_identity::local_abi_contract_digest(
         &repo_root,
-        wasm_posix_shared::ABI_VERSION,
+        kandelo_shared::ABI_VERSION,
     )?;
 
     let mut stamped = 0usize;

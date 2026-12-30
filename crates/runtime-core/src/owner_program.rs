@@ -1,7 +1,7 @@
 //! A program that the owner of the computer starts, and not another program.
 //!
 //! The owner says all of it in one request
-//! ([`wasm_posix_shared::computer_request_wire::KIND_RUN_PROGRAM`]). The kernel
+//! ([`kandelo_shared::computer_request_wire::KIND_RUN_PROGRAM`]). The kernel
 //! makes a process of its own for it, with nothing inherited, and launches the
 //! program in it as it launches any other (`crate::program_control`).
 
@@ -11,11 +11,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
-use wasm_posix_shared::computer_request_wire::run_program as wire;
-use wasm_posix_shared::memgroup::{MEMGROUP_CREATE_OPTIONS, MEMGROUP_JOIN_EXISTING, MEMGROUP_NAME_BYTES, MemgroupCreate};
-use wasm_posix_shared::platform_limits::{
+use kandelo_shared::Errno;
+use kandelo_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
+use kandelo_shared::computer_request_wire::run_program as wire;
+use kandelo_shared::memgroup::{MEMGROUP_CREATE_OPTIONS, MEMGROUP_JOIN_EXISTING, MEMGROUP_NAME_BYTES, MemgroupCreate};
+use kandelo_shared::platform_limits::{
     ARG_MAX_BYTES, PATH_MAX_BYTES, PROCESS_STARTUP_MAX_ARGV_COUNT, PROCESS_STARTUP_MAX_ENVP_COUNT,
 };
 

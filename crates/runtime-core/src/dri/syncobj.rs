@@ -25,8 +25,8 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::fmt;
 
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::dri_sync::*;
+use kandelo_shared::Errno;
+use kandelo_shared::dri_sync::*;
 
 use super::fence::Fence;
 use super::sync_file::SyncFile;
@@ -60,7 +60,7 @@ impl EventfdRef {
             None => false,
         });
         assert!(live, "a referenced eventfd backing is live");
-        use wasm_posix_shared::epoll::{EPOLLIN, EPOLLRDNORM};
+        use kandelo_shared::epoll::{EPOLLIN, EPOLLRDNORM};
         crate::epoll::notify(crate::epoll::Source::Backing(crate::ofd::FileType::EventFd, handle),
             EPOLLIN | EPOLLRDNORM);
         crate::wakeup::push_eventfd_changed(idx);
@@ -395,7 +395,7 @@ fn install_fd(proc: &mut Process, obj: Syncobj) -> Result<i32, Errno> {
     // Keep the exact object in the prepared sidecar: admission failure
     // cancels both descriptor slots instead of publishing a partial OFD.
     proc.open_descriptor(crate::ofd::FileType::CharDevice,
-        wasm_posix_shared::flags::O_RDONLY, &path, wasm_posix_shared::fd_flags::FD_CLOEXEC,
+        kandelo_shared::flags::O_RDONLY, &path, kandelo_shared::fd_flags::FD_CLOEXEC,
         move |_, description| {
             description.dri_state = Some(crate::IoBox::try_new(crate::ofd::DriOfdState::Syncobj(obj))?);
             Ok(crate::ofd::SYNCOBJ_FD_HOST_HANDLE)

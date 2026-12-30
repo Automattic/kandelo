@@ -20,7 +20,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use crate::block_source::BlockSource;
 use crate::image_reader::{ImageReader, file_type};
@@ -399,7 +399,7 @@ const RETIRED_ROOTS: [&str; 7] = [
     "/mysql-test",
     "/var/www",
     "/usr/etc",
-    "/usr/wasm32posix",
+    "/usr/wasm32-kandelo",
 ];
 
 const REQUIRED_DIRECTORIES: &[&str] = &[

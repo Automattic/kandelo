@@ -20,7 +20,7 @@ use std::fs;
 use std::io::Read;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use wasm_posix_shared::{Errno, mode};
+use kandelo_shared::{Errno, mode};
 
 /// How many unresolvable addresses or remaining deferred paths an error names.
 const SAMPLE: usize = 10;
@@ -315,7 +315,7 @@ pub(super) fn run(mirror: &Path) -> Result<(usize, u64), String> {
             }
         }
         let after = rootfs::lstat(path).map_err(error)?;
-        let identity = |stat: &wasm_posix_shared::WasmStat| {
+        let identity = |stat: &kandelo_shared::WasmStat| {
             (
                 stat.st_ino,
                 stat.st_nlink,

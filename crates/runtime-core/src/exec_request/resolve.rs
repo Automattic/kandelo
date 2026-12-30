@@ -2,7 +2,7 @@
 
 use alloc::{format, string::String};
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use crate::exec_target::{self, Admission, PreparedExecOwner};
 use crate::process::HostIO;
@@ -148,7 +148,7 @@ impl ProcessTable {
             Some(image) => image,
             None => {
                 let owner = request.owner;
-                let at = wasm_posix_shared::flags::AT_FDCWD;
+                let at = kandelo_shared::flags::AT_FDCWD;
                 let image = exec_target::prepare(proc, locks, host, owner, at, path, 0)?;
                 proc.exec_requests.get_mut(token)?.image = Some(image);
                 image

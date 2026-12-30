@@ -5,7 +5,7 @@
 //! library>/program.wasm` (host/src/program/main.ts). The manifest loader lists
 //! the side modules a package derives variants for
 //! (`DepsManifest::shared_memory_side_modules`); this module produces them
-//! with the SDK translator (`wasm32posix-shared-memory --side-module`) in the
+//! with the SDK translator (`wasm32-kandelo-shared-memory --side-module`) in the
 //! same owned stage as the recipe's outputs, validates them, and hands a
 //! program's to image builders beside its grouped executables.
 //!
@@ -45,7 +45,7 @@ pub(super) fn input_digests(target: &DepsManifest) -> Result<Vec<BuildInputDiges
         paths.extend(fork_instrument_tool_input_paths(root)?);
         paths.extend(
             [
-                "sdk/bin/wasm32posix-shared-memory",
+                "sdk/bin/wasm32-kandelo-shared-memory",
                 "scripts/build-shared-memory-helpers.sh",
                 "tools/xtask/src/shared_memory_side_modules.rs",
             ]
@@ -73,7 +73,7 @@ pub(super) fn input_digests(target: &DepsManifest) -> Result<Vec<BuildInputDiges
 
 fn translate(source: &Path, destination: &Path) -> Result<(), String> {
     let status = std::process::Command::new(
-        crate::repo_root().join("sdk/bin/wasm32posix-shared-memory"),
+        crate::repo_root().join("sdk/bin/wasm32-kandelo-shared-memory"),
     )
     .arg("--side-module")
     .arg(source)
@@ -139,7 +139,7 @@ pub(super) fn finalize(
         // installed bytes are the ones the variant names.
         let digest = crate::local_abi_identity::local_abi_contract_digest(
             &crate::repo_root(),
-            wasm_posix_shared::ABI_VERSION,
+            kandelo_shared::ABI_VERSION,
         )?;
         //
         // A local installation (`allow_missing_sources`) publishes each
@@ -431,7 +431,7 @@ pub(super) fn extend_dependency_inputs(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use wasm_posix_shared::program_extensions::{memory_group_growth_v1 as growth, memory_group_v3 as g};
+    use kandelo_shared::program_extensions::{memory_group_growth_v1 as growth, memory_group_v3 as g};
 
     fn library_manifest() -> DepsManifest {
         DepsManifest::parse(

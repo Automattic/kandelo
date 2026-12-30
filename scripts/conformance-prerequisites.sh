@@ -56,8 +56,8 @@ conformance_source_input() {
 conformance_missing_build_input() {
     if [ ! -f "$CONFORMANCE_SOURCE_FILE" ]; then
         printf 'missing %s. Run %s.\n' "$CONFORMANCE_SOURCE_FILE" "$CONFORMANCE_SOURCE_REPAIR"
-    elif [ ! -f "${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}/lib/libc.a" ]; then
-        printf 'missing sysroot archive %s/lib/libc.a. Run ./run.sh setup.\n' "${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+    elif [ ! -f "${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}/lib/libc.a" ]; then
+        printf 'missing sysroot archive %s/lib/libc.a. Run ./run.sh setup.\n' "${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
     else
         return 1
     fi

@@ -17,7 +17,7 @@ use kgpu_stream::RECORD_HEADER_SIZE;
 use kgpu_stream::{
     CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Encoder, MAX_SURFACE_DIM, StateBlock,
 };
-use wasm_posix_shared::kgpu::{
+use kandelo_shared::kgpu::{
     BufferSpec, COMPLETION_SIZE, Extent, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, SubmissionHeader, SubmissionKind,
     encode_submission,
 };
@@ -552,7 +552,7 @@ fn malformed_record_faults_named_context() {
 #[test]
 fn a_host_with_no_renderer_reports_enodev_on_create() {
     let mut exec = recording();
-    exec.backend_mut().create_context_result = Err(-(wasm_posix_shared::Errno::ENODEV as i32));
+    exec.backend_mut().create_context_result = Err(-(kandelo_shared::Errno::ENODEV as i32));
     assert_eq!(
         create(&mut exec, 7),
         completion(CompletionKind::ContextLost, 7, 0, ENODEV)
@@ -4842,12 +4842,12 @@ fn bo_record(kind: SubmissionKind, context: u32, payload: &[u8]) -> Vec<u8> {
 }
 
 fn bo_create(bo: u32, width: u32, height: u32, fourcc: u32) -> Vec<u8> {
-    let payload = wasm_posix_shared::kgpu::BoCreatePayload { bo, width, height, fourcc }.encode();
+    let payload = kandelo_shared::kgpu::BoCreatePayload { bo, width, height, fourcc }.encode();
     bo_record(SubmissionKind::BoCreate, 0, &payload)
 }
 
 fn bo_destroy(bo: u32) -> Vec<u8> {
-    bo_record(SubmissionKind::BoDestroy, 0, &wasm_posix_shared::kgpu::BoDestroyPayload { bo, pad: 0 }.encode())
+    bo_record(SubmissionKind::BoDestroy, 0, &kandelo_shared::kgpu::BoDestroyPayload { bo, pad: 0 }.encode())
 }
 
 /// A submit of `s` whose table lists kgpu BOs `(access, bo)` after one
@@ -4856,7 +4856,7 @@ fn submit_listing(context: u32, seqno: u64, s: &[u8], bos: &[(u32, u32)]) -> Vec
     let dst = [ext(0x2000, 64)];
     let mut specs = vec![BufferSpec { access: KGPU_ACCESS_WRITE, bo: 0, extents: &dst }];
     specs.extend(bos.iter().map(|&(access, bo)| BufferSpec {
-        access: access | wasm_posix_shared::kgpu::KGPU_ACCESS_BO,
+        access: access | kandelo_shared::kgpu::KGPU_ACCESS_BO,
         bo,
         extents: &[],
     }));
@@ -4895,7 +4895,7 @@ fn duplicate_bo_create_faults_device() {
         (None, bo_destroy(9)),
         (None, bo_create(3, 4, 4, 0x3631_4752)), // RGB565: no kgpu BO
         (None, bo_create(0, 4, 4, ARGB8888)),
-        (None, bo_record(SubmissionKind::BoCreate, 7, &wasm_posix_shared::kgpu::BoCreatePayload {
+        (None, bo_record(SubmissionKind::BoCreate, 7, &kandelo_shared::kgpu::BoCreatePayload {
             bo: 3, width: 4, height: 4, fourcc: ARGB8888 }.encode())),
         (None, bo_record(SubmissionKind::BoDestroy, 0, &[1, 0, 0, 0, 1, 0, 0, 0])),
     ] {
@@ -5685,11 +5685,11 @@ fn window_depth_counts_against_device_budget_and_ceiling() {
 
 /// A display record of `op` with display sequence `seq`, listing kgpu BOs
 /// `bos` READ.
-fn display_record(seq: u64, op: wasm_posix_shared::kgpu::DisplayOp, bos: &[u32]) -> Vec<u8> {
-    let mut payload = [0u8; wasm_posix_shared::kgpu::DISPLAY_OP_MAX_SIZE];
+fn display_record(seq: u64, op: kandelo_shared::kgpu::DisplayOp, bos: &[u32]) -> Vec<u8> {
+    let mut payload = [0u8; kandelo_shared::kgpu::DISPLAY_OP_MAX_SIZE];
     let len = op.encode(&mut payload);
     let specs: Vec<BufferSpec<'_>> = bos.iter().map(|&bo| BufferSpec {
-        access: KGPU_ACCESS_READ | wasm_posix_shared::kgpu::KGPU_ACCESS_BO, bo, extents: &[],
+        access: KGPU_ACCESS_READ | kandelo_shared::kgpu::KGPU_ACCESS_BO, bo, extents: &[],
     }).collect();
     let mut out = vec![0u8; 4096];
     let n = encode_submission(&mut out, &SubmissionHeader { kind: SubmissionKind::Display, context: 0, seqno: seq },
@@ -5698,9 +5698,9 @@ fn display_record(seq: u64, op: wasm_posix_shared::kgpu::DisplayOp, bos: &[u32])
     out
 }
 
-fn kgpu_scanout(crtc: u32) -> wasm_posix_shared::kgpu::DisplayOp {
-    wasm_posix_shared::kgpu::DisplayOp::Scanout {
-        crtc, source: wasm_posix_shared::kgpu::ScanoutSource::Kgpu { buffer: 0 }, src: [0, 0, 4, 4], mode: [4, 4],
+fn kgpu_scanout(crtc: u32) -> kandelo_shared::kgpu::DisplayOp {
+    kandelo_shared::kgpu::DisplayOp::Scanout {
+        crtc, source: kandelo_shared::kgpu::ScanoutSource::Kgpu { buffer: 0 }, src: [0, 0, 4, 4], mode: [4, 4],
     }
 }
 
@@ -5709,7 +5709,7 @@ fn display_records_apply_in_ring_order() {
     // A display record answers nothing at once: the executor keeps it,
     // and the next vblank applies every record since the last one, in ring
     // order, to its device CRTC state. Presenting is Task 8b.
-    use wasm_posix_shared::kgpu::DisplayOp;
+    use kandelo_shared::kgpu::DisplayOp;
     let mut exec = recording();
     with_bos(&mut exec, &[3, 4]);
     let before = exec.backend().calls.len();
@@ -5733,7 +5733,7 @@ fn kgpu_cursor_applies_without_fault() {
     // Task 8a review C1: a cursor may be a kgpu BO (a GL-rendered GBM
     // cursor); its entry's KGPU_ACCESS_BO decides the kind. A BO entry
     // must still name a BO the device holds.
-    use wasm_posix_shared::kgpu::DisplayOp;
+    use kandelo_shared::kgpu::DisplayOp;
     let cursor = DisplayOp::Cursor { crtc: 1, buffer: 0, width: 64, height: 64, x: 10, y: 20, hot_x: 2, hot_y: 3 };
     let mut exec = recording();
     with_bos(&mut exec, &[5]);
@@ -5755,7 +5755,7 @@ fn clock_runs_while_told_or_a_record_waits() {
     // Task 8a review M4: the shell's vblank clock runs while the kernel
     // says it needs vblanks, or a received record waits for the vblank
     // that applies it (a Dark that turns the clock off still needs one).
-    use wasm_posix_shared::kgpu::DisplayOp;
+    use kandelo_shared::kgpu::DisplayOp;
     let mut exec = recording();
     with_bos(&mut exec, &[3]);
     assert!(!exec.clock_wanted(), "a new executor needs no vblanks");
@@ -5804,8 +5804,8 @@ fn vblank_reports_highest_applied_seq() {
 // --- The presenter (slice 5 Task 8b) ---
 
 /// A display record of `op` naming one CPU BO's READ `extents`.
-fn display_record_cpu(seq: u64, op: wasm_posix_shared::kgpu::DisplayOp, extents: &[Extent]) -> Vec<u8> {
-    let mut payload = [0u8; wasm_posix_shared::kgpu::DISPLAY_OP_MAX_SIZE];
+fn display_record_cpu(seq: u64, op: kandelo_shared::kgpu::DisplayOp, extents: &[Extent]) -> Vec<u8> {
+    let mut payload = [0u8; kandelo_shared::kgpu::DISPLAY_OP_MAX_SIZE];
     let len = op.encode(&mut payload);
     let specs = [BufferSpec { access: KGPU_ACCESS_READ, bo: 9, extents }];
     let mut out = vec![0u8; 1 << 16];
@@ -5815,10 +5815,10 @@ fn display_record_cpu(seq: u64, op: wasm_posix_shared::kgpu::DisplayOp, extents:
     out
 }
 
-fn cpu_scanout(fourcc: u32, w: u32, h: u32) -> wasm_posix_shared::kgpu::DisplayOp {
-    wasm_posix_shared::kgpu::DisplayOp::Scanout {
+fn cpu_scanout(fourcc: u32, w: u32, h: u32) -> kandelo_shared::kgpu::DisplayOp {
+    kandelo_shared::kgpu::DisplayOp::Scanout {
         crtc: 1,
-        source: wasm_posix_shared::kgpu::ScanoutSource::Cpu { buffer: 0, fourcc, pitch: w * 4, offset: 0 },
+        source: kandelo_shared::kgpu::ScanoutSource::Cpu { buffer: 0, fourcc, pitch: w * 4, offset: 0 },
         src: [0, 0, w, h],
         mode: [w, h],
     }
@@ -6031,7 +6031,7 @@ mod counting {
 
 #[test]
 fn gamma_lut_upload_on_change_only() {
-    use wasm_posix_shared::kgpu::DisplayOp;
+    use kandelo_shared::kgpu::DisplayOp;
     let mut exec = recording();
     with_bos(&mut exec, &[4]);
     let mut lut = [0u16; 768];
@@ -6060,7 +6060,7 @@ fn cursor_composited_with_hotspot() {
     // move it (cursor-plane.ts). A CPU cursor is uploaded from its
     // extents; a kgpu cursor (Task 8a review C1) is sampled from its BO.
     use crate::backend::{CursorImage, PresentCursor};
-    use wasm_posix_shared::kgpu::DisplayOp;
+    use kandelo_shared::kgpu::DisplayOp;
     let cursor = DisplayOp::Cursor { crtc: 1, buffer: 0, width: 64, height: 64, x: 10, y: 20, hot_x: 5, hot_y: 7 };
     let mut exec = recording();
     with_bos(&mut exec, &[4, 6]);
@@ -6102,7 +6102,7 @@ fn present_failure_faults_device() {
     let mut exec = recording();
     create(&mut exec, 1);
     with_bos(&mut exec, &[4]);
-    exec.backend_mut().present_result = Err(-(wasm_posix_shared::Errno::ENOMEM as i32));
+    exec.backend_mut().present_result = Err(-(kandelo_shared::Errno::ENOMEM as i32));
     assert_eq!(exec.handle_record(&display_record(1, kgpu_scanout(1), &[4]), &[]), None);
     exec.vblank(100, [0, 0], true);
     assert!(exec.device_faulted());
@@ -6262,7 +6262,7 @@ fn faulted_run_after_swap_leaves_scanned_front_intact() {
         vec![]);
     assert!(exec.backend().calls.iter().any(|c| matches!(c, Call::SurfaceColor { surface: WINDOW, bo: None, .. })));
     // The page flip that hands the frame to the display ends the run.
-    let flip = display_record(1, wasm_posix_shared::kgpu::DisplayOp::Clock { crtc: 1, on: true }, &[]);
+    let flip = display_record(1, kandelo_shared::kgpu::DisplayOp::Clock { crtc: 1, on: true }, &[]);
     assert_eq!(exec.handle_record(&flip, &[]), None);
     // The next run lists only the anchor, binds the window, and faults.
     exec.backend_mut().raise_on = Some(refuse_clears_of_1);

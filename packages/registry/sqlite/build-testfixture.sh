@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build SQLite testfixture for wasm32-posix-kernel.
+# Build SQLite testfixture for Kandelo.
 #
 # testfixture is a custom tclsh linked with SQLite test internals.
 # It runs SQLite's upstream TCL-based test suite (~1,159 test files).
@@ -18,7 +18,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 STAGING_PRODUCT="${KANDELO_ABI_STAGING_PRODUCT:-0}"
-SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 TCL_INSTALL="${KANDELO_SQLITE_TCL_DEVELOPMENT_FILES:-$SCRIPT_DIR/../tcl/tcl-install}"
 SQLITE_SRC="${KANDELO_SQLITE_DEVELOPMENT_FILES:-$SCRIPT_DIR/sqlite-work/source}"
 SQLITE_FULL="${KANDELO_SQLITE_FULL_SOURCE:-$SCRIPT_DIR/sqlite-full-src}"
@@ -38,8 +38,8 @@ sqlite_packed_version() {
 }
 
 # --- Prerequisites ---
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Run 'npm link' in sdk/ first." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Run 'npm link' in sdk/ first." >&2
     exit 1
 fi
 
@@ -105,7 +105,7 @@ else
     exit 1
 fi
 
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # --- Generate required headers ---
 # The test files include sqliteInt.h which needs parse.h, opcodes.h,
@@ -276,10 +276,10 @@ TESTSRC_FILES=(
 # functions are visible to the test files (which reference them as extern).
 # Without this, the amalgamation defines them as static.
 echo "==> Compiling SQLite amalgamation..."
-wasm32posix-cc -c "${CFLAGS[@]}" -DSQLITE_PRIVATE= "$SQLITE_SRC/sqlite3.c" -o sqlite3.o
+wasm32-kandelo-cc -c "${CFLAGS[@]}" -DSQLITE_PRIVATE= "$SQLITE_SRC/sqlite3.c" -o sqlite3.o
 
 echo "==> Compiling tclsqlite.c..."
-wasm32posix-cc -c "${CFLAGS[@]}" "$SQLITE_FULL/src/tclsqlite.c" -o tclsqlite.o
+wasm32-kandelo-cc -c "${CFLAGS[@]}" "$SQLITE_FULL/src/tclsqlite.c" -o tclsqlite.o
 
 echo "==> Compiling test source files (${#TESTSRC_FILES[@]} files)..."
 OBJ_FILES=(sqlite3.o tclsqlite.o)
@@ -291,7 +291,7 @@ for src in "${TESTSRC_FILES[@]}"; do
     # Handle name collisions from different directories
     dir="$(basename "$(dirname "$src")")"
     obj="${dir}_${base}.o"
-    wasm32posix-cc -c "${CFLAGS[@]}" "$src" -o "$obj" &
+    wasm32-kandelo-cc -c "${CFLAGS[@]}" "$src" -o "$obj" &
     OBJ_FILES+=("$obj")
     COMPILE_JOBS=$((COMPILE_JOBS + 1))
     if [ "$COMPILE_JOBS" -ge "$NPROC" ]; then
@@ -303,11 +303,11 @@ wait
 
 # Compile stubs for excluded test modules
 echo "==> Compiling wasm stubs..."
-wasm32posix-cc -c "${CFLAGS[@]}" "$SCRIPT_DIR/wasm_stubs.c" -o wasm_stubs.o
+wasm32-kandelo-cc -c "${CFLAGS[@]}" "$SCRIPT_DIR/wasm_stubs.c" -o wasm_stubs.o
 OBJ_FILES+=(wasm_stubs.o)
 
 echo "==> Linking testfixture (${#OBJ_FILES[@]} object files)..."
-wasm32posix-cc "${CFLAGS[@]}" \
+wasm32-kandelo-cc "${CFLAGS[@]}" \
     "${OBJ_FILES[@]}" \
     -L"$TCL_INSTALL/lib" -ltcl8.6 \
     -L"$ZLIB_INSTALL/lib" -lz \

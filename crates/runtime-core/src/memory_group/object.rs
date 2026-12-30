@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{io_owner::IoArc, process::HostIO, IoBuffer};
 use core::sync::atomic::{AtomicU8, Ordering};
-use wasm_posix_shared::{program_extensions::memory_group_v3 as layout, Errno};
+use kandelo_shared::{program_extensions::memory_group_v3 as layout, Errno};
 
 const PREPARED: u8 = 0;
 const ALLOCATED: u8 = 1;

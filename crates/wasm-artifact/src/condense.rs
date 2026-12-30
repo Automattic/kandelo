@@ -13,7 +13,7 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use wasm_posix_program_abi::abi;
+use kandelo_program_abi::abi;
 use wasmparser::{BinaryReader, ConstExpr, Export, ExternalKind, FunctionBody, Parser, Payload, TypeRef};
 
 use crate::facts::{FactsError, MAX_MARKER_WRAPPER_DEPTH, MarkerAnswer, read_marker_body};
@@ -63,7 +63,7 @@ fn is_read(name: &[u8]) -> bool {
         abi::KANDELO_FORK_UNWIND_TRANSPORT_SECTION,
         abi::KANDELO_FORK_BOUNDARIES_SECTION,
         crate::loading::CONTRACT_SECTION,
-        wasm_posix_program_abi::program_extensions::memory_group_v3::SECTION,
+        kandelo_program_abi::program_extensions::memory_group_v3::SECTION,
         crate::ABI_CONTRACT_SECTION,
         crate::original_program::ORIGINAL_REFERENCE_SECTION,
         crate::library::LINKED_LIBRARIES,

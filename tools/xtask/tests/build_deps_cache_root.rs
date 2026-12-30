@@ -6,7 +6,7 @@ fn cache_root_prints_one_repo_anchored_absolute_path() {
     let relative_cache = ".test-build-deps-cache-root";
     let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(["build-deps", "cache-root"])
-        .env("WASM_POSIX_BINARY_CACHE_ROOT", relative_cache)
+        .env("KANDELO_BINARY_CACHE_ROOT", relative_cache)
         .output()
         .expect("run the xtask CLI");
 
@@ -40,13 +40,13 @@ fn path_and_sha_follow_source_only_policy_without_creating_cache() {
         let mut command = Command::new(env!("CARGO_BIN_EXE_xtask"));
         command
             .args(["build-deps", subcommand, "libdrm"])
-            .env("WASM_POSIX_BINARY_CACHE_ROOT", &ordinary)
-            .env_remove("WASM_POSIX_DEPS_REGISTRY")
-            .env_remove("WASM_POSIX_SOURCE_ONLY_CACHE_ROOT")
-            .env_remove("WASM_POSIX_RESOLUTION_POLICY")
+            .env("KANDELO_BINARY_CACHE_ROOT", &ordinary)
+            .env_remove("KANDELO_DEPS_REGISTRY")
+            .env_remove("KANDELO_SOURCE_ONLY_CACHE_ROOT")
+            .env_remove("KANDELO_RESOLUTION_POLICY")
             .env("XDG_CACHE_HOME", &source);
         if let Some(policy) = policy {
-            command.env("WASM_POSIX_RESOLUTION_POLICY", policy);
+            command.env("KANDELO_RESOLUTION_POLICY", policy);
         }
         command.output().expect("run inspection CLI")
     };

@@ -19,14 +19,14 @@ pub(super) struct ResolverInputs {
 
 impl ResolverInputs {
     pub(super) fn load() -> Result<Self, String> {
-        let originals = std::env::var_os("WASM_POSIX_DEP_ORIGINAL_INPUTS");
-        let shared_memory = std::env::var_os("WASM_POSIX_DEP_SHARED_MEMORY_OUTPUTS");
-        let runtime_side_modules = std::env::var_os("WASM_POSIX_DEP_RUNTIME_SIDE_MODULES");
+        let originals = std::env::var_os("KANDELO_DEP_ORIGINAL_INPUTS");
+        let shared_memory = std::env::var_os("KANDELO_DEP_SHARED_MEMORY_OUTPUTS");
+        let runtime_side_modules = std::env::var_os("KANDELO_DEP_RUNTIME_SIDE_MODULES");
         if originals.is_none() && shared_memory.is_none() && runtime_side_modules.is_none() {
             return Ok(Self::default());
         }
-        let consumer = std::env::var("WASM_POSIX_DEP_NAME")
-            .map_err(|error| format!("resolver handoffs require WASM_POSIX_DEP_NAME: {error}"))?;
+        let consumer = std::env::var("KANDELO_DEP_NAME")
+            .map_err(|error| format!("resolver handoffs require KANDELO_DEP_NAME: {error}"))?;
         Ok(Self {
             originals: originals
                 .map(|path| rootfs_packages::Handoff::read(Path::new(&path), &consumer))

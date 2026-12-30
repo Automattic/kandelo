@@ -8,8 +8,8 @@ use crate::guest_ptr;
 use crate::ipc::{MsgQueueInfo, SemSetInfo, ShmSegInfo};
 use crate::process::HostIO;
 use core::mem::size_of;
-use wasm_posix_shared::WasmSysvMessageHeader;
-use wasm_posix_shared::Errno;
+use kandelo_shared::WasmSysvMessageHeader;
+use kandelo_shared::Errno;
 
 #[derive(Clone, Copy)]
 struct SemidDsLayout {
@@ -459,7 +459,7 @@ pub fn read_sysv_msgbuf_from_guest(
     // that can ever succeed. Bounding here keeps a caller's `msgsz` from
     // sizing a kernel allocation before `msgsnd` can report EINVAL.
     let limit = prefix
-        .checked_add(wasm_posix_shared::platform_limits::SYSV_MSG_MAX_BYTES)
+        .checked_add(kandelo_shared::platform_limits::SYSV_MSG_MAX_BYTES)
         .ok_or(Errno::EINVAL)?;
     let mut raw = guest_ptr::read_guest_bytes(host, pid, addr, total, limit)?;
     let mtype = guest_ptr::native_long(&raw, 0, prefix as u8)?;

@@ -73,7 +73,7 @@ export function createGroupedSdkFixtures() {
       const ordinary = compileSdkFixture(source, flags, { forkInstrument: true, timeout: groupedToolTimeoutMs });
       const groupedPath = `${ordinary.programPath}.grouped.wasm`;
       try {
-        execFileSync(join(root, "sdk/bin/wasm32posix-shared-memory"), [ordinary.programPath, "-o", groupedPath],
+        execFileSync(join(root, "sdk/bin/wasm32-kandelo-shared-memory"), [ordinary.programPath, "-o", groupedPath],
           { cwd: root, stdio: "pipe", timeout: groupedToolTimeoutMs });
         const fixture = { ordinary, groupedPath,
           ordinaryBytes: readFileSync(ordinary.programPath), groupedBytes: readFileSync(groupedPath) };

@@ -12,20 +12,20 @@ WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 SRC="$WORK_DIR/flex-src"
 OUT_BIN="$WORK_DIR/flex.wasm"
 
-if [ -z "${WASM_POSIX_DEP_WORK_DIR:-}" ] || [ -z "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -z "${KANDELO_DEP_WORK_DIR:-}" ] || [ -z "${KANDELO_DEP_OUT_DIR:-}" ]; then
     echo "ERROR: build flex with ./run.sh build flex" >&2
     exit 2
 fi
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+export KANDELO_INSTALL_LOCAL_MIRROR=0
+export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 
 source "$REPO_ROOT/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
+export KANDELO_SYSROOT="$REPO_ROOT/sysroot"
 
 rm -rf "$SRC"
-echo "==> Staging verified flex $WASM_POSIX_DEP_VERSION source..."
-kandelo_package_stage_verified_source flex "$SRC" "${WASM_POSIX_DEP_SOURCE_DIR:-}" \
-    "$WASM_POSIX_DEP_SOURCE_URL" "$WASM_POSIX_DEP_SOURCE_SHA256" "$WORK_DIR"
+echo "==> Staging verified flex $KANDELO_DEP_VERSION source..."
+kandelo_package_stage_verified_source flex "$SRC" "${KANDELO_DEP_SOURCE_DIR:-}" \
+    "$KANDELO_DEP_SOURCE_URL" "$KANDELO_DEP_SOURCE_SHA256" "$WORK_DIR"
 cd "$SRC"
 
 # flex runs m4 over its scanner skeleton every time it generates a scanner,
@@ -35,7 +35,7 @@ cd "$SRC"
 # run. libfl (main and yywrap for -lfl) is left out: guest programs link
 # against the SDK sysroot, which has no package libraries.
 echo "==> Configuring flex..."
-ac_cv_path_M4=/usr/bin/m4 wasm32posix-configure \
+ac_cv_path_M4=/usr/bin/m4 wasm32-kandelo-configure \
     --disable-bootstrap \
     --disable-libfl \
     --disable-nls \

@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 
 use runtime_core::rootfs;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use super::{begin, export_image, image_file::compress_image};
 

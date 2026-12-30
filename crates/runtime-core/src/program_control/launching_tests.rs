@@ -1,7 +1,7 @@
 use super::*;
 use alloc::{vec, vec::Vec};
-use wasm_posix_shared::fork_contract::Mode;
-use wasm_posix_shared::program_control::{RECORD_BYTES, drop};
+use kandelo_shared::fork_contract::Mode;
+use kandelo_shared::program_control::{RECORD_BYTES, drop};
 
 /// For tests about programs that end. If one is launched, nothing is in its
 /// way.

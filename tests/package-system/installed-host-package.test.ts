@@ -16,7 +16,7 @@ describe("installed host package", () => {
     const { status, stdout, stderr } = spawnSync(process.execPath, [file], {
       cwd: installed.consumer, encoding: "utf8", timeout: 60_000,
       // Nothing of a source checkout may be needed.
-      env: { ...process.env, WASM_POSIX_XTASK_BIN: "/must/not/run/xtask" },
+      env: { ...process.env, KANDELO_XTASK_BIN: "/must/not/run/xtask" },
     });
     expect(status, stdout + stderr).toBe(0);
     return stdout;

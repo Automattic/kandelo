@@ -486,7 +486,6 @@ const VALUE_OPTIONS: &[(&str, Value)] = &[
     // one, but gettext's configure checks ask every project's compiler.
     ("-framework", Value::Text),
     ("--kandelo-thread-slots", Value::Text),
-    ("--wasm-posix-thread-slots", Value::Text),
     ("--kandelo-fiction", Value::Text),
     ("-I", Value::PathIn),
     ("-L", Value::LibraryDir),
@@ -937,8 +936,8 @@ pub fn library_path(map: &PathMap, guest_cwd: &str, env: &[(String, String)]) ->
 /// search paths (guest paths), and clang's debugging hooks.
 pub fn environment_refusal(env: &[(String, String)]) -> Option<String> {
     const REFUSED: &[&str] = &[
-        "WASM_POSIX_LLVM_DIR", "WASM_POSIX_SYSROOT", "WASM_POSIX_GLUE_DIR", "WASM_POSIX_CALLTYPES_PLUGIN",
-        "WASM_POSIX_SOURCE_ONLY_CACHE_ROOT", "WASM_POSIX_DEP_WORK_DIR", "WASM_POSIX_SDK_ROOT",
+        "KANDELO_LLVM_DIR", "KANDELO_SYSROOT", "KANDELO_GLUE_DIR", "KANDELO_CALLTYPES_PLUGIN",
+        "KANDELO_SOURCE_ONLY_CACHE_ROOT", "KANDELO_DEP_WORK_DIR", "KANDELO_SDK_ROOT",
         "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "OBJCPLUS_INCLUDE_PATH",
         "COMPILER_PATH", "GCC_EXEC_PREFIX",
     ];
@@ -959,7 +958,7 @@ pub fn passthrough_environment(env: &[(String, String)]) -> Vec<(String, String)
         .filter(|(key, _)| {
             matches!(
                 key.as_str(),
-                "SOURCE_DATE_EPOCH" | "TZ" | "LANG" | "TERM" | "KANDELO_FICTIONS" | "WASM_POSIX_DEP_NAME"
+                "SOURCE_DATE_EPOCH" | "TZ" | "LANG" | "TERM" | "KANDELO_FICTIONS" | "KANDELO_DEP_NAME"
             ) || key == crate::driver::DEFER_FORK_INSTRUMENTATION_ENV
                 || key == crate::driver::RUN_PATH_ENV
                 || key.starts_with("LC_")
@@ -1002,7 +1001,7 @@ mod tests {
         let map = PathMap::new(vec![
             root("/build", "ws", true),
             root("/deps", "deps", false),
-            root("/usr/lib/kandelo/wasm32posix/sysroot", "sdk/sysroot", false),
+            root("/usr/lib/kandelo/wasm32-kandelo/sysroot", "sdk/sysroot", false),
         ])
         .unwrap();
         Fixture { dir, map }
@@ -1268,7 +1267,7 @@ mod tests {
         let env = |k: &str, v: &str| vec![(k.to_string(), v.to_string())];
         assert!(environment_refusal(&env("CPATH", "/x")).is_some());
         assert!(environment_refusal(&env("CCC_OVERRIDE_OPTIONS", "+-v")).is_some());
-        assert!(environment_refusal(&env("WASM_POSIX_SYSROOT", "/x")).is_some());
+        assert!(environment_refusal(&env("KANDELO_SYSROOT", "/x")).is_some());
         assert!(environment_refusal(&env("PATH", "/usr/bin")).is_none());
         assert!(environment_refusal(&env("TMPDIR", "/build/.tmp")).is_none());
         let passed = passthrough_environment(&[

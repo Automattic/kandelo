@@ -133,7 +133,7 @@ impl WritebackLossLog {
     ///
     /// `reason` is last on the line precisely because it is the only field that
     /// may contain spaces.
-    pub fn try_render(&self) -> Result<crate::IoBuffer<u8>, wasm_posix_shared::Errno> {
+    pub fn try_render(&self) -> Result<crate::IoBuffer<u8>, kandelo_shared::Errno> {
         let mut out = crate::IoBuffer::new();
         out.try_write_fmt(format_args!("total {}\nrecorded {}\ndropped {}\n",
             self.total, self.records.len(), self.dropped()))?;
@@ -265,7 +265,7 @@ pub fn take_ofd_writeback_error(ofd_id: u64) -> bool {
 }
 
 /// Render the kernel-wide log as the `/proc/kandelo/writeback_losses` content.
-pub fn render_writeback_losses() -> Result<crate::IoBuffer<u8>, wasm_posix_shared::Errno> {
+pub fn render_writeback_losses() -> Result<crate::IoBuffer<u8>, kandelo_shared::Errno> {
     unsafe { (*GLOBAL_WRITEBACK_LOSS_LOG.0.get()).try_render() }
 }
 

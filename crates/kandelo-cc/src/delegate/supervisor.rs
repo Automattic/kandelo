@@ -537,11 +537,11 @@ fn tool_environment(config: &Config, request: &Request, plan: &Plan, map: &PathM
             // compiler-facts plugin build the native SDK. Everything else a
             // guest may not set is the guest's to decide, so the operator's
             // value would make the native tool differ from the guest's.
-            let operator_toolchain = matches!(key.as_str(), "WASM_POSIX_LLVM_DIR" | "WASM_POSIX_CALLTYPES_PLUGIN");
+            let operator_toolchain = matches!(key.as_str(), "KANDELO_LLVM_DIR" | "KANDELO_CALLTYPES_PLUGIN");
             (operator_toolchain || mapping::environment_refusal(&[(key.clone(), value.clone())]).is_none())
-                && !key.starts_with("WASM_POSIX_DEP_")
+                && !key.starts_with("KANDELO_DEP_")
                 && !guest_keys.contains(&key.as_str())
-                && !matches!(key.as_str(), "KANDELO_FICTIONS" | "SOURCE_DATE_EPOCH" | "TZ" | "LANG" | "TERM" | "TMPDIR" | "PWD" | "WASM_POSIX_INVOKED_AS")
+                && !matches!(key.as_str(), "KANDELO_FICTIONS" | "SOURCE_DATE_EPOCH" | "TZ" | "LANG" | "TERM" | "TMPDIR" | "PWD" | "KANDELO_INVOKED_AS")
                 && !key.starts_with("LC_")
                 && key != crate::driver::DEFER_FORK_INSTRUMENTATION_ENV
                 && key != PREFIX_MAPS_ENV
@@ -554,10 +554,10 @@ fn tool_environment(config: &Config, request: &Request, plan: &Plan, map: &PathM
         .collect();
     env.extend(passthrough);
     if let Some(sysroot) = &config.sysroot {
-        env.push(("WASM_POSIX_SYSROOT".into(), sysroot.clone()));
+        env.push(("KANDELO_SYSROOT".into(), sysroot.clone()));
     }
     if let Some(glue) = &config.glue {
-        env.push(("WASM_POSIX_GLUE_DIR".into(), glue.clone()));
+        env.push(("KANDELO_GLUE_DIR".into(), glue.clone()));
     }
     // Links reuse the glue objects an earlier link of this service compiled
     // (glue_cache.rs), in place of the operator's own cache, which the
@@ -577,7 +577,7 @@ fn tool_environment(config: &Config, request: &Request, plan: &Plan, map: &PathM
     if let Some(tmp) = tmp {
         env.push(("TMPDIR".into(), tmp));
     }
-    env.push(("WASM_POSIX_INVOKED_AS".into(), request.name.clone()));
+    env.push(("KANDELO_INVOKED_AS".into(), request.name.clone()));
     env.push(("PWD".into(), plan.host_cwd.clone()));
     env.push((DELEGATED_ENV.into(), "1".into()));
     let local: Vec<String> = plan.local_dirs.iter().map(|(host, guest)| format!("{host}={guest}")).collect();
@@ -1355,7 +1355,7 @@ mod tests {
 
     #[test]
     fn operator_programs_must_select_delegable_tools() {
-        assert!(check_programs(&["/usr/bin/cc".into(), "/usr/bin/wasm32posix-ar".into()]).is_ok());
+        assert!(check_programs(&["/usr/bin/cc".into(), "/usr/bin/wasm32-kandelo-ar".into()]).is_ok());
         assert!(check_programs(&["/bin/sh".into()]).unwrap_err().contains("does not name a delegable SDK tool"));
         assert!(check_programs(&["usr/bin/cc".into()]).unwrap_err().contains("absolute guest path"));
         assert!(check_programs(&[]).is_err());
@@ -1629,7 +1629,7 @@ mod tests {
         let dirs = ServiceDirs::new("local-dirs-env");
         let operator = [format!("{DELEGATED_ENV}=0"), format!("{LOCAL_DIRS_ENV}=/opt/include=/usr/local/include")];
         let mut config = dirs.config(&["PATH=/usr/bin", &operator[0], &operator[1]]);
-        config.programs = vec![("cc".into(), "/usr/bin/cc".into()), ("wasm32posix-ar".into(), "/usr/bin/wasm32posix-ar".into())];
+        config.programs = vec![("cc".into(), "/usr/bin/cc".into()), ("wasm32-kandelo-ar".into(), "/usr/bin/wasm32-kandelo-ar".into())];
         let request = |name: &str, args: &[&str], searched: &[&str]| Request {
             name: name.into(),
             program: format!("/usr/bin/{name}"),
@@ -1654,7 +1654,7 @@ mod tests {
         let refusal = decide(&config, &holding).err().unwrap();
         assert!(refusal.contains("/usr/local/include"), "{refusal}");
         // An archiver searches nothing.
-        let ar = request("wasm32posix-ar", &["rc", "liba.a", "a.c"], &["/usr/local/lib"]);
+        let ar = request("wasm32-kandelo-ar", &["rc", "liba.a", "a.c"], &["/usr/local/lib"]);
         assert!(decide(&config, &ar).is_ok());
         // A host-backed /usr/local is searched at its host path.
         std::fs::create_dir_all(dirs.0.join("prefix/include")).unwrap();

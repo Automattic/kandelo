@@ -95,7 +95,7 @@ mod tests {
     use crate::process::ThreadInfo;
     use crate::signal::SignalHandler;
     use crate::sleepq::{self, WaitChannel};
-    use wasm_posix_shared::signal::{SIGCHLD, SIGCONT, SIGTERM, SIGTSTP, SIGUSR1};
+    use kandelo_shared::signal::{SIGCHLD, SIGCONT, SIGTERM, SIGTSTP, SIGUSR1};
 
     const WORKER: u32 = 99;
     const SLEEP: DirectSleep = DirectSleep { deadline: 1_000, remainder: Some(0x40) };

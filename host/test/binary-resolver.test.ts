@@ -29,9 +29,9 @@ beforeEach(() => {
   repo = realpathSync(mkdtempSync(join(tmpdir(), "kandelo-resolver-client-")));
   writeFileSync(join(repo, "Cargo.toml"), "[workspace]\n");
   writeFileSync(join(repo, "package.json"), '{"name":"kandelo"}');
-  vi.stubEnv("WASM_POSIX_BINARY_RESOLVER_REPO_ROOT", repo);
-  vi.stubEnv("WASM_POSIX_RESOLUTION_POLICY", undefined);
-  vi.stubEnv("WASM_POSIX_DEPS_REGISTRY", undefined);
+  vi.stubEnv("KANDELO_BINARY_RESOLVER_REPO_ROOT", repo);
+  vi.stubEnv("KANDELO_RESOLUTION_POLICY", undefined);
+  vi.stubEnv("KANDELO_DEPS_REGISTRY", undefined);
 });
 
 afterEach(() => {
@@ -84,11 +84,11 @@ describe("answers", () => {
   });
 
   it("reports an xtask that fails", () => {
-    vi.stubEnv("WASM_POSIX_XTASK_BIN", join(repo, "no-xtask"));
+    vi.stubEnv("KANDELO_XTASK_BIN", join(repo, "no-xtask"));
     expect(() => resolveBinary("data.bin")).toThrow(/ENOENT/);
     const failing = write(join(repo, "xtask"), "#!/bin/sh\necho cannot >&2\nexit 3\n");
     chmodSync(failing, 0o755);
-    vi.stubEnv("WASM_POSIX_XTASK_BIN", failing);
+    vi.stubEnv("KANDELO_XTASK_BIN", failing);
     expect(() => resolveBinary("data.bin")).toThrow(/exited with 3: cannot/);
   });
 });
@@ -119,14 +119,14 @@ describe("source-only snapshots", () => {
       }],
     }));
     renameSync(staged, join(root, receiptPath));
-    vi.stubEnv("WASM_POSIX_RESOLUTION_POLICY", "source-only-v1");
-    vi.stubEnv("WASM_POSIX_SOURCE_ONLY_BINARY_ROOT", root);
+    vi.stubEnv("KANDELO_RESOLUTION_POLICY", "source-only-v1");
+    vi.stubEnv("KANDELO_SOURCE_ONLY_BINARY_ROOT", root);
   }
 
   it("need the source-only policy and its root", () => {
     expect(() => createSourceOnlyBinarySnapshotSession()).toThrow(/source-only-v1/);
-    vi.stubEnv("WASM_POSIX_RESOLUTION_POLICY", "source-only-v1");
-    vi.stubEnv("WASM_POSIX_SOURCE_ONLY_BINARY_ROOT", undefined);
+    vi.stubEnv("KANDELO_RESOLUTION_POLICY", "source-only-v1");
+    vi.stubEnv("KANDELO_SOURCE_ONLY_BINARY_ROOT", undefined);
     expect(() => createSourceOnlyBinarySnapshotSession()).toThrow(/requires/);
   });
 

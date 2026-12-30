@@ -2,7 +2,7 @@ use fork_instrument::streaming::*;
 
 #[test]
 fn sinks_end_the_capture_in_place() {
-    use wasm_posix_program_abi::{abi, program_extensions::fork_resume_v1 as v1};
+    use kandelo_program_abi::{abi, program_extensions::fork_resume_v1 as v1};
     let input = wat::parse_str(
         r#"(module
         (import "h" "fork" (func $fork))

@@ -10,8 +10,8 @@ use crate::{
     process::{HostIO, ProcessState},
     process_table::ProcessTable,
 };
-use wasm_posix_shared::group_storage::status as S;
-use wasm_posix_shared::{ChannelStatus, Errno, Syscall, channel as C, memory_group::ReceiptRecord};
+use kandelo_shared::group_storage::status as S;
+use kandelo_shared::{ChannelStatus, Errno, Syscall, channel as C, memory_group::ReceiptRecord};
 
 mod channel;
 pub use channel::{Left, Taken};
@@ -200,7 +200,7 @@ impl ProcessTable {
     ) -> Result<crate::memory_group::StorageReply, Errno> {
         let reply = self.memory_groups().storage_action(
             receipt,
-            wasm_posix_shared::group_storage::Action::ReleaseStoppedImage,
+            kandelo_shared::group_storage::Action::ReleaseStoppedImage,
             0,
             0,
             host,
@@ -318,7 +318,7 @@ impl ProcessTable {
             || flags & C::REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED != 0
                 && flags & C::REQUEST_FLAG_CANCELLATION_POINT == 0
             || flags & C::REQUEST_FLAG_OPAQUE_RECORD != 0
-                && wasm_posix_shared::host_raw_syscalls::is_host_raw_syscall(syscall);
+                && kandelo_shared::host_raw_syscalls::is_host_raw_syscall(syscall);
         store.retain_completion(admission)?;
         // The next PENDING publication consumes the prior signal record.
         // Host ACK alone cannot prove that the guest already read it.
@@ -583,8 +583,8 @@ impl ProcessTable {
         }
         if suppress_restart {
             if let Some(signal) = binding.signal.as_mut() {
-                if signal.flags & wasm_posix_shared::signal::SA_RESTART != 0 {
-                    signal.flags &= !wasm_posix_shared::signal::SA_RESTART;
+                if signal.flags & kandelo_shared::signal::SA_RESTART != 0 {
+                    signal.flags &= !kandelo_shared::signal::SA_RESTART;
                     binding.signal_written = false;
                     if let Some((process, _)) = self.task_and_advisory_locks(receipt.pid, receipt.tid) {
                         process.suppress_restart_for(receipt.tid);
@@ -794,15 +794,15 @@ impl ProcessTable {
         }
         let call = binding.call.unwrap();
         let exit = call.syscall == Syscall::Exit as u32
-            || call.syscall == wasm_posix_shared::abi::extended_syscalls::SYS_EXIT_GROUP;
+            || call.syscall == kandelo_shared::abi::extended_syscalls::SYS_EXIT_GROUP;
         // [RUNTIME-WORKAROUND: JSC-TERMINATE-ATOMICS-WAIT-LEAK]
         // An old Worker may need to leave its real atomic wait cooperatively.
         // The actual exit/exec transition selects this marker; notification
         // alone still proves neither Worker stop nor native-wait retirement.
         let unwind = if binding.exec_retired {
-            Some(wasm_posix_shared::group_completion::RETIRE_EXEC_CODE)
+            Some(kandelo_shared::group_completion::RETIRE_EXEC_CODE)
         } else if terminal && !exit {
-            Some(wasm_posix_shared::group_completion::RETIRE_EXIT_CODE)
+            Some(kandelo_shared::group_completion::RETIRE_EXIT_CODE)
         } else { None };
         let (value, errno) = if unwind.is_some() {
             (-1, Errno::EINTR as u32)
@@ -825,7 +825,7 @@ impl ProcessTable {
                 let relisten = !binding.natural_exit && !binding.exec_retired
                     && (!terminal
                         || call.syscall
-                            == wasm_posix_shared::abi::extended_syscalls::SYS_EXIT_GROUP
+                            == kandelo_shared::abi::extended_syscalls::SYS_EXIT_GROUP
                         || unwind.is_some());
                 let completed = binding.call.as_mut().unwrap();
                 completed.phase = Phase::Published;
@@ -879,8 +879,8 @@ impl ProcessTable {
             self.set_completion_binding(binding);
             return Ok(Effect::Discarded);
         }
-        if call.syscall == wasm_posix_shared::extension_requests::MEMORY_GROUP_GROW_V1 {
-            use wasm_posix_shared::channel as CH;
+        if call.syscall == kandelo_shared::extension_requests::MEMORY_GROUP_GROW_V1 {
+            use kandelo_shared::channel as CH;
             let (store, admission) = self.memory_groups().storage_owner(receipt)?;
             let resource = store.resource();
             let mut memory = HostMemory { resource, host };

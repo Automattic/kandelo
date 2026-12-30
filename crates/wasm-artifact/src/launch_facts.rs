@@ -63,7 +63,7 @@ pub fn read_launch_facts(bytes: &[u8]) -> Option<LaunchFacts> {
                         (ExternalKind::Global, "__tls_size") => tls_size = Some(export.index),
                         (ExternalKind::Global, "__tls_align") => tls_align = Some(export.index),
                         (ExternalKind::Func, name)
-                            if name == wasm_posix_program_abi::abi::THREAD_SLOT_DECL_EXPORT =>
+                            if name == kandelo_program_abi::abi::THREAD_SLOT_DECL_EXPORT =>
                         {
                             slots = Some(export.index);
                         }

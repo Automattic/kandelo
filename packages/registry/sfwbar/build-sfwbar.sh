@@ -9,8 +9,8 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/sfwbar-src"
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/sfwbar-build"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:?invoke through the package resolver}"
-DEP_PC="${WASM_POSIX_DEP_PKG_CONFIG_PATH:?missing declared dependencies}"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:?invoke through the package resolver}"
+DEP_PC="${KANDELO_DEP_PKG_CONFIG_PATH:?missing declared dependencies}"
 export PKG_CONFIG_PATH="$DEP_PC"
 export LC_ALL=C
 
@@ -22,7 +22,7 @@ done
 # The real application menu links with the same GTK/GLib instance as the
 # core. Trusted grouped execution cannot instantiate dynamic side modules.
 meson setup "$BUILD_DIR" "$SRC_DIR" \
-    --cross-file "$REPO_ROOT/sdk/meson/wasm32posix.ini" \
+    --cross-file "$REPO_ROOT/sdk/meson/wasm32-kandelo.ini" \
     --prefix /usr --libdir lib --datadir share \
     -Dwrap_mode=nofallback -Dbuildtype=plain -Doptimization=2 \
     -Dc_args=-fPIC -Dc_link_args=-Wl,--export=sfwbar_module_init \
@@ -33,8 +33,8 @@ meson setup "$BUILD_DIR" "$SRC_DIR" \
     -Dbuild-docs=disabled
 ninja -C "$BUILD_DIR" sfwbar
 
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+export KANDELO_INSTALL_LOCAL_MIRROR=0
+export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 # The built-in application menu was linked, not dropped as an unreferenced
 # archive member. Runtime menu/launch checks remain required.

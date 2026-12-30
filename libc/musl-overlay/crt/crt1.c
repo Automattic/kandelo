@@ -1,7 +1,7 @@
 /*
  * crt1.c — Wasm-specific CRT entry point.
  *
- * This replaces musl's standard crt1.c for the wasm32posix target.
+ * This replaces musl's standard crt1.c for the wasm32-kandelo target.
  *
  * Clang for wasm32 mangles main depending on its signature:
  *   int main(int, char **) => __main_argc_argv

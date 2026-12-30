@@ -1,6 +1,6 @@
 //! What a host does, step by step, to save a stack and to go on from it.
 
-use wasm_posix_shared::abi;
+use kandelo_shared::abi;
 
 use crate::forks::STACKS_OWNER;
 use crate::frames::Chain;

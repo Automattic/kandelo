@@ -43,7 +43,7 @@ def install(obj, output, source, patch_receipt):
         with src.open('rb') as stream:
             if stream.read(8) != b'!<arch>\n':
                 raise ValueError('engine SDK requires a regular self-contained archive: ' + str(src))
-        listing = subprocess.run(['wasm32posix-ar', 't', str(src)], capture_output=True, text=True, check=True)
+        listing = subprocess.run(['wasm32-kandelo-ar', 't', str(src)], capture_output=True, text=True, check=True)
         if not listing.stdout.strip():
             raise ValueError('empty engine archive: ' + str(src))
         target = output / relative

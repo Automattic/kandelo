@@ -3,7 +3,7 @@
 use super::*;
 use crate::computer_request::with;
 use crate::process_table::ProcessTable;
-use wasm_posix_shared::computer_request_wire::LAST;
+use kandelo_shared::computer_request_wire::LAST;
 
 /// Take on request `id`, which the first `record_len` bytes of the buffer
 /// describe (`computer_request_wire`), and put the beginning of its answer in

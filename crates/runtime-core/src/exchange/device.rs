@@ -28,7 +28,7 @@ use core::cell::UnsafeCell;
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use super::ids::ExchangeId;
 
@@ -289,7 +289,7 @@ pub fn push_batch_line(line: Vec<u8>, batch: Option<ExchangeId>) {
 /// rechecks [`events_readable`] itself). Called outside the exchange state:
 /// epoll may evaluate readiness while it runs.
 fn announce_line() {
-    use wasm_posix_shared::epoll::{EPOLLIN, EPOLLRDNORM};
+    use kandelo_shared::epoll::{EPOLLIN, EPOLLRDNORM};
     crate::epoll::notify(crate::epoll::Source::Device(EVENTS_HANDLE), EPOLLIN | EPOLLRDNORM);
 }
 

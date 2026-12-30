@@ -538,7 +538,7 @@ impl Mapping {
                 prot,
                 flags,
             } => {
-                if (flags & wasm_posix_shared::mmap::MAP_SHARED != 0) != shared.is_some() {
+                if (flags & kandelo_shared::mmap::MAP_SHARED != 0) != shared.is_some() {
                     return Err(Errno::EIO);
                 }
                 let (start, count) = interval(addr, len)?;
@@ -916,7 +916,7 @@ mod tests {
                 addr: 4 * PAGE as usize,
                 len: PAGE as usize,
                 prot: 3,
-                flags: wasm_posix_shared::mmap::MAP_SHARED,
+                flags: kandelo_shared::mmap::MAP_SHARED,
             },
         );
         first.population_length = 3 * PAGE as usize;
@@ -952,7 +952,7 @@ mod tests {
                 addr: 6 * PAGE as usize,
                 len: PAGE as usize,
                 prot: 1,
-                flags: wasm_posix_shared::mmap::MAP_SHARED,
+                flags: kandelo_shared::mmap::MAP_SHARED,
             },
         );
         storage
@@ -1019,7 +1019,7 @@ mod tests {
                 addr: 4 * PAGE as usize,
                 len: PAGE as usize,
                 prot: 3,
-                flags: wasm_posix_shared::mmap::MAP_SHARED,
+                flags: kandelo_shared::mmap::MAP_SHARED,
             },
         );
         storage
@@ -1065,7 +1065,7 @@ mod tests {
                 addr: 4 * PAGE as usize,
                 len: PAGE as usize,
                 prot: 3,
-                flags: wasm_posix_shared::mmap::MAP_SHARED,
+                flags: kandelo_shared::mmap::MAP_SHARED,
             },
         );
         storage
@@ -1133,7 +1133,7 @@ mod tests {
                 addr: 4 * PAGE as usize,
                 len: PAGE as usize,
                 prot: 3,
-                flags: wasm_posix_shared::mmap::MAP_SHARED,
+                flags: kandelo_shared::mmap::MAP_SHARED,
             },
         );
         storage
@@ -1204,7 +1204,7 @@ mod tests {
                 addr: 4 * PAGE as usize,
                 len: 2 * PAGE as usize,
                 prot: 3,
-                flags: wasm_posix_shared::mmap::MAP_PRIVATE,
+                flags: kandelo_shared::mmap::MAP_PRIVATE,
             },
         );
         change.population_address = 4 * PAGE as usize;
@@ -1267,7 +1267,7 @@ mod tests {
                 addr: 4 * PAGE as usize,
                 len: PAGE as usize,
                 prot: 3,
-                flags: wasm_posix_shared::mmap::MAP_PRIVATE,
+                flags: kandelo_shared::mmap::MAP_PRIVATE,
             },
         );
         storage

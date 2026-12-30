@@ -8362,7 +8362,7 @@ index 0000000000000000000000000000000000000000..991e13eca37e99b3551fe0acf4d99519
 +)
 +
 +// kernel_clone spawns a new thread instance. It mirrors the host import used by
-+// musl's __clone (libc/musl/src/thread/wasm64posix/clone.c) and the Kandelo host
++// musl's __clone (libc/musl/src/thread/wasm64-kandelo/clone.c) and the Kandelo host
 +// kernel_clone (host/src/program/main.ts): the host records fnPtr in the channel
 +// data area and, after the SYS_CLONE channel transaction returns the new tid,
 +// instantiates the thread and calls table.get(fnPtr)(). Returns the child tid,
@@ -10289,7 +10289,7 @@ index 0000000000000000000000000000000000000000..a324825a72a1d457ade1fe81031eebdd
 +
 +// kernelStat mirrors the 112-byte native struct stat the kernel writes for the
 +// fstat/stat/fstatat syscalls. The layout MUST match
-+// libc/musl/arch/wasm32posix/kstat.h and crates/shared/src/process_layout.rs.
++// libc/musl/arch/wasm32-kandelo/kstat.h and crates/shared/src/process_layout.rs.
 +type kernelStat struct {
 +	Dev       uint64
 +	Ino       uint64

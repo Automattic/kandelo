@@ -1233,7 +1233,7 @@ the record (plus zeroed fixed `select` slots), never the whole scratch
 allocation, since the bytes past the record belong to earlier requests. The glue learns each
 syscall's pointer layout from `bits/kandelo_syscall_marshal.h`, which
 `cargo xtask bindings` generates from
-`wasm_posix_shared::host_abi::SYSCALL_ARG_DESCRIPTORS` and the ioctl contract,
+`kandelo_shared::host_abi::SYSCALL_ARG_DESCRIPTORS` and the ioctl contract,
 so C and Rust read one table. Bespoke families whose layout depends on another
 argument (`ioctl` by request, `fcntl` locks, `prctl` names, `epoll_wait`'s
 event array, `select`/`pselect6`) are marshalled by small hand-written cases
@@ -1373,7 +1373,7 @@ memories itself, and a mapping waits for a file that is being fetched like a
 Nothing that becomes ready is the host's business: whoever waits for it waits in
 the kernel (`runtime_core::wakeup`). After an entry that can have changed
 something for others, the host asks `kernel_settle` what is left for it
-(`wasm_posix_shared::settled`): to collect wait completions, or to take device
+(`kandelo_shared::settled`): to collect wait completions, or to take device
 notices. It does that and asks again, until nothing is left.
 
 No readiness wake is delayed because the waiter swapped its signal mask.
@@ -2050,7 +2050,7 @@ no `kandelo_fork_*` rewind, no exec replay. This is the fast path popen,
 `system`, shell pipelines, nginx-FastCGI, and any direct posix_spawn
 caller now take.
 
-1. Glue (`libc/musl-overlay/src/process/wasm32posix/posix_spawn.c`) marshals
+1. Glue (`libc/musl-overlay/src/process/wasm32-kandelo/posix_spawn.c`) marshals
    argv + envp + file actions + spawn attrs into a contiguous blob and
    issues `__syscall6(SYS_SPAWN, path, path_len, blob, blob_len,
    &pid_out, 0)`. Wire format documented in
@@ -2531,7 +2531,7 @@ The large pool exists for big programs a build runs again and again, such as
 a compiler driven by `make` or `dub`. With weak references alone the garbage
 collector drops such a module soon after each run, so every launch compiles
 it again. Measured on 2026-11-26 with Playwright's Chromium, Firefox and
-WebKit, one page per engine: the guest C compiler (`wasm32posix-cc` running
+WebKit, one page per engine: the guest C compiler (`wasm32-kandelo-cc` running
 the 110 MB guest `clang`) compiled a small C file six times back to back and
 twice more after 20 seconds idle.
 
@@ -4566,7 +4566,7 @@ Whoever owns a computer, a page or the program that embeds it, sends its
 requests to the kernel as records. The page writes one (`shared/request-record.ts`),
 the kernel Worker passes it on unread, and Rust reads it
 (`runtime_core::computer_request`; the layout is
-`wasm_posix_shared::computer_request_wire`). All kinds have the same header: the
+`kandelo_shared::computer_request_wire`). All kinds have the same header: the
 kind, the length of a name, and four numbers. The name follows.
 
 `kernel_computer_request` takes a request on and puts the beginning of its
@@ -6283,7 +6283,7 @@ Every layer sizes a pixel format from one table: the planes, bytes per
 sample and chroma subsampling of each format, Linux's `drm_format_info`
 for R8, GR88, RGB565, the 8888, 2101010 and 16161616F orders, and the YUV
 formats NV12, NV21, YUV420, YVU420, YUYV, UYVY and P010. The kernel
-(`wasm_posix_shared::dri::DRM_FORMATS`) and libgbm
+(`kandelo_shared::dri::DRM_FORMATS`) and libgbm
 (`libc/glue/drm_format_info.h`) carry the same rows. Why: a plane that
 the allocator, the importer and the kernel size differently is read out
 of bounds or misread, so the layout has exactly one definition.
@@ -10812,7 +10812,7 @@ resolves the `libdrm` package into
 matching pkg-config files. `libdrm` is upstream 2.4.134, KMS subset only —
 the kernel implements enough of the `DRM_IOCTL_MODE_*` surface for
 unmodified upstream sources to drive it. Packages that depend on these APIs
-link through `wasm32posix-pkg-config` and declare their resulting program
+link through `wasm32-kandelo-pkg-config` and declare their resulting program
 artifacts as packages. The `modeset` demo is one such package: its VFS image
 installs `/usr/bin/modeset`, and `/etc/kandelo/demo.json` selects the KMS
 surface and the `init.shellCommand` that starts it. The browser loader stays
@@ -10872,7 +10872,7 @@ order:
 1. `fork-instrument-tool` — builds the Wasm fork continuation instrumentation tool
 2. `sysroot` — provisions the wasm32 musl sysroot: builds it from source the first time, or just re-syncs overlay headers if it already exists
 3. `sysroot64` — provisions the wasm64 musl sysroot the same way
-4. `sdk` — verifies the `wasm32posix-cc` toolchain wrappers resolve against `sysroot`
+4. `sdk` — verifies the `wasm32-kandelo-cc` toolchain wrappers resolve against `sysroot`
 5. `engine` — builds every package in the local-build graph, including the kernel: `cargo build` with `-Z build-std=core,alloc` targeting `wasm32-unknown-unknown`, then copies `kandelo-kernel.wasm` to `host/wasm/`
 6. `rootfs` — builds the canonical rootfs image via `scripts/build-rootfs.sh`, which writes the package fragment with `xtask vfs-image prepare-rootfs` and assembles the top-level `rootfs.kandelo-manifest` + `images/rootfs/` source tree with `xtask vfs-image build`, stamps the current `ABI_VERSION` into image metadata, and writes `host/wasm/rootfs.kandelo-disk`
 7. `host-dist` — builds the TypeScript host via `npm run build` (tsup → ESM + CJS)
@@ -10899,7 +10899,7 @@ components.
 
 ### User Program Compilation
 
-The SDK (`sdk/`) provides `wasm32posix-cc` which wraps clang with:
+The SDK (`sdk/`) provides `wasm32-kandelo-cc` which wraps clang with:
 - `--target=wasm32-unknown-unknown`
 - `-matomics -mbulk-memory -mexception-handling` (Wasm features)
 - `-fwasm-exceptions` for compiles with C++ input (C++ exceptions on by default)

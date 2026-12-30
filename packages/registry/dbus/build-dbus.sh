@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Build dbus 1.14.10 (dbus-daemon, dbus-send, dbus-monitor) for
-# wasm32-posix-kernel.
+# Kandelo.
 #
 # 1.14 is the last autotools series (1.16 moved to meson/cmake), so the
 # port rides the standard configure cross-compile pattern with ac_cv
@@ -16,11 +16,11 @@
 # `cargo xtask build-deps resolve dbus`, env vars are set by the
 # resolver:
 #
-#     WASM_POSIX_DEP_OUT_DIR        # where declared [[outputs]] land
-#     WASM_POSIX_DEP_VERSION        # upstream version
-#     WASM_POSIX_DEP_SOURCE_URL     # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256  # expected sha256 of the tarball
-#     WASM_POSIX_DEP_EXPAT_DIR      # resolved expat prefix (direct dep)
+#     KANDELO_DEP_OUT_DIR        # where declared [[outputs]] land
+#     KANDELO_DEP_VERSION        # upstream version
+#     KANDELO_DEP_SOURCE_URL     # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256  # expected sha256 of the tarball
+#     KANDELO_DEP_EXPAT_DIR      # resolved expat prefix (direct dep)
 
 set -euo pipefail
 
@@ -33,15 +33,15 @@ kandelo_package_prepare_build_roots "$SCRIPT_DIR/dbus-work" wasm32
 WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 SRC_DIR="$WORK_DIR/dbus-src"
 
-DBUS_VERSION="$WASM_POSIX_DEP_VERSION"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
+DBUS_VERSION="$KANDELO_DEP_VERSION"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+VERIFIED_SOURCE_DIR="${KANDELO_DEP_SOURCE_DIR:-}"
 
-EXPAT_PREFIX="${WASM_POSIX_DEP_EXPAT_DIR:?WASM_POSIX_DEP_EXPAT_DIR not set (must be invoked via cargo xtask build-deps resolve dbus)}"
+EXPAT_PREFIX="${KANDELO_DEP_EXPAT_DIR:?KANDELO_DEP_EXPAT_DIR not set (must be invoked via cargo xtask build-deps resolve dbus)}"
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Enter scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Enter scripts/dev-shell.sh." >&2
     exit 1
 fi
 
@@ -72,7 +72,7 @@ echo "==> Configuring dbus for wasm32 (expat at $EXPAT_PREFIX)..."
     ac_cv_func_getpeerucred=no \
     ac_cv_func__NSGetEnviron=no \
     "$SRC_DIR/configure" \
-        --host="$(wasm32posix-configure --print-host)" \
+        --host="$(wasm32-kandelo-configure --print-host)" \
         --prefix=/usr \
         --sysconfdir=/etc \
         --localstatedir=/var \
@@ -95,9 +95,9 @@ echo "==> Configuring dbus for wasm32 (expat at $EXPAT_PREFIX)..."
         --disable-user-session \
         --without-x \
         --with-session-socket-dir=/tmp \
-        CC=wasm32posix-cc \
-        AR=wasm32posix-ar \
-        RANLIB=wasm32posix-ranlib \
+        CC=wasm32-kandelo-cc \
+        AR=wasm32-kandelo-ar \
+        RANLIB=wasm32-kandelo-ranlib \
         CPPFLAGS="-I$EXPAT_PREFIX/include" \
         LDFLAGS="-L$EXPAT_PREFIX/lib" \
         EXPAT_CFLAGS="-I$EXPAT_PREFIX/include" \
@@ -115,12 +115,12 @@ for bin in bus/dbus-daemon tools/dbus-send tools/dbus-monitor; do
 done
 
 # install_local_binary applies fork instrumentation (policy auto) and
-# also stages each output into WASM_POSIX_DEP_OUT_DIR for the resolver.
+# also stages each output into KANDELO_DEP_OUT_DIR for the resolver.
 # A resolver caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 # The .wasm staging names live under the work root: install_local_binary

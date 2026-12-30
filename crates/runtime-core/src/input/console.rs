@@ -10,8 +10,8 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
-use wasm_posix_shared::input::*;
-use wasm_posix_shared::Errno;
+use kandelo_shared::input::*;
+use kandelo_shared::Errno;
 
 use crate::process_table::{ProcessTable, FB0_OWNER};
 

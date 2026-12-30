@@ -19,12 +19,12 @@ kandelo_package_prepare_build_roots "$HERE" wasm32
 source "$REPO_ROOT/scripts/install-package-man-pages.sh"
 WORK="$KANDELO_PACKAGE_WORK_DIR"
 # The resolver passes the package version; a direct run reads the manifest.
-VERSION="${WASM_POSIX_DEP_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$HERE/package.toml")}"
+VERSION="${KANDELO_DEP_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$HERE/package.toml")}"
 DATE="$(kandelo_man_pages_release_date "$VERSION" 7.2.5=2024-05-19)"
 
 CAP="$WORK/help-capture"
 kandelo_man_pages_capture_native_program redis redis-cli \
-    "${WASM_POSIX_DEP_REDIS_DIR:?}/redis-cli.wasm" "$CAP"
+    "${KANDELO_DEP_REDIS_DIR:?}/redis-cli.wasm" "$CAP"
 
 PAGES="$WORK/pages"
 rm -rf "$PAGES"

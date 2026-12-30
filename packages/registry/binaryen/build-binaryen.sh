@@ -16,35 +16,35 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR/binaryen-work" wasm32
 
 WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
-ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
-SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
-LIBCXX_DIR="${WASM_POSIX_DEP_LIBCXX_DIR:-}"
-SRC_DIR="$WORK_DIR/binaryen-${WASM_POSIX_DEP_VERSION}"
+ARCH="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
+SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
+LIBCXX_DIR="${KANDELO_DEP_LIBCXX_DIR:-}"
+SRC_DIR="$WORK_DIR/binaryen-${KANDELO_DEP_VERSION}"
 BUILD_DIR="$WORK_DIR/build-wasm32"
 
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-  export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-  export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+  export KANDELO_INSTALL_LOCAL_MIRROR=0
+  export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
 [ "$ARCH" = wasm32 ] || { echo "ERROR: binaryen supports wasm32 only" >&2; exit 1; }
 [ -f "$SYSROOT/lib/libc.a" ] || { echo "ERROR: sysroot missing; run scripts/build-musl.sh" >&2; exit 1; }
-for _t in wasm32posix-cc wasm32posix-c++ wasm32posix-ar wasm32posix-ranlib wasm32posix-nm; do
+for _t in wasm32-kandelo-cc wasm32-kandelo-c++ wasm32-kandelo-ar wasm32-kandelo-ranlib wasm32-kandelo-nm; do
   command -v "$_t" >/dev/null || { echo "ERROR: SDK wrapper $_t not on PATH; source sdk/activate.sh" >&2; exit 1; }
 done
 
-if [ -z "$LIBCXX_DIR" ] && [ -z "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -z "$LIBCXX_DIR" ] && [ -z "${KANDELO_DEP_OUT_DIR:-}" ]; then
   HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
   LIBCXX_DIR="$(cd "$REPO_ROOT" && cargo run -q -p xtask --target "$HOST_TARGET" -- build-deps resolve libcxx --arch wasm32)"
 fi
 [ -f "$LIBCXX_DIR/lib/libc++.a" ] || { echo "ERROR: libcxx dependency missing" >&2; exit 1; }
 
-export WASM_POSIX_DEP_WORK_DIR="$WORK_DIR"
-export WASM_POSIX_DEP_LIBCXX_DIR="$LIBCXX_DIR"
+export KANDELO_DEP_WORK_DIR="$WORK_DIR"
+export KANDELO_DEP_LIBCXX_DIR="$LIBCXX_DIR"
 SYSROOT="$(kandelo_package_prepare_private_sysroot binaryen "$SYSROOT" libcxx)"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
-echo "==> Staging verified Binaryen ${WASM_POSIX_DEP_VERSION} source..."
+echo "==> Staging verified Binaryen ${KANDELO_DEP_VERSION} source..."
 kandelo_package_stage_primary_source binaryen "$SRC_DIR" "$WORK_DIR"
 # [RUNTIME-WORKAROUND: BINARYEN-THREAD-POOL-DEADLOCK] wasm-opt hangs when the system
 # refuses it a thread. The patch says more.
@@ -70,11 +70,11 @@ cmake -G "Unix Makefiles" -S "$SRC_DIR" -B "$BUILD_DIR" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=Kandelo \
   -DCMAKE_MODULE_PATH="$REPO_ROOT/sdk/cmake" \
   -DCMAKE_SYSTEM_PROCESSOR=wasm32 \
-  -DCMAKE_C_COMPILER="$(command -v wasm32posix-cc)" \
-  -DCMAKE_CXX_COMPILER="$(command -v wasm32posix-c++)" \
-  -DCMAKE_AR="$(command -v wasm32posix-ar)" \
-  -DCMAKE_RANLIB="$(command -v wasm32posix-ranlib)" \
-  -DCMAKE_NM="$(command -v wasm32posix-nm)" \
+  -DCMAKE_C_COMPILER="$(command -v wasm32-kandelo-cc)" \
+  -DCMAKE_CXX_COMPILER="$(command -v wasm32-kandelo-c++)" \
+  -DCMAKE_AR="$(command -v wasm32-kandelo-ar)" \
+  -DCMAKE_RANLIB="$(command -v wasm32-kandelo-ranlib)" \
+  -DCMAKE_NM="$(command -v wasm32-kandelo-nm)" \
   -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
   -DCMAKE_C_FLAGS="${COMMON_FLAGS[*]}" -DCMAKE_CXX_FLAGS="${COMMON_FLAGS[*]}" \
   -DCMAKE_EXE_LINKER_FLAGS="${LINK_FLAGS[*]}" \

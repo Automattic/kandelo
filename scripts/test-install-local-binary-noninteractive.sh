@@ -20,11 +20,11 @@ for tool in python3 wat2wasm wasm-objdump; do
     command -v "$tool" >/dev/null 2>&1 || fail "missing required tool: $tool"
 done
 
-unset WASM_POSIX_DEP_OUT_DIR
-unset WASM_POSIX_DEP_TARGET_ARCH
-unset WASM_POSIX_INSTALL_LOCAL_MIRROR
-unset WASM_POSIX_INSTALL_FORK_INSTRUMENTATION
-unset WASM_POSIX_LOCAL_INSTALL_SESSION
+unset KANDELO_DEP_OUT_DIR
+unset KANDELO_DEP_TARGET_ARCH
+unset KANDELO_INSTALL_LOCAL_MIRROR
+unset KANDELO_INSTALL_FORK_INSTRUMENTATION
+unset KANDELO_LOCAL_INSTALL_SESSION
 
 work="$(mktemp -d)"
 cleanup() {
@@ -85,10 +85,10 @@ instrument_log="$work/instrument.log"
 if ! run_on_tty env \
     REPO_ROOT="$REPO_ROOT" \
     SRC="$source_dir/forky.wasm" \
-    WASM_POSIX_DEP_OUT_DIR="$out_dir" \
-    WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
-    WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
-    WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
+    KANDELO_DEP_OUT_DIR="$out_dir" \
+    KANDELO_DEP_TARGET_ARCH=wasm32 \
+    KANDELO_INSTALL_LOCAL_MIRROR=0 \
+    KANDELO_INSTALL_FORK_INSTRUMENTATION=auto \
     bash -c '
         set -euo pipefail
         [ -t 0 ] || { echo "stdin is not a terminal" >&2; exit 90; }
@@ -147,8 +147,8 @@ if run_on_tty env \
     SRC="$work/runtime.dat" \
     PATH="$fake_bin:$PATH" \
     RACE_DEST="$(cd "$race_out" && pwd -P)/runtime.dat" \
-    WASM_POSIX_DEP_OUT_DIR="$race_out" \
-    WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
+    KANDELO_DEP_OUT_DIR="$race_out" \
+    KANDELO_INSTALL_LOCAL_MIRROR=0 \
     bash -c '
         set -euo pipefail
         [ -t 0 ] || { echo "stdin is not a terminal" >&2; exit 90; }

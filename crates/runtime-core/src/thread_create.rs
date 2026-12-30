@@ -10,8 +10,8 @@
 //! In a memory group the slot takes longer to make (`group_operation`), because
 //! the program's other threads have to stand still for it. All else is the same.
 
-use wasm_posix_shared::channel::{ARG_SIZE, ARGS_OFFSET, DATA_OFFSET};
-use wasm_posix_shared::{Errno, ProcessMemoryAccess, thread_slot_contract as contract};
+use kandelo_shared::channel::{ARG_SIZE, ARGS_OFFSET, DATA_OFFSET};
+use kandelo_shared::{Errno, ProcessMemoryAccess, thread_slot_contract as contract};
 
 use crate::guest_ptr::read_guest_bytes_into_at_any_address;
 use crate::process::{HostIO, Process};
@@ -197,7 +197,7 @@ mod tests {
     use crate::group_place::Gone;
     use crate::process::test_host::GuestMemoryHost;
     use crate::thread_slots::{SLOT_LENGTH, TlsLayout, give_back};
-    use wasm_posix_shared::retirement::WORD_OFFSET;
+    use kandelo_shared::retirement::WORD_OFFSET;
 
     const CHANNEL: u64 = 0x1_0000;
     const PARENT_WORD: u64 = 0x3_0000;

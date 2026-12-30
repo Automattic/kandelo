@@ -7,7 +7,7 @@
 //! So a killed thread has to return to JavaScript by itself. A thread that
 //! makes system calls does so at its next call. This crate covers the ones
 //! that do not: it rewrites a program to read its thread's *retirement word*
-//! (`wasm_posix_shared::retirement`), which the host clears once and the
+//! (`kandelo_shared::retirement`), which the host clears once and the
 //! program never writes, and to trap when it is clear:
 //!
 //! - at every loop header, which every iteration passes;

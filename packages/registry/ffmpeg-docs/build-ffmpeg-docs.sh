@@ -24,11 +24,11 @@ SRC="$KANDELO_MAN_PAGES_SOURCE"
 
 # shellcheck source=/dev/null
 source "$REPO_ROOT/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+export KANDELO_SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 
 # configure probes the same dependencies the ffmpeg package builds with.
 dep_dir() {
-    local var="WASM_POSIX_DEP_$1_DIR"
+    local var="KANDELO_DEP_$1_DIR"
     if [ -n "${!var:-}" ]; then
         printf '%s\n' "${!var}"
     else

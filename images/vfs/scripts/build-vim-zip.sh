@@ -60,8 +60,8 @@ OUTPUT_DIR="$(dirname "$OUTPUT_FILE")"
 mkdir -p "$OUTPUT_DIR"
 rm -f "$OUTPUT_FILE"
 
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ]; then
-    STAGING="$(mktemp -d "$WASM_POSIX_DEP_WORK_DIR/vim-zip.XXXXXX")"
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ]; then
+    STAGING="$(mktemp -d "$KANDELO_DEP_WORK_DIR/vim-zip.XXXXXX")"
 else
     STAGING="$(mktemp -d)"
 fi

@@ -66,7 +66,7 @@ mod wasm {
 use runtime_core::seal;
 
 use runtime_core::rootfs;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 #[cfg(feature = "positioned-image")]
 mod host_files;
@@ -519,7 +519,7 @@ unsafe fn slice<'a>(ptr: usize, len: usize) -> &'a [u8] {
 /// A caller that wants a different time says so at export
 /// (`sm_set_image_options`' normalized timestamp), which overrides this.
 fn use_reference_clock() {
-    rootfs::set_now(wasm_posix_shared::KANDELO_REFERENCE_EPOCH_SECONDS as i64, 0);
+    rootfs::set_now(kandelo_shared::KANDELO_REFERENCE_EPOCH_SECONDS as i64, 0);
 }
 
 /// Discard the whole tree so the next image starts clean.
@@ -1702,7 +1702,7 @@ mod tests {
     /// refuses to cache, so the image builds' opcache warm-up wrote nothing.
     #[test]
     fn staged_files_carry_the_reference_instant() {
-        use wasm_posix_shared::KANDELO_REFERENCE_EPOCH_SECONDS;
+        use kandelo_shared::KANDELO_REFERENCE_EPOCH_SECONDS;
 
         assert_eq!(sm_reset(0o755, 0, 0), 0);
         assert_eq!(with_path(b"/var", |p, l| unsafe { sm_mkdir(p, l, 0o755, 0, 0) }), 0);
@@ -2786,7 +2786,7 @@ mod tests {
         // The declared ABI must be this kernel's: a load refuses any other.
         let meta_owned = alloc::format!(
             "{{\"kernelAbi\":{},\"createdBy\":\"the test\"}}",
-            wasm_posix_shared::ABI_VERSION
+            kandelo_shared::ABI_VERSION
         );
         let meta = meta_owned.as_bytes();
         let mp = sm_alloc(meta.len());
@@ -2834,7 +2834,7 @@ mod tests {
         // The declared ABI must be this kernel's: a load refuses any other.
         let meta_owned = alloc::format!(
             "{{\"version\":1,\"kernelAbi\":{}}}",
-            wasm_posix_shared::ABI_VERSION
+            kandelo_shared::ABI_VERSION
         );
         let meta = meta_owned.as_bytes();
         let mp = sm_alloc(meta.len());

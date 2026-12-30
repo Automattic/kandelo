@@ -28,8 +28,8 @@ use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicBool, Ordering};
-use wasm_posix_shared::mode::{S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG};
-use wasm_posix_shared::{Errno, WasmStat};
+use kandelo_shared::mode::{S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG};
+use kandelo_shared::{Errno, WasmStat};
 
 use super::batches::{self, Notification};
 use super::{device, ids};

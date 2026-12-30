@@ -29,7 +29,7 @@ librsvg_rust_build_env() {
     LIBRSVG_RUSTC="$RUSTC"
 
     export PKG_CONFIG_PATH="$dep_pkg_config_path"
-    export PKG_CONFIG="$(command -v wasm32posix-pkg-config)"
+    export PKG_CONFIG="$(command -v wasm32-kandelo-pkg-config)"
     export PKG_CONFIG_ALLOW_CROSS=1
     export PKG_CONFIG_ALL_STATIC=1
     export SYSTEM_DEPS_LINK=static

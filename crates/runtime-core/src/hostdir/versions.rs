@@ -13,9 +13,9 @@ use alloc::collections::BTreeMap;
 use core::cell::RefCell;
 use core::num::NonZeroU64;
 
-use wasm_posix_shared::WasmStat;
-use wasm_posix_shared::clock::CLOCK_REALTIME;
-use wasm_posix_shared::mode::{S_IFMT, S_IFREG};
+use kandelo_shared::WasmStat;
+use kandelo_shared::clock::CLOCK_REALTIME;
+use kandelo_shared::mode::{S_IFMT, S_IFREG};
 
 use crate::process::HostIO;
 

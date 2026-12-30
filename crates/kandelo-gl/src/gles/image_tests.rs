@@ -12,7 +12,7 @@ use crate::egl::image::{
 use crate::egl::{self, DISPLAY, EGLAttrib, NO_HANDLE};
 use crate::kgpu::{Call, KGPU_ACCESS_READ};
 use std::vec::Vec;
-use wasm_posix_shared::kgpu::KGPU_ACCESS_BO;
+use kandelo_shared::kgpu::KGPU_ACCESS_BO;
 
 const ARGB8888: u32 = 0x3432_5241;
 const XRGB8888: u32 = 0x3432_5258;

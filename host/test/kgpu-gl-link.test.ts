@@ -22,7 +22,7 @@ import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';
 const root = resolve(import.meta.dirname, '../..');
 const sysrootLib = join(root, 'sysroot/lib');
 const GL_LINK = ['-lEGL', '-lGLESv2'];
-const shared = fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url));
+const shared = fileURLToPath(new URL('../../sdk/bin/wasm32-kandelo-shared-memory', import.meta.url));
 const KGPU_IMPORT = 'kandelo.kgpu.v2.__kandelo_kgpu_v2';
 let directory: string, image: string, linked: Uint8Array, control: Uint8Array, stack: Uint8Array, program: Uint8Array;
 
@@ -252,7 +252,7 @@ describe("the SDK sysroot's GL libraries (slice 8 F16)", () => {
     const source = fileURLToPath(new URL('./fixtures/kgpu-gl-both-names.c', import.meta.url));
     const link = (name: string, archives: string[]) => {
       const out = join(directory, `both-names-${name}.wasm`);
-      const r = spawnSync(join(root, 'sdk/bin/wasm32posix-cc'), [source, '-O2', ...archives, '-o', out],
+      const r = spawnSync(join(root, 'sdk/bin/wasm32-kandelo-cc'), [source, '-O2', ...archives, '-o', out],
         { cwd: root, encoding: 'utf8' });
       expect(r.status, r.stderr).toBe(0);
       expect(r.stderr).not.toMatch(/duplicate symbol/i);
@@ -341,7 +341,7 @@ describe("the SDK sysroot's GL libraries (slice 8 F16)", () => {
     const source = fileURLToPath(new URL('./fixtures/kgpu-gl-both-names.c', import.meta.url));
     const link = (name: string, args: string[], env: Record<string, string> = {}) => {
       const out = join(directory, `by-name-${name}.wasm`);
-      const r = spawnSync(join(root, 'sdk/bin/wasm32posix-cc'), [source, '-O2', ...args, '-o', out],
+      const r = spawnSync(join(root, 'sdk/bin/wasm32-kandelo-cc'), [source, '-O2', ...args, '-o', out],
         { cwd: root, encoding: 'utf8', env: { ...process.env, ...env } });
       expect(r.status, r.stderr).toBe(0);
       expect(r.stderr).not.toMatch(/duplicate symbol/i);

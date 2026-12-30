@@ -8,8 +8,8 @@ use super::{
 use crate::IoBuffer;
 use crate::path::validate_dirent_name;
 use crate::positioned_storage::PositionedStorage;
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK, S_IFMT};
+use kandelo_shared::Errno;
+use kandelo_shared::mode::{S_IFDIR, S_IFLNK, S_IFMT};
 
 mod kept;
 mod live;

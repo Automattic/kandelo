@@ -1,4 +1,4 @@
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 /// One syscall result as observed through the authoritative channel and the
 /// legacy narrow export return.

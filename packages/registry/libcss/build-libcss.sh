@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build libcss (libcss.a) for wasm32-posix-kernel with the NetSurf build
+# Build libcss (libcss.a) for Kandelo with the NetSurf build
 # system. See scripts/netsurf-library-build.sh for how and why.
 #
 # libcss generates one parser per CSS property at build time: the build

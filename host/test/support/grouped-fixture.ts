@@ -35,7 +35,7 @@ export function groupedFixture(ordinary: Uint8Array): Uint8Array {
     const input = join(dir, "program.wasm");
     const output = join(dir, "program.grouped.wasm");
     writeFileSync(input, ordinary);
-    execFileSync(join(repoRoot, "sdk/bin/wasm32posix-shared-memory"), [
+    execFileSync(join(repoRoot, "sdk/bin/wasm32-kandelo-shared-memory"), [
       ...(isSideModule(ordinary) ? ["--side-module"] : []), input, "-o", output,
     ], { stdio: "pipe" });
     const grouped = new Uint8Array(readFileSync(output));

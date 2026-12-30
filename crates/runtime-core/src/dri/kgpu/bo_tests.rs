@@ -6,8 +6,8 @@
 use super::*;
 use crate::dri::fence::{SwTimeline, Timeline, Usage};
 use crate::dri::kgpu::DisplayGuard;
-use wasm_posix_shared::dri::*;
-use wasm_posix_shared::flags::O_RDWR;
+use kandelo_shared::dri::*;
+use kandelo_shared::flags::O_RDWR;
 
 /// The BO registry and the KMS device are process-global under test; each
 /// test holds both, and starts with no KMS state (the device's vblank
@@ -430,7 +430,7 @@ fn gpu_hang_resets_after_the_timeout() {
     assert!(hung(&mut f, 1_000 + T + GPU_HANG_GRACE_NS));
     // The host resets the device through the ordinary path.
     assert_eq!(f.table.kgpu_reset(1_000 + T), RESTART_DELAY_MS);
-    assert_eq!(f.status(context), Ok((-(Errno::EIO as i32), wasm_posix_shared::kgpu::KGPU_RESET_UNKNOWN)));
+    assert_eq!(f.status(context), Ok((-(Errno::EIO as i32), kandelo_shared::kgpu::KGPU_RESET_UNKNOWN)));
     assert_eq!(f.fence_of(fence).status().get_status(), -(Errno::EIO as i32));
     assert_eq!(f.pinned(), 0);
     // The restarted device is watched afresh.
@@ -632,7 +632,7 @@ fn caught_signal_ends_a_parked_submit_with_eintr() {
     // the park alone, and once the signal is delivered the re-issued call
     // parks again.
     use crate::signal::{SignalAction, SignalHandler};
-    use wasm_posix_shared::signal::{SIGCHLD, SIGUSR1};
+    use kandelo_shared::signal::{SIGCHLD, SIGUSR1};
     let _g = display();
     let mut f = grouped();
     let fd = open_drm(&mut f);

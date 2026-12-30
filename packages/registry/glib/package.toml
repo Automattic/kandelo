@@ -1,7 +1,7 @@
 # Per-library manifest for glib. See docs/package-management.md.
 #
 # Ports glib 2.84.4 (libglib-2.0.a, libgmodule-2.0.a, libgobject-2.0.a,
-# libgio-2.0.a) to wasm32-posix-kernel: gmain loop over poll, gthread
+# libgio-2.0.a) to Kandelo: gmain loop over poll, gthread
 # over musl pthreads, gobject with libffi-backed generic closure
 # marshalling (PR20), gio with the gdbus client core (PR22) but
 # without GApplication, the dbus-backed built-in modules, and the

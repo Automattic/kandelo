@@ -67,7 +67,7 @@ describe.skipIf(extended === null || kernelPath === null)("shell with optional c
     const shellDir = join(repoRoot, "packages/registry/shell");
     const composed = mkdtempSync(join(tmpdir(), "kandelo-shell-demo-"));
     try {
-      execFileSync(process.env.WASM_POSIX_XTASK_BIN!, [
+      execFileSync(process.env.KANDELO_XTASK_BIN!, [
         "vfs-image", "prepare-shell-demo",
         join(shellDir, "source-rootfs-shell-demo.json"),
         join(shellDir, "source-rootfs-shell-demo-profiles.json"),

@@ -38,9 +38,9 @@ beforeAll(() => {
     encoding: "utf8",
     env: {
       ...process.env,
-      WASM_POSIX_INVOKED_AS: "wasm32posix-cc",
-      WASM_POSIX_SYSROOT: join(repoRoot, "sysroot"),
-      WASM_POSIX_GLUE_DIR: join(repoRoot, "libc/glue"),
+      KANDELO_INVOKED_AS: "wasm32-kandelo-cc",
+      KANDELO_SYSROOT: join(repoRoot, "sysroot"),
+      KANDELO_GLUE_DIR: join(repoRoot, "libc/glue"),
     },
   });
   clangVersion = basename(realpathSync(resources.trim()));
@@ -59,7 +59,7 @@ class FakeComputer implements SdkToolDelegationHost {
 
   private hostPath(path: string): string | null {
     for (const [guest, host] of [
-      ["/usr/lib/kandelo/wasm32posix/glue", "libc/glue"], ["/usr/include", "sysroot/include"], ["/usr/lib", "sysroot/lib"],
+      ["/usr/lib/kandelo/wasm32-kandelo/glue", "libc/glue"], ["/usr/include", "sysroot/include"], ["/usr/lib", "sysroot/lib"],
     ]) {
       if (path === guest || path.startsWith(`${guest}/`)) return join(repoRoot, host!, path.slice(guest!.length));
     }
@@ -232,7 +232,7 @@ describe("the SDK delegation service", () => {
       ...args.map((arg) => ["arg", arg]),
     ], { answer });
 
-    await start({ env: { ...process.env, WASM_POSIX_GUEST_RUSTC: join(native, "bin/rustc") } });
+    await start({ env: { ...process.env, KANDELO_GUEST_RUSTC: join(native, "bin/rustc") } });
     const asked: string[] = [];
     const run = await rustc(work, ["lib.rs", "--crate-type", "lib"], (request) => {
       asked.push(request.toString());
@@ -262,8 +262,8 @@ describe("the SDK delegation service", () => {
     const go = [["name", "kandelo-go-tool"], ["program", "/usr/bin/clang"], ["cwd", "/work"]];
     expect((await computer.driver(go)).answer.get(REFUSE)!.toString()).toMatch(/no Go tools for guests/);
     await service!.close();
-    await start({ env: { ...process.env, WASM_POSIX_GUEST_RUSTC: join(work, "none") } });
-    expect((await computer.driver(request)).answer.get(REFUSE)!.toString()).toMatch(/cannot run WASM_POSIX_GUEST_RUSTC/);
+    await start({ env: { ...process.env, KANDELO_GUEST_RUSTC: join(work, "none") } });
+    expect((await computer.driver(request)).answer.get(REFUSE)!.toString()).toMatch(/cannot run KANDELO_GUEST_RUSTC/);
   }, 60_000);
 
   it("runs the Go tools of the guest's release natively", async () => {
@@ -282,7 +282,7 @@ describe("the SDK delegation service", () => {
       ["name", "kandelo-go-tool"], ["program", "/usr/bin/clang"], ["cwd", cwd], ["env", "GOOS=kandelo"], ["env", "GOARCH=wasm32"],
       ...[join(guest, "pkg/tool/kandelo_wasm32", tool), ...args].map((arg) => ["arg", arg]),
     ])).answer;
-    await start({ env: { ...process.env, WASM_POSIX_GUEST_GO_TOOLS: native } });
+    await start({ env: { ...process.env, KANDELO_GUEST_GO_TOOLS: native } });
     for (const [tool, args] of [["compile", ["-o", "a.o", "a.go"]], ["link", ["-o", "a.out", "a.a"]]] as const) {
       const answer = await go(tool, [...args]);
       expect(answer.get(REFUSE)?.toString()).toBeUndefined();

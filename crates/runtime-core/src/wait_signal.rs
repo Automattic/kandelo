@@ -26,8 +26,8 @@
 //!
 //! None of the three is restarted by `SA_RESTART` (signal(7)).
 
-use wasm_posix_shared::signal::NSIG;
-use wasm_posix_shared::Errno;
+use kandelo_shared::signal::NSIG;
+use kandelo_shared::Errno;
 
 use crate::process::{HostIO, Process};
 use crate::process_wire::{write_siginfo, NativeSiginfo, ProcessDataModel};
@@ -137,7 +137,7 @@ fn data_model(task: GuestTask) -> Result<ProcessDataModel, Errno> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wasm_posix_shared::signal::{SIGUSR1, SIGUSR2};
+    use kandelo_shared::signal::{SIGUSR1, SIGUSR2};
 
     #[test]
     fn only_a_signal_in_the_set_is_taken() {

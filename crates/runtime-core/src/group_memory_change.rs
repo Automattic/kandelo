@@ -4,7 +4,7 @@
 use crate::memory::change::{MemoryChange, PreparedMemoryChange};
 use crate::process::ProcessState;
 use crate::process_table::ProcessTable;
-use wasm_posix_shared::{Errno, Syscall, memory_group::ReceiptRecord, mmap};
+use kandelo_shared::{Errno, Syscall, memory_group::ReceiptRecord, mmap};
 mod storage;
 
 pub use crate::memory::change::MemoryChangeEffect as Effect;
@@ -24,7 +24,7 @@ impl Description {
     /// A scattered exact unmap is recorded as an Unmap of its fragments' hull.
     /// The record identifies the transaction; physical staging takes the
     /// fragments from the kernel's own plan, never from this record.
-    pub fn record(&self) -> wasm_posix_shared::group_memory_change::Description {
+    pub fn record(&self) -> kandelo_shared::group_memory_change::Description {
         let (kind, prot, address, length, old_address, old_length, flags) = match self.effect {
             Effect::Map { addr, len, prot, flags } => (1, prot, addr, len, 0, 0, flags),
             Effect::Unmap { addr, len } => (2, 0, addr, len, 0, 0, 0),
@@ -32,7 +32,7 @@ impl Description {
             Effect::Remap { old_addr, old_len, new_addr, new_len, prot } => (4, prot, new_addr, new_len, old_addr, old_len, 0),
             Effect::Break { old, new } => (5, 3, new, 0, old, 0, 0),
         };
-        wasm_posix_shared::group_memory_change::Description { receipt: self.receipt, token: self.token,
+        kandelo_shared::group_memory_change::Description { receipt: self.receipt, token: self.token,
             kind, prot, address: address as u64, length: length as u64,
             old_address: old_address as u64, old_length: old_length as u64, result: self.result(), flags,
             population_address: self.population_address as u64, population_length: self.population_length as u64,
@@ -114,7 +114,7 @@ impl ProcessTable {
     pub fn prepare_group_owned_mapping(&mut self, pid: u32, tid: u32, observed_pages: u32,
         packet: &mut [u8], host: &mut dyn crate::process::HostIO,
     ) -> Result<Option<Description>, Errno> {
-        use wasm_posix_shared::dri_owned as W;
+        use kandelo_shared::dri_owned as W;
         if packet.len() != core::mem::size_of::<W::Packet>() { return Err(Errno::EINVAL); }
         let action = u32::from_le_bytes(packet[4..8].try_into().unwrap());
         if !matches!(action, W::MMAP | W::MMAP_EXACT | W::UNMAP_EXACT) { return Err(Errno::EINVAL); }
@@ -175,7 +175,7 @@ impl ProcessTable {
             return Err(Errno::EOPNOTSUPP);
         }
         proc.memory.observe_group_virtual_growth(observed_pages)?;
-        self.fork_process_for_caller_with_mode(receipt.pid, receipt.tid, wasm_posix_shared::fork_contract::Mode::Fork)
+        self.fork_process_for_caller_with_mode(receipt.pid, receipt.tid, kandelo_shared::fork_contract::Mode::Fork)
     }
     pub(crate) fn admitted_group_memory_caller(&self, pid: u32, tid: u32) -> Result<ReceiptRecord, Errno> {
         let admission = self.memory_group_task(pid, tid)?.ok_or(Errno::EOPNOTSUPP)?;
@@ -232,7 +232,7 @@ impl ProcessTable {
                     return Err(Errno::EOPNOTSUPP);
                 }
                 if args[2] & mmap::PROT_WRITE as u64 != 0
-                    && ofd.status_flags() & wasm_posix_shared::flags::O_ACCMODE != wasm_posix_shared::flags::O_RDWR {
+                    && ofd.status_flags() & kandelo_shared::flags::O_ACCMODE != kandelo_shared::flags::O_RDWR {
                     return Err(Errno::EACCES);
                 }
             }
@@ -820,9 +820,9 @@ mod tests {
         let index = table.get(pid).unwrap().fd_table.get(fd).unwrap().ofd_ref.0;
         let args = [0, P as u64, 3, mmap::MAP_PRIVATE as u64, fd as u64, 0];
         let mut host = crate::process::test_host::NoopHost;
-        table.get_mut(pid).unwrap().ofd_table.get_mut(index).unwrap().set_status_flags_raw(wasm_posix_shared::flags::O_WRONLY);
+        table.get_mut(pid).unwrap().ofd_table.get_mut(index).unwrap().set_status_flags_raw(kandelo_shared::flags::O_WRONLY);
         assert_eq!(table.prepare_group_memory_change_with_io(pid, pid, Syscall::Mmap as u32, args, 4, &mut host), Err(Errno::EACCES));
-        table.get_mut(pid).unwrap().ofd_table.get_mut(index).unwrap().set_status_flags_raw(wasm_posix_shared::flags::O_RDONLY);
+        table.get_mut(pid).unwrap().ofd_table.get_mut(index).unwrap().set_status_flags_raw(kandelo_shared::flags::O_RDONLY);
         // Writable private pages need readable bytes, not a writable descriptor.
         let d = table.prepare_group_memory_change_with_io(pid, pid, Syscall::Mmap as u32, args, 4, &mut host).unwrap();
         table.cancel_group_memory_change(pid, pid, d.token).unwrap();
@@ -1033,7 +1033,7 @@ mod tests {
     #[test]
     fn tmpfs_shared_object_promotion_rolls_back_and_reuses_one_kernel_identity() {
         use crate::syscalls::*;
-        use wasm_posix_shared::flags::{O_CREAT, O_RDWR};
+        use kandelo_shared::flags::{O_CREAT, O_RDWR};
         let (mut table, pid, admission) = setup(true);
         let mut host = crate::process::test_host::NoopHost;
         let proc = table.get_mut(pid).unwrap();
@@ -1045,7 +1045,7 @@ mod tests {
         let args = [0, (2 * P) as u64, 3, mmap::MAP_SHARED as u64, fd as u64, 0];
         let first = table.prepare_group_memory_change(pid, pid, Syscall::Mmap as u32, args, 4).unwrap();
         assert_eq!(first.shared_object, first.token);
-        first.record().encode(&mut [0; wasm_posix_shared::group_memory_change::DESCRIPTION_BYTES]).unwrap();
+        first.record().encode(&mut [0; kandelo_shared::group_memory_change::DESCRIPTION_BYTES]).unwrap();
         assert!(!crate::tmpfs::group_storage_committed(handle));
         table.cancel_group_memory_change(pid, pid, first.token).unwrap();
         assert!(!crate::tmpfs::group_storage_alive(admission.record().group, first.token));
@@ -1097,7 +1097,7 @@ mod tests {
         assert!(crate::kernel_file_mapping::group_storage_committed(handle));
         let proc = table.get_mut(pid).unwrap();
         assert_eq!(sys_fstat(proc, &mut host, fd).unwrap().st_size, (2 * P - 17) as u64);
-        assert_eq!(sys_lseek(proc, &mut host, fd, 0, wasm_posix_shared::seek::SEEK_END), Ok((2 * P - 17) as i64));
+        assert_eq!(sys_lseek(proc, &mut host, fd, 0, kandelo_shared::seek::SEEK_END), Ok((2 * P - 17) as i64));
         assert_eq!(sys_ftruncate(proc, &mut host, fd, (2 * P - 17) as i64), Ok(()));
         assert_eq!(sys_ftruncate(proc, &mut host, fd, (3 * P) as i64), Err(Errno::EOPNOTSUPP));
         // This test exercises the logical plan without a physical storage owner.
@@ -1134,7 +1134,7 @@ mod tests {
         let first = table.prepare_group_memory_change(pid, pid, Syscall::Mmap as u32, args, 4).unwrap();
         assert_eq!((first.shared_length, first.shared_offset), ((3 * P) as u64, P as u64));
         assert_eq!((first.population_address, first.population_length), (0, 3 * P));
-        first.record().encode(&mut [0; wasm_posix_shared::group_memory_change::DESCRIPTION_BYTES]).unwrap();
+        first.record().encode(&mut [0; kandelo_shared::group_memory_change::DESCRIPTION_BYTES]).unwrap();
         let mut bytes = alloc::vec![0; 3 * P];
         let count = table.read_group_memory_population(pid, pid, first.token, 0, &mut bytes, &mut host).unwrap();
         assert_eq!(count, 3 * P - 17);
@@ -1158,7 +1158,7 @@ mod tests {
             let proc = table.get_mut(pid).unwrap();
             let fd = if memfd { sys_memfd_create(proc, b"abandoned", 0).unwrap() }
                 else {
-                    let flags = wasm_posix_shared::flags::O_CREAT | wasm_posix_shared::flags::O_RDWR;
+                    let flags = kandelo_shared::flags::O_CREAT | kandelo_shared::flags::O_RDWR;
                     let handle = crate::tmpfs::open(b"/tmp/group-abandoned", flags, 0o600, 0, 0).unwrap();
                     let index = proc.ofd_table.create(crate::ofd::FileType::Regular, flags, handle, b"/tmp/group-abandoned".to_vec());
                     proc.fd_table.alloc(crate::fd::OpenFileDescRef(index), 0).unwrap()

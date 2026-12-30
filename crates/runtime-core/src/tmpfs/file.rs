@@ -2,7 +2,7 @@
 //! memory.
 
 use alloc::vec::Vec;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use crate::kernel_memory::reserve;
 

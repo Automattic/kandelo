@@ -11,7 +11,7 @@
 # See docs/sdk-guide.md ("Run-test answers are measured").
 #
 # `env` is configure's environment as the build script sets it. A value may
-# name `${WASM_POSIX_DEP_<NAME>_DIR}` for a library in the package's
+# name `${KANDELO_DEP_<NAME>_DIR}` for a library in the package's
 # `depends_on`; the tool resolves that library for each arch.
 #
 # Not listed: packages whose configure scripts have no run-tests (bc, gperf,
@@ -68,7 +68,7 @@ args = ["--disable-nls", "--disable-load"]
 [[package]]
 name = "nano"
 args = ["--disable-nls", "--disable-browser", "--disable-speller", "--disable-libmagic", "--enable-utf8", "--disable-extra"]
-env = { NCURSESW_CFLAGS = "-I${WASM_POSIX_DEP_NCURSES_DIR}/include", NCURSESW_LIBS = "-L${WASM_POSIX_DEP_NCURSES_DIR}/lib -lncursesw -ltinfow" }
+env = { NCURSESW_CFLAGS = "-I${KANDELO_DEP_NCURSES_DIR}/include", NCURSESW_LIBS = "-L${KANDELO_DEP_NCURSES_DIR}/lib -lncursesw -ltinfow" }
 
 # Thomas Dickey's Autoconf, with his cf_cv_* checks. The options are the
 # Homebrew formula's, which builds ncurses inside Kandelo.

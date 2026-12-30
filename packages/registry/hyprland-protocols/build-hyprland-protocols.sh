@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Stage hyprland-protocols 0.6.4 for wasm32-posix-kernel consumers.
+# Stage hyprland-protocols 0.6.4 for Kandelo consumers.
 #
 # Upstream's meson.build installs protocols/*.xml under
 # <datadir>/hyprland-protocols/protocols and configures
@@ -21,9 +21,9 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 SRC_DIR="$WORK_DIR/hyprland-protocols-src"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$WORK_DIR/hyprland-protocols-install}"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$WORK_DIR/hyprland-protocols-install}"
 
-PROTOCOLS_VERSION="$WASM_POSIX_DEP_VERSION"
+PROTOCOLS_VERSION="$KANDELO_DEP_VERSION"
 
 echo "==> Staging verified hyprland-protocols $PROTOCOLS_VERSION source..."
 kandelo_package_stage_primary_source hyprland-protocols "$SRC_DIR" "$WORK_DIR"

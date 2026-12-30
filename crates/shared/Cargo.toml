@@ -1,5 +1,5 @@
 [package]
-name = "wasm-posix-shared"
+name = "kandelo-shared"
 version.workspace = true
 edition.workspace = true
 # Part of programs, so not under the platform's GPL; see /LICENSE.
@@ -9,4 +9,4 @@ license = "MIT"
 crate-type = ["rlib"]
 
 [dependencies]
-wasm-posix-program-abi = { path = "../program-abi" }
+kandelo-program-abi = { path = "../program-abi" }

@@ -20,9 +20,9 @@ source "$REPO_ROOT/scripts/package-build-roots.sh"
 KANDELO_VFS_PRODUCT_OUTPUTS="development-files,sqlite3,testfixture"
 KANDELO_VFS_PRODUCT_SOURCE_ROLES="full-source"
 KANDELO_VFS_PRODUCT_PACKAGE="sqlite"
-WASM_POSIX_DEP_NAME="sqlite"
+KANDELO_DEP_NAME="sqlite"
 export KANDELO_VFS_PRODUCT_OUTPUTS KANDELO_VFS_PRODUCT_SOURCE_ROLES
-export KANDELO_VFS_PRODUCT_PACKAGE WASM_POSIX_DEP_NAME
+export KANDELO_VFS_PRODUCT_PACKAGE KANDELO_DEP_NAME
 kandelo_package_vfs_output_requested sqlite3 ||
     fail "selected product output was not requested"
 if kandelo_package_vfs_output_requested icu-data; then
@@ -33,7 +33,7 @@ kandelo_package_vfs_source_role_requested full-source ||
 if kandelo_package_vfs_source_role_requested test-suite; then
     fail "unselected product source role was requested"
 fi
-if WASM_POSIX_DEP_NAME="zlib" \
+if KANDELO_DEP_NAME="zlib" \
     kandelo_package_vfs_output_requested sqlite3; then
     fail "a nested dependency inherited another package's product output"
 fi

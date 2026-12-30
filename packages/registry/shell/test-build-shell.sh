@@ -137,9 +137,9 @@ done
     exit 82
 }
 [ "$#" -eq 4 ] && [ "$1" = vfs-image ] && [ "$2" = build-shell ] && [ "$3" = -o ]
-[ -f "$WASM_POSIX_DEP_ROOTFS_DIR/rootfs.kandelo-disk" ]
-[ -f "$WASM_POSIX_DEP_CA_CERTIFICATES_DIR/ca-certificates.zip" ]
-[ -f "$WASM_POSIX_DEP_BASH_DIR/bash.wasm" ]
+[ -f "$KANDELO_DEP_ROOTFS_DIR/rootfs.kandelo-disk" ]
+[ -f "$KANDELO_DEP_CA_CERTIFICATES_DIR/ca-certificates.zip" ]
+[ -f "$KANDELO_DEP_BASH_DIR/bash.wasm" ]
 printf '%s\n' "$*" >>"$FAKE_LOG"
 out="$4"
 if [ "${FAKE_COMPOSER_FAILURE:-0}" = 1 ]; then
@@ -179,21 +179,21 @@ run_fixture() {
     local env_args=(
         "REAL_NODE=$REAL_NODE"
         "FAKE_LOG=$FAKE_LOG"
-        "WASM_POSIX_XTASK_BIN=$FAKE_BIN/xtask"
+        "KANDELO_XTASK_BIN=$FAKE_BIN/xtask"
         "FAKE_COMPOSER_FAILURE=$fail_composer"
         "KANDELO_DEV_SHELL_TOOL_PATH=$FAKE_BIN"
-        "WASM_POSIX_DEP_TARGET_ARCH=wasm32"
-        "WASM_POSIX_DEP_OUT_DIR=$root/out"
-        "WASM_POSIX_DEP_WORK_DIR=$root/work"
-        "WASM_POSIX_DEP_ROOTFS_DIR=$root/rootfs"
-        "WASM_POSIX_DEP_BASH_DIR=$root/bash"
-        "WASM_POSIX_DEP_FBDOOM_DIR=$root/fbdoom"
-        "WASM_POSIX_DEP_MODESET_DIR=$root/modeset"
+        "KANDELO_DEP_TARGET_ARCH=wasm32"
+        "KANDELO_DEP_OUT_DIR=$root/out"
+        "KANDELO_DEP_WORK_DIR=$root/work"
+        "KANDELO_DEP_ROOTFS_DIR=$root/rootfs"
+        "KANDELO_DEP_BASH_DIR=$root/bash"
+        "KANDELO_DEP_FBDOOM_DIR=$root/fbdoom"
+        "KANDELO_DEP_MODESET_DIR=$root/modeset"
     )
     for dependency in "${declared_dependencies[@]}"; do
         dependency_key="$(printf '%s' "$dependency" | tr '[:lower:]-' '[:upper:]_')"
         env_args+=(
-            "WASM_POSIX_DEP_${dependency_key}_DIR=$root/dependencies/$dependency"
+            "KANDELO_DEP_${dependency_key}_DIR=$root/dependencies/$dependency"
         )
     done
     env "${env_args[@]}" \
@@ -229,7 +229,7 @@ grep -Fq -- "vfs-image build-shell -o " "$FAKE_LOG" ||
 make_fixture missing-desktop-data
 rmdir_path="$TMP_ROOT/missing-desktop-data/dependencies/desktop-data"
 mv "$rmdir_path" "$rmdir_path.absent"
-expect_failure "WASM_POSIX_DEP_DESKTOP_DATA_DIR must be a real directory" run_fixture missing-desktop-data
+expect_failure "KANDELO_DEP_DESKTOP_DATA_DIR must be a real directory" run_fixture missing-desktop-data
 
 make_fixture failed
 expect_failure "simulated source shell build failure" run_fixture failed 1
@@ -240,15 +240,15 @@ expect_failure "simulated source shell build failure" run_fixture failed 1
 
 make_fixture wrong-arch
 expect_failure "supports only wasm32" env \
-    WASM_POSIX_DEP_OUT_DIR="$TMP_ROOT/wrong-arch/out" \
-    WASM_POSIX_DEP_WORK_DIR="$TMP_ROOT/wrong-arch/work" \
-    WASM_POSIX_DEP_ROOTFS_DIR="$TMP_ROOT/wrong-arch/rootfs" \
-    WASM_POSIX_DEP_BASH_DIR="$TMP_ROOT/wrong-arch/bash" \
-    WASM_POSIX_DEP_DESKTOP_DATA_DIR="$TMP_ROOT/wrong-arch/dependencies/desktop-data" \
-    WASM_POSIX_DEP_ESPEAK_NG_DIR="$TMP_ROOT/wrong-arch/dependencies/espeak-ng" \
-    WASM_POSIX_DEP_FBDOOM_DIR="$TMP_ROOT/wrong-arch/fbdoom" \
-    WASM_POSIX_DEP_MODESET_DIR="$TMP_ROOT/wrong-arch/modeset" \
-    WASM_POSIX_DEP_TARGET_ARCH=wasm64 \
+    KANDELO_DEP_OUT_DIR="$TMP_ROOT/wrong-arch/out" \
+    KANDELO_DEP_WORK_DIR="$TMP_ROOT/wrong-arch/work" \
+    KANDELO_DEP_ROOTFS_DIR="$TMP_ROOT/wrong-arch/rootfs" \
+    KANDELO_DEP_BASH_DIR="$TMP_ROOT/wrong-arch/bash" \
+    KANDELO_DEP_DESKTOP_DATA_DIR="$TMP_ROOT/wrong-arch/dependencies/desktop-data" \
+    KANDELO_DEP_ESPEAK_NG_DIR="$TMP_ROOT/wrong-arch/dependencies/espeak-ng" \
+    KANDELO_DEP_FBDOOM_DIR="$TMP_ROOT/wrong-arch/fbdoom" \
+    KANDELO_DEP_MODESET_DIR="$TMP_ROOT/wrong-arch/modeset" \
+    KANDELO_DEP_TARGET_ARCH=wasm64 \
     KANDELO_DEV_SHELL_TOOL_PATH="$FAKE_BIN" \
     /bin/bash "$SHELL_BUILDER"
 [ -z "$(find "$TMP_ROOT/wrong-arch/out" -mindepth 1 -maxdepth 1 -print -quit)" ] ||

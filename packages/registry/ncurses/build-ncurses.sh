@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 #
-# Build ncurses 6.5 for wasm32-posix-kernel.
+# Build ncurses 6.5 for Kandelo.
 #
 # Honors the dep-resolver build-script contract (see
 # docs/package-management.md). When invoked via
 # `cargo xtask build-deps resolve ncurses`, these env vars are set by
 # the resolver and the build installs into the shared cache:
 #
-#     WASM_POSIX_DEP_OUT_DIR        # where the script must `make install`
-#     WASM_POSIX_DEP_VERSION        # upstream version
-#     WASM_POSIX_DEP_SOURCE_URL     # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256  # expected sha256 of the tarball
+#     KANDELO_DEP_OUT_DIR        # where the script must `make install`
+#     KANDELO_DEP_VERSION        # upstream version
+#     KANDELO_DEP_SOURCE_URL     # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256  # expected sha256 of the tarball
 #
 # For ad-hoc / legacy invocation (`bash build-ncurses.sh`), the script
 # falls back to the in-tree `ncurses-install/` layout.
@@ -50,20 +50,20 @@ WASM_BUILD_DIR="$WORK_DIR/ncurses-wasm-build"
 BIN_DIR="$WORK_DIR/bin"
 
 # --- Inputs from resolver, with legacy fallbacks ---
-NCURSES_VERSION="$WASM_POSIX_DEP_VERSION"
+NCURSES_VERSION="$KANDELO_DEP_VERSION"
 INSTALL_DIR="${KANDELO_PACKAGE_OUT_DIR:-$WORK_DIR/ncurses-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+VERIFIED_SOURCE_DIR="${KANDELO_DEP_SOURCE_DIR:-}"
 SOURCE_MARKER="$SRC_DIR/.kandelo-ncurses-source"
 
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Run 'npm link' in sdk/ first." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Run 'npm link' in sdk/ first." >&2
     exit 1
 fi
 
@@ -222,8 +222,8 @@ fi
 # authority, however, so a recipe must populate that inode rather than delete
 # and recreate it.
 rm -rf "$WASM_BUILD_DIR"
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    if [ "$INSTALL_DIR" != "$WASM_POSIX_DEP_OUT_DIR" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    if [ "$INSTALL_DIR" != "$KANDELO_DEP_OUT_DIR" ]; then
         echo "ERROR: ncurses install root differs from resolver output authority" >&2
         exit 1
     fi
@@ -262,15 +262,15 @@ export ac_cv_sizeof_void_p=4
 (
     cd "$WASM_BUILD_DIR"
 
-    CC=wasm32posix-cc \
-    CXX=wasm32posix-c++ \
-    AR=wasm32posix-ar \
-    RANLIB=wasm32posix-ranlib \
-    LD=wasm32posix-cc \
+    CC=wasm32-kandelo-cc \
+    CXX=wasm32-kandelo-c++ \
+    AR=wasm32-kandelo-ar \
+    RANLIB=wasm32-kandelo-ranlib \
+    LD=wasm32-kandelo-cc \
     CFLAGS="-O2" \
     LDFLAGS="" \
     "$SRC_DIR/configure" \
-        --host="$(wasm32posix-configure --print-host)" \
+        --host="$(wasm32-kandelo-configure --print-host)" \
         --prefix="$INSTALL_DIR" \
         --without-cxx \
         --without-cxx-binding \

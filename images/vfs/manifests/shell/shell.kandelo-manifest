@@ -88,7 +88,7 @@ archive url=programs/ncurses/terminfo.zip base=/usr fmode_policy=preserve packag
 /usr/bin/cargo-clippy.wasm l 0777 target=/usr/bin/cargo-clippy package=rustc
 /usr/bin/kandelo-rustc f 0755 artifact=programs/wasm32/kandelo-rustc/kandelo-rustc.wasm lazy_url=kandelo-lazy:programs/wasm32/kandelo-rustc/kandelo-rustc.wasm package=kandelo-rustc id=kandelo-rustc
 /usr/bin/rustc l 0777 target=/usr/bin/kandelo-rustc package=kandelo-rustc
-/usr/bin/wasm32posix-rustc l 0777 target=/usr/bin/kandelo-rustc package=kandelo-rustc
+/usr/bin/wasm32-kandelo-rustc l 0777 target=/usr/bin/kandelo-rustc package=kandelo-rustc
 /usr/bin/rustdoc l 0777 target=/usr/bin/kandelo-rustc package=kandelo-rustc
 /usr/bin/clippy-driver l 0777 target=/usr/bin/kandelo-rustc package=kandelo-rustc
 /usr/bin/cargo l 0777 target=/usr/bin/kandelo-rustc package=kandelo-rustc

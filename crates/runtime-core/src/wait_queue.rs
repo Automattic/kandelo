@@ -25,7 +25,7 @@ use alloc::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use alloc::vec::Vec;
 use core::cmp::Reverse;
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use crate::blocked_retry::{BlockingRetryOperation, BlockingRetryTarget};
 

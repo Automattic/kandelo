@@ -1,9 +1,9 @@
 //! Bounded in-memory generations for verified pathname and inode results.
 use super::{Edit, Key, decode_key, prefix_end};
 use crate::rootfs::StatStamp;
-use wasm_posix_shared::mode::{S_IFMT, S_IFREG};
+use kandelo_shared::mode::{S_IFMT, S_IFREG};
 
-use wasm_posix_shared::stat_cache_wire::INODE_BUCKETS as BUCKETS;
+use kandelo_shared::stat_cache_wire::INODE_BUCKETS as BUCKETS;
 
 fn bucket(inode: u64) -> usize {
     let mixed = inode ^ (inode >> 8) ^ (inode >> 32);

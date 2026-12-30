@@ -22,8 +22,8 @@ use mixer::{
     VoiceState,
 };
 use alloc::vec::Vec;
-use wasm_posix_shared::device_notice_wire::{KIND_AUDIO_STATE, KIND_COMPUTER_REQUEST};
-use wasm_posix_shared::{Errno, pcm};
+use kandelo_shared::device_notice_wire::{KIND_AUDIO_STATE, KIND_COMPUTER_REQUEST};
+use kandelo_shared::{Errno, pcm};
 
 use crate::wait_queue::MonotonicNs;
 

@@ -59,8 +59,8 @@ def main(args):
     groups = [make_value(makefile, key) for key in
               ('GEN_HEADERS', 'CRYPTO_GEN_HEADERS', 'INTERNAL_GEN_HEADERS')]
     env = os.environ.copy()
-    env.update(CC='wasm32posix-cc', CXX='wasm32posix-c++',
-               AR='wasm32posix-ar', RANLIB='wasm32posix-ranlib')
+    env.update(CC='wasm32-kandelo-cc', CXX='wasm32-kandelo-c++',
+               AR='wasm32-kandelo-ar', RANLIB='wasm32-kandelo-ranlib')
     commands = []
     # Like standalone OpenSSL, disable the secure heap because Wasm
     # linear memory cannot enforce its PROT_NONE guard pages.

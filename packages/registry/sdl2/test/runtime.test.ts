@@ -20,7 +20,7 @@ beforeAll(() => {
   temp = mkdtempSync(join(tmpdir(), "kandelo-sdl-tests-"));
   // Enter through the resolver, including its active cache policy and
   // receipt checks; never scan caches or assume a staged library prefix.
-  const xtask = process.env.WASM_POSIX_XTASK_BIN;
+  const xtask = process.env.KANDELO_XTASK_BIN;
   const command = xtask ?? "cargo";
   const hostTarget = execFileSync("rustc", ["-vV"], { encoding: "utf8" }).match(/^host: (.+)$/m)![1];
   const prefix = xtask ? [] : ["run", "-p", "xtask", "--target", hostTarget, "--quiet", "--"];
@@ -37,7 +37,7 @@ beforeAll(() => {
     .split("\n").filter(Boolean).flatMap(symbol => [`-Wl,-u,${symbol}`, `-Wl,--export=${symbol}`]);
   function buildGuest(name: string, extraFlags: string[] = []) {
     const wasm = join(temp, name + ".wasm");
-    execFileSync(join(root, "sdk/bin/wasm32posix-cc"), [
+    execFileSync(join(root, "sdk/bin/wasm32-kandelo-cc"), [
       "-O2", `-I${paths.get("sdl2")}/include`, join(here, name + ".c"),
       ...[...paths.values()].map(path => `-L${path}/lib`), ...extraFlags, ...udevExports,
       "-lSDL2", "-lwayland-client", "-lwayland-egl", "-lwayland-cursor", "-lxkbcommon", "-lffi", "-lgbm", "-ldrm", "-lEGL", "-lGLESv2", "-lm", "-o", `${wasm}.linked`,

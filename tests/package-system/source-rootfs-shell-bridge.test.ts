@@ -516,7 +516,7 @@ function buildShellImage(
   const dependencies = new Map(Array.from(paths.dependencyRoots, ([owner, dir]) => [owner, realpathSync(dir)]));
   for (const owner of ["rootfs", "bash", "ca-certificates"]) dependencies.set(owner, root);
   const env = Object.fromEntries(Array.from(dependencies, ([owner, dir]) => [
-    `WASM_POSIX_DEP_${owner.replaceAll("-", "_").toUpperCase()}_DIR`, dir,
+    `KANDELO_DEP_${owner.replaceAll("-", "_").toUpperCase()}_DIR`, dir,
   ]));
   const build = ["vfs-image", "build-shell", "-o", outFile];
   if (packages !== undefined) {
@@ -535,7 +535,7 @@ function runXtask(args: string[], env: Record<string, string> = {}): void {
     stdio: "pipe" as const,
     env: { ...process.env, ...env, SOURCE_DATE_EPOCH: "0" },
   };
-  const xtask = process.env.WASM_POSIX_XTASK_BIN;
+  const xtask = process.env.KANDELO_XTASK_BIN;
   if (xtask) {
     execFileSync(xtask, args, options);
   } else {
@@ -574,7 +574,7 @@ function pageTerminalRequest(root: string, script: string, args: string[]): unkn
 }
 
 describe("canonical source-rootfs shell", () => {
-  // WHY a warm-up with its own deadline: without WASM_POSIX_XTASK_BIN the
+  // WHY a warm-up with its own deadline: without KANDELO_XTASK_BIN the
   // first build compiles xtask. Paying that here, once, lets every case keep
   // a short deadline whatever the file order or a -t filter selects.
   beforeAll(async () => {
@@ -694,13 +694,13 @@ describe("canonical source-rootfs shell", () => {
     }
 
     for (const name of ["ROOTFS", "BASH"]) {
-      expect(wrapper).toContain(`WASM_POSIX_DEP_${name}_DIR`);
+      expect(wrapper).toContain(`KANDELO_DEP_${name}_DIR`);
     }
     expect(wrapper).toContain("EXTENDED_DEPENDENCIES=(");
     expect(wrapper).toContain("vfs-image build-shell -o");
     expect(composer).toContain("resolver_artifacts: true");
     for (const forbidden of [
-      "WASM_POSIX_BUILD_GIT_",
+      "KANDELO_BUILD_GIT_",
       "npm ci",
       "curl http",
       "wget http",
@@ -1754,9 +1754,9 @@ for name in GH_TOKEN GITHUB_TOKEN NODE_OPTIONS NODE_PATH HTTP_PROXY HTTPS_PROXY;
 done
 [ "\${SOURCE_DATE_EPOCH:-}" = 0 ]
 [ "$#" -eq 4 ] && [ "$1" = vfs-image ] && [ "$2" = build-shell ] && [ "$3" = -o ]
-[ -f "$WASM_POSIX_DEP_ROOTFS_DIR/rootfs.kandelo-disk" ]
-[ -f "$WASM_POSIX_DEP_BASH_DIR/bash.wasm" ]
-[ -f "$WASM_POSIX_DEP_CA_CERTIFICATES_DIR/ca-certificates.zip" ]
+[ -f "$KANDELO_DEP_ROOTFS_DIR/rootfs.kandelo-disk" ]
+[ -f "$KANDELO_DEP_BASH_DIR/bash.wasm" ]
+[ -f "$KANDELO_DEP_CA_CERTIFICATES_DIR/ca-certificates.zip" ]
 printf '%s\\n' "$*" >"\${FAKE_SHELL_LOG:?}"
 printf '%s\\n' "source-rootfs-shell" >"$4"
 `,
@@ -1766,7 +1766,7 @@ printf '%s\\n' "source-rootfs-shell" >"$4"
 
     const dependencyEnv = Object.fromEntries(
       Array.from(extendedDependencyDirs, ([dependency, dir]) => [
-        `WASM_POSIX_DEP_${dependency.replaceAll("-", "_").toUpperCase()}_DIR`,
+        `KANDELO_DEP_${dependency.replaceAll("-", "_").toUpperCase()}_DIR`,
         dir,
       ]),
     );
@@ -1775,7 +1775,7 @@ printf '%s\\n' "source-rootfs-shell" >"$4"
       env: {
         ...process.env,
         FAKE_SHELL_LOG: logPath,
-        WASM_POSIX_XTASK_BIN: fakeXtask,
+        KANDELO_XTASK_BIN: fakeXtask,
         GH_TOKEN: "forbidden",
         GITHUB_TOKEN: "forbidden",
         NODE_OPTIONS: "--trace-warnings",
@@ -1783,11 +1783,11 @@ printf '%s\\n' "source-rootfs-shell" >"$4"
         HTTP_PROXY: "https://proxy.invalid",
         HTTPS_PROXY: "https://proxy.invalid",
         KANDELO_DEV_SHELL_TOOL_PATH: toolDir,
-        WASM_POSIX_DEP_TARGET_ARCH: "wasm32",
-        WASM_POSIX_DEP_OUT_DIR: outDir,
-        WASM_POSIX_DEP_WORK_DIR: workDir,
-        WASM_POSIX_DEP_ROOTFS_DIR: rootfsDir,
-        WASM_POSIX_DEP_BASH_DIR: bashDir,
+        KANDELO_DEP_TARGET_ARCH: "wasm32",
+        KANDELO_DEP_OUT_DIR: outDir,
+        KANDELO_DEP_WORK_DIR: workDir,
+        KANDELO_DEP_ROOTFS_DIR: rootfsDir,
+        KANDELO_DEP_BASH_DIR: bashDir,
         ...dependencyEnv,
       },
       stdio: "pipe",

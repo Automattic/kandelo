@@ -39,8 +39,8 @@ static void put(char *at, const void *value, size_t len) { memcpy(at, value, len
 /* Returns the errno a record-form request for `nr` is answered with. */
 static int submit(int32_t nr, const int64_t args[6])
 {
-    char *base = channel_base(), *data = base + WASM_POSIX_CHANNEL_DATA_OFFSET;
-    uint32_t flags = WASM_POSIX_CHANNEL_REQUEST_FLAG_OPAQUE_RECORD, len = KANDELO_RECORD_HEADER_BYTES;
+    char *base = channel_base(), *data = base + KANDELO_CHANNEL_DATA_OFFSET;
+    uint32_t flags = KANDELO_CHANNEL_REQUEST_FLAG_OPAQUE_RECORD, len = KANDELO_RECORD_HEADER_BYTES;
     uint32_t magic = KANDELO_RECORD_MAGIC;
     uint16_t abi = KANDELO_RECORD_ABI, number = (uint16_t)nr;
     int64_t result;
@@ -51,12 +51,12 @@ static int submit(int32_t nr, const int64_t args[6])
     put(data + KANDELO_RECORD_H_SYSCALL, &number, 2);
     put(data + KANDELO_RECORD_H_RECORD_LEN, &len, 4);
     put(data + KANDELO_RECORD_H_SCALARS, args, 48);
-    put(base + WASM_POSIX_CHANNEL_SYSCALL_OFFSET, &nr, 4);
-    put(base + WASM_POSIX_CHANNEL_ARGS_OFFSET, args, 48);
-    put(base + WASM_POSIX_CHANNEL_REQUEST_FLAGS_OFFSET, &flags, 4);
+    put(base + KANDELO_CHANNEL_SYSCALL_OFFSET, &nr, 4);
+    put(base + KANDELO_CHANNEL_ARGS_OFFSET, args, 48);
+    put(base + KANDELO_CHANNEL_REQUEST_FLAGS_OFFSET, &flags, 4);
     if (__kandelo_syscall_submit_v2(base, 0, 0) != 0) return -1;
-    memcpy(&result, base + WASM_POSIX_CHANNEL_RETURN_OFFSET, 8);
-    memcpy(&error, base + WASM_POSIX_CHANNEL_ERRNO_OFFSET, 4);
+    memcpy(&result, base + KANDELO_CHANNEL_RETURN_OFFSET, 8);
+    memcpy(&error, base + KANDELO_CHANNEL_ERRNO_OFFSET, 4);
     return result == -1 ? error : 0;
 }
 

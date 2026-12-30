@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build utf8proc (libutf8proc.a) for wasm32-posix-kernel.
+# Build utf8proc (libutf8proc.a) for Kandelo.
 #
 # Honors the dep-resolver build-script contract (see
 # docs/package-management.md). utf8proc is one freestanding TU (its
@@ -22,13 +22,13 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/utf8proc-src"
 
-UTF8PROC_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/utf8proc-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+UTF8PROC_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/utf8proc-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Enter scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Enter scripts/dev-shell.sh." >&2
     exit 1
 fi
 
@@ -36,7 +36,7 @@ fi
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified utf8proc $UTF8PROC_VERSION source..."
     kandelo_package_stage_verified_source utf8proc "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
 fi
 
@@ -44,7 +44,7 @@ BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/utf8proc-build"
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: utf8proc resolver output directory must start empty" >&2
         exit 1
@@ -55,9 +55,9 @@ fi
 mkdir -p "$BUILD_DIR" "$INSTALL_DIR/lib/pkgconfig" "$INSTALL_DIR/include"
 
 echo "==> Compiling utf8proc for wasm32..."
-wasm32posix-cc -c -O2 -fPIC -DUTF8PROC_STATIC \
+wasm32-kandelo-cc -c -O2 -fPIC -DUTF8PROC_STATIC \
     "$SRC_DIR/utf8proc.c" -o "$BUILD_DIR/utf8proc.o"
-wasm32posix-ar rcs "$INSTALL_DIR/lib/libutf8proc.a" "$BUILD_DIR/utf8proc.o"
+wasm32-kandelo-ar rcs "$INSTALL_DIR/lib/libutf8proc.a" "$BUILD_DIR/utf8proc.o"
 
 cp "$SRC_DIR/utf8proc.h" "$INSTALL_DIR/include/utf8proc.h"
 

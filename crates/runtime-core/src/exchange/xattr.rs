@@ -22,7 +22,7 @@
 //! defines no extended attributes, does not forbid.
 
 use alloc::vec::Vec;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use super::batches;
 use super::ids;

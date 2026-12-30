@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build foot (foot.wasm) for wasm32-posix-kernel.
+# Build foot (foot.wasm) for Kandelo.
 #
 # Honors the dep-resolver build-script contract (see
 # docs/package-management.md). foot is meson-only upstream, so we
@@ -28,39 +28,39 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/foot-src"
 
-FOOT_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/foot-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+FOOT_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/foot-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/foot-build"
 
-for tool in wasm32posix-cc python3 wayland-scanner; do
+for tool in wasm32-kandelo-cc python3 wayland-scanner; do
     if ! command -v "$tool" &>/dev/null; then
         echo "ERROR: $tool not found. Enter scripts/dev-shell.sh." >&2
         exit 1
     fi
 done
 
-FCFT_PREFIX="${WASM_POSIX_DEP_FCFT_DIR:?WASM_POSIX_DEP_FCFT_DIR not set (must be invoked via cargo xtask build-deps resolve foot)}"
-FONTCONFIG_PREFIX="${WASM_POSIX_DEP_FONTCONFIG_DIR:?WASM_POSIX_DEP_FONTCONFIG_DIR not set}"
-FREETYPE_PREFIX="${WASM_POSIX_DEP_FREETYPE_DIR:?WASM_POSIX_DEP_FREETYPE_DIR not set}"
-PIXMAN_PREFIX="${WASM_POSIX_DEP_PIXMAN_DIR:?WASM_POSIX_DEP_PIXMAN_DIR not set}"
-TLLIST_PREFIX="${WASM_POSIX_DEP_TLLIST_DIR:?WASM_POSIX_DEP_TLLIST_DIR not set}"
-UTF8PROC_PREFIX="${WASM_POSIX_DEP_UTF8PROC_DIR:?WASM_POSIX_DEP_UTF8PROC_DIR not set}"
-LIBWAYLAND_PREFIX="${WASM_POSIX_DEP_LIBWAYLAND_DIR:?WASM_POSIX_DEP_LIBWAYLAND_DIR not set}"
-LIBXKBCOMMON_PREFIX="${WASM_POSIX_DEP_LIBXKBCOMMON_DIR:?WASM_POSIX_DEP_LIBXKBCOMMON_DIR not set}"
-LIBFFI_PREFIX="${WASM_POSIX_DEP_LIBFFI_DIR:?WASM_POSIX_DEP_LIBFFI_DIR not set}"
-LIBXML2_PREFIX="${WASM_POSIX_DEP_LIBXML2_DIR:?WASM_POSIX_DEP_LIBXML2_DIR not set}"
-LIBICONV_PREFIX="${WASM_POSIX_DEP_LIBICONV_DIR:?WASM_POSIX_DEP_LIBICONV_DIR not set}"
-ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:?WASM_POSIX_DEP_ZLIB_DIR not set}"
-PROTOCOLS_XML="${WASM_POSIX_DEP_WAYLAND_PROTOCOLS_DIR:?WASM_POSIX_DEP_WAYLAND_PROTOCOLS_DIR not set}/share/wayland-protocols"
+FCFT_PREFIX="${KANDELO_DEP_FCFT_DIR:?KANDELO_DEP_FCFT_DIR not set (must be invoked via cargo xtask build-deps resolve foot)}"
+FONTCONFIG_PREFIX="${KANDELO_DEP_FONTCONFIG_DIR:?KANDELO_DEP_FONTCONFIG_DIR not set}"
+FREETYPE_PREFIX="${KANDELO_DEP_FREETYPE_DIR:?KANDELO_DEP_FREETYPE_DIR not set}"
+PIXMAN_PREFIX="${KANDELO_DEP_PIXMAN_DIR:?KANDELO_DEP_PIXMAN_DIR not set}"
+TLLIST_PREFIX="${KANDELO_DEP_TLLIST_DIR:?KANDELO_DEP_TLLIST_DIR not set}"
+UTF8PROC_PREFIX="${KANDELO_DEP_UTF8PROC_DIR:?KANDELO_DEP_UTF8PROC_DIR not set}"
+LIBWAYLAND_PREFIX="${KANDELO_DEP_LIBWAYLAND_DIR:?KANDELO_DEP_LIBWAYLAND_DIR not set}"
+LIBXKBCOMMON_PREFIX="${KANDELO_DEP_LIBXKBCOMMON_DIR:?KANDELO_DEP_LIBXKBCOMMON_DIR not set}"
+LIBFFI_PREFIX="${KANDELO_DEP_LIBFFI_DIR:?KANDELO_DEP_LIBFFI_DIR not set}"
+LIBXML2_PREFIX="${KANDELO_DEP_LIBXML2_DIR:?KANDELO_DEP_LIBXML2_DIR not set}"
+LIBICONV_PREFIX="${KANDELO_DEP_LIBICONV_DIR:?KANDELO_DEP_LIBICONV_DIR not set}"
+ZLIB_PREFIX="${KANDELO_DEP_ZLIB_DIR:?KANDELO_DEP_ZLIB_DIR not set}"
+PROTOCOLS_XML="${KANDELO_DEP_WAYLAND_PROTOCOLS_DIR:?KANDELO_DEP_WAYLAND_PROTOCOLS_DIR not set}/share/wayland-protocols"
 
 # --- Stage verified + patched source ---
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified foot $FOOT_VERSION source..."
     kandelo_package_stage_verified_source foot "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
     echo "==> Applying patches..."
     for p in "$SCRIPT_DIR"/patches/*.patch; do
@@ -71,7 +71,7 @@ fi
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: foot resolver output directory must start empty" >&2
         exit 1
@@ -140,13 +140,13 @@ echo "==> Compiling foot for wasm32..."
 OBJS=()
 for tu in "${TUS[@]}"; do
     obj="$BUILD_DIR/${tu%.c}.o"
-    wasm32posix-cc -c "${CFLAGS[@]}" "$SRC_DIR/$tu" -o "$obj"
+    wasm32-kandelo-cc -c "${CFLAGS[@]}" "$SRC_DIR/$tu" -o "$obj"
     OBJS+=("$obj")
 done
 for proto in "${PROTOCOLS[@]}"; do
     base="$(basename "$proto")"
     obj="$BUILD_DIR/proto-$base.o"
-    wasm32posix-cc -c "${CFLAGS[@]}" "$GEN/$base.c" -o "$obj"
+    wasm32-kandelo-cc -c "${CFLAGS[@]}" "$GEN/$base.c" -o "$obj"
     OBJS+=("$obj")
 done
 
@@ -156,7 +156,7 @@ done
 # libiconv follows libxml2: fontconfig parses its configuration with
 # libxml2, and this libxml2 converts encodings through GNU libiconv.
 echo "==> Linking foot.wasm..."
-wasm32posix-cc "${OBJS[@]}" \
+wasm32-kandelo-cc "${OBJS[@]}" \
     "$FCFT_PREFIX/lib/libfcft.a" \
     "$FONTCONFIG_PREFIX/lib/libfontconfig.a" \
     "$FREETYPE_PREFIX/lib/libfreetype.a" \
@@ -180,9 +180,9 @@ cp "$BUILD_DIR/foot.wasm" "$INSTALL_DIR/foot.wasm"
 
 # A resolver caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 install_local_binary foot "$BUILD_DIR/foot.wasm"

@@ -246,8 +246,8 @@ mod tests {
                 addr: ADDRESS as usize,
                 len: LENGTH as usize,
                 prot: 3,
-                flags: wasm_posix_shared::mmap::MAP_PRIVATE
-                    | wasm_posix_shared::mmap::MAP_ANONYMOUS,
+                flags: kandelo_shared::mmap::MAP_PRIVATE
+                    | kandelo_shared::mmap::MAP_ANONYMOUS,
             },
             population_address: 0,
             population_length: 0,

@@ -32,7 +32,7 @@ pub const DEFAULT_BYTE_LIMIT: u64 = 64 * 1024 * 1024;
 use alloc::vec::Vec;
 #[cfg(not(test))]
 use core::sync::atomic::{AtomicBool, Ordering};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use device::{ExchangeDevice, Released};
 

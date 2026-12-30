@@ -24,15 +24,15 @@ done
 tags="exclude_graphdriver_btrfs containers_image_openpgp"
 (
     cd "$SRC"
-    wasm32posix-go build -mod=vendor -trimpath -p 4 -tags "$tags" \
+    wasm32-kandelo-go build -mod=vendor -trimpath -p 4 -tags "$tags" \
         -o "$WORK/skopeo.wasm" ./cmd/skopeo
 )
 
 mkdir -p "$WORK/containers/registries.d"
 cp "$SRC/default-policy.json" "$WORK/containers/policy.json"
 cp "$SRC/default.yaml" "$WORK/containers/registries.d/default.yaml"
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
 fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 install_local_binary skopeo "$WORK/skopeo.wasm" skopeo.wasm

@@ -51,7 +51,7 @@ export function browserAssetImportsForPolicy(
 }
 
 function resolveRootfsVfs(): string {
-  if (process.env.WASM_POSIX_RESOLUTION_POLICY === "source-only-v1") {
+  if (process.env.KANDELO_RESOLUTION_POLICY === "source-only-v1") {
     return resolveBinary("programs/wasm32/rootfs.kandelo-disk");
   }
   return tryResolveBinary("rootfs.kandelo-disk")
@@ -80,7 +80,7 @@ function resolveAssetImport(spec: string): string {
 function main(): void {
   const specs = browserAssetImportsForPolicy(
     findRepoRoot(),
-    process.env.WASM_POSIX_RESOLUTION_POLICY,
+    process.env.KANDELO_RESOLUTION_POLICY,
   );
   if (specs.length === 0) {
     throw new Error("no browser asset imports found");

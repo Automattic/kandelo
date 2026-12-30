@@ -1,27 +1,27 @@
 //! Regenerate `abi/snapshot.json` from authoritative sources.
 //!
-//! Sources (all compiled into this binary via the `wasm_posix_shared` crate):
+//! Sources (all compiled into this binary via the `kandelo_shared` crate):
 //!
-//!   * [`wasm_posix_shared::ABI_VERSION`] — the integer version number
-//!   * [`wasm_posix_shared::Syscall`] — named syscall number table
-//!   * [`wasm_posix_shared::abi::host_intercepted`] — syscall numbers
+//!   * [`kandelo_shared::ABI_VERSION`] — the integer version number
+//!   * [`kandelo_shared::Syscall`] — named syscall number table
+//!   * [`kandelo_shared::abi::host_intercepted`] — syscall numbers
 //!     handled in the host before reaching the kernel dispatcher
-//!   * [`wasm_posix_shared::channel`] — channel header byte layout
+//!   * [`kandelo_shared::channel`] — channel header byte layout
 //!   * Marshalled repr(C) structs — offsets via `core::mem::offset_of!`
-//!   * [`wasm_posix_shared::abi`] — expected process globals, export
+//!   * [`kandelo_shared::abi`] — expected process globals, export
 //!     deny-lists, custom-section names, and program-artifact fork contract
-//!   * [`wasm_posix_shared::abi::HOST_ADAPTER_MANIFEST`] — kernel/host
+//!   * [`kandelo_shared::abi::HOST_ADAPTER_MANIFEST`] — kernel/host
 //!     adapter boot contract metadata
-//!   * [`wasm_posix_shared::host_abi`] — host adapter syscall marshalling
+//!   * [`kandelo_shared::host_abi`] — host adapter syscall marshalling
 //!     descriptors
-//!   * [`wasm_posix_shared::settled`] — what the kernel leaves for the host
+//!   * [`kandelo_shared::settled`] — what the kernel leaves for the host
 //!     when it settles
-//!   * [`wasm_posix_shared::fork_contract`] — process-fork import mode values
-//!   * [`wasm_posix_shared::poll`], [`wasm_posix_shared::epoll`], and
-//!     [`wasm_posix_shared::select`] — I/O multiplexing event metadata
-//!   * [`wasm_posix_shared::flags`], [`wasm_posix_shared::access`],
-//!     [`wasm_posix_shared::mode`], [`wasm_posix_shared::dirent`], and
-//!     [`wasm_posix_shared::seek`] — VFS-visible constants consumed by host
+//!   * [`kandelo_shared::fork_contract`] — process-fork import mode values
+//!   * [`kandelo_shared::poll`], [`kandelo_shared::epoll`], and
+//!     [`kandelo_shared::select`] — I/O multiplexing event metadata
+//!   * [`kandelo_shared::flags`], [`kandelo_shared::access`],
+//!     [`kandelo_shared::mode`], [`kandelo_shared::dirent`], and
+//!     [`kandelo_shared::seek`] — VFS-visible constants consumed by host
 //!     adapters
 //!
 //! When `--kernel-wasm <path>` is provided, the snapshot also covers
@@ -42,7 +42,7 @@ use std::mem::{align_of, offset_of, size_of};
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
-use wasm_posix_shared as shared;
+use kandelo_shared as shared;
 
 use crate::{JsonMap, repo_root};
 
@@ -146,7 +146,7 @@ pub(crate) fn render_headers() -> Vec<(&'static str, String)> {
         ("libc/musl-overlay/include/bits/kandelo_channel_scalars.h", render_channel_scalars_header()),
         ("libc/musl-overlay/include/bits/kandelo_syscall_marshal.h", render_marshal_header()),
         ("libc/musl-overlay/include/bits/kandelo_thread_syscalls.h", render_thread_syscalls_header()),
-        ("libc/musl-overlay/src/process/wasm32posix/spawn_contract.h", render_spawn_contract_header()),
+        ("libc/musl-overlay/src/process/wasm32-kandelo/spawn_contract.h", render_spawn_contract_header()),
         ("libc/musl-overlay/include/sys/soundcard.h", render_soundcard_header()),
         ("libc/musl-overlay/include/kandelo/clipboard.h", render_clipboard_header()),
         // Outside the sysroot on purpose; see render_kgpu_stream_header.
@@ -238,7 +238,7 @@ fn render_channel_scalars_header() -> String {
 ///     into a single `IOVEC_ARRAY`/`MSGHDR` span.
 ///
 /// The `SPAN_KIND_*` / `SIZE_*` numeric values mirror
-/// `wasm_posix_shared::channel_record` and `wasm_posix_shared::host_abi` and are
+/// `kandelo_shared::channel_record` and `kandelo_shared::host_abi` and are
 /// asserted against those sources by the marshal encoder's tests.
 fn render_marshal_header() -> String {
     use shared::channel_record as record;
@@ -252,7 +252,7 @@ fn render_marshal_header() -> String {
     const SPAN_PATH: u8 = record::SPAN_KIND_PATH_STR;
     const SPAN_IOVEC: u8 = record::SPAN_KIND_IOVEC_ARRAY;
     const SPAN_MSGHDR: u8 = record::SPAN_KIND_MSGHDR;
-    // Size-rule kinds (mirror wasm_posix_shared::host_abi::SyscallArgSize order).
+    // Size-rule kinds (mirror kandelo_shared::host_abi::SyscallArgSize order).
     const SIZE_CSTRING: u8 = 0;
     const SIZE_ARG: u8 = 1;
     const SIZE_DEREF: u8 = 2;
@@ -349,7 +349,7 @@ fn render_marshal_header() -> String {
          /*\n\
           * Guest self-marshalling descriptor table (Phase 2 opaque transport).\n\
           *\n\
-          * Projects `wasm_posix_shared::host_abi::SYSCALL_ARG_DESCRIPTORS` plus\n\
+          * Projects `kandelo_shared::host_abi::SYSCALL_ARG_DESCRIPTORS` plus\n\
           * the nested iovec/msghdr syscalls into a compact runtime table the\n\
           * musl glue encoder (`__marshal_channel_record`) consumes to build an\n\
           * opaque `channel_record` at DATA_OFFSET. Additive: not on the live\n\
@@ -362,7 +362,7 @@ fn render_marshal_header() -> String {
          \n",
     );
     out.push_str(&format!(
-        "/* Record wire layout, sourced from wasm_posix_shared::channel_record\n\
+        "/* Record wire layout, sourced from kandelo_shared::channel_record\n\
           * and ::channel so the encoder never hardcodes offsets. */\n\
          #define KANDELO_RECORD_MAGIC 0x{magic:08X}u\n\
          #define KANDELO_RECORD_ABI {record_abi}u\n\
@@ -479,7 +479,7 @@ fn render_marshal_header() -> String {
     );
 
     // Ioctl request -> (arg representation, direction, buffer size) contract,
-    // projected from wasm_posix_shared::ioctl_contract. Ioctl is NOT in the flat
+    // projected from kandelo_shared::ioctl_contract. Ioctl is NOT in the flat
     // descriptor table because its arg-2 buffer size is selected by the request
     // number, and legacy request encodings (e.g. TIOCGWINSZ = 0x5413) do not
     // embed their size, so `_IOC_SIZE` is insufficient. The guest sizes the
@@ -508,7 +508,7 @@ fn render_marshal_header() -> String {
         }
         out.push_str(
             "/* Ioctl arg representation and copy direction (mirror\n\
-             * wasm_posix_shared::ioctl_contract::{IoctlArgKind, IoctlDirection}). */\n\
+             * kandelo_shared::ioctl_contract::{IoctlArgKind, IoctlDirection}). */\n\
              #define KANDELO_IOCTL_ARG_NONE 0u\n\
              #define KANDELO_IOCTL_ARG_SCALAR_I32 1u\n\
              #define KANDELO_IOCTL_ARG_POINTER 2u\n\
@@ -575,7 +575,7 @@ fn render_marshal_header() -> String {
     ));
 
     // Phase 2 (Option A) RAW syscall set, projected from
-    // wasm_posix_shared::host_raw_syscalls. A RAW syscall keeps its raw i64 args
+    // kandelo_shared::host_raw_syscalls. A RAW syscall keeps its raw i64 args
     // in the channel and is NEVER marshalled into a record: the guest glue skips
     // the encoder for it, and the host asserts a RAW syscall never carries a
     // record magic. Sorted ascending so the guest can binary/linear scan.
@@ -584,7 +584,7 @@ fn render_marshal_header() -> String {
         let (sorted, len) = host_raw_syscalls_sorted();
         out.push_str(
             "/* Phase 2 RAW syscalls: keep raw args, never build a record.\n\
-             * Source of truth: wasm_posix_shared::host_raw_syscalls. Sorted\n\
+             * Source of truth: kandelo_shared::host_raw_syscalls. Sorted\n\
              * ascending. Additive to this header; the host guard (abi.ts\n\
              * HOST_RAW_SYSCALLS) is the cross-checked mirror. */\n\
              static const uint32_t kandelo_raw_syscalls[] = {\n",
@@ -795,51 +795,51 @@ fn render_spawn_contract_header() -> String {
 
     format!(
         "/* GENERATED by `cargo xtask bindings`. Do not edit by hand. */\n\
-         #ifndef WASM_POSIX_SPAWN_CONTRACT_H\n\
-         #define WASM_POSIX_SPAWN_CONTRACT_H\n\
+         #ifndef KANDELO_SPAWN_CONTRACT_H\n\
+         #define KANDELO_SPAWN_CONTRACT_H\n\
          \n\
          #include <bits/kandelo_limits.h>\n\
          \n\
-         #define WASM_POSIX_ARG_MAX_BYTES KANDELO_POSIX_ARG_MAX_BYTES\n\
-         #define WASM_POSIX_PATH_MAX_BYTES KANDELO_POSIX_PATH_MAX_BYTES\n\
-         #define WASM_POSIX_SYS_SPAWN {sys_spawn}u\n\
-         #define WASM_POSIX_SPAWN_HEADER_BYTES {header_bytes}u\n\
-         #define WASM_POSIX_SPAWN_STRING_OFFSET_BYTES {string_offset_bytes}u\n\
-         #define WASM_POSIX_SPAWN_HEADER_ARGC_OFFSET {header_argc_offset}u\n\
-         #define WASM_POSIX_SPAWN_HEADER_ENVC_OFFSET {header_envc_offset}u\n\
-         #define WASM_POSIX_SPAWN_HEADER_ACTION_COUNT_OFFSET {header_action_count_offset}u\n\
-         #define WASM_POSIX_SPAWN_HEADER_ATTR_FLAGS_OFFSET {header_attr_flags_offset}u\n\
-         #define WASM_POSIX_SPAWN_HEADER_PGRP_OFFSET {header_pgrp_offset}u\n\
-         #define WASM_POSIX_SPAWN_HEADER_PAD_OFFSET {header_pad_offset}u\n\
-         #define WASM_POSIX_SPAWN_HEADER_SIGDEF_OFFSET {header_sigdef_offset}u\n\
-         #define WASM_POSIX_SPAWN_HEADER_SIGMASK_OFFSET {header_sigmask_offset}u\n\
-         #define WASM_POSIX_SPAWN_ACTION_RECORD_BYTES {action_bytes}u\n\
-         #define WASM_POSIX_SPAWN_ACTION_OP_OFFSET {action_op_offset}u\n\
-         #define WASM_POSIX_SPAWN_ACTION_FD_OFFSET {action_fd_offset}u\n\
-         #define WASM_POSIX_SPAWN_ACTION_NEWFD_OFFSET {action_newfd_offset}u\n\
-         #define WASM_POSIX_SPAWN_ACTION_PATH_OFF_OFFSET {action_path_off_offset}u\n\
-         #define WASM_POSIX_SPAWN_ACTION_PATH_LEN_OFFSET {action_path_len_offset}u\n\
-         #define WASM_POSIX_SPAWN_ACTION_OFLAG_OFFSET {action_oflag_offset}u\n\
-         #define WASM_POSIX_SPAWN_ACTION_MODE_OFFSET {action_mode_offset}u\n\
-         #define WASM_POSIX_SPAWN_OP_OPEN {op_open}u\n\
-         #define WASM_POSIX_SPAWN_OP_CLOSE {op_close}u\n\
-         #define WASM_POSIX_SPAWN_OP_DUP2 {op_dup2}u\n\
-         #define WASM_POSIX_SPAWN_OP_CHDIR {op_chdir}u\n\
-         #define WASM_POSIX_SPAWN_OP_FCHDIR {op_fchdir}u\n\
-         #define WASM_POSIX_SPAWN_ATTR_RESETIDS {attr_resetids}u\n\
-         #define WASM_POSIX_SPAWN_ATTR_SETPGROUP {attr_setpgroup}u\n\
-         #define WASM_POSIX_SPAWN_ATTR_SETSIGDEF {attr_setsigdef}u\n\
-         #define WASM_POSIX_SPAWN_ATTR_SETSIGMASK {attr_setsigmask}u\n\
-         #define WASM_POSIX_SPAWN_ATTR_SETSCHEDPARAM {attr_setschedparam}u\n\
-         #define WASM_POSIX_SPAWN_ATTR_SETSCHEDULER {attr_setscheduler}u\n\
-         #define WASM_POSIX_SPAWN_ATTR_USEVFORK {attr_usevfork}u\n\
-         #define WASM_POSIX_SPAWN_ATTR_SETSID {attr_setsid}u\n\
-         #define WASM_POSIX_SPAWN_MAX_ARGV_COUNT {max_argv}u\n\
-         #define WASM_POSIX_SPAWN_MAX_ENVP_COUNT {max_envp}u\n\
-         #define WASM_POSIX_SPAWN_MAX_ACTION_COUNT {max_actions}u\n\
-         #define WASM_POSIX_SPAWN_WIRE_MAX_BYTES {wire_max}u\n\
+         #define KANDELO_ARG_MAX_BYTES KANDELO_POSIX_ARG_MAX_BYTES\n\
+         #define KANDELO_PATH_MAX_BYTES KANDELO_POSIX_PATH_MAX_BYTES\n\
+         #define KANDELO_SYS_SPAWN {sys_spawn}u\n\
+         #define KANDELO_SPAWN_HEADER_BYTES {header_bytes}u\n\
+         #define KANDELO_SPAWN_STRING_OFFSET_BYTES {string_offset_bytes}u\n\
+         #define KANDELO_SPAWN_HEADER_ARGC_OFFSET {header_argc_offset}u\n\
+         #define KANDELO_SPAWN_HEADER_ENVC_OFFSET {header_envc_offset}u\n\
+         #define KANDELO_SPAWN_HEADER_ACTION_COUNT_OFFSET {header_action_count_offset}u\n\
+         #define KANDELO_SPAWN_HEADER_ATTR_FLAGS_OFFSET {header_attr_flags_offset}u\n\
+         #define KANDELO_SPAWN_HEADER_PGRP_OFFSET {header_pgrp_offset}u\n\
+         #define KANDELO_SPAWN_HEADER_PAD_OFFSET {header_pad_offset}u\n\
+         #define KANDELO_SPAWN_HEADER_SIGDEF_OFFSET {header_sigdef_offset}u\n\
+         #define KANDELO_SPAWN_HEADER_SIGMASK_OFFSET {header_sigmask_offset}u\n\
+         #define KANDELO_SPAWN_ACTION_RECORD_BYTES {action_bytes}u\n\
+         #define KANDELO_SPAWN_ACTION_OP_OFFSET {action_op_offset}u\n\
+         #define KANDELO_SPAWN_ACTION_FD_OFFSET {action_fd_offset}u\n\
+         #define KANDELO_SPAWN_ACTION_NEWFD_OFFSET {action_newfd_offset}u\n\
+         #define KANDELO_SPAWN_ACTION_PATH_OFF_OFFSET {action_path_off_offset}u\n\
+         #define KANDELO_SPAWN_ACTION_PATH_LEN_OFFSET {action_path_len_offset}u\n\
+         #define KANDELO_SPAWN_ACTION_OFLAG_OFFSET {action_oflag_offset}u\n\
+         #define KANDELO_SPAWN_ACTION_MODE_OFFSET {action_mode_offset}u\n\
+         #define KANDELO_SPAWN_OP_OPEN {op_open}u\n\
+         #define KANDELO_SPAWN_OP_CLOSE {op_close}u\n\
+         #define KANDELO_SPAWN_OP_DUP2 {op_dup2}u\n\
+         #define KANDELO_SPAWN_OP_CHDIR {op_chdir}u\n\
+         #define KANDELO_SPAWN_OP_FCHDIR {op_fchdir}u\n\
+         #define KANDELO_SPAWN_ATTR_RESETIDS {attr_resetids}u\n\
+         #define KANDELO_SPAWN_ATTR_SETPGROUP {attr_setpgroup}u\n\
+         #define KANDELO_SPAWN_ATTR_SETSIGDEF {attr_setsigdef}u\n\
+         #define KANDELO_SPAWN_ATTR_SETSIGMASK {attr_setsigmask}u\n\
+         #define KANDELO_SPAWN_ATTR_SETSCHEDPARAM {attr_setschedparam}u\n\
+         #define KANDELO_SPAWN_ATTR_SETSCHEDULER {attr_setscheduler}u\n\
+         #define KANDELO_SPAWN_ATTR_USEVFORK {attr_usevfork}u\n\
+         #define KANDELO_SPAWN_ATTR_SETSID {attr_setsid}u\n\
+         #define KANDELO_SPAWN_MAX_ARGV_COUNT {max_argv}u\n\
+         #define KANDELO_SPAWN_MAX_ENVP_COUNT {max_envp}u\n\
+         #define KANDELO_SPAWN_MAX_ACTION_COUNT {max_actions}u\n\
+         #define KANDELO_SPAWN_WIRE_MAX_BYTES {wire_max}u\n\
          \n\
-         #endif /* WASM_POSIX_SPAWN_CONTRACT_H */\n",
+         #endif /* KANDELO_SPAWN_CONTRACT_H */\n",
         sys_spawn = shared::abi::host_intercepted::SYS_SPAWN,
         header_bytes = spawn_contract::WIRE_HEADER_BYTES,
         string_offset_bytes = spawn_contract::WIRE_STRING_OFFSET_BYTES,
@@ -940,29 +940,29 @@ fn classify_compat_files(
 fn render_c_header() -> String {
     let mut out = format!(
         "/* GENERATED by `cargo xtask bindings`. Do not edit by hand. */\n\
-         #ifndef WASM_POSIX_ABI_CONSTANTS_H\n\
-         #define WASM_POSIX_ABI_CONSTANTS_H\n\
+         #ifndef KANDELO_ABI_CONSTANTS_H\n\
+         #define KANDELO_ABI_CONSTANTS_H\n\
          \n\
          #include <stdint.h>\n\
          \n\
-         /* Mirrors wasm_posix_shared::ABI_VERSION. */\n\
-         #define WASM_POSIX_ABI_VERSION {version}u\n\
+         /* Mirrors kandelo_shared::ABI_VERSION. */\n\
+         #define KANDELO_ABI_VERSION {version}u\n\
          \n\
          /* Non-forking spawn syscall number. */\n\
-         #define WASM_POSIX_SYS_SPAWN {sys_spawn}u\n\
+         #define KANDELO_SYS_SPAWN {sys_spawn}u\n\
          \n\
          /* Process-fork import mode selectors. */\n\
-         #define WASM_POSIX_FORK_MODE_FORK {fork_mode_fork}u\n\
-         #define WASM_POSIX_FORK_MODE_VFORK {fork_mode_vfork}u\n\
+         #define KANDELO_FORK_MODE_FORK {fork_mode_fork}u\n\
+         #define KANDELO_FORK_MODE_VFORK {fork_mode_vfork}u\n\
          \n\
          /* Default process-wasm pthread slot declaration. */\n\
-         #define WASM_POSIX_THREAD_SLOT_DECL_DEFAULT {thread_slots_default}\n\
+         #define KANDELO_THREAD_SLOT_DECL_DEFAULT {thread_slots_default}\n\
          \n\
          /* Fixed kernel/musl resource-usage wire record size. */\n\
-         #define WASM_POSIX_RUSAGE_WIRE_SIZE {rusage_wire_size}u\n\
+         #define KANDELO_RUSAGE_WIRE_SIZE {rusage_wire_size}u\n\
          \n\
          /* Exact musl termios wire record size. */\n\
-         #define WASM_POSIX_TERMIOS_SIZE {termios_size}u\n\
+         #define KANDELO_TERMIOS_SIZE {termios_size}u\n\
          \n",
         version = shared::ABI_VERSION,
         sys_spawn = shared::abi::host_intercepted::SYS_SPAWN,
@@ -975,10 +975,10 @@ fn render_c_header() -> String {
     out.push_str(&render_c_channel_contract());
     out.push_str(
         "/* A known request without a lossless layout for this caller. */\n\
-         #define WASM_POSIX_IOCTL_UNSUPPORTED_SIZE UINT32_MAX\n\
+         #define KANDELO_IOCTL_UNSUPPORTED_SIZE UINT32_MAX\n\
          \n\
          static inline uint32_t\n\
-         wasm_posix_ioctl_arg_size(uint32_t request, uint32_t pointer_width)\n\
+         kandelo_ioctl_arg_size(uint32_t request, uint32_t pointer_width)\n\
          {\n\
              switch (request) {\n",
     );
@@ -986,16 +986,16 @@ fn render_c_header() -> String {
         let wasm32 = contract
             .wasm32_size
             .map(|size| format!("{size}u"))
-            .unwrap_or_else(|| "WASM_POSIX_IOCTL_UNSUPPORTED_SIZE".into());
+            .unwrap_or_else(|| "KANDELO_IOCTL_UNSUPPORTED_SIZE".into());
         let wasm64 = contract
             .wasm64_size
             .map(|size| format!("{size}u"))
-            .unwrap_or_else(|| "WASM_POSIX_IOCTL_UNSUPPORTED_SIZE".into());
+            .unwrap_or_else(|| "KANDELO_IOCTL_UNSUPPORTED_SIZE".into());
         out.push_str(&format!(
             "             case 0x{:08x}u:\n\
                          return pointer_width == 4u ? {wasm32} :\n\
                                 pointer_width == 8u ? {wasm64} :\n\
-                                WASM_POSIX_IOCTL_UNSUPPORTED_SIZE;\n",
+                                KANDELO_IOCTL_UNSUPPORTED_SIZE;\n",
             contract.request
         ));
     }
@@ -1005,7 +1005,7 @@ fn render_c_header() -> String {
              }\n\
          }\n\
          \n\
-         #endif /* WASM_POSIX_ABI_CONSTANTS_H */\n",
+         #endif /* KANDELO_ABI_CONSTANTS_H */\n",
     );
     out
 }
@@ -1015,55 +1015,55 @@ fn render_c_channel_contract() -> String {
 
     format!(
         "/* Shared syscall-channel status values. */\n\
-         #define WASM_POSIX_CHANNEL_STATUS_IDLE {status_idle}u\n\
-         #define WASM_POSIX_CHANNEL_STATUS_PENDING {status_pending}u\n\
-         #define WASM_POSIX_CHANNEL_STATUS_COMPLETE {status_complete}u\n\
-         #define WASM_POSIX_CHANNEL_STATUS_ERROR {status_error}u\n\
-         #define WASM_POSIX_CHANNEL_STATUS_TEARDOWN {status_teardown}u\n\
+         #define KANDELO_CHANNEL_STATUS_IDLE {status_idle}u\n\
+         #define KANDELO_CHANNEL_STATUS_PENDING {status_pending}u\n\
+         #define KANDELO_CHANNEL_STATUS_COMPLETE {status_complete}u\n\
+         #define KANDELO_CHANNEL_STATUS_ERROR {status_error}u\n\
+         #define KANDELO_CHANNEL_STATUS_TEARDOWN {status_teardown}u\n\
          \n\
          /* Shared syscall-channel layout. */\n\
-         #define WASM_POSIX_CHANNEL_STATUS_OFFSET {status_offset}u\n\
-         #define WASM_POSIX_CHANNEL_STATUS_SIZE {status_size}u\n\
-         #define WASM_POSIX_CHANNEL_SYSCALL_OFFSET {syscall_offset}u\n\
-         #define WASM_POSIX_CHANNEL_SYSCALL_SIZE {syscall_size}u\n\
-         #define WASM_POSIX_CHANNEL_ARGS_OFFSET {args_offset}u\n\
-         #define WASM_POSIX_CHANNEL_ARGS_COUNT {args_count}u\n\
-         #define WASM_POSIX_CHANNEL_ARG_SIZE {arg_size}u\n\
-         #define WASM_POSIX_CHANNEL_RETURN_OFFSET {return_offset}u\n\
-         #define WASM_POSIX_CHANNEL_RETURN_SIZE {return_size}u\n\
-         #define WASM_POSIX_CHANNEL_ERRNO_OFFSET {errno_offset}u\n\
-         #define WASM_POSIX_CHANNEL_ERRNO_SIZE {errno_size}u\n\
-         #define WASM_POSIX_CHANNEL_REQUEST_FLAGS_OFFSET {request_flags_offset}u\n\
-         #define WASM_POSIX_CHANNEL_REQUEST_FLAGS_SIZE {request_flags_size}u\n\
-         #define WASM_POSIX_CHANNEL_REQUEST_FLAG_DEFER_SIGNAL_DELIVERY {defer_signal_delivery}u\n\
-         #define WASM_POSIX_CHANNEL_REQUEST_FLAG_CANCELLATION_POINT {request_flag_cancellation_point}u\n\
-         #define WASM_POSIX_CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED {request_flag_cancellation_wake_allowed}u\n\
-         #define WASM_POSIX_CHANNEL_REQUEST_FLAG_OPAQUE_RECORD {request_flag_opaque_record}u\n\
-         #define WASM_POSIX_CHANNEL_REQUEST_FLAGS_KNOWN_MASK {request_flags_known_mask}u\n\
-         #define WASM_POSIX_CHANNEL_DATA_OFFSET {data_offset}u\n\
-         #define WASM_POSIX_CHANNEL_DATA_SIZE {data_size}u\n\
-         #define WASM_POSIX_CHANNEL_HEADER_SIZE {header_size}u\n\
-         #define WASM_POSIX_CHANNEL_MIN_SIZE {min_size}u\n\
+         #define KANDELO_CHANNEL_STATUS_OFFSET {status_offset}u\n\
+         #define KANDELO_CHANNEL_STATUS_SIZE {status_size}u\n\
+         #define KANDELO_CHANNEL_SYSCALL_OFFSET {syscall_offset}u\n\
+         #define KANDELO_CHANNEL_SYSCALL_SIZE {syscall_size}u\n\
+         #define KANDELO_CHANNEL_ARGS_OFFSET {args_offset}u\n\
+         #define KANDELO_CHANNEL_ARGS_COUNT {args_count}u\n\
+         #define KANDELO_CHANNEL_ARG_SIZE {arg_size}u\n\
+         #define KANDELO_CHANNEL_RETURN_OFFSET {return_offset}u\n\
+         #define KANDELO_CHANNEL_RETURN_SIZE {return_size}u\n\
+         #define KANDELO_CHANNEL_ERRNO_OFFSET {errno_offset}u\n\
+         #define KANDELO_CHANNEL_ERRNO_SIZE {errno_size}u\n\
+         #define KANDELO_CHANNEL_REQUEST_FLAGS_OFFSET {request_flags_offset}u\n\
+         #define KANDELO_CHANNEL_REQUEST_FLAGS_SIZE {request_flags_size}u\n\
+         #define KANDELO_CHANNEL_REQUEST_FLAG_DEFER_SIGNAL_DELIVERY {defer_signal_delivery}u\n\
+         #define KANDELO_CHANNEL_REQUEST_FLAG_CANCELLATION_POINT {request_flag_cancellation_point}u\n\
+         #define KANDELO_CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED {request_flag_cancellation_wake_allowed}u\n\
+         #define KANDELO_CHANNEL_REQUEST_FLAG_OPAQUE_RECORD {request_flag_opaque_record}u\n\
+         #define KANDELO_CHANNEL_REQUEST_FLAGS_KNOWN_MASK {request_flags_known_mask}u\n\
+         #define KANDELO_CHANNEL_DATA_OFFSET {data_offset}u\n\
+         #define KANDELO_CHANNEL_DATA_SIZE {data_size}u\n\
+         #define KANDELO_CHANNEL_HEADER_SIZE {header_size}u\n\
+         #define KANDELO_CHANNEL_MIN_SIZE {min_size}u\n\
          \n\
          /* Signal-delivery wire at the end of the channel data buffer. */\n\
-         #define WASM_POSIX_CHANNEL_SIG_AREA_SIZE {sig_area_size}u\n\
-         #define WASM_POSIX_CHANNEL_SIG_DELIVERY_SIZE {sig_delivery_size}u\n\
-         #define WASM_POSIX_CHANNEL_SIG_WORD_BYTES {sig_word_bytes}u\n\
-         #define WASM_POSIX_CHANNEL_SIG_SI_VALUE_BYTES {sig_si_value_bytes}u\n\
-         #define WASM_POSIX_CHANNEL_SIG_OLD_MASK_BYTES {sig_old_mask_bytes}u\n\
-         #define WASM_POSIX_CHANNEL_SIG_ALT_SP_BYTES {sig_alt_sp_bytes}u\n\
-         #define WASM_POSIX_CHANNEL_SIG_ALT_SIZE_BYTES {sig_alt_size_bytes}u\n\
-         #define WASM_POSIX_CHANNEL_SIG_BASE_OFFSET {sig_base}u\n\
-         #define WASM_POSIX_CHANNEL_SIG_SIGNUM_OFFSET {sig_signum}u\n\
-         #define WASM_POSIX_CHANNEL_SIG_HANDLER_OFFSET {sig_handler}u\n\
-         #define WASM_POSIX_CHANNEL_SIG_FLAGS_OFFSET {sig_flags}u\n\
-         #define WASM_POSIX_CHANNEL_SIG_SI_VALUE_OFFSET {sig_si_value}u\n\
-         #define WASM_POSIX_CHANNEL_SIG_OLD_MASK_OFFSET {sig_old_mask}u\n\
-         #define WASM_POSIX_CHANNEL_SIG_SI_CODE_OFFSET {sig_si_code}u\n\
-         #define WASM_POSIX_CHANNEL_SIGINFO_WORD_1_OFFSET {siginfo_word_1}u\n\
-         #define WASM_POSIX_CHANNEL_SIGINFO_WORD_2_OFFSET {siginfo_word_2}u\n\
-         #define WASM_POSIX_CHANNEL_SIG_ALT_SP_OFFSET {sig_alt_sp}u\n\
-         #define WASM_POSIX_CHANNEL_SIG_ALT_SIZE_OFFSET {sig_alt_size}u\n\
+         #define KANDELO_CHANNEL_SIG_AREA_SIZE {sig_area_size}u\n\
+         #define KANDELO_CHANNEL_SIG_DELIVERY_SIZE {sig_delivery_size}u\n\
+         #define KANDELO_CHANNEL_SIG_WORD_BYTES {sig_word_bytes}u\n\
+         #define KANDELO_CHANNEL_SIG_SI_VALUE_BYTES {sig_si_value_bytes}u\n\
+         #define KANDELO_CHANNEL_SIG_OLD_MASK_BYTES {sig_old_mask_bytes}u\n\
+         #define KANDELO_CHANNEL_SIG_ALT_SP_BYTES {sig_alt_sp_bytes}u\n\
+         #define KANDELO_CHANNEL_SIG_ALT_SIZE_BYTES {sig_alt_size_bytes}u\n\
+         #define KANDELO_CHANNEL_SIG_BASE_OFFSET {sig_base}u\n\
+         #define KANDELO_CHANNEL_SIG_SIGNUM_OFFSET {sig_signum}u\n\
+         #define KANDELO_CHANNEL_SIG_HANDLER_OFFSET {sig_handler}u\n\
+         #define KANDELO_CHANNEL_SIG_FLAGS_OFFSET {sig_flags}u\n\
+         #define KANDELO_CHANNEL_SIG_SI_VALUE_OFFSET {sig_si_value}u\n\
+         #define KANDELO_CHANNEL_SIG_OLD_MASK_OFFSET {sig_old_mask}u\n\
+         #define KANDELO_CHANNEL_SIG_SI_CODE_OFFSET {sig_si_code}u\n\
+         #define KANDELO_CHANNEL_SIGINFO_WORD_1_OFFSET {siginfo_word_1}u\n\
+         #define KANDELO_CHANNEL_SIGINFO_WORD_2_OFFSET {siginfo_word_2}u\n\
+         #define KANDELO_CHANNEL_SIG_ALT_SP_OFFSET {sig_alt_sp}u\n\
+         #define KANDELO_CHANNEL_SIG_ALT_SIZE_OFFSET {sig_alt_size}u\n\
          \n",
         status_idle = shared::ChannelStatus::Idle as u32,
         status_pending = shared::ChannelStatus::Pending as u32,
@@ -1609,7 +1609,7 @@ pub(crate) fn render_ts_module() -> String {
         shared::abi::ABI_KERNEL_EXPORT
     ));
     out.push_str(&format!(
-        "/** The in-thread kernel entry's results (wasm_posix_shared::direct_entry). */\n\
+        "/** The in-thread kernel entry's results (kandelo_shared::direct_entry). */\n\
          export const DIRECT_DONE = {} as const;\n\
          export const DIRECT_FALLBACK = {} as const;\n\
          export const DIRECT_EXITED = {} as const;\n\n",
@@ -1618,12 +1618,12 @@ pub(crate) fn render_ts_module() -> String {
         shared::direct_entry::EXITED,
     ));
     out.push_str(&format!(
-        "/** The syscalls the in-thread kernel entry may run (wasm_posix_shared::direct_entry::SYSCALLS). */\n\
+        "/** The syscalls the in-thread kernel entry may run (kandelo_shared::direct_entry::SYSCALLS). */\n\
          export const DIRECT_OFFERED_SYSCALLS: readonly number[] = {:?};\n\n",
         shared::direct_entry::SYSCALLS,
     ));
     out.push_str(&format!(
-        "/** Handles of host files that every Worker knows (wasm_posix_shared::direct_entry). */\n\
+        "/** Handles of host files that every Worker knows (kandelo_shared::direct_entry). */\n\
          export const HOST_FILES_OF_PROGRAMS = {} as const;\n\
          export const HOST_FILES_OF_WORKER = {} as const;\n\
          export const HOST_FILES_END = {} as const;\n\n",
@@ -1634,7 +1634,7 @@ pub(crate) fn render_ts_module() -> String {
     {
         use shared::fork_core as f;
         out.push_str(&format!(
-            "/** What the kernel's side of fork and a program's Worker say to each other (wasm_posix_shared::fork_core). */\n\
+            "/** What the kernel's side of fork and a program's Worker say to each other (kandelo_shared::fork_core). */\n\
              export const FORK_CORE_FAULT = {}n;\n\
              export const FORK_CORE_FRAMES = {} as const;\n\
              export const ForkCoreOperation = {{ Cancel: {}, SaveTables: {}, RestoreTables: {}, Save: {}, Seal: {}, Resume: {}, ResumeExhausted: {}, ResumeChild: {}, Finish: {} }} as const;\n\
@@ -1648,7 +1648,7 @@ pub(crate) fn render_ts_module() -> String {
     {
         use shared::syscall_submit as s;
         out.push_str(&format!(
-            "/** The syscall submit module's host imports and exports (wasm_posix_shared::syscall_submit). */\n\
+            "/** The syscall submit module's host imports and exports (kandelo_shared::syscall_submit). */\n\
              export const SYSCALL_SUBMIT_HOST_MODULE = {:?} as const;\n\
              export const SYSCALL_SUBMIT_HOST_HEAP_SAFEPOINT = {:?} as const;\n\
              export const SYSCALL_SUBMIT_HOST_DIRECT = {:?} as const;\n\
@@ -1669,23 +1669,23 @@ pub(crate) fn render_ts_module() -> String {
     out.push('\n');
 
     // Not an ABI value: the one fixed instant image builders use when a fixed
-    // time is needed (wasm_posix_shared::KANDELO_REFERENCE_EPOCH_SECONDS). It
+    // time is needed (kandelo_shared::KANDELO_REFERENCE_EPOCH_SECONDS). It
     // lives in this generated module so the TypeScript builders read the same
     // number the Rust image writer does rather than a second literal.
     out.push_str(&format!(
         "/* Kandelo's reference instant: the first Kandelo commit's time. Stamped\n\
          * on image files when no time is supplied; never 0, which software\n\
-         * reads as \"no timestamp\" (wasm_posix_shared::KANDELO_REFERENCE_EPOCH_SECONDS). */\n\
+         * reads as \"no timestamp\" (kandelo_shared::KANDELO_REFERENCE_EPOCH_SECONDS). */\n\
          export const KANDELO_REFERENCE_EPOCH_SECONDS = {} as const;\n\n",
         shared::KANDELO_REFERENCE_EPOCH_SECONDS,
     ));
 
     // Phase 2 (Option A) RAW syscall set, projected from
-    // wasm_posix_shared::host_raw_syscalls. These syscalls keep raw i64 args and
+    // kandelo_shared::host_raw_syscalls. These syscalls keep raw i64 args and
     // are never carried as an opaque record. The blind record fast-path in
     // kernel/driver.ts asserts a RAW syscall never arrives with RECORD_MAGIC.
     out.push_str(&format!(
-        "/* Opaque channel-record sentinel (wasm_posix_shared::channel_record). */\n\
+        "/* Opaque channel-record sentinel (kandelo_shared::channel_record). */\n\
          export const RECORD_MAGIC = 0x{:08X} as const;\n\
          /* The record frames itself: the host copies RECORD_LEN_OFFSET's u32\n\
           * bytes (clamped to [RECORD_HEADER_BYTES, RECORD_INLINE_BUDGET]) and\n\
@@ -1703,7 +1703,7 @@ pub(crate) fn render_ts_module() -> String {
         let (sorted, len) = host_raw_syscalls_sorted();
         out.push_str(
             "/* Phase 2 RAW syscalls (keep raw args, never a record). Source of\n\
-             * truth: wasm_posix_shared::host_raw_syscalls; mirror of the guest\n\
+             * truth: kandelo_shared::host_raw_syscalls; mirror of the guest\n\
              * marshal header's kandelo_raw_syscalls. */\n\
              export const HOST_RAW_SYSCALLS: ReadonlySet<number> = new Set<number>([\n",
         );
@@ -3439,7 +3439,7 @@ pub(crate) fn render_ts_module() -> String {
     {
         // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
         use shared::retirement::{self as r, module as m};
-        out.push_str("/** The retirement word and its rewriter (wasm_posix_shared::retirement). */\n");
+        out.push_str("/** The retirement word and its rewriter (kandelo_shared::retirement). */\n");
         for (name, value) in [
             ("RETIREMENT_WORD_OFFSET", r::WORD_OFFSET as i64),
             ("CH_REGION_SIZE", r::CHANNEL_REGION_SIZE as i64),
@@ -3465,7 +3465,7 @@ pub(crate) fn render_ts_module() -> String {
         out.push('\n');
     }
 
-    out.push_str("/** The WASI module (wasm_posix_shared::wasi). */\n");
+    out.push_str("/** The WASI module (kandelo_shared::wasi). */\n");
     for (name, value) in [
         ("PROGRAM_MODULE", shared::wasi::PROGRAM_MODULE),
         ("HOST_MODULE", shared::wasi::HOST_MODULE),
@@ -3477,7 +3477,7 @@ pub(crate) fn render_ts_module() -> String {
     }
     out.push('\n');
 
-    out.push_str("/** The reader of Wasm files (wasm_posix_shared::wasm_reader). */\n");
+    out.push_str("/** The reader of Wasm files (kandelo_shared::wasm_reader). */\n");
     for (name, value) in [
         ("VERSION", u64::from(shared::wasm_reader::VERSION)),
         ("INITIAL_PAGES", shared::wasm_reader::INITIAL_PAGES),
@@ -3487,7 +3487,7 @@ pub(crate) fn render_ts_module() -> String {
     }
     out.push('\n');
 
-    out.push_str("/** The network gateway module (wasm_posix_shared::net_gateway). */\n");
+    out.push_str("/** The network gateway module (kandelo_shared::net_gateway). */\n");
     for (name, value) in [
         ("INITIAL_PAGES", shared::net_gateway::INITIAL_PAGES),
         ("MAX_PAGES", shared::net_gateway::MAX_PAGES),
@@ -6319,7 +6319,7 @@ fn render_ts_memgroup() -> String {
 /// The kgpu kernel-host constants a host needs: the request serving the
 /// extension, the import's argument-size precheck (Ruling R11), the drain
 /// buffer bound, and the submission and completion record layout. Derived
-/// from `wasm_posix_shared::kgpu` and the kernel device so the host never
+/// from `kandelo_shared::kgpu` and the kernel device so the host never
 /// carries a hand copy.
 fn render_ts_kgpu() -> String {
     use shared::kgpu::*;
@@ -9939,47 +9939,47 @@ mod tests {
     fn generated_channel_contract_covers_status_layout_and_signal_wire() {
         let header = render_c_header();
         for expected in [
-            "#define WASM_POSIX_CHANNEL_STATUS_IDLE 0u",
-            "#define WASM_POSIX_CHANNEL_STATUS_PENDING 1u",
-            "#define WASM_POSIX_CHANNEL_STATUS_COMPLETE 2u",
-            "#define WASM_POSIX_CHANNEL_STATUS_ERROR 3u",
-            "#define WASM_POSIX_CHANNEL_STATUS_TEARDOWN 4u",
-            "#define WASM_POSIX_CHANNEL_STATUS_OFFSET 0u",
-            "#define WASM_POSIX_CHANNEL_SYSCALL_OFFSET 4u",
-            "#define WASM_POSIX_CHANNEL_ARGS_OFFSET 8u",
-            "#define WASM_POSIX_CHANNEL_ARGS_COUNT 6u",
-            "#define WASM_POSIX_CHANNEL_ARG_SIZE 8u",
-            "#define WASM_POSIX_CHANNEL_RETURN_OFFSET 56u",
-            "#define WASM_POSIX_CHANNEL_ERRNO_OFFSET 64u",
-            "#define WASM_POSIX_CHANNEL_REQUEST_FLAGS_OFFSET 68u",
-            "#define WASM_POSIX_CHANNEL_REQUEST_FLAGS_SIZE 4u",
-            "#define WASM_POSIX_CHANNEL_REQUEST_FLAG_DEFER_SIGNAL_DELIVERY 4u",
-            "#define WASM_POSIX_CHANNEL_REQUEST_FLAG_CANCELLATION_POINT 1u",
-            "#define WASM_POSIX_CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED 2u",
-            "#define WASM_POSIX_CHANNEL_REQUEST_FLAG_OPAQUE_RECORD 8u",
-            "#define WASM_POSIX_CHANNEL_REQUEST_FLAGS_KNOWN_MASK 15u",
-            "#define WASM_POSIX_CHANNEL_DATA_OFFSET 72u",
-            "#define WASM_POSIX_CHANNEL_DATA_SIZE 65536u",
-            "#define WASM_POSIX_CHANNEL_HEADER_SIZE 72u",
-            "#define WASM_POSIX_CHANNEL_MIN_SIZE 65608u",
-            "#define WASM_POSIX_CHANNEL_SIG_AREA_SIZE 56u",
-            "#define WASM_POSIX_CHANNEL_SIG_DELIVERY_SIZE 56u",
-            "#define WASM_POSIX_CHANNEL_SIG_WORD_BYTES 4u",
-            "#define WASM_POSIX_CHANNEL_SIG_SI_VALUE_BYTES 8u",
-            "#define WASM_POSIX_CHANNEL_SIG_OLD_MASK_BYTES 8u",
-            "#define WASM_POSIX_CHANNEL_SIG_ALT_SP_BYTES 8u",
-            "#define WASM_POSIX_CHANNEL_SIG_ALT_SIZE_BYTES 8u",
-            "#define WASM_POSIX_CHANNEL_SIG_BASE_OFFSET 65552u",
-            "#define WASM_POSIX_CHANNEL_SIG_SIGNUM_OFFSET 65552u",
-            "#define WASM_POSIX_CHANNEL_SIG_HANDLER_OFFSET 65556u",
-            "#define WASM_POSIX_CHANNEL_SIG_FLAGS_OFFSET 65560u",
-            "#define WASM_POSIX_CHANNEL_SIG_SI_VALUE_OFFSET 65564u",
-            "#define WASM_POSIX_CHANNEL_SIG_OLD_MASK_OFFSET 65572u",
-            "#define WASM_POSIX_CHANNEL_SIG_SI_CODE_OFFSET 65580u",
-            "#define WASM_POSIX_CHANNEL_SIGINFO_WORD_1_OFFSET 65584u",
-            "#define WASM_POSIX_CHANNEL_SIGINFO_WORD_2_OFFSET 65588u",
-            "#define WASM_POSIX_CHANNEL_SIG_ALT_SP_OFFSET 65592u",
-            "#define WASM_POSIX_CHANNEL_SIG_ALT_SIZE_OFFSET 65600u",
+            "#define KANDELO_CHANNEL_STATUS_IDLE 0u",
+            "#define KANDELO_CHANNEL_STATUS_PENDING 1u",
+            "#define KANDELO_CHANNEL_STATUS_COMPLETE 2u",
+            "#define KANDELO_CHANNEL_STATUS_ERROR 3u",
+            "#define KANDELO_CHANNEL_STATUS_TEARDOWN 4u",
+            "#define KANDELO_CHANNEL_STATUS_OFFSET 0u",
+            "#define KANDELO_CHANNEL_SYSCALL_OFFSET 4u",
+            "#define KANDELO_CHANNEL_ARGS_OFFSET 8u",
+            "#define KANDELO_CHANNEL_ARGS_COUNT 6u",
+            "#define KANDELO_CHANNEL_ARG_SIZE 8u",
+            "#define KANDELO_CHANNEL_RETURN_OFFSET 56u",
+            "#define KANDELO_CHANNEL_ERRNO_OFFSET 64u",
+            "#define KANDELO_CHANNEL_REQUEST_FLAGS_OFFSET 68u",
+            "#define KANDELO_CHANNEL_REQUEST_FLAGS_SIZE 4u",
+            "#define KANDELO_CHANNEL_REQUEST_FLAG_DEFER_SIGNAL_DELIVERY 4u",
+            "#define KANDELO_CHANNEL_REQUEST_FLAG_CANCELLATION_POINT 1u",
+            "#define KANDELO_CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED 2u",
+            "#define KANDELO_CHANNEL_REQUEST_FLAG_OPAQUE_RECORD 8u",
+            "#define KANDELO_CHANNEL_REQUEST_FLAGS_KNOWN_MASK 15u",
+            "#define KANDELO_CHANNEL_DATA_OFFSET 72u",
+            "#define KANDELO_CHANNEL_DATA_SIZE 65536u",
+            "#define KANDELO_CHANNEL_HEADER_SIZE 72u",
+            "#define KANDELO_CHANNEL_MIN_SIZE 65608u",
+            "#define KANDELO_CHANNEL_SIG_AREA_SIZE 56u",
+            "#define KANDELO_CHANNEL_SIG_DELIVERY_SIZE 56u",
+            "#define KANDELO_CHANNEL_SIG_WORD_BYTES 4u",
+            "#define KANDELO_CHANNEL_SIG_SI_VALUE_BYTES 8u",
+            "#define KANDELO_CHANNEL_SIG_OLD_MASK_BYTES 8u",
+            "#define KANDELO_CHANNEL_SIG_ALT_SP_BYTES 8u",
+            "#define KANDELO_CHANNEL_SIG_ALT_SIZE_BYTES 8u",
+            "#define KANDELO_CHANNEL_SIG_BASE_OFFSET 65552u",
+            "#define KANDELO_CHANNEL_SIG_SIGNUM_OFFSET 65552u",
+            "#define KANDELO_CHANNEL_SIG_HANDLER_OFFSET 65556u",
+            "#define KANDELO_CHANNEL_SIG_FLAGS_OFFSET 65560u",
+            "#define KANDELO_CHANNEL_SIG_SI_VALUE_OFFSET 65564u",
+            "#define KANDELO_CHANNEL_SIG_OLD_MASK_OFFSET 65572u",
+            "#define KANDELO_CHANNEL_SIG_SI_CODE_OFFSET 65580u",
+            "#define KANDELO_CHANNEL_SIGINFO_WORD_1_OFFSET 65584u",
+            "#define KANDELO_CHANNEL_SIGINFO_WORD_2_OFFSET 65588u",
+            "#define KANDELO_CHANNEL_SIG_ALT_SP_OFFSET 65592u",
+            "#define KANDELO_CHANNEL_SIG_ALT_SIZE_OFFSET 65600u",
         ] {
             assert!(header.contains(expected), "missing generated C: {expected}");
         }
@@ -10433,7 +10433,7 @@ mod tests {
         }
 
         let header = render_c_header();
-        assert!(header.contains("#define WASM_POSIX_RUSAGE_WIRE_SIZE 144u"));
+        assert!(header.contains("#define KANDELO_RUSAGE_WIRE_SIZE 144u"));
 
         let structs = marshalled_structs();
         assert_eq!(structs["WasmRusageWire"]["size"], json!(144));

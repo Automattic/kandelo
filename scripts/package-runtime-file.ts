@@ -89,7 +89,7 @@ export function cargoBuiltXtaskExecutable(messages: string): string {
 }
 
 export function prepareRuntimeMetadataXtask(repoRoot: string): string {
-  const explicit = process.env.WASM_POSIX_XTASK_BIN;
+  const explicit = process.env.KANDELO_XTASK_BIN;
   if (explicit !== undefined) {
     const explicitPath = isAbsolute(explicit)
       ? resolve(explicit)

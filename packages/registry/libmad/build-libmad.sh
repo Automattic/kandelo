@@ -11,18 +11,18 @@ source "$REPO_ROOT/sdk/activate.sh"
 WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 SRC_DIR="$WORK_DIR/libmad-src"
 BUILD_DIR="$WORK_DIR/libmad-build"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:?resolver did not provide the install directory}"
-VERSION="$WASM_POSIX_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:?resolver did not provide the install directory}"
+VERSION="$KANDELO_DEP_VERSION"
 
-if [ "${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}" != wasm32 ]; then
+if [ "${KANDELO_DEP_TARGET_ARCH:-wasm32}" != wasm32 ]; then
     echo "ERROR: libmad supports only wasm32" >&2
     exit 1
 fi
 
 # Upstream enables both C and CXX and links a target executable for each probe.
-base_sysroot="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+base_sysroot="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 private_sysroot="$(kandelo_package_prepare_private_sysroot libmad "$base_sysroot" libcxx)"
-export WASM_POSIX_SYSROOT="$private_sysroot"
+export KANDELO_SYSROOT="$private_sysroot"
 kandelo_package_stage_primary_source libmad "$SRC_DIR" "$WORK_DIR"
 
 REPRO_FLAGS="-ffile-prefix-map=$WORK_DIR=/usr/src/libmad -fdebug-prefix-map=$WORK_DIR=/usr/src/libmad -fmacro-prefix-map=$WORK_DIR=/usr/src/libmad"

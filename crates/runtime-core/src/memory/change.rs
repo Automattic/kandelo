@@ -5,7 +5,7 @@
 use super::{MappedRegion, MemoryManager, MmapRefusal};
 use crate::IoBuffer;
 use core::sync::atomic::{AtomicU64, Ordering};
-use wasm_posix_shared::{mmap, Errno};
+use kandelo_shared::{mmap, Errno};
 
 static LAST_CHANGE: AtomicU64 = AtomicU64::new(0);
 const PAGE: usize = 65536;
@@ -17,7 +17,7 @@ pub(crate) enum MemoryChange {
     Protect { addr: usize, len: usize, prot: u32 },
     Remap { addr: usize, old_len: usize, new_len: usize, flags: u32 },
     Break { addr: usize },
-    ReserveHost { len: usize, owner: wasm_posix_shared::memory_group::ReceiptRecord },
+    ReserveHost { len: usize, owner: kandelo_shared::memory_group::ReceiptRecord },
 }
 
 /// Host work still required before metadata can be committed. These are guest

@@ -7,22 +7,22 @@
 //!      declared outputs, atomically install into the canonical cache.
 //!
 //! The build script runs with:
-//!   * `WASM_POSIX_DEP_OUT_DIR` — temp dir the script must install into.
-//!   * `WASM_POSIX_DEP_WORK_DIR` — disjoint caller-owned scratch directory
+//!   * `KANDELO_DEP_OUT_DIR` — temp dir the script must install into.
+//!   * `KANDELO_DEP_WORK_DIR` — disjoint caller-owned scratch directory
 //!     removed after the build on both success and failure.
-//!   * `WASM_POSIX_DEP_NAME`, `WASM_POSIX_DEP_VERSION`,
-//!     `WASM_POSIX_DEP_REVISION` — identity of the lib being built.
-//!   * `WASM_POSIX_DEP_SOURCE_URL`, `WASM_POSIX_DEP_SOURCE_SHA256` —
+//!   * `KANDELO_DEP_NAME`, `KANDELO_DEP_VERSION`,
+//!     `KANDELO_DEP_REVISION` — identity of the lib being built.
+//!   * `KANDELO_DEP_SOURCE_URL`, `KANDELO_DEP_SOURCE_SHA256` —
 //!     upstream tarball URL + expected sha (the script downloads and
 //!     verifies; the resolver doesn't fetch anything itself).
-//!   * `WASM_POSIX_DEP_TARGET_ARCH` — `wasm32` or `wasm64`; the arch
+//!   * `KANDELO_DEP_TARGET_ARCH` — `wasm32` or `wasm64`; the arch
 //!     the build script must produce objects for.
-//!   * `WASM_POSIX_BINARY_CACHE_ROOT` — the exact cache root selected for
+//!   * `KANDELO_BINARY_CACHE_ROOT` — the exact cache root selected for
 //!     this resolution, including an explicit `ResolveOpts::cache_root`.
-//!   * `WASM_POSIX_DEP_<UPPER>_DIR` — for each *direct* declared dep
+//!   * `KANDELO_DEP_<UPPER>_DIR` — for each *direct* declared dep
 //!     (where `UPPER` is the dep name upper-cased with `-` → `_`),
 //!     the resolved cache path of that dep's `{lib,include,…}`.
-//!   * `WASM_POSIX_DEP_PKG_CONFIG_PATH` — colon-joined list of every
+//!   * `KANDELO_DEP_PKG_CONFIG_PATH` — colon-joined list of every
 //!     *transitively*-resolved lib's `lib/pkgconfig/` and `share/pkgconfig/`
 //!     directories, pkg-config's own default pair (only directories that
 //!     exist are included; libs without pkgconfig — e.g. ncurses — are
@@ -74,12 +74,12 @@ use crate::repo_root;
 use crate::source_archive_cache;
 use crate::source_extract;
 
-const SOURCE_ONLY_POLICY_ENV: &str = "WASM_POSIX_RESOLUTION_POLICY";
+const SOURCE_ONLY_POLICY_ENV: &str = "KANDELO_RESOLUTION_POLICY";
 const SOURCE_ONLY_POLICY_VALUE: &str = "source-only-v1";
 
 // SourceOnly recipes inherit the repo-declared Nix tool environment, but not
 // caller secrets or settings that can silently redirect resolution/builds.
-// Resolver-owned WASM_POSIX_DEP_* values are removed by prefix below and then
+// Resolver-owned KANDELO_DEP_* values are removed by prefix below and then
 // reintroduced from the resolved node immediately before launch.
 const SOURCE_ONLY_RECIPE_AMBIENT_ENVIRONMENT: &[&str] = &[
     // CI/package-manager credentials and credential-bearing helpers.
@@ -118,13 +118,13 @@ const SOURCE_ONLY_RECIPE_AMBIENT_ENVIRONMENT: &[&str] = &[
     "RUSTDOCFLAGS",
     "RUSTFLAGS",
     // Resolver policy is reapplied from ResolveOpts below.
-    "WASM_POSIX_BINARY_CACHE_ROOT",
-    "WASM_POSIX_BINARY_RESOLVER_REPO_ROOT",
-    "WASM_POSIX_BUILD_ORIGINAL_STORE",
-    "WASM_POSIX_DEFAULT_ARCH",
-    "WASM_POSIX_DEPS_REGISTRY",
-    "WASM_POSIX_INSTALL_OUTPUT_METADATA",
-    "WASM_POSIX_SOURCE_ONLY_CACHE_ROOT",
+    "KANDELO_BINARY_CACHE_ROOT",
+    "KANDELO_BINARY_RESOLVER_REPO_ROOT",
+    "KANDELO_BUILD_ORIGINAL_STORE",
+    "KANDELO_DEFAULT_ARCH",
+    "KANDELO_DEPS_REGISTRY",
+    "KANDELO_INSTALL_OUTPUT_METADATA",
+    "KANDELO_SOURCE_ONLY_CACHE_ROOT",
     SOURCE_ONLY_POLICY_ENV,
 ];
 
@@ -136,8 +136,8 @@ fn scrub_source_only_recipe_environment(command: &mut Command) {
         if name
             .to_str()
             .is_some_and(|name| {
-                name.starts_with("WASM_POSIX_BUILD_GIT_")
-                    || name.starts_with("WASM_POSIX_DEP_")
+                name.starts_with("KANDELO_BUILD_GIT_")
+                    || name.starts_with("KANDELO_DEP_")
             })
         {
             command.env_remove(name);
@@ -179,12 +179,12 @@ pub(crate) fn ambient_resolution_policy() -> Result<ResolvePolicy, String> {
     parse_resolution_policy(std::env::var_os(SOURCE_ONLY_POLICY_ENV).as_deref())
 }
 
-/// Root directory of the package cache. `WASM_POSIX_BINARY_CACHE_ROOT` is the
+/// Root directory of the package cache. `KANDELO_BINARY_CACHE_ROOT` is the
 /// explicit override, which `binaryProgramCacheRoot` in
 /// `host/src/shared/binary-resolver.ts` honors the same way.
 /// Otherwise honors `XDG_CACHE_HOME`, then `$HOME/.cache`.
 pub fn default_cache_root() -> PathBuf {
-    if let Some(explicit) = std::env::var_os("WASM_POSIX_BINARY_CACHE_ROOT") {
+    if let Some(explicit) = std::env::var_os("KANDELO_BINARY_CACHE_ROOT") {
         let explicit = PathBuf::from(explicit);
         if explicit.is_absolute() {
             explicit
@@ -206,7 +206,7 @@ pub fn default_cache_root() -> PathBuf {
 /// The ordinary binary cache environment is deliberately not consulted.
 pub fn default_source_only_cache_root() -> PathBuf {
     select_source_only_cache_root(
-        std::env::var_os("WASM_POSIX_SOURCE_ONLY_CACHE_ROOT").as_deref(),
+        std::env::var_os("KANDELO_SOURCE_ONLY_CACHE_ROOT").as_deref(),
         std::env::var_os("XDG_CACHE_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
         &repo_root(),
@@ -250,8 +250,8 @@ pub(crate) struct PlannedSourceOnlyCacheRoots {
 
 pub(crate) fn plan_source_only_cache_roots() -> Result<PlannedSourceOnlyCacheRoots, String> {
     let selected_base = default_source_only_cache_root();
-    let inherited_compiled = if std::env::var_os("WASM_POSIX_SOURCE_ONLY_CACHE_ROOT").is_some() {
-        std::env::var_os("WASM_POSIX_BINARY_CACHE_ROOT").map(PathBuf::from)
+    let inherited_compiled = if std::env::var_os("KANDELO_SOURCE_ONLY_CACHE_ROOT").is_some() {
+        std::env::var_os("KANDELO_BINARY_CACHE_ROOT").map(PathBuf::from)
     } else {
         None
     };
@@ -274,7 +274,7 @@ pub(crate) fn plan_canonical_source_only_cache_roots(
             canonicalize_with_missing_tail(inherited_compiled)?;
         if inherited_compiled_without_creation != compiled {
             return Err(format!(
-                "inherited WASM_POSIX_BINARY_CACHE_ROOT must be the selected source-only compiled cache {}; got {}",
+                "inherited KANDELO_BINARY_CACHE_ROOT must be the selected source-only compiled cache {}; got {}",
                 compiled.display(),
                 inherited_compiled_without_creation.display()
             ));
@@ -338,7 +338,7 @@ pub(crate) fn materialize_planned_source_only_cache_roots(
         })?;
         if inherited_compiled != compiled {
             return Err(format!(
-                "inherited WASM_POSIX_BINARY_CACHE_ROOT must be the selected source-only compiled cache {}; got {}",
+                "inherited KANDELO_BINARY_CACHE_ROOT must be the selected source-only compiled cache {}; got {}",
                 compiled.display(),
                 inherited_compiled.display()
             ));
@@ -2074,10 +2074,10 @@ pub struct Registry {
 }
 
 impl Registry {
-    /// From `WASM_POSIX_DEPS_REGISTRY` (colon-separated), else the
+    /// From `KANDELO_DEPS_REGISTRY` (colon-separated), else the
     /// repo's `packages/registry/`.
     pub fn from_env(repo: &Path) -> Self {
-        if let Ok(env) = std::env::var("WASM_POSIX_DEPS_REGISTRY") {
+        if let Ok(env) = std::env::var("KANDELO_DEPS_REGISTRY") {
             let roots = env
                 .split(':')
                 .filter(|s| !s.is_empty())
@@ -7005,7 +7005,7 @@ fn resolve_registry_root(repo: &Path, value: &str) -> PathBuf {
 /// The hash domain and inputs differ by manifest kind:
 ///
 /// Library / program kind (arch- and ABI-specific artifacts):
-///   domain `"wasm-posix-pkg\n"`, then
+///   domain `"kandelo-pkg\n"`, then
 ///   `name`, `version`, `revision`, `target_arch`, `abi_version`,
 ///   `source.url`, `source.sha256`, declared build input content
 ///   digests, global package build/toolchain content digests, optional
@@ -7014,7 +7014,7 @@ fn resolve_registry_root(repo: &Path, value: &str) -> PathBuf {
 ///   `dep.name`, `dep.version`, hex(dep_sha).
 ///
 /// Source kind (raw upstream archive, arch- and ABI-agnostic):
-///   domain `"wasm-posix-pkg-source\n"`, then
+///   domain `"kandelo-pkg-source\n"`, then
 ///   `name`, `version`, `revision`, `source.url`, `source.sha256`,
 ///   declared build input content digests, then the same per-dep
 ///   tail. `target_arch` and `abi_version` are intentionally omitted
@@ -7328,7 +7328,7 @@ fn compute_sha_with_identity_context_for_platform(
     }
     match target.kind {
         ManifestKind::Source => {
-            h.update(b"wasm-posix-pkg-source\n");
+            h.update(b"kandelo-pkg-source\n");
             h.update(target.name.as_bytes());
             h.update(b"\n");
             h.update(target.version.as_bytes());
@@ -7342,7 +7342,7 @@ fn compute_sha_with_identity_context_for_platform(
             h.update(b"\n");
         }
         ManifestKind::Library | ManifestKind::Program => {
-            h.update(b"wasm-posix-pkg\n");
+            h.update(b"kandelo-pkg\n");
             h.update(target.name.as_bytes());
             h.update(b"\n");
             h.update(target.version.as_bytes());
@@ -8248,7 +8248,7 @@ fn build_script_input_digest(
     // byte-identical trees get different keys. An authored `script_path` is
     // already a portable repo-relative spelling. The fallback script sits in
     // the package's own directory, which can be under any registry root
-    // (an external `WASM_POSIX_DEPS_REGISTRY` is not below `main_repo_root`),
+    // (an external `KANDELO_DEPS_REGISTRY` is not below `main_repo_root`),
     // so it is labelled relative to that directory.
     let label = match target.build.script_path.as_deref() {
         Some(authored) => authored.to_owned(),
@@ -8377,7 +8377,7 @@ fn build_input_digests_from_repo(
             Ok(path) => hash_build_input(&path)?,
             Err(_) => {
                 let mut h = Sha256::new();
-                h.update(b"wasm-posix-build-script-absent\0");
+                h.update(b"kandelo-build-script-absent\0");
                 h.finalize().into()
             }
         };
@@ -8395,9 +8395,9 @@ fn build_input_digests_from_repo(
         let mut h = Sha256::new();
         let extended_identity = input.tree.is_some() || input.allow_uninitialized_gitlinks;
         h.update(if extended_identity {
-            b"wasm-posix-build-git-input-v2\0" as &[u8]
+            b"kandelo-build-git-input-v2\0" as &[u8]
         } else {
-            b"wasm-posix-build-git-input-v1\0" as &[u8]
+            b"kandelo-build-git-input-v1\0" as &[u8]
         });
         for field in [
             input.name.as_bytes(),
@@ -8886,8 +8886,8 @@ fn dev_shell_source_identity(target: &DepsManifest) -> Result<[u8; 32], String> 
     let environment = [
         "LLVM_VERSION",
         "LLVM_PREFIX",
-        "WASM_POSIX_LLVM_LIBCXX_SOURCE",
-        "WASM_POSIX_LLVM_LIBUNWIND_SOURCE",
+        "KANDELO_LLVM_LIBCXX_SOURCE",
+        "KANDELO_LLVM_LIBUNWIND_SOURCE",
     ]
     .into_iter()
     .filter_map(|name| std::env::var_os(name).map(|value| (name.to_string(), value)))
@@ -8951,14 +8951,14 @@ where
         validate_canonical_dev_shell_directory(Path::new(value("LLVM_PREFIX")?), "LLVM_PREFIX")?;
     let nix_store_root = validate_canonical_dev_shell_directory(nix_store_root, "Nix store root")?;
     let libcxx_source = validate_nix_source_root(
-        Path::new(value("WASM_POSIX_LLVM_LIBCXX_SOURCE")?),
+        Path::new(value("KANDELO_LLVM_LIBCXX_SOURCE")?),
         &nix_store_root,
-        "WASM_POSIX_LLVM_LIBCXX_SOURCE",
+        "KANDELO_LLVM_LIBCXX_SOURCE",
     )?;
     let libunwind_source = validate_nix_source_root(
-        Path::new(value("WASM_POSIX_LLVM_LIBUNWIND_SOURCE")?),
+        Path::new(value("KANDELO_LLVM_LIBUNWIND_SOURCE")?),
         &nix_store_root,
-        "WASM_POSIX_LLVM_LIBUNWIND_SOURCE",
+        "KANDELO_LLVM_LIBUNWIND_SOURCE",
     )?;
     require_dev_shell_regular_file(
         &libcxx_source.join("runtimes/CMakeLists.txt"),
@@ -9526,7 +9526,7 @@ pub struct ResolveOpts<'a> {
     /// `cache_root` before doing any graph or cache work.
     pub source_cache_root: Option<&'a Path>,
     /// Authoritative root for this resolution. Source-build children receive
-    /// its canonical absolute spelling as `WASM_POSIX_BINARY_CACHE_ROOT`, so
+    /// its canonical absolute spelling as `KANDELO_BINARY_CACHE_ROOT`, so
     /// nested resolvers cannot drift back to an unrelated ambient default.
     pub cache_root: &'a Path,
     /// Optional `local-libs/` directory. When a `<name>/build/`
@@ -9556,7 +9556,7 @@ pub struct ResolveOpts<'a> {
     pub binaries_dir: Option<&'a Path>,
     /// Hermetic SourceOnlyV1 output tree (the local-build engine's
     /// `--output-root`). When `Some`, source-build children receive it as
-    /// `WASM_POSIX_SOURCE_ONLY_BINARY_ROOT`, so a recipe that boots the
+    /// `KANDELO_SOURCE_ONLY_BINARY_ROOT`, so a recipe that boots the
     /// kernel host (artifact lookup demands that variable
     /// whenever the policy env is set) works under the env-scrubbed
     /// `dev-shell.sh` entry. `None` leaves the child's ambient value
@@ -10652,8 +10652,8 @@ pub(crate) fn canonical_package_target_arch(
 ///
 /// Carried alongside `dep_dirs` so the build-script env-var emission
 /// can switch the suffix per design 12: library/program deps export
-/// under `WASM_POSIX_DEP_<NAME>_DIR` (a built-artifact root), source
-/// deps under `WASM_POSIX_DEP_<NAME>_SRC_DIR` (an unbuilt source tree).
+/// under `KANDELO_DEP_<NAME>_DIR` (a built-artifact root), source
+/// deps under `KANDELO_DEP_<NAME>_SRC_DIR` (an unbuilt source tree).
 struct DirectDep {
     materialization: NodeMaterialization,
     kind: ManifestKind,
@@ -10946,7 +10946,7 @@ fn try_fetch_without_deps(
 /// deps, and so on — but NOT `target`'s own path; the caller adds that).
 ///
 /// The transitive set lets the caller compose
-/// `WASM_POSIX_DEP_PKG_CONFIG_PATH` for the build script: every node
+/// `KANDELO_DEP_PKG_CONFIG_PATH` for the build script: every node
 /// gets every descendant's pkgconfig dirs, which mirrors how pkg-config
 /// follows `Requires.private` chains.
 ///
@@ -11084,8 +11084,8 @@ fn ensure_built_uncached(
     //
     // We track each direct dep's `kind` alongside its path so that
     // `build_into_cache` can choose the env-var suffix per design 12:
-    // library/program → `WASM_POSIX_DEP_<NAME>_DIR` (built artifact
-    // root); source → `WASM_POSIX_DEP_<NAME>_SRC_DIR` (unbuilt source
+    // library/program → `KANDELO_DEP_<NAME>_DIR` (built artifact
+    // root); source → `KANDELO_DEP_<NAME>_SRC_DIR` (unbuilt source
     // tree). Build scripts then self-document what shape they're
     // consuming via the suffix.
     let mut dep_dirs: BTreeMap<String, DirectDep> = BTreeMap::new();
@@ -11129,7 +11129,7 @@ fn ensure_built_uncached(
         // the caller opts in with binaries_dir; other ensure_built
         // consumers leave binaries_dir = None and no symlinks land.
         // Library deps and source deps are linked at compile time via
-        // WASM_POSIX_DEP_* env vars and don't need a binaries/ entry.
+        // KANDELO_DEP_* env vars and don't need a binaries/ entry.
         if let Some(bdir) = opts.binaries_dir {
             if publishes_binaries_mirror(&dep_m) {
                 let cache_key_sha = manifest_cache_key_sha_for_policy(
@@ -11532,7 +11532,7 @@ fn acquire_cache_key_lock(
     Ok(lock)
 }
 
-/// Build the `WASM_POSIX_DEP_PKG_CONFIG_PATH` value for a build script.
+/// Build the `KANDELO_DEP_PKG_CONFIG_PATH` value for a build script.
 ///
 /// Joins every transitive lib path's `lib/pkgconfig/` and
 /// `share/pkgconfig/` subdirectories with `:` — POSIX's standard
@@ -11764,7 +11764,7 @@ impl ProvisionedGitInputs {
         }
         // Seal the containing directory as well as each checkout. Otherwise a
         // build that cannot edit files could still rename or replace the path
-        // exported in WASM_POSIX_BUILD_GIT_*_DIR.
+        // exported in KANDELO_BUILD_GIT_*_DIR.
         set_git_input_tree_read_only(&root, true)?;
         #[cfg(unix)]
         if let Some(owned) = &provisioned.owned_root {
@@ -11776,9 +11776,9 @@ impl ProvisionedGitInputs {
     fn export_to(&self, command: &mut Command) {
         for input in &self.inputs {
             let key = input.declaration.name.to_ascii_uppercase();
-            command.env(format!("WASM_POSIX_BUILD_GIT_{key}_DIR"), &input.checkout);
+            command.env(format!("KANDELO_BUILD_GIT_{key}_DIR"), &input.checkout);
             command.env(
-                format!("WASM_POSIX_BUILD_GIT_{key}_COMMIT"),
+                format!("KANDELO_BUILD_GIT_{key}_COMMIT"),
                 &input.declaration.commit,
             );
         }
@@ -12855,10 +12855,10 @@ fn configure_primary_source_environment(
     handoff: Option<&PrimarySourceHandoff>,
 ) -> Result<(), String> {
     for variable in [
-        "WASM_POSIX_DEP_SOURCE_ARCHIVE",
-        "WASM_POSIX_DEP_SOURCE_DIR",
-        "WASM_POSIX_DEP_SOURCE_URL",
-        "WASM_POSIX_DEP_SOURCE_SHA256",
+        "KANDELO_DEP_SOURCE_ARCHIVE",
+        "KANDELO_DEP_SOURCE_DIR",
+        "KANDELO_DEP_SOURCE_URL",
+        "KANDELO_DEP_SOURCE_SHA256",
     ] {
         command.env_remove(variable);
     }
@@ -12871,10 +12871,10 @@ fn configure_primary_source_environment(
                     target.spec(),
                 )
             })?;
-            command.env("WASM_POSIX_DEP_SOURCE_ARCHIVE", &handoff.archive);
-            command.env("WASM_POSIX_DEP_SOURCE_DIR", &handoff.source_dir);
-            command.env("WASM_POSIX_DEP_SOURCE_URL", &target.source.url);
-            command.env("WASM_POSIX_DEP_SOURCE_SHA256", &target.source.sha256);
+            command.env("KANDELO_DEP_SOURCE_ARCHIVE", &handoff.archive);
+            command.env("KANDELO_DEP_SOURCE_DIR", &handoff.source_dir);
+            command.env("KANDELO_DEP_SOURCE_URL", &target.source.url);
+            command.env("KANDELO_DEP_SOURCE_SHA256", &target.source.sha256);
         }
         (ResolvePolicy::SourceOnlyV1, SourceProvider::Repository | SourceProvider::DevShell) => {
             if handoff.is_some() {
@@ -12892,8 +12892,8 @@ fn configure_primary_source_environment(
                     target.spec(),
                 ));
             }
-            command.env("WASM_POSIX_DEP_SOURCE_URL", &target.source.url);
-            command.env("WASM_POSIX_DEP_SOURCE_SHA256", &target.source.sha256);
+            command.env("KANDELO_DEP_SOURCE_URL", &target.source.url);
+            command.env("KANDELO_DEP_SOURCE_SHA256", &target.source.sha256);
         }
         (ResolvePolicy::Default, SourceProvider::Repository | SourceProvider::DevShell) => {
             if handoff.is_some() {
@@ -12923,19 +12923,19 @@ fn direct_dependency_variable_names(
     policy: ResolvePolicy,
 ) -> Result<BTreeMap<String, String>, String> {
     const RESERVED_RESOLVER_VARIABLES: &[&str] = &[
-        "WASM_POSIX_DEP_NAME",
-        "WASM_POSIX_DEP_OUT_DIR",
-        "WASM_POSIX_DEP_PKG_CONFIG_PATH",
-        "WASM_POSIX_DEP_PKG_VERSION",
-        "WASM_POSIX_DEP_RECIPE_DIR",
-        "WASM_POSIX_DEP_REVISION",
-        "WASM_POSIX_DEP_SOURCE_ARCHIVE",
-        "WASM_POSIX_DEP_SOURCE_DIR",
-        "WASM_POSIX_DEP_SOURCE_SHA256",
-        "WASM_POSIX_DEP_SOURCE_URL",
-        "WASM_POSIX_DEP_TARGET_ARCH",
-        "WASM_POSIX_DEP_VERSION",
-        "WASM_POSIX_DEP_WORK_DIR",
+        "KANDELO_DEP_NAME",
+        "KANDELO_DEP_OUT_DIR",
+        "KANDELO_DEP_PKG_CONFIG_PATH",
+        "KANDELO_DEP_PKG_VERSION",
+        "KANDELO_DEP_RECIPE_DIR",
+        "KANDELO_DEP_REVISION",
+        "KANDELO_DEP_SOURCE_ARCHIVE",
+        "KANDELO_DEP_SOURCE_DIR",
+        "KANDELO_DEP_SOURCE_SHA256",
+        "KANDELO_DEP_SOURCE_URL",
+        "KANDELO_DEP_TARGET_ARCH",
+        "KANDELO_DEP_VERSION",
+        "KANDELO_DEP_WORK_DIR",
     ];
     let mut variables = BTreeMap::new();
     let mut owners: BTreeMap<String, String> = BTreeMap::new();
@@ -12947,7 +12947,7 @@ fn direct_dependency_variable_names(
             (_, ManifestKind::Source) => (env_key(name), "SRC_DIR"),
             (_, ManifestKind::Library | ManifestKind::Program) => (env_key(name), "DIR"),
         };
-        let variable = format!("WASM_POSIX_DEP_{key}_{suffix}");
+        let variable = format!("KANDELO_DEP_{key}_{suffix}");
         if RESERVED_RESOLVER_VARIABLES.contains(&variable.as_str()) {
             return Err(format!(
                 "direct dependency {name:?} maps to reserved resolver variable {variable}; refusing to mutate the build command environment",
@@ -13239,11 +13239,11 @@ fn materialize_direct_dependencies(
     Ok(paths)
 }
 
-/// Run the build script with `WASM_POSIX_DEP_*` env vars set, validate
+/// Run the build script with `KANDELO_DEP_*` env vars set, validate
 /// outputs under the temp directory, then `rename(2)` into place.
 ///
 /// `pkgconfig_path` is the pre-composed value for
-/// `WASM_POSIX_DEP_PKG_CONFIG_PATH` — a colon-joined list of every
+/// `KANDELO_DEP_PKG_CONFIG_PATH` — a colon-joined list of every
 /// transitive lib's `lib/pkgconfig/` and `share/pkgconfig/` dirs. Always set, even when empty,
 /// so the contract for build scripts stays uniform.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -14683,7 +14683,7 @@ fn configure_package_toolchain_environment(
     if toolchain == PackageToolchain::None {
         for variable in [
             "CC", "CXX", "CPP", "AR", "AS", "LD", "NM", "RANLIB", "STRIP",
-            "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "CONFIG_SITE", "WASM_POSIX_SYSROOT",
+            "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "CONFIG_SITE", "KANDELO_SYSROOT",
         ] {
             command.env_remove(variable);
         }
@@ -14835,7 +14835,7 @@ fn stamp_program_outputs(target: &DepsManifest, tmp: &Path, repo_root: &Path,
     Ok(())
 }
 
-const NATIVE_HELP_RUNNER_ENV: &str = "WASM_POSIX_NATIVE_HELP_RUNNER";
+const NATIVE_HELP_RUNNER_ENV: &str = "KANDELO_NATIVE_HELP_RUNNER";
 
 fn prepare_native_help_runner(
     target: &DepsManifest,
@@ -15019,6 +15019,16 @@ fn build_into_cache(
         ));
     }
 
+    let mut recipe_inputs = vec![script.clone()];
+    if target.dir.join("build.toml").exists() {
+        for input in BuildToml::load(&target.dir)?.inputs {
+            if !input.starts_with(crate::cargo_closure::CARGO_INPUT_PREFIX) {
+                recipe_inputs.push(resolve_build_input_path_from_repo(target, registry, &input, repo_root)?);
+            }
+        }
+    }
+    crate::old_names::check_recipe(&recipe_inputs).map_err(|error| format!("{}: {error}", target.spec()))?;
+
     let native_help_runner = prepare_native_help_runner(target, repo_root, policy)
         .map_err(|error| format!("{}: {error}", target.spec()))?;
 
@@ -15100,7 +15110,7 @@ fn build_into_cache(
     let post_git_result = (|| -> Result<LocalBuildDisposition, String> {
     // WHY: concurrent resolves of one recipe in one checkout share its
     // package directory. A recipe that builds there instead of under
-    // WASM_POSIX_DEP_WORK_DIR deletes a sibling build's tree, so any write
+    // KANDELO_DEP_WORK_DIR deletes a sibling build's tree, so any write
     // to the reviewed recipe tree fails this build. See recipe_tree_guard.
     let mut guarded_recipe_roots = vec![target.dir.clone()];
     if let Some(script_dir) = script.parent() {
@@ -15117,7 +15127,7 @@ fn build_into_cache(
         // executable, including when Cargo's cache is private to the recipe.
         let xtask = std::env::current_exe()
             .map_err(|error| format!("{}: locate recipe xtask: {error}", target.spec()))?;
-        cmd.env("WASM_POSIX_XTASK_BIN", xtask);
+        cmd.env("KANDELO_XTASK_BIN", xtask);
         cmd.env_remove(NATIVE_HELP_RUNNER_ENV);
         if let Some(runner) = &native_help_runner {
             cmd.env(NATIVE_HELP_RUNNER_ENV, runner);
@@ -15125,20 +15135,20 @@ fn build_into_cache(
         cmd.arg(&script);
         configure_primary_source_environment(&mut cmd, target, policy, primary_source.as_ref())?;
         configure_package_toolchain_environment(&mut cmd, repo_root, target.build.toolchain)?;
-        cmd.env("WASM_POSIX_DEP_OUT_DIR", &tmp);
-        cmd.env("WASM_POSIX_DEP_WORK_DIR", &work.recipe_work);
-        cmd.env("WASM_POSIX_DEP_NAME", &target.name);
-        cmd.env("WASM_POSIX_DEP_VERSION", &target.version);
-        cmd.env("WASM_POSIX_DEP_REVISION", target.revision.to_string());
-        cmd.env("WASM_POSIX_DEP_TARGET_ARCH", arch.as_str());
-        cmd.env("WASM_POSIX_DEP_PKG_CONFIG_PATH", pkgconfig_path);
-        cmd.env_remove("WASM_POSIX_DEP_SHARED_MEMORY_OUTPUTS");
-        if let Some(path) = &dependency_shared_memory_inputs { cmd.env("WASM_POSIX_DEP_SHARED_MEMORY_OUTPUTS", path); }
-        cmd.env_remove("WASM_POSIX_DEP_RUNTIME_SIDE_MODULES");
-        cmd.env_remove("WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS");
+        cmd.env("KANDELO_DEP_OUT_DIR", &tmp);
+        cmd.env("KANDELO_DEP_WORK_DIR", &work.recipe_work);
+        cmd.env("KANDELO_DEP_NAME", &target.name);
+        cmd.env("KANDELO_DEP_VERSION", &target.version);
+        cmd.env("KANDELO_DEP_REVISION", target.revision.to_string());
+        cmd.env("KANDELO_DEP_TARGET_ARCH", arch.as_str());
+        cmd.env("KANDELO_DEP_PKG_CONFIG_PATH", pkgconfig_path);
+        cmd.env_remove("KANDELO_DEP_SHARED_MEMORY_OUTPUTS");
+        if let Some(path) = &dependency_shared_memory_inputs { cmd.env("KANDELO_DEP_SHARED_MEMORY_OUTPUTS", path); }
+        cmd.env_remove("KANDELO_DEP_RUNTIME_SIDE_MODULES");
+        cmd.env_remove("KANDELO_DEP_RUNTIME_LIBRARY_IMPORTS");
         if let Some(inputs) = &dependency_runtime_side_modules {
-            cmd.env("WASM_POSIX_DEP_RUNTIME_SIDE_MODULES", &inputs.side_modules);
-            cmd.env("WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS", &inputs.imports);
+            cmd.env("KANDELO_DEP_RUNTIME_SIDE_MODULES", &inputs.side_modules);
+            cmd.env("KANDELO_DEP_RUNTIME_LIBRARY_IMPORTS", &inputs.imports);
         }
         // A package's declared fictions reach every SDK link of its build;
         // a package without one must not inherit a caller's selection.
@@ -15146,36 +15156,36 @@ fn build_into_cache(
             Some(selections) => cmd.env(FICTIONS_ENV, selections),
             None => cmd.env_remove(FICTIONS_ENV),
         };
-        cmd.env_remove("WASM_POSIX_DEP_ORIGINAL_INPUTS");
+        cmd.env_remove("KANDELO_DEP_ORIGINAL_INPUTS");
         if let Some(path) = &dependency_original_inputs {
-            cmd.env("WASM_POSIX_DEP_ORIGINAL_INPUTS", path);
+            cmd.env("KANDELO_DEP_ORIGINAL_INPUTS", path);
         }
-        cmd.env("WASM_POSIX_INSTALL_OUTPUT_METADATA", serde_json::to_string(
+        cmd.env("KANDELO_INSTALL_OUTPUT_METADATA", serde_json::to_string(
             &target.program_outputs.iter().map(|output| output_metadata_value(target, output))
                 .collect::<Vec<_>>()).map_err(|error| format!("serialize install metadata: {error}"))?);
         if target.program_outputs.iter().any(|output| output.original_wasm.is_some()) {
-            cmd.env("WASM_POSIX_BUILD_ORIGINAL_STORE", work.recipe_work.join("original-programs"));
+            cmd.env("KANDELO_BUILD_ORIGINAL_STORE", work.recipe_work.join("original-programs"));
         } else {
-            cmd.env_remove("WASM_POSIX_BUILD_ORIGINAL_STORE");
+            cmd.env_remove("KANDELO_BUILD_ORIGINAL_STORE");
         }
         // WHY: child recipes can invoke the TypeScript/standalone resolver.
         // Passing the exact ResolveOpts root keeps those nested lookups on the
         // same cache even when archive-stage selected --cache-root and the
         // parent process inherited a different ambient value.
-        cmd.env("WASM_POSIX_BINARY_CACHE_ROOT", &selected_cache_root);
+        cmd.env("KANDELO_BINARY_CACHE_ROOT", &selected_cache_root);
         match policy {
             ResolvePolicy::Default => {
                 cmd.env_remove(SOURCE_ONLY_POLICY_ENV);
-                cmd.env_remove("WASM_POSIX_SOURCE_ONLY_CACHE_ROOT");
+                cmd.env_remove("KANDELO_SOURCE_ONLY_CACHE_ROOT");
             }
             ResolvePolicy::SourceOnlyV1 => {
                 let base = source_cache_root.ok_or_else(|| {
                     format!("{}: validated source-cache base is missing", target.spec())
                 })?;
                 cmd.env(SOURCE_ONLY_POLICY_ENV, SOURCE_ONLY_POLICY_VALUE);
-                cmd.env("WASM_POSIX_SOURCE_ONLY_CACHE_ROOT", base);
+                cmd.env("KANDELO_SOURCE_ONLY_CACHE_ROOT", base);
                 if let Some(binary_root) = source_only_binary_root {
-                    cmd.env("WASM_POSIX_SOURCE_ONLY_BINARY_ROOT", binary_root);
+                    cmd.env("KANDELO_SOURCE_ONLY_BINARY_ROOT", binary_root);
                 }
                 let registry_root = registry
                     .roots
@@ -15190,8 +15200,8 @@ fn build_into_cache(
                             target.spec()
                         )
                     })?;
-                cmd.env("WASM_POSIX_DEPS_REGISTRY", registry_root);
-                cmd.env("WASM_POSIX_BINARY_RESOLVER_REPO_ROOT", repo_root);
+                cmd.env("KANDELO_DEPS_REGISTRY", registry_root);
+                cmd.env("KANDELO_BINARY_RESOLVER_REPO_ROOT", repo_root);
                 let home = work.recipe_work.join("home");
                 let temporary = work.recipe_work.join("tmp");
                 let cargo_home = work.recipe_work.join("cargo-home");
@@ -15276,11 +15286,11 @@ fn build_into_cache(
         return Err(format!(
             "{}: build script {} ({status}) wrote into its reviewed recipe tree:{changes}\n\
              Recipes must configure, fetch, patch, and compile only under \
-             $WASM_POSIX_DEP_WORK_DIR and install only into $WASM_POSIX_DEP_OUT_DIR: \
+             $KANDELO_DEP_WORK_DIR and install only into $KANDELO_DEP_OUT_DIR: \
              another resolve of the same recipe in this checkout may be running and \
              would share any tree kept here. Derive the path from \
              kandelo_package_prepare_build_roots (KANDELO_PACKAGE_WORK_DIR) or \
-             \"${{WASM_POSIX_DEP_WORK_DIR:-$SCRIPT_DIR}}\"; see docs/package-management.md \
+             \"${{KANDELO_DEP_WORK_DIR:-$SCRIPT_DIR}}\"; see docs/package-management.md \
              \"Recipes build only in their work root\".",
             target.spec(),
             script.display(),
@@ -15328,7 +15338,7 @@ fn build_into_cache(
     }
     runtime_side_modules::check_linked_libraries(target, registry, arch, &tmp)?;
 
-    // autoconf / libtool bake `--prefix` (= $WASM_POSIX_DEP_OUT_DIR,
+    // autoconf / libtool bake `--prefix` (= $KANDELO_DEP_OUT_DIR,
     // i.e. the temp dir) into generated `.pc` and `.la` files at
     // configure time. Rewrite those paths to the canonical location
     // *before* the rename so parallel readers never observe a
@@ -15859,7 +15869,7 @@ fn wasm_artifact_policy_failures_with_extensions(
     // The kernel is a host-adapter module, not a user process. Every other
     // executable/side module uses the shared process import audit, including
     // cache admission and direct installation, before publication.
-    let is_kernel = required_exports == wasm_posix_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS;
+    let is_kernel = required_exports == kandelo_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS;
     if !is_kernel {
         match crate::package_imports::failures_with_extensions(bytes, &crate::repo_root(), supported) {
             Ok(import_failures) => failures.extend(import_failures),
@@ -15889,7 +15899,7 @@ fn wasm_artifact_policy_failures_with_extensions(
     let checks_abi =
         if side_module { !disabled } else { required_exports.contains(&"__abi_version") };
     if checks_abi {
-        let expected = wasm_posix_shared::ABI_VERSION;
+        let expected = kandelo_shared::ABI_VERSION;
         match artifact_identity(bytes).map(|identity| identity.abi_version) {
             Ok(ArtifactAbiVersion::Present(version)) if version == expected => {}
             Ok(ArtifactAbiVersion::Present(version)) => failures.push(format!(
@@ -15917,7 +15927,7 @@ fn wasm_artifact_policy_failures_with_extensions(
     if facts.native_start_count != 0 && !is_kernel && !facts.has_fork_artifact_surface() {
         failures.push(format!(
             "has a start section instead of the export {}",
-            wasm_posix_shared::abi::INIT_MEMORY_EXPORT,
+            kandelo_shared::abi::INIT_MEMORY_EXPORT,
         ));
     }
 
@@ -15926,7 +15936,7 @@ fn wasm_artifact_policy_failures_with_extensions(
     } else if facts.has_fork_artifact_surface() {
         failures.push(format!(
             "has ABI {} wasm-fork-instrument metadata, imports, or exports but this output disables fork instrumentation",
-            wasm_posix_shared::ABI_VERSION,
+            kandelo_shared::ABI_VERSION,
         ));
     }
     failures
@@ -15990,7 +16000,7 @@ fn wasm_imports_gl_driver(bytes: &[u8]) -> bool {
             Ok(Payload::ImportSection(section)) => {
                 return section.into_imports().any(|import| {
                     import.is_ok_and(|import| {
-                        import.module == wasm_posix_shared::program_extensions::kgpu_v2::MODULE
+                        import.module == kandelo_shared::program_extensions::kgpu_v2::MODULE
                     })
                 });
             }
@@ -16054,7 +16064,7 @@ fn gl_driver_declaration_check(
          Add the GL driver inputs to its build.toml inputs: {}",
         target.spec(),
         wasm.display(),
-        wasm_posix_shared::program_extensions::kgpu_v2::MODULE,
+        kandelo_shared::program_extensions::kgpu_v2::MODULE,
         GL_DRIVER_BUILD_INPUTS.join(", "),
     ))
 }
@@ -16064,7 +16074,7 @@ fn required_exports_for_program_output(
     out: &crate::pkg_manifest::ProgramOutput,
 ) -> &'static [&'static str] {
     if target.name == "kernel" && out.name == "kernel" {
-        wasm_posix_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS
+        kandelo_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS
     } else if out.wasm.ends_with(".wasm") {
         &EXECUTABLE_PROGRAM_REQUIRED_EXPORTS
     } else {
@@ -17314,7 +17324,7 @@ fn validate_outputs(target: &DepsManifest, out_dir: &Path) -> Result<(), String>
 /// outputs list (Task C.1 rejects `[outputs]` for source kind), so
 /// non-emptiness is the only signal we have that the script did
 /// useful work — an empty dir after a successful `bash` exit almost
-/// always means the script forgot to write to `$WASM_POSIX_DEP_OUT_DIR`
+/// always means the script forgot to write to `$KANDELO_DEP_OUT_DIR`
 /// (e.g. wrote to its own working dir, or hard-coded a path).
 fn validate_source_dir_nonempty(out_dir: &Path) -> Result<(), String> {
     let mut iter =
@@ -17322,7 +17332,7 @@ fn validate_source_dir_nonempty(out_dir: &Path) -> Result<(), String> {
     if iter.next().is_none() {
         return Err(format!(
             "source build script left OUT_DIR empty at {}; \
-             scripts MUST populate $WASM_POSIX_DEP_OUT_DIR with at \
+             scripts MUST populate $KANDELO_DEP_OUT_DIR with at \
              least one file before exiting",
             out_dir.display()
         ));
@@ -17345,7 +17355,7 @@ fn env_key(name: &str) -> String {
 // ---------------------------------------------------------------------
 
 /// Fallback default target architecture when neither `--arch` nor
-/// `WASM_POSIX_DEFAULT_ARCH` is set. Wasm32 is the dominant target
+/// `KANDELO_DEFAULT_ARCH` is set. Wasm32 is the dominant target
 /// today; wasm64 is opt-in via flag/env.
 ///
 /// Kept as a constant (rather than inlined) so tests and callers have
@@ -17355,11 +17365,11 @@ fn env_key(name: &str) -> String {
 const DEFAULT_ARCH: TargetArch = TargetArch::Wasm32;
 
 /// Read the current program ABI version (`crates/program-abi`, re-exported
-/// by `wasm-posix-shared`). Resolver
+/// by `kandelo-shared`). Resolver
 /// uses this as a hash input; ABI bumps therefore auto-invalidate every
 /// dependent cache entry without any explicit cache-busting work.
 fn current_abi_version() -> u32 {
-    wasm_posix_shared::ABI_VERSION
+    kandelo_shared::ABI_VERSION
 }
 
 /// Parse a CLI/env value into `TargetArch`. Accepts `wasm32` and
@@ -17376,15 +17386,15 @@ pub(crate) fn parse_target_arch(s: &str) -> Result<TargetArch, String> {
 }
 
 /// Default target arch for the CLI when no `--arch` is given:
-///   1. `WASM_POSIX_DEFAULT_ARCH` env var, if set and parseable.
+///   1. `KANDELO_DEFAULT_ARCH` env var, if set and parseable.
 ///   2. Fallback to [`DEFAULT_ARCH`].
 ///
 /// Unparseable env-var values are rejected loudly so a typo doesn't
 /// silently fall through to wasm32 (which would be a confusing way to
 /// debug "why did my wasm64 build land in the wrong cache slot?").
 fn default_target_arch() -> Result<TargetArch, String> {
-    match std::env::var("WASM_POSIX_DEFAULT_ARCH") {
-        Ok(s) => parse_target_arch(&s).map_err(|e| format!("WASM_POSIX_DEFAULT_ARCH: {e}")),
+    match std::env::var("KANDELO_DEFAULT_ARCH") {
+        Ok(s) => parse_target_arch(&s).map_err(|e| format!("KANDELO_DEFAULT_ARCH: {e}")),
         Err(_) => Ok(DEFAULT_ARCH),
     }
 }
@@ -17881,14 +17891,14 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
                     let binaries_dir = binaries_dir.as_deref().ok_or_else(|| {
                         "build-deps install-local-artifact: --binaries-dir is required".to_string()
                     })?;
-                    let source = std::env::var_os("WASM_POSIX_LOCAL_INSTALL_SOURCE")
+                    let source = std::env::var_os("KANDELO_LOCAL_INSTALL_SOURCE")
                         .map(PathBuf::from)
                         .ok_or_else(|| {
-                            "build-deps install-local-artifact: WASM_POSIX_LOCAL_INSTALL_SOURCE is required"
+                            "build-deps install-local-artifact: KANDELO_LOCAL_INSTALL_SOURCE is required"
                                 .to_string()
                         })?;
-                    let session = std::env::var("WASM_POSIX_LOCAL_INSTALL_SESSION").map_err(|_| {
-                        "build-deps install-local-artifact: WASM_POSIX_LOCAL_INSTALL_SESSION is required"
+                    let session = std::env::var("KANDELO_LOCAL_INSTALL_SESSION").map_err(|_| {
+                        "build-deps install-local-artifact: KANDELO_LOCAL_INSTALL_SESSION is required"
                             .to_string()
                     })?;
                     cmd_install_local_artifact(
@@ -18684,7 +18694,7 @@ fn local_artifact_mirror_rel(
 /// a silent inconsistent one. So this reports the real boundary and names the
 /// command that owns the other tier.
 ///
-/// SCOPE: skipped when `WASM_POSIX_DEP_OUT_DIR` is set. That marks a
+/// SCOPE: skipped when `KANDELO_DEP_OUT_DIR` is set. That marks a
 /// resolver-driven package build, where the engine is mid-run and will publish
 /// its own projection when the build completes — the two tiers are *expected*
 /// to disagree in that window, and failing there would break every ordinary
@@ -18698,7 +18708,7 @@ fn report_higher_priority_tier_shadow(
     binaries_dir: &Path,
     arch: TargetArch,
 ) -> Result<(), String> {
-    if std::env::var_os("WASM_POSIX_DEP_OUT_DIR").is_some() {
+    if std::env::var_os("KANDELO_DEP_OUT_DIR").is_some() {
         return Ok(());
     }
     let higher_root = binaries_dir.join(SOURCE_ONLY_TIER_DIR);
@@ -19064,7 +19074,7 @@ fn declared_local_artifact(
 fn validate_local_install_session(session: &str) -> Result<(), String> {
     if session.is_empty() || session.len() > 128 {
         return Err(
-            "WASM_POSIX_LOCAL_INSTALL_SESSION must contain 1..=128 portable characters".to_string(),
+            "KANDELO_LOCAL_INSTALL_SESSION must contain 1..=128 portable characters".to_string(),
         );
     }
     let mut chars = session.chars();
@@ -19073,7 +19083,7 @@ fn validate_local_install_session(session: &str) -> Result<(), String> {
         || !chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
     {
         return Err(format!(
-            "WASM_POSIX_LOCAL_INSTALL_SESSION must begin with an ASCII letter or digit and contain only ASCII letters, digits, '.', '-', or '_': {session:?}"
+            "KANDELO_LOCAL_INSTALL_SESSION must begin with an ASCII letter or digit and contain only ASCII letters, digits, '.', '-', or '_': {session:?}"
         ));
     }
     Ok(())
@@ -23948,7 +23958,7 @@ wasm = "second.wasm"
         };
         let raw = wat::parse_str(format!(
             r#"(module {module} (func (export "__abi_version") (result i32) i32.const {}))"#,
-            wasm_posix_shared::ABI_VERSION
+            kandelo_shared::ABI_VERSION
         ))
         .unwrap();
         let options = fork_instrument::Options { entry_import: entry.into(), ..Default::default() };
@@ -23987,7 +23997,7 @@ wasm = "second.wasm"
     }
 
     fn wasm_exporting_names(names: &[&str]) -> Vec<u8> {
-        wasm_exporting_names_declaring_abi(names, wasm_posix_shared::ABI_VERSION)
+        wasm_exporting_names_declaring_abi(names, kandelo_shared::ABI_VERSION)
     }
 
     // The single shared body returns `abi_version`, so a fixture exporting
@@ -24043,7 +24053,7 @@ wasm = "second.wasm"
             .map(|byte| format!("\\x{byte:02x}"))
             .collect::<String>();
         format!(
-            r#"mkdir -p "$WASM_POSIX_DEP_OUT_DIR" && printf '{escaped}' > "$WASM_POSIX_DEP_OUT_DIR/{rel}""#
+            r#"mkdir -p "$KANDELO_DEP_OUT_DIR" && printf '{escaped}' > "$KANDELO_DEP_OUT_DIR/{rel}""#
         )
     }
 
@@ -24081,7 +24091,7 @@ wasm = "second.wasm"
     /// hash input.
     const TEST_ARCH: TargetArch = TargetArch::Wasm32;
     /// Test-default ABI version — an arbitrary fixed value used for
-    /// cache-key tests. Decoupled from `wasm_posix_shared::ABI_VERSION`
+    /// cache-key tests. Decoupled from `kandelo_shared::ABI_VERSION`
     /// on purpose: tests pin the *behaviour* of the hash function, not
     /// today's ABI number.
     const TEST_ABI: u32 = 4;
@@ -24232,7 +24242,7 @@ wasm = "second.wasm"
     fn current_abi_version_matches_shared_crate() {
         // Sanity: the helper actually reads from crates/shared, so a bump
         // there propagates here without manual sync.
-        assert_eq!(current_abi_version(), wasm_posix_shared::ABI_VERSION);
+        assert_eq!(current_abi_version(), kandelo_shared::ABI_VERSION);
     }
 
     // --- package cache-key tests ---
@@ -24476,7 +24486,7 @@ revision = 7
         // pinned here is unchanged.
         assert_eq!(
             actual,
-            "8eca625925211a672d10f958a215920e3beb98575db84da10cfb4e18fa925781"
+            "714e783ac01f520d31d518932d75f218148b33282677bfbe9e5d34f04d940b97"
         );
     }
 
@@ -24829,7 +24839,7 @@ allow_uninitialized_gitlinks = true
         assert_eq!(std::env::split_paths(&ordinary).next().unwrap(), sdk);
         let mut command = Command::new("bash");
         configure_package_toolchain_environment(&mut command, &root, PackageToolchain::None).unwrap();
-        for variable in ["CC", "CONFIG_SITE", "WASM_POSIX_SYSROOT"] {
+        for variable in ["CC", "CONFIG_SITE", "KANDELO_SYSROOT"] {
             assert!(command.get_envs().any(|(name, value)| name == variable && value.is_none()));
         }
         fs::remove_dir_all(root).unwrap();
@@ -24841,7 +24851,7 @@ allow_uninitialized_gitlinks = true
         let cache = root.join("cache");
         let fake_sdk = root.join("sdk/bin");
         fs::create_dir_all(&fake_sdk).unwrap();
-        let compiler = fake_sdk.join("wasm32posix-cc");
+        let compiler = fake_sdk.join("wasm32-kandelo-cc");
         fs::write(&compiler, "#!/bin/bash\nprintf 'SDK was called\\n'\n").unwrap();
         #[cfg(unix)]
         {
@@ -24849,7 +24859,7 @@ allow_uninitialized_gitlinks = true
             fs::set_permissions(&compiler, fs::Permissions::from_mode(0o755)).unwrap();
         }
         write_lib(&root, "bad-pages", "1.0.0", &[],
-            "wasm32posix-cc\nmkdir -p \"$WASM_POSIX_DEP_OUT_DIR/lib\"\nprintf 'data' > \"$WASM_POSIX_DEP_OUT_DIR/lib/out.a\"",
+            "wasm32-kandelo-cc\nmkdir -p \"$KANDELO_DEP_OUT_DIR/lib\"\nprintf 'data' > \"$KANDELO_DEP_OUT_DIR/lib/out.a\"",
             "[outputs]\nlibs = [\"lib/out.a\"]\n");
         let registry = Registry { roots: vec![root.clone()] };
         let mut manifest = registry.load("bad-pages").unwrap();
@@ -25791,11 +25801,11 @@ fork_instrumentation = "disabled"
         let raw = minimal_executable_wasm();
         std::fs::write(&source, &raw).unwrap();
         let key = "a".repeat(64);
-        stamp_program_outputs(&target, &output, &crate::repo_root(), wasm_posix_shared::ABI_VERSION, &key).unwrap();
+        stamp_program_outputs(&target, &output, &crate::repo_root(), kandelo_shared::ABI_VERSION, &key).unwrap();
         let finalized = std::fs::read(&source).unwrap();
         assert_ne!(Sha256::digest(&raw), Sha256::digest(&finalized));
         assert_eq!(crate::build_stamp::read_build_key(&finalized).unwrap(), Some([0xaa; 32]));
-        stamp_program_outputs(&target, &output, &crate::repo_root(), wasm_posix_shared::ABI_VERSION, &key).unwrap();
+        stamp_program_outputs(&target, &output, &crate::repo_root(), kandelo_shared::ABI_VERSION, &key).unwrap();
         assert_eq!(std::fs::read(&source).unwrap(), finalized);
         assert!(!output.join("shared.zip").exists());
     }
@@ -25817,7 +25827,7 @@ fork_instrumentation = "disabled"
 
     #[test]
     fn shared_memory_growth_import_requires_exact_grouped_policy() {
-        use wasm_posix_shared::program_extensions::memory_group_growth_v1 as growth;
+        use kandelo_shared::program_extensions::memory_group_growth_v1 as growth;
         let supported = super::shared_memory_outputs::grouped_program_extensions();
         for (module, name, declaration, allowed) in [
             (growth::MODULE, growth::IMPORT, "func (param i32) (result i32)", true),
@@ -26214,11 +26224,11 @@ fork_instrumentation = "disabled"
         let (manifest, canonical, cache, original) = original_projection_fixture();
         let registry_root = manifest.dir.parent().unwrap().to_path_buf();
         write_lib(&registry_root, "originalconsumer", "1.0.0", &["originalfixture@1.0.0"],
-            r#"test -f "$WASM_POSIX_DEP_ORIGINAL_INPUTS"
-test -f "$WASM_POSIX_DEP_ORIGINALFIXTURE_DIR/originals/app.wasm"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-cp "$WASM_POSIX_DEP_ORIGINAL_INPUTS" "$WASM_POSIX_DEP_OUT_DIR/lib/inputs.json"
-printf 'consumer' > "$WASM_POSIX_DEP_OUT_DIR/lib/libconsumer.a""#,
+            r#"test -f "$KANDELO_DEP_ORIGINAL_INPUTS"
+test -f "$KANDELO_DEP_ORIGINALFIXTURE_DIR/originals/app.wasm"
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+cp "$KANDELO_DEP_ORIGINAL_INPUTS" "$KANDELO_DEP_OUT_DIR/lib/inputs.json"
+printf 'consumer' > "$KANDELO_DEP_OUT_DIR/lib/libconsumer.a""#,
             "[outputs]\nlibs = [\"lib/libconsumer.a\"]\n");
         let registry = Registry { roots: vec![registry_root] };
         let key = manifest_cache_key_sha_for_policy(&manifest, &registry, TargetArch::Wasm32, TEST_ABI, ResolvePolicy::Default).unwrap();
@@ -26371,7 +26381,7 @@ printf 'consumer' > "$WASM_POSIX_DEP_OUT_DIR/lib/libconsumer.a""#,
         };
         let source = fork_instrument::artifact_io::MappedArtifact::snapshot(original.as_slice(), 4096).unwrap();
         let prepared = fork_instrument::original_artifact::attach_original_reference(&source, &reference, 4096).unwrap();
-        let script = format!("{}\nmkdir -p \"$WASM_POSIX_DEP_OUT_DIR/originals\"\n{}",
+        let script = format!("{}\nmkdir -p \"$KANDELO_DEP_OUT_DIR/originals\"\n{}",
             emit_wasm_build_script("app.wasm", prepared.bytes()),
             emit_wasm_build_script("originals/app.wasm", &original));
         write_program(&repo, "originalfixture", "1.0.0", &[], &script, &[("app", "app.wasm")]);
@@ -26649,7 +26659,7 @@ printf 'consumer' > "$WASM_POSIX_DEP_OUT_DIR/lib/libconsumer.a""#,
     // --- ensure_built / build_into_cache tests ---
 
     /// Create a package.toml + build-<name>.sh pair. The build script uses
-    /// `WASM_POSIX_DEP_OUT_DIR` to lay out declared outputs.
+    /// `KANDELO_DEP_OUT_DIR` to lay out declared outputs.
     fn write_lib(
         root: &Path,
         name: &str,
@@ -26861,7 +26871,7 @@ spdx = "TestLicense"
             "1.0.0",
             depends_on,
             &format!(
-                "printf 'ran\\n' >> {:?}\nmkdir -p \"$WASM_POSIX_DEP_OUT_DIR/lib\"\nprintf '%s\\n' {:?} > \"$WASM_POSIX_DEP_OUT_DIR/lib/out.a\"",
+                "printf 'ran\\n' >> {:?}\nmkdir -p \"$KANDELO_DEP_OUT_DIR/lib\"\nprintf '%s\\n' {:?} > \"$KANDELO_DEP_OUT_DIR/lib/out.a\"",
                 counter, name,
             ),
             "[outputs]\nlibs = [\"lib/out.a\"]\n",
@@ -26947,11 +26957,11 @@ spdx = "TestLicense"
             &[],
             // The body uses the contract env vars — verifies they are set.
             r#"
-test -n "$WASM_POSIX_DEP_SOURCE_URL"    || { echo "SOURCE_URL unset"    >&2; exit 1; }
-test -n "$WASM_POSIX_DEP_SOURCE_SHA256" || { echo "SOURCE_SHA256 unset" >&2; exit 1; }
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-touch "$WASM_POSIX_DEP_OUT_DIR/lib/libA.a"
-echo "$WASM_POSIX_DEP_NAME $WASM_POSIX_DEP_VERSION rev$WASM_POSIX_DEP_REVISION" > "$WASM_POSIX_DEP_OUT_DIR/stamp"
+test -n "$KANDELO_DEP_SOURCE_URL"    || { echo "SOURCE_URL unset"    >&2; exit 1; }
+test -n "$KANDELO_DEP_SOURCE_SHA256" || { echo "SOURCE_SHA256 unset" >&2; exit 1; }
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+touch "$KANDELO_DEP_OUT_DIR/lib/libA.a"
+echo "$KANDELO_DEP_NAME $KANDELO_DEP_VERSION rev$KANDELO_DEP_REVISION" > "$KANDELO_DEP_OUT_DIR/stamp"
 "#,
             r#"[outputs]
 libs = ["lib/libA.a"]
@@ -26984,18 +26994,18 @@ libs = ["lib/libA.a"]
             "1.0.0",
             &[],
             r#"
-case "$WASM_POSIX_DEP_WORK_DIR" in /*) ;; *) exit 91 ;; esac
-case "$WASM_POSIX_DEP_OUT_DIR" in /*) ;; *) exit 92 ;; esac
-test -d "$WASM_POSIX_DEP_WORK_DIR"
-test -d "$WASM_POSIX_DEP_OUT_DIR"
-case "$WASM_POSIX_DEP_WORK_DIR/" in "$WASM_POSIX_DEP_OUT_DIR/"*) exit 93 ;; esac
-case "$WASM_POSIX_DEP_OUT_DIR/" in "$WASM_POSIX_DEP_WORK_DIR/"*) exit 94 ;; esac
-mkdir -p "$WASM_POSIX_DEP_WORK_DIR/configure/tree"
-printf 'scratch\n' > "$WASM_POSIX_DEP_WORK_DIR/configure/tree/state"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-touch "$WASM_POSIX_DEP_OUT_DIR/lib/libWork.a"
-printf '%s\n%s\n' "$WASM_POSIX_DEP_WORK_DIR" "$WASM_POSIX_DEP_OUT_DIR" \
-  > "$WASM_POSIX_DEP_OUT_DIR/build-roots"
+case "$KANDELO_DEP_WORK_DIR" in /*) ;; *) exit 91 ;; esac
+case "$KANDELO_DEP_OUT_DIR" in /*) ;; *) exit 92 ;; esac
+test -d "$KANDELO_DEP_WORK_DIR"
+test -d "$KANDELO_DEP_OUT_DIR"
+case "$KANDELO_DEP_WORK_DIR/" in "$KANDELO_DEP_OUT_DIR/"*) exit 93 ;; esac
+case "$KANDELO_DEP_OUT_DIR/" in "$KANDELO_DEP_WORK_DIR/"*) exit 94 ;; esac
+mkdir -p "$KANDELO_DEP_WORK_DIR/configure/tree"
+printf 'scratch\n' > "$KANDELO_DEP_WORK_DIR/configure/tree/state"
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+touch "$KANDELO_DEP_OUT_DIR/lib/libWork.a"
+printf '%s\n%s\n' "$KANDELO_DEP_WORK_DIR" "$KANDELO_DEP_OUT_DIR" \
+  > "$KANDELO_DEP_OUT_DIR/build-roots"
 "#,
             r#"[outputs]
 libs = ["lib/libWork.a"]
@@ -27045,8 +27055,8 @@ libs = ["lib/libWork.a"]
             &[],
             &format!(
                 r#"
-mkdir -p "$WASM_POSIX_DEP_WORK_DIR/partial"
-printf '%s\n%s\n' "$WASM_POSIX_DEP_WORK_DIR" "$WASM_POSIX_DEP_OUT_DIR" > "{}"
+mkdir -p "$KANDELO_DEP_WORK_DIR/partial"
+printf '%s\n%s\n' "$KANDELO_DEP_WORK_DIR" "$KANDELO_DEP_OUT_DIR" > "{}"
 exit 17
 "#,
                 failure_record.display()
@@ -27134,8 +27144,8 @@ BUILD_DIR="$SCRIPT_DIR/libInTree-build"
 rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR"
 touch "$BUILD_DIR/libInTree.a"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-cp "$BUILD_DIR/libInTree.a" "$WASM_POSIX_DEP_OUT_DIR/lib/"
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+cp "$BUILD_DIR/libInTree.a" "$KANDELO_DEP_OUT_DIR/lib/"
 "#,
             r#"[outputs]
 libs = ["lib/libInTree.a"]
@@ -27167,7 +27177,7 @@ libs = ["lib/libInTree.a"]
         assert!(error.contains("libInTree@1.0.0"), "got: {error}");
         assert!(error.contains("wrote into its reviewed recipe tree"), "got: {error}");
         assert!(error.contains("added    libInTree-build"), "got: {error}");
-        assert!(error.contains("WASM_POSIX_DEP_WORK_DIR"), "got: {error}");
+        assert!(error.contains("KANDELO_DEP_WORK_DIR"), "got: {error}");
         assert_eq!(published(), Vec::<std::ffi::OsString>::new(), "in-tree build published");
 
         // A stale tree left by a standalone run is deleted and recreated
@@ -27217,8 +27227,8 @@ libs = ["lib/libInTree.a"]
 mkdir "{sync}/running" || {{ echo "two builds of one key ran at once" >&2; exit 1; }}
 echo ran >> "{sync}/counter"
 read -r _ < "{go}"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-touch "$WASM_POSIX_DEP_OUT_DIR/lib/libKeyLock.a"
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+touch "$KANDELO_DEP_OUT_DIR/lib/libKeyLock.a"
 "#,
                 sync = sync.display(),
                 go = go.display(),
@@ -27306,8 +27316,8 @@ libs = ["lib/libKeyLock.a"]
             &format!(
                 r#"
 echo ran >> "{}/counter"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-touch "$WASM_POSIX_DEP_OUT_DIR/lib/libB.a"
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+touch "$KANDELO_DEP_OUT_DIR/lib/libB.a"
 "#,
                 root.display()
             ),
@@ -27340,7 +27350,7 @@ libs = ["lib/libB.a"]
             "libMemoGit",
             "1.0.0",
             &[],
-            "mkdir -p \"$WASM_POSIX_DEP_OUT_DIR/lib\"; touch \"$WASM_POSIX_DEP_OUT_DIR/lib/libMemoGit.a\"",
+            "mkdir -p \"$KANDELO_DEP_OUT_DIR/lib\"; touch \"$KANDELO_DEP_OUT_DIR/lib/libMemoGit.a\"",
             "[outputs]\nlibs = [\"lib/libMemoGit.a\"]\n",
         );
         let package_dir = root.join("libMemoGit");
@@ -27440,8 +27450,8 @@ commit = "1111111111111111111111111111111111111111"
             "libT",
             "1.0.0",
             &[],
-            r#"test "$WASM_POSIX_DEP_TARGET_ARCH" = "wasm32" || { echo "TARGET_ARCH=$WASM_POSIX_DEP_TARGET_ARCH" >&2; exit 1; }
-mkdir -p $WASM_POSIX_DEP_OUT_DIR/lib && touch $WASM_POSIX_DEP_OUT_DIR/lib/libT.a"#,
+            r#"test "$KANDELO_DEP_TARGET_ARCH" = "wasm32" || { echo "TARGET_ARCH=$KANDELO_DEP_TARGET_ARCH" >&2; exit 1; }
+mkdir -p $KANDELO_DEP_OUT_DIR/lib && touch $KANDELO_DEP_OUT_DIR/lib/libT.a"#,
             "[outputs]\nlibs = [\"lib/libT.a\"]\n",
         );
         let reg = Registry { roots: vec![root] };
@@ -27499,8 +27509,8 @@ mkdir -p $WASM_POSIX_DEP_OUT_DIR/lib && touch $WASM_POSIX_DEP_OUT_DIR/lib/libT.a
 
         let mut command = Command::new("bash");
         command.arg("-c").arg(
-            "printf '%s\\n%s\\n' \"$WASM_POSIX_BUILD_GIT_EXAMPLE_TAP_CORE_DIR\" \
-             \"$WASM_POSIX_BUILD_GIT_EXAMPLE_TAP_CORE_COMMIT\"",
+            "printf '%s\\n%s\\n' \"$KANDELO_BUILD_GIT_EXAMPLE_TAP_CORE_DIR\" \
+             \"$KANDELO_BUILD_GIT_EXAMPLE_TAP_CORE_COMMIT\"",
         );
         provisioned.export_to(&mut command);
         let output = command.output().unwrap();
@@ -27969,7 +27979,7 @@ mkdir -p $WASM_POSIX_DEP_OUT_DIR/lib && touch $WASM_POSIX_DEP_OUT_DIR/lib/libT.a
             "1.0.0",
             &[],
             // Script succeeds but does NOT create the declared lib.
-            r#"mkdir -p "$WASM_POSIX_DEP_OUT_DIR""#,
+            r#"mkdir -p "$KANDELO_DEP_OUT_DIR""#,
             r#"[outputs]
 libs = ["lib/libC.a"]
 "#,
@@ -28021,8 +28031,8 @@ libs = ["lib/libC.a"]
             "libRuntimeMissing",
             "1.0.0",
             &[],
-            r#"mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-touch "$WASM_POSIX_DEP_OUT_DIR/lib/libRuntimeMissing.a""#,
+            r#"mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+touch "$KANDELO_DEP_OUT_DIR/lib/libRuntimeMissing.a""#,
             r#"[outputs]
 libs = ["lib/libRuntimeMissing.a"]
 files = ["share/runtime.dat"]
@@ -28046,9 +28056,9 @@ files = ["share/runtime.dat"]
             "libRuntime",
             "1.0.0",
             &[],
-            r#"mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib" "$WASM_POSIX_DEP_OUT_DIR/share"
-touch "$WASM_POSIX_DEP_OUT_DIR/lib/libRuntime.a"
-printf runtime > "$WASM_POSIX_DEP_OUT_DIR/share/runtime.dat""#,
+            r#"mkdir -p "$KANDELO_DEP_OUT_DIR/lib" "$KANDELO_DEP_OUT_DIR/share"
+touch "$KANDELO_DEP_OUT_DIR/lib/libRuntime.a"
+printf runtime > "$KANDELO_DEP_OUT_DIR/share/runtime.dat""#,
             r#"[outputs]
 libs = ["lib/libRuntime.a"]
 files = ["share/runtime.dat"]
@@ -28074,8 +28084,8 @@ files = ["share/runtime.dat"]
             "libRuntimeDirectory",
             "1.0.0",
             &[],
-            r#"mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib" "$WASM_POSIX_DEP_OUT_DIR/share/runtime.dat"
-touch "$WASM_POSIX_DEP_OUT_DIR/lib/libRuntimeDirectory.a""#,
+            r#"mkdir -p "$KANDELO_DEP_OUT_DIR/lib" "$KANDELO_DEP_OUT_DIR/share/runtime.dat"
+touch "$KANDELO_DEP_OUT_DIR/lib/libRuntimeDirectory.a""#,
             r#"[outputs]
 libs = ["lib/libRuntimeDirectory.a"]
 files = ["share/runtime.dat"]
@@ -28102,9 +28112,9 @@ files = ["share/runtime.dat"]
             "1.0.0",
             &[],
             &format!(
-                r#"mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib" "$WASM_POSIX_DEP_OUT_DIR/share"
-touch "$WASM_POSIX_DEP_OUT_DIR/lib/libRuntimeSymlinkEscape.a"
-ln -s {:?} "$WASM_POSIX_DEP_OUT_DIR/share/runtime.dat""#,
+                r#"mkdir -p "$KANDELO_DEP_OUT_DIR/lib" "$KANDELO_DEP_OUT_DIR/share"
+touch "$KANDELO_DEP_OUT_DIR/lib/libRuntimeSymlinkEscape.a"
+ln -s {:?} "$KANDELO_DEP_OUT_DIR/share/runtime.dat""#,
                 outside
             ),
             r#"[outputs]
@@ -28277,8 +28287,8 @@ libs = ["lib/libE.a"]
             "1.0.0",
             &[],
             r#"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/include"
-echo "foo header body" > "$WASM_POSIX_DEP_OUT_DIR/include/foo.h"
+mkdir -p "$KANDELO_DEP_OUT_DIR/include"
+echo "foo header body" > "$KANDELO_DEP_OUT_DIR/include/foo.h"
 "#,
             r#"[outputs]
 headers = ["include/foo.h"]
@@ -28290,19 +28300,19 @@ headers = ["include/foo.h"]
             "1.0.0",
             &["libFoo@1.0.0"],
             r#"
-test -n "${WASM_POSIX_DEP_LIBFOO_DIR:-}" || { echo "LIBFOO_DIR not set" >&2; exit 1; }
-test -f "$WASM_POSIX_DEP_LIBFOO_DIR/include/foo.h" || { echo "foo.h missing" >&2; exit 1; }
-test -n "${WASM_POSIX_BINARY_CACHE_ROOT:-}" || { echo "BINARY_CACHE_ROOT not set" >&2; exit 1; }
-cache_root_real="$(cd "$WASM_POSIX_BINARY_CACHE_ROOT" && pwd -P)"
-dep_dir_real="$(cd "$WASM_POSIX_DEP_LIBFOO_DIR" && pwd -P)"
+test -n "${KANDELO_DEP_LIBFOO_DIR:-}" || { echo "LIBFOO_DIR not set" >&2; exit 1; }
+test -f "$KANDELO_DEP_LIBFOO_DIR/include/foo.h" || { echo "foo.h missing" >&2; exit 1; }
+test -n "${KANDELO_BINARY_CACHE_ROOT:-}" || { echo "BINARY_CACHE_ROOT not set" >&2; exit 1; }
+cache_root_real="$(cd "$KANDELO_BINARY_CACHE_ROOT" && pwd -P)"
+dep_dir_real="$(cd "$KANDELO_DEP_LIBFOO_DIR" && pwd -P)"
 case "$dep_dir_real/" in
   "$cache_root_real/libs/"*) ;;
   *) echo "direct dependency escaped selected cache root" >&2; exit 1 ;;
 esac
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-cp "$WASM_POSIX_DEP_LIBFOO_DIR/include/foo.h" "$WASM_POSIX_DEP_OUT_DIR/lib/libBar.a"
-printf '%s\n%s\n' "$WASM_POSIX_BINARY_CACHE_ROOT" "$WASM_POSIX_DEP_LIBFOO_DIR" \
-  > "$WASM_POSIX_DEP_OUT_DIR/cache-root-handoff"
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+cp "$KANDELO_DEP_LIBFOO_DIR/include/foo.h" "$KANDELO_DEP_OUT_DIR/lib/libBar.a"
+printf '%s\n%s\n' "$KANDELO_BINARY_CACHE_ROOT" "$KANDELO_DEP_LIBFOO_DIR" \
+  > "$KANDELO_DEP_OUT_DIR/cache-root-handoff"
 "#,
             r#"[outputs]
 libs = ["lib/libBar.a"]
@@ -28341,7 +28351,7 @@ libs = ["lib/libBar.a"]
     //
     // autoconf bakes `--prefix` into generated `.pc` / `.la` files at
     // configure time. Our build scripts configure with
-    // `--prefix=$WASM_POSIX_DEP_OUT_DIR` — the temp dir. After the
+    // `--prefix=$KANDELO_DEP_OUT_DIR` — the temp dir. After the
     // atomic rename into the canonical cache path, those baked-in
     // strings point at a temp directory that no longer exists. The
     // resolver must rewrite them before (or as part of) the install
@@ -28358,9 +28368,9 @@ libs = ["lib/libBar.a"]
             "1.0.0",
             &[],
             r#"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/share/pkgconfig"
-cat > "$WASM_POSIX_DEP_OUT_DIR/share/pkgconfig/libSharePc.pc" <<PCEOF
-prefix=$WASM_POSIX_DEP_OUT_DIR
+mkdir -p "$KANDELO_DEP_OUT_DIR/share/pkgconfig"
+cat > "$KANDELO_DEP_OUT_DIR/share/pkgconfig/libSharePc.pc" <<PCEOF
+prefix=$KANDELO_DEP_OUT_DIR
 pkgdatadir=\${prefix}/share/libSharePc
 Name: libSharePc
 Version: 1.0.0
@@ -28392,13 +28402,13 @@ pkgconfig = ["share/pkgconfig/libSharePc.pc"]
             "libPc",
             "1.0.0",
             &[],
-            // Bakes `prefix=$WASM_POSIX_DEP_OUT_DIR` into the .pc
+            // Bakes `prefix=$KANDELO_DEP_OUT_DIR` into the .pc
             // file — the same mistake autoconf makes.
             r#"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib/pkgconfig"
-touch "$WASM_POSIX_DEP_OUT_DIR/lib/libPc.a"
-cat > "$WASM_POSIX_DEP_OUT_DIR/lib/pkgconfig/libPc.pc" <<PCEOF
-prefix=$WASM_POSIX_DEP_OUT_DIR
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib/pkgconfig"
+touch "$KANDELO_DEP_OUT_DIR/lib/libPc.a"
+cat > "$KANDELO_DEP_OUT_DIR/lib/pkgconfig/libPc.pc" <<PCEOF
+prefix=$KANDELO_DEP_OUT_DIR
 libdir=\${prefix}/lib
 Name: libPc
 Version: 1.0.0
@@ -28438,11 +28448,11 @@ pkgconfig = ["lib/pkgconfig/libPc.pc"]
             &[],
             // libtool writes `libdir='<prefix>/lib'` — same problem.
             r#"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-touch "$WASM_POSIX_DEP_OUT_DIR/lib/libLa.a"
-cat > "$WASM_POSIX_DEP_OUT_DIR/lib/libLa.la" <<LAEOF
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+touch "$KANDELO_DEP_OUT_DIR/lib/libLa.a"
+cat > "$KANDELO_DEP_OUT_DIR/lib/libLa.la" <<LAEOF
 # Generated by libtool
-libdir='$WASM_POSIX_DEP_OUT_DIR/lib'
+libdir='$KANDELO_DEP_OUT_DIR/lib'
 old_library='libLa.a'
 LAEOF
 "#,
@@ -28481,16 +28491,16 @@ libs = ["lib/libLa.a"]
             "1.0.0",
             &[],
             r#"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib/pkgconfig"
-touch "$WASM_POSIX_DEP_OUT_DIR/lib/libSym.a"
-cat > "$WASM_POSIX_DEP_OUT_DIR/lib/pkgconfig/libSym1.pc" <<PCEOF
-prefix=$WASM_POSIX_DEP_OUT_DIR
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib/pkgconfig"
+touch "$KANDELO_DEP_OUT_DIR/lib/libSym.a"
+cat > "$KANDELO_DEP_OUT_DIR/lib/pkgconfig/libSym1.pc" <<PCEOF
+prefix=$KANDELO_DEP_OUT_DIR
 libdir=\${prefix}/lib
 Name: libSym
 Version: 1.0.0
 Libs: -L\${libdir} -lSym
 PCEOF
-ln -s libSym1.pc "$WASM_POSIX_DEP_OUT_DIR/lib/pkgconfig/libSym.pc"
+ln -s libSym1.pc "$KANDELO_DEP_OUT_DIR/lib/pkgconfig/libSym.pc"
 "#,
             r#"[outputs]
 libs = ["lib/libSym.a"]
@@ -28684,8 +28694,8 @@ spdx = "BSD-3-Clause"
             "1.0.0",
             &[],
             r#"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-touch "$WASM_POSIX_DEP_OUT_DIR/lib/libA.a"
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+touch "$KANDELO_DEP_OUT_DIR/lib/libA.a"
 "#,
             r#"[outputs]
 libs = ["lib/libA.a"]
@@ -28739,7 +28749,7 @@ libs = ["lib/libA.a"]
         );
     }
 
-    /// `WASM_POSIX_DEP_PKG_CONFIG_PATH` is a colon-joined list of every
+    /// `KANDELO_DEP_PKG_CONFIG_PATH` is a colon-joined list of every
     /// transitively-resolved lib's `lib/pkgconfig/` directory. Consumers
     /// (e.g., wget, git) prepend it to `PKG_CONFIG_PATH` so pkg-config
     /// can chase `Requires.private` chains across the whole dep graph
@@ -28750,7 +28760,7 @@ libs = ["lib/libA.a"]
     ///       <- libBar (deps libFoo, ships pkgconfig)
     ///         <- libBaz (deps libBar — libFoo is transitive only)
     ///
-    /// libBaz's build script asserts that `WASM_POSIX_DEP_PKG_CONFIG_PATH`
+    /// libBaz's build script asserts that `KANDELO_DEP_PKG_CONFIG_PATH`
     /// contains BOTH libFoo's and libBar's pkgconfig dirs. Order is not
     /// fixed — we match either ordering via case patterns.
     #[test]
@@ -28765,10 +28775,10 @@ libs = ["lib/libA.a"]
             "1.0.0",
             &[],
             r#"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib/pkgconfig"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/include"
-touch "$WASM_POSIX_DEP_OUT_DIR/include/foo.h"
-cat > "$WASM_POSIX_DEP_OUT_DIR/lib/pkgconfig/libFoo.pc" <<'PCEOF'
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib/pkgconfig"
+mkdir -p "$KANDELO_DEP_OUT_DIR/include"
+touch "$KANDELO_DEP_OUT_DIR/include/foo.h"
+cat > "$KANDELO_DEP_OUT_DIR/lib/pkgconfig/libFoo.pc" <<'PCEOF'
 Name: libFoo
 Version: 1.0.0
 PCEOF
@@ -28786,10 +28796,10 @@ pkgconfig = ["lib/pkgconfig/libFoo.pc"]
             "1.0.0",
             &["libFoo@1.0.0"],
             r#"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib/pkgconfig"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/include"
-touch "$WASM_POSIX_DEP_OUT_DIR/include/bar.h"
-cat > "$WASM_POSIX_DEP_OUT_DIR/lib/pkgconfig/libBar.pc" <<'PCEOF'
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib/pkgconfig"
+mkdir -p "$KANDELO_DEP_OUT_DIR/include"
+touch "$KANDELO_DEP_OUT_DIR/include/bar.h"
+cat > "$KANDELO_DEP_OUT_DIR/lib/pkgconfig/libBar.pc" <<'PCEOF'
 Name: libBar
 Version: 1.0.0
 Requires: libFoo
@@ -28802,7 +28812,7 @@ pkgconfig = ["lib/pkgconfig/libBar.pc"]
         );
 
         // libBaz: depends on libBar (libFoo is transitive). Build script
-        // asserts WASM_POSIX_DEP_PKG_CONFIG_PATH contains both libFoo
+        // asserts KANDELO_DEP_PKG_CONFIG_PATH contains both libFoo
         // and libBar pkgconfig dirs (order-insensitive).
         write_lib(
             &root,
@@ -28810,21 +28820,21 @@ pkgconfig = ["lib/pkgconfig/libBar.pc"]
             "1.0.0",
             &["libBar@1.0.0"],
             r#"
-test -n "${WASM_POSIX_DEP_PKG_CONFIG_PATH:-}" || {
-    echo "WASM_POSIX_DEP_PKG_CONFIG_PATH unset" >&2
+test -n "${KANDELO_DEP_PKG_CONFIG_PATH:-}" || {
+    echo "KANDELO_DEP_PKG_CONFIG_PATH unset" >&2
     exit 1
 }
-case "$WASM_POSIX_DEP_PKG_CONFIG_PATH" in
+case "$KANDELO_DEP_PKG_CONFIG_PATH" in
     *libFoo*lib/pkgconfig*libBar*lib/pkgconfig*) : ;;
     *libBar*lib/pkgconfig*libFoo*lib/pkgconfig*) : ;;
     *)
-        echo "WASM_POSIX_DEP_PKG_CONFIG_PATH does not contain both libFoo and libBar pkgconfig dirs:" >&2
-        echo "  $WASM_POSIX_DEP_PKG_CONFIG_PATH" >&2
+        echo "KANDELO_DEP_PKG_CONFIG_PATH does not contain both libFoo and libBar pkgconfig dirs:" >&2
+        echo "  $KANDELO_DEP_PKG_CONFIG_PATH" >&2
         exit 1
         ;;
 esac
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-touch "$WASM_POSIX_DEP_OUT_DIR/lib/libBaz.a"
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+touch "$KANDELO_DEP_OUT_DIR/lib/libBaz.a"
 "#,
             r#"[outputs]
 libs = ["lib/libBaz.a"]
@@ -28838,7 +28848,7 @@ libs = ["lib/libBaz.a"]
 
     /// An architecture-independent dependency installs its `.pc` under
     /// `share/pkgconfig/`, the second directory pkg-config searches under
-    /// a prefix. The consumer's `WASM_POSIX_DEP_PKG_CONFIG_PATH` carries it.
+    /// a prefix. The consumer's `KANDELO_DEP_PKG_CONFIG_PATH` carries it.
     #[test]
     fn pkg_config_path_includes_share_pkgconfig() {
         let root = tempdir("pcshare-reg");
@@ -28849,8 +28859,8 @@ libs = ["lib/libBaz.a"]
             "1.0.0",
             &[],
             r#"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/share/pkgconfig"
-cat > "$WASM_POSIX_DEP_OUT_DIR/share/pkgconfig/libData.pc" <<'PCEOF'
+mkdir -p "$KANDELO_DEP_OUT_DIR/share/pkgconfig"
+cat > "$KANDELO_DEP_OUT_DIR/share/pkgconfig/libData.pc" <<'PCEOF'
 Name: libData
 Version: 1.0.0
 PCEOF
@@ -28865,15 +28875,15 @@ pkgconfig = ["share/pkgconfig/libData.pc"]
             "1.0.0",
             &["libData@1.0.0"],
             r#"
-case "$WASM_POSIX_DEP_PKG_CONFIG_PATH" in
+case "$KANDELO_DEP_PKG_CONFIG_PATH" in
     *libData*share/pkgconfig*) : ;;
     *)
-        echo "WASM_POSIX_DEP_PKG_CONFIG_PATH lacks libData's share/pkgconfig: $WASM_POSIX_DEP_PKG_CONFIG_PATH" >&2
+        echo "KANDELO_DEP_PKG_CONFIG_PATH lacks libData's share/pkgconfig: $KANDELO_DEP_PKG_CONFIG_PATH" >&2
         exit 1
         ;;
 esac
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-touch "$WASM_POSIX_DEP_OUT_DIR/lib/libUser.a"
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+touch "$KANDELO_DEP_OUT_DIR/lib/libUser.a"
 "#,
             r#"[outputs]
 libs = ["lib/libUser.a"]
@@ -28887,7 +28897,7 @@ libs = ["lib/libUser.a"]
 
     /// Libs without a `lib/pkgconfig/` directory (e.g., ncurses ships a
     /// `.pc` file optionally; some libs ship none at all) must be SKIPPED
-    /// when composing `WASM_POSIX_DEP_PKG_CONFIG_PATH`. Otherwise we'd
+    /// when composing `KANDELO_DEP_PKG_CONFIG_PATH`. Otherwise we'd
     /// hand pkg-config a list of nonexistent search paths, which clutters
     /// diagnostics and (for some pkg-config versions) errors out.
     #[test]
@@ -28902,8 +28912,8 @@ libs = ["lib/libUser.a"]
             "1.0.0",
             &[],
             r#"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/include"
-touch "$WASM_POSIX_DEP_OUT_DIR/include/nopc.h"
+mkdir -p "$KANDELO_DEP_OUT_DIR/include"
+touch "$KANDELO_DEP_OUT_DIR/include/nopc.h"
 "#,
             r#"[outputs]
 headers = ["include/nopc.h"]
@@ -28911,7 +28921,7 @@ headers = ["include/nopc.h"]
         );
 
         // libConsumer: depends on libNoPc. Asserts that
-        // WASM_POSIX_DEP_PKG_CONFIG_PATH does NOT contain libNoPc's path,
+        // KANDELO_DEP_PKG_CONFIG_PATH does NOT contain libNoPc's path,
         // even as an empty entry. Empty string is acceptable.
         write_lib(
             &root,
@@ -28920,16 +28930,16 @@ headers = ["include/nopc.h"]
             &["libNoPc@1.0.0"],
             r#"
 # Set defaults so set -u doesn't trip.
-: "${WASM_POSIX_DEP_PKG_CONFIG_PATH:=}"
-case "$WASM_POSIX_DEP_PKG_CONFIG_PATH" in
+: "${KANDELO_DEP_PKG_CONFIG_PATH:=}"
+case "$KANDELO_DEP_PKG_CONFIG_PATH" in
     *libNoPc*)
-        echo "WASM_POSIX_DEP_PKG_CONFIG_PATH must skip libs without pkgconfig dirs:" >&2
-        echo "  $WASM_POSIX_DEP_PKG_CONFIG_PATH" >&2
+        echo "KANDELO_DEP_PKG_CONFIG_PATH must skip libs without pkgconfig dirs:" >&2
+        echo "  $KANDELO_DEP_PKG_CONFIG_PATH" >&2
         exit 1
         ;;
 esac
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-touch "$WASM_POSIX_DEP_OUT_DIR/lib/libConsumer.a"
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+touch "$KANDELO_DEP_OUT_DIR/lib/libConsumer.a"
 "#,
             r#"[outputs]
 libs = ["lib/libConsumer.a"]
@@ -29087,7 +29097,7 @@ wasm = "vim.wasm"
             "0.1.0",
             &[],
             // Build script does NOT produce miss.wasm.
-            r#"mkdir -p "$WASM_POSIX_DEP_OUT_DIR""#,
+            r#"mkdir -p "$KANDELO_DEP_OUT_DIR""#,
             &[("miss", "miss.wasm")],
         );
         let reg = Registry { roots: vec![root] };
@@ -29108,7 +29118,7 @@ wasm = "vim.wasm"
             &[],
             &format!(
                 r#"{}
-printf runtime-data > "$WASM_POSIX_DEP_OUT_DIR/icu.dat""#,
+printf runtime-data > "$KANDELO_DEP_OUT_DIR/icu.dat""#,
                 emit_wasm_build_script("runtimeprog.wasm", &minimal_executable_wasm()),
             ),
             &[("runtimeprog", "runtimeprog.wasm")],
@@ -29666,13 +29676,13 @@ wasm = "{artifact}"
             )
             .unwrap();
             let mut local_bytes = if package == "kernel" {
-                wasm_exporting_names(wasm_posix_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS)
+                wasm_exporting_names(kandelo_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS)
             } else {
                 minimal_executable_wasm()
             };
             local_bytes.extend(wasm_custom_section("identity", b"local"));
             let mut fetched_bytes = if package == "kernel" {
-                wasm_exporting_names(wasm_posix_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS)
+                wasm_exporting_names(kandelo_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS)
             } else {
                 minimal_executable_wasm()
             };
@@ -31383,7 +31393,7 @@ wasm = "scalar.zip"
             &[],
             &format!(
                 r#"{}
-ln -s {:?} "$WASM_POSIX_DEP_OUT_DIR/icu.dat""#,
+ln -s {:?} "$KANDELO_DEP_OUT_DIR/icu.dat""#,
                 emit_wasm_build_script("runtimesymlink.wasm", &minimal_executable_wasm()),
                 outside
             ),
@@ -31597,7 +31607,7 @@ wasm = "bad.wasm"
         // an ABI 43 vim.wasm reached an ABI 44 desktop. Check the value.
         let stale = wasm_exporting_names_declaring_abi(
             &EXECUTABLE_PROGRAM_REQUIRED_EXPORTS,
-            wasm_posix_shared::ABI_VERSION - 1,
+            kandelo_shared::ABI_VERSION - 1,
         );
         let failures = wasm_artifact_policy_failures_for(
             &stale,
@@ -31608,8 +31618,8 @@ wasm = "bad.wasm"
         assert!(
             failures[0].contains(&format!(
                 "declares __abi_version {}, expected current ABI {}",
-                wasm_posix_shared::ABI_VERSION - 1,
-                wasm_posix_shared::ABI_VERSION,
+                kandelo_shared::ABI_VERSION - 1,
+                kandelo_shared::ABI_VERSION,
             )),
             "got: {failures:?}",
         );
@@ -31674,7 +31684,7 @@ wasm = "bad.wasm"
 
     #[test]
     fn program_artifact_policy_requires_side_boundary_instrumentation_for_dylink_modules() {
-        use wasm_posix_shared::abi;
+        use kandelo_shared::abi;
 
         let mut uninstrumented = b"\0asm\x01\0\0\0".to_vec();
         uninstrumented.extend(wasm_custom_section("dylink.0", &[]));
@@ -31746,7 +31756,7 @@ wasm = "kernel.wasm"
         let out = tempdir("prog-out-kernel-host-adapter-export-policy");
         fs::write(
             out.join("kernel.wasm"),
-            wasm_exporting_names(wasm_posix_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS),
+            wasm_exporting_names(kandelo_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS),
         )
         .unwrap();
         let m = DepsManifest::parse(
@@ -32201,7 +32211,7 @@ spdx = "BSD-3-Clause"
     /// OUT_DIR under `<cache>/sources/...`. The script gets the same
     /// env-var contract as lib/program builds (OUT_DIR + NAME +
     /// VERSION + ...), so a marker file written via
-    /// `$WASM_POSIX_DEP_OUT_DIR/marker` lands in the canonical path.
+    /// `$KANDELO_DEP_OUT_DIR/marker` lands in the canonical path.
     ///
     /// Phase A-bis Task 2: `[build].script_path` is repo-root-relative,
     /// so the test pins `repo_root = manifest_dir` via
@@ -32217,7 +32227,7 @@ spdx = "BSD-3-Clause"
         let script = manifest_dir.join("custom.sh");
         std::fs::write(
             &script,
-            "#!/bin/bash\nset -e\necho hi > \"$WASM_POSIX_DEP_OUT_DIR/marker\"\n",
+            "#!/bin/bash\nset -e\necho hi > \"$KANDELO_DEP_OUT_DIR/marker\"\n",
         )
         .unwrap();
         #[cfg(unix)]
@@ -32317,7 +32327,7 @@ script_path = "noop.sh"
 
     /// C.6: a direct `depends_on` of a `kind = "source"` manifest
     /// surfaces to the consumer's build script under
-    /// `WASM_POSIX_DEP_<NAME>_SRC_DIR` — *not* the `*_DIR` suffix used
+    /// `KANDELO_DEP_<NAME>_SRC_DIR` — *not* the `*_DIR` suffix used
     /// for library/program deps. Per design 12, the suffix is
     /// self-documenting: `_SRC_DIR` means an unbuilt source tree,
     /// `_DIR` means a built-artifact root with `lib/`, `include/`, etc.
@@ -32335,7 +32345,7 @@ script_path = "noop.sh"
         let foo_script = foo_dir.join("custom.sh");
         std::fs::write(
             &foo_script,
-            "#!/bin/bash\nset -e\necho hi > \"$WASM_POSIX_DEP_OUT_DIR/marker\"\n",
+            "#!/bin/bash\nset -e\necho hi > \"$KANDELO_DEP_OUT_DIR/marker\"\n",
         )
         .unwrap();
         #[cfg(unix)]
@@ -32381,11 +32391,11 @@ script_path = "foo-source/custom.sh"
             &["foo-source@1.0"],
             r#"
 set -eu
-test -n "${WASM_POSIX_DEP_FOO_SOURCE_SRC_DIR:-}" || { echo "FOO_SOURCE_SRC_DIR not set" >&2; exit 1; }
-test -d "$WASM_POSIX_DEP_FOO_SOURCE_SRC_DIR" || { echo "FOO_SOURCE_SRC_DIR not a directory" >&2; exit 1; }
-test -z "${WASM_POSIX_DEP_FOO_SOURCE_DIR:-}" || { echo "FOO_SOURCE_DIR should NOT be set for source-kind dep" >&2; exit 1; }
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-echo ok > "$WASM_POSIX_DEP_OUT_DIR/lib/libconsumer.a"
+test -n "${KANDELO_DEP_FOO_SOURCE_SRC_DIR:-}" || { echo "FOO_SOURCE_SRC_DIR not set" >&2; exit 1; }
+test -d "$KANDELO_DEP_FOO_SOURCE_SRC_DIR" || { echo "FOO_SOURCE_SRC_DIR not a directory" >&2; exit 1; }
+test -z "${KANDELO_DEP_FOO_SOURCE_DIR:-}" || { echo "FOO_SOURCE_DIR should NOT be set for source-kind dep" >&2; exit 1; }
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+echo ok > "$KANDELO_DEP_OUT_DIR/lib/libconsumer.a"
 "#,
             r#"[outputs]
 libs = ["lib/libconsumer.a"]
@@ -32687,8 +32697,8 @@ version_constraint = "{constraint}"
             &format!(
                 r#"
 echo ran >> "{}/counter"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-touch "$WASM_POSIX_DEP_OUT_DIR/lib/libF1.a"
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+touch "$KANDELO_DEP_OUT_DIR/lib/libF1.a"
 "#,
                 root.display()
             ),
@@ -32751,8 +32761,8 @@ libs = ["lib/libF1.a"]
             &format!(
                 r#"
 echo ran >> "{}/counter-a"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-touch "$WASM_POSIX_DEP_OUT_DIR/lib/libF3a.a"
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+touch "$KANDELO_DEP_OUT_DIR/lib/libF3a.a"
 "#,
                 root.display()
             ),
@@ -32768,8 +32778,8 @@ libs = ["lib/libF3a.a"]
             &format!(
                 r#"
 echo ran >> "{}/counter-b"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-touch "$WASM_POSIX_DEP_OUT_DIR/lib/libF3b.a"
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+touch "$KANDELO_DEP_OUT_DIR/lib/libF3b.a"
 "#,
                 root.display()
             ),
@@ -33008,7 +33018,7 @@ libs = ["lib/libF3b.a"]
         );
         for invalid in ["", "default", "source-only", "source-only-v2"] {
             let error = parse_resolution_policy(Some(OsStr::new(invalid))).unwrap_err();
-            assert!(error.contains("WASM_POSIX_RESOLUTION_POLICY"), "got: {error}");
+            assert!(error.contains("KANDELO_RESOLUTION_POLICY"), "got: {error}");
         }
         #[cfg(unix)]
         {
@@ -33197,7 +33207,7 @@ libs = ["lib/libF3b.a"]
         assert_ne!(default, source_only);
         assert_eq!(
             hex(&default),
-            "827c412d8a21cd830e120fde25f2eabd8b0ffb7ca9385b4fc31b83054fcfdae1",
+            "cc7be0319fcc30cda109ccd1d0a0b7a39a06219335e11a36dc72cdd3ba1108ef",
             "Default policy remains byte-identical"
         );
         assert_eq!(
@@ -33205,7 +33215,7 @@ libs = ["lib/libF3b.a"]
             // Regenerated when the build script became an implicit
             // source-only input (the fixture does not list its script), and
             // when the ABI-contract digest became the program digest (v2).
-            "f6b899183fc55f3b8073bf4ed2b87a75bcd5e69bdd096590ce519461af8a90b7",
+            "af885b4a3e33d305770afd8cfedc5d6ddbbc8971a39c0fa00ab2b28192f05c8b",
             "this golden binds the exact source-only-v1 provider-domain bytes"
         );
     }
@@ -33946,7 +33956,7 @@ libs = ["lib/libF3b.a"]
             &kernel.dir,
             &reg,
             TargetArch::Wasm32,
-            wasm_posix_shared::ABI_VERSION,
+            kandelo_shared::ABI_VERSION,
         )
         .expect("key before");
 
@@ -33960,7 +33970,7 @@ libs = ["lib/libF3b.a"]
             &kernel.dir,
             &reg,
             TargetArch::Wasm32,
-            wasm_posix_shared::ABI_VERSION,
+            kandelo_shared::ABI_VERSION,
         )
         .expect("key after");
 
@@ -34041,7 +34051,7 @@ libs = ["lib/libF3b.a"]
                 &tmp.join("packages/registry").join(name),
                 &registry,
                 TargetArch::Wasm32,
-                wasm_posix_shared::ABI_VERSION,
+                kandelo_shared::ABI_VERSION,
             )
             .unwrap_or_else(|error| panic!("{name} key: {error}"))
         };
@@ -34100,7 +34110,7 @@ libs = ["lib/libF3b.a"]
         let mut bytes = b"\0asm\x01\0\0\0".to_vec();
         bytes.extend(wasm_section(1, vec![0x01, 0x60, 0x03, 0x7f, 0x7f, 0x7f, 0x01, 0x7f]));
         let mut imports = vec![0x01];
-        imports.extend(wasm_name(wasm_posix_shared::program_extensions::kgpu_v2::MODULE));
+        imports.extend(wasm_name(kandelo_shared::program_extensions::kgpu_v2::MODULE));
         imports.extend(wasm_name("__kandelo_kgpu_v2"));
         imports.push(0x00); // func import
         imports.push(0x00); // type index
@@ -34253,11 +34263,11 @@ libs = ["lib/libc++.a"]
             ("LLVM_VERSION".to_string(), "23.1.3".into()),
             ("LLVM_PREFIX".to_string(), prefix.as_os_str().to_owned()),
             (
-                "WASM_POSIX_LLVM_LIBCXX_SOURCE".to_string(),
+                "KANDELO_LLVM_LIBCXX_SOURCE".to_string(),
                 libcxx.as_os_str().to_owned(),
             ),
             (
-                "WASM_POSIX_LLVM_LIBUNWIND_SOURCE".to_string(),
+                "KANDELO_LLVM_LIBUNWIND_SOURCE".to_string(),
                 libunwind.as_os_str().to_owned(),
             ),
         ]);
@@ -34367,7 +34377,7 @@ libs = ["lib/libc++.a"]
         std::fs::write(second_libcxx.join("runtimes/CMakeLists.txt"), "cmake").unwrap();
         let mut changed_environment = environment.clone();
         changed_environment.insert(
-            "WASM_POSIX_LLVM_LIBCXX_SOURCE".to_string(),
+            "KANDELO_LLVM_LIBCXX_SOURCE".to_string(),
             second_libcxx.as_os_str().to_owned(),
         );
         assert_ne!(
@@ -34380,7 +34390,7 @@ libs = ["lib/libc++.a"]
         std::fs::create_dir_all(second_libunwind.join("libunwind")).unwrap();
         changed_environment = environment.clone();
         changed_environment.insert(
-            "WASM_POSIX_LLVM_LIBUNWIND_SOURCE".to_string(),
+            "KANDELO_LLVM_LIBUNWIND_SOURCE".to_string(),
             second_libunwind.as_os_str().to_owned(),
         );
         assert_ne!(
@@ -34437,7 +34447,7 @@ libs = ["lib/libc++.a"]
         .contains("absolute"));
         invalid_environment = environment.clone();
         invalid_environment.insert(
-            "WASM_POSIX_LLVM_LIBCXX_SOURCE".to_string(),
+            "KANDELO_LLVM_LIBCXX_SOURCE".to_string(),
             prefix.as_os_str().to_owned(),
         );
         assert!(dev_shell_source_identity_with_environment(
@@ -34463,7 +34473,7 @@ libs = ["lib/libc++.a"]
 
         invalid_environment = environment.clone();
         invalid_environment.insert(
-            "WASM_POSIX_LLVM_LIBCXX_SOURCE".to_string(),
+            "KANDELO_LLVM_LIBCXX_SOURCE".to_string(),
             store.join("missing-source").as_os_str().to_owned(),
         );
         assert!(dev_shell_source_identity_with_environment(
@@ -34478,7 +34488,7 @@ libs = ["lib/libc++.a"]
         symlink(&libcxx, &libcxx_link).unwrap();
         invalid_environment = environment.clone();
         invalid_environment.insert(
-            "WASM_POSIX_LLVM_LIBCXX_SOURCE".to_string(),
+            "KANDELO_LLVM_LIBCXX_SOURCE".to_string(),
             libcxx_link.as_os_str().to_owned(),
         );
         assert!(dev_shell_source_identity_with_environment(
@@ -35066,9 +35076,9 @@ revision = 1
                     "--nocapture",
                 ])
                 .env(CHILD_ENV, "1")
-                .env("WASM_POSIX_DEPS_REGISTRY", &root)
-                .env("WASM_POSIX_SOURCE_ONLY_CACHE_ROOT", &cache_base)
-                .env_remove("WASM_POSIX_BINARY_CACHE_ROOT")
+                .env("KANDELO_DEPS_REGISTRY", &root)
+                .env("KANDELO_SOURCE_ONLY_CACHE_ROOT", &cache_base)
+                .env_remove("KANDELO_BINARY_CACHE_ROOT")
                 .env_remove(SOURCE_ONLY_POLICY_ENV)
                 .output()
                 .unwrap();
@@ -35195,9 +35205,9 @@ revision = 1
             ])
             .env(CHILD_ENV, "1")
             .env("KANDELO_TEST_BINARIES_DIR", &binaries)
-            .env("WASM_POSIX_DEPS_REGISTRY", &root)
-            .env("WASM_POSIX_SOURCE_ONLY_CACHE_ROOT", &cache_base)
-            .env_remove("WASM_POSIX_BINARY_CACHE_ROOT")
+            .env("KANDELO_DEPS_REGISTRY", &root)
+            .env("KANDELO_SOURCE_ONLY_CACHE_ROOT", &cache_base)
+            .env_remove("KANDELO_BINARY_CACHE_ROOT")
             .env_remove(SOURCE_ONLY_POLICY_ENV)
             .output()
             .unwrap();
@@ -35269,7 +35279,7 @@ revision = 1
             "1.0.0",
             &[],
             &format!(
-                "mkdir -p \"$WASM_POSIX_DEP_OUT_DIR/lib\"\nbash {helper:?} > \"$WASM_POSIX_DEP_OUT_DIR/lib/out.a\""
+                "mkdir -p \"$KANDELO_DEP_OUT_DIR/lib\"\nbash {helper:?} > \"$KANDELO_DEP_OUT_DIR/lib/out.a\""
             ),
             "[outputs]\nlibs = [\"lib/out.a\"]\n",
         );
@@ -35387,35 +35397,35 @@ exec "$KANDELO_TEST_REAL_GIT" "${args[@]}"
             &[],
             &format!(
                 r#"
-test "$PWD" = "$WASM_POSIX_DEP_WORK_DIR"
-test "$(pwd -P)" = "$WASM_POSIX_DEP_WORK_DIR"
-test "$HOME" = "$WASM_POSIX_DEP_WORK_DIR/home"
-test "$TMPDIR" = "$WASM_POSIX_DEP_WORK_DIR/tmp"
-test "$TMP" = "$WASM_POSIX_DEP_WORK_DIR/tmp"
-test "$TEMP" = "$WASM_POSIX_DEP_WORK_DIR/tmp"
-test "$CARGO_HOME" = "$WASM_POSIX_DEP_WORK_DIR/cargo-home"
-test "$CARGO_TARGET_DIR" = "$WASM_POSIX_DEP_WORK_DIR/cargo-target"
-test "$XDG_CACHE_HOME" = "$WASM_POSIX_DEP_WORK_DIR/xdg-cache"
-test "$XDG_CONFIG_HOME" = "$WASM_POSIX_DEP_WORK_DIR/xdg-config"
-test "$XDG_DATA_HOME" = "$WASM_POSIX_DEP_WORK_DIR/xdg-data"
+test "$PWD" = "$KANDELO_DEP_WORK_DIR"
+test "$(pwd -P)" = "$KANDELO_DEP_WORK_DIR"
+test "$HOME" = "$KANDELO_DEP_WORK_DIR/home"
+test "$TMPDIR" = "$KANDELO_DEP_WORK_DIR/tmp"
+test "$TMP" = "$KANDELO_DEP_WORK_DIR/tmp"
+test "$TEMP" = "$KANDELO_DEP_WORK_DIR/tmp"
+test "$CARGO_HOME" = "$KANDELO_DEP_WORK_DIR/cargo-home"
+test "$CARGO_TARGET_DIR" = "$KANDELO_DEP_WORK_DIR/cargo-target"
+test "$XDG_CACHE_HOME" = "$KANDELO_DEP_WORK_DIR/xdg-cache"
+test "$XDG_CONFIG_HOME" = "$KANDELO_DEP_WORK_DIR/xdg-config"
+test "$XDG_DATA_HOME" = "$KANDELO_DEP_WORK_DIR/xdg-data"
 for directory in "$HOME" "$TMPDIR" "$CARGO_HOME" "$CARGO_TARGET_DIR" \
   "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"; do
   test -d "$directory"
 done
 test "${{KANDELO_TEST_BENIGN_ENV:-}}" = "preserved"
-test "${{WASM_POSIX_RESOLUTION_POLICY:-}}" = "source-only-v1"
-test "$WASM_POSIX_SOURCE_ONLY_CACHE_ROOT" = {cache_base:?}
-test "$WASM_POSIX_BINARY_CACHE_ROOT" = {cache:?}
-test "$WASM_POSIX_DEPS_REGISTRY" = {repo:?}
-test "$WASM_POSIX_BINARY_RESOLVER_REPO_ROOT" = {repo:?}
-test "$WASM_POSIX_DEP_NAME" = "clean-env"
-test "$WASM_POSIX_DEP_VERSION" = "1.0.0"
-test "$WASM_POSIX_DEP_REVISION" = "1"
-test "$WASM_POSIX_DEP_TARGET_ARCH" = "wasm32"
-test "${{WASM_POSIX_DEP_PKG_CONFIG_PATH+x}}" = "x"
-test "$WASM_POSIX_BUILD_GIT_DECLARED_TOOL_COMMIT" = {declared_git_commit:?}
-test "$(git -C "$WASM_POSIX_BUILD_GIT_DECLARED_TOOL_DIR" rev-parse HEAD)" = {declared_git_commit:?}
-test "$(cat "$WASM_POSIX_BUILD_GIT_DECLARED_TOOL_DIR/payload.txt")" = "immutable payload"
+test "${{KANDELO_RESOLUTION_POLICY:-}}" = "source-only-v1"
+test "$KANDELO_SOURCE_ONLY_CACHE_ROOT" = {cache_base:?}
+test "$KANDELO_BINARY_CACHE_ROOT" = {cache:?}
+test "$KANDELO_DEPS_REGISTRY" = {repo:?}
+test "$KANDELO_BINARY_RESOLVER_REPO_ROOT" = {repo:?}
+test "$KANDELO_DEP_NAME" = "clean-env"
+test "$KANDELO_DEP_VERSION" = "1.0.0"
+test "$KANDELO_DEP_REVISION" = "1"
+test "$KANDELO_DEP_TARGET_ARCH" = "wasm32"
+test "${{KANDELO_DEP_PKG_CONFIG_PATH+x}}" = "x"
+test "$KANDELO_BUILD_GIT_DECLARED_TOOL_COMMIT" = {declared_git_commit:?}
+test "$(git -C "$KANDELO_BUILD_GIT_DECLARED_TOOL_DIR" rev-parse HEAD)" = {declared_git_commit:?}
+test "$(cat "$KANDELO_BUILD_GIT_DECLARED_TOOL_DIR/payload.txt")" = "immutable payload"
 leaked=0
 for variable in \
   ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_RUNTIME_TOKEN GH_TOKEN GITHUB_TOKEN \
@@ -35423,9 +35433,9 @@ for variable in \
   HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy \
   BASH_ENV ENV RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER RUSTFLAGS \
   CARGO_ENCODED_RUSTFLAGS \
-  WASM_POSIX_DEP_HOSTILE_DIR \
-  WASM_POSIX_DEFAULT_ARCH WASM_POSIX_BUILD_GIT_UNDECLARED_DIR \
-  WASM_POSIX_BUILD_GIT_UNDECLARED_COMMIT; do
+  KANDELO_DEP_HOSTILE_DIR \
+  KANDELO_DEFAULT_ARCH KANDELO_BUILD_GIT_UNDECLARED_DIR \
+  KANDELO_BUILD_GIT_UNDECLARED_COMMIT; do
   if env | grep -q "^${{variable}}="; then
     echo "hostile ambient variable survived: $variable" >&2
     leaked=1
@@ -35433,8 +35443,8 @@ for variable in \
 done
 test "$leaked" = 0
 test -z "${{KANDELO_TEST_BASH_ENV_RAN:-}}"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-printf 'CLEAN-ENV\n' > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+printf 'CLEAN-ENV\n' > "$KANDELO_DEP_OUT_DIR/lib/out.a"
 "#,
             ),
             "[outputs]\nlibs = [\"lib/out.a\"]\n",
@@ -35485,28 +35495,28 @@ printf 'CLEAN-ENV\n' > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
             .env("CARGO_ENCODED_RUSTFLAGS", "--cfg\u{1f}hostile_ambient")
             .env("BASH_ENV", &bash_env)
             .env("ENV", "/hostile/shell-env")
-            .env("WASM_POSIX_DEP_HOSTILE_DIR", "/hostile/dependency")
-            .env("WASM_POSIX_DEFAULT_ARCH", "wasm64")
+            .env("KANDELO_DEP_HOSTILE_DIR", "/hostile/dependency")
+            .env("KANDELO_DEFAULT_ARCH", "wasm64")
             .env(
-                "WASM_POSIX_BUILD_GIT_UNDECLARED_DIR",
+                "KANDELO_BUILD_GIT_UNDECLARED_DIR",
                 "/hostile/undeclared-git",
             )
             .env(
-                "WASM_POSIX_BUILD_GIT_UNDECLARED_COMMIT",
+                "KANDELO_BUILD_GIT_UNDECLARED_COMMIT",
                 "hostile-ambient-marker",
             )
             .env(
-                "WASM_POSIX_BUILD_GIT_DECLARED_TOOL_DIR",
+                "KANDELO_BUILD_GIT_DECLARED_TOOL_DIR",
                 "/hostile/declared-git",
             )
             .env(
-                "WASM_POSIX_BUILD_GIT_DECLARED_TOOL_COMMIT",
+                "KANDELO_BUILD_GIT_DECLARED_TOOL_COMMIT",
                 "hostile-ambient-marker",
             )
-            .env("WASM_POSIX_BINARY_CACHE_ROOT", "hostile-ambient-marker")
-            .env("WASM_POSIX_SOURCE_ONLY_CACHE_ROOT", "hostile-ambient-marker")
-            .env("WASM_POSIX_DEPS_REGISTRY", "hostile-ambient-marker")
-            .env("WASM_POSIX_BINARY_RESOLVER_REPO_ROOT", "hostile-ambient-marker")
+            .env("KANDELO_BINARY_CACHE_ROOT", "hostile-ambient-marker")
+            .env("KANDELO_SOURCE_ONLY_CACHE_ROOT", "hostile-ambient-marker")
+            .env("KANDELO_DEPS_REGISTRY", "hostile-ambient-marker")
+            .env("KANDELO_BINARY_RESOLVER_REPO_ROOT", "hostile-ambient-marker")
             .env(SOURCE_ONLY_POLICY_ENV, "hostile-ambient-marker")
             .output()
             .unwrap();
@@ -35605,8 +35615,8 @@ printf '\0asm\1\0\0\0fixture' > "$CARGO_TARGET_DIR/wasm32-unknown-unknown/releas
         let command_output = Command::new("bash")
             .arg(package_dir.join(&script_name))
             .env("PATH", path)
-            .env("WASM_POSIX_DEP_WORK_DIR", &work)
-            .env("WASM_POSIX_DEP_OUT_DIR", &output)
+            .env("KANDELO_DEP_WORK_DIR", &work)
+            .env("KANDELO_DEP_OUT_DIR", &output)
             .env("CARGO_TARGET_DIR", work.join("cargo-target"))
             .output()
             .unwrap();
@@ -35639,13 +35649,13 @@ printf '\0asm\1\0\0\0fixture' > "$CARGO_TARGET_DIR/wasm32-unknown-unknown/releas
             "1.0.0",
             &[],
             r#"
-test "${WASM_POSIX_RESOLUTION_POLICY:-}" = "source-only-v1"
-test -n "${WASM_POSIX_SOURCE_ONLY_CACHE_ROOT:-}"
-test -n "${WASM_POSIX_BINARY_CACHE_ROOT:-}"
-test "$WASM_POSIX_BINARY_CACHE_ROOT" = "$WASM_POSIX_SOURCE_ONLY_CACHE_ROOT/source-only-v1/compiled"
-test "$(cd "$WASM_POSIX_BINARY_CACHE_ROOT" && pwd -P)" = "$WASM_POSIX_BINARY_CACHE_ROOT"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-printf NESTED > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
+test "${KANDELO_RESOLUTION_POLICY:-}" = "source-only-v1"
+test -n "${KANDELO_SOURCE_ONLY_CACHE_ROOT:-}"
+test -n "${KANDELO_BINARY_CACHE_ROOT:-}"
+test "$KANDELO_BINARY_CACHE_ROOT" = "$KANDELO_SOURCE_ONLY_CACHE_ROOT/source-only-v1/compiled"
+test "$(cd "$KANDELO_BINARY_CACHE_ROOT" && pwd -P)" = "$KANDELO_BINARY_CACHE_ROOT"
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+printf NESTED > "$KANDELO_DEP_OUT_DIR/lib/out.a"
 "#,
             "[outputs]\nlibs = [\"lib/out.a\"]\n",
         );
@@ -35687,9 +35697,9 @@ printf NESTED > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
             &[],
             &format!(
                 r#"
-test "${{WASM_POSIX_SOURCE_ONLY_BINARY_ROOT:-}}" = "{}"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-printf ROOTED > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
+test "${{KANDELO_SOURCE_ONLY_BINARY_ROOT:-}}" = "{}"
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+printf ROOTED > "$KANDELO_DEP_OUT_DIR/lib/out.a"
 "#,
                 binary_root.display()
             ),
@@ -35959,7 +35969,7 @@ spdx = "TestLicense"
         let selected_base = tempdir("source-handoff-public-cli-cache");
         let selected_compiled = selected_base.join("source-only-v1/compiled");
         let dependency_variable = format!(
-            "WASM_POSIX_DEP_{}_SRC_DIR",
+            "KANDELO_DEP_{}_SRC_DIR",
             source_dependency_key("consumer-source")
         );
         write_lib(
@@ -35969,12 +35979,12 @@ spdx = "TestLicense"
             &["consumer-source@1.0.0"],
             &format!(
                 r#"
-test "$WASM_POSIX_RESOLUTION_POLICY" = "source-only-v1"
-test "$WASM_POSIX_SOURCE_ONLY_CACHE_ROOT" = "{}"
-test "$WASM_POSIX_BINARY_CACHE_ROOT" = "{}"
+test "$KANDELO_RESOLUTION_POLICY" = "source-only-v1"
+test "$KANDELO_SOURCE_ONLY_CACHE_ROOT" = "{}"
+test "$KANDELO_BINARY_CACHE_ROOT" = "{}"
 test "$(cat "${{{dependency_variable}}}/payload.txt")" = "resolver-owned source"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-printf 'PUBLIC\n' > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+printf 'PUBLIC\n' > "$KANDELO_DEP_OUT_DIR/lib/out.a"
 "#,
                 selected_base.display(),
                 selected_compiled.display(),
@@ -36000,12 +36010,12 @@ printf 'PUBLIC\n' > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
                 "--nocapture",
             ])
             .env(CHILD_ENV, "consumer")
-            .env("WASM_POSIX_DEPS_REGISTRY", &registry_root)
-            .env("WASM_POSIX_SOURCE_ONLY_CACHE_ROOT", &selected_base)
+            .env("KANDELO_DEPS_REGISTRY", &registry_root)
+            .env("KANDELO_SOURCE_ONLY_CACHE_ROOT", &selected_base)
             .env("XDG_CACHE_HOME", &ordinary_cache_home)
             .env("HOME", &ordinary_home)
             .env("CARGO_HOME", &cargo_home)
-            .env_remove("WASM_POSIX_BINARY_CACHE_ROOT")
+            .env_remove("KANDELO_BINARY_CACHE_ROOT")
             .env_remove(SOURCE_ONLY_POLICY_ENV)
             .output()
             .unwrap();
@@ -36040,9 +36050,9 @@ printf 'PUBLIC\n' > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
                 "--nocapture",
             ])
             .env(CHILD_ENV, "top-level")
-            .env("WASM_POSIX_DEPS_REGISTRY", &registry_root)
-            .env("WASM_POSIX_SOURCE_ONLY_CACHE_ROOT", &rejected_base)
-            .env("WASM_POSIX_BINARY_CACHE_ROOT", &rejected_ordinary)
+            .env("KANDELO_DEPS_REGISTRY", &registry_root)
+            .env("KANDELO_SOURCE_ONLY_CACHE_ROOT", &rejected_base)
+            .env("KANDELO_BINARY_CACHE_ROOT", &rejected_ordinary)
             .env_remove(SOURCE_ONLY_POLICY_ENV)
             .output()
             .unwrap();
@@ -36068,21 +36078,21 @@ printf 'PUBLIC\n' > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
         let (base, compiled) = source_only_test_roots("source-provider-handoff-cache");
         let success_body = format!(
             r#"
-test -f "$WASM_POSIX_DEP_SOURCE_ARCHIVE"
-test -d "$WASM_POSIX_DEP_SOURCE_DIR"
-test "$WASM_POSIX_DEP_SOURCE_ARCHIVE" != "$WASM_POSIX_DEP_SOURCE_DIR"
-case "$WASM_POSIX_DEP_SOURCE_DIR/" in "$WASM_POSIX_DEP_WORK_DIR/"*) exit 71 ;; esac
-case "$WASM_POSIX_DEP_WORK_DIR/" in "$WASM_POSIX_DEP_SOURCE_DIR/"*) exit 72 ;; esac
-test "$(cat "$WASM_POSIX_DEP_SOURCE_DIR/payload.txt")" = "resolver-owned source"
-test ! -w "$WASM_POSIX_DEP_SOURCE_DIR"
-test ! -w "$WASM_POSIX_DEP_SOURCE_DIR/payload.txt"
-test "$WASM_POSIX_DEP_SOURCE_URL" = "file://{}"
-test "$WASM_POSIX_DEP_SOURCE_SHA256" = "{}"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-printf 'ARCHIVE\n' > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
-printf '%s\n%s\n%s\n' "$WASM_POSIX_DEP_SOURCE_ARCHIVE" "$WASM_POSIX_DEP_SOURCE_DIR" \
-  "$WASM_POSIX_DEP_WORK_DIR" \
-  > "$WASM_POSIX_DEP_OUT_DIR/source-paths"
+test -f "$KANDELO_DEP_SOURCE_ARCHIVE"
+test -d "$KANDELO_DEP_SOURCE_DIR"
+test "$KANDELO_DEP_SOURCE_ARCHIVE" != "$KANDELO_DEP_SOURCE_DIR"
+case "$KANDELO_DEP_SOURCE_DIR/" in "$KANDELO_DEP_WORK_DIR/"*) exit 71 ;; esac
+case "$KANDELO_DEP_WORK_DIR/" in "$KANDELO_DEP_SOURCE_DIR/"*) exit 72 ;; esac
+test "$(cat "$KANDELO_DEP_SOURCE_DIR/payload.txt")" = "resolver-owned source"
+test ! -w "$KANDELO_DEP_SOURCE_DIR"
+test ! -w "$KANDELO_DEP_SOURCE_DIR/payload.txt"
+test "$KANDELO_DEP_SOURCE_URL" = "file://{}"
+test "$KANDELO_DEP_SOURCE_SHA256" = "{}"
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+printf 'ARCHIVE\n' > "$KANDELO_DEP_OUT_DIR/lib/out.a"
+printf '%s\n%s\n%s\n' "$KANDELO_DEP_SOURCE_ARCHIVE" "$KANDELO_DEP_SOURCE_DIR" \
+  "$KANDELO_DEP_WORK_DIR" \
+  > "$KANDELO_DEP_OUT_DIR/source-paths"
 "#,
             archive.display(),
             digest,
@@ -36123,21 +36133,21 @@ printf '%s\n%s\n%s\n' "$WASM_POSIX_DEP_SOURCE_ARCHIVE" "$WASM_POSIX_DEP_SOURCE_D
             r#"
 source {package_helper:?}
 curl() {{
-  : > "$WASM_POSIX_DEP_WORK_DIR/curl-called"
+  : > "$KANDELO_DEP_WORK_DIR/curl-called"
   return 97
 }}
-kandelo_package_prepare_build_roots "$WASM_POSIX_DEP_WORK_DIR" wasm32
-kandelo_package_select_source_root "$WASM_POSIX_DEP_SOURCE_DIR"
-stage="$WASM_POSIX_DEP_WORK_DIR/staged-source"
+kandelo_package_prepare_build_roots "$KANDELO_DEP_WORK_DIR" wasm32
+kandelo_package_select_source_root "$KANDELO_DEP_SOURCE_DIR"
+stage="$KANDELO_DEP_WORK_DIR/staged-source"
 kandelo_package_stage_verified_source archive-helper "$stage" \
-  "$WASM_POSIX_DEP_SOURCE_DIR" "$WASM_POSIX_DEP_SOURCE_URL" \
-  "$WASM_POSIX_DEP_SOURCE_SHA256" "$WASM_POSIX_DEP_WORK_DIR"
-test ! -e "$WASM_POSIX_DEP_WORK_DIR/curl-called"
+  "$KANDELO_DEP_SOURCE_DIR" "$KANDELO_DEP_SOURCE_URL" \
+  "$KANDELO_DEP_SOURCE_SHA256" "$KANDELO_DEP_WORK_DIR"
+test ! -e "$KANDELO_DEP_WORK_DIR/curl-called"
 test "$(cat "$stage/payload.txt")" = "resolver-owned source"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-printf 'HELPER\n' > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
-printf '%s\n%s\n%s\n' "$WASM_POSIX_DEP_SOURCE_DIR" \
-  "$WASM_POSIX_DEP_WORK_DIR" "$stage" > "$WASM_POSIX_DEP_OUT_DIR/helper-paths"
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+printf 'HELPER\n' > "$KANDELO_DEP_OUT_DIR/lib/out.a"
+printf '%s\n%s\n%s\n' "$KANDELO_DEP_SOURCE_DIR" \
+  "$KANDELO_DEP_WORK_DIR" "$stage" > "$KANDELO_DEP_OUT_DIR/helper-paths"
 "#,
         );
         write_archive_provider_lib(
@@ -36171,7 +36181,7 @@ printf '%s\n%s\n%s\n' "$WASM_POSIX_DEP_SOURCE_DIR" \
             &archive,
             &digest,
             &format!(
-                "printf '%s\\n' \"$WASM_POSIX_DEP_SOURCE_DIR\" > {:?}\nexit 19",
+                "printf '%s\\n' \"$KANDELO_DEP_SOURCE_DIR\" > {:?}\nexit 19",
                 failure_record,
             ),
         );
@@ -36191,10 +36201,10 @@ printf '%s\n%s\n%s\n' "$WASM_POSIX_DEP_SOURCE_DIR" \
 
         let mut archive_environment = Command::new("env");
         for variable in [
-            "WASM_POSIX_DEP_SOURCE_ARCHIVE",
-            "WASM_POSIX_DEP_SOURCE_DIR",
-            "WASM_POSIX_DEP_SOURCE_URL",
-            "WASM_POSIX_DEP_SOURCE_SHA256",
+            "KANDELO_DEP_SOURCE_ARCHIVE",
+            "KANDELO_DEP_SOURCE_DIR",
+            "KANDELO_DEP_SOURCE_URL",
+            "KANDELO_DEP_SOURCE_SHA256",
         ] {
             archive_environment.env(variable, "hostile-ambient-value");
         }
@@ -36213,11 +36223,11 @@ printf '%s\n%s\n%s\n' "$WASM_POSIX_DEP_SOURCE_DIR" \
         assert!(output.status.success());
         let environment = String::from_utf8(output.stdout).unwrap();
         assert!(environment.contains(&format!(
-            "WASM_POSIX_DEP_SOURCE_ARCHIVE={}",
+            "KANDELO_DEP_SOURCE_ARCHIVE={}",
             payload.display()
         )));
         assert!(
-            environment.contains("WASM_POSIX_DEP_SOURCE_DIR=/resolver-owned/fresh-source-tree")
+            environment.contains("KANDELO_DEP_SOURCE_DIR=/resolver-owned/fresh-source-tree")
         );
         assert!(!environment.contains("hostile-ambient-value"));
 
@@ -36247,10 +36257,10 @@ printf '%s\n%s\n%s\n' "$WASM_POSIX_DEP_SOURCE_DIR" \
             );
             let mut command = Command::new("env");
             for variable in [
-                "WASM_POSIX_DEP_SOURCE_ARCHIVE",
-                "WASM_POSIX_DEP_SOURCE_DIR",
-                "WASM_POSIX_DEP_SOURCE_URL",
-                "WASM_POSIX_DEP_SOURCE_SHA256",
+                "KANDELO_DEP_SOURCE_ARCHIVE",
+                "KANDELO_DEP_SOURCE_DIR",
+                "KANDELO_DEP_SOURCE_URL",
+                "KANDELO_DEP_SOURCE_SHA256",
             ] {
                 command.env(variable, "hostile-ambient-value");
             }
@@ -36265,7 +36275,7 @@ printf '%s\n%s\n%s\n' "$WASM_POSIX_DEP_SOURCE_DIR" \
             assert!(output.status.success());
             let environment = String::from_utf8(output.stdout).unwrap();
             assert!(
-                !environment.contains("WASM_POSIX_DEP_SOURCE_"),
+                !environment.contains("KANDELO_DEP_SOURCE_"),
                 "{} inherited generic source values:\n{environment}",
                 provider_target.source.provider.as_str(),
             );
@@ -36273,10 +36283,10 @@ printf '%s\n%s\n%s\n' "$WASM_POSIX_DEP_SOURCE_DIR" \
 
         let mut default_archive = Command::new("env");
         for variable in [
-            "WASM_POSIX_DEP_SOURCE_ARCHIVE",
-            "WASM_POSIX_DEP_SOURCE_DIR",
-            "WASM_POSIX_DEP_SOURCE_URL",
-            "WASM_POSIX_DEP_SOURCE_SHA256",
+            "KANDELO_DEP_SOURCE_ARCHIVE",
+            "KANDELO_DEP_SOURCE_DIR",
+            "KANDELO_DEP_SOURCE_URL",
+            "KANDELO_DEP_SOURCE_SHA256",
         ] {
             default_archive.env(variable, "hostile-ambient-value");
         }
@@ -36289,20 +36299,20 @@ printf '%s\n%s\n%s\n' "$WASM_POSIX_DEP_SOURCE_DIR" \
         .unwrap();
         let environment = String::from_utf8(default_archive.output().unwrap().stdout).unwrap();
         assert!(environment.contains(&format!(
-            "WASM_POSIX_DEP_SOURCE_URL=file://{}",
+            "KANDELO_DEP_SOURCE_URL=file://{}",
             archive.display()
         )));
-        assert!(environment.contains(&format!("WASM_POSIX_DEP_SOURCE_SHA256={digest}")));
-        assert!(!environment.contains("WASM_POSIX_DEP_SOURCE_ARCHIVE="));
-        assert!(!environment.contains("WASM_POSIX_DEP_SOURCE_DIR="));
+        assert!(environment.contains(&format!("KANDELO_DEP_SOURCE_SHA256={digest}")));
+        assert!(!environment.contains("KANDELO_DEP_SOURCE_ARCHIVE="));
+        assert!(!environment.contains("KANDELO_DEP_SOURCE_DIR="));
         assert!(!environment.contains("hostile-ambient-value"));
 
         let mut default_repository = Command::new("env");
         for variable in [
-            "WASM_POSIX_DEP_SOURCE_ARCHIVE",
-            "WASM_POSIX_DEP_SOURCE_DIR",
-            "WASM_POSIX_DEP_SOURCE_URL",
-            "WASM_POSIX_DEP_SOURCE_SHA256",
+            "KANDELO_DEP_SOURCE_ARCHIVE",
+            "KANDELO_DEP_SOURCE_DIR",
+            "KANDELO_DEP_SOURCE_URL",
+            "KANDELO_DEP_SOURCE_SHA256",
         ] {
             default_repository.env(variable, "hostile-ambient-value");
         }
@@ -36314,7 +36324,7 @@ printf '%s\n%s\n%s\n' "$WASM_POSIX_DEP_SOURCE_DIR" \
         )
         .unwrap();
         let environment = String::from_utf8(default_repository.output().unwrap().stdout).unwrap();
-        assert!(!environment.contains("WASM_POSIX_DEP_SOURCE_"));
+        assert!(!environment.contains("KANDELO_DEP_SOURCE_"));
 
         build_memo().lock().unwrap().clear();
         fs::remove_file(&archive).unwrap();
@@ -36336,12 +36346,12 @@ printf '%s\n%s\n%s\n' "$WASM_POSIX_DEP_SOURCE_DIR" \
             "1.0.0",
             &[],
             r#"
-test "$(basename "$WASM_POSIX_DEP_WORK_DIR")" != recipe-work
-case "$(basename "$WASM_POSIX_DEP_WORK_DIR")" in *.work-*) ;; *) exit 81 ;; esac
-test -z "$(find "$WASM_POSIX_DEP_WORK_DIR" -mindepth 1 -print -quit)"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-printf 'DEFAULT\n' > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
-printf '%s\n' "$WASM_POSIX_DEP_WORK_DIR" > "$WASM_POSIX_DEP_OUT_DIR/work-path"
+test "$(basename "$KANDELO_DEP_WORK_DIR")" != recipe-work
+case "$(basename "$KANDELO_DEP_WORK_DIR")" in *.work-*) ;; *) exit 81 ;; esac
+test -z "$(find "$KANDELO_DEP_WORK_DIR" -mindepth 1 -print -quit)"
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+printf 'DEFAULT\n' > "$KANDELO_DEP_OUT_DIR/lib/out.a"
+printf '%s\n' "$KANDELO_DEP_WORK_DIR" > "$KANDELO_DEP_OUT_DIR/work-path"
 "#,
             "[outputs]\nlibs = [\"lib/out.a\"]\n",
         );
@@ -36712,15 +36722,15 @@ printf '%s\n' "$WASM_POSIX_DEP_WORK_DIR" > "$WASM_POSIX_DEP_OUT_DIR/work-path"
             "1.0.0",
             &[],
             r#"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib" "$WASM_POSIX_DEP_WORK_DIR/large"
-printf archive > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib" "$KANDELO_DEP_WORK_DIR/large"
+printf archive > "$KANDELO_DEP_OUT_DIR/lib/out.a"
 index=0
 while [ "$index" -lt 1024 ]; do
-    mkdir -p "$WASM_POSIX_DEP_WORK_DIR/large/$index"
-    printf '%s\n' "$index" > "$WASM_POSIX_DEP_WORK_DIR/large/$index/value"
+    mkdir -p "$KANDELO_DEP_WORK_DIR/large/$index"
+    printf '%s\n' "$index" > "$KANDELO_DEP_WORK_DIR/large/$index/value"
     index=$((index + 1))
 done
-mkfifo "$WASM_POSIX_DEP_WORK_DIR/zz-cleanup-fifo"
+mkfifo "$KANDELO_DEP_WORK_DIR/zz-cleanup-fifo"
 "#,
             "[outputs]\nlibs = [\"lib/out.a\"]\n",
         );
@@ -36763,8 +36773,8 @@ mkfifo "$WASM_POSIX_DEP_WORK_DIR/zz-cleanup-fifo"
         write_source_archive_fixture(&registry_root, "foo_bar", &archive, &digest);
         let first_key = "K_666F6F2D626172";
         let second_key = "K_666F6F5F626172";
-        let first_var = format!("WASM_POSIX_DEP_{first_key}_SRC_DIR");
-        let second_var = format!("WASM_POSIX_DEP_{second_key}_SRC_DIR");
+        let first_var = format!("KANDELO_DEP_{first_key}_SRC_DIR");
+        let second_var = format!("KANDELO_DEP_{second_key}_SRC_DIR");
         write_lib(
             &registry_root,
             "sourceConsumerOne",
@@ -36783,14 +36793,14 @@ test ! -w "$first"
 test ! -w "$second"
 test ! -w "$first/payload.txt"
 test ! -w "$second/payload.txt"
-case "$first/" in "$WASM_POSIX_DEP_WORK_DIR/"*) exit 73 ;; esac
-case "$WASM_POSIX_DEP_WORK_DIR/" in "$first/"*) exit 74 ;; esac
-case "$second/" in "$WASM_POSIX_DEP_WORK_DIR/"*) exit 75 ;; esac
-case "$WASM_POSIX_DEP_WORK_DIR/" in "$second/"*) exit 76 ;; esac
-case "$WASM_POSIX_DEP_PKG_CONFIG_PATH" in *source-archives*|*source-deps*) exit 72 ;; esac
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-printf 'ONE\n' > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
-printf '%s\n%s\n' "$first" "$second" > "$WASM_POSIX_DEP_OUT_DIR/source-paths"
+case "$first/" in "$KANDELO_DEP_WORK_DIR/"*) exit 73 ;; esac
+case "$KANDELO_DEP_WORK_DIR/" in "$first/"*) exit 74 ;; esac
+case "$second/" in "$KANDELO_DEP_WORK_DIR/"*) exit 75 ;; esac
+case "$KANDELO_DEP_WORK_DIR/" in "$second/"*) exit 76 ;; esac
+case "$KANDELO_DEP_PKG_CONFIG_PATH" in *source-archives*|*source-deps*) exit 72 ;; esac
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+printf 'ONE\n' > "$KANDELO_DEP_OUT_DIR/lib/out.a"
+printf '%s\n%s\n' "$first" "$second" > "$KANDELO_DEP_OUT_DIR/source-paths"
 "#,
             ),
             "[outputs]\nlibs = [\"lib/out.a\"]\n",
@@ -36804,9 +36814,9 @@ printf '%s\n%s\n' "$first" "$second" > "$WASM_POSIX_DEP_OUT_DIR/source-paths"
             &format!(
                 r#"
 source="${{{first_var}}}"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-printf 'TWO\n' > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
-printf '%s\n' "$source" > "$WASM_POSIX_DEP_OUT_DIR/source-path"
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+printf 'TWO\n' > "$KANDELO_DEP_OUT_DIR/lib/out.a"
+printf '%s\n' "$source" > "$KANDELO_DEP_OUT_DIR/source-path"
 "#,
             ),
             "[outputs]\nlibs = [\"lib/out.a\"]\n",
@@ -36920,10 +36930,10 @@ exit 29
                 &["reverified-source@1.0.0"],
                 &format!(
                     r#"
-test -f "$WASM_POSIX_DEP_{key}_SRC_DIR/payload.txt"
-printf ran > "$WASM_POSIX_DEP_WORK_DIR/child-ran"
-mkdir -p "$WASM_POSIX_DEP_OUT_DIR/lib"
-printf '%s\n' "{consumer}" > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
+test -f "$KANDELO_DEP_{key}_SRC_DIR/payload.txt"
+printf ran > "$KANDELO_DEP_WORK_DIR/child-ran"
+mkdir -p "$KANDELO_DEP_OUT_DIR/lib"
+printf '%s\n' "{consumer}" > "$KANDELO_DEP_OUT_DIR/lib/out.a"
 "#,
                 ),
                 "[outputs]\nlibs = [\"lib/out.a\"]\n",
@@ -37103,7 +37113,7 @@ printf '%s\n' "{consumer}" > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
         let error =
             direct_dependency_variable_names(&deps, ResolvePolicy::SourceOnlyV1).unwrap_err();
         assert!(
-            error.contains("WASM_POSIX_DEP_K_666F6F_SRC_DIR")
+            error.contains("KANDELO_DEP_K_666F6F_SRC_DIR")
                 && error.contains("foo")
                 && error.contains("k_666f6f_src"),
             "got: {error}"
@@ -37143,7 +37153,7 @@ printf '%s\n' "{consumer}" > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
         )
         .unwrap_err();
         assert!(
-            error.contains("WASM_POSIX_DEP_K_666F6F_SRC_DIR"),
+            error.contains("KANDELO_DEP_K_666F6F_SRC_DIR"),
             "got: {error}"
         );
         assert!(!child_sentinel.exists());
@@ -37153,10 +37163,10 @@ printf '%s\n' "{consumer}" > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
         );
 
         for (dependency_name, variable) in [
-            ("out", "WASM_POSIX_DEP_OUT_DIR"),
-            ("work", "WASM_POSIX_DEP_WORK_DIR"),
-            ("source", "WASM_POSIX_DEP_SOURCE_DIR"),
-            ("recipe", "WASM_POSIX_DEP_RECIPE_DIR"),
+            ("out", "KANDELO_DEP_OUT_DIR"),
+            ("work", "KANDELO_DEP_WORK_DIR"),
+            ("source", "KANDELO_DEP_SOURCE_DIR"),
+            ("recipe", "KANDELO_DEP_RECIPE_DIR"),
         ] {
             let reserved = BTreeMap::from([(
                 dependency_name.to_string(),
@@ -37498,7 +37508,7 @@ printf '%s\n' "{consumer}" > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
             &[],
             &format!(
                 r#"{}
-printf canonical-runtime > "$WASM_POSIX_DEP_OUT_DIR/icu.dat""#,
+printf canonical-runtime > "$KANDELO_DEP_OUT_DIR/icu.dat""#,
                 emit_wasm_build_script("runtimebin.wasm", &minimal_executable_wasm()),
             ),
             &[("runtimebin", "runtimebin.wasm")],
@@ -37541,7 +37551,7 @@ printf canonical-runtime > "$WASM_POSIX_DEP_OUT_DIR/icu.dat""#,
             &[],
             &emit_wasm_build_script(
                 "kandelo-kernel.wasm",
-                &wasm_exporting_names(wasm_posix_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS),
+                &wasm_exporting_names(kandelo_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS),
             ),
             &[("kernel", "kandelo-kernel.wasm")],
         );
@@ -39296,7 +39306,7 @@ printf canonical-runtime > "$WASM_POSIX_DEP_OUT_DIR/icu.dat""#,
             bytes.iter().map(|byte| format!("\\x{byte:02x}")).collect()
         };
         let build_script = format!(
-            r#"mkdir -p "$WASM_POSIX_DEP_OUT_DIR" && printf '{}' > "$WASM_POSIX_DEP_OUT_DIR/realprog.wasm" && printf '{}' > "$WASM_POSIX_DEP_OUT_DIR/archive.zip""#,
+            r#"mkdir -p "$KANDELO_DEP_OUT_DIR" && printf '{}' > "$KANDELO_DEP_OUT_DIR/realprog.wasm" && printf '{}' > "$KANDELO_DEP_OUT_DIR/archive.zip""#,
             escape(&wasm_bytes),
             escape(&archive_bytes),
         );
@@ -39703,7 +39713,7 @@ printf canonical-runtime > "$WASM_POSIX_DEP_OUT_DIR/icu.dat""#,
         fs::create_dir_all(repo.join("abi")).unwrap();
         fs::write(
             repo.join("abi/snapshot.json"),
-            format!("{{\"abi_version\":{}}}", wasm_posix_shared::ABI_VERSION),
+            format!("{{\"abi_version\":{}}}", kandelo_shared::ABI_VERSION),
         )
         .unwrap();
         let build_root = repo.join("packages/registry");
@@ -39715,7 +39725,7 @@ printf canonical-runtime > "$WASM_POSIX_DEP_OUT_DIR/icu.dat""#,
         // so pin the snapshot to `ABI_VERSION`.
         fs::write(
             build_root.join("abi/snapshot.json"),
-            format!("{{\"abi_version\":{}}}", wasm_posix_shared::ABI_VERSION),
+            format!("{{\"abi_version\":{}}}", kandelo_shared::ABI_VERSION),
         )
         .unwrap();
         // A `kernel`/`kernel` output is validated against the full kernel
@@ -39730,7 +39740,7 @@ printf canonical-runtime > "$WASM_POSIX_DEP_OUT_DIR/icu.dat""#,
             &[],
             &emit_wasm_build_script(
                 "kernel.wasm",
-                &wasm_exporting_names(wasm_posix_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS),
+                &wasm_exporting_names(kandelo_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS),
             ),
             &[("kernel", "kernel.wasm")],
         );
@@ -39757,7 +39767,7 @@ printf canonical-runtime > "$WASM_POSIX_DEP_OUT_DIR/icu.dat""#,
             &target,
             &registry,
             TargetArch::Wasm32,
-            wasm_posix_shared::ABI_VERSION,
+            kandelo_shared::ABI_VERSION,
             &roots,
             &build_root,
             &output,
@@ -39846,7 +39856,7 @@ printf canonical-runtime > "$WASM_POSIX_DEP_OUT_DIR/icu.dat""#,
             "1.0.0",
             &[],
             &format!(
-                "if test -e {trigger:?}; then exit 29; fi\nprintf x >> {counter:?}\nmkdir -p \"$WASM_POSIX_DEP_OUT_DIR/lib\"\nprintf \"$(wc -c < {counter:?})\" > \"$WASM_POSIX_DEP_OUT_DIR/lib/out.a\""
+                "if test -e {trigger:?}; then exit 29; fi\nprintf x >> {counter:?}\nmkdir -p \"$KANDELO_DEP_OUT_DIR/lib\"\nprintf \"$(wc -c < {counter:?})\" > \"$KANDELO_DEP_OUT_DIR/lib/out.a\""
             ),
             "[outputs]\nlibs = [\"lib/out.a\"]\n",
         );
@@ -40541,7 +40551,7 @@ commit = "1111111111111111111111111111111111111111"
             "authority-env",
             "1.0.0",
             &[],
-            "mkdir -p \"$WASM_POSIX_DEP_OUT_DIR/lib\"\nprintf '%s\\n%s\\n' \"${WASM_POSIX_DEPS_REGISTRY-unset}\" \"${WASM_POSIX_BINARY_RESOLVER_REPO_ROOT-unset}\" > \"$WASM_POSIX_DEP_OUT_DIR/lib/out.a\"",
+            "mkdir -p \"$KANDELO_DEP_OUT_DIR/lib\"\nprintf '%s\\n%s\\n' \"${KANDELO_DEPS_REGISTRY-unset}\" \"${KANDELO_BINARY_RESOLVER_REPO_ROOT-unset}\" > \"$KANDELO_DEP_OUT_DIR/lib/out.a\"",
             "[outputs]\nlibs = [\"lib/out.a\"]\n",
         );
         write_source_only_repository_inputs(&repo, "authority-env");
@@ -40572,7 +40582,7 @@ commit = "1111111111111111111111111111111111111111"
             "1.0.0",
             &[],
             &format!(
-                "mkdir -p \"$WASM_POSIX_DEP_OUT_DIR/lib\"\nprintf bytes > \"$WASM_POSIX_DEP_OUT_DIR/lib/out.a\"\nprintf changed > {:?}",
+                "mkdir -p \"$KANDELO_DEP_OUT_DIR/lib\"\nprintf bytes > \"$KANDELO_DEP_OUT_DIR/lib/out.a\"\nprintf changed > {:?}",
                 repo.join("shared-inputs/declared.txt")
             ),
             "[outputs]\nlibs = [\"lib/out.a\"]\n",

@@ -5,8 +5,8 @@ use super::*;
 use runtime_core::fork_start::ForkLaunch;
 use runtime_core::group_operation::{GroupCall, GroupThread};
 use runtime_core::memory_group::StorageReply;
-use wasm_posix_shared::memory_group::ReceiptRecord;
-use wasm_posix_shared::thread_slot_contract as contract;
+use kandelo_shared::memory_group::ReceiptRecord;
+use kandelo_shared::thread_slot_contract as contract;
 
 struct Forks;
 
@@ -28,7 +28,7 @@ pub(super) fn serve(pid: u32, tid: u32, nr: u32, raw: &[i64; 6]) -> Option<Chann
     let (result, errno) = match table.serve_group_call(pid, tid, nr, raw, &mut Forks, &mut WasmHostIO)? {
         Ok(GroupCall::Done(value, errno)) => (value, errno),
         Ok(GroupCall::Waits(generation)) => {
-            (generation as i64, wasm_posix_shared::wait_completion_wire::PARKED_ERRNO)
+            (generation as i64, kandelo_shared::wait_completion_wire::PARKED_ERRNO)
         }
         Err(error) => (-1, error as u32),
     };

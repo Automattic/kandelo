@@ -2,7 +2,7 @@
 //! descriptor stays readable between waits; delivery always rechecks state.
 use crate::{descriptor_backing::with_epolls, lock::OfdId, wait_queue::WakeSource};
 use alloc::vec::Vec;
-use wasm_posix_shared::epoll::*;
+use kandelo_shared::epoll::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Source {
@@ -24,7 +24,7 @@ use crate::{
     prepared_map::{MapMemory, PreparedEntry},
     process::{EpollInstance, EpollInterest},
 };
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 // Epoll metadata must not consume filesystem-cache admission. Credits track
 // live index bytes, while allocation failure (not a new watch quota) bounds it.
@@ -653,7 +653,7 @@ impl WaitLease {
     pub fn new(
         index: usize,
         description: crate::ofd::SharedOfdState,
-    ) -> Result<Self, wasm_posix_shared::Errno> {
+    ) -> Result<Self, kandelo_shared::Errno> {
         with_epolls(|table| {
             table.add_ref(index)?;
             table.get_mut(index).unwrap().waiters += 1;

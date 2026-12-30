@@ -8,14 +8,14 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 source "$REPO_ROOT/sdk/activate.sh"
-JSONC_VERSION="$WASM_POSIX_DEP_VERSION"
+JSONC_VERSION="$KANDELO_DEP_VERSION"
 WORK_DIR="$(kandelo_package_make_work_dir json-c)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:?WASM_POSIX_DEP_OUT_DIR must name the resolver staging directory}"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:?KANDELO_DEP_OUT_DIR must name the resolver staging directory}"
 
-export WASM_POSIX_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
-for tool in wasm32posix-cc wasm32posix-ar wasm32posix-ranlib cmake; do
+export KANDELO_SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
+for tool in wasm32-kandelo-cc wasm32-kandelo-ar wasm32-kandelo-ranlib cmake; do
     command -v "$tool" >/dev/null || {
         echo "ERROR: required build tool not found: $tool" >&2
         exit 1

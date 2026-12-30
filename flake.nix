@@ -629,8 +629,8 @@
             export KANDELO_LLVM_LIB=${llvmPkg.llvm.lib}
             export KANDELO_CLANG_DEV=${llvmPkg.clang-unwrapped.dev}
             export KANDELO_CLANG_LIB=${llvmPkg.clang-unwrapped.lib}
-            export WASM_POSIX_LLVM_LIBCXX_SOURCE=${llvmPkg.libcxx.src}
-            export WASM_POSIX_LLVM_LIBUNWIND_SOURCE=${llvmPkg.libunwind.src}
+            export KANDELO_LLVM_LIBCXX_SOURCE=${llvmPkg.libcxx.src}
+            export KANDELO_LLVM_LIBUNWIND_SOURCE=${llvmPkg.libunwind.src}
             ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
             # The newer-than-default macOS SDK described at `macosSdk` above.
             # Only the SpiderMonkey recipe reads these; the shell's own
@@ -653,8 +653,8 @@
             # don't fire for SONAME=.so.1), the dynamic loader falls
             # back to LD_LIBRARY_PATH. Belt-and-suspenders.
             export LD_LIBRARY_PATH="${pkgs.libxcrypt-legacy}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-            # Put the worktree-local SDK shims on PATH so wasm32posix-cc
-            # / wasm64posix-cc resolve without requiring contributors to
+            # Put the worktree-local SDK shims on PATH so wasm32-kandelo-cc
+            # / wasm64-kandelo-cc resolve without requiring contributors to
             # source sdk/activate.sh manually. Mirrors what activate.sh
             # does — kept idempotent + tolerant of being run from a
             # subdirectory by anchoring on the flake's repo root via

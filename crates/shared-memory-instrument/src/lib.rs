@@ -9,8 +9,8 @@ use wasmparser::{self as p, Operator as O, Parser, Payload};
 
 use sha2::{Digest, Sha256};
 
-use wasm_posix_program_abi::abi;
-use wasm_posix_program_abi::program_extensions::{
+use kandelo_program_abi::abi;
+use kandelo_program_abi::program_extensions::{
     memory_group_growth_v1 as growth, memory_group_v3 as layout,
 };
 
@@ -171,7 +171,7 @@ fn check_sdk_input_kind(bytes: &[u8], digest: &str, side_module: bool) -> Result
         .collect::<std::result::Result<Vec<_>, _>>()?;
     p::Validator::new_with_features(p::WasmFeatures::all()).validate_all(bytes)?;
     ensure!(
-        wasm_artifact::read_abi_version(bytes) == Some(wasm_posix_program_abi::ABI_VERSION as i32),
+        wasm_artifact::read_abi_version(bytes) == Some(kandelo_program_abi::ABI_VERSION as i32),
         "input must declare the current program ABI"
     );
     let mut contracts = 0;

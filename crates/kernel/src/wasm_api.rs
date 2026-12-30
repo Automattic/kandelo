@@ -24,7 +24,7 @@ use alloc::vec::Vec;
 use core::mem::size_of;
 use core::slice;
 
-use wasm_posix_shared::{
+use kandelo_shared::{
     abi,
     abi::extended_syscalls as syscall_numbers,
     channel_scalar::{self, ChannelResultKind},
@@ -482,7 +482,7 @@ impl crate::resolved::ResolutionPorts for ImportResolutionPorts {
 
     fn now_ms(&mut self) -> u64 {
         let (seconds, nanoseconds) = HostIO::host_clock_gettime(
-            &mut WasmHostIO, wasm_posix_shared::clock::CLOCK_MONOTONIC,
+            &mut WasmHostIO, kandelo_shared::clock::CLOCK_MONOTONIC,
         ).unwrap_or((0, 0));
         seconds as u64 * 1000 + nanoseconds as u64 / 1_000_000
     }
@@ -542,8 +542,8 @@ fn host_stat_buffer() -> WasmStat {
         st_ctime_nsec: 0,
         _pad: 0,
         st_rdev: 0,
-        st_blksize: wasm_posix_shared::STAT_BLKSIZE_UNKNOWN,
-        st_blocks: wasm_posix_shared::STAT_BLOCKS_UNKNOWN,
+        st_blksize: kandelo_shared::STAT_BLKSIZE_UNKNOWN,
+        st_blocks: kandelo_shared::STAT_BLOCKS_UNKNOWN,
     }
 }
 
@@ -727,7 +727,7 @@ impl HostIO for WasmHostIO {
         // A directory's cursor is the kernel Worker's, and so is the second
         // descriptor of a file that is opened to append.
         #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
-        if flags & (wasm_posix_shared::flags::O_DIRECTORY | wasm_posix_shared::flags::O_APPEND) != 0 {
+        if flags & (kandelo_shared::flags::O_DIRECTORY | kandelo_shared::flags::O_APPEND) != 0 {
             direct::leave_to_kernel_worker()?;
         }
         let result =
@@ -979,7 +979,7 @@ impl HostIO for WasmHostIO {
         }
         // The host's monotonic clock counts from when the computer under Kandelo
         // booted, or from no moment at all.
-        if clock_id == wasm_posix_shared::clock::CLOCK_BOOTTIME {
+        if clock_id == kandelo_shared::clock::CLOCK_BOOTTIME {
             let up = crate::kmsg::computer_uptime_nsec(self).ok_or(Errno::EIO)? as i64;
             return Ok((up / 1_000_000_000, up % 1_000_000_000));
         }
@@ -1303,7 +1303,7 @@ impl HostIO for WasmHostIO {
         unsafe { host_proc_copy_memory(pid, from, to, len) }
     }
 
-    fn proc_validate_range(&mut self, pid: i32, addr: u64, len: usize, access: wasm_posix_shared::ProcessMemoryAccess) -> i32 {
+    fn proc_validate_range(&mut self, pid: i32, addr: u64, len: usize, access: kandelo_shared::ProcessMemoryAccess) -> i32 {
         match u32::try_from(len) {
             Ok(len) => unsafe { host_proc_validate_range(pid, addr, len, access as u32) },
             Err(_) => -(Errno::EFAULT as i32),
@@ -1842,22 +1842,22 @@ fn current_pid_eids() -> (u32, u32, u32) {
 
 /// Kernel's ABI version. The host reads this at instantiation and
 /// compares against each user program's `__abi_version` export;
-/// mismatches are refused. Mirrors [`wasm_posix_shared::ABI_VERSION`].
+/// mismatches are refused. Mirrors [`kandelo_shared::ABI_VERSION`].
 #[unsafe(no_mangle)]
 pub extern "C" fn __abi_version() -> u32 {
-    wasm_posix_shared::ABI_VERSION
+    kandelo_shared::ABI_VERSION
 }
 
 /// Pointer to the Rust-owned host adapter manifest in kernel Wasm memory.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_host_adapter_manifest_ptr() -> usize {
-    &wasm_posix_shared::abi::HOST_ADAPTER_MANIFEST as *const _ as usize
+    &kandelo_shared::abi::HOST_ADAPTER_MANIFEST as *const _ as usize
 }
 
 /// Size in bytes of the Rust-owned host adapter manifest.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_host_adapter_manifest_len() -> u32 {
-    core::mem::size_of::<wasm_posix_shared::abi::HostAdapterManifest>() as u32
+    core::mem::size_of::<kandelo_shared::abi::HostAdapterManifest>() as u32
 }
 
 /// The syscall submit module (`crates/syscall-submit`) for memory32 and
@@ -1894,7 +1894,7 @@ pub extern "C" fn kernel_syscall_submit_module64_len() -> u32 {
 
 /// The functions of `wasi_snapshot_preview1` (`crates/wasi`), built and checked
 /// by this crate's build script. A host instantiates it beside each program
-/// that imports them (`wasm_posix_shared::wasi`).
+/// that imports them (`kandelo_shared::wasi`).
 static WASI_MODULE32: &[u8] = include_bytes!(env!("KANDELO_WASI32_WASM"));
 
 /// Offset in kernel Wasm memory of the embedded WASI module.
@@ -1912,7 +1912,7 @@ pub extern "C" fn kernel_wasi_module32_len() -> u32 {
 /// The wasm32 fork resume generator (`crates/fork-resume`), built and checked
 /// by this crate's build script. A JavaScript host compiles it once and
 /// instantiates it in each process Worker that resumes an on-demand fork
-/// program (`wasm_posix_shared::abi::KANDELO_FORK_RESUME_MODULE_*`).
+/// program (`kandelo_shared::abi::KANDELO_FORK_RESUME_MODULE_*`).
 static FORK_RESUME_MODULE32: &[u8] = include_bytes!(env!("KANDELO_FORK_RESUME32_WASM"));
 
 /// Offset in kernel Wasm memory of the embedded fork resume generator.
@@ -1930,7 +1930,7 @@ pub extern "C" fn kernel_fork_resume_module32_len() -> u32 {
 /// The wasm32 retirement checks rewriter (`crates/retirement-checks`), built
 /// and checked by this crate's build script. A JavaScript host on
 /// JavaScriptCore runs the programs it loads through it
-/// (`wasm_posix_shared::retirement`).
+/// (`kandelo_shared::retirement`).
 ///
 /// [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
 static RETIREMENT_CHECKS_MODULE32: &[u8] = include_bytes!(env!("KANDELO_RETIREMENT_CHECKS32_WASM"));
@@ -1950,7 +1950,7 @@ pub extern "C" fn kernel_retirement_checks_module32_len() -> u32 {
 /// The wasm32 network gateway (`crates/kandelo-net`), built and checked by
 /// this crate's build script. A host that reaches the web only through
 /// `fetch` instantiates it to answer guest connections
-/// (`wasm_posix_shared::net_gateway`).
+/// (`kandelo_shared::net_gateway`).
 static NET_GATEWAY_MODULE32: &[u8] = include_bytes!(env!("KANDELO_NET_GATEWAY32_WASM"));
 
 /// Offset in kernel Wasm memory of the embedded network gateway.
@@ -1967,7 +1967,7 @@ pub extern "C" fn kernel_net_gateway_module32_len() -> u32 {
 
 /// The wasm32 reader of Wasm files (`crates/wasm-reader`), built and checked
 /// by this crate's build script. A JavaScript host learns from it what it has
-/// to know of a program before it links it (`wasm_posix_shared::wasm_reader`).
+/// to know of a program before it links it (`kandelo_shared::wasm_reader`).
 static WASM_READER_MODULE32: &[u8] = include_bytes!(env!("KANDELO_WASM_READER32_WASM"));
 
 /// Offset in kernel Wasm memory of the embedded reader of Wasm files.
@@ -2305,7 +2305,7 @@ impl DiskHost for HostDisk {
         unsafe { host_disk_room(request, handle, bytes) }
     }
     fn storage(&self, left: Storage) {
-        use wasm_posix_shared::disk_contract as contract;
+        use kandelo_shared::disk_contract as contract;
         unsafe {
             host_disk_storage(match left {
                 Storage::Enough => contract::STORAGE_ENOUGH,
@@ -2315,7 +2315,7 @@ impl DiskHost for HostDisk {
         }
     }
     fn done(&self, operation: Operation, result: Result<Mounted, Refusal>) {
-        use wasm_posix_shared::disk_contract as contract;
+        use kandelo_shared::disk_contract as contract;
         let reason = match result {
             Ok(_) => Default::default(),
             Err(refusal) => IMAGE_REASON.lock().take().unwrap_or_else(|| refusal.reason()),
@@ -2721,7 +2721,7 @@ fn kernel_get_process_exit_signal(pid: u32) -> i32 {
 pub extern "C" fn kernel_memory_group_storage_action(receipt_ptr: *const u8, receipt_len: u32,
     action: u32, token: u64, argument: u32, out_ptr: *mut u8, capacity: u32,
 ) -> i32 {
-    use wasm_posix_shared::{memory_group::{ReceiptRecord, RECEIPT_BYTES}, group_storage::{Action, REPLY_BYTES}};
+    use kandelo_shared::{memory_group::{ReceiptRecord, RECEIPT_BYTES}, group_storage::{Action, REPLY_BYTES}};
     if receipt_ptr.is_null() || out_ptr.is_null() { return -(Errno::EFAULT as i32); }
     if receipt_len as usize != RECEIPT_BYTES || capacity as usize != REPLY_BYTES { return -(Errno::EINVAL as i32); }
     let record = match ReceiptRecord::decode(unsafe { core::slice::from_raw_parts(receipt_ptr, RECEIPT_BYTES) }) {
@@ -2730,7 +2730,7 @@ pub extern "C" fn kernel_memory_group_storage_action(receipt_ptr: *const u8, rec
     let action = match Action::try_from(action) { Ok(action) => action, Err(error) => return -(error as i32) };
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let result = if action == wasm_posix_shared::group_storage::Action::ReleaseStoppedImage {
+    let result = if action == kandelo_shared::group_storage::Action::ReleaseStoppedImage {
         table.release_group_storage_image(record, &mut WasmHostIO)
     } else {
         table.memory_groups().storage_action(record, action, token, argument, &mut WasmHostIO)
@@ -2742,7 +2742,7 @@ pub extern "C" fn kernel_memory_group_storage_action(receipt_ptr: *const u8, rec
 
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_memory_group_storage_snapshot(group: u32, out_ptr: *mut u8, capacity: u32) -> i32 {
-    use wasm_posix_shared::group_storage::SNAPSHOT_BYTES;
+    use kandelo_shared::group_storage::SNAPSHOT_BYTES;
     if out_ptr.is_null() { return -(Errno::EFAULT as i32); }
     if capacity as usize != SNAPSHOT_BYTES { return -(Errno::EINVAL as i32); }
     let _gkl = GklGuard::acquire();
@@ -2789,7 +2789,7 @@ pub extern "C" fn kernel_memory_group_snapshot(
     out_ptr: *mut u8,
     out_capacity: u32,
 ) -> i32 {
-    use wasm_posix_shared::memory_group::{SNAPSHOT_BYTES, SNAPSHOT_FIELDS};
+    use kandelo_shared::memory_group::{SNAPSHOT_BYTES, SNAPSHOT_FIELDS};
     if out_ptr.is_null() {
         return -(Errno::EFAULT as i32);
     }
@@ -2978,7 +2978,7 @@ pub(crate) fn direct_group_dequeue_signal(pid: u32, tid: u32, out_ptr: *mut u8) 
 /// record to `out_ptr` (`SIGNAL_DELIVERY_BYTES`, validated by the caller).
 /// The caller holds the kernel lock guard.
 fn dequeue_signal_record(table: &mut crate::process_table::ProcessTable, pid: u32, tid: u32, out_ptr: *mut u8) -> i32 {
-    use wasm_posix_shared::kernel_scratch_wire as signal_wire;
+    use kandelo_shared::kernel_scratch_wire as signal_wire;
     let (proc, locks) = match table.task_and_advisory_locks(pid, tid) {
         Some(pair) => pair, None => return -(Errno::ESRCH as i32),
     };
@@ -3106,7 +3106,7 @@ pub extern "C" fn kernel_exec_request_read(
 }
 
 fn checked_exec_path<'a>(path_ptr: usize, path_len: usize) -> Result<&'a [u8], Errno> {
-    if path_len > wasm_posix_shared::platform_limits::PATH_MAX_BYTES {
+    if path_len > kandelo_shared::platform_limits::PATH_MAX_BYTES {
         return Err(Errno::ENAMETOOLONG);
     }
     if path_len == 0 {
@@ -3238,7 +3238,7 @@ fn answer_layout(
     out_len: u32,
     decide: impl FnOnce(&mut Process) -> Result<crate::process_layout::ProcessLayout, Errno>,
 ) -> i32 {
-    const LENGTH: u32 = wasm_posix_shared::process_layout_contract::RECORD_BYTES;
+    const LENGTH: u32 = kandelo_shared::process_layout_contract::RECORD_BYTES;
     if out_ptr.is_null() || out_len < LENGTH {
         return -(Errno::EFAULT as i32);
     }
@@ -3582,16 +3582,16 @@ fn dispatch_request<const GUEST_IO: bool>(
         dispatch_channel_result(syscall_nr, args, scratch_region)
     };
     // A kernel-owned park answers `ret = generation, errno = PARKED_ERRNO`
-    // (see `wasm_posix_shared::wait_completion_wire`). Always consume the
+    // (see `kandelo_shared::wait_completion_wire`). Always consume the
     // cell so a generation can never leak into a later entry's result.
     let parked_generation = crate::wait_park::take_parked_result();
     // A non-blocking call's EAGAIN is its answer, not a park the host
     // retries (`wait_park::note_eagain_final`); consumed every entry, as
     // the park generation is.
     if crate::wait_park::take_eagain_final() && outcome.channel_errno == Errno::EAGAIN as u32 {
-        outcome.channel_errno = wasm_posix_shared::wait_completion_wire::FINAL_EAGAIN_ERRNO;
+        outcome.channel_errno = kandelo_shared::wait_completion_wire::FINAL_EAGAIN_ERRNO;
     }
-    if outcome.channel_errno == wasm_posix_shared::wait_completion_wire::PARKED_ERRNO {
+    if outcome.channel_errno == kandelo_shared::wait_completion_wire::PARKED_ERRNO {
         match parked_generation.and_then(|g| i64::try_from(g).ok()) {
             Some(generation) => outcome.channel_result = generation,
             None => outcome = ChannelDispatchOutcome::narrow(-(Errno::EIO as i32)),
@@ -3622,7 +3622,7 @@ fn handle_owned_channel_allocation(
     pid: u32,
     transport: ChannelTransport,
 ) -> i32 {
-    use wasm_posix_shared::channel::*;
+    use kandelo_shared::channel::*;
 
     if offset == 0 || allocation_capacity < MIN_CHANNEL_SIZE {
         unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
@@ -3769,7 +3769,7 @@ pub extern "C" fn kernel_handle_channel(
     capacity: u32,
     pid: u32,
 ) -> i32 {
-    use wasm_posix_shared::channel::MIN_CHANNEL_SIZE;
+    use kandelo_shared::channel::MIN_CHANNEL_SIZE;
 
     if capacity as usize != MIN_CHANNEL_SIZE {
         unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
@@ -3798,11 +3798,11 @@ fn guest_io_result(result: Result<syscalls::GuestIoOutcome, Errno>) -> ChannelDi
 
 fn channel_guest_io(syscall: u32, args: &[i64; 6]) -> ChannelDispatchOutcome {
     #[cfg(feature = "direct-entry")]
-    if syscall == wasm_posix_shared::abi::extended_syscalls::SYS_EPOLL_PWAIT {
+    if syscall == kandelo_shared::abi::extended_syscalls::SYS_EPOLL_PWAIT {
         return ChannelDispatchOutcome::narrow(direct_epoll_wait(args));
     }
     let (_gkl, tid, proc, locks) = unsafe { get_process_tid_and_advisory_locks() };
-    let random = syscall == wasm_posix_shared::abi::extended_syscalls::SYS_GETRANDOM;
+    let random = syscall == kandelo_shared::abi::extended_syscalls::SYS_GETRANDOM;
     // Normalize C unsigned values to the caller's width, independently of the
     // kernel's address model. Cross-memory imports prove the actual range.
     let unsigned = |value: i64| if proc.pointer_width == 4 { value as u32 as u64 } else { value as u64 };
@@ -4260,7 +4260,7 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         78 => kernel_pipe2(
             a2 as u32,
             channel_mut_ptr!(0, i32),
-            wasm_posix_shared::kernel_scratch_wire::FD_PAIR_BYTES,
+            kandelo_shared::kernel_scratch_wire::FD_PAIR_BYTES,
         ), // SYS_PIPE2: (pipefd_ptr, flags) → kernel wants (flags, pipefd_ptr, capacity)
         10 => {
             // SYS_FCNTL: (fd, cmd, arg)
@@ -4542,11 +4542,11 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         // nullable: the size and clear actions pass none. Musl's own
         // SYS_SYSLOG (304) is not a base syscall and reaches the
         // unimplemented arm, which answers ENOSYS.
-        wasm_posix_shared::extension_requests::KLOG_V1 => {
+        kandelo_shared::extension_requests::KLOG_V1 => {
             channel_klogctl(args)
         }
-        wasm_posix_shared::extension_requests::PSYNC_V1 => channel_psync(args),
-        wasm_posix_shared::extension_requests::STACK_FAULT_V1 => {
+        kandelo_shared::extension_requests::PSYNC_V1 => channel_psync(args),
+        kandelo_shared::extension_requests::STACK_FAULT_V1 => {
             let (_gkl, proc, locks) = unsafe { get_process_and_advisory_locks() };
             let tid = syscalls::current_tid_for_process(proc);
             crate::signal::request_stack_fault(proc, locks, &mut WasmHostIO, tid, args[0] as u64, a2 == 1);
@@ -4557,22 +4557,22 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         // stages `arg` through the request's InOut descriptor, sized by
         // `size`; see `channel_kgpu`. Request 604, v1's, is retired and
         // answers ENOSYS like any unassigned request.
-        wasm_posix_shared::extension_requests::KGPU_V2 => {
+        kandelo_shared::extension_requests::KGPU_V2 => {
             channel_kgpu(channel_mut_ptr!(0, u8), a2, a3)
         }
         // `kandelo.memgroup.v1` (`__kandelo_memgroup_v1(arg, size, op)`),
         // issued by the process worker on the calling thread's own channel.
         // The kernel stages `arg` through the request's InOut descriptor,
         // sized by `size`; see `channel_memgroup`.
-        wasm_posix_shared::extension_requests::MEMGROUP_V1 => {
+        kandelo_shared::extension_requests::MEMGROUP_V1 => {
             channel_memgroup(channel_mut_ptr!(0, u8), a2, a3)
         }
-        wasm_posix_shared::extension_requests::LIBRARIES => {
+        kandelo_shared::extension_requests::LIBRARIES => {
             channel_libraries(channel_mut_ptr!(0, u8), a2, a3, args[3] as u64, args[4] as u64)
         }
         // Grouped `dlopen`: admit the translated variant read from `fd`
         // (`runtime_core::side_module_variant`), issued by the process worker.
-        wasm_posix_shared::extension_requests::GROUPED_SIDE_MODULE_V1 => {
+        kandelo_shared::extension_requests::GROUPED_SIDE_MODULE_V1 => {
             kernel_admit_side_module_variant(a1 as i32, channel_const_ptr!(1, u8), channel_mut_ptr!(2, u8))
         }
         120 => kernel_getrandom(channel_mut_ptr!(0, u8), process_size_u32!(1), a3 as u32), // SYS_GETRANDOM
@@ -4590,7 +4590,7 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
             a2 as u32,
             a3 as u32,
             channel_mut_ptr!(3, i32),
-            wasm_posix_shared::kernel_scratch_wire::FD_PAIR_BYTES,
+            kandelo_shared::kernel_scratch_wire::FD_PAIR_BYTES,
         ), // SYS_SOCKETPAIR
         51 => kernel_bind(
             a1,
@@ -4638,7 +4638,7 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
                 if optlen_pointer.is_null() {
                     0
                 } else {
-                    wasm_posix_shared::kernel_scratch_wire::SOCKLEN_BYTES
+                    kandelo_shared::kernel_scratch_wire::SOCKLEN_BYTES
                 },
             )
         } // SYS_GETSOCKOPT
@@ -4701,7 +4701,7 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         60 => {
             let count = process_size_u32!(1);
             let Some(capacity) =
-                count.checked_mul(core::mem::size_of::<wasm_posix_shared::WasmPollFd>() as u32)
+                count.checked_mul(core::mem::size_of::<kandelo_shared::WasmPollFd>() as u32)
             else {
                 return -(Errno::EOVERFLOW as i32);
             };
@@ -4719,7 +4719,7 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
             let read_pointer = channel_mut_ptr!(1, u8);
             let write_pointer = channel_mut_ptr!(2, u8);
             let except_pointer = channel_mut_ptr!(3, u8);
-            let Ok(slot_bytes) = wasm_posix_shared::select::slot_bytes(args[0]) else {
+            let Ok(slot_bytes) = kandelo_shared::select::slot_bytes(args[0]) else {
                 return -(Errno::EINVAL as i32);
             };
             let fd_set_capacity = |pointer: *mut u8| {
@@ -4745,20 +4745,20 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         70 => kernel_tcgetattr(
             a1,
             channel_mut_ptr!(1, u8),
-            wasm_posix_shared::ioctl_contract::TERMIOS_SIZE,
+            kandelo_shared::ioctl_contract::TERMIOS_SIZE,
         ), // SYS_TCGETATTR
         71 => kernel_tcsetattr(
             a1,
             a2 as u32,
             channel_const_ptr!(2, u8),
-            wasm_posix_shared::ioctl_contract::TERMIOS_SIZE,
+            kandelo_shared::ioctl_contract::TERMIOS_SIZE,
         ), // SYS_TCSETATTR
         72 => {
             let request = a2 as u32;
-            let argument = match wasm_posix_shared::ioctl_contract::request_contract(request)
+            let argument = match kandelo_shared::ioctl_contract::request_contract(request)
                 .map(|contract| contract.arg_kind)
             {
-                Some(wasm_posix_shared::ioctl_contract::IoctlArgKind::Pointer) => {
+                Some(kandelo_shared::ioctl_contract::IoctlArgKind::Pointer) => {
                     channel_mut_ptr!(2, u8)
                 }
                 // WHY: scalar ioctl values share the pointer slot. The
@@ -4957,7 +4957,7 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         108 => kernel_getrusage(
             a1,
             channel_mut_ptr!(1, u8),
-            wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE,
+            kandelo_shared::WASM_RUSAGE_WIRE_SIZE,
         ), // SYS_GETRUSAGE (musl passes 2 args)
         131 => kernel_setresuid(a1 as u32, a2 as u32, a3 as u32), // SYS_SETRESUID
         132 => kernel_getresuid(
@@ -5573,7 +5573,7 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         208 => {
             let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
             let tid = syscalls::current_tid_for_process(proc);
-            use wasm_posix_shared::program_extensions::syscall_submit_v2 as submit;
+            use kandelo_shared::program_extensions::syscall_submit_v2 as submit;
             let ending = match a1 as u32 {
                 submit::SIGRETURN_RETURNED => runtime_core::signal::HandlerEnding::Returned(None),
                 submit::SIGRETURN_ABANDONED => runtime_core::signal::HandlerEnding::Abandoned,
@@ -6957,7 +6957,7 @@ pub fn kernel_open(path_ptr: *const u8, path_len: u32, flags: u32, mode: u32) ->
 /// mknod — create a regular file node.
 /// Only supports S_IFREG (regular files). Creates an empty file via open+close.
 fn kernel_mknod(path_ptr: *const u8, path_len: u32, mode: u32) -> i32 {
-    use wasm_posix_shared::flags::{O_CREAT, O_EXCL, O_WRONLY};
+    use kandelo_shared::flags::{O_CREAT, O_EXCL, O_WRONLY};
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let path = unsafe { slice::from_raw_parts(path_ptr, path_len as usize) };
     let mut host = WasmHostIO;
@@ -6996,7 +6996,7 @@ fn kernel_mkfifoat(dirfd: i32, path_ptr: *const u8, path_len: u32, mode: u32) ->
 
 /// mknodat — create a regular file node relative to directory fd.
 fn kernel_mknodat(dirfd: i32, path_ptr: *const u8, path_len: u32, mode: u32) -> i32 {
-    use wasm_posix_shared::flags::{O_CREAT, O_EXCL, O_WRONLY};
+    use kandelo_shared::flags::{O_CREAT, O_EXCL, O_WRONLY};
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let path = unsafe { slice::from_raw_parts(path_ptr, path_len as usize) };
     let mut host = WasmHostIO;
@@ -7156,7 +7156,7 @@ pub extern "C" fn kernel_pipe2(flags: u32, fd_ptr: *mut i32, fd_capacity: u32) -
     if fd_ptr.is_null() {
         return -(Errno::EFAULT as i32);
     }
-    if fd_capacity != wasm_posix_shared::kernel_scratch_wire::FD_PAIR_BYTES {
+    if fd_capacity != kandelo_shared::kernel_scratch_wire::FD_PAIR_BYTES {
         return -(Errno::EINVAL as i32);
     }
     if (fd_ptr as usize) % core::mem::align_of::<i32>() != 0 {
@@ -7224,7 +7224,7 @@ pub fn kernel_epoll_ctl(epfd: i32, op: i32, fd: i32, event_ptr: *const u8) -> i3
         // The shared record is compiler-checked against both Kandelo musl
         // targets: 16-byte stride, with data at offset 8.
         let event = unsafe {
-            core::ptr::read_unaligned(event_ptr.cast::<wasm_posix_shared::WasmEpollEvent>())
+            core::ptr::read_unaligned(event_ptr.cast::<kandelo_shared::WasmEpollEvent>())
         };
         (event.events, event.data)
     } else {
@@ -7385,7 +7385,7 @@ fn write_process_stat(stat_ptr: *mut u8, stat: &WasmStat) -> Result<(), Errno> {
     let bytes = unsafe {
         slice::from_raw_parts_mut(
             stat_ptr,
-            wasm_posix_shared::process_layout::stat::SIZE as usize,
+            kandelo_shared::process_layout::stat::SIZE as usize,
         )
     };
     crate::process_wire::write_stat(bytes, stat)
@@ -7411,7 +7411,7 @@ pub fn kernel_fstat(fd: i32, stat_ptr: *mut u8) -> i32 {
 pub fn kernel_fcntl(fd: i32, cmd: u32, arg: u32) -> i32 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let mut host = WasmHostIO;
-    let result = if cmd == wasm_posix_shared::fcntl_cmd::F_KANDELO_FILE_VERSION {
+    let result = if cmd == kandelo_shared::fcntl_cmd::F_KANDELO_FILE_VERSION {
         syscalls::sys_file_version(proc, &mut host, fd)
     } else {
         syscalls::sys_fcntl(proc, fd, cmd, arg)
@@ -7935,7 +7935,7 @@ pub extern "C" fn kernel_kill(pid: i32, sig: u32) -> i32 {
 
 /// Send a process-directed signal with its siginfo metadata.
 fn kernel_kill_with_metadata(pid: i32, sig: u32, si_value_bits: u64, si_code: i32) -> i32 {
-    use wasm_posix_shared::signal::NSIG;
+    use kandelo_shared::signal::NSIG;
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let mut host = WasmHostIO;
@@ -8281,7 +8281,7 @@ fn sched_affinity_target_process(
 /// the raw syscall. Musl converts that positive raw result to public success 0
 /// and zero-fills the caller's remaining cpu_set_t bytes.
 fn kernel_sched_getaffinity(pid: i32, cpusetsize: u32, mask_ptr: *mut u8) -> i32 {
-    const MASK_SIZE: u32 = wasm_posix_shared::SCHED_AFFINITY_MASK_SIZE;
+    const MASK_SIZE: u32 = kandelo_shared::SCHED_AFFINITY_MASK_SIZE;
 
     if cpusetsize < MASK_SIZE || cpusetsize % MASK_SIZE != 0 {
         return -(Errno::EINVAL as i32);
@@ -8317,7 +8317,7 @@ pub fn kernel_sched_getparam(pid: i32, param_ptr: *mut u8) -> i32 {
     let bytes = unsafe {
         slice::from_raw_parts_mut(
             param_ptr,
-            wasm_posix_shared::process_layout::sched_param::SIZE as usize,
+            kandelo_shared::process_layout::sched_param::SIZE as usize,
         )
     };
     match crate::process_wire::write_sched_param(
@@ -8348,7 +8348,7 @@ fn kernel_sched_accept_param(pid: i32, param_ptr: *const u8) -> i32 {
     let bytes = unsafe {
         slice::from_raw_parts(
             param_ptr,
-            wasm_posix_shared::process_layout::sched_param::SIZE as usize,
+            kandelo_shared::process_layout::sched_param::SIZE as usize,
         )
     };
     match crate::process_wire::read_sched_param(bytes) {
@@ -8390,7 +8390,7 @@ pub fn kernel_tkill(tid: u32, sig: u32) -> i32 {
 /// When `si_value != 0` or `si_code != 0` the signal is queued with
 /// `sigqueue`-style metadata.
 fn kernel_tkill_with_value(tid: u32, sig: u32, si_value_bits: u64, si_code: i32) -> i32 {
-    use wasm_posix_shared::signal::NSIG;
+    use kandelo_shared::signal::NSIG;
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let mut host = WasmHostIO;
 
@@ -8931,7 +8931,7 @@ fn extract_scm_rights(
     proc: &crate::process::Process,
     records: &[crate::msghdr::NativeCmsg],
 ) -> Result<crate::pipe::AncillaryFds, Errno> {
-    use wasm_posix_shared::socket::{SCM_RIGHTS, SCM_RIGHTS_FD_BYTES, SOL_SOCKET};
+    use kandelo_shared::socket::{SCM_RIGHTS, SCM_RIGHTS_FD_BYTES, SOL_SOCKET};
 
     let mut result = crate::pipe::AncillaryFds::new();
     for record in records {
@@ -9041,7 +9041,7 @@ pub fn kernel_sendmsg(
             pid,
             header.name_addr,
             header.name_len as usize,
-            wasm_posix_shared::kernel_scratch_wire::SOCKADDR_STORAGE_BYTES as usize,
+            kandelo_shared::kernel_scratch_wire::SOCKADDR_STORAGE_BYTES as usize,
         ) {
             Ok(bytes) => Some(bytes),
             Err(error) => bail!(error),
@@ -9365,7 +9365,7 @@ pub extern "C" fn kernel_socketpair(
     if sv_ptr.is_null() {
         return -(Errno::EFAULT as i32);
     }
-    if sv_capacity != wasm_posix_shared::kernel_scratch_wire::FD_PAIR_BYTES {
+    if sv_capacity != kandelo_shared::kernel_scratch_wire::FD_PAIR_BYTES {
         return -(Errno::EINVAL as i32);
     }
     if (sv_ptr as usize) % core::mem::align_of::<i32>() != 0 {
@@ -9414,7 +9414,7 @@ pub fn kernel_listen(fd: i32, backlog: u32) -> i32 {
 
 /// Return whether `flags` contains only the accept4 flags this kernel supports.
 fn accept4_flags_are_valid(flags: u32) -> bool {
-    use wasm_posix_shared::socket::{SOCK_CLOEXEC, SOCK_NONBLOCK};
+    use kandelo_shared::socket::{SOCK_CLOEXEC, SOCK_NONBLOCK};
 
     flags & !(SOCK_CLOEXEC | SOCK_NONBLOCK) == 0
 }
@@ -9427,9 +9427,9 @@ pub fn kernel_accept4(
     addrlen_ptr: *mut u8,
     flags: u32,
 ) -> i32 {
-    use wasm_posix_shared::fd_flags::FD_CLOEXEC;
-    use wasm_posix_shared::flags::O_NONBLOCK;
-    use wasm_posix_shared::socket::{SOCK_CLOEXEC, SOCK_NONBLOCK};
+    use kandelo_shared::fd_flags::FD_CLOEXEC;
+    use kandelo_shared::flags::O_NONBLOCK;
+    use kandelo_shared::socket::{SOCK_CLOEXEC, SOCK_NONBLOCK};
 
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let mut host = WasmHostIO;
@@ -9647,7 +9647,7 @@ fn write_getsockopt_bytes(
     if optval_ptr.is_null() || optlen_ptr.is_null() {
         return Err(Errno::EFAULT);
     }
-    if optlen_capacity != wasm_posix_shared::kernel_scratch_wire::SOCKLEN_BYTES {
+    if optlen_capacity != kandelo_shared::kernel_scratch_wire::SOCKLEN_BYTES {
         return Err(Errno::EINVAL);
     }
 
@@ -9677,7 +9677,7 @@ pub extern "C" fn kernel_getsockopt(
     optlen_ptr: *mut u32,
     optlen_capacity: u32,
 ) -> i32 {
-    use wasm_posix_shared::socket::*;
+    use kandelo_shared::socket::*;
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
 
     // Handle struct tcp_info (TCP_INFO)
@@ -9879,11 +9879,11 @@ fn kernel_setsockopt_for_process_width(
     optlen: u32,
     process_pointer_width: u32,
 ) -> i32 {
-    use wasm_posix_shared::socket::*;
+    use kandelo_shared::socket::*;
     if !matches!(
         process_pointer_width,
-        wasm_posix_shared::process_layout::WASM32_POINTER_WIDTH
-            | wasm_posix_shared::process_layout::WASM64_POINTER_WIDTH
+        kandelo_shared::process_layout::WASM32_POINTER_WIDTH
+            | kandelo_shared::process_layout::WASM64_POINTER_WIDTH
     ) {
         return -(Errno::EINVAL as i32);
     }
@@ -10047,7 +10047,7 @@ fn kernel_setsockopt_for_process_width(
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_poll(fds_ptr: *mut u8, fds_capacity: u32, nfds: u32, timeout: i32) -> i32 {
     let Some(required_capacity) =
-        nfds.checked_mul(core::mem::size_of::<wasm_posix_shared::WasmPollFd>() as u32)
+        nfds.checked_mul(core::mem::size_of::<kandelo_shared::WasmPollFd>() as u32)
     else {
         return -(Errno::EOVERFLOW as i32);
     };
@@ -10057,12 +10057,12 @@ pub extern "C" fn kernel_poll(fds_ptr: *mut u8, fds_capacity: u32, nfds: u32, ti
     if fds_ptr.is_null() {
         return -(Errno::EFAULT as i32);
     }
-    if (fds_ptr as usize) % core::mem::align_of::<wasm_posix_shared::WasmPollFd>() != 0 {
+    if (fds_ptr as usize) % core::mem::align_of::<kandelo_shared::WasmPollFd>() != 0 {
         return -(Errno::EFAULT as i32);
     }
     let (_gkl, proc, mut peers, advisory_locks) = unsafe { get_process_peers_and_locks() };
     let fds = unsafe {
-        slice::from_raw_parts_mut(fds_ptr as *mut wasm_posix_shared::WasmPollFd, nfds as usize)
+        slice::from_raw_parts_mut(fds_ptr as *mut kandelo_shared::WasmPollFd, nfds as usize)
     };
     let mut host = WasmHostIO;
     let result = match syscalls::sys_poll_with_peers(proc, &mut host, fds, timeout, &mut peers) {
@@ -10274,7 +10274,7 @@ pub fn kernel_renameat2(
 /// Get terminal attributes. Returns 0 on success, or negative errno on error.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_tcgetattr(fd: i32, buf_ptr: *mut u8, buf_len: u32) -> i32 {
-    if buf_len != wasm_posix_shared::ioctl_contract::TERMIOS_SIZE {
+    if buf_len != kandelo_shared::ioctl_contract::TERMIOS_SIZE {
         return -(Errno::EINVAL as i32);
     }
     if buf_ptr.is_null() {
@@ -10294,7 +10294,7 @@ pub extern "C" fn kernel_tcgetattr(fd: i32, buf_ptr: *mut u8, buf_len: u32) -> i
 /// Set terminal attributes. Returns 0 on success, or negative errno on error.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_tcsetattr(fd: i32, action: u32, buf_ptr: *const u8, buf_len: u32) -> i32 {
-    if buf_len != wasm_posix_shared::ioctl_contract::TERMIOS_SIZE {
+    if buf_len != kandelo_shared::ioctl_contract::TERMIOS_SIZE {
         return -(Errno::EINVAL as i32);
     }
     if buf_ptr.is_null() {
@@ -10335,7 +10335,7 @@ pub extern "C" fn kernel_ioctl(
             dispatched = true;
             table.ioctl(&mut host, fd, request, buf)
         };
-        match wasm_posix_shared::ioctl_contract::request_contract(request) {
+        match kandelo_shared::ioctl_contract::request_contract(request) {
             Some(contract) => (|| {
                 let pointer_width = u8::try_from(process_pointer_width)
                     .ok()
@@ -10344,7 +10344,7 @@ pub extern "C" fn kernel_ioctl(
                 let expected_size = contract
                     .size_for_pointer_width(pointer_width)
                     .ok_or(Errno::EOVERFLOW)?;
-                use wasm_posix_shared::ioctl_contract::IoctlArgKind;
+                use kandelo_shared::ioctl_contract::IoctlArgKind;
                 match contract.arg_kind {
                     IoctlArgKind::None => {
                         if buf_len != 0 {
@@ -10400,7 +10400,7 @@ pub extern "C" fn kernel_ioctl(
 /// Channel dispatcher implementation with the complete target-width `arg2`
 /// value retained for the PR_SET_NAME/PR_GET_NAME pointer cases.
 fn kernel_prctl_from_channel(option: u32, arg2: usize, _arg3: *mut u8, _arg4: u32) -> i32 {
-    use wasm_posix_shared::{kernel_scratch_wire, prctl};
+    use kandelo_shared::{kernel_scratch_wire, prctl};
 
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     // For the two thread-name operations, arg2 is the pointer to the
@@ -10657,7 +10657,7 @@ fn channel_vector_io(
 /// writev -- gather the caller's buffers and write them as one operation.
 fn channel_writev(fd: i32, iov_addr: u64, iovcnt: u32, pointer_width: u32) -> i32 {
     channel_vector_io(
-        wasm_posix_shared::Syscall::Writev as u32,
+        kandelo_shared::Syscall::Writev as u32,
         fd,
         iov_addr,
         iovcnt,
@@ -10669,7 +10669,7 @@ fn channel_writev(fd: i32, iov_addr: u64, iovcnt: u32, pointer_width: u32) -> i3
 /// readv -- one read, whose returned prefix scatters into the caller's buffers.
 fn channel_readv(fd: i32, iov_addr: u64, iovcnt: u32, pointer_width: u32) -> i32 {
     channel_vector_io(
-        wasm_posix_shared::Syscall::Readv as u32,
+        kandelo_shared::Syscall::Readv as u32,
         fd,
         iov_addr,
         iovcnt,
@@ -10685,7 +10685,7 @@ fn channel_readv(fd: i32, iov_addr: u64, iovcnt: u32, pointer_width: u32) -> i32
 /// a caller that asked for `RWF_DSYNC` and received an unsynchronized write
 /// would have been told a lie. Only `RWF_NOWAIT` has behaviour behind it here.
 fn checked_rwf_flags(syscall_nr: u32, args: &[i64; 6]) -> Result<u32, Errno> {
-    wasm_posix_shared::rwf_flags::check_rwf_flags(channel_scalar::u32_argument(
+    kandelo_shared::rwf_flags::check_rwf_flags(channel_scalar::u32_argument(
         syscall_nr, args, 5,
     ))
 }
@@ -10988,7 +10988,7 @@ pub extern "C" fn kernel_select(
 ) -> i32 {
     let (_gkl, proc, mut peers, advisory_locks) = unsafe { get_process_peers_and_locks() };
 
-    let Ok(fd_set_bytes) = wasm_posix_shared::select::slot_bytes(nfds as i64) else {
+    let Ok(fd_set_bytes) = kandelo_shared::select::slot_bytes(nfds as i64) else {
         return -(Errno::EINVAL as i32);
     };
     let pointer_range = |ptr: *mut u8, capacity: u32| -> Result<Option<(usize, usize)>, Errno> {
@@ -11300,14 +11300,14 @@ const SIGEV_THREAD_ID: u32 = 4;
 const TIMER_ABSTIME: i32 = 1;
 
 fn is_timer_clock(clock_id: u32) -> bool {
-    use wasm_posix_shared::clock::*;
+    use kandelo_shared::clock::*;
     matches!(clock_id, CLOCK_REALTIME | CLOCK_MONOTONIC | CLOCK_BOOTTIME)
 }
 
 #[cfg(test)]
 mod posix_timer_tests {
     use super::*;
-    use wasm_posix_shared::clock::*;
+    use kandelo_shared::clock::*;
 
     #[test]
     fn timer_create_rejects_unsupported_clock_ids() {
@@ -11811,7 +11811,7 @@ fn channel_psync(args: &[i64; 6]) -> i32 {
 /// ordinary output path. A `KGPU_SUBMIT_NONBLOCK` submit's `EAGAIN` is
 /// final instead (`FINAL_EAGAIN_ERRNO`).
 fn channel_kgpu(arg: *mut u8, size: i32, op: i32) -> i32 {
-    match (wasm_posix_shared::kgpu::op_arg_size_v2(op), usize::try_from(size)) {
+    match (kandelo_shared::kgpu::op_arg_size_v2(op), usize::try_from(size)) {
         (Some(expected), Ok(size)) if expected == size => {}
         _ => return -(Errno::EINVAL as i32),
     }
@@ -11836,7 +11836,7 @@ fn channel_kgpu(arg: *mut u8, size: i32, op: i32) -> i32 {
 /// One request about the process's list of shared libraries
 /// (`runtime_core::libraries`).
 fn channel_libraries(buffer: *mut u8, size: i32, op: i32, argument: u64, after: u64) -> i32 {
-    use wasm_posix_shared::libraries::{CHUNK_BYTES, answer, op as ops};
+    use kandelo_shared::libraries::{CHUNK_BYTES, answer, op as ops};
     let Some(size) = usize::try_from(size).ok().filter(|size| (answer::BYTES..=CHUNK_BYTES).contains(size)) else {
         return -(Errno::EINVAL as i32);
     };
@@ -11876,7 +11876,7 @@ fn channel_libraries(buffer: *mut u8, size: i32, op: i32, argument: u64, after: 
 /// `size` must equal the op's record size or the answer is `EINVAL`, checked
 /// here before the staged bytes are borrowed. No op parks.
 fn channel_memgroup(arg: *mut u8, size: i32, op: i32) -> i32 {
-    match (wasm_posix_shared::memgroup::op_arg_size(op), usize::try_from(size)) {
+    match (kandelo_shared::memgroup::op_arg_size(op), usize::try_from(size)) {
         (Some(expected), Ok(size)) if expected == size => {}
         _ => return -(Errno::EINVAL as i32),
     }
@@ -11950,7 +11950,7 @@ fn kgpu_now_ns() -> u64 {
 /// kernel entry.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_kgpu_worker_event(generation: u32, event: u32) -> i32 {
-    use wasm_posix_shared::kgpu_host::{WORKER_GONE, WORKER_READY};
+    use kandelo_shared::kgpu_host::{WORKER_GONE, WORKER_READY};
     if !matches!(event, WORKER_READY | WORKER_GONE) {
         return -(Errno::EINVAL as i32);
     }
@@ -11982,7 +11982,7 @@ pub extern "C" fn kernel_kgpu_backing() -> u64 {
     table.kgpu_backing().unwrap_or(0)
 }
 
-/// Copy whole queued submission records (`wasm_posix_shared::kgpu`
+/// Copy whole queued submission records (`kandelo_shared::kgpu`
 /// submission wire) for the GPU worker `generation` into `out`; returns the
 /// bytes written, 0 when the outbox is empty or that worker is not the
 /// device's. The host calls this until it returns 0. A buffer of at least
@@ -12021,7 +12021,7 @@ pub extern "C" fn kernel_kgpu_readback(
     out_ptr: *mut u8,
     out_len: u32,
 ) -> i32 {
-    use wasm_posix_shared::kgpu::EXTENT_SIZE;
+    use kandelo_shared::kgpu::EXTENT_SIZE;
     if out_ptr.is_null() {
         return -(Errno::EFAULT as i32);
     }
@@ -12046,7 +12046,7 @@ pub extern "C" fn kernel_kgpu_readback(
     extents.len() as i32
 }
 
-/// Apply `len` bytes of completion records (`wasm_posix_shared::kgpu`
+/// Apply `len` bytes of completion records (`kandelo_shared::kgpu`
 /// completion wire) of the GPU worker `generation`. With none, this applies those
 /// that waited for a readback the host has written since. Those of a worker that is
 /// no longer the device's are ignored. Returns 0, or a negative errno for a
@@ -12104,7 +12104,7 @@ fn report_park(outcome: Result<syscalls::ParkOutcome, Errno>) -> i32 {
         Ok(syscalls::ParkOutcome::Done(n)) => n,
         Ok(syscalls::ParkOutcome::Parked(generation)) => {
             crate::wait_park::note_parked_result(generation);
-            -(wasm_posix_shared::wait_completion_wire::PARKED_ERRNO as i32)
+            -(kandelo_shared::wait_completion_wire::PARKED_ERRNO as i32)
         }
         Err(e) => -(e as i32),
     }
@@ -12314,7 +12314,7 @@ fn channel_sigtimedwait(set: u64, info: u64, timeout: u64) -> i32 {
 /// that conflicts parks the caller with the request; the kernel re-executes
 /// it whenever advisory-lock state changes (`settle_retry_waits`).
 fn channel_fcntl_lock(fd: i32, cmd: u32, flock_addr: u64) -> i32 {
-    const FLOCK_BYTES: usize = core::mem::size_of::<wasm_posix_shared::WasmFlock>();
+    const FLOCK_BYTES: usize = core::mem::size_of::<kandelo_shared::WasmFlock>();
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let task = channel_guest_task(proc);
     let mut host = WasmHostIO;
@@ -12324,7 +12324,7 @@ fn channel_fcntl_lock(fd: i32, cmd: u32, flock_addr: u64) -> i32 {
             return Err(Errno::EFAULT);
         }
         // SAFETY: WasmFlock is repr(C), plain integers, exactly FLOCK_BYTES.
-        let mut flock: wasm_posix_shared::WasmFlock =
+        let mut flock: kandelo_shared::WasmFlock =
             unsafe { core::ptr::read_unaligned(raw.as_ptr().cast()) };
         match syscalls::sys_fcntl_lock(proc, advisory_locks, fd, cmd, &mut flock, &mut host) {
             Ok(()) => {
@@ -12371,7 +12371,7 @@ fn channel_flock(fd: i32, operation: u32) -> i32 {
                 advisory_locks,
                 &mut host,
                 task.tid,
-                wasm_posix_shared::abi::extended_syscalls::SYS_FLOCK,
+                kandelo_shared::abi::extended_syscalls::SYS_FLOCK,
                 fd,
                 None,
             )
@@ -12526,7 +12526,7 @@ fn publish_directly(pid: u32, tid: u32, value: i32) -> u32 {
     if unsafe { host_publish_wait_completion(pid as i32, channel, value as i64, 0) } == 0 {
         // The thread may make its next request at once.
         let _ = crate::wait_park::take_request(pid, tid);
-        wasm_posix_shared::wait_completion_wire::FLAG_PUBLISHED
+        kandelo_shared::wait_completion_wire::FLAG_PUBLISHED
     } else {
         0
     }
@@ -12679,7 +12679,7 @@ pub fn kernel_ppoll(
 ) -> i32 {
     let (_gkl, proc, mut peers, advisory_locks) = unsafe { get_process_peers_and_locks() };
     let fds = unsafe {
-        slice::from_raw_parts_mut(fds_ptr as *mut wasm_posix_shared::WasmPollFd, nfds as usize)
+        slice::from_raw_parts_mut(fds_ptr as *mut kandelo_shared::WasmPollFd, nfds as usize)
     };
     let mask = if has_mask != 0 {
         Some(((mask_hi as u64) << 32) | (mask_lo as u64))
@@ -12708,7 +12708,7 @@ pub fn kernel_pselect6(
     mask_hi: u32,
 ) -> i32 {
     let (_gkl, proc, mut peers, advisory_locks) = unsafe { get_process_peers_and_locks() };
-    let Ok(fd_set_bytes) = wasm_posix_shared::select::slot_bytes(nfds as i64) else {
+    let Ok(fd_set_bytes) = kandelo_shared::select::slot_bytes(nfds as i64) else {
         return -(Errno::EINVAL as i32);
     };
 
@@ -12836,7 +12836,7 @@ fn settle_session(before: session::Role) {
     }
     finish_computer_scm_rights_cleanup_if_pending();
     if session::with(|session| session.role()) != before {
-        crate::device_notice::push(wasm_posix_shared::device_notice_wire::KIND_SESSION, 0, 0);
+        crate::device_notice::push(kandelo_shared::device_notice_wire::KIND_SESSION, 0, 0);
         // Its address decides which ports are open on the host system.
         crate::listeners::mark();
     }
@@ -13053,7 +13053,7 @@ pub extern "C" fn kernel_pcm_reconcile() -> i32 {
 // ---------------------------------------------------------------------------
 
 /// Settle every wait in the kernel, and answer what is left for the host
-/// (`wasm_posix_shared::settled`). A host calls this after an entry that can
+/// (`kandelo_shared::settled`). A host calls this after an entry that can
 /// have changed something for others, does what it says, and calls it again
 /// until nothing is left.
 ///
@@ -13070,7 +13070,7 @@ pub extern "C" fn kernel_settle(completing: u32) -> u32 {
 
 /// [`kernel_settle`] for an entry whose answer makes the host call that next.
 fn settle(completing: u32) -> u32 {
-    use wasm_posix_shared::settled::NOT_SHARED;
+    use kandelo_shared::settled::NOT_SHARED;
     crate::wait_park::with(|parks| parks.begin_settle());
     let shared = completing == 0 || shared_memory::exchange_at_completion(completing).is_ok();
     settle_wakeup_sources();
@@ -13210,7 +13210,7 @@ pub extern "C" fn kernel_drain_wait_completions(
     out_len: u32,
     max_records: u32,
 ) -> i32 {
-    use wasm_posix_shared::wait_completion_wire as wire;
+    use kandelo_shared::wait_completion_wire as wire;
     if out_ptr.is_null() {
         return -(Errno::EFAULT as i32);
     }
@@ -13233,7 +13233,7 @@ pub extern "C" fn kernel_drain_wait_completions(
 /// One pass of [`kernel_drain_wait_completions`]: how many records it wrote,
 /// and whether some thread got its answer.
 fn drain_wait_completions(out: &mut [u8], max_records: u32) -> Result<(usize, bool), Errno> {
-    use wasm_posix_shared::wait_completion_wire as wire;
+    use kandelo_shared::wait_completion_wire as wire;
     // The clock is a host call: read it only when a deadline could expire or
     // a decision owes a `rem` (`Parks::needs_clock`). An untimed park -- a
     // pipe transfer, a lock -- is decided without it.
@@ -13387,7 +13387,7 @@ fn next_timeout_after_park() -> i64 {
 /// argv the agent path, stdin, stdout and stderr on `/dev/null`.
 fn create_exchange_agent(host: &mut WasmHostIO) -> Result<(u32, u32), Errno> {
     use crate::exchange::activation;
-    use wasm_posix_shared::flags::{O_RDONLY, O_WRONLY};
+    use kandelo_shared::flags::{O_RDONLY, O_WRONLY};
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let pid = table.create_init_child(alloc::vec![activation::AGENT_PATH.to_vec()])?;
     let opened = (|| {
@@ -13455,7 +13455,7 @@ pub extern "C" fn kernel_exchange_source_answered() {
 /// `out_ptr` and return how many. What does not fit stays queued.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_take_device_notices(out_ptr: *mut u8, out_len: u32) -> i32 {
-    const BYTES: usize = wasm_posix_shared::device_notice_wire::RECORD_BYTES;
+    const BYTES: usize = kandelo_shared::device_notice_wire::RECORD_BYTES;
     if out_ptr.is_null() {
         return -(Errno::EFAULT as i32);
     }
@@ -13521,7 +13521,7 @@ pub extern "C" fn kernel_rootfs_stat_lease(
     syscall: u32,
 ) -> i32 {
     let len = capacity as usize;
-    if len != wasm_posix_shared::stat_cache_wire::BYTES
+    if len != kandelo_shared::stat_cache_wire::BYTES
         || out_ptr.is_null()
         || (out_ptr as usize).checked_add(len).is_none()
     {

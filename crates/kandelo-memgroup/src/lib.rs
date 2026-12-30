@@ -12,7 +12,7 @@
 
 use std::fmt;
 
-pub use wasm_posix_shared::memgroup;
+pub use kandelo_shared::memgroup;
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]

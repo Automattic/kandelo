@@ -32,9 +32,9 @@ ${fn} "$@"
     const stdout = execFileSync("bash", ["-c", script, "_", ...args], {
       env: {
         ...process.env,
-        WASM_POSIX_DEP_WORK_DIR: work,
-        WASM_POSIX_DEP_OUT_DIR: out,
-        WASM_POSIX_DEP_TARGET_ARCH: "wasm32",
+        KANDELO_DEP_WORK_DIR: work,
+        KANDELO_DEP_OUT_DIR: out,
+        KANDELO_DEP_TARGET_ARCH: "wasm32",
       },
       stdio: "pipe",
       encoding: "utf8",

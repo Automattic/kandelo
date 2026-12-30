@@ -47,7 +47,7 @@ function grouped(source: URL, linkArgs: string[] = []): Uint8Array {
   const fixture = compileSdkFixture(source, linkArgs, { forkInstrument: true });
   try {
     const out = fixture.programPath + '.grouped.wasm';
-    execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url)),
+    execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32-kandelo-shared-memory', import.meta.url)),
       [fixture.programPath, '-o', out], { stdio: 'pipe' });
     return new Uint8Array(readFileSync(out));
   } finally { fixture.cleanup(); }
@@ -339,8 +339,8 @@ describe('kgpu host', () => {
     const emptyRoot = mkdtempSync(join(directory, 'unpublished-'));
     const host = new NodeComputer({ maxWorkers: 2 });
     try {
-      vi.stubEnv('WASM_POSIX_RESOLUTION_POLICY', 'source-only-v1');
-      vi.stubEnv('WASM_POSIX_SOURCE_ONLY_BINARY_ROOT', emptyRoot);
+      vi.stubEnv('KANDELO_RESOLUTION_POLICY', 'source-only-v1');
+      vi.stubEnv('KANDELO_SOURCE_ONLY_BINARY_ROOT', emptyRoot);
       await host.start({ from: "host", kernel });
       expect(await internals(host).getGpuStatus()).toMatchObject({ state: 'idle', workersStarted: 0, resets: 0 });
     } finally {

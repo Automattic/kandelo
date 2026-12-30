@@ -50,6 +50,6 @@ program exports every libc function it imports (the list is
 installs (`lib/libudev-imports.txt`, derived from the built module), and
 the build fails if one is missing. Programs that link `libSDL2.a` without
 `sdl2.pc` (LÖVE, the SDL2 playground, ScummVM) take the same flags from
-the resolver's `WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS`. The package
+the resolver's `KANDELO_DEP_RUNTIME_LIBRARY_IMPORTS`. The package
 resolver fails a program build that can `dlopen` and misses one ("Run-time
 side modules" in docs/package-management.md).

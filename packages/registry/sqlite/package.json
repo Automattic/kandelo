@@ -1,5 +1,5 @@
 {
-  "name": "wasm-posix-sqlite-example",
+  "name": "kandelo-sqlite-example",
   "version": "0.0.1",
   "private": true,
   "type": "module",

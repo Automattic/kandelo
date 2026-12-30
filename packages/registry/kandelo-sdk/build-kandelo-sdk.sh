@@ -8,29 +8,29 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/sdk/activate.sh"
 
 RESOLVER_BUILD=0
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] || \
-   [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] || \
+   [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
   RESOLVER_BUILD=1
   # shellcheck source=/dev/null
   source "$REPO_ROOT/scripts/package-build-roots.sh"
   kandelo_package_prepare_build_roots "$SCRIPT_DIR/kandelo-sdk-work" wasm32
 fi
 
-SOURCE_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+SOURCE_SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 if [[ ! -f "$SOURCE_SYSROOT/lib/libc.a" ]]; then
   echo "ERROR: sysroot not found at $SOURCE_SYSROOT. Run: bash scripts/build-musl.sh" >&2
   exit 1
 fi
 
-LIBCXX_DIR="${WASM_POSIX_DEP_LIBCXX_DIR:-}"
-LIBDRM_DIR="${WASM_POSIX_DEP_LIBDRM_DIR:-}"
+LIBCXX_DIR="${KANDELO_DEP_LIBCXX_DIR:-}"
+LIBDRM_DIR="${KANDELO_DEP_LIBDRM_DIR:-}"
 # The SDK driver and wasm-opt, built for Kandelo: the image runs the build
 # machine's compiler jobs (crates/kandelo-cc) with the build machine's
 # Binaryen release.
-KANDELO_CC_DIR="${WASM_POSIX_DEP_KANDELO_CC_DIR:-}"
-BINARYEN_DIR="${WASM_POSIX_DEP_BINARYEN_DIR:-}"
-CONTINUATION_DIR="${WASM_POSIX_DEP_KANDELO_CONTINUATION_DIR:-}"
-PROFILE_RUNTIME_DIR="${WASM_POSIX_DEP_CLANG_PROFILE_RUNTIME_DIR:-}"
+KANDELO_CC_DIR="${KANDELO_DEP_KANDELO_CC_DIR:-}"
+BINARYEN_DIR="${KANDELO_DEP_BINARYEN_DIR:-}"
+CONTINUATION_DIR="${KANDELO_DEP_KANDELO_CONTINUATION_DIR:-}"
+PROFILE_RUNTIME_DIR="${KANDELO_DEP_CLANG_PROFILE_RUNTIME_DIR:-}"
 if [ "$RESOLVER_BUILD" -eq 0 ]; then
   HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
   resolve_dep() {
@@ -51,9 +51,9 @@ fi
 [[ -f "$CONTINUATION_DIR/lib/libkandelo-continuation.a" ]] || { echo "ERROR: kandelo-continuation dependency missing" >&2; exit 1; }
 [[ -f "$PROFILE_RUNTIME_DIR/lib/libclang_rt.profile.a" ]] || { echo "ERROR: clang-profile-runtime dependency missing" >&2; exit 1; }
 if [ "$RESOLVER_BUILD" -eq 1 ]; then
-  export WASM_POSIX_DEP_WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
+  export KANDELO_DEP_WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
   if [ -z "$KANDELO_PACKAGE_OUT_DIR" ]; then
-    echo "ERROR: kandelo-sdk resolver build requires WASM_POSIX_DEP_OUT_DIR" >&2
+    echo "ERROR: kandelo-sdk resolver build requires KANDELO_DEP_OUT_DIR" >&2
     exit 1
   fi
   # The shared sysroot is read-only input: it must be a canonical real
@@ -67,20 +67,20 @@ if [ "$RESOLVER_BUILD" -eq 1 ]; then
     exit 2
   fi
   kandelo_package_require_disjoint_paths "SDK sysroot" "$SOURCE_SYSROOT" \
-    WASM_POSIX_DEP_WORK_DIR "$KANDELO_PACKAGE_WORK_DIR" || exit 2
+    KANDELO_DEP_WORK_DIR "$KANDELO_PACKAGE_WORK_DIR" || exit 2
   kandelo_package_require_disjoint_paths "SDK sysroot" "$SOURCE_SYSROOT" \
-    WASM_POSIX_DEP_OUT_DIR "$KANDELO_PACKAGE_OUT_DIR" || exit 2
-  if [ -n "${WASM_POSIX_DEP_SOURCE_DIR:-}" ]; then
+    KANDELO_DEP_OUT_DIR "$KANDELO_PACKAGE_OUT_DIR" || exit 2
+  if [ -n "${KANDELO_DEP_SOURCE_DIR:-}" ]; then
     SOURCE_ROOT="$(
       kandelo_package_require_existing_real_dir \
-        WASM_POSIX_DEP_SOURCE_DIR "$WASM_POSIX_DEP_SOURCE_DIR"
+        KANDELO_DEP_SOURCE_DIR "$KANDELO_DEP_SOURCE_DIR"
     )" || exit 2
-    if [ "$SOURCE_ROOT" != "$WASM_POSIX_DEP_SOURCE_DIR" ]; then
-      echo "ERROR: WASM_POSIX_DEP_SOURCE_DIR must use its canonical path: $WASM_POSIX_DEP_SOURCE_DIR" >&2
+    if [ "$SOURCE_ROOT" != "$KANDELO_DEP_SOURCE_DIR" ]; then
+      echo "ERROR: KANDELO_DEP_SOURCE_DIR must use its canonical path: $KANDELO_DEP_SOURCE_DIR" >&2
       exit 2
     fi
     kandelo_package_require_disjoint_paths "SDK sysroot" "$SOURCE_SYSROOT" \
-      WASM_POSIX_DEP_SOURCE_DIR "$SOURCE_ROOT" || exit 2
+      KANDELO_DEP_SOURCE_DIR "$SOURCE_ROOT" || exit 2
   fi
   SYSROOT="$(mktemp -d "$KANDELO_PACKAGE_WORK_DIR/.kandelo-kandelo-sdk-sysroot.XXXXXX")"
   VFS="$KANDELO_PACKAGE_OUT_DIR/kandelo-sdk.kandelo-disk"
@@ -99,7 +99,7 @@ bash "$REPO_ROOT/images/vfs/scripts/stage-sdk-sysroot.sh" "$SOURCE_SYSROOT" "$SY
 cp "$CONTINUATION_DIR/lib/libkandelo-continuation.a" "$SYSROOT/lib/"
 cp "$CONTINUATION_DIR/include/kandelo-continuation.h" "$SYSROOT/include/"
 cp "$PROFILE_RUNTIME_DIR/lib/libclang_rt.profile.a" "$SYSROOT/lib/"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 export KANDELO_SDK_LIBCXX_DIR="$LIBCXX_DIR"
 export KANDELO_SDK_DRIVER="$KANDELO_CC_DIR/kandelo-cc.wasm"
 export KANDELO_SDK_RUSTC_WRAPPER="$KANDELO_CC_DIR/kandelo-rustc-wrapper.wasm"

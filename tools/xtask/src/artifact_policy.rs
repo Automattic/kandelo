@@ -87,7 +87,7 @@ fn run_files(files: &[String]) -> Result<(), String> {
         }
         let bytes = fs::read(file).map_err(|e| format!("read {file}: {e}"))?;
         let options = Options {
-            expected_abi: Some(wasm_posix_shared::ABI_VERSION),
+            expected_abi: Some(kandelo_shared::ABI_VERSION),
             ..Options::default()
         };
         let (failures, _) = inspect(&bytes, &options)?;
@@ -172,7 +172,7 @@ fn inspect(bytes: &[u8], options: &Options) -> Result<(Vec<String>, bool), Strin
         expected_abi_contract_digest: digest.as_deref(),
         required_exports: &required,
         forbidden_exports: &forbidden,
-        allows_start_section: required == wasm_posix_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS,
+        allows_start_section: required == kandelo_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS,
         forbid_fork_instrumentation: options.forbid_fork_instrumentation,
         fork_contract: match options.require_fork_instrumentation {
             None => ForkContractCheck::UnlessRelocatableObject,

@@ -18,7 +18,7 @@ fn input(body: &str) -> Vec<u8> {
         wat::parse_str(format!(
             r#"(module(import "env" "memory" (memory 2 32 shared))
       (func(export "__abi_version")(result i32)i32.const {}) {body})"#,
-            wasm_posix_program_abi::ABI_VERSION
+            kandelo_program_abi::ABI_VERSION
         ))
         .unwrap(),
         &DIGEST,
@@ -47,7 +47,7 @@ fn accepts_the_guest_loader_on_grouped_executables() {
               (import "kandelo.loader.v3" "__kandelo_map_module_v3"
                 (func (param i32 i32 i32) (result i32)))
               (func (export "__abi_version") (result i32) i32.const {}))"#,
-            wasm_posix_program_abi::ABI_VERSION,
+            kandelo_program_abi::ABI_VERSION,
         ))
         .unwrap(),
         &DIGEST,
@@ -79,7 +79,7 @@ fn refuses_side_modules_and_reserved_vm_exports() {
     );
     assert!(check_sdk_input(&input("(func(export \"__vm_checkpoint\"))"), &digest()).is_err());
     assert!(check_sdk_input(&input("(func(export \"__vm_worker_wait32\"))"), &digest()).is_err());
-    let wide=stamp(wat::parse_str(format!("(module (import \"env\" \"memory\" (memory i64 2 32)) (func(export \"__abi_version\")(result i32)i32.const {}))",wasm_posix_program_abi::ABI_VERSION)).unwrap(),&DIGEST);
+    let wide=stamp(wat::parse_str(format!("(module (import \"env\" \"memory\" (memory i64 2 32)) (func(export \"__abi_version\")(result i32)i32.const {}))",kandelo_program_abi::ABI_VERSION)).unwrap(),&DIGEST);
     assert!(check_sdk_input(&wide, &digest()).is_err());
 }
 fn with_dylink(module: Vec<u8>) -> Vec<u8> {
@@ -381,7 +381,7 @@ fn compiled_helpers_reject_every_stale_layout_constant() {
     let helper = helpers(directory.path());
     let source = input("(func(export \"op\")(param i32)(result i32)local.get 0 i32.load)");
     assert!(translate(&source, &helper, &digest()).is_ok());
-    for (name, _) in wasm_posix_program_abi::program_extensions::memory_group_v3::WIRE {
+    for (name, _) in kandelo_program_abi::program_extensions::memory_group_v3::WIRE {
         let stale = stale_layout_marker(&helper, name);
         let error = translate(&source, &stale, &digest()).unwrap_err();
         assert!(
@@ -474,7 +474,7 @@ fn compile_fixture(directory: &Path, fixture: &str, pages: u32, max_pages: u32) 
             .arg(format!("-fuse-ld={llvm}/wasm-ld"))
             .arg(format!(
                 "-DABI_VERSION={}",
-                wasm_posix_program_abi::ABI_VERSION
+                kandelo_program_abi::ABI_VERSION
             ))
             .arg(crate_root.join("tests/fixtures").join(fixture))
             .arg("-o")
@@ -493,7 +493,7 @@ fn translated_c_preserves_real_memory_operations_in_a_worker() {
     assert!(report["rewritten"]["MemoryAtomicWait32"].as_u64().unwrap() > 0);
     assert_eq!(
         wasm_artifact::read_abi_version(&bytes),
-        Some(wasm_posix_program_abi::ABI_VERSION as i32)
+        Some(kandelo_program_abi::ABI_VERSION as i32)
     );
     let facts = wasm_artifact::read_artifact_facts(&bytes).unwrap();
     assert!(
@@ -560,7 +560,7 @@ fn helper_contract_and_fork_custom_sections_remain_exact() {
     let (bytes, report) = translate(&source, &helper, &digest()).unwrap();
     assert_eq!(
         wasm_artifact::read_abi_version(&bytes),
-        Some(wasm_posix_program_abi::ABI_VERSION as i32)
+        Some(kandelo_program_abi::ABI_VERSION as i32)
     );
     assert_eq!(
         wasm_artifact::read_custom_section(&bytes, name),

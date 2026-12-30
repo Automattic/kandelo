@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Run SQLite's upstream TCL-based test suite via testfixture on wasm32-posix-kernel.
+# Run SQLite's upstream TCL-based test suite via testfixture on Kandelo.
 #
 # Usage:
 #   scripts/run-sqlite-upstream-tests.sh [--quick | --all] [--report] [test...]
@@ -58,7 +58,7 @@ if [ ! -f "$TCL_LIBRARY_DIR/init.tcl" ]; then
 fi
 
 # ─── Known failures (XFAIL) ──────────────────────────────────────────────────
-# Tests that are expected to fail on wasm32-posix-kernel.
+# Tests that are expected to fail on Kandelo.
 XFAIL=(
     # WAL tests
     wal.test wal3.test wal5.test
@@ -389,7 +389,7 @@ if $REPORT; then
 
 Date: $(date +%Y-%m-%d)
 Mode: $MODE
-Platform: wasm32-posix-kernel
+Platform: Kandelo
 
 ## Summary
 

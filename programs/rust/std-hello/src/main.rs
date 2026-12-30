@@ -1,6 +1,6 @@
 //! Kandelo Rust guest fixture (P2): a full-`std` program with a normal
 //! `fn main`, built for wasm32-unknown-kandelo and linked directly by the
-//! SDK (rustc drives `wasm32posix-cc`). Exercises the generic-CLI surface
+//! SDK (rustc drives `wasm32-kandelo-cc`). Exercises the generic-CLI surface
 //! — stdio, args, env, fs, time, HashMap — against Kandelo's musl.
 use std::collections::HashMap;
 use std::fs;

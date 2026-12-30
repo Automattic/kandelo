@@ -14,13 +14,13 @@
 # Honors the dep-resolver build-script contract (see
 # docs/package-management.md). When invoked via
 # `cargo xtask build-deps resolve qtshadertools`, env vars are set by
-# the resolver: WASM_POSIX_DEP_OUT_DIR / _VERSION / _SOURCE_URL /
-# _SOURCE_SHA256, plus WASM_POSIX_DEP_<DEP>_DIR per depends_on entry:
-#     WASM_POSIX_DEP_QTBASE_DIR        WASM_POSIX_DEP_HARFBUZZ_DIR
-#     WASM_POSIX_DEP_LIBCXX_DIR        WASM_POSIX_DEP_LIBPNG_DIR
-#     WASM_POSIX_DEP_ZLIB_DIR          WASM_POSIX_DEP_LIBXKBCOMMON_DIR
-#     WASM_POSIX_DEP_FREETYPE_DIR      WASM_POSIX_DEP_LIBWAYLAND_DIR
-#     WASM_POSIX_DEP_FONTCONFIG_DIR    WASM_POSIX_DEP_LIBDBUS_DIR
+# the resolver: KANDELO_DEP_OUT_DIR / _VERSION / _SOURCE_URL /
+# _SOURCE_SHA256, plus KANDELO_DEP_<DEP>_DIR per depends_on entry:
+#     KANDELO_DEP_QTBASE_DIR        KANDELO_DEP_HARFBUZZ_DIR
+#     KANDELO_DEP_LIBCXX_DIR        KANDELO_DEP_LIBPNG_DIR
+#     KANDELO_DEP_ZLIB_DIR          KANDELO_DEP_LIBXKBCOMMON_DIR
+#     KANDELO_DEP_FREETYPE_DIR      KANDELO_DEP_LIBWAYLAND_DIR
+#     KANDELO_DEP_FONTCONFIG_DIR    KANDELO_DEP_LIBDBUS_DIR
 #
 # libQt6ShaderTools links Qt::Gui, and the Qt6Gui CMake package loads
 # only when every third-party library qtbase was configured against
@@ -43,14 +43,14 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/qtshadertools-src"
 
-QTSHADERTOOLS_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/qtshadertools-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+QTSHADERTOOLS_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/qtshadertools-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/qtshadertools-build"
 
-for tool in wasm32posix-c++ wasm32posix-cc cmake ninja qmake; do
+for tool in wasm32-kandelo-c++ wasm32-kandelo-cc cmake ninja qmake; do
     if ! command -v "$tool" &>/dev/null; then
         echo "ERROR: $tool not found. Enter scripts/dev-shell.sh." >&2
         exit 1
@@ -70,34 +70,34 @@ if [ "$HOST_QT_VERSION" != "$QTSHADERTOOLS_VERSION" ]; then
     exit 1
 fi
 
-QTBASE_PREFIX="${WASM_POSIX_DEP_QTBASE_DIR:?WASM_POSIX_DEP_QTBASE_DIR not set (must be invoked via cargo xtask build-deps resolve qtshadertools)}"
-ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:?WASM_POSIX_DEP_ZLIB_DIR not set (must be invoked via cargo xtask build-deps resolve qtshadertools)}"
-FREETYPE_PREFIX="${WASM_POSIX_DEP_FREETYPE_DIR:?WASM_POSIX_DEP_FREETYPE_DIR not set (must be invoked via cargo xtask build-deps resolve qtshadertools)}"
-FONTCONFIG_PREFIX="${WASM_POSIX_DEP_FONTCONFIG_DIR:?WASM_POSIX_DEP_FONTCONFIG_DIR not set (must be invoked via cargo xtask build-deps resolve qtshadertools)}"
-HARFBUZZ_PREFIX="${WASM_POSIX_DEP_HARFBUZZ_DIR:?WASM_POSIX_DEP_HARFBUZZ_DIR not set (must be invoked via cargo xtask build-deps resolve qtshadertools)}"
-LIBPNG_PREFIX="${WASM_POSIX_DEP_LIBPNG_DIR:?WASM_POSIX_DEP_LIBPNG_DIR not set (must be invoked via cargo xtask build-deps resolve qtshadertools)}"
-LIBXKBCOMMON_PREFIX="${WASM_POSIX_DEP_LIBXKBCOMMON_DIR:?WASM_POSIX_DEP_LIBXKBCOMMON_DIR not set (must be invoked via cargo xtask build-deps resolve qtshadertools)}"
-LIBWAYLAND_PREFIX="${WASM_POSIX_DEP_LIBWAYLAND_DIR:?WASM_POSIX_DEP_LIBWAYLAND_DIR not set (must be invoked via cargo xtask build-deps resolve qtshadertools)}"
-LIBDBUS_PREFIX="${WASM_POSIX_DEP_LIBDBUS_DIR:?WASM_POSIX_DEP_LIBDBUS_DIR not set (must be invoked via cargo xtask build-deps resolve qtshadertools)}"
+QTBASE_PREFIX="${KANDELO_DEP_QTBASE_DIR:?KANDELO_DEP_QTBASE_DIR not set (must be invoked via cargo xtask build-deps resolve qtshadertools)}"
+ZLIB_PREFIX="${KANDELO_DEP_ZLIB_DIR:?KANDELO_DEP_ZLIB_DIR not set (must be invoked via cargo xtask build-deps resolve qtshadertools)}"
+FREETYPE_PREFIX="${KANDELO_DEP_FREETYPE_DIR:?KANDELO_DEP_FREETYPE_DIR not set (must be invoked via cargo xtask build-deps resolve qtshadertools)}"
+FONTCONFIG_PREFIX="${KANDELO_DEP_FONTCONFIG_DIR:?KANDELO_DEP_FONTCONFIG_DIR not set (must be invoked via cargo xtask build-deps resolve qtshadertools)}"
+HARFBUZZ_PREFIX="${KANDELO_DEP_HARFBUZZ_DIR:?KANDELO_DEP_HARFBUZZ_DIR not set (must be invoked via cargo xtask build-deps resolve qtshadertools)}"
+LIBPNG_PREFIX="${KANDELO_DEP_LIBPNG_DIR:?KANDELO_DEP_LIBPNG_DIR not set (must be invoked via cargo xtask build-deps resolve qtshadertools)}"
+LIBXKBCOMMON_PREFIX="${KANDELO_DEP_LIBXKBCOMMON_DIR:?KANDELO_DEP_LIBXKBCOMMON_DIR not set (must be invoked via cargo xtask build-deps resolve qtshadertools)}"
+LIBWAYLAND_PREFIX="${KANDELO_DEP_LIBWAYLAND_DIR:?KANDELO_DEP_LIBWAYLAND_DIR not set (must be invoked via cargo xtask build-deps resolve qtshadertools)}"
+LIBDBUS_PREFIX="${KANDELO_DEP_LIBDBUS_DIR:?KANDELO_DEP_LIBDBUS_DIR not set (must be invoked via cargo xtask build-deps resolve qtshadertools)}"
 
-SDK_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+SDK_SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 SYSROOT="$(
     kandelo_package_prepare_private_sysroot qtshadertools "$SDK_SYSROOT" libcxx
 )"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # --- Stage verified source ---
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified qtshadertools $QTSHADERTOOLS_VERSION source..."
     kandelo_package_stage_verified_source qtshadertools "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
 fi
 
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: qtshadertools resolver output directory must start empty" >&2
         exit 1
@@ -133,10 +133,10 @@ echo "==> Configuring qtshadertools for wasm32..."
 cmake -S "$SRC_DIR" -B "$BUILD_DIR" -G Ninja \
     -DCMAKE_SYSTEM_NAME=Linux \
     -DCMAKE_SYSTEM_PROCESSOR=wasm32 \
-    -DCMAKE_C_COMPILER=wasm32posix-cc \
-    -DCMAKE_CXX_COMPILER=wasm32posix-c++ \
-    -DCMAKE_AR="$(command -v wasm32posix-ar)" \
-    -DCMAKE_RANLIB="$(command -v wasm32posix-ranlib)" \
+    -DCMAKE_C_COMPILER=wasm32-kandelo-cc \
+    -DCMAKE_CXX_COMPILER=wasm32-kandelo-c++ \
+    -DCMAKE_AR="$(command -v wasm32-kandelo-ar)" \
+    -DCMAKE_RANLIB="$(command -v wasm32-kandelo-ranlib)" \
     -DCMAKE_C_FLAGS="$TARGET_DEFINES" \
     -DCMAKE_CXX_FLAGS="$TARGET_DEFINES -fwasm-exceptions" \
     -DCMAKE_BUILD_TYPE=Release \

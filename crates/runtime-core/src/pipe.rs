@@ -2,9 +2,9 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
-use wasm_posix_shared::WasmStat;
+use kandelo_shared::WasmStat;
 
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use crate::lock::{FileId, OfdId};
 use crate::io_buffer::IoBuffer;
@@ -848,7 +848,7 @@ impl PipeBuffer {
             self.len = 0;
         }
 
-        use wasm_posix_shared::poll::{POLLERR, POLLHUP};
+        use kandelo_shared::poll::{POLLERR, POLLHUP};
         let mut events = if drained { POLLHUP } else { 0 };
         if self.pending_stream_error != 0 {
             events |= POLLERR;
@@ -1097,7 +1097,7 @@ impl PipeBuffer {
     /// owns. This is the single source of truth for fork, close, teardown,
     /// rollback, and SCM_RIGHTS serialization.
     pub fn reference_kind(&self, status_flags: u32) -> Option<InFlightPipeRefKind> {
-        use wasm_posix_shared::flags::{O_ACCMODE, O_PATH, O_RDONLY, O_RDWR, O_WRONLY};
+        use kandelo_shared::flags::{O_ACCMODE, O_PATH, O_RDONLY, O_RDWR, O_WRONLY};
 
         if status_flags & O_PATH != 0 {
             return self.is_fifo.then_some(InFlightPipeRefKind::Path);
@@ -2615,7 +2615,7 @@ mod tests {
             OfdId(id),
             None,
             FileType::Regular,
-            wasm_posix_shared::flags::O_RDONLY,
+            kandelo_shared::flags::O_RDONLY,
             id as i64,
             0,
             b"/tmp/right".to_vec(),
@@ -2626,7 +2626,7 @@ mod tests {
         WasmStat {
             st_dev: 1,
             st_ino: 1,
-            st_mode: wasm_posix_shared::mode::S_IFIFO | 0o600,
+            st_mode: kandelo_shared::mode::S_IFIFO | 0o600,
             st_nlink: 1,
             st_uid: 0,
             st_gid: 0,
@@ -3376,7 +3376,7 @@ mod tests {
             OfdId(1),
             None,
             FileType::Pipe,
-            wasm_posix_shared::flags::O_RDONLY,
+            kandelo_shared::flags::O_RDONLY,
             -((pipe_idx as i64) + 1),
             0,
             b"/dev/pipe".to_vec(),
@@ -3433,7 +3433,7 @@ mod tests {
         let pipe_idx = table.alloc(PipeBuffer::new_fifo(64, fifo_metadata()));
         let right = in_flight_fifo(
             pipe_idx,
-            wasm_posix_shared::flags::O_PATH,
+            kandelo_shared::flags::O_PATH,
             InFlightPipeRefKind::Path,
         );
 
@@ -3452,7 +3452,7 @@ mod tests {
         let pipe_idx = table.alloc(PipeBuffer::new_fifo(64, fifo_metadata()));
         let right = in_flight_fifo(
             pipe_idx,
-            wasm_posix_shared::flags::O_RDONLY,
+            kandelo_shared::flags::O_RDONLY,
             InFlightPipeRefKind::Read {
                 fifo_read_only: true,
             },
@@ -3486,7 +3486,7 @@ mod tests {
         let pipe_idx = table.alloc(PipeBuffer::new_fifo(64, fifo_metadata()));
         let right = in_flight_fifo(
             pipe_idx,
-            wasm_posix_shared::flags::O_RDONLY,
+            kandelo_shared::flags::O_RDONLY,
             InFlightPipeRefKind::Read {
                 fifo_read_only: true,
             },

@@ -8,7 +8,7 @@ impl ProcessTable {
     /// Initialize only the virtual control interval retained by this task's MM
     /// receipt, before constructing or publishing its physical thread scratch.
     pub fn prepare_group_storage_thread(&mut self,
-        record: wasm_posix_shared::memory_group::ReceiptRecord, host: &mut dyn HostIO,
+        record: kandelo_shared::memory_group::ReceiptRecord, host: &mut dyn HostIO,
     ) -> Result<crate::memory_group::ReplicaDescriptor, Errno> {
         if record.pid == record.tid { return Err(Errno::EINVAL); }
         self.validate_task(record.pid, record.tid)?;
@@ -26,11 +26,11 @@ impl ProcessTable {
     /// Only opaque kernel-issued identities cross the host boundary. The
     /// logical VM/driver plan supplies all addresses, rights and object holds.
     pub fn group_storage_mapping_action(&mut self,
-        receipt: wasm_posix_shared::memory_group::ReceiptRecord,
+        receipt: kandelo_shared::memory_group::ReceiptRecord,
         command: u32, token: u64, driver: u32, transaction: u64, argument: u32,
         host: &mut dyn HostIO,
     ) -> Result<u32, Errno> {
-        use wasm_posix_shared::group_storage::mapping as M;
+        use kandelo_shared::group_storage::mapping as M;
         let (pid, tid) = (receipt.pid, receipt.tid);
         if !matches!(command, M::STAGE | M::POPULATE | M::COMMIT | M::CANCEL) { return Err(Errno::EINVAL); }
         if driver == 0 && transaction != 0 { return Err(Errno::EINVAL); }

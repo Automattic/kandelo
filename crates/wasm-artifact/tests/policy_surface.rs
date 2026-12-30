@@ -436,7 +436,7 @@ fn pinned_parser_type_limits_do_not_silently_outgrow_the_scratch_allowance() {
 
 #[test]
 fn recognizes_only_the_same_typed_fork_surface_as_the_catalog() {
-    for requirement in wasm_posix_program_abi::abi::KANDELO_FORK_REQUIRED_EXPORTS {
+    for requirement in kandelo_program_abi::abi::KANDELO_FORK_REQUIRED_EXPORTS {
         let module =
             wat::parse_str(format!("(module (func (export {:?})))", requirement.name)).unwrap();
         assert!(summary(&module).has_fork_surface);
@@ -449,7 +449,7 @@ fn recognizes_only_the_same_typed_fork_surface_as_the_catalog() {
         assert!(!summary(&module).has_fork_surface);
         check_against_catalog(&module);
     }
-    for requirement in wasm_posix_program_abi::abi::KANDELO_FORK_REQUIRED_IMPORTS {
+    for requirement in kandelo_program_abi::abi::KANDELO_FORK_REQUIRED_IMPORTS {
         let module = wat::parse_str(format!(
             "(module (import {:?} {:?} (func)))",
             requirement.module, requirement.name
@@ -460,8 +460,8 @@ fn recognizes_only_the_same_typed_fork_surface_as_the_catalog() {
     }
     let module = wat::parse_str(format!(
         "(module (import {:?} {:?} (tag)))",
-        wasm_posix_program_abi::abi::KANDELO_FORK_UNWIND_TAG_IMPORT_MODULE,
-        wasm_posix_program_abi::abi::KANDELO_FORK_UNWIND_TAG_IMPORT_NAME
+        kandelo_program_abi::abi::KANDELO_FORK_UNWIND_TAG_IMPORT_MODULE,
+        kandelo_program_abi::abi::KANDELO_FORK_UNWIND_TAG_IMPORT_NAME
     ))
     .unwrap();
     assert!(summary(&module).has_fork_surface);

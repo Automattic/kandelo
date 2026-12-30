@@ -11,8 +11,8 @@ use super::*;
 use crate::guest_request::scalar_arguments;
 use crate::wait_park::{self, Resume};
 use crate::wait_queue::{MonotonicNs, WaitKind, WakeSource};
-use wasm_posix_shared::abi::{extended_syscalls::SYS_CLONE, host_intercepted::SYS_FORK};
-use wasm_posix_shared::dri_owned;
+use kandelo_shared::abi::{extended_syscalls::SYS_CLONE, host_intercepted::SYS_FORK};
+use kandelo_shared::dri_owned;
 
 const NS_PER_MS: MonotonicNs = 1_000_000;
 

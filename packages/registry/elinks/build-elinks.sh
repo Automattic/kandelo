@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build ELinks 0.20.0 with QuickJS-NG JavaScript for wasm32-posix-kernel.
+# Build ELinks 0.20.0 with QuickJS-NG JavaScript for Kandelo.
 #
 # ELinks ships two build systems. Its primary one is meson; this recipe uses
 # the autoconf one instead, for two reasons:
@@ -14,7 +14,7 @@ set -euo pipefail
 #     input to every package's cache key.
 #
 # Output: packages/registry/elinks/bin/elinks.wasm for a direct build, or the
-# resolver-owned WASM_POSIX_DEP_OUT_DIR.
+# resolver-owned KANDELO_DEP_OUT_DIR.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -23,15 +23,15 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 # shellcheck source=/dev/null
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
-export WASM_POSIX_DEP_WORK_DIR="$WORK_DIR"
+export KANDELO_DEP_WORK_DIR="$WORK_DIR"
 SRC_DIR="$WORK_DIR/elinks-src"
 BIN_DIR="$WORK_DIR/bin"
 SOURCE_MARKER="$WORK_DIR/.kandelo-elinks-source"
 
-ELINKS_VERSION="$WASM_POSIX_DEP_VERSION"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
+ELINKS_VERSION="$KANDELO_DEP_VERSION"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+VERIFIED_SOURCE_DIR="${KANDELO_DEP_SOURCE_DIR:-}"
 
 # Always use this worktree's SDK wrappers. A resolver caller owns the work and
 # output roots, so suppress the developer-only local mirror. ELinks forks (for
@@ -39,14 +39,14 @@ VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
 # be fork-instrumented.
 # shellcheck source=/dev/null
 source "$REPO_ROOT/sdk/activate.sh"
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
 # wasm-ld: ELinks links each source directory into one relocatable lib.o.
 # perl: generates fetch.h (see below). The autotools regenerate configure.
-for tool in wasm32posix-cc wasm32posix-c++ wasm32posix-pkg-config wasm-ld \
+for tool in wasm32-kandelo-cc wasm32-kandelo-c++ wasm32-kandelo-pkg-config wasm-ld \
             perl make aclocal autoheader autoconf; do
     if ! command -v "$tool" &>/dev/null; then
         echo "ERROR: $tool not found. Enter scripts/dev-shell.sh." >&2
@@ -62,7 +62,7 @@ require_dep() {
     local witness="$2"
     local key variable prefix
     key="$(printf '%s' "${package//-/_}" | tr '[:lower:]' '[:upper:]')"
-    variable="WASM_POSIX_DEP_${key}_DIR"
+    variable="KANDELO_DEP_${key}_DIR"
     prefix="$(printenv "$variable" 2>/dev/null || true)"
     if [ -z "$prefix" ] || [ ! -e "$prefix/$witness" ]; then
         echo "ERROR: elinks needs $package ($variable/$witness);" >&2
@@ -91,8 +91,8 @@ for prefix in "$ZLIB_PREFIX" "$OPENSSL_PREFIX" "$LIBCURL_PREFIX" \
               "$LIBDOM_PREFIX"; do
     DEP_PKG_CONFIG_PATH="${DEP_PKG_CONFIG_PATH:+$DEP_PKG_CONFIG_PATH:}$prefix/lib/pkgconfig"
 done
-if [ -n "${WASM_POSIX_DEP_PKG_CONFIG_PATH:-}" ]; then
-    DEP_PKG_CONFIG_PATH="$DEP_PKG_CONFIG_PATH:$WASM_POSIX_DEP_PKG_CONFIG_PATH"
+if [ -n "${KANDELO_DEP_PKG_CONFIG_PATH:-}" ]; then
+    DEP_PKG_CONFIG_PATH="$DEP_PKG_CONFIG_PATH:$KANDELO_DEP_PKG_CONFIG_PATH"
 fi
 export PKG_CONFIG_PATH="$DEP_PKG_CONFIG_PATH"
 
@@ -101,7 +101,7 @@ export PKG_CONFIG_PATH="$DEP_PKG_CONFIG_PATH"
 SYSROOT="$(
     kandelo_package_prepare_private_sysroot elinks "$REPO_ROOT/sysroot" libcxx
 )"
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # --- Stage verified source ---------------------------------------------
 # A tree staged for a different version, URL or hash is discarded rather
@@ -196,7 +196,7 @@ if [ ! -f Makefile.config ]; then
     #
     # -fwasm-exceptions/-lc++/-lc++abi: see docs/sdk-guide.md, "Linking C++
     # programs".
-    LD=wasm-ld wasm32posix-configure \
+    LD=wasm-ld wasm32-kandelo-configure \
         --sysconfdir=/etc/elinks \
         --with-static \
         --with-quickjs \
@@ -224,7 +224,7 @@ if [ ! -f Makefile.config ]; then
         --enable-gemini \
         --enable-finger \
         --enable-reproducible \
-        CPPFLAGS="-I$ZLIB_PREFIX/include $(wasm32posix-pkg-config --cflags quickjs-ng)" \
+        CPPFLAGS="-I$ZLIB_PREFIX/include $(wasm32-kandelo-pkg-config --cflags quickjs-ng)" \
         CFLAGS="-O2" \
         CXXFLAGS="-O2 -fwasm-exceptions" \
         LDFLAGS="-L$ZLIB_PREFIX/lib" \

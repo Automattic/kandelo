@@ -2089,7 +2089,7 @@ fn sibling_scene(g: &mut Gl, output: bool) -> (u32, Option<u32>) {
 /// the BO bit).
 fn listed_bos(g: &Gl) -> Vec<(u32, u32)> {
     let mut out: Vec<(u32, u32)> = super::image_tests::listed(g).into_iter()
-        .map(|(_, handle, access)| (handle, access & !wasm_posix_shared::kgpu::KGPU_ACCESS_BO)).collect();
+        .map(|(_, handle, access)| (handle, access & !kandelo_shared::kgpu::KGPU_ACCESS_BO)).collect();
     out.sort_unstable();
     out
 }
@@ -2138,7 +2138,7 @@ fn reading_a_sibling_framebuffer_binds_it_write() {
     unsafe { read_pixels(&mut g, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, out.as_mut_ptr().cast()) };
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
     let (_, buffers) = g.submits().pop().unwrap();
-    let entry = buffers.iter().find(|e| e.access & wasm_posix_shared::kgpu::KGPU_ACCESS_BO != 0 && e.handle == b)
+    let entry = buffers.iter().find(|e| e.access & kandelo_shared::kgpu::KGPU_ACCESS_BO != 0 && e.handle == b)
         .expect("the read lists B");
     assert_ne!(entry.access & crate::kgpu::KGPU_ACCESS_WRITE, 0);
 }

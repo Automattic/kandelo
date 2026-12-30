@@ -1,6 +1,6 @@
 //! Epoll wait arguments and copyout survive a park in the guest's address space.
 
-use wasm_posix_shared::{Errno, WasmEpollEvent, epoll::MAX_EVENTS};
+use kandelo_shared::{Errno, WasmEpollEvent, epoll::MAX_EVENTS};
 
 use crate::process::{HostIO, Process};
 use crate::signal::SignalMaskWaitKind;
@@ -42,7 +42,7 @@ impl Request {
         let size = (capacity as u32) * (size_of::<WasmEpollEvent>() as u32);
         if events == 0 || host.proc_validate_range(
             task.pid as i32, events, size as usize,
-            wasm_posix_shared::ProcessMemoryAccess::Write,
+            kandelo_shared::ProcessMemoryAccess::Write,
         ) < 0 {
             return Err(Errno::EFAULT);
         }

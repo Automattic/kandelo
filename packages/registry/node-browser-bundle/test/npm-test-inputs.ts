@@ -11,7 +11,7 @@ export const npmInventory = JSON.parse(inventoryBytes.toString());
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 export async function npmTestInputs() {
     const artifactPaths = ['kernel.wasm', 'programs/wasm32/shell.kandelo-disk'];
-    const artifacts = process.env.WASM_POSIX_RESOLUTION_POLICY === 'source-only-v1'
+    const artifacts = process.env.KANDELO_RESOLUTION_POLICY === 'source-only-v1'
         ? createSourceOnlyBinarySnapshotSession().snapshots(artifactPaths, 128 * 1024 * 1024)
         : tryResolveBinaries(artifactPaths).map(path => {
             if (path === null) return null;

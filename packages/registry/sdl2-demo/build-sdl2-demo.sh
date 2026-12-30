@@ -21,16 +21,16 @@ done
 
 # A resolver/Formula caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
 # The resolver builds the sdl2 library first (depends_on) and hands its
 # staged prefix over; libgbm and libdrm are sysroot libraries
 # scripts/build-musl.sh installs, and so are libEGL and libGLESv2 (the
 # Rust GL driver).
-SDL2_PREFIX="${WASM_POSIX_DEP_SDL2_DIR:?WASM_POSIX_DEP_SDL2_DIR must name the staged sdl2 prefix (resolve sdl2-demo through cargo xtask build-deps)}"
+SDL2_PREFIX="${KANDELO_DEP_SDL2_DIR:?KANDELO_DEP_SDL2_DIR must name the staged sdl2 prefix (resolve sdl2-demo through cargo xtask build-deps)}"
 # SDL opens libudev.so.1 at run time, and a side module takes its libc
 # from the program that loads it, so this program exports every function
 # the resolver's list names (docs/package-management.md, "Run-time side
@@ -38,7 +38,7 @@ SDL2_PREFIX="${WASM_POSIX_DEP_SDL2_DIR:?WASM_POSIX_DEP_SDL2_DIR must name the st
 # The list is checked here, in this shell: a failure inside the process
 # substitution below would not stop the build, and mapfile would succeed
 # with no flags.
-RUNTIME_LIBRARY_IMPORTS="${WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS:?resolver did not list what the sdl2 run-time libraries import}"
+RUNTIME_LIBRARY_IMPORTS="${KANDELO_DEP_RUNTIME_LIBRARY_IMPORTS:?resolver did not list what the sdl2 run-time libraries import}"
 if [ ! -r "$RUNTIME_LIBRARY_IMPORTS" ]; then
     echo "cannot read the run-time library import list $RUNTIME_LIBRARY_IMPORTS" >&2
     exit 1
@@ -50,12 +50,12 @@ source "$REPO_ROOT/sdk/activate.sh"
 # The SDK sysroot's libEGL.a and libGLESv2.a are the Rust GL driver
 # (crates/kandelo-gl; Rust GPU slice 8, ruling F16), so the ordinary
 # -lEGL -lGLESv2 link reaches only it. The build links against this
-# checkout's sysroot, never an inherited WASM_POSIX_SYSROOT, which the
+# checkout's sysroot, never an inherited KANDELO_SYSROOT, which the
 # cache key does not cover.
-export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
+export KANDELO_SYSROOT="$REPO_ROOT/sysroot"
 
-if [ ! -f "$WASM_POSIX_SYSROOT/lib/libdrm.a" ] ||
-   [ ! -f "$WASM_POSIX_SYSROOT/lib/libgbm.a" ]; then
+if [ ! -f "$KANDELO_SYSROOT/lib/libdrm.a" ] ||
+   [ ! -f "$KANDELO_SYSROOT/lib/libgbm.a" ]; then
     echo "ERROR: DRI sysroot libraries are missing." >&2
     echo "Run: scripts/dev-shell.sh bash scripts/build-musl.sh" >&2
     exit 1
@@ -87,18 +87,18 @@ dst.write_text(
 )
 PY
 
-PKG_CFLAGS="$(wasm32posix-pkg-config --cflags gbm libdrm egl glesv2)"
-PKG_LIBS="$(wasm32posix-pkg-config --libs gbm libdrm egl glesv2)"
+PKG_CFLAGS="$(wasm32-kandelo-pkg-config --cflags gbm libdrm egl glesv2)"
+PKG_LIBS="$(wasm32-kandelo-pkg-config --libs gbm libdrm egl glesv2)"
 # libSDL2.a includes the Wayland video backend, which calls into
 # libwayland-{client,egl,cursor} and libxkbcommon, and libwayland-client
 # marshals through libffi. They are static archives
 # from those packages, so link them here: `-Wl,--allow-undefined` would
 # otherwise turn every wl_*/xkb_* call into an `env.*` import the host
 # resolves to a throwing stub, and SDL tries the Wayland driver before KMSDRM.
-SDL2_WAYLAND_LIBS="-L${WASM_POSIX_DEP_LIBWAYLAND_DIR:?resolver did not provide the direct libwayland dependency}/lib -L${WASM_POSIX_DEP_LIBXKBCOMMON_DIR:?resolver did not provide the direct libxkbcommon dependency}/lib -L${WASM_POSIX_DEP_LIBFFI_DIR:?resolver did not provide the direct libffi dependency}/lib -lwayland-client -lwayland-egl -lwayland-cursor -lxkbcommon -lffi"
+SDL2_WAYLAND_LIBS="-L${KANDELO_DEP_LIBWAYLAND_DIR:?resolver did not provide the direct libwayland dependency}/lib -L${KANDELO_DEP_LIBXKBCOMMON_DIR:?resolver did not provide the direct libxkbcommon dependency}/lib -L${KANDELO_DEP_LIBFFI_DIR:?resolver did not provide the direct libffi dependency}/lib -lwayland-client -lwayland-egl -lwayland-cursor -lxkbcommon -lffi"
 
 echo "==> Building the SDL2 GLSL playground..."
-wasm32posix-cc \
+wasm32-kandelo-cc \
     -std=c11 \
     -O2 \
     -Wall \

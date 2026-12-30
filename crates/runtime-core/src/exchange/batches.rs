@@ -22,8 +22,8 @@ use core::cell::UnsafeCell;
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
+use kandelo_shared::Errno;
+use kandelo_shared::device_notice_wire::KIND_COMPUTER_REQUEST;
 
 use super::{activation, device};
 use crate::IoBuffer;

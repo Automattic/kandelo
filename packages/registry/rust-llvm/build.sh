@@ -6,17 +6,17 @@ source "$repo/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$here"
 kandelo_package_prepare_build_roots "$here" wasm32
 work="$KANDELO_PACKAGE_WORK_DIR"
-out="${WASM_POSIX_DEP_OUT_DIR:?resolve rust-llvm through the package resolver}"
-libcxx="${WASM_POSIX_DEP_LIBCXX_DIR:?missing declared libcxx dependency}"
+out="${KANDELO_DEP_OUT_DIR:?resolve rust-llvm through the package resolver}"
+libcxx="${KANDELO_DEP_LIBCXX_DIR:?missing declared libcxx dependency}"
 source "$repo/sdk/activate.sh"
 src="$work/llvm-source"
 kandelo_package_stage_primary_source rust-llvm "$src" "$work"
 for patch_file in "$here"/patches/*.patch; do
   patch --fuzz=0 -p1 -d "$src" < "$patch_file"
 done
-export WASM_POSIX_DEP_WORK_DIR="$work" WASM_POSIX_DEP_LIBCXX_DIR="$libcxx"
-export WASM_POSIX_SYSROOT
-WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot rust-llvm "$repo/sysroot" libcxx)"
+export KANDELO_DEP_WORK_DIR="$work" KANDELO_DEP_LIBCXX_DIR="$libcxx"
+export KANDELO_SYSROOT
+KANDELO_SYSROOT="$(kandelo_package_prepare_private_sysroot rust-llvm "$repo/sysroot" libcxx)"
 
 # Off here as in the clang package: LLVM 23 precompiles headers by default,
 # and a unit that reuses a PCH gets different AST-side compiler facts
@@ -44,10 +44,10 @@ cmake -G Ninja -S "$src/llvm" -B "$work/wasm32" "${common[@]}" \
   -DCMAKE_SYSTEM_NAME=Kandelo -DCMAKE_MODULE_PATH="$repo/sdk/cmake" \
   -DCMAKE_SYSTEM_PROCESSOR=wasm32 -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
   -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
-  -DCMAKE_C_COMPILER="$(command -v wasm32posix-cc)" \
-  -DCMAKE_CXX_COMPILER="$(command -v wasm32posix-c++)" \
-  -DCMAKE_AR="$(command -v wasm32posix-ar)" \
-  -DCMAKE_RANLIB="$(command -v wasm32posix-ranlib)" \
+  -DCMAKE_C_COMPILER="$(command -v wasm32-kandelo-cc)" \
+  -DCMAKE_CXX_COMPILER="$(command -v wasm32-kandelo-c++)" \
+  -DCMAKE_AR="$(command -v wasm32-kandelo-ar)" \
+  -DCMAKE_RANLIB="$(command -v wasm32-kandelo-ranlib)" \
   -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" \
   -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER \
   -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY \

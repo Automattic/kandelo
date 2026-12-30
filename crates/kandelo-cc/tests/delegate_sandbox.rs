@@ -84,7 +84,7 @@ impl Fixture {
             ),
             (
                 "sdk-root".into(),
-                format!("/usr/lib/kandelo/wasm32posix/glue {glue}"),
+                format!("/usr/lib/kandelo/wasm32-kandelo/glue {glue}"),
             ),
             ("sdk-sysroot".into(), self.path("sdk")),
             ("sdk-glue".into(), glue.to_string()),
@@ -94,7 +94,7 @@ impl Fixture {
         // The operator's environment is the tool's: it finds the toolchain
         // there, as the host's service passes it.
         for (key, value) in std::env::vars() {
-            if key != "WASM_POSIX_INVOKED_AS" {
+            if key != "KANDELO_INVOKED_AS" {
                 config.push(("tool-env".into(), format!("{key}={value}")));
             }
         }
@@ -118,10 +118,10 @@ impl Fixture {
         let mut command = Command::new(env!("CARGO_BIN_EXE_kandelo-cc"));
         command
             .arg("delegate")
-            .env_remove("WASM_POSIX_INVOKED_AS")
+            .env_remove("KANDELO_INVOKED_AS")
             // The compiler plugin's sources and cache: this binary is not in
             // an SDK layout.
-            .env("WASM_POSIX_SDK_ROOT", repo.join("sdk"))
+            .env("KANDELO_SDK_ROOT", repo.join("sdk"))
             .stdin(Stdio::from(OwnedFd::from(service.try_clone().unwrap())))
             .stdout(Stdio::from(OwnedFd::from(service)));
         // SAFETY: dup2 is async-signal-safe. Through high descriptors first,

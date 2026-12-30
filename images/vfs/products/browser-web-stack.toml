@@ -65,7 +65,7 @@ materialization = "embedded"
 
 # Build-only: the PHP opcache and CPython bytecode prewarms boot the kernel
 # on the Node host before the image is saved (see
-# images/vfs/scripts/build-image-family.sh). Sets WASM_POSIX_DEP_KERNEL_DIR.
+# images/vfs/scripts/build-image-family.sh). Sets KANDELO_DEP_KERNEL_DIR.
 [[software.toolchain]]
 id = "kernel-wasm"
 provider = "prepared-runtime"

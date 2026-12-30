@@ -25,7 +25,7 @@ function grouped(source: URL, linkArgs: string[] = []): Uint8Array {
   const fixture = compileSdkFixture(source, linkArgs, { forkInstrument: true });
   try {
     const out = fixture.programPath + '.grouped.wasm';
-    execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url)),
+    execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32-kandelo-shared-memory', import.meta.url)),
       [fixture.programPath, '-o', out], { stdio: 'pipe' });
     return new Uint8Array(readFileSync(out));
   } finally { fixture.cleanup(); }
@@ -38,7 +38,7 @@ function grouped(source: URL, linkArgs: string[] = []): Uint8Array {
 function groupedBuilt(name: string): Uint8Array {
   const program = resolveBinary(`programs/wasm32/${name}`);
   const out = join(directory, `${name}.grouped.wasm`);
-  execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url)),
+  execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32-kandelo-shared-memory', import.meta.url)),
     [program, '-o', out], { stdio: 'pipe' });
   return new Uint8Array(readFileSync(out));
 }

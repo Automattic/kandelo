@@ -13,13 +13,13 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 source "$REPO_ROOT/sdk/activate.sh"
-PYTHON_VERSION="$WASM_POSIX_DEP_VERSION"
+PYTHON_VERSION="$KANDELO_DEP_VERSION"
 
 PYTHON_MAJOR_MINOR="$(printf '%s\n' "$PYTHON_VERSION" | awk -F. '{print $1 "." $2}')"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-PACKAGE_NAME="${WASM_POSIX_DEP_NAME:-cpython}"
-TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+PACKAGE_NAME="${KANDELO_DEP_NAME:-cpython}"
+TARGET_ARCH="${KANDELO_DEP_TARGET_ARCH:-wasm32}"
 
 case "$TARGET_ARCH" in
     wasm32) ;;
@@ -29,16 +29,16 @@ case "$TARGET_ARCH" in
         ;;
 esac
 
-WORK_DIR="${WASM_POSIX_DEP_WORK_DIR:-$SCRIPT_DIR}"
-OUT_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/bin}"
+WORK_DIR="${KANDELO_DEP_WORK_DIR:-$SCRIPT_DIR}"
+OUT_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/bin}"
 SRC_DIR="$WORK_DIR/cpython-src"
 SOURCE_MARKER="$SRC_DIR/.kandelo-cpython-version"
 HOST_BUILD_DIR="$WORK_DIR/cpython-host-build"
 CROSS_BUILD_DIR="$WORK_DIR/cpython-cross-build"
 RUNTIME_STAGE="$WORK_DIR/python-runtime-stage"
 DOWNLOAD_DIR="$WORK_DIR/downloads"
-SOURCE_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
-GUEST_PREFIX="${WASM_POSIX_DEP_GUEST_PREFIX:-/usr}"
+SOURCE_SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
+GUEST_PREFIX="${KANDELO_DEP_GUEST_PREFIX:-/usr}"
 STABLE_SOURCE="/usr/src/cpython-${PYTHON_VERSION}"
 
 mkdir -p "$WORK_DIR" "$OUT_DIR" "$DOWNLOAD_DIR"
@@ -46,7 +46,7 @@ mkdir -p "$WORK_DIR" "$OUT_DIR" "$DOWNLOAD_DIR"
 # Worktree-local SDK on PATH (no global npm link required).
 # shellcheck source=/dev/null
 
-for tool in wasm32posix-cc wasm32posix-ar wasm-objdump; do
+for tool in wasm32-kandelo-cc wasm32-kandelo-ar wasm-objdump; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "ERROR: required CPython build tool is unavailable: $tool" >&2
         exit 1
@@ -62,30 +62,30 @@ fi
 # publisher exposes the reviewed sysroot read-only, so augment a private copy
 # rather than mutating that trusted input.
 SYSROOT="$SOURCE_SYSROOT"
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ]; then
     SYSROOT="$WORK_DIR/cpython-sysroot"
     rm -rf "$SYSROOT"
     mkdir -p "$SYSROOT"
     cp -a "$SOURCE_SYSROOT/." "$SYSROOT/"
-    if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-        export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-        export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+    if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+        export KANDELO_INSTALL_LOCAL_MIRROR=0
+        export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
     fi
 fi
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 for lib in \
     libwasi-emulated-signal.a \
     libwasi-emulated-getpid.a \
     libwasi-emulated-process-clocks.a; do
     if [ ! -f "$SYSROOT/lib/$lib" ]; then
-        wasm32posix-ar rcs "$SYSROOT/lib/$lib"
+        wasm32-kandelo-ar rcs "$SYSROOT/lib/$lib"
     fi
 done
 
 # Resolver-provided dependency roots are authoritative. Direct builds may ask
 # the resolver, but Formula builds must never rediscover undeclared state.
-ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:-}"
+ZLIB_PREFIX="${KANDELO_DEP_ZLIB_DIR:-}"
 if [ -z "$ZLIB_PREFIX" ]; then
     HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
     echo "==> Resolving zlib through the package resolver..."
@@ -100,7 +100,7 @@ if [ ! -f "$ZLIB_PREFIX/lib/libz.a" ]; then
 fi
 echo "==> zlib at $ZLIB_PREFIX"
 
-READLINE_PREFIX="${WASM_POSIX_DEP_READLINE_DIR:-}"
+READLINE_PREFIX="${KANDELO_DEP_READLINE_DIR:-}"
 if [ -z "$READLINE_PREFIX" ]; then
     HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
     echo "==> Resolving readline through the package resolver..."
@@ -115,7 +115,7 @@ if [ ! -f "$READLINE_PREFIX/lib/libreadline.a" ]; then
 fi
 echo "==> readline at $READLINE_PREFIX"
 
-NCURSES_PREFIX="${WASM_POSIX_DEP_NCURSES_DIR:-}"
+NCURSES_PREFIX="${KANDELO_DEP_NCURSES_DIR:-}"
 if [ -z "$NCURSES_PREFIX" ]; then
     HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
     echo "==> Resolving ncurses through the package resolver..."
@@ -132,7 +132,7 @@ for lib in libtinfow.a libncursesw.a libpanelw.a; do
 done
 echo "==> ncurses at $NCURSES_PREFIX"
 
-SQLITE_PREFIX="${WASM_POSIX_DEP_SQLITE_DIR:-}"
+SQLITE_PREFIX="${KANDELO_DEP_SQLITE_DIR:-}"
 if [ -z "$SQLITE_PREFIX" ]; then
     HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
     echo "==> Resolving sqlite through the package resolver..."
@@ -195,7 +195,7 @@ if [ ! -x "$HOST_BUILD_DIR/python" ] && [ ! -x "$HOST_BUILD_DIR/python.exe" ]; t
             --prefix="$HOST_BUILD_DIR/install" \
             --without-ensurepip \
             --disable-test-modules
-        make -j"${WASM_POSIX_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu)}"
+        make -j"${KANDELO_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu)}"
     )
 fi
 
@@ -224,21 +224,21 @@ PREFIX_MAPS="$PREFIX_MAPS -fmacro-prefix-map=$REPO_ROOT=/usr/src/kandelo"
 # arenas (256 KiB on a 32-bit target, taken with mmap and returned with
 # munmap) work as they do on other POSIX targets. --with-pymalloc below
 # restores the default every non-WebAssembly target gets.
-echo "==> Configuring CPython for wasm32-posix..."
+echo "==> Configuring CPython for wasm32-kandelo..."
 mkdir -p "$CROSS_BUILD_DIR"
 if [ ! -f "$CROSS_BUILD_DIR/Makefile" ]; then
     (
         cd "$CROSS_BUILD_DIR"
-        WASM_POSIX_SDK_CONFIG_SITE="$REPO_ROOT/sdk/config.site" \
-        CONFIG_SITE="$SCRIPT_DIR/config.site-wasm32-posix" \
+        KANDELO_SDK_CONFIG_SITE="$REPO_ROOT/sdk/config.site" \
+        CONFIG_SITE="$SCRIPT_DIR/config.site-wasm32-kandelo" \
         PKG_CONFIG_PATH="$ZLIB_PREFIX/lib/pkgconfig:$SQLITE_PREFIX/lib/pkgconfig" \
-        CC=wasm32posix-cc \
-        CXX=wasm32posix-c++ \
-        AR=wasm32posix-ar \
-        RANLIB=wasm32posix-ranlib \
-        NM=wasm32posix-nm \
-        STRIP=wasm32posix-strip \
-        PKG_CONFIG=wasm32posix-pkg-config \
+        CC=wasm32-kandelo-cc \
+        CXX=wasm32-kandelo-c++ \
+        AR=wasm32-kandelo-ar \
+        RANLIB=wasm32-kandelo-ranlib \
+        NM=wasm32-kandelo-nm \
+        STRIP=wasm32-kandelo-strip \
+        PKG_CONFIG=wasm32-kandelo-pkg-config \
         LIBREADLINE_CFLAGS="-I$READLINE_PREFIX/include" \
         LIBREADLINE_LIBS="-L$READLINE_PREFIX/lib -L$NCURSES_PREFIX/lib -lreadline -lhistory -ltinfow" \
         CURSES_CFLAGS="-I$NCURSES_PREFIX/include" \
@@ -301,7 +301,7 @@ echo "==> Building CPython wasm32 runtime..."
     # mixing both contracts is rejected by wasm-ld. Preserve ordinary caller
     # LDFLAGS while dropping only that target-specific generated override.
     make CONFIGURE_LDFLAGS_NODIST= \
-        -j"${WASM_POSIX_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu)}"
+        -j"${KANDELO_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu)}"
 )
 
 RAW_PYTHON="$CROSS_BUILD_DIR/python.wasm"
@@ -410,7 +410,7 @@ ls -lh "$FINAL_PYTHON" "$RUNTIME_ZIP"
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 install_local_binary "$PACKAGE_NAME" "$FINAL_PYTHON"
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     cp "$RUNTIME_ZIP" "$OUT_DIR/python-runtime.zip"
     echo "  installed $OUT_DIR/python-runtime.zip (resolver scratch)"
 else

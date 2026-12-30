@@ -7,7 +7,7 @@ use crate::gles::{self, GL_COLOR_BUFFER_BIT, GL_NO_ERROR, GLenum, GLuint, Gpu};
 use crate::kgpu::{Buffer, Call, Device, FakeDevice, FakeGbmSurface, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE};
 use kgpu_stream::{Command, SURFACE_COLOR_NONE};
 use std::vec::Vec;
-use wasm_posix_shared::kgpu::KGPU_ACCESS_BO;
+use kandelo_shared::kgpu::KGPU_ACCESS_BO;
 
 const T: EGLBoolean = EGL_TRUE as EGLBoolean;
 const F: EGLBoolean = EGL_FALSE as EGLBoolean;

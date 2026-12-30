@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
 # Build pango (libpango-1.0.a, libpangoft2-1.0.a, libpangocairo-1.0.a)
-# for wasm32-posix-kernel.
+# for Kandelo.
 #
 # pango is meson-only since 1.43, so the port builds through upstream's
-# meson build with the SDK cross file (sdk/meson/wasm32posix.ini).
+# meson build with the SDK cross file (sdk/meson/wasm32-kandelo.ini).
 # Backends: fontconfig/freetype fonts, cairo rendering; no Xft, no
 # libthai, no introspection.
 #
@@ -13,11 +13,11 @@
 # `cargo xtask build-deps resolve pango`, env vars are set by the
 # resolver:
 #
-#     WASM_POSIX_DEP_OUT_DIR          # install prefix
-#     WASM_POSIX_DEP_VERSION          # upstream version
-#     WASM_POSIX_DEP_SOURCE_URL       # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256    # expected sha256 of the tarball
-#     WASM_POSIX_DEP_PKG_CONFIG_PATH  # every transitive dep's lib/pkgconfig
+#     KANDELO_DEP_OUT_DIR          # install prefix
+#     KANDELO_DEP_VERSION          # upstream version
+#     KANDELO_DEP_SOURCE_URL       # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256    # expected sha256 of the tarball
+#     KANDELO_DEP_PKG_CONFIG_PATH  # every transitive dep's lib/pkgconfig
 
 set -euo pipefail
 
@@ -33,30 +33,30 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/pango-src"
 
-PANGO_VERSION="$WASM_POSIX_DEP_VERSION"
+PANGO_VERSION="$KANDELO_DEP_VERSION"
 PANGO_SERIES="${PANGO_VERSION%.*}"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/pango-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/pango-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/pango-build"
-CROSS_FILE="$REPO_ROOT/sdk/meson/wasm32posix.ini"
+CROSS_FILE="$REPO_ROOT/sdk/meson/wasm32-kandelo.ini"
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Enter scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Enter scripts/dev-shell.sh." >&2
     exit 1
 fi
 
 # Static meson lookups follow Requires.private, so pkg-config needs the
 # whole dependency closure (cairo -> pixman, fontconfig -> libxml2, ...),
 # which the resolver composes.
-DEP_PKG_CONFIG_PATH="${WASM_POSIX_DEP_PKG_CONFIG_PATH:?WASM_POSIX_DEP_PKG_CONFIG_PATH not set (must be invoked via cargo xtask build-deps resolve pango)}"
+DEP_PKG_CONFIG_PATH="${KANDELO_DEP_PKG_CONFIG_PATH:?KANDELO_DEP_PKG_CONFIG_PATH not set (must be invoked via cargo xtask build-deps resolve pango)}"
 
 # --- Stage verified source ---
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified pango $PANGO_VERSION source..."
     kandelo_package_stage_verified_source pango "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
     # Route arity-changing casts (one-argument free/copy functions passed
     # as GFunc/GCopyFunc) through correctly typed wrappers. Native ABIs
@@ -69,7 +69,7 @@ fi
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: pango resolver output directory must start empty" >&2
         exit 1

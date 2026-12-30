@@ -24,9 +24,9 @@ RUNTIME_ZIP="$CPYTHON_DIR/python-runtime.zip"
 [ -f "$PYTHON_WASM" ] || { echo "python.wasm not found under $CPYTHON_DIR" >&2; exit 1; }
 [ -f "$RUNTIME_ZIP" ] || { echo "python-runtime.zip not found under $CPYTHON_DIR" >&2; exit 1; }
 
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ]; then
-    STAGING="$(mktemp -d "$WASM_POSIX_DEP_WORK_DIR/python-zip.XXXXXX")"
-    EXTRACT="$(mktemp -d "$WASM_POSIX_DEP_WORK_DIR/python-extract.XXXXXX")"
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ]; then
+    STAGING="$(mktemp -d "$KANDELO_DEP_WORK_DIR/python-zip.XXXXXX")"
+    EXTRACT="$(mktemp -d "$KANDELO_DEP_WORK_DIR/python-extract.XXXXXX")"
 else
     STAGING="$(mktemp -d)"; EXTRACT="$(mktemp -d)"
 fi

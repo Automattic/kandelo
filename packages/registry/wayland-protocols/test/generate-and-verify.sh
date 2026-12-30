@@ -13,7 +13,7 @@
 #   2. Assert every v1 `wl_*`/`xdg_*` interface the compositor and
 #      clients need is present in the generated code.
 #
-# Optional check (dev shell): if `wasm32posix-cc` is on PATH and a
+# Optional check (dev shell): if `wasm32-kandelo-cc` is on PATH and a
 # `wayland-util.h` is reachable (via $WAYLAND_UTIL_H, else skipped),
 # compile the generated private-code for wasm32 to confirm it is
 # wasm-clean.
@@ -76,12 +76,12 @@ for i in zwp_linux_dmabuf_v1 zwp_linux_buffer_params_v1; do
 done
 
 # --- optional wasm32 compile of the generated glue ------------------------
-if command -v wasm32posix-cc >/dev/null 2>&1 && [ -n "${WAYLAND_UTIL_H:-}" ] \
+if command -v wasm32-kandelo-cc >/dev/null 2>&1 && [ -n "${WAYLAND_UTIL_H:-}" ] \
    && [ -f "${WAYLAND_UTIL_H:-/nonexistent}" ]; then
     echo "wayland-protocols: wasm32-compiling generated glue (wayland-util.h=$WAYLAND_UTIL_H)"
     inc="$WORK/inc"; mkdir -p "$inc"; cp "$WAYLAND_UTIL_H" "$inc/wayland-util.h"
     for base in wayland xdg-shell linux-dmabuf-v1; do
-        if wasm32posix-cc -c -O2 -fPIC -I"$inc" \
+        if wasm32-kandelo-cc -c -O2 -fPIC -I"$inc" \
                "$WORK/${base}-protocol.c" -o "$WORK/${base}-protocol.o"; then
             echo "  OK   wasm32 ${base}-protocol.o ($(wc -c < "$WORK/${base}-protocol.o") bytes)"
         else

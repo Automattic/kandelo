@@ -1,6 +1,6 @@
 //! The resume map of a fork artifact: where generated resume code
 //! re-enters each activation. The format is declared next to
-//! `KANDELO_FORK_RESUME_MAP_SECTION` in `wasm-posix-program-abi`; the design is in
+//! `KANDELO_FORK_RESUME_MAP_SECTION` in `kandelo-program-abi`; the design is in
 //! `docs/plans/2026-12-18-on-demand-fork-resume-design.md`.
 //!
 //! Emission records offsets relative to each emitted body. [`Recorder`] makes
@@ -16,7 +16,7 @@ use crate::streaming::{ActivationResumeRecord, ResumeField, ResumeSlot};
 use fork_resume::map;
 use anyhow::{Context, Result, ensure};
 use wasm_encoder::{Encode, ValType};
-use wasm_posix_program_abi::abi;
+use kandelo_program_abi::abi;
 use wasmparser::{Parser, Payload};
 
 /// One activation, with offsets in the coordinate space its stage uses.

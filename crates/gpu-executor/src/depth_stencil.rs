@@ -16,7 +16,7 @@
 use alloc::vec::Vec;
 
 use kgpu_stream::{TexSubImage, tex};
-use wasm_posix_shared::kgpu::{Extent, SubmissionView};
+use kandelo_shared::kgpu::{Extent, SubmissionView};
 
 use crate::backend::{Backend, DepthStencilRegion};
 use crate::{COPY_CHUNK_BYTES, EINVAL, ENOMEM, Executor, covering_at, errno};

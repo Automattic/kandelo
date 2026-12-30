@@ -27,7 +27,7 @@ export function buildRustSpawnDemo(): RustSpawnDemo {
   try {
     const build = (name: string, env: NodeJS.ProcessEnv): string => {
       const targetDir = join(buildRoot, name);
-      execFileSync("bash", [join(REPO_ROOT, "sdk/bin/wasm32posix-cargo"), "build", "--release"], {
+      execFileSync("bash", [join(REPO_ROOT, "sdk/bin/wasm32-kandelo-cargo"), "build", "--release"], {
         cwd: join(REPO_ROOT, "programs/rust/spawn-demo"),
         env: { ...process.env, ...env, CARGO_TARGET_DIR: targetDir },
         stdio: "pipe",

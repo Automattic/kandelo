@@ -12,9 +12,9 @@ import { runCentralizedProgram } from "./centralized-test-helper";
 // weak (sdk/src/plugin/KandeloCallTypes.cpp, CommonSymbolPass). Before it did,
 // clang stopped with "common symbols are not yet implemented for Wasm".
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
-// Absolute path, never a bare `wasm32posix-cc`: a bare name resolves through
+// Absolute path, never a bare `wasm32-kandelo-cc`: a bare name resolves through
 // PATH and can pick up a different worktree's SDK.
-const sdkCc = join(repoRoot, "sdk", "bin", "wasm32posix-cc");
+const sdkCc = join(repoRoot, "sdk", "bin", "wasm32-kandelo-cc");
 
 const main = `
 #include <stdio.h>

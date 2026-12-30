@@ -292,7 +292,7 @@ dependencies = [
  "stacker",
  "tempfile",
  "wasm-encoder",
- "wasm-posix-program-abi",
+ "kandelo-program-abi",
  "wasmparser",
 ]
 
@@ -707,7 +707,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "wasm-posix-program-abi"
+name = "kandelo-program-abi"
 version = "0.1.0"
 
 [[package]]

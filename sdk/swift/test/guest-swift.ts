@@ -46,7 +46,7 @@ try {
   assert.match(version.stdout, /Swift version 6\.4\.2/);
   assert.match(version.stdout, /Target: wasm32-unknown-kandelo-musl/);
   await run(host, "/usr/bin/swift-frontend", swiftCompileArgv("posix.swift", "posix.o", "posix"));
-  await run(host, "/usr/bin/wasm32posix-cc", swiftLinkArgv(["posix.o"], "posix.wasm"));
+  await run(host, "/usr/bin/wasm32-kandelo-cc", swiftLinkArgv(["posix.o"], "posix.wasm"));
   const program = await host.readFileFromVfs("/home/maker/posix.wasm");
   assert(program, "posix.wasm is missing");
   const programAbi = readWasmCustomSectionPayload(Uint8Array.from(program).buffer, ABI_CONTRACT_SECTION);

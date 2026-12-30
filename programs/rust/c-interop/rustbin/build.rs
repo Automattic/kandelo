@@ -1,5 +1,5 @@
 //! Builds ../clib/cside.c into a static library with the Kandelo SDK
-//! (wasm32posix-cc, wasm32posix-ar) and links it.
+//! (wasm32-kandelo-cc, wasm32-kandelo-ar) and links it.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -16,9 +16,9 @@ fn main() {
     let obj = out.join("cside.o");
     let lib = out.join("libcside.a");
 
-    run(Command::new("wasm32posix-cc").args(["-O2", "-c"]).arg(&src).arg("-o").arg(&obj));
+    run(Command::new("wasm32-kandelo-cc").args(["-O2", "-c"]).arg(&src).arg("-o").arg(&obj));
     let _ = std::fs::remove_file(&lib);
-    run(Command::new("wasm32posix-ar").arg("rcs").arg(&lib).arg(&obj));
+    run(Command::new("wasm32-kandelo-ar").arg("rcs").arg(&lib).arg(&obj));
 
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=cside");

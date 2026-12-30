@@ -5,8 +5,8 @@ use super::{Content, Entry, canonical_path, edit, parse_replacements, valid_name
 use runtime_core::rootfs;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use wasm_posix_shared::platform_limits::{NAME_MAX_BYTES, PATH_MAX_BYTES};
-use wasm_posix_shared::{WasmStat, mode};
+use kandelo_shared::platform_limits::{NAME_MAX_BYTES, PATH_MAX_BYTES};
+use kandelo_shared::{WasmStat, mode};
 
 #[derive(Debug)]
 pub(super) struct Declaration {

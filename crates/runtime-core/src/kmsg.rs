@@ -55,14 +55,14 @@
 
 use crate::process::HostIO;
 use core::cell::UnsafeCell;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 /// Size of the byte ring: exactly 128 KiB, fixed, not configurable.
 ///
-/// The figure itself lives in `wasm_posix_shared::platform_limits` because
+/// The figure itself lives in `kandelo_shared::platform_limits` because
 /// `klogctl` reports it to a guest and the host's channel copy-back contract
 /// bounds that report against it. One definition keeps the three in step.
-pub const KMSG_CAPACITY_BYTES: usize = wasm_posix_shared::extension_requests::KMSG_CAPACITY_BYTES;
+pub const KMSG_CAPACITY_BYTES: usize = kandelo_shared::extension_requests::KMSG_CAPACITY_BYTES;
 
 /// Longest text one record stores. Longer text is truncated and the record is
 /// flagged with [`KMSG_FLAG_TRUNCATED`]. Bounding a record keeps a single
@@ -713,7 +713,7 @@ impl core::fmt::Write for EventText {
 /// when the host cannot say, and a caller then writes no record: a made-up
 /// timestamp is indistinguishable from a real one.
 fn monotonic_nsec<H: HostIO + ?Sized>(host: &mut H) -> Option<u64> {
-    let (sec, nsec) = host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_MONOTONIC).ok()?;
+    let (sec, nsec) = host.host_clock_gettime(kandelo_shared::clock::CLOCK_MONOTONIC).ok()?;
     u64::try_from(sec).ok()?.checked_mul(1_000_000_000)?.checked_add(u64::try_from(nsec).ok()?)
 }
 
@@ -803,7 +803,7 @@ fn announce(seq: Option<u64>) -> Option<u64> {
 }
 
 fn notify_readers() {
-    use wasm_posix_shared::epoll::{EPOLLIN, EPOLLRDNORM};
+    use kandelo_shared::epoll::{EPOLLIN, EPOLLRDNORM};
     // Under test a writer that has not selected the global ring writes to its
     // own thread's ring, which no `/dev/kmsg` reads. Waking the computer-global
     // epoll table for it would let one test's record disturb another test's
@@ -1419,7 +1419,7 @@ mod tests {
 
     #[test]
     fn every_syscall_number_has_its_own_callsite_slot() {
-        use wasm_posix_shared::abi::{extended_syscalls, host_intercepted};
+        use kandelo_shared::abi::{extended_syscalls, host_intercepted};
         // The highest numbers in each shared-crate syscall group.
         for number in [
             extended_syscalls::SYS_THREAD_CANCEL,
@@ -1546,7 +1546,7 @@ mod tests {
         for id in &ids {
             // Syscall numbers keep their own slots for the unimplemented-syscall
             // report; an event sharing one would be rate-limited with it.
-            assert!(*id > wasm_posix_shared::abi::host_intercepted::SYS_SPAWN, "{id} collides with a syscall");
+            assert!(*id > kandelo_shared::abi::host_intercepted::SYS_SPAWN, "{id} collides with a syscall");
             assert!(*id <= KMSG_MAX_CALLSITE_ID, "{id} would share the overflow slot");
         }
         ids.sort_unstable();
@@ -1766,7 +1766,7 @@ mod tests {
     fn a_syscall_that_cannot_be_timestamped_is_not_reported() {
         reset_test_ring();
         let mut host = ClockHost::at(1, 0);
-        host.monotonic = Err(wasm_posix_shared::Errno::ENOSYS);
+        host.monotonic = Err(kandelo_shared::Errno::ENOSYS);
         assert_eq!(klog_unimplemented_syscall(&mut host, 42, 247), None);
         assert!(logged().is_empty());
     }
@@ -1784,7 +1784,7 @@ mod tests {
         reset_test_ring();
         let mut host = ClockHost::at(1, 0);
         let outcome = sys_futex(&mut host, GuestTask::wasm32(5, 5), 5, 0x100, NO_SUCH_FUTEX_OP, 0, 0, 0, 0);
-        assert_eq!(outcome.err(), Some(wasm_posix_shared::Errno::ENOSYS));
+        assert_eq!(outcome.err(), Some(kandelo_shared::Errno::ENOSYS));
         assert!(logged().is_empty(), "an implemented syscall's ENOSYS was reported: {:?}", texts_logged());
         assert_eq!(host.clock_reads, 0, "nothing was reported, so nothing was stamped");
     }
@@ -1847,8 +1847,8 @@ mod tests {
         // record of which function each number is. Hold every entry to both
         // headers so a renumbering cannot leave the log naming the wrong one.
         let headers = [
-            include_str!("../../../libc/musl-overlay/arch/wasm32posix/bits/syscall.h.in"),
-            include_str!("../../../libc/musl-overlay/arch/wasm64posix/bits/syscall.h.in"),
+            include_str!("../../../libc/musl-overlay/arch/wasm32-kandelo/bits/syscall.h.in"),
+            include_str!("../../../libc/musl-overlay/arch/wasm64-kandelo/bits/syscall.h.in"),
         ];
         let mut previous = 0;
         for &(number, name) in UNIMPLEMENTED_SYSCALL_NAMES {

@@ -13,7 +13,7 @@ publish = false
 anyhow = { version = "1", default-features = false }
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
 sha2 = { version = "0.10", default-features = false }
-wasm-posix-program-abi = { path = "../program-abi" }
+kandelo-program-abi = { path = "../program-abi" }
 wasmparser = { version = "0.247", default-features = false }
 
 [dev-dependencies]

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Ruby (the version in package.toml) for wasm32-posix-kernel.
+# Build Ruby (the version in package.toml) for Kandelo.
 #
 # Two-phase build:
 #   1. Host-native miniruby (generates C source files during cross-compilation)
 #   2. Cross-compile Ruby for wasm32 using the SDK toolchain
 #
 # Output: packages/registry/ruby/bin/ruby.wasm and ruby-runtime.zip for a
-# direct build, or WASM_POSIX_DEP_OUT_DIR for a resolver/Formula build.
+# direct build, or KANDELO_DEP_OUT_DIR for a resolver/Formula build.
 #
 # Prerequisites:
 #   - bash build.sh (kernel + sysroot)
@@ -20,8 +20,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 source "$REPO_ROOT/sdk/activate.sh"
-RUBY_VERSION="$WASM_POSIX_DEP_VERSION"
-WORK_DIR="${WASM_POSIX_DEP_WORK_DIR:-$SCRIPT_DIR}"
+RUBY_VERSION="$KANDELO_DEP_VERSION"
+WORK_DIR="${KANDELO_DEP_WORK_DIR:-$SCRIPT_DIR}"
 SRC_DIR="$WORK_DIR/ruby-src"
 SOURCE_MARKER="$SRC_DIR/.kandelo-ruby-version"
 HOST_BUILD_DIR="$WORK_DIR/ruby-host-build"
@@ -34,10 +34,10 @@ mkdir -p "$WORK_DIR"
 # shellcheck source=/dev/null
 
 RUBY_MAJOR_MINOR="$(echo "$RUBY_VERSION" | cut -d. -f1-2)"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
-PACKAGE_NAME="${WASM_POSIX_DEP_NAME:-ruby}"
-GUEST_PREFIX="${WASM_POSIX_DEP_GUEST_PREFIX-/usr}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
+PACKAGE_NAME="${KANDELO_DEP_NAME:-ruby}"
+GUEST_PREFIX="${KANDELO_DEP_GUEST_PREFIX-/usr}"
 # Bump this when a source-tree port edit changes. In particular, this keeps a
 # developer work directory that contains the retired #1166 process.c patch
 # from being reused after the recipe returns to upstream CRuby's exec path.
@@ -46,12 +46,12 @@ EXPECTED_SOURCE_MARKER="$RUBY_VERSION kandelo-port-14-upstream-vfork"
 validate_guest_prefix() {
     local value="$1"
     if [[ ! "$value" =~ ^/([A-Za-z0-9._@%+=:-]+/)*[A-Za-z0-9._@%+=:-]+$ ]]; then
-        echo "ERROR: WASM_POSIX_DEP_GUEST_PREFIX must be a safe absolute guest path: $value" >&2
+        echo "ERROR: KANDELO_DEP_GUEST_PREFIX must be a safe absolute guest path: $value" >&2
         exit 2
     fi
     if [[ "/${value#/}/" == *'/../'* || "/${value#/}/" == *'/./'* || \
           "/${value#/}/" == *'//'* ]]; then
-        echo "ERROR: WASM_POSIX_DEP_GUEST_PREFIX must be normalized: $value" >&2
+        echo "ERROR: KANDELO_DEP_GUEST_PREFIX must be normalized: $value" >&2
         exit 2
     fi
 }
@@ -61,10 +61,10 @@ validate_guest_prefix "$GUEST_PREFIX"
 # checkout and sysroot read-only, so a Formula build augments a private copy
 # with Ruby's libyaml and compatibility headers instead of mutating its trusted
 # inputs. Direct developer builds retain the historical in-tree sysroot.
-SOURCE_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+SOURCE_SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found after sourcing sdk/activate.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found after sourcing sdk/activate.sh." >&2
     exit 1
 fi
 
@@ -74,19 +74,19 @@ if [ ! -f "$SOURCE_SYSROOT/lib/libc.a" ]; then
 fi
 
 SYSROOT="$SOURCE_SYSROOT"
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ]; then
     SYSROOT="$(mktemp -d "$WORK_DIR/kandelo-ruby-sysroot.XXXXXX")"
     cp -a "$SOURCE_SYSROOT/." "$SYSROOT/"
     # A resolver/Formula caller owns the declared output directory; it must not
     # write a second copy into the protected checkout's local-binaries mirror.
-    if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-        export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
+    if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+        export KANDELO_INSTALL_LOCAL_MIRROR=0
         # Ruby is already instrumented below. Make the guard policy explicit so
         # sealed installation does not need Cargo to rediscover package metadata.
-        export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+        export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
     fi
 fi
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 if [ -d "$SRC_DIR" ] && [ "$(cat "$SOURCE_MARKER" 2>/dev/null || true)" != "$EXPECTED_SOURCE_MARKER" ]; then
     echo "==> Existing Ruby source is not the selected $RUBY_VERSION port revision; cleaning Ruby build directories..."
@@ -110,7 +110,7 @@ resolve_dep() {
     (cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TARGET" --quiet -- build-deps resolve "$name")
 }
 
-ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:-}"
+ZLIB_PREFIX="${KANDELO_DEP_ZLIB_DIR:-}"
 if [ -z "$ZLIB_PREFIX" ]; then
     echo "==> Resolving zlib via cargo xtask build-deps..."
     ZLIB_PREFIX="$(resolve_dep zlib)"
@@ -121,7 +121,7 @@ if [ ! -f "$ZLIB_PREFIX/lib/libz.a" ]; then
 fi
 echo "==> zlib at $ZLIB_PREFIX"
 
-OPENSSL_PREFIX="${WASM_POSIX_DEP_OPENSSL_DIR:-}"
+OPENSSL_PREFIX="${KANDELO_DEP_OPENSSL_DIR:-}"
 if [ -z "$OPENSSL_PREFIX" ]; then
     echo "==> Resolving OpenSSL via cargo xtask build-deps..."
     OPENSSL_PREFIX="$(resolve_dep openssl)"
@@ -139,7 +139,7 @@ kandelo_package_stage_source_dependency libyaml-source "$LIBYAML_SRC" "$WORK_DIR
 {
     echo "==> Building libyaml for wasm32..."
     cd "$LIBYAML_SRC"
-    wasm32posix-configure --prefix="$LIBYAML_DIR" --disable-shared --enable-static
+    wasm32-kandelo-configure --prefix="$LIBYAML_DIR" --disable-shared --enable-static
     make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)"
     make install
     cd "$REPO_ROOT"
@@ -158,7 +158,7 @@ fi
 # Ensure WASI stub libraries exist (Ruby's wasi detection injects -lwasi-emulated-*)
 for lib in libwasi-emulated-signal.a libwasi-emulated-getpid.a libwasi-emulated-process-clocks.a libwasi-emulated-mman.a; do
     if [ ! -f "$SYSROOT/lib/$lib" ]; then
-        wasm32posix-ar rcs "$SYSROOT/lib/$lib"
+        wasm32-kandelo-ar rcs "$SYSROOT/lib/$lib"
     fi
 done
 
@@ -167,7 +167,7 @@ kandelo_package_stage_primary_source ruby "$SRC_DIR" "$WORK_DIR"
 
 printf '%s\n' "$EXPECTED_SOURCE_MARKER" > "$SOURCE_MARKER"
 
-# ─── Source patches for wasm32-posix ──────────────────────────────────
+# ─── Source patches for wasm32-kandelo ──────────────────────────────────
 # thread_none.c: missing thread_sched_atfork stub (called by thread.c unconditionally)
 if ! grep -q 'thread_sched_atfork' "$SRC_DIR/thread_none.c"; then
     echo "==> Patching thread_none.c: adding thread_sched_atfork stub..."
@@ -573,8 +573,8 @@ echo "==> Host miniruby: $HOST_MINIRUBY"
 "$HOST_MINIRUBY" -e 'puts "Ruby #{RUBY_VERSION} miniruby OK"'
 "$HOST_RUBY" -e 'require "monitor"; puts "Ruby #{RUBY_VERSION} host ruby OK"'
 
-# ─── Phase 2: Cross-compile Ruby for wasm32-posix ────────────────────
-echo "==> Cross-compiling Ruby for wasm32-posix..."
+# ─── Phase 2: Cross-compile Ruby for wasm32-kandelo ────────────────────
+echo "==> Cross-compiling Ruby for wasm32-kandelo..."
 rm -rf "$CROSS_BUILD_DIR" "$INSTALL_DIR" "$BIN_DIR"
 mkdir -p "$CROSS_BUILD_DIR"
 cd "$CROSS_BUILD_DIR"
@@ -599,12 +599,12 @@ end
 RBCONFIG_EOF
 
 if [ ! -f Makefile ]; then
-    # Configure as Kandelo's wasm32-posix host, not upstream WASI. Ruby's
+    # Configure as Kandelo's wasm32-kandelo host, not upstream WASI. Ruby's
     # wasi target wires in wasm/asyncify setjmp/fiber sources and a POSTLINK
     # asyncify transform; Kandelo uses libc's wasm SJLJ lowering, the
     # local-root-spill pass, and explicit wasm-fork-instrument below.
     # Prism remains available explicitly, but its Ruby 4 compiler path traps on
-    # Kandelo wasm32-posix while compiling Psych::Visitors::ToRuby.
+    # Kandelo wasm32-kandelo while compiling Psych::Visitors::ToRuby.
     # Ruby parser/compiler paths are stack-heavy, and local-root spilling
     # adds small linear-stack frames to preserve VALUE visibility for GC.
     #
@@ -629,25 +629,25 @@ if [ ! -f Makefile ]; then
     # (--enable-close-fds-by-recvmsg-with-peek).
     #
     # Configure answers come from sdk/config.site, as for every SDK build.
-    # config.site-wasm32-posix layers Ruby's own run-test answers on top.
-    WASM_POSIX_SDK_CONFIG_SITE="$REPO_ROOT/sdk/config.site" \
-    CONFIG_SITE="$SCRIPT_DIR/config.site-wasm32-posix" \
+    # config.site-wasm32-kandelo layers Ruby's own run-test answers on top.
+    KANDELO_SDK_CONFIG_SITE="$REPO_ROOT/sdk/config.site" \
+    CONFIG_SITE="$SCRIPT_DIR/config.site-wasm32-kandelo" \
     CC="$RUBY_CC_COMMAND" \
-    LD=wasm32posix-cc \
-    AR=wasm32posix-ar \
-    RANLIB=wasm32posix-ranlib \
-    NM=wasm32posix-nm \
-    STRIP=wasm32posix-strip \
-    PKG_CONFIG=wasm32posix-pkg-config \
+    LD=wasm32-kandelo-cc \
+    AR=wasm32-kandelo-ar \
+    RANLIB=wasm32-kandelo-ranlib \
+    NM=wasm32-kandelo-nm \
+    STRIP=wasm32-kandelo-strip \
+    PKG_CONFIG=wasm32-kandelo-pkg-config \
     PKG_CONFIG_PATH="$SYSROOT/lib/pkgconfig:$ZLIB_PREFIX/lib/pkgconfig:$OPENSSL_PREFIX/lib/pkgconfig" \
     BASERUBY="$BASERUBY_COMMAND" \
-    WASM_POSIX_CROSS_COMPILE=1 \
+    KANDELO_CROSS_COMPILE=1 \
     CFLAGS="-O2" \
     CPPFLAGS="-DRUBY_KANDELO_POSIX=1 -DGC_CAN_COMPILE_COMPACTION=0 -DUSE_MN_THREADS=0 -I$ZLIB_PREFIX/include -I$OPENSSL_PREFIX/include -I$KANDELO_CONTINUATION_DIR/include" \
     LDFLAGS="-L$ZLIB_PREFIX/lib -L$OPENSSL_PREFIX/lib -L$KANDELO_CONTINUATION_DIR/lib" \
     LIBS="-lkandelo-continuation" \
     "$SRC_DIR/configure" \
-        --host="$(wasm32posix-configure --print-host)" \
+        --host="$(wasm32-kandelo-configure --print-host)" \
         --build="$(uname -m)-apple-darwin" \
         --prefix="$GUEST_PREFIX" \
         --with-baseruby="$BASERUBY_COMMAND" \
@@ -718,8 +718,8 @@ if [ ! -f .revision.time ]; then
 fi
 if [ ! -f revision.h ]; then
     cat > revision.h << 'REVEOF'
-#define RUBY_REVISION "wasm32-posix"
-#define RUBY_FULL_REVISION "wasm32-posix"
+#define RUBY_REVISION "wasm32-kandelo"
+#define RUBY_FULL_REVISION "wasm32-kandelo"
 REVEOF
 fi
 
@@ -727,7 +727,7 @@ fi
 if [ ! -f "$SYSROOT/include/execinfo.h" ]; then
     echo "==> Creating stub execinfo.h..."
     cat > "$SYSROOT/include/execinfo.h" << 'EXECEOF'
-/* Stub execinfo.h for wasm32-posix — no backtrace support */
+/* Stub execinfo.h for wasm32-kandelo — no backtrace support */
 #ifndef _EXECINFO_H
 #define _EXECINFO_H
 int backtrace(void **buffer, int size);
@@ -738,7 +738,7 @@ EXECEOF
 fi
 
 echo "==> Building Ruby (wasm32)..."
-export WASM_POSIX_CROSS_COMPILE=1
+export KANDELO_CROSS_COMPILE=1
 RUBY_MAKE_ARGS=(
     -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)"
 )
@@ -832,10 +832,10 @@ SQLITE_GEM_DEFS="-DHAVE_SQLITE3_H -DHAVE_RB_INTEGER_PACK -DHAVE_RB_PROC_ARITY \
 -DHAVE_RB_ENC_INTERNED_STR_CSTR -DHAVE_SQLITE3_INITIALIZE -DHAVE_SQLITE3_BACKUP_INIT \
 -DHAVE_SQLITE3_COLUMN_DATABASE_NAME -DHAVE_SQLITE3_OPEN_V2 -DHAVE_SQLITE3_PREPARE_V2"
 SQLITE_RUBY_INCS="-I$SRC_DIR/include -I.ext/include/$RUBY_ARCH -I$SQLITE_GEMEXT"
-wasm32posix-cc -O2 $SQLITE_CFG -I"$SQLITE_WORK/amalg" \
+wasm32-kandelo-cc -O2 $SQLITE_CFG -I"$SQLITE_WORK/amalg" \
     -c "$SQLITE_WORK/amalg/sqlite3.c" -o "$SQLITE_EXT_DIR/sqlite3_amalg.o"
 for c in aggregator backup database exception sqlite3 statement; do
-    wasm32posix-cc -O2 $SQLITE_RUBY_INCS $SQLITE_GEM_DEFS \
+    wasm32-kandelo-cc -O2 $SQLITE_RUBY_INCS $SQLITE_GEM_DEFS \
         -c "$SQLITE_GEMEXT/$c.c" -o "$SQLITE_EXT_DIR/gem_$c.o"
 done
 cat > "$SQLITE_EXT_DIR/shim.c" <<'SQLITE_SHIM'
@@ -844,15 +844,15 @@ cat > "$SQLITE_EXT_DIR/shim.c" <<'SQLITE_SHIM'
 void Init_sqlite3_native(void);
 void Init_sqlite3_sqlite3_native(void) { Init_sqlite3_native(); }
 SQLITE_SHIM
-wasm32posix-cc -O2 -c "$SQLITE_EXT_DIR/shim.c" -o "$SQLITE_EXT_DIR/shim.o"
+wasm32-kandelo-cc -O2 -c "$SQLITE_EXT_DIR/shim.c" -o "$SQLITE_EXT_DIR/shim.o"
 rm -f "$SQLITE_EXT_DIR/sqlite3.a"
-wasm32posix-ar rcs "$SQLITE_EXT_DIR/sqlite3.a" \
+wasm32-kandelo-ar rcs "$SQLITE_EXT_DIR/sqlite3.a" \
     "$SQLITE_EXT_DIR/sqlite3_amalg.o" \
     "$SQLITE_EXT_DIR/gem_aggregator.o" "$SQLITE_EXT_DIR/gem_backup.o" \
     "$SQLITE_EXT_DIR/gem_database.o" "$SQLITE_EXT_DIR/gem_exception.o" \
     "$SQLITE_EXT_DIR/gem_sqlite3.o" "$SQLITE_EXT_DIR/gem_statement.o" \
     "$SQLITE_EXT_DIR/shim.o"
-wasm32posix-ranlib "$SQLITE_EXT_DIR/sqlite3.a"
+wasm32-kandelo-ranlib "$SQLITE_EXT_DIR/sqlite3.a"
 echo "==> sqlite3 ext archive ready"
 
 # ---------------------------------------------------------------------------
@@ -896,7 +896,7 @@ MSGPACK_DEFS="-DHAVE_RB_ENC_INTERNED_STR -DHAVE_RB_HASH_NEW_CAPA \
 MSGPACK_OBJS=""
 for src in "$MSGPACK_GEMEXT"/*.c; do
     obj="$MSGPACK_EXT_DIR/$(basename "$src" .c).o"
-    wasm32posix-cc -O2 -std=gnu99 -fvisibility=hidden \
+    wasm32-kandelo-cc -O2 -std=gnu99 -fvisibility=hidden \
         -I"$SRC_DIR/include" -I".ext/include/$RUBY_ARCH" -I"$MSGPACK_GEMEXT" \
         $MSGPACK_DEFS -c "$src" -o "$obj"
     MSGPACK_OBJS="$MSGPACK_OBJS $obj"
@@ -907,11 +907,11 @@ cat > "$MSGPACK_EXT_DIR/shim.c" <<'MSGPACK_SHIM'
 void Init_msgpack(void);
 void Init_msgpack_msgpack(void) { Init_msgpack(); }
 MSGPACK_SHIM
-wasm32posix-cc -O2 -c "$MSGPACK_EXT_DIR/shim.c" -o "$MSGPACK_EXT_DIR/shim.o"
+wasm32-kandelo-cc -O2 -c "$MSGPACK_EXT_DIR/shim.c" -o "$MSGPACK_EXT_DIR/shim.o"
 rm -f "$MSGPACK_EXT_DIR/msgpack.a"
 # shellcheck disable=SC2086 # MSGPACK_OBJS is a list of paths without spaces.
-wasm32posix-ar rcs "$MSGPACK_EXT_DIR/msgpack.a" $MSGPACK_OBJS "$MSGPACK_EXT_DIR/shim.o"
-wasm32posix-ranlib "$MSGPACK_EXT_DIR/msgpack.a"
+wasm32-kandelo-ar rcs "$MSGPACK_EXT_DIR/msgpack.a" $MSGPACK_OBJS "$MSGPACK_EXT_DIR/shim.o"
+wasm32-kandelo-ranlib "$MSGPACK_EXT_DIR/msgpack.a"
 
 BOOTSNAP_WORK="$WORK_DIR/bootsnap-ext-src"
 BOOTSNAP_EXT_DIR="$CROSS_BUILD_DIR/ext/bootsnap"
@@ -920,7 +920,7 @@ echo "==> Patching bootsnap: enabling its caches on Kandelo..."
 patch -d "$BOOTSNAP_WORK/data" -p1 < "$SCRIPT_DIR/patches/bootsnap-kandelo-platform.patch"
 mkdir -p "$BOOTSNAP_EXT_DIR"
 echo "==> Compiling built-in bootsnap extension..."
-wasm32posix-cc -O3 -std=c99 -D_GNU_SOURCE \
+wasm32-kandelo-cc -O3 -std=c99 -D_GNU_SOURCE \
     -DHAVE_FDATASYNC -DHAVE_FSTATAT -DHAVE_STRUCT_DIRENT_D_TYPE \
     -I"$SRC_DIR/include" -I".ext/include/$RUBY_ARCH" \
     -c "$BOOTSNAP_WORK/data/ext/bootsnap/bootsnap.c" -o "$BOOTSNAP_EXT_DIR/bootsnap.o"
@@ -930,11 +930,11 @@ cat > "$BOOTSNAP_EXT_DIR/shim.c" <<'BOOTSNAP_SHIM'
 void Init_bootsnap(void);
 void Init_bootsnap_bootsnap(void) { Init_bootsnap(); }
 BOOTSNAP_SHIM
-wasm32posix-cc -O2 -c "$BOOTSNAP_EXT_DIR/shim.c" -o "$BOOTSNAP_EXT_DIR/shim.o"
+wasm32-kandelo-cc -O2 -c "$BOOTSNAP_EXT_DIR/shim.c" -o "$BOOTSNAP_EXT_DIR/shim.o"
 rm -f "$BOOTSNAP_EXT_DIR/bootsnap.a"
-wasm32posix-ar rcs "$BOOTSNAP_EXT_DIR/bootsnap.a" \
+wasm32-kandelo-ar rcs "$BOOTSNAP_EXT_DIR/bootsnap.a" \
     "$BOOTSNAP_EXT_DIR/bootsnap.o" "$BOOTSNAP_EXT_DIR/shim.o"
-wasm32posix-ranlib "$BOOTSNAP_EXT_DIR/bootsnap.a"
+wasm32-kandelo-ranlib "$BOOTSNAP_EXT_DIR/bootsnap.a"
 echo "==> msgpack and bootsnap ext archives ready"
 
 # openssl/ssl.rb requires the native io/nonblock extension at load time.
@@ -1048,8 +1048,8 @@ canonicalize_rbconfig_paths() {
     local f="$1"
     [ -f "$f" ] || return 0
     perl -pi -e "s{\Q$WORK_DIR\E}{/usr/src/kandelo-build/ruby}g" "$f"
-    if [ -n "${WASM_POSIX_SOURCE_ONLY_CACHE_ROOT:-}" ]; then
-        perl -pi -e "s{\Q$WASM_POSIX_SOURCE_ONLY_CACHE_ROOT\E}{/usr/src/kandelo-build-deps}g" "$f"
+    if [ -n "${KANDELO_SOURCE_ONLY_CACHE_ROOT:-}" ]; then
+        perl -pi -e "s{\Q$KANDELO_SOURCE_ONLY_CACHE_ROOT\E}{/usr/src/kandelo-build-deps}g" "$f"
     fi
 }
 RUBY_ARCH_DIR="$RUBY_LIB_DIR/$RUBY_ARCH"

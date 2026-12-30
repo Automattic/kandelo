@@ -626,8 +626,8 @@ mod tests {
             fn drop(&mut self) {
                 unsafe {
                     match self.0.take() {
-                        Some(value) => std::env::set_var("WASM_POSIX_OFFLINE", value),
-                        None => std::env::remove_var("WASM_POSIX_OFFLINE"),
+                        Some(value) => std::env::set_var("KANDELO_OFFLINE", value),
+                        None => std::env::remove_var("KANDELO_OFFLINE"),
                     }
                 }
             }
@@ -639,8 +639,8 @@ mod tests {
         fs::write(&origin, bytes).unwrap();
         fetch_verified_archive(root.path(), &file_url(&origin), &sha).unwrap();
 
-        let _guard = OfflineGuard(std::env::var_os("WASM_POSIX_OFFLINE"));
-        unsafe { std::env::set_var("WASM_POSIX_OFFLINE", "1") };
+        let _guard = OfflineGuard(std::env::var_os("KANDELO_OFFLINE"));
+        unsafe { std::env::set_var("KANDELO_OFFLINE", "1") };
         let result = fetch_verified_archive(root.path(), "https://example.test/source.tar", &sha);
         assert!(result.is_ok());
 
@@ -651,7 +651,7 @@ mod tests {
             &missing_sha,
         )
         .expect_err("offline miss");
-        assert!(error.contains("WASM_POSIX_OFFLINE"), "{error}");
+        assert!(error.contains("KANDELO_OFFLINE"), "{error}");
         assert!(
             !root
                 .path()

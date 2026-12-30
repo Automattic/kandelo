@@ -21,8 +21,8 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use wasm_posix_program_abi::abi::{self, ProgramArtifactValueType as P};
-use wasm_posix_program_abi::program_extensions::{
+use kandelo_program_abi::abi::{self, ProgramArtifactValueType as P};
+use kandelo_program_abi::program_extensions::{
     continuation_library_v1 as continuation_library, fork_resume_v1 as fork_resume,
 };
 use wasmparser::ExternalKind;

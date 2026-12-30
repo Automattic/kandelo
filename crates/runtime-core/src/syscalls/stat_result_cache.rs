@@ -6,7 +6,7 @@ use spin::Mutex;
 
 const ENTRIES: usize = 512;
 const WAYS: usize = 4;
-use wasm_posix_shared::stat_cache_wire::PATH_BYTES;
+use kandelo_shared::stat_cache_wire::PATH_BYTES;
 const GROUPS: usize = 16;
 
 #[derive(Clone, Copy, Eq, PartialEq)]

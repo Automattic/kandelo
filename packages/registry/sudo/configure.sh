@@ -18,7 +18,7 @@ sudo_configure() {
     export ac_cv_func_pw_dup=no ac_cv_func_setgroupent=no
     export ac_cv_func_setpassent=no ac_cv_func_sysctl=no
     export CONFIG_SITE="$sdk_root/config.site"
-    local src="/usr/src/sudo-$WASM_POSIX_DEP_VERSION" prefix_maps
+    local src="/usr/src/sudo-$KANDELO_DEP_VERSION" prefix_maps
     prefix_maps="-ffile-prefix-map=$work_dir=$src"
     prefix_maps+=" -fdebug-prefix-map=$work_dir=$src"
     prefix_maps+=" -fmacro-prefix-map=$work_dir=$src"
@@ -26,7 +26,7 @@ sudo_configure() {
     export CFLAGS="-O2 -D_GNU_SOURCE $prefix_maps"
 
     "$source_dir/configure" \
-        --host="$(wasm32posix-configure --print-host)" --prefix=/usr --sysconfdir=/etc \
+        --host="$(wasm32-kandelo-configure --print-host)" --prefix=/usr --sysconfdir=/etc \
         --localstatedir=/var --runstatedir=/var/run --disable-nls \
         --without-pam --without-sendmail --without-interfaces \
         --disable-log-server --disable-log-client --disable-shared-libutil \
@@ -36,6 +36,6 @@ sudo_configure() {
         --with-iologdir=/var/log/sudo-io \
         --with-secure-path-value=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
         --with-mdoc \
-        CC=wasm32posix-cc CXX=wasm32posix-c++ AR=wasm32posix-ar \
-        RANLIB=wasm32posix-ranlib NM=wasm32posix-nm STRIP=wasm32posix-strip
+        CC=wasm32-kandelo-cc CXX=wasm32-kandelo-c++ AR=wasm32-kandelo-ar \
+        RANLIB=wasm32-kandelo-ranlib NM=wasm32-kandelo-nm STRIP=wasm32-kandelo-strip
 }

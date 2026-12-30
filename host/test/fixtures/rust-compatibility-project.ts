@@ -27,9 +27,9 @@ fn checked(program:&str,args:&[&str]) {
 fn main() {
  let out=PathBuf::from(env::var_os("OUT_DIR").unwrap());
  let c=out.join("c.o"); let cpp=out.join("cpp.o"); let archive=out.join("libnative_probe.a");
- checked("wasm32posix-cc",&["-O1","-c","native.c","-o",c.to_str().unwrap()]);
- checked("wasm32posix-c++",&["-O1","-fwasm-exceptions","-c","native.cpp","-o",cpp.to_str().unwrap()]);
- checked("wasm32posix-ar",&["rcs",archive.to_str().unwrap(),c.to_str().unwrap(),cpp.to_str().unwrap()]);
+ checked("wasm32-kandelo-cc",&["-O1","-c","native.c","-o",c.to_str().unwrap()]);
+ checked("wasm32-kandelo-c++",&["-O1","-fwasm-exceptions","-c","native.cpp","-o",cpp.to_str().unwrap()]);
+ checked("wasm32-kandelo-ar",&["rcs",archive.to_str().unwrap(),c.to_str().unwrap(),cpp.to_str().unwrap()]);
  fs::write(out.join("generated.rs"),"pub const GENERATED: u32 = 17;\\n").unwrap();
  println!("cargo:rustc-link-search=native={}",out.display());
  println!("cargo:rustc-link-lib=static=native_probe");

@@ -8,13 +8,13 @@ source scripts/package-build-roots.sh
 PROBE_OUT="${1:?usage: build-controls.sh <absolute-output-directory>}"
 case "$PROBE_OUT" in /*) ;; *) echo 'absolute output directory required' >&2;exit 2;; esac
 mkdir -p "$PROBE_OUT"
-export WASM_POSIX_DEP_WORK_DIR="$PROBE_OUT"
+export KANDELO_DEP_WORK_DIR="$PROBE_OUT"
 HOST_TARGET="$(rustc -vV | sed -n 's/^host: //p')"
 resolve_dep(){ cargo run -q -p xtask --target "$HOST_TARGET" -- build-deps resolve "$1" --arch wasm32 --binaries-dir "$REPO_ROOT/binaries"; }
-export WASM_POSIX_DEP_LIBCXX_DIR="$(resolve_dep libcxx)"
+export KANDELO_DEP_LIBCXX_DIR="$(resolve_dep libcxx)"
 TRACING_PREFIX="$(resolve_dep v8-tracing)"
 LIBUV_PREFIX="$(resolve_dep node-libuv)"
-export WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot tracing-controls "$REPO_ROOT/sysroot" libcxx)"
+export KANDELO_SYSROOT="$(kandelo_package_prepare_private_sysroot tracing-controls "$REPO_ROOT/sysroot" libcxx)"
 printf '%s\n' "$TRACING_PREFIX" > "$PROBE_OUT/library-prefix.txt"
 cmake -S "$SCRIPT_DIR" -B "$PROBE_OUT/build" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$REPO_ROOT/sdk/cmake/kandelo-toolchain.cmake" \

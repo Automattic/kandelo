@@ -8,23 +8,23 @@ kandelo_package_load_source_metadata "$HERE"
 kandelo_package_prepare_build_roots "$HERE" wasm32
 source "$REPO_ROOT/sdk/activate.sh"
 WORK="$KANDELO_PACKAGE_WORK_DIR"
-OUT="${WASM_POSIX_DEP_OUT_DIR:?resolve freeciv through the package resolver}"
+OUT="${KANDELO_DEP_OUT_DIR:?resolve freeciv through the package resolver}"
 SRC="$WORK/source"
 kandelo_package_stage_verified_source freeciv "$SRC" \
-    "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$WASM_POSIX_DEP_SOURCE_URL" \
-    "$WASM_POSIX_DEP_SOURCE_SHA256" "$WORK"
+    "${KANDELO_DEP_SOURCE_DIR:-}" "$KANDELO_DEP_SOURCE_URL" \
+    "$KANDELO_DEP_SOURCE_SHA256" "$WORK"
 for change in "$HERE"/patches/*.patch; do
     patch -d "$SRC" -p1 < "$change"
 done
-export WASM_POSIX_DEP_WORK_DIR="$WORK"
+export KANDELO_DEP_WORK_DIR="$WORK"
 # The private sysroot is this build's own copy of the SDK sysroot with
 # libcxx overlaid. Its libEGL.a and libGLESv2.a are the Rust GL driver
 # (crates/kandelo-gl; Rust GPU slice 8, ruling F16), so every GL and EGL
 # symbol can only come from it. The seed is this checkout's sysroot, never
-# an inherited WASM_POSIX_SYSROOT, which the cache key does not cover.
-WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot freeciv "$REPO_ROOT/sysroot" libcxx)"
-export WASM_POSIX_SYSROOT
-export PKG_CONFIG_PATH="${WASM_POSIX_DEP_PKG_CONFIG_PATH:?missing dependency closure}"
+# an inherited KANDELO_SYSROOT, which the cache key does not cover.
+KANDELO_SYSROOT="$(kandelo_package_prepare_private_sysroot freeciv "$REPO_ROOT/sysroot" libcxx)"
+export KANDELO_SYSROOT
+export PKG_CONFIG_PATH="${KANDELO_DEP_PKG_CONFIG_PATH:?missing dependency closure}"
 
 # Meson requires a build-machine tolua during cross builds. Compile upstream's
 # bundled generator and bundled Lua with the native compiler, independently of
@@ -48,7 +48,7 @@ export PATH="$WORK/native-bin:$PATH"
 export CFLAGS="" LDFLAGS=""
 lib_dirs=()
 for dep in SDL2 SDL2_IMAGE SDL2_TTF SDL2_MIXER LIBWAYLAND LIBXKBCOMMON LIBFFI LIBPNG FREETYPE ZLIB LIBCURL OPENSSL ICU LIBCXX SQLITE READLINE NCURSES; do
-    key="WASM_POSIX_DEP_${dep}_DIR"
+    key="KANDELO_DEP_${dep}_DIR"
     prefix="${!key:?missing declared dependency}"
     CFLAGS+=" -I$prefix/include"
     LDFLAGS+=" -L$prefix/lib"
@@ -59,7 +59,7 @@ LDFLAGS+=" -lssl -lcrypto -lz -ltinfow -lc++ -lc++abi"
 # Freeciv's cross-build properties default to an empty search directory,
 # which modern Meson rejects. Bind both properties to the actual target SDK;
 # the per-dependency include/library flags above remain authoritative.
-python3 - "$WORK/freeciv-cross.ini" "$WASM_POSIX_SYSROOT" "${lib_dirs[@]}" <<'PY'
+python3 - "$WORK/freeciv-cross.ini" "$KANDELO_SYSROOT" "${lib_dirs[@]}" <<'PY'
 import pathlib, sys
 path, sdk, *libs = sys.argv[1:]
 pathlib.Path(path).write_text(
@@ -69,17 +69,17 @@ pathlib.Path(path).write_text(
 )
 PY
 meson setup "$WORK/build" "$SRC" \
-    --cross-file "$REPO_ROOT/sdk/meson/wasm32posix.ini" \
+    --cross-file "$REPO_ROOT/sdk/meson/wasm32-kandelo.ini" \
     --cross-file "$WORK/freeciv-cross.ini" \
     --prefix /usr --libdir lib -Dbuildtype=release \
     -Dclients=sdl2 -Dserver=enabled '-Dfcmp=[]' '-Dtools=[]' \
     -Daudio=sdl2 -Dnls=false -Dsyslua=false -Dmwand=false \
     -Dreadline=true -Dsvgflags=false
-ninja -C "$WORK/build" -j"${WASM_POSIX_BUILD_JOBS:-8}"
+ninja -C "$WORK/build" -j"${KANDELO_BUILD_JOBS:-8}"
 meson install -C "$WORK/build" --no-rebuild --destdir "$WORK/install"
 
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+export KANDELO_INSTALL_LOCAL_MIRROR=0
+export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 # Keep symbolic stack traces for diagnosing client/server failures. The normal
 # installer validates the already-instrumented artifacts before publishing.
@@ -109,6 +109,6 @@ install -m644 "$SRC/COPYING" "$WORK/data/share/freeciv/COPYING"
 # ICU's standard file search uses the upstream data basename, rather than
 # Kandelo's PHP-oriented icu.dat name. ICU_DATA is set by the guest launcher.
 mkdir -p "$WORK/data/share/icu"
-cp "$WASM_POSIX_DEP_ICU_DIR/share/icu.dat" "$WORK/data/share/icu/icudt74l.dat"
+cp "$KANDELO_DEP_ICU_DIR/share/icu.dat" "$WORK/data/share/icu/icudt74l.dat"
 bash "$REPO_ROOT/images/vfs/scripts/create-deterministic-zip.sh" \
     "$WORK/data" "$OUT/freeciv-data.zip"

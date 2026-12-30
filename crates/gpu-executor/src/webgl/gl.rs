@@ -11,7 +11,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use wasm_posix_shared::kgpu::Extent;
+use kandelo_shared::kgpu::Extent;
 
 #[link(wasm_import_module = "gl")]
 unsafe extern "C" {

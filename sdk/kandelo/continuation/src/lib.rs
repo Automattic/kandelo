@@ -50,7 +50,7 @@ unsafe extern "C" {
     fn syscall(number: c_long, ...) -> c_long;
 }
 
-// libc/musl-overlay/arch/wasm32posix/bits/syscall.h.in and musl's signal.h.
+// libc/musl-overlay/arch/wasm32-kandelo/bits/syscall.h.in and musl's signal.h.
 const SYS_GETTID: c_long = 202;
 const SIGABRT: c_int = 6;
 

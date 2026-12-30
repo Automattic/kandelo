@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Install CLI11 2.5.0 (header-only) with its CMake config package for
-# wasm32-posix-kernel.
+# Kandelo.
 #
 # No library is compiled — the point of the cmake run is the installed
 # share/cmake/CLI11 config, which Quickshell's launcher consumes through
@@ -14,10 +14,10 @@
 # `cargo xtask build-deps resolve cli11`, env vars are set by the
 # resolver:
 #
-#     WASM_POSIX_DEP_OUT_DIR         # install prefix
-#     WASM_POSIX_DEP_VERSION         # upstream version
-#     WASM_POSIX_DEP_SOURCE_URL      # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256   # expected sha256 of the tarball
+#     KANDELO_DEP_OUT_DIR         # install prefix
+#     KANDELO_DEP_VERSION         # upstream version
+#     KANDELO_DEP_SOURCE_URL      # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256   # expected sha256 of the tarball
 
 set -euo pipefail
 
@@ -33,15 +33,15 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/cli11-src"
 
-CLI11_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/cli11-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+CLI11_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/cli11-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/cli11-build"
 
-if ! command -v wasm32posix-c++ &>/dev/null; then
-    echo "ERROR: wasm32posix-c++ not found. Enter scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-c++ &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-c++ not found. Enter scripts/dev-shell.sh." >&2
     exit 1
 fi
 
@@ -49,14 +49,14 @@ fi
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified CLI11 $CLI11_VERSION source..."
     kandelo_package_stage_verified_source cli11 "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
 fi
 
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: cli11 resolver output directory must start empty" >&2
         exit 1
@@ -70,8 +70,8 @@ cmake -S "$SRC_DIR" -B "$BUILD_DIR" \
     -DCMAKE_SYSTEM_NAME=Kandelo \
     -DCMAKE_MODULE_PATH="$REPO_ROOT/sdk/cmake" \
     -DCMAKE_SYSTEM_PROCESSOR=wasm32 \
-    -DCMAKE_C_COMPILER=wasm32posix-cc \
-    -DCMAKE_CXX_COMPILER=wasm32posix-c++ \
+    -DCMAKE_C_COMPILER=wasm32-kandelo-cc \
+    -DCMAKE_CXX_COMPILER=wasm32-kandelo-c++ \
     -DCMAKE_CXX_FLAGS="-fwasm-exceptions" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \

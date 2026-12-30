@@ -1,7 +1,7 @@
 /**
  * Requests of whoever owns a computer: the page that shows it, or the program
  * that embeds it. Rust reads them and writes the answers
- * (`wasm_posix_shared::computer_request_wire`). The kernel Worker between the
+ * (`kandelo_shared::computer_request_wire`). The kernel Worker between the
  * two passes both on unread.
  */
 import { ERRNO, COMPUTER_REQUEST_WIRE as WIRE, STRUCT_SIZE_WASM_STAT } from "../generated/abi";

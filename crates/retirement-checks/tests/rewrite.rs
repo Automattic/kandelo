@@ -2,7 +2,7 @@
 //! retired, and trap promptly once it is.
 use retirement_checks::{Base, Plan, Skip};
 use std::time::{Duration, Instant};
-use wasm_posix_shared::retirement::{IMPORT_CHANNEL, IMPORT_MEMORY, IMPORT_MODULE, WORD_OFFSET};
+use kandelo_shared::retirement::{IMPORT_CHANNEL, IMPORT_MEMORY, IMPORT_MODULE, WORD_OFFSET};
 use wasmtime::{
     Config, Engine, Global, GlobalType, Linker, Module, Mutability, SharedMemory, Store, Trap, Val,
     ValType,

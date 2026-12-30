@@ -26,7 +26,7 @@ const BUILD_SCRIPT = join(REPO_ROOT, "programs/rust/c-interop/build.sh");
 // SDK. A missing sdk/rust/libc-upstream submodule is not a skip: the build
 // fails and says how to initialize it.
 function hasToolchain(): boolean {
-  for (const tool of ["wasm32posix-cc", "wasm32posix-c++", "cargo-cbuild"]) {
+  for (const tool of ["wasm32-kandelo-cc", "wasm32-kandelo-c++", "cargo-cbuild"]) {
     try {
       execFileSync(tool, ["--version"], { stdio: "ignore" });
     } catch {

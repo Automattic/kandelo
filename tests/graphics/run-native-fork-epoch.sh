@@ -10,6 +10,6 @@ mkdir -p "$out/include"
 printf '#define hidden\ntypedef struct epoch_thread *epoch_pthread_t;\n' > "$out/include/pthread_impl.h"
 printf '#define SYS_set_tid_address 17\n' > "$out/include/syscall.h"
 clang -std=gnu11 -g -O1 -fsanitize=undefined -fno-sanitize-recover=all \
-    "-DKANDELO_POST_FORK_SOURCE=\"$root/libc/musl-overlay/src/process/wasm32posix/post_fork_child.c\"" \
+    "-DKANDELO_POST_FORK_SOURCE=\"$root/libc/musl-overlay/src/process/wasm32-kandelo/post_fork_child.c\"" \
     -I"$out/include" "$root/tests/graphics/libc/native-fork-epoch.c" -o "$out/control"
 "$out/control"

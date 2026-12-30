@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 #
-# Build libxkbregistry.a for wasm32-posix-kernel, from the same
+# Build libxkbregistry.a for Kandelo, from the same
 # libxkbcommon 1.7.0 tarball the libxkbcommon package pins. One TU
 # (src/registry.c) against libxml2, compiled with the meson-bypass
 # pattern and libxkbcommon's hand-curated config.h.
 #
 # Honors the dep-resolver build-script contract (docs/package-management.md):
 # when invoked via `cargo xtask build-deps resolve libxkbregistry` the
-# resolver sets WASM_POSIX_DEP_OUT_DIR / _VERSION / _SOURCE_URL /
-# _SOURCE_SHA256 / WASM_POSIX_DEP_LIBXML2_DIR.
+# resolver sets KANDELO_DEP_OUT_DIR / _VERSION / _SOURCE_URL /
+# _SOURCE_SHA256 / KANDELO_DEP_LIBXML2_DIR.
 
 set -euo pipefail
 
@@ -24,15 +24,15 @@ kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/xkbregistry-src"
 
-XKB_VERSION="$WASM_POSIX_DEP_VERSION"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/libxkbregistry-install}"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+XKB_VERSION="$KANDELO_DEP_VERSION"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$SCRIPT_DIR/libxkbregistry-install}"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 
-LIBXML2_PREFIX="${WASM_POSIX_DEP_LIBXML2_DIR:?WASM_POSIX_DEP_LIBXML2_DIR not set (must be invoked via cargo xtask build-deps resolve libxkbregistry)}"
+LIBXML2_PREFIX="${KANDELO_DEP_LIBXML2_DIR:?KANDELO_DEP_LIBXML2_DIR not set (must be invoked via cargo xtask build-deps resolve libxkbregistry)}"
 
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Enter scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Enter scripts/dev-shell.sh." >&2
     exit 1
 fi
 
@@ -40,7 +40,7 @@ fi
 if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified libxkbcommon $XKB_VERSION source..."
     kandelo_package_stage_verified_source libxkbregistry "$SRC_DIR" \
-        "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
+        "${KANDELO_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
 fi
 
@@ -48,7 +48,7 @@ BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/xkbregistry-build"
 rm -rf "$BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
     if [ -n "$(find "$INSTALL_DIR" -mindepth 1 -print -quit)" ]; then
         echo "ERROR: libxkbregistry resolver output directory must start empty" >&2
         exit 1
@@ -67,7 +67,7 @@ echo "==> Compiling registry.c + util-list.c for wasm32..."
 OBJS=()
 for tu in registry.c util-list.c; do
     obj="$BUILD_DIR/${tu%.c}.o"
-    wasm32posix-cc -c \
+    wasm32-kandelo-cc -c \
         -O2 -fPIC -fvisibility=hidden -std=gnu11 \
         "-I$SRC_DIR" \
         "-I$SRC" \
@@ -79,7 +79,7 @@ for tu in registry.c util-list.c; do
 done
 
 echo "==> Archiving libxkbregistry.a..."
-wasm32posix-ar rcs "$INSTALL_DIR/lib/libxkbregistry.a" "${OBJS[@]}"
+wasm32-kandelo-ar rcs "$INSTALL_DIR/lib/libxkbregistry.a" "${OBJS[@]}"
 
 echo "==> Installing header..."
 cp "$SRC_DIR/include/xkbcommon/xkbregistry.h" \

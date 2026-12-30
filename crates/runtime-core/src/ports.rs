@@ -8,7 +8,7 @@ use core::cell::{Cell, UnsafeCell};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use sha2::{Digest, Sha256};
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use crate::process::HostIO;
 use crate::session::wire::Endpoint;
@@ -414,7 +414,7 @@ mod tests {
     use crate::process_table::ProcessTable;
     use crate::socket::{SocketInfo, SocketTable, SocketType};
     use crate::syscalls::{sys_accept, sys_bind, sys_close, sys_connect, sys_getsockname, sys_listen, sys_socket};
-    use wasm_posix_shared::socket::{AF_INET, AF_INET6, SOCK_DGRAM, SOCK_STREAM};
+    use kandelo_shared::socket::{AF_INET, AF_INET6, SOCK_DGRAM, SOCK_STREAM};
 
     fn automatic_ports(secret: u8, count: usize) -> Vec<u16> {
         let mut ephemeral = Ephemeral::new();

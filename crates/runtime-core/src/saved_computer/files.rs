@@ -8,7 +8,7 @@ use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::task::{Context, Poll, Waker};
 use spin::Mutex;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 use super::Refusal;
 use crate::positioned_storage::PositionedStorage;

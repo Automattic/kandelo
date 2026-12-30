@@ -71,7 +71,7 @@ shell. Updating libc alone does not refresh programs already linked against it.
 Inside the development shell:
 
 ```bash
-wasm32posix-cc examples/hello.c -o hello.wasm
+wasm32-kandelo-cc examples/hello.c -o hello.wasm
 npx tsx examples/run-example.ts hello.wasm
 ```
 

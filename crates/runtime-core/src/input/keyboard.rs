@@ -13,8 +13,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 
-use wasm_posix_shared::host_input_wire as wire;
-use wasm_posix_shared::input::*;
+use kandelo_shared::host_input_wire as wire;
+use kandelo_shared::input::*;
 
 use crate::process_table::ProcessTable;
 

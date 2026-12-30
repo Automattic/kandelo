@@ -15,7 +15,7 @@ miniz_oxide = { version = "0.8", default-features = false, features = ["with-all
 # a frame's window is refused and reserved (`Decoder::start`).
 ruzstd = { version = "=0.9.1", default-features = false, features = ["hash"] }
 spin = { version = "=0.12.2", default-features = false, features = ["mutex", "spin_mutex"] }
-wasm-posix-shared = { path = "../shared" }
+kandelo-shared = { path = "../shared" }
 # The kgpu command-stream format. The GPU device validates a submitted
 # stream's header (magic and version) against the same definitions the guest
 # driver and the executor use.

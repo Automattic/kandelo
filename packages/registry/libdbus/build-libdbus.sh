@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build libdbus-1 (the D-Bus client library, static) for wasm32-posix-kernel
+# Build libdbus-1 (the D-Bus client library, static) for Kandelo
 # from dbus 1.14.10, the release the `dbus` package builds its session
 # daemon from. Same autotools configure, same session-bus scope, same
 # ac_cv overrides (see packages/registry/dbus/build-dbus.sh); only the
@@ -11,11 +11,11 @@
 # `cargo xtask build-deps resolve libdbus`, env vars are set by the
 # resolver:
 #
-#     WASM_POSIX_DEP_OUT_DIR        # where declared [outputs] land
-#     WASM_POSIX_DEP_VERSION        # upstream version
-#     WASM_POSIX_DEP_SOURCE_URL     # tarball URL
-#     WASM_POSIX_DEP_SOURCE_SHA256  # expected sha256 of the tarball
-#     WASM_POSIX_DEP_EXPAT_DIR      # resolved expat prefix (direct dep)
+#     KANDELO_DEP_OUT_DIR        # where declared [outputs] land
+#     KANDELO_DEP_VERSION        # upstream version
+#     KANDELO_DEP_SOURCE_URL     # tarball URL
+#     KANDELO_DEP_SOURCE_SHA256  # expected sha256 of the tarball
+#     KANDELO_DEP_EXPAT_DIR      # resolved expat prefix (direct dep)
 
 set -euo pipefail
 
@@ -28,16 +28,16 @@ kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 SRC_DIR="$WORK_DIR/libdbus-src"
 BUILD_DIR="$WORK_DIR/libdbus-build"
-INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$WORK_DIR/libdbus-install}"
+INSTALL_DIR="${KANDELO_DEP_OUT_DIR:-$WORK_DIR/libdbus-install}"
 
-DBUS_VERSION="$WASM_POSIX_DEP_VERSION"
+DBUS_VERSION="$KANDELO_DEP_VERSION"
 
-EXPAT_PREFIX="${WASM_POSIX_DEP_EXPAT_DIR:?WASM_POSIX_DEP_EXPAT_DIR not set (must be invoked via cargo xtask build-deps resolve libdbus)}"
+EXPAT_PREFIX="${KANDELO_DEP_EXPAT_DIR:?KANDELO_DEP_EXPAT_DIR not set (must be invoked via cargo xtask build-deps resolve libdbus)}"
 
 # shellcheck source=/dev/null
 source "$REPO_ROOT/sdk/activate.sh"
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Enter scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Enter scripts/dev-shell.sh." >&2
     exit 1
 fi
 
@@ -64,7 +64,7 @@ echo "==> Configuring libdbus for wasm32 (expat at $EXPAT_PREFIX)..."
     ac_cv_func_getpeerucred=no \
     ac_cv_func__NSGetEnviron=no \
     "$SRC_DIR/configure" \
-        --host="$(wasm32posix-configure --print-host)" \
+        --host="$(wasm32-kandelo-configure --print-host)" \
         --prefix="$INSTALL_DIR" \
         --sysconfdir=/etc \
         --localstatedir=/var \
@@ -87,9 +87,9 @@ echo "==> Configuring libdbus for wasm32 (expat at $EXPAT_PREFIX)..."
         --disable-user-session \
         --without-x \
         --with-session-socket-dir=/tmp \
-        CC=wasm32posix-cc \
-        AR=wasm32posix-ar \
-        RANLIB=wasm32posix-ranlib \
+        CC=wasm32-kandelo-cc \
+        AR=wasm32-kandelo-ar \
+        RANLIB=wasm32-kandelo-ranlib \
         CPPFLAGS="-I$EXPAT_PREFIX/include" \
         LDFLAGS="-L$EXPAT_PREFIX/lib" \
         EXPAT_CFLAGS="-I$EXPAT_PREFIX/include" \

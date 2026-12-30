@@ -30,7 +30,7 @@ const scratchRoots: string[] = [];
 let preparedXtask: string | undefined;
 /** The xtask build-rootfs.sh would run: the prepared one, or this checkout's. */
 function xtask(): string {
-  if (process.env.WASM_POSIX_XTASK_BIN) return process.env.WASM_POSIX_XTASK_BIN;
+  if (process.env.KANDELO_XTASK_BIN) return process.env.KANDELO_XTASK_BIN;
   if (preparedXtask === undefined) {
     const host = execFileSync("rustc", ["-vV"], { encoding: "utf8" })
       .split("\n").find((line) => line.startsWith("host: "))!.slice(6).trim();
@@ -139,7 +139,7 @@ function makeOriginalRootfsFixture() {
   const packages = join(scratch, "packages.kandelo-manifest");
   writeFileSync(packages, `${outputLine("/usr/bin/fixture", binaryRel)}\n`);
   const out = join(scratch, "original.kandelo-manifest");
-  const env = { WASM_POSIX_DEP_NAME: "rootfs", WASM_POSIX_DEPS_REGISTRY: join(scratch, "absent-registry") };
+  const env = { KANDELO_DEP_NAME: "rootfs", KANDELO_DEPS_REGISTRY: join(scratch, "absent-registry") };
   const request: FragmentRequest = { packages, out, binariesDir: selectedRoot, originalInputs: inputs, env };
   return { scratch, selectedRoot, original, program, executable, originalFile, originalRel, digest, metadata,
     inputs, saveInputs, packages, out, request, env };
@@ -219,7 +219,7 @@ describe("rootfs retained original programs", () => {
     const value = makeOriginalRootfsFixture();
     const stage = join(realpathSync(value.scratch), "staged");
     const result = prepareFragment({ ...value.request, binariesDir: undefined, stage,
-      env: { ...value.env, WASM_POSIX_DEP_FIXTURE_DIR: dirname(value.executable) } });
+      env: { ...value.env, KANDELO_DEP_FIXTURE_DIR: dirname(value.executable) } });
     expect(result.status, result.stderr).toBe(0);
     expect(readFileSync(join(stage, "programs/wasm32/fixture.wasm"))).toEqual(value.program);
     expect(readFileSync(value.out, "utf8")).toContain(`lazy_url=kandelo-lazy:${value.originalRel}`);
@@ -342,8 +342,8 @@ describe("rootfs package fragment artifact provenance", () => {
           encoding: "utf8",
           env: {
             ...process.env,
-            WASM_POSIX_DEP_OUT_DIR: outRoot,
-            WASM_POSIX_DEP_WORK_DIR: workRoot,
+            KANDELO_DEP_OUT_DIR: outRoot,
+            KANDELO_DEP_WORK_DIR: workRoot,
           },
         },
       );
@@ -373,18 +373,18 @@ describe("rootfs package fragment artifact provenance", () => {
     writeArtifact(dependency, "fixture.wasm", "fixture-bytes");
     const wrapper = join(repoRoot, "packages/registry/rootfs/build-rootfs-package.sh");
     const env = { ...fixture.commonEnv,
-      WASM_POSIX_XTASK_BIN: xtask(),
-      WASM_POSIX_RESOLUTION_POLICY: "source-only-v1",
-      WASM_POSIX_SOURCE_ONLY_CACHE_ROOT: cacheBase,
-      WASM_POSIX_BINARY_CACHE_ROOT: compiled,
-      WASM_POSIX_DEP_FIXTURE_DIR: dependency,
-      WASM_POSIX_DEP_OUT_DIR: output,
-      WASM_POSIX_DEP_WORK_DIR: work,
+      KANDELO_XTASK_BIN: xtask(),
+      KANDELO_RESOLUTION_POLICY: "source-only-v1",
+      KANDELO_SOURCE_ONLY_CACHE_ROOT: cacheBase,
+      KANDELO_BINARY_CACHE_ROOT: compiled,
+      KANDELO_DEP_FIXTURE_DIR: dependency,
+      KANDELO_DEP_OUT_DIR: output,
+      KANDELO_DEP_WORK_DIR: work,
     };
     const outsideCache = join(cacheBase, "outside-compiled-cache");
     mkdirSync(outsideCache);
     const rejected = spawnSync("bash", [wrapper], {
-      cwd: repoRoot, encoding: "utf8", env: { ...env, WASM_POSIX_DEP_WORK_DIR: outsideCache },
+      cwd: repoRoot, encoding: "utf8", env: { ...env, KANDELO_DEP_WORK_DIR: outsideCache },
     });
     expect(rejected.status).toBe(2);
     expect(readdirSync(output)).toEqual([]);
@@ -394,8 +394,8 @@ describe("rootfs package fragment artifact provenance", () => {
     symlinkSync(compiled, join(aliasedCache, "source-only-v1", "compiled"));
     const linked = spawnSync("bash", [wrapper], {
       cwd: repoRoot, encoding: "utf8", env: { ...env,
-        WASM_POSIX_SOURCE_ONLY_CACHE_ROOT: aliasedCache,
-        WASM_POSIX_BINARY_CACHE_ROOT: join(aliasedCache, "source-only-v1", "compiled"),
+        KANDELO_SOURCE_ONLY_CACHE_ROOT: aliasedCache,
+        KANDELO_BINARY_CACHE_ROOT: join(aliasedCache, "source-only-v1", "compiled"),
       },
     });
     expect(linked.status).toBe(2);
@@ -608,7 +608,7 @@ describe("rootfs package fragment artifact provenance", () => {
 
 /**
  * A throwaway repository root for the binary resolver, with one artifact tree
- * per tier. `WASM_POSIX_BINARY_RESOLVER_REPO_ROOT` points the resolver at it,
+ * per tier. `KANDELO_BINARY_RESOLVER_REPO_ROOT` points the resolver at it,
  * so these cases exercise the real resolver (`scripts/resolve-binary.sh`, the
  * same code the hosts serve lazy files from) without touching this checkout's
  * own artifact trees. Paths outside `programs/` keep the fixtures independent
@@ -629,9 +629,9 @@ function makeResolverRoot(): {
     // These fixtures exercise ordinary tier ordering without a published
     // SourceOnly authority. Do not inherit the caller's stricter policy.
     env: {
-      WASM_POSIX_BINARY_RESOLVER_REPO_ROOT: root,
-      WASM_POSIX_RESOLUTION_POLICY: undefined,
-      WASM_POSIX_SOURCE_ONLY_BINARY_ROOT: undefined,
+      KANDELO_BINARY_RESOLVER_REPO_ROOT: root,
+      KANDELO_RESOLUTION_POLICY: undefined,
+      KANDELO_SOURCE_ONLY_BINARY_ROOT: undefined,
     },
     write: (tier, rel, bytes) => writeArtifact(join(root, tier), rel, bytes),
   };
@@ -730,7 +730,7 @@ describe("rootfs image builds", () => {
     const value = makeOriginalRootfsFixture();
     const out = join(value.scratch, "rootfs.vfs");
     const result = spawnSync("bash", [join(repoRoot, "scripts/build-rootfs.sh")], {
-      cwd: repoRoot, encoding: "utf8", env: { ...process.env, ...value.env, WASM_POSIX_XTASK_BIN: xtask(),
+      cwd: repoRoot, encoding: "utf8", env: { ...process.env, ...value.env, KANDELO_XTASK_BIN: xtask(),
         ROOTFS_PACKAGES_CONFIG: value.packages, ROOTFS_BINARIES_DIR: value.selectedRoot,
         ROOTFS_ORIGINAL_INPUTS: value.inputs, ROOTFS_PACKAGE_MANIFEST: value.out, ROOTFS_OUT: out,
         ROOTFS_SKIP_PACKAGE_RESOLVE: "1" },
@@ -753,7 +753,7 @@ describe("rootfs image builds", () => {
     const value = makeOriginalRootfsFixture();
     const out = join(value.scratch, "relative.vfs");
     const result = spawnSync("bash", [join(repoRoot, "scripts/build-rootfs.sh")], {
-      cwd: repoRoot, encoding: "utf8", env: { ...process.env, ...value.env, WASM_POSIX_XTASK_BIN: xtask(),
+      cwd: repoRoot, encoding: "utf8", env: { ...process.env, ...value.env, KANDELO_XTASK_BIN: xtask(),
         ROOTFS_PACKAGES_CONFIG: value.packages, ROOTFS_BINARIES_DIR: value.selectedRoot,
         ROOTFS_ORIGINAL_INPUTS: relative(repoRoot, value.inputs),
         ROOTFS_PACKAGE_MANIFEST: relative(repoRoot, join(value.scratch, "relative.kandelo-manifest")),
@@ -766,7 +766,7 @@ describe("rootfs image builds", () => {
 
     const plain = makeRootfsBuildFixture();
     const found = spawnSync("bash", [join(repoRoot, "scripts/build-rootfs.sh")], {
-      cwd: repoRoot, encoding: "utf8", env: { ...plain.commonEnv, WASM_POSIX_XTASK_BIN: xtask(),
+      cwd: repoRoot, encoding: "utf8", env: { ...plain.commonEnv, KANDELO_XTASK_BIN: xtask(),
         ROOTFS_PACKAGE_MANIFEST: relative(repoRoot, join(plain.scratch, "found.kandelo-manifest")),
         ROOTFS_OUT: join(plain.scratch, "found.vfs") },
     });
@@ -784,13 +784,13 @@ describe("rootfs image builds", () => {
       const disk = join(value.scratch, variant + ".vfs");
       const result = spawnSync("bash", [join(repoRoot, "scripts/build-rootfs.sh"), "--default-install", install], {
         cwd: repoRoot, encoding: "utf8", env: {
-          ...process.env, ...value.env, WASM_POSIX_XTASK_BIN: xtask(),
+          ...process.env, ...value.env, KANDELO_XTASK_BIN: xtask(),
           ROOTFS_PACKAGES_CONFIG: packages,
           ROOTFS_BINARIES_DIR: staged ? join(realpathSync(value.scratch), "staged") : value.selectedRoot,
           ROOTFS_ORIGINAL_INPUTS: value.inputs,
           ROOTFS_PACKAGE_MANIFEST: join(value.scratch, variant + ".kandelo-manifest"),
           ROOTFS_STAGE_RESOLVER_BINARIES: staged ? "1" : "0",
-          WASM_POSIX_DEP_FIXTURE_DIR: dirname(value.executable),
+          KANDELO_DEP_FIXTURE_DIR: dirname(value.executable),
           ROOTFS_OUT: disk, ROOTFS_SKIP_PACKAGE_RESOLVE: "1",
         },
       });
@@ -818,7 +818,7 @@ describe("rootfs image builds", () => {
       encoding: "utf8",
       env: {
         ...commonEnv,
-        WASM_POSIX_XTASK_BIN: xtask(),
+        KANDELO_XTASK_BIN: xtask(),
         ROOTFS_DEFAULT_INSTALL: "eager",
         ROOTFS_PACKAGE_MANIFEST: canonicalManifest,
         ROOTFS_OUT: canonicalImage,
@@ -841,7 +841,7 @@ describe("rootfs image builds", () => {
       encoding: "utf8",
       env: {
         ...commonEnv,
-        WASM_POSIX_XTASK_BIN: xtask(),
+        KANDELO_XTASK_BIN: xtask(),
         ROOTFS_DEFAULT_INSTALL: "lazy",
         ROOTFS_PACKAGE_MANIFEST: eagerManifest,
         ROOTFS_OUT: eagerImage,
@@ -872,7 +872,7 @@ describe("rootfs image builds", () => {
     const env = {
       ...process.env,
       ...resolverRoot.env,
-      WASM_POSIX_XTASK_BIN: xtask(),
+      KANDELO_XTASK_BIN: xtask(),
       ROOTFS_PACKAGES_CONFIG: packages,
       ROOTFS_PACKAGE_MANIFEST: join(scratch, "rootfs-packages.kandelo-manifest"),
       ROOTFS_OUT: join(scratch, "rootfs.vfs"),

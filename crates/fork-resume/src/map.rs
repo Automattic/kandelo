@@ -1,8 +1,8 @@
 //! Decoder for `kandelo.fork.resume_map` (format next to
-//! `KANDELO_FORK_RESUME_MAP_SECTION` in `wasm-posix-program-abi`).
+//! `KANDELO_FORK_RESUME_MAP_SECTION` in `kandelo-program-abi`).
 use alloc::vec::Vec;
 use anyhow::{Context, Result, bail, ensure};
-use wasm_posix_program_abi::abi;
+use kandelo_program_abi::abi;
 use wasmparser::ValType;
 
 /// Where a restored value goes.

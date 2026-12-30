@@ -5,7 +5,7 @@
   "base_commit": "a3490ca0f48d7c249592925cb7b4ac1ab74b9c2a",
   "runtime_commit": "a3490ca0f48d7c249592925cb7b4ac1ab74b9c2a",
   "repo_root": "/Users/brandon/conductor/workspaces/kandelo/guangzhou-v1/.context/enospc-worktree",
-  "command": "scripts/dev-shell.sh env WASM_POSIX_XTASK_BIN=\"$PWD/.context/tools/xtask\" npx tsx scripts/check-artifact-closures.ts",
+  "command": "scripts/dev-shell.sh env KANDELO_XTASK_BIN=\"$PWD/.context/tools/xtask\" npx tsx scripts/check-artifact-closures.ts",
   "observed_at": "2026-11-09T16:14:20.775215+00:00",
   "timing_source": "completed log mtime",
   "exit_code": 1,

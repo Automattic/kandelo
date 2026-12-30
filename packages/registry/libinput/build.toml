@@ -11,6 +11,6 @@ inputs = [
   "packages/registry/libinput/patches/0002-linux-uapi-headers-off-linux-and-freebsd.patch",
   "packages/registry/libinput/patches/0003-meson-build-libinput-as-a-library.patch",
   "packages/registry/libinput/src/linux-types.h",
-  "sdk/meson/wasm32posix.ini",
+  "sdk/meson/wasm32-kandelo.ini",
   "scripts/package-build-roots.sh",
 ]

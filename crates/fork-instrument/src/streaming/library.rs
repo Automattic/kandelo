@@ -14,7 +14,7 @@ use super::combined::{self, ForkTransport, REFERENCE_TYPES};
 use super::*;
 use anyhow::{Context, Result};
 use wasm_encoder::{EntityType, ExportKind, Function, GlobalType, Instruction, RefType, TableType, ValType};
-use wasm_posix_program_abi::program_extensions::continuation_library_v1 as v1;
+use kandelo_program_abi::program_extensions::continuation_library_v1 as v1;
 
 /// reserve, commit, vector_{begin,append,finish,get}
 const TRANSPORT: u32 = 0;
@@ -65,7 +65,7 @@ pub(super) struct LibraryRuntime {
 }
 
 fn value_type(code: u8) -> ValType {
-    if code == wasm_posix_program_abi::program_extensions::fork_resume_v1::I32 {
+    if code == kandelo_program_abi::program_extensions::fork_resume_v1::I32 {
         return ValType::I32;
     }
     let index = v1::CODECS

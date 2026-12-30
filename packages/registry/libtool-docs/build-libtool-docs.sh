@@ -26,27 +26,27 @@ kandelo_package_prepare_build_roots "$HERE" wasm32
 source "$REPO_ROOT/scripts/install-package-man-pages.sh"
 WORK="$KANDELO_PACKAGE_WORK_DIR"
 # The resolver passes the package version; a direct run reads the manifest.
-VERSION="${WASM_POSIX_DEP_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$HERE/package.toml")}"
+VERSION="${KANDELO_DEP_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$HERE/package.toml")}"
 DATE="$(kandelo_man_pages_release_date "$VERSION" 2.6.2=2026-07-16)"
 
 TREE="$WORK/usr-tree"
 rm -rf "$TREE"
 mkdir -p "$TREE"
 for zip in \
-    "${WASM_POSIX_DEP_LIBTOOL_DIR:?}/libtool.zip" \
-    "${WASM_POSIX_DEP_AUTOCONF_DIR:?}/autoconf.zip" \
-    "${WASM_POSIX_DEP_AUTOMAKE_DIR:?}/automake.zip" \
-    "${WASM_POSIX_DEP_PERL_BROWSER_BUNDLE_DIR:?}/perl.zip"; do
+    "${KANDELO_DEP_LIBTOOL_DIR:?}/libtool.zip" \
+    "${KANDELO_DEP_AUTOCONF_DIR:?}/autoconf.zip" \
+    "${KANDELO_DEP_AUTOMAKE_DIR:?}/automake.zip" \
+    "${KANDELO_DEP_PERL_BROWSER_BUNDLE_DIR:?}/perl.zip"; do
     python3.14 "$REPO_ROOT/images/vfs/scripts/extract-deterministic-zip.py" --keep-existing "$zip" "$TREE"
 done
 SPEC="$WORK/help-capture.json"
 cat > "$SPEC" <<JSON
 {
   "files": [
-    {"from": "${WASM_POSIX_DEP_BASH_DIR:?}/bash.wasm", "to": "/bin/bash"},
-    {"from": "${WASM_POSIX_DEP_COREUTILS_DIR:?}/coreutils.wasm", "to": "/bin/coreutils"},
-    {"from": "${WASM_POSIX_DEP_SED_DIR:?}/sed.wasm", "to": "/bin/sed"},
-    {"from": "${WASM_POSIX_DEP_GREP_DIR:?}/grep.wasm", "to": "/bin/grep"}
+    {"from": "${KANDELO_DEP_BASH_DIR:?}/bash.wasm", "to": "/bin/bash"},
+    {"from": "${KANDELO_DEP_COREUTILS_DIR:?}/coreutils.wasm", "to": "/bin/coreutils"},
+    {"from": "${KANDELO_DEP_SED_DIR:?}/sed.wasm", "to": "/bin/sed"},
+    {"from": "${KANDELO_DEP_GREP_DIR:?}/grep.wasm", "to": "/bin/grep"}
   ],
   "trees": [{"from": "$TREE", "to": "/usr"}],
   "env": ["PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp"],

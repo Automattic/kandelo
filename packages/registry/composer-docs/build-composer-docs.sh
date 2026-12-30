@@ -23,22 +23,22 @@ kandelo_package_prepare_build_roots "$HERE" wasm32
 source "$REPO_ROOT/scripts/install-package-man-pages.sh"
 WORK="$KANDELO_PACKAGE_WORK_DIR"
 # The resolver passes the package version; a direct run reads the manifest.
-VERSION="${WASM_POSIX_DEP_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$HERE/package.toml")}"
+VERSION="${KANDELO_DEP_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$HERE/package.toml")}"
 DATE="$(kandelo_man_pages_release_date "$VERSION" 2.10.3=2026-08-27)"
 
 TREE="$WORK/composer-tree"
 rm -rf "$TREE"
 mkdir -p "$TREE"
-python3.14 "$REPO_ROOT/images/vfs/scripts/extract-deterministic-zip.py" "${WASM_POSIX_DEP_COMPOSER_DIR:?}/composer.zip" "$TREE"
+python3.14 "$REPO_ROOT/images/vfs/scripts/extract-deterministic-zip.py" "${KANDELO_DEP_COMPOSER_DIR:?}/composer.zip" "$TREE"
 # Composer probes the environment through shell commands while it starts.
 SPEC="$WORK/help-capture.json"
 cat > "$SPEC" <<EOF
 {
   "files": [
-    {"from": "${WASM_POSIX_DEP_PHP_DIR:?}/php.wasm", "to": "/usr/bin/php"},
-    {"from": "${WASM_POSIX_DEP_BASH_DIR:?}/bash.wasm", "to": "/bin/bash"},
-    {"from": "${WASM_POSIX_DEP_COREUTILS_DIR:?}/coreutils.wasm", "to": "/bin/coreutils"},
-    {"from": "${WASM_POSIX_DEP_GREP_DIR:?}/grep.wasm", "to": "/bin/grep"}
+    {"from": "${KANDELO_DEP_PHP_DIR:?}/php.wasm", "to": "/usr/bin/php"},
+    {"from": "${KANDELO_DEP_BASH_DIR:?}/bash.wasm", "to": "/bin/bash"},
+    {"from": "${KANDELO_DEP_COREUTILS_DIR:?}/coreutils.wasm", "to": "/bin/coreutils"},
+    {"from": "${KANDELO_DEP_GREP_DIR:?}/grep.wasm", "to": "/bin/grep"}
   ],
   "trees": [{"from": "$TREE", "to": "/usr"}],
   "env": ["PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp"],

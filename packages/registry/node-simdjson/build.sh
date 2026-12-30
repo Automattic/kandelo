@@ -7,7 +7,7 @@ source "$root/scripts/package-build-roots.sh"
 kandelo_package_prepare_build_roots "$here" wasm32
 work="$KANDELO_PACKAGE_WORK_DIR"
 out="$KANDELO_PACKAGE_OUT_DIR"
-: "${WASM_POSIX_DEP_LIBCXX_DIR:?declare the libcxx dependency}"
+: "${KANDELO_DEP_LIBCXX_DIR:?declare the libcxx dependency}"
 source "$root/sdk/activate.sh"
 source "$root/packages/registry/spidermonkey-node/node-provider-build.sh"
 
@@ -19,7 +19,7 @@ if [ "$version" != 5.0.3 ]; then
     exit 1
 fi
 # simdjson is C++; use the declared libc++ headers, as spidermonkey-node does.
-export CXXFLAGS="${CXXFLAGS:-} -nostdinc++ -isystem $WASM_POSIX_DEP_LIBCXX_DIR/include/c++/v1"
+export CXXFLAGS="${CXXFLAGS:-} -nostdinc++ -isystem $KANDELO_DEP_LIBCXX_DIR/include/c++/v1"
 kandelo_node_provider_make "$node" "${KANDELO_NODE_PROVIDER_WITHOUT_SSL_OR_INTL[@]}" -- simdjson
 
 mkdir -p "$out/lib" "$out/include" "$out/share/licenses/node-simdjson"

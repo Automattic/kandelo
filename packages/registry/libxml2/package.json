@@ -1,5 +1,5 @@
 {
-  "name": "wasm-posix-libxml2-example",
+  "name": "kandelo-libxml2-example",
   "version": "0.0.1",
   "private": true,
   "type": "module",

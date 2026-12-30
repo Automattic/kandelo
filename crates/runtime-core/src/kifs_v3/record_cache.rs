@@ -9,7 +9,7 @@ use alloc::collections::TryReserveError;
 use alloc::vec::Vec;
 use crate::filesystem_tree::{compare, hash};
 use super::namespace::InodeRecord;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 
 const WAYS: usize = 4;
 const FIRST_ENTRIES: usize = 256;

@@ -40,10 +40,10 @@ use crate::block_source::BlockSource;
 use crate::kifs_v3::deferred::AssembledDescriptor;
 use crate::kifs_v3::redo_journal::MountStorage;
 use crate::metadata_budget::{MetadataReservation, ROOTFS_METADATA};
-use wasm_posix_shared::Errno;
-use wasm_posix_shared::WasmStat;
-use wasm_posix_shared::WasmStatfs;
-use wasm_posix_shared::mode::{S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
+use kandelo_shared::Errno;
+use kandelo_shared::WasmStat;
+use kandelo_shared::WasmStatfs;
+use kandelo_shared::mode::{S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
 
 mod image_build;
 mod image_check;
@@ -575,7 +575,7 @@ pub fn record_root_image_loaded<H: crate::process::HostIO + ?Sized>(host: &mut H
         KlogSite::BootIdentity,
         format_args!(
             "kernel ABI {}, {width}; memory budgets: rootfs metadata {} B, I/O {} B",
-            wasm_posix_shared::ABI_VERSION,
+            kandelo_shared::ABI_VERSION,
             metadata_budget_usage().1,
             io_budget_usage().1,
         ),
@@ -791,7 +791,7 @@ fn mount_record(records: &[u8]) -> Result<(HostMount, &[u8], &[u8]), Errno> {
     let (&handle, rest) = records.split_first_chunk().ok_or(Errno::EINVAL)?;
     let (&flags, rest) = rest.split_first_chunk().ok_or(Errno::EINVAL)?;
     let flags = u32::from_le_bytes(flags);
-    if flags & !wasm_posix_shared::statfs_flags::ST_RDONLY != 0 {
+    if flags & !kandelo_shared::statfs_flags::ST_RDONLY != 0 {
         return Err(Errno::EINVAL);
     }
     let end = rest.iter().position(|&byte| byte == 0).ok_or(Errno::EINVAL)?;
@@ -1608,7 +1608,7 @@ pub fn export_volume(
         .map(|_| {
             crate::IoBuffer::formatted(format_args!(
                 r#"{{"version":1,"kernelAbi":{},"createdBy":"Kandelo live export"}}"#,
-                wasm_posix_shared::ABI_VERSION,
+                kandelo_shared::ABI_VERSION,
             ))
         })
         .transpose()?;
@@ -3975,7 +3975,7 @@ pub(crate) mod tests {
     use spin::Mutex;
     use alloc::sync::Arc;
     use sha2::{Digest, Sha256};
-    use wasm_posix_shared::flags::O_RDWR;
+    use kandelo_shared::flags::O_RDWR;
 
     #[test]
     fn borrowed_metadata_probe_and_copy_need_no_namespace_headroom() {
@@ -4095,8 +4095,8 @@ pub(crate) mod tests {
 
     #[test]
     fn rootfs_shared_reads_hold_an_immutable_lease_until_the_final_mapping_retires() {
-        use wasm_posix_shared::flags::{O_CREAT, O_RDONLY, O_RDWR, O_TRUNC};
-        use wasm_posix_shared::{Syscall, mmap};
+        use kandelo_shared::flags::{O_CREAT, O_RDONLY, O_RDWR, O_TRUNC};
+        use kandelo_shared::{Syscall, mmap};
         use crate::{process_table::ProcessTable, memory_group::MemoryGroupLimits};
         const P: usize = 65536;
         let _guard = TestGuard::acquire();
@@ -4714,7 +4714,7 @@ pub(crate) mod tests {
         let mut cut = list(&["/a"]);
         cut.pop();
         assert_eq!(mount_host_directories(&cut), Err(Errno::EINVAL));
-        let unknown = mount_record_bytes(1, wasm_posix_shared::statfs_flags::ST_NOSUID, "/a");
+        let unknown = mount_record_bytes(1, kandelo_shared::statfs_flags::ST_NOSUID, "/a");
         assert_eq!(mount_host_directories(&unknown), Err(Errno::EINVAL));
         assert!(owns_path(b"/a"));
         // A host may serve /tmp, and then what is mounted below it is reached.
@@ -5657,7 +5657,7 @@ pub(crate) mod tests {
             .windows(b"kandelo-root / kandelo-vfs rw 0 0\n".len())
             .any(|line| line == b"kandelo-root / kandelo-vfs rw 0 0\n"));
         assert_eq!(
-            permissive.f_flags & wasm_posix_shared::statfs_flags::ST_NOSUID,
+            permissive.f_flags & kandelo_shared::statfs_flags::ST_NOSUID,
             0,
             "a permissive mount must not claim ST_NOSUID",
         );
@@ -5668,8 +5668,8 @@ pub(crate) mod tests {
             .windows(b"kandelo-root / kandelo-vfs rw,nosuid 0 0\n".len())
             .any(|line| line == b"kandelo-root / kandelo-vfs rw,nosuid 0 0\n"));
         assert_eq!(
-            restricted.f_flags & wasm_posix_shared::statfs_flags::ST_NOSUID,
-            wasm_posix_shared::statfs_flags::ST_NOSUID,
+            restricted.f_flags & kandelo_shared::statfs_flags::ST_NOSUID,
+            kandelo_shared::statfs_flags::ST_NOSUID,
             "a nosuid mount must say so: a program asks this before trusting a setuid binary",
         );
 
@@ -5995,7 +5995,7 @@ pub(crate) mod tests {
     fn kifs_directory_watch_tracks_hard_links_and_rename() {
         use crate::process::{Process, test_host::NoopHost};
         use crate::syscalls::{sys_close, sys_open, sys_read, sys_write};
-        use wasm_posix_shared::flags::O_NONBLOCK;
+        use kandelo_shared::flags::O_NONBLOCK;
 
         let _guard = TestGuard::acquire();
         mount_namespace_test_root(true);
@@ -6042,7 +6042,7 @@ pub(crate) mod tests {
     fn a_removed_directory_can_be_opened_again_and_entered_by_descriptor() {
         use crate::process::{Process, test_host::NoopHost};
         use crate::syscalls::{sys_fchdir, sys_fstat, sys_open, sys_openat, sys_rmdir};
-        use wasm_posix_shared::flags::O_DIRECTORY;
+        use kandelo_shared::flags::O_DIRECTORY;
 
         let _guard = TestGuard::acquire();
         mount_namespace_test_root(true);
@@ -6064,7 +6064,7 @@ pub(crate) mod tests {
     fn check_resolved_removal(standalone: bool) {
         use crate::process::{Process, test_host::NoopHost};
         use crate::syscalls::{sys_rmdir, sys_unlink, sys_unlinkat};
-        use wasm_posix_shared::flags::{AT_FDCWD, AT_REMOVEDIR};
+        use kandelo_shared::flags::{AT_FDCWD, AT_REMOVEDIR};
 
         let _guard = TestGuard::acquire();
         mount_namespace_test_root(standalone);
@@ -6134,7 +6134,7 @@ pub(crate) mod tests {
     fn check_resolved_create(standalone: bool) {
         use crate::process::{Process, test_host::NoopHost};
         use crate::syscalls::{sys_close, sys_open, sys_openat};
-        use wasm_posix_shared::flags::AT_FDCWD;
+        use kandelo_shared::flags::AT_FDCWD;
 
         let _guard = TestGuard::acquire();
         mount_namespace_test_root(standalone);
@@ -6878,14 +6878,14 @@ pub(crate) mod tests {
         let _g = TestGuard::acquire();
         mkdir(b"/run", 0o755, 0, 0).unwrap();
         mknod_special(b"/run/s.sock", 0o755, 7, 8, S_IFSOCK).unwrap();
-        mknod_special(b"/run/f.fifo", 0o644, 0, 0, wasm_posix_shared::mode::S_IFIFO).unwrap();
+        mknod_special(b"/run/f.fifo", 0o644, 0, 0, kandelo_shared::mode::S_IFIFO).unwrap();
 
         let s = lstat(b"/run/s.sock").unwrap();
         assert_eq!(s.st_mode & S_IFMT, S_IFSOCK);
         assert_eq!((s.st_uid, s.st_gid), (7, 8));
         assert_eq!(s.st_size, 0);
         let f = lstat(b"/run/f.fifo").unwrap();
-        assert_eq!(f.st_mode & S_IFMT, wasm_posix_shared::mode::S_IFIFO);
+        assert_eq!(f.st_mode & S_IFMT, kandelo_shared::mode::S_IFIFO);
 
         // A special node cannot be opened as a regular file.
         assert_eq!(open(b"/run/s.sock", O_RDONLY, 0, 0, 0).unwrap_err(), Errno::ENXIO);
@@ -9003,7 +9003,7 @@ pub(crate) mod tests {
         let _guard = TestGuard::acquire();
         crate::kmsg::reset_test_ring();
         crate::kmsg::with_ring(|ring| ring.set_clock_baseline(1_000_000_000));
-        let image = image_declaring(Some(wasm_posix_shared::ABI_VERSION));
+        let image = image_declaring(Some(kandelo_shared::ABI_VERSION));
         let entries = check_image(image.len() as u64, image_host(&image)).expect("check");
         let mut host = crate::test_fixtures::ClockHost::at(3, 500_000_000);
         record_root_image_loaded(&mut host, entries);
@@ -9019,7 +9019,7 @@ pub(crate) mod tests {
                 2_500_000_000,
                 alloc::format!(
                     "kernel ABI {}, {width}; memory budgets: rootfs metadata {} B, I/O {} B",
-                    wasm_posix_shared::ABI_VERSION,
+                    kandelo_shared::ABI_VERSION,
                     metadata_budget_usage().1,
                     io_budget_usage().1,
                 )
@@ -9028,7 +9028,7 @@ pub(crate) mod tests {
         // The rootfs identity: what image, and which kernel it says it is for.
         assert!(
             log[1].2.contains(&alloc::format!("{} bytes", image.len()))
-                && log[1].2.contains(&alloc::format!("built for kernel ABI {}", wasm_posix_shared::ABI_VERSION)),
+                && log[1].2.contains(&alloc::format!("built for kernel ABI {}", kandelo_shared::ABI_VERSION)),
             "{log:?}"
         );
     }
@@ -9038,7 +9038,7 @@ pub(crate) mod tests {
         let _guard = TestGuard::acquire();
         crate::kmsg::reset_test_ring();
         crate::kmsg::with_ring(|ring| ring.set_clock_baseline(500_000_000));
-        let image = image_declaring(Some(wasm_posix_shared::ABI_VERSION));
+        let image = image_declaring(Some(kandelo_shared::ABI_VERSION));
         let entries = check_image(image.len() as u64, image_host(&image)).expect("check");
         let mut host = crate::test_fixtures::ClockHost::at(1, 0);
         record_root_image_loaded(&mut host, entries);
@@ -9050,7 +9050,7 @@ pub(crate) mod tests {
                 alloc::format!(
                     "rootfs: mounted VFS image of {} bytes, {entries} entries, built for kernel ABI {}",
                     image.len(),
-                    wasm_posix_shared::ABI_VERSION,
+                    kandelo_shared::ABI_VERSION,
                 )
             )
         );
@@ -9092,7 +9092,7 @@ pub(crate) mod tests {
         };
         // EPROTO and not EINVAL: the image is well-formed.
         assert_eq!(load(Some(1)), Err(Errno::EPROTO));
-        assert!(load(Some(wasm_posix_shared::ABI_VERSION)).is_ok());
+        assert!(load(Some(kandelo_shared::ABI_VERSION)).is_ok());
         // An image that declares nothing makes no claim to contradict.
         assert!(load(None).is_ok());
     }

@@ -20,17 +20,17 @@ for program in "${PROGRAMS[@]}"; do
     fi
 done
 
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] &&
-   [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] &&
+   [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
     # They start children with posix_spawn and never fork.
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled
 fi
 
 source "$REPO_ROOT/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
+export KANDELO_SYSROOT="$REPO_ROOT/sysroot"
 for program in "${PROGRAMS[@]}"; do
-    wasm32posix-cc -std=c11 -O2 -Wall -Wextra -Werror \
+    wasm32-kandelo-cc -std=c11 -O2 -Wall -Wextra -Werror \
         "$SOURCE_DIR/$program.c" -o "$KANDELO_PACKAGE_WORK_DIR/$program.wasm"
 done
 

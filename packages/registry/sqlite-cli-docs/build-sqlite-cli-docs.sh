@@ -23,12 +23,12 @@ kandelo_package_prepare_build_roots "$HERE" wasm32
 source "$REPO_ROOT/scripts/install-package-man-pages.sh"
 WORK="$KANDELO_PACKAGE_WORK_DIR"
 # The resolver passes the package version; a direct run reads the manifest.
-VERSION="${WASM_POSIX_DEP_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$HERE/package.toml")}"
+VERSION="${KANDELO_DEP_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$HERE/package.toml")}"
 DATE="$(kandelo_man_pages_release_date "$VERSION" 3.49.1=2025-02-18)"
 
 CAP="$WORK/help-capture"
 kandelo_man_pages_capture_native_program sqlite-cli sqlite3 \
-    "${WASM_POSIX_DEP_SQLITE_CLI_DIR:?}/sqlite3.wasm" "$CAP" stderr
+    "${KANDELO_DEP_SQLITE_CLI_DIR:?}/sqlite3.wasm" "$CAP" stderr
 
 PAGES="$WORK/pages"
 rm -rf "$PAGES"

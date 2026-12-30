@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Git 2.47.1 for wasm32-posix-kernel.
+# Build Git 2.47.1 for Kandelo.
 #
 # Git uses a Makefile-based build system (no autoconf). Cross-compilation
 # is done via config.mak overrides.
@@ -32,7 +32,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
 source "$REPO_ROOT/sdk/activate.sh"
-GIT_VERSION="$WASM_POSIX_DEP_VERSION"
+GIT_VERSION="$KANDELO_DEP_VERSION"
 # shellcheck source=/dev/null
 # WHY: two resolves of this recipe can run at once in one checkout (two
 # test files missing the cache together). Each keeps its source and build
@@ -42,11 +42,11 @@ kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/git-src"
 BIN_DIR="$KANDELO_PACKAGE_WORK_DIR/bin"
 # Explicit env wins; else the in-tree sysroot. Matches build-libcurl.sh:49.
-SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 
 # --- Prerequisites ---
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Run 'npm link' in sdk/ first." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Run 'npm link' in sdk/ first." >&2
     exit 1
 fi
 
@@ -55,20 +55,20 @@ if [ ! -f "$SYSROOT/lib/libc.a" ]; then
     exit 1
 fi
 
-export WASM_POSIX_SYSROOT="$SYSROOT"
-export WASM_POSIX_GLUE_DIR="$REPO_ROOT/libc/glue"
+export KANDELO_SYSROOT="$SYSROOT"
+export KANDELO_GLUE_DIR="$REPO_ROOT/libc/glue"
 
 # A resolver caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
 # --- Resolve zlib, openssl, and libcurl via the dep cache ---
 # openssl is a transitive dep: our cached libcurl.a references
 # -lssl/-lcrypto symbols, and the final link needs their .a files
-# findable on -L. Env-var short-circuits (WASM_POSIX_DEP_<NAME>_DIR)
+# findable on -L. Env-var short-circuits (KANDELO_DEP_<NAME>_DIR)
 # let an outer resolver run pass prefixes through without re-invoking
 # cargo for each dep.
 HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
@@ -77,7 +77,7 @@ resolve_dep() {
     (cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TARGET" --quiet -- build-deps resolve "$name")
 }
 
-ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:-}"
+ZLIB_PREFIX="${KANDELO_DEP_ZLIB_DIR:-}"
 if [ -z "$ZLIB_PREFIX" ]; then
     echo "==> Resolving zlib via cargo xtask build-deps..."
     ZLIB_PREFIX="$(resolve_dep zlib)"
@@ -88,7 +88,7 @@ if [ ! -f "$ZLIB_PREFIX/lib/libz.a" ]; then
 fi
 echo "==> zlib at $ZLIB_PREFIX"
 
-OPENSSL_PREFIX="${WASM_POSIX_DEP_OPENSSL_DIR:-}"
+OPENSSL_PREFIX="${KANDELO_DEP_OPENSSL_DIR:-}"
 if [ -z "$OPENSSL_PREFIX" ]; then
     echo "==> Resolving openssl via cargo xtask build-deps..."
     OPENSSL_PREFIX="$(resolve_dep openssl)"
@@ -99,7 +99,7 @@ if [ ! -f "$OPENSSL_PREFIX/lib/libssl.a" ] || [ ! -f "$OPENSSL_PREFIX/lib/libcry
 fi
 echo "==> openssl at $OPENSSL_PREFIX"
 
-CURL_PREFIX="${WASM_POSIX_DEP_LIBCURL_DIR:-}"
+CURL_PREFIX="${KANDELO_DEP_LIBCURL_DIR:-}"
 if [ -z "$CURL_PREFIX" ]; then
     echo "==> Resolving libcurl via cargo xtask build-deps..."
     CURL_PREFIX="$(resolve_dep libcurl)"
@@ -118,11 +118,11 @@ cd "$SRC_DIR"
 # --- Create config.mak for cross-compilation ---
 echo "==> Creating config.mak for wasm32 cross-compilation..."
 cat > config.mak << ENDMAK
-# Cross-compilation for wasm32-posix-kernel
-CC = wasm32posix-cc
-AR = wasm32posix-ar
-RANLIB = wasm32posix-ranlib
-STRIP = wasm32posix-strip
+# Cross-compilation for Kandelo
+CC = wasm32-kandelo-cc
+AR = wasm32-kandelo-ar
+RANLIB = wasm32-kandelo-ranlib
+STRIP = wasm32-kandelo-strip
 
 # Install paths — must match wasm VFS layout so git finds /etc/gitconfig
 prefix = /usr

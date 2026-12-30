@@ -1,7 +1,7 @@
 //! Running an SDK tool natively for a Kandelo guest (SDK tool delegation).
 //!
 //! A Node host operator can let guest processes that run the SDK driver
-//! (`cc`, `c++`, `clang`, `wasm32posix-ar`, ...) have the build machine run
+//! (`cc`, `c++`, `clang`, `wasm32-kandelo-ar`, ...) have the build machine run
 //! the same SDK tool natively instead. The two SDKs are built from the same
 //! sources and produce the same bytes (`host/test/guest-sdk-equivalence.test.ts`),
 //! so the substitution changes how long a build takes, not what it builds.
@@ -117,8 +117,9 @@ pub enum Tool {
 /// The driver names a Kandelo SDK image installs in /usr/bin that select a
 /// delegable tool.
 pub const SERVICE_PROGRAMS: &[&str] = &[
-    "cc", "c89", "c99", "c++", "clang", "clang++", "gcc", "g++", "wasm32posix-cc", "wasm32posix-c++",
-    "wasm32posix-ar", "wasm32posix-ranlib", "wasm32posix-nm", rustc::WRAPPER, go::WRAPPER,
+    "cc", "c89", "c99", "c++", "clang", "clang++", "gcc", "g++", "wasm32-kandelo-cc", "wasm32-kandelo-c++",
+    "wasm32-kandelo-gcc", "wasm32-kandelo-g++", "wasm32-kandelo-ar", "wasm32-kandelo-ranlib", "wasm32-kandelo-nm",
+    rustc::WRAPPER, go::WRAPPER,
 ];
 
 impl Tool {
@@ -126,11 +127,11 @@ impl Tool {
     /// wasm32 names: the guest SDK ships no wasm64 sysroot.
     pub fn from_driver_name(name: &str) -> Option<Tool> {
         match name {
-            "cc" | "c89" | "c99" | "clang" | "gcc" | "wasm32posix-cc" => Some(Tool::Cc),
-            "c++" | "clang++" | "g++" | "wasm32posix-c++" => Some(Tool::Cxx),
-            "wasm32posix-ar" => Some(Tool::Ar),
-            "wasm32posix-ranlib" => Some(Tool::Ranlib),
-            "wasm32posix-nm" => Some(Tool::Nm),
+            "cc" | "c89" | "c99" | "clang" | "gcc" | "wasm32-kandelo-cc" | "wasm32-kandelo-gcc" => Some(Tool::Cc),
+            "c++" | "clang++" | "g++" | "wasm32-kandelo-c++" | "wasm32-kandelo-g++" => Some(Tool::Cxx),
+            "wasm32-kandelo-ar" => Some(Tool::Ar),
+            "wasm32-kandelo-ranlib" => Some(Tool::Ranlib),
+            "wasm32-kandelo-nm" => Some(Tool::Nm),
             rustc::WRAPPER => Some(Tool::Rustc),
             go::WRAPPER => Some(Tool::Go),
             _ => None,
@@ -245,14 +246,16 @@ mod tests {
         assert_eq!(Tool::from_driver_name("clang++"), Some(Tool::Cxx));
         assert_eq!(Tool::from_driver_name("gcc"), Some(Tool::Cc));
         assert_eq!(Tool::from_driver_name("g++"), Some(Tool::Cxx));
-        assert_eq!(Tool::from_driver_name("wasm32posix-ar"), Some(Tool::Ar));
+        assert_eq!(Tool::from_driver_name("wasm32-kandelo-gcc"), Some(Tool::Cc));
+        assert_eq!(Tool::from_driver_name("wasm32-kandelo-g++"), Some(Tool::Cxx));
+        assert_eq!(Tool::from_driver_name("wasm32-kandelo-ar"), Some(Tool::Ar));
         assert_eq!(Tool::from_driver_name("kandelo-rustc-wrapper"), Some(Tool::Rustc));
         assert_eq!(Tool::from_driver_name("kandelo-go-tool"), Some(Tool::Go));
         for name in [
-            "wasm32posix-configure",
-            "wasm32posix-pkg-config",
-            "wasm32posix-strip",
-            "wasm64posix-cc",
+            "wasm32-kandelo-configure",
+            "wasm32-kandelo-pkg-config",
+            "wasm32-kandelo-strip",
+            "wasm64-kandelo-cc",
             "kandelo-cc",
             "rustc",
         ] {

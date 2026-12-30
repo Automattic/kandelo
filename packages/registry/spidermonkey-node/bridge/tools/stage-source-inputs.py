@@ -12,7 +12,7 @@ import tomllib
 def stage(source, package, output):
     source = source.resolve(strict=True)
     output = output.resolve()
-    work = Path(os.environ['WASM_POSIX_DEP_WORK_DIR']).resolve(strict=True)
+    work = Path(os.environ['KANDELO_DEP_WORK_DIR']).resolve(strict=True)
     if (not output.is_relative_to(work) or output.is_relative_to(source)
             or source.is_relative_to(output)):
         raise ValueError('bridge inputs must use a separate private work directory')

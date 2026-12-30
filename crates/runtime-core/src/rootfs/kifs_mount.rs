@@ -405,7 +405,7 @@ impl MountedKifs {
         if record.mode & S_IFMT != S_IFLNK {
             return Ok(None);
         }
-        if record.size > wasm_posix_shared::platform_limits::PATH_MAX_BYTES as u64 {
+        if record.size > kandelo_shared::platform_limits::PATH_MAX_BYTES as u64 {
             return Err(Errno::ENAMETOOLONG);
         }
         let mut target = crate::IoBuffer::try_filled(record.size as usize, 0)?;
@@ -584,7 +584,7 @@ impl MountedKifs {
             f_fsid: 0,
             f_namelen: 255,
             f_frsize: crate::kifs_v3::BLOCK_BYTES as u32,
-            f_flags: if is_nosuid() { wasm_posix_shared::statfs_flags::ST_NOSUID } else { 0 },
+            f_flags: if is_nosuid() { kandelo_shared::statfs_flags::ST_NOSUID } else { 0 },
             _pad: 0,
         }
     }

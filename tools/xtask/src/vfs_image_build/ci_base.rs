@@ -10,7 +10,7 @@
 use super::{edit, lazy_state::LazyState};
 use runtime_core::rootfs;
 use std::path::Path;
-use wasm_posix_shared::mode;
+use kandelo_shared::mode;
 
 const USAGE: &str = "usage: xtask vfs-image check-ci-base-guest <image> --programs <out>\n\
 Checks the CI base image's guest root: no deferred files or archives, /etc/os-release\n\
@@ -43,7 +43,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn lstat(path: &str) -> Result<wasm_posix_shared::WasmStat, String> {
+fn lstat(path: &str) -> Result<kandelo_shared::WasmStat, String> {
     rootfs::lstat(path.as_bytes()).map_err(|error| format!("lstat {path}: {error:?}"))
 }
 
@@ -105,7 +105,7 @@ fn check() -> Result<(), String> {
     Ok(())
 }
 
-fn executable_file(stat: &wasm_posix_shared::WasmStat) -> bool {
+fn executable_file(stat: &kandelo_shared::WasmStat) -> bool {
     stat.st_mode & mode::S_IFMT == mode::S_IFREG && stat.st_mode & 0o111 != 0
 }
 
@@ -136,7 +136,7 @@ mod tests {
     use super::*;
     use crate::vfs_image_build::{build, read_manifest};
     use std::fs;
-    use wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS;
+    use kandelo_shared::KANDELO_REFERENCE_EPOCH_MILLIS;
 
     fn image(dir: &Path, manifest: &str) -> std::path::PathBuf {
         let path = dir.join("guest.kandelo-manifest");
@@ -147,7 +147,7 @@ mod tests {
             dir,
             4 << 20,
             KANDELO_REFERENCE_EPOCH_MILLIS,
-            format!(r#"{{"kernelAbi":{}}}"#, wasm_posix_shared::ABI_VERSION).as_bytes(),
+            format!(r#"{{"kernelAbi":{}}}"#, kandelo_shared::ABI_VERSION).as_bytes(),
         )
         .unwrap();
         let image = dir.join("guest.kandelo-disk");

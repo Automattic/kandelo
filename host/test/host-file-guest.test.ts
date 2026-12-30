@@ -16,7 +16,7 @@ import { resolveBinary, tryResolveBinary } from "../src/shared/binary-resolver";
 import { NodeComputer } from "../src/owner/node/computer";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
-const cc = join(repoRoot, "sdk/bin/wasm32posix-cc");
+const cc = join(repoRoot, "sdk/bin/wasm32-kandelo-cc");
 const buildDir = mkdtempSync(join(tmpdir(), "kandelo-host-file-position-"));
 const programPath = join(buildDir, "host-file-position.wasm");
 const ready = existsSync(cc) && existsSync(join(repoRoot, "sysroot/lib/libc.a"))

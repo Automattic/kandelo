@@ -1,5 +1,5 @@
 /*
- * ffi.h — full libffi API for wasm32-posix-kernel (PR20).
+ * ffi.h — full libffi API for Kandelo (PR20).
  *
  * This is a from-scratch libffi for a target that cannot generate code
  * at runtime. `ffi_call` classifies every argument and the return into

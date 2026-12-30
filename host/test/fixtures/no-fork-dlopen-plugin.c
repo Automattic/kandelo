@@ -21,4 +21,4 @@ int plugin_call(int (*callback)(int), int x) {
 }
 
 __attribute__((export_name("__abi_version")))
-unsigned __abi_version(void) { return WASM_POSIX_ABI_VERSION; }
+unsigned __abi_version(void) { return KANDELO_ABI_VERSION; }

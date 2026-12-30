@@ -10,7 +10,7 @@ impl Storage {
         })
     }
     pub(crate) fn snapshot(&mut self, memory: &mut impl PhysicalMemory)
-        -> Result<[u32; wasm_posix_shared::group_storage::SNAPSHOT_FIELDS.len()], Errno> {
+        -> Result<[u32; kandelo_shared::group_storage::SNAPSHOT_FIELDS.len()], Errno> {
         let pool = self.pool()?.snapshot(memory)?;
         let count = |value: usize| u32::try_from(value).map_err(|_| Errno::EOVERFLOW);
         let mut staging = 0usize;
@@ -49,7 +49,7 @@ impl Storage {
         ])
     }
     pub(crate) fn status(&self, admission: GroupAdmission) -> Result<u32, Errno> {
-        use wasm_posix_shared::group_storage::status as S;
+        use kandelo_shared::group_storage::status as S;
         let replica = self.owned(admission)?;
         let image = self.images.get(&replica.image).ok_or(Errno::ESRCH)?;
         Ok(if replica.exposure == Exposure::Prepared {

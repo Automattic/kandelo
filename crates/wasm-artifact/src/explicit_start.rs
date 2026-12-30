@@ -7,7 +7,7 @@
 
 use alloc::vec::Vec;
 
-use wasm_posix_program_abi::abi;
+use kandelo_program_abi::abi;
 use wasmparser::{ExportSectionReader, ExternalKind, FunctionBody, Operator, Parser, Payload, TypeRef};
 
 use crate::condense::{EXPORT, put_section, put_var_u32};

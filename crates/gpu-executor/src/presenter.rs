@@ -32,7 +32,7 @@ use crate::backend::{Backend, CursorImage, Present, PresentCursor, PresentSource
 use crate::scanout::ScanoutDecode;
 use crate::{Executor, Scanout};
 use alloc::vec::Vec;
-use wasm_posix_shared::kgpu::Extent;
+use kandelo_shared::kgpu::Extent;
 
 /// What the presenter remembers between vblanks.
 #[derive(Debug, Default)]

@@ -268,7 +268,7 @@ impl FenceInner {
 /// call it once.
 fn notify_signaled() {
     raise_wake();
-    use wasm_posix_shared::epoll::{EPOLLIN, EPOLLOUT, EPOLLRDNORM, EPOLLWRNORM};
+    use kandelo_shared::epoll::{EPOLLIN, EPOLLOUT, EPOLLRDNORM, EPOLLWRNORM};
     crate::epoll::notify(crate::epoll::Source::Device(crate::ofd::SYNC_FILE_FD_HOST_HANDLE),
         EPOLLIN | EPOLLRDNORM);
     crate::epoll::notify(crate::epoll::Source::Device(crate::ofd::PRIME_FD_HOST_HANDLE),
@@ -681,7 +681,7 @@ impl SwTimeline {
     pub fn close(mut self, now_ns: i64) {
         for weak in core::mem::take(&mut self.fences) {
             if let Some(inner) = weak.upgrade() {
-                Fence(inner).signal(-(wasm_posix_shared::Errno::ENOENT as i32), now_ns);
+                Fence(inner).signal(-(kandelo_shared::Errno::ENOENT as i32), now_ns);
             }
         }
     }
@@ -877,7 +877,7 @@ mod tests {
             t.close(9);
             f
         };
-        assert_eq!(closed.status().get_status(), -(wasm_posix_shared::Errno::ENOENT as i32));
+        assert_eq!(closed.status().get_status(), -(kandelo_shared::Errno::ENOENT as i32));
     }
 
     #[test]
@@ -957,7 +957,7 @@ mod tests {
         first.signal(0, 5);
         assert!(first.is_signaled() && !second.is_signaled());
         // An abandoned commit's fence completes with an error.
-        second.signal(-(wasm_posix_shared::Errno::EIO as i32), 6);
+        second.signal(-(kandelo_shared::Errno::EIO as i32), 6);
         assert!(second.status().get_status() < 0);
     }
 

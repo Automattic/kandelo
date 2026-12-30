@@ -27,8 +27,8 @@ RUNTIME_ZIP="$PERL_DIR/perl-runtime.zip"
 [ -f "$PERL_WASM" ] || { echo "perl.wasm not found under $PERL_DIR" >&2; exit 1; }
 [ -f "$RUNTIME_ZIP" ] || { echo "perl-runtime.zip not found under $PERL_DIR" >&2; exit 1; }
 
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ]; then
-    STAGING="$(mktemp -d "$WASM_POSIX_DEP_WORK_DIR/perl-zip.XXXXXX")"
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ]; then
+    STAGING="$(mktemp -d "$KANDELO_DEP_WORK_DIR/perl-zip.XXXXXX")"
 else
     STAGING="$(mktemp -d)"
 fi

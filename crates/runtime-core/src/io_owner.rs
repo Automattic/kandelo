@@ -1,7 +1,7 @@
 use alloc::rc::{Rc, Weak};
 use alloc::boxed::Box;
 use core::ops::Deref;
-use wasm_posix_shared::Errno;
+use kandelo_shared::Errno;
 use crate::io_buffer::IO_MEMORY;
 use crate::metadata_budget::{MetadataBudget, MetadataReservation};
 

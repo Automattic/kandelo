@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build GNU wget for wasm32-posix-kernel.
+# Build GNU wget for Kandelo.
 #
 # Resolves OpenSSL and zlib via `cargo xtask build-deps resolve <name>` —
 # the shared library cache (or builds on miss). See
 # docs/package-management.md.
-# Uses the SDK's wasm32posix-configure wrapper for cross-compilation.
+# Uses the SDK's wasm32-kandelo-configure wrapper for cross-compilation.
 #
 # Output: bin/wget.wasm under the resolver work root (beside this script
 # when run standalone).
@@ -15,10 +15,10 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$SCRIPT_DIR"
-SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
-SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
+SOURCE_URL="$KANDELO_DEP_SOURCE_URL"
+SOURCE_SHA256="$KANDELO_DEP_SOURCE_SHA256"
 source "$REPO_ROOT/sdk/activate.sh"
-WGET_VERSION="$WASM_POSIX_DEP_VERSION"
+WGET_VERSION="$KANDELO_DEP_VERSION"
 # shellcheck source=/dev/null
 # shellcheck source=/dev/null
 # WHY: two resolves of this recipe can run at once in one checkout (two
@@ -29,18 +29,18 @@ kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/wget-src"
 BIN_DIR="$KANDELO_PACKAGE_WORK_DIR/bin"
 # Explicit env wins; else the in-tree sysroot. Matches build-curl.sh:49.
-SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+SYSROOT="${KANDELO_SYSROOT:-$REPO_ROOT/sysroot}"
 
 # A resolver caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.
-if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-    export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+if [ -n "${KANDELO_DEP_WORK_DIR:-}" ] && [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
+    export KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
 # --- Prerequisites ---
-if ! command -v wasm32posix-cc &>/dev/null; then
-    echo "ERROR: wasm32posix-cc not found. Enter scripts/dev-shell.sh." >&2
+if ! command -v wasm32-kandelo-cc &>/dev/null; then
+    echo "ERROR: wasm32-kandelo-cc not found. Enter scripts/dev-shell.sh." >&2
     exit 1
 fi
 
@@ -49,7 +49,7 @@ if [ ! -f "$SYSROOT/lib/libc.a" ]; then
     exit 1
 fi
 
-export WASM_POSIX_SYSROOT="$SYSROOT"
+export KANDELO_SYSROOT="$SYSROOT"
 
 # --- Resolve OpenSSL and zlib via the dep cache ---
 # Env-var short-circuit so another resolver run can pass the prefixes
@@ -60,7 +60,7 @@ resolve_dep() {
     (cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TARGET" --quiet -- build-deps resolve "$name")
 }
 
-OPENSSL_DIR="${WASM_POSIX_DEP_OPENSSL_DIR:-}"
+OPENSSL_DIR="${KANDELO_DEP_OPENSSL_DIR:-}"
 if [ -z "$OPENSSL_DIR" ]; then
     echo "==> Resolving openssl via cargo xtask build-deps..."
     OPENSSL_DIR="$(resolve_dep openssl)"
@@ -71,7 +71,7 @@ if [ ! -f "$OPENSSL_DIR/lib/libssl.a" ] || [ ! -f "$OPENSSL_DIR/lib/libcrypto.a"
 fi
 echo "==> openssl at $OPENSSL_DIR"
 
-ZLIB_DIR="${WASM_POSIX_DEP_ZLIB_DIR:-}"
+ZLIB_DIR="${KANDELO_DEP_ZLIB_DIR:-}"
 if [ -z "$ZLIB_DIR" ]; then
     echo "==> Resolving zlib via cargo xtask build-deps..."
     ZLIB_DIR="$(resolve_dep zlib)"
@@ -163,7 +163,7 @@ if [ ! -f Makefile ]; then
     # RAND_egd was removed in OpenSSL 3.x
     export ac_cv_func_RAND_egd=no
 
-    wasm32posix-configure \
+    wasm32-kandelo-configure \
         --disable-nls \
         --disable-iri \
         --without-metalink \

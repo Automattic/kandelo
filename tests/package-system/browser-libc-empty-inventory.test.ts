@@ -29,7 +29,7 @@ describe("browser libc conformance inventory", () => {
     write("kernel.wasm", "");
     const forbiddenCompile = '#!/bin/sh\n: > "$COMPILER_INVOKED"\nexit 93\n';
     write("bin/clang", forbiddenCompile, true);
-    write("sdk/bin/wasm32posix-cc", forbiddenCompile, true);
+    write("sdk/bin/wasm32-kandelo-cc", forbiddenCompile, true);
     write("bin/npx", '#!/bin/sh\n: > "$BROWSER_INVOKED"\nexit 94\n', true);
     if (inventory === "empty") {
       for (const category of ["functional", "regression", "math"]) {

@@ -19,8 +19,8 @@ WORK="$KANDELO_PACKAGE_WORK_DIR"
 SRC="$WORK/mandoc-host-src"
 rm -rf "$SRC"
 kandelo_package_stage_verified_source mandoc "$SRC" \
-    "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$WASM_POSIX_DEP_SOURCE_URL" \
-    "$WASM_POSIX_DEP_SOURCE_SHA256" "$WORK"
+    "${KANDELO_DEP_SOURCE_DIR:-}" "$KANDELO_DEP_SOURCE_URL" \
+    "$KANDELO_DEP_SOURCE_SHA256" "$WORK"
 
 echo "==> Building a host mandoc for makewhatis..."
 (
@@ -48,7 +48,7 @@ while IFS= read -r variable; do
     }
     python3.14 "$REPO_ROOT/images/vfs/scripts/extract-deterministic-zip.py" "${zips[0]}" "$MANROOT"
     count=$((count + 1))
-done < <(compgen -v WASM_POSIX_DEP_ | grep -E '^WASM_POSIX_DEP_[A-Z0-9_]+_DOCS_DIR$' | sort)
+done < <(compgen -v KANDELO_DEP_ | grep -E '^KANDELO_DEP_[A-Z0-9_]+_DOCS_DIR$' | sort)
 [ "$count" -gt 0 ] || { echo "build-man-index: no docs dependencies" >&2; exit 1; }
 [ -d "$MANROOT/share/man" ] || { echo "build-man-index: no share/man in the docs ZIPs" >&2; exit 1; }
 
@@ -61,8 +61,8 @@ DB="$MANROOT/share/man/mandoc.db"
 # it at /usr/share/man/mandoc.db, where mandoc looks for it.
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/install-local-binary.sh"
-if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
+if [ -n "${KANDELO_DEP_OUT_DIR:-}" ]; then
+    export KANDELO_INSTALL_LOCAL_MIRROR=0
 fi
-WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled \
+KANDELO_INSTALL_FORK_INSTRUMENTATION=disabled \
     install_local_binary man-index "$DB" man-index.db

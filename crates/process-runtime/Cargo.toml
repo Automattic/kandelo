@@ -7,4 +7,4 @@ publish = false
 description = "The state and the order of steps of fork on the side of one guest thread"
 
 [dependencies]
-wasm-posix-shared = { path = "../shared" }
+kandelo-shared = { path = "../shared" }

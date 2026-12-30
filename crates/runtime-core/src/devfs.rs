@@ -8,8 +8,8 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK, S_IFSOCK};
-use wasm_posix_shared::{Errno, WasmStat};
+use kandelo_shared::mode::{S_IFDIR, S_IFLNK, S_IFSOCK};
+use kandelo_shared::{Errno, WasmStat};
 
 /// The reserved groups of the devices that belong to the person at the computer.
 /// The base rootfs declares them in `/etc/group`, and only root and their

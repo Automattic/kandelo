@@ -21,7 +21,7 @@ describe("musl startup metadata materialization", () => {
         "-I",
         join(repoRoot, "host/test/fixtures/startup-crt-include"),
         "-I",
-        join(repoRoot, "libc/musl-overlay/arch/wasm64posix"),
+        join(repoRoot, "libc/musl-overlay/arch/wasm64-kandelo"),
         "-idirafter",
         join(repoRoot, "libc/musl-overlay/include"),
         "-idirafter",

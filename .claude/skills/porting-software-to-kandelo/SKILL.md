@@ -139,14 +139,14 @@ When a build fails, fix the first error, not the last: later errors and `BLOCKED
 
 A recipe that builds inside Kandelo runs its compiles in the guest, so
 its failures show up in the guest's output (also written to
-`$WASM_POSIX_DEP_WORK_DIR/guest-build.log`, which goes with the work
-directory). To iterate, run the recipe by hand with the `WASM_POSIX_DEP_*`
+`$KANDELO_DEP_WORK_DIR/guest-build.log`, which goes with the work
+directory). To iterate, run the recipe by hand with the `KANDELO_DEP_*`
 variables pointing at a work directory you keep and at the cached
 `kernel` and `kandelo-build-image` outputs, then rerun single commands in
 that workspace with `kandelo_guest_build`. Things that differ from a
 cross build:
 
-- The guest compiler is `cc` (`c++`, `wasm32posix-ar`, ...). The build
+- The guest compiler is `cc` (`c++`, `wasm32-kandelo-ar`, ...). The build
   image is the rootfs with every tool resident (`make`, `m4`, `awk`, ...);
   check with `command -v` in the guest. `yacc` is Berkeley yacc and `lex`
   is flex, without their `-ly`/`-ll` libraries; `patch` is GNU patch; `ar`,

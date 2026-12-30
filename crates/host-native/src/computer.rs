@@ -13,13 +13,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
-use wasm_posix_shared::abi::{
+use kandelo_shared::abi::{
     HOST_ADAPTER_MANIFEST_MAGIC, HOST_ADAPTER_MANIFEST_SIZE, HOST_ADAPTER_VERSION,
     HostAdapterManifest, HostProcessFailure, WasmIndirectCallTrap, channel_request as left, worker_left,
 };
-use wasm_posix_shared::computer_start_wire as wire;
-use wasm_posix_shared::program_control::{Record, detach, detached, effect, fact, reason};
-use wasm_posix_shared::{
+use kandelo_shared::computer_start_wire as wire;
+use kandelo_shared::program_control::{Record, detach, detached, effect, fact, reason};
+use kandelo_shared::{
     ABI_VERSION, Errno, channel::MIN_CHANNEL_SIZE, fork_contract, fork_launch_contract, pcm, process_layout_contract, process_memory,
     program_start_contract,
     thread_slot_contract, wait_completion_wire as wait,

@@ -80,7 +80,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::AtomicU32;
 use crate::kgpu::{KGPU_ACCESS_READ, KGPU_ACCESS_WRITE};
-use wasm_posix_shared::kgpu::KGPU_ACCESS_BO;
+use kandelo_shared::kgpu::KGPU_ACCESS_BO;
 use kgpu_stream::{Command, Encoder, RECORD_HEADER_SIZE, STREAM_HEADER_SIZE, prog};
 
 /// The offset of the stream header's `record_bytes` field (the layout in

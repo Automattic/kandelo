@@ -32,7 +32,7 @@ export function goGuestShellCommand(): string {
 export function goGuestArtifacts() {
   const shellImage = process.env.KANDELO_GO_GUEST_SHELL_IMAGE;
   const toolchainArchive = process.env.KANDELO_GO_GUEST_TOOLCHAIN_ARCHIVE;
-  const session = process.env.WASM_POSIX_RESOLUTION_POLICY === "source-only-v1"
+  const session = process.env.KANDELO_RESOLUTION_POLICY === "source-only-v1"
     ? createSourceOnlyBinarySnapshotSession() : undefined;
   const current = (path: string) => {
     if (!session) return new Uint8Array(readFileSync(resolveBinary(path)));

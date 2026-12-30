@@ -176,7 +176,7 @@ function safeResolve(relPath: string): string | null {
 }
 
 describe("spidermonkey-node child_process (real async spawn)", () => {
-  const envNode = process.env.WASM_POSIX_ESM_PROBE_NODE;
+  const envNode = process.env.KANDELO_ESM_PROBE_NODE;
   const nodeWasm =
     (envNode && existsSync(envNode))
       ? envNode

@@ -118,7 +118,7 @@ instrumentation and protected-original retention are a future stage, described
 in [staged fork compatibility](persistent-program-compatibility.md#staged-fork-compatibility).
 
 The instrumenter reads program artifact constants and types from the
-dependency-free `wasm-posix-program-abi` crate. `wasm-posix-shared` re-exports
+dependency-free `kandelo-program-abi` crate. `kandelo-shared` re-exports
 those declarations for the kernel, host generators, and other Rust consumers.
 The tool's source closure therefore follows program contracts without hashing
 shared kernel-host-only metadata into every instrumented package's cache key.
@@ -1704,7 +1704,7 @@ program's stacks, so its code is compiled and optimized once for each place it
 can stop at, not once for each stack. A stack with more than 32 such frames is
 not cut, because every part is a module instance.
 
-Shared-memory translation (`wasm32posix-shared-memory`, which derives a
+Shared-memory translation (`wasm32-kandelo-shared-memory`, which derives a
 package's grouped variant from the instrumented executable) rewrites every
 body, shifts defined function indices past its growth import and appends
 functions. It records where each source instruction lands and writes the

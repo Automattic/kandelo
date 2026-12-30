@@ -53,7 +53,7 @@ fn strip_writes_the_output_file_it_is_asked_for() {
 #[test]
 fn configure_args_include_host_and_prefix() {
     let args = configure_args(&[], WasmArch::Wasm32);
-    assert!(args.contains(&"--host=wasm32-unknown-kandelo-musl".to_string()));
+    assert!(args.contains(&"--host=wasm32-kandelo".to_string()));
     assert!(args.contains(&"--prefix=/usr".to_string()));
 }
 
@@ -61,7 +61,7 @@ fn configure_args_include_host_and_prefix() {
 fn configure_args_use_the_kandelo_identity_for_wasm64() {
     assert!(
         configure_args(&[], WasmArch::Wasm64)
-            .contains(&"--host=wasm64-unknown-kandelo-musl".to_string())
+            .contains(&"--host=wasm64-kandelo".to_string())
     );
 }
 
@@ -83,7 +83,7 @@ fn use_repository_sdk() {
     // SAFETY: tests in this crate run single-threaded (.cargo/config.toml).
     unsafe {
         std::env::set_var(
-            "WASM_POSIX_SDK_ROOT",
+            "KANDELO_SDK_ROOT",
             concat!(env!("CARGO_MANIFEST_DIR"), "/../../sdk"),
         )
     };
@@ -93,10 +93,10 @@ fn use_repository_sdk() {
 fn configure_env_names_the_sdk_tools() {
     use_repository_sdk();
     let env = configure_env(WasmArch::Wasm32).unwrap();
-    assert_eq!(value(&env, "CC"), Some("wasm32posix-cc"));
-    assert_eq!(value(&env, "AR"), Some("wasm32posix-ar"));
-    assert_eq!(value(&env, "STRIP"), Some("wasm32posix-strip"));
-    assert_eq!(value(&env, "WASM_POSIX_TARGET_ARCH"), Some("wasm32"));
+    assert_eq!(value(&env, "CC"), Some("wasm32-kandelo-cc"));
+    assert_eq!(value(&env, "AR"), Some("wasm32-kandelo-ar"));
+    assert_eq!(value(&env, "STRIP"), Some("wasm32-kandelo-strip"));
+    assert_eq!(value(&env, "KANDELO_TARGET_ARCH"), Some("wasm32"));
     // The SDK's config.site, unless the caller exported its own.
     assert!(value(&env, "CONFIG_SITE").is_some_and(|site| site.ends_with("/sdk/config.site")));
 }
@@ -105,8 +105,8 @@ fn configure_env_names_the_sdk_tools() {
 fn configure_env_identifies_wasm64_so_config_site_selects_lp64_values() {
     use_repository_sdk();
     let env = configure_env(WasmArch::Wasm64).unwrap();
-    assert_eq!(value(&env, "CC"), Some("wasm64posix-cc"));
-    assert_eq!(value(&env, "WASM_POSIX_TARGET_ARCH"), Some("wasm64"));
+    assert_eq!(value(&env, "CC"), Some("wasm64-kandelo-cc"));
+    assert_eq!(value(&env, "KANDELO_TARGET_ARCH"), Some("wasm64"));
 }
 
 /// Set or clear an environment variable for one test.
@@ -196,7 +196,7 @@ fn pkg_config_keeps_exact_main_metadata_only_inside_the_target_cache_namespace()
 #[test]
 fn pkg_config_keeps_a_path_the_resolver_provided_whatever_the_cache_root_is_called() {
     // A per-worktree cache root ("kandelo-lane-f") fails the name test; the
-    // resolver's own list (WASM_POSIX_DEP_PKG_CONFIG_PATH) answers by provenance.
+    // resolver's own list (KANDELO_DEP_PKG_CONFIG_PATH) answers by provenance.
     let lane = "/Users/x/.cache/kandelo-lane-f/source-only/source-only-v1/compiled/libs/icu-74.2/lib/pkgconfig";
     assert_eq!(
         pc_path(lane, ""),

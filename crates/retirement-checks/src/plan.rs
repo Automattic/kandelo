@@ -5,8 +5,8 @@ use crate::read::{Source, Window, leb};
 use crate::write::{self, Emit, Piece};
 use alloc::{vec, vec::Vec};
 use anyhow::{Context, Result, bail, ensure};
-use wasm_posix_program_abi::program_extensions::memory_group_v3;
-use wasm_posix_shared::retirement::{IMPORT_CHANNEL, IMPORT_MEMORY, IMPORT_MODULE};
+use kandelo_program_abi::program_extensions::memory_group_v3;
+use kandelo_shared::retirement::{IMPORT_CHANNEL, IMPORT_MEMORY, IMPORT_MODULE};
 use wasmparser::{
     BinaryReader, CompositeInnerType, ConstExpr, ElementItems, ElementKind, ElementSectionReader,
     ExportSectionReader, ExternalKind, FunctionBody, FunctionSectionReader, GlobalSectionReader,
@@ -20,7 +20,7 @@ use wasmparser::{
 /// Code that never touches memory may come in a module that imports none,
 /// such as a small library or generated resume code. With `Address` and
 /// `Import`, such a module gets an import of the process memory
-/// (`wasm_posix_shared::retirement::IMPORT_MEMORY`), which moves no index.
+/// (`kandelo_shared::retirement::IMPORT_MEMORY`), which moves no index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Base {
     /// The program's own `env.__channel_base` import, which the host sets
@@ -31,7 +31,7 @@ pub enum Base {
     /// side module.
     Address { channel: u64, memory64: bool },
     /// A new immutable global import
-    /// (`wasm_posix_shared::retirement::IMPORT_CHANNEL`), for a module that
+    /// (`kandelo_shared::retirement::IMPORT_CHANNEL`), for a module that
     /// many threads run but that does not import its channel, such as a
     /// shared library or generated fork resume code. The import takes the
     /// index of the module's first own global, which moves behind the last

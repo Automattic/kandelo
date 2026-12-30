@@ -40,7 +40,7 @@ function artifactDepName(relPath: string, depName?: string): string {
 
 function depArtifactPath(relPath: string, depName?: string): string | null {
   const packageName = artifactDepName(relPath, depName);
-  const depDir = process.env[`WASM_POSIX_DEP_${depEnvKey(packageName)}_DIR`];
+  const depDir = process.env[`KANDELO_DEP_${depEnvKey(packageName)}_DIR`];
   if (!depDir) return null;
   const path = join(depDir, basename(relPath));
   if (existsSync(path)) return path;

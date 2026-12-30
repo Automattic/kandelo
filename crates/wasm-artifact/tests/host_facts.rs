@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 use wasm_artifact::host_facts::judge;
-use wasm_posix_program_abi::program_extensions::loader_v3 as loader;
+use kandelo_program_abi::program_extensions::loader_v3 as loader;
 
 fn facts(wat: &str) -> Value {
     serde_json::from_str(&judge(&wat::parse_str(wat).unwrap(), None)).unwrap()
@@ -113,7 +113,7 @@ fn a_program_for_a_memory_group_is_judged_as_one() {
     assert!(undeclared["failures"][0].as_str().unwrap().contains("unsupported required program extension"));
     let declared = facts(&format!(
         r#"(module (@custom "{}" "{{}}") {import})"#,
-        wasm_posix_program_abi::program_extensions::memory_group_v3::SECTION));
+        kandelo_program_abi::program_extensions::memory_group_v3::SECTION));
     assert_eq!(declared["grouped"], true);
     assert!(!declared["failures"].to_string().contains("unsupported required program extension"), "{declared}");
 }

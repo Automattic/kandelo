@@ -17,13 +17,13 @@ printf '%s\n' 7eba9fe95aa9abbde5f1b15cdb27cc7e7e8d6e4e 7eba9fe95 2026-12-11 > "$
 (
   source "$repo/scripts/package-rust-build-env.sh"
   kandelo_package_rust_build_env "$repo" "$src" "$work" "$here/patches"
-  export CC_wasm32_unknown_kandelo_std=wasm32posix-cc
-  export CXX_wasm32_unknown_kandelo_std=wasm32posix-c++
-  export AR_wasm32_unknown_kandelo_std=wasm32posix-ar
+  export CC_wasm32_unknown_kandelo_std=wasm32-kandelo-cc
+  export CXX_wasm32_unknown_kandelo_std=wasm32-kandelo-c++
+  export AR_wasm32_unknown_kandelo_std=wasm32-kandelo-ar
   export CFLAGS_wasm32_unknown_kandelo_std="-ffile-prefix-map=$work=/kandelo/build -ffile-prefix-map=$repo=/kandelo/source"
-  export OPENSSL_DIR="${WASM_POSIX_DEP_OPENSSL_DIR:?missing declared openssl dependency}" OPENSSL_STATIC=1
+  export OPENSSL_DIR="${KANDELO_DEP_OPENSSL_DIR:?missing declared openssl dependency}" OPENSSL_STATIC=1
   export PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_ALL_STATIC=1 PKG_CONFIG_PATH=
-  export PKG_CONFIG_LIBDIR="${WASM_POSIX_DEP_LIBCURL_DIR:?missing declared libcurl dependency}/lib/pkgconfig:${WASM_POSIX_DEP_ZLIB_DIR:?missing declared zlib dependency}/lib/pkgconfig:$OPENSSL_DIR/lib/pkgconfig"
+  export PKG_CONFIG_LIBDIR="${KANDELO_DEP_LIBCURL_DIR:?missing declared libcurl dependency}/lib/pkgconfig:${KANDELO_DEP_ZLIB_DIR:?missing declared zlib dependency}/lib/pkgconfig:$OPENSSL_DIR/lib/pkgconfig"
   # Use the normal release optimization level for both Rust and cc-rs native
   # dependencies. At O1 libgit2's generated llhttp parser carries nearly
   # 25,000 Wasm locals into post-link optimization; O3 removes that shape.
@@ -34,7 +34,7 @@ printf '%s\n' 7eba9fe95aa9abbde5f1b15cdb27cc7e7e8d6e4e 7eba9fe95 2026-12-11 > "$
   cargo build --locked --release -j 4 -p cargo --bin cargo --features vendored-libgit2 \
     --target wasm32-unknown-kandelo-std --target-dir "$work/target"
 )
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0 WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
+export KANDELO_INSTALL_LOCAL_MIRROR=0 KANDELO_INSTALL_FORK_INSTRUMENTATION=auto
 export BINARYEN_CORES=1
 source "$repo/scripts/install-local-binary.sh"
 # Conservative full fork coverage; optional parameter/sink refinement is

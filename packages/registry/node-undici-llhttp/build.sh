@@ -16,13 +16,13 @@ for unit in api http llhttp; do
   object="$work/objects/$unit.o"
   # Original Undici parser compiler settings; PIC replaces reactor linkage for
   # the reviewed native-library boundary. Do not substitute Node HTTP's parser.
-  wasm32posix-cc -Ofast -fno-exceptions -fvisibility=hidden -fPIC \
+  wasm32-kandelo-cc -Ofast -fno-exceptions -fvisibility=hidden -fPIC \
     -include "$work/namespace.h" -I "$src/include" -c "$src/src/$unit.c" -o "$object"
   objects+=("$object")
 done
-wasm32posix-cc -O2 -fvisibility=hidden -fPIC -include "$work/namespace.h" \
+wasm32-kandelo-cc -O2 -fvisibility=hidden -fPIC -include "$work/namespace.h" \
   -I "$src/include" -I "$here" -c "$here/provider.c" -o "$work/objects/provider.o"
-wasm32posix-cc -shared -Wl,--no-export-dynamic \
+wasm32-kandelo-cc -shared -Wl,--no-export-dynamic \
   -Wl,--export=kandelo_undici_llhttp_get_api_v1 "${objects[@]}" "$work/objects/provider.o" \
   -o "$work/libnode-undici-llhttp.raw.so"
 node "$here/native-imports.mjs" "$work/libnode-undici-llhttp.raw.so" "$work/native-imports.json"

@@ -28,11 +28,11 @@
 //! are probed when the syscall starts, so a bad pointer is `EFAULT` before
 //! any child status is consumed, as it was when the host checked them.
 
-use wasm_posix_shared::wait::{
+use kandelo_shared::wait::{
     EVENT_CONTINUED, EVENT_EXITED, EVENT_STOPPED, WCONTINUED, WEXITED, WNOHANG, WNOWAIT, WSTOPPED,
     WUNTRACED,
 };
-use wasm_posix_shared::{signal::SIGCHLD, Errno, KernelRusage, WASM_RUSAGE_WIRE_SIZE};
+use kandelo_shared::{signal::SIGCHLD, Errno, KernelRusage, WASM_RUSAGE_WIRE_SIZE};
 
 use crate::process::{ChildWaitEvent, HostIO};
 use crate::process_table::ProcessTable;
@@ -272,7 +272,7 @@ pub enum ExitNotice {
 /// (the default disposition, also "ignore", does NOT imply it).
 pub fn parent_discards_zombies(parent: &crate::process::Process) -> bool {
     let action = parent.signals.get_action(SIGCHLD);
-    action.flags & wasm_posix_shared::signal::SA_NOCLDWAIT != 0
+    action.flags & kandelo_shared::signal::SA_NOCLDWAIT != 0
         || matches!(action.handler, crate::signal::SignalHandler::Ignore)
 }
 
@@ -291,7 +291,7 @@ pub fn announce_exit(table: &mut ProcessTable, child: u32) -> ExitNotice {
             }
             let (code, status) = match proc.wait_event {
                 Some(event) => (event.si_code, event.si_status),
-                None => (wasm_posix_shared::wait::CLD_EXITED, proc.exit_status),
+                None => (kandelo_shared::wait::CLD_EXITED, proc.exit_status),
             };
             (proc.ppid, proc.real_uid(), code, status)
         }
@@ -332,7 +332,7 @@ pub fn announce_stop(table: &mut ProcessTable, notice: crate::wait_park::StopNot
     }
     let (parent, uid) = (child.ppid, child.real_uid());
     if let Some(parent) = table.get_mut(parent) {
-        if parent.signals.get_action(SIGCHLD).flags & wasm_posix_shared::signal::SA_NOCLDSTOP == 0 {
+        if parent.signals.get_action(SIGCHLD).flags & kandelo_shared::signal::SA_NOCLDSTOP == 0 {
             parent.raise_signal_with_metadata(SIGCHLD, notice.status as u32 as u64, notice.code, notice.pid, uid);
         }
     }
@@ -462,7 +462,7 @@ mod tests {
     #[test]
     fn a_stop_is_reported_only_to_a_wait_that_asked_for_it() {
         let (mut table, parent, child) = family();
-        table.get_mut(child).unwrap().record_stop(wasm_posix_shared::signal::SIGSTOP);
+        table.get_mut(child).unwrap().record_stop(kandelo_shared::signal::SIGSTOP);
         let task = GuestTask::wasm32(parent, parent);
         assert_eq!(ChildWait::wait4(-1, 0, 0, 0).unwrap().poll(&mut table, task), Ok(None));
         let untraced = ChildWait::wait4(-1, 0, WUNTRACED, 0).unwrap();
@@ -516,15 +516,15 @@ mod tests {
         assert_ne!(proc.pending_for(parent) & crate::signal::sig_bit(SIGCHLD), 0);
         let info = proc.consume_signal_for(parent, SIGCHLD).expect("pending");
         assert_eq!(info.sender_pid, child);
-        assert_eq!(info.si_code, wasm_posix_shared::wait::CLD_EXITED);
+        assert_eq!(info.si_code, kandelo_shared::wait::CLD_EXITED);
         assert_eq!(info.si_value_bits, 7, "si_status rides in the value slot");
         assert!(table.get(child).is_some(), "a caught SIGCHLD keeps the zombie");
     }
 
     #[test]
     fn a_stop_and_a_continue_send_the_parent_sigchld_unless_it_does_not_want_it() {
-        use wasm_posix_shared::signal::{SA_NOCLDSTOP, SIGCONT, SIGSTOP};
-        use wasm_posix_shared::wait::{CLD_CONTINUED, CLD_STOPPED};
+        use kandelo_shared::signal::{SA_NOCLDSTOP, SIGCONT, SIGSTOP};
+        use kandelo_shared::wait::{CLD_CONTINUED, CLD_STOPPED};
         for flags in [0, SA_NOCLDSTOP] {
             let (mut table, parent, child) = family();
             catch_sigchld(table.get_mut(parent).unwrap(), flags, crate::signal::SignalHandler::Handler(9));
@@ -558,7 +558,7 @@ mod tests {
         let (mut table, parent, child) = family();
         catch_sigchld(
             table.get_mut(parent).unwrap(),
-            wasm_posix_shared::signal::SA_NOCLDWAIT,
+            kandelo_shared::signal::SA_NOCLDWAIT,
             crate::signal::SignalHandler::Handler(9),
         );
         assert!(table.get_mut(child).unwrap().record_normal_exit(0));

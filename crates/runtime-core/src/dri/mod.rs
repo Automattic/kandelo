@@ -130,7 +130,7 @@ pub fn queue_vblank_event_now(
     crtc_id: u32,
 ) -> u32 {
     let (seq, tv_sec, tv_usec) = vblank_count_and_time();
-    write_vblank_event(&mut kms.event_ring, wasm_posix_shared::dri::DRM_EVENT_VBLANK,
+    write_vblank_event(&mut kms.event_ring, kandelo_shared::dri::DRM_EVENT_VBLANK,
         user_data, crtc_id, seq as u32, tv_sec, tv_usec);
     seq as u32
 }
@@ -140,7 +140,7 @@ pub fn queue_vblank_event_now(
 /// as the helpers send a disabled CRTC's event without waiting.
 pub fn queue_flip_event_now(kms: &mut crate::ofd::KmsFdState, user_data: u64, crtc_id: u32) {
     let (seq, tv_sec, tv_usec) = vblank_count_and_time();
-    write_vblank_event(&mut kms.event_ring, wasm_posix_shared::dri::DRM_EVENT_FLIP_COMPLETE,
+    write_vblank_event(&mut kms.event_ring, kandelo_shared::dri::DRM_EVENT_FLIP_COMPLETE,
         user_data, crtc_id, seq as u32, tv_sec, tv_usec);
 }
 
@@ -160,7 +160,7 @@ pub fn retire_vblank_for_process(
     tv_usec: u32,
     commit_completed: bool,
 ) -> bool {
-    use wasm_posix_shared::dri::{DRM_EVENT_FLIP_COMPLETE, DRM_EVENT_VBLANK};
+    use kandelo_shared::dri::{DRM_EVENT_FLIP_COMPLETE, DRM_EVENT_VBLANK};
     let mut wake = false;
     for (_idx, ofd) in proc.ofd_table.iter_mut() {
         let id = ofd.ofd_id;
@@ -271,7 +271,7 @@ static KMS_CRTC1_LAST_FRAME_US: AtomicU64 = AtomicU64::new(0);
 /// Tell the host that what an embedder shows of the display changed: its
 /// owner, whether it scans out, or how many frames were committed.
 pub(crate) fn note_display_status() {
-    crate::device_notice::push_once(wasm_posix_shared::device_notice_wire::KIND_DISPLAY_STATUS, kms::CRTC_ID);
+    crate::device_notice::push_once(kandelo_shared::device_notice_wire::KIND_DISPLAY_STATUS, kms::CRTC_ID);
 }
 
 /// Record a successful DRM_IOCTL_MODE_PAGE_FLIP queue: bump the

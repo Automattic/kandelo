@@ -15,7 +15,7 @@ OUTPUT_FILE="$2"
 
 [ -f "$MANDOC_DIR/mandoc.wasm" ] || { echo "mandoc.wasm not found under $MANDOC_DIR" >&2; exit 1; }
 
-STAGING="$(mktemp -d "${WASM_POSIX_DEP_WORK_DIR:-/tmp}/man-zip.XXXXXX")"
+STAGING="$(mktemp -d "${KANDELO_DEP_WORK_DIR:-/tmp}/man-zip.XXXXXX")"
 trap 'rm -rf "$STAGING"' EXIT
 mkdir -p "$STAGING/bin"
 

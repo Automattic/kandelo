@@ -6,8 +6,8 @@ kandelo_libevent_configure() {
         wasm32|wasm64) ;;
         *) echo "Unsupported libevent architecture: $arch" >&2; return 2 ;;
     esac
-    export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
-    if [ "$arch" = wasm64 ]; then export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot64"; fi
+    export KANDELO_SYSROOT="$REPO_ROOT/sysroot"
+    if [ "$arch" = wasm64 ]; then export KANDELO_SYSROOT="$REPO_ROOT/sysroot64"; fi
     cd "$source_dir"
     CFLAGS="${CFLAGS:--O2}" "$KANDELO_PACKAGE_SDK_TARGET-configure" \
         --prefix=/usr --enable-static --disable-shared \

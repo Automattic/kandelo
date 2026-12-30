@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::process::test_host::GuestMemoryHost;
-use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_FIXED, MAP_PRIVATE, PROT_READ, PROT_WRITE};
+use kandelo_shared::mmap::{MAP_ANONYMOUS, MAP_FIXED, MAP_PRIVATE, PROT_READ, PROT_WRITE};
 
 const PAGE: usize = 65536;
 const ANONYMOUS: u32 = MAP_PRIVATE | MAP_ANONYMOUS;
