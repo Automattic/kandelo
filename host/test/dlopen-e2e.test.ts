@@ -540,6 +540,42 @@ describe.skipIf(!hasSysroot || !hasKernel || !hasCompiler())("dlopen end-to-end"
     expect(result.stdout).toMatch(/^dlerror: .*kandelo_no_such_module.*: \/usr\/lib\/test\.so$/m);
   });
 
+  // The engine refuses the module before the linker sees it. Its error is
+  // the only account of the cause.
+  it("gives the engine's reason in dlerror for a library it can't compile", { timeout: 30_000 }, async () => {
+    const soPath = buildSharedLib(`int add(int a, int b) { return a + b; }`, "libbroken");
+    const library = readFileSync(soPath);
+    // local.get, local.get, i32.add, end: make the sum an i64.add.
+    const sum = library.findIndex((byte, at) => byte === 0x6a && library[at + 1] === 0x0b && library[at - 2] === 0x20);
+    expect(sum).toBeGreaterThan(0);
+    library[sum] = 0x7c;
+    writeFileSync(soPath, library);
+    const wasmPath = buildMainProgram(
+      `
+      #include <dlfcn.h>
+      #include <stdio.h>
+
+      int main(int argc, char **argv) {
+        if (dlopen(argv[1], RTLD_NOW)) return 1;
+        printf("dlerror: %s\\n", dlerror());
+        return 0;
+      }
+      `,
+      "test-dlopen-broken",
+    );
+
+    const result = await runCentralizedProgram({
+      programPath: wasmPath,
+      argv: ["test-dlopen-broken", LIBRARY_PATH],
+      useDefaultRootfs: false,
+      execPrograms: new Map([[LIBRARY_PATH, soPath]]),
+      timeout: 10_000,
+    });
+
+    expect(result.exitCode, `stdout=${result.stdout}\nstderr=${result.stderr}`).toBe(0);
+    expect(result.stdout).toMatch(/^dlerror: .*i64\.add.*: \/usr\/lib\/test\.so$/m);
+  });
+
   it("dlsym returns null for non-existent symbol", { timeout: 30_000 }, async () => {
     const soPath = buildSharedLib(
       `int foo(void) { return 42; }`,
