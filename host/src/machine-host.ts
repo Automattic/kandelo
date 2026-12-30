@@ -496,10 +496,14 @@ export abstract class MachineHost<Own extends { type: string }> {
     const unclaimed = this.#unclaimedExits.get(pid);
     this.#unclaimedExits.delete(pid);
     if (unclaimed !== undefined && unclaimed.sequence > startedAfter) return Promise.resolve(unclaimed.status);
-    return new Promise((resolve, reject) => {
+    const exit = new Promise<number>((resolve, reject) => {
       if (this.kernelFatalError !== null) reject(this.kernelFatalError);
       else this.#exitResolvers.set(pid, { resolve, reject });
     });
+    // Nobody need wait for it. Node.js would otherwise end the owner's process
+    // when the machine ends before the program.
+    exit.catch(() => {});
+    return exit;
   }
 
   /** End the Workers of a kernel that failed. Must not throw. */
@@ -539,7 +543,6 @@ export abstract class MachineHost<Own extends { type: string }> {
     this.failStart(error);
     this.stopObserving();
     void this.linuxService?.then((service) => service.close()).catch(() => {});
-    for (const { reject } of this.#exitResolvers.values()) reject(error);
     this.forgetRequests(error);
   }
 
@@ -558,12 +561,13 @@ export abstract class MachineHost<Own extends { type: string }> {
     this.linuxService = undefined;
   }
 
-  /** Reject what waits for the kernel Worker with `reason`. */
+  /** Reject what waits for the kernel Worker, or for the end of a program, with `reason`. */
   protected forgetRequests(reason: Error): void {
     this.failStart(reason);
     for (const { reject } of this.pendingRequests.values()) reject(reason);
     this.pendingRequests.clear();
     this.#pieces.clear();
+    for (const { reject } of this.#exitResolvers.values()) reject(reason);
     this.#exitResolvers.clear();
     this.#unclaimedExits.clear();
   }

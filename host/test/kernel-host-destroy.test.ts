@@ -37,15 +37,21 @@ async function testableHost(
   testable.worker = { terminate, postMessage: vi.fn() };
   // A process that somebody waits for.
   const { request } = testable;
-  testable.request = vi.fn(async () => 2);
+  let pid = 1;
+  testable.request = vi.fn(async () => ++pid);
   const exited = vi.fn();
-  void (await host.spawn("/bin/waits", ["waits"])).exit.then(exited);
+  const refused = vi.fn();
+  void (await host.spawn("/bin/waits", ["waits"])).exit.then(exited, refused);
+  // Nobody waits for this one, which must not end the owner's process.
+  await host.spawn("/bin/ignored", ["ignored"]);
   testable.request = request;
   testable.pendingRequests.set(1, { resolve: vi.fn(), reject: vi.fn() });
   const heard = vi.fn();
   host.subscribeLazyDownloads(heard);
   const expectNothingKept = async () => {
     expect(testable.pendingRequests.size).toBe(0);
+    await vi.waitFor(() => expect(refused).toHaveBeenCalledOnce());
+    expect(refused.mock.calls[0]![0].message).toBe("kernel host destroyed");
     testable.takeExit(2, 0);
     testable.handleSharedMessage({ type: "lazy_download", event: {} }, 0);
     await Promise.resolve();
@@ -209,7 +215,7 @@ describe("kernel host destroy containment boundary", () => {
     vi.useFakeTimers();
     try {
       const diagnostics: string[] = [];
-      const { host, testable, terminate } = await testableHost((message) => {
+      const { host, testable, terminate, expectNothingKept } = await testableHost((message) => {
         diagnostics.push(message);
       });
       testable.request = vi.fn(() => new Promise<never>(() => {}));
@@ -219,7 +225,7 @@ describe("kernel host destroy containment boundary", () => {
       await destroyPromise;
 
       expect(terminate).toHaveBeenCalledOnce();
-      expect(testable.pendingRequests.size).toBe(0);
+      await expectNothingKept();
       expect(diagnostics).toEqual([
         expect.stringContaining("timed out after 5000ms"),
       ]);
