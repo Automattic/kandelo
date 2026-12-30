@@ -24,14 +24,16 @@ describe("Wasm trap signal classification", () => {
       const { parentPort, workerData } = require("node:worker_threads");
       parentPort.postMessage(workerData.map(crash));
     `, { eval: true, workerData: engineCrashes.map(({ module }) => module) });
-    const messages = await new Promise<string[]>((resolve, reject) => {
+    const errors = await new Promise<Error[]>((resolve, reject) => {
       worker.once("message", resolve);
       worker.once("error", reject);
     });
     await worker.terminate();
-    expect(messages.map((message, at) => ({
-      name: engineCrashes[at]!.name, message, signal: classifyWasmCrashSignal(message)?.signum ?? null,
+    expect(errors.map((error, at) => ({
+      name: engineCrashes[at]!.name, message: error.message, signal: classifyWasmCrashSignal(error)?.signum ?? null,
     }))).toEqual(engineCrashes.map(({ name, signal }) => ({ name, message: expect.any(String), signal })));
+    // The name of the function that crashed is in the stack, and says nothing.
+    for (const { stack } of errors) expect(stack).toContain("unrepresentable or unreachable");
   });
 
   it("tells a full stack from a failed platform when an import stops", () => {
