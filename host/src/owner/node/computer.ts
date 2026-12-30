@@ -32,7 +32,6 @@ import {
   type Transferable,
 } from "node:worker_threads";
 import { BinaryNotFoundError, resolveBinary } from "../../shared/binary-resolver";
-import { maybeDecompressImage } from "../../vfs/vfs-image-transport";
 import { resolveImageOwnedLazyAsset } from "../../vfs/vfs-asset-group-reference";
 import type {
   MainToKernelMessage,
@@ -589,21 +588,15 @@ function resolveRootfsImage(
   override: "default" | ArrayBuffer | Uint8Array | undefined,
 ): ArrayBuffer | null {
   if (override === undefined) return null;
-  // Shipped images are zstd-compressed (`rootfs.kandelo-disk`, `*.kandelo-disk`), and
-  // the kernel's image reader takes decoded bytes: zstd is a host-side
-  // transport codec. Decode here, once, for every way a caller can hand an
-  // image over, so no caller has to know which encoding it read.
+  if (override instanceof ArrayBuffer) return override;
   const bytes = override === "default"
     ? new Uint8Array(readFileSync(resolveRootfsArtifact().selectedPath))
-    : override instanceof Uint8Array
-      ? override
-      : new Uint8Array(override);
-  const decoded = maybeDecompressImage(bytes);
-  if (decoded === bytes && override instanceof ArrayBuffer) return override;
+    : override;
   // Copy into a fresh ArrayBuffer — the source might live in a
-  // SharedArrayBuffer, which the worker init protocol doesn't accept.
-  const out = new ArrayBuffer(decoded.byteLength);
-  new Uint8Array(out).set(decoded);
+  // SharedArrayBuffer, which the worker init protocol doesn't accept. The
+  // Worker decompresses it, so that this thread goes on meanwhile.
+  const out = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(out).set(bytes);
   return out;
 }
 

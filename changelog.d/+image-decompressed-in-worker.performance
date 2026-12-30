@@ -1,0 +1,1 @@
+A page or Node.js program that starts a computer from a compressed image no longer stands still while the image is decompressed. The computer's own Worker does that now.
