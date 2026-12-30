@@ -1,8 +1,8 @@
-//! The references a program saves: to functions, exceptions and objects.
+//! The references a program saves: to functions and exceptions.
 //!
 //! A child cannot have its parent's references, which belong to the engine of
 //! one thread. So the program saves how each of them is made again: a function
-//! by its place in a module's list, an object by its type and contents. Each
+//! by its place in a module's list, an exception by its tag and contents. Each
 //! has a number, from 1, and whatever refers to it saves the number. 0 is null.
 //!
 //! All of it lies in the program's memory from the start. A child finds it at
@@ -11,21 +11,24 @@
 //! Most programs save a few or none, for which there is room among the
 //! records. The rest is in chunks that name the chunk before them.
 //!
-//! Objects can refer to each other in circles, and some can only be made from
-//! what they refer to. [`References::next`] says, one at a time, what the host
-//! does so that each is made after what it needs. How far that is, is noted
-//! with each reference. A `vfork` child notes it in its parent's memory, where
-//! nothing else reads it.
+//! An exception can hold others. [`References::next`] says, one at a time,
+//! which one a module makes next, so that each is made after what it holds.
+//! What is made is noted with each reference. A `vfork` child notes it in its
+//! parent's memory, where nothing else reads it.
+//!
+//! Objects of garbage-collected languages are not saved
+//! (docs/future-improvements.md, "Let programs with Wasm GC objects fork").
 
 use wasm_posix_shared::{Errno, abi};
 
 use crate::records::{Kind, Records};
-use crate::{Error, PAGE, Program, Width, copy, end, ensure, fault, map, round_up, u16_at, u32_at, u64_at, unmap};
+use crate::{Error, PAGE, Program, Width, copy, end, ensure, fault, map, round_up, u32_at, u64_at, unmap};
 
 const OWNER: u32 = abi::WPK_FORK_REFERENCE_TRANSACTION_OWNER;
 const MAGIC: [u8; 4] = abi::WPK_FORK_REFERENCE_TRANSACTION_MAGIC;
-/// Of what the record holds. Versions 1 and 2 were encoded by the host.
-const VERSION: u32 = 3;
+/// Of what the record holds. Versions 1 and 2 were encoded by the host, and
+/// version 3 had objects.
+const VERSION: u32 = 4;
 /// Room among the records for the first references, which is there even if the
 /// program's memory is full when it saves one.
 const ROOM: u64 = 16 * 1024;
@@ -40,23 +43,12 @@ pub(crate) const ROOM_SCRATCH: u64 = 1024;
 pub enum Source {
     /// A function in a module's list of them.
     Function = 1,
-    /// An object in a module's list of those that its instance begins with.
-    Root = 2,
-    /// The number of an `i31ref`.
-    Number = 3,
-    Struct = 4,
-    Array = 5,
-    Exception = 6,
+    Exception = 2,
 }
 
 impl Source {
     pub fn new(number: u32) -> Option<Self> {
-        use Source::*;
-        [Function, Root, Number, Struct, Array, Exception].into_iter().find(|&source| source as u32 == number)
-    }
-
-    const fn is_object(self) -> bool {
-        matches!(self, Self::Struct | Self::Array)
+        [Self::Function, Self::Exception].into_iter().find(|&source| source as u32 == number)
     }
 }
 
@@ -65,52 +57,23 @@ impl Source {
 pub struct Reference {
     pub source: Source,
     pub module: u32,
-    /// The place in the module's list, the number, or the layout of what the
-    /// object or exception holds.
+    /// The place in the module's list, or the layout of what the exception holds.
     pub detail: u32,
 }
 
-/// What the host does next to make the saved references again. `id` is the
-/// number of the reference.
+/// An exception that a module makes again, and its number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Make {
-    /// Put an object that the module's instance began with where the modules
-    /// look for reference `id`.
-    Publish { module: u32, ordinal: u32, id: u32 },
-    /// Have the module make an object, or an `i31ref`.
-    Allocate { module: u32, id: u32 },
-    /// Have the module store into an object what may refer to others.
-    Fill { module: u32, id: u32 },
-    Exception { module: u32, id: u32 },
-}
-
-/// An object as a module saves it.
-#[derive(Clone, Copy, Debug)]
-pub struct Object {
+pub struct Make {
     pub module: u32,
-    /// The number of its type and of its layout (`WPK_FORK_GC_CODEC_SECTION`).
-    pub ty: u32,
-    pub layout: u32,
-    pub array: bool,
-    /// Address and size of its fields that are not references.
-    pub values: (u64, u32),
-    /// The list of those that are.
-    pub references: u32,
-    /// For an object that must be made by the instruction that made it: the
-    /// layout of what that took, the numbers and the list of references.
-    pub made: Option<(u32, [u64; 2], u32)>,
+    pub id: u32,
 }
 
 // What is noted with a reference.
 /// It is being saved.
 const UNFINISHED: u32 = 1;
-/// It can be made empty and filled later.
-const SHELL: u32 = 2;
 /// The rest is of a child, or of another thread, that makes it again.
-const REACHED: u32 = 4;
-const ON_PATH: u32 = 8;
-const MADE: u32 = 16;
-const FILLED: u32 = 32;
+const ON_PATH: u32 = 2;
+const MADE: u32 = 4;
 
 #[derive(Clone, Copy, Default)]
 struct Node {
@@ -118,29 +81,28 @@ struct Node {
     state: u32,
     module: u32,
     detail: u32,
-    /// The type of an object or the tag of an exception.
+    /// The tag of an exception.
     ty: u32,
     values: u64,
     value_bytes: u32,
-    /// The list of all it refers to, and of what must be made before it.
+    /// The list of all it holds.
     references: u32,
-    needs: u32,
     /// Exceptions are counted from 1.
     index: u32,
-    /// On the way through what it refers to: where the way came from, and how
+    /// On the way through what it holds: where the way came from, and how
     /// much of the list is done.
     up: u32,
     done: u32,
 }
 
-const NODE: usize = 56;
+const NODE: usize = 48;
 
 impl Node {
     fn words(&self) -> [u32; NODE / 4] {
         let [low, high] = [self.values as u32, (self.values >> 32) as u32];
         [
             self.source, self.state, self.module, self.detail, self.ty, low, high, self.value_bytes, self.references,
-            self.needs, self.index, self.up, self.done, 0,
+            self.index, self.up, self.done,
         ]
     }
 
@@ -148,7 +110,7 @@ impl Node {
         let word = |index: usize| u32_at(bytes, index * 4);
         Self {
             source: word(0), state: word(1), module: word(2), detail: word(3), ty: word(4), values: u64_at(bytes, 20),
-            value_bytes: word(7), references: word(8), needs: word(9), index: word(10), up: word(11), done: word(12),
+            value_bytes: word(7), references: word(8), index: word(9), up: word(10), done: word(11),
         }
     }
 
@@ -156,17 +118,13 @@ impl Node {
         self.state & state != 0
     }
 
-    fn is_object(&self) -> bool {
-        Source::new(self.source).is_some_and(Source::is_object)
-    }
-
     /// Whether a module makes it, and has not yet.
     fn is_to_make(&self) -> bool {
-        self.source >= Source::Number as u32 && !self.is(MADE)
+        self.source == Source::Exception as u32 && !self.is(MADE)
     }
 }
 
-/// Numbers of references, for a frame, a table or an object.
+/// Numbers of references, for a frame, a table or an exception.
 #[derive(Clone, Copy, Default)]
 struct List {
     at: u64,
@@ -488,17 +446,6 @@ enum Mode {
     Saved,
 }
 
-/// Where [`References::next`] is.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Pass {
-    Start,
-    Roots,
-    Shells,
-    /// What can only be made from others, on the way through them.
-    Rest,
-    Fill,
-}
-
 /// The references of one fork, or of a copy of tables for other threads.
 pub struct References {
     width: Width,
@@ -511,17 +458,18 @@ pub struct References {
     exceptions: u32,
     /// References and lists that are being saved.
     unfinished: u32,
-    /// The layouts of modules' objects that the host brought: a chain of the
-    /// next one's address, the module, the size and the contents.
-    layouts: u64,
-    /// The functions, numbers and lists that were saved last, so that a deep
+    /// The functions and lists that were saved last, so that a deep
     /// recursion does not save the same ones for each frame.
     recent: [([u32; 3], u32); RECENT],
     recent_lists: [(u32, u32); RECENT],
     scratch: Scratch,
-    pass: Pass,
-    /// Only what this one needs is made; 0 for all.
+    /// Whether [`References::next`] has begun, and what it makes: only what
+    /// this reference needs, or all for 0.
+    making: bool,
     root: u32,
+    /// The first one that it has not looked at, and the one that its way from
+    /// there has come to, or 0.
+    first: u32,
     at: u32,
 }
 
@@ -540,8 +488,8 @@ impl References {
         Self {
             width, mode: Mode::Closed, owned: false, chunks: Chunks::EMPTY,
             nodes: Directory::new(NODE), lists: Directory::new(LIST),
-            exceptions: 0, unfinished: 0, layouts: 0, recent: [([0; 3], 0); RECENT], recent_lists: [(0, 0); RECENT],
-            scratch: Scratch::EMPTY, pass: Pass::Start, root: 0, at: 0,
+            exceptions: 0, unfinished: 0, recent: [([0; 3], 0); RECENT], recent_lists: [(0, 0); RECENT],
+            scratch: Scratch::EMPTY, making: false, root: 0, first: 0, at: 0,
         }
     }
 
@@ -620,8 +568,7 @@ impl References {
         Ok(())
     }
 
-    /// Save a reference. An object or an exception is not complete until it is
-    /// defined; until then what refers back to it can already name it.
+    /// Save a reference. An exception is not complete until it is defined.
     pub fn add(
         &mut self, program: &mut impl Program, source: Source, module: u32, detail: u32,
     ) -> Result<u32, Error> {
@@ -629,7 +576,7 @@ impl References {
         ensure(module < 1 << 28, "a module has an impossible number", module.into(), detail.into())?;
         self.first(program)?;
         let mut node = Node { source: source as u32, module, detail, ..Node::default() };
-        let is_whole = matches!(source, Source::Function | Source::Root | Source::Number);
+        let is_whole = source == Source::Function;
         let slot = mix(mix(source as u32, module), detail) as usize % RECENT;
         if is_whole {
             let (recent, id) = self.recent[slot];
@@ -726,28 +673,21 @@ impl References {
         Ok(true)
     }
 
-    fn unfinished(&mut self, program: &impl Program, id: u32, source: Source) -> Result<Node, Error> {
+    fn unfinished(&mut self, program: &impl Program, id: u32) -> Result<Node, Error> {
         self.require(true)?;
         let node = self.node(program, id)?;
-        let is_it = node.is(UNFINISHED) && (node.source == Source::Exception as u32) == (source == Source::Exception);
-        ensure(is_it, "no such reference is being saved", id.into(), node.source.into())?;
-        Ok(Node { source: source as u32, state: node.state & !UNFINISHED, ..node })
+        ensure(node.is(UNFINISHED), "no such reference is being saved", id.into(), node.source.into())?;
+        Ok(Node { state: 0, ..node })
     }
 
-    /// Copy `first` and `bytes` at `from`, one after the other, to where a child
-    /// finds them.
-    fn keep(
-        &mut self, program: &mut impl Program, first: &[u8], (from, bytes): (u64, u32),
-    ) -> Result<(u64, u32), Error> {
-        let whole = first.len() as u64 + u64::from(bytes);
-        let size = u32::try_from(whole).map_err(|_| fault("an object is too large", from, whole))?;
-        if size == 0 {
+    /// Copy the values of an exception out of the program's scratch memory.
+    fn keep(&mut self, program: &mut impl Program, (from, bytes): (u64, u32)) -> Result<(u64, u32), Error> {
+        if bytes == 0 {
             return Ok((0, 0));
         }
-        let at = self.chunks.allocate(program, self.width, whole)?;
-        program.write(at, first)?;
-        copy(program, from, at + first.len() as u64, bytes.into())?;
-        Ok((at, size))
+        let at = self.chunks.allocate(program, self.width, bytes.into())?;
+        copy(program, from, at, bytes.into())?;
+        Ok((at, bytes))
     }
 
     /// What an exception holds: values, and `count` numbers of references.
@@ -755,7 +695,7 @@ impl References {
         &mut self, program: &mut impl Program, id: u32, (module, tag, layout): (u32, u32, u32), values: (u64, u32),
         (ids, count): (u64, u32),
     ) -> Result<(), Error> {
-        let node = self.unfinished(program, id, Source::Exception)?;
+        let node = self.unfinished(program, id)?;
         ensure(module < 1 << 28 && layout <= i32::MAX as u32, "an exception has an impossible layout", module.into(), layout.into())?;
         let mut references = 0;
         if count != 0 {
@@ -767,146 +707,11 @@ impl References {
             }
             references = self.finish_list(program, list)?;
         }
-        let (values, value_bytes) = self.keep(program, &[], values)?;
-        let node = Node { module, detail: layout, ty: tag, values, value_bytes, references, needs: references, ..node };
+        let (values, value_bytes) = self.keep(program, values)?;
+        let node = Node { module, detail: layout, ty: tag, values, value_bytes, references, ..node };
         self.put(program, id, &node)?;
         self.unfinished -= 1;
         Ok(())
-    }
-
-    /// Whether the host brought the layouts of a module's objects.
-    pub fn has_layouts(&self, program: &impl Program, module: u32) -> Result<bool, Error> {
-        Ok(self.layouts_of(program, module)?.is_some())
-    }
-
-    fn layouts_of(&self, program: &impl Program, module: u32) -> Result<Option<(u64, u32)>, Error> {
-        let mut at = self.layouts;
-        // A damaged chain must not lead around in a circle.
-        for _ in 0..=crate::MODULES {
-            if at == 0 {
-                return Ok(None);
-            }
-            let mut header = [0; 16];
-            program.read(at, &mut header)?;
-            if u32_at(&header, 8) == module {
-                return Ok(Some((at + 16, u32_at(&header, 12))));
-            }
-            at = u64_at(&header, 0);
-        }
-        Err(fault("memory does not hold the layouts of objects", at, module.into()))
-    }
-
-    /// Room for the section `WPK_FORK_GC_CODEC_SECTION` of a module, which the
-    /// host writes there before the module's first object is defined.
-    pub fn add_layouts(&mut self, program: &mut impl Program, module: u32, bytes: u32) -> Result<u64, Error> {
-        self.require(true)?;
-        let at = self.chunks.allocate(program, self.width, 16 + u64::from(bytes))?;
-        let mut header = [0; 16];
-        header[..8].copy_from_slice(&self.layouts.to_le_bytes());
-        header[8..12].copy_from_slice(&module.to_le_bytes());
-        header[12..].copy_from_slice(&bytes.to_le_bytes());
-        program.write(at, &header)?;
-        self.layouts = at;
-        Ok(at + 16)
-    }
-
-    fn layout(&self, program: &impl Program, module: u32, id: u32) -> Result<Layout, Error> {
-        let section = self.layouts_of(program, module)?;
-        let (at, bytes) = section.ok_or(fault("the layouts of a module's objects are missing", module.into(), id.into()))?;
-        Layout::read(program, at, bytes, id)
-    }
-
-    /// What the object `id` holds.
-    pub fn define_object(&mut self, program: &mut impl Program, id: u32, object: &Object) -> Result<(), Error> {
-        let source = if object.array { Source::Array } else { Source::Struct };
-        let node = self.unfinished(program, id, source)?;
-        let layout = self.layout(program, object.module, object.layout)?;
-        let same = layout.ty == object.ty && layout.array == object.array;
-        ensure(same, "an object has another layout", id.into(), object.layout.into())?;
-        let list = self.list(program, object.references)?;
-        layout.check(program, object.values, list.length)?;
-        let (kind, numbers, made) = object.made.unwrap_or((object.layout, [0; 2], 0));
-        let given = object.made.is_some() == layout.needs_made && kind == object.layout;
-        ensure(given, "an object does not say how it was made", id.into(), object.layout.into())?;
-        let made_list = self.list(program, made)?;
-        ensure(made_list.length == layout.made_references, "an object was made from other references", id.into(), made_list.length.into())?;
-
-        let mut words = [0; 16];
-        words[..8].copy_from_slice(&numbers[0].to_le_bytes());
-        words[8..].copy_from_slice(&numbers[1].to_le_bytes());
-        let words = words.get(..layout.made_bytes as usize);
-        let words = words.ok_or(fault("an object was made from other numbers", id.into(), layout.made_bytes.into()))?;
-        let (values, value_bytes) = self.keep(program, words, object.values)?;
-        let references = self.join(program, made_list, list, made, object.references)?;
-        let shell = layout.shell;
-        let needs = if shell { 0 } else { self.needs(program, &layout, made_list, list, made, object.references)? };
-        let state = node.state | if shell { SHELL } else { 0 };
-        let node = Node {
-            state, module: object.module, detail: object.layout, ty: object.ty, values, value_bytes, references, needs,
-            ..node
-        };
-        self.put(program, id, &node)?;
-        self.unfinished -= 1;
-        Ok(())
-    }
-
-    /// Both lists in one, which may be one of them.
-    fn join(
-        &mut self, program: &mut impl Program, first: List, second: List, first_id: u32, second_id: u32,
-    ) -> Result<u32, Error> {
-        if first.length == 0 {
-            return Ok(second_id);
-        }
-        if second.length == 0 {
-            return Ok(first_id);
-        }
-        let length = first.length.checked_add(second.length).ok_or(Error::Errno(Errno::ENOMEM))?;
-        let joined = self.begin_list(program, length)?;
-        for list in [first, second] {
-            for index in 0..list.length {
-                let id = self.entry(program, list, index)?;
-                self.append(program, joined, id)?;
-            }
-        }
-        self.finish_list(program, joined)
-    }
-
-    /// What must be made before the object: all that the instruction takes
-    /// that makes it.
-    fn needs(
-        &mut self, program: &mut impl Program, layout: &Layout, made: List, fields: List, made_id: u32, fields_id: u32,
-    ) -> Result<u32, Error> {
-        if layout.array {
-            // The array has all its elements from the start, or one of them in
-            // all its places. The others are made without any.
-            let first = match layout.constructor {
-                ARRAY_FIXED if made.length == 0 => return Ok(fields_id),
-                ARRAY_NEW if made.length == 0 && fields.length != 0 => self.entry(program, fields, 0)?,
-                _ => return Ok(made_id),
-            };
-            let list = self.begin_list(program, 1)?;
-            self.append(program, list, first)?;
-            return self.finish_list(program, list);
-        }
-        let mut count = 0;
-        for field in 0..layout.fields {
-            count += u32::from(layout.field(program, field)?.is_some());
-        }
-        if count == 0 {
-            return Ok(made_id);
-        }
-        let list = self.begin_list(program, made.length + count)?;
-        for index in 0..made.length {
-            let id = self.entry(program, made, index)?;
-            self.append(program, list, id)?;
-        }
-        for field in 0..layout.fields {
-            if let Some(ordinal) = layout.field(program, field)? {
-                let id = self.entry(program, fields, ordinal)?;
-                self.append(program, list, id)?;
-            }
-        }
-        self.finish_list(program, list)
     }
 
     /// Everything is saved: write the record that names it.
@@ -968,7 +773,7 @@ impl References {
             let node = opened.node(program, id)?;
             let known = Source::new(node.source).is_some() && !node.is(UNFINISHED);
             ensure(known, "memory does not hold a reference of a fork", id.into(), node.source.into())?;
-            opened.put(program, id, &Node { state: node.state & SHELL, up: 0, done: 0, ..node })?;
+            opened.put(program, id, &Node { state: 0, up: 0, done: 0, ..node })?;
         }
         opened.scratch.with_own(program, own.0, own.1)?;
         *self = opened;
@@ -998,37 +803,6 @@ impl References {
         Ok(node.index)
     }
 
-    /// How many bytes of values an object has.
-    pub fn value_bytes(&mut self, program: &impl Program, id: u32, module: u32, layout: u32) -> Result<u32, Error> {
-        self.require(false)?;
-        let node = self.node(program, id)?;
-        if node.source == Source::Number as u32 && layout == 0 {
-            return Ok(4);
-        }
-        let same = node.is_object() && (node.module, node.detail) == (module, layout);
-        ensure(same, "a reference is another object", id.into(), u64::from(module) << 32 | u64::from(layout))?;
-        Ok(node.value_bytes)
-    }
-
-    /// Give the module's code the values of an object, at `to`. Returns the
-    /// list of its references.
-    pub fn load_object(
-        &mut self, program: &mut impl Program, id: u32, module: u32, (ty, layout): (u32, u32), array: bool,
-        (to, bytes): (u64, u32),
-    ) -> Result<u32, Error> {
-        let size = self.value_bytes(program, id, module, layout)?;
-        ensure(size == bytes, "an object has another size", id.into(), bytes.into())?;
-        let node = self.node(program, id)?;
-        if node.source == Source::Number as u32 {
-            program.write(to, &node.detail.to_le_bytes())?;
-            return Ok(0);
-        }
-        let same = node.ty == ty && (node.source == Source::Array as u32) == array;
-        ensure(same, "a reference is another object", id.into(), ty.into())?;
-        copy(program, node.values, to, bytes.into())?;
-        Ok(node.references)
-    }
-
     /// Give the module's code what an exception holds.
     pub fn load_exception(
         &mut self, program: &mut impl Program, id: u32, (module, tag, layout): (u32, u32, u32), values: (u64, u32),
@@ -1045,87 +819,41 @@ impl References {
         copy(program, list.at, ids, u64::from(count) * 4)
     }
 
-    /// The next step to make reference `root`, or all of them if that is 0.
-    /// The host has done the one before. `None` if there is nothing left.
+    /// The next exception to make for reference `root`, or for all of them if
+    /// that is 0. The host has made the one before. `None` if there is nothing
+    /// left.
     pub fn next(&mut self, program: &mut impl Program, root: u32) -> Result<Option<Make>, Error> {
         ensure(self.mode == Mode::Saved, "references are not complete", self.mode as u64, 0)?;
-        if self.pass == Pass::Start || self.root != root {
-            self.root = root;
-            if root != 0 {
-                self.reach(program, root)?;
-            }
-            (self.pass, self.at) = (Pass::Roots, 1);
+        if !self.making || self.root != root {
+            (self.making, self.root, self.first, self.at) = (true, root, root.max(1), 0);
         }
-        while self.pass != Pass::Rest && self.at < self.nodes.count {
-            let id = self.at;
-            let node = self.node(program, id)?;
-            self.at += 1;
-            if root != 0 && !node.is(REACHED) {
-                continue;
-            }
-            let (is_next, state) = match self.pass {
-                Pass::Roots => (node.source == Source::Root as u32 && !node.is(MADE), MADE),
-                Pass::Shells => {
-                    (node.is_to_make() && (node.source == Source::Number as u32 || node.is(SHELL)), MADE)
-                }
-                _ => (node.is_object() && !node.is(FILLED), FILLED),
-            };
-            if is_next {
-                self.put(program, id, &Node { state: node.state | state, ..node })?;
-                let module = node.module;
-                return Ok(Some(match self.pass {
-                    Pass::Roots => Make::Publish { module, ordinal: node.detail, id },
-                    Pass::Shells => Make::Allocate { module, id },
-                    _ => Make::Fill { module, id },
-                }));
-            }
-        }
-        match self.pass {
-            Pass::Roots => (self.pass, self.at) = (Pass::Shells, 1),
-            Pass::Shells => (self.pass, self.at) = (Pass::Rest, 0),
-            Pass::Rest => {
-                if let Some(make) = self.next_on_path(program)? {
-                    return Ok(Some(make));
-                }
-                (self.pass, self.at) = (Pass::Fill, 1);
-            }
-            Pass::Start | Pass::Fill => {
-                self.pass = Pass::Start;
+        while self.at == 0 {
+            if self.first >= self.nodes.count {
+                self.making = false;
                 return Ok(None);
             }
-        }
-        self.next(program, root)
-    }
-
-    /// Go from one reference to all it needs, down to those that need nothing.
-    /// `self.at` is the one the way has come to, or 0.
-    fn next_on_path(&mut self, program: &mut impl Program) -> Result<Option<Make>, Error> {
-        if self.at == 0 {
-            for id in 1..self.nodes.count {
-                let node = self.node(program, id)?;
-                if node.is_to_make() && (self.root == 0 || node.is(REACHED)) {
-                    self.put(program, id, &Node { state: node.state | ON_PATH, up: 0, done: 0, ..node })?;
-                    self.at = id;
-                    break;
-                }
+            let id = self.first;
+            let node = self.node(program, id)?;
+            self.first = if root == 0 { id + 1 } else { self.nodes.count };
+            if node.is_to_make() {
+                self.put(program, id, &Node { state: ON_PATH, up: 0, done: 0, ..node })?;
+                self.at = id;
             }
         }
-        while self.at != 0 {
+        // Go from one exception to all it holds, down to those that hold none.
+        loop {
             let id = self.at;
             let mut node = self.node(program, id)?;
-            let needs = self.list(program, node.needs)?;
+            let holds = self.list(program, node.references)?;
             let mut below = 0;
-            while below == 0 && node.done < needs.length {
-                let need = self.entry(program, needs, node.done)?;
+            while below == 0 && node.done < holds.length {
+                let held = self.entry(program, holds, node.done)?;
                 node.done += 1;
-                if need == 0 {
-                    continue;
-                }
-                let other = self.node(program, need)?;
+                let other = if held == 0 { continue } else { self.node(program, held)? };
                 if other.is_to_make() {
-                    ensure(!other.is(ON_PATH), "objects need each other to be made", need.into(), id.into())?;
-                    self.put(program, need, &Node { state: other.state | ON_PATH, up: id, done: 0, ..other })?;
-                    below = need;
+                    ensure(!other.is(ON_PATH), "exceptions hold each other", held.into(), id.into())?;
+                    self.put(program, held, &Node { state: ON_PATH, up: id, done: 0, ..other })?;
+                    below = held;
                 }
             }
             if below != 0 {
@@ -1134,43 +862,10 @@ impl References {
                 continue;
             }
             ensure(node.is(ON_PATH), "memory does not hold a reference of a fork", id.into(), node.state.into())?;
-            node.state = node.state & !ON_PATH | MADE;
-            self.put(program, id, &node)?;
+            self.put(program, id, &Node { state: MADE, ..node })?;
             self.at = node.up;
-            let module = node.module;
-            return Ok(Some(match node.source == Source::Exception as u32 {
-                true => Make::Exception { module, id },
-                false => Make::Allocate { module, id },
-            }));
+            return Ok(Some(Make { module: node.module, id }));
         }
-        Ok(None)
-    }
-
-    /// Note what can be reached from `root`.
-    fn reach(&mut self, program: &mut impl Program, root: u32) -> Result<(), Error> {
-        let node = self.node(program, root)?;
-        self.put(program, root, &Node { state: node.state | REACHED, up: 0, done: 0, ..node })?;
-        let mut at = root;
-        while at != 0 {
-            let mut node = self.node(program, at)?;
-            let references = self.list(program, node.references)?;
-            let mut below = 0;
-            while below == 0 && node.done < references.length {
-                let id = self.entry(program, references, node.done)?;
-                node.done += 1;
-                if id == at {
-                    continue;
-                }
-                let other = if id == 0 { continue } else { self.node(program, id)? };
-                if !other.is(REACHED) {
-                    self.put(program, id, &Node { state: other.state | REACHED, up: at, done: 0, ..other })?;
-                    below = id;
-                }
-            }
-            self.put(program, at, &node)?;
-            at = if below == 0 { node.up } else { below };
-        }
-        Ok(())
     }
 
     // Scratch memory.
@@ -1225,105 +920,4 @@ pub(crate) fn release(program: &mut impl Program, width: Width, record: (u64, u3
     let mut references = References::new(width);
     references.chunks = Chunks { count: u32_at(&contents, 20), last: u64_at(&contents, 24), ..Chunks::EMPTY };
     references.chunks.release(program)
-}
-
-/// One layout of a module's objects, as `crates/fork-instrument` writes it
-/// (`module_gc_codec.rs`).
-#[derive(Clone, Copy)]
-struct Layout {
-    ty: u32,
-    array: bool,
-    constructor: u8,
-    /// It cannot be made from its contents alone.
-    needs_made: bool,
-    shell: bool,
-    /// Of a struct's values, or of one element.
-    bytes: u32,
-    /// Where its fields are, and how many.
-    at: u64,
-    fields: u32,
-    /// For `array.new_fixed`, its length.
-    length: u32,
-    made_bytes: u32,
-    made_references: u32,
-}
-
-const ARRAY_NEW: u8 = 2;
-const ARRAY_FIXED: u8 = 4;
-const ARRAY: u8 = 2;
-const NEEDS_MADE: u16 = 1;
-const IS_SHELL: u16 = 2;
-const IS_REFERENCE: u8 = 4;
-const IS_NEEDED: u8 = 8;
-
-const LAYOUT: usize = abi::WPK_FORK_GC_CODEC_LAYOUT_RECORD_SIZE as usize;
-const FIELD: usize = abi::WPK_FORK_GC_CODEC_FIELD_RECORD_SIZE as usize;
-const LAYOUTS: usize = abi::WPK_FORK_GC_CODEC_HEADER_SIZE as usize;
-
-impl Layout {
-    fn read(program: &impl Program, at: u64, bytes: u32, id: u32) -> Result<Self, Error> {
-        let mut header = [0; LAYOUTS];
-        program.read(at, &mut header)?;
-        let (layouts, fields) = (u32_at(&header, 8), u32_at(&header, 12));
-        let size = LAYOUTS as u64 + u64::from(layouts) * LAYOUT as u64 + u64::from(fields) * FIELD as u64;
-        let known = header[..4] == abi::WPK_FORK_GC_CODEC_MAGIC
-            && u16_at(&header, 4) == abi::WPK_FORK_GC_CODEC_VERSION
-            && u64::from(bytes) == size;
-        ensure(known, "memory does not hold the layouts of objects", at, size)?;
-        ensure(id != 0 && id <= layouts, "there is no such layout of an object", id.into(), layouts.into())?;
-        let mut record = [0; LAYOUT];
-        program.read(at + (LAYOUTS + (id - 1) as usize * LAYOUT) as u64, &mut record)?;
-        let word = |at: usize| u32_at(&record, at);
-        let (first, count, flags) = (word(16), word(20), u16_at(&record, 10));
-        let within = first.checked_add(count).is_some_and(|end| end <= fields);
-        ensure(word(0) == id && within, "the layout of an object is damaged", id.into(), first.into())?;
-        Ok(Self {
-            ty: word(4),
-            array: record[8] == ARRAY,
-            constructor: record[9],
-            needs_made: flags & NEEDS_MADE != 0,
-            shell: flags & IS_SHELL != 0,
-            bytes: word(12),
-            at: at + LAYOUTS as u64 + u64::from(layouts) * LAYOUT as u64 + u64::from(first) * FIELD as u64,
-            fields: count,
-            length: word(32),
-            made_bytes: word(36),
-            made_references: word(40),
-        })
-    }
-
-    fn raw_field(&self, program: &impl Program, index: u32) -> Result<[u8; FIELD], Error> {
-        let mut record = [0; FIELD];
-        program.read(self.at + u64::from(index) * FIELD as u64, &mut record)?;
-        Ok(record)
-    }
-
-    /// The place among a struct's references of a field that it can only be
-    /// made with.
-    fn field(&self, program: &impl Program, index: u32) -> Result<Option<u32>, Error> {
-        let record = self.raw_field(program, index)?;
-        Ok((record[1] & IS_NEEDED != 0).then(|| u32_at(&record, 8)))
-    }
-
-    /// Whether an object of this layout has these values and as many
-    /// references.
-    fn check(&self, program: &impl Program, values: (u64, u32), references: u32) -> Result<(), Error> {
-        let mut count = 0;
-        for index in 0..self.fields {
-            count += u64::from(self.raw_field(program, index)?[1] & IS_REFERENCE != 0);
-        }
-        let mut bytes = self.bytes.into();
-        if self.array {
-            let mut length = [0; 4];
-            ensure(values.1 >= 4, "an array has no length", values.0, values.1.into())?;
-            program.read(values.0, &mut length)?;
-            let length = u32::from_le_bytes(length);
-            let fixed = self.constructor == ARRAY_FIXED;
-            ensure(!fixed || length == self.length, "an array has another length", length.into(), self.length.into())?;
-            bytes = 4 + if count == 0 { u64::from(length) * u64::from(self.bytes) } else { 0 };
-            count *= u64::from(length);
-        }
-        let same = (bytes, count) == (values.1.into(), references.into());
-        ensure(same, "an object does not fit its layout", values.1.into(), references.into())
-    }
 }

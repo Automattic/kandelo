@@ -5,7 +5,7 @@ use crate::frames::{Chain, node_size};
 use crate::list::List;
 use crate::order::{Entry, Order};
 use crate::records::{Kind, Records};
-use crate::references::{self, Make, Object, Reference, Source};
+use crate::references::{self, Make, Reference, Source};
 use crate::sequence::Sequence;
 use crate::tables::Tables;
 use crate::{Error, Program, Width, ensure, fault, u32_at};
@@ -271,33 +271,6 @@ impl Forks {
 
     pub fn in_list(&mut self, program: &impl Program, list: u32, index: u32) -> Result<u32, Error> {
         self.references.in_list(program, list, index)
-    }
-
-    /// Whether the host brought the layouts of a module's objects.
-    pub fn has_layouts(&self, program: &impl Program, module: u32) -> Result<bool, Error> {
-        self.references.has_layouts(program, module)
-    }
-
-    /// Where the host writes them.
-    pub fn add_layouts(&mut self, program: &mut impl Program, module: u32, bytes: u32) -> Result<u64, Error> {
-        self.references.add_layouts(program, module, bytes)
-    }
-
-    pub fn define_object(&mut self, program: &mut impl Program, id: u32, object: &Object) -> Result<(), Error> {
-        self.references.define_object(program, id, object)
-    }
-
-    /// How many bytes of values an object has.
-    pub fn value_bytes(&mut self, program: &impl Program, id: u32, module: u32, layout: u32) -> Result<u32, Error> {
-        self.references.value_bytes(program, id, module, layout)
-    }
-
-    /// Copy the values of an object to an address with room for as many bytes.
-    /// Returns the list of its references. `kind` is its type and its layout.
-    pub fn load_object(
-        &mut self, program: &mut impl Program, id: u32, module: u32, kind: (u32, u32), array: bool, values: (u64, u32),
-    ) -> Result<u32, Error> {
-        self.references.load_object(program, id, module, kind, array, values)
     }
 
     /// `kind` is a module, a tag and a layout, `values` an address and a size,

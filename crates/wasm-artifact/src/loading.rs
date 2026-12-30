@@ -42,7 +42,7 @@ pub enum Role {
 
 const ROLES: [Role; 3] = [Role::None, Role::NonForking, Role::Forking];
 
-fn imports_function(facts: &ArtifactFacts, module: &str, name: &str) -> bool {
+pub(crate) fn imports_function(facts: &ArtifactFacts, module: &str, name: &str) -> bool {
     facts.import_descriptors.iter().any(|import| {
         import.module == module && import.name == name && import.kind == DescriptorKind::Function
     })
@@ -226,7 +226,9 @@ fn broken(facts: &ArtifactFacts, flags: u8, declared: Option<i32>) -> Option<Str
         return Some("wasm-fork-instrument artifact lacks a capability that every library needs; \
                      rebuild the side module".into());
     }
-    let failures = describe_facts_fork_contract_failures(facts);
+    let mut failures = describe_facts_fork_contract_failures(facts);
+    // Prepared for a program that forks, whose child would have to make them.
+    failures.extend(crate::fork_contract::object_type_failure(facts));
     (!failures.is_empty())
         .then(|| format!("invalid fork reconstruction contract: {}", failures.join("; ")))
 }

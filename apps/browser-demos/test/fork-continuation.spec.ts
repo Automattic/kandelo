@@ -4,9 +4,8 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  RAW_GC_REFERENCE_STATE_FRESH_WORKER_HEX,
-} from "../../../host/test/fixtures/gc-reference-state-fresh-worker-bytes";
+import { writeGcProgram } from "../../../host/test/support/gc-program";
+import { stampFixtureAbiContract } from "../../../host/test/support/stamp-abi-contract";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const browserKernelModulePath = resolve(
@@ -193,10 +192,7 @@ test("preserves the parent across root and later continuation ENOMEM", async ({
   expect(result.diagnostics).toEqual([]);
 });
 
-test("reconstructs CatchRef state in a fresh child worker", async ({
-  page,
-  baseURL,
-}) => {
+test("a forked child gets the exception that its parent caught", async ({ page, baseURL }) => {
   test.setTimeout(180_000);
   expect(baseURL).toBeTruthy();
 
@@ -217,6 +213,7 @@ test("reconstructs CatchRef state in a fresh child worker", async ({
       rawPath,
     ]);
     execFileSync(forkInstrumenterPath, [rawPath, "-o", programPath]);
+    stampFixtureAbiContract(programPath);
 
     // The parent waits for the child, whose exit 91 means CatchRef payload
     // reconstruction failed after the browser worker instantiated a fresh
@@ -235,10 +232,7 @@ test("reconstructs CatchRef state in a fresh child worker", async ({
   }
 });
 
-test("reconstructs reference-bearing catches in fresh child workers", async ({
-  page,
-  baseURL,
-}) => {
+test("a forked child gets an exception with references", async ({ page, baseURL }) => {
   test.setTimeout(180_000);
   expect(baseURL).toBeTruthy();
 
@@ -262,6 +256,7 @@ test("reconstructs reference-bearing catches in fresh child workers", async ({
       rawPath,
     ]);
     execFileSync(forkInstrumenterPath, [rawPath, "-o", programPath]);
+    stampFixtureAbiContract(programPath);
 
     // One fresh child calls the reconstructed non-null funcref; a second
     // verifies the nullable externref path. Either child exits nonzero if its
@@ -280,38 +275,15 @@ test("reconstructs reference-bearing catches in fresh child workers", async ({
   }
 });
 
-test("reconstructs aliased Wasm GC state in a fresh child worker", async ({
-  page,
-  baseURL,
-}) => {
+test("a program with Wasm GC objects runs", async ({ page, baseURL }) => {
   test.setTimeout(180_000);
-  expect(baseURL).toBeTruthy();
-
-  const workDir = mkdtempSync(
-    resolve(__dirname, ".gc-reference-state-fresh-worker-"),
-  );
+  const workDir = mkdtempSync(resolve(__dirname, ".gc-program-"));
   try {
-    const rawPath = resolve(workDir, "gc-reference-state.raw.wasm");
-    const programPath = resolve(workDir, "gc-reference-state.wasm");
-    writeFileSync(
-      rawPath,
-      Buffer.from(RAW_GC_REFERENCE_STATE_FRESH_WORKER_HEX, "hex"),
-    );
-    execFileSync(forkInstrumenterPath, [rawPath, "-o", programPath]);
-
-    // The child verifies one cyclic identity through a live parameter,
-    // operand-stack carryover, mutable reference global, and mutated typed
-    // table. Any fresh-instance alias break exits 91; its waiting parent then
-    // exits 92.
-    const result = await runBrowserFixture(
-      page,
-      baseURL!,
-      programPath,
-      "gc-reference-state-fresh-worker",
-    );
-    expect(result.exitCode).toBe(0);
-    expect(result.stderr).toBe("");
-    expect(result.diagnostics).toEqual([]);
+    // It cannot fork (host/test/gc-program.test.ts).
+    const programPath = resolve(workDir, "gc.wasm");
+    writeGcProgram(programPath);
+    expect(await runBrowserFixture(page, baseURL!, programPath, "gc"))
+      .toEqual({ exitCode: 42, stdout: "", stderr: "", diagnostics: [] });
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

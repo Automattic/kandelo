@@ -231,6 +231,13 @@ impl LibraryRuntime {
             (1, Some(result), self.codecs[i], self.fork.codecs[i])
         };
         let mut f = Function::new([]);
+        if fork == super::runtime::UNPLANNED {
+            // A library prepared for fork holds no Wasm GC objects.
+            f.instruction(&LocalGet(0));
+            f.instruction(&Call(local));
+            f.instruction(&End);
+            return f;
+        }
         f.instruction(&GlobalGet(self.indices.kind_global));
         f.instruction(&If(result.map_or(
             wasm_encoder::BlockType::Empty,

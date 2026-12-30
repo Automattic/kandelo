@@ -1532,12 +1532,10 @@
   "custom_sections": [
     "kandelo.wpk_fork.capabilities",
     "kandelo.wpk_fork.exception_codec",
-    "kandelo.wpk_fork.gc_codec",
     "kandelo.wpk_fork.imported_globals",
     "kandelo.wpk_fork.imported_tables",
     "kandelo.wpk_fork.linked_frames",
     "kandelo.wpk_fork.module_state",
-    "kandelo.wpk_fork.static_root_catalog",
     "kandelo.wpk_fork.unwind_transport",
     "wasm-posix-abi"
   ],
@@ -3602,11 +3600,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_fork_core_add_layouts",
-      "signature": "(i32,i32) -> (i64)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_fork_core_add_module",
       "signature": "(i32,i32,i32) -> (i64)"
     },
@@ -3657,11 +3650,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_fork_core_define_object",
-      "signature": "(i32,i32,i32,i32,i32,i64,i32,i32,i32,i64,i64,i32) -> (i64)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_fork_core_exception_index",
       "signature": "(i32) -> (i64)"
     },
@@ -3687,11 +3675,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_fork_core_has_layouts",
-      "signature": "(i32) -> (i64)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_fork_core_in_list",
       "signature": "(i32,i32) -> (i64)"
     },
@@ -3699,11 +3682,6 @@
       "kind": "func",
       "name": "kernel_fork_core_load_exception",
       "signature": "(i32,i32,i32,i32,i64,i32,i64,i32) -> (i64)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_fork_core_load_object",
-      "signature": "(i32,i32,i32,i32,i32,i64,i32) -> (i64)"
     },
     {
       "kind": "func",
@@ -3804,11 +3782,6 @@
       "kind": "func",
       "name": "kernel_fork_core_take_scratch",
       "signature": "(i64) -> (i64)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_fork_core_value_bytes",
-      "signature": "(i32,i32,i32) -> (i64)"
     },
     {
       "kind": "func",
@@ -7240,117 +7213,6 @@
         "tag_record_size": 16,
         "version": 1
       },
-      "gc_codec": {
-        "field_record": {
-          "fields": [
-            {
-              "name": "storage",
-              "offset": 0,
-              "size": 1
-            },
-            {
-              "name": "flags",
-              "offset": 1,
-              "size": 1
-            },
-            {
-              "name": "reserved",
-              "offset": 2,
-              "size": 2
-            },
-            {
-              "name": "scalar_offset_or_none",
-              "offset": 4,
-              "size": 4
-            },
-            {
-              "name": "reference_ordinal_or_none",
-              "offset": 8,
-              "size": 4
-            }
-          ],
-          "size": 12
-        },
-        "header_size": 16,
-        "layout_record": {
-          "fields": [
-            {
-              "name": "layout_id",
-              "offset": 0,
-              "size": 4
-            },
-            {
-              "name": "type_ordinal",
-              "offset": 4,
-              "size": 4
-            },
-            {
-              "name": "kind",
-              "offset": 8,
-              "size": 1
-            },
-            {
-              "name": "constructor",
-              "offset": 9,
-              "size": 1
-            },
-            {
-              "name": "flags",
-              "offset": 10,
-              "size": 2
-            },
-            {
-              "name": "snapshot_scalar_len_or_stride",
-              "offset": 12,
-              "size": 4
-            },
-            {
-              "name": "field_start",
-              "offset": 16,
-              "size": 4
-            },
-            {
-              "name": "field_count",
-              "offset": 20,
-              "size": 4
-            },
-            {
-              "name": "super_type_ordinal_or_none",
-              "offset": 24,
-              "size": 4
-            },
-            {
-              "name": "base_layout_id",
-              "offset": 28,
-              "size": 4
-            },
-            {
-              "name": "auxiliary",
-              "offset": 32,
-              "size": 4
-            },
-            {
-              "name": "provenance_scalar_len",
-              "offset": 36,
-              "size": 4
-            },
-            {
-              "name": "provenance_ref_count",
-              "offset": 40,
-              "size": 4
-            }
-          ],
-          "size": 44
-        },
-        "magic_bytes": [
-          75,
-          70,
-          71,
-          67
-        ],
-        "section": "kandelo.wpk_fork.gc_codec",
-        "version": 1
-      },
       "imported_globals": {
         "header_size": 16,
         "known_flags": 3,
@@ -7832,57 +7694,6 @@
         },
         {
           "kind": "func",
-          "name": "__wpk_fork_ref_gc_allocate",
-          "params": [
-            "i32"
-          ],
-          "results": []
-        },
-        {
-          "kind": "func",
-          "name": "__wpk_fork_ref_gc_encode_slot",
-          "params": [
-            "i32"
-          ],
-          "results": [
-            "i32"
-          ]
-        },
-        {
-          "kind": "func",
-          "name": "__wpk_fork_ref_gc_fill",
-          "params": [
-            "i32"
-          ],
-          "results": []
-        },
-        {
-          "kind": "func",
-          "name": "__wpk_fork_ref_gc_probe",
-          "params": [
-            "i32"
-          ],
-          "results": [
-            "i64"
-          ]
-        },
-        {
-          "kind": "func",
-          "name": "__wpk_fork_ref_gc_publish_externref",
-          "params": [
-            "i32",
-            "externref"
-          ],
-          "results": []
-        },
-        {
-          "kind": "func",
-          "name": "__wpk_fork_static_root_harvest",
-          "params": [],
-          "results": []
-        },
-        {
-          "kind": "func",
           "name": "wpk_fork_module_bootstrap",
           "params": [],
           "results": []
@@ -8092,12 +7903,34 @@
         {
           "kind": "func",
           "module": "env",
+          "name": "__wpk_fork_ref_decode_externref",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "externref"
+          ]
+        },
+        {
+          "kind": "func",
+          "module": "env",
           "name": "__wpk_fork_ref_decode_funcref",
           "params": [
             "i32"
           ],
           "results": [
             "funcref"
+          ]
+        },
+        {
+          "kind": "func",
+          "module": "env",
+          "name": "__wpk_fork_ref_encode_externref",
+          "params": [
+            "externref"
+          ],
+          "results": [
+            "i32"
           ]
         },
         {
@@ -8222,158 +8055,6 @@
         {
           "kind": "func",
           "module": "env",
-          "name": "__wpk_fork_ref_gc_broker_encode",
-          "params": [
-            "i32"
-          ],
-          "results": [
-            "i32"
-          ]
-        },
-        {
-          "kind": "func",
-          "module": "env",
-          "name": "__wpk_fork_ref_gc_capture_layout",
-          "params": [
-            "i32",
-            "i32",
-            "i32"
-          ],
-          "results": [
-            "i32"
-          ]
-        },
-        {
-          "kind": "func",
-          "module": "env",
-          "name": "__wpk_fork_ref_gc_claim",
-          "params": [
-            "i32"
-          ],
-          "results": [
-            "i32"
-          ]
-        },
-        {
-          "kind": "func",
-          "module": "env",
-          "name": "__wpk_fork_ref_gc_define",
-          "params": [
-            "i32",
-            "i32",
-            "i32",
-            "i32",
-            "i32",
-            "ptr",
-            "i32",
-            "i32"
-          ],
-          "results": []
-        },
-        {
-          "kind": "func",
-          "module": "env",
-          "name": "__wpk_fork_ref_gc_i31",
-          "params": [
-            "i32"
-          ],
-          "results": [
-            "i32"
-          ]
-        },
-        {
-          "kind": "func",
-          "module": "env",
-          "name": "__wpk_fork_ref_gc_load",
-          "params": [
-            "i32",
-            "i32",
-            "i32",
-            "i32",
-            "i32",
-            "ptr",
-            "i32"
-          ],
-          "results": [
-            "i32"
-          ]
-        },
-        {
-          "kind": "func",
-          "module": "env",
-          "name": "__wpk_fork_ref_gc_lookup",
-          "params": [
-            "i32"
-          ],
-          "results": [
-            "i32"
-          ]
-        },
-        {
-          "kind": "func",
-          "module": "env",
-          "name": "__wpk_fork_ref_gc_payload_len",
-          "params": [
-            "i32",
-            "i32",
-            "i32"
-          ],
-          "results": [
-            "i32"
-          ]
-        },
-        {
-          "kind": "func",
-          "module": "env",
-          "name": "__wpk_fork_ref_gc_provenance_begin",
-          "params": [
-            "i32",
-            "i32",
-            "i32",
-            "i32",
-            "i64",
-            "i64",
-            "i32"
-          ],
-          "results": [
-            "i32"
-          ]
-        },
-        {
-          "kind": "func",
-          "module": "env",
-          "name": "__wpk_fork_ref_gc_provenance_end",
-          "params": [
-            "i32"
-          ],
-          "results": []
-        },
-        {
-          "kind": "func",
-          "module": "env",
-          "name": "__wpk_fork_ref_gc_provenance_ref",
-          "params": [
-            "i32",
-            "i32",
-            "i32"
-          ],
-          "results": []
-        },
-        {
-          "kind": "func",
-          "module": "env",
-          "name": "__wpk_fork_ref_gc_route",
-          "params": [
-            "i32",
-            "i32"
-          ],
-          "results": [
-            "i32"
-          ]
-        },
-        {
-          "kind": "func",
-          "module": "env",
           "name": "__wpk_fork_ref_scratch_release",
           "params": [
             "ptr",
@@ -8437,19 +8118,6 @@
           ]
         }
       ],
-      "static_root_catalog": {
-        "export": "__wpk_fork_static_root_catalog",
-        "harvest_export": "__wpk_fork_static_root_harvest",
-        "header_size": 12,
-        "magic_bytes": [
-          75,
-          70,
-          83,
-          82
-        ],
-        "section": "kandelo.wpk_fork.static_root_catalog",
-        "version": 1
-      },
       "unwind_transport": {
         "import": {
           "kind": "tag",

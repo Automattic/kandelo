@@ -755,8 +755,7 @@ and every newly instrumented module requires the extension. The `env`
 entries stay in the snapshot's fork contract because existing artifacts
 still import them and both hosts still serve them. Every program-surface
 section, the program digest and `HOST_ADAPTER_VERSION` are unchanged. See
-[program extensions](program-extensions.md#fork-continuation-tables-version-1)
-and [fork instrumentation](fork-instrumentation.md#resume-and-transit-tables).
+[ABI 57](#program-abi-57), which removed this extension.
 
 ### The `kandelo.stack.v2` extension
 
@@ -6130,12 +6129,19 @@ way to do each of these:
   `__kandelo_thread_blocks` and `__kandelo_release_thread_blocks`. The blocks are
   in a list in the thread's memory, and libc unmaps them when the thread
   ends. Before, the host kept them and unmapped them in the thread's exit call.
-
 - **The contract digest is required.** A program that names an ABI version, and
   every shared library, must have the running kernel's `kandelo.abi.contract`
   digest. Before, one without a digest ran with a warning, and a library's was
   not compared. The SDK now stamps the libraries it links, too. A program for
   WASI names no version and has no digest.
+- **Wasm GC objects and `fork`:** a program that has structs, arrays or `i31`
+  values cannot fork any more. `wasm-fork-instrument` and the kernel refuse it
+  and say why ([Wasm GC objects](fork-instrumentation.md#wasm-gc-objects)). The
+  extension `kandelo.fork-tables.v1`, the sections `kandelo.wpk_fork.gc_codec`
+  and `kandelo.wpk_fork.static_root_catalog`, and the imports and exports
+  `__wpk_fork_ref_gc_*` and `__wpk_fork_static_root_*` are gone. A saved
+  `externref` goes through `__wpk_fork_ref_encode_externref` and `_decode_externref`.
+  Such a program without `fork` runs as before.
 
 Every program, library and disk image must be built again. Kandelo refuses
 older programs before they run, and says so. This includes programs that were

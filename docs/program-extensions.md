@@ -1104,28 +1104,6 @@ The host-to-kernel request, argument descriptors and image registration are
 adapter-versioned. A program discovers the request number from the packet.
 The program digest does not include any of these adapter details.
 
-## Fork continuation tables version 1
-
-Module `kandelo.fork-tables.v1` gives a fork-instrumented module the host's
-Wasm-GC transit slots, through which a fork saves references to GC objects.
-
-| Import | Signature | Meaning |
-|---|---|---|
-| `__kandelo_fork_gc_transit_get_v1` | `(i32) -> anyref` | Read one Wasm-GC transit slot |
-| `__kandelo_fork_gc_transit_set_v1` | `(i32, anyref) -> ()` | Write one Wasm-GC transit slot |
-
-These are functions because an imported table takes the lowest table index, so
-the program's own function table would move from index 0. Some engines compile
-`call_indirect` through a nonzero table much more slowly; Chromium's baseline
-tier made every C function-pointer call in an instrumented program pay for it.
-A GC reference never crosses the JavaScript boundary: the host's fixed provider
-module exports both functions.
-
-A module without Wasm-GC state has no such imports. Admission refuses an
-unknown name or signature, and a host without the interface refuses the module
-before instantiation. Program ABI 57 removed a third function, the resume peek,
-and the table that it needed.
-
 ## Fork resume version 1
 
 Module `kandelo.fork-resume.v1` is where a module that can fork saves its

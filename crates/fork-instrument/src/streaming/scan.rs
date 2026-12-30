@@ -66,6 +66,8 @@ pub struct BodySummary {
     pub data_drops: BTreeSet<u32>,
     pub element_drops: BTreeSet<u32>,
     pub has_legacy_eh: bool,
+    /// It puts a Wasm GC object on the operand stack without naming a type of its own.
+    pub makes_object: bool,
     pub has_modern_eh: bool,
 }
 
@@ -510,6 +512,7 @@ fn scan_body(
                 | Operator::CatchAll
                 | Operator::Delegate { .. }
                 | Operator::Rethrow { .. } => out.has_legacy_eh = true,
+                Operator::RefI31 | Operator::RefI31Shared | Operator::AnyConvertExtern => out.makes_object = true,
                 Operator::TryTable { .. } | Operator::Throw { .. } | Operator::ThrowRef => {
                     out.has_modern_eh = true
                 }

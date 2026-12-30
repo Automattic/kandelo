@@ -551,18 +551,6 @@ pub mod abi {
     pub const WPK_FORK_IMPORTED_TABLE_FLAG_TABLE64: u8 = 1 << 0;
     pub const WPK_FORK_IMPORTED_TABLE_KNOWN_FLAGS: u8 = WPK_FORK_IMPORTED_TABLE_FLAG_TABLE64;
 
-    /// ABI 43 structural Wasm GC reconstruction catalog.
-    ///
-    /// GC object identities cannot cross Store or worker boundaries. The
-    /// catalog lets the fresh child allocate the same typed object graph and
-    /// then fill its scalar and reference fields without retaining parent
-    /// instance references.
-    pub const WPK_FORK_GC_CODEC_SECTION: &str = "kandelo.wpk_fork.gc_codec";
-    pub const WPK_FORK_GC_CODEC_MAGIC: [u8; 4] = *b"KFGC";
-    pub const WPK_FORK_GC_CODEC_VERSION: u16 = 1;
-    pub const WPK_FORK_GC_CODEC_HEADER_SIZE: u16 = 16;
-    pub const WPK_FORK_GC_CODEC_LAYOUT_RECORD_SIZE: u16 = 44;
-    pub const WPK_FORK_GC_CODEC_FIELD_RECORD_SIZE: u16 = 12;
 
     /// ABI 43 exact-tag exception reconstruction catalog.
     ///
@@ -583,13 +571,6 @@ pub mod abi {
     pub const WPK_FORK_UNWIND_TRANSPORT_VERSION: u8 = 1;
     pub const WPK_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY: u8 = 0;
 
-    /// Fixed instance-local identities recreated by static initializers.
-    pub const WPK_FORK_STATIC_ROOT_CATALOG_EXPORT: &str = "__wpk_fork_static_root_catalog";
-    pub const WPK_FORK_STATIC_ROOT_CATALOG_SECTION: &str = "kandelo.wpk_fork.static_root_catalog";
-    pub const WPK_FORK_STATIC_ROOT_CATALOG_MAGIC: [u8; 4] = *b"KFSR";
-    pub const WPK_FORK_STATIC_ROOT_CATALOG_VERSION: u16 = 1;
-    pub const WPK_FORK_STATIC_ROOT_CATALOG_HEADER_SIZE: u16 = 12;
-    pub const WPK_FORK_STATIC_ROOT_HARVEST_EXPORT: &str = "__wpk_fork_static_root_harvest";
 
     /// Versioned instrumentation claims required by ABI 43.
     ///
@@ -908,30 +889,12 @@ pub mod abi {
     pub const WPK_FORK_EXCEPTION_IMPORT_ROUTE: &str = "__wpk_fork_ref_exn_route";
 
     pub const WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE: &str = "env";
-    pub const WPK_FORK_REFERENCE_IMPORT_DECODE_ANYREF: &str = "__wpk_fork_ref_decode_anyref";
     pub const WPK_FORK_REFERENCE_IMPORT_DECODE_EXNREF: &str = "__wpk_fork_ref_decode_exnref";
     pub const WPK_FORK_REFERENCE_IMPORT_DECODE_EXTERNREF: &str = "__wpk_fork_ref_decode_externref";
     pub const WPK_FORK_REFERENCE_IMPORT_DECODE_FUNCREF: &str = "__wpk_fork_ref_decode_funcref";
-    pub const WPK_FORK_REFERENCE_IMPORT_ENCODE_ANYREF: &str = "__wpk_fork_ref_encode_anyref";
     pub const WPK_FORK_REFERENCE_IMPORT_ENCODE_EXNREF: &str = "__wpk_fork_ref_encode_exnref";
     pub const WPK_FORK_REFERENCE_IMPORT_ENCODE_EXTERNREF: &str = "__wpk_fork_ref_encode_externref";
     pub const WPK_FORK_REFERENCE_IMPORT_ENCODE_FUNCREF: &str = "__wpk_fork_ref_encode_funcref";
-    pub const WPK_FORK_REFERENCE_IMPORT_GC_BROKER_ENCODE: &str = "__wpk_fork_ref_gc_broker_encode";
-    pub const WPK_FORK_REFERENCE_IMPORT_GC_CAPTURE_LAYOUT: &str =
-        "__wpk_fork_ref_gc_capture_layout";
-    pub const WPK_FORK_REFERENCE_IMPORT_GC_CLAIM: &str = "__wpk_fork_ref_gc_claim";
-    pub const WPK_FORK_REFERENCE_IMPORT_GC_DEFINE: &str = "__wpk_fork_ref_gc_define";
-    pub const WPK_FORK_REFERENCE_IMPORT_GC_I31: &str = "__wpk_fork_ref_gc_i31";
-    pub const WPK_FORK_REFERENCE_IMPORT_GC_LOAD: &str = "__wpk_fork_ref_gc_load";
-    pub const WPK_FORK_REFERENCE_IMPORT_GC_LOOKUP: &str = "__wpk_fork_ref_gc_lookup";
-    pub const WPK_FORK_REFERENCE_IMPORT_GC_PAYLOAD_LEN: &str = "__wpk_fork_ref_gc_payload_len";
-    pub const WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_BEGIN: &str =
-        "__wpk_fork_ref_gc_provenance_begin";
-    pub const WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_END: &str =
-        "__wpk_fork_ref_gc_provenance_end";
-    pub const WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_REF: &str =
-        "__wpk_fork_ref_gc_provenance_ref";
-    pub const WPK_FORK_REFERENCE_IMPORT_GC_ROUTE: &str = "__wpk_fork_ref_gc_route";
     pub const WPK_FORK_REFERENCE_IMPORT_SCRATCH_RELEASE: &str = "__wpk_fork_ref_scratch_release";
     pub const WPK_FORK_REFERENCE_IMPORT_SCRATCH_RESERVE: &str = "__wpk_fork_ref_scratch_reserve";
     pub const WPK_FORK_REFERENCE_IMPORT_VECTOR_APPEND: &str = "__wpk_fork_ref_vector_append";
@@ -947,12 +910,6 @@ pub mod abi {
     pub const WPK_FORK_EXCEPTION_EXPORT_MATERIALIZE: &str = "__wpk_fork_exception_materialize";
     pub const WPK_FORK_EXCEPTION_EXPORT_THROW_RECIPE: &str = "__wpk_fork_ref_exn_throw_recipe";
     pub const WPK_FORK_EXCEPTION_EXPORT_THROW_SLOT: &str = "__wpk_fork_ref_exn_throw_slot";
-    pub const WPK_FORK_REFERENCE_EXPORT_GC_ALLOCATE: &str = "__wpk_fork_ref_gc_allocate";
-    pub const WPK_FORK_REFERENCE_EXPORT_GC_ENCODE_SLOT: &str = "__wpk_fork_ref_gc_encode_slot";
-    pub const WPK_FORK_REFERENCE_EXPORT_GC_FILL: &str = "__wpk_fork_ref_gc_fill";
-    pub const WPK_FORK_REFERENCE_EXPORT_GC_PUBLISH_EXTERNREF: &str =
-        "__wpk_fork_ref_gc_publish_externref";
-    pub const WPK_FORK_REFERENCE_EXPORT_GC_PROBE: &str = "__wpk_fork_ref_gc_probe";
 
     pub const WPK_FORK_EXPORT_MODULE_BOOTSTRAP: &str = "wpk_fork_module_bootstrap";
     pub const WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP: &str = "wpk_fork_module_thread_bootstrap";
@@ -1057,9 +1014,21 @@ pub mod abi {
         },
         ProgramArtifactImport {
             module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
+            name: WPK_FORK_REFERENCE_IMPORT_DECODE_EXTERNREF,
+            params: &[I32],
+            results: &[ExternRef],
+        },
+        ProgramArtifactImport {
+            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
             name: WPK_FORK_REFERENCE_IMPORT_DECODE_FUNCREF,
             params: &[I32],
             results: &[FuncRef],
+        },
+        ProgramArtifactImport {
+            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
+            name: WPK_FORK_REFERENCE_IMPORT_ENCODE_EXTERNREF,
+            params: &[ExternRef],
+            results: &[I32],
         },
         ProgramArtifactImport {
             module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
@@ -1118,78 +1087,6 @@ pub mod abi {
         ProgramArtifactImport {
             module: WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE,
             name: WPK_FORK_EXCEPTION_IMPORT_ROUTE,
-            params: &[I32, I32],
-            results: &[I32],
-        },
-        ProgramArtifactImport {
-            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_REFERENCE_IMPORT_GC_BROKER_ENCODE,
-            params: &[I32],
-            results: &[I32],
-        },
-        ProgramArtifactImport {
-            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_REFERENCE_IMPORT_GC_CAPTURE_LAYOUT,
-            params: &[I32, I32, I32],
-            results: &[I32],
-        },
-        ProgramArtifactImport {
-            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_REFERENCE_IMPORT_GC_CLAIM,
-            params: &[I32],
-            results: &[I32],
-        },
-        ProgramArtifactImport {
-            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_REFERENCE_IMPORT_GC_DEFINE,
-            params: &[I32, I32, I32, I32, I32, Pointer, I32, I32],
-            results: &[],
-        },
-        ProgramArtifactImport {
-            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_REFERENCE_IMPORT_GC_I31,
-            params: &[I32],
-            results: &[I32],
-        },
-        ProgramArtifactImport {
-            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_REFERENCE_IMPORT_GC_LOAD,
-            params: &[I32, I32, I32, I32, I32, Pointer, I32],
-            results: &[I32],
-        },
-        ProgramArtifactImport {
-            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_REFERENCE_IMPORT_GC_LOOKUP,
-            params: &[I32],
-            results: &[I32],
-        },
-        ProgramArtifactImport {
-            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_REFERENCE_IMPORT_GC_PAYLOAD_LEN,
-            params: &[I32, I32, I32],
-            results: &[I32],
-        },
-        ProgramArtifactImport {
-            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_BEGIN,
-            params: &[I32, I32, I32, I32, I64, I64, I32],
-            results: &[I32],
-        },
-        ProgramArtifactImport {
-            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_END,
-            params: &[I32],
-            results: &[],
-        },
-        ProgramArtifactImport {
-            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_REF,
-            params: &[I32, I32, I32],
-            results: &[],
-        },
-        ProgramArtifactImport {
-            module: WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-            name: WPK_FORK_REFERENCE_IMPORT_GC_ROUTE,
             params: &[I32, I32],
             results: &[I32],
         },
@@ -1289,36 +1186,6 @@ pub mod abi {
         ProgramArtifactExport {
             name: WPK_FORK_EXCEPTION_EXPORT_THROW_SLOT,
             params: &[I32],
-            results: &[],
-        },
-        ProgramArtifactExport {
-            name: WPK_FORK_REFERENCE_EXPORT_GC_ALLOCATE,
-            params: &[I32],
-            results: &[],
-        },
-        ProgramArtifactExport {
-            name: WPK_FORK_REFERENCE_EXPORT_GC_ENCODE_SLOT,
-            params: &[I32],
-            results: &[I32],
-        },
-        ProgramArtifactExport {
-            name: WPK_FORK_REFERENCE_EXPORT_GC_FILL,
-            params: &[I32],
-            results: &[],
-        },
-        ProgramArtifactExport {
-            name: WPK_FORK_REFERENCE_EXPORT_GC_PROBE,
-            params: &[I32],
-            results: &[I64],
-        },
-        ProgramArtifactExport {
-            name: WPK_FORK_REFERENCE_EXPORT_GC_PUBLISH_EXTERNREF,
-            params: &[I32, ExternRef],
-            results: &[],
-        },
-        ProgramArtifactExport {
-            name: WPK_FORK_STATIC_ROOT_HARVEST_EXPORT,
-            params: &[],
             results: &[],
         },
         ProgramArtifactExport {

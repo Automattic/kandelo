@@ -190,7 +190,8 @@ pub const CONTROLS: u32 = 5;
 pub const RESUME_ACCESSORS: u32 = wasm_posix_program_abi::abi::WPK_FORK_RESUME_MAP_ACCESSORS as u32;
 
 /// An index nothing may use. One that escapes fails validation.
-const UNPLANNED: u32 = u32::MAX;
+/// No function: this module has no such reference to save, or no fork.
+pub(super) const UNPLANNED: u32 = u32::MAX;
 
 fn add_type(
     types: &mut Vec<FuncType>,
@@ -381,14 +382,6 @@ impl NativeRuntime {
                 inputs.codecs.exnref,
                 inputs.helper_codecs.exnref,
             ),
-            (
-                3,
-                RefType::ANYREF,
-                names::IMPORT_REF_ENCODE_ANYREF,
-                names::IMPORT_REF_DECODE_ANYREF,
-                inputs.codecs.anyref,
-                inputs.helper_codecs.anyref,
-            ),
         ] {
             if !forks {
                 // The pre-pass added the provider's codecs.
@@ -436,6 +429,8 @@ impl NativeRuntime {
             )?;
             codecs[i] = Some(CodecLocation::Import(CodecPair { encode, decode }));
         }
+        // No host makes a Wasm GC object again (`crate::objects`).
+        codecs[3] = inputs.codecs.anyref.map(CodecLocation::Final).or(inputs.helper_codecs.anyref.map(CodecLocation::Helper));
         let library_imports = inputs
             .library
             .then(|| {
@@ -482,7 +477,7 @@ impl NativeRuntime {
                     funcref: pair(0)?,
                     externref: pair(1)?,
                     exnref: pair(2)?,
-                    anyref: pair(3)?,
+                    anyref: if codecs[3].is_some() { pair(3)? } else { CodecPair { encode: UNPLANNED, decode: UNPLANNED } },
                 })
             })
             .transpose()?;

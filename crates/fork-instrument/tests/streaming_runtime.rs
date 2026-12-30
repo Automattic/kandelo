@@ -250,7 +250,7 @@ fn native_runtime_resolves_reserved_provider_ordinals_and_rejects_conflicts_or_o
     let base = runtime.imports_plan().helper_function_base();
     assert_eq!(runtime.indices().codecs.exnref.encode, base + 8);
     assert_eq!(runtime.indices().codecs.exnref.decode, base + 9);
-    assert_eq!(runtime.imports_plan().len(), 14, "no unused exnref imports");
+    assert_eq!(runtime.imports_plan().len(), 12, "no unused exnref imports");
     let body = runtime.emit_control(1, 1024).unwrap().into_raw_body();
     let body = wasmparser::FunctionBody::new(wasmparser::BinaryReader::new(&body, 0));
     assert!(

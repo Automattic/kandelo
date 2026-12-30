@@ -1648,12 +1648,11 @@ pub(crate) fn render_ts_module() -> String {
              export const FORK_CORE_FAULT = {}n;\n\
              export const FORK_CORE_FRAMES = {} as const;\n\
              export const ForkCoreOperation = {{ Cancel: {}, SaveTables: {}, RestoreTables: {}, Save: {}, Seal: {}, Resume: {}, ResumeExhausted: {}, ResumeChild: {}, Finish: {} }} as const;\n\
-             export const ForkCoreStep = {{ Done: {}, Call: {}, WriteIdentity: {}, CheckIdentity: {}, References: {}, AddRecords: {} }} as const;\n\
-             export const ForkCoreMake = {{ Publish: {}, Allocate: {}, Fill: {}, Exception: {} }} as const;\n\n",
+             export const ForkCoreStep = {{ Done: {}, Call: {}, WriteIdentity: {}, CheckIdentity: {}, References: {}, AddRecords: {} }} as const;\n\n",
             f::FAULT, f::FRAMES, f::CANCEL, f::SAVE_TABLES, f::RESTORE_TABLES,
             f::SAVE, f::SEAL, f::RESUME, f::RESUME_EXHAUSTED, f::RESUME_CHILD, f::FINISH,
             f::STEP_DONE, f::STEP_CALL, f::STEP_WRITE_IDENTITY, f::STEP_CHECK_IDENTITY, f::STEP_REFERENCES,
-            f::STEP_ADD_RECORDS, f::MAKE_PUBLISH, f::MAKE_ALLOCATE, f::MAKE_FILL, f::MAKE_EXCEPTION,
+            f::STEP_ADD_RECORDS,
         ));
     }
     {
@@ -2149,33 +2148,6 @@ pub(crate) fn render_ts_module() -> String {
             "export const WPK_FORK_EXCEPTION_CODEC_{name} = {value} as const;\n"
         ));
     }
-    out.push_str(&format!(
-        "export const WPK_FORK_GC_CODEC_SECTION = {:?} as const;\n",
-        shared::abi::WPK_FORK_GC_CODEC_SECTION
-    ));
-    out.push_str(&format!(
-        "export const WPK_FORK_GC_CODEC_MAGIC = {:?} as const;\n",
-        shared::abi::WPK_FORK_GC_CODEC_MAGIC,
-    ));
-    for (name, value) in [
-        ("VERSION", u32::from(shared::abi::WPK_FORK_GC_CODEC_VERSION)),
-        (
-            "HEADER_SIZE",
-            u32::from(shared::abi::WPK_FORK_GC_CODEC_HEADER_SIZE),
-        ),
-        (
-            "LAYOUT_RECORD_SIZE",
-            u32::from(shared::abi::WPK_FORK_GC_CODEC_LAYOUT_RECORD_SIZE),
-        ),
-        (
-            "FIELD_RECORD_SIZE",
-            u32::from(shared::abi::WPK_FORK_GC_CODEC_FIELD_RECORD_SIZE),
-        ),
-    ] {
-        out.push_str(&format!(
-            "export const WPK_FORK_GC_CODEC_{name} = {value} as const;\n"
-        ));
-    }
     for (name, value) in [
         (
             "WPK_FORK_UNWIND_TAG_IMPORT_MODULE",
@@ -2189,18 +2161,6 @@ pub(crate) fn render_ts_module() -> String {
             "WPK_FORK_UNWIND_TRANSPORT_SECTION",
             shared::abi::WPK_FORK_UNWIND_TRANSPORT_SECTION,
         ),
-        (
-            "WPK_FORK_STATIC_ROOT_CATALOG_EXPORT",
-            shared::abi::WPK_FORK_STATIC_ROOT_CATALOG_EXPORT,
-        ),
-        (
-            "WPK_FORK_STATIC_ROOT_CATALOG_SECTION",
-            shared::abi::WPK_FORK_STATIC_ROOT_CATALOG_SECTION,
-        ),
-        (
-            "WPK_FORK_STATIC_ROOT_HARVEST_EXPORT",
-            shared::abi::WPK_FORK_STATIC_ROOT_HARVEST_EXPORT,
-        ),
     ] {
         out.push_str(&format!("export const {name} = {value:?} as const;\n"));
     }
@@ -2213,21 +2173,9 @@ pub(crate) fn render_ts_module() -> String {
             "WPK_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY",
             u32::from(shared::abi::WPK_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY),
         ),
-        (
-            "WPK_FORK_STATIC_ROOT_CATALOG_VERSION",
-            u32::from(shared::abi::WPK_FORK_STATIC_ROOT_CATALOG_VERSION),
-        ),
-        (
-            "WPK_FORK_STATIC_ROOT_CATALOG_HEADER_SIZE",
-            u32::from(shared::abi::WPK_FORK_STATIC_ROOT_CATALOG_HEADER_SIZE),
-        ),
     ] {
         out.push_str(&format!("export const {name} = {value} as const;\n"));
     }
-    out.push_str(&format!(
-        "export const WPK_FORK_STATIC_ROOT_CATALOG_MAGIC = {:?} as const;\n",
-        shared::abi::WPK_FORK_STATIC_ROOT_CATALOG_MAGIC,
-    ));
     for (name, value) in [
         (
             "WPK_FORK_IMPORTED_GLOBALS_SECTION",
@@ -2597,10 +2545,6 @@ pub(crate) fn render_ts_module() -> String {
             shared::abi::WPK_FORK_EXPORT_MODULE_TABLE_BASELINE,
         ),
         (
-            "WPK_FORK_REFERENCE_IMPORT_DECODE_ANYREF",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_DECODE_ANYREF,
-        ),
-        (
             "WPK_FORK_REFERENCE_IMPORT_DECODE_EXNREF",
             shared::abi::WPK_FORK_REFERENCE_IMPORT_DECODE_EXNREF,
         ),
@@ -2611,10 +2555,6 @@ pub(crate) fn render_ts_module() -> String {
         (
             "WPK_FORK_REFERENCE_IMPORT_DECODE_FUNCREF",
             shared::abi::WPK_FORK_REFERENCE_IMPORT_DECODE_FUNCREF,
-        ),
-        (
-            "WPK_FORK_REFERENCE_IMPORT_ENCODE_ANYREF",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_ENCODE_ANYREF,
         ),
         (
             "WPK_FORK_REFERENCE_IMPORT_ENCODE_EXNREF",
@@ -2631,74 +2571,6 @@ pub(crate) fn render_ts_module() -> String {
         (
             "WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE",
             shared::abi::WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE,
-        ),
-        (
-            "WPK_FORK_REFERENCE_IMPORT_GC_BROKER_ENCODE",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_GC_BROKER_ENCODE,
-        ),
-        (
-            "WPK_FORK_REFERENCE_IMPORT_GC_CAPTURE_LAYOUT",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_GC_CAPTURE_LAYOUT,
-        ),
-        (
-            "WPK_FORK_REFERENCE_IMPORT_GC_CLAIM",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_GC_CLAIM,
-        ),
-        (
-            "WPK_FORK_REFERENCE_IMPORT_GC_DEFINE",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_GC_DEFINE,
-        ),
-        (
-            "WPK_FORK_REFERENCE_IMPORT_GC_I31",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_GC_I31,
-        ),
-        (
-            "WPK_FORK_REFERENCE_IMPORT_GC_LOAD",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_GC_LOAD,
-        ),
-        (
-            "WPK_FORK_REFERENCE_IMPORT_GC_LOOKUP",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_GC_LOOKUP,
-        ),
-        (
-            "WPK_FORK_REFERENCE_IMPORT_GC_PAYLOAD_LEN",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_GC_PAYLOAD_LEN,
-        ),
-        (
-            "WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_BEGIN",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_BEGIN,
-        ),
-        (
-            "WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_END",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_END,
-        ),
-        (
-            "WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_REF",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_REF,
-        ),
-        (
-            "WPK_FORK_REFERENCE_IMPORT_GC_ROUTE",
-            shared::abi::WPK_FORK_REFERENCE_IMPORT_GC_ROUTE,
-        ),
-        (
-            "WPK_FORK_REFERENCE_EXPORT_GC_ALLOCATE",
-            shared::abi::WPK_FORK_REFERENCE_EXPORT_GC_ALLOCATE,
-        ),
-        (
-            "WPK_FORK_REFERENCE_EXPORT_GC_ENCODE_SLOT",
-            shared::abi::WPK_FORK_REFERENCE_EXPORT_GC_ENCODE_SLOT,
-        ),
-        (
-            "WPK_FORK_REFERENCE_EXPORT_GC_FILL",
-            shared::abi::WPK_FORK_REFERENCE_EXPORT_GC_FILL,
-        ),
-        (
-            "WPK_FORK_REFERENCE_EXPORT_GC_PUBLISH_EXTERNREF",
-            shared::abi::WPK_FORK_REFERENCE_EXPORT_GC_PUBLISH_EXTERNREF,
-        ),
-        (
-            "WPK_FORK_REFERENCE_EXPORT_GC_PROBE",
-            shared::abi::WPK_FORK_REFERENCE_EXPORT_GC_PROBE,
         ),
         (
             "WPK_FORK_REFERENCE_IMPORT_SCRATCH_RELEASE",
@@ -7987,12 +7859,10 @@ fn custom_sections() -> Value {
         shared::abi::ABI_CUSTOM_SECTION,
         shared::abi::WPK_FORK_CAPABILITIES_SECTION,
         shared::abi::WPK_FORK_EXCEPTION_CODEC_SECTION,
-        shared::abi::WPK_FORK_GC_CODEC_SECTION,
         shared::abi::WPK_FORK_LINKED_FRAME_FORMAT_SECTION,
         shared::abi::WPK_FORK_IMPORTED_GLOBALS_SECTION,
         shared::abi::WPK_FORK_IMPORTED_TABLES_SECTION,
         shared::abi::WPK_FORK_MODULE_STATE_FORMAT_SECTION,
-        shared::abi::WPK_FORK_STATIC_ROOT_CATALOG_SECTION,
         shared::abi::WPK_FORK_UNWIND_TRANSPORT_SECTION,
     ];
     sections.sort();
@@ -8098,9 +7968,7 @@ fn program_artifact() -> Value {
         WPK_FORK_CAPABILITIES_VERSION, WPK_FORK_EXCEPTION_CODEC_HEADER_SIZE,
         WPK_FORK_EXCEPTION_CODEC_IMPORT_MODULE, WPK_FORK_EXCEPTION_CODEC_SECTION,
         WPK_FORK_EXCEPTION_CODEC_TAG_RECORD_SIZE, WPK_FORK_EXCEPTION_CODEC_VERSION,
-        WPK_FORK_EXCEPTION_IMPORT_ACTIVATION, WPK_FORK_GC_CODEC_FIELD_RECORD_SIZE,
-        WPK_FORK_GC_CODEC_HEADER_SIZE, WPK_FORK_GC_CODEC_LAYOUT_RECORD_SIZE,
-        WPK_FORK_GC_CODEC_MAGIC, WPK_FORK_GC_CODEC_SECTION, WPK_FORK_GC_CODEC_VERSION,
+        WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
         WPK_FORK_IMPORTED_GLOBAL_FLAG_MUTABLE, WPK_FORK_IMPORTED_GLOBAL_FLAG_SHARED,
         WPK_FORK_IMPORTED_GLOBAL_KNOWN_FLAGS, WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE,
         WPK_FORK_IMPORTED_GLOBALS_MAGIC, WPK_FORK_IMPORTED_GLOBALS_RECORD_HEADER_SIZE,
@@ -8147,10 +8015,8 @@ fn program_artifact() -> Value {
         WPK_FORK_MODULE_STATE_TABLE_PAGE_HEADER_SIZE, WPK_FORK_MODULE_STATE_TABLE_PAGE_SHIFT,
         WPK_FORK_MODULE_STATE_TABLE_RUN_HEADER_SIZE,
         WPK_FORK_PROCESS_IMPORT, WPK_FORK_REQUIRED_EXPORTS,
-        WPK_FORK_REQUIRED_IMPORTS, WPK_FORK_STATIC_ROOT_CATALOG_EXPORT,
-        WPK_FORK_STATIC_ROOT_CATALOG_HEADER_SIZE, WPK_FORK_STATIC_ROOT_CATALOG_MAGIC,
-        WPK_FORK_STATIC_ROOT_CATALOG_SECTION, WPK_FORK_STATIC_ROOT_CATALOG_VERSION,
-        WPK_FORK_STATIC_ROOT_HARVEST_EXPORT, WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
+        WPK_FORK_REQUIRED_IMPORTS,
+        WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
         WPK_FORK_UNWIND_TAG_IMPORT_NAME, WPK_FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY,
         WPK_FORK_UNWIND_TRANSPORT_SECTION, WPK_FORK_UNWIND_TRANSPORT_VERSION,
         wpk_fork_linked_chunk_header_size, wpk_fork_linked_node_header_size,
@@ -8701,46 +8567,6 @@ fn program_artifact() -> Value {
     );
     exception_codec.insert("version".into(), json!(WPK_FORK_EXCEPTION_CODEC_VERSION));
 
-    let mut gc_codec: JsonMap = BTreeMap::new();
-    gc_codec.insert(
-        "field_record".into(),
-        json!({
-            "size": WPK_FORK_GC_CODEC_FIELD_RECORD_SIZE,
-            "fields": [
-                {"name": "storage", "offset": 0, "size": 1},
-                {"name": "flags", "offset": 1, "size": 1},
-                {"name": "reserved", "offset": 2, "size": 2},
-                {"name": "scalar_offset_or_none", "offset": 4, "size": 4},
-                {"name": "reference_ordinal_or_none", "offset": 8, "size": 4}
-            ]
-        }),
-    );
-    gc_codec.insert("header_size".into(), json!(WPK_FORK_GC_CODEC_HEADER_SIZE));
-    gc_codec.insert(
-        "layout_record".into(),
-        json!({
-            "size": WPK_FORK_GC_CODEC_LAYOUT_RECORD_SIZE,
-            "fields": [
-                {"name": "layout_id", "offset": 0, "size": 4},
-                {"name": "type_ordinal", "offset": 4, "size": 4},
-                {"name": "kind", "offset": 8, "size": 1},
-                {"name": "constructor", "offset": 9, "size": 1},
-                {"name": "flags", "offset": 10, "size": 2},
-                {"name": "snapshot_scalar_len_or_stride", "offset": 12, "size": 4},
-                {"name": "field_start", "offset": 16, "size": 4},
-                {"name": "field_count", "offset": 20, "size": 4},
-                {"name": "super_type_ordinal_or_none", "offset": 24, "size": 4},
-                {"name": "base_layout_id", "offset": 28, "size": 4},
-                {"name": "auxiliary", "offset": 32, "size": 4},
-                {"name": "provenance_scalar_len", "offset": 36, "size": 4},
-                {"name": "provenance_ref_count", "offset": 40, "size": 4}
-            ]
-        }),
-    );
-    gc_codec.insert("magic_bytes".into(), json!(WPK_FORK_GC_CODEC_MAGIC));
-    gc_codec.insert("section".into(), json!(WPK_FORK_GC_CODEC_SECTION));
-    gc_codec.insert("version".into(), json!(WPK_FORK_GC_CODEC_VERSION));
-
     let mut unwind_transport: JsonMap = BTreeMap::new();
     unwind_transport.insert(
         "import".into(),
@@ -8756,29 +8582,6 @@ fn program_artifact() -> Value {
     );
     unwind_transport.insert("section".into(), json!(WPK_FORK_UNWIND_TRANSPORT_SECTION));
     unwind_transport.insert("version".into(), json!(WPK_FORK_UNWIND_TRANSPORT_VERSION));
-
-    let mut static_root_catalog: JsonMap = BTreeMap::new();
-    static_root_catalog.insert("export".into(), json!(WPK_FORK_STATIC_ROOT_CATALOG_EXPORT));
-    static_root_catalog.insert(
-        "harvest_export".into(),
-        json!(WPK_FORK_STATIC_ROOT_HARVEST_EXPORT),
-    );
-    static_root_catalog.insert(
-        "header_size".into(),
-        json!(WPK_FORK_STATIC_ROOT_CATALOG_HEADER_SIZE),
-    );
-    static_root_catalog.insert(
-        "magic_bytes".into(),
-        json!(WPK_FORK_STATIC_ROOT_CATALOG_MAGIC),
-    );
-    static_root_catalog.insert(
-        "section".into(),
-        json!(WPK_FORK_STATIC_ROOT_CATALOG_SECTION),
-    );
-    static_root_catalog.insert(
-        "version".into(),
-        json!(WPK_FORK_STATIC_ROOT_CATALOG_VERSION),
-    );
 
     let mut capabilities: JsonMap = BTreeMap::new();
     capabilities.insert("section".into(), json!(WPK_FORK_CAPABILITIES_SECTION));
@@ -8809,14 +8612,6 @@ fn program_artifact() -> Value {
     fork.insert(
         "exception_codec".into(),
         Value::Object(exception_codec.into_iter().collect()),
-    );
-    fork.insert(
-        "gc_codec".into(),
-        Value::Object(gc_codec.into_iter().collect()),
-    );
-    fork.insert(
-        "static_root_catalog".into(),
-        Value::Object(static_root_catalog.into_iter().collect()),
     );
     fork.insert(
         "unwind_transport".into(),
@@ -10540,12 +10335,9 @@ mod tests {
             json!(16)
         );
         assert_eq!(fork["imported_tables"]["record_header_size"], json!(24));
-        assert_eq!(fork["gc_codec"]["magic_bytes"], json!([75, 70, 71, 67]));
-        assert_eq!(fork["gc_codec"]["layout_record"]["size"], json!(44));
-        assert_eq!(fork["gc_codec"]["field_record"]["size"], json!(12));
 
         let imports = fork["required_imports"].as_array().unwrap();
-        assert_eq!(imports.len(), 40);
+        assert_eq!(imports.len(), 30);
         assert_eq!(
             imports[0],
             json!({
@@ -10571,30 +10363,9 @@ mod tests {
                     == json!(["i32", "i32", "i32", "i32", "ptr", "i32", "ptr", "i32"])
                 && entry["results"] == json!([])
         }));
-        assert!(imports.iter().any(|entry| {
-            entry["name"] == json!("__wpk_fork_ref_gc_define")
-                && entry["params"]
-                    == json!(["i32", "i32", "i32", "i32", "i32", "ptr", "i32", "i32"])
-                && entry["results"] == json!([])
-        }));
-        assert!(imports.iter().any(|entry| {
-            entry["name"] == json!("__wpk_fork_ref_gc_provenance_begin")
-                && entry["params"] == json!(["i32", "i32", "i32", "i32", "i64", "i64", "i32"])
-                && entry["results"] == json!(["i32"])
-        }));
-        assert!(imports.iter().any(|entry| {
-            entry["name"] == json!("__wpk_fork_ref_gc_provenance_ref")
-                && entry["params"] == json!(["i32", "i32", "i32"])
-                && entry["results"] == json!([])
-        }));
-        assert!(imports.iter().any(|entry| {
-            entry["name"] == json!("__wpk_fork_ref_gc_provenance_end")
-                && entry["params"] == json!(["i32"])
-                && entry["results"] == json!([])
-        }));
 
         let exports = fork["required_exports"].as_array().unwrap();
-        assert_eq!(exports.len(), 26);
+        assert_eq!(exports.len(), 20);
         assert!(exports.iter().any(|entry| {
             entry["name"] == json!("__wpk_fork_exception_materialize")
                 && entry["params"] == json!(["i32"])
@@ -10604,21 +10375,6 @@ mod tests {
             entry["name"] == json!("__wpk_fork_ref_decode_exnref")
                 && entry["params"] == json!(["i32"])
                 && entry["results"] == json!(["exnref"])
-        }));
-        assert!(exports.iter().any(|entry| {
-            entry["name"] == json!("__wpk_fork_ref_gc_probe")
-                && entry["params"] == json!(["i32"])
-                && entry["results"] == json!(["i64"])
-        }));
-        assert!(exports.iter().any(|entry| {
-            entry["name"] == json!("__wpk_fork_ref_gc_publish_externref")
-                && entry["params"] == json!(["i32", "externref"])
-                && entry["results"] == json!([])
-        }));
-        assert!(exports.iter().any(|entry| {
-            entry["name"] == json!("__wpk_fork_static_root_harvest")
-                && entry["params"] == json!([])
-                && entry["results"] == json!([])
         }));
         assert!(exports.iter().any(|entry| {
             entry["name"] == json!("wpk_fork_state")
@@ -10641,12 +10397,10 @@ mod tests {
             json!([
                 "kandelo.wpk_fork.capabilities",
                 "kandelo.wpk_fork.exception_codec",
-                "kandelo.wpk_fork.gc_codec",
                 "kandelo.wpk_fork.imported_globals",
                 "kandelo.wpk_fork.imported_tables",
                 "kandelo.wpk_fork.linked_frames",
                 "kandelo.wpk_fork.module_state",
-                "kandelo.wpk_fork.static_root_catalog",
                 "kandelo.wpk_fork.unwind_transport",
                 "wasm-posix-abi"
             ])
@@ -10660,8 +10414,6 @@ mod tests {
             "export const WPK_FORK_EXPORT_MODULE_STATE_FINISH_RESTORE = \"wpk_fork_module_state_finish_restore\" as const;",
             "export const WPK_FORK_CAP_ACTIVATION_STATE_SAFE = 4 as const;",
             "export const WPK_FORK_EXCEPTION_CODEC_SECTION = \"kandelo.wpk_fork.exception_codec\" as const;",
-            "export const WPK_FORK_GC_CODEC_SECTION = \"kandelo.wpk_fork.gc_codec\" as const;",
-            "export const WPK_FORK_GC_CODEC_LAYOUT_RECORD_SIZE = 44 as const;",
             "name: \"wpk_fork_rewind_end\", params: [], results: []",
         ] {
             assert!(

@@ -33,8 +33,6 @@ import {
   WPK_FORK_CAPABILITIES_VERSION as FORK_CAPABILITIES_VERSION,
   WPK_FORK_REQUIRED_EXPORTS,
 } from "../src/generated/abi";
-import { ForkAnyrefTransitTable } from "../src/program/fork-anyref-transit";
-import { DECLARATION_IMPORTS } from "../src/program/program-extensions";
 import { continuationLibraryImports } from "../src/program/continuation-library";
 import {
   CONTINUATION_LIBRARY_MODULE,
@@ -42,7 +40,6 @@ import {
   FORK_RESUME_FRAME_RESERVE,
   FORK_RESUME_IN_PLACE,
   FORK_RESUME_MODULE,
-  FORK_TABLES_MODULE,
   LOADER_FORK_STAND_IN,
 } from "../src/generated/program-extensions";
 import {
@@ -264,8 +261,8 @@ interface TestForkActivationOwner {
  * The real worker binds state arenas and typed codecs. These fixtures never
  * execute a continuation, so inert functions are sufficient; tables and the
  * private exception tag still use their exact WebAssembly types. The owner
- * serves the `kandelo.fork-tables.v1` namespace, and the frame storage each
- * activation imports from `kandelo.fork-resume.v1`.
+ * serves the frame storage that each activation imports from
+ * `kandelo.fork-resume.v1`.
  */
 function createTestForkActivationOwner(): TestForkActivationOwner {
   const prepares: DylinkForkActivationRequest[] = [];
@@ -276,7 +273,6 @@ function createTestForkActivationOwner(): TestForkActivationOwner {
   const unregistered: number[] = [];
   const wrappedImports: WebAssembly.Imports[] = [];
   const active = new Set<number>();
-  const gcTransit = new ForkAnyrefTransitTable();
   const unwindTag = createForkUnwindTag();
   const forkImport = () => -12;
   const emptyProgram = new WebAssembly.Instance(
@@ -285,10 +281,6 @@ function createTestForkActivationOwner(): TestForkActivationOwner {
 
   const owner: DylinkForkActivationOwner = {
     role: LIBRARY_ROLES.forking,
-    programExtensionImports: {
-      [FORK_TABLES_MODULE]: { ...gcTransit.accessors },
-      ...DECLARATION_IMPORTS,
-    },
     activationExtensions: [FORK_RESUME_MODULE, CONTINUATION_LIBRARY_MODULE],
     prepare(request) {
       const { activationId } = request;
@@ -377,7 +369,7 @@ function createTestForkActivationOwner(): TestForkActivationOwner {
 
 /** Options of a program that can fork, as `buildDlopenImports` makes them. */
 const withOwner = (owner: DylinkForkActivationOwner): Partial<LibraryOptions> => ({
-  forkActivationOwner: owner, programExtensionImports: owner.programExtensionImports,
+  forkActivationOwner: owner,
 });
 
 const call = (library: LoadedLibrary, name: string, ...args: (number | bigint)[]): unknown =>

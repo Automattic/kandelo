@@ -620,29 +620,6 @@
     },
     {
       "kind": "function",
-      "module": "kandelo.fork-tables.v1",
-      "name": "__kandelo_fork_gc_transit_get_v1",
-      "params": [
-        "i32"
-      ],
-      "required_exports": [],
-      "results": [
-        "anyref"
-      ]
-    },
-    {
-      "kind": "function",
-      "module": "kandelo.fork-tables.v1",
-      "name": "__kandelo_fork_gc_transit_set_v1",
-      "params": [
-        "i32",
-        "anyref"
-      ],
-      "required_exports": [],
-      "results": []
-    },
-    {
-      "kind": "function",
       "memory64": false,
       "module": "kandelo.fork-resume.v1",
       "name": "__kandelo_fork_frame_reserve_v1",

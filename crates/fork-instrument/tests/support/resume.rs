@@ -46,19 +46,10 @@ pub fn run(input: &[u8], depth: usize, script: &str, arguments: &[&str]) {
             write(&format!("resume-{}.wasm", name.join("-")), &code.bytes);
         }
     }
-    let wasm = |text: &str| wat::parse_str(text).unwrap();
-    write("transit.wasm", &wasm("(module (table (export \"transit\") 128 anyref))"));
-    write(
-        "imported.wasm",
-        &wasm(
-            "(module (type $pair (struct (field i32)))
-              (global (export \"root\") (ref $pair) (struct.new $pair (i32.const 41))))",
-        ),
-    );
     for (name, source) in [
         ("test.mjs", script),
         ("fork_host.mjs", include_str!("../fixtures/fork_host.mjs")),
-        ("gc_recipe_host.mjs", include_str!("../fixtures/gc_recipe_host.mjs")),
+        ("reference_host.mjs", include_str!("../fixtures/reference_host.mjs")),
         ("exception_recipe_host.cjs", include_str!("../fixtures/exception_recipe_host.cjs")),
         ("table_record_host.cjs", include_str!("../fixtures/table_record_host.cjs")),
     ] {

@@ -119,7 +119,7 @@ describe("stack capture", () => {
       if (entry.name in namespace) continue;
       if (entry.kind === "function") namespace[entry.name] = () => { throw new Error(`unexpected ${entry.name}`); };
       else if (entry.kind === "global") namespace[entry.name] = entry.name.includes("generation") ? 0n : 7;
-      else if (entry.kind === "table") namespace[entry.name] = new WebAssembly.Table({ element: entry.name === "__wpk_fork_ref_gc_transit" ? "anyref" : "anyfunc", initial: 128 });
+      else if (entry.kind === "table") namespace[entry.name] = new WebAssembly.Table({ element: "anyfunc", initial: 128 });
       else if (entry.kind === "tag") namespace[entry.name] = new WebAssembly.Tag({ parameters: [] });
       else throw new Error(`unexpected import ${entry.kind}`);
     }

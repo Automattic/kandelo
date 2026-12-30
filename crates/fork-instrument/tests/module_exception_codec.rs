@@ -17,7 +17,7 @@ fn codec_fixture() -> Vec<u8> {
           (tag $empty)
           (tag $scalars (param i32 i64 f32 f64 v128))
           (tag $references
-            (param (ref null extern) (ref null func) (ref null exn) (ref null any))))
+            (param (ref null extern) (ref null func) (ref null exn))))
         "#,
     )
     .expect("codec fixture WAT")
@@ -71,7 +71,7 @@ fn descriptor_records_exact_scalar_and_reference_layouts() {
     assert_eq!(u32::from_le_bytes(references[8..12].try_into().unwrap()), 0,);
     assert_eq!(
         u32::from_le_bytes(references[12..16].try_into().unwrap()),
-        4,
+        3,
     );
 }
 

@@ -240,8 +240,7 @@
     i32.const 1 local.get $function ref.cast (ref $seven_type) call_ref $seven_type
     i32.const 8 i32.eq call $require
     local.get $small ref.cast (ref i31) i31.get_s i32.const 42 i32.eq call $require
-    local.get $pair struct.get $pair 0 local.get $pair struct.get $pair 1 i32.add
-    i32.const 11 i32.eq call $require
+    local.get $pair struct.get $pair 0 local.get $pair struct.get $pair 1 i32.add i32.const 11 i32.eq call $require
     local.get $exception throw_ref)
 
   ;; Suspends twice, the first time inside a call, on a stack slot of its

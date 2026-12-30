@@ -19,7 +19,6 @@ import {
   FORK_RESUME_FRAME_RESERVE,
   FORK_RESUME_IN_PLACE,
   FORK_RESUME_MODULE,
-  FORK_TABLES_MODULE,
 } from "../generated/program-extensions";
 import type { WasmGuestPointer } from "./wasm-guest-pointer";
 
@@ -126,11 +125,6 @@ export class ForkProcessContinuationCoordinator {
         ? { [CONTINUATION_RESUME_MODULE]: { [CONTINUATION_RESUME_SITES]: continuationSites } }
         : {}),
     };
-  }
-
-  /** The `kandelo.fork-tables.v1` namespace, shared by every activation in this Worker. */
-  forkTablesImports(): WebAssembly.Imports {
-    return { [FORK_TABLES_MODULE]: { ...this.registry.gcTransitAccessors() } };
   }
 
   private run(operation: number, next: "idle" | "saving" | "resuming", at = 0): void {

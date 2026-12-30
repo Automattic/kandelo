@@ -1,7 +1,6 @@
 //! Raw input must not carry a previous activation or private recipe runtime.
 use crate::{
-    linked_frames, module_exception_codec, module_gc_codec, runtime::names,
-    static_reference_catalog, streaming::Scan,
+    linked_frames, module_exception_codec, runtime::names, streaming::Scan,
 };
 use anyhow::{Result, ensure};
 use wasm_posix_program_abi::{abi, program_extensions::fork_resume_v1};
@@ -15,12 +14,7 @@ fn reserved_export(name: &str) -> bool {
     abi::WPK_FORK_REQUIRED_EXPORTS
         .iter()
         .any(|entry| entry.name == name)
-        || matches!(
-            name,
-            crate::FUNCTION_CATALOG_EXPORT
-                | static_reference_catalog::EXPORT
-                | static_reference_catalog::HARVEST_EXPORT
-        )
+        || name == crate::FUNCTION_CATALOG_EXPORT
         || name.starts_with(abi::WPK_FORK_GLOBAL_CATALOG_EXPORT_PREFIX)
         || name.starts_with(abi::WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX)
 }
@@ -31,14 +25,12 @@ fn reserved_section(name: &str) -> bool {
         abi::WPK_FORK_CAPABILITIES_SECTION
             | linked_frames::LINKED_FRAME_FORMAT_SECTION
             | module_exception_codec::FORMAT_SECTION
-            | module_gc_codec::FORMAT_SECTION
             | abi::WPK_FORK_MODULE_STATE_FORMAT_SECTION
             | abi::WPK_FORK_IMPORTED_TABLES_SECTION
             | abi::WPK_FORK_IMPORTED_GLOBALS_SECTION
             // A program with continuations but no fork has only these two.
             | abi::WPK_FORK_RESUME_HEADER_SECTION
             | abi::WPK_FORK_RESUME_MAP_SECTION
-            | static_reference_catalog::FORMAT_SECTION
             | abi::WPK_FORK_BOUNDARIES_SECTION
             | crate::UNWIND_TRANSPORT_SECTION
             | crate::DLOPEN_CONTRACT_SECTION
@@ -83,8 +75,6 @@ pub fn reject_instrumented_input(input: &[u8]) -> Result<()> {
                                 | names::IMPORT_REF_DECODE_EXTERNREF
                                 | names::IMPORT_REF_ENCODE_EXNREF
                                 | names::IMPORT_REF_DECODE_EXNREF
-                                | names::IMPORT_REF_ENCODE_ANYREF
-                                | names::IMPORT_REF_DECODE_ANYREF
                         ));
                 ensure!(
                     !reserved,

@@ -69,7 +69,6 @@ describe("drainRetainedInstances", () => {
 // a new helper on process or kernel memory cannot be forgotten.
 const NEEDS_NO_DRAIN: Record<string, string> = {
   "host/src/program/process-trap.ts": "the trap module imports no memory",
-  "host/src/program/fork-anyref-transit.ts": "the transit table module imports no memory",
   "host/src/program/fork-on-demand-resume.ts": "instantiateResumeCode checks and records each instance that imports a memory",
   "host/src/kernel/instance.ts": "the kernel Worker's kernel; that Worker does not retain instances",
   "host/src/kernel/process-memory-imports.ts": "the kernel Worker's comparator; that Worker does not retain instances",

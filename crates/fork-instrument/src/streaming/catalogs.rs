@@ -1,10 +1,7 @@
-//! Immutable function/resume identities and a transient static-GC harvest.
+//! Immutable function/resume identities.
 use super::*;
 use anyhow::{Context, Result, ensure};
 use wasm_encoder::{ConstExpr, ExportKind, RefType, TableType, reencode::Reencode};
-
-mod static_roots;
-pub use static_roots::*;
 
 /// Freeze original function ordinals plus the explicit bootstrap entry.
 /// Provider/runtime helpers have no source-level function identity.

@@ -3,7 +3,7 @@
 use wasm_posix_shared::program_extensions::{
     self, clock_v1 as clock, kgpu_v2 as kgpu2, klog_v1 as klog, loader_v3 as loader, stack_v2 as stack,
     stat_cache_v1 as stat_cache, memory_group_v3 as group, memory_group_growth_v1 as growth,
-    fork_tables_v1 as fork_tables, fork_resume_v1 as fork_resume,
+    fork_resume_v1 as fork_resume,
     continuation_library_v1 as continuation_library, continuation_resume_v3 as continuation_resume,
     fork_functions_v1 as fork_functions,
 };
@@ -83,9 +83,6 @@ fn render() -> Rendered {
         ("SYSCALL_SUBMIT_IMPORT", syscall_submit::IMPORT),
         ("MEMORY_GROUP_GROWTH_MODULE", growth::MODULE),
         ("MEMORY_GROUP_GROWTH_IMPORT", growth::IMPORT),
-        ("FORK_TABLES_MODULE", fork_tables::MODULE),
-        ("FORK_TABLES_GC_TRANSIT_GET", fork_tables::GC_TRANSIT_GET),
-        ("FORK_TABLES_GC_TRANSIT_SET", fork_tables::GC_TRANSIT_SET),
         ("FORK_RESUME_MODULE", fork_resume::MODULE),
         ("FORK_RESUME_FRAME_RESERVE", fork_resume::FRAME_RESERVE),
         ("FORK_RESUME_FRAME_COMMIT", fork_resume::FRAME_COMMIT),
@@ -286,19 +283,6 @@ fn render() -> Rendered {
             "params":["i32"],"results":["i32"],"version":growth::VERSION,
             "status":"required by the opt-in grouped SDK; old virtual pages or -1",
         }]) else { unreachable!() };
-    extensions.extend(fork_tables::FUNCTIONS.iter().map(|(name, params, results)| {
-            let value = |code: &u8| match *code {
-                fork_tables::I32 => "i32",
-                fork_tables::ANYREF => "anyref",
-                _ => unreachable!("undeclared fork-tables value type"),
-            };
-            serde_json::json!({
-                "module":fork_tables::MODULE,"name":name,"kind":"function",
-                "params":params.iter().map(value).collect::<Vec<_>>(),
-                "results":results.iter().map(value).collect::<Vec<_>>(),
-                "required_exports":[],
-            })
-        }));
     extensions.extend(fork_resume::FUNCTIONS.iter().map(|(name, params, results)| {
             use wasm_posix_shared::abi;
             let value = |code: &u8| match *code {

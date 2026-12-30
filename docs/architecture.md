@@ -1607,13 +1607,10 @@ apply the same policy.
    mutable globals, tables, exception references, and Store-owned references
    are not copied.
 7. The child checks the copied records, instantiates every required
-   main/side activation, makes static roots, typed GC objects and exceptions
+   main/side activation, makes exceptions
    again ([how references are saved](fork-instrumentation.md#how-references-are-saved)), then restores reference globals,
    table contents/length, and segment lifetime. Only after those owners are
    ready does it call `wpk_fork_rewind_begin(buf)` to restore scalar globals.
-   Typed object allocation also installs the child's own weak constructor
-   provenance, so a later nested fork encodes child-local objects rather than
-   depending on identities retained from the original parent.
 8. The host asks the kernel's fork resume generator for a module that continues the saved stack and calls it. The module restores each saved frame, outermost first, and calls the next, down to a leaf that returns the fork's result, 0 in the child. Each frame then continues from the call where the parent was interrupted ([on-demand resume](fork-instrumentation.md#on-demand-resume)). Libc then refreshes the copied pthread TID from the kernel through `set_tid_address` before returning to user code.
    In the child, the leaf waits until the kernel lets it go on.
 9. The host reports that the child stands where its parent forked. The kernel
@@ -1719,8 +1716,9 @@ returns the negative errno. A negative `SYS_FORK` result after step 4 instead
 resumes the parent's complete stack. These resource failures create no child
 and leave the parent able to continue or retry `fork()`.
 
-ABI 43 reconstructs reference locals/parameters/carryovers, concrete and
-abstract GC objects, mutable reference globals, and complete exception state.
+A child gets back reference locals/parameters/carryovers, mutable reference
+globals, and complete exception state. A program with Wasm GC objects
+[cannot fork](fork-instrumentation.md#wasm-gc-objects).
 Statically tagged scalar `Catch`/`CatchRef` arms keep their exact selector and
 maximum live operand tuple in activation-owned bytes; rewind rethrows the tag
 so the original clause creates a fresh instance-local exnref.
@@ -1797,7 +1795,7 @@ a table cannot shrink; libc passes the highest table end that it has seen with
 each request, so that all threads leave the same gaps.
 
 The kernel cannot do this instead. Core Wasm cannot instantiate a module that is
-only known at run time, and functions, tags and GC identities of an instance
+only known at run time, and functions and tags of an instance
 belong to one Worker.
 
 The request maps memory through the thread's own system call channel. JavaScript

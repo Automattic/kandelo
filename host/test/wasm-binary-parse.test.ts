@@ -63,11 +63,6 @@ import {
   WPK_FORK_RESUME_HEADER_SIZE,
   WPK_FORK_RESUME_HEADER_VERSION,
   WPK_FORK_RESUME_MAP_SECTION,
-  WPK_FORK_STATIC_ROOT_CATALOG_EXPORT,
-  WPK_FORK_STATIC_ROOT_CATALOG_HEADER_SIZE,
-  WPK_FORK_STATIC_ROOT_CATALOG_MAGIC,
-  WPK_FORK_STATIC_ROOT_CATALOG_SECTION,
-  WPK_FORK_STATIC_ROOT_CATALOG_VERSION,
   WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX,
 } from "../src/generated/abi";
 import {
@@ -506,16 +501,6 @@ function importedTablesDescriptor(
   return [...bytes];
 }
 
-function staticRootCatalogDescriptor(count = 0): number[] {
-  const bytes = new Uint8Array(WPK_FORK_STATIC_ROOT_CATALOG_HEADER_SIZE);
-  bytes.set(WPK_FORK_STATIC_ROOT_CATALOG_MAGIC, 0);
-  const view = new DataView(bytes.buffer);
-  view.setUint16(4, WPK_FORK_STATIC_ROOT_CATALOG_VERSION, true);
-  view.setUint16(6, WPK_FORK_STATIC_ROOT_CATALOG_HEADER_SIZE, true);
-  view.setUint32(8, count, true);
-  return [...bytes];
-}
-
 type ForkArtifactValueType =
   | "ptr"
   | "i32"
@@ -564,9 +549,6 @@ function completeForkWasm(options: {
   sourceTableImports?: TableImport[];
   includeGlobalCatalog?: boolean;
   includeTableCatalog?: boolean;
-  staticRootPayloads?: number[][];
-  includeStaticRootTable?: boolean;
-  staticRootCount?: number;
   includeUnwindTag?: boolean;
   includeNativeStart?: boolean;
   abiVersion?: number;
@@ -635,7 +617,6 @@ function completeForkWasm(options: {
       valType: I32,
       mut: 0,
     }];
-  const staticRootCount = options.staticRootCount ?? 0;
   const nativeStartLocalIndex = WPK_FORK_REQUIRED_EXPORTS.findIndex(
     (requirement) =>
       requirement.params.length === 0 && requirement.results.length === 0,
@@ -677,11 +658,6 @@ function completeForkWasm(options: {
           data,
         }),
       ),
-      ...(options.staticRootPayloads ??
-        [staticRootCatalogDescriptor(staticRootCount)]).map((data) => ({
-          name: WPK_FORK_STATIC_ROOT_CATALOG_SECTION,
-          data,
-        })),
       ...(options.unwindTransportPayloads ?? [[
         FORK_UNWIND_TRANSPORT_VERSION,
         FORK_UNWIND_TRANSPORT_PAYLOAD_ARITY,
@@ -700,12 +676,6 @@ function completeForkWasm(options: {
         table64: false,
         minimum: 1,
       })),
-      ...(options.includeStaticRootTable === false ? [] : [{
-        elementType: wasmValueType("anyref", pointerWidth),
-        table64: false,
-        minimum: staticRootCount,
-        maximum: staticRootCount,
-      }]),
     ],
     tagImports: options.includeUnwindTag === false ? [] : [{
       module: FORK_UNWIND_TAG_IMPORT_MODULE,
@@ -744,11 +714,6 @@ function completeForkWasm(options: {
         kind: 1 as const,
         index: sourceTableImports.length + index,
       })),
-      ...(options.includeStaticRootTable === false ? [] : [{
-        name: WPK_FORK_STATIC_ROOT_CATALOG_EXPORT,
-        kind: 1 as const,
-        index: sourceTableImports.length + 2,
-      }]),
     ],
     ...(options.includeNativeStart === true
       ? { startFunctionIndex: firstDefinedFunction + nativeStartLocalIndex }
@@ -1374,55 +1339,6 @@ describe("wasm artifact policy helpers", () => {
           includeGlobalCatalog: false,
         },
         diagnostic: "owner 1 lacks exactly one global catalog export",
-      },
-    ];
-
-    for (const { label, options, diagnostic } of cases) {
-      expect(
-        artifactPolicyFailures(
-          completeForkWasm(options),
-        ).join("\n"),
-        label,
-      ).toContain(diagnostic);
-    }
-  });
-
-  it("requires an exact fixed instance-local static-root catalog", () => {
-    const badMagic = staticRootCatalogDescriptor();
-    badMagic[0] ^= 0xff;
-    const cases = [
-      {
-        label: "missing descriptor",
-        options: { staticRootPayloads: [] },
-        diagnostic: `missing required ${WPK_FORK_STATIC_ROOT_CATALOG_SECTION} descriptor`,
-      },
-      {
-        label: "duplicate descriptor",
-        options: {
-          staticRootPayloads: [
-            staticRootCatalogDescriptor(),
-            staticRootCatalogDescriptor(),
-          ],
-        },
-        diagnostic: "descriptors, expected exactly one",
-      },
-      {
-        label: "invalid magic",
-        options: { staticRootPayloads: [badMagic] },
-        diagnostic: "has invalid magic",
-      },
-      {
-        label: "missing table",
-        options: { includeStaticRootTable: false },
-        diagnostic: "missing exactly one table export",
-      },
-      {
-        label: "descriptor/table length drift",
-        options: {
-          staticRootCount: 2,
-          staticRootPayloads: [staticRootCatalogDescriptor(3)],
-        },
-        diagnostic: "fixed table32 anyref catalog of length 3",
       },
     ];
 

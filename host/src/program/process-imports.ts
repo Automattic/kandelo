@@ -2,11 +2,6 @@ import { isSyscallSubmitModuleExport } from "./syscall-submit";
 import { isForkExceptionReraiseImport } from "./fork-exception-provider";
 import { trapProcessWorker } from "./process-trap";
 import {
-  FORK_TABLES_GC_TRANSIT_GET,
-  FORK_TABLES_GC_TRANSIT_SET,
-  FORK_TABLES_MODULE,
-} from "../generated/program-extensions";
-import {
   type WasmFunctionImportType,
   type WasmFunctionSignature,
   type WasmValueType,
@@ -57,23 +52,8 @@ export function routeFunctionImport(
     // an exception of the program, which it must catch again.
     return implementation;
   }
-  if (
-    imported.module === FORK_TABLES_MODULE
-    && (
-      imported.name === FORK_TABLES_GC_TRANSIT_GET
-      || imported.name === FORK_TABLES_GC_TRANSIT_SET
-    )
-  ) {
-    // WHY: these are the fixed transit provider's own Wasm functions, the
-    // `kandelo.fork-tables.v1` form of the older imported transit table.
-    // A JavaScript wrapper would move every GC reference across the
-    // embedding boundary, which the table form never did. They run no host
-    // code.
-    return implementation;
-  }
   if (isSyscallSubmitModuleExport(implementation)) {
-    // WHY: as for the transit functions above. The syscall submit module
-    // (host/src/program/syscall-submit.ts) is Wasm that runs no host code, and it
+    // WHY: the syscall submit module (host/src/program/syscall-submit.ts) is Wasm that runs no host code, and it
     // carries every syscall: a wrapper would put JavaScript on that path.
     // A grouped program's reaches host code only for the channel, behind
     // the grouped import guard.

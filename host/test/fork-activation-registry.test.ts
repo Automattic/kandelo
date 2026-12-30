@@ -14,14 +14,6 @@ import { tableFunctions } from "../src/program/fork-function-catalog";
 
 const PAGE_SIZE = 65_536;
 
-function emptyStaticRootCatalog(): WebAssembly.Table {
-  return new WebAssembly.Table({
-    element: "externref",
-    initial: 0,
-    maximum: 0,
-  });
-}
-
 function funcrefTableActivation(): {
   readonly instance: WebAssembly.Instance;
   readonly functionCatalog: WebAssembly.Table;
@@ -68,8 +60,6 @@ function registration(
     } as unknown as WebAssembly.Instance,
     templateId: new Uint8Array(32).fill(activationId + 1),
     functions: () => null,
-    staticRootCatalog: emptyStaticRootCatalog(),
-    staticRootHarvest: () => {},
     bootstrap: () => { calls.push(`bootstrap:${activationId}`); },
     exceptionProvider: {
       throwSlot: () => {},

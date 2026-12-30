@@ -360,12 +360,6 @@ pub mod fork_core {
     pub const STEP_CHECK_IDENTITY: u32 = 3;
     pub const STEP_REFERENCES: u32 = 4;
     pub const STEP_ADD_RECORDS: u32 = 5;
-
-    // Steps to make a saved reference.
-    pub const MAKE_PUBLISH: u32 = 1;
-    pub const MAKE_ALLOCATE: u32 = 2;
-    pub const MAKE_FILL: u32 = 3;
-    pub const MAKE_EXCEPTION: u32 = 4;
 }
 
 /// The in-thread kernel's entry, `kernel_direct_syscall`: which syscalls the
@@ -4958,8 +4952,6 @@ pub mod abi {
             WPK_FORK_ACTIVATION_CONTINUATIONS_OWNER, WPK_FORK_EXCEPTION_CODEC_HEADER_SIZE,
             WPK_FORK_EXCEPTION_CODEC_SECTION, WPK_FORK_EXCEPTION_CODEC_TAG_RECORD_SIZE,
             WPK_FORK_EXCEPTION_CODEC_VERSION, WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
-            WPK_FORK_GC_CODEC_FIELD_RECORD_SIZE, WPK_FORK_GC_CODEC_HEADER_SIZE,
-            WPK_FORK_GC_CODEC_LAYOUT_RECORD_SIZE, WPK_FORK_GC_CODEC_MAGIC,
             WPK_FORK_IMPORTED_GLOBAL_FLAG_MUTABLE,
             WPK_FORK_IMPORTED_GLOBAL_FLAG_SHARED, WPK_FORK_IMPORTED_GLOBAL_KNOWN_FLAGS,
             WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE, WPK_FORK_IMPORTED_GLOBALS_MAGIC,
@@ -5170,7 +5162,7 @@ pub mod abi {
             assert_eq!(wpk_fork_linked_chunk_header_size(16), None);
             assert_eq!(wpk_fork_linked_node_header_size(16), None);
 
-            assert_eq!(WPK_FORK_REQUIRED_IMPORTS.len(), 40);
+            assert_eq!(WPK_FORK_REQUIRED_IMPORTS.len(), 30);
             let mut previous_import = ("", "");
             for requirement in WPK_FORK_REQUIRED_IMPORTS {
                 let current = (requirement.module, requirement.name);
@@ -5182,7 +5174,7 @@ pub mod abi {
                 previous_import = current;
             }
 
-            assert_eq!(WPK_FORK_REQUIRED_EXPORTS.len(), 26);
+            assert_eq!(WPK_FORK_REQUIRED_EXPORTS.len(), 20);
             let mut previous_export = "";
             for requirement in WPK_FORK_REQUIRED_EXPORTS {
                 assert!(
@@ -5254,10 +5246,6 @@ pub mod abi {
             assert_eq!(WPK_FORK_IMPORTED_TABLES_MAGIC, *b"KFIT");
             assert_eq!(WPK_FORK_IMPORTED_TABLES_HEADER_SIZE, 16);
             assert_eq!(WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE, 24);
-            assert_eq!(WPK_FORK_GC_CODEC_MAGIC, *b"KFGC");
-            assert_eq!(WPK_FORK_GC_CODEC_HEADER_SIZE, 16);
-            assert_eq!(WPK_FORK_GC_CODEC_LAYOUT_RECORD_SIZE, 44);
-            assert_eq!(WPK_FORK_GC_CODEC_FIELD_RECORD_SIZE, 12);
             assert_eq!(
                 WPK_FORK_EXCEPTION_CODEC_SECTION,
                 "kandelo.wpk_fork.exception_codec"

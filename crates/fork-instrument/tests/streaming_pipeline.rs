@@ -39,9 +39,7 @@ fn frozen_plan_repeats_and_does_not_claim_production_certification() {
     assert_eq!(first, emit(&mut plan(&input, Default::default())));
     let output = scan_module(&first).unwrap();
     for required in [
-        "kandelo.wpk_fork.gc_codec",
         "kandelo.wpk_fork.exception_codec",
-        "kandelo.wpk_fork.static_root_catalog",
     ] {
         assert_eq!(output.custom_data(required).count(), 1, "{required}");
     }

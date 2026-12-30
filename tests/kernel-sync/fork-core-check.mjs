@@ -12,8 +12,7 @@ const ENOMEM = 12n;
 const [CANCEL, SAVE_TABLES, RESTORE_TABLES, SAVE, SEAL, RESUME, , RESUME_CHILD, FINISH] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
 const [DONE, CALL, WRITE_IDENTITY, CHECK_IDENTITY, REFERENCES, ADD_RECORDS] = [0, 1, 2, 3, 4, 5];
 const [TABLE, TABLE_PAGE] = [4, 5];
-const [FUNCTION, STRUCT] = [1, 4];
-const ALLOCATE = 2;
+const [FUNCTION, EXCEPTION] = [1, 2];
 /** In crates/kernel/src/wasm_api/fork_core.rs. */
 const STACK_BYTES = 6040;
 const REPORT_BYTES = 40;
@@ -89,7 +88,7 @@ class Thread {
   /** Fork as a program does whose stack has `depth` frames of its two modules. */
   saveStack(depth, references = 0) {
     this.run(SAVE);
-    if (references !== 0) this.lastObject = this.saveReferences(references);
+    if (references !== 0) this.exceptions = this.saveReferences(references);
     const { k, guest } = this;
     for (let frame = 0; frame < depth; frame++) {
       const id = frame % 3 === 0 ? 7 : 0;
@@ -161,7 +160,7 @@ class Thread {
       else if (kind !== ADD_RECORDS) throw new Error(`step ${kind}`);
     }
   }
-  /** Save `count` functions, each in a list, and objects that refer to each other. */
+  /** Save `count` functions, each in a list, and exceptions that hold each other. */
   saveReferences(count) {
     const { k, guest } = this;
     const add = (source, detail) => Number(this.check(k.kernel_fork_core_add_reference(source, 7, detail)));
@@ -171,26 +170,26 @@ class Thread {
       return Number(this.check(k.kernel_fork_core_finish_list(at)));
     };
     for (let detail = 0; detail < count; detail++) { const id = add(FUNCTION, detail); list(id, 0, id); }
-    // One layout: a structure of 4 bytes and a reference that it can only be made with.
-    const words = [0x4347464b, 1 | 16 << 16, 1, 2, 1, 9, 1, 4, 0, 2, -1, 1, 0, 0, 0, 3, 0, -1, 8 | 12 << 8, -1, 0];
-    const at = Number(this.check(k.kernel_fork_core_add_layouts(7, words.length * 4)));
-    words.forEach((word, index) => new DataView(guest.memory.buffer).setInt32(at + index * 4, word, true));
-    let last = add(FUNCTION, 0);
-    for (let index = 0; index < 100; index++) {
-      const id = add(STRUCT, 0);
-      this.check(k.kernel_fork_core_define_object(id, 7, 9, 1, 0, 64n, 4, list(last), 0, 0n, 0n, 0));
-      last = id;
-    }
+    // Each holds 4 bytes of values and the next one, and the last one a function.
+    // So they can only be made from the last to the first, against their numbers.
+    const ids = Array.from({ length: 100 }, () => add(EXCEPTION, 0));
+    const held = this.check(k.kernel_fork_core_take_scratch(8n));
+    ids.forEach((id, index) => {
+      const words = new DataView(guest.memory.buffer, Number(held));
+      words.setUint32(0, index, true);
+      words.setUint32(4, ids[index + 1] ?? add(FUNCTION, 0), true);
+      this.check(k.kernel_fork_core_define_exception(id, 7, 9, 0, held, 4, held + 4n, 1));
+    });
+    this.check(k.kernel_fork_core_give_back_scratch(held, 8n));
     const scratch = this.check(k.kernel_fork_core_take_scratch(100_000n));
     this.check(k.kernel_fork_core_give_back_scratch(scratch, 100_000n));
-    return last;
+    return ids;
   }
-  /** The numbers of the objects that the host has to make, in order. */
+  /** The numbers of the exceptions that the host has to make, in order. */
   makeReferences() {
     const made = [];
-    while (this.check(this.k.kernel_fork_core_make_reference(0)) === 1n) {
-      const view = this.view();
-      if (view.getUint32(0, true) === ALLOCATE) made.push(view.getUint32(8, true));
+    for (let next; (next = this.check(this.k.kernel_fork_core_make_reference(0))) !== 0n;) {
+      made.push(Number(next & 0xffffffffn));
     }
     return made;
   }
@@ -266,8 +265,8 @@ for (const width of [4, 8]) {
   child.run(RESUME_CHILD, BigInt(stack));
   expect(child.hasStack(30000), `${width * 8} bit: the child finds all of them`);
   const made = child.makeReferences();
-  expect(made.length === 100 && made.every((id, index) => index === 0 || id > made[index - 1]) && made.at(-1) === one.lastObject,
-    `${width * 8} bit: and makes 100 objects, each after the one it refers to (${made.length})`);
+  expect(made.join() === one.exceptions.toReversed().join(),
+    `${width * 8} bit: and makes 100 exceptions, each after the one it holds (${made.length})`);
   child.run(FINISH);
   one.run(RESUME);
   one.run(FINISH);

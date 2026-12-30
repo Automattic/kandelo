@@ -498,7 +498,7 @@ in declaration order, skips reference globals and the child-owned
 `env.__channel_base` binding, and emits one control body at a time. Pointer
 width follows the original primary memory. A memoryless module can instead
 reserve an explicit process-memory import before providers are planned; runtime
-controls, GC and exception exchanges then share that frozen binding and pointer
+controls and exception exchanges then share that frozen binding and pointer
 width. Changed bindings reject before emission. All source memory/global uses
 are remapped after added imports. End controls call the optional codec cleanup,
 release the buffer alias, then publish NORMAL. Typed local codec providers may
@@ -531,61 +531,8 @@ scalar/vector bits, recursively nested exceptions, alias identity, brokered
 values, ingress, cache cleanup, invalid IDs and disjoint transaction scratch.
 Budget tests reject metadata, work and output exhaustion; 256 repeated tag
 signatures keep the same physical local count. These providers compose with
-activation frame vectors, GC recipes and bootstrap in the complete pipeline.
+activation frame vectors and bootstrap in the complete pipeline.
 Provider metadata alone certifies no artifact.
-
-`NativeGcPlan` discovers aggregate layouts and constructor provenance before
-runtime helpers are declared. It records aligned scalar fields, reference
-ordinals, immutable allocation dependencies, mutable non-null GC seed inputs,
-subtype dispatch order and all required array constructor variants. Discovery
-visits retained original instructions one function at a time, including code
-outside the fork closure. Repeated sites share a catalog entry. Separate
-metadata, work and function-IR limits fail explicitly before unbounded growth.
-Inheritance depths are memoized with an iterative walk.
-
-The GC catalog uses validated Wasm type identity, with frozen output indices
-for payload types. Equivalent recursive source types share a layout; distinct
-runtime types remain distinct. A Node fixture checks that `ref.test` has the
-same result before and after native round trip. Metadata tests cover every
-array constructor, constructor sites outside fork, source retention, field/seed
-ownership and resource failures; 10,000 repeated sites retain two layouts
-within an 8 KiB catalog budget. These planning limits are separate from
-measured process memory.
-
-`GcConstructorPlan` reserves typed wrapper declarations and provenance imports
-before indices freeze. `FrozenGcConstructors` rewrites original constructor
-sites without changing their coordinates, including sites outside fork. Each
-wrapper evaluates the original allocation first, then records scalar operand
-bits and required reference seeds through the existing host protocol. Trapping
-allocations publish no provenance. Packed/vector operands, data/element ranges,
-empty non-null arrays and seeds separated by scalar fields are covered by Node
-execution on both memory widths. Operand effects run
-once in source order, and the transit slot is cleared after publication.
-Catalogs reject source/type-mapping mismatches and enforce metadata, work,
-signature and output limits. GC and exception catalogs share the immutable
-activation import.
-
-`GcCodecPlan` freezes nine core GC helper declarations plus private typed seed
-functions. `NativeGcCodec` emits probing, graph encoding, cached decoding,
-externref bridges, allocation and filling one body at a time. Encoding publishes
-identity before recursive edges and gives each recursive activation a separate
-exchange-memory reservation. Allocation installs mutable shells before filling
-their edges; immutable and non-defaultable constructors consume their recorded
-inputs. Rebuilt values register constructor provenance for a subsequent fork.
-Private function and exception seeds inhabit mutable non-null fields until
-filling replaces them. Concrete function seeds retain the original nominal
-function type. Added seeds and tags stay outside original source catalogs.
-
-Native output executes standalone Node assertions on both memory widths. They cover self-cycles, mutual GC/exception cycles,
-constructor seeds that differ from final fields, function/externref identities,
-signed i31 values, packed/scalar/vector bits, every array constructor variant,
-empty typed arrays and child-to-grandchild reconstruction. Successful helpers
-release every exchange range, and unknown allocation/fill routes trap. Planning
-and emission enforce metadata, work and output limits. The complex helpers
-retain nine scalar/pointer locals with either one or 256 distinct GC layouts;
-they narrow references at use rather than allocating a local for every type.
-This validates provider components, not a complete native fork artifact,
-production bootstrap, browser behavior or end-to-end memory improvement.
 
 `ModuleBootstrapPlan` discovers active segment schedules without copying data
 payloads. Active element segments that list functions by index stay active:
@@ -629,9 +576,7 @@ Metadata, work, output and optional source-hook maps have explicit limits.
 
 Node fixtures check restoring a fresh instance and fixed imported-global descriptor
 expectations on both memory widths. They cover scalar/vector
-bits, function/externref identities, typed and abstract aliases, self-cycles,
-mutual GC/exception cycles and arrays reconstructed from parent-dropped data
-and element segments. Separate memoryless fixtures execute runtime controls
+bits and function/externref identities. Separate memoryless fixtures execute runtime controls
 and scalar/reference restore using planned 32-bit and 64-bit process memories.
 
 `NativeTableState` now supplies the sparse table counterpart. Catalog owners
@@ -747,7 +692,7 @@ process-memory bindings must agree before composition.
 
 Node assertions run native module-state providers
 across all memory32/64, table32/64 and shared/unshared memory combinations. They
-cover aliased imports, non-null typed table growth, GC/exception roots,
+cover aliased imports, non-null typed table growth, exception roots,
 externrefs, empty and failed mutations, delayed segment drops, malformed baseline
 and page records, and a generation publication during reconciliation. Additional
 native memoryless fixtures cover both process/table widths; a mixed-width
@@ -901,8 +846,7 @@ references, sharing adjacent landings that have identical slot/null sets. Saves
 finish the transient vector builder and write its durable ordinal before frame
 commit. The resume map says which decoder brings each live reference of a call
 back, and which locals are null there. These operations use the supplied frozen
-codec providers; they do not generate the GC or exception reconstruction
-providers.
+codec providers; they do not generate the exception reconstruction providers.
 
 `NativeActivations` now owns the module-wide declaration schedule without
 retaining these local plans. Its first pass loads one selected original body,
@@ -994,33 +938,14 @@ It does not establish large Codex capacity.
 
 `declare_function_catalog` now exports a fixed table containing only original
 functions, in source ordinal order, followed by the explicit bootstrap entry.
-Private runtime, provider, harvest and continuation helpers have no source
+Private runtime, provider and continuation helpers have no source
 function ordinal.
 
-`StaticRootPlan` discovers immutable GC global roots and aliases, allocating
-nonempty table initializers and allocating live element expressions directly
-from the original scan. It retains bounded source coordinates and visits no
-function IR. `NativeStaticRoots` freezes a null-initialized anyref harvest table
-and one helper. That helper reads globals/table slot zero or copies an exact
-segment item, so it never reevaluates an allocation or hoists a permanent
-reference global. The host must harvest before explicit bootstrap, register
-weak coordinates, clear every buffer entry and pin only roots named by the
-current restore before applying overlays or segment drops. Declared
-segments are already dropped at instantiation and supply no harvestable root.
-Discovery and emission enforce metadata, work, index and output limits; data
-payloads stay outside retained metadata.
-
 Node assertions check the catalogs on both pointer widths. Original function
-exports and bootstrap match their catalog slots, helpers stay excluded, and
-harvest adds no reference globals. A fresh instance keeps identity across
-imported and aliased immutable globals, primitive/array roots, table
-initializers, passive and deferred active elements, frame locals and sparse
-table state. Cleared harvest buffers retain no roots. Static aggregate
-identities use fresh child coordinates rather than structural clone recipes.
-
-Allocating declared element expressions have no observable identity after
-instantiation. Harvest skips those roots rather than attempting `table.init`
-on an already dropped segment.
+exports and bootstrap match their catalog slots, and helpers stay excluded. A
+fresh instance keeps identity across imported and aliased immutable globals,
+table initializers, passive and deferred active elements, frame locals and
+sparse table state.
 
 These component fixtures supplement the full-transform and process integration
 checks described above. Their isolated results do not establish production
@@ -1130,27 +1055,12 @@ __kandelo_fork_resume_in_place_v1() -> ()
   resumes it in the table below.
 ```
 
-### Resume and transit tables
+### Resume table
 
 A module exports a one-slot table, `__kandelo_fork_resume_in_place`. The host
 puts the function there that continues a frame in place, at a
 [sink](#fork-sinks-and-compiler-facts) and where frame storage runs out. The
 instrumenter defines the table after every source table.
-
-Wasm-GC codecs pass references through a host-owned transit table, which they
-reach through functions, using the required program extension
-[`kandelo.fork-tables.v1`](program-extensions.md#fork-continuation-tables-version-1):
-
-```
-kandelo.fork-tables.v1.__kandelo_fork_gc_transit_get_v1(slot: i32) -> anyref
-kandelo.fork-tables.v1.__kandelo_fork_gc_transit_set_v1(slot: i32, value: anyref)
-```
-
-WHY functions and not an imported table: imported tables take the lowest
-indices, so the program's function table would not be table 0, and Chromium's
-baseline tier compiles `call_indirect` on a nonzero table much more slowly.
-Every C function-pointer call would pay for it, whether or not the program
-forks.
 
 The control exports identify the state-machine ABI, but they do not prove which
 import seeded call-graph discovery. The tool therefore also emits the custom
@@ -1436,8 +1346,7 @@ Parent and child independently walk and unmap their copies after the resume. The
 linked format makes chunk boundaries explicit, but version 1 does not rebase
 internal pointers or relocate the chain in the child.
 
-Mutable reference globals (`funcref`, `externref`, `exnref`, and typed GC
-references) are not stored in the scalar linear-memory header. Generated
+Mutable reference globals (`funcref`, `externref` and `exnref`) are not stored in the scalar linear-memory header. Generated
 module-state helpers save them as
 [numbers of references](#how-references-are-saved) during capture and restore
 them in the fresh activation before any continuation frame executes. Immutable
@@ -1476,8 +1385,8 @@ References are deliberately not copied into the frame and never name a
 module-static stash slot. Existing live reference locals and parameters are
 encoded into a call-specific process recipe vector; the frame owns only the
 ordinal in its existing header word. Definitely-null values need no recipe.
-The child decodes each recipe against its own activation, function/static-root
-catalog, imported-global owner, GC layout, or exception codec.
+The child decodes each recipe against its own activation, function catalog,
+imported-global owner, or exception codec.
 
 This constant-per-frame reference representation is a stack-depth requirement,
 not only a space optimization. The standalone PR #701 V8 reproducer measured
@@ -1745,8 +1654,7 @@ function names. DWARF is never carried through.
 
 The instrumenter scans its output and declares every Wasm feature it uses in
 `target_features` (`src/target_features.rs`). The generated code's needs depend
-on the input (atomic guards for shared memories, GC codecs only for GC
-references), so the declaration is derived, not listed.
+on the input (such as atomic guards for shared memories), so the declaration is derived, not listed.
 
 ### On-demand resume
 
@@ -2001,10 +1909,6 @@ object-format support, does not require continuation instrumentation.
 Fork imports and partial continuation markers still require the complete
 contract.
 
-Do not add `--closed-world` or other whole-program GC type passes after
-instrumentation: they may rewrite the GC types the reference codecs
-describe in `kandelo.wpk_fork.gc_codec`.
-
 ### Optional source-line maps
 
 `--debug-map` reads linked DWARF line information before the transform
@@ -2117,13 +2021,6 @@ representation is selected by value class:
   that the whole embedding process shares. Registration and removal
   require an idle registry. Unregister and clear release the tables.
   [Fork catalog measurement](measurements/2026-11-26-fork-function-catalog.md)
-- static references use the fresh instance's static-root catalog;
-- concrete and abstract GC references use versioned typed struct/array/i31
-  recipes with graph identity established before recursive fields, preserving
-  cycles and aliases;
-- externalized GC values pass through Wasm's `any.convert_extern` /
-  `extern.convert_any` bridge so their typed identity is not mistaken for an
-  opaque host object;
 - an opaque `externref`, which is a value of the host, has no recipe. No import
   gives a program one. If a program holds one anyway, its `fork` ends it with
   "fork: the program holds a value of its host, which a child cannot have";
@@ -2138,7 +2035,7 @@ operand-stack carryovers all use those same recipes. A fresh child materializes
 providers first, restores module state second, then consumes continuation
 frames. A finished resume, a cancelled capture, process-image replacement,
 and worker teardown clear transaction-local tables so
-instrumentation does not retain stale GC roots.
+instrumentation keeps no object alive.
 
 ### Where a module's imported globals and tables come from
 
@@ -2155,7 +2052,7 @@ parent. The host works this out at a thread's first fork
 
 A child cannot have its parent's references, which belong to the engine of one
 thread. So the parent saves how each is made again, and everything that refers
-to it (a frame, a global, a table entry, an object) saves a number. 0 is null.
+to it (a frame, a global, a table entry, an exception) saves a number. 0 is null.
 The list is Rust: `crates/process-runtime/src/references.rs`. A host adds what
 only an engine knows: whether two references are the same one.
 
@@ -2165,14 +2062,11 @@ only an engine knows: whether two references are the same one.
   among its records, which is enough for most programs. Beyond that it takes
   mappings of 64 KiB.
 - **What it holds.** For a function, its place in a module's catalog. For an
-  object or an exception, its module, type, values and the numbers it refers to.
+  exception, its module, tag, values and the numbers it refers to.
   Frames name a list of numbers. A deep recursion saves the same list for every
   frame, so the last ones are kept in mind and used again.
-- **How a child makes them.** The core gives the host one step at a time: publish
-  a static root, allocate an object, make an exception, fill an object. Each
-  comes after what it needs. The parent notes that need when it saves an object,
-  because it has the module's layouts. Objects that need each other to be made
-  are refused.
+- **How a child makes them.** The core names one exception at a time, each after those
+  that its values refer to, and the module that has its tag makes it.
 - **References that a module imports** as immutable globals are made before that
   module exists, by the same steps, for only what they refer to.
 - **A full memory.** Once the first 16 KiB run low, one page is kept in reserve.
@@ -2181,17 +2075,6 @@ only an engine knows: whether two references are the same one.
 - **Nothing in it is trusted.** The program can write to it. An unknown number,
   source, module or size ends the child. It can only get a function that one of
   its own modules declares.
-
-Constructor provenance is recreated as part of typed GC materialization.
-Immutable arrays and mutable aggregates with non-defaultable reference seeds
-cannot always be allocated from their final field snapshot alone, so the
-recipe records the exact constructor layout, up to sixteen scalar operand
-bytes, and typed seed edges. The generated allocate helper registers that same
-weak provenance for the fresh child object before releasing its staging
-record. Consequently a child can fork again and reconstruct an equivalent
-grandchild; it never needs a weak-map entry keyed by the parent's Store-local
-object. Nullable constructor seeds, including the unobservable seed of a
-zero-length array, remain canonical recipe zero.
 
 Mutable reference globals and tables are module-state, not activation-frame
 fields. Generated KFMS helpers save mutable globals, table length, sparse dirty
@@ -2229,6 +2112,25 @@ catalog mismatch traps before child code can use partial state.
 
 Legacy exception handling is not supported on a fork path: instrumentation
 refuses it and names the function.
+
+## Wasm GC objects
+
+A program with Wasm GC objects (structs, arrays and `i31` values) cannot fork.
+Such an object is in the engine and not in memory, so a child would need a new
+one with the same contents for each that its parent holds. Program ABI 57 took
+out the code that did so, because no known program needed it;
+[future improvements](future-improvements.md#let-programs-with-wasm-gc-objects-fork)
+says how it can come back.
+
+`wasm-fork-instrument` refuses such a module and names what it has: a struct or
+array type, a function that makes an object, or a signature, import or
+exception tag through which one can come in. A table or global that could hold
+an object is not enough. The kernel refuses a program that has a struct or
+array type and imports `kernel.kernel_fork`, and a library with one that was
+prepared for fork.
+
+A program that does not import `kernel.kernel_fork` may use these objects, and
+may start others with `posix_spawn`.
 
 ## Call-graph discovery
 
@@ -2538,7 +2440,7 @@ its non-null and indexed-probe assumptions.
   ([catch-handler resume](#catch-handler-resume)).
 - **No stale roots.** The instrumenter emits none of the historical
   `_wpk_fork_*ref_stash` tables. Temporary codec slots, retained caught
-  exceptions, and anyref transit entries are cleared
+  exceptions are cleared
   on normal completion, a finished resume, a cancelled capture, process-image
   replacement,
   and worker teardown.
