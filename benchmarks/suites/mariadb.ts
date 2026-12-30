@@ -8,8 +8,8 @@ import { existsSync, readFileSync, mkdirSync, rmSync } from "fs";
 import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { createServer } from "net";
-import { NodeKernelHost, internals } from "../../host/src/node-kernel-host.js";
-import { tryResolveBinary } from "../../host/src/binary-resolver.js";
+import { NodeComputer, internals } from "../../host/src/owner/node/computer.js";
+import { tryResolveBinary } from "../../host/src/shared/binary-resolver.js";
 import { ensureSourceExtract } from "../../images/vfs/scripts/source-extract-helper.js";
 import { createBenchmarkScratchDirectory } from "./scratch.js";
 
@@ -182,7 +182,7 @@ function loadMariaDBPrograms(arch: WasmArch): MariaDBPrograms {
 
 interface MariaDBInstance {
   programs: MariaDBPrograms;
-  host: NodeKernelHost;
+  host: NodeComputer;
   port: number;
   getOutput: () => string;
   getProcessOutput: (pid: number) => { stdout: string; stderr: string };
@@ -210,7 +210,7 @@ async function startMariaDB(programs: MariaDBPrograms, dataDir: string, bootstra
     entry[kind] += text;
     processOutput.set(pid, entry);
   };
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     maxWorkers: 8,
     enableTcpNetwork: true,
     // InnoDB writes log files in 1MB+ chunks; increase from 64KB default

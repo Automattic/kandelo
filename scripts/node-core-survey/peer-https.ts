@@ -1,5 +1,5 @@
-import type { NodeMachine, NodeMachineOptions } from "../../host/src/node-kernel-host";
-import type { ProcessGenerationEvent } from "../../host/src/process-generation-observation";
+import type { NodeMachine, NodeMachineOptions } from "../../host/src/owner/node/computer";
+import type { ProcessGenerationEvent } from "../../host/src/shared/process-generation-observation";
 import { before, type Startable } from "./guest-shard";
 
 export type PeerHost = Pick<NodeMachine,

@@ -1,9 +1,9 @@
 import * as G from '../../src/generated/program-extensions';
-import { GroupProcessAddressSpace, ProcessAddressFault, NativeI32Observation } from '../../src/process-address-space';
-import { memoryGroupAccess } from '../../src/memory-group-notification';
-import { encodeProcessMemoryDescriptor } from '../../src/process-memory-descriptor';
-import type { MemoryGroupTaskReceipt } from '../../src/memory-group-protocol';
-import type { PreparedGroupReplica } from '../../src/group-memory-transport';
+import { GroupProcessAddressSpace, ProcessAddressFault, NativeI32Observation } from '../../src/program/process-address-space';
+import { memoryGroupAccess } from '../../src/program/memory-group-notification';
+import { encodeProcessMemoryDescriptor } from '../../src/program/process-memory-descriptor';
+import type { MemoryGroupTaskReceipt } from '../../src/shared/memory-group-protocol';
+import type { PreparedGroupReplica } from '../../src/kernel/group-memory-transport';
 
 const PAGE = G.MEMORY_GROUP_PAGE_BYTES;
 

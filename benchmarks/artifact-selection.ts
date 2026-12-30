@@ -1,10 +1,10 @@
 import {
   tryResolveBinary,
-} from "../host/src/binary-resolver.js";
+} from "../host/src/shared/binary-resolver.js";
 import {
   resolveRootfsArtifact,
   type ResolvedRootfsArtifact,
-} from "../host/src/node-kernel-host.js";
+} from "../host/src/owner/node/computer.js";
 
 import { SYSCALL_IO_PROGRAMS } from "./syscall-io-programs.js";
 

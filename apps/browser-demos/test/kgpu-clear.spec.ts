@@ -1,6 +1,6 @@
 // The kgpu path end to end in each browser engine: programs/kgpu-clear.c,
 // built by scripts/build-programs.sh and converted for the memory-group
-// backend by the SDK, runs under the public BrowserKernel. Its
+// backend by the SDK, runs under the public BrowserComputer. Its
 // kandelo.kgpu.v2 calls go through the process worker to the kernel's kgpu
 // device, the kernel worker's KgpuHost, a real GPU worker running the Rust
 // executor, and the engine's own WebGL 2 on an OffscreenCanvas; the pixels
@@ -14,7 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { KandeloImageFs } from '../../../images/vfs/lib/kandelo-image-fs';
-import { resolveBinary } from '../../../host/src/binary-resolver';
+import { resolveBinary } from '../../../host/src/shared/binary-resolver';
 import { assertFreshGpuExecutor } from '../../../host/test/support/kgpu-executor-fresh';
 import { buildProgramsFixture, requireBuiltFixtures } from './support/program-fixtures';
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from './support/browser-memory-boundary';
@@ -61,16 +61,16 @@ type Machine = { runs: Run[]; diagnostics: unknown[] };
  * without the GPU, or in no group. */
 type Group = 'gpu' | 'plain' | 'none';
 
-/** Boot one BrowserKernel in the page and run each arm's program once, in
+/** Boot one BrowserComputer in the page and run each arm's program once, in
  * order, returning each run's output once its memory group has ended. */
 async function machine(page: import('@playwright/test').Page, arms: Array<{ path: string; group: Group }>): Promise<Machine> {
     return await page.evaluate(async ({ root, out, arms }) => {
-        const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserComputer, internals } = await import(`/@fs${root}/host/src/owner/browser/computer.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         let stdout = '', stderr = '';
         const diagnostics: unknown[] = [];
-        const host = new BrowserKernel({
+        const host = new BrowserComputer({
             onStdout: (_pid: number, bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
             onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),

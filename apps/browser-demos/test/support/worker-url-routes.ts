@@ -26,6 +26,6 @@ export function workerUrlRoutes(routes: Readonly<Record<string, string>>): Plugi
 /** The kernel's fork resume generator Worker, which forking programs need. */
 export const forkResumeWorkerRoute = {
   route: "/fork-resume.mjs",
-  source: "host/src/fork-resume-service-worker-browser.ts",
-  plugin: () => workerUrlRoutes({ "fork-resume-service-worker-browser.ts": "/fork-resume.mjs" }),
+  source: "host/src/program/browser/fork-resume-service-worker.ts",
+  plugin: () => workerUrlRoutes({ "fork-resume-service-worker.ts": "/fork-resume.mjs" }),
 } as const;

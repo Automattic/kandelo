@@ -48,10 +48,10 @@ test("guest Cargo coverage reports real branches, children, threads and unit tes
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const moduleUrl = (path: string) => new URL(`/@fs/${fileURLToPath(new URL(path, import.meta.url))}`, baseURL).href;
     const result = await page.evaluate(async options => {
-      const [{ BrowserKernel, internals }, { exerciseRustCoverage }] = await Promise.all([
+      const [{ BrowserComputer, internals }, { exerciseRustCoverage }] = await Promise.all([
         import(options.kernelModule), import(options.fixtureModule),
       ]);
-      const host = new BrowserKernel({ maxWorkers: 8 });
+      const host = new BrowserComputer({ maxWorkers: 8 });
       const name = `rust-coverage-${crypto.randomUUID()}`;
       try {
         await internals(host).start({
@@ -64,7 +64,7 @@ test("guest Cargo coverage reports real branches, children, threads and unit tes
       } finally { await host.destroy(); }
     }, {
       origin, lazyUrlMap, env: rustCompilerEnv,
-      kernelModule: moduleUrl("../../../host/src/browser-kernel-host.ts"),
+      kernelModule: moduleUrl("../../../host/src/owner/browser/computer.ts"),
       fixtureModule: moduleUrl("../../../host/test/fixtures/rust-coverage.ts"),
     });
     expect(result.profileFiles.subprocess).toHaveLength(2);

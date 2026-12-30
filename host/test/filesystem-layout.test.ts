@@ -11,8 +11,8 @@ import { SHELL_LAZY_BINARY_SPECS } from "../../images/vfs/lib/init/shell-program
 import { readShellManifestFragment } from "../../images/vfs/lib/init/shell-manifest-files";
 import { installManifestNodes } from "../../images/vfs/scripts/install-manifest-nodes";
 import { ensureDirRecursive, symlink, writeVfsFile } from "../../images/vfs/lib/image-helpers";
-import { resolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 
 describe("Kandelo FHS image layout", () => {
   it("gives the base manifest and lazy composer the same single coreutils paths", () => {
@@ -136,7 +136,7 @@ describe("Kandelo FHS image layout", () => {
       for (const recovered of [false, true]) {
         let output = "";
         const append = (_pid: number, bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
-        const host = new NodeKernelHost({
+        const host = new NodeComputer({
           onStdout: append, onStderr: append,
         });
         closed = false;

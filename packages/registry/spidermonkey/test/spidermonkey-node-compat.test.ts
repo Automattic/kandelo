@@ -14,8 +14,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { tryResolveBinary } from "../../../../host/src/shared/binary-resolver";
+import { NodeComputer } from "../../../../host/src/owner/node/computer";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -523,7 +523,7 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
         "NPM_CONFIG_PROGRESS=false",
         "NPM_CONFIG_UPDATE_NOTIFIER=false",
       ];
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         maxWorkers: 4,
         extraMounts: [
           { mountPoint: "/tmp", hostPath: tmpMountDir, readonly: false },
@@ -928,7 +928,7 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
 
     let stdout = "";
     let stderr = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       maxWorkers: 4,
       extraMounts: [{ mountPoint: "/mnt", hostPath: tempDir, readonly: true }],
       onStdout: (_pid, data) => {
@@ -977,7 +977,7 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
 
     let stdout = "";
     let stderr = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       maxWorkers: 4,
       extraMounts: [{ mountPoint: "/mnt", hostPath: tempDir, readonly: true }],
       onStdout: (_pid, data) => {
@@ -1023,7 +1023,7 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
 
     let stdout = "";
     let stderr = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       maxWorkers: 4,
       extraMounts: [{ mountPoint: "/mnt", hostPath: tempDir, readonly: true }],
       onStdout: (_pid, data) => {
@@ -1074,7 +1074,7 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
 
     let stdout = "";
     let stderr = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       maxWorkers: 4,
       extraMounts: [{ mountPoint: "/mnt", hostPath: tempDir, readonly: true }],
       onStdout: (_pid, data) => {
@@ -1500,7 +1500,7 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
 
     let stdout = "";
     let stderr = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       maxWorkers: 4,
       extraMounts: [{ mountPoint: "/mnt", hostPath: tempDir, readonly: true }],
       onStdout: (_pid, data) => {

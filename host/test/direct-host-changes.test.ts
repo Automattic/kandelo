@@ -4,7 +4,7 @@ import { join, relative } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ABI_SYSCALLS } from "../src/generated/abi";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 // A process Worker changes names and attributes in host directories itself
@@ -41,7 +41,7 @@ async function run(directSyscalls: boolean, nativePermissions: boolean, ...args:
   chmodSync(hostPath, 0o755); // so that the probe's other user reaches it
   let output = "";
   const collect = (_pid: number, bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     extraMounts: [{ mountPoint: "/mnt/work", hostPath, uid: 1000, gid: 1000, nativePermissions }],
     onStdout: collect,
     onStderr: collect,

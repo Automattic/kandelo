@@ -149,7 +149,7 @@ test("WebKit: private storage that refuses the origin private file system is nam
   // Playwright's default WebKit context uses WebKit's ephemeral data store,
   // the storage Safari uses for private windows.
   await page.goto("/");
-  await expect(page.getByText("LiveKernelHost setup failed")).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText("ActiveComputer setup failed")).toBeVisible({ timeout: 60_000 });
   await expect(page.getByRole("alert").first()).toContainText("navigator.storage.getDirectory");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("This window cannot store Kandelo computers");
   await expect(page.getByText(/navigator\.storage\.getDirectory\(\) failed: UnknownError/)).toBeVisible();

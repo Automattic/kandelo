@@ -12,7 +12,7 @@
  * machine as the browser, without reaching the host's network, boots this.
  */
 import { ERRNO } from "../generated/abi";
-import type { NetworkIO } from "../types";
+import type { NetworkIO } from "../shared/types";
 
 const fail = (errno: number): never => { throw Object.assign(new Error(`network errno ${errno}`), { errno }); };
 

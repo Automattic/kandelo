@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
-import type { NetworkIO } from "../src/types";
+import type { NetworkIO } from "../src/shared/types";
 import { NodePlatformIO } from "../src/vfs/host-directories";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";

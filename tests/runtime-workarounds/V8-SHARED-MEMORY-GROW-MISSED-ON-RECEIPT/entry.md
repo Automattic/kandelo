@@ -55,7 +55,7 @@ each started new machines with six programs at once.
 ## Workaround and its cost
 
 `synchronizeReceivedSharedWasmMemory`
-(`host/src/shared-wasm-memory-growth.ts`) calls `memory.grow(0)` once for each
+(`host/src/program/shared-wasm-memory-growth.ts`) calls `memory.grow(0)` once for each
 memory a Worker receives, before anything uses it. That adds no memory and
 refreshes the size. The isolate is on V8's list by then, so it hears of every
 later grow. It costs one call per message that carries a memory.

@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { HttpBridgeHost } from "../http-bridge";
 import { attachBridgeToKernel } from "./sw-bridge-fetch";
-import type { BrowserKernel } from "@host/browser-kernel-host";
-import { setMachine } from "@host/internals";
+import type { BrowserComputer } from "@host/owner/browser/computer";
+import { setMachine } from "@host/owner/internals";
 
 /** A computer whose machine is this stand-in. */
-function computer(machine: object): BrowserKernel {
+function computer(machine: object): BrowserComputer {
   setMachine(machine, machine as Parameters<typeof setMachine>[1]);
-  return machine as BrowserKernel;
+  return machine as BrowserComputer;
 }
 
 for (const active of [true, false]) {

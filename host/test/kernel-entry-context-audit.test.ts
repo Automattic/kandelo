@@ -11,7 +11,7 @@ function violationKinds(source: string): KernelEntryContextViolationKind[] {
 describe("kernel entry-context static audit", () => {
   const constructionFixture = (body: string, extra = "") => `
     interface KernelWorkerEntryContext { instance: WebAssembly.Instance; }
-    class CentralizedKernelWorker {
+    class KernelDriver {
       #kernelEntryGate = {
         runOrDeferVoidIngress(_label: string,
           _callback: (scope: unknown, effects: unknown) => undefined): void {}
@@ -121,7 +121,7 @@ describe("kernel entry-context static audit", () => {
         instance: WebAssembly.Instance;
         deferObserverEffect(operation: () => void): void;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #kernelInstance: WebAssembly.Instance | null = null;
         private io = { write(): void {} };
         #runOrDeferKernelEntry(
@@ -160,7 +160,7 @@ describe("kernel entry-context static audit", () => {
       interface KernelWorkerEntryContext {
         instance: WebAssembly.Instance;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #runImmediateKernelEntry(
           _label: string,
           _operation: (entry: KernelWorkerEntryContext) => void,
@@ -201,7 +201,7 @@ describe("kernel entry-context static audit", () => {
         instance: WebAssembly.Instance;
         deferObserverEffect(operation: () => void): void;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #kernelInstance: WebAssembly.Instance | null = null;
         #saved: KernelWorkerEntryContext | null = null;
         private callbacks = { onExit(): void {} };
@@ -264,7 +264,7 @@ describe("kernel entry-context static audit", () => {
         instance: WebAssembly.Instance;
         deferObserverEffect(operation: () => void): void;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #kernelInstance: WebAssembly.Instance | null = null;
         #runOrDeferKernelEntry(
           _label: string,
@@ -294,7 +294,7 @@ describe("kernel entry-context static audit", () => {
     expect(violations).toEqual(expect.arrayContaining([
       expect.objectContaining({
         kind: "export-call-without-entry-channel",
-        owner: "CentralizedKernelWorker.#middle",
+        owner: "KernelDriver.#middle",
       }),
     ]));
   });
@@ -305,7 +305,7 @@ describe("kernel entry-context static audit", () => {
         instance: WebAssembly.Instance;
         deferObserverEffect(operation: () => void): void;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #kernelInstance: WebAssembly.Instance | null = null;
         #runOrDeferKernelEntry(
           _label: string,
@@ -344,7 +344,7 @@ describe("kernel entry-context static audit", () => {
         scope: object;
         deferObserverEffect(operation: () => void): void;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #kernelInstance: WebAssembly.Instance | null = null;
         #runOrDeferKernelEntry(
           _label: string,
@@ -398,7 +398,7 @@ describe("kernel entry-context static audit", () => {
         scope: object;
         deferObserverEffect(operation: () => void): void;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #runOrDeferKernelEntry(
           _label: string,
           _operation: (entry: KernelWorkerEntryContext) => void,
@@ -431,7 +431,7 @@ describe("kernel entry-context static audit", () => {
         instance: WebAssembly.Instance;
         deferObserverEffect(operation: () => void): void;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #kernelInstance: WebAssembly.Instance | null = null;
         #runOrDeferKernelEntry(
           _label: string,
@@ -473,7 +473,7 @@ describe("kernel entry-context static audit", () => {
         instance: WebAssembly.Instance;
         deferObserverEffect(operation: () => void): void;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #kernelInstance: WebAssembly.Instance | null = null;
         #runOrDeferKernelEntry(
           _label: string,
@@ -509,7 +509,7 @@ describe("kernel entry-context static audit", () => {
         instance: WebAssembly.Instance;
         deferObserverEffect(operation: () => void): void;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #kernelInstance: WebAssembly.Instance | null = null;
         #runOrDeferKernelEntry(
           _label: string,
@@ -565,7 +565,7 @@ describe("kernel entry-context static audit", () => {
        network.bindUdp("key", new Uint8Array(), 7, {
          receive: () => this.#leaf(),
        });`,
-      `new WasmPosixKernel({}, {}, {
+      `new KernelInstance({}, {}, {
          onNetListen: () => {
            this.#leaf();
            return 0;
@@ -577,7 +577,7 @@ describe("kernel entry-context static audit", () => {
         expect.arrayContaining([
           expect.objectContaining({
             kind: "async-export-without-ingress",
-            owner: "CentralizedKernelWorker.#later",
+            owner: "KernelDriver.#later",
           }),
         ]),
       );
@@ -603,7 +603,7 @@ describe("kernel entry-context static audit", () => {
         deferObserverEffect(operation: () => void): void;
         deferProtocolTransactionStart(operation: () => undefined): void;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #kernelInstance: WebAssembly.Instance | null = null;
         private callbacks = {
           launch(): Promise<number> {
@@ -874,7 +874,7 @@ describe("kernel entry-context static audit", () => {
         instance: WebAssembly.Instance;
         deferObserverEffect(operation: () => void): void;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #kernelInstance: WebAssembly.Instance | null = null;
         #runOrDeferKernelEntry(
           _label: string,
@@ -909,7 +909,7 @@ describe("kernel entry-context static audit", () => {
         instance: WebAssembly.Instance;
         deferObserverEffect(operation: () => void): void;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #kernelInstance: WebAssembly.Instance | null = null;
         #runOrDeferKernelEntry(
           _label: string,
@@ -944,7 +944,7 @@ describe("kernel entry-context static audit", () => {
         instance: WebAssembly.Instance;
         deferObserverEffect(operation: () => void): void;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         private callbacks = { onExit(): void {}, status: 0 };
         #runOrDeferKernelEntry(
           _label: string,
@@ -981,7 +981,7 @@ describe("kernel entry-context static audit", () => {
         instance: WebAssembly.Instance;
         deferObserverEffect(operation: () => void): void;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #kernelInstance: WebAssembly.Instance | null = null;
         #runOrDeferKernelEntry(
           _label: string,
@@ -1027,7 +1027,7 @@ describe("kernel entry-context static audit", () => {
         deferObserverEffect(operation: () => void): void;
       }
       interface MaterializedCompletion { readonly value: number }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #kernelInstance: WebAssembly.Instance | null = null;
         private callbacks = { publish(_value: number): void {} };
         #runOrDeferKernelEntry(
@@ -1068,7 +1068,7 @@ describe("kernel entry-context static audit", () => {
         deferProtocolEffect(operation: () => void): void;
       }
       interface MaterializedCompletion { readonly value: number }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         private callbacks = { onOutput(_value: number): void {} };
         private published = 0;
         #runOrDeferKernelEntry(
@@ -1115,7 +1115,7 @@ describe("kernel entry-context static audit", () => {
         deferObserverEffect(operation: () => void): void;
         deferProtocolEffect(operation: () => void): void;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #runOrDeferKernelEntry(
           _label: string,
           _operation: (entry: KernelWorkerEntryContext) => void,
@@ -1146,7 +1146,7 @@ describe("kernel entry-context static audit", () => {
         instance: WebAssembly.Instance;
         deferHostEffect(operation: () => void): void;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         private callbacks = { onOutput(): void {} };
         #runOrDeferKernelEntry(
           _label: string,
@@ -1170,7 +1170,7 @@ describe("kernel entry-context static audit", () => {
       interface KernelWorkerEntryContext {
         instance: WebAssembly.Instance;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #runOrDeferKernelEntry(
           _label: string,
           _operation: (entry: KernelWorkerEntryContext) => void,
@@ -1196,10 +1196,10 @@ describe("kernel entry-context static audit", () => {
       interface KernelWorkerEntryContext {
         instance: WebAssembly.Instance;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         constructor() {
-          if (new.target !== CentralizedKernelWorker) {
-            throw new TypeError("CentralizedKernelWorker is final");
+          if (new.target !== KernelDriver) {
+            throw new TypeError("KernelDriver is final");
           }
         }
         #runOrDeferKernelEntry(
@@ -1226,7 +1226,7 @@ describe("kernel entry-context static audit", () => {
       interface KernelWorkerEntryContext {
         instance: WebAssembly.Instance;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         private saved: unknown;
         #runOrDeferKernelEntry(
           _label: string,
@@ -1247,7 +1247,7 @@ describe("kernel entry-context static audit", () => {
     expect(violations).toEqual(expect.arrayContaining([
       expect.objectContaining({
         kind: "implicit-arguments-entry-authority",
-        owner: "CentralizedKernelWorker.#bad",
+        owner: "KernelDriver.#bad",
       }),
     ]));
   });
@@ -1257,7 +1257,7 @@ describe("kernel entry-context static audit", () => {
       interface KernelWorkerEntryContext {
         instance: WebAssembly.Instance;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #runOrDeferKernelEntry(
           _label: string,
           _operation: (entry: KernelWorkerEntryContext) => void,
@@ -1275,7 +1275,7 @@ describe("kernel entry-context static audit", () => {
     expect(unsafe).toEqual(expect.arrayContaining([
       expect.objectContaining({
         kind: "direct-eval-in-entry-graph",
-        owner: "CentralizedKernelWorker.#bad",
+        owner: "KernelDriver.#bad",
       }),
     ]));
 
@@ -1283,7 +1283,7 @@ describe("kernel entry-context static audit", () => {
       interface KernelWorkerEntryContext {
         instance: WebAssembly.Instance;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #runOrDeferKernelEntry(
           _label: string,
           _operation: (entry: KernelWorkerEntryContext) => void,

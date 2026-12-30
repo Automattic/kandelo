@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveBinary } from "../src/binary-resolver";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 // Exec waits for each Worker of the old image to stop. A thread running guest

@@ -3,10 +3,10 @@ import { join, relative } from "node:path";
 import { runInNewContext } from "node:vm";
 import { setFlagsFromString } from "node:v8";
 import { describe, expect, it } from "vitest";
-import { fillMemoryBytes, MEMORY_FILL32_WASM } from "../src/memory-fill";
+import { fillMemoryBytes, MEMORY_FILL32_WASM } from "../src/program/memory-fill";
 import {
   drainRetainedInstances, noteKernelMemoryInstance, retainWasmInstancesUntilWorkerEnds,
-} from "../src/wasm-instance-retention";
+} from "../src/program/wasm-instance-retention";
 
 // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] A Worker on
 // JavaScriptCore may end only after its drain has seen every instance it
@@ -68,32 +68,32 @@ describe("drainRetainedInstances", () => {
 // or is listed here with why it needs none. A site that is neither fails, so
 // a new helper on process or kernel memory cannot be forgotten.
 const NEEDS_NO_DRAIN: Record<string, string> = {
-  "host/src/process-trap.ts": "the trap module imports no memory",
-  "host/src/fork-anyref-transit.ts": "the transit table module imports no memory",
-  "host/src/fork-on-demand-resume.ts": "instantiateResumeCode checks and records each instance that imports a memory",
-  "host/src/kernel.ts": "the kernel Worker's kernel; that Worker does not retain instances",
-  "host/src/process-memory-imports.ts": "the kernel Worker's comparator; that Worker does not retain instances",
-  "host/src/group-memory-resources.ts": "the kernel Worker's scanner; that Worker does not retain instances",
+  "host/src/program/process-trap.ts": "the trap module imports no memory",
+  "host/src/program/fork-anyref-transit.ts": "the transit table module imports no memory",
+  "host/src/program/fork-on-demand-resume.ts": "instantiateResumeCode checks and records each instance that imports a memory",
+  "host/src/kernel/instance.ts": "the kernel Worker's kernel; that Worker does not retain instances",
+  "host/src/kernel/process-memory-imports.ts": "the kernel Worker's comparator; that Worker does not retain instances",
+  "host/src/kernel/group-memory-resources.ts": "the kernel Worker's scanner; that Worker does not retain instances",
   "host/src/kgpu/gpu-worker.ts": "a private, non-shared memory in the GPU Worker",
-  "host/src/fork-resume-generator.ts": "a private, non-shared memory in the fork resume service's Worker",
-  "host/src/retirement-checks.ts": "the rewriter's private, non-shared memory",
-  "host/src/wasm-reader.ts": "the reader's private, non-shared memory in the kernel Worker or the fork resume service's Worker",
+  "host/src/program/fork-resume-generator.ts": "a private, non-shared memory in the fork resume service's Worker",
+  "host/src/program/retirement-checks.ts": "the rewriter's private, non-shared memory",
+  "host/src/program/wasm-reader.ts": "the reader's private, non-shared memory in the kernel Worker or the fork resume service's Worker",
   "host/src/networking/web-gateway.ts": "the network gateway's private, non-shared memory in the kernel or Linux Worker",
   "host/src/direct/direct-kernel-instance.ts:trampoline()": "the trampoline imports only a function",
   "host/src/direct/direct-kernel-instance.ts:procSlots()": "the slot module imports nothing",
-  "host/src/syscall-submit.ts:groupSubmitModule()": "the grouped submit module imports only functions and constants",
+  "host/src/program/syscall-submit.ts:groupSubmitModule()": "the grouped submit module imports only functions and constants",
 };
 
 // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE] An
 // instance created while another thread grows its memory can start with an
 // old size, so every instantiation on process memory goes through
-// instantiateOnProcessMemory (host/src/instance-memory-size.ts) or is listed
+// instantiateOnProcessMemory (host/src/program/instance-memory-size.ts) or is listed
 // here with why no other thread can grow that memory meanwhile.
 const NO_OTHER_THREAD_GROWS: Record<string, string> = {
-  "host/src/wasi.ts:": "the module beside a WASI program, whose one thread waits for it",
-  "host/src/worker-main.ts:WebAssembly.instantiate(module, grouped ? ":
+  "host/src/program/wasi.ts:": "the module beside a WASI program, whose one thread waits for it",
+  "host/src/program/main.ts:WebAssembly.instantiate(module, grouped ? ":
     "the first thread of a program that cannot fork, on its new memory (only a forking program has vfork children)",
-  "host/src/memory-group-notification.ts:":
+  "host/src/program/memory-group-notification.ts:":
     "a group's memory has its whole extent from the start on JavaScriptCore",
 };
 /** Lines around a process-memory instantiation that must name the wrapper. */

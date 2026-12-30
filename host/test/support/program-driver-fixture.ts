@@ -1,24 +1,24 @@
 import { readFileSync } from "node:fs";
 import { vi } from "vitest";
-import { resolveBinary } from "../../src/binary-resolver";
-import { createWorkerAbsence, DeferredWorkerHandle } from "../../src/deferred-worker-handle";
-import { CentralizedKernelWorker } from "../../src/kernel-worker";
+import { resolveBinary } from "../../src/shared/binary-resolver";
+import { createWorkerAbsence, DeferredWorkerHandle } from "../../src/program/deferred-worker-handle";
+import { KernelDriver } from "../../src/kernel/driver";
 import type { DirectWorkers } from "../../src/direct/direct-workers";
 import { NodePlatformIO } from "../../src/vfs/host-directories";
-import { ProcessGenerationObservations } from "../../src/process-generation-observation";
+import { ProcessGenerationObservations } from "../../src/shared/process-generation-observation";
 import {
   ProgramDriver, type EndedProgram, type ProgramDriverHost, type ProgramDriverKernel, type ProgramImage,
   type ProgramThreadWorker,
-} from "../../src/program-driver";
-import { MockWorkerHandle, type WorkerHandle } from "../../src/worker-adapter";
-import { beginProcessWorkerExecution, createProcessWorkerStartupPermit, createWorkerQuiescence } from "../../src/worker-quiescence";
+} from "../../src/kernel/program-driver";
+import { MockWorkerHandle, type WorkerHandle } from "../../src/shared/worker-adapter";
+import { beginProcessWorkerExecution, createProcessWorkerStartupPermit, createWorkerQuiescence } from "../../src/program/worker-quiescence";
 
 /**
  * A kernel whose decisions about ending programs are the real ones. It runs
  * no guest, so the calls that carry out an effect are stand-ins.
  */
 export async function decidingKernel(): Promise<ProgramDriverKernel> {
-  const real = new CentralizedKernelWorker(
+  const real = new KernelDriver(
     {}, new NodePlatformIO(),
   );
   const bytes = readFileSync(resolveBinary("kernel.wasm"));

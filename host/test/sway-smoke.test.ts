@@ -23,8 +23,8 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { resolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import { SESSION_MEMORY_GROUP, WLROOTS_ENV, compositorFiles, groupedProgram, packageProgram, requireSession, sessionRootfs } from "./wlroots-session";
 import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
@@ -134,7 +134,7 @@ async function startSway(config: string) {
         (_key,value) => typeof value === "bigint" ? value.toString() : value,2)+"\n");
   };
   checkpoint("rootfs-start");
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStdout: (pid, data) => {
       const text = new TextDecoder().decode(data);
       out.value += text;

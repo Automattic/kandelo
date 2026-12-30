@@ -11,15 +11,15 @@ import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { resolveBinary } from "../src/binary-resolver";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import {
   ABI_SYSCALLS, CH_ARGS, CH_ARG_SIZE, CH_ARGS_COUNT, CH_ERRNO, CH_RETURN,
   CH_STATUS, CH_SYSCALL, CHANNEL_STATUS_COMPLETE, CHANNEL_STATUS_PENDING, ERRNO,
 } from "../src/generated/abi";
-import { createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
-import { NodeKernelHost, type NodeMachineOptions, type NodeStartOptions, internals, nodeOptions } from "../src/node-kernel-host";
+import { createKernelDriverTestDouble } from "../src/kernel/driver";
+import { NodeComputer, type NodeMachineOptions, type NodeStartOptions, internals, nodeOptions } from "../src/owner/node/computer";
 import { imageReadFromContainer } from "../src/vfs/deferred-fetch";
-import { configureRootfsOverlayFromImage } from "../src/process-lifecycle";
+import { configureRootfsOverlayFromImage } from "../src/kernel/process-lifecycle";
 import type { DiskDirectory, DiskStorage } from "../src/vfs/disk-files";
 import { NodePlatformIO } from "../src/vfs/host-directories";
 import { nodeDiskDirectory } from "../src/vfs/node-overlay-storage";
@@ -60,8 +60,8 @@ function makeImage(state = "abcdefgh", largeFileBytes = 0, options: { capacity?:
 type Use = Omit<NodeStartOptions, "kernel"> & { machine?: NodeMachineOptions };
 
 /** Use a computer, and close it whatever happens. */
-async function use<T>({ machine, ...start }: Use, run: (host: NodeKernelHost) => Promise<T>): Promise<T> {
-  const host = new NodeKernelHost(...nodeOptions(machine));
+async function use<T>({ machine, ...start }: Use, run: (host: NodeComputer) => Promise<T>): Promise<T> {
+  const host = new NodeComputer(...nodeOptions(machine));
   try {
     await host.start({ ...start, kernel });
     return await run(host);
@@ -72,14 +72,14 @@ const computer = (image: Uint8Array, { mustExist, ...machine }: NodeMachineOptio
   ({ from: image, savedComputer: { name: at, mustExist }, machine });
 const existing = { mustExist: true };
 
-async function guest(host: NodeKernelHost, ...modes: string[]): Promise<void> {
+async function guest(host: NodeComputer, ...modes: string[]): Promise<void> {
   for (const mode of modes) {
     const { exit } = await host.spawn(guestProgram, ["persistence-overwrite", ...(mode === "" ? [] : [mode])]);
     expect(await exit, mode).toBe(0);
   }
 }
 
-const state = async (host: NodeKernelHost) => text(await host.readFileFromVfs("/state"));
+const state = async (host: NodeComputer) => text(await host.readFileFromVfs("/state"));
 
 /** The files of a computer, by the names that follow its path. */
 function diskFiles(at = path): Map<string, Buffer> {
@@ -370,7 +370,7 @@ describe("a program's writes on a disk that fails", () => {
 
   /** A kernel with the disk open and one process, whose system calls the test makes. */
   async function machine(image: Uint8Array, disk: DiskDirectory, onStorage?: (left: DiskStorage) => void) {
-    const worker = createCentralizedKernelWorkerTestDouble({
+    const worker = createKernelDriverTestDouble({
       config: {}, io: new NodePlatformIO(),
     });
     configureRootfsOverlayFromImage(worker, {
@@ -403,7 +403,7 @@ describe("a program's writes on a disk that fails", () => {
   }
 
   /** The state on a copy of the disk, as a restart would find it. */
-  async function afterRestart<T>(image: Uint8Array, read: (host: NodeKernelHost) => Promise<T>): Promise<T> {
+  async function afterRestart<T>(image: Uint8Array, read: (host: NodeComputer) => Promise<T>): Promise<T> {
     const copy = join(directory, "copy");
     for (const name of diskFiles().keys()) copyFileSync(`${path}.${name}`, `${copy}.${name}`);
     return use(computer(image, existing, copy), read);

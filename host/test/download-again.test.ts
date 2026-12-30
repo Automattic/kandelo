@@ -12,7 +12,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 import { ERRNO } from "../src/generated/abi";
-import { NodeKernelHost, type NodeMachineOptions, internals, nodeOptions } from "../src/node-kernel-host";
+import { NodeComputer, type NodeMachineOptions, internals, nodeOptions } from "../src/owner/node/computer";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 const text = (value: string) => new TextEncoder().encode(value);
@@ -46,7 +46,7 @@ async function site(files: Record<string, Uint8Array>, how: "breaks" | "is not f
 }
 
 async function machine(image: KandeloImageFs, options: NodeMachineOptions = {}) {
-  const host = new NodeKernelHost(...nodeOptions({ ...options }));
+  const host = new NodeComputer(...nodeOptions({ ...options }));
   ends.push(() => host.destroy());
   await host.start({ from: await image.saveImage() });
   return host;

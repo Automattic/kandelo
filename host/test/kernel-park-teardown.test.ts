@@ -4,13 +4,13 @@
  * (channel-request-kernel.test.ts).
  */
 import { expect, it, vi } from "vitest";
-import { createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
+import { createKernelDriverTestDouble } from "../src/kernel/driver";
 import {
   ABI_SYSCALLS, CH_ERRNO, CH_RETURN, CH_SIG_SI_CODE, CH_SIG_SIGNUM, CH_STATUS, CH_SYSCALL, CHANNEL_REQUEST,
   CHANNEL_STATUS_COMPLETE, CHANNEL_STATUS_PENDING, HOST_INTERCEPTED_SYSCALLS, PROGRAM_CONTROL,
 } from "../src/generated/abi";
-import { encodeProgramRecords } from "../src/program-records";
-import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
+import { encodeProgramRecords } from "../src/kernel/program-records";
+import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE } from "../src/program/worker-protocol";
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
 import { mockChannels } from "./support/mock-channels";
 
@@ -25,7 +25,7 @@ function waitingProgram(channelOffsets = [MAIN]) {
   const retired = vi.spyOn(channels.exports, "kernel_channel_retire");
   const requested = vi.spyOn(channels.exports, "kernel_channel_request");
   let exitStatus = -1;
-  const worker: any = createCentralizedKernelWorkerTestDouble({});
+  const worker: any = createKernelDriverTestDouble({});
   installKernelWorkerTestScratch(worker, kernelMemory, 4096, 4, {
     kernelExports: {
       ...channels.exports,

@@ -5,9 +5,9 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { NodeKernelHost } from "../host/src/node-kernel-host";
+import { NodeComputer } from "../host/src/owner/node/computer";
 import { crossOriginIsolationHeaders, forceFreshDevWorkerResponses } from "../apps/browser-demos/vite/worker-isolation";
-import { tryResolveBinary } from "../host/src/binary-resolver";
+import { tryResolveBinary } from "../host/src/shared/binary-resolver";
 import { ensureDirRecursive, hasVfsErrorCode } from "../images/vfs/lib/image-helpers";
 import { ERRNO } from "../host/src/generated/abi";
 import { KandeloImageFs } from "../images/vfs/lib/kandelo-image-fs";
@@ -172,7 +172,7 @@ async function main() {
       for (let round = 0; round < rounds; round++) {
         for (const [index, variant] of programOrder([...variants.entries()], round)) {
           const sample = await measureProgram(round, variant.name, workload, (stdout, stderr) => {
-            const machine = new NodeKernelHost({
+            const machine = new NodeComputer({
               onStdout: (_pid, data) => stdout(data), onStderr: (_pid, data) => stderr(data),
             });
             return {

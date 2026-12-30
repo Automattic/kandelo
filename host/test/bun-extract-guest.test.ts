@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 // Build a graph exercising multiple loaders: js entry + js chunk + text .md +

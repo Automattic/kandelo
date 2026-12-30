@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { groupedFixture, runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { DISPLAY_GROUP, TEST_MEMORY_GROUPS } from "./support/memory-group";
@@ -19,7 +19,7 @@ describe("KMS display owner notifications through Node's stats handle", () => {
     let stdout = "", stderr = "", pid = 0;
     // Every machine is a kgpu display machine, whose kernel worker
     // publishes the master pid to the stats at once (slot 8).
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
@@ -76,7 +76,7 @@ describe("KMS modes through the Node guest ioctl channel", () => {
     let stdout = "", stderr = "";
     // The fixture allocates a dumb buffer, which on a kgpu display machine
     // belongs to a memory-group process: it runs grouped.
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     }, {

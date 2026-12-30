@@ -1,13 +1,13 @@
 import { expect, it } from "vitest";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
-import { signalExitStatus } from "../../../../host/src/trap-signals";
+import { NodeComputer } from "../../../../host/src/owner/node/computer";
+import { signalExitStatus } from "../../../../host/src/program/trap-signals";
 import { tryResolveRootfsArtifact } from "../../../../host/test/support/rootfs-artifact";
 
 const hasRootfs = tryResolveRootfsArtifact() !== null;
 const SIGTERM = 15;
 
 it.skipIf(!hasRootfs)("runs standalone kill from the base image", async () => {
-  const host = new NodeKernelHost();
+  const host = new NodeComputer();
   try {
     await host.start({ from: "default" });
     const sleeper = await host.spawn("/bin/sleep", ["sleep", "30"]);

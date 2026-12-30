@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, it, expect } from "vitest";
 import { groupedFixture, runCentralizedProgram } from "./centralized-test-helper";
-import { resolveBinary } from "../src/binary-resolver";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 const VBLANK_PERIOD_MS = 1000 / 60;

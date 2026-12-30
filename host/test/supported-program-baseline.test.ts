@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { artifactPolicyFailures } from "./support/artifact-policy";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { resolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { addIncompatibleForkFixture, addInitialLaunchFixtures } from "./fixtures/program-compatibility";
 
@@ -24,7 +24,7 @@ const markers: Record<string, string> = {
 };
 
 describe("supported program baseline: unchanged previously compiled programs", () => {
-  let host: NodeKernelHost;
+  let host: NodeComputer;
   let incompatibleFork: Uint8Array;
   const retiredDirectory = new URL("../../abi/program-fixtures/v55/", import.meta.url);
   const retired = readFileSync(new URL("echo.wasm", retiredDirectory));
@@ -50,7 +50,7 @@ describe("supported program baseline: unchanged previously compiled programs", (
     }
     addInitialLaunchFixtures(image, readFileSync(new URL("echo.wasm", directory)));
     incompatibleFork = addIncompatibleForkFixture(image, readFileSync(new URL("environment-lifecycle.wasm", directory)));
-    host = new NodeKernelHost();
+    host = new NodeComputer();
     await host.start({
       from: await image.saveImage(),
       kernel: Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer,

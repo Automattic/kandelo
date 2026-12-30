@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { synchronizeReceivedSharedWasmMemory } from "../src/shared-wasm-memory-growth";
+import { synchronizeReceivedSharedWasmMemory } from "../src/program/shared-wasm-memory-growth";
 
 const PAGE_BYTES = 64 * 1024;
 

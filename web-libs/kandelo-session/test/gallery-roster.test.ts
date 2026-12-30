@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { findRepoRoot } from "../../../host/src/binary-resolver";
+import { findRepoRoot } from "../../../host/src/shared/binary-resolver";
 import {
   parseGalleryRoster,
   resolveEntryAvailability,

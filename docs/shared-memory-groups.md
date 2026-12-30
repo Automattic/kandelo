@@ -216,7 +216,7 @@ after the table is complete.
 
 ### Places in a group
 
-A program in a memory group starts, ends and is replaced by `exec` like any other program: the kernel runs the same steps, and the host performs the same effects (`runtime_core::program_control`, `host/src/program-launcher.ts`, `host/src/program-driver.ts`). Only its memory differs. An ordinary program has its own; a program in a group has a *place* in the group's memory (`crates/runtime-core/src/group_place.rs`, `host/src/group-place.ts`):
+A program in a memory group starts, ends and is replaced by `exec` like any other program: the kernel runs the same steps, and the host performs the same effects (`runtime_core::program_control`, `host/src/kernel/program-launcher.ts`, `host/src/kernel/program-driver.ts`). Only its memory differs. An ordinary program has its own; a program in a group has a *place* in the group's memory (`crates/runtime-core/src/group_place.rs`, `host/src/kernel/group-place.ts`):
 
 1. **Reserve.** When the host prepares the program, the kernel reads the layout from its file and takes a place of that size. A group that is full refuses it, and the caller of `exec` or `posix_spawn` gets an errno while its old program is untouched.
 2. **Open.** Just before the host makes the Worker, the kernel lets the program use its place.
@@ -457,7 +457,7 @@ Each process has its own copy of a library's writable data, as in an ordinary
 process.
 
 Processes of all groups share one compiled copy of each translated library
-(`host/src/shared-libraries.ts`). The kernel worker has the kernel admit the
+(`host/src/kernel/shared-libraries.ts`). The kernel worker has the kernel admit the
 variant with the same checks (`admit_installed_variant`), reads it, compares
 its SHA-256 with the admitted one and compiles it. It does this before it
 starts a program that was linked against the library, and after a program
@@ -526,7 +526,7 @@ called; it adds no polling. The normal browser app also exposes these copied
 counters under Internals → Config → Kernel, as `kandelo.memory_group.count`
 and one `kandelo.memory_group.<id>.admission.*` and `.backing.*` block per
 live group. Opening or refreshing that view
-requests a new snapshot through `KernelHost.getKernelState()`; it creates no
+requests a new snapshot through `ActiveComputer.getKernelState()`; it creates no
 group. Inspection does not start programs in a group. Every size is in
 bytes, and a `backing` value of `unallocated` means the group has no backing yet.
 A machine replacement during inspection rejects the old response rather than

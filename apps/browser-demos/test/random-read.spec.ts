@@ -41,11 +41,11 @@ test("keeps kernel memory flat during increasing and repeated entropy reads", as
   test.setTimeout(120_000);
   await page.goto(new URL("/pages/test-runner/?minimal=1", baseURL).href);
   const result = await page.evaluate(async ({ programUrl, moduleUrl }) => {
-    const { BrowserKernel, internals } = await import(/* @vite-ignore */ moduleUrl);
+    const { BrowserComputer, internals } = await import(/* @vite-ignore */ moduleUrl);
     let stdout = "", stderr = "", pid = 0;
     const pages: number[] = [];
     let checks = Promise.resolve();
-    const kernel = new BrowserKernel({
+    const kernel = new BrowserComputer({
       onStdout: (_pid: number, bytes: Uint8Array) => {
         stdout += new TextDecoder().decode(bytes);
         const phases = [...stdout.matchAll(/RANDOM_MEMORY_PHASE (\d+)\n/g)].length;
@@ -71,7 +71,7 @@ test("keeps kernel memory flat during increasing and repeated entropy reads", as
     } finally { await kernel.destroy(); }
   }, {
     programUrl: new URL(`/@fs/${programPath}`, baseURL).href,
-    moduleUrl: new URL(`/@fs/${resolve(import.meta.dirname, "../../../host/src/browser-kernel-host.ts")}`, baseURL).href,
+    moduleUrl: new URL(`/@fs/${resolve(import.meta.dirname, "../../../host/src/owner/browser/computer.ts")}`, baseURL).href,
   });
   expect(result.exitCode, result.stdout + result.stderr).toBe(0);
   expect(result.stderr).toBe("");

@@ -15,7 +15,7 @@ for (const density of [1, 2])
             test('canvas aspect cannot resize the ' + (scale === null ? 'native' : 'bitmap') + ' monitor', async ({ page }, testInfo) => {
                 await page.goto('/trap-signal-test.html');
                 await page.evaluate(async ({ hostModule, scale }) => {
-                    const { LiveKernelHost } = await import(/* @vite-ignore */ hostModule);
+                    const { ActiveComputer } = await import(/* @vite-ignore */ hostModule);
                     const viewport = document.createElement('div'), canvas = document.createElement('canvas');
                     viewport.style.cssText = 'width:1200px;height:750px;overflow:hidden';
                     canvas.style.cssText = 'width:1200px;height:750px';
@@ -34,7 +34,7 @@ for (const density of [1, 2])
                     // The kgpu display's stats are the kernel's only per-pane input; the
                     // viewport never crosses to it.
                     const kernel = { kmsAttachStats: (...args: unknown[]) => { options.push(args.map(arg => typeof arg)); }, kmsSetDisplaySize: async (id: number, width: number, height: number, mm: unknown, grid?: unknown) => { sizes.push({ id, width, height, mm, grid }); return { mode: { width: Math.min(3840, Math.max(640, Math.round(width) & ~1)), height: Math.min(2160, Math.max(480, Math.round(height) & ~1)) } }; } };
-                    const host = new LiveKernelHost();
+                    const host = new ActiveComputer();
                     if (scale !== null)
                         host.setPresentation({ ...host.getPresentation(), displayScale: scale });
                     const display = new MessageChannel();

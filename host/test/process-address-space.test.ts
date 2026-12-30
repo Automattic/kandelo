@@ -1,8 +1,8 @@
 import * as G from '../src/generated/program-extensions';
 import { describe, expect, it, vi } from 'vitest';
-import { GroupProcessAddressSpace, LinearProcessAddressSpace, ProcessAddressFault } from '../src/process-address-space';
-import { publishMemoryGroupNotification } from '../src/memory-group-notification';
-import { ProcessAtomicI32, ProcessAtomicU64 } from '../src/process-atomic-word';
+import { GroupProcessAddressSpace, LinearProcessAddressSpace, ProcessAddressFault } from '../src/program/process-address-space';
+import { publishMemoryGroupNotification } from '../src/program/memory-group-notification';
+import { ProcessAtomicI32, ProcessAtomicU64 } from '../src/program/process-atomic-word';
 const PAGE = 65536;
 function fixture() {
   const memory = new WebAssembly.Memory({ initial: 16, maximum: 32, shared: true });

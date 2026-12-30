@@ -1,11 +1,11 @@
 /**
- * Reproduce the epoll_pwait crash using CentralizedKernelWorker in Node.js.
+ * Reproduce the epoll_pwait crash using KernelDriver in Node.js.
  * Run: npx tsx test/epoll-repro.ts
  */
 import {
-  createCentralizedKernelWorkerTestDouble,
-} from "../../../host/src/kernel-worker.ts";
-import { resolveBinary } from "../../../host/src/binary-resolver.ts";
+  createKernelDriverTestDouble,
+} from "../../../host/src/kernel/driver.ts";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver.ts";
 import {
   CH_ARGS,
   CH_ARG_SIZE,
@@ -46,7 +46,7 @@ async function main() {
   // without any host backend.
   const io = new BrowserTimeProvider();
 
-  const kw = createCentralizedKernelWorkerTestDouble({
+  const kw = createKernelDriverTestDouble({
     config: {
     },
     io,

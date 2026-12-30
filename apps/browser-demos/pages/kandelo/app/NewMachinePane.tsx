@@ -105,7 +105,7 @@ export const NewMachinePane: React.FC<{
           <div className="knew-section-head">
             <div>
               <h3>Open a Kandelo URL</h3>
-              <p>Paste a share link or raw k1 fragment. Decoding and booting stay inside KernelHost.</p>
+              <p>Paste a share link or raw k1 fragment. Decoding and booting stay inside ActiveComputer.</p>
             </div>
           </div>
           <div className="knew-url-row">
@@ -147,7 +147,7 @@ export const NewMachinePane: React.FC<{
           </div>
           <div className="knew-note">
             This pane does not fake success for local files. Image import needs a real
-            KernelHost/VFS contract with size caps, path validation, and persistence semantics.
+            ActiveComputer/VFS contract with size caps, path validation, and persistence semantics.
           </div>
         </section>
       )}

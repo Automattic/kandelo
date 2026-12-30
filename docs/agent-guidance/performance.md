@@ -105,7 +105,7 @@ for the reasoning and [profiling](../profiling.md) for measurement details.
 ## Keep syscall dispatch simple
 
 Do not repeat known-bad syscall hot-path "optimizations" in
-`host/src/kernel-worker.ts`:
+`host/src/kernel/driver.ts`:
 
 - syscall argument count tables to avoid reading unused args;
 - syscall classification sets to skip wakeup/event draining;
@@ -117,6 +117,6 @@ while increasing correctness risk. The host hot path should stay simple unless
 new benchmark evidence across application workloads proves otherwise.
 
 The dedicated kernel worker architecture is load-bearing performance work. Do
-not move `CentralizedKernelWorker` back to the main thread, add polling in
+not move `KernelDriver` back to the main thread, add polling in
 place of `Atomics.waitAsync`, or make UI/main-thread scheduling part of syscall
 dispatch.

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { createSourceOnlyBinarySnapshotSession, tryResolveBinaries } from "../../../../host/src/binary-resolver";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { createSourceOnlyBinarySnapshotSession, tryResolveBinaries } from "../../../../host/src/shared/binary-resolver";
+import { NodeComputer } from "../../../../host/src/owner/node/computer";
 import type { LazyDownloadEvent } from "../../../../host/src/vfs/lazy-download-event";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 
@@ -18,7 +18,7 @@ describe.skipIf(!available)("Composer in the Node-host shell", () => {
   it("submits a character-by-character choice with carriage return", async () => {
     const [kernel, shell] = artifacts as Uint8Array[];
     let output = "";
-    const host = new NodeKernelHost({}, {
+    const host = new NodeComputer({}, {
       onPtyOutput: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
     });
     try {
@@ -51,7 +51,7 @@ describe.skipIf(!available)("Composer in the Node-host shell", () => {
     expect(image.isPathDeferred("/usr/bin/composer")).toBe(true);
     const downloads: LazyDownloadEvent[] = [];
     let output = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
     }, {

@@ -1,29 +1,29 @@
-import { FORK_SAVE_BUFFER_SIZE } from "../src/process-memory";
+import { FORK_SAVE_BUFFER_SIZE } from "../src/program/process-memory";
 import { ForkCoreMachine, type TestMappings } from "./support/fork-core-fixture";
 import {
   buildForkActivationStateImports,
   type ForkActivationExceptionProvider,
   ForkActivationRegistry,
   forkActivationRegistrationFromInstance,
-} from "../src/fork-activation-registry";
-import { ContinuationAllocationError, readLinkedFrameFormat } from "../src/fork-continuation";
-import type { ForkCore } from "../src/fork-core";
+} from "../src/program/fork-activation-registry";
+import { ContinuationAllocationError, readLinkedFrameFormat } from "../src/program/fork-continuation";
+import type { ForkCore } from "../src/program/fork-core";
 import {
   buildForkExceptionImports,
   ForkExceptionBroker,
   forkExceptionProviderFromInstance,
-} from "../src/fork-exception-provider";
+} from "../src/program/fork-exception-provider";
 import {
   computeForkModuleTemplateIdSync,
-} from "../src/fork-module-state";
-import { ForkProcessContinuationCoordinator } from "../src/fork-process-continuation";
-import { forkResumeSourceFromInstance } from "../src/fork-resume-catalog";
-import { RESUME_MAP_IMPORTS } from "../src/program-extensions";
+} from "../src/program/fork-module-state";
+import { ForkProcessContinuationCoordinator } from "../src/program/fork-process-continuation";
+import { forkResumeSourceFromInstance } from "../src/program/fork-resume-catalog";
+import { RESUME_MAP_IMPORTS } from "../src/program/program-extensions";
 import {
   createForkUnwindTag,
   FORK_UNWIND_TAG_IMPORT_NAME,
   isForkUnwindException,
-} from "../src/fork-unwind-transport";
+} from "../src/program/fork-unwind-transport";
 
 export interface SingleActivationForkRuntimeOptions {
   readonly module: WebAssembly.Module;

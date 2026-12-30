@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const browserKernelPath = resolve(repoRoot, "host/src/browser-kernel-host.ts");
+const browserKernelPath = resolve(repoRoot, "host/src/owner/browser/computer.ts");
 // The Rust image writer. Its wasm arrives as bytes from Node, the shape the
 // program fixtures already use; the bridge no longer imports node builtins,
 // so a page can transform it like any other module.
@@ -17,7 +17,7 @@ const fixturePaths = {
 
 test.use({ trace: "retain-on-failure" });
 
-test("BrowserKernel runs the ppoll/pselect signal matrix and wait4 rejection", async ({
+test("BrowserComputer runs the ppoll/pselect signal matrix and wait4 rejection", async ({
   browserName,
   browser,
   page,
@@ -37,7 +37,7 @@ test("BrowserKernel runs the ppoll/pselect signal matrix and wait4 rejection", a
 
   const result = await page.evaluate(
     async ({ browserKernelUrl, imageFsModuleUrl, imageModuleBytes, wasm32Bytes, wasm64Bytes }) => {
-      const { BrowserKernel } = await import(
+      const { BrowserComputer } = await import(
         /* @vite-ignore */ browserKernelUrl
       );
       const { KandeloImageFs } = await import(
@@ -70,10 +70,10 @@ test("BrowserKernel runs the ppoll/pselect signal matrix and wait4 rejection", a
           injectionChain = injectionChain.then(async () => {
             await pidReady;
             if (pid === undefined) {
-              throw new Error(`${kind} arrived before BrowserKernel exposed pid`);
+              throw new Error(`${kind} arrived before BrowserComputer exposed pid`);
             }
             if (!(await kernel.signalProcess(pid, signum))) {
-              throw new Error(`BrowserKernel rejected ${kind}`);
+              throw new Error(`BrowserComputer rejected ${kind}`);
             }
           }).catch((error) => {
             injectionFailure =
@@ -90,20 +90,20 @@ test("BrowserKernel runs the ppoll/pselect signal matrix and wait4 rejection", a
           injectionChain = injectionChain.then(async () => {
             await pidReady;
             if (pid === undefined) {
-              throw new Error(`${kind} arrived before BrowserKernel exposed pid`);
+              throw new Error(`${kind} arrived before BrowserComputer exposed pid`);
             }
             if (delayMs > 0) {
               await new Promise((resolve) => setTimeout(resolve, delayMs));
             }
             const address = Number.parseInt(rawAddress, 10);
             if (!Number.isSafeInteger(address) || address < 0 || address % 4 !== 0) {
-              throw new Error(`invalid BrowserKernel ${kind} gate ${rawAddress}`);
+              throw new Error(`invalid BrowserComputer ${kind} gate ${rawAddress}`);
             }
             if (
               signum !== undefined &&
               !(await kernel.signalProcess(pid, signum))
             ) {
-              throw new Error(`BrowserKernel rejected ${kind}`);
+              throw new Error(`BrowserComputer rejected ${kind}`);
             }
             kernel.appendStdinData(pid, new TextEncoder().encode(`${address}\n`));
           }).catch((error) => {
@@ -160,7 +160,7 @@ test("BrowserKernel runs the ppoll/pselect signal matrix and wait4 rejection", a
           }
         };
 
-        const kernel = new BrowserKernel({
+        const kernel = new BrowserComputer({
           maxWorkers: 4,
           onStdout: (_pid: number, data: Uint8Array) => {
             const text = decoder.decode(data, { stream: true });

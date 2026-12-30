@@ -15,10 +15,10 @@ import {
   type PcmTransportDescriptor,
 } from "../src/audio/pcm-transport";
 import { NodePlatformIO } from "../src/vfs/host-directories";
-import { resolveBinary } from "../src/binary-resolver";
-import type { CentralizedKernelWorker } from "../src/kernel-worker";
-import { readSyscallTrace } from "../src/process-answers";
-import { MACHINE_REQUEST } from "../src/machine-request";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import type { KernelDriver } from "../src/kernel/driver";
+import { readSyscallTrace } from "../src/owner/process-answers";
+import { MACHINE_REQUEST } from "../src/shared/request-record";
 import { ABI_SYSCALLS } from "../src/generated/abi";
 import {
   makeHostScratchTempRoot,
@@ -64,7 +64,7 @@ async function runAudioProgram(
   argv: string[],
   timeoutMs = 15_000,
 ): Promise<AudioProgramResult> {
-  let kernel: CentralizedKernelWorker | null = null;
+  let kernel: KernelDriver | null = null;
   let recording: ReturnType<typeof recordDevicePcm> | null = null;
   let transport: PcmTransportDescriptor | null = null;
   let initialProducer = 0n;
@@ -94,7 +94,7 @@ async function runAudioProgram(
   });
   if (startedAt === undefined) throw new Error("Audio program did not start");
   const elapsedMs = performance.now() - startedAt;
-  const activeKernel = kernel as CentralizedKernelWorker | null;
+  const activeKernel = kernel as KernelDriver | null;
   if (!activeKernel) throw new Error("PCM kernel hook did not run");
   const activeTransport = transport as PcmTransportDescriptor | null;
   if (!activeTransport) throw new Error("PCM transport hook did not run");

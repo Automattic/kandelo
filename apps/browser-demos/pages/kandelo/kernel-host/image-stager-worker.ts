@@ -2,7 +2,7 @@ import { KandeloImageFs } from "../../../../../images/vfs/lib/kandelo-image-fs";
 import { OpfsOverlayStorageFile } from "../../../../../host/src/vfs/overlay-storage";
 import { ERRNO } from "../../../../../host/src/generated/abi";
 import { openOpfsFileReference } from "../../../../../host/src/vfs/opfs-file-reference";
-import { StorageCloseLedger } from "../../../../../host/src/storage-close-ledger";
+import { StorageCloseLedger } from "../../../../../host/src/kernel/storage-close-ledger";
 import { createStorageHasher } from "../../../../../host/src/vfs/storage-hasher";
 import type { ImageStagerRequest, ImageStagerResponse } from "./image-stager-protocol";
 

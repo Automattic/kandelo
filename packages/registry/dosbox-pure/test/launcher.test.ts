@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { zipSync } from "fflate";
 import { beforeAll, describe, expect, it } from "vitest";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
-import { resolveBinary } from "../../../../host/src/binary-resolver";
+import { NodeComputer } from "../../../../host/src/owner/node/computer";
+import { resolveBinary } from "../../../../host/src/shared/binary-resolver";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive } from "../../../../images/vfs/scripts/vfs-image-helpers";
 import { dosSmokeCom } from "./fixtures";
@@ -63,7 +63,7 @@ describe("dos-play in Kandelo", () => {
 
   async function boot(image: Uint8Array) {
     let log = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStderr: (_pid, data) => { log += text.decode(data); },
       onStdout: (_pid, data) => { log += text.decode(data); },
     });

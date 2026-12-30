@@ -18,7 +18,7 @@ import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readProductManifest } from "../../images/vfs/scripts/product-manifest";
-import { findRepoRoot } from "../src/binary-resolver";
+import { findRepoRoot } from "../src/shared/binary-resolver";
 
 const root = findRepoRoot();
 

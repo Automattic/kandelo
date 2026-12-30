@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import {
   createRustSdkUpgradeImage,
   resolveRustSdkUpgradeArtifacts,
@@ -40,7 +40,7 @@ describe.skipIf(!available)("Persistent Rust SDK upgrades", () => {
     };
     writeFileSync(join(directory, "initial.vfs"), image);
     writeFileSync(join(directory, "inputs.json"), JSON.stringify(paths.map((path, i) => ({ path, bytes: buffers[i]!.byteLength, sha256: createHash("sha256").update(buffers[i]!).digest("hex") })), null, 2) + "\n");
-    let host = new NodeKernelHost({ maxWorkers: 8 });
+    let host = new NodeComputer({ maxWorkers: 8 });
     let completed = false;
     try {
       await internals(host).start(start);
@@ -48,7 +48,7 @@ describe.skipIf(!available)("Persistent Rust SDK upgrades", () => {
         () => internals(host),
         async () => {
           await host.destroy();
-          host = new NodeKernelHost({ maxWorkers: 8 });
+          host = new NodeComputer({ maxWorkers: 8 });
           start.savedComputer.mustExist = true;
           await internals(host).start(start);
         },

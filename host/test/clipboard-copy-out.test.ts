@@ -8,7 +8,7 @@ import {
   CopyOutFailure,
   startHostClipboardCopyOut,
 } from "../src/input/clipboard-copy-out";
-import type { GuestClipboardResult } from "../src/clipboard";
+import type { GuestClipboardResult } from "../src/owner/clipboard";
 
 /** Resolves ClipboardItem data the way a browser does when it writes. */
 class FakeClipboardItem {

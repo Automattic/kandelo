@@ -2,7 +2,7 @@ import {execFileSync} from "node:child_process";
 import {dirname,resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {describe,expect,it} from "vitest";
-import {resolveBinary} from "../src/binary-resolver";
+import {resolveBinary} from "../src/shared/binary-resolver";
 import {runCentralizedProgram} from "./centralized-test-helper";
 const root=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const programs=new Map<string,string>();

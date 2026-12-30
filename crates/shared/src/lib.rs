@@ -3409,7 +3409,7 @@ pub mod process_memory {
     /// the lock for the list of libraries, the staged load's owner (u32 each)
     /// and the generation of that list (u64, `crate::libraries`). Fork's copy
     /// carries them to the child. The host loader owns their meaning
-    /// (host/src/worker-main.ts).
+    /// (host/src/program/main.ts).
     pub const DLOPEN_LOCK_OFFSET_WASM32: u32 = 20;
     pub const DLOPEN_LOCK_OFFSET_WASM64: u32 = 40;
     pub const DLOPEN_OWNER_OFFSET_WASM32: u32 = 24;
@@ -3565,7 +3565,7 @@ pub mod abi {
         // on the toolchain version (newer nightlies optimise them away
         // when no kernel-internal code references them externally), and
         // nothing in the host runtime reads them from the kernel module
-        // (host/src/worker-main.ts reads __tls_base only from user-program
+        // (host/src/program/main.ts reads __tls_base only from user-program
         // instances). Filtering them keeps the snapshot stable across
         // toolchain churn.
         "__tls_",
@@ -4940,7 +4940,7 @@ pub mod abi {
         ];
     }
 
-    /// Host-intercepted syscall numbers (caught by `host/src/kernel-worker.ts`
+    /// Host-intercepted syscall numbers (caught by `host/src/kernel/driver.ts`
     /// before reaching the kernel's syscall dispatcher). The kernel never sees
     /// these on the channel — the host calls the corresponding `kernel_*`
     /// export directly.
@@ -4962,7 +4962,7 @@ pub mod abi {
         pub const SYS_SPAWN: u32 = 500;
 
         /// Documented for completeness — also defined in
-        /// `libc/glue/channel_syscall.c` and `host/src/kernel-worker.ts`.
+        /// `libc/glue/channel_syscall.c` and `host/src/kernel/driver.ts`.
         pub const SYS_EXECVE: u32 = 211;
         pub const SYS_FORK: u32 = 212;
         pub const SYS_VFORK: u32 = 213;

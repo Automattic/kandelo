@@ -5,11 +5,11 @@ import { fileURLToPath } from "node:url";
 import { zstdCompressSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { resolveBinary, tryResolveBinaries } from "../src/binary-resolver";
+import { resolveBinary, tryResolveBinaries } from "../src/shared/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { prepareDefaultRunExampleRootfs, preparePersistentRunExampleRootfs, prepareRunExampleRootfs } from "../../examples/run-example-rootfs";
 
-vi.mock("../src/binary-resolver", () => ({ resolveBinary: vi.fn(), tryResolveBinaries: vi.fn() }));
+vi.mock("../src/shared/binary-resolver", () => ({ resolveBinary: vi.fn(), tryResolveBinaries: vi.fn() }));
 const directories: string[] = [];
 
 afterEach(() => {

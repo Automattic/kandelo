@@ -10,20 +10,20 @@
  * every host does.
  */
 import { readFileSync } from "node:fs";
-import { tryResolveBinary } from "../../src/binary-resolver";
-import { CentralizedKernelWorker } from "../../src/kernel-worker";
+import { tryResolveBinary } from "../../src/shared/binary-resolver";
+import { KernelDriver } from "../../src/kernel/driver";
 import { NodePlatformIO } from "../../src/vfs/host-directories";
-import type { WasmReader } from "../../src/program-facts";
-import type { SyscallSubmitModules } from "../../src/syscall-submit";
+import type { WasmReader } from "../../src/program/program-facts";
+import type { SyscallSubmitModules } from "../../src/program/syscall-submit";
 
-let kernel: Promise<CentralizedKernelWorker> | undefined;
+let kernel: Promise<KernelDriver> | undefined;
 
-function bootedKernel(): Promise<CentralizedKernelWorker> {
+function bootedKernel(): Promise<KernelDriver> {
   kernel ??= (async () => {
     const kernelPath = tryResolveBinary("kernel.wasm");
     if (!kernelPath) throw new Error("kernel.wasm is not built; the syscall submit modules ship inside it");
     const bytes = readFileSync(kernelPath);
-    const booted = new CentralizedKernelWorker(
+    const booted = new KernelDriver(
       {
         // Tests take the module; nothing launches through this Worker.
         retirementChecksWorker: () => ({

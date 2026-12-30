@@ -20,17 +20,17 @@
  */
 import { describe, it, expect } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
-import { CentralizedKernelWorker } from "../src/kernel-worker";
+import { KernelDriver } from "../src/kernel/driver";
 import { NodePlatformIO } from "../src/vfs/host-directories";
-import { NodeWorkerAdapter } from "../src/worker-adapter";
+import { NodeWorkerAdapter } from "../src/shared/worker-adapter";
 import { detectPtrWidth } from "./support/pointer-width";
-import { tryResolveBinary } from "../src/binary-resolver";
-import { sharedProgramFacts } from "../src/program-facts";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
+import { sharedProgramFacts } from "../src/program/program-facts";
 import { signalProcess } from "./support/machine-requests";
 import type {
   CentralizedWorkerInitMessage,
   WorkerToHostMessage,
-} from "../src/worker-protocol";
+} from "../src/program/worker-protocol";
 
 const fbtestBinary = tryResolveBinary("programs/fbtest.wasm") ?? "";
 const kernelBinary = tryResolveBinary("kernel.wasm") ?? "";
@@ -91,7 +91,7 @@ describe.skipIf(!existsSync(fbtestBinary))("framebuffer integration", () => {
     // process is unregistered (reaped). "unset" means onExit never ran.
     let bindingAtExit: unknown = "unset";
 
-    const kernel = new CentralizedKernelWorker(
+    const kernel = new KernelDriver(
       {
         enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG,
       },

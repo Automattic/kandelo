@@ -1,27 +1,27 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  createCentralizedKernelWorkerTestDouble,
-} from "../src/kernel-worker";
+  createKernelDriverTestDouble,
+} from "../src/kernel/driver";
 import {
   createKernelEntryGatedInstance,
   KernelEntryGate,
 
-} from "../src/kernel-entry-gate";
+} from "../src/kernel/entry-gate";
 import {
   allocateKernelScratchRegion,
   KernelScratchError,
-} from "../src/kernel-scratch";
+} from "../src/kernel/scratch";
 import {
 } from "../src/generated/abi";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
-import { retryKernelEntryResult } from "../src/kernel-entry-retry";
+import { retryKernelEntryResult } from "../src/kernel/entry-retry";
 
 const SCRATCH_OFFSET = 4096;
 const SCRATCH_CAPACITY = 65_536;
 
 interface RootHarness {
-  readonly worker: ReturnType<typeof createCentralizedKernelWorkerTestDouble>;
+  readonly worker: ReturnType<typeof createKernelDriverTestDouble>;
   readonly gate: KernelEntryGate;
   readonly kernelBytes: Uint8Array;
   readonly implementations: Record<string, unknown>;
@@ -61,7 +61,7 @@ function makeRootHarness(pointerWidth: 4 | 8): RootHarness {
     "public entry-root test scratch",
     instance,
   );
-  const worker = createCentralizedKernelWorkerTestDouble();
+  const worker = createKernelDriverTestDouble();
   worker.testAuthority.initializeKernelForTest({
     instance,
     gate,
@@ -71,7 +71,7 @@ function makeRootHarness(pointerWidth: 4 | 8): RootHarness {
   return { worker, gate, kernelBytes, implementations };
 }
 
-describe("CentralizedKernelWorker public kernel-entry roots", () => {
+describe("KernelDriver public kernel-entry roots", () => {
   it.each([4, 8] as const)("does not queue a refused wasm%s reap of a job, which its caller repeats", async pointerWidth => {
     const harness = makeRootHarness(pointerWidth), scheduled: Array<() => void> = [];
     const reap = vi.fn((at: number | bigint, bytes: number) => {

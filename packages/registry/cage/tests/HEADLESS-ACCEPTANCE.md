@@ -19,7 +19,7 @@ focused selection, rather than cloning the entire gallery suite.
 At a fixed640x480 CSS pane, run DPR1 and DPR2 with native modes640x480 and
 1280x960 respectively, physical reference169x127mm (CSS96DPI). The test must
 actually set those mode/mm dimensions through `kmsSetDisplaySize`, like the
-normal KernelHost observer does; changing the Playwright DPR alone does not
+normal ActiveComputer observer does; changing the Playwright DPR alone does not
 change the raw helper's hardcoded640x480 KMS mode. Assert reported output scale1
 and2, and client logical grid640x480. Record connector dimensions, CSS box,
 DPR and framebuffer mode in the evidence.

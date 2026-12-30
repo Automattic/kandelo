@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const workerMainPath = resolve(
   __dirname,
-  "../../../host/src/worker-main.ts",
+  "../../../host/src/program/main.ts",
 );
 
 function uleb(value: number): number[] {

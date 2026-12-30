@@ -13,9 +13,9 @@ import { createHash } from "node:crypto";
 import { zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { ERRNO } from "../src/generated/abi";
-import { NodeKernelHost, type NodeImageSource, internals } from "../src/node-kernel-host";
+import { NodeComputer, type NodeImageSource, internals } from "../src/owner/node/computer";
 import { parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 
@@ -142,9 +142,9 @@ async function createExecutableRootfs(
   return fs.saveImage();
 }
 
-describe("NodeKernelHost rootfs export contract", () => {
+describe("NodeComputer rootfs export contract", () => {
   it.skipIf(!haveKernel)("reads generated procfs through namespace inspection", async () => {
-    const host = new NodeKernelHost();
+    const host = new NodeComputer();
     try {
       await host.start({
         from: await createRootfs(),
@@ -168,8 +168,8 @@ describe("NodeKernelHost rootfs export contract", () => {
     const directory = mkdtempSync(join(tmpdir(), "kandelo-export-digest-"));
     const path = join(directory, "snapshot.kandelo-disk");
     const kernel = asArrayBuffer(new Uint8Array(readFileSync(kernelPath!)));
-    const use = async <T>(from: NodeImageSource, run: (host: NodeKernelHost) => Promise<T>) => {
-      const host = new NodeKernelHost();
+    const use = async <T>(from: NodeImageSource, run: (host: NodeComputer) => Promise<T>) => {
+      const host = new NodeComputer();
       try {
         await host.start({ from, kernel });
         return await run(host);
@@ -190,7 +190,7 @@ describe("NodeKernelHost rootfs export contract", () => {
   });
 
   it("rejects export before initialization without starting a worker", async () => {
-    const host = new NodeKernelHost();
+    const host = new NodeComputer();
     await expect(host.readFileFromVfs("/missing")).rejects.toThrow(
       "rootfs read requires an initialized kernel",
     );
@@ -206,7 +206,7 @@ describe("NodeKernelHost rootfs export contract", () => {
   it.skipIf(!haveKernel)(
     "rejects a host-filesystem kernel because it has no VFS image",
     async () => {
-      const host = new NodeKernelHost();
+      const host = new NodeComputer();
       try {
         await host.start({ from: "host", kernel: asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))) });
         await expect(host.readFileFromVfs("/missing")).resolves.toBeNull();
@@ -223,7 +223,7 @@ describe("NodeKernelHost rootfs export contract", () => {
   );
 
   it.skipIf(!haveKernel)("has all or nothing of a file that is written meanwhile", async () => {
-    const host = new NodeKernelHost();
+    const host = new NodeComputer();
     try {
       await host.start({
         from: await createRootfs(),
@@ -252,7 +252,7 @@ describe("NodeKernelHost rootfs export contract", () => {
     async () => {
       const kernel = new Uint8Array(readFileSync(kernelPath!));
       const initialImage = await createRootfs();
-      const first = new NodeKernelHost();
+      const first = new NodeComputer();
       let exported: Uint8Array;
       try {
         await first.start({ from: initialImage, kernel: asArrayBuffer(kernel) });
@@ -283,7 +283,7 @@ describe("NodeKernelHost rootfs export contract", () => {
         size: 123_456,
       }]);
 
-      const rebooted = new NodeKernelHost();
+      const rebooted = new NodeComputer();
       try {
         await rebooted.start({ from: exported, kernel: asArrayBuffer(kernel) });
         const afterReboot = await internals(rebooted).exportRootfsImage();
@@ -341,8 +341,8 @@ describe("NodeKernelHost rootfs export contract", () => {
       const path = join(directory, "relocated.kandelo-disk");
       const kernel = asArrayBuffer(readFileSync(kernelPath!));
       const program = asArrayBuffer(readFileSync(blockForeverPath));
-      const host = new NodeKernelHost();
-      let restored: NodeKernelHost | undefined;
+      const host = new NodeComputer();
+      let restored: NodeComputer | undefined;
       try {
         await host.start({ from: await source.saveImage(), kernel, lazyFiles: { urlBase: `${origin}/original/` } });
         const { pid, exit } = await host.spawn(program, ["block-forever"], { stdin: "open" });
@@ -356,7 +356,7 @@ describe("NodeKernelHost rootfs export contract", () => {
         await host.writeFileToVfs("/state/live", new Uint8Array([2]));
         await expect(host.exportBootableImage(path)).rejects.toThrow(/EEXIST/);
         let restoredOutput = "";
-        restored = new NodeKernelHost({
+        restored = new NodeComputer({
           onStdout: (_pid, bytes) => { restoredOutput += new TextDecoder().decode(bytes); },
         });
         await restored.start({ from: { file: path }, kernel, lazyFiles: { urlBase: `${origin}/new/` } });
@@ -384,7 +384,7 @@ describe("NodeKernelHost rootfs export contract", () => {
     async () => {
       const kernel = new Uint8Array(readFileSync(kernelPath!));
       const program = new Uint8Array(readFileSync(blockForeverPath));
-      const host = new NodeKernelHost();
+      const host = new NodeComputer();
       try {
         await host.start({ from: await createRootfs(), kernel: asArrayBuffer(kernel) });
         let startedPid = -1;
@@ -428,7 +428,7 @@ describe("NodeKernelHost rootfs export contract", () => {
       );
       let stdout = "";
       let lazyDownloads = 0;
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, bytes) => {
           stdout += new TextDecoder().decode(bytes);
         },
@@ -501,7 +501,7 @@ describe("NodeKernelHost rootfs export contract", () => {
 
       const created = new Uint8Array([9, 8, 7, 6]);
       let exported: Uint8Array;
-      const host = new NodeKernelHost();
+      const host = new NodeComputer();
       try {
         await host.start({ from: baseImage, kernel: asArrayBuffer(kernel) });
 
@@ -548,7 +548,7 @@ describe("NodeKernelHost rootfs export contract", () => {
       }]);
 
       // Rebooting from the exported image and re-exporting is idempotent.
-      const rebooted = new NodeKernelHost();
+      const rebooted = new NodeComputer();
       try {
         await rebooted.start({ from: exported, kernel: asArrayBuffer(kernel) });
         const again = await internals(rebooted).exportRootfsImage();
@@ -578,7 +578,7 @@ describe("NodeKernelHost rootfs export contract", () => {
         new Uint8Array(readFileSync(wasiHelloPath)),
       );
       let stdout = "";
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, bytes) => {
           stdout += new TextDecoder().decode(bytes);
         },

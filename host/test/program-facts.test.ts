@@ -1,11 +1,11 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { resolveBinary } from "../src/binary-resolver";
-import { readWasmImportDescriptors } from "../src/constants";
-import { CentralizedKernelWorker } from "../src/kernel-worker";
-import { NodeKernelHost } from "../src/node-kernel-host";
-import { programFacts, sharedProgramFacts } from "../src/program-facts";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import { readWasmImportDescriptors } from "../src/shared/constants";
+import { KernelDriver } from "../src/kernel/driver";
+import { NodeComputer } from "../src/owner/node/computer";
+import { programFacts, sharedProgramFacts } from "../src/program/program-facts";
 import { NodePlatformIO } from "../src/vfs/host-directories";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { groupedFixture } from "./support/grouped-fixture";
@@ -24,9 +24,9 @@ function moduleExporting(name: string): ArrayBuffer {
 }
 
 describe("what a kernel worker reads of a program", () => {
-  let cache: CentralizedKernelWorker["wasmModules"];
+  let cache: KernelDriver["wasmModules"];
   beforeAll(async () => {
-    const kernel = new CentralizedKernelWorker(
+    const kernel = new KernelDriver(
       {}, new NodePlatformIO());
     await kernel.init(Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer);
     cache = kernel.wasmModules;
@@ -68,7 +68,7 @@ describe("what a kernel worker reads of a program", () => {
   }, 120_000);
 
   it("refuses bytes that the kernel would refuse as a file, before a process runs them", async () => {
-    const host = new NodeKernelHost();
+    const host = new NodeComputer();
     try {
       await host.start({ from: "host" });
       await expect(host.spawn(moduleExporting("asyncify_start_unwind"), ["old"]).then(({ exit }) => exit))

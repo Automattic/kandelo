@@ -1,6 +1,6 @@
 import { expect, test } from "../playwright-test";
 import { resolve } from "node:path";
-import { signalExitStatus, SIGILL } from "../../../host/src/trap-signals";
+import { signalExitStatus, SIGILL } from "../../../host/src/program/trap-signals";
 import { indirectCallTrapImage } from "../../../host/test/support/indirect-call-trap-image";
 
 let image: number[];
@@ -15,9 +15,9 @@ test("records a terminal-only indirect call trap in guest dmesg", async ({ page,
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const result = await page.evaluate(async ({ moduleUrl, image }) => {
     const browserKernel = await import(/* @vite-ignore */ moduleUrl) as
-      typeof import("../../../host/src/browser-kernel-host");
+      typeof import("../../../host/src/owner/browser/computer");
     let log = "";
-    const kernel = new browserKernel.BrowserKernel({
+    const kernel = new browserKernel.BrowserComputer({
       onStdout: (_pid, bytes) => { log += new TextDecoder().decode(bytes); },
     });
     try {
@@ -43,7 +43,7 @@ test("records a terminal-only indirect call trap in guest dmesg", async ({ page,
       await kernel.destroy();
     }
   }, {
-    moduleUrl: new URL(`/@fs/${resolve(import.meta.dirname, "../../../host/src/browser-kernel-host.ts")}`, baseURL).href,
+    moduleUrl: new URL(`/@fs/${resolve(import.meta.dirname, "../../../host/src/owner/browser/computer.ts")}`, baseURL).href,
     image,
   });
   expect(result.pipeStatus).toBe(0);

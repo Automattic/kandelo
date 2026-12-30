@@ -2,10 +2,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as G from "../src/generated/program-extensions";
 import { instantiateGuestBridge, type DirectGroupMemory } from "../src/direct/direct-kernel-instance";
 import { DIRECT_DONE, DIRECT_EXITED, DIRECT_FALLBACK, CH_STATUS, CH_SYSCALL, ABI_SYSCALLS } from "../src/generated/abi";
-import { memoryGroupAccess } from "../src/memory-group-notification";
-import { MemoryGroupImportGuard } from "../src/memory-group-import-guard";
-import { trapProcessWorker } from "../src/process-trap";
-import { isSyscallSubmitModuleExport, syscallSubmitImports } from "../src/syscall-submit";
+import { memoryGroupAccess } from "../src/program/memory-group-notification";
+import { MemoryGroupImportGuard } from "../src/program/memory-group-import-guard";
+import { trapProcessWorker } from "../src/program/process-trap";
+import { isSyscallSubmitModuleExport, syscallSubmitImports } from "../src/program/syscall-submit";
 import { groupMemoryLayout } from "./support/group-memory-layout";
 
 const PAGE = 65536, PID = 41;

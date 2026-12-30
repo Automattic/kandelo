@@ -1,16 +1,16 @@
-import type { ForkActivationRegistry } from "../../src/fork-activation-registry";
+import type { ForkActivationRegistry } from "../../src/program/fork-activation-registry";
 import {
   buildForkExceptionImports,
   FORK_EXCEPTION_BROKER_THROW_RECIPE_IMPORT,
   ForkExceptionBroker,
-} from "../../src/fork-exception-provider";
-import type { ForkCore } from "../../src/fork-core";
-import { routeImportObject } from "../../src/process-imports";
+} from "../../src/program/fork-exception-provider";
+import type { ForkCore } from "../../src/program/fork-core";
+import { routeImportObject } from "../../src/program/process-imports";
 import { CH_RETURN, CH_SIG_SIGNUM, CH_SIG_SI_CODE, CH_SYSCALL } from "../../src/generated/abi";
-import { ProcessImportFailures } from "../../src/process-import-failure";
-import { centralizedWorkerMain } from "../../src/worker-main";
-import type { WorkerFailure } from "../../src/worker-failure";
-import { EXIT_RETIRE_SIGNAL_CODE, type WorkerToHostMessage } from "../../src/worker-protocol";
+import { ProcessImportFailures } from "../../src/program/process-import-failure";
+import { centralizedWorkerMain } from "../../src/program/main";
+import type { WorkerFailure } from "../../src/program/worker-failure";
+import { EXIT_RETIRE_SIGNAL_CODE, type WorkerToHostMessage } from "../../src/program/worker-protocol";
 import { plainProgramFacts } from "./program-facts";
 
 // WHY an empty module: these hand-built guests import no

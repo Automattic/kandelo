@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { tryResolveBinary } from "../src/binary-resolver";
-import { runGuestBuild } from "../src/node-guest-build";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
+import { runGuestBuild } from "../src/owner/node/guest-build";
 import { guestBuildPlan } from "./support/guest-build-plan";
 import { writeVfsBinary } from "../../images/vfs/lib/image-helpers";
 

@@ -29,7 +29,7 @@ test("each engine selects how its Workers end from its own user agent", async ({
       worker: isJavaScriptCoreUserAgent(workerUserAgent) as boolean,
     };
   }, new URL(
-    `/@fs/${resolve(import.meta.dirname, "../../../host/src/runtime-memory-profile.ts")}`,
+    `/@fs/${resolve(import.meta.dirname, "../../../host/src/shared/runtime-memory-profile.ts")}`,
     baseURL,
   ).href);
   const javaScriptCore = browserName === "webkit";

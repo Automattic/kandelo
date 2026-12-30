@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
-import { resolveBinary } from "../src/binary-resolver";
+import { NodeComputer } from "../src/owner/node/computer";
+import { resolveBinary } from "../src/shared/binary-resolver";
 
 describe("Vim input availability", () => {
   it("repaints open-line commands without another input byte", async () => {
     let output = "";
     let pid: number | undefined;
-    const host = new NodeKernelHost({}, {
+    const host = new NodeComputer({}, {
       onPtyOutput: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
     });
     try {

@@ -30,9 +30,9 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
 import { ensureDirRecursive } from '../../images/vfs/scripts/vfs-image-helpers';
-import { resolveBinary, tryResolveBinary } from '../src/binary-resolver';
-import { NodeKernelHost, internals } from '../src/node-kernel-host';
-import { sharedMemoryProgramPath } from '../src/shared-memory-program';
+import { resolveBinary, tryResolveBinary } from '../src/shared/binary-resolver';
+import { NodeComputer, internals } from '../src/owner/node/computer';
+import { sharedMemoryProgramPath } from '../src/program/shared-memory-program';
 import { makeHostScratchTempRoot } from './centralized-test-helper';
 import { packagePrefixForBinary } from './package-prefix';
 import { stampFixtureAbiContract } from './support/compile-sdk-fixture';
@@ -220,7 +220,7 @@ const GROUP = memoryGroupOfPages(16384);
 
 async function run(backend: 'ordinary' | 'memory-group', second = GUEST_NO_VARIANT, ...rest: string[]) {
   let stdout = '', stderr = '';
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     maxPages: 16384,
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
@@ -277,7 +277,7 @@ describe.skipIf(kernelPath === null)('grouped side modules', () => {
   // POSIX gives each thread its own instance of a thread-local object,
   // whichever module defines it (slice 7 round 4). Each thread that did not
   // load the module gets its own block, initialized from the module's image
-  // (`threadLocalStorage: "fresh"` in host/src/dylink.ts): threads started
+  // (`threadLocalStorage: "fresh"` in host/src/program/dylink.ts): threads started
   // before and after the main thread's dlopen. A thread's exit and dlclose
   // unmap the blocks, and a fork from a thread keeps that thread's values
   // and block. A module a pthread loads, with the main thread's block for
@@ -352,7 +352,7 @@ describe.skipIf(kernelPath === null)('grouped side modules', () => {
   it('grouped_dlopen_without_variant_keeps_no_group_pages', async () => {
     // The program pauses at each marker; the test reads the group's
     // accounting there, then lets it continue with one stdin byte.
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       maxPages: 16384,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); wake(); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },

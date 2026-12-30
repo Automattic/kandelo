@@ -10,7 +10,7 @@ import { join, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { tryResolveBinary, findRepoRoot } from "../../../../host/src/binary-resolver";
+import { tryResolveBinary, findRepoRoot } from "../../../../host/src/shared/binary-resolver";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = findRepoRoot();
@@ -18,7 +18,7 @@ const beamBinary = tryResolveBinary("programs/erlang/erlang.wasm");
 const serveScript = join(repoRoot, "packages/registry/erlang/demo/serve.ts");
 
 // serve.ts passes -root/-bindir/-boot pointing at
-// `packages/registry/erlang/erlang-install/` on the host; NodeKernelHost
+// `packages/registry/erlang/erlang-install/` on the host; NodeComputer
 // passes those paths through to the BEAM emulator. Without the
 // install tree, BEAM crashes during boot. The tree comes from
 // `bash packages/registry/erlang/build-erlang.sh` (a full source build);

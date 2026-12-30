@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { OpfsImageReader } from "../src/vfs/opfs-image-reader";
-import { StorageCloseLedger } from "../src/storage-close-ledger";
+import { StorageCloseLedger } from "../src/kernel/storage-close-ledger";
 
 const PAGE_BYTES = 64 * 1024;
 

@@ -1,8 +1,8 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { findRepoRoot, tryResolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { findRepoRoot, tryResolveBinary } from "../src/shared/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { isExternalLazyReference, normalizeImageOwnedLazyReference } from "../src/vfs/vfs-asset-group-reference";
 import { fortranSmokeProbe, zigSmokeProbe } from "./fixtures/optional-shell-compilers";
@@ -146,7 +146,7 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
     let stdout = "";
     let stderr = "";
     const lazy: string[] = [];
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       // Test the explicit opt-in with its selected prepared image. Production
       // hosts never infer this capability from image metadata.
       maxWorkers: 8,

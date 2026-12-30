@@ -49,8 +49,8 @@ for canonical_input in \
     web-libs/kandelo-session/src/package-sessions.ts \
     images/vfs/scripts/vfs-image-helpers.ts \
     images/vfs/lib/init/shell-manifest-files.ts \
-    host/src/binary-resolver.ts \
-    host/src/file-offset.ts \
+    host/src/shared/binary-resolver.ts \
+    host/src/program/file-offset.ts \
     host/src/vfs/vfs-image-transport.ts \
     images/vfs/lib/kandelo-image-fs.ts \
     crates/kandelo-image-module/build-wasm.sh \

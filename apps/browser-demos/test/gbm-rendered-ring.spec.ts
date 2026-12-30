@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { assertFreshGpuExecutor } from "../../../host/test/support/kgpu-executor-fresh";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
@@ -43,15 +43,15 @@ test("grouped GBM guest retains rendered fronts across swaps and retirement", as
   page.on("pageerror", error => errors.push(error.message));
   await installBrowserMemoryBoundaryProbe(page);
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-  const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+  const module = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
   try {
     const result = await page.evaluate(async url => {
-      const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
+      const { BrowserComputer, internals } = await import(/* @vite-ignore */ url);
       const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
       // A kgpu display machine with a memory group and the GPU worker's
       // executor; the sink end of the display stays idle.
       const display = new MessageChannel();
-      const kernel = new BrowserKernel({
+      const kernel = new BrowserComputer({
         onStdout: (_pid: number, data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
         onStderr: (_pid: number, data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
         onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),

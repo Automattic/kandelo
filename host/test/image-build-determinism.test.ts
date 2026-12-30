@@ -15,8 +15,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { tryResolveRootfsArtifact } from "./support/rootfs-artifact";
-import { NodeKernelHost } from "../src/node-kernel-host";
-import type { ImageBuildDeterminism } from "../src/types";
+import { NodeComputer } from "../src/owner/node/computer";
+import type { ImageBuildDeterminism } from "../src/shared/types";
 
 // The image `from: "default"` boots, found the way the host finds it.
 const haveRootfs = tryResolveRootfsArtifact() !== null;
@@ -29,7 +29,7 @@ const PROBE = [
 async function probe(determinism?: ImageBuildDeterminism): Promise<string[]> {
   let stdout = "";
   let stderr = "";
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
     onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
   }, {
@@ -82,7 +82,7 @@ describe.skipIf(!haveRootfs)("deterministic image-build mode", () => {
   }, 60_000);
 
   it("refuses an invalid seed instead of booting with real entropy", async () => {
-    const host = new NodeKernelHost({}, {
+    const host = new NodeComputer({}, {
       imageBuildDeterminism: { seed: -1, epochSeconds: 315_532_800 },
     });
     try {

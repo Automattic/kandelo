@@ -36,7 +36,7 @@ import { tryResolveRootfsArtifact } from "./support/rootfs-artifact";
 import { fileURLToPath } from "node:url";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { NodePlatformIO } from "../src/vfs/host-directories";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 
 
@@ -55,7 +55,7 @@ const haveRootfs = rootfsImage !== undefined;
 
 describe("node session seed configuration", () => {
   it("rejects a mount flag of a rootfs without one before starting a worker", async () => {
-    const host = new NodeKernelHost();
+    const host = new NodeComputer();
     try {
       await expect(host.start({ from: "host", kernel: new ArrayBuffer(0), nosuid: true })).rejects.toThrow(
         "nosuid needs an image",
@@ -66,7 +66,7 @@ describe("node session seed configuration", () => {
   });
 
   it("rejects seeds without a rootfs before starting a worker", async () => {
-    const host = new NodeKernelHost({}, {
+    const host = new NodeComputer({}, {
       sessionSeedTrees: [{
         sourcePath: "/not-consulted",
         destinationPath: "/tmp/seed",
@@ -149,7 +149,7 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
     const fixtureRoot = mkdtempSync(join(tmpdir(), "kandelo-node-list-"));
     mkdirSync(join(fixtureRoot, "suite", "nested"), { recursive: true });
     writeFileSync(join(fixtureRoot, "suite", "fixture"), "seed");
-    const host = new NodeKernelHost({}, {
+    const host = new NodeComputer({}, {
       sessionSeedTrees: [{
         sourcePath: fixtureRoot,
         destinationPath: "/var/lib/kandelo-tests/runner",
@@ -195,9 +195,9 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
     // Verify through ordinary guest reads as well as the inspection RPC above.
     // A guest `mount_probe rootfs` read routes through the fixture backend and
     // reports `ROOTFS size=<n> ... head=<hex>`.
-    function makeSeededHost(): { host: NodeKernelHost; readOut: () => string } {
+    function makeSeededHost(): { host: NodeComputer; readOut: () => string } {
       let out = "";
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, data) => {
           out += new TextDecoder().decode(data);
         },
@@ -210,7 +210,7 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
       return { host, readOut: () => out };
     }
     async function guestRead(
-      host: NodeKernelHost,
+      host: NodeComputer,
       readOut: () => string,
     ): Promise<string> {
       const before = readOut().length;
@@ -265,7 +265,7 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
     ["a path the kernel's own /run hides", ["/run/data"]],
   ])("refuses to start with %s for a host mount", async (_name, mountPoints) => {
     const hostPath = mkdtempSync(join(tmpdir(), "kandelo-refused-mount-"));
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       extraMounts: mountPoints.map((mountPoint) => ({ mountPoint, hostPath })),
     });
     try {
@@ -305,7 +305,7 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
       const image = await fs.saveImage();
       const program = readFileSync(probeWasm);
       let stdout = "";
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, data) => {
           stdout += new TextDecoder().decode(data);
         },
@@ -362,7 +362,7 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
       program.byteOffset,
       program.byteOffset + program.byteLength,
     );
-    const host = new NodeKernelHost();
+    const host = new NodeComputer();
 
     try {
       await host.start({ from: "default" });

@@ -2,14 +2,14 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { persistenceOverwriteProgramPath } from "../../../host/test/fixtures/persistence-overwrite-program";
 import { expect, type Page } from "../playwright-test";
 import { opfsTest as test } from "./support/opfs-page";
 
 type Tools = typeof import("./fixtures/saved-computer-page");
 const tools = `/@fs${resolve(import.meta.dirname, "fixtures/saved-computer-page.ts")}`;
-const leases = `/@fs${resolve(import.meta.dirname, "../../../host/src/browser-persistence-computer-lease.ts")}`;
+const leases = `/@fs${resolve(import.meta.dirname, "../../../host/src/owner/browser/persistence-computer-lease.ts")}`;
 
 async function open(page: Page): Promise<void> {
   const filesystem = KandeloImageFs.create();
@@ -47,9 +47,9 @@ for (const [mode, expected] of [["synced", "XYcdefgh"], ["unsynced", "abcdefgh"]
   test(`opens after its page was closed with what was ${mode}`, async ({ page }) => {
     await open(page);
     const name = await page.evaluate(async ({ url, mode }) => {
-      const { BrowserKernel, guest, newComputer, start } = await import(url) as Tools;
+      const { BrowserComputer, guest, newComputer, start } = await import(url) as Tools;
       const name = await newComputer("crash");
-      const kernel = new BrowserKernel();
+      const kernel = new BrowserComputer();
       await start(kernel, name);
       if (await guest(kernel, mode) !== 0) throw new Error("the guest failed");
       (globalThis as { running?: unknown }).running = kernel;
@@ -68,10 +68,10 @@ for (const guestMode of ["quota-write", "quota-mmap-fsync", "quota-mmap-fdatasyn
     test(`${guestMode} with a ${fault} fault says that the storage is full, and the disk opens again`, async ({ page }) => {
       await open(page);
       const name = await page.evaluate(async ({ url, guestMode, fault }) => {
-        const { BrowserKernel, Events, guest, newComputer, start } = await import(url) as Tools;
+        const { BrowserComputer, Events, guest, newComputer, start } = await import(url) as Tools;
         const name = await newComputer("quota");
         const events = new Events();
-        const kernel = new BrowserKernel({ onHostDiagnostic: events.observe });
+        const kernel = new BrowserComputer({ onHostDiagnostic: events.observe });
         await start(kernel, name, {}, { fault });
         const status = await guest(kernel, guestMode);
         if (status !== 0 || events.files("failed").length !== 1) throw new Error(`status ${status}, ${JSON.stringify(events.all)}`);
@@ -93,10 +93,10 @@ for (const fault of ["disk", "image"]) {
     test(`a start that cannot read the ${fault} ${close ? "keeps the computer closed while a file is open" : "closes every file"}`, async ({ page }) => {
       await open(page);
       const result = await page.evaluate(async ({ url, fault, close }) => {
-        const { BrowserKernel, Events, failure, newComputer, start, text, use, internals } = await import(url) as Tools;
+        const { BrowserComputer, Events, failure, newComputer, start, text, use, internals } = await import(url) as Tools;
         const name = await newComputer("failed");
         const events = new Events();
-        const kernel = new BrowserKernel({ onHostDiagnostic: events.observe });
+        const kernel = new BrowserComputer({ onHostDiagnostic: events.observe });
         const refusal = await failure(start(kernel, name, {}, { fault, close }));
         await kernel.destroy();
         let state: string | null = null;
@@ -122,11 +122,11 @@ for (const close of [undefined, "refuse"] as const) {
   test(`a shutdown waits for an export's file that is still opening${close ? ", and says when it does not close" : ""}`, async ({ page }) => {
     await open(page);
     const result = await page.evaluate(async ({ url, close }) => {
-      const { BrowserKernel, Events, diskDirectory, failure, newComputer, start, text, use, internals } = await import(url) as Tools;
+      const { BrowserComputer, Events, diskDirectory, failure, newComputer, start, text, use, internals } = await import(url) as Tools;
       const name = await newComputer("export");
       const target = await (await diskDirectory()).getFileHandle(`${name}.snapshot`, { create: true });
       const events = new Events();
-      const kernel = new BrowserKernel({ onHostDiagnostic: events.observe });
+      const kernel = new BrowserComputer({ onHostDiagnostic: events.observe });
       await start(kernel, name, {}, { fault: "snapshot", close });
       const exporting = failure(internals(kernel).exportRootfsImageToFile(target));
       await events.until("held");
@@ -150,12 +150,12 @@ test("stays locked after a shutdown that nobody confirmed, until the tab closes"
   test.setTimeout(90_000);
   await open(page);
   const result = await page.evaluate(async ({ url, leases }) => {
-    const { BrowserKernel, failure, newComputer, start, use, internals } = await import(url) as Tools;
+    const { BrowserComputer, failure, newComputer, start, use, internals } = await import(url) as Tools;
     const { acquireBrowserPersistenceComputerLease } = await import(leases) as
-      typeof import("../../../host/src/browser-persistence-computer-lease");
+      typeof import("../../../host/src/owner/browser/persistence-computer-lease");
     const name = await newComputer("locked");
     const lease = await acquireBrowserPersistenceComputerLease(name);
-    const kernel = new BrowserKernel();
+    const kernel = new BrowserComputer();
     await start(kernel, name, { savedComputer: { name, lock: lease } }, { fault: "destroy" });
     await kernel.destroy();
     return { name, unconfirmed: internals(kernel).hasUnconfirmedKernelQuiescence(), release: await failure(lease()),
@@ -179,7 +179,7 @@ test("exports a file that boots without the computer", async ({ page }) => {
   test.setTimeout(120_000);
   await open(page);
   const result = await page.evaluate(async url => {
-    const { BrowserKernel, diskDirectory, guest, newComputer, text, use, internals } = await import(url) as Tools;
+    const { BrowserComputer, diskDirectory, guest, newComputer, text, use, internals } = await import(url) as Tools;
     const name = await newComputer("snapshot");
     const file = await (await diskDirectory()).getFileHandle(`${name}.exported`, { create: true });
     const statuses = await use(name, async kernel => {
@@ -191,7 +191,7 @@ test("exports a file that boots without the computer", async ({ page }) => {
     const integrity = await use(name, kernel => internals(kernel).exportRootfsImageToFile(file), { mustExist: true });
     const kernelWasm = await (await fetch("/saved-computer-kernel.wasm")).arrayBuffer();
     const boot = async (withIntegrity: boolean) => {
-      const kernel = new BrowserKernel({}, { memoryProfile: "constrained" });
+      const kernel = new BrowserComputer({}, { memoryProfile: "constrained" });
       try {
         await kernel.start({ from: { file, integrity: withIntegrity ? integrity : undefined }, kernel: kernelWasm });
         const verified = [];

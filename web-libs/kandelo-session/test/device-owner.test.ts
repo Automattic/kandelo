@@ -1,16 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import { waitForProcessExit } from "../src/device-owner";
 import type {
-  KernelHost,
+  ActiveComputer,
   ProcessEvent,
   ProcessInfo,
 } from "../src/kernel-host";
 
-function processHost(overrides: Partial<KernelHost> = {}): KernelHost {
+function processHost(overrides: Partial<ActiveComputer> = {}): ActiveComputer {
   return {
     signalProcess: vi.fn(async () => true),
     ...overrides,
-  } as unknown as KernelHost;
+  } as unknown as ActiveComputer;
 }
 
 describe("process-exit observation", () => {

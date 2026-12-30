@@ -3,7 +3,7 @@
 //! A Kandelo side module carries no libc: every function it imports from
 //! `env`, libc's included, and every address it takes of a symbol it does not
 //! define (`GOT.func`, `GOT.mem`), resolves against the exports of the
-//! program that `dlopen`s it (host/src/dylink.ts). A static program links only
+//! program that `dlopen`s it (host/src/program/dylink.ts). A static program links only
 //! the libc members it references, so a program loads a library only if it
 //! was linked with `-Wl,-u,<f> -Wl,--export=<f>` for each such symbol.
 //!

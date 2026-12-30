@@ -1,5 +1,5 @@
 /**
- * Kandelo exchange end to end on the Node host: NodeKernelHost.exchange
+ * Kandelo exchange end to end on the Node host: NodeComputer.exchange
  * offers a Blob and a stream, a guest consumer
  * (programs/exchange-consumer.c) receives them as a batch under
  * /run/kandelo/exchange/inbox (a regular file and a FIFO), publishes an
@@ -14,9 +14,9 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { tryResolveBinary } from "../src/binary-resolver";
-import { ExchangeOfferError, type ExchangeOutput } from "../src/exchange-controller";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
+import { ExchangeOfferError, type ExchangeOutput } from "../src/owner/exchange-controller";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 
 /** A program that exits 0 at once, never opening `events`. */
@@ -62,7 +62,7 @@ describe("Kandelo exchange (Node host)", () => {
       let err = "";
       // The agent file mounts the exchange. Activation is off, so the kernel
       // never starts it and the test program is the only consumer.
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, data) => { out += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err += new TextDecoder().decode(data); },
       }, {
@@ -167,7 +167,7 @@ describe("Kandelo exchange (Node host)", () => {
   );
 
   it("refuses an offer at once when no agent exists and nothing consumes", async () => {
-    const host = new NodeKernelHost();
+    const host = new NodeComputer();
     try {
       await host.start({ from: await imageWithAgent() });
       await expect(
@@ -183,7 +183,7 @@ describe("Kandelo exchange (Node host)", () => {
   }, 60_000);
 
   it("refuses an offer at once on an image without the agent, with activation off too", async () => {
-    const host = new NodeKernelHost({}, { exchange: { activation: "off" } });
+    const host = new NodeComputer({}, { exchange: { activation: "off" } });
     try {
       await host.start({ from: await imageWithAgent() });
       await expect(
@@ -197,7 +197,7 @@ describe("Kandelo exchange (Node host)", () => {
   }, 60_000);
 
   it("refuses a malformed offer without harming the machine", async () => {
-    const host = new NodeKernelHost({}, { exchange: { activation: "off" } });
+    const host = new NodeComputer({}, { exchange: { activation: "off" } });
     try {
       await host.start({ from: await imageWithAgent() });
       await expect(
@@ -216,7 +216,7 @@ describe("Kandelo exchange (Node host)", () => {
   it.skipIf(!consumer)(
     "starts the image's agent on demand to take an offer",
     async () => {
-      const host = new NodeKernelHost();
+      const host = new NodeComputer();
       const listening = new AbortController();
       try {
         await host.start({ from: await imageWithAgent(consumer!) });
@@ -258,7 +258,7 @@ describe("Kandelo exchange (Node host)", () => {
   );
 
   it("reports an agent that exits without consuming as a failure and backs off", async () => {
-    const host = new NodeKernelHost();
+    const host = new NodeComputer();
     try {
       await host.start({ from: await imageWithAgent(helloWasm) });
       const states: { state: string; lastFailure?: unknown }[] = [];

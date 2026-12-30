@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { hostFileReadImage } from "../../../host/test/fixtures/host-file-read-image";
 import { opfsTest as test } from "./support/opfs-page";
 
@@ -19,7 +19,7 @@ test(`OPFS whole-file read admission preserves ranges, symlinks, exec and recove
     await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async ({ imageUrl, kernelUrl, kernelModule }) => {
-      const { BrowserKernel, internals } = await import(kernelModule) as typeof import("../../../host/src/browser-kernel-host");
+      const { BrowserComputer, internals } = await import(kernelModule) as typeof import("../../../host/src/owner/browser/computer");
       const root = await navigator.storage.getDirectory();
       const name = `read-budget-${crypto.randomUUID()}`;
       const directory = await root.getDirectoryHandle(name, { create: true });
@@ -28,9 +28,9 @@ test(`OPFS whole-file read admission preserves ranges, symlinks, exec and recove
       await writer.write(await (await fetch(imageUrl)).arrayBuffer());
       await writer.close();
       const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
-      let active: InstanceType<typeof BrowserKernel> | undefined;
+      let active: InstanceType<typeof BrowserComputer> | undefined;
       const boot = async (existing: boolean) => {
-        active = new BrowserKernel({
+        active = new BrowserComputer({
           maxPages: 1024,
           maxWorkers: 1,
         }, {
@@ -42,7 +42,7 @@ test(`OPFS whole-file read admission preserves ranges, symlinks, exec and recove
         return active;
       };
       const failures: string[] = [];
-      const refused = async (kernel: InstanceType<typeof BrowserKernel>, path: string) => {
+      const refused = async (kernel: InstanceType<typeof BrowserComputer>, path: string) => {
         try { await kernel.readFileFromVfs(path); failures.push("unexpected success"); }
         catch (error) { failures.push(String(error)); }
       };
@@ -73,7 +73,7 @@ test(`OPFS whole-file read admission preserves ranges, symlinks, exec and recove
         }
       }
     }, { imageUrl, kernelUrl,
-      kernelModule: new URL(`/@fs/${join(repository, "host/src/browser-kernel-host.ts")}`, baseURL).href });
+      kernelModule: new URL(`/@fs/${join(repository, "host/src/owner/browser/computer.ts")}`, baseURL).href });
     expect(result.link).toEqual([...fixture.value]);
     expect(result.recoveredLink).toEqual([...fixture.value]);
     expect(result.range).toEqual([...fixture.large]);

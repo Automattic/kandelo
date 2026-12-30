@@ -4,10 +4,10 @@ import { resolveBrowserCorsProxyConfig } from "../../../lib/browser-cors-proxy";
 import { bucket } from "../../../lib/usage-stats";
 import { countUsage } from "./usage-events";
 import type { PackageSessions, SessionOfferType } from "../../../../../web-libs/kandelo-session/src/package-sessions";
-import type { KernelHost } from "../../../../../web-libs/kandelo-session/src/kernel-host";
+import type { ActiveComputer } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { dependencyDigest, fetchDependency, MAX_DEPENDENCY_BYTES, verifyDependency, type OfferedDependency, type SessionDependency } from "../../../../../web-libs/kandelo-session/src/session-dependencies";
 export type DependencySelections = Record<string, { source: string; file?: File }>;
-export async function localDependency(host: KernelHost, path: string, expected: Pick<OfferedDependency, "sha256" | "size">) {
+export async function localDependency(host: ActiveComputer, path: string, expected: Pick<OfferedDependency, "sha256" | "size">) {
   const entries = await host.readVfsDir(path.slice(0, path.lastIndexOf("/")) || "/");
   const stat = entries?.find(entry => entry.name === path.slice(path.lastIndexOf("/") + 1));
   if (!stat || (stat.mode & 0o170000) !== 0o100000 || stat.size !== expected.size) return null;
@@ -19,7 +19,7 @@ export async function localDependency(host: KernelHost, path: string, expected: 
     return bytes;
   } catch { return null; }
 }
-export async function selectedDependency(host: KernelHost, dependency: SessionDependency, selection: DependencySelections[string] | undefined, delivery: "peer" | "hint", signal: AbortSignal) {
+export async function selectedDependency(host: ActiveComputer, dependency: SessionDependency, selection: DependencySelections[string] | undefined, delivery: "peer" | "hint", signal: AbortSignal) {
   const source = dependency.sources.find(s => s.id === (selection?.source ?? dependency.sources[0]?.id));
   let bytes: Uint8Array;
   let name: string;

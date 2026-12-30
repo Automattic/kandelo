@@ -77,7 +77,7 @@ Python release tooling.
   proposals, and exactly-once cancellation or consumption.
 - `host/src/vfs/materialization-plan.ts` owns generic bounded archive byte
   assertions, transforms, and exact byte identities.
-- `host/src/exec-target.ts` defines the shared Node/browser opaque exec launch
+- `host/src/kernel/exec-target.ts` defines the shared Node/browser opaque exec launch
   request and target reader; host-specific entry points consume this module.
 - `images/vfs/lib/demo-login.ts` is the one source of demo account constants,
   password hash, and autologin message data.
@@ -139,7 +139,7 @@ kernel_spawn_exec_commit(
 The host queries `kernel_process_secure_exec(pid: u32) -> i32` after an exec
 commit and supplies the result in the kernel-owned Worker launch transaction.
 The guest-facing required import remains the zero-argument
-`kernel_get_secure_exec() -> i32`; `worker-main.ts` returns only the bound
+`kernel_get_secure_exec() -> i32`; `program/main.ts` returns only the bound
 launch value, never a guest or boot-descriptor field.
 
 The shared host request is:
@@ -613,7 +613,7 @@ git commit --author='Brandon Payton <brandon@happycode.net>' \
 - Modify: `host/src/vfs/host-fs.ts`
 - Modify: `host/src/vfs/sharedfs-vendor.ts`
 - Modify: `host/src/platform/node.ts`
-- Modify: `host/src/kernel-worker.ts`
+- Modify: `host/src/kernel/driver.ts`
 - Modify: `crates/shared/src/lib.rs`
 - Modify: `crates/kernel/src/syscalls.rs`
 - Modify: `host/test/vfs/default-mounts.test.ts`
@@ -730,7 +730,7 @@ the target-aware commit exists.
 git add host/src/vfs/types.ts host/src/vfs/default-mounts.ts \
   host/src/vfs/index.ts host/src/vfs/memory-fs.ts \
   host/src/vfs/host-fs.ts host/src/vfs/sharedfs-vendor.ts \
-  host/src/platform/node.ts host/src/kernel-worker.ts \
+  host/src/platform/node.ts host/src/kernel/driver.ts \
   crates/shared/src/lib.rs crates/kernel/src/syscalls.rs \
   host/test/vfs/default-mounts.test.ts host/test/vfs.test.ts \
   host/test/nosuid-exec.test.ts \
@@ -963,7 +963,7 @@ git commit --author='Brandon Payton <brandon@happycode.net>' \
 - Modify: `crates/shared/src/host_abi.rs`
 - Modify: `crates/shared/src/channel_scalar.rs`
 - Modify: `crates/shared/src/lib.rs`
-- Modify: `host/src/kernel-worker.ts`
+- Modify: `host/src/kernel/driver.ts`
 - Modify: `host/src/channel-scalar-contract.ts`
 - Modify: `host/test/kernel-worker-copyback.test.ts`
 - Modify: `host/test/kernel-scratch-transfer-boundaries.test.ts`
@@ -1037,7 +1037,7 @@ Never serialize prepared-target tokens or vfork borrowed-workspace state.
 - [ ] **Step 5: Replace the special one-group host handler**
 
 Describe both syscalls in the existing shared `SyscallArgDescriptor` table.
-Remove `handleGetgroups` and its interception from `kernel-worker.ts`; use the
+Remove `handleGetgroups` and its interception from `kernel/driver.ts`; use the
 normal bounded scratch copy-in/copy-out path. Copy back only the returned
 group count so unused guest entries retain their original bytes.
 
@@ -1063,7 +1063,7 @@ scripts/dev-shell.sh bash -lc \
 git add crates/kernel/src/fork.rs crates/kernel/src/channel_scratch.rs \
   crates/kernel/src/wasm_api.rs crates/shared/src/host_abi.rs \
   crates/shared/src/channel_scalar.rs crates/shared/src/lib.rs \
-  host/src/kernel-worker.ts host/src/channel-scalar-contract.ts \
+  host/src/kernel/driver.ts host/src/channel-scalar-contract.ts \
   host/test/kernel-worker-copyback.test.ts \
   host/test/kernel-scratch-transfer-boundaries.test.ts \
   host/test/host-process-pointer-width.test.ts \
@@ -1090,12 +1090,12 @@ git commit --author='Brandon Payton <brandon@happycode.net>' \
 - Modify: `crates/kernel/src/wasm_api.rs`
 - Modify: `crates/shared/src/lib.rs`
 - Modify: `tools/xtask/src/dump_abi.rs`
-- Modify: `host/src/kernel-worker.ts`
-- Modify: `host/src/worker-main.ts`
-- Modify: `host/src/node-kernel-worker-entry.ts`
-- Modify: `host/src/browser-kernel-worker-entry.ts`
-- Modify: `host/src/node-kernel-protocol.ts`
-- Modify: `host/src/browser-kernel-protocol.ts`
+- Modify: `host/src/kernel/driver.ts`
+- Modify: `host/src/program/main.ts`
+- Modify: `host/src/kernel/node/kernel-worker.ts`
+- Modify: `host/src/kernel/browser/kernel-worker.ts`
+- Modify: `host/src/owner/node/messages.ts`
+- Modify: `host/src/owner/browser/messages.ts`
 - Create: `host/test/prepared-exec-target.test.ts`
 - Modify: `host/test/kernel-exec-entry.test.ts`
 - Modify: `host/test/kernel-entry-context-audit.test.ts`
@@ -1227,10 +1227,10 @@ git add crates/kernel/src/exec_target.rs crates/kernel/src/lib.rs \
   crates/kernel/src/process.rs crates/kernel/src/ofd.rs \
   crates/kernel/src/syscalls.rs crates/kernel/src/wasm_api.rs \
   crates/shared/src/lib.rs tools/xtask/src/dump_abi.rs \
-  host/src/kernel-worker.ts host/src/worker-main.ts \
-  host/src/node-kernel-worker-entry.ts \
-  host/src/browser-kernel-worker-entry.ts \
-  host/src/node-kernel-protocol.ts host/src/browser-kernel-protocol.ts \
+  host/src/kernel/driver.ts host/src/program/main.ts \
+  host/src/kernel/node/kernel-worker.ts \
+  host/src/kernel/browser/kernel-worker.ts \
+  host/src/owner/node/messages.ts host/src/owner/browser/messages.ts \
   host/test/prepared-exec-target.test.ts \
   host/test/kernel-exec-entry.test.ts \
   host/test/kernel-entry-context-audit.test.ts \
@@ -1249,15 +1249,15 @@ git commit -m "ABI: Bind exec commits to exact prepared targets"
 
 **Files:**
 
-- Create: `host/src/exec-target.ts`
-- Modify: `host/src/kernel-worker.ts`
-- Modify: `host/src/kernel.ts`
-- Modify: `host/src/worker-main.ts`
-- Modify: `host/src/node-kernel-worker-entry.ts`
-- Modify: `host/src/browser-kernel-worker-entry.ts`
-- Modify: `host/src/node-kernel-host.ts`
-- Modify: `host/src/browser-kernel-host.ts`
-- Modify: `host/src/browser-kernel-protocol.ts`
+- Create: `host/src/kernel/exec-target.ts`
+- Modify: `host/src/kernel/driver.ts`
+- Modify: `host/src/kernel/instance.ts`
+- Modify: `host/src/program/main.ts`
+- Modify: `host/src/kernel/node/kernel-worker.ts`
+- Modify: `host/src/kernel/browser/kernel-worker.ts`
+- Modify: `host/src/owner/node/computer.ts`
+- Modify: `host/src/owner/browser/computer.ts`
+- Modify: `host/src/owner/browser/messages.ts`
 - Modify: `host/test/exec-state-tracking.test.ts`
 - Modify: `host/test/kernel-exec-entry.test.ts`
 - Modify: `host/test/node-worker-adapter.test.ts`
@@ -1367,10 +1367,10 @@ precommit/postcommit failure has the specified old-image behavior.
 - [ ] **Step 8: Commit**
 
 ```bash
-git add host/src/exec-target.ts host/src/kernel-worker.ts host/src/kernel.ts \
-  host/src/worker-main.ts host/src/node-kernel-worker-entry.ts \
-  host/src/browser-kernel-worker-entry.ts host/src/node-kernel-host.ts \
-  host/src/browser-kernel-host.ts host/src/browser-kernel-protocol.ts \
+git add host/src/kernel/exec-target.ts host/src/kernel/driver.ts host/src/kernel/instance.ts \
+  host/src/program/main.ts host/src/kernel/node/kernel-worker.ts \
+  host/src/kernel/browser/kernel-worker.ts host/src/owner/node/computer.ts \
+  host/src/owner/browser/computer.ts host/src/owner/browser/messages.ts \
   host/test/exec-state-tracking.test.ts \
   host/test/kernel-exec-entry.test.ts \
   host/test/node-worker-adapter.test.ts \
@@ -1388,9 +1388,9 @@ git commit -m "Host: Launch exact prepared exec targets"
 - Modify: `crates/kernel/src/spawn.rs`
 - Modify: `crates/kernel/src/process.rs`
 - Modify: `crates/kernel/src/wasm_api.rs`
-- Modify: `host/src/kernel-worker.ts`
-- Modify: `host/src/node-kernel-worker-entry.ts`
-- Modify: `host/src/browser-kernel-worker-entry.ts`
+- Modify: `host/src/kernel/driver.ts`
+- Modify: `host/src/kernel/node/kernel-worker.ts`
+- Modify: `host/src/kernel/browser/kernel-worker.ts`
 - Modify: `host/test/spawn-pid-authority.test.ts`
 - Modify: `host/test/spawn-blob-transport.test.ts`
 - Modify: `host/test/spawn-host-parity.test.ts`
@@ -1459,9 +1459,9 @@ and rollback PASS on both host adapters.
 
 ```bash
 git add crates/kernel/src/spawn.rs crates/kernel/src/process.rs \
-  crates/kernel/src/wasm_api.rs host/src/kernel-worker.ts \
-  host/src/node-kernel-worker-entry.ts \
-  host/src/browser-kernel-worker-entry.ts \
+  crates/kernel/src/wasm_api.rs host/src/kernel/driver.ts \
+  host/src/kernel/node/kernel-worker.ts \
+  host/src/kernel/browser/kernel-worker.ts \
   host/test/spawn-pid-authority.test.ts \
   host/test/spawn-blob-transport.test.ts \
   host/test/spawn-host-parity.test.ts \
@@ -1518,7 +1518,7 @@ closed standard descriptors.
 Add `kernel_process_secure_exec(pid: u32) -> i32` to the host/kernel ABI. The
 central worker calls it after commit and puts the boolean in its private
 process launch message. Add required guest import
-`kernel_get_secure_exec() -> i32` in `worker-main.ts`; it closes over that
+`kernel_get_secure_exec() -> i32` in `program/main.ts`; it closes over that
 kernel-owned launch value. User boot descriptors and public spawn APIs cannot
 supply or override the field. Do not inspect environment, argv, diagnostic
 path, or host configuration. Missing import is an ABI mismatch.
@@ -1588,10 +1588,10 @@ stdio mask is repaired, and ordinary/nosuid images remain non-secure.
 git add libc/musl-overlay/src/env/__libc_start_main.c \
   libc/glue/syscall_imports.h crates/kernel/src/wasm_api.rs \
   crates/shared/src/lib.rs tools/xtask/src/dump_abi.rs \
-  host/src/kernel-worker.ts host/src/worker-main.ts \
-  host/src/node-kernel-worker-entry.ts \
-  host/src/browser-kernel-worker-entry.ts \
-  host/src/node-kernel-protocol.ts host/src/browser-kernel-protocol.ts \
+  host/src/kernel/driver.ts host/src/program/main.ts \
+  host/src/kernel/node/kernel-worker.ts \
+  host/src/kernel/browser/kernel-worker.ts \
+  host/src/owner/node/messages.ts host/src/owner/browser/messages.ts \
   programs/secure-exec-probe.c host/test/secure-exec.test.ts \
   abi/snapshot.json libc/glue/abi_constants.h \
   libc/musl-overlay/include/bits/kandelo_limits.h \
@@ -1800,7 +1800,7 @@ git commit --author='Brandon Payton <brandon@happycode.net>' \
 - Modify if red: `crates/kernel/src/syscalls.rs`
 - Modify if red: `libc/glue/channel_syscall.c`
 - Modify if red: `libc/musl-overlay/src/signal/wasm32posix/sigsetjmp.c`
-- Modify if red: `host/src/kernel-worker.ts`
+- Modify if red: `host/src/kernel/driver.ts`
 - Modify: `examples/select_signal_test.c`
 - Modify: `host/test/select-signal-guest.test.ts`
 - Modify: `host/test/kernel-blocking-retry-snapshot.test.ts`
@@ -2226,8 +2226,8 @@ that this task depended on are covered by Tasks 7, 17, 19, and 22.
 
 **Files:**
 
-- Modify only if red: `host/src/process-memory.ts`
-- Modify only if red: `host/src/process-memory-creator-gate.ts`
+- Modify only if red: `host/src/program/process-memory.ts`
+- Modify only if red: `host/src/kernel/process-memory-creator-gate.ts`
 - Modify: `host/test/process-memory-allocator.test.ts`
 - Modify: `host/test/process-memory-creator-gate.test.ts`
 - Modify: `host/test/process-memory-reclamation-rss.test.ts`
@@ -2298,8 +2298,8 @@ bound, and which data is allocation accounting versus physical RSS evidence.
 - [ ] **Step 6: Commit test or documentation changes**
 
 ```bash
-git add host/src/process-memory.ts \
-  host/src/process-memory-creator-gate.ts \
+git add host/src/program/process-memory.ts \
+  host/src/kernel/process-memory-creator-gate.ts \
   host/test/process-memory-allocator.test.ts \
   host/test/process-memory-creator-gate.test.ts \
   host/test/process-memory-reclamation-rss.test.ts \

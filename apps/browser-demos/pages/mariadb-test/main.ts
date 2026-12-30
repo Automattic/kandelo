@@ -15,7 +15,7 @@
  *   mariadb (daemon, port 3306)
  *   mysqltest (transient, one per __runMariadbTest call)
  */
-import { BrowserKernel } from "@host/browser-kernel-host";
+import { BrowserComputer } from "@host/owner/browser/computer";
 import kernelWasmUrl from "@kernel-wasm?url";
 import {
   MARIADB_TEST_IMAGE_URL, MARIADB_TEST_ROOT, MARIADB_TEST_SOCKET, mariaDbTestEnvironment,
@@ -81,7 +81,7 @@ function appendLog(text: string, cls?: string) {
   logEl.scrollTop = logEl.scrollHeight;
 }
 
-let kernel: BrowserKernel | null = null;
+let kernel: BrowserComputer | null = null;
 let testStderr = "";
 
 async function runMysqlTestCommand(
@@ -187,7 +187,7 @@ async function init() {
   let portReadyResolve: (() => void) | null = null;
   const portReady = new Promise<void>((resolve) => { portReadyResolve = resolve; });
 
-  kernel = new BrowserKernel({
+  kernel = new BrowserComputer({
     maxWorkers: 12,
     onStdout: (_pid, _data) => {
       // Server stdout — mostly noise, ignore for tests.

@@ -13,7 +13,7 @@ import {
   SIGKILL,
   SIGSEGV,
   unknownFailureNote,
-} from "../src/trap-signals";
+} from "../src/program/trap-signals";
 import { WASM_INDIRECT_CALL_TRAPS } from "../src/generated/abi";
 import { crashSource, engineCrashes } from "./support/engine-crashes";
 

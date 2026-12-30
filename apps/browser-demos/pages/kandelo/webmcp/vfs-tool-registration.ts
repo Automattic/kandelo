@@ -1,4 +1,4 @@
-import type { KernelHost, VfsChangeEvent, VfsDirent } from "../kernel-host";
+import type { ActiveComputer, VfsChangeEvent, VfsDirent } from "../kernel-host";
 import type { ModelContext } from "./model-context";
 import { imageTool, registerTool } from "./registry";
 import { bucket } from "../../../lib/usage-stats";
@@ -24,7 +24,7 @@ const VFS_TOOL_TIMEOUT_MS = 30_000;
  * names the PTY path a tool call is announced on, or null for none.
  */
 export async function registerVfsTools(
-  host: KernelHost,
+  host: ActiveComputer,
   context: ModelContext,
   signal: AbortSignal,
   terminal: () => string | null,
@@ -100,7 +100,7 @@ export async function registerVfsTools(
 }
 
 /** Every tool file that parses; a file that does not is logged and skipped. */
-export async function loadVfsTools(host: KernelHost): Promise<VfsTool[]> {
+export async function loadVfsTools(host: ActiveComputer): Promise<VfsTool[]> {
   const files = new Map<string, string>();
   for (const dir of VFS_TOOLS_DIRS) {
     for (const entry of await toolEntries(host, dir)) {
@@ -122,7 +122,7 @@ export async function loadVfsTools(host: KernelHost): Promise<VfsTool[]> {
   return tools;
 }
 
-export async function loadVfsTool(host: KernelHost, name: string): Promise<VfsTool | null> {
+export async function loadVfsTool(host: ActiveComputer, name: string): Promise<VfsTool | null> {
   for (const dir of [...VFS_TOOLS_DIRS].reverse()) {
     const entries = await toolEntries(host, dir);
     const entry = entries.find((candidate) => candidate.name === `${name}.json`);
@@ -132,7 +132,7 @@ export async function loadVfsTool(host: KernelHost, name: string): Promise<VfsTo
 }
 
 export async function runVfsTool(
-  host: KernelHost,
+  host: ActiveComputer,
   tool: VfsTool,
   args: Record<string, unknown>,
   terminal: string | null,
@@ -158,12 +158,12 @@ export function changedToolName(path: string): string | null {
   return null;
 }
 
-async function readVfsTool(host: KernelHost, file: string): Promise<VfsTool> {
+async function readVfsTool(host: ActiveComputer, file: string): Promise<VfsTool> {
   return parseVfsTool(file, await host.readFileText(file));
 }
 
 /** The regular files of a tool directory. A directory that is not there is empty; any other failure is logged. */
-async function toolEntries(host: KernelHost, dir: string): Promise<VfsDirent[]> {
+async function toolEntries(host: ActiveComputer, dir: string): Promise<VfsDirent[]> {
   let entries: VfsDirent[];
   try {
     entries = await host.readDir(dir);

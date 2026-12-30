@@ -166,7 +166,7 @@ const ASYNC_CALLBACK_OBJECT_CALLS = new Map([
 ]);
 const ASYNC_CONSTRUCTOR_CALLBACK_OBJECTS = new Map([
   [
-    "WasmPosixKernel",
+    "KernelInstance",
     new Map<number, ReadonlySet<string>>([
       [
         2,
@@ -499,8 +499,8 @@ function formatOwner(
   source: ts.SourceFile,
 ): string {
   return ts.isConstructorDeclaration(member)
-    ? "CentralizedKernelWorker.constructor"
-    : `CentralizedKernelWorker.${propertyNameText(member.name, source)}`;
+    ? "KernelDriver.constructor"
+    : `KernelDriver.${propertyNameText(member.name, source)}`;
 }
 
 /**
@@ -513,7 +513,7 @@ function formatOwner(
 export function auditKernelEntryContext(
   sourceText: string,
 ): KernelEntryContextViolation[] {
-  const virtualFileName = "/kernel-worker.ts";
+  const virtualFileName = "/kernel/driver.ts";
   const compilerOptions: ts.CompilerOptions = {
     noLib: true,
     noResolve: true,
@@ -538,7 +538,7 @@ export function auditKernelEntryContext(
     compilerHost,
   );
   const source = program.getSourceFile(virtualFileName);
-  if (!source) throw new Error("kernel-worker.ts could not be parsed");
+  if (!source) throw new Error("kernel/driver.ts could not be parsed");
   const checker = program.getTypeChecker();
   const identifierSymbol = (
     node: ts.Node | undefined,
@@ -556,12 +556,12 @@ export function auditKernelEntryContext(
     ) ?? null;
   };
   const canonicalConstructionOwners = new Map([
-    ["CentralizedKernelWorker.#runOrDeferKernelEntry", "runOrDeferVoidIngress"],
-    ["CentralizedKernelWorker.#runKernelEntryNowOrReject", "runOrDeferVoidIngress"],
-    ["CentralizedKernelWorker.#runImmediateKernelEntry", "runImmediateVoidIngress"],
-    ["CentralizedKernelWorker.#runOrDeferAllocatedCloneCompletionKernelEntry", "runOrDeferVoidIngress"],
-    ["CentralizedKernelWorker.#runOrDeferAllocatedForkCompletionKernelEntry", "runOrDeferVoidIngress"],
-    ["CentralizedKernelWorker.#runOrDeferPendingChildCompletionKernelEntry", "runOrDeferVoidIngress"],
+    ["KernelDriver.#runOrDeferKernelEntry", "runOrDeferVoidIngress"],
+    ["KernelDriver.#runKernelEntryNowOrReject", "runOrDeferVoidIngress"],
+    ["KernelDriver.#runImmediateKernelEntry", "runImmediateVoidIngress"],
+    ["KernelDriver.#runOrDeferAllocatedCloneCompletionKernelEntry", "runOrDeferVoidIngress"],
+    ["KernelDriver.#runOrDeferAllocatedForkCompletionKernelEntry", "runOrDeferVoidIngress"],
+    ["KernelDriver.#runOrDeferPendingChildCompletionKernelEntry", "runOrDeferVoidIngress"],
   ]);
   const isCanonicalEntryConstruction = (
     call: ts.CallExpression,
@@ -713,14 +713,14 @@ export function auditKernelEntryContext(
   for (const statement of source.statements) {
     if (
       ts.isClassDeclaration(statement)
-      && statement.name?.text === "CentralizedKernelWorker"
+      && statement.name?.text === "KernelDriver"
     ) {
       workerClass = statement;
       break;
     }
   }
   if (!workerClass) {
-    throw new Error("CentralizedKernelWorker declaration was not found");
+    throw new Error("KernelDriver declaration was not found");
   }
 
   /*
@@ -2135,7 +2135,7 @@ export function auditKernelEntryContext(
       ) {
         report(
           "context-storage",
-          "CentralizedKernelWorker",
+          "KernelDriver",
           member,
           "entry context may not be stored in an instance field",
         );
@@ -2216,7 +2216,7 @@ export function auditKernelEntryContext(
           const parameter = operation.parameters[0]?.name;
           if (parameter && ts.isIdentifier(parameter)) {
             const owner =
-              `CentralizedKernelWorker.<scoped-root@${sourceLine(source, operation)}>`;
+              `KernelDriver.<scoped-root@${sourceLine(source, operation)}>`;
             const contextSymbol = identifierSymbol(parameter);
             const scan = scanScope(
               operation.body,

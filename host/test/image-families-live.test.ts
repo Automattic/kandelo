@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { resolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import type { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { createShellDerivedImageFilesystem } from "../../images/vfs/scripts/package-shell-vfs-build";
 import { writeVfsFile } from "../../images/vfs/scripts/vfs-image-helpers";
@@ -16,7 +16,7 @@ async function computer(image: string, initial: string, prepare?: (fs: KandeloIm
   const imageBytes = await fs.saveImage();
   let logs = "";
   const append = (_pid: number, bytes: Uint8Array) => { logs = (logs + new TextDecoder().decode(bytes)).slice(-262144); };
-  const host = new NodeKernelHost({ maxWorkers: 24, onStdout: append, onStderr: append });
+  const host = new NodeComputer({ maxWorkers: 24, onStdout: append, onStderr: append });
   await host.start({ from: imageBytes });
   const init = await host.spawn("/bin/sh", ["sh", "/sbin/kandelo-init", initial], { uid: 0, gid: 0, env: environment });
   void init.exit.catch(() => {});

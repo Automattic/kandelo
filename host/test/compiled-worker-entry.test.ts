@@ -14,8 +14,8 @@ import {
   compiledWorkerEntryIsCurrent,
   hostBuildFingerprintBanner,
   hostRootOf,
-} from "../src/compiled-worker-entry";
-import { nodeWorkerSources } from "../src/node-worker-files";
+} from "../src/shared/compiled-worker-entry";
+import { nodeWorkerSources } from "../src/shared/node/worker-files";
 
 const temporaryDirectories: string[] = [];
 

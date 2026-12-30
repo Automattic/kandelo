@@ -11,10 +11,10 @@ const html = (script: string) =>
   `<!doctype html><title>A page</title><link rel="icon" href="data:,"><script type="module">${script}</script>`;
 /** What the page does, with the addresses of the package and of a program. */
 const run = (host: string) => `
-  import { BrowserKernel } from "${host}";
+  import { BrowserComputer } from "${host}";
   import { use } from "./use.js";
   let output = "";
-  const computer = new BrowserKernel({ onStdout: (_pid, bytes) => { output += new TextDecoder().decode(bytes); } });
+  const computer = new BrowserComputer({ onStdout: (_pid, bytes) => { output += new TextDecoder().decode(bytes); } });
   const program = await (await fetch(new URL("./greeting.wasm", import.meta.url))).arrayBuffer();
   window.result = use(computer, program).then((result) => ({ ...result, output }), (error) => String(error));
   window.running = true;
@@ -23,11 +23,11 @@ const run = (host: string) => `
 // tests/package-system/installed-host-package.test.ts does the same on Node.js.
 for (const [how, prepare] of [
   ["without a bundler", async (directory: string) => {
-    writeFileSync(join(directory, "index.html"), html(run("./node_modules/wasm-posix-host/dist/browser.js")));
+    writeFileSync(join(directory, "index.html"), html(run("./node_modules/@kandelo/host/dist/browser.js")));
     return directory;
   }],
   ["that Vite has built", async (directory: string) => {
-    writeFileSync(join(directory, "main.js"), run("wasm-posix-host"));
+    writeFileSync(join(directory, "main.js"), run("@kandelo/host"));
     writeFileSync(join(directory, "index.html"), html('import "./main.js";'));
     await build({ root: directory, configFile: false, logLevel: "error", build: { target: "esnext" } });
     return join(directory, "dist");

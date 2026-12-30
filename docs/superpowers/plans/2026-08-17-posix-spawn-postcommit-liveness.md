@@ -21,8 +21,8 @@
 
 **Files:**
 - Modify: `host/test/spawn-host-parity.test.ts`
-- Modify: `host/src/node-kernel-worker-entry.ts`
-- Modify: `host/src/browser-kernel-worker-entry.ts`
+- Modify: `host/src/kernel/node/kernel-worker.ts`
+- Modify: `host/src/kernel/browser/kernel-worker.ts`
 
 **Interfaces:**
 - Consumes: `CentralizedKernelWorker.shouldLaunchPendingChild(pid: number): boolean`
@@ -83,8 +83,8 @@ Expected: all selected tests pass.
 
 ```bash
 git add host/test/spawn-host-parity.test.ts \
-  host/src/node-kernel-worker-entry.ts \
-  host/src/browser-kernel-worker-entry.ts
+  host/src/kernel/node/kernel-worker.ts \
+  host/src/kernel/browser/kernel-worker.ts
 git commit -m "fix: defer spawn child liveness until after allocation"
 ```
 

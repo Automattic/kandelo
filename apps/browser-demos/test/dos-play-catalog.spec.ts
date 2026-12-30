@@ -5,7 +5,7 @@ import { expect } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { findRepoRoot } from "../../../host/src/binary-resolver";
+import { findRepoRoot } from "../../../host/src/shared/binary-resolver";
 import { gotoMachineOrSkip } from "./support/kandelo-machine";
 import { quitDosAndCheck } from "./support/dos-exit";
 import { DEFAULT_BROWSER_CORS_PROXY_CONFIG } from "../lib/browser-cors-proxy";

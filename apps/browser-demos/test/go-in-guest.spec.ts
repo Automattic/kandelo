@@ -23,7 +23,7 @@ test("builds and runs a local Go module offline from the Kandelo shell @slow", a
 
   const moduleUrl = (file: string) => `/@fs/${fileURLToPath(new URL(`../../../host/src/${file}`, import.meta.url))}`;
   const result = await page.evaluate(async (fixture) => {
-    const [{ BrowserKernel, internals }, { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload }] = await Promise.all([
+    const [{ BrowserComputer, internals }, { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload }] = await Promise.all([
       import(/* @vite-ignore */ fixture.kernelModule),
       import(/* @vite-ignore */ fixture.constantsModule),
     ]);
@@ -39,7 +39,7 @@ test("builds and runs a local Go module offline from the Kandelo shell @slow", a
     let stderr = "";
     const stdoutDecoder = new TextDecoder();
     const stderrDecoder = new TextDecoder();
-    const host = new BrowserKernel({
+    const host = new BrowserComputer({
       onStdout: (_pid: number, bytes: Uint8Array) => { stdout += stdoutDecoder.decode(bytes, { stream: true }); },
       onStderr: (_pid: number, bytes: Uint8Array) => { stderr += stderrDecoder.decode(bytes, { stream: true }); },
     });
@@ -59,7 +59,7 @@ test("builds and runs a local Go module offline from the Kandelo shell @slow", a
       await host.destroy();
     }
   }, {
-    kernelModule: moduleUrl("browser-kernel-host.ts"), constantsModule: moduleUrl("constants.ts"),
+    kernelModule: moduleUrl("owner/browser/computer.ts"), constantsModule: moduleUrl("shared/constants.ts"),
     kernelUrl, shellUrl, archiveFixtureUrl,
     archive: { url: archive.url, sha256: archive.sha256, size: archive.size },
     lazyBase: goGuestLazyBase,

@@ -3,7 +3,7 @@
  *
  * These tests verify that data can be sent to a running process's stdin
  * after it has already started and blocked on read, using the
- * CentralizedKernelWorker.appendStdinData() API.
+ * KernelDriver.appendStdinData() API.
  *
  * The stdin API is platform-level and should behave identically regardless of
  * shell. The parametrized block runs each test against every shell binary that
@@ -11,7 +11,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { runCentralizedProgram } from "./centralized-test-helper";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 
 const dashBinary = tryResolveBinary("programs/dash.wasm");
 const bashBinary = tryResolveBinary("programs/bash/bash.wasm");

@@ -15,7 +15,7 @@
  *   - "mariadb-aria": MariaDB with Aria engine
  *   - "mariadb-innodb": MariaDB with InnoDB engine
  */
-import { BrowserKernel, internals } from "@host/browser-kernel-host";
+import { BrowserComputer, internals } from "@host/owner/browser/computer";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { restoreVerifiedImageForBuild } from "../../lib/kernel-owned-boot";
 import {
@@ -126,7 +126,7 @@ async function runProgram(
 ): Promise<{ exitCode: number; stdout: string }> {
   let stdout = "";
   const vfsImage = await finalizeKernelOwnedImage(await createEmptyBuildFs());
-  const kernel = new BrowserKernel({
+  const kernel = new BrowserComputer({
     maxWorkers: 4,
     onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
     onStderr: () => {},
@@ -168,7 +168,7 @@ async function runProgramWithExecMap(
     buildFs.registerLazyFile(e.path, e.url, e.size, 0o755);
   }
   const vfsImage = await finalizeKernelOwnedImage(buildFs);
-  const kernel = new BrowserKernel({
+  const kernel = new BrowserComputer({
     maxWorkers: 4,
     onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
     onStderr: () => {},
@@ -233,7 +233,7 @@ async function runInputDelivery(): Promise<Record<string, number>> {
   log("  Running input-delivery...");
   const bytes = await fetchWasm(inputDeliveryWasmUrl);
   const run = inputDeliveryRun();
-  const kernel = new BrowserKernel({ maxWorkers: 4, onStdout: (_pid: number, data: Uint8Array) => run.onStdout(data), onStderr: () => {} });
+  const kernel = new BrowserComputer({ maxWorkers: 4, onStdout: (_pid: number, data: Uint8Array) => run.onStdout(data), onStderr: () => {} });
   try {
     await kernel.start({ from: await finalizeKernelOwnedImage(await createEmptyBuildFs()) });
     return await run.measure((records) => internals(kernel).reportInput(records), kernel.spawn(bytes, INPUT_DELIVERY_ARGV).then(({ exit }) => exit));
@@ -398,7 +398,7 @@ async function runWordPress(): Promise<Record<string, number>> {
   try { buildFs.unlink("/var/lib/wordpress/sqlite/wordpress.db"); } catch { /* not present */ }
   const vfsImage = await finalizeKernelOwnedImage(buildFs);
 
-  const kernel = new BrowserKernel({
+  const kernel = new BrowserComputer({
     maxWorkers: 12,
     maxPages: 4096,
     onStdout: () => {},
@@ -546,7 +546,7 @@ async function runMariaDbWithEngine(engine: string, arch: MariaDbArch = "wasm32"
       mariadbOutput = mariadbOutput.slice(-16_384);
     }
   };
-  const bootstrapKernel = new BrowserKernel({
+  const bootstrapKernel = new BrowserComputer({
     maxWorkers: 12,
     onStdout: (_pid: number, data: Uint8Array) => appendMariaDbOutput(data),
     onStderr: (_pid: number, data: Uint8Array) => appendMariaDbOutput(data),

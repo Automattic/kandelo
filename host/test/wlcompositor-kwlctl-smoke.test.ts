@@ -21,8 +21,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { evdevRangeRecord } from "../src/input/host-input";
 
 const compositorBin = tryResolveBinary("programs/wayland-demo/wlcompositor.wasm");
@@ -106,7 +106,7 @@ describe.skip("wlcompositor — kwlctl control + event IPC", () => {
 
       const out = { value: "" };
       const err = { value: "" };
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
       });

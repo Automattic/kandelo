@@ -93,7 +93,7 @@ address or a function-table index. Missing offsets, names and source locations
 remain missing; consumers must not invent substitute addresses or paths.
 
 Only the engine can walk the stack, and it gives text. The worker hands that
-text to the computer's generator Worker (`host/src/fork-resume-service.ts`) and
+text to the computer's generator Worker (`host/src/program/fork-resume-service.ts`) and
 waits. The kernel's reader of Wasm files (`crates/wasm-reader`) runs there, on one
 memory for all programs: Chromium can hold only about 120 Wasm memories.
 `crates/wasm-debug-info` reads the text, names each frame and makes the packet
@@ -436,7 +436,7 @@ and past that the device stays down until the embedder's
 `BrowserMachine.restartGpu()` or `NodeMachine.restartGpu()`. The
 executor's memory has a
 16 MiB ceiling. `host/src/kgpu/protocol.ts` gives the arithmetic, and
-`runtime-memory-profile.ts` budgets it.
+`shared/runtime-memory-profile.ts` budgets it.
 
 **Status.** `kandelo.kgpu.v2` is in the implemented-extension and
 grouped-worker lists (Rust and TypeScript).

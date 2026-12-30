@@ -1,5 +1,5 @@
-import type { NodeMachine, NodeMachineOptions } from "../../host/src/node-kernel-host";
-import type { ProcessGenerationEvent } from "../../host/src/process-generation-observation";
+import type { NodeMachine, NodeMachineOptions } from "../../host/src/owner/node/computer";
+import type { ProcessGenerationEvent } from "../../host/src/shared/process-generation-observation";
 
 /** Each host starts from the image in its own way. */
 export interface Startable {

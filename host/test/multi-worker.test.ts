@@ -1,6 +1,6 @@
 // host/test/multi-worker.test.ts
 //
-// Tests CentralizedKernelWorker process management and fork flow.
+// Tests KernelDriver process management and fork flow.
 import { takesAnyMemory } from "./support/kernel-scratch-instance";
 import { layOutProgram, registerTestProcess } from "./support/test-process";
 import { describe, it, expect, vi } from "vitest";
@@ -13,17 +13,17 @@ import { join } from "node:path";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
 import {
   type CentralizedKernelCallbacks,
-  createCentralizedKernelWorkerTestDouble,
-  CentralizedKernelWorker,
+  createKernelDriverTestDouble,
+  KernelDriver,
 
-} from "../src/kernel-worker";
-import { resolveBinary } from "../src/binary-resolver";
-import { WAIT_ASYNC_DELIVERY_BOUND_MS, WAIT_ASYNC_DELIVERY_MAX_MS } from "../src/wait-async-delivery-bound";
+} from "../src/kernel/driver";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import { WAIT_ASYNC_DELIVERY_BOUND_MS, WAIT_ASYNC_DELIVERY_MAX_MS } from "../src/program/wait-async-delivery-bound";
 import { NodePlatformIO } from "../src/vfs/host-directories";
-import { FORK_SAVE_BUFFER_SIZE } from "../src/process-memory";
-import { ProcessMemoryRefusedError } from "../src/process-memories";
-import { writeForkContinuationAnchor } from "../src/fork-continuation";
-import { CH_TOTAL_SIZE, DEFAULT_MAX_PAGES, WASM_PAGE_SIZE } from "../src/constants";
+import { FORK_SAVE_BUFFER_SIZE } from "../src/program/process-memory";
+import { ProcessMemoryRefusedError } from "../src/kernel/process-memories";
+import { writeForkContinuationAnchor } from "../src/program/fork-continuation";
+import { CH_TOTAL_SIZE, DEFAULT_MAX_PAGES, WASM_PAGE_SIZE } from "../src/shared/constants";
 import {
   ABI_SYSCALLS,
   CHANNEL_STATUS_COMPLETE,
@@ -92,8 +92,8 @@ function createProcessMemory(): {
 function createRegistrationTestWorker(
   kernelExports: Readonly<Record<string, unknown>>,
   kernelExportNames: readonly string[],
-): CentralizedKernelWorker {
-  const worker = createCentralizedKernelWorkerTestDouble();
+): KernelDriver {
+  const worker = createKernelDriverTestDouble();
   const kernelMemory = new WebAssembly.Memory({ initial: 2, maximum: 2 });
   installKernelWorkerTestScratch(
     worker,
@@ -109,7 +109,7 @@ function createRegistrationTestWorker(
 }
 
 type TestWorker = ReturnType<
-  typeof createCentralizedKernelWorkerTestDouble
+  typeof createKernelDriverTestDouble
 >;
 type TestChannel = ReturnType<
   TestWorker["testAuthority"][
@@ -142,7 +142,7 @@ function createGatedLifecycleHarness(options: {
     kernel_program_take_memory: takesAnyMemory(kernelMemory),
     ...(options.kernelExports ?? {}),
   };
-  const worker = createCentralizedKernelWorkerTestDouble({
+  const worker = createKernelDriverTestDouble({
     callbacks: options.callbacks,
   });
   installKernelWorkerTestScratch(
@@ -274,7 +274,7 @@ function kernelChannelResult(
 }
 
 function attachProcess(
-  kw: CentralizedKernelWorker,
+  kw: KernelDriver,
   pid: number,
   entry: ReturnType<typeof createProcessMemory>,
 ): void {
@@ -282,7 +282,7 @@ function attachProcess(
 }
 
 function createAndRegisterProcess(
-  kw: CentralizedKernelWorker,
+  kw: KernelDriver,
   entry: ReturnType<typeof createProcessMemory>,
 ): number {
   const pid = kw.createProcess();
@@ -291,7 +291,7 @@ function createAndRegisterProcess(
 }
 
 async function issueDirectKernelOpen(
-  worker: CentralizedKernelWorker,
+  worker: KernelDriver,
   pid: number,
   process: ReturnType<typeof createProcessMemory>,
   path: string,
@@ -315,7 +315,7 @@ async function issueDirectKernelOpen(
   return readMailboxResult(process.memory, process.channelOffset);
 }
 
-describe("CentralizedKernelWorker Process Management", () => {
+describe("KernelDriver Process Management", () => {
 
   it.each([
     ["fork", HOST_INTERCEPTED_SYSCALLS.SYS_FORK, 0, [0, 0]],
@@ -374,7 +374,7 @@ describe("CentralizedKernelWorker Process Management", () => {
     const io = new NodePlatformIO();
     const open = vi.spyOn(io, "openat");
     const close = vi.spyOn(io, "close");
-    const kw = new CentralizedKernelWorker(
+    const kw = new KernelDriver(
       {},
       io,
     );
@@ -413,7 +413,7 @@ describe("CentralizedKernelWorker Process Management", () => {
     const open = vi.spyOn(io, "openat");
     const write = vi.spyOn(io, "write");
     const close = vi.spyOn(io, "close");
-    const kw = new CentralizedKernelWorker(
+    const kw = new KernelDriver(
       {},
       io,
     );
@@ -482,7 +482,7 @@ describe("CentralizedKernelWorker Process Management", () => {
   });
 
   it("repeated compact-layout launches do not leave process registrations behind", async () => {
-    const kw = new CentralizedKernelWorker(
+    const kw = new KernelDriver(
       {},
       new NodePlatformIO(),
     );
@@ -518,7 +518,7 @@ describe("CentralizedKernelWorker Process Management", () => {
       .filter(delay => delay >= WAIT_ASYNC_DELIVERY_BOUND_MS && delay <= WAIT_ASYNC_DELIVERY_MAX_MS);
     const realSleep = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); });
     try {
-      const kw = new CentralizedKernelWorker(
+      const kw = new KernelDriver(
         {},
         new NodePlatformIO(),
       );
@@ -549,7 +549,7 @@ describe("CentralizedKernelWorker Process Management", () => {
   it("adds no delivery timer on an engine without the WebKit defect", async () => {
     const set = vi.spyOn(globalThis, "setTimeout");
     try {
-      const kw = new CentralizedKernelWorker(
+      const kw = new KernelDriver(
         {},
         new NodePlatformIO(),
       );
@@ -563,7 +563,7 @@ describe("CentralizedKernelWorker Process Management", () => {
   });
 
   it("keeps process allocation monotonic after host unregister", async () => {
-    const kw = new CentralizedKernelWorker(
+    const kw = new KernelDriver(
       {},
       new NodePlatformIO(),
     );
@@ -577,7 +577,7 @@ describe("CentralizedKernelWorker Process Management", () => {
   });
 
   it("should throw when registering duplicate PID", async () => {
-    const kw = new CentralizedKernelWorker(
+    const kw = new KernelDriver(
       {},
       new NodePlatformIO(),
     );
@@ -595,7 +595,7 @@ describe("CentralizedKernelWorker Process Management", () => {
   });
 
   it("should throw when registering before init", () => {
-    const kw = new CentralizedKernelWorker(
+    const kw = new KernelDriver(
       {},
       new NodePlatformIO(),
     );
@@ -610,7 +610,7 @@ describe("CentralizedKernelWorker Process Management", () => {
 describe("a machine without a root filesystem", () => {
   it("has the same I/O budget as one with it, and starts large programs", async () => {
     const io = new NodePlatformIO();
-    const worker = new CentralizedKernelWorker(
+    const worker = new KernelDriver(
       {},
       io,
       {},

@@ -11,7 +11,7 @@
 import { readFileSync } from "fs";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
-import { NodeKernelHost, internals } from "../../host/src/node-kernel-host.js";
+import { NodeComputer, internals } from "../../host/src/owner/node/computer.js";
 import { INPUT_DELIVERY_ARGV, inputDeliveryRun } from "../input-delivery.js";
 import type { BenchmarkSuite } from "../types.js";
 
@@ -23,7 +23,7 @@ const suite: BenchmarkSuite = {
   async run(): Promise<Record<string, number>> {
     const program = new Uint8Array(readFileSync(resolve(__dirname, "../wasm/input-delivery.wasm")));
     const run = inputDeliveryRun();
-    const host = new NodeKernelHost({ onStdout: (_pid, data) => run.onStdout(data) });
+    const host = new NodeComputer({ onStdout: (_pid, data) => run.onStdout(data) });
     try {
       await host.start({ from: "host" });
       return await run.measure((records) => internals(host).reportInput(records), host.spawn(program.buffer, INPUT_DELIVERY_ARGV).then(({ exit }) => exit));

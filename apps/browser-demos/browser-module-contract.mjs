@@ -32,7 +32,7 @@ export const browserPositionedImageModule32ModuleSpecifier = "@kandelo-image-mod
 /**
  * The wasm32 kgpu GPU executor (`crates/gpu-executor`) that a kgpu display
  * machine's GPU worker runs (Rust GPU slice 6 ruling H5). The app passes its
- * URL as `BrowserKernel`'s `gpuExecutorUrl`; the URL is the deployment's,
+ * URL as `BrowserComputer`'s `gpuExecutorUrl`; the URL is the deployment's,
  * never an image's. A build that cannot supply it fails, as one without the
  * image module does, so a deployment never ships display machines it cannot
  * serve.

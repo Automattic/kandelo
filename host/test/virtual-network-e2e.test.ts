@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import * as net from "node:net";
-import { resolveBinary, tryResolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { resolveBinary, tryResolveBinary } from "../src/shared/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { NodePlatformIO } from "../src/vfs/host-directories";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { SessionRoom, type Run } from "./support/session-room";
@@ -257,7 +257,7 @@ describe("Node TCP guest socket integration", () => {
     const print = (_pid: number, bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
     // The child answers after its parent is gone, so the machine has to outlive
     // the program it was started for. runCentralizedProgram's does not.
-    const machine = new NodeKernelHost({ publishTcpListeners: true, onStdout: print, onStderr: print });
+    const machine = new NodeComputer({ publishTcpListeners: true, onStdout: print, onStderr: print });
     try {
       await machine.start({ from: "host", kernel: Uint8Array.from(kernelWasmBytes).buffer });
       const parent = machine.spawn(

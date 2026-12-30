@@ -18,11 +18,11 @@
 // (vfs/host-file-table.ts), since the file outlives the call.
 
 import * as fs from "node:fs";
-import { hostFilePositionForNodeRead, hostFilePositionToSafeNumber } from "../file-offset";
-import { directoryImports, nameReader, statWriter, type LentKernelMemory } from "../directory-imports";
+import { hostFilePositionForNodeRead, hostFilePositionToSafeNumber } from "../program/file-offset";
+import { directoryImports, nameReader, statWriter, type LentKernelMemory } from "../program/directory-imports";
 import { ERRNO, OPEN_FLAGS } from "../generated/abi";
-import { negErrno } from "../host-file-records";
-import type { StatResult } from "../types";
+import { negErrno } from "../program/host-file-records";
+import type { StatResult } from "../shared/types";
 import { HostFileTable, type OpenHostFile } from "../vfs/host-file-table";
 import { HostChanges } from "../vfs/host-changes";
 import { hostError, type HostMountRoot } from "../vfs/host-lookups";

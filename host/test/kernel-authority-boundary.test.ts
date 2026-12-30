@@ -3,18 +3,18 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
 import * as browserEntry from "../src/browser";
-import { BROWSER_OPTIONS } from "../src/browser-kernel-host";
-import { LAZY_FILES, SAVED_COMPUTER, SPAWN_OPTIONS, START_OPTIONS } from "../src/computer";
+import { BROWSER_OPTIONS } from "../src/owner/browser/computer";
+import { LAZY_FILES, SAVED_COMPUTER, SPAWN_OPTIONS, START_OPTIONS } from "../src/owner/computer";
 import * as nodeEntry from "../src/index";
 import {
-  CentralizedKernelWorker,
-  createCentralizedKernelWorkerTestDouble,
-} from "../src/kernel-worker";
+  KernelDriver,
+  createKernelDriverTestDouble,
+} from "../src/kernel/driver";
 import {
-  createWasmPosixKernelTestHarness,
-  WasmPosixKernel,
-} from "../src/kernel";
-import { NODE_OPTIONS } from "../src/node-kernel-host";
+  createKernelInstanceTestHarness,
+  KernelInstance,
+} from "../src/kernel/instance";
+import { NODE_OPTIONS } from "../src/owner/node/computer";
 
 const hiddenKernelNames = [
   "instance",
@@ -79,7 +79,7 @@ function promised(heading: string): { name: string; where: string }[] {
     return row ? [{ name: row[1]!, where: row[2]! }] : [];
   });
 }
-const promisedPaths = () => [...read("../../docs/porting-guide.md").matchAll(/^\| `wasm-posix-host([^`]*)` \|/gm)]
+const promisedPaths = () => [...read("../../docs/porting-guide.md").matchAll(/^\| `@kandelo\/host([^`]*)` \|/gm)]
   .map(([, path]) => `.${path}`);
 const names = (rows: { name: string; where: string }[], host: "Node.js" | "browser") =>
   rows.filter(({ where }) => where === "both" || where === host).map(({ name }) => name).sort();
@@ -95,20 +95,20 @@ function methods(computer: { prototype: object }): string[] {
 
 describe("kernel authority boundary", () => {
   it("keeps raw Wasm authority and white-box hooks off production objects", () => {
-    const kernel = new WasmPosixKernel({}, {});
-    const worker = new CentralizedKernelWorker({}, {});
+    const kernel = new KernelInstance({}, {});
+    const worker = new KernelDriver({}, {});
 
     for (const name of hiddenKernelNames) {
-      expect(name in kernel, `WasmPosixKernel.${name}`).toBe(false);
+      expect(name in kernel, `KernelInstance.${name}`).toBe(false);
       expect(Object.getOwnPropertyDescriptor(
-        WasmPosixKernel.prototype,
+        KernelInstance.prototype,
         name,
       )).toBeUndefined();
     }
     for (const name of hiddenWorkerNames) {
-      expect(name in worker, `CentralizedKernelWorker.${name}`).toBe(false);
+      expect(name in worker, `KernelDriver.${name}`).toBe(false);
       expect(Object.getOwnPropertyDescriptor(
-        CentralizedKernelWorker.prototype,
+        KernelDriver.prototype,
         name,
       )).toBeUndefined();
     }
@@ -117,8 +117,8 @@ describe("kernel authority boundary", () => {
   it("ignores properties set on the kernel and its worker from outside", () => {
     const fakeMemory = new WebAssembly.Memory({ initial: 1, maximum: 1 });
     const fakeInstance = { exports: { kernel_create_process: vi.fn(() => 0) } };
-    const kernel = new WasmPosixKernel({}, {});
-    const worker = new CentralizedKernelWorker({}, {});
+    const kernel = new KernelInstance({}, {});
+    const worker = new KernelDriver({}, {});
 
     Reflect.set(kernel, "memory", fakeMemory);
     Reflect.set(kernel, "instance", fakeInstance);
@@ -132,21 +132,21 @@ describe("kernel authority boundary", () => {
   });
 
   it("rejects subclass prototypes that could override entry-taking methods", () => {
-    class SubclassedWorker extends CentralizedKernelWorker {}
+    class SubclassedWorker extends KernelDriver {}
 
     expect(
       () => new SubclassedWorker({}, {}),
-    ).toThrow(/subclass|exact CentralizedKernelWorker/i);
+    ).toThrow(/subclass|exact KernelDriver/i);
   });
 
   it("limits kernel test authority to one frozen companion", () => {
-    const production = new WasmPosixKernel({}, {});
-    const harness = createWasmPosixKernelTestHarness({});
+    const production = new KernelInstance({}, {});
+    const harness = createKernelInstanceTestHarness({});
     const authority = harness.testAuthority;
     const expectedNames = ["buildImportObject"];
 
     expect("testAuthority" in production).toBe(false);
-    expect(harness).toBeInstanceOf(WasmPosixKernel);
+    expect(harness).toBeInstanceOf(KernelInstance);
     expect(Object.getOwnPropertyDescriptor(
       harness,
       "testAuthority",
@@ -186,8 +186,8 @@ describe("kernel authority boundary", () => {
   });
 
   it("limits worker test authority to one frozen exact-method companion", () => {
-    const production = new CentralizedKernelWorker({}, {});
-    const harness = createCentralizedKernelWorkerTestDouble();
+    const production = new KernelDriver({}, {});
+    const harness = createKernelDriverTestDouble();
     const authority = harness.testAuthority;
     const expectedNames = [
       "armDirectDoorbellForTest",
@@ -202,7 +202,7 @@ describe("kernel authority boundary", () => {
     ];
 
     expect("testAuthority" in production).toBe(false);
-    expect(harness).toBeInstanceOf(CentralizedKernelWorker);
+    expect(harness).toBeInstanceOf(KernelDriver);
     expect(Object.getOwnPropertyDescriptor(
       harness,
       "testAuthority",
@@ -245,10 +245,10 @@ describe("kernel authority boundary", () => {
   });
 
   it("gives with the package what the porting guide lists, and nothing else", () => {
-    expect(Object.keys(nodeEntry)).toEqual(["NodeKernelHost"]);
-    expect(Object.keys(browserEntry)).toEqual(["BrowserKernel"]);
-    expect(names(promised("Methods"), "Node.js")).toEqual(methods(nodeEntry.NodeKernelHost));
-    expect(names(promised("Methods"), "browser")).toEqual(methods(browserEntry.BrowserKernel));
+    expect(Object.keys(nodeEntry)).toEqual(["NodeComputer"]);
+    expect(Object.keys(browserEntry)).toEqual(["BrowserComputer"]);
+    expect(names(promised("Methods"), "Node.js")).toEqual(methods(nodeEntry.NodeComputer));
+    expect(names(promised("Methods"), "browser")).toEqual(methods(browserEntry.BrowserComputer));
     expect(names(promised("Options of the constructor"), "Node.js")).toEqual(Object.keys(NODE_OPTIONS).sort());
     expect(names(promised("Options of the constructor"), "browser")).toEqual(Object.keys(BROWSER_OPTIONS).sort());
     expect(names(promised("Options of `spawn`"), "browser")).toEqual(Object.keys(SPAWN_OPTIONS).sort());
@@ -268,10 +268,10 @@ describe("kernel authority boundary", () => {
   });
 
   it("puts nothing else on a computer at run time", () => {
-    const computer = new nodeEntry.NodeKernelHost();
+    const computer = new nodeEntry.NodeComputer();
     expect(Reflect.ownKeys(computer)).toEqual([]);
     const wrong = { maxWorker: 4 } as object;
-    expect(() => new nodeEntry.NodeKernelHost(wrong)).toThrow('NodeKernelHost has no option "maxWorker"');
-    expect(() => new browserEntry.BrowserKernel(wrong)).toThrow('BrowserKernel has no option "maxWorker"');
+    expect(() => new nodeEntry.NodeComputer(wrong)).toThrow('NodeComputer has no option "maxWorker"');
+    expect(() => new browserEntry.BrowserComputer(wrong)).toThrow('BrowserComputer has no option "maxWorker"');
   });
 });

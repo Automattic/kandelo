@@ -21,10 +21,10 @@ travels (see [The submit module](#the-submit-module)).
 The kernel side is `crates/kernel/src/wasm_api/direct.rs`,
 `crates/runtime-core/src/kernel_sync/` and `crates/runtime-core/src/sleepq.rs`;
 the submit module is `crates/syscall-submit`; the host side is
-`host/src/direct/`, `host/src/syscall-submit.ts`, the Worker supervisor
-(`host/src/worker-supervisor.ts` and its adapter and entries) and the
-in-thread kernel parts of `host/src/kernel-worker.ts`,
-`host/src/kernel-entry-gate.ts` and `host/src/kernel.ts`.
+`host/src/direct/`, `host/src/program/syscall-submit.ts`, the Worker supervisor
+(`host/src/supervisor/supervisor.ts` and its adapter and entries) and the
+in-thread kernel parts of `host/src/kernel/driver.ts`,
+`host/src/kernel/entry-gate.ts` and `host/src/kernel/instance.ts`.
 
 ## Request path
 
@@ -93,7 +93,7 @@ group's page tables and calls the in-thread kernel, all in Wasm. It also polls
 the replica's checkpoint before the call and before the program continues, as
 the JavaScript guard around a grouped program's other imports does. A request
 it does not run in-thread goes to the host's channel submit
-(`host/src/syscall-submit.ts`), in JavaScript.
+(`host/src/program/syscall-submit.ts`), in JavaScript.
 
 Programs linked before the extension existed keep the glue they were built
 with and always use the channel.
@@ -590,7 +590,7 @@ notifies it (`kernel_channel_retire`), as it
 completes every pending one, so each such thread leaves Wasm with an
 `unreachable` trap and its Worker publishes its quiescence fence instead of
 being terminated. The Worker reports that trap as its retirement, not as a
-failure (`trapProcessWorker` in `host/src/syscall-submit.ts`).
+failure (`trapProcessWorker` in `host/src/program/syscall-submit.ts`).
 
 A thread asleep in a direct call when the host ends its process has an idle
 channel too, but it would not look at the status until something woke it. So
@@ -803,12 +803,12 @@ What a forking thread keeps about its forks, and the order of the steps, is
 Rust: `crates/process-runtime`, which the Wasmtime host links directly. In a
 JavaScript host it is part of the kernel module and runs in the thread's own
 instance. `crates/kernel/src/wasm_api/fork_core.rs` exports it
-(`kernel_fork_core_*`) and `host/src/fork-core.ts` calls it. It keeps the saved
+(`kernel_fork_core_*`) and `host/src/program/fork-core.ts` calls it. It keeps the saved
 frames and their order, the records of each module's globals and tables, the
 list of changed table pages, how each saved reference is made again, and the
 sequence of steps. JavaScript still does what needs the engine: it tells
 whether two references are the same, calls the module that makes one
-(`host/src/fork-references.ts`), and resumes the stack.
+(`host/src/program/fork-references.ts`), and resumes the stack.
 
 - A step that only the engine can do, such as calling an export of the program,
   is returned to JavaScript, which does it and asks for the next one.
@@ -828,9 +828,9 @@ while its instance runs one syscall's kernel code, which never waits on the
 kernel Worker (a direct sleep releases the lock first), so the release always
 comes. A holder that fails inside kernel code poisons the lock: a process
 Worker whose direct syscall traps does so itself (`poisonIfHeld` in
-`host/src/worker-main.ts`), and the Worker supervisor does it for a Worker
+`host/src/program/main.ts`), and the Worker supervisor does it for a Worker
 that went away holding the lock (below). The kernel Worker's wait then
-traps, and the entry gate (`host/src/kernel-entry-gate.ts`) fails the kernel
+traps, and the entry gate (`host/src/kernel/entry-gate.ts`) fails the kernel
 instance with a message naming the dead holder's process, read from the
 poisoned lock word, instead of hanging. The gate therefore never defers or
 refuses an entry because a process Worker is in the kernel; it still queues
@@ -851,10 +851,10 @@ loop. Were the kernel Worker the parent of the process and pthread Workers,
 a holder that died while the kernel Worker slept waiting for the lock could
 never be seen: the one event loop that would see it is the one blocked. So
 the host starts a second Worker beside the kernel Worker, the Worker
-supervisor (`host/src/worker-supervisor.ts`), and joins the two with a
+supervisor (`host/src/supervisor/supervisor.ts`), and joins the two with a
 MessageChannel. The browser host starts it from the process Worker entry
-(`worker-entry-browser.ts`), so it needs no bundle of its own, and the Node
-host from `node-worker-supervisor-entry.ts`. Process Workers stay at nesting
+(`program/browser/program-worker.ts`), so it needs no bundle of its own, and the Node
+host from `supervisor/node/supervisor-worker.ts`. Process Workers stay at nesting
 depth 2 (page or host, supervisor, process Worker). If either Worker fails,
 the host fails the machine and ends both; ending the supervisor ends every
 Worker it owns.
@@ -864,7 +864,7 @@ Worker it owns.
   Worker kinds (the GPU worker, the browser's process-memory
   factory) stay with the kernel Worker; none of them imports
   the kernel memory.
-- The kernel Worker's adapter (`host/src/supervised-worker-adapter.ts`)
+- The kernel Worker's adapter (`host/src/kernel/supervised-worker-adapter.ts`)
   stays synchronous: `createWorker` makes a `MessageChannel` for the
   Worker, posts the init on its own end (structured clone, and any clone
   failure, happen there and then), sends the other end to the supervisor
@@ -890,7 +890,7 @@ Worker it owns.
   can ignore its messages for a second after the first
   ([`WEBKIT-WORKER-OVERDUE-TIMER-STALL`](../tests/runtime-workarounds/WEBKIT-WORKER-OVERDUE-TIMER-STALL/entry.md)),
   so there every Worker takes a few extra turns of its event loop after each
-  activity, then goes quiet (`host/src/worker-event-loop-turns.ts`).
+  activity, then goes quiet (`host/src/program/worker-event-loop-turns.ts`).
 - `create` carries the Worker's owner id and life lock, which the lock checks
   below need.
 - The supervisor never takes the kernel lock. It holds a kernel instance
@@ -904,7 +904,7 @@ Worker it owns.
   wait, as above.
 - Life locks cover a Worker that ends with no event at all. Before a process
   or pthread Worker runs its program it takes the Web Lock
-  `kandelo-worker-life:<kernel>:<owner>` (`host/src/worker-life-lock.ts`)
+  `kandelo-worker-life:<kernel>:<owner>` (`host/src/supervisor/life-lock.ts`)
   and holds it until its activation returns; it then tells the supervisor,
   which queues a request for the same lock. The grant means the Worker can
   no longer hold the kernel lock, and the supervisor runs the same poison
@@ -938,7 +938,7 @@ A Worker is not terminated while it holds the kernel lock, or while it
 attaches. An attaching Worker has the boot area, and may be waiting for the
 kernel lock with it, so the lock word alone would not name it. Ended there, it
 would leave the area taken, and no later program could attach. The kernel
-Worker's `ProgramRuntime` (`host/src/program-runtime.ts`, both hosts) asks the supervisor, which
+Worker's `ProgramRuntime` (`host/src/kernel/program-runtime.ts`, both hosts) asks the supervisor, which
 waits, with no time limit, until the boot area's word does not name that Worker
 (`Atomics.waitAsync`), and then until the lock word does not
 (`kernel_direct_bkl_prepare_wait`, then `Atomics.waitAsync` on the value it
@@ -957,11 +957,11 @@ instance until its activation returns. It then posts its terminal fence
 (`memory_quiescent`), so the kernel reaps the process at once, and drains:
 it drops the instances and waits, keeping their memories alive, until a
 `FinalizationRegistry` reports each one collected
-(`host/src/wasm-instance-retention.ts`). Each kernel instance is recorded
+(`host/src/program/wasm-instance-retention.ts`). Each kernel instance is recorded
 with the exact `WebAssembly.Memory` object it imports, because a Worker that
 prepared as a spare received the kernel memory more than once, as separate
 objects. The registry itself stays reachable through `keepReachable`
-(`host/src/keep-reachable.ts`): a registry that is collected reports
+(`host/src/program/keep-reachable.ts`): a registry that is collected reports
 nothing, so the Worker would never end and would keep its process's memory
 reserved. It then posts
 `kandelo_instances_drained` to the supervisor and closes. The supervisor
@@ -1017,14 +1017,14 @@ before each 100 ms slice of a program's own atomic wait, and trap when it is
 clear. The Worker then fences and drains as above.
 
 - Every new channel's word holds the channel's own address (`prepareChannel`,
-  `host/src/process-memory-views.ts`), and each check in a loop loads from the
+  `host/src/program/process-memory-views.ts`), and each check in a loop loads from the
   address the one before it loaded. JavaScriptCore then cannot move the
   load out of the loop, and no costlier atomic load is needed. A program whose
   channel was not prepared traps at its first check.
 - The kernel worker clears the word only for a thread that is not waiting for
   a system call. One that is waiting is answered, as before.
 - Main programs are rewritten once per compilation, in a Worker of the kernel
-  (`host/src/retirement-checks-service.ts`), so other processes' system calls
+  (`host/src/kernel/retirement-checks-service.ts`), so other processes' system calls
   do not wait. Libraries that programs are linked against are rewritten
   there too. The process Worker rewrites its side modules, and the fork
   resume generator's Worker rewrites the code it generates. The checks of a
@@ -1109,9 +1109,9 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   and the grouped submit module's order of checkpoints, in-thread call and
   channel.
 - `host/test/grouped-in-thread-host.test.ts`: a grouped program run through
-  `NodeKernelHost`, whose Worker supervisor owns its Workers, with direct
+  `NodeComputer`, whose Worker supervisor owns its Workers, with direct
   syscalls on and off. The browser spec below does the same through
-  `BrowserKernel`.
+  `BrowserComputer`.
 - `host/test/direct-syscall-glue.test.ts`: an SDK program run through the
   Node host with direct syscalls on and off. It
   checks that the program imports the submit extension and not the kernel

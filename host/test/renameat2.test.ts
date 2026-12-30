@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeComputer } from "../src/owner/node/computer";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 let program: ReturnType<typeof compileSdkFixture>;
@@ -16,7 +16,7 @@ it("renames without replacing, in the root file system and in a host directory",
   for (const directory of ["/bin", "/mnt", "/work"]) image.mkdir(directory, 0o755);
   image.writeFile("/bin/program", readFileSync(program.programPath), 0o755);
   let output = "";
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     extraMounts: [{ mountPoint: "/mnt/work", hostPath }],
     onStdout: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
   });

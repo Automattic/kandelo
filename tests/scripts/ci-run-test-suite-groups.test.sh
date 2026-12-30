@@ -145,7 +145,7 @@ printf 'export const safeFixture = true;\n' \
 printf 'import { safeFixture } from "../src/safe-fixture";\ntest("source", () => safeFixture);\n' \
     > "$FIXTURE/host/test/source-only.test.ts"
 printf 'export const resolveBinary = () => "prepared";\n' \
-    > "$FIXTURE/host/src/binary-resolver.ts"
+    > "$FIXTURE/host/src/shared/binary-resolver.ts"
 printf 'import { resolveBinary } from "../src/binary-resolver";\ntest("prepared", () => resolveBinary());\n' \
     > "$FIXTURE/host/test/prepared-product.test.ts"
 printf 'test("host zip", () => {});\n' \

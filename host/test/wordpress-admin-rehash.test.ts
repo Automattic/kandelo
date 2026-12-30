@@ -17,7 +17,7 @@ import { describe, expect, it } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeComputer } from "../src/owner/node/computer";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { createShellDerivedImageFilesystem } from "../../images/vfs/scripts/package-shell-vfs-build";
 import { writeVfsBinary } from "../../images/vfs/lib/image-helpers";
@@ -59,7 +59,7 @@ async function bootMachine(
     writeVfsBinary(fs, WORDPRESS_SECRETS_PATH, persisted.secrets, 0o640);
     fs.chown(WORDPRESS_SECRETS_PATH, 0, 65534);
   }
-  const host = new NodeKernelHost({ maxWorkers: 12, maxPages: 4096,
+  const host = new NodeComputer({ maxWorkers: 12, maxPages: 4096,
     publishTcpListeners: true });
   try {
     await host.start({ from: await fs.saveImage() });

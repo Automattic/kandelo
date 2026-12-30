@@ -6,7 +6,7 @@ import { BrowserComputerStore, readBrowserComputerLocalImage } from "../../../..
 import { sha256 } from "@noble/hashes/sha2.js";
 import type { ComputerLibrarySnapshot, ComputerRetention, StoredComputer } from "../../../../../web-libs/kandelo-session/src/computer-library";
 import { type ComputerLazyAddresses, DEFAULT_COMPUTER_RETENTION, isLocalVfsImage, JOURNALED_OPFS_IMAGE_STORAGE_FORMAT, LOCAL_VFS_IMAGE_REF } from "../../../../../web-libs/kandelo-session/src/computer-library";
-import { browserComputerIdForStorageName, browserComputerStorageName, browserPersistenceDirectory } from "../../../../../host/src/browser-computer-storage";
+import { browserComputerIdForStorageName, browserComputerStorageName, browserPersistenceDirectory } from "../../../../../host/src/kernel/browser/computer-storage";
 import { observePreviewRequest } from "../panes/preview-progress";
 import { demoAssetFetchUrl } from "./configured-assets";
 import { ensurePersistentProfileAssets } from "./persistent-profile-assets";
@@ -19,19 +19,19 @@ import { applyMachineProgramAfterExit, assertMachineServed, constructMachineKern
 // whenever this app runs; the URL is the deployment's, never an image's.
 import gpuExecutorUrl from "@kandelo-gpu-executor32-wasm?url";
 import { isDiskImageFilename, stripDiskImageExtension } from "../../../../../web-libs/kandelo-session/src/disk-image-name";
-// Builds a LiveKernelHost over a real BrowserKernel for the Kandelo page.
+// Builds a ActiveComputer over a real BrowserComputer for the Kandelo page.
 
-import { BrowserKernel, PreparedKernelWorkers, internals } from "@host/browser-kernel-host";
-import { formatErrorSummary, formatHostErrorDiagnostic } from "@host/host-diagnostic";
+import { BrowserComputer, PreparedKernelWorkers, internals } from "@host/owner/browser/computer";
+import { formatErrorSummary, formatHostErrorDiagnostic } from "@host/shared/host-diagnostic";
 import { isUnfinishedDiskError } from "@host/vfs/saved-computer";
 import { setWebMcpSession, type WebMcpIdentity } from "../webmcp/runtime";
-import { releaseBytes } from "@host/program-bytes";
-import { detectRuntimeMemoryProfile } from "@host/runtime-memory-profile";
+import { releaseBytes } from "@host/shared/program-bytes";
+import { detectRuntimeMemoryProfile } from "@host/shared/runtime-memory-profile";
 import { composeImageInWorker } from "./image-composer-client";
 import { logEachStepOnce } from "./boot-log";
 import { imageMachine, machineProfileFile, resolveImageProfileId, type ComposeImageResult, type ImageMachine } from "./image-composer";
 import { readDiskDemoConfig, readDiskMachine } from "./disk-machine";
-import { acquireBrowserPersistenceComputerLease, type BrowserPersistenceComputerLease } from "../../../../../host/src/browser-persistence-computer-lease";
+import { acquireBrowserPersistenceComputerLease, type BrowserPersistenceComputerLease } from "../../../../../host/src/owner/browser/persistence-computer-lease";
 import { assertSavedComputerBootAllowed, hasDiskFiles, recordedLazyAddresses, refuseOlderComputer, removeUnfinishedDisk } from "./saved-disk";
 import { startFromDisk } from "./start-from-disk";
 import { UnconfirmedPersistentKernelQuiescence, UnconfirmedPersistentBridgeQuiescence } from "./persistent-kernel-lifecycle";
@@ -69,7 +69,7 @@ import {
 import { ABI_VERSION } from "../../../../../host/src/generated/abi";
 import {
   KMS_PRIMARY_CRTC,
-  LiveKernelHost,
+  ActiveComputer,
   type BootDescriptor,
   type BootInput,
   type BootJsonValue,
@@ -526,7 +526,7 @@ const COI_RELOAD_SESSION_STATE = createCoiReloadSessionState(
 );
 /**
  * Read the `?memoryProfile=` dev override from the page URL. Passed through to
- * `BrowserKernel` (which otherwise auto-detects) and used for app-side sizing
+ * `BrowserComputer` (which otherwise auto-detects) and used for app-side sizing
  * below, so one query parameter drives the whole machine's memory posture —
  * e.g. `?memoryProfile=constrained` reproduces the iOS budget on a desktop.
  * An unknown id fails loudly in `detectRuntimeMemoryProfile`.
@@ -596,7 +596,7 @@ export interface CreateLiveHostOptions {
 
 export async function createLiveHost(
   opts: CreateLiveHostOptions = {},
-): Promise<LiveKernelHost> {
+): Promise<ActiveComputer> {
   const initialLease = opts.computerId
     ? await acquireBrowserPersistenceComputerLease(browserComputerStorageName(opts.computerId))
     : null;
@@ -607,8 +607,8 @@ export async function createLiveHost(
 async function createLiveHostWithLease(
   opts: CreateLiveHostOptions,
   initialLease: BrowserPersistenceComputerLease | null,
-): Promise<LiveKernelHost> {
-  let currentKernel: BrowserKernel | null = null;
+): Promise<ActiveComputer> {
+  let currentKernel: BrowserComputer | null = null;
   let currentPersistenceLease: BrowserPersistenceComputerLease | null = null;
   let currentProfile: LiveProfile | null = null;
   let currentRequestedDescriptor: BootDescriptor | null = null;
@@ -681,7 +681,7 @@ async function createLiveHostWithLease(
     noteComputerCreated("page_load", currentComputer);
   }
   if (currentComputer !== null) window.history.replaceState(null, "", computerUrl(currentComputer.id));
-  let host: LiveKernelHost;
+  let host: ActiveComputer;
   let protectedBoot: Promise<void> | undefined;
   const activateProtectedProfile = (): Promise<void> => {
     if (protectedProfile === undefined || candidateVfsPlacement === undefined) {
@@ -693,7 +693,7 @@ async function createLiveHostWithLease(
     })();
     return protectedBoot;
   };
-  host = new LiveKernelHost({
+  host = new ActiveComputer({
     status: "booting",
     descriptor: initialDescriptor,
     galleryItems: localGalleryItems,
@@ -740,14 +740,14 @@ async function createLiveHostWithLease(
     const unfinished = async () => new Error(await computerStore!.filesystemInitialized(computer.id)
       ? "Saved filesystem is missing; this computer's boot options cannot be read"
       : "This computer has not finished its first start. Open it first.");
-    const read = async (kernel: BrowserKernel) => {
+    const read = async (kernel: BrowserComputer) => {
       const config = await readDiskDemoConfig(internals(kernel));
       if (config === null) throw new Error(`This computer's disk has no ${KANDELO_DEMO_CONFIG_PATH}`);
       return config;
     };
     if (lease === null && currentKernel !== null) return read(currentKernel);
     if (!await hasDiskFiles(name)) throw await unfinished();
-    const kernel = new BrowserKernel({ corsProxy: BROWSER_CORS_PROXY, maxWorkers: 1 }, { memoryProfile: memoryProfileOverride() });
+    const kernel = new BrowserComputer({ corsProxy: BROWSER_CORS_PROXY, maxWorkers: 1 }, { memoryProfile: memoryProfileOverride() });
     try {
       const kernelWasm = await fetch(kernelWasmUrl).then(failOn("kernel.wasm")).then(response => response.arrayBuffer());
       await startFromDisk(kernel, { name, kernel: kernelWasm, lease: lease ?? undefined });
@@ -966,7 +966,7 @@ async function createLiveHostWithLease(
    * rather than boot the new build on top of the old one.
    */
   async function resetComputerForPartialRebuild(
-    h: LiveKernelHost,
+    h: ActiveComputer,
     computer: StoredComputer,
     bootStartedAt: number,
   ): Promise<StoredComputer> {
@@ -987,7 +987,7 @@ async function createLiveHostWithLease(
   }
 
   async function startBoot(
-    h: LiveKernelHost,
+    h: ActiveComputer,
     profile: LiveProfile,
     descriptor: BootDescriptor,
     legacyScriptIgnored = false,
@@ -1203,7 +1203,7 @@ function assertProtectedCandidateDescriptor(
 }
 
 function showBootError(
-  host: LiveKernelHost,
+  host: ActiveComputer,
   descriptor: BootDescriptor,
   err: unknown,
   bootStartedAt: number,
@@ -1517,7 +1517,7 @@ function presentationForWebMachine(
 }
 
 function reportInitError(
-  host: LiveKernelHost,
+  host: ActiveComputer,
   webPaneLabel: string | null,
   message: string,
   tick: (msg: string) => void,
@@ -1592,7 +1592,7 @@ interface BootResources {
 }
 
 async function bootProfile(
-  host: LiveKernelHost,
+  host: ActiveComputer,
   // Reassigned once the image URL has been matched to a product; see
   // `bindVfsProduct`.
   // eslint-disable-next-line prefer-const
@@ -1617,7 +1617,7 @@ async function bootProfile(
   /** The kernel found that no install of this computer's disk finished. */
   repeatInstall = false,
 ): Promise<{
-  kernel: BrowserKernel;
+  kernel: BrowserComputer;
 }> {
   const assertCurrent = () => {
     if (!isCurrent()) throw new BootSuperseded();
@@ -1856,7 +1856,7 @@ async function bootProfile(
   // returns, this holds the base prefix (only used by error states, which
   // never mount the iframe).
   let machineAppPrefix = APP_PREFIX;
-  let kernel: BrowserKernel | null = null;
+  let kernel: BrowserComputer | null = null;
   // The session's end of the machine's display channel; owned here until
   // the host takes it with the kernel.
   let displayPort: MessagePort | null = null;
@@ -1865,7 +1865,7 @@ async function bootProfile(
   const createKernel = (runtime: Pick<DemoRuntimeConfig, "features" | "requests">) => {
     // Every machine is a kgpu display machine. The kernel owns memory groups
     // within the machine budget the memory profile sets.
-    const machineKernel = constructMachineKernel(runtime, { gpuExecutorUrl }, (display) => new BrowserKernel({
+    const machineKernel = constructMachineKernel(runtime, { gpuExecutorUrl }, (display) => new BrowserComputer({
       // WHY: the service worker, guest sockets, and lazy VFS are separate
       // transports. The live shell must explicitly give its kernel the same
       // deployment proxy or release-hosted lazy bottles bypass it under COEP.
@@ -1895,7 +1895,7 @@ async function bootProfile(
       preparedWorkers: resources.workers,
       ...specGpuTestHooks(),
       // Keep the host on the same memory profile as the app-side sizing
-      // above (BrowserKernel auto-detects when this is undefined).
+      // above (BrowserComputer auto-detects when this is undefined).
       memoryProfile: memoryProfileOverride(),
       ...(profile.candidateEvidence === undefined
         ? {}
@@ -2447,7 +2447,7 @@ async function bootProfile(
 /**
  * Browser specs only: the kgpu GPU worker hooks a spec installs before the
  * page loads (`globalThis.__kandeloSpecGpuTestHooks`), for a kgpu display
- * machine's kernel (`BrowserKernelOptions.gpuTestHooks`). WHY: a desktop's
+ * machine's kernel (`BrowserComputerOptions.gpuTestHooks`). WHY: a desktop's
  * recovery from a GPU reset (Rust GPU slice 7 J5,
  * `desktop_recovers_after_gpu_reset`) can only be shown on a real loss;
  * `loseContextAfter` makes the first GPU worker lose its own WebGL context
@@ -2516,10 +2516,10 @@ const FRAMEBUFFER_DISPLAY_SELECTOR = '[data-kandelo-display="framebuffer"]';
  *   window and capture is scoped to the demo stage.
  */
 function attachDeclaredInputSource(
-  kernel: BrowserKernel,
+  kernel: BrowserComputer,
   machine: ImageMachine,
   tick: (msg: string) => void,
-  host: Pick<LiveKernelHost, "reportClipboardPasteFailure">,
+  host: Pick<ActiveComputer, "reportClipboardPasteFailure">,
   activityDisplaySelector?: string,
   focusedKeyboardSelector?: string,
 ): void {
@@ -2776,7 +2776,7 @@ function imageLabel(profile: LiveProfile): string {
 
 
 async function reportTcpListener(
-  kernel: BrowserKernel,
+  kernel: BrowserComputer,
   pid: number,
   port: number,
   tick: (msg: string) => void,
@@ -2788,7 +2788,7 @@ async function reportTcpListener(
 }
 
 async function processNameForPid(
-  kernel: BrowserKernel,
+  kernel: BrowserComputer,
   pid: number,
 ): Promise<string | null> {
   if (pid <= 0) return null;
@@ -2806,7 +2806,7 @@ function basename(path: string): string {
 }
 
 async function spawnLazy(
-  kernel: BrowserKernel,
+  kernel: BrowserComputer,
   path: string,
   url: string,
   argv: string[],
@@ -2836,7 +2836,7 @@ async function spawnLazy(
 }
 
 function maybeMarkWebReady(
-  host: LiveKernelHost,
+  host: ActiveComputer,
   web: DemoWebConfig | null,
   label: string,
   requiredServices: Set<string>,

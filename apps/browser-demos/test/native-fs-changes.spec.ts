@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
 test.use({ serviceWorkers: "block" });
@@ -20,11 +20,11 @@ test("native filesystem notifications observe guest exec and observer writes", a
   await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(imageBytes) }));
   await page.goto(new URL("/pages/test-runner/?minimal=1", baseURL).href);
   await page.waitForFunction(() => (window as any).__testRunnerReady === true);
-  const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+  const modulePath = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
   const result = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl }) => {
-    const { BrowserKernel, internals } = await import(moduleUrl);
+    const { BrowserComputer, internals } = await import(moduleUrl);
     let stderr = "";
-    const kernel = new BrowserKernel({
+    const kernel = new BrowserComputer({
       onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
     });
     const events: Array<{ kind: string; path: string }> = [];

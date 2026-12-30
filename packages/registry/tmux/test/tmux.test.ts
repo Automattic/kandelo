@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { resolveBinary } from "../../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../../host/src/shared/binary-resolver";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
 import { TMUX_CONTROL_MARKERS, TMUX_CONTROL_SCRIPT } from "./contracts";
 import { tmuxProgram, tmuxTerminfoFiles } from "./artifacts";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive, writeVfsBinary } from "../../../../images/vfs/lib/image-helpers";
-import { NodeKernelHost, internals } from "../../../../host/src/node-kernel-host";
+import { NodeComputer, internals } from "../../../../host/src/owner/node/computer";
 
 async function tmuxTestImage(): Promise<Uint8Array> {
   const image = KandeloImageFs.create();
@@ -39,7 +39,7 @@ describe("tmux on Kandelo", () => {
     const output = new Map<number, string>();
     const diagnostics: unknown[] = [];
     const text = new TextDecoder();
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onHostDiagnostic: value => diagnostics.push(value),
     }, {
       onPtyOutput: (pid, data) => output.set(pid, (output.get(pid) ?? "") + text.decode(data)),

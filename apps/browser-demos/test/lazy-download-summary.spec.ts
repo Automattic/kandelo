@@ -6,8 +6,8 @@ test("lazy-download summaries survive raw-ring rollover and report resets", asyn
   await page.goto("/terminate-atomics-test.html");
 
   const evidence = await page.evaluate(async (moduleUrl) => {
-    const { LiveKernelHost } = await import(/* @vite-ignore */ moduleUrl);
-    const host = new LiveKernelHost();
+    const { ActiveComputer } = await import(/* @vite-ignore */ moduleUrl);
+    const host = new ActiveComputer();
     host.emitLazyDownloadEvent({
       id: "early",
       kind: "tree",
@@ -94,8 +94,8 @@ test("unresolved asset errors survive toast expiry and remount, and a new failur
   await page.goto("/terminate-atomics-test.html");
   await page.clock.install();
   await page.evaluate(async (moduleUrl) => {
-    const { LiveKernelHost, mountLazyDownloadToasts } = await import(/* @vite-ignore */ moduleUrl);
-    const host = new LiveKernelHost();
+    const { ActiveComputer, mountLazyDownloadToasts } = await import(/* @vite-ignore */ moduleUrl);
+    const host = new ActiveComputer();
     const fixture = (window as any).__lazyFailure = { host, unmount: mountLazyDownloadToasts(host) };
     fixture.event = (status: string) => host.emitLazyDownloadEvent({ id: "font", kind: "file", status,
       url: "https://example.test/font.bin", loadedBytes: 3, t: 1,
@@ -140,8 +140,8 @@ test("unresolved asset errors survive toast expiry and remount, and a new failur
 test("failed asset snapshots remain visible ahead of newer successful or active transfers", async ({ page }) => {
   await page.goto("/terminate-atomics-test.html");
   await page.evaluate(async (moduleUrl) => {
-    const { LiveKernelHost, mountLazyDownloadToasts } = await import(/* @vite-ignore */ moduleUrl);
-    const host = new LiveKernelHost();
+    const { ActiveComputer, mountLazyDownloadToasts } = await import(/* @vite-ignore */ moduleUrl);
+    const host = new ActiveComputer();
     host.emitLazyDownloadEvent({ id: "font", kind: "file", status: "error", loadedBytes: 0, t: 1,
       url: "https://example.test/font.bin", error: "Lazy response exceeds native byte bound 3" });
     for (let i = 0; i < 4; i++) host.emitLazyDownloadEvent({ id: `new-${i}`, kind: "file",
@@ -157,8 +157,8 @@ test("failed asset snapshots remain visible ahead of newer successful or active 
 test("replacing a machine clears its unresolved asset errors and acknowledgement state", async ({ page }) => {
   await page.goto("/terminate-atomics-test.html");
   await page.evaluate(async (moduleUrl) => {
-    const { LiveKernelHost, mountLazyDownloadToasts } = await import(/* @vite-ignore */ moduleUrl);
-    const host = new LiveKernelHost();
+    const { ActiveComputer, mountLazyDownloadToasts } = await import(/* @vite-ignore */ moduleUrl);
+    const host = new ActiveComputer();
     (window as any).__lazyReplacement = { host, unmount: mountLazyDownloadToasts(host) };
     host.emitLazyDownloadEvent({ id: "font", kind: "file", status: "error", t: 1,
       url: "https://example.test/font.bin", loadedBytes: 0, error: "old machine asset failed" });

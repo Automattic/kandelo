@@ -4,10 +4,10 @@ import {
   ForkActivationRegistry,
   type ForkActivationExceptionProvider,
   type ForkActivationRegistration,
-} from "../src/fork-activation-registry";
+} from "../src/program/fork-activation-registry";
 import {
   ForkExceptionBroker,
-} from "../src/fork-exception-provider";
+} from "../src/program/fork-exception-provider";
 
 function emptyCatalog(): WebAssembly.Table {
   return new WebAssembly.Table({

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 // Perl's functions that call the system, each of which its build can leave

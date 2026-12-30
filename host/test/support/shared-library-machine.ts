@@ -5,11 +5,11 @@
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { ensureDirRecursive, writeVfsBinary } from "../../../images/vfs/lib/image-helpers";
-import { resolveBinary } from "../../src/binary-resolver";
-import { NodeKernelHost, type NodeMachineOptions, internals, nodeOptions } from "../../src/node-kernel-host";
+import { resolveBinary } from "../../src/shared/binary-resolver";
+import { NodeComputer, type NodeMachineOptions, internals, nodeOptions } from "../../src/owner/node/computer";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import type { MemoryGroupLaunch } from "../../src/memory-group-launch";
-import type { SharedLibraryStats } from "../../src/shared-libraries";
+import type { MemoryGroupLaunch } from "../../src/shared/memory-group-launch";
+import type { SharedLibraryStats } from "../../src/kernel/shared-libraries";
 
 export interface ProgramRun {
   exitCode: number;
@@ -35,7 +35,7 @@ export async function buildImage(files: Record<string, string | Uint8Array>): Pr
 export class SharedLibraryMachine {
   readonly diagnostics: unknown[] = [];
   #latest = { stdout: "", stderr: "" };
-  private constructor(readonly host: NodeKernelHost) {}
+  private constructor(readonly host: NodeComputer) {}
 
   /** Boot with `files`, guest path to host path or contents. */
   static async boot(
@@ -44,7 +44,7 @@ export class SharedLibraryMachine {
   ): Promise<SharedLibraryMachine> {
     const saved = await buildImage(files);
     let machine: SharedLibraryMachine;
-    const host = new NodeKernelHost(...nodeOptions({
+    const host = new NodeComputer(...nodeOptions({
       maxWorkers: 4,
       onStdout: (_pid, data) => machine.#append("stdout", data),
       onStderr: (_pid, data) => machine.#append("stderr", data),

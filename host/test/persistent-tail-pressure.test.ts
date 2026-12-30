@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 
 const artifacts = join(import.meta.dirname, "../../local-binaries/source-only-v1");
 
@@ -28,7 +28,7 @@ it("uid 1000 copies three random files, each larger than a journal", async () =>
   let closed = true;
   try {
     for (const reopen of [false, true]) {
-      const host = new NodeKernelHost(options);
+      const host = new NodeComputer(options);
       closed = false;
       try {
         await internals(host).start({
@@ -85,7 +85,7 @@ it("a host write of many journals keeps every byte", async () => {
   const directory = mkdtempSync(join(tmpdir(), "kandelo-tail-pressure-host-"));
   const output: string[] = [];
   const coreutils = new Uint8Array(readFileSync(join(artifacts, "programs/wasm32/coreutils/coreutils.wasm")));
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStdout: (_pid: number, bytes: Uint8Array) => output.push(new TextDecoder().decode(bytes)),
     onStderr: (_pid: number, bytes: Uint8Array) => output.push(new TextDecoder().decode(bytes)),
   });

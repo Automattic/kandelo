@@ -4,12 +4,12 @@
  * `{phpPath, phpFpmPath?, extensions: {name: path}, icuData?, rootfsPath}`.
  *
  * WHY TypeScript: the artifacts come from the TypeScript binary resolver
- * (host/src/binary-resolver.ts, through scripts/php-test-runtime.ts), which
+ * (host/src/shared/binary-resolver.ts, through scripts/php-test-runtime.ts), which
  * the Rust stager cannot call. Removal condition: the binary resolver moves
  * to Rust (campaign R); then `xtask php-test stage` resolves these itself.
  */
 import { join, resolve } from "node:path";
-import { findRepoRoot, tryResolveBinary } from "../host/src/binary-resolver";
+import { findRepoRoot, tryResolveBinary } from "../host/src/shared/binary-resolver";
 import { resolvePhpTestRuntime } from "./php-test-runtime";
 
 const repoRoot = findRepoRoot();

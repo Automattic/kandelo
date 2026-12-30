@@ -1,4 +1,4 @@
-import type { WasmPosixKernel } from "../../src/kernel";
+import type { KernelInstance } from "../../src/kernel/instance";
 
 export interface TestEngine {
   readonly compile?: (bytes: BufferSource) => Promise<WebAssembly.Module>;
@@ -7,7 +7,7 @@ export interface TestEngine {
 
 /** Start `kernel` with `engine` in the place of the real one, which `engine`
  * can still use until this call is over. */
-export async function initWithEngine(kernel: WasmPosixKernel, bytes: BufferSource, engine: TestEngine): Promise<void> {
+export async function initWithEngine(kernel: KernelInstance, bytes: BufferSource, engine: TestEngine): Promise<void> {
   const real = { compile: WebAssembly.compile, instantiate: WebAssembly.instantiate };
   Object.assign(WebAssembly, {
     compile: engine.compile ?? real.compile,

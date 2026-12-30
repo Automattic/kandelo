@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { StorageCloseLedger, type StorageClose } from "../src/storage-close-ledger";
+import { StorageCloseLedger, type StorageClose } from "../src/kernel/storage-close-ledger";
 
 describe("storage close ownership", () => {
   it("closes provisional owners and retires successful closes exactly once", () => {

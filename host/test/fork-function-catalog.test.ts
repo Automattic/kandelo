@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ForkFunctionCatalog } from "../src/fork-function-catalog";
+import { ForkFunctionCatalog } from "../src/program/fork-function-catalog";
 
 function catalogModule(): WebAssembly.Module {
   const dir = mkdtempSync(join(tmpdir(), "kandelo-funcref-catalog-"));

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { readWasmCustomSectionPayload } from "../../src/constants";
+import { readWasmCustomSectionPayload } from "../../src/shared/constants";
 
 export const goSdkProbePath = "/bin/go-sdk-probe";
 export const goSdkProbeParallelism = [1, 2, 4, "auto"] as const;

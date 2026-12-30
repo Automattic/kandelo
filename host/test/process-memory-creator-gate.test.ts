@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 
-import { ProcessMemoryCreatorGate, isProcessMemoryCreatorAdmissionClosed } from "../src/process-memory-creator-gate";
+import { ProcessMemoryCreatorGate, isProcessMemoryCreatorAdmissionClosed } from "../src/kernel/process-memory-creator-gate";
 
 function deferred() {
   let resolve!: () => void;
@@ -81,12 +81,12 @@ describe("process memory creator destroy gate", () => {
   });
 
   it("initialization joins the terminal creator gate", () => {
-    const worker = readFileSync(new URL("../src/computer-worker.ts", import.meta.url), "utf8");
+    const worker = readFileSync(new URL("../src/kernel/computer-worker.ts", import.meta.url), "utf8");
     expect(worker).toContain('this.runtime.creators.run("kernel initialization",');
     // The start looks at the gate after the last thing it waits for.
-    const start = readFileSync(new URL("../src/start-computer.ts", import.meta.url), "utf8");
+    const start = readFileSync(new URL("../src/kernel/start-computer.ts", import.meta.url), "utf8");
     expect(start.indexOf('assertOpen("kernel readiness")')).toBeGreaterThan(start.lastIndexOf("await "));
-    const end = readFileSync(new URL("../src/end-computer.ts", import.meta.url), "utf8");
+    const end = readFileSync(new URL("../src/kernel/end-computer.ts", import.meta.url), "utf8");
     expect(end).toContain("runtime.creators.closeAndRunAfterDrain(");
   });
 

@@ -1,4 +1,4 @@
-import { encodeMachineRequest, MACHINE_REQUEST, readFileAnswer } from "../../../../host/src/machine-request";
+import { encodeMachineRequest, MACHINE_REQUEST, readFileAnswer } from "../../../../host/src/shared/request-record";
 import type { Page } from "../../playwright-test";
 
 const EVENT_BYTES = 24;

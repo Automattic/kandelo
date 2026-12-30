@@ -6,8 +6,8 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createConnection, createServer } from "node:net";
-import { resolveBinary, tryResolveBinary } from "../../../../host/src/binary-resolver";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { resolveBinary, tryResolveBinary } from "../../../../host/src/shared/binary-resolver";
+import { NodeComputer } from "../../../../host/src/owner/node/computer";
 import { buildImage } from "../../../../host/test/support/shared-library-machine";
 
 const nginxWasmPath = tryResolveBinary("programs/nginx.wasm");
@@ -77,7 +77,7 @@ describe.skipIf(!nginxWasmPath)("nginx static file serving", () => {
       log += new TextDecoder().decode(data);
       if (log.match(/start worker process \d+/g)?.length === 2) workers.resolve();
     };
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: append,
       onStderr: append,
       publishTcpListeners: true,

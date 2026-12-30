@@ -21,8 +21,8 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { NodeKernelHost } from "../src/node-kernel-host";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { NodeComputer } from "../src/owner/node/computer";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive, writeVfsBinary } from "../../images/vfs/lib/image-helpers";
 
@@ -68,7 +68,7 @@ describe.runIf(havePrereqs)(
 
         let stdout = "";
         let stderr = "";
-        const host = new NodeKernelHost({
+        const host = new NodeComputer({
           onStdout: (_pid, bytes) => {
             stdout += new TextDecoder().decode(bytes);
           },

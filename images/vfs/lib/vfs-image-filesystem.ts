@@ -1,4 +1,4 @@
-import type { HostFileOffset } from "../../../host/src/types";
+import type { HostFileOffset } from "../../../host/src/shared/types";
 
 export type FilesystemLayoutScope = "general-purpose" | "product";
 

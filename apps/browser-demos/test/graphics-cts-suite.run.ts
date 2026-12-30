@@ -29,7 +29,7 @@ import { ctsAttemptCeilingMs, ctsChunkTimeoutMs, ctsDeadlineConfig, CtsHostDeadl
   withCtsHostDeadline, watchCtsPageLiveness } from "../../../tests/graphics/cts-progress.mjs";
 import { assertCtsGroupParticipant, buildCtsGuest, ctsArguments, ctsCaselist, ctsCaselistArguments,
   ctsCaselistExportPath, CTS_CASELIST_PATH, CTS_KGPU_GROUP_PAGES, CTS_QPA_MAX_BYTES, CTS_QPA_PATH, type CtsGuest } from "../../../tests/graphics/cts-guest";
-import { internals } from "../../../host/src/internals";
+import { internals } from "../../../host/src/owner/internals";
 
 const planPath = process.env.KANDELO_CTS_PLAN, outDir = process.env.KANDELO_CTS_OUT;
 if (!planPath || !outDir) throw new Error("KANDELO_CTS_PLAN and KANDELO_CTS_OUT are set by scripts/run-graphics-cts.sh");
@@ -56,7 +56,7 @@ async function openCtsPage(page: Page, guest: CtsGuest, baseURL: string) {
     if (message.type() === "error" && consoleErrors.length < 256) consoleErrors.push(message.text().slice(0, 4096));
   });
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-  const moduleUrl = new URL(`/@fs${fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url))}`, baseURL).href;
+  const moduleUrl = new URL(`/@fs${fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url))}`, baseURL).href;
   const progressUrl = new URL(`/@fs${fileURLToPath(new URL("../../../tests/graphics/cts-progress.mjs", import.meta.url))}`, baseURL).href;
   const sinkUrl = new URL(`/@fs${fileURLToPath(new URL("../../../host/src/kgpu/display-sink.ts", import.meta.url))}`, baseURL).href;
   return { urls: { moduleUrl, progressUrl, sinkUrl, kernelUrl, imageUrl, executorUrl }, pageErrors, consoleErrors };
@@ -84,7 +84,7 @@ async function launchInPage({ moduleUrl, progressUrl, deadlines, kernelUrl, imag
     progress.feed(text);
     if (state.output.length < 65536) state.output += text.slice(0, 65536 - state.output.length);
   };
-  const { BrowserKernel } = await import(moduleUrl);
+  const { BrowserComputer } = await import(moduleUrl);
   // The grouped executable needs the memory group, and the driver
   // needs the GPU worker's executor (without it kgpu context creation
   // answers ENODEV). The GPU worker presents through the page's sink.
@@ -93,7 +93,7 @@ async function launchInPage({ moduleUrl, progressUrl, deadlines, kernelUrl, imag
   document.body.replaceChildren(canvas);
   const channel = new MessageChannel();
   scope.__ctsSuiteDisplay = { detach: attachKgpuDisplaySink(canvas, channel.port2), channel };
-  const kernel = new BrowserKernel({
+  const kernel = new BrowserComputer({
     maxWorkers: 4,
     onStdout: (_pid: number, data: Uint8Array) => append(data),
     onStderr: (_pid: number, data: Uint8Array) => append(data),

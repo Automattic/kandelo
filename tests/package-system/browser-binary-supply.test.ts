@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { normalizeImageOwnedLazyReference } from "../../host/src/vfs/vfs-asset-group-reference";
-import { prepareXtask } from "../../host/src/binary-resolver";
+import { prepareXtask } from "../../host/src/shared/binary-resolver";
 import {
   browserImportDemands,
   mergeDemands,

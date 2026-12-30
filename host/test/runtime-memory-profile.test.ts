@@ -13,8 +13,8 @@ import {
   runtimeMemoryProfileById,
   runtimeMemoryProfileSignals,
   selectKernelMaxPages,
-} from "../src/runtime-memory-profile";
-import { DEFAULT_KERNEL_MAX_PAGES, DEFAULT_MAX_PAGES, WASM_PAGE_SIZE } from "../src/constants";
+} from "../src/shared/runtime-memory-profile";
+import { DEFAULT_KERNEL_MAX_PAGES, DEFAULT_MAX_PAGES, WASM_PAGE_SIZE } from "../src/shared/constants";
 
 describe("the memory that is declared", () => {
   it("leaves kernel/process constructor reservation ceilings unchanged", () => {

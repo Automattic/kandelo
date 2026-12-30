@@ -3,7 +3,7 @@
 // Click a row → host.applyBootDescriptor(descriptorFromPreset(item)).
 
 import * as React from "react";
-import { useGalleryItems, useKernelHost, useStatus } from "../kernel-host/react";
+import { useGalleryItems, useActiveComputer, useStatus } from "../kernel-host/react";
 import { descriptorFromGalleryItem } from "../gallery-descriptor";
 import {
   galleryItemUrl,
@@ -30,7 +30,7 @@ type CopyState = {
 } | null;
 
 export const Gallery: React.FC<GalleryProps> = ({ onLaunch, onShare, compact = false }) => {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const status = useStatus();
   const [q, setQ] = React.useState("");
   const [expandedDescriptions, setExpandedDescriptions] = React.useState<Set<string>>(() => new Set());

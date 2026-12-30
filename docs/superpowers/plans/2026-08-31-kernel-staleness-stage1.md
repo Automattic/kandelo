@@ -37,7 +37,7 @@ the shared key-function and stamp utility introduced here.)
   live **outside** `crates/shared/src/lib.rs`'s `pub mod abi` (any const
   added there is itself an ABI change). Verify the new section is ignored
   by every artifact-policy reader (`describeWasmArtifactPolicyFailures`,
-  `extractAbiVersion` in `host/src/constants.ts`;
+  `extractAbiVersion` in `host/src/shared/constants.ts`;
   `wasm_artifact_policy_failures_for` in `build_deps.rs`; fork-instrument
   `artifact_identity`) — none of them reject unknown custom sections.
 - **Preserve the no-op speed win** (929s→7.5s): no `cargo` *compile* on
@@ -1187,14 +1187,14 @@ Expected: PASS. Commit nothing (validation task); note results for the PR.
   Parts A (generalization), B1 (userspace), B2.
 - **Stage 3 — Part C: guest contract-digest enforcement.** Stamp guests
   with `hash(abi/snapshot.json + ABI_VERSION)` and enforce it at exec in
-  `host/src/worker-main.ts` (single shared check; digest threaded via
-  `CentralizedWorkerInitMessage` in `worker-protocol.ts`, populated at the
+  `host/src/program/main.ts` (single shared check; digest threaded via
+  `CentralizedWorkerInitMessage` in `program/worker-protocol.ts`, populated at the
   12 spawn sites in the two `*-worker-entry.ts` files, enforced once).
   Warn-then-enforce rollout. Requires resolving the guest injection point
   (no post-link rewrite step exists today — either a linker-emitted
   section or a walrus pass via fork-instrument). Node + browser parity.
 - **Stage 4 — Part D: remove legacy read-paths.** Remove the
-  `kernel.wasm`→`kandelo-kernel.wasm` alias (`binary-resolver.ts:233-234`),
+  `kernel.wasm`→`kandelo-kernel.wasm` alias (`shared/binary-resolver.ts:233-234`),
   the `host/wasm/kandelo-kernel.wasm` staging (`run.sh:1961,1988,2756`) and
   npm exports (`host/package.json:101-104`), the hard-coded path in
   `teardown-reclaim.test.ts:26-32`, the browser fallbacks in

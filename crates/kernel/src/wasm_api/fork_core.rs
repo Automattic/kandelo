@@ -77,7 +77,7 @@ pub(super) struct ForkCore {
 
 const STACK_BYTES: usize = BLOCK_BYTES - STATE_BYTES - size_of::<Report>() - 64;
 const _: () = assert!(size_of::<ForkCore>() <= BLOCK_BYTES);
-// The host reads them (host/src/fork-core.ts).
+// The host reads them (host/src/program/fork-core.ts).
 const _: () = assert!(core::mem::offset_of!(Report, frames) == 40 && size_of::<Frame>() == 24);
 
 struct Memory(u32);

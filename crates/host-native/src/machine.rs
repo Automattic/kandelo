@@ -2,7 +2,7 @@
 //!
 //! The kernel decides which programs run, what memory they get and when they
 //! end (`runtime_core::program_control`). This makes what only an engine can
-//! make, as `host/src/program-launcher.ts` does for JavaScript.
+//! make, as `host/src/kernel/program-launcher.ts` does for JavaScript.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::os::unix::net::UnixStream;

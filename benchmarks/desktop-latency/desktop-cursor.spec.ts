@@ -32,7 +32,7 @@ test('desktop cursor pixel method on real Foot and ScummVM', async ({ page, brow
   await gotoMachine(page, 'sway');
   let worker: Worker | undefined;
   await expect.poll(async () => {
-    for (const w of page.workers().filter(w => w.url().includes('browser-kernel-worker-entry'))) {
+    for (const w of page.workers().filter(w => w.url().includes('kernel-worker'))) {
       if (await w.evaluate(() => typeof (globalThis as any).__kperf === 'object').catch(() => false)) { worker = w; return true; }
     }
     return false;

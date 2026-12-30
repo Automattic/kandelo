@@ -4,7 +4,7 @@ set -euo pipefail
 # Build and run Open POSIX Test Suite tests in a headless browser.
 #
 # Uses the same wasm binaries as run-posix-tests.sh, then executes them
-# via Playwright + BrowserKernel instead of Node.js.
+# via Playwright + BrowserComputer instead of Node.js.
 #
 # Usage:
 #   scripts/run-browser-posix-tests.sh                     # run all interfaces

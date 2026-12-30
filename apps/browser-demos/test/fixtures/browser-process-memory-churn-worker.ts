@@ -1,10 +1,10 @@
-import { BrowserProcessMemoryFactory } from "../../../../host/src/browser-process-memory-factory";
+import { BrowserProcessMemoryFactory } from "../../../../host/src/kernel/browser/process-memory-factory";
 import { PROGRAM_CONTROL } from "../../../../host/src/generated/abi";
-import { ProcessMemories } from "../../../../host/src/process-memories";
+import { ProcessMemories } from "../../../../host/src/kernel/process-memories";
 import {
   CONSTRAINED_MEMORY_PROFILE,
   runtimeMemoryProfileSignals,
-} from "../../../../host/src/runtime-memory-profile";
+} from "../../../../host/src/shared/runtime-memory-profile";
 
 // Churns short-lived constrained-profile process memories the way a build
 // does, through the same allocator and factory the browser kernel uses.

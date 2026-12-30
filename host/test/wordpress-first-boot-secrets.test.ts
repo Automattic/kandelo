@@ -16,7 +16,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeComputer } from "../src/owner/node/computer";
 import { tryResolveRootfsArtifact } from "./support/rootfs-artifact";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import {
@@ -43,7 +43,7 @@ async function imageWithService(): Promise<Uint8Array> {
 }
 
 interface Machine {
-  host: NodeKernelHost;
+  host: NodeComputer;
   run(argv: string[]): Promise<string>;
   runService(): Promise<string>;
   secrets(): Promise<string>;
@@ -51,7 +51,7 @@ interface Machine {
 
 async function boot(image: Uint8Array): Promise<Machine> {
   let output = "";
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStdout: (_pid, data) => { output += new TextDecoder().decode(data); },
     onStderr: (_pid, data) => { output += new TextDecoder().decode(data); },
   });

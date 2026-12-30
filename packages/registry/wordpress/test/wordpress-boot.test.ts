@@ -17,7 +17,7 @@ import { existsSync, writeFileSync, unlinkSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../../host/src/shared/binary-resolver";
 import { NodePlatformIO } from "../../../../host/src/vfs/host-directories";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));

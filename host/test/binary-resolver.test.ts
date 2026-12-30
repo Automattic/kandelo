@@ -21,7 +21,7 @@ import {
   tryResolveBinaries,
   tryResolveBinary,
   tryResolveBinarySet,
-} from "../src/binary-resolver";
+} from "../src/shared/binary-resolver";
 
 let repo: string;
 

@@ -3,7 +3,7 @@
  *
  * Exposes window.__runSqliteTest("select1.test", timeoutMs) for Playwright.
  */
-import { BrowserKernel, internals } from "@host/browser-kernel-host";
+import { BrowserComputer, internals } from "@host/owner/browser/computer";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { writeVfsFile } from "../../../../images/vfs/lib/image-helpers";
 import { restoreVerifiedImageForBuild } from "../../lib/kernel-owned-boot";
@@ -85,7 +85,7 @@ function base64Encode(bytes: Uint8Array): string {
 }
 
 async function collectArtifactsFromKernel(
-  kernel: BrowserKernel,
+  kernel: BrowserComputer,
 ): Promise<SqliteTestResult["artifacts"]> {
   const artifacts: NonNullable<SqliteTestResult["artifacts"]> = [];
   for (const path of [
@@ -182,7 +182,7 @@ async function init() {
       installTestrunnerPatches(buildFs);
     }
     const vfsImage = await finalizeKernelOwnedImage(buildFs);
-    const kernel = new BrowserKernel({
+    const kernel = new BrowserComputer({
       maxWorkers: 4,
       onStdout: (_pid, data) => { appendStdout(new TextDecoder().decode(data)); },
       onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },

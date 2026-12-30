@@ -1,7 +1,7 @@
-import { encodeComputerStart, type ComputerStart } from "../../src/computer-start";
-import type { KernelScratchRegion } from "../../src/kernel-scratch";
+import { encodeComputerStart, type ComputerStart } from "../../src/kernel/computer-start";
+import type { KernelScratchRegion } from "../../src/kernel/scratch";
 
-/** Start a kernel that no `CentralizedKernelWorker` has started, without files. */
+/** Start a kernel that no `KernelDriver` has started, without files. */
 export function startKernel(scratch: KernelScratchRegion, config: ComputerStart["config"]) {
   const record = encodeComputerStart({ config, contract: null, nosuid: false });
   const status = scratch.withLease((lease) => {

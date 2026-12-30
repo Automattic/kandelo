@@ -24,8 +24,8 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { NodeKernelHost } from "../src/node-kernel-host";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { NodeComputer } from "../src/owner/node/computer";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { tryResolveRootfsArtifact } from "./support/rootfs-artifact";
 
 function asArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -59,7 +59,7 @@ describe.runIf(havePrereqs)(
         cpSync(helloWasmPath, join(seedRoot, "prog.wasm"));
 
         let stdout = "";
-        const host = new NodeKernelHost({
+        const host = new NodeComputer({
           onStdout: (_pid, bytes) => {
             stdout += new TextDecoder().decode(bytes);
           },

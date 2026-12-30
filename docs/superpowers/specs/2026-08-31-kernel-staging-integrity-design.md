@@ -74,7 +74,7 @@ The concrete failures, all confirmed by tracing the pipeline:
    staged kernel (`local-binaries/source-only-v1/kernel.wasm`):
    `host/wasm/kandelo-kernel.wasm` (`run.sh:1985-1989`,
    `host/package.json:101-102`); the filename alias in
-   `host/src/binary-resolver.ts:233-234` (a `kernel.wasm` request also
+   `host/src/shared/binary-resolver.ts:233-234` (a `kernel.wasm` request also
    matches legacy `kandelo-kernel.wasm`); the hard-coded path in
    `host/test/teardown-reclaim.test.ts:27-30`; and the
    `local-binaries/kernel.wasm` / `binaries/kernel.wasm` fallbacks in
@@ -199,7 +199,7 @@ paths side by side.
 **Staging.** Kernel first (the reported fire), then generalize the tag
 + drift-check to the other Rust workspace-crate repository packages
 (inventory during implementation; the `kernel` / `userspace` special
-casing in `binary-resolver.ts:1729` is a starting hint). The drift check
+casing in `shared/binary-resolver.ts:1729` is a starting hint). The drift check
 makes any not-yet-migrated package fail loud rather than silently stale,
 so each rollout step is safe.
 
@@ -277,8 +277,8 @@ check.
   built against (`hash(abi/snapshot.json + ABI_VERSION)`), as a custom
   section — not merely the version number.
 - **Verify at exec** (extend `verifyProgramAbi` /
-  `describeWasmArtifactPolicyFailures`, `worker-main.ts:3145,3192`;
-  `constants.ts:2403`): compare the guest's stamped contract-digest to
+  `describeWasmArtifactPolicyFailures`, `program/main.ts:3145,3192`;
+  `shared/constants.ts:2403`): compare the guest's stamped contract-digest to
   the running kernel's current contract-digest. **Mismatch → loud
   rejection**, even when the ABI version numbers coincide.
 
@@ -306,7 +306,7 @@ Collapse every consumer onto the single authoritative artifact; a miss
 is a loud error, never a legacy fall-through.
 
 - Remove the `kernel.wasm → kandelo-kernel.wasm` filename alias
-  (`binary-resolver.ts:233-234`).
+  (`shared/binary-resolver.ts:233-234`).
 - Redirect/remove the `host/wasm/kandelo-kernel.wasm` staging
   (`run.sh:1985-1989`) and npm export (`host/package.json:101-102`) so
   the shipped kernel flows from the authoritative source, not a
@@ -433,7 +433,7 @@ run against kernel
   is the single thing that could invalidate the "additive, no-bump"
   framing and **must be verified during implementation** across the four
   readers: host `describeWasmArtifactPolicyFailures` / `extractAbiVersion`
-  (`constants.ts`), build-layer `wasm_artifact_policy_failures_for`
+  (`shared/constants.ts`), build-layer `wasm_artifact_policy_failures_for`
   (`build_deps.rs`), and fork-instrument `artifact_identity`
   (`contract_inventory`). Confirm the new sections do not collide with
   `wasm-posix-abi` / `__abi_version`.

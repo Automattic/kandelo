@@ -14,7 +14,7 @@
 // The command is the image author's `restart` string, never user input.
 
 import type { DemoDockCommandConfig } from "./demo-config";
-import type { KernelHost } from "./kernel-host";
+import type { ActiveComputer } from "./kernel-host";
 
 export type DockActionPhase = "stopping" | "starting" | "done";
 
@@ -43,7 +43,7 @@ export interface RunDemoDockActionOptions {
 }
 
 export async function runDemoDockAction(
-  host: KernelHost,
+  host: ActiveComputer,
   action: DemoDockCommandConfig,
   options: RunDemoDockActionOptions = {},
 ): Promise<void> {
@@ -166,7 +166,7 @@ export function shellPromptReturned(output: string): boolean {
  * Returns the unsubscribe.
  */
 export async function followShellOutput(
-  host: KernelHost,
+  host: ActiveComputer,
   onText: (text: string) => void,
   terminalPath = "/dev/pts/0",
 ): Promise<() => void> {

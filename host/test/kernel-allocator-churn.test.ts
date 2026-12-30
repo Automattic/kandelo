@@ -3,8 +3,8 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-import { resolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -42,7 +42,7 @@ async function runChurn(
   let stderr = "";
   const diagnostics: string[] = [];
   const rootfsImage = mode === "spawn" ? await spawnChurnRootfs() : "host";
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStdout: (_pid, bytes) => {
       stdout += new TextDecoder().decode(bytes);
     },

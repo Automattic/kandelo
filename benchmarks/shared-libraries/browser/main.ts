@@ -1,8 +1,8 @@
-import { BrowserKernel, internals } from "@host/browser-kernel-host";
+import { BrowserComputer, internals } from "@host/owner/browser/computer";
 import kernelWasmUrl from "@kernel-wasm?url";
 import { GPU_LAUNCH, MeasuredMachine } from "../machine";
 
-let kernel: BrowserKernel | undefined;
+let kernel: BrowserComputer | undefined;
 let output = "";
 const machine = new MeasuredMachine(() => internals(kernel!));
 
@@ -12,7 +12,7 @@ Object.assign(window, {
       if (gpu) machine.launch = GPU_LAUNCH;
       const vfsImage = new Uint8Array(await (await fetch(imageUrl)).arrayBuffer());
       output = "";
-      kernel = new BrowserKernel({
+      kernel = new BrowserComputer({
         onStdout: (_pid: number, data: Uint8Array) => machine.write(data),
         onStderr: (_pid: number, data: Uint8Array) => { output += new TextDecoder().decode(data); },
         onHostDiagnostic: (diagnostic: unknown) => { output += JSON.stringify(diagnostic); },

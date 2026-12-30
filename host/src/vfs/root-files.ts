@@ -7,16 +7,16 @@
  * `resolved`). This gives it bytes and time, and tells others what came of it.
  */
 import { bytesToHex } from "@noble/hashes/utils.js";
-import { hostFilePositionToSafeNumber } from "../file-offset";
+import { hostFilePositionToSafeNumber } from "../program/file-offset";
 import {
   DISK_DONE_MOUNTED, DISK_DONE_NO_GENERATION, DISK_DONE_OLDER_FORMAT, DISK_DONE_STOPPED, DISK_DONE_UNCONFIRMED,
   DISK_DONE_UNFINISHED, DISK_STORAGE_FULL, DISK_STORAGE_LOW, ERRNO,
 } from "../generated/abi";
-import { negErrno } from "../host-file-records";
-import type { WasmPosixKernel } from "../kernel";
-import type { KernelEntries, KernelWorkerEntryContext } from "../kernel-entries";
-import { isKernelExportFailure } from "../kernel-entry-gate";
-import { KernelScratchError, validateKernelScratchRegionOwnership } from "../kernel-scratch";
+import { negErrno } from "../program/host-file-records";
+import type { KernelInstance } from "../kernel/instance";
+import type { KernelEntries, KernelWorkerEntryContext } from "../kernel/entries";
+import { isKernelExportFailure } from "../kernel/entry-gate";
+import { KernelScratchError, validateKernelScratchRegionOwnership } from "../kernel/scratch";
 import type { ResolutionKernel, RootfsResolution } from "./deferred-fetch";
 import { DiskFiles } from "./disk-files";
 import { isImageIntegrity, type ImageIntegrity } from "./image-integrity";
@@ -55,7 +55,7 @@ export interface RootSource {
 /** What this needs of the kernel worker. */
 export interface RootFilesHost {
   readonly entries: KernelEntries;
-  kernel(): WasmPosixKernel;
+  kernel(): KernelInstance;
   /** Do what a call left behind for others. */
   settle(entry: KernelWorkerEntryContext): void;
   /** The kernel failed, and answers nothing any more. */

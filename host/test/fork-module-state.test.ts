@@ -4,7 +4,7 @@ import {
   computeForkModuleTemplateId,
   computeForkModuleTemplateIdSync,
   readForkModuleStateDescriptor,
-} from "../src/fork-module-state";
+} from "../src/program/fork-module-state";
 import {
   WPK_FORK_MODULE_STATE_ARENA_VERSION,
   WPK_FORK_MODULE_STATE_DESCRIPTOR_SIZE as FORK_MODULE_STATE_DESCRIPTOR_SIZE,

@@ -658,7 +658,7 @@ mod tests {
 
     /// Every DRM ioctl a guest actually issues must resolve here. Without a
     /// contract the host stages a zero-length buffer (`if (!contract)` in
-    /// kernel-worker.ts) and the kernel's handler rejects the call on its
+    /// kernel/driver.ts) and the kernel's handler rejects the call on its
     /// length check — so the feature is unreachable from a real guest while
     /// a Rust test that hands `sys_ioctl` a pre-filled buffer still passes.
     #[test]

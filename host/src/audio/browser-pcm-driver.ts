@@ -271,7 +271,7 @@ export class BrowserPcmDriver {
    *
    * The shared consumer cursor advances when the worklet fills a render
    * quantum, before Web Audio's downstream buffers and the output device have
-   * necessarily emitted that quantum. BrowserKernel calls this only after the
+   * necessarily emitted that quantum. BrowserComputer calls this only after the
    * kernel worker has drained the shared PCM ring. Per Web Audio 1.1's
    * AudioContext.suspend() contract, suspension lets already-processed blocks
    * play to the destination and resolves once its frame buffer has been handed

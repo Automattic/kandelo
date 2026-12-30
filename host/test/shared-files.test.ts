@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { resolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import { NodeComputer } from "../src/owner/node/computer";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 // scripts/test-wasmtime-smoke.sh runs the same program on the Wasmtime host,
@@ -28,7 +28,7 @@ describe("a shared mapping of a file", () => {
     mkdirSync(join(shared, "mapped"));
     let output = "";
     const collect = (_pid: number, text: Uint8Array) => { output += new TextDecoder().decode(text); };
-    const host = new NodeKernelHost({ extraMounts: [{ mountPoint: "/shared", hostPath: shared }], onStdout: collect, onStderr: collect,
+    const host = new NodeComputer({ extraMounts: [{ mountPoint: "/shared", hostPath: shared }], onStdout: collect, onStderr: collect,
     });
     try {
       await host.start({ from: rootfsImage });

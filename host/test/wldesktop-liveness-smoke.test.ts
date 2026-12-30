@@ -8,7 +8,7 @@
  * counter (stats SAB slot 5) and demands a healthy flip rate, which is
  * exactly the signal that caught two real freezes:
  *
- *  1. Blocking-poll timeout starvation (kernel-worker.ts,
+ *  1. Blocking-poll timeout starvation (kernel/driver.ts,
  *     blockingWaitDeadlines): the EAGAIN retry loop recomputed the
  *     poll/ppoll deadline on every 10 ms wake, so wlclock's
  *     `poll(fds, 1, 40)` self-pacing NEVER timed out on an otherwise
@@ -28,8 +28,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { evdevRecords } from "../src/input/host-input";
 
 const compositorBin = tryResolveBinary("programs/wayland-demo/wlcompositor.wasm");
@@ -95,7 +95,7 @@ describe.skip("wayland desktop liveness — flips keep flowing across drag strok
     async () => {
       const out = { value: "" };
       const err = { value: "" };
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
       });

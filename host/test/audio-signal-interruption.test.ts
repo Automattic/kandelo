@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { pcmControlWords, readConsumerPosition, type PcmTransportDescriptor } from "../src/audio/pcm-transport";
 import { NodePlatformIO } from "../src/vfs/host-directories";
-import type { CentralizedKernelWorker } from "../src/kernel-worker";
+import type { KernelDriver } from "../src/kernel/driver";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { soundEnds } from "./pcm-test-helpers";
 
@@ -13,7 +13,7 @@ const program = join(repoRoot, "examples/dsp_signal_test.wasm");
 
 describe.skipIf(!existsSync(program))("/dev/dsp signal interruption", () => {
   it("delivers caught signals, applies narrow SA_RESTART, and preserves an interrupted close fd", async () => {
-    let kernel: CentralizedKernelWorker | null = null;
+    let kernel: KernelDriver | null = null;
     let transport: PcmTransportDescriptor | null = null;
     const result = await runCentralizedProgram({
       programPath: program,

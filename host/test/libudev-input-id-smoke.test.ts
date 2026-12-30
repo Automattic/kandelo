@@ -13,8 +13,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { NodeComputer } from "../src/owner/node/computer";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 
 const fixtureBinary = tryResolveBinary("programs/libudev_input_id_smoke.wasm");
 
@@ -31,7 +31,7 @@ describe("libudev-zero — input_id classification", () => {
       const stdout = { value: "" };
       const stderr = { value: "" };
 
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, data) => {
           stdout.value += new TextDecoder().decode(data);
         },

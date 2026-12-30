@@ -15,7 +15,7 @@
 - Truthful failure over convenient illusion: never report a `MachineAudioState` the system is not in. This plan adds a second, orthogonal boolean; it does not rewrite any existing state value.
 - `"error"`, `"interrupted"` and `"unavailable"` must still reach the user on a machine whose guest opened `/dev/dsp`. Losing the genuine warning is a worse bug than the noise being removed.
 - No special-casing by demo id, profile id or image name anywhere in this change.
-- Driver construction and the eager `prepareAudio()` at `ready` (`host/src/browser-kernel-host.ts:1595-1608`) are **not** touched — that eager prepare is what makes the first gesture's `resume()` immediate.
+- Driver construction and the eager `prepareAudio()` at `ready` (`host/src/owner/browser/computer.ts:1595-1608`) are **not** touched — that eager prepare is what makes the first gesture's `resume()` immediate.
 - Kernel, ABI, `claimPcmTransport` timing and the worker protocol are unchanged. No `ABI_VERSION` bump, no `abi/snapshot.json` regeneration.
 - Commit subjects use `Area: Purpose`; commit bodies wrap at 72 columns.
 - Playwright against a real boot needs the source-only env and a unique port. Use `5623` with `--strictPort`; never 5401, 5487 or 5911 (other agents hold those).
@@ -413,7 +413,7 @@ EOF
 ### Task 4: Expose demand from `BrowserKernel`
 
 **Files:**
-- Modify: `host/src/browser-kernel-host.ts` — field block near line 308, audio methods near 1263-1279, `destroy()` near 1449-1451, `ready` handler near 1595-1608.
+- Modify: `host/src/owner/browser/computer.ts` — field block near line 308, audio methods near 1263-1279, `destroy()` near 1449-1451, `ready` handler near 1595-1608.
 
 **Interfaces:**
 - Consumes: `AudioActivityLatch` (Task 3), `pcmControlWords` (already imported in this file's neighbourhood via `./audio/pcm-transport`).
@@ -425,7 +425,7 @@ EOF
 
 - [ ] **Step 1: Add the imports and fields**
 
-At the existing `import type { PcmTransportDescriptor } from "./audio/pcm-transport";` (browser-kernel-host.ts:54), add a value import:
+At the existing `import type { PcmTransportDescriptor } from "./audio/pcm-transport";` (owner/browser/computer.ts:54), add a value import:
 
 ```ts
 import { pcmControlWords } from "./audio/pcm-transport.js";
@@ -434,7 +434,7 @@ import { AudioActivityLatch } from "./audio/audio-activity-latch.js";
 
 (If `pcmControlWords` is already imported in this file, extend that import instead of adding a second one.)
 
-Next to `private pcmDriver: BrowserPcmDriver | null = null;` (browser-kernel-host.ts:309):
+Next to `private pcmDriver: BrowserPcmDriver | null = null;` (owner/browser/computer.ts:309):
 
 ```ts
   private audioActivity: AudioActivityLatch | null = null;
@@ -443,7 +443,7 @@ Next to `private pcmDriver: BrowserPcmDriver | null = null;` (browser-kernel-hos
 
 - [ ] **Step 2: Add the public accessors**
 
-Directly after `onAudioStateChange` (browser-kernel-host.ts:1269-1279):
+Directly after `onAudioStateChange` (owner/browser/computer.ts:1269-1279):
 
 ```ts
   /**
@@ -478,7 +478,7 @@ Directly after `onAudioStateChange` (browser-kernel-host.ts:1269-1279):
 
 - [ ] **Step 3: Create the latch when the transport arrives**
 
-In `handleWorkerMessage`'s `ready` case, immediately after `this.pcmTransport = msg.pcmTransport;` (browser-kernel-host.ts:1596) and before the existing `AudioContext` check:
+In `handleWorkerMessage`'s `ready` case, immediately after `this.pcmTransport = msg.pcmTransport;` (owner/browser/computer.ts:1596) and before the existing `AudioContext` check:
 
 ```ts
           this.audioActivity = new AudioActivityLatch(
@@ -492,7 +492,7 @@ Review Focus 4: this sits inside the existing `if (msg.pcmTransport)` guard, so 
 
 - [ ] **Step 4: Stop the sampler on teardown**
 
-In `destroy()`, beside the existing PCM driver teardown (browser-kernel-host.ts:1449-1451):
+In `destroy()`, beside the existing PCM driver teardown (owner/browser/computer.ts:1449-1451):
 
 ```ts
     this.audioActivity?.stop();
@@ -510,7 +510,7 @@ Expected: PASS. (This is the CI gate for host code; `apps/browser-demos`'s own `
 - [ ] **Step 6: Commit**
 
 ```bash
-git add host/src/browser-kernel-host.ts
+git add host/src/owner/browser/computer.ts
 git commit -m "$(cat <<'EOF'
 Browser: Expose guest audio demand from BrowserKernel
 

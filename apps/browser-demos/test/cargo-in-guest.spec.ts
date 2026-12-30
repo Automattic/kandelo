@@ -55,12 +55,12 @@ test("guest Cargo builds and runs a workspace with a build script on a persisten
     const kernelUrl = origin + "/kernel.wasm", imageUrl = origin + "/image.vfs";
     const lazyUrlMap = Object.fromEntries(assets.map(asset => [asset.url, origin + new URL(asset.url).pathname]));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+    const modulePath = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
     const abiModulePath = fileURLToPath(new URL("../../../host/test/fixtures/rust-program-abi.ts", import.meta.url));
     const results = await page.evaluate(async ({ moduleUrl, abiModuleUrl, kernelUrl, imageUrl, lazyUrlMap, env, testArgs, failingArgs, wrongPanicArgs, diagnostics }) => {
-      const { BrowserKernel, internals } = await import(moduleUrl);
+      const { BrowserComputer, internals } = await import(moduleUrl);
       const { assertRustProgramAbi } = await import(abiModuleUrl);
-      const createHost = () => new BrowserKernel({
+      const createHost = () => new BrowserComputer({
         maxWorkers: 8,
         onHostDiagnostic: (event: unknown) => console.info("[cargo host diagnostic]", JSON.stringify(event)),
       }, {

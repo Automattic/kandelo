@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { findRepoRoot, tryResolveBinary } from "../src/binary-resolver";
+import { findRepoRoot, tryResolveBinary } from "../src/shared/binary-resolver";
 import { FORK_RESUME_MODULE } from "../src/generated/program-extensions";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { bashForkExpected, bashForkScript } from "./fixtures/bash-fork-resume";
 import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from "./support/memory-group";
@@ -47,7 +47,7 @@ describe.skipIf(!bashBinary)("bash forks", () => {
     async () => {
       let stdout = "";
       let stderr = "";
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
       }, {

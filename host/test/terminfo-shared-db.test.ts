@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeComputer } from "../src/owner/node/computer";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "../..");
@@ -32,7 +32,7 @@ describe.skipIf(!available)("shared /usr/share/terminfo database", () => {
   it("resolves non-fallback terminals (screen-256color, tmux-256color)", async () => {
     let stdout = "";
     let stderr = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, b) => { stdout += new TextDecoder().decode(b); },
       onStderr: (_pid, b) => { stderr += new TextDecoder().decode(b); },
     });

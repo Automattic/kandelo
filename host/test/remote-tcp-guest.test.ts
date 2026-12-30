@@ -1,7 +1,7 @@
 import {readFileSync} from 'node:fs';
 import {MessageChannel} from 'node:worker_threads';
 import {describe,expect,it,vi} from 'vitest';
-import {NodeKernelHost, internals} from '../src/node-kernel-host';
+import {NodeComputer, internals} from '../src/owner/node/computer';
 import {KandeloImageFs} from '../../images/vfs/lib/kandelo-image-fs';
 async function image() {
  // Plain image bytes; the kernel worker owns the live filesystem.
@@ -13,9 +13,9 @@ async function image() {
 function fixture() {return new Uint8Array(readFileSync(new URL('./fixtures/tcp-state-observation.wasm',import.meta.url))).buffer;}
 async function pair() {
  const output={server:'',client:'',stderr:''};const decoder=new TextDecoder();
- const server=new NodeKernelHost({ maxPages:4096, onStdout:(_,b)=>{output.server+=decoder.decode(b);}, onStderr:(_,b)=>{output.stderr+=decoder.decode(b);} }, { remoteNetwork:{role:'host'} });
+ const server=new NodeComputer({ maxPages:4096, onStdout:(_,b)=>{output.server+=decoder.decode(b);}, onStderr:(_,b)=>{output.stderr+=decoder.decode(b);} }, { remoteNetwork:{role:'host'} });
  const {port1,port2}=new MessageChannel();
- const client=new NodeKernelHost({ maxPages:4096, onStdout:(_,b)=>{output.client+=decoder.decode(b);}, onStderr:(_,b)=>{output.stderr+=decoder.decode(b);} }, { remoteNetwork:{role:'joiner',peer:{port:port2,maxPayload:32,maxControlBytes:65536}} });
+ const client=new NodeComputer({ maxPages:4096, onStdout:(_,b)=>{output.client+=decoder.decode(b);}, onStderr:(_,b)=>{output.stderr+=decoder.decode(b);} }, { remoteNetwork:{role:'joiner',peer:{port:port2,maxPayload:32,maxControlBytes:65536}} });
  try {await server.start({ from: await image() });await Promise.all([internals(server).attachRemotePeer({port:port1,maxPayload:32,maxControlBytes:65536}),client.start({ from: await image() })]);}
  catch(error){await Promise.all([server.destroy(),client.destroy()]);throw error;}
  return {server,client,output,close:()=>Promise.all([server.destroy(),client.destroy()])};

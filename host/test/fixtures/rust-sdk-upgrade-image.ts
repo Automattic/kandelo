@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { tryResolveBinary } from "../../src/binary-resolver";
+import { tryResolveBinary } from "../../src/shared/binary-resolver";
 import { extractZipEntry, parseZipCentralDirectory } from "../../../images/vfs/lib/zip";
 import { createRustCargoImage, resolveRustCargoArtifacts } from "./rust-cargo";
 

@@ -53,7 +53,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { KandeloImageFs } from "../lib/kandelo-image-fs";
-import { NodeKernelHost, internals } from "../../../host/src/node-kernel-host";
+import { NodeComputer, internals } from "../../../host/src/owner/node/computer";
 import { ensureDirRecursive } from "../lib/image-helpers";
 import { maybeDecompressImage } from "../../../host/src/vfs/vfs-image-transport";
 
@@ -130,7 +130,7 @@ async function capture(
 ): Promise<string> {
   const decoder = { stdout: new TextDecoder(), stderr: new TextDecoder() };
   const output = { stdout: "", stderr: "" };
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStdout: (_pid, bytes) => {
       output.stdout += decoder.stdout.decode(bytes, { stream: true });
     },

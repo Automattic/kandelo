@@ -52,11 +52,11 @@ safe too, but JavaScriptCore forgets what it knows about memory at each one,
 which slowed PHP by 11 to 13%.
 
 - **Main programs** are rewritten once per compilation, in a Worker of the
-  kernel (`host/src/retirement-checks-service.ts`).
+  kernel (`host/src/kernel/retirement-checks-service.ts`).
 - **Side modules** are rewritten in the process Worker that loads them
-  (`host/src/retirement-checks.ts`).
+  (`host/src/program/retirement-checks.ts`).
 - **Generated fork resume code** is rewritten by the Worker that generates it
-  (`host/src/fork-resume-service-worker.ts`).
+  (`host/src/program/fork-resume-service-worker.ts`).
 - **Programs in shared-memory groups** already have safe points and are left
   alone.
 

@@ -1,8 +1,8 @@
 import * as React from "react";
 import { createRoot } from "react-dom/client";
-import { KernelHostProvider } from "../../pages/kandelo/kernel-host/react";
+import { ActiveComputerProvider } from "../../pages/kandelo/kernel-host/react";
 import { useDockActions } from "../../pages/kandelo/panes/DockActions";
-import type { KernelHost, MachineStatus } from "../../../../web-libs/kandelo-session/src/kernel-host";
+import type { ActiveComputer, MachineStatus } from "../../../../web-libs/kandelo-session/src/kernel-host";
 
 const actions = [{ id: "restart", label: "Restart", restart: "replacement" }];
 const statusListeners = new Set<(status: MachineStatus) => void>();
@@ -19,7 +19,7 @@ const host = {
   getDemoDockActions: () => actions,
   subscribeDemoDockActions: () => () => {},
   attachPty: async () => ({ onData: () => () => {}, close() {} }),
-  dispatchShellCommand: async (_command: string, opts: Parameters<KernelHost["dispatchShellCommand"]>[1]) => {
+  dispatchShellCommand: async (_command: string, opts: Parameters<ActiveComputer["dispatchShellCommand"]>[1]) => {
     report("queued");
     await new Promise<void>((resolve) => { finishQueue = resolve; });
     try {
@@ -31,7 +31,7 @@ const host = {
       throw error;
     }
   },
-} as unknown as KernelHost;
+} as unknown as ActiveComputer;
 
 function setStatus(value: MachineStatus) {
   status = value;
@@ -51,7 +51,7 @@ function Fixture() {
   return <>
     <output data-testid="result">{result}</output>
     <output data-testid="writes">{writes}</output>
-    <KernelHostProvider host={host}>{mounted && <Actions />}</KernelHostProvider>
+    <ActiveComputerProvider host={host}>{mounted && <Actions />}</ActiveComputerProvider>
     <button onClick={() => setMounted(false)}>Unmount pane</button>
     <button onClick={() => setStatus("halted")}>Stop machine</button>
     <button onClick={() => {

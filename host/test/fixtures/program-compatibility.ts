@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { resolveBinary } from "../../src/binary-resolver";
-import { readWasmCustomSectionPayload } from "../../src/constants";
+import { resolveBinary } from "../../src/shared/binary-resolver";
+import { readWasmCustomSectionPayload } from "../../src/shared/constants";
 import { WPK_FORK_LINKED_FRAME_FORMAT_SECTION, WPK_FORK_LINKED_FRAME_FORMAT_VERSION } from "../../src/generated/abi";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 

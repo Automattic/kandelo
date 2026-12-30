@@ -8,7 +8,7 @@
  */
 import type { GuestTcpConnection } from "../../../host/src/networking/host-tcp-service";
 
-/** A machine, as `BrowserKernel` and `NodeKernelHost` implement it. */
+/** A machine, as `BrowserComputer` and `NodeComputer` implement it. */
 interface Machine {
   connectToGuest(port: number): Promise<GuestTcpConnection>;
 }

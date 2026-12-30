@@ -7,7 +7,7 @@ import {
   isProcessWorkerStartupCanceled,
   createThreadWorkerReadiness,
   runWithProcessWorkerQuiescence,
-} from "../src/worker-quiescence";
+} from "../src/program/worker-quiescence";
 
 afterEach(() => {
   vi.useRealTimers();

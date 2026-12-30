@@ -1,5 +1,5 @@
 // Re-exports for the Kandelo session surface. See kernel-host.ts for the
-// interface app UIs consume and the LiveKernelHost stub that wraps a kernel.
+// interface app UIs consume and the ActiveComputer stub that wraps a kernel.
 export * from "./kernel-host";
 export * from "./package-sessions";
 export * from "./session-invitation";

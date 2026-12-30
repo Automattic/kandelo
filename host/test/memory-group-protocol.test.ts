@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { encodeMemoryGroupReceipt, decodeMemoryGroupReceipt, MemoryGroupProtocolFault } from '../src/memory-group-protocol';
+import { encodeMemoryGroupReceipt, decodeMemoryGroupReceipt, MemoryGroupProtocolFault } from '../src/shared/memory-group-protocol';
 
 // Copied wire records only. Allocation and lifecycle authority remain in Rust.
 const GENERATION = 0x8000000100000003n, SERIAL = 0xfffffffffffffff1n;

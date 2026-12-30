@@ -14,7 +14,7 @@ import {
 import {
   prepareXtask,
   tryResolveBinary,
-} from "../../../../host/src/binary-resolver";
+} from "../../../../host/src/shared/binary-resolver";
 import { NodePlatformIO } from "../../../../host/src/vfs/host-directories";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));

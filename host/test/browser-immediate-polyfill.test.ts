@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   installBrowserSetImmediatePolyfill,
   type BrowserImmediatePolyfillTarget,
-} from "../src/browser-immediate-polyfill";
+} from "../src/kernel/browser/immediate-polyfill";
 
 type MessageTask = () => void;
 

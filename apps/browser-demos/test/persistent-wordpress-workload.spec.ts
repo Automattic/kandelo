@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Page, type TestInfo } from "../playwright-test";
-import { tryResolveBinary } from "../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../host/src/shared/binary-resolver";
 import { gotoInPreview, machineAppPrefix, machineUrl, previewFrame } from "./support/kandelo-machine";
 import { runTerminalCommand } from "./support/terminal-command";
 import { persistentFailureInventory, planPersistentFailureCapture } from "./support/persistent-failure-inventory";

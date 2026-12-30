@@ -1,6 +1,6 @@
 import type { Socket } from "node:net";
 import { ERRNO } from "../generated/abi";
-import type { NetworkAddress, NetworkStreams } from "../types";
+import type { NetworkAddress, NetworkStreams } from "../shared/types";
 import { EagainError } from "./eagain-error";
 
 /** How much a connection may hold that the kernel has not fetched. */

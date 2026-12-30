@@ -17,15 +17,15 @@ machine has ever opened.
 The cause is that the browser UI has no way to ask "does this machine use
 audio?", so it treats *audio exists and is idle* as *audio is broken*:
 
-1. `host/src/browser-kernel-worker-entry.ts:1389` claims a PCM transport
+1. `host/src/kernel/browser/kernel-worker.ts:1389` claims a PCM transport
    unconditionally at kernel ready and posts it with the `ready` message, so
    every machine has one.
-2. `host/src/browser-kernel-host.ts:1263` — `getAudioState()` returns
+2. `host/src/owner/browser/computer.ts:1263` — `getAudioState()` returns
    `"unprepared"` rather than `"unavailable"` because step 1 always supplied a
    transport.
-3. `host/src/browser-kernel-host.ts:1595-1608` — the `ready` handler calls
+3. `host/src/owner/browser/computer.ts:1595-1608` — the `ready` handler calls
    `prepareAudio()` for every machine that has an `AudioContext` constructor
-   available, and `onAudioStateChange()` (browser-kernel-host.ts:1269)
+   available, and `onAudioStateChange()` (owner/browser/computer.ts:1269)
    *constructs* a `BrowserPcmDriver` as a side effect of subscribing. Either
    way every machine ends up with an `AudioContext`, which then reports
    `"suspended"` under the browser's autoplay policy.
@@ -60,7 +60,7 @@ Therefore, on a machine where no guest opens `/dev/dsp`, `generation` stays `0`
 and `state` stays `PCM_STATE_CLOSED` for the machine's whole life. Both words
 are already exposed to the host: `PCM_CONTROL.generation` and `PCM_CONTROL.state`
 in `host/src/audio/pcm-transport.ts:52-53`, read off the `PcmTransportDescriptor`
-that `BrowserKernel` holds at `host/src/browser-kernel-host.ts:308`.
+that `BrowserKernel` holds at `host/src/owner/browser/computer.ts:308`.
 
 `generation` is monotonic, which matters: a sampler cannot miss a program that
 opens `/dev/dsp`, writes a short sound and exits between two samples. `state`
@@ -85,7 +85,7 @@ against a synthetic control header with the existing
 
 `BrowserKernel` gains a latched `audioActive` flag, sampled from the control
 header by a lazily started `setInterval` that mirrors the existing syscall-trace
-poll at `host/src/browser-kernel-host.ts:931-943`. The sampler:
+poll at `host/src/owner/browser/computer.ts:931-943`. The sampler:
 
 - starts when the first subscriber arrives and a transport exists;
 - stops permanently the moment it latches — the latch never clears for the life
@@ -111,15 +111,15 @@ the program closes the device — was rejected for that reason.
 ### 3. Driver construction is left alone — and why
 
 An earlier draft of this design proposed removing the driver-construction side
-effect in `onAudioStateChange()` (host/src/browser-kernel-host.ts:1269) on the
+effect in `onAudioStateChange()` (host/src/owner/browser/computer.ts:1269) on the
 grounds that it is what manufactures an `AudioContext` for every machine at
 mount. Reading the rest of the file shows that is not the whole story, and the
 conclusion changes.
 
-`handleWorkerMessage`'s `ready` case (host/src/browser-kernel-host.ts:1595-1608)
+`handleWorkerMessage`'s `ready` case (host/src/owner/browser/computer.ts:1595-1608)
 *already* calls `prepareAudio()` eagerly for every machine whenever the browser
 has an `AudioContext` constructor at all. `prepareAudio()` assigns
-`this.pcmDriver` synchronously (browser-kernel-host.ts:1246) before it awaits,
+`this.pcmDriver` synchronously (owner/browser/computer.ts:1246) before it awaits,
 so by the time the UI mounts and subscribes, the driver always exists and the
 branch at 1269 is unreachable in practice. Removing it would change nothing a
 user can observe.
@@ -204,9 +204,9 @@ The truth-reading helper lands in shared audio code (`host/src/audio/`), so both
 hosts read demand the same way.
 
 No Node subscriber is added, and this is a real platform boundary rather than a
-Node-later shortcut: `host/src/node-kernel-host.ts` exposes no audio API at all
+Node-later shortcut: `host/src/owner/node/computer.ts` exposes no audio API at all
 today, Node's worker prepares `NodePcmDriver` unconditionally at init
-(`host/src/node-kernel-worker-entry.ts:1224-1235`), Node has no autoplay policy
+(`host/src/kernel/node/kernel-worker.ts:1224-1235`), Node has no autoplay policy
 to be gated by, and there is no Node surface that warns a user about audio.
 There is nothing on that host for the signal to gate.
 

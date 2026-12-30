@@ -12,9 +12,9 @@ vi.mock("../../../host/src/kgpu/display-sink", () => ({
 /** Show a `width` x `height` frame of `mode`, filling `viewport`. */
 const showFrame = (width: number, height: number, mode = [width, height], viewport = [0, 0, width, height]) =>
   sinkFrames.onFrame!({ sequence: 0, width, height, mode, viewport, shown: true, drawUs: 0, relayMs: 0 });
-import { validateMemoryGroupUsage } from "../../../host/src/memory-group-usage";
+import { validateMemoryGroupUsage } from "../../../host/src/shared/memory-group-usage";
 import {
-  LiveKernelHost,
+  ActiveComputer,
   type BootDescriptor,
   type KernelLike,
   type LazyDownloadEvent,
@@ -110,7 +110,7 @@ import { hostPointerLost, hostPointerRecord } from "../../../host/src/input/host
 /**
  * Vitest coverage for the kandelo-session kernel-host surface:
  *
- *   1. LiveKernelHost — status, dmesg, process events, descriptor
+ *   1. ActiveComputer — status, dmesg, process events, descriptor
  *      cloning, lifecycle hooks, and gallery defaults.
  *
  * Things explicitly NOT covered here (see
@@ -308,9 +308,9 @@ function makeVfs(
   };
 }
 
-// ── LiveKernelHost ─────────────────────────────────────────────────────
+// ── ActiveComputer ─────────────────────────────────────────────────────
 
-describe("LiveKernelHost: optional memory-group inspection", () => {
+describe("ActiveComputer: optional memory-group inspection", () => {
   const MiB = 1024 * 1024;
   const snapshot = () => validateMemoryGroupUsage({
     admission: { group: 7, maximumBytes: 512 * MiB, maximumProcesses: 100, maximumTasks: 200,
@@ -326,7 +326,7 @@ describe("LiveKernelHost: optional memory-group inspection", () => {
   it("reads unique group counters only on request and leaves SDK snapshots unchanged", async () => {
     const usage = snapshot();
     const inspect = vi.fn().mockResolvedValue([usage]);
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     host.attachKernel({ getMemoryGroupUsage: inspect });
     expect(inspect).not.toHaveBeenCalled();
     const values = Object.fromEntries((await host.getKernelState()).map(row => [row.k, row.v]));
@@ -360,7 +360,7 @@ describe("LiveKernelHost: optional memory-group inspection", () => {
       admission: { ...first.admission, group: 9, maximumBytes: 64 * MiB, processes: 2, tasks: 2, quarantinedTasks: 0 },
       backing: null,
     })!;
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     host.attachKernel({ getMemoryGroupUsage: async () => [first, second] });
     const rows = await host.getKernelState();
     const values = Object.fromEntries(rows.map(row => [row.k, row.v]));
@@ -377,7 +377,7 @@ describe("LiveKernelHost: optional memory-group inspection", () => {
   });
 
   it("adds no group rows when the attached machine has no live group", async () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     host.attachKernel({ getMemoryGroupUsage: async () => [] });
     expect((await host.getKernelState()).some(row => row.k.startsWith("kandelo.memory_group"))).toBe(false);
   });
@@ -385,7 +385,7 @@ describe("LiveKernelHost: optional memory-group inspection", () => {
   it("surfaces a busy allocator instead of reusing a preceding snapshot", async () => {
     const error = new Error("Memory-group inspection refused: EAGAIN");
     const inspect = vi.fn().mockResolvedValueOnce([snapshot()]).mockRejectedValueOnce(error);
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     host.attachKernel({ getMemoryGroupUsage: inspect });
     await host.getKernelState();
     await expect(host.getKernelState()).rejects.toBe(error);
@@ -395,7 +395,7 @@ describe("LiveKernelHost: optional memory-group inspection", () => {
     let finish!: (value: ReturnType<typeof snapshot>[]) => void;
     let start!: () => void;
     const started = new Promise<void>(resolve => { start = resolve; });
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     host.attachKernel({ getMemoryGroupUsage: () => {
       start();
       return new Promise(resolve => { finish = resolve; });
@@ -408,9 +408,9 @@ describe("LiveKernelHost: optional memory-group inspection", () => {
   });
 });
 
-describe("LiveKernelHost: mounted filesystem configuration", () => {
+describe("ActiveComputer: mounted filesystem configuration", () => {
   it("reports the mounted OPFS directory instead of presenting the download URL as its storage", async () => {
-    const host = new LiveKernelHost({ descriptor: DUMMY_DESCRIPTOR, status: "running" });
+    const host = new ActiveComputer({ descriptor: DUMMY_DESCRIPTOR, status: "running" });
     const configuration = { storage: "opfs" as const, directory: "kandelo/computers/actual/filesystem" };
     host.setFilesystemConfiguration(configuration);
     configuration.directory = "mutated";
@@ -424,7 +424,7 @@ describe("LiveKernelHost: mounted filesystem configuration", () => {
   });
 
   it("does not reuse a previous machine's storage details across reboot, replacement or errors", async () => {
-    const host = new LiveKernelHost({ descriptor: DUMMY_DESCRIPTOR, status: "running" });
+    const host = new ActiveComputer({ descriptor: DUMMY_DESCRIPTOR, status: "running" });
     expect(host.getFilesystemConfiguration()).toBeNull();
     host.setFilesystemConfiguration({ storage: "opfs", directory: "old" });
     host.setStatus("booting");
@@ -439,24 +439,24 @@ describe("LiveKernelHost: mounted filesystem configuration", () => {
   });
 
   it("labels the configured kernel reference honestly instead of calling it an image hash", async () => {
-    const host = new LiveKernelHost({ descriptor: DUMMY_DESCRIPTOR });
+    const host = new ActiveComputer({ descriptor: DUMMY_DESCRIPTOR });
     expect(await host.getKernelState()).toEqual([{ k: "kandelo.kernel", v: DUMMY_DESCRIPTOR.runtime.kernel }]);
   });
 });
 
-describe("LiveKernelHost: status", () => {
+describe("ActiveComputer: status", () => {
   it("returns the initial status from the constructor option", () => {
-    const host = new LiveKernelHost({ status: "running" });
+    const host = new ActiveComputer({ status: "running" });
     expect(host.getStatus()).toBe("running");
   });
 
   it("defaults to 'idle' when no status is provided", () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     expect(host.getStatus()).toBe("idle");
   });
 
   it("fires subscribers on setStatus and returns an unsubscribe", () => {
-    const host = new LiveKernelHost({ status: "idle" });
+    const host = new ActiveComputer({ status: "idle" });
     const seen: MachineStatus[] = [];
     const off = host.subscribeStatus((s) => seen.push(s));
     host.setStatus("booting");
@@ -467,7 +467,7 @@ describe("LiveKernelHost: status", () => {
   });
 
   it("does NOT fire when setStatus is called with the current value", () => {
-    const host = new LiveKernelHost({ status: "running" });
+    const host = new ActiveComputer({ status: "running" });
     const cb = vi.fn();
     host.subscribeStatus(cb);
     host.setStatus("running");
@@ -475,7 +475,7 @@ describe("LiveKernelHost: status", () => {
   });
 });
 
-describe("LiveKernelHost: worker-owned VFS", () => {
+describe("ActiveComputer: worker-owned VFS", () => {
   const encoder = new TextEncoder();
 
   it("reads files and directories through async worker readers", async () => {
@@ -484,7 +484,7 @@ describe("LiveKernelHost: worker-owned VFS", () => {
       "/etc/group": "root:x:0:\nmaker:x:1000:\n",
       "/home/maker/mcp/run_command.json": "{}",
     };
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     host.attachKernel({
       readFileFromVfs: async (path: string) =>
         path in files ? encoder.encode(files[path]) : null,
@@ -511,7 +511,7 @@ describe("LiveKernelHost: worker-owned VFS", () => {
   });
 
   it("formats worker metadata without following directory-entry symlinks", async () => {
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       kernel: {
         ...makeVfs({ "/etc/passwd": "root:x:0:0::/root:/bin/sh\n" }),
         readDirFromVfs: async () => [
@@ -534,19 +534,19 @@ describe("LiveKernelHost: worker-owned VFS", () => {
   });
 
   it("rejects reads when the kernel has no worker readers", async () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     host.attachKernel({} as any);
     await expect(host.readFile("/etc/passwd")).rejects.toThrow("no readFileFromVfs");
     await expect(host.readDir("/etc")).rejects.toThrow("no readDirFromVfs");
   });
 });
 
-describe("LiveKernelHost: raw VFS surface", () => {
+describe("ActiveComputer: raw VFS surface", () => {
   it("pins bounded export reads to one attachment, including pending reads and same-object reattachment", async () => {
     let finish!: (value: Uint8Array) => void;
     const range = vi.fn(async (_path: string, _offset: number, _length: number, _options?: object): Promise<Uint8Array> => new Uint8Array([7]));
     const kernel = { readDirFromVfs: vi.fn(async () => []), readFileRangeFromVfs: range } as unknown as KernelLike;
-    const host = new LiveKernelHost({ kernel });
+    const host = new ActiveComputer({ kernel });
     const reader = host.captureVfsReader();
     expect(await reader.readDir("/")).toEqual([]);
     expect(await reader.readRange("/file", 2, 1)).toEqual(new Uint8Array([7]));
@@ -565,7 +565,7 @@ describe("LiveKernelHost: raw VFS surface", () => {
   });
 
   it("reports a missing path as null rather than an error", async () => {
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       kernel: {
         readFileFromVfs: async () => null,
         readDirFromVfs: async () => null,
@@ -577,14 +577,14 @@ describe("LiveKernelHost: raw VFS surface", () => {
   });
 
   it("rejects raw operations when the kernel has no worker VFS surface", async () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     host.attachKernel({} as any);
     await expect(host.readVfsFile("/etc/passwd")).rejects.toThrow("no VFS surface");
     await expect(host.readVfsDir("/etc")).rejects.toThrow("no VFS surface");
   });
 });
 
-describe("LiveKernelHost: owned jobs", () => {
+describe("ActiveComputer: owned jobs", () => {
   const ownedJobKernel = (exit: Promise<number>) => {
     const spawn = vi.fn(async () => ({ pid: 7, exit }));
     const readOwnedJob = vi.fn(async () => ({ expired: true as const, oldest: 0 }));
@@ -594,7 +594,7 @@ describe("LiveKernelHost: owned jobs", () => {
 
   it("names the family, bounds it and gives it an immediate stdin EOF", async () => {
     const kernel = ownedJobKernel(Promise.resolve(0));
-    const host = new LiveKernelHost({ kernel: kernel as any });
+    const host = new ActiveComputer({ kernel: kernel as any });
 
     await host.startOwnedJob("job-1", "/bin/bash", ["bash", "-c", "true"], {
       timeoutMs: 1234,
@@ -616,7 +616,7 @@ describe("LiveKernelHost: owned jobs", () => {
 
   it("hands the family the stdin bytes it is given", async () => {
     const kernel = ownedJobKernel(Promise.resolve(0));
-    const host = new LiveKernelHost({ kernel: kernel as any });
+    const host = new ActiveComputer({ kernel: kernel as any });
     const stdin = new Uint8Array([1, 2]);
 
     await host.startOwnedJob("job-1", "/bin/sh", ["sh", "-c", "cat > /tmp/foo"], { timeoutMs: 1234, stdin });
@@ -626,7 +626,7 @@ describe("LiveKernelHost: owned jobs", () => {
 
   it("consumes the root exit so a destroyed machine cannot reject unhandled", async () => {
     const kernel = ownedJobKernel(Promise.reject(new Error("computer destroyed")));
-    const host = new LiveKernelHost({ kernel: kernel as any });
+    const host = new ActiveComputer({ kernel: kernel as any });
 
     await host.startOwnedJob("job-1", "/bin/bash", ["bash"], { timeoutMs: 1 });
     // An unconsumed rejection surfaces within this tick and fails the file.
@@ -635,7 +635,7 @@ describe("LiveKernelHost: owned jobs", () => {
 
   it("forwards the cursor and the cancel flag to the worker", async () => {
     const kernel = ownedJobKernel(Promise.resolve(0));
-    const host = new LiveKernelHost({ kernel: kernel as any });
+    const host = new ActiveComputer({ kernel: kernel as any });
 
     await host.readOwnedJob("job-1", 16, 64, true);
 
@@ -644,7 +644,7 @@ describe("LiveKernelHost: owned jobs", () => {
 
   it("forwards a release to the worker", async () => {
     const kernel = ownedJobKernel(Promise.resolve(0));
-    const host = new LiveKernelHost({ kernel: kernel as any });
+    const host = new ActiveComputer({ kernel: kernel as any });
 
     await host.releaseOwnedJob("job-1");
 
@@ -652,7 +652,7 @@ describe("LiveKernelHost: owned jobs", () => {
   });
 
   it("rejects when the attached kernel cannot own a command family", async () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     host.attachKernel({ spawn: async () => ({ pid: 1, exit: Promise.resolve(0) }) } as any);
     await expect(
       host.startOwnedJob("job-1", "/bin/bash", ["bash"], { timeoutMs: 1 }),
@@ -662,18 +662,18 @@ describe("LiveKernelHost: owned jobs", () => {
   });
 });
 
-describe("LiveKernelHost: bounded metadata reads", () => {
+describe("ActiveComputer: bounded metadata reads", () => {
   it("uses positioned reads and refuses oversized files without a whole-file allocation", async () => {
     const readFileFromVfs = vi.fn();
     const readFileRangeFromVfs = vi.fn(async () => new Uint8Array(65537));
-    const host = new LiveKernelHost({ kernel: { readFileFromVfs, readFileRangeFromVfs } as unknown as KernelLike });
+    const host = new ActiveComputer({ kernel: { readFileFromVfs, readFileRangeFromVfs } as unknown as KernelLike });
     await expect(host.readVfsFile("/etc/catalog", 65536)).rejects.toThrow("exceeds 65536 bytes");
     expect(readFileRangeFromVfs).toHaveBeenCalledWith("/etc/catalog", 0, 65537);
     expect(readFileFromVfs).not.toHaveBeenCalled();
   });
   it("preserves missing and empty files and rejects invalid or unavailable bounds", async () => {
     const readFileRangeFromVfs = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(new Uint8Array(0));
-    const host = new LiveKernelHost({ kernel: { readFileRangeFromVfs } as unknown as KernelLike });
+    const host = new ActiveComputer({ kernel: { readFileRangeFromVfs } as unknown as KernelLike });
     expect(await host.readVfsFile("/missing", 65536)).toBeNull();
     expect(await host.readVfsFile("/empty", 0)).toEqual(new Uint8Array(0));
     for (const limit of [-1, 0.5, Number.MAX_SAFE_INTEGER, Infinity]) await expect(host.readVfsFile("/invalid", limit)).rejects.toThrow("Invalid bounded");
@@ -682,7 +682,7 @@ describe("LiveKernelHost: bounded metadata reads", () => {
   });
 });
 
-describe("LiveKernelHost: bound owned job scopes", () => {
+describe("ActiveComputer: bound owned job scopes", () => {
   function kernelOwner() {
     let token = { closed: false };
     const kernel = {
@@ -696,7 +696,7 @@ describe("LiveKernelHost: bound owned job scopes", () => {
   it("never redirects an old command into a replacement computer", async () => {
     const first = kernelOwner();
     const second = kernelOwner();
-    const host = new LiveKernelHost({ kernel: first.kernel as unknown as KernelLike });
+    const host = new ActiveComputer({ kernel: first.kernel as unknown as KernelLike });
     const scope = host.captureOwnedJobs();
     host.attachKernel(second.kernel as unknown as KernelLike);
     await scope.read("old-command", 0, 1, true);
@@ -708,7 +708,7 @@ describe("LiveKernelHost: bound owned job scopes", () => {
   });
   it("rejects a reused host namespace without falsely declaring its old owner closed", async () => {
     const owner = kernelOwner();
-    const host = new LiveKernelHost({ kernel: owner.kernel as unknown as KernelLike });
+    const host = new ActiveComputer({ kernel: owner.kernel as unknown as KernelLike });
     const scope = host.captureOwnedJobs();
     owner.replace();
     expect(scope.closed()).toBe(false);
@@ -718,7 +718,7 @@ describe("LiveKernelHost: bound owned job scopes", () => {
   });
   it("observes retirement of the exact captured owner", async () => {
     const owner = kernelOwner();
-    const host = new LiveKernelHost({ kernel: owner.kernel as unknown as KernelLike });
+    const host = new ActiveComputer({ kernel: owner.kernel as unknown as KernelLike });
     const scope = host.captureOwnedJobs();
     owner.retire();
     expect(scope.closed()).toBe(true);
@@ -729,11 +729,11 @@ describe("LiveKernelHost: bound owned job scopes", () => {
   });
 });
 
-describe("LiveKernelHost: VFS change events", () => {
+describe("ActiveComputer: VFS change events", () => {
   it("delegates prefix subscriptions to the attached kernel", () => {
     const offKernel = vi.fn();
     const subscribeVfsChanges = vi.fn(() => offKernel);
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       kernel: { ...makeVfs({ "/etc/passwd": "" }), subscribeVfsChanges } as any,
     });
     const callback = vi.fn();
@@ -746,15 +746,15 @@ describe("LiveKernelHost: VFS change events", () => {
   });
 
   it("rejects subscriptions when the attached kernel cannot report changes", () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     host.attachKernel({} as any);
     expect(() => host.subscribeVfsChanges("/home/maker/mcp", () => {})).toThrow("cannot report VFS changes");
   });
 });
 
-describe("LiveKernelHost: dmesg ring", () => {
+describe("ActiveComputer: dmesg ring", () => {
   it("collects pushed lines into history", () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     host.pushDmesg({ t: 0, level: "info", facility: "kernel", msg: "first" });
     host.pushDmesg({ t: 12, level: "warn", facility: "init", msg: "second" });
     const hist = host.dmesgHistory();
@@ -764,7 +764,7 @@ describe("LiveKernelHost: dmesg ring", () => {
   });
 
   it("fires subscribers on each pushed line and returns an unsubscribe", () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     const seen: string[] = [];
     const off = host.subscribeDmesg((l) => seen.push(l.msg));
     host.pushDmesg({ t: 0, level: "info", facility: "k", msg: "a" });
@@ -775,7 +775,7 @@ describe("LiveKernelHost: dmesg ring", () => {
   });
 
   it("history is a snapshot — mutating the returned array doesn't affect the ring", () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     host.pushDmesg({ t: 0, level: "info", facility: "k", msg: "a" });
     const snap = host.dmesgHistory();
     snap.push({ t: 9, level: "err", facility: "k", msg: "fake" });
@@ -783,9 +783,9 @@ describe("LiveKernelHost: dmesg ring", () => {
   });
 });
 
-describe("LiveKernelHost: process events", () => {
+describe("ActiveComputer: process events", () => {
   it("fans out emitProcessEvent to subscribers in order", () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     const eventsA: ProcessEvent[] = [];
     const eventsB: ProcessEvent[] = [];
     host.subscribeProcessEvents((e) => eventsA.push(e));
@@ -800,7 +800,7 @@ describe("LiveKernelHost: process events", () => {
   });
 
   it("subscribe returns an unsubscribe that detaches that listener only", () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     const a = vi.fn();
     const b = vi.fn();
     const offA = host.subscribeProcessEvents(a);
@@ -812,11 +812,11 @@ describe("LiveKernelHost: process events", () => {
   });
 });
 
-describe("LiveKernelHost: lazy download events", () => {
+describe("ActiveComputer: lazy download events", () => {
   it("fans out kernel lazy download events and records history", () => {
     let kernelCb: ((event: LazyDownloadEvent) => void) | null = null;
     const offKernel = vi.fn();
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       kernel: {
         ...makeVfs({ "/etc/passwd": "" }),
         subscribeLazyDownloads(cb: (event: LazyDownloadEvent) => void) {
@@ -859,7 +859,7 @@ describe("LiveKernelHost: lazy download events", () => {
   });
 
   it("keeps one authoritative summary per asset when raw progress rolls over", () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     const emit = (
       id: string,
       status: LazyDownloadEvent["status"],
@@ -911,7 +911,7 @@ describe("LiveKernelHost: lazy download events", () => {
   });
 
   it("keys summary cardinality to distinct assets rather than progress event count", () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     for (let eventIndex = 0; eventIndex < 2_000; eventIndex++) {
       const id = eventIndex % 2 === 0 ? "one" : "two";
       host.emitLazyDownloadEvent({
@@ -934,7 +934,7 @@ describe("LiveKernelHost: lazy download events", () => {
   });
 
   it("returns defensive copies of raw events and asset summaries", () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     const event: LazyDownloadEvent = {
       id: "tree:1",
       kind: "tree",
@@ -958,7 +958,7 @@ describe("LiveKernelHost: lazy download events", () => {
   });
 
   it("cancels an active asset even after its first event leaves raw history", () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     const seen: LazyDownloadEvent[] = [];
     host.subscribeLazyDownloads((event) => seen.push(event));
     host.emitLazyDownloadEvent({
@@ -1010,7 +1010,7 @@ describe("LiveKernelHost: lazy download events", () => {
   it("notifies summary consumers when a new boot clears completed history", async () => {
     let kernelCb: ((event: LazyDownloadEvent) => void) | null = null;
     const replacementKernel = { ...makeVfs({ "/etc/passwd": "" }) } as any;
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       descriptor: DUMMY_DESCRIPTOR,
       kernel: {
         ...makeVfs({ "/etc/passwd": "" }),
@@ -1049,7 +1049,7 @@ describe("LiveKernelHost: lazy download events", () => {
   });
 
   it("cancels and clears an active ledger when its kernel is detached", () => {
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       kernel: { ...makeVfs({ "/etc/passwd": "" }) } as any,
     });
     const rawEvents: LazyDownloadEvent[] = [];
@@ -1083,7 +1083,7 @@ describe("LiveKernelHost: lazy download events", () => {
 
   it("retains a terminal cancellation summary when the attached kernel halts", async () => {
     const destroy = vi.fn(async () => {});
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       status: "running",
       kernel: {
         ...makeVfs({ "/etc/passwd": "" }),
@@ -1118,7 +1118,7 @@ describe("LiveKernelHost: lazy download events", () => {
   });
 });
 
-describe("LiveKernelHost: process listing", () => {
+describe("ActiveComputer: process listing", () => {
   it("resolves process snapshot UIDs through /etc/passwd", async () => {
     const vfs = makeVfs({
       "/etc/passwd": [
@@ -1128,7 +1128,7 @@ describe("LiveKernelHost: process listing", () => {
         "",
       ].join("\n"),
     });
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       kernel: {
         ...vfs,
         enumProcs: async () => [
@@ -1144,24 +1144,24 @@ describe("LiveKernelHost: process listing", () => {
   });
 });
 
-describe("LiveKernelHost: VFS reads go through the kernel worker", () => {
+describe("ActiveComputer: VFS reads go through the kernel worker", () => {
   const passwd = "root:x:0:0::/root:/bin/sh\nwww-data:x:33:33::/srv/www:/bin/false\n";
   const group = "root:x:0:\nwww-data:x:33:\n";
 
   it("reads a file through readFileFromVfs", async () => {
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       kernel: makeVfs({ "/etc/motd": "hello" }) as KernelLike,
     });
     expect(await host.readFileText("/etc/motd")).toBe("hello");
   });
 
   it("reports a missing file as ENOENT instead of returning empty bytes", async () => {
-    const host = new LiveKernelHost({ kernel: makeVfs({}) as KernelLike });
+    const host = new ActiveComputer({ kernel: makeVfs({}) as KernelLike });
     await expect(host.readFile("/nope")).rejects.toThrow(/ENOENT.*\/nope/);
   });
 
   it("fails loudly when the attached kernel has no VFS readers", async () => {
-    const host = new LiveKernelHost({ kernel: {} as KernelLike });
+    const host = new ActiveComputer({ kernel: {} as KernelLike });
     await expect(host.readFile("/etc/motd")).rejects.toThrow(/no readFileFromVfs/);
     await expect(host.readDir("/")).rejects.toThrow(/no readDirFromVfs/);
     await expect(host.stat("/")).rejects.toThrow(/no statVfsPath/);
@@ -1169,7 +1169,7 @@ describe("LiveKernelHost: VFS reads go through the kernel worker", () => {
   });
 
   it("lists a directory with owner names, kinds and symlink targets", async () => {
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       kernel: {
         ...makeVfs({ "/etc/passwd": passwd, "/etc/group": group }),
         readDirFromVfs: async (path: string) => path === "/srv" ? [
@@ -1188,7 +1188,7 @@ describe("LiveKernelHost: VFS reads go through the kernel worker", () => {
   });
 
   it("stats a path, and resolves null for a missing one", async () => {
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       kernel: {
         ...makeVfs({ "/etc/passwd": passwd, "/etc/group": group }),
         statVfsPath: async (path: string) => path === "/srv/site"
@@ -1203,10 +1203,10 @@ describe("LiveKernelHost: VFS reads go through the kernel worker", () => {
   });
 });
 
-describe("LiveKernelHost: machine PCM lifecycle", () => {
+describe("ActiveComputer: machine PCM lifecycle", () => {
   it("forwards the mute and applies it to a kernel attached later", () => {
     const first = vi.fn();
-    const host = new LiveKernelHost({ kernel: { setAudioMuted: first } as never });
+    const host = new ActiveComputer({ kernel: { setAudioMuted: first } as never });
     host.setAudioMuted(true);
     expect(first).toHaveBeenCalledWith(true);
 
@@ -1227,7 +1227,7 @@ describe("LiveKernelHost: machine PCM lifecycle", () => {
       state = "suspended";
       emit?.(state);
     });
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       kernel: {
         prepareAudio,
         resumeAudio,
@@ -1266,7 +1266,7 @@ describe("LiveKernelHost: machine PCM lifecycle", () => {
       list: () => [],
       onChange: () => () => {},
     };
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       kernel: {
         framebuffers,
         getProcessMemory: () => undefined,
@@ -1293,7 +1293,7 @@ describe("LiveKernelHost: machine PCM lifecycle", () => {
   it("reports guest audio demand from the kernel and defaults to false without it", () => {
     let emit: ((active: boolean) => void) | null = null;
     let active = false;
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       kernel: {
         getAudioActivity: () => active,
         onAudioActivityChange: (cb: (value: boolean) => void) => {
@@ -1315,7 +1315,7 @@ describe("LiveKernelHost: machine PCM lifecycle", () => {
     off();
 
     // Review Focus 3: a kernel that predates this API must not crash the shell.
-    const legacy = new LiveKernelHost({ kernel: {} as never });
+    const legacy = new ActiveComputer({ kernel: {} as never });
     expect(legacy.getAudioActivity()).toBe(false);
     const offLegacy = legacy.subscribeAudioActivity(() => {});
     expect(typeof offLegacy).toBe("function");
@@ -1323,13 +1323,13 @@ describe("LiveKernelHost: machine PCM lifecycle", () => {
   });
 });
 
-describe("LiveKernelHost: shell command queue", () => {
+describe("ActiveComputer: shell command queue", () => {
   it("dispatches an activity to a fresh terminal without waiting on or typing into the occupied terminal", async () => {
     let nextPid = 100;
     const output = new Map<number, (bytes: Uint8Array) => void>();
     const writes: [number, string][] = [];
     const encoder = new TextEncoder();
-    const host = new LiveKernelHost({ kernel: {
+    const host = new ActiveComputer({ kernel: {
       spawn: async () => ({ pid: nextPid++, exit: new Promise<number>(() => {}) }),
       onPtyOutput(pid: number, callback: (bytes: Uint8Array) => void) {
         output.set(pid, callback); callback(encoder.encode("kandelo$ "));
@@ -1350,7 +1350,7 @@ describe("LiveKernelHost: shell command queue", () => {
       const encoder = new TextEncoder();
       let onOutput!: (data: Uint8Array) => void;
       const write = vi.fn();
-      const host = new LiveKernelHost({
+      const host = new ActiveComputer({
         kernel: {
           spawn: async () => ({ pid: 100, exit: new Promise<number>(() => {}) }),
           onPtyOutput(_pid: number, callback: typeof onOutput) {
@@ -1387,7 +1387,7 @@ describe("LiveKernelHost: shell command queue", () => {
     const encoder = new TextEncoder();
     let onOutput!: (data: Uint8Array) => void;
     const writes: string[] = [];
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       kernel: {
         spawn: async () => ({ pid: 100, exit: new Promise<number>(() => {}) }),
         onPtyOutput(_pid: number, callback: typeof onOutput) {
@@ -1442,7 +1442,7 @@ describe("LiveKernelHost: shell command queue", () => {
   it("uses the worker-returned pid for a transferred shell binary", async () => {
     const outputPids: number[] = [];
     const writePids: number[] = [];
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       kernel: {
         ...makeVfs({ "/etc/passwd": "" }),
         spawn: async () => ({ pid: 37, exit: new Promise<number>(() => {}) }),
@@ -1474,7 +1474,7 @@ describe("LiveKernelHost: shell command queue", () => {
       pid: 41,
       exit: new Promise<number>(() => {}),
     }));
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       kernel: {
         ...makeVfs({ "/etc/passwd": "" }),
         spawn,
@@ -1512,7 +1512,7 @@ describe("LiveKernelHost: shell command queue", () => {
     const encoder = new TextEncoder();
     let onOutput: ((data: Uint8Array) => void) | null = null;
     const resizes: Array<[number, number, number]> = [];
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       kernel: {
         spawn: async () => ({ pid: 100, exit: new Promise<number>(() => {}) }),
         onPtyOutput(_pid: number, callback: (data: Uint8Array) => void) {
@@ -1552,7 +1552,7 @@ describe("LiveKernelHost: shell command queue", () => {
       pid: 100,
       exit: new Promise<number>(() => {}),
     }));
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       kernel: {
         spawn,
         onPtyOutput() {},
@@ -1580,7 +1580,7 @@ describe("LiveKernelHost: shell command queue", () => {
   });
 
   it("rejects a default shell without a VFS path or fallback bytes", () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     expect(() => host.setDefaultShell({
       argv: ["sh", "-i"],
     })).toThrow("requires programPath or programBytes");
@@ -1594,7 +1594,7 @@ describe("LiveKernelHost: shell command queue", () => {
       releaseFinalPrompt = resolve;
     });
 
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       kernel: {
         ...makeVfs({ "/etc/passwd": "" }),
         spawn: async () => ({ pid: 100, exit: new Promise<number>(() => {}) }),
@@ -1642,7 +1642,7 @@ describe("LiveKernelHost: shell command queue", () => {
       releaseFinalPrompt = resolve;
     });
 
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       kernel: {
         ...makeVfs({ "/etc/passwd": "" }),
         spawn: async () => ({ pid: 100, exit: new Promise<number>(() => {}) }),
@@ -1686,7 +1686,7 @@ describe("LiveKernelHost: shell command queue", () => {
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
     const writes: Uint8Array[] = [];
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       kernel: {
         ...makeVfs({ "/etc/passwd": "" }),
         spawn: async () => ({ pid: 100, exit: new Promise<number>(() => {}) }),
@@ -1735,7 +1735,7 @@ describe("LiveKernelHost: shell command queue", () => {
     let spawnCalls = 0;
     const allocatedPids = [100];
 
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       kernel: {
         ...makeVfs({ "/etc/passwd": "" }),
         spawn: async () => {
@@ -1793,7 +1793,7 @@ describe("LiveKernelHost: shell command queue", () => {
     const writes: number[] = [];
     const allocatedPids = [101, 102];
 
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       kernel: {
         ...makeVfs({ "/etc/passwd": "" }),
         spawn: async () => {
@@ -1860,7 +1860,7 @@ describe("LiveKernelHost: shell command queue", () => {
     const writes: number[] = [];
     const allocatedPids = [100, 101];
 
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       kernel: {
         ...makeVfs({ "/etc/passwd": "" }),
         spawn: async () => {
@@ -2002,7 +2002,7 @@ function terminalSessionHarness(
       cmdline: "login",
     }))),
   };
-  const host = new LiveKernelHost({ kernel, status: "running", memoryGroup: { name: "display", memory: "512M", gpu: true } });
+  const host = new ActiveComputer({ kernel, status: "running", memoryGroup: { name: "display", memory: "512M", gpu: true } });
   host.setTerminalSessionPolicy(policy);
 
   return {
@@ -2035,7 +2035,7 @@ async function settleTerminalSessionWork(): Promise<void> {
   await Promise.resolve();
 }
 
-describe("LiveKernelHost: supervised terminal sessions", () => {
+describe("ActiveComputer: supervised terminal sessions", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
@@ -2344,9 +2344,9 @@ describe("LiveKernelHost: supervised terminal sessions", () => {
   });
 });
 
-describe("LiveKernelHost: descriptor", () => {
+describe("ActiveComputer: descriptor", () => {
   it("getBootDescriptor returns a deep clone — callers can't mutate internal state", () => {
-    const host = new LiveKernelHost({ descriptor: DUMMY_DESCRIPTOR });
+    const host = new ActiveComputer({ descriptor: DUMMY_DESCRIPTOR });
     const fetched = host.getBootDescriptor();
     fetched.mounts.push({ path: "/sneaky", source: "scratch" });
     fetched.boot.argv.push("--rogue");
@@ -2356,7 +2356,7 @@ describe("LiveKernelHost: descriptor", () => {
   });
 
   it("setDescriptor replaces the descriptor without firing status", () => {
-    const host = new LiveKernelHost({ status: "running" });
+    const host = new ActiveComputer({ status: "running" });
     const cb = vi.fn();
     host.subscribeStatus(cb);
     const next: BootDescriptor = {
@@ -2370,32 +2370,32 @@ describe("LiveKernelHost: descriptor", () => {
   });
 });
 
-describe("LiveKernelHost: descriptor + gallery lifecycle defaults", () => {
+describe("ActiveComputer: descriptor + gallery lifecycle defaults", () => {
   it("applyBootDescriptor stores the descriptor when no live apply hook is installed", async () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     await host.applyBootDescriptor(DUMMY_DESCRIPTOR);
     expect(host.getBootDescriptor().id).toBe(DUMMY_DESCRIPTOR.id);
   });
 
   it("applyBootDescriptor delegates to the installed live apply hook", async () => {
-    const applyBootDescriptor = vi.fn(async (desc: BootDescriptor, host: LiveKernelHost) => {
+    const applyBootDescriptor = vi.fn(async (desc: BootDescriptor, host: ActiveComputer) => {
       host.setDescriptor(desc);
       host.setStatus("running");
     });
-    const host = new LiveKernelHost({ applyBootDescriptor });
+    const host = new ActiveComputer({ applyBootDescriptor });
     await host.applyBootDescriptor(DUMMY_DESCRIPTOR);
     expect(applyBootDescriptor).toHaveBeenCalledOnce();
     expect(host.getStatus()).toBe("running");
   });
 
   it("halt sets status to halted", async () => {
-    const host = new LiveKernelHost({ status: "running" });
+    const host = new ActiveComputer({ status: "running" });
     await host.halt();
     expect(host.getStatus()).toBe("halted");
   });
 
   it("galleryQuery returns installed presets and still leaves saveCurrentToGallery as a stub", async () => {
-    const host = new LiveKernelHost({
+    const host = new ActiveComputer({
       galleryItems: [{
         id: "shell",
         title: "Shell",
@@ -2414,7 +2414,7 @@ describe("LiveKernelHost: descriptor + gallery lifecycle defaults", () => {
   });
 
   it("setGalleryItems replaces presets and notifies gallery subscribers", async () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     const cb = vi.fn();
     const off = host.subscribeGallery(cb);
     host.setGalleryItems([{
@@ -2437,7 +2437,7 @@ describe("LiveKernelHost: descriptor + gallery lifecycle defaults", () => {
   });
 
   it("preserves a lazy gallery image resolver without invoking it", async () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     const resolveVfsImageUrl = vi.fn(async () => "/node-vfs.kandelo-disk");
     host.setGalleryItems([{
       id: "node",
@@ -2459,9 +2459,9 @@ describe("LiveKernelHost: descriptor + gallery lifecycle defaults", () => {
   });
 });
 
-describe("LiveKernelHost: surface availability", () => {
+describe("ActiveComputer: surface availability", () => {
   it("marks a configured web preview available only after the HTTP response is ready", () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     const seen: boolean[] = [];
     host.subscribeSurfaceAvailability((state) => seen.push(state.web));
 
@@ -2487,7 +2487,7 @@ describe("LiveKernelHost: surface availability", () => {
   });
 
   it("clears web availability when the preview is removed", () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     host.setWebPreview({ label: "WordPress", url: "/app/", status: "error" });
     host.setWebPreview(null);
 
@@ -2495,7 +2495,7 @@ describe("LiveKernelHost: surface availability", () => {
   });
 
   it("tracks web preview pending requests without affecting availability", () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     const seen: number[] = [];
     host.setWebPreview({
       label: "WordPress",
@@ -2532,8 +2532,8 @@ describe("demo chrome offline/reconnecting message mapping", () => {
   const APP_PREFIX = `/kandelo/app/${MINTED}/`;
   const running = () => true;
 
-  function hostWithRunningPreview(): LiveKernelHost {
-    const host = new LiveKernelHost();
+  function hostWithRunningPreview(): ActiveComputer {
+    const host = new ActiveComputer();
     host.setWebPreview({
       label: "WordPress",
       url: APP_PREFIX,
@@ -2627,7 +2627,7 @@ describe("demo chrome offline/reconnecting message mapping", () => {
   });
 
   it("does nothing when the machine never exposed a web preview", () => {
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     const next = webPreviewForMachineChromeMessage({
       data: { type: "machine-offline", name: MINTED },
       mintedName: MINTED,
@@ -2639,9 +2639,9 @@ describe("demo chrome offline/reconnecting message mapping", () => {
   });
 });
 
-describe("LiveKernelHost: snapshot delegates to takeSnapshot", () => {
+describe("ActiveComputer: snapshot delegates to takeSnapshot", () => {
   it("returns a Snapshot whose descriptor matches the host's", async () => {
-    const host = new LiveKernelHost({ descriptor: DUMMY_DESCRIPTOR });
+    const host = new ActiveComputer({ descriptor: DUMMY_DESCRIPTOR });
     const snap = await host.snapshot();
     expect(snap.descriptor.id).toBe(DUMMY_DESCRIPTOR.id);
     expect(snap.mode).toBe("preset"); // no inline-overlay → preset
@@ -2649,14 +2649,14 @@ describe("LiveKernelHost: snapshot delegates to takeSnapshot", () => {
   });
 
   it("honors preferMode override", async () => {
-    const host = new LiveKernelHost({ descriptor: DUMMY_DESCRIPTOR });
+    const host = new ActiveComputer({ descriptor: DUMMY_DESCRIPTOR });
     const snap = await host.snapshot({ preferMode: "manifest" });
     expect(snap.mode).toBe("manifest");
     expect(snap.reason).toContain("Mode forced to manifest");
   });
 
   it("picks 'delta' when the descriptor carries a small inline overlay", async () => {
-    const host = new LiveKernelHost({ descriptor: INLINE_OVERLAY_DESCRIPTOR });
+    const host = new ActiveComputer({ descriptor: INLINE_OVERLAY_DESCRIPTOR });
     const snap = await host.snapshot();
     expect(snap.mode).toBe("delta");
     expect(snap.reason).toMatch(/delta/i);
@@ -3208,7 +3208,7 @@ describe("Kandelo VFS consumer capacity contract", () => {
   });
 });
 
-describe("LiveKernelHost: KMS display size lifecycle", () => {
+describe("ActiveComputer: KMS display size lifecycle", () => {
   // attachKmsDisplay's ResizeObserver feeds kmsDisplaySizes and pushes each
   // size to the kernel; the boot flow awaits the first report
   // (whenKmsDisplaySized) before starting a mode-picking client. A stale
@@ -3262,7 +3262,7 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
   });
   // Every machine is a kgpu display machine: the session draws its KMS
   // display through the GPU worker's display sink (mocked above).
-  const attachKgpu = (host: LiveKernelHost, kernel: unknown) =>
+  const attachKgpu = (host: ActiveComputer, kernel: unknown) =>
     host.attachKernel(kernel as any, { displayPort: new MessageChannel().port2 });
   const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0));
   const withFakeResizeObserverAsync = async (fn: () => Promise<void>) => {
@@ -3292,7 +3292,7 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
 
   it("observes explicit layout authority, never sends it to the worker, and ignores a stale canvas report", () => {
     withFakeResizeObserver(() => {
-      const host = new LiveKernelHost(), kernel = makeKmsKernel();
+      const host = new ActiveComputer(), kernel = makeKmsKernel();
       attachKgpu(host, kernel as any);
       const canvas = makeCanvas(), viewport = {} as HTMLElement;
       host.attachKmsDisplay(canvas, 1, { displayViewport: viewport });
@@ -3311,7 +3311,7 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
 
   it("rebinds a cached canvas and scale remeasurement to its current viewport", async () => {
     await withFakeResizeObserverAsync(async () => {
-      const host = new LiveKernelHost(); attachKgpu(host, makeKmsKernel() as any);
+      const host = new ActiveComputer(); attachKgpu(host, makeKmsKernel() as any);
 
       const canvas = makeCanvas(), oldViewport = {} as HTMLElement, nextViewport = {} as HTMLElement;
       const handle = host.attachKmsDisplay(canvas, 1, { displayViewport: oldViewport })!;
@@ -3331,7 +3331,7 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
 
   it("exposes framebuffer and KMS owners without a graphics boot profile and clears old machine ownership", () => {
     withFakeResizeObserver(() => {
-      const host = new LiveKernelHost();
+      const host = new ActiveComputer();
       const kernel = makeKmsKernel();
       attachKgpu(host, { ...kernel, framebuffers: { list: () => [{ pid: 12 }], onChange: () => () => {} } } as any);
       const handle = host.attachKmsDisplay(makeCanvas())!;
@@ -3346,7 +3346,7 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
 
   it.each([1, 2, 3])("reports the same reference grid at browser density %s and stores the kernel's mode", async (density) => {
     await withFakeResizeObserverAsync(async () => {
-      const host = new LiveKernelHost();
+      const host = new ActiveComputer();
       host.setPresentation({ ...host.getPresentation(), displayScale: 1.5 });
       const kernel = makeKmsKernel();
       attachKgpu(host, kernel as any);
@@ -3367,7 +3367,7 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
 
   it("reports a fractional reference grid unrounded and ignores hidden panes", async () => {
     await withFakeResizeObserverAsync(async () => {
-      const host = new LiveKernelHost();
+      const host = new ActiveComputer();
       host.setPresentation({ ...host.getPresentation(), displayScale: 1.5 });
       const kernel = makeKmsKernel();
       attachKgpu(host, kernel as any);
@@ -3386,7 +3386,7 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
 
   it("keeps only the newest report's mode when answers arrive out of order", async () => {
     await withFakeResizeObserverAsync(async () => {
-      const host = new LiveKernelHost();
+      const host = new ActiveComputer();
       host.setPresentation({ ...host.getPresentation(), displayScale: 1.5 });
       const answers: Array<(mode: { width: number; height: number }) => void> = [];
       const kernel = { kmsAttachStats: vi.fn(), kmsSetDisplaySize: vi.fn(() =>
@@ -3407,7 +3407,7 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
   it.each([1, 2, 3])("remeasures an activity's bitmap grid at density %s and restores the image scale", async density => {
     let sized: Promise<{ width: number; height: number } | undefined> | undefined;
     await withFakeResizeObserverAsync(async () => {
-      const host = new LiveKernelHost();
+      const host = new ActiveComputer();
       const kernel = makeKmsKernel();
       attachKgpu(host, kernel as any);
 
@@ -3433,7 +3433,7 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
 
   it("does not revive a closed display or carry a launch scale into another kernel", async () => {
     await withFakeResizeObserverAsync(async () => {
-      const host = new LiveKernelHost();
+      const host = new ActiveComputer();
       attachKgpu(host, makeKmsKernel() as any);
 
       const canvas = makeCanvas(), handle = host.attachKmsDisplay(canvas)!;
@@ -3456,7 +3456,7 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
 
   it.each([1, 2, 3])("reports the CSS grid and the image maximum at browser density %s", async (density) => {
     await withFakeResizeObserverAsync(async () => {
-      const host = new LiveKernelHost(), kernel = makeKmsKernel();
+      const host = new ActiveComputer(), kernel = makeKmsKernel();
       host.setPresentation({ ...host.getPresentation(), displayMaxSize: { width: 1280, height: 720 } });
       attachKgpu(host, kernel as any); host.attachKmsDisplay(makeCanvas());
       FakeResizeObserver.instances[0].cb([{
@@ -3475,7 +3475,7 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
   it("remeasures a preserved display when its image-owned limit changes or is removed", async () => {
     await withFakeResizeObserverAsync(async () => {
       const kernel = makeKmsKernel();
-      const host = new LiveKernelHost(); attachKgpu(host, kernel as any);
+      const host = new ActiveComputer(); attachKgpu(host, kernel as any);
       const canvas = makeCanvas(); host.attachKmsDisplay(canvas);
       const ro = FakeResizeObserver.instances[0]; fireResize(ro, 3840, 2160);
       const maximum = { width: 1280, height: 720 };
@@ -3516,7 +3516,7 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
 
   it("keeps native device resolution for a compositor without displayScale", () => {
     withFakeResizeObserver(() => {
-      const host = new LiveKernelHost();
+      const host = new ActiveComputer();
       const kernel = makeKmsKernel();
       attachKgpu(host, kernel as any);
 
@@ -3531,7 +3531,7 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
 
   it("detachKernel clears the reported sizes and the stale observer stops feeding them", () => {
     withFakeResizeObserver(() => {
-      const host = new LiveKernelHost();
+      const host = new ActiveComputer();
       const kernelA = makeKmsKernel();
       attachKgpu(host, kernelA as any);
 
@@ -3558,7 +3558,7 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
 
   it("an old session's observer never feeds the next session's kernel", () => {
     withFakeResizeObserver(() => {
-      const host = new LiveKernelHost();
+      const host = new ActiveComputer();
       const kernelA = makeKmsKernel();
       attachKgpu(host, kernelA as any);
 
@@ -3591,7 +3591,7 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
     let sized: Promise<{ width: number; height: number } | undefined> | undefined;
     let kernel: ReturnType<typeof makeKmsKernel> | undefined;
     withFakeResizeObserver(() => {
-      const host = new LiveKernelHost();
+      const host = new ActiveComputer();
       kernel = makeKmsKernel();
       attachKgpu(host, kernel as any);
 
@@ -3606,7 +3606,7 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
 
   it("closing the pane's handle disconnects its observer; a StrictMode reuse reconnects it", () => {
     withFakeResizeObserver(() => {
-      const host = new LiveKernelHost();
+      const host = new ActiveComputer();
       attachKgpu(host, makeKmsKernel() as any);
 
       const canvas = makeCanvas();
@@ -3623,7 +3623,7 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
 
   it("reports the pointer in pixels of the shown frame's mode, once there is one", () => {
     const records: Uint8Array[] = [];
-    const host = new LiveKernelHost();
+    const host = new ActiveComputer();
     attachKgpu(host, { ...makeKmsKernel(), reportInput: (record: Uint8Array) => records.push(record) } as any);
     const handle = host.attachKmsDisplay(makeCanvas())!;
     const press = { type: "pointerdown", buttons: 1 };
@@ -3664,7 +3664,7 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
     };
     try {
       withFakeResizeObserver(() => {
-        const host = new LiveKernelHost();
+        const host = new ActiveComputer();
         const kernelA = makeKmsKernel();
         attachKgpu(host, kernelA as any);
         const size = { width: 1920, height: 1080 };
@@ -3699,7 +3699,7 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
   it("whenKmsDisplaySized is bounded, and a detach releases it", async () => {
     vi.useFakeTimers();
     try {
-      const host = new LiveKernelHost();
+      const host = new ActiveComputer();
       attachKgpu(host, makeKmsKernel() as any);
       const timedOut = host.whenKmsDisplaySized(1, 2_000);
       vi.advanceTimersByTime(2_000);
@@ -3716,7 +3716,7 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
 
 it("owns a fresh PTY through its normal configured account and does not adopt another terminal", async () => {
   const spawn = vi.fn(async () => ({ pid: 100, exit: new Promise<number>(() => {}) }));
-  const host = new LiveKernelHost({ kernel: {
+  const host = new ActiveComputer({ kernel: {
     spawn, readOwnedJob() {}, releaseOwnedJob() {}, onPtyOutput() {}, ptyResize() {}, ptyWrite() {},
   } as any });
   host.setDefaultShell({ programPath: "/bin/bash", argv: ["bash", "-i"], env: ["HOME=/home/maker"], uid: 1000, gid: 1000 });
@@ -3736,7 +3736,7 @@ it("an owned terminal's root exit cannot restart a login outside its family", as
     let finish!: (code: number) => void;
     const exit = new Promise<number>(resolve => { finish = resolve; });
     const spawn = vi.fn(async () => ({ pid: 100, exit }));
-    const host = new LiveKernelHost({ kernel: {
+    const host = new ActiveComputer({ kernel: {
       spawn, readOwnedJob() {}, releaseOwnedJob() {}, onPtyOutput() {}, ptyResize() {}, ptyWrite() {},
     } as any });
     const login = { programPath: "/bin/login", argv: ["login", "-p", "-f", "maker"], uid: 0, gid: 0 };

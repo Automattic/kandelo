@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 import { MessageChannel } from "node:worker_threads";
 import { describe, expect, it, vi } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { resolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { link } from "./support/session-room";
 
 const CONNECTED_NAMES_PATH = "/run/kandelo/hosts-connected";
@@ -18,11 +18,11 @@ async function machine() {
   fs.mkdir("/etc", 0o755);
   fs.writeFile("/etc/hosts", new TextEncoder().encode("127.0.0.1 administrator.test\n"), 0o644);
   const image = await fs.saveImage();
-  const host = new NodeKernelHost({ maxWorkers: 1 });
+  const host = new NodeComputer({ maxWorkers: 1 });
   return { host, start: () => host.start({ from: image, kernel: kernel() }) };
 }
 
-async function contents(host: NodeKernelHost): Promise<string> {
+async function contents(host: NodeComputer): Promise<string> {
   const bytes = await host.readFileFromVfs(CONNECTED_NAMES_PATH);
   expect(bytes).not.toBeNull();
   return new TextDecoder().decode(bytes!);

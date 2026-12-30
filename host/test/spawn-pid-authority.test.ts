@@ -5,12 +5,12 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   type CentralizedKernelCallbacks,
-  createCentralizedKernelWorkerTestDouble,
-} from "../src/kernel-worker";
-import { OwnedJobs } from "../src/owned-jobs";
-import { WASM_PAGE_SIZE } from "../src/constants";
-import { writeForkContinuationAnchor } from "../src/fork-continuation";
-import { FORK_SAVE_BUFFER_SIZE } from "../src/process-memory";
+  createKernelDriverTestDouble,
+} from "../src/kernel/driver";
+import { OwnedJobs } from "../src/kernel/owned-jobs";
+import { WASM_PAGE_SIZE } from "../src/shared/constants";
+import { writeForkContinuationAnchor } from "../src/program/fork-continuation";
+import { FORK_SAVE_BUFFER_SIZE } from "../src/program/process-memory";
 import {
   CHANNEL_STATUS_PENDING,
   CH_ARGS,
@@ -81,17 +81,17 @@ describe("kernel task-ID authority", () => {
 
   it("routes Node and browser top-level spawns through Rust creation", () => {
     const nodeEntry = readFileSync(
-      join(repoRoot, "host", "src", "node-kernel-worker-entry.ts"),
+      join(repoRoot, "host", "src", "kernel/node/kernel-worker.ts"),
       "utf8",
     );
     const browserEntry = readFileSync(
-      join(repoRoot, "host", "src", "browser-kernel-worker-entry.ts"),
+      join(repoRoot, "host", "src", "kernel/browser/kernel-worker.ts"),
       "utf8",
     );
-    const protocol = readFileSync(join(repoRoot, "host", "src", "kernel-protocol-shared.ts"), "utf8");
+    const protocol = readFileSync(join(repoRoot, "host", "src", "owner/messages.ts"), "utf8");
     const spawnMessage = protocol.match(/export interface RunProgramMessage \{[\s\S]*?\n\}/)?.[0];
 
-    const launcher = readFileSync(join(repoRoot, "host", "src", "program-launcher.ts"), "utf8");
+    const launcher = readFileSync(join(repoRoot, "host", "src", "kernel/program-launcher.ts"), "utf8");
     expect(launcher).toContain("kernel.requests.runProgram(");
     expect(nodeEntry).not.toMatch(/next(?:Child|Spawn)Pid/);
     expect(browserEntry).not.toMatch(/next(?:Child|Spawn)Pid/);
@@ -113,7 +113,7 @@ describe("kernel task-ID authority", () => {
 });
 
 type TaskAuthorityWorker = ReturnType<
-  typeof createCentralizedKernelWorkerTestDouble
+  typeof createKernelDriverTestDouble
 >;
 type TaskAuthorityChannel = ReturnType<
   TaskAuthorityWorker["testAuthority"][
@@ -161,7 +161,7 @@ function createTaskAuthorityHarness(
       ? options.kernelExports(kernelMemory)
       : options.kernelExports),
   };
-  const worker = createCentralizedKernelWorkerTestDouble({
+  const worker = createKernelDriverTestDouble({
     callbacks: options.callbacks,
   });
   const scratchPointer = installKernelWorkerTestScratch(

@@ -1,8 +1,8 @@
-/** Real guest libuv controls through NodeKernelHost; no Node.js bootstrap. */
+/** Real guest libuv controls through NodeComputer; no Node.js bootstrap. */
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { resolveBinary } from "../../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../../host/src/shared/binary-resolver";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
 
 const [programArgument, reportArgument] = process.argv.slice(2);

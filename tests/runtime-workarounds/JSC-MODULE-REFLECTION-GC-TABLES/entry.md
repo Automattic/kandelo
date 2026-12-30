@@ -49,7 +49,7 @@ could start.
 
 ## Workaround and its cost
 
-`host/src/wasm-module-reflection.ts` keeps a `WeakMap` from each
+`host/src/program/wasm-module-reflection.ts` keeps a `WeakMap` from each
 `WebAssembly.Module` Kandelo compiles to import and export descriptors that
 the kernel's reader of Wasm files (`crates/wasm-artifact`) took from the exact
 bytes it compiled. `wasmModuleImports` and `wasmModuleExports` answer from that
@@ -59,18 +59,18 @@ compile cache now registers its modules too.
 
 Tagged sites:
 
-- `host/src/wasm-module-reflection.ts`: the registry and its readers.
-- `host/src/wasm-module-cache.ts`: `#compileBytes` registers each module
+- `host/src/program/wasm-module-reflection.ts`: the registry and its readers.
+- `host/src/kernel/wasm-module-cache.ts`: `#compileBytes` registers each module
   the kernel worker compiles.
-- `host/src/worker-main.ts`: the process worker registers the program
+- `host/src/program/main.ts`: the process worker registers the program
   module, each archived `dlopen` activation and each thread's module.
-- `host/src/dylink.ts`: side modules register their descriptors. Two checks of
+- `host/src/program/dylink.ts`: side modules register their descriptors. Two checks of
   a program's imports there were added in #1884 with direct
   `WebAssembly.Module.imports()` calls. On an affected Safari, every
   fork-instrumented program then failed to start with this TypeError, which
   is how the 2026-12-17 user report arose. Rust makes these checks now
   (`crates/wasm-artifact/src/loading.rs`).
-- `host/src/fork-module-state.ts`: reads fork imports through the registry.
+- `host/src/program/fork-module-state.ts`: reads fork imports through the registry.
 
 Cost: a small descriptor array per live module. The reader is run in any case.
 A module an embedder compiles without registering descriptors still uses the
@@ -171,7 +171,7 @@ The exit condition is that Safari's system JavaScriptCore stops throwing:
 Record that as a `safari` observation with `reproduced = false` and set the
 status to `fixed-upstream`.
 
-Then the registry in `host/src/wasm-module-reflection.ts` has no recorded
+Then the registry in `host/src/program/wasm-module-reflection.ts` has no recorded
 reason to exist: `wasmModuleImports` and `wasmModuleExports` can call the
 native API directly, and the `registerDecodedWasmModuleReflection` calls at the
 tagged sites can go. The registry also gives every engine the same

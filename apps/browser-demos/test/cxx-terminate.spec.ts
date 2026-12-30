@@ -1,5 +1,5 @@
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { runFetchedWasmProgram } from "./run-fetched-wasm-program";
 
 // The browser peer of host/test/cxx-terminate.test.ts: C++ allocation

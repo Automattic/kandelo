@@ -9,12 +9,12 @@
 
 import * as fs from "node:fs";
 import * as nodePath from "node:path";
-import { hostFilePositionForNodeRead, hostFilePositionToSafeNumber } from "../file-offset";
-import { decodeName, nativePath } from "../file-name";
+import { hostFilePositionForNodeRead, hostFilePositionToSafeNumber } from "../program/file-offset";
+import { decodeName, nativePath } from "../program/file-name";
 import { DIRENT_TYPES, OPEN_FLAGS, ST_RDONLY, STATFS_FLAGS } from "../generated/abi";
-import { backendPathconf } from "../pathconf";
+import { backendPathconf } from "../kernel/pathconf";
 import { nativeEntryInode } from "../platform/native-metadata";
-import { DEFAULT_STATFS_BLOCK_SIZE, DEFAULT_STATFS_NAMELEN } from "../statfs";
+import { DEFAULT_STATFS_BLOCK_SIZE, DEFAULT_STATFS_NAMELEN } from "../kernel/statfs";
 import type {
   HostFileOffset,
   HostFiles,
@@ -23,7 +23,7 @@ import type {
   PlatformIO,
   StatResult,
   StatfsResult,
-} from "../types";
+} from "../shared/types";
 import { HOST_FILES_OF_PROGRAMS, HOST_FILES_OF_WORKER } from "../generated/abi";
 import { HostChanges } from "./host-changes";
 import type { HostFileTable } from "./host-file-table";

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
-import { createKernelEntryGatedInstance, KernelEntryGate } from "../src/kernel-entry-gate";
-import { allocateKernelScratchRegion } from "../src/kernel-scratch";
+import { createKernelDriverTestDouble } from "../src/kernel/driver";
+import { createKernelEntryGatedInstance, KernelEntryGate } from "../src/kernel/entry-gate";
+import { allocateKernelScratchRegion } from "../src/kernel/scratch";
 import { CH_TOTAL_SIZE } from "../src/generated/abi";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 
@@ -35,7 +35,7 @@ function listening(drains: ((gate: KernelEntryGate) => void)[]) {
     memory, instance.exports.kernel_alloc_scratch as (capacity: number) => bigint,
     CH_TOTAL_SIZE, 8, "doorbell test scratch", instance,
   );
-  const worker = createCentralizedKernelWorkerTestDouble({}) as unknown as Record<string, any>;
+  const worker = createKernelDriverTestDouble({}) as unknown as Record<string, any>;
   worker.testAuthority.initializeKernelForTest({ instance, gate, mainScratch: scratch });
   worker.testAuthority.armDirectDoorbellForTest(DOORBELL);
   return { ring, finished };

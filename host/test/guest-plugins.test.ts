@@ -4,8 +4,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { tryResolveBinary } from "../src/binary-resolver";
-import { runGuestBuild } from "../src/node-guest-build";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
+import { runGuestBuild } from "../src/owner/node/guest-build";
 import { guestBuildPlan } from "./support/guest-build-plan";
 
 // Each build system builds, natively inside Kandelo, a program and a plugin

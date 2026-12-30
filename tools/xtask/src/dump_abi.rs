@@ -1709,7 +1709,7 @@ pub(crate) fn render_ts_module() -> String {
     // Phase 2 (Option A) RAW syscall set, projected from
     // wasm_posix_shared::host_raw_syscalls. These syscalls keep raw i64 args and
     // are never carried as an opaque record. The blind record fast-path in
-    // kernel-worker.ts asserts a RAW syscall never arrives with RECORD_MAGIC.
+    // kernel/driver.ts asserts a RAW syscall never arrives with RECORD_MAGIC.
     out.push_str(&format!(
         "/* Opaque channel-record sentinel (wasm_posix_shared::channel_record). */\n\
          export const RECORD_MAGIC = 0x{:08X} as const;\n\
@@ -2286,7 +2286,7 @@ pub(crate) fn render_ts_module() -> String {
         ),
         // The on-demand resume contract: the program's function table, the
         // generated module's imports and the generator module's interface
-        // (host/src/fork-on-demand-resume.ts).
+        // (host/src/program/fork-on-demand-resume.ts).
         (
             "WPK_FORK_RESUME_FUNCTIONS_EXPORT",
             shared::abi::WPK_FORK_RESUME_FUNCTIONS_EXPORT,
@@ -4130,7 +4130,7 @@ pub(crate) fn render_ts_module() -> String {
     //
     // These had no generator while their neighbours (open flags, mode bits,
     // syscall names) had one, so the TypeScript filesystem and
-    // `host/src/exec-target.ts` each hand-wrote the subset they needed.
+    // `host/src/kernel/exec-target.ts` each hand-wrote the subset they needed.
     //
     // Consumers that follow the negated-errno convention must negate
     // explicitly; see `images/vfs/lib/vfs-errors.ts`. Emitting the POSIX sign
@@ -6906,7 +6906,7 @@ fn render_kgpu_stream_header() -> String {
 }
 
 /// The request and the records of the process's list of shared libraries
-/// (`shared::libraries`), for `host/src/process-libraries.ts`.
+/// (`shared::libraries`), for `host/src/program/process-libraries.ts`.
 fn render_ts_libraries() -> String {
     use shared::libraries::*;
     let mut out = format!(
@@ -8082,7 +8082,7 @@ fn insert_syscall_metadata(syscalls: &mut BTreeMap<u32, String>, number: u32, na
 
 fn host_intercepted_syscalls() -> Value {
     // These syscall numbers are caught by the host *before* reaching the
-    // kernel's dispatcher (see `host/src/kernel-worker.ts`). They live
+    // kernel's dispatcher (see `host/src/kernel/driver.ts`). They live
     // outside `shared::Syscall` because they don't go through the same
     // channel handler. The snapshot still tracks them so add/remove/renumber
     // is caught by the structural drift check.

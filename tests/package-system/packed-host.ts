@@ -3,7 +3,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writ
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-import { resolveBinary } from "../../host/src/binary-resolver";
+import { resolveBinary } from "../../host/src/shared/binary-resolver";
 import { compileSdkFixture } from "../../host/test/support/compile-sdk-fixture";
 
 const repoRoot = resolve(import.meta.dirname, "../..");

@@ -14,7 +14,7 @@ const reusableKernelWorkerPath = resolve(
 );
 const browserKernelModulePath = resolve(
   __dirname,
-  "../../../host/src/browser-kernel-host.ts",
+  "../../../host/src/owner/browser/computer.ts",
 );
 const kernelOwnedBootModulePath = resolve(
   __dirname,
@@ -70,7 +70,7 @@ test("kernel allocations and reusable exports remain bounded under churn in Chro
     reusableKernelWorkerUrl,
     spawnChildPath,
   }) => {
-    const { BrowserKernel, internals } = await import(
+    const { BrowserComputer, internals } = await import(
       /* @vite-ignore */ browserKernelModuleUrl
     );
     const {
@@ -85,7 +85,7 @@ test("kernel allocations and reusable exports remain bounded under churn in Chro
       let stderr = "";
       const hostDiagnostics: Array<{ message: string }> = [];
       const decoder = new TextDecoder();
-      const kernel = new BrowserKernel({
+      const kernel = new BrowserComputer({
         onStdout: (_pid: number, bytes: Uint8Array) => {
           stdout += decoder.decode(bytes);
         },

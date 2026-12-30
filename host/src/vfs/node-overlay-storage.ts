@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import { basename, dirname, join } from "node:path";
-import type { StorageCloseLedger } from "../storage-close-ledger";
+import type { StorageCloseLedger } from "../kernel/storage-close-ledger";
 import { translateOpenFlags } from "./host-directories";
 import type { DiskDirectory } from "./disk-files";
 import { OverlayStorageFile, type OverlayStorageBackend } from "./overlay-storage";

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-import type { GuestTcpPeer } from "../types";
+import type { GuestTcpPeer } from "../shared/types";
 import type { HostTcpConnection, HostTcpService } from "../networking/host-tcp-service";
 import { UNKERNEL_WASM_BYTES, type LinuxDistro, type LinuxEngine, type LinuxInstance, type LinuxOptions, type LinuxProcess } from "./engine";
 import { LinuxInstances } from "./instances";

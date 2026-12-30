@@ -3,8 +3,8 @@ import { availableParallelism } from "node:os";
 import { expect, it } from "vitest";
 import { goRuntimeEnv } from "../../sdk/go-runtime-env.js";
 import { ABI_SYSCALLS } from "../src/generated/abi";
-import type { DirectSyscallCount } from "../src/process-answers";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import type { DirectSyscallCount } from "../src/owner/process-answers";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { createGoSdkImage, goSdkProbeOutput, goSdkProbeParallelism, goSdkProbePath } from "./fixtures/go-sdk-image";
 
 const probe = process.env.KANDELO_GO_SDK_PROBE;
@@ -27,7 +27,7 @@ async function runProbe(procs: ProbeProcs, kernelBytes?: ArrayBuffer): Promise<D
   let stdout = "";
   let stderr = "";
   const decoder = new TextDecoder();
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStdout: (_, bytes) => { stdout += decoder.decode(bytes); },
     onStderr: (_, bytes) => { stderr += decoder.decode(bytes); },
   });

@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 import {
   createSourceOnlyBinarySnapshotSession,
   tryResolveBinaries,
-} from "../src/binary-resolver";
-import { NodeKernelHost, internals, type NodeMachineOptions, type NodeMachineStartOptions } from "../src/node-kernel-host";
+} from "../src/shared/binary-resolver";
+import { NodeComputer, internals, type NodeMachineOptions, type NodeMachineStartOptions } from "../src/owner/node/computer";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import type { LazyDownloadEvent } from "../src/vfs/lazy-download-event";
 import { guestCompileCommand, guestCompilerCases } from "./fixtures/in-guest-compiler";
@@ -48,12 +48,12 @@ type CompilerCase = typeof guestCompilerCases[number];
 async function withGuest(
   start: Omit<NodeMachineStartOptions, "kernel">,
   onLazyDownload: NodeMachineOptions["onLazyDownload"],
-  check: (host: NodeKernelHost, run: GuestRun) => Promise<void>,
+  check: (host: NodeComputer, run: GuestRun) => Promise<void>,
 ): Promise<void> {
   let stdout = "";
   let stderr = "";
   const decoder = new TextDecoder();
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStdout: (_pid, bytes) => { stdout += decoder.decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += decoder.decode(bytes); },
   }, {
@@ -90,7 +90,7 @@ async function checkCompilerVersions(run: GuestRun): Promise<void> {
 }
 
 async function compileAndRun(
-  host: NodeKernelHost,
+  host: NodeComputer,
   run: GuestRun,
   sample: CompilerCase,
   compiler: Parameters<typeof guestCompileCommand>[1] = sample.compiler,
@@ -109,7 +109,7 @@ async function compileAndRun(
   return wasm!;
 }
 
-async function checkCompilerCase(host: NodeKernelHost, run: GuestRun, sample: CompilerCase): Promise<void> {
+async function checkCompilerCase(host: NodeComputer, run: GuestRun, sample: CompilerCase): Promise<void> {
   const original = await compileAndRun(host, run, sample);
   if ("alias" in sample) {
     // Keep both paths identical so the byte comparison isolates the driver name.

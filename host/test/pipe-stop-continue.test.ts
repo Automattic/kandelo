@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { ABI_SYSCALLS, WAIT_WUNTRACED } from "../src/generated/abi";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 const fixture = compileSdkFixture(
@@ -21,7 +21,7 @@ it.each([
   let resumed = false;
   const pty = mode.startsWith("pty-");
   const decoder = new TextDecoder();
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStdout: (_pid, data) => { output += decoder.decode(data); },
     onStderr: (_pid, data) => { stderr += decoder.decode(data); },
   }, {

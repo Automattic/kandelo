@@ -1,7 +1,7 @@
 import * as net from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { TcpNetworkBackend } from "../src/networking/tcp-backend";
-import type { NetworkIO } from "../src/types";
+import type { NetworkIO } from "../src/shared/types";
 import { NodePlatformIO } from "../src/vfs/host-directories";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";

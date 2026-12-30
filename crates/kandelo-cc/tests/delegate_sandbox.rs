@@ -73,7 +73,7 @@ impl Fixture {
         let mut config: Vec<(String, String)> = vec![
             ("mount".into(), format!("rw /work {}", self.path("mount"))),
             // The guest's sysroot is its /usr, so the roots are its headers
-            // and each library (host/src/sdk-tool-delegation.ts).
+            // and each library (host/src/owner/sdk-tool-delegation.ts).
             (
                 "sdk-root".into(),
                 format!("/usr/include {}", self.path("sdk/include")),

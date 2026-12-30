@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
-  createCentralizedKernelWorkerTestDouble,
-} from "../src/kernel-worker";
+  createKernelDriverTestDouble,
+} from "../src/kernel/driver";
 import {
   createKernelEntryGatedInstance,
   KernelEntryGate,
   KernelReentrantEntryError,
-} from "../src/kernel-entry-gate";
-import { allocateKernelScratchRegion } from "../src/kernel-scratch";
+} from "../src/kernel/entry-gate";
+import { allocateKernelScratchRegion } from "../src/kernel/scratch";
 import { CH_TOTAL_SIZE } from "../src/generated/abi";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 
@@ -76,7 +76,7 @@ function makeHarness(
     "network cleanup entry test scratch",
     gatedInstance,
   );
-  const worker = createCentralizedKernelWorkerTestDouble({
+  const worker = createKernelDriverTestDouble({
     io: options.io as any,
   }) as unknown as Record<string, any>;
   worker.testAuthority.initializeKernelForTest({

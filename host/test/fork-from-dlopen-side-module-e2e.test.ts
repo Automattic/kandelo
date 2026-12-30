@@ -10,9 +10,9 @@ import {
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NodePlatformIO } from "../src/vfs/host-directories";
-import { tryResolveBinary } from "../src/binary-resolver";
-import { libraryRefusal } from "../src/library-facts";
-import { LIBRARY_ROLES } from "../src/program-facts";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
+import { libraryRefusal } from "../src/program/library-facts";
+import { LIBRARY_ROLES } from "../src/program/program-facts";
 import { readLibrary, readProgramFacts } from "./support/wasm-reader";
 import {
   makeHostScratchTempRoot,

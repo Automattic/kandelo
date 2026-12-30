@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive } from "../../../images/vfs/scripts/vfs-image-helpers";
-import { sharedMemoryProgramPath } from "../../src/shared-memory-program";
+import { sharedMemoryProgramPath } from "../../src/program/shared-memory-program";
 import { compileSdkFixture, stampFixtureAbiContract } from "./compile-sdk-fixture";
 
 export const PTHREAD_PROGRAM = "/bin/probe";

@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { it } from "vitest";
 import { ABI_SYSCALLS as SYSCALLS, KIFS_STAT_CERTIFICATE as cert } from "../src/generated/abi";
 import { STAT_CACHE_SYSCALL_BITS } from "../src/generated/program-extensions";
-import { makeStatLeaseImport, StatLeasePublisher, StatLeaseReader } from "../src/stat-lease";
+import { makeStatLeaseImport, StatLeasePublisher, StatLeaseReader } from "../src/program/stat-lease";
 
 const encode = (name: string) => new TextEncoder().encode(name);
 const stat = (value: number) => new Uint8Array(cert.STAT_BYTES).fill(value);

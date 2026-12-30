@@ -13,7 +13,7 @@ import {
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const browserKernelModulePath = resolve(
   repoRoot,
-  "host/src/browser-kernel-host.ts",
+  "host/src/owner/browser/computer.ts",
 );
 // The Rust image writer. Its wasm arrives as bytes from Node, the shape the
 // program fixtures already use; the bridge no longer imports node builtins,
@@ -80,7 +80,7 @@ test("browser login and sudo-lite enforce real guest authentication", async ({
       password,
       passwordHash,
     }) => {
-      const { BrowserKernel } = await import(
+      const { BrowserComputer } = await import(
         /* @vite-ignore */ browserKernelModuleUrl
       );
       const { KandeloImageFs } = await import(
@@ -193,7 +193,7 @@ test("browser login and sudo-lite enforce real guest authentication", async ({
         const stdoutDecoder = new TextDecoder();
         const stderrDecoder = new TextDecoder();
         const terminalDecoder = new TextDecoder();
-        const kernel = new BrowserKernel({
+        const kernel = new BrowserComputer({
           maxWorkers: 4,
           onStdout(_pid: number, data: Uint8Array) {
             stdout += stdoutDecoder.decode(data, { stream: true });

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { zstdCompressSync } from "node:zlib";
 import { expect, test, type BrowserContext, type Page, type PlaywrightWorkerArgs, type TestInfo } from "../playwright-test";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { tryResolveBinary } from "../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../host/src/shared/binary-resolver";
 
 const repoRoot = resolve(fileURLToPath(new URL(".", import.meta.url)), "../../..");
 const imageModulePath = [
@@ -157,7 +157,7 @@ test("Kandelo page says that storage is short, and leads to the Library", async 
       const Native = window.Worker;
       window.Worker = class extends Native {
         constructor(url: string | URL, options?: WorkerOptions) {
-          super(String(url).includes("browser-kernel-worker-entry") ? replacement : url, options);
+          super(String(url).includes("kernel-worker") ? replacement : url, options);
         }
       };
     }, worker);

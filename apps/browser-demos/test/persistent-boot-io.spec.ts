@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { persistentBaseFixture, persistentColdPayloadRange } from "../../../host/test/fixtures/persistent-base-image";
 import { opfsTest as test } from "./support/opfs-page";
 
@@ -24,7 +24,7 @@ test(`OPFS file reads read little more than what is asked for`, async ({ page, b
       let worker: Worker | undefined;
       globalThis.Worker = class extends NativeWorker {
         constructor(url: string | URL, options?: WorkerOptions) {
-          const kernel = String(url).includes("browser-kernel-worker-entry");
+          const kernel = String(url).includes("kernel-worker");
           super(kernel ? parameters.measuredWorkerUrl : url, options);
           if (kernel) worker = this;
         }
@@ -42,10 +42,10 @@ test(`OPFS file reads read little more than what is asked for`, async ({ page, b
         if (base === undefined) throw new Error("reads of the disk were not observed");
         return base;
       };
-      const { BrowserKernel, internals } = await import(parameters.browserKernelUrl) as typeof import("../../../host/src/browser-kernel-host");
+      const { BrowserComputer, internals } = await import(parameters.browserKernelUrl) as typeof import("../../../host/src/owner/browser/computer");
       const root = await navigator.storage.getDirectory();
       const directory = await root.getDirectoryHandle(name, { create: true });
-      let active: InstanceType<typeof BrowserKernel> | undefined;
+      let active: InstanceType<typeof BrowserComputer> | undefined;
       let clean = false;
       let inputClosed = false;
       try {
@@ -55,7 +55,7 @@ test(`OPFS file reads read little more than what is asked for`, async ({ page, b
         await response.body.pipeTo(await base.createWritable());
         inputClosed = true;
         const kernelWasm = await (await fetch(parameters.kernelUrl)).arrayBuffer();
-        active = new BrowserKernel({ maxPages: 1024 }, { kernelMaxPages: 1024, memoryProfile: "constrained" });
+        active = new BrowserComputer({ maxPages: 1024 }, { kernelMaxPages: 1024, memoryProfile: "constrained" });
         await active.start({ from: { file: base }, kernel: kernelWasm, savedComputer: { name } });
         const before = await statistics();
         const offset = 5 * 1024 * 1024 + 37;
@@ -81,7 +81,7 @@ test(`OPFS file reads read little more than what is asked for`, async ({ page, b
         }
       }
     }, { imageUrl, kernelUrl,
-      browserKernelUrl: new URL(`/@fs/${resolve(repository, "host/src/browser-kernel-host.ts")}`, baseURL).href,
+      browserKernelUrl: new URL(`/@fs/${resolve(repository, "host/src/owner/browser/computer.ts")}`, baseURL).href,
       measuredWorkerUrl: new URL(`/@fs/${resolve(repository, "apps/browser-demos/test/fixtures/persistent-io-kernel-worker.ts")}?worker_file&type=module`, baseURL).href });
     await testInfo.attach("persistent-file-physical-reads", { body: JSON.stringify(measurement), contentType: "application/json" });
     expect(measurement.bytes).toBeGreaterThan(0);
@@ -115,7 +115,7 @@ test(`an OPFS restart leaves the contents of files alone`, async ({ page, baseUR
       const name = `boot-io-${crypto.randomUUID()}`;
       globalThis.Worker = class extends NativeWorker {
         constructor(url: string | URL, options?: WorkerOptions) {
-          const kernel = String(url).includes("browser-kernel-worker-entry");
+          const kernel = String(url).includes("kernel-worker");
           super(kernel ? measuredWorkerUrl : url, options);
           if (kernel) {
             workers.push(this);
@@ -124,11 +124,11 @@ test(`an OPFS restart leaves the contents of files alone`, async ({ page, baseUR
           }
         }
       };
-      const { BrowserKernel } = await import(browserKernelUrl) as typeof import("../../../host/src/browser-kernel-host");
+      const { BrowserComputer } = await import(browserKernelUrl) as typeof import("../../../host/src/owner/browser/computer");
       const root = await navigator.storage.getDirectory();
       const directory = await root.getDirectoryHandle(name, { create: true });
       const journals: string[] = [];
-      let active: InstanceType<typeof BrowserKernel> | undefined;
+      let active: InstanceType<typeof BrowserComputer> | undefined;
       const measurements: Array<{ contentBytes: number; physicalBytes: number; bytes: number; calls: number; maxRequest: number; touchedPayload: boolean }> = [];
       try {
         const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
@@ -141,7 +141,7 @@ test(`an OPFS restart leaves the contents of files alone`, async ({ page, baseUR
           const journalName = `${name}-${fixture.contentBytes}`;
           journals.push(journalName);
           const boot = async (existing: boolean) => {
-            active = new BrowserKernel({ maxPages: 1024 }, { kernelMaxPages: 1024, memoryProfile: "constrained" });
+            active = new BrowserComputer({ maxPages: 1024 }, { kernelMaxPages: 1024, memoryProfile: "constrained" });
             await active.start({
               from: { file },
               kernel: kernelWasm,
@@ -182,7 +182,7 @@ test(`an OPFS restart leaves the contents of files alone`, async ({ page, baseUR
         }
       }
     }, {
-      browserKernelUrl: new URL(`/@fs/${resolve(repository, "host/src/browser-kernel-host.ts")}`, baseURL).href,
+      browserKernelUrl: new URL(`/@fs/${resolve(repository, "host/src/owner/browser/computer.ts")}`, baseURL).href,
       measuredWorkerUrl: new URL(`/@fs/${resolve(repository, "apps/browser-demos/test/fixtures/persistent-io-kernel-worker.ts")}?worker_file&type=module`, baseURL).href,
       kernelUrl, fixtures,
     });

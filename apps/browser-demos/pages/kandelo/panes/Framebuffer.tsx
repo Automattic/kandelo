@@ -12,7 +12,7 @@
 // focus back to the UI.
 
 import * as React from "react";
-import { useDemoExchange, useKernelHost, usePresentation, useStatus } from "../kernel-host/react";
+import { useDemoExchange, useActiveComputer, usePresentation, useStatus } from "../kernel-host/react";
 import {
   attachPointerLockMouse,
   type PointerLockMouseHandle,
@@ -54,7 +54,7 @@ export interface FramebufferProps {
 }
 
 export const Framebuffer: React.FC<FramebufferProps> = ({ autoFocus = false, onDockControlsChange, activityTerminalPath }) => {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const status = useStatus();
   const exchangeHints = useDemoExchange();
   const presentation = usePresentation();

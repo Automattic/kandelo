@@ -8,7 +8,7 @@ import {
   KernelEntryGate,
   KernelReentrantEntryError,
   validatedKernelEntryCallable,
-} from "../src/kernel-entry-gate";
+} from "../src/kernel/entry-gate";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 
 function testInstance(
@@ -907,7 +907,7 @@ describe("KernelEntryGate", () => {
     // reporting intrinsics before any untrusted kernel callback can replace
     // them.
     const { KernelEntryGate: FreshKernelEntryGate } = await import(
-      "../src/kernel-entry-gate"
+      "../src/kernel/entry-gate"
     );
     const gate = new FreshKernelEntryGate();
     const order: string[] = [];
@@ -975,7 +975,7 @@ describe("KernelEntryGate", () => {
     // The kernel Worker may have been asleep waiting for the lock when a
     // process Worker died holding it; the Worker supervisor's poison ends
     // that wait in a trap. No entry can run again, and the failure names
-    // the dead holder (host/src/kernel.ts reads it from the lock word).
+    // the dead holder (host/src/kernel/instance.ts reads it from the lock word).
     const reported: Error[] = [];
     const gate = new KernelEntryGate((error) => { reported.push(error); });
     gate.setKernelLock({

@@ -51,7 +51,7 @@ exists to avoid.
 
 ## The measurement is real
 
-`performDestroy` in `host/src/browser-kernel-worker-entry.ts` already computes
+`performDestroy` in `host/src/kernel/browser/kernel-worker.ts` already computes
 the numbers; nothing new has to be counted.
 
 - Phase 1 — `killAllBlockedForTeardown()` returns `Set<number>`, the pids it
@@ -61,7 +61,7 @@ the numbers; nothing new has to be counted.
 - Phase 3 — iterates `[...processes.entries()]`, terminating stragglers and
   thread workers. Also countable.
 
-`host/src/node-kernel-worker-entry.ts` carries the same three phases, the same
+`host/src/kernel/node/kernel-worker.ts` carries the same three phases, the same
 1500 ms / 15 ms constants, and a comment stating the phases mirror the browser
 entry. This is the same change twice, not a browser feature with a Node stub.
 
@@ -77,7 +77,7 @@ unaffected. It did move `startBoot`, which now begins at `live-setup.ts:702`.
 ### 1. The signal (worker protocol, both hosts)
 
 A `destroy_progress` message joins `KernelToMainMessage` in **both**
-`host/src/browser-kernel-protocol.ts` and `host/src/node-kernel-protocol.ts`,
+`host/src/owner/browser/messages.ts` and `host/src/owner/node/messages.ts`,
 alongside the existing `lazy_download` message it is modelled on:
 
 ```ts

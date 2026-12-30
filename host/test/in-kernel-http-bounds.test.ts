@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
-import { createKernelEntryGatedInstance, KernelEntryGate } from "../src/kernel-entry-gate";
-import { allocateKernelScratchRegion } from "../src/kernel-scratch";
+import { createKernelDriverTestDouble } from "../src/kernel/driver";
+import { createKernelEntryGatedInstance, KernelEntryGate } from "../src/kernel/entry-gate";
+import { allocateKernelScratchRegion } from "../src/kernel/scratch";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 import { DEVICE_NOTICE_WIRE, ERRNO, SETTLED } from "../src/generated/abi";
 
@@ -46,7 +46,7 @@ describe("the host's side of a request to a server in the machine", () => {
         return 1;
       },
     };
-    const worker = createCentralizedKernelWorkerTestDouble();
+    const worker = createKernelDriverTestDouble();
     const gate = new KernelEntryGate();
     const rawInstance = createKernelScratchTestInstance(4, memory, () => exports, () => 1024, 4, Object.keys(exports));
     const instance = createKernelEntryGatedInstance(rawInstance, gate);

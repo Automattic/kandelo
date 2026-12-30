@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { NodeKernelHost, internals } from '../src/node-kernel-host';
+import { NodeComputer, internals } from '../src/owner/node/computer';
 import { createRustCargoImage, resolveRustCargoArtifacts } from './fixtures/rust-cargo';
 import { rustCompilerEnv } from './fixtures/rust-compiler';
 import { exerciseRustCoverage } from './fixtures/rust-coverage';
@@ -16,7 +16,7 @@ describe.skipIf(!available)('Rust coverage inside Kandelo',()=>{
   const [kernel,bundle]=paths.map(path=>readFileSync(path!));
   const {image,assets}=await createRustCargoImage(bundle!,rustCoverageFiles);
   const work=mkdtempSync(join(tmpdir(),'kandelo-rust-coverage-'));
-  const host=new NodeKernelHost({maxWorkers:8});
+  const host=new NodeComputer({maxWorkers:8});
   try{
    await internals(host).start({
      from: image,

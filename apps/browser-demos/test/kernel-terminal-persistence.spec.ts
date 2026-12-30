@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { ABI_SYSCALLS } from "../../../host/src/generated/abi";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
@@ -36,9 +36,9 @@ for (const { stopped, resume } of [
         await page.route(programUrl, route => route.fulfill({ body: readFileSync(resolveBinary("programs/wasm32/coreutils/coreutils.wasm")) }));
         await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
         await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-        const hostPath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+        const hostPath = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
         await page.evaluate(async ({ hostUrl, kernelUrl, programUrl, imageUrl, sleepingSyscalls }) => {
-          const { BrowserKernel, internals } = await import(hostUrl);
+          const { BrowserComputer, internals } = await import(hostUrl);
           const diagnostics: string[] = [];
           const exits: number[] = [];
           const audioFailures: string[] = [];
@@ -52,7 +52,7 @@ for (const { stopped, resume } of [
           await writer.close();
           const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
           const boot = async (requireExisting: boolean) => {
-            const kernel = new BrowserKernel({
+            const kernel = new BrowserComputer({
               maxWorkers: 4,
               onHostDiagnostic: (event: { message: string }) => diagnostics.push(event.message),
             }, {

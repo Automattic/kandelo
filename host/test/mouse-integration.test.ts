@@ -2,7 +2,7 @@ import { reportInput } from "./support/machine-requests";
 import { describe, expect, it } from "vitest";
 import { HOST_INPUT_WIRE } from "../src/generated/abi";
 import { hostPointerRecord } from "../src/input/host-input";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 const program = tryResolveBinary("programs/mousetest.wasm");

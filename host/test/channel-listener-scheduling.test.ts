@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  createCentralizedKernelWorkerTestDouble,
-} from "../src/kernel-worker";
+  createKernelDriverTestDouble,
+} from "../src/kernel/driver";
 import {
   ABI_SYSCALLS,
   CHANNEL_REQUEST,
@@ -248,7 +248,7 @@ function createScheduler(
   const handleChannel = vi.spyOn(exports, "kernel_channel_request");
   const kernelExports: Record<string, any> = { ...exports, kernel_wait_next_timeout_ns: vi.fn(() => -1n) };
   const answer = reportAnswers(kernelExports, kernelMemory, channels.answer);
-  const worker = Object.assign(createCentralizedKernelWorkerTestDouble(), {
+  const worker = Object.assign(createKernelDriverTestDouble(), {
     processes: new Map([[pid, { pid, execGeneration: 0n, memory, source: memory, channels: [channel] }]]),
   });
   worker.channelListeners.batch = 1;

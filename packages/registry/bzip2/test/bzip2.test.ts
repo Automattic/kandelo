@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../../host/src/shared/binary-resolver";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
 
 const bzip2Binary = tryResolveBinary("programs/bzip2.wasm");

@@ -3,9 +3,9 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { findRepoRoot, tryResolveBinary } from "../src/binary-resolver";
-import { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload } from "../src/constants";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { findRepoRoot, tryResolveBinary } from "../src/shared/binary-resolver";
+import { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload } from "../src/shared/constants";
+import { NodeComputer } from "../src/owner/node/computer";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { KANDELO_DEMO_CONFIG_PATH } from "../../web-libs/kandelo-session/src/demo-config";
 import {
@@ -95,7 +95,7 @@ describe.skipIf(extended === null || kernelPath === null)("shell with optional c
     let stdout = "";
     let stderr = "";
     const lazy: string[] = [];
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       maxWorkers: 10,
       // DUB fetches its dependency from code.dlang.org.
       enableTcpNetwork: true,

@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
+import { createKernelDriverTestDouble } from "../src/kernel/driver";
 import {
   createKernelEntryGatedInstance,
   KernelEntryGate,
-} from "../src/kernel-entry-gate";
-import { allocateKernelScratchRegion } from "../src/kernel-scratch";
+} from "../src/kernel/entry-gate";
+import { allocateKernelScratchRegion } from "../src/kernel/scratch";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 
 /**
@@ -55,7 +55,7 @@ function resolutionHarness() {
   // The Worker's own task queue, run by the test.
   const tasks: Array<() => void> = [];
   vi.stubGlobal("setImmediate", (task: () => void) => { tasks.push(task); return tasks.length; });
-  const worker = createCentralizedKernelWorkerTestDouble();
+  const worker = createKernelDriverTestDouble();
   worker.testAuthority.initializeKernelForTest({ instance, gate, mainScratch: scratch, tcpScratch: scratch });
   /** Queue an unrelated ingress (an audio frame, say) behind an active entry. */
   const queueOtherIngress = (label: string) => {

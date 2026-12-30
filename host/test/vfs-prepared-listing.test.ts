@@ -2,18 +2,18 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { virtualInspection } from "./support/virtual-inspection";
 import { inspectionImage, INSPECTION_MUTATION } from "./support/inspection-image";
 
-const hosts: NodeKernelHost[] = [];
+const hosts: NodeComputer[] = [];
 const directories: string[] = [];
 afterEach(async () => {
   for (const host of hosts.splice(0)) await host.destroy();
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-async function machine(large = false, foreign = false): Promise<NodeKernelHost> {
+async function machine(large = false, foreign = false): Promise<NodeComputer> {
   let extraMounts: Array<{ mountPoint: string; hostPath: string }> | undefined;
   if (foreign) {
     const directory = mkdtempSync(join(tmpdir(), "kandelo-inspection-foreign-"));
@@ -21,7 +21,7 @@ async function machine(large = false, foreign = false): Promise<NodeKernelHost> 
     writeFileSync(join(directory, "data"), "foreign bytes");
     extraMounts = [{ mountPoint: "/foreign", hostPath: directory }];
   }
-  const host = new NodeKernelHost({ extraMounts });
+  const host = new NodeComputer({ extraMounts });
   hosts.push(host);
   await host.start({ from: await inspectionImage(large) });
   return host;
@@ -31,7 +31,7 @@ describe("worker-side VFS listing and stat", () => {
   it("inspects live procfs descriptors and device entries through guest close and reaping", async () => {
     const listeners = new Map<number, (data: Uint8Array) => void>();
     const buffered = new Map<number, Uint8Array[]>();
-    const host = new NodeKernelHost({}, { onPtyOutput: (pid, data) => {
+    const host = new NodeComputer({}, { onPtyOutput: (pid, data) => {
       const listener = listeners.get(pid);
       if (listener) listener(data);
       else buffered.set(pid, [...(buffered.get(pid) ?? []), data]);

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import { MEMORY_GROUP_MODULE } from "../../src/generated/program-extensions";
-import { sharedMemoryProgramPath } from "../../src/shared-memory-program";
+import { sharedMemoryProgramPath } from "../../src/program/shared-memory-program";
 import { ensureDirRecursive, writeVfsBinary } from "../../../images/vfs/lib/image-helpers";
 import type { VfsImageFilesystem } from "../../../images/vfs/lib/vfs-image-filesystem";
 

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { nodeStorage, openNodeOverlayStorage } from "../src/vfs/node-overlay-storage";
 import { OpfsOverlayStorageFile, OverlayStorageFile, OverlayStorageUnexpectedEofError, type OverlayStorageBackend } from "../src/vfs/overlay-storage";
-import { StorageCloseLedger } from "../src/storage-close-ledger";
+import { StorageCloseLedger } from "../src/kernel/storage-close-ledger";
 
 describe("private Node overlay storage", () => {
   it("keeps positioned writes and flushes on the underlying file until ledger close", () => {

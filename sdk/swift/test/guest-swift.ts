@@ -3,8 +3,8 @@
 // browser host, from the same image (host/test/fixtures/swift-compiler.ts).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload } from "../../../host/src/constants";
-import { NodeKernelHost, internals } from "../../../host/src/node-kernel-host";
+import { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload } from "../../../host/src/shared/constants";
+import { NodeComputer, internals } from "../../../host/src/owner/node/computer";
 import { readRustCompilerJob as readGuestJob } from "../../../host/test/fixtures/rust-guest-job";
 import {
   createSwiftCompilerImage, swiftCompileArgv, swiftCompilerEnv, swiftLinkArgv,
@@ -22,7 +22,7 @@ assert.equal(kernelAbi?.byteLength, 32, "kernel is missing its program ABI contr
 const { image, assets } = await createSwiftCompilerImage(swift!, sdk!, instrumenter!);
 
 let sequence = 0;
-async function run(host: NodeKernelHost, path: string, argv: string[]) {
+async function run(host: NodeComputer, path: string, argv: string[]) {
   const id = `swift-guest-${++sequence}`;
   console.log(argv.join(" "));
   const started = Date.now();
@@ -39,7 +39,7 @@ async function run(host: NodeKernelHost, path: string, argv: string[]) {
   return result;
 }
 
-const host = new NodeKernelHost({ maxWorkers: 8 });
+const host = new NodeComputer({ maxWorkers: 8 });
 try {
   await internals(host).start({ from: image, kernel: kernel.slice(0), lazyFiles: { closedAssets: assets } });
   const version = await run(host, "/usr/bin/swift-frontend", ["swift-frontend", "--version"]);

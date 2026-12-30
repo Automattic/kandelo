@@ -1,15 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  createCentralizedKernelWorkerTestDouble,
-  type CentralizedKernelWorker,
-} from "../src/kernel-worker";
+  createKernelDriverTestDouble,
+  type KernelDriver,
+} from "../src/kernel/driver";
 import {
   createKernelEntryGatedInstance,
   KernelEntryGate,
   KernelReentrantEntryError,
-} from "../src/kernel-entry-gate";
-import { allocateKernelScratchRegion } from "../src/kernel-scratch";
+} from "../src/kernel/entry-gate";
+import { allocateKernelScratchRegion } from "../src/kernel/scratch";
 import {
   CH_TOTAL_SIZE,
   PROGRAM_START,
@@ -23,7 +23,7 @@ const KERNEL_EXPORT_NAMES = [
 ] as const;
 
 interface ProcessEntryHarness {
-  readonly worker: CentralizedKernelWorker;
+  readonly worker: KernelDriver;
   readonly gatedInstance: WebAssembly.Instance;
   readonly kernelMemory: WebAssembly.Memory;
   readonly implementations: Record<string, unknown>;
@@ -64,7 +64,7 @@ function makeHarness(
     "process registration entry test scratch",
     gatedInstance,
   );
-  const worker = createCentralizedKernelWorkerTestDouble();
+  const worker = createKernelDriverTestDouble();
   const authority = (
     worker as unknown as {
       readonly testAuthority: {

@@ -1,8 +1,8 @@
 import { initWithEngine } from "./support/kernel-engine";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { resolveBinary } from "../src/binary-resolver";
-import { createWasmPosixKernelTestHarness, getWasmPosixKernelRuntimeAccess } from "../src/kernel";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import { createKernelInstanceTestHarness, getKernelInstanceRuntimeAccess } from "../src/kernel/instance";
 import { NodeTimeProvider } from "../src/vfs/time";
 import { ABI_SYSCALLS, CH_ARGS, CH_ARG_SIZE, CH_DATA, CH_ERRNO, CH_RETURN, CH_SYSCALL, CH_TOTAL_SIZE, SETTLED } from "../src/generated/abi";
 
@@ -25,7 +25,7 @@ describe("kernel shared-mapping lazy boundaries", () => {
     let epoch = -1n;
     let memoryChanges = 0;
     let parks = 0;
-    const kernel = createWasmPosixKernelTestHarness({
+    const kernel = createKernelInstanceTestHarness({
       config: {},
       io: new NodeTimeProvider(),
       callbacks: {
@@ -43,7 +43,7 @@ describe("kernel shared-mapping lazy boundaries", () => {
         return WebAssembly.instantiate(module, imports);
       },
     });
-    const access = getWasmPosixKernelRuntimeAccess(kernel);
+    const access = getKernelInstanceRuntimeAccess(kernel);
     const exports = access.instance()!.exports as Record<string, Function>;
     const verifies = typeof exports.kernel_shared_mapping_proofs_verified === "function";
     const pid = exports.kernel_create_process() as number;

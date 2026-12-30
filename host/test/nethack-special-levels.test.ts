@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { tryResolveBinaries } from "../src/binary-resolver";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { tryResolveBinaries } from "../src/shared/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import type { ClosedLazyAsset } from "../src/vfs/closed-lazy-assets";
 
 // NetHack's special levels (the Oracle, Sokoban, Minetown, the quest...) are
@@ -74,7 +74,7 @@ describe.skipIf(!available)("NetHack special levels (Node host, shell product)",
   it("loads special levels from nhdat", async () => {
     let pty = "";
     let output = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
     }, {

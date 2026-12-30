@@ -4,7 +4,7 @@ import type { Page, Worker } from "../../playwright-test";
 // ruling H12, Review focus 3).
 //
 // The GPU worker is a nested worker: the kernel worker creates it
-// (host/src/kgpu-browser.ts). Three observations, because the engines
+// (host/src/kgpu/browser/start.ts). Three observations, because the engines
 // differ in what a test can see:
 //
 // - Playwright lists nested workers on Chromium and Firefox but not on
@@ -20,7 +20,7 @@ import type { Page, Worker } from "../../playwright-test";
 //   realm. Created == terminated for a realm shows that the host's own
 //   retirement path (KgpuHost.terminate) ran.
 // - A machine switch then terminates the kernel worker realm
-//   (BrowserKernel.destroy), so the realm must leave the list.
+//   (BrowserComputer.destroy), so the realm must leave the list.
 //
 // What no engine shows a test: the WebGL 2 context inside the GPU worker.
 // It is the worker's own object, so it goes with the worker; on WebKit,

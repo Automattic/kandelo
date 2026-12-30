@@ -5,7 +5,7 @@ import { getEnvironmentData, setEnvironmentData } from "node:worker_threads";
 import type { WorkerOptions } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
 import { hostFileReadImage } from "./fixtures/host-file-read-image";
-import { resolveBinary } from "../src/binary-resolver";
+import { resolveBinary } from "../src/shared/binary-resolver";
 
 vi.mock("node:worker_threads", async importOriginal => {
   const actual = await importOriginal<typeof import("node:worker_threads")>();
@@ -18,14 +18,14 @@ vi.mock("node:worker_threads", async importOriginal => {
   } };
 });
 
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 
 const kernelBytes = readFileSync(resolveBinary("kernel.wasm"));
 
 it("bounds whole-file reads without truncating links, short reads or executable loading", async () => {
   const directory = mkdtempSync(join(tmpdir(), "kandelo-read-budget-"));
   const previous = getEnvironmentData("kandelo-short-file-read");
-  let active: NodeKernelHost | undefined;
+  let active: NodeComputer | undefined;
   try {
     const fixture = hostFileReadImage(directory);
     const foreign = join(directory, "foreign");
@@ -36,7 +36,7 @@ it("bounds whole-file reads without truncating links, short reads or executable 
     const measured = new Int32Array(counts);
     setEnvironmentData("kandelo-short-file-read", { path: shortFile, bytes: fixture.value, counts });
     const boot = async (existing: boolean) => {
-      active = new NodeKernelHost({
+      active = new NodeComputer({
         maxPages: 1024,
         maxWorkers: 1,
         extraMounts: [{ mountPoint: "/foreign", hostPath: foreign }],

@@ -3,7 +3,7 @@
 // The kernel decides whether a reset device restarts (ruling G6, Rust);
 // the kernel worker relays each decision as a GpuDeviceState, the host
 // reports it through `onGpuDeviceState`, and the embedder hands it to
-// `KernelHost.setGpuDeviceState`. This module only says what a display
+// `ActiveComputer.setGpuDeviceState`. This module only says what a display
 // pane shows for that state, and what its control does: the policy stays
 // in Rust, and nothing here decides a restart on its own.
 import type { GpuDeviceState } from "../../../host/src/kgpu/kgpu-host";
@@ -25,7 +25,7 @@ export interface GpuDeviceNotice {
 }
 
 /** The notice for `state`, or null while the device is up (or has never
- * been reset). `restartGpu` is the host's (`KernelHost.restartGpu`). */
+ * been reset). `restartGpu` is the host's (`ActiveComputer.restartGpu`). */
 export function gpuDeviceNotice(
   state: GpuDeviceState | null,
   restartGpu: () => Promise<void>,

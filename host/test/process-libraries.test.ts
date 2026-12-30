@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { DylinkForkLibraryState } from "../src/dylink";
+import type { DylinkForkLibraryState } from "../src/program/dylink";
 import { LIBRARIES_OP as OP } from "../src/generated/abi";
-import { createLibraryImage, installLibraryImages } from "../src/library-image";
-import { LibraryReplica, type LibraryList } from "../src/process-libraries";
+import { createLibraryImage, installLibraryImages } from "../src/program/library-image";
+import { LibraryReplica, type LibraryList } from "../src/program/process-libraries";
 import { libraryListFixture } from "./support/library-list";
 
 const bytes = (value: number, length = 24): Uint8Array => new Uint8Array(length).fill(value);

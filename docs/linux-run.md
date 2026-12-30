@@ -20,8 +20,8 @@ Previously saved images retain the packages they were built with. On Node,
 partial image. A script can call `linux-run --enable` before its first Linux
 command to record consent for that shell session.
 
-Development hosts can opt in with the `linux` option on `NodeKernelHost`
-or `BrowserKernel`. In the browser development app, add `linuxRun=1` to
+Development hosts can opt in with the `linux` option on `NodeComputer`
+or `BrowserComputer`. In the browser development app, add `linuxRun=1` to
 the URL query. The Linux SDK and image load on first use. The base distro images
 are read-only. Linux saves changes to its own filesystem in the Kandelo user's
 home.

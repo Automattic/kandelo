@@ -2,8 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { tryResolveBinary } from "../src/binary-resolver";
-import { LIBRARY_ROLES } from "../src/program-facts";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
+import { LIBRARY_ROLES } from "../src/program/program-facts";
 import { readProgramFacts } from "./support/wasm-reader";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import {

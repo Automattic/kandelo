@@ -29,7 +29,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
 import { runCentralizedProgram } from "./centralized-test-helper";
-import { signalExitStatus, SIGFPE, SIGILL, SIGSEGV } from "../src/trap-signals";
+import { signalExitStatus, SIGFPE, SIGILL, SIGSEGV } from "../src/program/trap-signals";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const wasmTrapBin = join(__dirname, "../../examples/wasm_trap_test.wasm");

@@ -5,8 +5,8 @@ import { modeledSlotChannel, playGuestsOf } from "./support/mock-channels";
 import {
   createKernelEntryGatedInstance,
   KernelEntryGate,
-} from "../src/kernel-entry-gate";
-import { allocateKernelScratchRegion } from "../src/kernel-scratch";
+} from "../src/kernel/entry-gate";
+import { allocateKernelScratchRegion } from "../src/kernel/scratch";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 
 interface KernelWorkerTestAuthority {

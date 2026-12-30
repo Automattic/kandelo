@@ -8,7 +8,7 @@ import { startDeferredArchiveServer } from "./fixtures/deferred-archive-server";
 import { hostTransportMetadataImage } from "./fixtures/host-transport-metadata-image";
 import { developmentInodeCapacityImage, developmentInodeCapacityScript } from "./fixtures/development-inode-capacity";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 
 const repoRoot = join(import.meta.dirname, "../..");
 const sourceOnly = join(repoRoot, "local-binaries/source-only-v1");
@@ -26,7 +26,7 @@ it("creates and recovers more small files than the old shell headroom on Node", 
   try {
     for (const phase of ["create", "recover"]) {
       const output: string[] = [];
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
         onStderr: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
       }, {
@@ -67,7 +67,7 @@ it.skipIf(!existsSync(kernel))("starts from an image with megabytes of addresses
   try {
     // The kernel reads the addresses where they are, when it needs one.
     for (const start of ["unsaved", "first", "second"]) {
-      const computer = new NodeKernelHost({}, { kernelMaxPages: 4096 });
+      const computer = new NodeComputer({}, { kernelMaxPages: 4096 });
       closed = false;
       try {
         await computer.start({ from: rootfsImage, kernel: kernelWasm.buffer,
@@ -103,7 +103,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
     try {
       for (const recovered of [false, true]) {
         const output: string[] = [];
-        const host = new NodeKernelHost({
+        const host = new NodeComputer({
           onStdout: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
           onStderr: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
         }, {
@@ -157,7 +157,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
     try {
       for (const phase of ["initial", "recover", "checkpoint"]) {
         const stderr: string[] = [];
-        const host = new NodeKernelHost({
+        const host = new NodeComputer({
           onStderr: (_pid, bytes) => stderr.push(new TextDecoder().decode(bytes)),
         }, {
           kernelMaxPages: 1024,
@@ -215,10 +215,10 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
     const image = filesystem.exportImage();
     const diagnostics: string[] = [];
     const journal = join(directory, "journal");
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onHostDiagnostic: diagnostic => diagnostics.push(diagnostic.source + ": " + diagnostic.message),
     });
-    let reopened: NodeKernelHost | undefined;
+    let reopened: NodeComputer | undefined;
     try {
       await host.start({
         from: image,
@@ -232,7 +232,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
       await host.destroy();
       expect(diagnostics.filter(message => message.startsWith("kernel worker destroy:"))).toEqual([]);
       expect(await pending).toBe(true);
-      reopened = new NodeKernelHost();
+      reopened = new NodeComputer();
       await reopened.start({
         from: image,
         kernel: new Uint8Array(readFileSync(kernel)).buffer,
@@ -253,7 +253,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
     const filesystem = KandeloImageFs.create();
     filesystem.setImageCapacity(8 * 1024 * 1024);
     filesystem.registerLazyFile("/slow", server.url, server.size, 0o600, server.sha256);
-    const host = new NodeKernelHost({}, {
+    const host = new NodeComputer({}, {
       kernelMaxPages: 1024,
     });
     try {
@@ -297,7 +297,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
     try {
       for (const phase of ["create", "recover", "export", "checkpoint"]) {
         const output: string[] = [];
-        const host = new NodeKernelHost({
+        const host = new NodeComputer({
           onStdout: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
           onStderr: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
         }, {
@@ -348,7 +348,7 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
     const directory = mkdtempSync(join(tmpdir(), "kandelo-persistent-statfs-"));
     const coreutilsBytes = new Uint8Array(readFileSync(coreutils));
     const output: string[] = [];
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
       onStderr: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
     });
@@ -400,7 +400,7 @@ describe("df filesystem enumeration", () => {
     try {
       for (const recovered of persistent ? [false, true] : [false]) {
         const output: string[] = [];
-        const host = new NodeKernelHost({
+        const host = new NodeComputer({
           onStdout: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
           onStderr: (_pid, bytes) => output.push(new TextDecoder().decode(bytes)),
         });

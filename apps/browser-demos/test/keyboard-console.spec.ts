@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
@@ -37,10 +37,10 @@ for (const [name, mode, bytes] of [
     const moduleUrl = (path: string) =>
       new URL(`/@fs/${fileURLToPath(new URL(path, import.meta.url))}`, baseURL).href;
     await page.evaluate(async ({ urls, mode, count }) => {
-      const { BrowserKernel, internals } = await import(/* @vite-ignore */ urls.kernel);
+      const { BrowserComputer, internals } = await import(/* @vite-ignore */ urls.kernel);
       const { BrowserInputSource } = await import(/* @vite-ignore */ urls.input);
       const state = (window as any).__keyboard = { output: "", kernel: null as any, exit: null as any };
-      const kernel = state.kernel = new BrowserKernel();
+      const kernel = state.kernel = new BrowserComputer();
       await kernel.start({
         from: new Uint8Array(await (await fetch("/__keyboard_image")).arrayBuffer()),
         kernel: await (await fetch("/__keyboard_kernel")).arrayBuffer(),
@@ -52,7 +52,7 @@ for (const [name, mode, bytes] of [
       state.exit = child.exit;
     }, {
       urls: {
-        kernel: moduleUrl("../../../host/src/browser-kernel-host.ts"),
+        kernel: moduleUrl("../../../host/src/owner/browser/computer.ts"),
         input: moduleUrl("../../../host/src/input/browser-input-source.ts"),
       },
       mode,

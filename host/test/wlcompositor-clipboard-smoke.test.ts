@@ -25,8 +25,8 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
 import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
@@ -120,7 +120,7 @@ describe.skip("wlcompositor — clipboard selection", () => {
       const clipBytes = loadBytes(clipBin!);
 
       const out = new Outputs();
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (pid, data) => out.stdout(pid, data),
         onStderr: (_pid, data) => { out.err += new TextDecoder().decode(data); },
       });
@@ -211,7 +211,7 @@ describe.skip("wlcompositor — clipboard selection", () => {
       ].join("\n"));
 
       const out = new Outputs();
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (pid, data) => out.stdout(pid, data),
         onStderr: (_pid, data) => { out.err += new TextDecoder().decode(data); },
       });

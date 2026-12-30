@@ -8,7 +8,7 @@
 // (Implementation Language Contract).
 
 import * as fs from "node:fs";
-import { nativePath } from "../file-name";
+import { nativePath } from "../program/file-name";
 import { AT_FLAGS, OPEN_FLAGS } from "../generated/abi";
 import { setNativeTimes, stampNativeStatusChange } from "../platform/native-metadata";
 import { HostLookups, NATIVE_FILE_MODE, translateOpenFlags, type HostMount } from "./host-lookups";

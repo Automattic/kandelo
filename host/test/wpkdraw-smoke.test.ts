@@ -1,7 +1,7 @@
 /**
  * PR7 Phase-1 gate: libwpkdraw rasterizes into a caller-owned heap buffer.
  *
- * Spawns programs/wpkdraw_smoke.c under a NodeKernelHost. The program wraps
+ * Spawns programs/wpkdraw_smoke.c under a NodeComputer. The program wraps
  * a heap buffer as a wpk_surface, fills a red rect, and renders "OK" text —
  * all pure CPU, no compositor and no KMS. It self-reports a sampled rect
  * pixel and the glyph coverage over stdout, which we assert here (there is
@@ -9,8 +9,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { NodeComputer } from "../src/owner/node/computer";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 
 const bin = tryResolveBinary("programs/wpkdraw_smoke.wasm");
 const hasBinary = !!bin;
@@ -25,7 +25,7 @@ describe("wpkdraw — CPU raster into a wrapped heap buffer", () => {
     "fills a red rect and renders glyph coverage",
     async () => {
       const out = { value: "" };
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { out.value += new TextDecoder().decode(data); },
       });

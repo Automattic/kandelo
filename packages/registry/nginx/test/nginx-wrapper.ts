@@ -19,8 +19,8 @@ import { readFileSync, writeFileSync, realpathSync, unlinkSync } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createConnection } from "node:net";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
-import { resolveBinaries } from "../../../../host/src/binary-resolver";
+import { NodeComputer } from "../../../../host/src/owner/node/computer";
+import { resolveBinaries } from "../../../../host/src/shared/binary-resolver";
 
 function parseArgs(args: string[]) {
   const result: {
@@ -120,7 +120,7 @@ async function runNginx(opts: ReturnType<typeof parseArgs>) {
   const fixtureUid = 1000;
   const fixtureGid = 1000;
   const hostPath = opts.version ? undefined : realpathSync(prefix);
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     extraMounts: hostPath === undefined ? [] : [{
       mountPoint: prefix, hostPath,
       uid: fixtureUid, gid: fixtureGid,

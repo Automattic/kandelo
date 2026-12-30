@@ -11,14 +11,14 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
-import { resolveBinary } from '../src/binary-resolver';
+import { resolveBinary } from '../src/shared/binary-resolver';
 import { compileSdkFixture } from './support/compile-sdk-fixture';
 import { writeGroupHolder } from './support/group-holder';
 import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';
 import {
   KGPU_ACCESS_BO, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_BUFFER_HEADER_SIZE, KGPU_COMPLETION_CONTEXT_LOST, KGPU_COMPLETION_CONTEXT_READY, KGPU_COMPLETION_RETIRED, KGPU_COMPLETION_SIZE, KGPU_EXTENT_SIZE, KGPU_RECORD_FIELDS, KGPU_SUBMISSION_BO_CREATE, KGPU_SUBMISSION_CONTEXT_CREATE, KGPU_SUBMISSION_HEADER_SIZE, KGPU_SUBMISSION_SUBMIT,
 } from '../src/generated/abi';
-import { NodeKernelHost, internals } from '../src/node-kernel-host';
+import { NodeComputer, internals } from '../src/owner/node/computer';
 import { ByteRing, RING_DATA_BYTES } from '../src/device-worker/ring';
 import { GpuShell, startGpuWorker } from '../src/kgpu/gpu-worker';
 import type { KgpuWebgl2Context } from '../src/kgpu/gl-imports';
@@ -274,7 +274,7 @@ describe('kgpu host', () => {
     const states: unknown[] = [];
     const diagnostics: string[] = [];
     let stdout = '', stderr = '';
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       maxWorkers: 8,
       maxPages: 2048,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
@@ -337,7 +337,7 @@ describe('kgpu host', () => {
     // projection exists. Reporting an idle GPU must not open that index.
     const kernel = Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer;
     const emptyRoot = mkdtempSync(join(directory, 'unpublished-'));
-    const host = new NodeKernelHost({ maxWorkers: 2 });
+    const host = new NodeComputer({ maxWorkers: 2 });
     try {
       vi.stubEnv('WASM_POSIX_RESOLUTION_POLICY', 'source-only-v1');
       vi.stubEnv('WASM_POSIX_SOURCE_ONLY_BINARY_ROOT', emptyRoot);
@@ -357,7 +357,7 @@ describe('kgpu host', () => {
     // embedder hears exactly that through onGpuDeviceState, and its
     // restartGpu() brings the device up.
     const states: { state: string; resets: number; delayMs?: number }[] = [];
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       maxWorkers: 8,
       maxPages: 2048,
     }, {

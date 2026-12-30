@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
@@ -35,7 +35,7 @@ test("later programs attach to the kernel after one was killed while it attached
   await page.route("**/__boot_image", route => route.fulfill({ body: Buffer.from(imageBytes) }));
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const result = await page.evaluate(async (url) => {
-    const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
+    const { BrowserComputer, internals } = await import(/* @vite-ignore */ url);
     const channel = new BroadcastChannel("kandelo-test-boot-area");
     const held = new Promise<void>(resolve => { channel.onmessage = () => resolve(); });
     /** `step`, or the name of the step that never ended. */
@@ -50,13 +50,13 @@ test("later programs attach to the kernel after one was killed while it attached
       }
     };
     // A page's `terminate()` returns before the Worker has stopped. Its life
-    // lock is free when it has (host/src/worker-life-lock.ts).
+    // lock is free when it has (host/src/supervisor/life-lock.ts).
     const ended = async () => {
       const lives = ((await navigator.locks.query()).held ?? []).map(lock => lock.name ?? "")
         .filter(name => name.startsWith("kandelo-worker-life:"));
       return () => Promise.all(lives.map(name => navigator.locks.request(name, () => {})));
     };
-    const kernel = new BrowserKernel();
+    const kernel = new BrowserComputer();
     try {
       await kernel.start({
         from: new Uint8Array(await (await fetch("/__boot_image")).arrayBuffer()),
@@ -73,7 +73,7 @@ test("later programs attach to the kernel after one was killed while it attached
       channel.close();
       await kernel.destroy().catch(() => {});
     }
-  }, `/@fs${fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url))}`);
+  }, `/@fs${fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url))}`);
   expect(turnedOn, "the hold is in the module").toBeGreaterThan(0);
   expect(result).toBe(0);
 });

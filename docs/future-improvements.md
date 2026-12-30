@@ -525,8 +525,8 @@ plan rather than being deferred by this general-hardening inventory.
 
 **Files:** `crates/runtime-core/src/signal.rs`,
 `crates/runtime-core/src/process.rs`, `crates/runtime-core/src/terminal.rs`,
-`crates/runtime-core/src/wait_queue.rs`, `host/src/kernel-worker.ts`,
-`host/src/worker-main.ts`, `host/src/runtime-memory-profile.ts`
+`crates/runtime-core/src/wait_queue.rs`, `host/src/kernel/driver.ts`,
+`host/src/program/main.ts`, `host/src/shared/runtime-memory-profile.ts`
 
 ### Apply partial-failure lessons across kernel subsystems
 
@@ -591,7 +591,7 @@ The remaining storage-specific ownership work stays in the
 become a new prerequisite for delivering the persistent demo.
 
 The storage-specific implementation and regression examples are
-`host/src/storage-close-ledger.ts`, `host/test/storage-close-ledger.test.ts`
+`host/src/kernel/storage-close-ledger.ts`, `host/test/storage-close-ledger.test.ts`
 and `apps/browser-demos/test/saved-computer.spec.ts`. Use them as
 starting points for the broader audit, not as evidence that unrelated
 subsystems already satisfy these rules.
@@ -751,9 +751,9 @@ This is a statically identified missing failure path, not a confirmed cause
 of the intermittent WebKit persistence-workload stall. Keep it separate
 from storage-format work unless a reproduction reaches that path.
 
-**Files:** `host/src/worker-adapter-browser.ts`,
-`host/src/worker-entry-browser.ts`, `host/src/fork-replay-gate.ts`,
-`host/src/browser-kernel-worker-entry.ts`
+**Files:** `host/src/shared/browser/worker-adapter.ts`,
+`host/src/program/browser/program-worker.ts`, `host/src/program/fork-replay-gate.ts`,
+`host/src/kernel/browser/kernel-worker.ts`
 
 ### `sys_openat` duplicates `sys_open` logic
 `sys_openat` reimplements umask application, file type determination, creation flag stripping, and O_CLOEXEC handling rather than sharing code with `sys_open`. Consider extracting a shared internal helper or implementing `sys_open` as `sys_openat(proc, host, AT_FDCWD, path, oflags, mode)`.
@@ -791,9 +791,9 @@ performance evidence: the current boundary coordinator runs in the syscall hot
 path, and its cost has not yet been established by before/after micro and full
 application benchmarks on both hosts.
 
-**Files:** `host/src/kernel-worker.ts`, `host/src/worker-main.ts`,
-`host/src/browser-kernel-worker-entry.ts`,
-`host/src/node-kernel-worker-entry.ts`, `crates/runtime-core/src/memory.rs`
+**Files:** `host/src/kernel/driver.ts`, `host/src/program/main.ts`,
+`host/src/kernel/browser/kernel-worker.ts`,
+`host/src/kernel/node/kernel-worker.ts`, `crates/runtime-core/src/memory.rs`
 
 ### Close the remaining regular-file `MAP_SHARED` gaps
 
@@ -1355,8 +1355,8 @@ host should populate `ca-certificates.crt` with real roots (or the image should
 ship it), so the same VFS image verifies real certificates on Node and MITM
 certificates in the browser.
 
-**Files:** `host/src/node-kernel-host.ts`,
-`host/src/node-kernel-worker-entry.ts`, `images/rootfs/etc/ssl/`
+**Files:** `host/src/owner/node/computer.ts`,
+`host/src/kernel/node/kernel-worker.ts`, `images/rootfs/etc/ssl/`
 
 ### PTY terminal integration with xterm.js
 The kernel has full PTY support (PR #181), and browser UI surfaces should use xterm.js-backed PTYs rather than plain `<div>` output with `appendStdinData`. Connecting PTY pairs to xterm.js gives proper terminal rendering (ANSI escapes, cursor, scrollback) and real terminal behavior (isatty=true, proper termios).
@@ -1365,7 +1365,7 @@ The kernel has full PTY support (PR #181), and browser UI surfaces should use xt
 
 Reported on 2026-10-30: the Syscalls tab of the Internals panel shows nothing on a running machine. Not yet investigated. Trace it through the normal path before changing the UI: `SyscallsTab` subscribes with `host.subscribeSyscalls`, which depends on the kernel worker publishing syscall trace events. Add a Playwright spec that boots a machine, opens Internals → Syscalls, and requires live records to appear, so the tab cannot silently go blank again.
 
-**Files:** `apps/browser-demos/pages/kandelo/panes/Inspector.tsx` — `SyscallsTab`; `web-libs/kandelo-session/src/kernel-host.ts`; `crates/runtime-core/src/syscall_trace.rs` (the kernel's trace ring); `host/src/machine-host.ts` (`subscribeSyscalls`)
+**Files:** `apps/browser-demos/pages/kandelo/panes/Inspector.tsx` — `SyscallsTab`; `web-libs/kandelo-session/src/kernel-host.ts`; `crates/runtime-core/src/syscall_trace.rs` (the kernel's trace ring); `host/src/owner/machine.ts` (`subscribeSyscalls`)
 
 ## Package artifacts
 
@@ -1441,7 +1441,7 @@ mode: no syscall, set once before any task, Node image builders only.
 **It waits on moving blocking waits into Rust.** The scheduler needs the
 kernel to know which threads are blocked and to decide every wakeup, and
 today it does not: `futex` wait/wake is handled entirely in
-`host/src/kernel-worker.ts` (`Atomics.waitAsync` on guest memory; the Rust
+`host/src/kernel/driver.ts` (`Atomics.waitAsync` on guest memory; the Rust
 `kernel_futex` is bypassed), and sleeps, `waitpid`, `rt_sigtimedwait` and
 the poll/select/accept/advisory-lock retries are parked in host lists and
 resumed by host timers, several polling every 10, 50 or 500 ms of real
@@ -1456,7 +1456,7 @@ artifact), or accepting `lamp` as non-reproducible.
 
 **Files:** `images/vfs/scripts/wordpress-preinstall.ts`,
 `crates/runtime-core/src/image_build_determinism.rs`,
-`crates/runtime-core/src/wait_queue.rs`, `host/src/kernel-worker.ts`
+`crates/runtime-core/src/wait_queue.rs`, `host/src/kernel/driver.ts`
 
 ### `check-determinism run` cannot fetch sources under its fake clock
 
@@ -1734,8 +1734,8 @@ a main program exports, so it needs an ABI review
 static archives.
 
 **Files:** `packages/registry/libcxx/`,
-`packages/registry/php/build-php.sh` (`intl.so`), `host/src/dylink.ts`,
-`host/src/worker-main.ts`, `host/test/fork-dlopen-replay-e2e.test.ts`
+`packages/registry/php/build-php.sh` (`intl.so`), `host/src/program/dylink.ts`,
+`host/src/program/main.ts`, `host/test/fork-dlopen-replay-e2e.test.ts`
 
 ## Performance
 
@@ -1993,7 +1993,7 @@ The DRI resize and SDL2 evdev tests each build a small SDL2 program through the 
 ## Kernel — regressions
 
 ### wasm64 musl: missing `__NR_pselect6_time64` alias forces select() through SYS_select
-`libc/musl-overlay/arch/wasm32posix/bits/syscall.h.in:109` defines `__NR_pselect6_time64 = __NR_pselect6`, so musl's `select.c` routes wasm32 through SYS_pselect6 (252). The wasm64 overlay omits that alias; musl falls through to `#ifdef SYS_select` and uses **SYS_select (103)** instead. The host gained a SYS_SELECT timeout-aware handler (kernel-worker.ts `handleSelect`) so this works correctly today, but as defense-in-depth the wasm64 overlay should mirror wasm32 — fewer code paths, single canonical entry point. Doing this requires rebuilding the cached wasm64 binaries (the libc.a baked into them changes), so it's a coordinated rebuild task.
+`libc/musl-overlay/arch/wasm32posix/bits/syscall.h.in:109` defines `__NR_pselect6_time64 = __NR_pselect6`, so musl's `select.c` routes wasm32 through SYS_pselect6 (252). The wasm64 overlay omits that alias; musl falls through to `#ifdef SYS_select` and uses **SYS_select (103)** instead. The host gained a SYS_SELECT timeout-aware handler (kernel/driver.ts `handleSelect`) so this works correctly today, but as defense-in-depth the wasm64 overlay should mirror wasm32 — fewer code paths, single canonical entry point. Doing this requires rebuilding the cached wasm64 binaries (the libc.a baked into them changes), so it's a coordinated rebuild task.
 
 **Files:** `libc/musl-overlay/arch/wasm64posix/bits/syscall.h.in`
 
@@ -2090,8 +2090,8 @@ The next step is a runtime control surface, likely under `/sys` or `/proc`,
 so an integration can tune the host default pthread concurrency limit without
 rebuilding the SDK output or recreating the worker.
 
-**Files:** `host/src/browser-kernel-worker-entry.ts`,
-`host/src/node-kernel-worker-entry.ts`, `host/src/process-memory.ts`
+**Files:** `host/src/kernel/browser/kernel-worker.ts`,
+`host/src/kernel/node/kernel-worker.ts`, `host/src/program/process-memory.ts`
 
 ### Move pthread control channels to a separate Wasm control memory
 WebAssembly multi-memory can eventually split guest process memory from
@@ -2104,7 +2104,7 @@ browser ABI yet, so this remains future work with a single-memory fallback.
 **Plan:** `docs/plans/2026-06-04-pthread-control-memory-multimemory-plan.md`
 
 ### Use a tracked dlopen memory arena instead of one mmap per side module
-`host/src/worker-main.ts` currently allocates each dlopen side module's
+`host/src/program/main.ts` currently allocates each dlopen side module's
 linear-memory data with a synchronous anonymous `mmap` through the syscall
 channel. That is intentionally correct for address-space accounting: the
 kernel's mmap allocator records the range, so later guest mmaps cannot overlap
@@ -2116,13 +2116,13 @@ that arena with the dylink alignment requirements. This would reduce syscall
 traffic, avoid page-sized waste for many tiny side modules, and give `dlclose`
 a clearer place to reclaim or recycle side-module data later.
 
-**Files:** `host/src/worker-main.ts` (`buildDlopenImports`),
-`host/src/dylink.ts` (`LoadSharedLibraryOptions.allocateMemory`).
+**Files:** `host/src/program/main.ts` (`buildDlopenImports`),
+`host/src/program/dylink.ts` (`LoadSharedLibraryOptions.allocateMemory`).
 ### Clarify and encapsulate dlopen side-module memory allocation
-`host/src/dylink.ts` exposes the lower-level `DynamicLinker` machinery used
+`host/src/program/dylink.ts` exposes the lower-level `DynamicLinker` machinery used
 to parse `dylink.0`, lay out side-module data, apply relocations, and resolve
 symbols. The real process path is broader: guest C `dlopen()` enters
-`libc/glue/dlopen.c`, calls the worker import in `host/src/worker-main.ts`, and
+`libc/glue/dlopen.c`, calls the worker import in `host/src/program/main.ts`, and
 then reaches `DynamicLinker` with a runtime-provided allocator.
 
 That split is useful, but it should be harder for tests and production to
@@ -2149,8 +2149,8 @@ Future cleanup:
 - keep `examples/dlopen/test.test.ts` or an equivalent guest-level test as the
   primary regression test whenever changing dlopen allocation behavior.
 
-**Files:** `host/src/worker-main.ts` (`buildDlopenImports`),
-`host/src/dylink.ts` (`DynamicLinker`, `LoadSharedLibraryOptions`),
+**Files:** `host/src/program/main.ts` (`buildDlopenImports`),
+`host/src/program/dylink.ts` (`DynamicLinker`, `LoadSharedLibraryOptions`),
 `examples/dlopen/test.test.ts`, `host/test/dylink.test.ts`.
 
 ## User-space programs
@@ -2473,7 +2473,7 @@ Keep production emit roots separate and retain real browser validation;
 type checking cannot prove storage closure or recovery behavior.
 
 ### Browser-host vitest parity via `@vitest/browser`
-Today's host test coverage is asymmetric: `host/test/*.test.ts` runs 56 vitest files against the Node host (kernel worker, NodeKernelHost, NodePlatformIO, syscall behavior, dlopen, mmap, fork via worker_threads), but the browser host is exercised only by:
+Today's host test coverage is asymmetric: `host/test/*.test.ts` runs 56 vitest files against the Node host (kernel worker, NodeComputer, NodePlatformIO, syscall behavior, dlopen, mmap, fork via worker_threads), but the browser host is exercised only by:
 
 - `host/test/browser-worker-adapter.test.ts` — single vitest file using mocked Web Workers in Node; does not run real browser code.
 - `host/test/php-browser.spec.ts` — Playwright, one fixture.
@@ -2492,7 +2492,7 @@ Approximate scope:
 
 End state: a regression that shows up only on the browser host (signal delivery race, worker exit message wiring, dlopen GOT handling) fails a vitest test in the same PR, not a Playwright demo or a user-reported `./run.sh browser` failure.
 
-**Files:** `host/vitest.config.ts`, `host/test/centralized-test-helper.ts`, `host/test/*.test.ts` (per-test audit), `host/src/worker-adapter-browser.ts`.
+**Files:** `host/vitest.config.ts`, `host/test/centralized-test-helper.ts`, `host/test/*.test.ts` (per-test audit), `host/src/shared/browser/worker-adapter.ts`.
 
 **Related:** `CLAUDE.md` § *Two hosts: Browser AND Node.js — DUAL-HOST PARITY IS LOAD-BEARING*; PR #388 (brk-base) and PR #410 (a_crash trap) as the failure-mode precedents this would close.
 

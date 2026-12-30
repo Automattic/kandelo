@@ -1,4 +1,4 @@
-import { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload } from "../../src/constants";
+import { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload } from "../../src/shared/constants";
 
 /** New guest builds must carry the exact program contract of their kernel. */
 export function assertRustProgramAbi(program: Uint8Array, kernel: ArrayBuffer): void {

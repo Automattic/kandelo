@@ -3,8 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { resolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { configureWordPressRuntime } from "../../packages/registry/service-vfs-demo";
 import { SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES } from "../../web-libs/kandelo-session/src/vfs-capacity";
@@ -21,7 +21,7 @@ it("runs MariaDB mixed writes and source-free live recovery through the Node hos
   const port = 59341;
   const timings: Array<{ phase: string; elapsedMs: number; kernelPages: number }> = [];
   const memory: Array<{ phase: string; report: ReturnType<typeof parseFilesystemMemory> }> = [];
-  let host: NodeKernelHost | undefined;
+  let host: NodeComputer | undefined;
   let cleanShutdown = true;
   let logs = "";
   const accept = (_pid: number, bytes: Uint8Array) => { logs = (logs + decoder.decode(bytes)).slice(-131072); };
@@ -51,7 +51,7 @@ it("runs MariaDB mixed writes and source-free live recovery through the Node hos
       logs = "";
       const persistent = phase !== "memory-baseline";
       const started = performance.now();
-      host = new NodeKernelHost({ maxWorkers: 16, maxPages: 4096, onStdout: accept, onStderr: accept }, { kernelMaxPages: 12288 });
+      host = new NodeComputer({ maxWorkers: 16, maxPages: 4096, onStdout: accept, onStderr: accept }, { kernelMaxPages: 12288 });
       await host.start(persistent
         ? { from: { file: imagePath }, savedComputer: { name: join(directory, "computer"), mustExist: phase === "persistent-reopen" } }
         : { from: new Uint8Array(readFileSync(imagePath)) });

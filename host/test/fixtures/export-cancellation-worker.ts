@@ -1,15 +1,15 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { closeSync, openSync, writeFileSync, writeSync } from "node:fs";
-import { CentralizedKernelWorker } from "../../src/kernel-worker";
+import { KernelDriver } from "../../src/kernel/driver";
 import { NodePlatformIO } from "../../src/vfs/host-directories";
 import { imageReadFromContainer } from "../../src/vfs/deferred-fetch";
-import { configureRootfsOverlayFromImage } from "../../src/process-lifecycle";
+import { configureRootfsOverlayFromImage } from "../../src/kernel/process-lifecycle";
 import type { StagedRootfsImageStorage } from "../../src/vfs/staged-rootfs-image";
 import { readMachineFile, writeMachineFile } from "../support/machine-requests";
 
 const { image, kernelWasm, destination } = workerData as { image: Uint8Array; kernelWasm: ArrayBuffer; destination: string };
 try {
-  const worker = new CentralizedKernelWorker({ kernelMaxPages: 1024 }, new NodePlatformIO());
+  const worker = new KernelDriver({ kernelMaxPages: 1024 }, new NodePlatformIO());
   configureRootfsOverlayFromImage(worker, { nosuid: false, image: { length: image.length, read: imageReadFromContainer(image) } });
   await worker.init(kernelWasm);
   await writeMachineFile(worker, "/owned-snapshot-payload", new Uint8Array(1024 * 1024).fill(81));

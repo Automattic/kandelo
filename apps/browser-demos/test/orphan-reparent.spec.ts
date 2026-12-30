@@ -7,7 +7,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "../../..");
 const browserKernelModulePath = resolve(
   repoRoot,
-  "host/src/browser-kernel-host.ts",
+  "host/src/owner/browser/computer.ts",
 );
 const kernelBootHelpersModulePath = resolve(
   repoRoot,
@@ -37,7 +37,7 @@ test("browser reparents orphans to PID 1, reaps them, and hangs up orphaned stop
 
   const result = await page.evaluate(
     async ({ browserKernelUrl, bootHelpersUrl, programBytes }) => {
-      const { BrowserKernel, internals } = await import(/* @vite-ignore */ browserKernelUrl);
+      const { BrowserComputer, internals } = await import(/* @vite-ignore */ browserKernelUrl);
       const { createEmptyBuildFs, finalizeKernelOwnedImage } = await import(
         /* @vite-ignore */ bootHelpersUrl
       );
@@ -45,7 +45,7 @@ test("browser reparents orphans to PID 1, reaps them, and hangs up orphaned stop
       let stdout = "";
       let stderr = "";
       const decoder = new TextDecoder();
-      const kernel = new BrowserKernel({
+      const kernel = new BrowserComputer({
         onStdout: (_pid: number, data: Uint8Array) => {
           stdout += decoder.decode(data, { stream: true });
         },

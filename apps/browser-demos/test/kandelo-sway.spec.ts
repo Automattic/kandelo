@@ -11,7 +11,7 @@ import { waitForSwayFootPrompt } from "./support/sway-foot-prompt";
 import { expectMachineProgramExit, showsAfterExitPrompt } from "./support/machine-program-exit";
 import { attachProcs } from "./support/procs-evidence";
 import { readFileSync } from "node:fs";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { extractZipEntry, parseZipCentralDirectory } from "../../../images/vfs/lib/zip";
 
 // Browser checks must never take the user's desktop focus.

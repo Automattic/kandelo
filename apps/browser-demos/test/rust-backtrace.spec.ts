@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { buildRustBacktraceFixture } from "../../../host/test/fixtures/rust-backtrace-build";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
@@ -58,10 +58,10 @@ for (const mode of ["capture", "thread", "subprocess", "panic", "inlined"]) {
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async ({ moduleUrl, jobModuleUrl, origin, guest, mode }) => {
-      const [{ BrowserKernel, internals }, { readRustCompilerJob }] = await Promise.all([
+      const [{ BrowserComputer, internals }, { readRustCompilerJob }] = await Promise.all([
         import(/* @vite-ignore */ moduleUrl), import(/* @vite-ignore */ jobModuleUrl),
       ]);
-      const host = new BrowserKernel();
+      const host = new BrowserComputer();
       const fetchBytes = async (path: string) => {
         const response = await fetch(origin + path);
         if (!response.ok) throw new Error(`backtrace fetch failed: ${response.status} ${path}`);
@@ -80,7 +80,7 @@ for (const mode of ["capture", "thread", "subprocess", "panic", "inlined"]) {
         return await readRustCompilerJob(internals(host), `backtrace-${mode}`, 40_000);
       } finally { await host.destroy(); }
     }, {
-      moduleUrl: new URL(`/@fs/${join(repo, "host/src/browser-kernel-host.ts")}`, baseURL).href,
+      moduleUrl: new URL(`/@fs/${join(repo, "host/src/owner/browser/computer.ts")}`, baseURL).href,
       jobModuleUrl: new URL(`/@fs/${join(repo, "host/test/fixtures/rust-guest-job.ts")}`, baseURL).href,
       origin, guest, mode,
     });
