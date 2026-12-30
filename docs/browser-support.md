@@ -258,8 +258,10 @@ Native Safari has not been checked for this reproduction.
   follows the final link. Inspection uses root credentials from the immutable
   reserved init record without creating a process or borrowing guest file
   descriptors.
-  `subscribeVfsChanges(prefix, cb)` reports native rootfs and scratch-storage
-  changes on both hosts. It is disabled until a prefix is watched. Events
+  `subscribeVfsChanges(prefix, cb)` reports what programs of the machine change,
+  on both hosts. On Node.js it does not report what
+  [other programs of the computer](architecture.md#changes-that-outside-programs-make-are-not-reported)
+  change in a mounted host directory. It is disabled until a prefix is watched. Events
   are hints to look again, and a bounded queue refreshes a watched directory on
   overflow. See `docs/webmcp.md` for limits.
   A quiescent machine can return durable root-image bytes through
