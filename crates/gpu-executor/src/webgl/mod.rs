@@ -1754,11 +1754,12 @@ impl Backend for WebglBackend {
         u32::try_from(at).map_err(|_| at)
     }
 
-    fn texture_read(&mut self, context: u32, name: u32, level: i32, width: u32, height: u32) -> Result<u32, i32> {
+    fn texture_read(&mut self, context: u32, name: u32, face: u32, level: i32, width: u32, height: u32)
+    -> Result<u32, i32> {
         self.alive()?;
         let framebuffer = scratch_framebuffer(&mut self.zero_target)?;
         let texture = self.bound_texture(context, name)?;
-        let object = texture.object;
+        let (object, target) = (texture.object, texture.target);
         let base = param_of(&texture.params, TEXTURE_BASE_LEVEL, 0);
         let max = param_of(&texture.params, TEXTURE_MAX_LEVEL, 1000);
         if !self.held.bind_framebuffer(READ_FRAMEBUFFER, framebuffer) {
@@ -1766,15 +1767,15 @@ impl Backend for WebglBackend {
         }
         // A framebuffer is complete with the base level of a texture, and
         // with another level only when the texture has every mipmap.
-        gl::texParameteri(TEXTURE_2D, TEXTURE_BASE_LEVEL, level);
-        gl::texParameteri(TEXTURE_2D, TEXTURE_MAX_LEVEL, level);
-        gl::framebufferTexture2D(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, object, level);
+        gl::texParameteri(target, TEXTURE_BASE_LEVEL, level);
+        gl::texParameteri(target, TEXTURE_MAX_LEVEL, level);
+        gl::framebufferTexture2D(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, face, object, level);
         gl::readBuffer(COLOR_ATTACHMENT0);
         gl::pixelStorei(PACK_ALIGNMENT, 4);
         let at = gl::readPixelsToSnapshot(0, 0, width as i32, height as i32);
         gl::framebufferTexture2D(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, 0, 0);
-        gl::texParameteri(TEXTURE_2D, TEXTURE_BASE_LEVEL, base);
-        gl::texParameteri(TEXTURE_2D, TEXTURE_MAX_LEVEL, max);
+        gl::texParameteri(target, TEXTURE_BASE_LEVEL, base);
+        gl::texParameteri(target, TEXTURE_MAX_LEVEL, max);
         self.held.bind_sentinel();
         u32::try_from(at).map_err(|_| at)
     }

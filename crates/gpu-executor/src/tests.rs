@@ -5325,9 +5325,9 @@ fn a_restored_context_gets_its_textures_with_their_texels_and_its_units() {
     let reads: Vec<Call> =
         frozen.backend().calls.iter().filter(|call| matches!(call, Call::TextureRead { .. })).cloned().collect();
     assert_eq!(reads, [
-        Call::TextureRead { context: 1, texture: 9, level: 0, width: 4, height: 2 },
-        Call::TextureRead { context: 1, texture: 9, level: 1, width: 2, height: 1 },
-        Call::TextureRead { context: 1, texture: 9, level: 2, width: 1, height: 1 },
+        Call::TextureRead { context: 1, texture: 9, face: tex::TEXTURE_2D, level: 0, width: 4, height: 2 },
+        Call::TextureRead { context: 1, texture: 9, face: tex::TEXTURE_2D, level: 1, width: 2, height: 1 },
+        Call::TextureRead { context: 1, texture: 9, face: tex::TEXTURE_2D, level: 2, width: 1, height: 1 },
     ]);
     assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
     // The texture that carries the color of the pbuffer is gone first.
@@ -5440,6 +5440,36 @@ fn copied(texture: u32) -> TextureCopy {
     }
 }
 
+/// The calls that made the textures of a restored context again, after
+/// the texture that carries the color of the pbuffer is gone. The texels
+/// follow each other in the snapshot bytes, so each call names where its
+/// texels begin from those of the first image.
+fn textures_made(exec: &Executor<RecordingBackend>) -> Vec<Call> {
+    let calls = &exec.backend().calls;
+    let scratch = calls.iter().position(|call| matches!(call, Call::DestroyTexture { .. })).unwrap();
+    let texture = |call: &&Call| {
+        matches!(
+            call,
+            Call::CreateTexture { .. }
+                | Call::TextureImage { .. }
+                | Call::TexStorage { .. }
+                | Call::TextureSubImage { .. }
+                | Call::TextureParam { .. }
+                | Call::TextureBind { .. }
+        )
+    };
+    let mut made: Vec<Call> = calls[scratch + 1..].iter().filter(texture).cloned().collect();
+    let mut first = None;
+    for call in &mut made {
+        let src = match call {
+            Call::TextureImage { src: Some(src), .. } | Call::TextureSubImage { src, .. } => src,
+            _ => continue,
+        };
+        src[0].offset -= *first.get_or_insert(src[0].offset);
+    }
+    made
+}
+
 fn storage_2d(texture: u32, levels: i32, internalformat: u32, size: i32) -> kgpu_stream::TexStorage {
     kgpu_stream::TexStorage {
         texture, target: tex::TEXTURE_2D, levels, internalformat, width: size, height: size, depth: 1,
@@ -5480,33 +5510,8 @@ fn a_restored_context_gets_its_sized_images_and_its_storage() {
         Command::TextureCopy(TextureCopy { flip_y: true, ..copied(14) }),
     ]);
     let restore = control(SubmissionKind::ContextRestore, 1);
-    let made = |exec: &Executor<RecordingBackend>| -> Vec<Call> {
-        let calls = &exec.backend().calls;
-        let scratch = calls.iter().position(|call| matches!(call, Call::DestroyTexture { .. })).unwrap();
-        let texture = |call: &&Call| {
-            matches!(
-                call,
-                Call::CreateTexture { .. }
-                    | Call::TextureImage { .. }
-                    | Call::TexStorage { .. }
-                    | Call::TextureSubImage { .. }
-                    | Call::TextureParam { .. }
-            )
-        };
-        let mut made: Vec<Call> = calls[scratch + 1..].iter().filter(texture).cloned().collect();
-        let mut first = None;
-        for call in &mut made {
-            let src = match call {
-                Call::TextureImage { src: Some(src), .. } | Call::TextureSubImage { src, .. } => src,
-                _ => continue,
-            };
-            src[0].offset -= *first.get_or_insert(src[0].offset);
-        }
-        made
-    };
-    // The texels follow each other in the snapshot bytes, from those of
-    // the first image. Each image has its own entry of the stream, after
-    // the three of the surfaces.
+    // Each image has its own entry of the stream, after the three of the
+    // surfaces.
     let create = |texture| Call::CreateTexture { context: 1, texture, target: tex::TEXTURE_2D };
     let image = |texture, level, internalformat, width, height, buffer, at| Call::TextureImage {
         context: 1,
@@ -5543,11 +5548,66 @@ fn a_restored_context_gets_its_sized_images_and_its_storage() {
     ];
     let mut exec = restored_from(&mut frozen);
     assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
-    assert_eq!(made(&exec), state);
+    assert_eq!(textures_made(&exec), state);
     // The next checkpoint carries them again.
     let mut again = restored_from(&mut exec);
     assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
-    assert_eq!(made(&again), state);
+    assert_eq!(textures_made(&again), state);
+}
+
+#[test]
+fn a_restored_context_gets_the_faces_of_its_cube_maps() {
+    let (first, last) = (tex::CUBE_MAP_POSITIVE_X, tex::CUBE_MAP_NEGATIVE_Z);
+    let face = |face, level, size, buffer| TextureImage {
+        level,
+        internalformat: tex::RGBA,
+        format: tex::RGBA,
+        ..image(9, face, size, size, buffer)
+    };
+    let storage = kgpu_stream::TexStorage { target: tex::TEXTURE_CUBE_MAP, ..storage_2d(10, 1, tex::RGBA8, 1) };
+    let mut frozen = frozen_with(&[
+        // The renderer makes the smaller images of each face.
+        Command::TextureCreate { texture: 9, target: tex::TEXTURE_CUBE_MAP },
+        Command::TextureImage(face(first, 0, 2, tex::NO_BUFFER)),
+        Command::TextureImage(face(last, 0, 2, tex::NO_BUFFER)),
+        Command::GenerateMipmap { texture: 9 },
+        // A storage has an image of each face.
+        Command::TextureCreate { texture: 10, target: tex::TEXTURE_CUBE_MAP },
+        Command::TexStorage(storage),
+        Command::TextureBind { unit: 0, target: tex::TEXTURE_CUBE_MAP, texture: 9 },
+    ]);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let create = |texture| Call::CreateTexture { context: 1, texture, target: tex::TEXTURE_CUBE_MAP };
+    let made = |of, level, size: i32, buffer, at| Call::TextureImage {
+        context: 1,
+        image: face(of, level, size, buffer),
+        src: Some(vec![ext(at, (size * size * 4) as u32)]),
+    };
+    let mut state = vec![
+        create(9),
+        made(first, 0, 2, 3, 0),
+        made(first, 1, 1, 4, 16),
+        made(last, 0, 2, 5, 20),
+        made(last, 1, 1, 6, 36),
+        create(10),
+        Call::TexStorage { context: 1, storage },
+    ];
+    state.extend((first..=last).zip(0..).map(|(face, nth)| Call::TextureSubImage {
+        context: 1,
+        image: TextureSubImage {
+            texture: 10, face, level: 0, x: 0, y: 0, width: 1, height: 1, format: tex::RGBA,
+            type_: tex::UNSIGNED_BYTE, buffer: 7 + nth, buffer_offset: 0,
+        },
+        src: vec![ext(40 + 4 * u64::from(nth), 4)],
+    }));
+    state.push(Call::TextureBind { context: 1, unit: 0, target: tex::TEXTURE_CUBE_MAP, texture: 9 });
+    let mut exec = restored_from(&mut frozen);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(textures_made(&exec), state);
+    // The next checkpoint carries them again.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(textures_made(&again), state);
 }
 
 #[test]
@@ -5593,7 +5653,7 @@ fn a_context_that_holds_what_no_checkpoint_carries_is_lost_in_the_new_host() {
     let lost = Some(completion(CompletionKind::ContextLost, 1, 0, EIO));
     let restore = control(SubmissionKind::ContextRestore, 1);
     for uncarried in [
-        Command::TextureCreate { texture: 9, target: tex::TEXTURE_CUBE_MAP },
+        Command::TextureCreate { texture: 9, target: tex::TEXTURE_3D },
         rb_storage(6, fb::RGBA4, 4, 4),
         Command::SurfaceCreate { surface: 9, width: 4, height: 4, depth_bits: 24, stencil_bits: 0, format: 0 },
         Command::SurfaceBo { surface: 9, anchor: 1, depth_bits: 24, stencil_bits: 8, samples: 0 },

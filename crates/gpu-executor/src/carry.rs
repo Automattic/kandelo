@@ -24,12 +24,12 @@
 //! Carried: surfaces with no depth and no stencil (a pbuffer with its
 //! color, a window with the BOs it names), buffers with their stores,
 //! programs with the value of each uniform, up to `TABLE_BYTES` for one
-//! context, and which program is in use, 2D textures with their parameters
-//! (one that is a BO sibling, and one whose every image a `TextureImage`
-//! or a `TexImage` of RGBA bytes, a `TexStorage` of RGBA8, or a
-//! `TextureCopy` that gives unsigned bytes made, with the texels) and
-//! samplers with their parameters, up to `TEXTURE_RECORDS` for one
-//! context, renderbuffers that are BO siblings or have no storage,
+//! context, and which program is in use, 2D and cube map textures with
+//! their parameters (one that is a BO sibling, and one whose every image
+//! a `TextureImage` or a `TexImage` of RGBA bytes, a `TexStorage` of
+//! RGBA8, or a `TextureCopy` that gives unsigned bytes made, with the
+//! texels) and samplers with their parameters, up to `TEXTURE_RECORDS`
+//! for one context, renderbuffers that are BO siblings or have no storage,
 //! framebuffer objects and their attachments, the vertex array state, the
 //! texture and the sampler that each texture unit holds, the viewport, the
 //! clear color, the clear-time and draw-time state, and which surface and
@@ -73,6 +73,9 @@ pub(crate) const STREAM_BYTES: usize =
 /// carried.
 const CONTENT_BYTES: u64 = 256 << 20;
 
+/// The six faces of a cube map texture.
+const CUBE_FACES: core::ops::RangeInclusive<u32> = tex::CUBE_MAP_POSITIVE_X..=tex::CUBE_MAP_NEGATIVE_Z;
+
 /// The most images and parameters that `Carried` records for the textures
 /// and the samplers of one context, in executor memory. A context past this
 /// budget is not carried.
@@ -102,13 +105,13 @@ pub(crate) struct Program {
 /// `Carried::pbuffers`, in that order, the store of each buffer that has
 /// one, by its name, each program, by its name, and the
 /// `width * height * 4` RGBA8 bytes of each image of `Carried::images`
-/// that is not empty, by its texture and level.
+/// that is not empty, by its texture, face and level.
 #[derive(Debug, Default)]
 pub(crate) struct Contents {
     pub pbuffers: Vec<u32>,
     pub stores: BTreeMap<u32, u32>,
     pub programs: BTreeMap<u32, Program>,
-    pub images: BTreeMap<(u32, i32), u32>,
+    pub images: BTreeMap<(u32, u32, i32), u32>,
 }
 
 /// A surface that `SurfaceCreate` made, as the record gave it.
@@ -201,9 +204,10 @@ struct Image {
 /// What the records of a context gave a texture.
 #[derive(Clone, Debug, Default)]
 struct Texture {
-    /// Each image that a `TextureImage`, a `TexImage` or a `TexStorage`
-    /// made, by its level.
-    images: BTreeMap<i32, Image>,
+    /// Each image that a `TextureImage`, a `TexImage`, a `TexStorage` or a
+    /// `TextureCopy` made, by its face (`tex::TEXTURE_2D` or a cube face)
+    /// and level.
+    images: BTreeMap<(u32, i32), Image>,
     /// The levels of the storage that a `TexStorage` made, or 0.
     levels: i32,
     /// The value of each parameter that a `TextureParam` set.
@@ -303,11 +307,11 @@ impl Carried {
         &self.pbuffers[..self.pbuffer_count]
     }
 
-    /// Each image that `streams` writes, as its texture, level, width and
-    /// height.
-    pub fn images(&self) -> impl Iterator<Item = (u32, i32, [i32; 2])> {
+    /// Each image that `streams` writes, as its texture, face, level, width
+    /// and height.
+    pub fn images(&self) -> impl Iterator<Item = (u32, u32, i32, [i32; 2])> {
         self.textures.iter().flat_map(|(&texture, recorded)| {
-            recorded.images.iter().map(move |(&level, image)| (texture, level, image.size))
+            recorded.images.iter().map(move |(&(face, level), image)| (texture, face, level, image.size))
         })
     }
 
@@ -346,9 +350,9 @@ impl Carried {
         Some(self.textures.entry(texture).or_default())
     }
 
-    fn image(&mut self, texture: u32, level: i32, size: [i32; 2], internalformat: u32) {
+    fn image(&mut self, texture: u32, face: u32, level: i32, size: [i32; 2], internalformat: u32) {
         let Some(recorded) = self.recorded(texture) else { return };
-        if recorded.images.insert(level, Image { size, internalformat }).is_none() {
+        if recorded.images.insert((face, level), Image { size, internalformat }).is_none() {
             self.texture_records += 1;
         }
     }
@@ -440,29 +444,34 @@ impl Carried {
                 }
             }
             Command::TextureImage(t) => {
-                if (t.face, t.format, t.type_) == (tex::TEXTURE_2D, tex::RGBA, tex::UNSIGNED_BYTE) {
-                    self.image(t.texture, t.level, [t.width, t.height], tex::RGBA);
+                if (t.format, t.type_) == (tex::RGBA, tex::UNSIGNED_BYTE) {
+                    self.image(t.texture, t.face, t.level, [t.width, t.height], tex::RGBA);
                 } else {
                     self.unwritten(t.texture);
                 }
             }
             Command::TexImage(t) => {
-                let bytes = (t.target, t.format, t.type_) == (tex::TEXTURE_2D, tex::RGBA, tex::UNSIGNED_BYTE);
-                if bytes && matches!(t.internalformat, tex::RGBA | tex::RGBA8) {
-                    self.image(t.texture, t.level, [t.width, t.height], t.internalformat);
+                let bytes = (t.format, t.type_) == (tex::RGBA, tex::UNSIGNED_BYTE);
+                let flat = tex::face_target(t.target).is_some();
+                if flat && bytes && matches!(t.internalformat, tex::RGBA | tex::RGBA8) {
+                    self.image(t.texture, t.target, t.level, [t.width, t.height], t.internalformat);
                 } else {
                     self.unwritten(t.texture);
                 }
             }
             Command::TexStorage(t) => {
-                if (t.target, t.internalformat) != (tex::TEXTURE_2D, tex::RGBA8) {
-                    self.unwritten(t.texture);
-                    return;
+                let faces = match t.target {
+                    tex::TEXTURE_2D => tex::TEXTURE_2D..=tex::TEXTURE_2D,
+                    tex::TEXTURE_CUBE_MAP => CUBE_FACES,
+                    _ => return self.unwritten(t.texture),
+                };
+                if t.internalformat != tex::RGBA8 {
+                    return self.unwritten(t.texture);
                 }
                 self.empty(t.texture);
-                for level in 0..t.levels {
+                for (face, level) in faces.flat_map(|face| (0..t.levels).map(move |level| (face, level))) {
                     let size = [(t.width >> level).max(1), (t.height >> level).max(1)];
-                    self.image(t.texture, level, size, tex::RGBA8);
+                    self.image(t.texture, face, level, size, tex::RGBA8);
                 }
                 if let Some(recorded) = self.textures.get_mut(&t.texture) {
                     recorded.levels = t.levels;
@@ -476,8 +485,8 @@ impl Carried {
                 }
             }
             // The renderer makes each smaller image, down to 1x1 or to the
-            // maximum level, from the image of the base level. A storage
-            // has every image that it can get.
+            // maximum level, from the image of the base level of each face.
+            // A storage has every image that it can get.
             Command::GenerateMipmap { texture } => {
                 let Some(recorded) = self.textures.get(&texture) else { return self.unwritten(texture) };
                 if recorded.levels != 0 {
@@ -485,18 +494,21 @@ impl Carried {
                 }
                 let param = |pname, unset| recorded.params.get(&pname).map_or(unset, |&value| value as i32);
                 let (base, max) = (param(tex::TEXTURE_BASE_LEVEL, 0), param(tex::TEXTURE_MAX_LEVEL, 1000));
-                match recorded.images.get(&base).copied() {
-                    Some(Image { size: [mut width, mut height], internalformat }) if width != 0 && height != 0 => {
-                        for level in base + 1..=max {
-                            if (width, height) == (1, 1) {
-                                break;
-                            }
-                            (width, height) = ((width / 2).max(1), (height / 2).max(1));
-                            self.image(texture, level, [width, height], internalformat);
+                let bases: Vec<(u32, Image)> = (tex::TEXTURE_2D..=tex::TEXTURE_2D)
+                    .chain(CUBE_FACES)
+                    .filter_map(|face| Some((face, *recorded.images.get(&(face, base))?)))
+                    .collect();
+                if bases.is_empty() {
+                    return self.unwritten(texture);
+                }
+                for (face, Image { size: [mut width, mut height], internalformat }) in bases {
+                    for level in base + 1..=max {
+                        if width * height <= 1 {
+                            break;
                         }
+                        (width, height) = ((width / 2).max(1), (height / 2).max(1));
+                        self.image(texture, face, level, [width, height], internalformat);
                     }
-                    Some(_) => {}
-                    None => self.unwritten(texture),
                 }
             }
             // The storage of a BO takes the place of every image.
@@ -506,8 +518,8 @@ impl Carried {
             // image of RGBA gives the components of its source.
             Command::TextureCopy(t) => {
                 let bytes = t.internalformat == tex::RGBA8 || (t.flip_y && t.internalformat == tex::RGBA);
-                if t.face == tex::TEXTURE_2D && bytes {
-                    self.image(t.texture, t.level, [t.width, t.height], t.internalformat);
+                if bytes {
+                    self.image(t.texture, t.face, t.level, [t.width, t.height], t.internalformat);
                 } else {
                     self.unwritten(t.texture);
                 }
@@ -594,10 +606,10 @@ impl Carried {
     /// Whether `streams` writes everything the context holds.
     pub fn carries(&self, live: &Live) -> bool {
         let stores = live.stores.values().map(|store| u64::from(store.size));
-        let texels = self.images().map(|(_, _, [width, height])| width as u64 * height as u64 * 4);
+        let texels = self.images().map(|(_, _, _, [width, height])| width as u64 * height as u64 * 4);
         !self.unknown
             && self.unwritten.is_empty()
-            && live.textures.values().all(|&target| target == tex::TEXTURE_2D)
+            && live.textures.values().all(|&target| matches!(target, tex::TEXTURE_2D | tex::TEXTURE_CUBE_MAP))
             && stores.chain(texels).sum::<u64>() <= CONTENT_BYTES
             && live.images.len() == 0
             && live.queries.iter().all(Option::is_none)
@@ -721,15 +733,15 @@ impl Carried {
             }
             let Some(recorded) = self.textures.get(&texture) else { continue };
             let levels = recorded.levels;
-            let storage = recorded.images.get(&0).filter(|_| levels != 0);
+            let storage = recorded.images.values().next().filter(|_| levels != 0);
             if let Some(&Image { size: [width, height], internalformat }) = storage {
                 let storage = TexStorage { texture, target, levels, internalformat, width, height, depth: 1 };
                 out.room(1, 0);
                 out.command(Command::TexStorage(storage));
             }
-            for (&level, &Image { size: [width, height], internalformat }) in &recorded.images {
+            for (&(face, level), &Image { size: [width, height], internalformat }) in &recorded.images {
                 out.room(1, 1);
-                let buffer = match contents.images.get(&(texture, level)) {
+                let buffer = match contents.images.get(&(texture, face, level)) {
                     Some(&at) => out.entry(Entry::Data { at, len: width as u32 * height as u32 * 4 }),
                     None => tex::NO_BUFFER,
                 };
@@ -737,18 +749,19 @@ impl Carried {
                 let depth = 1;
                 out.command(if levels != 0 {
                     let (x, y, z) = (0, 0, 0);
+                    let target = face;
                     Command::TexSubImage(TexSubImage {
                         texture, target, level, x, y, z, width, height, depth, format, type_, buffer, buffer_offset,
                     })
                 } else if internalformat == tex::RGBA8 {
+                    let target = face;
                     Command::TexImage(TexImage {
                         texture, target, level, internalformat, width, height, depth, format, type_, buffer,
                         buffer_offset,
                     })
                 } else {
                     Command::TextureImage(TextureImage {
-                        texture, face: target, level, internalformat, width, height, format, type_, buffer,
-                        buffer_offset,
+                        texture, face, level, internalformat, width, height, format, type_, buffer, buffer_offset,
                     })
                 });
             }

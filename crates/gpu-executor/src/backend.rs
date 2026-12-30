@@ -823,11 +823,13 @@ pub trait Backend {
     /// `UniformData` carries them: `false` for a location the link found
     /// inactive.
     fn uniform_read(&mut self, context: u32, program: u32, location: u32, type_: u32, out: &mut [u32]) -> Result<bool, i32>;
-    /// Append the `width * height * 4` RGBA8 bytes of image `level` of 2D
-    /// texture `texture` of `context`, an RGBA image of that size, in the
-    /// order a `TextureImage` takes them, to the snapshot bytes the shell
-    /// keeps: where they begin there.
-    fn texture_read(&mut self, context: u32, texture: u32, level: i32, width: u32, height: u32) -> Result<u32, i32>;
+    /// Append the `width * height * 4` RGBA8 bytes of image `level` of
+    /// face `face` (`tex::TEXTURE_2D` or a cube face) of texture `texture`
+    /// of `context`, an RGBA image of that size, in the order a
+    /// `TextureImage` takes them, to the snapshot bytes the shell keeps:
+    /// where they begin there.
+    fn texture_read(&mut self, context: u32, texture: u32, face: u32, level: i32, width: u32, height: u32)
+    -> Result<u32, i32>;
     /// Append `bytes` to the snapshot bytes the shell keeps: where they
     /// begin there.
     fn snapshot_keep(&mut self, bytes: &[u8]) -> Result<u32, i32>;
@@ -1397,6 +1399,7 @@ pub enum Call {
     TextureRead {
         context: u32,
         texture: u32,
+        face: u32,
         level: i32,
         width: u32,
         height: u32,
@@ -2159,8 +2162,9 @@ impl Backend for RecordingBackend {
         out.fill(location);
         Ok(true)
     }
-    fn texture_read(&mut self, context: u32, texture: u32, level: i32, width: u32, height: u32) -> Result<u32, i32> {
-        self.record(Call::TextureRead { context, texture, level, width, height })?;
+    fn texture_read(&mut self, context: u32, texture: u32, face: u32, level: i32, width: u32, height: u32)
+    -> Result<u32, i32> {
+        self.record(Call::TextureRead { context, texture, face, level, width, height })?;
         self.snapshot_keep(&alloc::vec![0; (width * height * 4) as usize])
     }
     fn snapshot_keep(&mut self, bytes: &[u8]) -> Result<u32, i32> {

@@ -1736,23 +1736,24 @@ A checkpoint carries a context only when it can carry everything the
 context holds. It carries surfaces with no depth and no stencil (a pbuffer
 with its color, a window with the buffer objects it names), GL buffers
 with their stores, programs with the value of each uniform, which program
-is in use, 2D textures and samplers with their parameters, renderbuffers
-that are siblings of a buffer object, framebuffer objects and their
-attachments, the vertex array state, the texture and the sampler that each
-texture unit holds, the viewport, the clear color, the clear-time and
-draw-time state, and which surface and framebuffer object are bound. A 2D
-texture is carried when it is a sibling of a buffer object, or when each of
-its images is of RGBA bytes: one that a `TextureImage` or `TexImage`
-record made with the internal format RGBA or RGBA8, one of a `TexStorage`
-record of RGBA8, or one that a `TextureCopy` record made with the internal
-format RGBA8, or with RGBA from a window. A copy into an image of RGBA from
-a pbuffer or a framebuffer object is not carried, because the image takes
-the components of its source. The executor reads the texels of each image
-back from the renderer, and a texture with a storage gets a storage again.
+is in use, 2D and cube map textures and samplers with their parameters,
+renderbuffers that are siblings of a buffer object, framebuffer objects
+and their attachments, the vertex array state, the texture and the sampler
+that each texture unit holds, the viewport, the clear color, the
+clear-time and draw-time state, and which surface and framebuffer object
+are bound. A texture is carried when it is a sibling of a buffer object,
+or when each of its images is of RGBA bytes: one that a `TextureImage` or
+`TexImage` record made with the internal format RGBA or RGBA8, one of a
+`TexStorage` record of RGBA8, or one that a `TextureCopy` record made with
+the internal format RGBA8, or with RGBA from a window. A copy into an
+image of RGBA from a pbuffer or a framebuffer object is not carried,
+because the image takes the components of its source. The executor reads
+the texels of each image back from the renderer, and a texture with a
+storage gets a storage again.
 The new executor compiles and links each program again from its sources,
 so a renderer that refuses them loses the context. A context that holds a
-texture of another target, a 2D texture with an image of another format or
-from another record, an image of a GL object, a renderbuffer with its own
+3D or 2D array texture, a texture with an image of another format or from
+another record, an image of a GL object, a renderbuffer with its own
 storage, a surface with depth or stencil, an active query, GL buffer stores
 and texels that pass 256 MiB together, programs whose interface tables
 pass 256 KiB together, or more than 8192 images and parameters of textures
