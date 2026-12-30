@@ -13,6 +13,7 @@
  * (trap-signals.ts). What a failure means for the guest is Rust's to say
  * (`runtime_core::host_process_failure`).
  */
+import { startsForkChild } from "./fork-replay-gate";
 import { formatHostErrorDiagnostic, type HostDiagnostic } from "./host-diagnostic";
 import { WORKER_LEFT } from "./generated/abi";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
@@ -30,6 +31,7 @@ import {
 } from "./trap-signals";
 import type { LibraryImage } from "./library-image";
 import type { WorkerHandle } from "./worker-adapter";
+import { WorkerRefusedError } from "./worker-refused-error";
 import type { WorkerFailure } from "./worker-failure";
 import type { WorkerToHostMessage } from "./worker-protocol";
 
@@ -107,10 +109,10 @@ export function programWorkerEvents<Info extends RunningImage>(host: ProgramWork
 
   /**
    * End a launched process whose Worker the engine refused to construct or
-   * start: the constructor threw, or the start message could not be delivered
-   * (Chromium throws `DataCloneError: ... out of memory` from postMessage).
-   * Only this process ends, and its parent reaps it like any process the
-   * system killed.
+   * start: the constructor threw, here or in the Worker supervisor, or the
+   * start message could not be delivered (Chromium throws `DataCloneError: ...
+   * out of memory` from postMessage). Only this process ends, and its parent
+   * reaps it like any process the system killed.
    *
    * Returns true so that the kernel's deferred start treats the failure as
    * handled rather than as a kernel fault.
@@ -129,6 +131,10 @@ export function programWorkerEvents<Info extends RunningImage>(host: ProgramWork
     });
 
     worker.on("error", (error: Error) => {
+      if (error instanceof WorkerRefusedError) {
+        if (!startsForkChild(worker)) failStart(pid, worker, "Worker start", error);
+        return;
+      }
       const image = running(pid, worker);
       if (image?.borrows !== undefined) {
         host.traceVfork("worker_crashed", `child=${pid}`);

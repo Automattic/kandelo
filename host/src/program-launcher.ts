@@ -36,6 +36,7 @@ import type { ProgramRecord } from "./program-records";
 import type { ThreadWorkers } from "./thread-workers";
 import { hostProcessFailureExitStatus } from "./trap-signals";
 import type { WorkerHandle } from "./worker-adapter";
+import { WorkerRefusedError } from "./worker-refused-error";
 import type { CentralizedWorkerInitMessage } from "./worker-protocol";
 import { createProcessWorkerStartupPermit, createWorkerQuiescence, type WorkerQuiescence } from "./worker-quiescence";
 
@@ -877,7 +878,8 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       await replay.waitUntilReady();
       return true;
     } catch (error) {
-      if (!forked.touched) {
+      const refused = error instanceof ForkReplayWorkerStartupError && error.cause instanceof WorkerRefusedError;
+      if (!forked.touched || refused) {
         await this.#abandonForked(launch, { memory, memoryLease }, error);
         throw error;
       }

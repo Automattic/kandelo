@@ -1,4 +1,5 @@
 import type { WorkerHandle } from "./worker-adapter";
+import { WorkerRefusedError } from "./worker-refused-error";
 
 /**
  * A WorkerHandle whose backing Worker is constructed only when `start()` is
@@ -56,6 +57,8 @@ export class DeferredWorkerHandle implements WorkerHandle {
     }
 
     this.worker = worker;
+    // Before the handlers, which may ask for the proof of absence.
+    worker.on("error", (error) => { this.#refused ||= error instanceof WorkerRefusedError; });
     for (const [event, handlers] of this.handlers) {
       for (const handler of handlers) worker.on(event as any, handler as any);
     }

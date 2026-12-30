@@ -874,6 +874,9 @@ Worker it owns.
   supervisor in the order the supervisor saw them, so a Worker's last
   messages always arrive before its exit, as with a Worker of its own; they
   carry no memory and no transfer list.
+- `createWorker` has returned when the engine refuses a Worker. The supervisor
+  then answers `refused`, not `error`: nothing ran, so `fork` and `vfork` can
+  still fail with `EAGAIN`, and the memory can be used again at once.
 - A launch therefore takes the supervisor and the spare Worker several
   messages, after both may have been idle for long. On WebKit an idle worker
   can ignore its messages for a second after the first

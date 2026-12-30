@@ -37,6 +37,8 @@ export type SupervisorToKernelMessage =
   /** Worker `id` posted `message`. */
   | { type: "message"; id: number; message: unknown }
   | { type: "error"; id: number; message: string; name?: string; stack?: string }
+  /** The engine made no Worker for `id`. Nothing else about it follows. */
+  | { type: "refused"; id: number; message: string; name?: string; stack?: string }
   | { type: "exit"; id: number; code: number }
   /** The terminate requested for `id` finished. */
   | { type: "terminated"; id: number; code: number }

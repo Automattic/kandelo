@@ -1,0 +1,1 @@
+**`fork()` fails when the browser or Node.js has no Worker for the child.** The program got a child that was already dead of `SIGSEGV`. `fork()` and `vfork()` now fail with `EAGAIN`, as documented. A spawned program that gets no Worker ends with `SIGKILL`, and the host says that its Worker could not start.

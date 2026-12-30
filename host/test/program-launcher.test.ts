@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProcessMemoryCreatorGate } from "../src/process-memory-creator-gate";
 import { MockWorkerHandle } from "../src/worker-adapter";
 import { CHILD, FIRST, PARENT, programRuntimeFixture } from "./support/program-runtime-fixture";
+import { refusingSupervisor } from "./support/refusing-supervisor";
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -112,6 +113,26 @@ describe("fork", () => {
     expect(h.child).toBeUndefined();
   });
 
+  it.each([true, false])("fails as a whole when the supervisor's engine refuses the Worker (Node.js: %s)", async (node) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const adapter = refusingSupervisor();
+    let refuse = false;
+    const h = await programRuntimeFixture({
+      terminationProvesQuiescence: node, worker: () => refuse ? adapter.createWorker({}) : new MockWorkerHandle(),
+    });
+    refuse = true;
+    for (const _ of [1, 2]) {
+      expect(await h.fork()).toBe(11);
+      expect(h.child).toBeUndefined();
+      expect(h.exits).toEqual([]);
+      // Nothing ran in the copy, so its memory is free at once.
+      expect(h.memories.live.memories).toBe(1);
+    }
+    expect(log.mock.calls[0][0]).toContain("no more threads");
+    // Only the parent hears of it.
+    expect(h.messages).not.toContainEqual(expect.objectContaining({ type: "host_diagnostic" }));
+  });
+
   it("is over, with no child to return, when the child ends before it stands there", async () => {
     const h = await programRuntimeFixture();
     const launch = h.fork();
@@ -122,6 +143,21 @@ describe("fork", () => {
     expect(h.exits).toEqual([[CHILD, 137]]);
     expect(h.memories.live.memories).toBe(1);
   });
+});
+
+it.each(["spawn", "exec"] as const)("the supervisor's engine refuses the Worker of a program: %s", async (kind) => {
+  const adapter = refusingSupervisor();
+  let refuse = false;
+  const h = await programRuntimeFixture({ worker: () => refuse ? adapter.createWorker({}) : new MockWorkerHandle() });
+  refuse = true;
+  const pid = kind === "spawn" ? CHILD : PARENT;
+  const launch = kind === "spawn" ? h.spawn() : h.exec();
+  if (kind === "exec") h.quiesce(h.parent);
+  expect(await launch).toBe(0);
+  await vi.waitFor(() => expect(h.exits).toEqual([[pid, 128 + 9]]));
+  expect(h.messages.filter(({ type }) => type === "host_diagnostic")).toEqual([expect.objectContaining({
+    pid, status: 128 + 9, message: expect.stringMatching(new RegExp(`pid=${pid}: Worker could not start: .*no more threads`)),
+  })]);
 });
 
 describe("a memory that cannot be made", () => {
@@ -196,6 +232,23 @@ describe("vfork", () => {
     expect(await h.vfork()).toBe(12);
     expect(h.log).not.toContain("memory back");
     expect(h.memories.live).toMatchObject({ memories: 1, users: 1 });
+  });
+
+  it("fails when the supervisor's engine refuses the Worker", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const adapter = refusingSupervisor();
+    let refuse = false;
+    const h = await programRuntimeFixture({
+      terminationProvesQuiescence: false, worker: () => refuse ? adapter.createWorker({}) : new MockWorkerHandle(),
+    });
+    refuse = true;
+    expect(await h.vfork()).toBe(11);
+    expect(h.child).toBeUndefined();
+    expect(h.exits).toEqual([]);
+    expect(h.log).not.toContain("memory in doubt");
+    expect(h.runtime.images.get(PARENT)).toBe(h.parent);
+    expect(h.memories.live).toMatchObject({ memories: 1, users: 1 });
+    await h.runtime.creators.closeAndWait();
   });
 
   it("lets the parent go on when the child failed on the way and proved that it left", async () => {
