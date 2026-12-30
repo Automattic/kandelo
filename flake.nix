@@ -89,6 +89,7 @@
           # nixpkgs applies LLD's own patches from the lld/ subdirectory.
           postPatch = (old.postPatch or "") + ''
             patch -p2 < ${./sdk/lld/0001-kandelo-dynamic-symbol-index.patch}
+            patch -p2 < ${./sdk/lld/0002-wasm-ld-string-tails.patch}
           '';
         });
 
