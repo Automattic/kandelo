@@ -1733,6 +1733,28 @@ impl Backend for WebglBackend {
         gl::snapshotRelease();
     }
 
+    fn surface_read(&mut self, context: u32, name: u32, width: u32, height: u32) -> Result<u32, i32> {
+        let surface = self.contexts.get(context).and_then(|c| c.surfaces.get(name)).ok_or(ENOENT)?;
+        let framebuffer = surface.framebuffer;
+        self.alive()?;
+        if !self.held.bind_framebuffer(READ_FRAMEBUFFER, framebuffer) {
+            return Err(EIO);
+        }
+        gl::readBuffer(COLOR_ATTACHMENT0);
+        gl::pixelStorei(PACK_ALIGNMENT, 4);
+        let at = gl::readPixelsToSnapshot(0, 0, width as i32, height as i32);
+        self.held.bind_sentinel();
+        u32::try_from(at).map_err(|_| at)
+    }
+
+    fn snapshot_keep(&mut self, bytes: &[u8]) -> Result<u32, i32> {
+        gl::snapshot_keep(bytes)
+    }
+
+    fn snapshot_source(&mut self, on: bool) {
+        gl::snapshotSource(u32::from(on));
+    }
+
     fn texture_from_bo(&mut self, context: u32, name: u32, bo: u32) -> Result<(), i32> {
         let lost = self.is_lost();
         let Self { contexts, held, bos, .. } = self;

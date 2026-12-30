@@ -104,7 +104,8 @@ export interface GpuWorkerInit {
   /** The device contents of the machine checkpoint this machine was
    * restored from (`KgpuSnapshot.snapshot` of the frozen host's worker).
    * The executor of the first worker after the restore gives them to the
-   * buffer objects that the kernel creates again. */
+   * buffer objects that the kernel creates again, and makes from them the
+   * GL contexts that the kernel names again. */
   snapshot?: Uint8Array[];
 }
 
@@ -173,7 +174,8 @@ export interface KgpuReadback {
  * executor has handled them all and holds no unfinished work: `snapshot`
  * is the executor's index of the contents (crates/gpu-executor
  * `snapshot`), then each run of contents in the order the executor read
- * them, every buffer transferred. The bytes are opaque to both hosts.
+ * or wrote them, every buffer transferred. The bytes are opaque to both
+ * hosts.
  */
 export const KGPU_SNAPSHOT = "snapshot" as const;
 

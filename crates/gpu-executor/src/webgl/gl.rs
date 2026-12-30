@@ -234,6 +234,13 @@ unsafe extern "C" {
     /// No upload reads the snapshot bytes the shell was started with any
     /// more (`Source::Snapshot`): it lets them go.
     pub safe fn snapshotRelease();
+    /// Append bytes of this module's memory to the snapshot bytes the shell
+    /// keeps for a checkpoint: where they begin there, or a negative errno.
+    safe fn snapshotKeep(ptr: *const u8, len: usize) -> i32;
+    /// 1: from now on an extent names bytes of the snapshot the shell was
+    /// started with (`Source::Guest`, `readGuest`), each a run that one
+    /// call appended or the start of it. 0: the group backing again.
+    pub safe fn snapshotSource(on: u32);
     pub safe fn captureWrite(ptr: *const u8, len: usize);
     pub safe fn captureCopy(offset: u64, len: u32);
     pub safe fn replayBacking(bytes: u64) -> i32;
@@ -323,6 +330,11 @@ pub fn invalidate_sub_framebuffer(target: u32, attachments: &[u32], x: i32, y: i
 pub fn read_pixels_here(x: i32, y: i32, w: i32, h: i32, format: u32, type_: u32, out: &mut [u8]) {
     readPixelsHere(x, y, w, h, format, type_, out.as_mut_ptr(), out.len());
 }
+pub fn snapshot_keep(bytes: &[u8]) -> Result<u32, i32> {
+    let at = snapshotKeep(bytes.as_ptr(), bytes.len());
+    u32::try_from(at).map_err(|_| at)
+}
+
 pub fn read_guest(src: &[Extent], out: &mut [u8]) -> Result<(), i32> {
     status(readGuest(src.as_ptr(), src.len(), out.as_mut_ptr(), out.len()))
 }

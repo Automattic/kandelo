@@ -4931,6 +4931,223 @@ fn a_snapshot_that_the_renderer_refuses_faults_the_device() {
     assert!(exec.device_faulted());
 }
 
+/// The stream of a context that a checkpoint carries, for a submit of
+/// `submit_listing` whose BO entries are an anchor, a frame and a BO for a
+/// sibling: a 4x4 pbuffer, a window, a framebuffer object on a renderbuffer
+/// that is a sibling, state, and the window and the object bound.
+fn carried_stream(context: u32) -> Vec<u8> {
+    stream(context, |e| {
+        e.surface_create(1, 4, 4, 0, 0, 0).unwrap();
+        for command in [
+            Command::SurfaceBo { surface: WINDOW, anchor: 1, depth_bits: 0, stencil_bits: 0, samples: 0 },
+            Command::SurfaceColor { surface: WINDOW, buffer: 2 },
+            rb_create(6),
+            Command::RenderbufferFromBo { renderbuffer: 6, buffer: 3 },
+            Command::FramebufferCreate { framebuffer: 7 },
+            attach(7, fb::COLOR_ATTACHMENT0, fb::RENDERBUFFER, 6, fb::RENDERBUFFER),
+        ] {
+            e.command(&command).unwrap();
+        }
+        // Two records: the second leaves the box of the first as it is.
+        e.set_state(&StateBlock { scissor_box: Some([1, 1, 2, 2]), ..StateBlock::default() }).unwrap();
+        e.set_state(&StateBlock { scissor_test: Some(true), ..StateBlock::default() }).unwrap();
+        e.viewport(0, 0, 4, 4).unwrap();
+        e.clear_color(0.2, 0.4, 0.6, 1.0).unwrap();
+        e.surface_bind(WINDOW).unwrap();
+        e.command(&Command::FramebufferBind { framebuffer: 7 }).unwrap();
+        e.clear(CLEAR_COLOR_BIT).unwrap();
+    })
+}
+
+/// An executor with BOs 3, 4 and 5 whose context 1 ran `carried_stream`,
+/// then `more`.
+fn frozen_with(more: &[Command]) -> Executor<RecordingBackend> {
+    let mut frozen = recording();
+    with_bos(&mut frozen, &[3, 4, 5]);
+    create(&mut frozen, 1);
+    let listed = [(KGPU_ACCESS_READ, 3), (KGPU_ACCESS_WRITE, 4), (KGPU_ACCESS_WRITE, 5)];
+    let s = carried_stream(1);
+    assert_eq!(frozen.answer(&submit_listing(1, 1, &s, &listed), &s), retired(1, 1));
+    if !more.is_empty() {
+        let mut s = vec![0u8; 1 << 18];
+        let mut e = Encoder::new(&mut s, 1);
+        more.iter().for_each(|command| e.command(command).unwrap());
+        let len = e.finish().unwrap();
+        s.truncate(len);
+        assert_eq!(frozen.answer(&submit_listing(1, 2, &s, &listed), &s), retired(1, 2));
+    }
+    frozen
+}
+
+/// A new executor that was started with the checkpoint of `frozen`, after
+/// the kernel's replay made the BOs again.
+fn restored_from(frozen: &mut Executor<RecordingBackend>) -> Executor<RecordingBackend> {
+    let index = frozen.snapshot().unwrap();
+    assert!(!frozen.device_faulted());
+    let mut exec = recording();
+    exec.backend_mut().snapshot = frozen.backend().snapshot.clone();
+    assert!(exec.restore(&index));
+    with_bos(&mut exec, &[3, 4, 5]);
+    exec
+}
+
+#[test]
+fn a_restored_context_is_made_again_from_its_checkpoint() {
+    let mut frozen = frozen_with(&[]);
+    let mut exec = restored_from(&mut frozen);
+    assert!(frozen.backend().calls.contains(&Call::SurfaceRead { context: 1, surface: 1, width: 4, height: 4 }));
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    let made = exec.backend().calls.iter().position(|call| *call == Call::CreateContext { context: 1 }).unwrap();
+    let calls = &exec.backend().calls[made..];
+    assert_eq!(calls[1], Call::SnapshotSource { on: true });
+    // The color of the pbuffer comes from the snapshot bytes, after the
+    // three BOs of 64 bytes each.
+    assert!(calls.iter().any(|call| matches!(call,
+        Call::TextureImage { context: 1, src: Some(src), .. } if src[..] == [ext(192, 64)])));
+    for call in [
+        Call::SurfaceBo {
+            context: 1, surface: WINDOW, anchor: 3, width: 4, height: 4, rgb_only: false, depth_bits: 0,
+            stencil_bits: 0, samples: 0,
+        },
+        Call::SurfaceColor { context: 1, surface: WINDOW, bo: Some(4) },
+        Call::RenderbufferFromBo { context: 1, renderbuffer: 6, bo: 5 },
+        Call::Scissor { context: 1, x: 1, y: 1, w: 2, h: 2 },
+        Call::Viewport { context: 1, x: 0, y: 0, w: 4, h: 4 },
+        Call::ClearColor { context: 1, rgba: [0.2, 0.4, 0.6, 1.0] },
+        Call::BindSurface { context: 1, surface: WINDOW },
+        Call::BindFramebuffer { context: 1, framebuffer: 7 },
+        Call::SnapshotSource { on: false },
+    ] {
+        assert!(calls.contains(&call), "{call:?} in {calls:?}");
+    }
+    // The context holds what the frozen one held: the framebuffer object
+    // on the sibling is the target, and every object has its name.
+    let s = stream(1, |e| {
+        e.clear(CLEAR_COLOR_BIT).unwrap();
+        for command in [
+            Command::FramebufferDestroy { framebuffer: 7 },
+            Command::RenderbufferDestroy { renderbuffer: 6 },
+            Command::SurfaceDestroy { surface: WINDOW },
+            Command::SurfaceDestroy { surface: 1 },
+        ] {
+            e.command(&command).unwrap();
+        }
+    });
+    assert_eq!(exec.answer(&submit_listing(1, 1, &s, &[(KGPU_ACCESS_WRITE, 5)]), &s), retired(1, 1));
+    assert!(exec.backend().calls.contains(&Call::SnapshotRelease));
+    assert!(!exec.device_faulted());
+}
+
+#[test]
+fn a_restored_context_is_carried_by_the_next_checkpoint() {
+    let mut exec = restored_from(&mut frozen_with(&[]));
+    exec.handle_record(&control(SubmissionKind::ContextRestore, 1), &[]);
+    let mut again = restored_from(&mut exec);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+}
+
+#[test]
+fn a_restored_context_whose_buffer_table_is_past_one_stream_takes_several() {
+    let mut frozen = recording();
+    let bos: Vec<u32> = (1..=100).collect();
+    with_bos(&mut frozen, &bos);
+    create(&mut frozen, 1);
+    // Fifty windows, each with an anchor and a frame: a hundred entries.
+    for window in 0..50 {
+        let s = stream(1, |e| {
+            e.command(&Command::SurfaceBo { surface: window + 1, anchor: 1, depth_bits: 0, stencil_bits: 0, samples: 0 }).unwrap();
+            e.command(&Command::SurfaceColor { surface: window + 1, buffer: 2 }).unwrap();
+        });
+        let listed = [(KGPU_ACCESS_READ, 2 * window + 1), (KGPU_ACCESS_WRITE, 2 * window + 2)];
+        let seqno = u64::from(window) + 1;
+        assert_eq!(frozen.answer(&submit_listing(1, seqno, &s, &listed), &s), retired(1, seqno));
+    }
+    let index = frozen.snapshot().unwrap();
+    let mut exec = recording();
+    exec.backend_mut().snapshot = frozen.backend().snapshot.clone();
+    assert!(exec.restore(&index));
+    with_bos(&mut exec, &bos);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    let colors = exec.backend().calls.iter().filter(|call| matches!(call, Call::SurfaceColor { .. })).count();
+    assert_eq!(colors, 50);
+    // Two streams, each with its record, after the hundred BOs.
+    assert_eq!(index.len(), 16 + 100 * 20 + 2 * 12);
+}
+
+#[test]
+fn a_context_that_holds_what_no_checkpoint_carries_is_lost_in_the_new_host() {
+    let lost = Some(completion(CompletionKind::ContextLost, 1, 0, EIO));
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    for uncarried in [
+        Command::TextureCreate { texture: 9, target: tex::TEXTURE_2D },
+        Command::BufferCreate { buffer: 9 },
+        Command::SamplerCreate { sampler: 9 },
+        rb_storage(6, fb::RGBA4, 4, 4),
+        Command::SurfaceCreate { surface: 9, width: 4, height: 4, depth_bits: 24, stencil_bits: 0, format: 0 },
+        Command::SurfaceBo { surface: 9, anchor: 1, depth_bits: 24, stencil_bits: 8, samples: 0 },
+        Command::AttribEnable { index: 0, enabled: true },
+        Command::TextureBind { unit: 0, target: tex::TEXTURE_2D, texture: 0 },
+        Command::ProgramUse { program: 0 },
+    ] {
+        let mut exec = restored_from(&mut frozen_with(&[uncarried]));
+        assert_eq!(exec.handle_record(&restore, &[]), lost, "{uncarried:?}");
+        assert!(!exec.backend().calls.contains(&Call::CreateContext { context: 1 }), "{uncarried:?}");
+        // It stays lost until the kernel destroys it.
+        let s = clear_again(1);
+        assert_eq!(exec.handle_record(&submit_listing(1, 1, &s, &[]), &s), Some(completion(CompletionKind::ContextLost, 1, 1, EIO)));
+    }
+    // The color of a pbuffer comes back through a framebuffer object, and
+    // the table has no room for one more.
+    let full: Vec<Command> =
+        (1..=MAX_FRAMEBUFFERS_PER_CONTEXT as u32).filter(|&name| name != 7).map(|framebuffer| Command::FramebufferCreate { framebuffer }).collect();
+    let mut exec = restored_from(&mut frozen_with(&full));
+    assert_eq!(exec.handle_record(&restore, &[]), lost);
+    // An object that is gone at the checkpoint holds nothing.
+    let gone = [Command::TextureCreate { texture: 9, target: tex::TEXTURE_2D }, Command::TextureDestroy { texture: 9 }];
+    let mut exec = restored_from(&mut frozen_with(&gone));
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+}
+
+#[test]
+fn a_context_of_a_checkpoint_that_is_refused_is_lost_and_no_other() {
+    let lost = Some(completion(CompletionKind::ContextLost, 1, 0, EIO));
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    // No checkpoint, or one that the executor refused.
+    let mut exec = recording();
+    assert_eq!(exec.handle_record(&restore, &[]), lost);
+    // The replay did not make a BO that a stream names.
+    let mut frozen = frozen_with(&[]);
+    let index = frozen.snapshot().unwrap();
+    let mut exec = recording();
+    exec.backend_mut().snapshot = frozen.backend().snapshot.clone();
+    assert!(exec.restore(&index));
+    with_bos(&mut exec, &[3, 4]);
+    assert_eq!(exec.handle_record(&restore, &[]), lost);
+    assert!(exec.backend().calls.contains(&Call::DestroyContext { context: 1 }));
+    // Bytes that are no stream of this executor.
+    let mut exec = restored_from(&mut frozen);
+    let bytes = exec.backend().snapshot.len();
+    exec.backend_mut().snapshot[bytes - 200..].fill(0xff);
+    assert_eq!(exec.handle_record(&restore, &[]), lost);
+    // A renderer that refuses a call of a stream.
+    let mut exec = restored_from(&mut frozen);
+    exec.backend_mut().raise_on = Some(|call| matches!(call, Call::SurfaceColor { .. }).then_some(0x0502));
+    assert_eq!(exec.handle_record(&restore, &[]), None);
+    assert_eq!(exec.take_immediate(), [completion(CompletionKind::ContextLost, 1, 0, EIO)]);
+    assert!(!exec.device_faulted());
+    // A context that the replay names twice.
+    let mut exec = restored_from(&mut frozen);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextLost, 1, 0, EEXIST)));
+    // The context of another process is not touched.
+    create(&mut exec, 2);
+    let s = clear_and_read(2);
+    assert_eq!(exec.answer(&submit(2, 1, s.len(), &[(KGPU_ACCESS_WRITE, &[ext(0x2000, 64)])]), &s), retired(2, 1));
+}
+
 #[test]
 fn duplicate_bo_create_faults_device() {
     // Anything the kernel could not have sent is a protocol violation.

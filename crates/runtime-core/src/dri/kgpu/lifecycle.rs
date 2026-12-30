@@ -103,7 +103,7 @@ impl KgpuDevice {
         self.life.renders = runs && renders;
         self.renderer_available = self.life.renders;
         if !runs {
-            self.detach_executor(groups, 0);
+            self.detach_executor(groups, 0, false);
         }
     }
 
@@ -173,7 +173,7 @@ impl KgpuDevice {
         if self.backing.is_some() {
             self.start();
         } else {
-            self.detach_executor(groups, now_ns);
+            self.detach_executor(groups, now_ns, false);
             self.restarting = true;
             self.awaiting_backing = true;
         }
@@ -263,6 +263,9 @@ impl KgpuDevice {
     /// The machine runs in a new host (`crate::freeze`), and the worker ended
     /// with the frozen host. Take the device from that worker as a reset
     /// does, and start the worker of the new host, or wait for a backing.
+    /// Unlike a reset, a context with no work in flight is kept: the
+    /// executor of the new host makes it again from the device contents of
+    /// the checkpoint (`restart_replay`), or reports it lost.
     /// This is no fault: `RESTART_LIMIT` counts nothing and the embedder is
     /// told nothing. A device that had no worker stays as it is.
     pub fn restored(&mut self, groups: &mut MemoryGroups, now_ns: u64) {
@@ -278,7 +281,7 @@ impl KgpuDevice {
         if !worked || !self.life.runs {
             return;
         }
-        self.detach_executor(groups, now_ns);
+        self.detach_executor(groups, now_ns, true);
         self.restarting = true;
         self.restart_since_ns = now_ns;
         self.awaiting_backing = self.backing.is_none();
@@ -374,6 +377,7 @@ impl KgpuDevice {
                 // Told first: a stop alone ends a restart that failed nobody.
                 self.tell(GpuState::DownTimedOut);
                 self.stop(false);
+                self.lose_kept();
                 // Every create waiting for the restart re-executes and meets
                 // the missing renderer.
                 crate::wakeup::push_kgpu_outbox_changed();

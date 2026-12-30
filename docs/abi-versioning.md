@@ -5713,3 +5713,17 @@ host adapter 180 replays it as before. No program-surface section
 changes.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Contexts of a restored machine and host adapter 181
+
+A machine that is restored in a new host keeps its GPU contexts. The
+kernel names each one to the GPU worker of the new host with a
+`ContextRestore` record, which is new in kgpu kernel-executor protocol 3
+(`KGPU_PROTOCOL_VERSION`). The executor makes the context again from the
+[device contents of the checkpoint](architecture.md#machine-checkpoint-and-restore),
+or reports it lost. No record of protocol 2 changes, so a recorded GPU
+replay of protocol 2 still runs (`REPLAY_MIN_PROTOCOL`). No
+program-surface section changes.
+
+Programs keep ABI 56. Rebuild the kernel, the executor module and the host
+together.

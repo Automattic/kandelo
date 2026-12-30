@@ -1,10 +1,11 @@
 // The contents of kgpu BOs across a machine checkpoint (crates/gpu-executor
 // `snapshot`) over the WebGL 2 double: one renderer reads each BO into
 // snapshot bytes, and a second renderer, which stands for the GPU worker of
-// the host that restores the machine, fills its new BOs from them. No
-// executor: each case calls the backend as the executor does.
+// the host that restores the machine, fills its new BOs from them. The color
+// of a pbuffer is read the same way. No executor: each case calls the backend
+// as the executor does.
 import { describe, expect, it } from 'vitest';
-import { EINVAL, createWebgl2Backend, type KgpuWebgl2Context } from './support/kgpu-webgl-backend';
+import { EINVAL, ENOENT, createWebgl2Backend, type KgpuWebgl2Context } from './support/kgpu-webgl-backend';
 import { createWebGL2Context } from './support/kgpu-webgl2-double';
 
 const COLOR_BIT = 0x4000, SCISSOR_TEST = 0x0c11;
@@ -69,6 +70,23 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
     paint(copy.b, [0, 1, 0, 1], [0, 0, 1, 0.5]);
     paint(frozen.b, [0, 1, 0, 1], [0, 0, 1, 0.5]);
     expect(copy.read()).toEqual(frozen.read());
+  });
+
+  it.each([
+    ['an RGBA pbuffer', false],
+    ['an RGB pbuffer', true],
+  ])('reads the color of %s into snapshot bytes', (_name, rgb) => {
+    const { b, read, gl } = renderer(3, false);
+    expect(b.createSurface(1, 2, 4, 2, 0, 0, rgb)).toBe(0);
+    b.bindSurface(1, 2);
+    paint(b, [1, 0, 0, 1], [0, 0, 1, 0.5]);
+    const drawn = read();
+    expect(drawn.slice(0, 4)).toEqual([255, 0, 0, 255]);
+    expect(b.surfaceRead(1, 2, 4, 2)).toBe(0);
+    expect(b.kept().map(run => Array.from(run))).toEqual([drawn]);
+    expect(read(), 'a read for a checkpoint leaves the pbuffer as it was, and bound').toEqual(drawn);
+    expect(b.surfaceRead(1, 9, 4, 2), 'no such surface').toBe(-ENOENT);
+    expect(gl.getError()).toBe(0);
   });
 
   it('refuses contents that its snapshot bytes do not hold', () => {

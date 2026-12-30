@@ -11,7 +11,7 @@ import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import { ByteRing } from "../src/device-worker/ring";
 import {
   DEVICE_NOTICE_WIRE, KGPU_COMPLETION_CONTEXT_LOST, KGPU_COMPLETION_RETIRED,
-  KGPU_COMPLETION_SIZE, KGPU_RECORD_FIELDS, KGPU_SUBMISSION_HEADER_SIZE,
+  KGPU_COMPLETION_SIZE, KGPU_PROTOCOL_VERSION, KGPU_RECORD_FIELDS, KGPU_SUBMISSION_HEADER_SIZE,
 } from "../src/generated/abi";
 import { KGPU_READBACK, type GpuWorkerInit } from "../src/kgpu/protocol";
 import { createWebgl2Backend } from "./support/kgpu-webgl-backend";
@@ -1906,7 +1906,7 @@ describe("Task 3 review fixes", () => {
     } as GpuWorkerInit, context, new WebAssembly.Memory({ initial: 40 }), error => failures.push(error));
     let next = 16;
     shell.attach({
-      ge_version: () => 2, ge_interface: () => SHELL_INTERFACE_VERSION, ge_alloc: (n: number) => { const at = next; next += n; return at; },
+      ge_version: () => KGPU_PROTOCOL_VERSION, ge_interface: () => SHELL_INTERFACE_VERSION, ge_alloc: (n: number) => { const at = next; next += n; return at; },
       ge_open: () => {}, ge_next: () => -1, ge_handle: () => 0, ge_poll: () => 0, ge_pending: () => 0, ...exports,
     } as never);
     return { shell, failures };
@@ -2036,7 +2036,7 @@ describe("GPU worker handshake (Task 2 review M4)", () => {
     } as GpuWorkerInit, null, new WebAssembly.Memory({ initial: 1 }), () => {});
     // The same kgpu protocol, but an executor from before the shell
     // interface had a version (slice 5 Task 2), and one of another version.
-    expect(() => shell.attach({ ge_version: () => 2 } as never)).toThrow(new RegExp(`shell interface none, expected ${SHELL_INTERFACE_VERSION}: a stale`));
-    expect(() => shell.attach({ ge_version: () => 2, ge_interface: () => 2 } as never)).toThrow(new RegExp(`shell interface 2, expected ${SHELL_INTERFACE_VERSION}`));
+    expect(() => shell.attach({ ge_version: () => KGPU_PROTOCOL_VERSION } as never)).toThrow(new RegExp(`shell interface none, expected ${SHELL_INTERFACE_VERSION}: a stale`));
+    expect(() => shell.attach({ ge_version: () => KGPU_PROTOCOL_VERSION, ge_interface: () => 2 } as never)).toThrow(new RegExp(`shell interface 2, expected ${SHELL_INTERFACE_VERSION}`));
   });
 });

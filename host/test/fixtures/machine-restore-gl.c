@@ -5,13 +5,18 @@
  * It makes a 64x64 ARGB8888 GPU BO with gbm_bo_create, imports its dma-buf
  * as an EGLImage, makes a renderbuffer its sibling and clears it through a
  * framebuffer object. It prints "drawn r g b a", the pixel it reads back,
- * then "ready", and waits for a byte on its standard input. The test
- * freezes the machine there and restores it in a new host.
+ * sets another clear color, prints "ready", and waits for a byte on its
+ * standard input. The test freezes the machine there and restores it in a
+ * new host. With the argument "texture" the context also holds a texture,
+ * which a machine checkpoint does not carry.
  *
  * With the byte it reads a pixel with its context and prints
- * "status 0x...", the error of that read: a new host has lost the context.
- * It then makes a second context, imports the same BO again, and prints
- * "kept r g b a": the pixel that the BO holds now.
+ * "status 0x...", the error of that read: GL_CONTEXT_LOST_KHR when the new
+ * host could not make the context again. A context that is not lost
+ * prints "read r g b a", clears with the color it set before the freeze,
+ * and prints "cleared r g b a". The program then makes a second context,
+ * imports the same BO again, and prints "kept r g b a": the pixel that the
+ * BO holds now.
  *
  * WHY C: the test uses EGL, GLES and GBM as their C consumers do.
  */
@@ -24,6 +29,7 @@
 #include <fcntl.h>
 #include <gbm.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 
 #define SIZE 64
@@ -72,7 +78,7 @@ static int print_pixel(const char *name) {
   return 0;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   int drm = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
   struct gbm_device *gbm = drm < 0 ? NULL : gbm_create_device(drm);
@@ -96,14 +102,28 @@ int main(void) {
   glClear(GL_COLOR_BUFFER_BIT);
   glFinish();
   if (print_pixel("drawn")) return 1;
+  glClearColor(0.4f, 0.6f, 0.8f, 1.0f);
+  if (argc > 1 && strcmp(argv[1], "texture") == 0) {
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glFinish();
+  }
 
   printf("ready\n");
   char byte;
   if (read(0, &byte, 1) != 1) return fail("read", 0);
 
-  unsigned char pixel[4];
+  unsigned char pixel[4] = {0};
   glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
-  printf("status 0x%x\n", glGetError());
+  GLenum status = glGetError();
+  printf("status 0x%x\n", status);
+  if (status == GL_NO_ERROR) {
+    printf("read %u %u %u %u\n", pixel[0], pixel[1], pixel[2], pixel[3]);
+    glClear(GL_COLOR_BUFFER_BIT);
+    if (print_pixel("cleared")) return 1;
+  }
   if (context_on_bo(dpy, config, prime) || print_pixel("kept")) return 1;
   return 0;
 }

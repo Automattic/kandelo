@@ -73,14 +73,14 @@ if (JSON.stringify(exportNames) !== JSON.stringify(expected)) {
 const memory = new WebAssembly.Memory({ initial: 32, maximum: 4096 });
 const instance = new WebAssembly.Instance(module, { env: { memory }, ...tables });
 const e = instance.exports;
-if (e.ge_version() !== 2) throw new Error("Unexpected executor protocol version");
+if (e.ge_version() !== 3) throw new Error("Unexpected executor protocol version");
 // The shell's interface version must be the one built here.
 const shell = readFileSync("host/src/kgpu/gpu-worker.ts", "utf8").match(/^const GE_INTERFACE_VERSION = (\d+);$/m);
 if (!shell || Number(shell[1]) !== e.ge_interface()) {
   throw new Error(`Executor interface ${e.ge_interface()} but host/src/kgpu/gpu-worker.ts expects ${shell?.[1]}`);
 }
 if (e.memory.buffer instanceof SharedArrayBuffer) throw new Error("Executor memory must be private");
-// Protocol 2: a 32-byte header and a 32-byte completion.
+// Since protocol 2: a 32-byte header and a 32-byte completion.
 const record = e.ge_alloc(32);
 // ge_handle writes up to two completions (a faulted run, then its own).
 const out = e.ge_alloc(64);

@@ -93,9 +93,9 @@ const MAX_READBACK_BYTES = 64 * 1024 * 1024;
  * 8-byte pixels (the kernel's framebuffer limit and widest format). */
 const MAX_PLANE_BYTES = 4096 * 4096 * 8;
 /** The room `ge_snapshot` gets for its index: its header, then an entry for
- * each of the most buffer objects the kernel's budget allows
- * (crates/gpu-executor `snapshot`). */
-const SNAPSHOT_INDEX_BYTES = 8 + 65_536 * 20;
+ * each of the most buffer objects the kernel's budget allows and for each of
+ * the most streams (crates/gpu-executor `snapshot`). */
+const SNAPSHOT_INDEX_BYTES = 16 + 65_536 * 20 + 16_384 * 12;
 /** Completions one `ge_poll` call may write. */
 const POLL_COMPLETIONS = 64;
 /** The poll chain's interval: WebGL updates sync status only between
@@ -113,7 +113,7 @@ const DEVICE_FAULT = "kgpu device work refused a WebGL call";
 
 /** The executor interface this shell speaks (crates/gpu-executor
  * `GE_INTERFACE_VERSION`; `build-wasm.sh` checks the two agree). */
-const GE_INTERFACE_VERSION = 18;
+const GE_INTERFACE_VERSION = 19;
 /** The same, for code that instantiates an executor without a shell (the
  * crossing bench), so it refuses a stale one too (Task 3 review M8). */
 export const SHELL_INTERFACE_VERSION = GE_INTERFACE_VERSION;
@@ -311,6 +311,9 @@ export class GpuShell {
    * (`GpuWorkerInit.snapshot`), each run by where it begins, until the
    * executor lets them go. */
   #restoring: Map<number, Uint8Array> | null = null;
+  /** The executor runs the streams of that checkpoint: an extent names a run
+   * of `#restoring`, not bytes of the group backing (`snapshotSource`). */
+  #fromSnapshot = false;
   /** Readbacks posted on the session port, mod 2^32: the `aux` of every
    * completion pushed after them. */
   #readbacks = 0;
@@ -364,13 +367,7 @@ export class GpuShell {
       gather: (extentsPtr, count) => this.#gather(extentsPtr, count),
       plane: which => this.#planes[which]!,
       stage: (owner, seqno, entry, at, bytes) => this.#stage(owner, BigInt.asUintN(64, seqno), entry, at, bytes),
-      keep: (bytes) => {
-        const at = this.#keptBytes;
-        if (at + bytes.byteLength > 0x7fff_ffff) return -ENOMEM;
-        this.#keeping.push(bytes);
-        this.#keptBytes += bytes.byteLength;
-        return at;
-      },
+      keep: bytes => this.#keep(bytes),
       kept: at => this.#restoring?.get(at) ?? -EINVAL,
     }, () => this.rendererLost(), { checkEachCall: init.checkEachCall === true });
     this.fail = fail;
@@ -429,6 +426,15 @@ export class GpuShell {
     }
   }
 
+  /** Append a run to the snapshot bytes of a checkpoint: where it begins. */
+  #keep(bytes: Uint8Array): number {
+    const at = this.#keptBytes;
+    if (at + bytes.byteLength > 0x7fff_ffff) return -ENOMEM;
+    this.#keeping.push(bytes);
+    this.#keptBytes += bytes.byteLength;
+    return at;
+  }
+
   /** Answer `KgpuHost`'s request for the device contents, once the executor
    * has handled every forwarded record and holds no unfinished work. Until
    * then, each later entry tries again. */
@@ -469,6 +475,8 @@ export class GpuShell {
         this.#postReadback(context >>> 0, BigInt.asUintN(64, seqno), entry >>> 0, at >>> 0, ptr >>> 0, len),
       runChecked: (ok: number) => this.#runChecked(ok !== 0),
       snapshotRelease: () => { this.#restoring = null; },
+      snapshotKeep: (ptr: number, len: number) => this.#keep(this.#executorBytes(ptr >>> 0, len).slice()),
+      snapshotSource: (on: number) => { this.#fromSnapshot = on !== 0; },
       diag: (ptr: number, len: number) => console.error(this.#text(ptr >>> 0, len)),
       defect: (ptr: number, len: number) => { throw new Error(`kgpu: ${this.#text(ptr >>> 0, len)}: a GPU worker defect`); },
       // Regression replays (slice 7 J8): bytes only, in the order and at
@@ -565,12 +573,13 @@ export class GpuShell {
   }
 
   /** The extent table at `extentsPtr` of executor memory: each extent
-   * checked against the group backing, or a negative errno. */
-  #extents(extentsPtr: number, count: number): { offset: number; length: number }[] | number {
+   * checked against the group backing, or a negative errno. With `snapshot`
+   * an extent names a run of the snapshot bytes, which `#gather` checks. */
+  #extents(extentsPtr: number, count: number, snapshot = false): { offset: number; length: number }[] | number {
     if (count > KGPU_MAX_EXTENTS) return -EINVAL;
     if (extentsPtr + count * KGPU_EXTENT_SIZE > this.memory.buffer.byteLength) return -EFAULT;
     const table = new DataView(this.memory.buffer, extentsPtr, count * KGPU_EXTENT_SIZE);
-    const groupBytes = this.#groupBuffer().byteLength;
+    const groupBytes = snapshot ? Infinity : this.#groupBuffer().byteLength;
     const extents: { offset: number; length: number }[] = [];
     for (let i = 0; i < count; i++) {
       const offset = Number(table.getBigUint64(i * KGPU_EXTENT_SIZE + F.extent.offset, true));
@@ -622,7 +631,8 @@ export class GpuShell {
    * into a fresh buffer: the only read of them, so the guest cannot change
    * what the renderer receives after this point. */
   #gather(extentsPtr: number, count: number): Uint8Array | number {
-    const extents = this.#extents(extentsPtr, count);
+    const snapshot = this.#fromSnapshot;
+    const extents = this.#extents(extentsPtr, count, snapshot);
     if (typeof extents === "number") return extents;
     const total = extents.reduce((sum, e) => sum + e.length, 0);
     if (total > MAX_READBACK_BYTES) return -ENOMEM;
@@ -630,7 +640,9 @@ export class GpuShell {
     const bytes = new Uint8Array(total);
     let at = 0;
     for (const { offset, length } of extents) {
-      bytes.set(group.subarray(offset, offset + length), at);
+      const from = snapshot ? this.#restoring?.get(offset)?.subarray(0, length) : group.subarray(offset, offset + length);
+      if (from?.byteLength !== length) return -EFAULT;
+      bytes.set(from, at);
       at += length;
     }
     return bytes;

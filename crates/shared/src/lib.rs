@@ -3875,7 +3875,10 @@ pub mod abi {
     ///     (`kernel_replication_set`, `_drain`, `_feed` and `_diverged`).
     /// 180: the replication log holds the order of dispatches, and a replay
     ///     follows it (`kernel_replication_abandon`).
-    pub const HOST_ADAPTER_VERSION: u32 = 180;
+    /// 181: kgpu kernel-executor protocol 3: a restored machine keeps its
+    ///     contexts, and the replay names each to the executor of the new
+    ///     host (`kgpu::SubmissionKind::ContextRestore`).
+    pub const HOST_ADAPTER_VERSION: u32 = 181;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

@@ -81,7 +81,8 @@ export interface TestBackend {
   takeFrame(): Frame | null;
   isLost(): boolean;
   extension(name: string): boolean;
-  /** The runs of contents that `boRead` has appended, in order. */
+  /** The runs of contents that `boRead` and `surfaceRead` have appended, in
+   * order. */
   kept(): Uint8Array[];
 }
 
@@ -123,6 +124,8 @@ export function createWebgl2Backend(context: KgpuWebgl2Context, onLost: () => vo
       postReadback: () => -EINVAL,
       runChecked: () => {},
       snapshotRelease: () => { restoring = undefined; },
+      snapshotKeep: () => { throw new Error('no streams of a checkpoint here'); },
+      snapshotSource: () => { throw new Error('no streams of a checkpoint here'); },
       diag: (ptr: number, len: number) => console.error(errors(ptr, len)),
       defect: (ptr: number, len: number) => { throw new Error(errors(ptr, len)); },
       captureWrite: () => {}, captureCopy: () => {}, replayBacking: () => -EINVAL, replayPoke: () => -EINVAL,

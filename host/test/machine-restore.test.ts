@@ -487,7 +487,7 @@ it("runs a program that flips pages on the GPU display again in a new host, and 
     await source.destroy();
   }
   // A host without a renderer stores no contents: the index names no BO.
-  expect(checkpoint.device?.map((run) => run.byteLength)).toEqual([8]);
+  expect(checkpoint.device?.map((run) => run.byteLength)).toEqual([16]);
 
   let second = "";
   let exited!: (status: number) => void;
@@ -508,23 +508,24 @@ it("runs a program that flips pages on the GPU display again in a new host, and 
   expect((first + second).split("\n").filter((line) => line.startsWith("flip "))).toHaveLength(120);
 }, 120_000);
 
-it("gives the GPU buffer objects of a copy the pixels that the machine drew", async () => {
-  const machine = {
-    maxWorkers: 8, directSyscalls: true, rootfsImage: groupedImage, maxPages: 2048, kernelMaxPages: 1024,
-    memoryGroups: TEST_MEMORY_GROUPS,
-    kgpuWebGL2Factory: new URL("./support/kgpu-webgl2-double.ts", import.meta.url).href,
-  };
+const GL_MACHINE = {
+  maxWorkers: 8, directSyscalls: true, maxPages: 2048, kernelMaxPages: 1024, memoryGroups: TEST_MEMORY_GROUPS,
+  kgpuWebGL2Factory: new URL("./support/kgpu-webgl2-double.ts", import.meta.url).href,
+};
+
+/** Run the GL fixture with `args` until it waits, freeze its machine and
+ * copy it: the checkpoint and the pid of the program. */
+async function paintedCheckpoint(args: string[]) {
   let first = "";
   const source = new NodeKernelHost({
-    ...machine, onStdout: (_pid, data) => { first += new TextDecoder().decode(data); },
+    ...GL_MACHINE, rootfsImage: groupedImage, onStdout: (_pid, data) => { first += new TextDecoder().decode(data); },
   });
   await source.init();
-  let checkpoint;
   let pid!: number;
   try {
     const bytes = groupedFixture(readFileSync(painter.programPath));
     void source.spawn(
-      bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), [painter.programPath],
+      bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), [painter.programPath, ...args],
       {
         onStarted: (started) => { pid = started; },
         memoryGroup: memoryGroupOfPages(2048, { maximumProcesses: 8, maximumTasks: 16, gpu: true }),
@@ -532,38 +533,60 @@ it("gives the GPU buffer objects of a copy the pixels that the machine drew", as
     ).catch(() => {});
     while (!first.includes("ready\n")) await new Promise((resolve) => setTimeout(resolve, 5));
     await source.freeze(20_000);
-    checkpoint = await source.checkpoint();
+    const checkpoint = await source.checkpoint();
+    expect(first).toBe("drawn 51 102 153 255\nready\n");
+    return { checkpoint, pid };
   } finally {
     await source.destroy();
   }
-  expect(first).toBe("drawn 51 102 153 255\nready\n");
-  // The index of the executor, then the 64x64 BO.
-  expect(checkpoint.device?.map((run) => run.byteLength)).toEqual([8 + 20, 64 * 64 * 4]);
+}
 
-  // Two more copies start with zeroed BOs, as after a device reset: one has
-  // no device contents, and the executor refuses the index of the other.
-  const { device, ...withoutDevice } = structuredClone(checkpoint);
-  const withoutIndex = { ...structuredClone(withoutDevice), device: [device![0]!.subarray(1), device![1]!] };
-  for (const [restored, kept] of [
-    [checkpoint, "kept 51 102 153 255"], [withoutDevice, "kept 0 0 0 0"], [withoutIndex, "kept 0 0 0 0"],
-  ] as const) {
-    let second = "";
-    let exited!: (status: number) => void;
-    const exit = new Promise<number>((resolve) => { exited = resolve; });
-    const target = new NodeKernelHost({
-      ...machine, restore: { checkpoint: restored, timeoutMs: 20_000 },
-      onStdout: (_pid, data) => { second += new TextDecoder().decode(data); },
-      onProcessEvent: (event) => { if (event.kind === "exit" && event.pid === pid) exited(event.exitStatus!); },
-    });
-    try {
-      await target.init();
-      await target.thaw();
-      target.appendStdinData(pid, new TextEncoder().encode("\n"));
-      expect(await exit, second).toBe(0);
-    } finally {
-      await target.destroy();
-    }
-    // GL_CONTEXT_LOST_KHR: the context of the frozen host is lost.
-    expect(second).toBe(`status 0x507\n${kept}\n`);
+/** What the GL fixture prints in a new host that restores `checkpoint`. */
+async function paintedCopyPrints(checkpoint: Awaited<ReturnType<typeof paintedCheckpoint>>["checkpoint"], pid: number) {
+  let second = "";
+  let exited!: (status: number) => void;
+  const exit = new Promise<number>((resolve) => { exited = resolve; });
+  const target = new NodeKernelHost({
+    ...GL_MACHINE, rootfsImage: groupedImage, restore: { checkpoint, timeoutMs: 20_000 },
+    onStdout: (_pid, data) => { second += new TextDecoder().decode(data); },
+    onProcessEvent: (event) => { if (event.kind === "exit" && event.pid === pid) exited(event.exitStatus!); },
+  });
+  try {
+    await target.init();
+    await target.thaw();
+    target.appendStdinData(pid, new TextEncoder().encode("\n"));
+    expect(await exit, second).toBe(0);
+  } finally {
+    await target.destroy();
   }
+  return second;
+}
+
+it("keeps the GL context of a copy, and the pixels that it drew in a GPU buffer object", async () => {
+  const { checkpoint, pid } = await paintedCheckpoint([]);
+  // The index of the executor names the BO and one stream of the context.
+  // Then the 64x64 BO, the color of the 64x64 pbuffer of the context, the
+  // stream, and the record that names it.
+  expect(checkpoint.device?.map((run) => run.byteLength).slice(0, 3)).toEqual([16 + 20 + 12, 64 * 64 * 4, 64 * 64 * 4]);
+  expect(checkpoint.device).toHaveLength(5);
+  // The context reads the pixel it drew, and clears with the color it set
+  // before the freeze.
+  expect(await paintedCopyPrints(checkpoint, pid))
+    .toBe("status 0x0\nread 51 102 153 255\ncleared 102 153 204 255\nkept 102 153 204 255\n");
+
+  // Two more copies start with an empty device, as after a reset: one has
+  // no device contents, and the executor refuses the index of the other.
+  // GL_CONTEXT_LOST_KHR: the program makes a new context.
+  const { device, ...withoutDevice } = structuredClone(checkpoint);
+  const withoutIndex = { ...structuredClone(withoutDevice), device: [device![0]!.subarray(1), ...device!.slice(1)] };
+  for (const restored of [withoutDevice, withoutIndex]) {
+    expect(await paintedCopyPrints(restored, pid)).toBe("status 0x507\nkept 0 0 0 0\n");
+  }
+}, 120_000);
+
+it("loses a GL context that holds what the checkpoint does not carry, and keeps the GPU buffer object", async () => {
+  const { checkpoint, pid } = await paintedCheckpoint(["texture"]);
+  // The index names the BO and no stream.
+  expect(checkpoint.device?.map((run) => run.byteLength)).toEqual([16 + 20, 64 * 64 * 4]);
+  expect(await paintedCopyPrints(checkpoint, pid)).toBe("status 0x507\nkept 51 102 153 255\n");
 }, 120_000);

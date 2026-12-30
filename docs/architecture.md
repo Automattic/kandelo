@@ -1682,17 +1682,25 @@ was ending.
 The GPU worker ends with the frozen host, and the kernel memory still
 holds the device as that worker served it. `kernel_freeze_restored` takes
 the device from that worker as a device reset does
-(`KgpuDevice::restored`): each GL context is lost, each submission in
-flight is dropped and its frames are released, and the device is down. This
-is not a fault: the restart limit does not count it and the embedder is
-told of no fault. The kernel then orders a worker from the new host at
-once, or when a group has the GPU if none has it. Until that worker serves,
-the kernel gives the display its vblanks. The kernel replays the device
-state to the new worker, as it does after a reset: the live buffer objects,
-then the current scanout, color stage and cursor. The vblank that applies
-the replay completes a flip that was pending at the freeze. As after a
-reset, a guest creates its GL context again. A device that had no worker
-gets none until its first record.
+(`KgpuDevice::restored`): each submission in flight is dropped and its
+frames are released, and the device is down. This is not a fault: the
+restart limit does not count it and the embedder is told of no fault. The
+kernel then orders a worker from the new host at once, or when a group has
+the GPU if none has it. Until that worker serves, the kernel gives the
+display its vblanks. The kernel replays the device state to the new worker,
+as it does after a reset: the live buffer objects, then the contexts, then
+the current scanout, color stage and cursor. The vblank that applies the
+replay completes a flip that was pending at the freeze. A device that had
+no worker gets none until its first record.
+
+Unlike a reset, a restore keeps each GL context that is live and has no
+submission in flight. The replay names each one to the new worker with a
+`ContextRestore` record. A submission of a kept context waits until the
+replay is queued, as a context create waits during a restart. The executor
+answers `ContextReady` when it made the context again, or `ContextLost`
+with `EIO`: the guest then sees a reset of unknown cause and creates its
+context again, as after a device reset. A kept context is also lost when
+no worker serves in time.
 
 The contents of the GPU buffer objects are in no memory of the machine:
 the renderer of the GPU worker holds them. `checkpoint()` asks that worker
@@ -1710,6 +1718,30 @@ zeroed, as after a reset, and so does every buffer object when the
 executor refuses the index. A scanout or a cursor that a program drew with
 GL therefore shows in the new host what it showed in the frozen one. A
 host without a renderer stores no contents, and its checkpoint holds none.
+
+The objects of a GL context are in the renderer too. The guest driver
+holds its model of them in process memory, which the checkpoint carries,
+so the context that the new executor makes must match that model. At the
+checkpoint the executor writes, for each context, command streams that
+make the context again (`crates/gpu-executor/src/carry.rs`): its objects,
+the contents that the renderer reads back, and its state. It keeps them
+with the contents of the buffer objects, and the index names them. For a
+`ContextRestore` record the new executor runs those streams through the
+path that runs a stream of a guest, with the bytes of the checkpoint in
+place of guest memory. A checkpoint comes from another computer, so each
+stream passes every check that a guest stream passes, and a stream that
+fails one loses only its context.
+
+A checkpoint carries a context only when it can carry everything the
+context holds. It carries surfaces with no depth and no stencil (a pbuffer
+with its color, a window with the buffer objects it names), renderbuffers
+that are siblings of a buffer object, framebuffer objects and their
+attachments, the viewport, the clear color, the clear-time and draw-time
+state, and which surface and framebuffer object are bound. A context that
+holds a texture, a buffer, a program, a sampler, an image of a GL object,
+a renderbuffer with its own storage, a surface with depth or stencil, an
+active query, or vertex array, texture unit or program state is not in the
+checkpoint, and is lost in the new host.
 
 A machine that is destroyed, or a process that is killed, while frozen
 ends each park request: the Worker of the thread stops and resumes nothing.
@@ -7295,7 +7327,7 @@ Inside Kandelo, its boundaries are:
 | Kernel device (`crates/runtime-core/src/dri/kgpu`) | Contexts, submission sequence numbers, translation and pinning, the submission outbox, completions, waits, context loss and device reset |
 | Memory-group storage (`crates/runtime-core/src/memory_group`) | Which backing frames a guest range names, device pins, and refusing to reuse a pinned frame |
 | Kernel Wasm boundary (`crates/kernel/src/wasm_api.rs`) | The `kernel_kgpu_*` and `kernel_device_pinned_frames` exports and the `host_kgpu_kick` import |
-| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 2`), and the command stream (`KGPU_STREAM_VERSION = 23`) |
+| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 3`), and the command stream (`KGPU_STREAM_VERSION = 23`) |
 | Executor (`crates/gpu-executor`, `kandelo_gpu_executor32.wasm`) | Decoding and validating every record and stream, each context's surface, texture and buffer tables, per-context isolation, backend calls, one completion per record, and when a submit retires (one fence per batch) |
 | WebGL 2 backend (`crates/gpu-executor/src/webgl`, in the executor) | GL objects for each surface and texture, each context's bound surface, viewport, clear values, scissor, write masks and dither, what the GL context holds, and the presenter's drawing; it decides nothing a guest can observe |
 | GPU worker shell (`host/src/kgpu/gpu-worker.ts`) | Transport only: rings, doorbells, the single copy of stream bytes into executor memory, the single copy of upload bytes out of the extents a record names, and posting each readback on the session port; it never writes guest memory |

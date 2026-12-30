@@ -393,6 +393,7 @@
 extern crate alloc;
 
 pub mod backend;
+mod carry;
 pub mod clock;
 mod depth_stencil;
 mod images;
@@ -420,8 +421,9 @@ use kgpu_stream::{
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::{
     BoCreatePayload, BoDestroyPayload, Completion, CompletionKind, DISPLAY_BUFFER_NONE, DisplayOp, Extent,
-    KGPU_ACCESS_BO, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_BO_BUDGET_BYTES, KGPU_MAX_STREAM, ScanoutSource,
-    SubmissionHeader, SubmissionKind, SubmissionView, decode_submission, kgpu_accounted_bytes, kgpu_bo_rgb_only,
+    BufferSpec, KGPU_ACCESS_BO, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_BO_BUDGET_BYTES, KGPU_MAX_STREAM,
+    ScanoutSource, SubmissionHeader, SubmissionKind, SubmissionView, decode_submission, encode_submission,
+    kgpu_accounted_bytes, kgpu_bo_rgb_only,
 };
 
 /// The most surfaces one context may hold at once. A guest driver needs one
@@ -1948,6 +1950,8 @@ struct Live {
     queries: ActiveQueries,
     /// The persistent bytes these tables are accounted at (Ruling F9).
     footprint: usize,
+    /// The state a machine checkpoint carries that no table here holds.
+    carried: carry::Carried,
 }
 
 /// One occlusion query a context has active, from its `QueryBegin` to its
@@ -2265,12 +2269,27 @@ struct Run {
 /// 18: a machine checkpoint carries the contents of the BOs (`snapshot`):
 /// `ge_snapshot` and `ge_restore`, `readPixelsToSnapshot`, uploads from the
 /// shell's snapshot bytes, and the shell's `snapshotRelease`.
-pub const GE_INTERFACE_VERSION: u32 = 18;
+/// 19: a machine checkpoint carries contexts (`carry`): the shell's
+/// `snapshotKeep` and `snapshotSource`, and an index with streams.
+pub const GE_INTERFACE_VERSION: u32 = 19;
+
+/// The bytes of the largest submission record that names a stream of a
+/// checkpoint (`carry`): its header, one stream extent, and
+/// `KGPU_MAX_BUFFERS` entries of one extent each.
+const RESTORE_RECORD_BYTES: usize = wasm_posix_shared::kgpu::SUBMISSION_HEADER_SIZE
+    + wasm_posix_shared::kgpu::EXTENT_SIZE
+    + wasm_posix_shared::kgpu::KGPU_MAX_BUFFERS as usize
+        * (wasm_posix_shared::kgpu::BUFFER_HEADER_SIZE + wasm_posix_shared::kgpu::EXTENT_SIZE);
 
 /// The oldest interface whose replays (`replay`) still run. A replay holds calls of
 /// `Executor`, so only a change to what those mean raises this. 16 changed how the
 /// shell hands over records, not the calls they become.
 pub const REPLAY_MIN_INTERFACE: u32 = 15;
+
+/// The oldest kernel-executor protocol whose replays still run. A replay
+/// holds records of the kernel, so only a change to what a record means
+/// raises this. 3 added a record kind, and changed no record of 2.
+pub const REPLAY_MIN_PROTOCOL: u32 = 2;
 
 /// A texture image description (a pair, `type_` nonzero) in WebGL 2's
 /// spelling: the internal format to give it, and the format and type it is
@@ -2461,9 +2480,10 @@ pub struct Executor<B: Backend> {
     /// Every segment id named and not yet deleted, and the next to try.
     segment_ids: BTreeSet<u32>,
     next_segment: u32,
-    /// The BO contents of the checkpoint this machine was restored from
-    /// (`restore`), until the kernel's replay has created its BOs.
-    kept: Option<snapshot::KeptBos>,
+    /// What the checkpoint this machine was restored from carries of the
+    /// device (`restore`), until the kernel's replay has created its BOs
+    /// and named its contexts.
+    kept: Option<snapshot::Kept>,
     /// Each context fault's `run_write_bos`, for tests.
     #[cfg(test)]
     pub(crate) faulted_write_bos: Vec<(u32, Vec<u32>)>,
@@ -3023,7 +3043,7 @@ impl<B: Backend> Executor<B> {
     /// contents its checkpoint kept, if the checkpoint kept a BO of this
     /// size and format under its id. A refusal faults the device.
     fn bo_contents(&mut self, id: u32, bo: Bo) {
-        let Some(kept) = self.kept.as_mut().and_then(|kept| kept.remove(&id)) else { return };
+        let Some(kept) = self.kept.as_mut().and_then(|kept| kept.bos.remove(&id)) else { return };
         if !bo.stored || (kept.width, kept.height, kept.rgb_only) != (bo.width, bo.height, bo.rgb_only) {
             return;
         }
@@ -3037,12 +3057,13 @@ impl<B: Backend> Executor<B> {
     }
 
     /// Read the contents of every stored BO into the shell's snapshot
-    /// bytes, for a machine checkpoint: the index of them (`snapshot`), or
-    /// `None` after a device fault. The shell calls it when every record
+    /// bytes, and write there the streams that make each context again
+    /// (`carry`), for a machine checkpoint: the index of them (`snapshot`),
+    /// or `None` after a device fault. The shell calls it when every record
     /// it forwarded has been handled, so the bytes hold what those drew.
     pub fn snapshot(&mut self) -> Option<Vec<u8>> {
         let bos: Vec<(u32, Bo)> = self.bos.iter().filter(|(_, bo)| bo.stored).map(|(&id, &bo)| (id, bo)).collect();
-        let mut kept = snapshot::KeptBos::new();
+        let mut kept = snapshot::Kept::default();
         for (id, bo) in bos {
             let read = self.device_run(|exec| {
                 exec.issued();
@@ -3050,9 +3071,26 @@ impl<B: Backend> Executor<B> {
             });
             match read {
                 Ok(Some(at)) => {
-                    kept.insert(id, snapshot::KeptBo { width: bo.width, height: bo.height, rgb_only: bo.rgb_only, at });
+                    kept.bos.insert(id, snapshot::KeptBo { width: bo.width, height: bo.height, rgb_only: bo.rgb_only, at });
                 }
                 Ok(None) => {}
+                Err(status) => self.device_checked(status),
+            }
+            if self.device_fault {
+                return None;
+            }
+        }
+        let contexts: Vec<u32> = self.contexts.keys().copied().collect();
+        for context in contexts {
+            let streams = self.device_run(|exec| {
+                exec.issued();
+                exec.context_streams(context)
+            });
+            match streams {
+                Ok(Some(streams)) if kept.room(streams.len()) => {
+                    kept.contexts.insert(context, streams);
+                }
+                Ok(_) => {}
                 Err(status) => self.device_checked(status),
             }
             if self.device_fault {
@@ -3062,8 +3100,124 @@ impl<B: Backend> Executor<B> {
         Some(snapshot::encode(&kept))
     }
 
+    /// Write the streams that make `context` again to the shell's snapshot
+    /// bytes, each with the submission record that names it: where each
+    /// record is, or `None` for a context that is lost or that holds what
+    /// `carry` does not write.
+    fn context_streams(&mut self, context: u32) -> Result<Option<Vec<snapshot::KeptStream>>, i32> {
+        let pbuffers = match self.contexts.get(&context) {
+            Some(State::Live(live)) if live.carried.carries(live) => live.carried.pbuffers().to_vec(),
+            _ => return Ok(None),
+        };
+        let mut contents = Vec::new();
+        for p in pbuffers {
+            contents.push(self.backend.surface_read(context, p.surface, p.width, p.height)?);
+        }
+        let Some(State::Live(live)) = self.contexts.get(&context) else { return Ok(None) };
+        let streams = live.carried.streams(live, &contents);
+        let mut kept = Vec::new();
+        let mut bytes = alloc::vec![0; carry::STREAM_BYTES];
+        for stream in streams {
+            let mut encoder = kgpu_stream::Encoder::new(&mut bytes, context);
+            for command in &stream.commands {
+                encoder.command(command).map_err(|_| EPROTO)?;
+            }
+            let len = encoder.finish().map_err(|_| EPROTO)?;
+            let at = self.backend.snapshot_keep(&bytes[..len])?;
+            let extent = |at: u32, len: u32| [Extent { offset: at.into(), len, pad: 0 }];
+            let data: Vec<[Extent; 1]> = stream
+                .entries
+                .iter()
+                .map(|entry| match *entry {
+                    carry::Entry::Data { at, len } => extent(at, len),
+                    carry::Entry::Bo { .. } => extent(0, 0),
+                })
+                .collect();
+            let buffers: Vec<BufferSpec<'_>> = stream
+                .entries
+                .iter()
+                .zip(&data)
+                .map(|(entry, data)| match *entry {
+                    carry::Entry::Data { .. } => BufferSpec { access: KGPU_ACCESS_READ, bo: 0, extents: data },
+                    carry::Entry::Bo { bo, access } => BufferSpec { access: access | KGPU_ACCESS_BO, bo, extents: &[] },
+                })
+                .collect();
+            let header = SubmissionHeader { kind: SubmissionKind::Submit, context, seqno: 0 };
+            let mut record = [0; RESTORE_RECORD_BYTES];
+            let len = encode_submission(&mut record, &header, &extent(at, len as u32), &buffers, &[]).map_err(|_| EPROTO)?;
+            kept.push(snapshot::KeptStream { at: self.backend.snapshot_keep(&record[..len])?, len: len as u32 });
+        }
+        Ok(Some(kept))
+    }
+
+    /// `ContextRestore`: a restored machine kept `h.context`, and the
+    /// kernel's replay names it. Make it again from the streams its
+    /// checkpoint carries, and answer `ContextReady`. A context the
+    /// checkpoint does not carry, or one whose streams are refused, is
+    /// lost with `EIO`: the device changed under it, as at a reset, and no
+    /// call of the guest is at fault.
+    fn restore_context(&mut self, h: SubmissionHeader) -> Option<Completion> {
+        let Some(streams) = self.kept.as_mut().and_then(|kept| kept.contexts.remove(&h.context)) else {
+            if self.contexts.contains_key(&h.context) {
+                return Some(self.fail(h.context, h.seqno, EEXIST));
+            }
+            self.contexts.insert(h.context, State::Lost);
+            return Some(completion(CompletionKind::ContextLost, h, EIO));
+        };
+        let created = self.create(h);
+        if created.kind != CompletionKind::ContextReady {
+            return Some(created);
+        }
+        self.backend.snapshot_source(true);
+        let restored = streams.into_iter().all(|kept| self.restore_stream(h.context, kept));
+        self.backend.snapshot_source(false);
+        if !restored {
+            self.fault(h.context, h.seqno, EIO);
+        }
+        // The check of the run that made it: a refusal faults it here.
+        self.end_run();
+        for done in &mut self.immediate {
+            if done.context == h.context {
+                done.status = EIO;
+            }
+        }
+        match self.contexts.get(&h.context) {
+            Some(State::Live(_)) => Some(created),
+            _ if self.immediate.iter().any(|done| done.context == h.context) => None,
+            _ => Some(completion(CompletionKind::ContextLost, h, EIO)),
+        }
+    }
+
+    /// Run one stream of a checkpoint for `context`: whether it ran. A
+    /// stream that `submit` refuses has faulted the context.
+    fn restore_stream(&mut self, context: u32, kept: snapshot::KeptStream) -> bool {
+        let extent = |offset: u64, len: u32| [Extent { offset, len, pad: 0 }];
+        let mut record = [0; RESTORE_RECORD_BYTES];
+        let Some(record) = record.get_mut(..kept.len as usize) else { return false };
+        if self.backend.read_guest(&extent(kept.at.into(), kept.len), record).is_err() {
+            return false;
+        }
+        let Ok(view) = decode_submission(record) else { return false };
+        let header = SubmissionHeader { kind: SubmissionKind::Submit, context, seqno: 0 };
+        // `submit` faults the device for a BO it does not hold, which is
+        // right for a record of the kernel and wrong for one of a checkpoint.
+        let known = (0..view.buffer_count())
+            .filter_map(|index| view.buffer(index))
+            .all(|buffer| buffer.access & KGPU_ACCESS_BO == 0 || self.bos.contains_key(&buffer.bo));
+        let (Some(at), 1, true) = (view.stream_extent(0), view.stream_extent_count(), known) else { return false };
+        if view.encoded_len != record.len() || view.header != header || at.len > KGPU_MAX_STREAM {
+            return false;
+        }
+        let mut stream = alloc::vec![0; at.len as usize];
+        if self.backend.read_guest(&extent(at.offset, at.len), &mut stream).is_err() {
+            return false;
+        }
+        self.submit(&view, &stream).kind == CompletionKind::Retired
+    }
+
     /// Take the index of the checkpoint this machine was restored from,
-    /// before the first record: whether `index` is one.
+    /// before the first record: whether `index` is one. Without one, every
+    /// BO of the replay starts zeroed and every context it names is lost.
     pub fn restore(&mut self, index: &[u8]) -> bool {
         match snapshot::decode(index) {
             Some(kept) => {
@@ -3126,8 +3280,16 @@ impl<B: Backend> Executor<B> {
         if matches!(header.kind, SubmissionKind::BoCreate | SubmissionKind::BoDestroy) {
             return self.bo_record(&view, stream);
         }
-        // The kernel's replay creates every live BO before any other
-        // record: a BO created later is new, and starts zeroed.
+        if header.kind == SubmissionKind::ContextRestore {
+            self.begin(RunOwner::Context(header.context), header.seqno);
+            if !stream.is_empty() {
+                return Some(self.fail(header.context, header.seqno, EPROTO));
+            }
+            return self.restore_context(header);
+        }
+        // The kernel's replay creates every live BO and names every kept
+        // context before any other record: a BO created later is new, and
+        // starts zeroed.
         if self.kept.take().is_some() {
             self.backend.snapshot_release();
         }
@@ -3172,7 +3334,7 @@ impl<B: Backend> Executor<B> {
                 None
             }
             SubmissionKind::BoCreate | SubmissionKind::BoDestroy => unreachable!("handled above"),
-            SubmissionKind::Display => unreachable!("handled above"),
+            SubmissionKind::Display | SubmissionKind::ContextRestore => unreachable!("handled above"),
         }
     }
 
@@ -3375,6 +3537,7 @@ impl<B: Backend> Executor<B> {
                         images: images::ContextImages::default(),
                         queries: Default::default(),
                         footprint: bytes,
+                        carried: carry::Carried::new(),
                     }),
                 );
                 completion(CompletionKind::ContextReady, h, 0)
@@ -3695,6 +3858,9 @@ impl<B: Backend> Executor<B> {
                 live.images = images;
             }
             live.units = units;
+            for command in &commands {
+                live.carried.note(command);
+            }
             for (program, locations) in location_changes {
                 match locations {
                     Some(locations) => live.locations.insert(program, locations),

@@ -803,9 +803,22 @@ pub trait Backend {
     /// Give BO `bo` the RGBA8 bytes at `at` of the snapshot bytes the shell
     /// was started with.
     fn bo_fill(&mut self, bo: u32, width: u32, height: u32, rgb_only: bool, at: u32) -> Result<(), i32>;
-    /// No later `bo_fill` comes: the shell lets the snapshot bytes it was
-    /// started with go.
+    /// No later `bo_fill` comes, and no stream of a context: the shell lets
+    /// the snapshot bytes it was started with go.
     fn snapshot_release(&mut self);
+    /// Append the `width * height * 4` RGBA8 bytes of the color of surface
+    /// `surface` of `context`, in the order it is stored, to the snapshot
+    /// bytes the shell keeps: where they begin there.
+    fn surface_read(&mut self, context: u32, surface: u32, width: u32, height: u32) -> Result<u32, i32>;
+    /// Append `bytes` to the snapshot bytes the shell keeps: where they
+    /// begin there.
+    fn snapshot_keep(&mut self, bytes: &[u8]) -> Result<u32, i32>;
+    /// While `on`, every extent names bytes of the snapshot the shell was
+    /// started with, in place of the memory group's backing: an offset
+    /// there that `bo_read`, `surface_read` or `snapshot_keep` answered,
+    /// and at most the bytes that call appended. The executor then runs the
+    /// streams of a checkpoint (`crate::carry`).
+    fn snapshot_source(&mut self, on: bool);
     /// Texture `texture` of `context` (2D) becomes a sibling of BO `bo`:
     /// its level 0 is the BO's storage, sampled with the texture's own
     /// parameters. Re-specifying or destroying the texture ends it.
@@ -1348,6 +1361,15 @@ pub enum Call {
         framebuffer: u32,
     },
     SnapshotRelease,
+    SnapshotSource {
+        on: bool,
+    },
+    SurfaceRead {
+        context: u32,
+        surface: u32,
+        width: u32,
+        height: u32,
+    },
     BoRead {
         bo: u32,
         width: u32,
@@ -1481,8 +1503,12 @@ pub struct RecordingBackend {
     pub uniform_result: Result<(), i32>,
     /// What `bo_create` answers (after recording the call).
     pub bo_create_result: Result<(), i32>,
-    /// How many snapshot bytes `bo_read` has appended.
-    pub snapshot_bytes: u32,
+    /// The snapshot bytes: what `bo_read`, `surface_read` (zeros, as the
+    /// renderer's contents are not modelled) and `snapshot_keep` appended,
+    /// or what a test started the backend with.
+    pub snapshot: Vec<u8>,
+    /// `snapshot_source` is on: `read_guest` reads `snapshot`.
+    pub from_snapshot: bool,
     /// What `zero_bo` answers (after recording the call).
     pub zero_bo_result: Result<(), i32>,
     /// What `present` answers (after recording the call).
@@ -1548,7 +1574,8 @@ impl RecordingBackend {
             create_program_result: Ok(()),
             uniform_result: Ok(()),
             bo_create_result: Ok(()),
-            snapshot_bytes: 0,
+            snapshot: Vec::new(),
+            from_snapshot: false,
             zero_bo_result: Ok(()),
             present_result: Ok(true),
             lose_on_create_program: false,
@@ -1862,9 +1889,10 @@ impl Backend for RecordingBackend {
     }
     fn read_guest(&mut self, src: &[Extent], out: &mut [u8]) -> Result<(), i32> {
         let mut at = 0;
+        let from = if self.from_snapshot { &self.snapshot } else { &self.guest };
         for e in src {
             let start = e.offset as usize;
-            let bytes = self.guest.get(start..start + e.len as usize).ok_or(-(Errno::EFAULT as i32))?;
+            let bytes = from.get(start..start + e.len as usize).ok_or(-(Errno::EFAULT as i32))?;
             out[at..at + bytes.len()].copy_from_slice(bytes);
             at += bytes.len();
         }
@@ -2068,9 +2096,20 @@ impl Backend for RecordingBackend {
     }
     fn bo_read(&mut self, bo: u32, width: u32, height: u32) -> Result<Option<u32>, i32> {
         self.record(Call::BoRead { bo, width, height })?;
-        let at = self.snapshot_bytes;
-        self.snapshot_bytes += width * height * 4;
-        Ok(Some(at))
+        self.snapshot_keep(&alloc::vec![0; (width * height * 4) as usize]).map(Some)
+    }
+    fn surface_read(&mut self, context: u32, surface: u32, width: u32, height: u32) -> Result<u32, i32> {
+        self.record(Call::SurfaceRead { context, surface, width, height })?;
+        self.snapshot_keep(&alloc::vec![0; (width * height * 4) as usize])
+    }
+    fn snapshot_keep(&mut self, bytes: &[u8]) -> Result<u32, i32> {
+        let at = self.snapshot.len() as u32;
+        self.snapshot.extend_from_slice(bytes);
+        Ok(at)
+    }
+    fn snapshot_source(&mut self, on: bool) {
+        let _ = self.record(Call::SnapshotSource { on });
+        self.from_snapshot = on;
     }
     fn bo_fill(&mut self, bo: u32, width: u32, height: u32, rgb_only: bool, at: u32) -> Result<(), i32> {
         self.record(Call::BoFill { bo, width, height, rgb_only, at })

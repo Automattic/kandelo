@@ -10,8 +10,9 @@ import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from "./sup
 
 // The browser half of host/test/machine-restore.test.ts: `checkpoint` copies
 // a frozen machine out of one BrowserKernel, and the `restore` option of
-// another runs it again. The last test draws into a GPU buffer object with
-// the WebGL 2 of the browser, and reads its pixels in the copy.
+// another runs it again. The last tests draw into a GPU buffer object with
+// the WebGL 2 of the browser. The copy reads its pixels, with the same GL
+// context when the checkpoint carries it.
 let ticker: ReturnType<typeof compileSdkFixture>;
 let painter: ReturnType<typeof compileSdkFixture>;
 test.use({ serviceWorkers: "block" });
@@ -107,7 +108,24 @@ for (const kind of ["with direct syscalls on", "with direct syscalls off", "in a
   });
 }
 
-test("give the GPU buffer objects of a copy the pixels that the machine drew", async ({ page, baseURL }) => {
+// GL_CONTEXT_LOST_KHR (0x507) for a context that holds a texture, which a
+// checkpoint does not carry: the program makes a new context.
+for (const painted of [
+  {
+    name: "keep the GL context of a copy, and the pixels that it drew in a GPU buffer object",
+    args: ["probe"],
+    runs: 5,
+    second: "status 0x0\nread 51 102 153 255\ncleared 102 153 204 255\nkept 102 153 204 255\n",
+    stderr: "",
+  },
+  {
+    name: "lose a GL context that holds what the checkpoint does not carry, and keep the GPU buffer object",
+    args: ["probe", "texture"],
+    runs: 2,
+    second: "status 0x507\nkept 51 102 153 255\n",
+    stderr: "kandelo-gl: glReadPixels: GPU context lost: EIO (renderer lost or device reset)\n",
+  },
+]) test(painted.name, async ({ page, baseURL }) => {
   test.setTimeout(120_000);
   const image = KandeloImageFs.create();
   image.mkdir("/bin", 0o755);
@@ -127,7 +145,7 @@ test("give the GPU buffer objects of a copy the pixels that the machine drew", a
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
   try {
-    const result = await page.evaluate(async ({ url }) => {
+    const result = await page.evaluate(async ({ url, args }) => {
       const { BrowserKernel } = await import(/* @vite-ignore */ url);
       const state = {
         first: "", second: "", stderr: "", status: -1, device: [] as number[] | undefined,
@@ -154,7 +172,7 @@ test("give the GPU buffer objects of a copy the pixels that the machine drew", a
         return kernel;
       };
       const source = await start("first");
-      ({ pid } = await source.spawnFromVfs("/bin/probe", ["probe"], {
+      ({ pid } = await source.spawnFromVfs("/bin/probe", args, {
         memoryGroup: { create: { memoryBytes: 2048 * 65536, maximumProcesses: 8, maximumTasks: 16, gpu: true } },
       }));
       while (!state.first.includes("ready\n")) await new Promise(resolve => setTimeout(resolve, 5));
@@ -170,12 +188,15 @@ test("give the GPU buffer objects of a copy the pixels that the machine drew", a
       await target.destroy();
       probe.kernels.length = 0;
       return state;
-    }, { url: new URL(`/@fs${module}`, baseURL).href });
-    expect(result.stderr).toBe("kandelo-gl: glReadPixels: GPU context lost: EIO (renderer lost or device reset)\n");
+    }, { url: new URL(`/@fs${module}`, baseURL).href, args: painted.args });
+    expect(result.stderr).toBe(painted.stderr);
     expect(result.diagnostics).toEqual([]);
     expect(result.first).toBe("drawn 51 102 153 255\nready\n");
-    expect(result.device).toEqual([8 + 20, 64 * 64 * 4]);
-    expect(result.second).toBe("status 0x507\nkept 51 102 153 255\n");
+    // The index of the executor and the BO. For a context that is carried:
+    // the color of its pbuffer, its stream, and the record that names it.
+    expect(result.device).toHaveLength(painted.runs);
+    expect(result.device!.slice(0, 2)).toEqual([16 + 20 + (painted.runs === 5 ? 12 : 0), 64 * 64 * 4]);
+    expect(result.second).toBe(painted.second);
     expect(result.status).toBe(0);
   } finally {
     await page.evaluate(async () => {

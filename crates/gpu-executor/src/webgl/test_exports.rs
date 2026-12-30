@@ -297,6 +297,7 @@ exports! {
     be_boRead(bo: u32, width: u32, height: u32) => |b| b.bo_read(bo, width, height).map(|at| at.unwrap_or(u32::MAX));
     be_boFill(bo: u32, width: u32, height: u32, rgb: u32, at: u32) => |b| b.bo_fill(bo, width, height, rgb != 0, at);
     be_snapshotRelease() => |b| b.snapshot_release();
+    be_surfaceRead(context: u32, name: u32, width: u32, height: u32) => |b| b.surface_read(context, name, width, height);
     be_textureFromBo(context: u32, name: u32, bo: u32) => |b| b.texture_from_bo(context, name, bo);
     be_renderbufferFromBo(context: u32, name: u32, bo: u32) => |b| b.renderbuffer_from_bo(context, name, bo);
     be_imageCreate(context: u32, key: u32, kind: u32, object: u32, face: u32, level: i32, width: i32, height: i32,
