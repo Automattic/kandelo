@@ -3,7 +3,6 @@ import {
   lutimesSync,
   type BigIntStats,
 } from "node:fs";
-import { join } from "node:path";
 import { FILE_MODES } from "../generated/abi";
 import type { StatResult } from "../types";
 
@@ -49,9 +48,9 @@ const S_IFLNK = FILE_MODES.S_IFLNK;
  * target. An entry removed since the directory was read reports 0, which
  * readers treat as the deleted entry it now is.
  */
-export function nativeEntryInode(directory: string, name: string): bigint {
+export function nativeEntryInode(path: string | Buffer): bigint {
   try {
-    return lstatSync(join(directory, name), { bigint: true }).ino;
+    return lstatSync(path, { bigint: true }).ino;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0n;
     throw error;
@@ -162,7 +161,7 @@ export function nativeStat(s: BigIntStats): StatResult {
 
 /** Set both times of the entry at `nativePath` itself, as exactly as Node can. */
 export function setNativeTimes(
-  nativePath: string,
+  nativePath: string | Buffer,
   atimeSec: number,
   atimeNsec: number,
   mtimeSec: number,

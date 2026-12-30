@@ -10,6 +10,7 @@
 import * as fs from "node:fs";
 import * as nodePath from "node:path";
 import { hostFilePositionForNodeRead, hostFilePositionToSafeNumber } from "../file-offset";
+import { decodeName, nativePath } from "../file-name";
 import { DIRENT_TYPES, OPEN_FLAGS, ST_RDONLY, STATFS_FLAGS } from "../generated/abi";
 import { backendPathconf } from "../pathconf";
 import { nativeEntryInode } from "../platform/native-metadata";
@@ -48,7 +49,7 @@ function ofProgram(handle: number): boolean {
 }
 
 function nativeStatfs(path: string): Omit<StatfsResult, "flags"> {
-  const native = fs.statfsSync(path);
+  const native = fs.statfsSync(nativePath(path));
   const count = (value: number) =>
     Number.isFinite(value) && value > 0 ? Math.min(Math.floor(value), Number.MAX_SAFE_INTEGER) : 0;
   const bsize = count(native.bsize) || DEFAULT_STATFS_BLOCK_SIZE;
@@ -103,7 +104,8 @@ export class HostDirectories extends HostChanges<File> implements PlatformIO, Ho
     super(100);
     this.mounts = mounts.map((mount) => {
       const hostPath = nodePath.resolve(mount.hostPath);
-      return { ...mount, hostPath: fs.existsSync(hostPath) ? fs.realpathSync(hostPath) : hostPath };
+      const native = nativePath(hostPath);
+      return { ...mount, hostPath: fs.existsSync(native) ? decodeName(fs.realpathSync(native, "buffer")) : hostPath };
     });
   }
 
@@ -234,7 +236,7 @@ export class HostDirectories extends HostChanges<File> implements PlatformIO, Ho
     const path = process.platform === "linux" ? `/proc/self/fd/${file.fd}` : file.path;
     let fd: number;
     try {
-      fd = fs.openSync(path, fs.constants.O_WRONLY | fs.constants.O_APPEND);
+      fd = fs.openSync(nativePath(path), fs.constants.O_WRONLY | fs.constants.O_APPEND);
     } catch {
       return undefined;
     }
@@ -285,7 +287,7 @@ export class HostDirectories extends HostChanges<File> implements PlatformIO, Ho
   fchmod(handle: number, mode: number): boolean {
     const entry = this.entry(handle);
     if (entry.kind === "directory") {
-      return this.changeMode(entry.mount, this.verified(entry), mode, (native) => fs.chmodSync(entry.path, native));
+      return this.changeMode(entry.mount, this.verified(entry), mode, (native) => fs.chmodSync(nativePath(entry.path), native));
     }
     return this.changeFileMode(entry.mount, entry.fd, mode);
   }
@@ -294,11 +296,13 @@ export class HostDirectories extends HostChanges<File> implements PlatformIO, Ho
     const directory = this.directory(handle);
     if (directory.cursor === undefined) {
       this.verified(directory);
-      directory.cursor = fs.opendirSync(directory.path);
+      // Node's types do not know that the names are bytes then.
+      directory.cursor = fs.opendirSync(nativePath(directory.path), { encoding: "buffer" as BufferEncoding });
     }
     const entry = directory.cursor.readSync();
     if (entry === null) return null;
-    return { name: entry.name, type: direntType(entry), ino: nativeEntryInode(directory.path, entry.name) };
+    const name = decodeName(entry.name as unknown as Buffer);
+    return { name, type: direntType(entry), ino: nativeEntryInode(nativePath(this.join(directory.path, name))) };
   }
 }
 

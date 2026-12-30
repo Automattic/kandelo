@@ -10,6 +10,7 @@
 
 import * as fs from "node:fs";
 import * as nodePath from "node:path";
+import { decodeName, nativePath } from "../file-name";
 import { AT_FLAGS, OPEN_FLAGS } from "../generated/abi";
 import { nativeStat } from "../platform/native-metadata";
 import type { ComponentWalk, MountRootAttributes, StatResult } from "../types";
@@ -135,14 +136,14 @@ export class HostLookups<Open extends { kind: "file" } = never> {
    * operation stays; a host with `openat` has none.
    */
   protected verified(directory: HostDirectory): fs.BigIntStats {
-    const stat = fs.lstatSync(directory.path, { bigint: true });
+    const stat = fs.lstatSync(nativePath(directory.path), { bigint: true });
     if (directory.identity !== null && !sameFile(stat, directory.identity)) {
       throw hostError("ENOENT", `the directory was replaced: ${directory.path}`);
     }
     return stat;
   }
 
-  /** The native path of one entry of an open directory. */
+  /** The native path of one entry of an open directory. `fs` gets it through `nativePath`. */
   protected child(handle: number, name: string): string {
     const directory = this.directory(handle);
     if (directory.identity !== null) this.verified(directory);
@@ -178,7 +179,7 @@ export class HostLookups<Open extends { kind: "file" } = never> {
     const parent = this.directory(directoryHandle);
     if (name === ".") return this.issue({ ...parent, cursor: undefined });
     const path = this.join(parent.path, name);
-    const stat = fs.lstatSync(path, { bigint: true });
+    const stat = fs.lstatSync(nativePath(path), { bigint: true });
     if (stat.isSymbolicLink()) throw hostError("ELOOP", `the entry is a symbolic link: ${path}`);
     if (!stat.isDirectory()) throw hostError("ENOTDIR", `not a directory: ${path}`);
     // A directory that is still what it was when reached from its parent
@@ -199,7 +200,7 @@ export class HostLookups<Open extends { kind: "file" } = never> {
   }
 
   fstatat(directory: number, name: string, flags: number): StatResult {
-    const stat = fs.lstatSync(this.child(directory, name), { bigint: true });
+    const stat = fs.lstatSync(nativePath(this.child(directory, name)), { bigint: true });
     // The kernel follows symlinks itself. One here appeared under its walk.
     if ((flags & AT_FLAGS.AT_SYMLINK_NOFOLLOW) === 0 && stat.isSymbolicLink()) {
       throw hostError("ELOOP", `the entry is a symbolic link: ${name}`);
@@ -225,7 +226,7 @@ export class HostLookups<Open extends { kind: "file" } = never> {
       try {
         // Programs look up many names that are not there, and a thrown error
         // records a stack each time.
-        stat = fs.lstatSync(candidate, { bigint: true, throwIfNoEntry: false });
+        stat = fs.lstatSync(nativePath(candidate), { bigint: true, throwIfNoEntry: false });
         if (stat === undefined) stopped = NO_ENTRY;
       } catch (error) {
         stopped = error;
@@ -242,6 +243,6 @@ export class HostLookups<Open extends { kind: "file" } = never> {
   }
 
   readlinkat(directory: number, name: string): string {
-    return fs.readlinkSync(this.child(directory, name), "utf8");
+    return decodeName(fs.readlinkSync(nativePath(this.child(directory, name)), "buffer"));
   }
 }

@@ -1,0 +1,1 @@
+**File names in host directories may have any bytes on Node.js.** The host replaced each byte that is not UTF-8, so two names could become one, and a listed file could not be opened. Such names, and targets of symbolic links, now pass unchanged. macOS itself takes only UTF-8 in names, and a program gets `EILSEQ` there.
