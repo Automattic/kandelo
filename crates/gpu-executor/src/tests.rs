@@ -5227,6 +5227,64 @@ fn a_restored_context_gets_its_buffers_with_their_stores() {
 }
 
 #[test]
+fn a_restored_context_gets_its_vertex_array_state() {
+    let integers = kgpu_stream::AttribIPointer { index: 1, buffer: 9, size: 2, type_: vtx::INT, stride: 8, offset: 0 };
+    let mut frozen = frozen_with(&[
+        Command::BufferCreate { buffer: 9 },
+        Command::BufferCreate { buffer: 10 },
+        Command::AttribPointer(pointer(0, 10)),
+        Command::AttribPointer(pointer(0, 9)),
+        Command::AttribEnable { index: 0, enabled: true },
+        Command::AttribIPointer(integers),
+        Command::AttribDivisor { index: 1, divisor: 3 },
+        Command::AttribCurrentI { index: 1, unsigned: true, value: [1, 2, 3, 4] },
+        Command::AttribCurrent { index: 2, value: [0.25, 0.5, -2.0, 1.0] },
+        // Array 3 is detached and the buffer of array 4 is gone: each reads
+        // no buffer, and only a detach disables the array.
+        Command::AttribPointer(pointer(3, 9)),
+        Command::AttribEnable { index: 3, enabled: true },
+        Command::AttribDetach { index: 3 },
+        Command::AttribPointer(pointer(4, 10)),
+        Command::AttribEnable { index: 4, enabled: true },
+        Command::BufferDestroy { buffer: 10 },
+        Command::AttribEnable { index: 5, enabled: true },
+        Command::AttribEnable { index: 5, enabled: false },
+    ]);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let set = |exec: &Executor<RecordingBackend>| -> Vec<Call> {
+        let attrib = |call: &&Call| {
+            matches!(
+                call,
+                Call::AttribPointer { .. }
+                    | Call::AttribIPointer { .. }
+                    | Call::AttribEnable { .. }
+                    | Call::AttribDivisor { .. }
+                    | Call::AttribCurrent { .. }
+                    | Call::AttribCurrentI { .. }
+                    | Call::AttribDetach { .. }
+            )
+        };
+        exec.backend().calls.iter().filter(attrib).cloned().collect()
+    };
+    let state = [
+        Call::AttribPointer { context: 1, pointer: pointer(0, 9) },
+        Call::AttribEnable { context: 1, index: 0, enabled: true },
+        Call::AttribIPointer { context: 1, pointer: integers },
+        Call::AttribDivisor { context: 1, index: 1, divisor: 3 },
+        Call::AttribCurrentI { context: 1, index: 1, unsigned: true, value: [1, 2, 3, 4] },
+        Call::AttribCurrent { context: 1, index: 2, value: [0.25, 0.5, -2.0, 1.0] },
+        Call::AttribEnable { context: 1, index: 4, enabled: true },
+    ];
+    let mut exec = restored_from(&mut frozen);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(set(&exec), state);
+    // The next checkpoint carries the state again.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(set(&again), state);
+}
+
+#[test]
 fn a_context_that_holds_what_no_checkpoint_carries_is_lost_in_the_new_host() {
     let lost = Some(completion(CompletionKind::ContextLost, 1, 0, EIO));
     let restore = control(SubmissionKind::ContextRestore, 1);
@@ -5236,7 +5294,6 @@ fn a_context_that_holds_what_no_checkpoint_carries_is_lost_in_the_new_host() {
         rb_storage(6, fb::RGBA4, 4, 4),
         Command::SurfaceCreate { surface: 9, width: 4, height: 4, depth_bits: 24, stencil_bits: 0, format: 0 },
         Command::SurfaceBo { surface: 9, anchor: 1, depth_bits: 24, stencil_bits: 8, samples: 0 },
-        Command::AttribEnable { index: 0, enabled: true },
         Command::TextureBind { unit: 0, target: tex::TEXTURE_2D, texture: 0 },
     ] {
         let mut exec = restored_from(&mut frozen_with(&[uncarried]));

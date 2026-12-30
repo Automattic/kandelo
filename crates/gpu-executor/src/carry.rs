@@ -26,9 +26,9 @@
 //! to `STORE_BYTES` for one context, programs with the value of each
 //! uniform, up to `TABLE_BYTES` for one context, and which program is in
 //! use, renderbuffers that are BO siblings or have no storage, framebuffer
-//! objects and their attachments, the viewport, the clear color, the
-//! clear-time and draw-time state, and which surface and framebuffer
-//! object are bound.
+//! objects and their attachments, the vertex array state, the viewport,
+//! the clear color, the clear-time and draw-time state, and which surface
+//! and framebuffer object are bound.
 //!
 //! A program is made again from three things. The renderer keeps the two
 //! sources, on the shaders that stay attached to the program, and the
@@ -45,8 +45,9 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use kgpu_stream::{
-    BlitFramebuffer, BlitResolve, CLEAR_COLOR_BIT, Command, DrawState, FramebufferAttach, MAX_PAYLOAD_SIZE,
-    ProgramCreate, RECORD_HEADER_SIZE, STREAM_HEADER_SIZE, StateBlock, TextureImage, UniformData, buf, fb, tex, uni,
+    AttribIPointer, AttribPointer, BlitFramebuffer, BlitResolve, CLEAR_COLOR_BIT, Command, DrawState, FramebufferAttach,
+    MAX_PAYLOAD_SIZE, ProgramCreate, RECORD_HEADER_SIZE, STREAM_HEADER_SIZE, StateBlock, TextureImage, UniformData,
+    buf, fb, tex, uni, vtx,
 };
 use wasm_posix_shared::kgpu::{KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_MAX_BUFFERS};
 
@@ -148,6 +149,32 @@ impl Streams {
     }
 }
 
+/// The array of a generic attribute, as the record that set it gave it.
+#[derive(Clone, Copy, Debug)]
+enum Array {
+    Float(AttribPointer),
+    Integer(AttribIPointer),
+}
+
+/// The current value of a generic attribute, as the record that set it
+/// gave it.
+#[derive(Clone, Copy, Debug)]
+enum Current {
+    Float([f32; 4]),
+    Integer { unsigned: bool, value: [u32; 4] },
+}
+
+/// One generic attribute of the vertex array state: its array (`None` for
+/// an array that reads no buffer), whether the array is enabled, its
+/// divisor, and its current value (`None` until a record sets one).
+#[derive(Clone, Copy, Debug)]
+struct Attrib {
+    array: Option<Array>,
+    enabled: bool,
+    divisor: u32,
+    current: Option<Current>,
+}
+
 /// The state of a context that no table of `Live` holds.
 #[derive(Clone, Debug)]
 pub(crate) struct Carried {
@@ -164,6 +191,7 @@ pub(crate) struct Carried {
     /// The record that made each live program, and its interface table.
     tables: BTreeMap<u32, (ProgramCreate, Vec<u8>)>,
     table_bytes: usize,
+    attribs: [Attrib; vtx::MAX_ATTRIBS as usize],
 }
 
 impl Carried {
@@ -189,6 +217,7 @@ impl Carried {
             pbuffer_count: 0,
             tables: BTreeMap::new(),
             table_bytes: 0,
+            attribs: [Attrib { array: None, enabled: false, divisor: 0, current: None }; vtx::MAX_ATTRIBS as usize],
         }
     }
 
@@ -256,6 +285,31 @@ impl Carried {
                     self.table_bytes -= table.len();
                 }
             }
+            Command::AttribPointer(p) => self.attribs[p.index as usize].array = Some(Array::Float(p)),
+            Command::AttribIPointer(p) => self.attribs[p.index as usize].array = Some(Array::Integer(p)),
+            Command::AttribEnable { index, enabled } => self.attribs[index as usize].enabled = enabled,
+            Command::AttribCurrent { index, value } => self.attribs[index as usize].current = Some(Current::Float(value)),
+            Command::AttribCurrentI { index, unsigned, value } => {
+                self.attribs[index as usize].current = Some(Current::Integer { unsigned, value })
+            }
+            Command::AttribDivisor { index, divisor } => self.attribs[index as usize].divisor = divisor,
+            Command::AttribDetach { index } => {
+                let attrib = &mut self.attribs[index as usize];
+                (attrib.array, attrib.enabled) = (None, false);
+            }
+            // The renderer detaches a buffer that is deleted from each array
+            // that reads it.
+            Command::BufferDestroy { buffer } => {
+                for attrib in &mut self.attribs {
+                    let read = attrib.array.map(|array| match array {
+                        Array::Float(p) => p.buffer,
+                        Array::Integer(p) => p.buffer,
+                    });
+                    if read == Some(buffer) {
+                        attrib.array = None;
+                    }
+                }
+            }
 
             Command::SurfaceColor { .. }
             | Command::SurfaceBind { .. }
@@ -278,7 +332,6 @@ impl Carried {
             | Command::TexSubImageFromBuffer(_)
             | Command::TexStorage(_)
             | Command::BufferCreate { .. }
-            | Command::BufferDestroy { .. }
             | Command::BufferData { .. }
             | Command::BufferSubData { .. }
             | Command::BufferCopy { .. }
@@ -321,13 +374,6 @@ impl Carried {
             | Command::RenderbufferStorageMultisample(_)
             | Command::RenderbufferFromImage { .. }
             | Command::FramebufferBuffers { .. }
-            | Command::AttribPointer(_)
-            | Command::AttribIPointer(_)
-            | Command::AttribEnable { .. }
-            | Command::AttribCurrent { .. }
-            | Command::AttribCurrentI { .. }
-            | Command::AttribDivisor { .. }
-            | Command::AttribDetach { .. }
             | Command::TextureBind { .. }
             | Command::TextureBindBlack { .. }
             | Command::SamplerBind { .. } => self.unknown = true,
@@ -466,6 +512,22 @@ impl Carried {
                 if let Some(point) = point {
                     out.command(point.attach(framebuffer, attachment));
                 }
+            }
+        }
+        for (index, attrib) in (0..).zip(&self.attribs) {
+            out.room(4, 0);
+            let array = attrib.array.map(|array| match array {
+                Array::Float(p) => Command::AttribPointer(p),
+                Array::Integer(p) => Command::AttribIPointer(p),
+            });
+            let enable = attrib.enabled.then_some(Command::AttribEnable { index, enabled: true });
+            let divisor = (attrib.divisor != 0).then_some(Command::AttribDivisor { index, divisor: attrib.divisor });
+            let current = attrib.current.map(|current| match current {
+                Current::Float(value) => Command::AttribCurrent { index, value },
+                Current::Integer { unsigned, value } => Command::AttribCurrentI { index, unsigned, value },
+            });
+            for command in [array, enable, divisor, current].into_iter().flatten() {
+                out.command(command);
             }
         }
         // The binds make GL render into the BOs of the bound target, so

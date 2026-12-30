@@ -1737,15 +1737,15 @@ context holds. It carries surfaces with no depth and no stencil (a pbuffer
 with its color, a window with the buffer objects it names), GL buffers
 with their stores, programs with the value of each uniform, which program
 is in use, renderbuffers that are siblings of a buffer object, framebuffer
-objects and their attachments, the viewport, the clear color, the
-clear-time and draw-time state, and which surface and framebuffer object
-are bound. The new executor compiles and links each program again from its
+objects and their attachments, the vertex array state, the viewport, the
+clear color, the clear-time and draw-time state, and which surface and
+framebuffer object are bound. The new executor compiles and links each program again from its
 sources, so a renderer that refuses them loses the context. A context that
 holds a texture, a sampler, an image of a GL object, a renderbuffer with
 its own storage, a surface with depth or stencil, an active query, GL
 buffers whose stores pass 256 MiB together, programs whose interface
-tables pass 256 KiB together, or vertex array or texture unit state is not
-in the checkpoint, and is lost in the new host.
+tables pass 256 KiB together, or texture unit state is not in the
+checkpoint, and is lost in the new host.
 
 A machine that is destroyed, or a process that is killed, while frozen
 ends each park request: the Worker of the thread stops and resumes nothing.

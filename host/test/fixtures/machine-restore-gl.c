@@ -3,11 +3,12 @@
  * host/test/machine-restore.test.ts.
  *
  * It makes a 64x64 ARGB8888 GPU BO with gbm_bo_create, imports its dma-buf
- * as an EGLImage, makes a renderbuffer its sibling and clears it through a
- * framebuffer object. It prints "drawn r g b a", the pixel it reads back,
- * sets another clear color, gives a GL buffer the vertices of a triangle
- * that covers the target, links a program, sets its color uniform and
- * uses it, prints "ready", and waits for a byte on its standard input. The
+ * as an EGLImage and makes a renderbuffer its sibling, the color of a
+ * framebuffer object. It gives a GL buffer the vertices of a triangle that
+ * covers the target, links a program, sets its color uniform and uses it,
+ * sets its vertex array to the buffer, draws the triangle and clears. It
+ * prints "drawn r g b a", the pixel it reads back, sets another clear
+ * color, prints "ready", and waits for a byte on its standard input. The
  * test freezes the machine there and restores it in a new host. With the
  * argument "texture" the context also holds a texture, which a machine
  * checkpoint does not carry.
@@ -16,8 +17,9 @@
  * "status 0x...", the error of that read: GL_CONTEXT_LOST_KHR when the new
  * host could not make the context again. A context that is not lost
  * prints "read r g b a", clears with the color it set before the freeze,
- * and prints "cleared r g b a". It then draws the triangle of the buffer
- * with the program, and prints "drew r g b a": the color of the uniform.
+ * and prints "cleared r g b a". It then draws the triangle again, with
+ * the vertex array and the program it set before the freeze, and prints
+ * "drew r g b a": the color of the uniform.
  * The program then makes a second context,
  * imports the same BO again, and prints "kept r g b a": the pixel that the
  * BO holds now.
@@ -119,11 +121,6 @@ int main(int argc, char **argv) {
 
   if (context_on_bo(dpy, config, prime)) return 1;
   glViewport(0, 0, SIZE, SIZE);
-  glClearColor(0.2f, 0.4f, 0.6f, 1.0f);
-  glClear(GL_COLOR_BUFFER_BIT);
-  glFinish();
-  if (print_pixel("drawn")) return 1;
-  glClearColor(0.4f, 0.6f, 0.8f, 1.0f);
   GLuint buffer;
   glGenBuffers(1, &buffer);
   glBindBuffer(GL_ARRAY_BUFFER, buffer);
@@ -135,6 +132,15 @@ int main(int argc, char **argv) {
   if (!linked) return fail("glLinkProgram", glGetError());
   glUseProgram(program);
   glUniform4f(glGetUniformLocation(program, "color"), 0.8f, 0.6f, 0.4f, 1.0f);
+  /* The driver sends the vertex array state with a draw. */
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  glClearColor(0.2f, 0.4f, 0.6f, 1.0f);
+  glClear(GL_COLOR_BUFFER_BIT);
+  glFinish();
+  if (print_pixel("drawn")) return 1;
+  glClearColor(0.4f, 0.6f, 0.8f, 1.0f);
   if (argc > 1 && strcmp(argv[1], "texture") == 0) {
     GLuint texture;
     glGenTextures(1, &texture);
@@ -155,8 +161,6 @@ int main(int argc, char **argv) {
     printf("read %u %u %u %u\n", pixel[0], pixel[1], pixel[2], pixel[3]);
     glClear(GL_COLOR_BUFFER_BIT);
     if (print_pixel("cleared")) return 1;
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, NULL);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     if (print_pixel("drew")) return 1;
   }
