@@ -656,28 +656,31 @@ report them without a check at each call.
 **Files:** `crates/runtime-core/src/memory.rs`,
 `crates/runtime-core/src/kernel_file_mapping.rs`
 
-### Decide how a program should ask for key presses and releases
+### Move our own game frontends to the keyboard device
 
-A game needs to know when a key goes down and when it comes up. POSIX
-terminals only carry characters, so Kandelo offers two interfaces that
-came from Linux: the keyboard modes of a virtual terminal (`KDSKBMODE` in
-`<sys/kd.h>`), and evdev (`/dev/input/event0`). The modes used to report
-success and do nothing; since host adapter 98 they work.
+Games that draw on the bare screen should read key presses and releases from
+evdev ([porting guide](porting-guide.md#keyboard-and-pointer-for-games)). Our
+frontends for TyrQuake, DOSBox Pure and the retro emulators still use the key-code
+mode of the terminal (`KDSKBMODE` with `K_MEDIUMRAW`). The last two contain an
+evdev reader already, for a start without a terminal, so one of their two ways can
+go. fbDOOM keeps the terminal mode, because its own source asks for it.
 
-Nobody has decided that the terminal modes are the model Kandelo wants for
-the long term. They apply only while a program of that terminal owns
-`/dev/fb0`, their key codes are Linux's, and evdev already gives the same
-information without touching the terminal. FreeBSD's console has the same
-request with a key code mode of its own (`K_CODE` in `<sys/kbio.h>`).
+While a program owns `/dev/fb0`, its keys also arrive in its terminal as
+characters. A frontend that no longer reads the terminal must switch that off
+with `KDSKBMODE` and `K_OFF`, or everything typed in the game lands in the shell
+afterward.
 
-Decide whether to keep the modes as a supported interface, or only for
-programs whose own source asks for them, as fbDOOM's does. In the second
-case, move our own frontends for TyrQuake, DOSBox Pure and the retro
-emulators off them.
+**Files:** `packages/registry/{tyrquake,dosbox-pure,retro-emulators}`,
+`crates/runtime-core/src/input/console.rs`
 
-**Files:** `crates/runtime-core/src/input/console.rs`,
-`crates/runtime-core/src/syscalls.rs` (the keyboard ioctls),
-`packages/registry/{tyrquake,dosbox-pure,retro-emulators}`
+### Give games in a terminal key releases through the kitty protocol
+
+A program inside a terminal window gets characters only. The
+[kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)
+adds presses and releases as ordinary terminal text, so it also works over a
+network session. foot, which we ship, speaks it. The page's xterm.js 6.0.0 does
+not; its 6.1 beta does. When a stable version has it, turn it on in our terminals
+and check that Vim, tmux and foot still behave. tmux 3.8 does not pass releases on.
 
 ### Refuse a loopback source that is routed off the machine
 
@@ -1127,15 +1130,6 @@ compatibility shim.
 Reported on 2026-10-30: the Syscalls tab of the Internals panel shows nothing on a running machine. The trace has moved into the kernel since then (PR #2078), and nobody has checked the tab again. Trace it through the normal path before changing the UI: `SyscallsTab` subscribes with `host.subscribeSyscalls`, which depends on the kernel worker publishing syscall trace events. Add a Playwright spec that boots a machine, opens Internals → Syscalls, and requires live records to appear, so the tab cannot silently go blank again.
 
 **Files:** `apps/browser-demos/pages/kandelo/panes/Inspector.tsx` — `SyscallsTab`; `web-libs/kandelo-session/src/kernel-host.ts`; `crates/runtime-core/src/syscall_trace.rs` (the kernel's trace ring); `host/src/owner/machine.ts` (`subscribeSyscalls`)
-
-### Find what one renderer of Chromium keeps between computers
-
-Switching through seven to nine computers again and again makes one of Chromium's
-renderer processes gain up to 100 MiB with each round: from 416 to 1,041 MiB in
-eight rounds on 30 December 2026. The process with the page stays level, and the
-number of processes does not grow. Develop did the same before the host moved to
-Rust (434 to 1,079 MiB), so it is older. Firefox and WebKit do not grow. What the
-process holds is not known; a memory dump after rounds 1 and 4 should tell.
 
 ## Package artifacts
 
@@ -2000,6 +1994,29 @@ reference, still fails with `EXDEV` and can resume on its own thread.
 `host/test/local-continuation.test.ts`
 
 ## Testing
+
+### Give the test programs one place and an honest name
+
+`examples/` holds 103 C programs, and tests or scripts use 87 of them; about ten
+are examples. `programs/` has about 190 more entries, most of them test programs
+as well. Neither name says so, and nobody can tell where a new one belongs.
+
+- `tests/programs/` gets the test programs of both directories.
+- `examples/` keeps the examples, with a README that fits.
+- The runner scripts (`examples/run-example*.ts`, `run-wasm.ts`), which the
+  conformance suites use, move to `tests/` too.
+- A test program that nothing uses gets a test or goes.
+
+About 150 files name these paths, so this is one commit made by a script. It
+should wait until ABI 57 and the Homebrew work are merged.
+
+### Call the Wasmtime host by its name
+
+Comments, a few documents and the crate `crates/host-native` say "native host" for
+the host that runs Kandelo with Wasmtime. "Native" also means the build machine's
+own programs in the same files. Say "Wasmtime host" everywhere, and rename the
+crate to match (60 places in 37 files). This too is best done by a script, after
+ABI 57.
 
 ### Freeze prepared product projections during acceptance
 
