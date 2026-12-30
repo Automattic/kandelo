@@ -110,7 +110,15 @@ unsafe extern "C" {
     pub safe fn createProgram() -> u32;
     pub safe fn deleteProgram(program: u32);
     pub safe fn attachShader(program: u32, shader: u32);
-    pub safe fn detachShader(program: u32, shader: u32);
+    /// `getShaderSource` of the shader of type `type_` that is attached to
+    /// `program`, appended to the snapshot bytes the shell keeps for a
+    /// checkpoint: where it begins there, or a negative errno. Writes its
+    /// length in bytes to `len`.
+    safe fn getShaderSourceToSnapshot(program: u32, type_: u32, len: *mut u32) -> i32;
+    /// `getUniform`: writes each component of the value to `out` as a
+    /// word, a float's bits if `float` is 1 and an integer otherwise (a
+    /// boolean is 0 or 1), and answers how many, or 0 past `cap` words.
+    safe fn getUniform(program: u32, location: u32, float: u32, out: *mut u32, cap: usize) -> usize;
     safe fn bindAttribLocation(program: u32, index: u32, name: *const u8, len: usize);
     /// The names are separated by newlines.
     safe fn transformFeedbackVaryings(program: u32, names: *const u8, len: usize, mode: u32);
@@ -351,6 +359,20 @@ pub fn transform_feedback_varyings(program: u32, names: &[&str], mode: u32) {
 }
 pub fn uniform_location(program: u32, name: &str) -> u32 {
     getUniformLocation(program, name.as_ptr(), name.len())
+}
+/// Where the source of the shader of type `type_` of `program` begins in the
+/// snapshot bytes, and its length.
+pub fn source_to_snapshot(program: u32, type_: u32) -> Result<(u32, u32), i32> {
+    let mut len = 0;
+    let at = getShaderSourceToSnapshot(program, type_, &mut len);
+    u32::try_from(at).map(|at| (at, len)).map_err(|_| at)
+}
+/// Read the value of the uniform at `location` of `program`, of GL type
+/// `type_` (`kgpu_stream::uni::TYPES`), into `out`: whether WebGL gave as
+/// many words as `out` holds.
+pub fn uniform_words(program: u32, location: u32, type_: u32, out: &mut [u32]) -> bool {
+    let float = matches!(type_, 0x1406 | 0x8b50..=0x8b52 | 0x8b5a..=0x8b5c | 0x8b65..=0x8b6a);
+    getUniform(program, location, u32::from(float), out.as_mut_ptr(), out.len()) == out.len()
 }
 pub fn uniform_block_index(program: u32, name: &str) -> u32 {
     getUniformBlockIndex(program, name.as_ptr(), name.len())

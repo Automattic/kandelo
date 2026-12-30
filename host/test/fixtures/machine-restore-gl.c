@@ -5,16 +5,20 @@
  * It makes a 64x64 ARGB8888 GPU BO with gbm_bo_create, imports its dma-buf
  * as an EGLImage, makes a renderbuffer its sibling and clears it through a
  * framebuffer object. It prints "drawn r g b a", the pixel it reads back,
- * sets another clear color, gives a GL buffer a store, prints "ready", and
- * waits for a byte on its standard input. The test freezes the machine
- * there and restores it in a new host. With the argument "texture" the
- * context also holds a texture, which a machine checkpoint does not carry.
+ * sets another clear color, gives a GL buffer the vertices of a triangle
+ * that covers the target, links a program, sets its color uniform and
+ * uses it, prints "ready", and waits for a byte on its standard input. The
+ * test freezes the machine there and restores it in a new host. With the
+ * argument "texture" the context also holds a texture, which a machine
+ * checkpoint does not carry.
  *
  * With the byte it reads a pixel with its context and prints
  * "status 0x...", the error of that read: GL_CONTEXT_LOST_KHR when the new
  * host could not make the context again. A context that is not lost
  * prints "read r g b a", clears with the color it set before the freeze,
- * and prints "cleared r g b a". The program then makes a second context,
+ * and prints "cleared r g b a". It then draws the triangle of the buffer
+ * with the program, and prints "drew r g b a": the color of the uniform.
+ * The program then makes a second context,
  * imports the same BO again, and prints "kept r g b a": the pixel that the
  * BO holds now.
  *
@@ -69,6 +73,23 @@ static int context_on_bo(EGLDisplay dpy, EGLConfig config, int prime) {
   return status == GL_FRAMEBUFFER_COMPLETE ? 0 : fail("glCheckFramebufferStatus", status);
 }
 
+static GLuint shader(GLenum type, const char *source) {
+  GLuint name = glCreateShader(type);
+  glShaderSource(name, 1, &source, NULL);
+  glCompileShader(name);
+  return name;
+}
+
+/* A linked program that gives every fragment the color of its uniform. */
+static GLuint color_program(void) {
+  GLuint program = glCreateProgram();
+  glAttachShader(program, shader(GL_VERTEX_SHADER, "attribute vec4 pos; void main() { gl_Position = pos; }"));
+  glAttachShader(program, shader(GL_FRAGMENT_SHADER, "precision mediump float; uniform vec4 color; void main() { gl_FragColor = color; }"));
+  glBindAttribLocation(program, 0, "pos");
+  glLinkProgram(program);
+  return program;
+}
+
 static int print_pixel(const char *name) {
   unsigned char pixel[4] = {0};
   glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
@@ -106,8 +127,14 @@ int main(int argc, char **argv) {
   GLuint buffer;
   glGenBuffers(1, &buffer);
   glBindBuffer(GL_ARRAY_BUFFER, buffer);
-  const unsigned char store[4] = {1, 2, 3, 4};
-  glBufferData(GL_ARRAY_BUFFER, sizeof(store), store, GL_STATIC_DRAW);
+  const GLfloat triangle[6] = {-1, -1, 3, -1, -1, 3};
+  glBufferData(GL_ARRAY_BUFFER, sizeof(triangle), triangle, GL_STATIC_DRAW);
+  GLuint program = color_program();
+  GLint linked = GL_FALSE;
+  glGetProgramiv(program, GL_LINK_STATUS, &linked);
+  if (!linked) return fail("glLinkProgram", glGetError());
+  glUseProgram(program);
+  glUniform4f(glGetUniformLocation(program, "color"), 0.8f, 0.6f, 0.4f, 1.0f);
   if (argc > 1 && strcmp(argv[1], "texture") == 0) {
     GLuint texture;
     glGenTextures(1, &texture);
@@ -128,6 +155,10 @@ int main(int argc, char **argv) {
     printf("read %u %u %u %u\n", pixel[0], pixel[1], pixel[2], pixel[3]);
     glClear(GL_COLOR_BUFFER_BIT);
     if (print_pixel("cleared")) return 1;
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (print_pixel("drew")) return 1;
   }
   if (context_on_bo(dpy, config, prime) || print_pixel("kept")) return 1;
   return 0;

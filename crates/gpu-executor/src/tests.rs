@@ -5077,6 +5077,89 @@ fn a_restored_context_whose_buffer_table_is_past_one_stream_takes_several() {
     assert_eq!(index.len(), 16 + 100 * 20 + 2 * 12);
 }
 
+#[test]
+fn a_restored_context_gets_its_programs_with_their_uniform_values() {
+    let restore = control(SubmissionKind::ContextRestore, 7);
+    let restored_from = |frozen: &mut Executor<RecordingBackend>| {
+        let index = frozen.snapshot().unwrap();
+        let mut exec = recording();
+        exec.backend_mut().snapshot = frozen.backend().snapshot.clone();
+        assert!(exec.restore(&index));
+        exec
+    };
+    let mut frozen = recording();
+    create(&mut frozen, 7);
+    let attributes = [(0, "_kpos")];
+    let uniforms = [(0, "_ku", uni::FLOAT_VEC2), (3, "_ks", uni::SAMPLER_2D)];
+    let memory = program_memory(&mut frozen, &attributes, &uniforms);
+    // Program 6 is gone at the checkpoint.
+    let commands = [
+        Command::ProgramUse { program: 0 },
+        create_program(5, 1, 2),
+        create_program(6, 1, 2),
+        Command::ProgramDestroy { program: 6 },
+        Command::ProgramUse { program: 5 },
+    ];
+    assert_eq!(run_program(&mut frozen, 1, &commands, &memory), completion(CompletionKind::Retired, 7, 1, 0));
+    let mut exec = restored_from(&mut frozen);
+    let reads: Vec<Call> = frozen
+        .backend()
+        .calls
+        .iter()
+        .filter(|call| matches!(call, Call::SourceRead { .. } | Call::UniformRead { .. }))
+        .cloned()
+        .collect();
+    assert_eq!(reads, [
+        Call::SourceRead { context: 7, program: 5, fragment: false },
+        Call::SourceRead { context: 7, program: 5, fragment: true },
+        Call::UniformRead { context: 7, program: 5, location: 0, type_: uni::FLOAT_VEC2 },
+        Call::UniformRead { context: 7, program: 5, location: 3, type_: uni::SAMPLER_2D },
+    ]);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 7, 0, 0)));
+    let made: Vec<Call> = exec
+        .backend()
+        .calls
+        .iter()
+        .filter(|call| matches!(call, Call::CreateProgram { .. } | Call::Uniform { .. } | Call::UseProgram { .. }))
+        .cloned()
+        .collect();
+    // The sources are the first two bytes of the snapshot, and the recorder
+    // answers each uniform with its location in every word.
+    assert_eq!(made, [
+        Call::CreateProgram {
+            context: 7,
+            program: 5,
+            vertex: vec![ext(0, 1)],
+            fragment: vec![ext(1, 1)],
+            attributes: vec![(0, "_kpos".to_string())],
+            uniforms: vec![(0, "_ku".to_string()), (3, "_ks".to_string())],
+            varyings: vec![],
+            mode: 0,
+            blocks: vec![],
+        },
+        Call::Uniform { context: 7, program: 5, location: 0, count: 1, type_: uni::FLOAT_VEC2, values: vec![0, 0] },
+        Call::Uniform { context: 7, program: 5, location: 3, count: 1, type_: uni::SAMPLER_2D, values: vec![3] },
+        Call::UseProgram { context: 7, program: 5 },
+    ]);
+    // The next checkpoint carries the program again, and the context
+    // holds it under its name, in use.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 7, 0, 0)));
+    let memory = program_memory(&mut again, &attributes, &uniforms);
+    assert_eq!(run_program(&mut again, 1, &[create_program(5, 1, 2)], &memory).status, EEXIST);
+
+    // Interface tables past the budget of one context: it is not carried.
+    let mut frozen = recording();
+    create(&mut frozen, 7);
+    let names: Vec<String> = (0..300).map(|i| format!("_k{}{i}", "a".repeat(1000))).collect();
+    let uniforms: Vec<(u32, &str, u32)> = (0..).zip(&names).map(|(l, name)| (l, name.as_str(), uni::FLOAT)).collect();
+    let memory = program_memory(&mut frozen, &attributes, &uniforms);
+    assert_eq!(run_program(&mut frozen, 1, &[create_program(5, 1, 300)], &memory), completion(CompletionKind::Retired, 7, 1, 0));
+    let mut exec = restored_from(&mut frozen);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextLost, 7, 0, EIO)));
+    assert!(!frozen.backend().calls.iter().any(|call| matches!(call, Call::SourceRead { .. })));
+}
+
 /// A `BufferData` that names no bytes.
 fn store(buffer: u32, size: u32, usage: u32, target: u32) -> Command {
     Command::BufferData { buffer, size, usage, src: buf::NO_SOURCE, target, src_offset: 0 }
@@ -5155,7 +5238,6 @@ fn a_context_that_holds_what_no_checkpoint_carries_is_lost_in_the_new_host() {
         Command::SurfaceBo { surface: 9, anchor: 1, depth_bits: 24, stencil_bits: 8, samples: 0 },
         Command::AttribEnable { index: 0, enabled: true },
         Command::TextureBind { unit: 0, target: tex::TEXTURE_2D, texture: 0 },
-        Command::ProgramUse { program: 0 },
     ] {
         let mut exec = restored_from(&mut frozen_with(&[uncarried]));
         assert_eq!(exec.handle_record(&restore, &[]), lost, "{uncarried:?}");

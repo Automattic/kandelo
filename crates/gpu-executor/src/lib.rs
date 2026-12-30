@@ -2082,6 +2082,11 @@ impl ProgramLocations {
         Some(uni::TYPES[self.types[below as usize] as usize].0)
     }
 
+    /// Each location with its GL type, in increasing order.
+    fn each(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        (0..prog::MAX_UNIFORM_LOCATIONS).filter_map(|location| Some((location, self.type_of(location)?)))
+    }
+
     /// Its accounted bytes (Ruling F9).
     fn bytes(&self) -> usize {
         core::mem::size_of::<Self>() + self.types.capacity() + TABLE_ENTRY_BYTES
@@ -2273,7 +2278,9 @@ struct Run {
 /// `snapshotKeep` and `snapshotSource`, and an index with streams.
 /// 20: a checkpoint carries the stores of a context's buffers:
 /// `getBufferSubDataToSnapshot`.
-pub const GE_INTERFACE_VERSION: u32 = 20;
+/// 21: a checkpoint carries the programs of a context:
+/// `getShaderSourceToSnapshot` and `getUniform`, and no `detachShader`.
+pub const GE_INTERFACE_VERSION: u32 = 21;
 
 /// The bytes of the largest submission record that names a stream of a
 /// checkpoint (`carry`): its header, one stream extent, and
@@ -3119,6 +3126,20 @@ impl<B: Backend> Executor<B> {
             let twin = if store.twins[Twin::Other as usize] { Twin::Other } else { Twin::Element };
             contents.stores.insert(buffer, self.backend.store_read(context, buffer, twin, store.size)?);
         }
+        for (&program, (_, table)) in live.carried.tables() {
+            let vertex = self.backend.source_read(context, program, false)?;
+            let fragment = self.backend.source_read(context, program, true)?;
+            let table = self.backend.snapshot_keep(table)?;
+            let mut uniforms = Vec::new();
+            for (location, type_) in live.locations.get(&program).into_iter().flat_map(ProgramLocations::each) {
+                let mut data = [0; uni::MAX_INLINE as usize];
+                let words = uni::values(type_, 1).ok_or(EPROTO)? as usize;
+                if self.backend.uniform_read(context, program, location, type_, &mut data[..words])? {
+                    uniforms.push((location, type_, data));
+                }
+            }
+            contents.programs.insert(program, carry::Program { vertex, fragment, table, uniforms });
+        }
         let streams = live.carried.streams(live, &contents);
         let mut kept = Vec::new();
         let mut bytes = alloc::vec![0; carry::STREAM_BYTES];
@@ -3863,7 +3884,13 @@ impl<B: Backend> Executor<B> {
                 live.images = images;
             }
             live.units = units;
+            let mut tables = interfaces.iter();
             for command in &commands {
+                if let Command::ProgramCreate(create) = command
+                    && let Some(table) = tables.next()
+                {
+                    live.carried.program(*create, table);
+                }
                 live.carried.note(command);
             }
             for (program, locations) in location_changes {

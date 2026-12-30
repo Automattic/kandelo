@@ -301,6 +301,7 @@ export interface DoubleProgram {
  * array element. */
 export interface DoubleUniformLocation { program: DoubleProgram; name: string; base: string; index: number }
 const VERTEX_SHADER = 0x8b31, FRAGMENT_SHADER = 0x8b30, COMPILE_STATUS = 0x8b81, LINK_STATUS = 0x8b82;
+const SHADER_TYPE = 0x8b4f;
 // Transform feedback's buffer modes, and WebGL 2's minimum (and every
 // engine's) count of separate buffers.
 const INTERLEAVED_ATTRIBS = 0x8c8c, SEPARATE_ATTRIBS = 0x8c8d, MAX_SEPARATE_ATTRIBS = 4;
@@ -1756,7 +1757,8 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       [shader.compiled, shader.log] = glslang([], [[`s.${STAGE[shader.type]}`, shader.source]]);
     },
     getShaderParameter(shader: DoubleShader, pname: number): unknown {
-      if (pname !== COMPILE_STATUS) throw new Error('kgpu WebGL 2 double models only COMPILE_STATUS');
+      if (pname === SHADER_TYPE) return shader.type;
+      if (pname !== COMPILE_STATUS) throw new Error('kgpu WebGL 2 double models only COMPILE_STATUS and SHADER_TYPE');
       return shader.compiled;
     },
     getShaderInfoLog: (shader: DoubleShader): string => shader.log,
@@ -1771,11 +1773,8 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       if (program.shaders.some(s => s === shader || s.type === shader.type)) return fail(INVALID_OPERATION);
       program.shaders.push(shader);
     },
-    detachShader(program: DoubleProgram, shader: DoubleShader) {
-      const at = program.shaders.indexOf(shader);
-      if (at < 0) return fail(INVALID_OPERATION);
-      program.shaders.splice(at, 1);
-    },
+    getAttachedShaders: (program: DoubleProgram): DoubleShader[] => [...program.shaders],
+    getShaderSource: (shader: DoubleShader): string => shader.source,
     bindAttribLocation(program: DoubleProgram, index: number, name: string) {
       if (program.deleted || index < 0 || index >= MAX_VERTEX_ATTRIBS || name.length > 1024) return fail(INVALID_VALUE);
       if (/^(gl_|_?webgl_)/.test(name)) return fail(INVALID_OPERATION);
@@ -1865,6 +1864,19 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       // reflects its array by the bare name.
       const array = size > 1 || reflected!.endsWith('[0]') || m !== null;
       return { program, name, base: array ? base.replace(/\[0\]$/, '') : reflected!, index: array ? index : -1 };
+    },
+    /** WebGL's result types: a number or boolean for one component, a typed
+     * array for several, and an array of booleans for a boolean vector. */
+    getUniform(program: DoubleProgram, location: DoubleUniformLocation): unknown {
+      const { base, index } = location;
+      const type = program.types.get(base) ?? program.types.get(`${base}[0]`);
+      const [cls, components] = UNIFORM_TYPES[type ?? 0] ?? ['?', 0];
+      const values = program.values.get(index < 0 ? base : `${base}[${index}]`) ?? new Array<number>(components).fill(0);
+      if (cls === 'b') return components === 1 ? values[0] !== 0 : values.map(v => v !== 0);
+      if (components === 1) return values[0];
+      if (cls === 'i') return Int32Array.from(values);
+      if (cls === 'u') return Uint32Array.from(values);
+      return Float32Array.from(values);
     },
     getUniformBlockIndex(program: DoubleProgram, name: string): number {
       if (!program.linked) { fail(INVALID_OPERATION); return INVALID_INDEX; }

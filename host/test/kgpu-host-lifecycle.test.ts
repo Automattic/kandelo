@@ -1531,6 +1531,25 @@ describe("WebGL 2 backend", () => {
     }
   });
 
+  it("a_checkpoint_reads_a_program_back: its two sources, and the words of each active uniform", () => {
+    const { context, inner } = programDouble();
+    const backend = createWebgl2Backend(context);
+    expect(backend.createContext(1)).toBe(0);
+    const table: [number, string][] = [[0, "_ku"], [1, "_kunused"], [2, "_kc[0]"], [3, "_kc[1]"]];
+    expect(backend.createProgram(1, 4, VS, FS, [[2, "_kpos"]], table)).toBe(0);
+    const FLOAT = 0x1406, FLOAT_VEC4 = 0x8b52;
+    const value = new Uint32Array(new Float32Array([1, 2, 3, 4]).buffer);
+    expect(backend.uniform(1, 4, 0, FLOAT_VEC4, 1, value)).toBe(0);
+    expect(backend.sourceRead(1, 4, 0)).toBe(0);
+    expect(backend.sourceRead(1, 4, 1)).toBe(new TextEncoder().encode(VS).byteLength);
+    expect(backend.kept().map(run => new TextDecoder().decode(run))).toEqual([VS, FS]);
+    expect([0, 1, 2, 3].map(word => backend.uniformRead(1, 4, 0, FLOAT_VEC4, word) >>> 0)).toEqual(Array.from(value));
+    expect(backend.uniformRead(1, 4, 3, FLOAT_VEC4, 2), "a uniform that was never set is zero").toBe(0);
+    expect(backend.uniformRead(1, 4, 1, FLOAT, 0), "WebGL found `_kunused` inactive").toBe(-1);
+    expect(backend.sourceRead(1, 9, 0), "no such program").toBe(-ENOENT);
+    expect((inner as unknown as { getError(): number }).getError()).toBe(0);
+  });
+
   it("uniform_uploads_set_the_named_program: by type, null locations ignored, that program installed", () => {
     const { context, programs, inner } = programDouble();
     const gl = inner as unknown as { currentProgram(): unknown; getError(): number };

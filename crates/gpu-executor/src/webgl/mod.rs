@@ -353,9 +353,8 @@ impl WebglBackend {
             }
             gl::uniformBlockBinding(program, index, binding);
         }
-        // The linked program keeps its executable; the shader objects are not
-        // needed again.
-        shaders.into_iter().for_each(|shader| gl::detachShader(program, shader));
+        // The shaders stay attached: a machine checkpoint reads their sources
+        // back from them (`source_read`). WebGL deletes them with the program.
         let mut uniforms = Table::new();
         for &(location, name) in p.uniforms {
             uniforms.insert(location, gl::uniform_location(program, name));
@@ -1753,6 +1752,24 @@ impl Backend for WebglBackend {
         held.bind_buffer(COPY_READ_BUFFER, state.twin(buffer, twin)?);
         let at = gl::getBufferSubDataToSnapshot(COPY_READ_BUFFER, size);
         u32::try_from(at).map_err(|_| at)
+    }
+
+    fn source_read(&mut self, context: u32, program: u32, fragment: bool) -> Result<(u32, u32), i32> {
+        self.alive()?;
+        let (state, _) = self.context(context)?;
+        let object = state.programs.get(program).ok_or(ENOENT)?.object;
+        gl::source_to_snapshot(object, if fragment { FRAGMENT_SHADER } else { VERTEX_SHADER })
+    }
+
+    fn uniform_read(&mut self, context: u32, program: u32, location: u32, type_: u32, out: &mut [u32]) -> Result<bool, i32> {
+        self.alive()?;
+        let (state, _) = self.context(context)?;
+        let program = state.programs.get(program).ok_or(ENOENT)?;
+        let at = program.uniforms.get(location).copied().unwrap_or(0);
+        if at == 0 {
+            return Ok(false);
+        }
+        if gl::uniform_words(program.object, at, type_, out) { Ok(true) } else { Err(ENOENT) }
     }
 
     fn snapshot_keep(&mut self, bytes: &[u8]) -> Result<u32, i32> {

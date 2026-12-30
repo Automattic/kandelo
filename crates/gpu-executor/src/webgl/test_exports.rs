@@ -299,6 +299,14 @@ exports! {
     be_snapshotRelease() => |b| b.snapshot_release();
     be_surfaceRead(context: u32, name: u32, width: u32, height: u32) => |b| b.surface_read(context, name, width, height);
     be_storeRead(context: u32, buffer: u32, which: u32, size: u32) => |b| b.store_read(context, buffer, twin(which), size);
+    be_sourceRead(context: u32, program: u32, fragment: u32) => |b| b.source_read(context, program, fragment != 0).map(|(at, _)| at);
+    // Word `word` of the value, or `u32::MAX` for an inactive location.
+    be_uniformRead(context: u32, program: u32, location: u32, type_: u32, word: u32) => |b| {
+        let mut out = [0; kgpu_stream::uni::MAX_INLINE as usize];
+        let words = kgpu_stream::uni::values(type_, 1).unwrap_or(0) as usize;
+        b.uniform_read(context, program, location, type_, &mut out[..words])
+            .map(|active| if active { out[word as usize] } else { u32::MAX })
+    };
     be_textureFromBo(context: u32, name: u32, bo: u32) => |b| b.texture_from_bo(context, name, bo);
     be_renderbufferFromBo(context: u32, name: u32, bo: u32) => |b| b.renderbuffer_from_bo(context, name, bo);
     be_imageCreate(context: u32, key: u32, kind: u32, object: u32, face: u32, level: i32, width: i32, height: i32,

@@ -23,10 +23,18 @@
 //!
 //! Carried: surfaces with no depth and no stencil (a pbuffer with its
 //! color, a window with the BOs it names), buffers with their stores, up
-//! to `STORE_BYTES` for one context, renderbuffers that are BO siblings or
-//! have no storage, framebuffer objects and their attachments, the
-//! viewport, the clear color, the clear-time and draw-time state, and
-//! which surface and framebuffer object are bound.
+//! to `STORE_BYTES` for one context, programs with the value of each
+//! uniform, up to `TABLE_BYTES` for one context, and which program is in
+//! use, renderbuffers that are BO siblings or have no storage, framebuffer
+//! objects and their attachments, the viewport, the clear color, the
+//! clear-time and draw-time state, and which surface and framebuffer
+//! object are bound.
+//!
+//! A program is made again from three things. The renderer keeps the two
+//! sources, on the shaders that stay attached to the program, and the
+//! value of each uniform; both are read back at the checkpoint. Its
+//! interface table names the locations of the guest driver, which the
+//! renderer does not know, so `Carried` keeps a copy of each table.
 //!
 //! A buffer of the new host has one twin (module docs of the crate): the
 //! other-data twin if the buffer had it, else the element twin. Every twin
@@ -38,7 +46,7 @@ use alloc::vec::Vec;
 
 use kgpu_stream::{
     BlitFramebuffer, BlitResolve, CLEAR_COLOR_BIT, Command, DrawState, FramebufferAttach, MAX_PAYLOAD_SIZE,
-    RECORD_HEADER_SIZE, STREAM_HEADER_SIZE, StateBlock, TextureImage, buf, fb, tex,
+    ProgramCreate, RECORD_HEADER_SIZE, STREAM_HEADER_SIZE, StateBlock, TextureImage, UniformData, buf, fb, tex, uni,
 };
 use wasm_posix_shared::kgpu::{KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_MAX_BUFFERS};
 
@@ -57,14 +65,34 @@ pub(crate) const STREAM_BYTES: usize =
 /// context past this budget is not carried.
 const STORE_BYTES: u64 = 256 << 20;
 
+/// The most bytes the interface tables of the programs of one carried
+/// context hold. `Carried` keeps a copy of each in executor memory, and a
+/// context past this budget is not carried. A table names each uniform
+/// location in more than one byte, so this also bounds the records that a
+/// checkpoint writes for the values.
+const TABLE_BYTES: usize = 256 << 10;
+
+/// A program as the renderer read it back at the checkpoint: where each
+/// source and the interface table begin in the snapshot bytes, the length
+/// of each source, and the words of each uniform the link found active,
+/// with its location and type.
+#[derive(Debug)]
+pub(crate) struct Program {
+    pub vertex: (u32, u32),
+    pub fragment: (u32, u32),
+    pub table: u32,
+    pub uniforms: Vec<(u32, u32, [u32; uni::MAX_INLINE as usize])>,
+}
+
 /// Where the contents that the renderer read back at the checkpoint begin
 /// in the snapshot bytes: the `width * height * 4` RGBA8 bytes of each of
-/// `Carried::pbuffers`, in that order, and the store of each buffer that
-/// has one, by its name.
+/// `Carried::pbuffers`, in that order, the store of each buffer that has
+/// one, by its name, and each program, by its name.
 #[derive(Debug, Default)]
 pub(crate) struct Contents {
     pub pbuffers: Vec<u32>,
     pub stores: BTreeMap<u32, u32>,
+    pub programs: BTreeMap<u32, Program>,
 }
 
 /// A surface that `SurfaceCreate` made, as the record gave it.
@@ -133,6 +161,9 @@ pub(crate) struct Carried {
     draw: Option<DrawState>,
     pbuffers: [Pbuffer; MAX_SURFACES_PER_CONTEXT],
     pbuffer_count: usize,
+    /// The record that made each live program, and its interface table.
+    tables: BTreeMap<u32, (ProgramCreate, Vec<u8>)>,
+    table_bytes: usize,
 }
 
 impl Carried {
@@ -156,7 +187,27 @@ impl Carried {
             pbuffers: [Pbuffer { surface: 0, width: 0, height: 0, format: 0, depth_bits: 0, stencil_bits: 0 };
                 MAX_SURFACES_PER_CONTEXT],
             pbuffer_count: 0,
+            tables: BTreeMap::new(),
+            table_bytes: 0,
         }
+    }
+
+    pub fn tables(&self) -> &BTreeMap<u32, (ProgramCreate, Vec<u8>)> {
+        &self.tables
+    }
+
+    /// A stream of the context made a program from `create` and `table`.
+    pub fn program(&mut self, create: ProgramCreate, table: &[u8]) {
+        if self.unknown {
+            return;
+        }
+        if self.table_bytes + table.len() > TABLE_BYTES {
+            self.unknown = true;
+            self.tables.clear();
+            return;
+        }
+        self.table_bytes += table.len();
+        self.tables.insert(create.program, (create, table.to_vec()));
     }
 
     pub fn pbuffers(&self) -> &[Pbuffer] {
@@ -200,6 +251,11 @@ impl Carried {
                 }
             }
             Command::SurfaceBo { depth_bits, stencil_bits, .. } => self.unknown |= (depth_bits | stencil_bits) != 0,
+            Command::ProgramDestroy { program } => {
+                if let Some((_, table)) = self.tables.remove(&program) {
+                    self.table_bytes -= table.len();
+                }
+            }
 
             Command::SurfaceColor { .. }
             | Command::SurfaceBind { .. }
@@ -228,7 +284,7 @@ impl Carried {
             | Command::BufferCopy { .. }
             | Command::ReadPixelsToBuffer(_)
             | Command::ProgramCreate(_)
-            | Command::ProgramDestroy { .. }
+            | Command::ProgramUse { .. }
             | Command::UniformData(_)
             | Command::SamplerCreate { .. }
             | Command::SamplerDestroy { .. }
@@ -272,7 +328,6 @@ impl Carried {
             | Command::AttribCurrentI { .. }
             | Command::AttribDivisor { .. }
             | Command::AttribDetach { .. }
-            | Command::ProgramUse { .. }
             | Command::TextureBind { .. }
             | Command::TextureBindBlack { .. }
             | Command::SamplerBind { .. } => self.unknown = true,
@@ -284,7 +339,6 @@ impl Carried {
         !self.unknown
             && live.textures.is_empty()
             && live.stores.values().map(|store| u64::from(store.size)).sum::<u64>() <= STORE_BYTES
-            && live.programs.names.is_empty()
             && live.samplers.is_empty()
             && live.images.len() == 0
             && live.queries.iter().all(Option::is_none)
@@ -378,6 +432,25 @@ impl Carried {
             let target = if store.twins[Twin::Other as usize] { buf::ARRAY_BUFFER } else { buf::ELEMENT_ARRAY_BUFFER };
             out.command(Command::BufferData { buffer, size: store.size, usage: store.usage, src, target, src_offset: 0 });
         }
+        for (&program, (create, table)) in &self.tables {
+            let Some(read) = contents.programs.get(&program) else { continue };
+            out.room(1, 3);
+            let [vertex, fragment] = [read.vertex, read.fragment].map(|(at, len)| out.entry(Entry::Data { at, len }));
+            let interface = out.entry(Entry::Data { at: read.table, len: table.len() as u32 });
+            out.command(Command::ProgramCreate(ProgramCreate { vertex, fragment, interface, ..*create }));
+            for &(location, type_, data) in &read.uniforms {
+                out.room(1, 0);
+                out.command(Command::UniformData(UniformData {
+                    program,
+                    location,
+                    count: 1,
+                    type_,
+                    src: uni::INLINE,
+                    data,
+                    src_offset: 0,
+                }));
+            }
+        }
         for &renderbuffer in &live.renderbuffers {
             out.room(2, 1);
             out.command(Command::RenderbufferCreate { renderbuffer });
@@ -404,7 +477,7 @@ impl Carried {
             _ => live.siblings.textures.get(&point.name),
         });
         let colors: Vec<u32> = window.and_then(|w| w.color).into_iter().chain(siblings.copied()).collect();
-        out.room(6, 1 + colors.len());
+        out.room(7, 1 + colors.len());
         if let Some(window) = window {
             out.entry(Entry::Bo { bo: window.anchor, access: KGPU_ACCESS_READ });
         }
@@ -423,6 +496,7 @@ impl Carried {
         if let Some([r, g, b, a]) = self.clear_color {
             out.command(Command::ClearColor { r, g, b, a });
         }
+        out.command(Command::ProgramUse { program: live.programs.current });
         out.command(Command::SurfaceBind { surface: live.surfaces.bound });
         out.command(Command::FramebufferBind { framebuffer: live.framebuffers.bound });
         out.0

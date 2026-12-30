@@ -814,13 +814,22 @@ pub trait Backend {
     /// from its `twin`, which exists, to the snapshot bytes the shell
     /// keeps: where they begin there.
     fn store_read(&mut self, context: u32, buffer: u32, twin: Twin, size: u32) -> Result<u32, i32>;
+    /// Append the source of the vertex shader of `program` of `context`, or
+    /// of its fragment shader, to the snapshot bytes the shell keeps:
+    /// where it begins there, and its length.
+    fn source_read(&mut self, context: u32, program: u32, fragment: bool) -> Result<(u32, u32), i32>;
+    /// Read the value of the uniform at `location` of `program` of
+    /// `context`, of GL type `type_`, into `out`, its words as a
+    /// `UniformData` carries them: `false` for a location the link found
+    /// inactive.
+    fn uniform_read(&mut self, context: u32, program: u32, location: u32, type_: u32, out: &mut [u32]) -> Result<bool, i32>;
     /// Append `bytes` to the snapshot bytes the shell keeps: where they
     /// begin there.
     fn snapshot_keep(&mut self, bytes: &[u8]) -> Result<u32, i32>;
     /// While `on`, every extent names bytes of the snapshot the shell was
     /// started with, in place of the memory group's backing: an offset
-    /// there that `bo_read`, `surface_read`, `store_read` or `snapshot_keep`
-    /// answered, and at most the bytes that call appended. The executor
+    /// there that `bo_read`, `surface_read`, `store_read`, `source_read` or
+    /// `snapshot_keep` answered, and at most the bytes that call appended. The executor
     /// then runs the streams of a checkpoint (`crate::carry`).
     fn snapshot_source(&mut self, on: bool);
     /// Texture `texture` of `context` (2D) becomes a sibling of BO `bo`:
@@ -1380,6 +1389,17 @@ pub enum Call {
         twin: Twin,
         size: u32,
     },
+    SourceRead {
+        context: u32,
+        program: u32,
+        fragment: bool,
+    },
+    UniformRead {
+        context: u32,
+        program: u32,
+        location: u32,
+        type_: u32,
+    },
     BoRead {
         bo: u32,
         width: u32,
@@ -1514,8 +1534,9 @@ pub struct RecordingBackend {
     /// What `bo_create` answers (after recording the call).
     pub bo_create_result: Result<(), i32>,
     /// The snapshot bytes: what `bo_read`, `surface_read`, `store_read`
-    /// (zeros, as the renderer's contents are not modelled) and
-    /// `snapshot_keep` appended, or what a test started the backend with.
+    /// (zeros, as the renderer's contents are not modelled), `source_read`
+    /// (one byte, `v` or `f`) and `snapshot_keep` appended, or what a test
+    /// started the backend with.
     pub snapshot: Vec<u8>,
     /// `snapshot_source` is on: `read_guest` reads `snapshot`.
     pub from_snapshot: bool,
@@ -2115,6 +2136,16 @@ impl Backend for RecordingBackend {
     fn store_read(&mut self, context: u32, buffer: u32, twin: Twin, size: u32) -> Result<u32, i32> {
         self.record(Call::StoreRead { context, buffer, twin, size })?;
         self.snapshot_keep(&alloc::vec![0; size as usize])
+    }
+    fn source_read(&mut self, context: u32, program: u32, fragment: bool) -> Result<(u32, u32), i32> {
+        self.record(Call::SourceRead { context, program, fragment })?;
+        Ok((self.snapshot_keep(if fragment { b"f" } else { b"v" })?, 1))
+    }
+    /// Each word is the location: the renderer's values are not modelled.
+    fn uniform_read(&mut self, context: u32, program: u32, location: u32, type_: u32, out: &mut [u32]) -> Result<bool, i32> {
+        self.record(Call::UniformRead { context, program, location, type_ })?;
+        out.fill(location);
+        Ok(true)
     }
     fn snapshot_keep(&mut self, bytes: &[u8]) -> Result<u32, i32> {
         let at = self.snapshot.len() as u32;
