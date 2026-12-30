@@ -35,6 +35,10 @@ const CRASHES: Record<string, { signal: number; body: number[] }> = {
   "table.get outside the table": { signal: SIGSEGV, body: [...PAST_TABLE, 0x25, 0, DROP] },
 };
 
+/** A name for function 0 that engines show in a stack trace. It reads like
+ * other crashes than those of the module. */
+const NAME = [..."unrepresentable or unreachable"].map((letter) => letter.charCodeAt(0));
+
 /** Function 0 crashes. Function 1, `(i32) -> i32`, is in table entry 1. */
 function crashingModule(body: number[]): number[] {
   const section = (id: number, ...content: number[]) => [id, content.length, ...content];
@@ -48,15 +52,16 @@ function crashingModule(body: number[]): number[] {
     ...section(7, 1, 1, 0x66, 0, 0),
     ...section(9, 1, 0, 0x41, 1, 0x0b, 1, 1),
     ...section(10, 2, ...code(...body), ...code(0x20, 0)),
+    ...section(0, 4, 0x6e, 0x61, 0x6d, 0x65, 1, NAME.length + 3, 1, 0, NAME.length, ...NAME),
   ];
 }
 
 export const engineCrashes = Object.entries(CRASHES)
   .map(([name, { signal, body }]) => ({ name, signal, module: crashingModule(body) }));
 
-/** For a Worker: `crash(module)` runs one and returns the error's message. */
+/** For a Worker: `crash(module)` runs one and returns the error. */
 export const crashSource = `function crash(module) {
   const { f } = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(module))).exports;
-  try { f(); } catch (error) { return error.message; }
-  return "did not crash";
+  try { f(); } catch (error) { return error; }
+  throw new Error("did not crash");
 }`;

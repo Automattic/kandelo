@@ -159,11 +159,10 @@ const TRAP_PATTERNS: TrapPattern[] = [
   },
 ];
 
+/** The message alone: a stack names functions of the program, which can be
+ * called `unreachable`. */
 function crashText(reason: unknown): string {
-  if (reason instanceof Error) {
-    return reason.stack ? `${reason.message}\n${reason.stack}` : reason.message;
-  }
-  return String(reason ?? "");
+  return reason instanceof Error ? reason.message : String(reason ?? "");
 }
 
 export function classifyWasmCrashSignal(reason: unknown): WasmCrashSignalClassification | null {
@@ -199,9 +198,7 @@ export function signalExitStatus(signum: number): number {
  * program that ran out of stack, not the platform that failed.
  */
 export function importFailureCause(error: unknown): HostProcessFailureCause {
-  // The message alone: a stack trace names functions, not the failure.
-  const message = error instanceof Error ? error.message : error;
-  return classifyWasmCrashSignal(message)?.category === "stack" ? "memoryFault" : "illegalInstruction";
+  return classifyWasmCrashSignal(error)?.category === "stack" ? "memoryFault" : "illegalInstruction";
 }
 
 /**
