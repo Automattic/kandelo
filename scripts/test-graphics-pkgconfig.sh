@@ -21,6 +21,13 @@ for pc_file in libdrm.pc gbm.pc egl.pc glesv2.pc; do
     }
 done
 
+# The sysroot's libdrm is the libdrm package's, so it has the same version.
+grep -Fx "version = \"$(sed -n 's/^Version: //p' "$original_pc/libdrm.pc")\"" \
+    "$REPO_ROOT/packages/registry/libdrm/package.toml" >/dev/null || {
+    echo "test-graphics-pkgconfig.sh: libdrm.pc's version isn't the libdrm package's" >&2
+    exit 1
+}
+
 cp -R "$original_sysroot" "$relocated_sysroot"
 relocated_prefix="$relocated_sysroot/lib/pkgconfig/../.."
 for package in libdrm gbm egl glesv2; do

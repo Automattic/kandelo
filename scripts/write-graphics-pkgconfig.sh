@@ -13,16 +13,24 @@ mkdir -p "$pc_dir"
 
 case "$group" in
     dri)
-        cat >"$pc_dir/libdrm.pc" <<'EOF'
-prefix=${pcfiledir}/../..
-libdir=${prefix}/lib
-includedir=${prefix}/include
+        # The sysroot's libdrm.a comes from this package, and programs check
+        # its version: wlroots 0.20.3 needs 2.4.129.
+        libdrm_toml="$(dirname "$0")/../packages/registry/libdrm/package.toml"
+        libdrm_version="$(sed -n 's/^version = "\([0-9.]*\)"$/\1/p' "$libdrm_toml")"
+        if [ -z "$libdrm_version" ]; then
+            echo "write-graphics-pkgconfig.sh: no version in $libdrm_toml" >&2
+            exit 1
+        fi
+        cat >"$pc_dir/libdrm.pc" <<EOF
+prefix=\${pcfiledir}/../..
+libdir=\${prefix}/lib
+includedir=\${prefix}/include
 
 Name: libdrm
 Description: Direct Rendering Manager library, KMS subset
-Version: 2.4.120
-Libs: -L${libdir} -ldrm
-Cflags: -I${includedir} -I${includedir}/libdrm -I${includedir}/drm
+Version: $libdrm_version
+Libs: -L\${libdir} -ldrm
+Cflags: -I\${includedir} -I\${includedir}/libdrm -I\${includedir}/drm
 EOF
 
         # The version is the Mesa gbm API level the shim implements: 21.1
