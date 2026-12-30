@@ -2721,7 +2721,8 @@ mounts on a local Linux filesystem.
 
 A guest's `chmod`, and the mode of each file it creates, normally stay in
 the kernel's memory: the native files stay owner-only and their modes never
-change. `nativePermissions` also writes the guest's permission bits to the
+change. A directory it creates has the guest's mode natively, but its native
+owner always has access. `nativePermissions` also writes the guest's permission bits to the
 native files, for a directory that outlives the kernel, such as the [CI
 base image](ci-base-image.md)'s `/usr/local`, which becomes the next image
 layer. Only the read, write and execute bits pass: the guest still sees
