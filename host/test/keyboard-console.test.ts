@@ -31,7 +31,7 @@ describe("the keyboard of a framebuffer program", () => {
     let out = "";
     let ready = () => {};
     const isReady = new Promise<void>((resolve) => { ready = resolve; });
-    const host = new NodeKernelHost({
+    const host = new NodeKernelHost({}, {
       onPtyOutput: (_pid, data) => {
         out += new TextDecoder().decode(data);
         if (out.includes("READY")) ready();

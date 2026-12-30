@@ -3,7 +3,7 @@
  * and {@link ComputerPlatform} has what only one of them can give. The kernel
  * decides what a setting means (`computer-start.ts`).
  */
-import type { SharedToOwner, StderrMessage, StdoutMessage } from "./kernel-protocol-shared";
+import type { SharedToOwner } from "./kernel-protocol-shared";
 import { CentralizedKernelWorker } from "./kernel-worker";
 import type { MemoryGroupMachineOptions } from "./memory-group-launch";
 import type { RemoteSegmentInit } from "./networking/remote-segment-port";
@@ -112,7 +112,7 @@ export interface ComputerPlatform {
   /** The computer has its files, and no program has started. */
   filesReady?(kernel: CentralizedKernelWorker): void | Promise<void>;
   fatal(error: Error): void;
-  post(message: SharedToOwner | StdoutMessage | StderrMessage): void;
+  post(message: SharedToOwner): void;
 }
 
 /** Start the computer. A program can start once this resolves. */

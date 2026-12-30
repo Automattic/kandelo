@@ -80,8 +80,8 @@ test("OPFS creates and recovers more small files than the old shell headroom", a
       let output = "";
       const decoder = new TextDecoder();
       const kernel = new BrowserKernel({
-        onStdout: bytes => { output += decoder.decode(bytes); },
-        onStderr: bytes => { output += decoder.decode(bytes); },
+        onStdout: (_pid: number, bytes: Uint8Array) => { output += decoder.decode(bytes); },
+        onStderr: (_pid: number, bytes: Uint8Array) => { output += decoder.decode(bytes); },
       }, {
         kernelMaxPages: 2048,
       });
@@ -155,8 +155,8 @@ for (const scenario of [
           let output = "";
           const decoder = new TextDecoder();
           const kernel = new BrowserKernel({
-            onStdout: bytes => { output = (output + decoder.decode(bytes)).slice(-16384); },
-            onStderr: bytes => { output = (output + decoder.decode(bytes)).slice(-16384); },
+            onStdout: (_pid: number, bytes: Uint8Array) => { output = (output + decoder.decode(bytes)).slice(-16384); },
+            onStderr: (_pid: number, bytes: Uint8Array) => { output = (output + decoder.decode(bytes)).slice(-16384); },
           }, {
             kernelMaxPages,
           });
@@ -349,7 +349,7 @@ for (const deflated of [false, true]) {
         for (const phase of ["initial", "recover", "checkpoint"]) {
           let stderr = "";
           const kernel = new BrowserKernel({
-            onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
+            onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
           }, {
             kernelMaxPages: 1024,
           });

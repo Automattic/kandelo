@@ -47,7 +47,7 @@ for (const [name, title, directSyscalls] of CASES) test(title, async ({ page, ba
     const { BrowserKernel } = await import(/* @vite-ignore */ url);
     let stdout = "";
     const kernel = new BrowserKernel({
-      onStdout: (data: Uint8Array) => { stdout += new TextDecoder().decode(data); },
+      onStdout: (_pid: number, data: Uint8Array) => { stdout += new TextDecoder().decode(data); },
     }, {
       directSyscalls,
     });

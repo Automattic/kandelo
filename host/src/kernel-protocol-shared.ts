@@ -345,6 +345,9 @@ export type SharedToWorker =
 
 /** What both hosts do the same with: `MachineHost.handleSharedMessage`. */
 export type SharedToOwner =
+  | StdoutMessage
+  | StderrMessage
+  | PtyOutputMessage
   | InitErrorMessage
   | KernelFatalMessage
   | RootfsImageExportProgressMessage

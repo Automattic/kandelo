@@ -78,7 +78,7 @@ async function run(page: import('@playwright/test').Page, points: (w: number, h:
         let stdout = '', stderr = '', partial = '';
         const diagnostics: unknown[] = [];
         const host = new BrowserKernel({
-            onStdout: (bytes: Uint8Array) => {
+            onStdout: (_pid: number, bytes: Uint8Array) => {
                 const text = new TextDecoder().decode(bytes);
                 stdout += text;
                 partial += text;
@@ -86,7 +86,7 @@ async function run(page: import('@playwright/test').Page, points: (w: number, h:
                 partial = lines.pop()!;
                 for (const line of lines) if (line === 'gbm hold') sample();
             },
-            onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
+            onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
         }, {
             gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,

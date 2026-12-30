@@ -86,8 +86,9 @@ describe("PTY signals versus kernel-owned sleeps", () => {
     let output = "";
     const diagnostics: string[] = [];
     const host = new NodeKernelHost({
-      onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); changed(); },
       onHostDiagnostic: (event) => diagnostics.push(event.message),
+    }, {
+      onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); changed(); },
     });
     await host.start({ from: rootfsImage });
     try {
@@ -120,9 +121,9 @@ describe("PTY signals versus kernel-owned sleeps", () => {
     const exits = new Map<number, number | undefined>();
     const diagnostics: string[] = [];
     const host = new NodeKernelHost({
-      onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); changed(); },
       onHostDiagnostic: (event) => diagnostics.push(event.message),
     }, {
+      onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); changed(); },
       onProcessEvent: (event) => {
         if (event.kind === "exit") exits.set(event.pid, event.exitStatus);
         changed();
@@ -173,9 +174,9 @@ describe("PTY signals versus kernel-owned sleeps", () => {
     const exits = new Map<number, number | undefined>();
     const diagnostics: string[] = [];
     const host = new NodeKernelHost({
-      onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); changed(); },
       onHostDiagnostic: (event) => diagnostics.push(event.message),
     }, {
+      onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); changed(); },
       onProcessEvent: (event) => {
         if (event.kind === "exit") exits.set(event.pid, event.exitStatus);
         changed();

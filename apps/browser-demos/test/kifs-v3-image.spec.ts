@@ -34,7 +34,7 @@ test("boots a KIFS v3 image from memory, from OPFS and as a saved computer, and 
       const boot = async <Result>(init: Init, use: (kernel: any, output: () => string) => Promise<Result>) => {
         let output = "";
         const record = (bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
-        const kernel = new BrowserKernel({ onStdout: record, onStderr: record }, { memoryProfile: "constrained" });
+        const kernel = new BrowserKernel({ onStdout: (_pid: number, data: Uint8Array) => record(data), onStderr: (_pid: number, data: Uint8Array) => record(data) }, { memoryProfile: "constrained" });
         try {
           await init(kernel);
           return await use(kernel, () => output);

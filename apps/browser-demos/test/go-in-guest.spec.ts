@@ -40,8 +40,8 @@ test("builds and runs a local Go module offline from the Kandelo shell @slow", a
     const stdoutDecoder = new TextDecoder();
     const stderrDecoder = new TextDecoder();
     const host = new BrowserKernel({
-      onStdout: (bytes: Uint8Array) => { stdout += stdoutDecoder.decode(bytes, { stream: true }); },
-      onStderr: (bytes: Uint8Array) => { stderr += stderrDecoder.decode(bytes, { stream: true }); },
+      onStdout: (_pid: number, bytes: Uint8Array) => { stdout += stdoutDecoder.decode(bytes, { stream: true }); },
+      onStderr: (_pid: number, bytes: Uint8Array) => { stderr += stderrDecoder.decode(bytes, { stream: true }); },
     });
     try {
       await internals(host).start({

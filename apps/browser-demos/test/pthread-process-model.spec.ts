@@ -35,9 +35,9 @@ for (const probe of probes) {
       let stdout = "", stderr = "";
       const diagnostics: string[] = [];
       const host = new BrowserKernel({
-        maxMemoryPages: 2048,
-        onStdout: (bytes: Uint8Array) => { stdout += decoder.decode(bytes); },
-        onStderr: (bytes: Uint8Array) => { stderr += decoder.decode(bytes); },
+        maxPages: 2048,
+        onStdout: (_pid: number, bytes: Uint8Array) => { stdout += decoder.decode(bytes); },
+        onStderr: (_pid: number, bytes: Uint8Array) => { stderr += decoder.decode(bytes); },
         onHostDiagnostic: (event: { message: string }) => diagnostics.push(event.message),
       }, {
         kernelMaxPages: 1024,

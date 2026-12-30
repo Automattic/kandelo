@@ -67,9 +67,9 @@ for (const arch of ["wasm32", "wasm64"] as const) {
           const diagnostics: string[] = [];
           const kernel = new BrowserKernel({
             maxWorkers: 4,
-            ...(maxMemoryPages === undefined ? {} : { maxMemoryPages }),
-            onStdout: (data: Uint8Array) => { stdout += decoder.decode(data); },
-            onStderr: (data: Uint8Array) => { stderr += decoder.decode(data); },
+            ...(maxMemoryPages === undefined ? {} : { maxPages: maxMemoryPages }),
+            onStdout: (_pid: number, data: Uint8Array) => { stdout += decoder.decode(data); },
+            onStderr: (_pid: number, data: Uint8Array) => { stderr += decoder.decode(data); },
             onHostDiagnostic: (diagnostic: { message: string }) => {
               diagnostics.push(diagnostic.message);
             },

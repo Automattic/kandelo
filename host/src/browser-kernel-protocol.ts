@@ -1,9 +1,6 @@
 import type {
-  PtyOutputMessage,
   SharedToOwner,
   SharedToWorker,
-  StderrMessage,
-  StdoutMessage,
 } from "./kernel-protocol-shared";
 import type { StartMessage } from "./start-computer";
 import type { ImageIntegrity } from "./vfs/image-integrity";
@@ -181,9 +178,6 @@ export type KernelToMainMessage =
   | ReadyMessage
   | { type: "audio_activity" }
   | ExitMessage
-  | StdoutMessage
-  | StderrMessage
-  | PtyOutputMessage
   | ListenTcpMessage
   | FbBindMessage
   | FbUnbindMessage

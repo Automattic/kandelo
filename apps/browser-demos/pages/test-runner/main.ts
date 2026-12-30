@@ -274,10 +274,10 @@ async function init() {
     const decoder = new TextDecoder();
     const hostDiagnostics: string[] = [];
     const kernel = new BrowserKernel({
-      onStdout: (data: Uint8Array) => {
+      onStdout: (_pid: number, data: Uint8Array) => {
         if (session) session.stdout += decoder.decode(data);
       },
-      onStderr: (data: Uint8Array) => {
+      onStderr: (_pid: number, data: Uint8Array) => {
         if (session) session.stderr += decoder.decode(data);
       },
       onHostDiagnostic: (diagnostic) => {
@@ -413,12 +413,12 @@ async function init() {
       // this runner's usual explicit proxy, whose requests the service worker
       // must preserve rather than treating them as unwrapped guest traffic.
       corsProxy: options?.corsProxy === null ? undefined : options?.corsProxy ?? corsProxy,
-      onStdout: (data: Uint8Array) => {
+      onStdout: (_pid: number, data: Uint8Array) => {
         const text = new TextDecoder().decode(data);
         stdout += text;
         combined += text;
       },
-      onStderr: (data: Uint8Array) => {
+      onStderr: (_pid: number, data: Uint8Array) => {
         const text = new TextDecoder().decode(data);
         stderr += text;
         combined += text;

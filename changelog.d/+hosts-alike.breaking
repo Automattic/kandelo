@@ -1,0 +1,10 @@
+**`BrowserKernel` and `NodeKernelHost` now take the same options for output and memory.** What differed for no reason is the same.
+
+| It was | Write |
+|---|---|
+| `new BrowserKernel({ onStdout: (data) => ... })`, and `onStderr` | `onStdout: (pid, data) => ...`, as on Node.js |
+| `onProcessStdout`, `onProcessStderr` of `BrowserKernel` | `onStdout`, `onStderr` |
+| `new BrowserKernel({ maxMemoryPages })` | `maxPages`, as on Node.js |
+| `new NodeKernelHost({ onPtyOutput: (pid, data) => ... })` | `host.onPtyOutput(pid, (data) => ...)` after `spawn`, as in a browser. It also gives what the program wrote before. |
+
+JavaScript does not say that `onStdout` got the process ID first: look for this one yourself.

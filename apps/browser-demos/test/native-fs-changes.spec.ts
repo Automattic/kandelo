@@ -25,7 +25,7 @@ test("native filesystem notifications observe guest exec and observer writes", a
     const { BrowserKernel, internals } = await import(moduleUrl);
     let stderr = "";
     const kernel = new BrowserKernel({
-      onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
+      onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
     });
     const events: Array<{ kind: string; path: string }> = [];
     const waiters = new Map<string, { kind?: string; deliver: () => void }>();

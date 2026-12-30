@@ -65,9 +65,9 @@ test('copies live group accounting and unique shared storage through the public 
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         let stdout = '', stderr = ''; const diagnostics: unknown[] = [];
         const host = new BrowserKernel({
-            maxMemoryPages: 2048,
-            onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
-            onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
+            maxPages: 2048,
+            onStdout: (_pid: number, bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
+            onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
         }, {
             kernelMaxPages: 1024,
@@ -142,9 +142,9 @@ test('admits live process and pthread cohorts without default count quotas', asy
         // a stalled guest or change the allocator/notification state.
         (globalThis as typeof globalThis & { __kandeloAdmissionProgress?: unknown }).__kandeloAdmissionProgress = progress;
         const host = new BrowserKernel({
-            maxMemoryPages: 2048,
-            onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); progress.stdout = stdout.slice(-8192); },
-            onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); progress.stderr = stderr.slice(-4096); },
+            maxPages: 2048,
+            onStdout: (_pid: number, bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); progress.stdout = stdout.slice(-8192); },
+            onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); progress.stderr = stderr.slice(-4096); },
             onHostDiagnostic: (event: unknown) => { diagnostics.push(event); progress.diagnostics = diagnostics.slice(-32); },
         }, {
             kernelMaxPages: 1024,
@@ -217,9 +217,9 @@ for (const enabled of [false, true])
             const rejected: unknown[] = [];
             const host = new BrowserKernel({
                 maxWorkers: 16,
-                maxMemoryPages: 2048,
-                onStdout: (b: Uint8Array) => stdout += new TextDecoder().decode(b),
-                onStderr: (b: Uint8Array) => stderr += new TextDecoder().decode(b),
+                maxPages: 2048,
+                onStdout: (_pid: number, b: Uint8Array) => stdout += new TextDecoder().decode(b),
+                onStderr: (_pid: number, b: Uint8Array) => stderr += new TextDecoder().decode(b),
                 onHostDiagnostic: (e: unknown) => diagnostics.push(e),
             }, {
                 kernelMaxPages: 1024,
@@ -293,9 +293,9 @@ test('rolls back initial grouped allocation refusals and preserves ordinary exec
         let refused = 0;
         const host = new BrowserKernel({
             maxWorkers: 16,
-            maxMemoryPages: 2048,
-            onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
-            onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
+            maxPages: 2048,
+            onStdout: (_pid: number, bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
+            onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
         }, {
             kernelMaxPages: 1024,
@@ -345,9 +345,9 @@ test('runs public browser DRM fork and direct-alias controls through normal VFS 
         let stdout = '', stderr = ''; const diagnostics: unknown[] = [], rows: any[] = [];
         const host = new BrowserKernel({
             maxWorkers: 16,
-            maxMemoryPages: 2048,
-            onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
-            onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
+            maxPages: 2048,
+            onStdout: (_pid: number, bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
+            onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
         }, {
             kernelMaxPages: 1024,

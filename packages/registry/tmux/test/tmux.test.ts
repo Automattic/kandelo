@@ -40,8 +40,9 @@ describe("tmux on Kandelo", () => {
     const diagnostics: unknown[] = [];
     const text = new TextDecoder();
     const host = new NodeKernelHost({
-      onPtyOutput: (pid, data) => output.set(pid, (output.get(pid) ?? "") + text.decode(data)),
       onHostDiagnostic: value => diagnostics.push(value),
+    }, {
+      onPtyOutput: (pid, data) => output.set(pid, (output.get(pid) ?? "") + text.decode(data)),
     });
     const env = ["TERM=vt100", "HOME=/tmp", "PATH=/usr/bin:/bin", "SHELL=/bin/sh", "LC_ALL=C.UTF-8"];
     const common = ["tmux", "-L", "attached-test", "-f", "/dev/null"];

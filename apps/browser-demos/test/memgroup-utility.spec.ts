@@ -82,9 +82,9 @@ async function machine(page: import('@playwright/test').Page, commands: string[]
         let stdout = '', stderr = '';
         const diagnostics: unknown[] = [];
         const host = new BrowserKernel({
-            maxMemoryPages: 2048,
-            onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
-            onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
+            maxPages: 2048,
+            onStdout: (_pid: number, bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
+            onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
         }, {
             kernelMaxPages: 1024,

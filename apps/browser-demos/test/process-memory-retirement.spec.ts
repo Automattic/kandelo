@@ -48,8 +48,8 @@ test("a fork waits for the memory of the child before it, and no longer", async 
       const decoder = new TextDecoder();
       const output = { stdout: "", stderr: "" };
       const kernel = new BrowserKernel({
-        onStdout: (data: Uint8Array) => { output.stdout += decoder.decode(data); },
-        onStderr: (data: Uint8Array) => { output.stderr += decoder.decode(data); },
+        onStdout: (_pid: number, data: Uint8Array) => { output.stdout += decoder.decode(data); },
+        onStderr: (_pid: number, data: Uint8Array) => { output.stderr += decoder.decode(data); },
       }, {
         maxProcessMemoryBytes,
       });
@@ -116,10 +116,10 @@ test(`browser retires exact-fenced process memory across repeated fork and exec 
       const kernel = new BrowserKernel({
         maxWorkers: 4,
         maxPages: maximumPages,
-        onStdout: (data: Uint8Array) => {
+        onStdout: (_pid: number, data: Uint8Array) => {
           stdout += decoder.decode(data);
         },
-        onStderr: (data: Uint8Array) => {
+        onStderr: (_pid: number, data: Uint8Array) => {
           stderr += decoder.decode(data);
         },
         onHostDiagnostic: (diagnostic: {

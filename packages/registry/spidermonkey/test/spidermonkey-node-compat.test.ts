@@ -546,6 +546,7 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
         onStderr: (_pid, data) => {
           stderr += decoder.decode(data);
         },
+      }, {
         onPtyOutput: (_pid, data) => {
           ptyOutput += ptyDecoder.decode(data, { stream: true });
         },
