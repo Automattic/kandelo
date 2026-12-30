@@ -12,6 +12,7 @@
 // Language Contract).
 
 import type { WorkerAdapter, WorkerHandle } from "./worker-adapter";
+import { WorkerRefusedError } from "./worker-refused-error";
 import type { DirectKernelPreparation } from "./direct/direct-workers";
 import type {
   KernelToSupervisorMessage,
@@ -53,9 +54,9 @@ export class SupervisedWorkerAdapter implements WorkerAdapter {
       }
       const handle = this.#handles.get(message.id);
       if (handle === undefined) return;
-      if (message.type === "terminated" || message.type === "exit") {
-        // A handle is forgotten once its Worker is gone and no terminate is
-        // outstanding.
+      if (message.type === "terminated" || message.type === "exit" || message.type === "refused") {
+        // A handle is forgotten once its Worker is gone, or there is none, and
+        // no terminate is outstanding.
         if (message.type === "terminated" || !handle.terminating) this.#handles.delete(message.id);
       }
       handle.receive(message);
@@ -165,6 +166,15 @@ export class SupervisedWorkerHandle implements WorkerHandle {
         if (message.name !== undefined) error.name = message.name;
         if (message.stack !== undefined) error.stack = message.stack;
         this.#emit("error", error);
+        return;
+      }
+      case "refused": {
+        this.#exitCode = 1;
+        this.#worker.close();
+        const cause = new Error(message.message);
+        if (message.name !== undefined) cause.name = message.name;
+        if (message.stack !== undefined) cause.stack = message.stack;
+        this.#emit("error", new WorkerRefusedError(message.message, { cause }));
         return;
       }
       case "exit":

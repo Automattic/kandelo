@@ -150,11 +150,10 @@ export function runWorkerSupervisor(
         { type: "kandelo_kernel_port", port: kernelPort } satisfies KernelPortMessage, [kernelPort]);
     } catch (error) {
       kernelPort.close();
-      // The kernel's createWorker returned already; report the failure the
-      // way a Worker that failed to start reports it.
+      // The kernel's createWorker returned already. This is no crash: nothing
+      // ran, so a fork can still fail.
       const failure = error instanceof Error ? error : new Error(String(error));
-      post({ type: "error", id, message: failure.message, name: failure.name, stack: failure.stack });
-      post({ type: "exit", id, code: 1 });
+      post({ type: "refused", id, message: failure.message, name: failure.name, stack: failure.stack });
       return;
     }
     const record: Supervised = {
