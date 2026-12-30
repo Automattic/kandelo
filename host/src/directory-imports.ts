@@ -32,7 +32,8 @@ type Directories = Pick<HostFiles,
  * Nothing may be thrown into the kernel: it holds its lock.
  */
 export function nameReader<Pointer>(kernel: LentKernelMemory<Pointer>) {
-  const decoder = new TextDecoder();
+  // Otherwise it leaves out a U+FEFF at the start of a name.
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   return (pointer: Pointer, length: number, use: (name: string) => number): number => {
     try {
       const name = kernel.read(pointer, length);
