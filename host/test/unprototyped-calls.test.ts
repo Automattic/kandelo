@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { SIGILL, SIGSEGV, signalExitStatus } from "../src/trap-signals";
+import { SIGILL, SIGSEGV, signalExitStatus } from "../src/program/trap-signals";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 // A C call through a function pointer without a prototype may pass more

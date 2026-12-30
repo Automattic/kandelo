@@ -4,7 +4,7 @@
  *
  * WHY TypeScript: it drives the hosts' own APIs, in the page and in Node.
  */
-export interface MachineHost {
+export interface Machine {
   spawn(path: string, argv: string[], options?: object): Promise<{ pid: number; exit: Promise<number> }>;
   getWasmModuleCacheStats(): Promise<unknown>;
   getMemoryGroupUsage(): Promise<readonly { backing: { allocatedBytes: number } | null }[]>;
@@ -32,7 +32,7 @@ export class MeasuredMachine {
   /** Set before the first program starts. */
   launch: object | undefined;
 
-  constructor(readonly host: () => MachineHost) {}
+  constructor(readonly host: () => Machine) {}
 
   readonly write = (data: Uint8Array): void => {
     this.#output += new TextDecoder().decode(data);

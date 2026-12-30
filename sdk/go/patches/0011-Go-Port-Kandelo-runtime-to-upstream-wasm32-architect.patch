@@ -3917,7 +3917,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
 +		// mirroring the C SDK's __wasm_posix_thread_slots export
 +		// (libc/glue/channel_syscall.c). The Kandelo host byte-parses this
 +		// constant-return export (extractThreadSlotDeclaration in
-+		// host/src/constants.ts) to bound the per-process thread-slot pool. A Go
++		// host/src/shared/constants.ts) to bound the per-process thread-slot pool. A Go
 +		// program that can spawn a second M must declare a nonzero, bounded
 +		// count so the host does not treat it as single-threaded. Emitted as a
 +		// raw `i32.const N; end` body for the same reason as __abi_version: a
@@ -4100,7 +4100,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
 +	// runtime.kandeloChannelBase data word. The Kandelo host locates this
 +	// exported global at instantiation, reads its value as an address, and
 +	// stores the syscall-channel offset into linear memory there (see
-+	// setupChannelBase in host/src/worker-main.ts). Because we do NOT export
++	// setupChannelBase in host/src/program/main.ts). Because we do NOT export
 +	// __get_channel_base_addr, the host uses a detected offset of 0, i.e. it
 +	// writes at exactly __tls_base. The runtime then reads the channel offset
 +	// back from runtime.kandeloChannelBase. The name "__tls_base" mirrors the C
@@ -4154,7 +4154,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
 +		// __heap_base (global index 9): an immutable i32 whose value is the end
 +		// of the module's static data (runtime.end, the same address initBloc
 +		// uses for the initial break). The Kandelo host reads this exported
-+		// global (see extractHeapBase in host/src/constants.ts) to place the
++		// global (see extractHeapBase in host/src/shared/constants.ts) to place the
 +		// per-process syscall channel region just above the guest's static data
 +		// instead of at its fixed 16 MiB fallback. Combined with the runtime
 +		// starting the Go heap above the channel (see kandeloStartHeapAboveChannel
@@ -8213,7 +8213,7 @@ index 0000000000000000000000000000000000000000..991e13eca37e99b3551fe0acf4d99519
 +// whose constant value is the linear-memory address of kandeloChannelBase
 +// below. At instantiation the Kandelo host reads that exported global and
 +// stores the channel-region offset into linear memory at that address (see
-+// setupChannelBase in host/src/worker-main.ts). We deliberately do NOT export
++// setupChannelBase in host/src/program/main.ts). We deliberately do NOT export
 +// __get_channel_base_addr, so the host writes at exactly __tls_base + 0. The
 +// runtime then reads the offset back from kandeloChannelBase.
 +//
@@ -8427,7 +8427,7 @@ index 0000000000000000000000000000000000000000..991e13eca37e99b3551fe0acf4d99519
 +
 +// kernel_clone spawns a new thread instance. It mirrors the host import used by
 +// musl's __clone (libc/musl/src/thread/wasm64posix/clone.c) and the Kandelo host
-+// kernel_clone (host/src/worker-main.ts): the host records fnPtr in the channel
++// kernel_clone (host/src/program/main.ts): the host records fnPtr in the channel
 +// data area and, after the SYS_CLONE channel transaction returns the new tid,
 +// instantiates the thread and calls table.get(fnPtr)(). Returns the child tid,
 +// or a negative errno.
@@ -9387,7 +9387,7 @@ index 0000000000000000000000000000000000000000..deb60eebdbae3be391e4ceb04a9c9508
 +
 +// The host exposes process startup metadata (argv and environ) through plain
 +// kernel.* function imports, not the syscall channel. This mirrors the musl CRT
-+// contract in host/src/worker-main.ts (buildKernelImports): the guest asks for
++// contract in host/src/program/main.ts (buildKernelImports): the guest asks for
 +// the count, then reads each entry into a guest-owned buffer. Each read is a
 +// two-step protocol:
 +//

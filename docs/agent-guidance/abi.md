@@ -50,7 +50,7 @@ Treat these as ABI surface:
   format, and fork replay assumptions.
 - TypeScript ABI constants in `host/src/generated/abi.ts`, and the C headers
   that hold ABI constants, such as `libc/glue/abi_constants.h` and
-  `bits/kandelo_*.h`. Git ignores them and `program-extensions.ts`: they are
+  `bits/kandelo_*.h`. Git ignores them and `program/program-extensions.ts`: they are
   generated from Rust. The libc build and the host's build, test and Vite
   configs regenerate them when a source changes, as does every
   `xtask local-build`. A new one belongs in `render_headers` and
@@ -71,7 +71,7 @@ Programs bind to the program surface only. Every built program carries a
 `xtask dump-abi` marks `Surface::Program`, and the host refuses a program
 whose digest differs from the kernel's. Kernel exports, kernel host
 imports, host-adapter metadata, the export filter and kernel-host wire
-formats are `Surface::KernelHost`: changing them without an `ABI_VERSION`
+formats are `Surface::ActiveComputer`: changing them without an `ABI_VERSION`
 bump leaves every program valid. When you add a snapshot section, choose
 its surface by asking whether a running program can observe it; if any
 part of it can, it is `Program`. See docs/abi-versioning.md ("Which

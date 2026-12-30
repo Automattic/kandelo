@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
 import { buildProgramsFixture, requireBuiltFixtures } from "./support/program-fixtures";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
 // The browser half of host/test/clipboard-device.test.ts: how an offer of
@@ -25,12 +25,12 @@ test("clipboard offers and copies end in the browser", async ({ page, baseURL })
   await page.route("**/__clipboard_kernel", route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
   await page.route("**/__clipboard_image", route => route.fulfill({ body: Buffer.from(imageBytes) }));
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-  const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+  const module = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
   const result = await page.evaluate(async (url) => {
-    const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
+    const { BrowserComputer, internals } = await import(/* @vite-ignore */ url);
     let output = "";
     const append = (bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
-    const kernel = new BrowserKernel({ onStdout: (_pid: number, data: Uint8Array) => append(data), onStderr: (_pid: number, data: Uint8Array) => append(data) });
+    const kernel = new BrowserComputer({ onStdout: (_pid: number, data: Uint8Array) => append(data), onStderr: (_pid: number, data: Uint8Array) => append(data) });
     const printed = async (marker: string) => {
       for (const start = performance.now(); !output.includes(marker);) {
         if (performance.now() - start > 20_000) throw new Error(`no ${marker} in: ${output}`);

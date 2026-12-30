@@ -1,5 +1,5 @@
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
-import { privateProgramBytes, type ProgramBytes } from "../src/program-bytes";
+import { privateProgramBytes, type ProgramBytes } from "../src/shared/program-bytes";
 import { } from './support/group-memory-layout';
 import { readFileSync } from "node:fs";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -10,13 +10,13 @@ import {
   prepareSdkGroupImage,
   type PreparedExecKernel,
   type ProgramPreparation,
-} from "../src/exec-target";
+} from "../src/kernel/exec-target";
 import {
-  createCentralizedKernelWorkerTestDouble,
-  CentralizedKernelWorker,
+  createKernelDriverTestDouble,
+  KernelDriver,
   isCurrentProcessGeneration,
 
-} from "../src/kernel-worker";
+} from "../src/kernel/driver";
 import {
   ABI_SYSCALLS,
   CHANNEL_STATUS_COMPLETE,
@@ -34,8 +34,8 @@ import {
   CH_SYSCALL,
   HOST_INTERCEPTED_SYSCALLS,
 } from "../src/generated/abi";
-import { EXEC_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
-import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
+import { EXEC_RETIRE_SIGNAL_CODE } from "../src/program/worker-protocol";
+import { KernelReentrantEntryError } from "../src/kernel/entry-gate";
 import { installKernelWorkerTestScratch, registeredMemory, threadExports } from "./kernel-worker-test-scratch";
 
 import { reportEnds } from "./support/ended-processes";
@@ -358,14 +358,14 @@ describe("exec host-state transition", () => {
 });
 
 const workerKernelExports = new WeakMap<
-  CentralizedKernelWorker,
+  KernelDriver,
   Record<string, unknown>
 >();
 const workerKernelMemories = new WeakMap<
-  CentralizedKernelWorker,
+  KernelDriver,
   WebAssembly.Memory
 >();
-const workerScratchPointers = new WeakMap<CentralizedKernelWorker, number>();
+const workerScratchPointers = new WeakMap<KernelDriver, number>();
 
 function pendingExecProcesses(pid = 7): Map<number, unknown> {
   const memory = new WebAssembly.Memory({
@@ -389,12 +389,12 @@ function pendingExecProcesses(pid = 7): Map<number, unknown> {
 
 function createWorker(overrides: Record<string, unknown>, prepare?: (exports: Record<string, unknown>) => void): any {
   const callbacks = (overrides.callbacks ?? {}) as ConstructorParameters<
-    typeof CentralizedKernelWorker
+    typeof KernelDriver
   >[2];
   const io = (overrides.io ?? { network: undefined }) as ConstructorParameters<
-    typeof CentralizedKernelWorker
+    typeof KernelDriver
   >[1];
-  const worker = createCentralizedKernelWorkerTestDouble({ callbacks, io });
+  const worker = createKernelDriverTestDouble({ callbacks, io });
 
   // Seed only real writable state slots. Method shadows and raw
   // instance/memory fields are deliberately ignored: the test must exercise

@@ -27,7 +27,7 @@ import {
 import {
   tryResolveBinary,
   findRepoRoot,
-} from "../../../host/src/binary-resolver";
+} from "../../../host/src/shared/binary-resolver";
 
 const REPO_ROOT = findRepoRoot();
 

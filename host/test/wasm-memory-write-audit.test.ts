@@ -881,7 +881,7 @@ describe("WebAssembly memory write audit", () => {
   it("tracks captured WebAssembly buffer and exports getters", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
           "kernel_recv",
         ] as const);
@@ -1022,7 +1022,7 @@ describe("WebAssembly memory write audit", () => {
   it("keeps captured export provenance through a checked helper", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
           "kernel_recv",
         ] as const);
@@ -2339,7 +2339,7 @@ describe("WebAssembly memory write audit", () => {
   it("flags direct, aliased, and JavaScript scratch-region factories", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export function allocateKernelScratchRegion(..._args: unknown[]): object {
           return {};
         }
@@ -2426,7 +2426,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects every raw pointer-bearing kernel-export invocation shape", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
           "kernel_ioctl",
           "kernel_recv",
@@ -2507,7 +2507,7 @@ describe("WebAssembly memory write audit", () => {
     const result = auditWasmMemoryWrites({
       ...virtualAuditOptions(
         {
-          "host/src/kernel-scratch.ts": `
+          "host/src/kernel/scratch.ts": `
           const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
             "kernel_recv",
           ] as const);
@@ -2835,7 +2835,7 @@ describe("WebAssembly memory write audit", () => {
     const result = auditWasmMemoryWrites({
       ...virtualAuditOptions(
         {
-          "host/src/kernel-scratch.ts": `
+          "host/src/kernel/scratch.ts": `
           const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
             "kernel_recv",
           ] as const);
@@ -2853,7 +2853,7 @@ describe("WebAssembly memory write audit", () => {
 
   it("keeps raw-call allowances exact and does not broadly exclude token-only exports", () => {
     const sources = {
-      "host/src/kernel-scratch.ts": `
+      "host/src/kernel/scratch.ts": `
         const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
           "kernel_ioctl",
         ] as const);
@@ -2941,7 +2941,7 @@ describe("WebAssembly memory write audit", () => {
   it("fails closed when the authoritative pointer-export contract disappears", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": "export {};",
+        "host/src/kernel/scratch.ts": "export {};",
       },
       [],
     );
@@ -3000,7 +3000,7 @@ describe("WebAssembly memory write audit", () => {
   it("accepts exact lease operations from a genuine exact region", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchDataView {
           setBigInt64(offset: number, value: bigint, littleEndian?: boolean): void;
         }
@@ -3069,7 +3069,7 @@ describe("WebAssembly memory write audit", () => {
   it("accepts allocator-only fields and exact projected helper returns", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchExportPointer {
           readonly opaque: unique symbol;
         }
@@ -3187,7 +3187,7 @@ describe("WebAssembly memory write audit", () => {
     `;
     const good = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": scratchModule,
+        "host/src/kernel/scratch.ts": scratchModule,
         "caller.ts": `
         import {
           validateKernelScratchRegionOwnership,
@@ -3223,7 +3223,7 @@ describe("WebAssembly memory write audit", () => {
 
     const unsafe = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": scratchModule,
+        "host/src/kernel/scratch.ts": scratchModule,
         "caller.ts": `
         import type {
           KernelScratchRegion,
@@ -3268,7 +3268,7 @@ describe("WebAssembly memory write audit", () => {
   it("canonicalizes #private roots only within their exact class owner", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchExportPointer {
           readonly opaque: unique symbol;
         }
@@ -3356,7 +3356,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects returned and persistently stored scratch-address aliases", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchLease {
           address(offset: number, length: number): number;
         }
@@ -3393,7 +3393,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects a lease retained by a deferred callback", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchExportPointer {
           readonly opaque: unique symbol;
         }
@@ -3489,7 +3489,7 @@ describe("WebAssembly memory write audit", () => {
       interface Entry {
         readonly scope: unknown;
       }
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #invokeEntryScratchExport(
           entry: Entry | undefined,
           lease: KernelScratchLease,
@@ -3518,13 +3518,13 @@ describe("WebAssembly memory write audit", () => {
       }
     `;
     const seed = scratchRegionSeed(
-      "host/src/kernel-worker.ts::CentralizedKernelWorker.run.$param:region",
+      "host/src/kernel/driver.ts::KernelDriver.run.$param:region",
     );
 
     const exact = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": scratchModule,
-        "host/src/kernel-worker.ts": exactWorker(),
+        "host/src/kernel/scratch.ts": scratchModule,
+        "host/src/kernel/driver.ts": exactWorker(),
       },
       [seed],
     );
@@ -3536,8 +3536,8 @@ describe("WebAssembly memory write audit", () => {
 
     const bodyChanged = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": scratchModule,
-        "host/src/kernel-worker.ts": exactWorker("void lease;"),
+        "host/src/kernel/scratch.ts": scratchModule,
+        "host/src/kernel/driver.ts": exactWorker("void lease;"),
       },
       [seed],
     );
@@ -3551,12 +3551,12 @@ describe("WebAssembly memory write audit", () => {
 
     const wrongFile = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": scratchModule,
+        "host/src/kernel/scratch.ts": scratchModule,
         "host/src/not-kernel-worker.ts": exactWorker(),
       },
       [
         scratchRegionSeed(
-          "host/src/not-kernel-worker.ts::CentralizedKernelWorker.run.$param:region",
+          "host/src/not-kernel-worker.ts::KernelDriver.run.$param:region",
         ),
       ],
     );
@@ -3598,7 +3598,7 @@ describe("WebAssembly memory write audit", () => {
         KernelScratchLease,
         KernelScratchRegion,
       } from "./kernel-scratch";
-      class CentralizedKernelWorker {
+      class KernelDriver {
         #copyFlattenedTransferInput(
           lease: KernelScratchLease,
           bytes: Uint8Array,
@@ -3630,13 +3630,13 @@ describe("WebAssembly memory write audit", () => {
       }
     `;
     const seed = scratchRegionSeed(
-      "host/src/kernel-worker.ts::CentralizedKernelWorker.run.$param:region",
+      "host/src/kernel/driver.ts::KernelDriver.run.$param:region",
     );
 
     const exact = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": scratchModule,
-        "host/src/kernel-worker.ts": worker(),
+        "host/src/kernel/scratch.ts": scratchModule,
+        "host/src/kernel/driver.ts": worker(),
       },
       [seed],
     );
@@ -3653,8 +3653,8 @@ describe("WebAssembly memory write audit", () => {
     ]) {
       const changed = auditVirtual(
         {
-          "host/src/kernel-scratch.ts": scratchModule,
-          "host/src/kernel-worker.ts": worker(hiddenUse),
+          "host/src/kernel/scratch.ts": scratchModule,
+          "host/src/kernel/driver.ts": worker(hiddenUse),
         },
         [seed],
       );
@@ -3672,7 +3672,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects a lease before it can cross an opaque helper boundary", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchExportPointer {
           readonly opaque: unique symbol;
         }
@@ -3723,7 +3723,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects an exact-typed lease without a genuine region origin", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchExportPointer {
           readonly opaque: unique symbol;
         }
@@ -3770,7 +3770,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects region and lease method extraction, reflection, and helpers", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchExportPointer {
           readonly opaque: unique symbol;
         }
@@ -3842,7 +3842,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects stored, returned, non-inline, and async leases", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchExportPointer {
           readonly opaque: unique symbol;
         }
@@ -3903,7 +3903,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects structurally erased and forged scratch leases", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchExportPointer {
           readonly opaque: unique symbol;
         }
@@ -3977,7 +3977,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects reintroducing or using a numeric scratch address member", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchLease {
           address(offset: number, length: number): number;
         }
@@ -4010,7 +4010,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects replacement of a seeded scratch region with a structural fake", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchExportPointer {
           readonly opaque: unique symbol;
         }
@@ -4066,7 +4066,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects interposed and structurally forged seeded-field receivers", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchExportPointer {
           readonly opaque: unique symbol;
         }
@@ -4181,7 +4181,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects immutable and reassigned structural erasure of a scratch lease", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchExportPointer {
           readonly opaque: unique symbol;
         }
@@ -4254,7 +4254,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects an inline unknown cast that erases a scratch lease receiver", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchExportPointer {
           readonly opaque: unique symbol;
         }
@@ -4304,7 +4304,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects destructured lease methods from declarations and assignments", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchExportPointer {
           readonly opaque: unique symbol;
         }
@@ -4348,7 +4348,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects Reflect.get and Reflect.apply lease-method extraction", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchExportPointer {
           readonly opaque: unique symbol;
         }
@@ -4398,7 +4398,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects scratch leases passed through destructured helper parameters", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchExportPointer {
           readonly opaque: unique symbol;
         }
@@ -4453,7 +4453,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects structural erasure of the scratch region origin gate", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchExportPointer {
           readonly opaque: unique symbol;
         }
@@ -4505,7 +4505,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects mutation and reflective interposition of scratch methods", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchExportPointer {
           readonly opaque: unique symbol;
         }
@@ -4557,7 +4557,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects function arguments and direct eval as hidden lease receivers", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchExportPointer {
           readonly opaque: unique symbol;
         }
@@ -4611,7 +4611,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects a conditional that mixes a real region with a structural fake", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchExportPointer {
           readonly opaque: unique symbol;
         }
@@ -4667,7 +4667,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects mutable and container contamination of a real scratch region", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchExportPointer {
           readonly opaque: unique symbol;
         }
@@ -4738,7 +4738,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects mutable helper wrappers around a scratch lease", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchExportPointer {
           readonly opaque: unique symbol;
         }
@@ -4800,7 +4800,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects reflective replacement of seeded scratch authorities", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchExportPointer {
           readonly opaque: unique symbol;
         }
@@ -4887,7 +4887,7 @@ describe("WebAssembly memory write audit", () => {
   it("rejects aliased, bracketed, and call-wrapped reflective replacement", () => {
     const result = auditVirtual(
       {
-        "host/src/kernel-scratch.ts": `
+        "host/src/kernel/scratch.ts": `
         export interface KernelScratchExportPointer {
           readonly opaque: unique symbol;
         }

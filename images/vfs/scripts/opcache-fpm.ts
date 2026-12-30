@@ -1,4 +1,4 @@
-import type { NodeKernelHost } from "../../../host/src/node-kernel-host";
+import type { NodeComputer } from "../../../host/src/owner/node/computer";
 
 const configPath = "/tmp/kandelo-opcache-fpm.conf";
 const socketPath = "/tmp/kandelo-opcache-fpm.sock";
@@ -117,7 +117,7 @@ function requireCompiled(response: Uint8Array): number {
 }
 
 export async function startOpcacheCompiler(
-  host: NodeKernelHost,
+  host: NodeComputer,
   fpm: ArrayBuffer,
   iniArgs: readonly string[],
   owner: { uid: number; gid: number },

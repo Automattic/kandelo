@@ -5,8 +5,8 @@ import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { ensureBindings } from "./scripts/ensure-bindings.mjs";
-import { hostBuildFingerprintBanner } from "./src/compiled-worker-entry";
-import { nodeWorkerSources } from "./src/node-worker-files";
+import { hostBuildFingerprintBanner } from "./src/shared/compiled-worker-entry";
+import { nodeWorkerSources } from "./src/shared/node/worker-files";
 
 ensureBindings();
 
@@ -28,7 +28,7 @@ const fileUrls: NonNullable<Options["esbuildPlugins"]>[number] = {
     };
     build.onResolve({ filter: /[?&]url$/ }, ({ path, importer, resolveDir }) => {
       const source = resolve(resolveDir, path.replace(/\?.*/, ""));
-      return importer === inSource("browser-kernel-host.ts") || files[path]
+      return importer === inSource("owner/browser/computer.ts") || files[path]
         ? { namespace: "address", path: files[path] ?? `./${relative(inSource(""), source).replace(/\.ts$/, ".js")}` }
         : { namespace: "code", path: source };
     });
@@ -68,7 +68,7 @@ export default defineConfig([
     entry: {
       index: "src/index.ts",
       // The CI base image's guest daemon (images/ci-base/), a Node program.
-      "guest-exec-daemon-main": "src/guest-exec-daemon-main.ts",
+      "guest-exec-daemon-main": "src/owner/node/guest-exec-daemon-main.ts",
       // The files that these start as Workers.
       ...nodeWorkerSources(),
     },
@@ -81,8 +81,8 @@ export default defineConfig([
     // `browser.ts`, and the module Workers that it starts.
     entry: [
       "src/browser.ts",
-      "src/browser-kernel-worker-entry.ts",
-      "src/worker-entry-browser.ts",
+      "src/kernel/browser/kernel-worker.ts",
+      "src/program/browser/program-worker.ts",
       "src/linux/browser-worker.ts",
     ],
     // Only modules have `import.meta.url`, by which they find each other.

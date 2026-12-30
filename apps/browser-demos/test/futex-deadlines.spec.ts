@@ -21,10 +21,10 @@ test("absolute futex deadlines expire in production browser workers", async ({ p
     await page.goto("/trap-signal-test.html");
     const root = fileURLToPath(new URL("../../../", import.meta.url));
     const result = await page.evaluate(async ({ moduleUrl, imageBytes }) => {
-      const { BrowserKernel } = await import(/* @vite-ignore */ moduleUrl);
+      const { BrowserComputer } = await import(/* @vite-ignore */ moduleUrl);
       let stdout = "", stderr = "";
       const diagnostics: unknown[] = [];
-      const kernel = new BrowserKernel({
+      const kernel = new BrowserComputer({
         onStdout: (_pid: number, bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
         onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
         onHostDiagnostic: (value: unknown) => diagnostics.push(value),
@@ -40,7 +40,7 @@ test("absolute futex deadlines expire in production browser workers", async ({ p
         });
         return { exitCode, stdout, stderr, diagnostics };
       } finally { cancelWatchdog?.(); await kernel.destroy(); }
-    }, { moduleUrl: new URL(`/@fs/${resolve(root, "host/src/browser-kernel-host.ts")}`, baseURL).href,
+    }, { moduleUrl: new URL(`/@fs/${resolve(root, "host/src/owner/browser/computer.ts")}`, baseURL).href,
       imageBytes });
     expect(result).toEqual({ exitCode: 0, stdout: "FUTEX_DEADLINES_PASS\n", stderr: "", diagnostics: [] });
     expect(errors).toEqual([]);

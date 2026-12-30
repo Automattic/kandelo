@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { GroupMemoryTransport, type GroupMemoryEntry } from '../src/group-memory-transport';
+import { GroupMemoryTransport, type GroupMemoryEntry } from '../src/kernel/group-memory-transport';
 import { MEMORY_GROUP_PROTOCOL as P, ERRNO } from '../src/generated/abi';
-import { encodeMemoryGroupReceipt, MemoryGroupProtocolFault } from '../src/memory-group-protocol';
-import { KernelEntryGate, createKernelEntryGatedInstance, createKernelEntryScopedInstance } from '../src/kernel-entry-gate';
-import { allocateKernelScratchRegion } from '../src/kernel-scratch';
+import { encodeMemoryGroupReceipt, MemoryGroupProtocolFault } from '../src/shared/memory-group-protocol';
+import { KernelEntryGate, createKernelEntryGatedInstance, createKernelEntryScopedInstance } from '../src/kernel/entry-gate';
+import { allocateKernelScratchRegion } from '../src/kernel/scratch';
 import { createKernelScratchTestInstance } from './support/kernel-scratch-instance';
 import { groupMemoryLayout } from './support/group-memory-layout';
 

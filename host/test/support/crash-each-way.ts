@@ -1,4 +1,4 @@
-import { SIGFPE, SIGILL, SIGSEGV } from "../../src/trap-signals";
+import { SIGFPE, SIGILL, SIGSEGV } from "../../src/program/trap-signals";
 
 /**
  * What `fixtures/crash-each-way.c` prints when every crash ends its program.

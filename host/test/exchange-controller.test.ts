@@ -4,10 +4,10 @@
  * things in and however the embedder treats outputs.
  */
 import { describe, expect, it } from "vitest";
-import { ExchangeController, ExchangeOfferError } from "../src/exchange-controller";
-import type { ExchangeEvent } from "../src/exchange-host";
+import { ExchangeController, ExchangeOfferError } from "../src/owner/exchange-controller";
+import type { ExchangeEvent } from "../src/shared/exchange-host";
 import { ERRNO, MACHINE_REQUEST_WIRE } from "../src/generated/abi";
-import { MACHINE_REQUEST, MachineRequestError, RecordWriter } from "../src/machine-request";
+import { MACHINE_REQUEST, MachineRequestError, RecordWriter } from "../src/shared/request-record";
 
 const id = (n: number) => `id-${n}`;
 const text = (s: string) => new TextEncoder().encode(s);

@@ -1,7 +1,7 @@
 /**
  * HTTP requests from the host to a server in the machine.
  *
- * Boots NodeKernelHost with `tiny-http-server.wasm` (a single-shot HTTP/1.1
+ * Boots NodeComputer with `tiny-http-server.wasm` (a single-shot HTTP/1.1
  * server in C) and uses `host.fetchInKernel(port, request)` to send a
  * request and verify the response. Bypasses real TCP — exercises the
  * `kernel_host_request_*` path through the host API.
@@ -11,8 +11,8 @@
 import { MessageChannel } from "node:worker_threads";
 import { afterAll, beforeAll, describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import type { HttpRequest } from "../src/networking/in-kernel-http";
 
@@ -25,7 +25,7 @@ function loadWasm(path: string): ArrayBuffer {
 
 describe.skipIf(!tinyServerPath)("external HTTP request interface", () => {
   it("sends a request to an in-kernel server and parses the response", async () => {
-    const host = new NodeKernelHost({ maxWorkers: 4 });
+    const host = new NodeComputer({ maxWorkers: 4 });
     await host.start({ from: "host" });
 
     const programBytes = loadWasm(tinyServerPath!);
@@ -64,8 +64,8 @@ describe.skipIf(!tinyServerPath)("external HTTP request interface", () => {
   }, 30_000);
 
   it("routes HTTP through a Kandelo peer and preserves the local listener path", async () => {
-    const server = new NodeKernelHost({ maxWorkers: 4 });
-    const client = new NodeKernelHost({ maxWorkers: 4 });
+    const server = new NodeComputer({ maxWorkers: 4 });
+    const client = new NodeComputer({ maxWorkers: 4 });
     try {
       await Promise.all([server.start({ from: "host" }), client.start({ from: "host" })]);
       await internals(server).hostRemoteNetwork();
@@ -88,7 +88,7 @@ describe.skipIf(!tinyServerPath)("external HTTP request interface", () => {
   }, 45_000);
 
   it("rejects with a clear error when no listener is bound on the port", async () => {
-    const host = new NodeKernelHost({ maxWorkers: 4 });
+    const host = new NodeComputer({ maxWorkers: 4 });
     await host.start({ from: "host" });
     try {
       await expect(
@@ -105,7 +105,7 @@ describe.skipIf(!tinyServerPath)("external HTTP request interface", () => {
   it("receives an early server response while a request exceeds the TCP pipe capacity", async () => {
     let listening!: () => void;
     const ready = new Promise<void>(resolve => { listening = resolve; });
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       maxWorkers: 4,
       onStderr: (_pid, bytes) => {
         if (new TextDecoder().decode(bytes).includes("tiny-http-server: listening")) listening();
@@ -130,7 +130,7 @@ describe.skipIf(!tinyServerPath)("external HTTP request interface", () => {
 
 describe("requests to a server that answers many", () => {
   let fixture: ReturnType<typeof compileSdkFixture>;
-  let host: NodeKernelHost;
+  let host: NodeComputer;
   let exited: Promise<number>;
   const PORT = 8087;
   const send = (url: string, body: Uint8Array | null = null, options = {}) =>
@@ -140,7 +140,7 @@ describe("requests to a server that answers many", () => {
     fixture = compileSdkFixture(new URL("./fixtures/http-echo-server.c", import.meta.url));
     let listening!: () => void;
     const ready = new Promise<void>((resolve) => { listening = resolve; });
-    host = new NodeKernelHost({ maxWorkers: 4, onStdout: () => listening() });
+    host = new NodeComputer({ maxWorkers: 4, onStdout: () => listening() });
     await host.start({ from: "host" });
     exited = host.spawn(loadWasm(fixture.programPath), ["http-echo-server", String(PORT)]).then(({ exit }) => exit);
     await ready;

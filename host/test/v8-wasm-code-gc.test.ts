@@ -5,7 +5,7 @@ describe("avoidWasmCodeCollectorCrash", () => {
   beforeEach(() => vi.resetModules());
 
   const flagsFor = async (versions: Record<string, string>) => {
-    const { avoidWasmCodeCollectorCrash } = await import("../src/v8-wasm-code-gc");
+    const { avoidWasmCodeCollectorCrash } = await import("../src/shared/v8-wasm-code-gc");
     const set = vi.fn();
     avoidWasmCodeCollectorCrash(versions, set);
     avoidWasmCodeCollectorCrash(versions, set);

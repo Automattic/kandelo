@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ERRNO } from "../src/generated/abi";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 
 const ends: (() => unknown)[] = [];
 afterEach(async () => { for (const end of ends.splice(0).reverse()) await end(); });
@@ -23,7 +23,7 @@ it.each([
   const address = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const image = KandeloImageFs.create();
   for (const name of ["kept", "written"]) image.registerLazyFile(`/${name}`, `${address}/${name}`, 5, 0o644, "11".repeat(32));
-  const host = new NodeKernelHost();
+  const host = new NodeComputer();
   ends.push(() => host.destroy());
   await host.start({ from: await image.saveImage() });
 

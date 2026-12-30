@@ -41,10 +41,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BroadcastChannel, MessageChannel, type MessagePort as NodeMessagePort } from 'node:worker_threads';
-import { resolveBinary } from '../src/binary-resolver';
-import { NodeKernelHost, internals } from '../src/node-kernel-host';
-import type { SyscallTraceEvent } from '../src/process-answers';
-import { sharedMemoryProgramPath } from '../src/shared-memory-program';
+import { resolveBinary } from '../src/shared/binary-resolver';
+import { NodeComputer, internals } from '../src/owner/node/computer';
+import type { SyscallTraceEvent } from '../src/owner/process-answers';
+import { sharedMemoryProgramPath } from '../src/program/shared-memory-program';
 import { extractZipEntry, parseZipCentralDirectory } from '../../images/vfs/lib/zip';
 import { packagePrefixForBinary } from './package-prefix';
 import { compileSdkFixture } from './support/compile-sdk-fixture';
@@ -81,7 +81,7 @@ function isBoRead(r: DisplayRecord): boolean {
 /** Types `echo` and Enter into the focused window, through the evdev
  * keyboard: Foot echoes each key and bash runs the line, so each key is
  * a damaged frame. */
-function typeEcho(host: NodeKernelHost): void {
+function typeEcho(host: NodeComputer): void {
   for (const code of [KEY_E, KEY_C, KEY_H, KEY_O, KEY_ENTER]) {
     internals(host).reportInput(evdevRecords([0, EV_KEY, code, 1], [0, EV_SYN, SYN_REPORT, 0]));
     internals(host).reportInput(evdevRecords([0, EV_KEY, code, 0], [0, EV_SYN, SYN_REPORT, 0]));
@@ -184,7 +184,7 @@ function waylandClientFiles(): File[] {
 
 interface Upload { call: string; width: number; height: number; format: number; type: number; first: number[] }
 interface Machine {
-  host: NodeKernelHost;
+  host: NodeComputer;
   stats: Int32Array;
   out: () => string;
   err: () => string;
@@ -250,7 +250,7 @@ async function machine(compositor: 'cage' | 'sway', files: File[], image?: Uint8
   const channel = new MessageChannel();
   channel.port2.on('message', (m: { sequence: number }) => channel.port2.postMessage({ type: 'frame-ack', sequence: m.sequence }));
   channel.port2.unref();
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     maxPages: 16384,
     maxWorkers: 16,
     onStdout: (_pid, bytes) => { out += new TextDecoder().decode(bytes); },

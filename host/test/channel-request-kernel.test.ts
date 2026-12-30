@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { resolveBinary } from "../src/binary-resolver";
-import { encodeComputerStart } from "../src/computer-start";
-import { readImportedMemoryLimits } from "../src/constants";
-import { decodeThreadLaunch } from "../src/thread-slots";
-import type { KernelConfig } from "../src/types";
-import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import { encodeComputerStart } from "../src/kernel/computer-start";
+import { readImportedMemoryLimits } from "../src/shared/constants";
+import { decodeThreadLaunch } from "../src/kernel/thread-slots";
+import type { KernelConfig } from "../src/shared/types";
+import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE } from "../src/program/worker-protocol";
 import {
   ABI_SYSCALLS, CH_ARGS, CH_ERRNO, CH_REQUEST_FLAGS, CH_RETURN, CH_SIG_FLAGS, CH_SIG_SI_CODE, CH_SIG_SIGNUM, CH_STATUS, CH_SYSCALL,
   CH_TOTAL_SIZE, CHANNEL_REQUEST, CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED,

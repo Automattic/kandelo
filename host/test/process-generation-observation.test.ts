@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { deliverProcessGenerationEvent, ProcessGenerationObservations, type ProcessGenerationEventData as ProcessGenerationEvent } from "../src/process-generation-observation";
-import { programWorkerEvents } from "../src/program-worker-events";
-import { MockWorkerHandle } from "../src/worker-adapter";
-import { createWorkerQuiescence, runWithProcessWorkerQuiescence } from "../src/worker-quiescence";
+import { deliverProcessGenerationEvent, ProcessGenerationObservations, type ProcessGenerationEventData as ProcessGenerationEvent } from "../src/shared/process-generation-observation";
+import { programWorkerEvents } from "../src/kernel/program-worker-events";
+import { MockWorkerHandle } from "../src/shared/worker-adapter";
+import { createWorkerQuiescence, runWithProcessWorkerQuiescence } from "../src/program/worker-quiescence";
 
 function setup() {
   const generation = { memory: new WebAssembly.Memory({ initial: 1 }) };
@@ -186,7 +186,7 @@ it("the main listener records the exact worker's terminal message", () => {
 });
 
 it("a host subscribes only for an embedder that listens", () => {
-  const host = readFileSync(new URL("../src/machine-host.ts", import.meta.url), "utf8");
+  const host = readFileSync(new URL("../src/owner/machine.ts", import.meta.url), "utf8");
   expect(host).toContain('observeProcessGenerations: typeof options.onProcessGenerationEvent === "function"');
 });
 

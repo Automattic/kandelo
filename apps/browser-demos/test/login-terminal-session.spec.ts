@@ -11,7 +11,7 @@ import {
 
 const repoRoot = resolve(import.meta.dirname, "../../..");
 const modulePaths = {
-  browserKernel: resolve(repoRoot, "host/src/browser-kernel-host.ts"),
+  browserKernel: resolve(repoRoot, "host/src/owner/browser/computer.ts"),
   imageFsModule: resolve(repoRoot, "images/vfs/lib/kandelo-image-fs.ts"),
   imageModuleWasm: resolve(repoRoot, "local-binaries/kandelo_image_module32.wasm"),
   experimentalTerminalSession: resolve(
@@ -36,7 +36,7 @@ const credentialsWasm = resolve(
   "examples/initial-credentials-test.wasm",
 );
 
-test("BrowserKernel session supervises one real login lifecycle per logical PTY", async ({
+test("BrowserComputer session supervises one real login lifecycle per logical PTY", async ({
   page,
   baseURL,
 }) => {
@@ -72,7 +72,7 @@ test("BrowserKernel session supervises one real login lifecycle per logical PTY"
       sudoers,
       terminalSessionJson,
     }) => {
-      const { BrowserKernel, internals } = await import(
+      const { BrowserComputer, internals } = await import(
         /* @vite-ignore */ browserKernelUrl
       );
       const { KandeloImageFs } = await import(
@@ -82,7 +82,7 @@ test("BrowserKernel session supervises one real login lifecycle per logical PTY"
         experimentalTerminalSessionPolicy,
         parseExperimentalTerminalSession,
       } = await import(/* @vite-ignore */ experimentalTerminalSessionUrl);
-      const { LiveKernelHost } = await import(
+      const { ActiveComputer } = await import(
         /* @vite-ignore */ sessionHostUrl
       );
       const fetchBytes = async (url: string): Promise<Uint8Array> => {
@@ -182,7 +182,7 @@ test("BrowserKernel session supervises one real login lifecycle per logical PTY"
       );
 
       const diagnostics: string[] = [];
-      const kernel = new BrowserKernel({
+      const kernel = new BrowserComputer({
         maxWorkers: 4,
         onHostDiagnostic(diagnostic: { message: string }) {
           diagnostics.push(diagnostic.message);
@@ -222,7 +222,7 @@ test("BrowserKernel session supervises one real login lifecycle per logical PTY"
       const occurrences = (text: string, needle: string): number =>
         text.split(needle).length - 1;
       const collect = async (
-        host: InstanceType<typeof LiveKernelHost>,
+        host: InstanceType<typeof ActiveComputer>,
         path: string,
       ) => {
         const pty = await host.attachPty(path, { cols: 100, rows: 30 });
@@ -236,7 +236,7 @@ test("BrowserKernel session supervises one real login lifecycle per logical PTY"
 
       try {
         await kernel.start({ from: image, kernel: kernelWasm });
-        const host = new LiveKernelHost({
+        const host = new ActiveComputer({
           kernel: machine,
           status: "running",
         });

@@ -947,7 +947,7 @@ kernel requires an `ABI_VERSION` bump. Specifically:
   frame format emitted by
   [`wasm-fork-instrument`](fork-instrumentation.md) into every
   fork-using user program. The kernel does not read these exports
-  directly, but the host runtime in `host/src/worker-main.ts` does —
+  directly, but the host runtime in `host/src/program/main.ts` does —
   a rename here silently breaks fork for every already-built binary.
 - Changing the linked musl/glue syscall function types or argument-slot widths,
   including the wasm32 cancellation-point `__syscall_cp` path. These are not
@@ -3406,7 +3406,7 @@ follows the treatment of `host_proc_compare_bytes` above.
 
 The same contract changes what `kernel_shared_mapping_sync_process`'s
 `force` argument means (`sync_force` in `crates/runtime-core/src/memory.rs`,
-`KERNEL_SHARED_MAPPING_SYNC_*` in `host/src/kernel-worker.ts`): `0` is a
+`KERNEL_SHARED_MAPPING_SYNC_*` in `host/src/kernel/driver.ts`): `0` is a
 syscall completion, at which the kernel pulls every other mapper of the
 process's kernel-owned files and refreshes the process; the new `3` is a
 syscall entry, at which it does no kernel-file work and only synchronizes
@@ -3766,11 +3766,11 @@ rewrite and several dedicated artifact guards.
 
 Remove the `HOST_ENV_IMPORTS` entry, which also removes the name from the
 generated SDK link and host import lists and from host admission. Remove the
-host implementation in `host/src/worker-main.ts`, `LegacyLoaderPlan`, and the
+host implementation in `host/src/program/main.ts`, `LegacyLoaderPlan`, and the
 instrumenter's other special cases for the import: dynamic-linker detection,
 the closure seed, the contract inventory count and the sink planner's refusal.
 The planner must still refuse an imported `__wasm_longjmp`. Replace the
-retained-import guards in `host/src/constants.ts`,
+retained-import guards in `host/src/shared/constants.ts`,
 `crates/wasm-artifact/src/fork_contract.rs`,
 `scripts/wasm-artifact-guards.sh` and `tools/xtask/src/build_deps.rs` with
 ordinary undeclared-import rejection. Drop the `__wasm_dlopen` source
@@ -4275,7 +4275,7 @@ built by `crates/kernel/build/private_module.rs`) and exports its location
 through the required exports `kernel_fork_resume_module32_ptr` and
 `kernel_fork_resume_module32_len`. The host compiles it once and gives it to
 one generator Worker per kernel, which every process Worker reaches through
-a channel (`host/src/fork-resume-service.ts`). After a fork, a Worker running
+a channel (`host/src/program/fork-resume-service.ts`). After a fork, a Worker running
 a program built with `wasm-fork-instrument --resume on-demand`, the default, asks it for
 the code that resumes each saved stack
 ([on-demand resume](fork-instrumentation.md#on-demand-resume)).

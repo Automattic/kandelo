@@ -3,9 +3,9 @@
  * programs, and how a test runs one on a machine. Node and browser tests share
  * them; the browser page imports this file, so it uses no Node module.
  */
-import type { DestroyProgressEvent } from "../../src/kernel-protocol-shared";
-import type { MemoryGroupLaunch } from "../../src/memory-group-launch";
-import type { MemoryGroupUsage } from "../../src/memory-group-usage";
+import type { DestroyProgressEvent } from "../../src/owner/messages";
+import type { MemoryGroupLaunch } from "../../src/shared/memory-group-launch";
+import type { MemoryGroupUsage } from "../../src/shared/memory-group-usage";
 import { memoryGroupOfPages } from "./memory-group";
 
 export interface GroupedProgram {
@@ -101,7 +101,7 @@ export const GROUPED_PROGRAMS: readonly GroupedProgram[] = [
 /** One that waits for input. */
 export const HOLDER: GroupedProgram = { name: "inspection", prints: [] };
 
-/** What a test needs of a `NodeKernelHost` or a `BrowserKernel`. */
+/** What a test needs of a `NodeComputer` or a `BrowserComputer`. */
 export interface GroupedMachine {
   spawn(path: string, argv: string[], options: {
     memoryGroup?: MemoryGroupLaunch;

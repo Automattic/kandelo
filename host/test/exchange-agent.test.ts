@@ -11,9 +11,9 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { tryResolveBinary } from "../src/binary-resolver";
-import { ExchangeOfferError } from "../src/exchange-controller";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
+import { ExchangeOfferError } from "../src/owner/exchange-controller";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 
 const binary = (name: string) => tryResolveBinary(`programs/kandelo-exchange/${name}.wasm`);
@@ -73,7 +73,7 @@ describe("Kandelo exchange userland", () => {
   it.skipIf(!built)(
     "saves what no rule takes to ~/Downloads as the handler account, and follows rule changes",
     async () => {
-      const host = new NodeKernelHost();
+      const host = new NodeComputer();
       try {
         await host.start({ from: await exchangeImage() });
         const first = await internals(host).exchange.offer([{ name: "notes.txt", source: new Blob(["first"]) }])
@@ -138,7 +138,7 @@ describe("Kandelo exchange userland", () => {
   );
 
   it.skipIf(!built)("publishes stored and streamed outputs with kandelo-publish", async () => {
-    const host = new NodeKernelHost();
+    const host = new NodeComputer();
     const listening = new AbortController();
     try {
       await host.start({ from: await exchangeImage() });
@@ -173,7 +173,7 @@ describe("Kandelo exchange userland", () => {
 
   it.skipIf(!built)("reports each output's ID to its publisher, even when the host releases it at once", async () => {
     let printed = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, data) => { printed += new TextDecoder().decode(data); },
     });
     const listening = new AbortController();
@@ -199,7 +199,7 @@ describe("Kandelo exchange userland", () => {
   }, 60_000);
 
   it.skipIf(!built)("does not run as root without saying so in exchange.conf", async () => {
-    const host = new NodeKernelHost();
+    const host = new NodeComputer();
     try {
       await host.start({ from: await exchangeImage() });
       await host.writeFileToVfs("/etc/kandelo/exchange.conf", text("user nobody-here\n"));
@@ -218,7 +218,7 @@ describe("Kandelo exchange userland", () => {
 
   it.skipIf(!built)("manages rules and sessions with kandelo-exchange", async () => {
     let out = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, data) => { out += new TextDecoder().decode(data); },
     });
     const bytes = readFileSync(helper!);
@@ -251,7 +251,7 @@ describe("Kandelo exchange userland", () => {
   it.skipIf(!built || !getfattr || !setfattr)("reads and refuses attributes with the attr tools", async () => {
     let out = "";
     let err = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, data) => { out += new TextDecoder().decode(data); },
       onStderr: (_pid, data) => { err += new TextDecoder().decode(data); },
     });

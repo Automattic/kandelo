@@ -2,8 +2,8 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { tryResolveBinaries } from "../src/binary-resolver";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { tryResolveBinaries } from "../src/shared/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { createRustCompilerImage, readRustCompilerJob, rustCompilerArgs, rustCompilerEnv } from "./fixtures/rust-compiler";
 
 // This experimental toolchain is outside local-supported.toml. Required
@@ -26,7 +26,7 @@ describe.skipIf(!available)("Rust compiler inside Kandelo", () => {
       from: image, kernel: Uint8Array.from(kernel!).buffer, lazyFiles: { closedAssets: assets },
       savedComputer: { name: join(work, "journal"), mustExist: false },
     };
-    let host: NodeKernelHost | undefined;
+    let host: NodeComputer | undefined;
     let sequence = 0;
     async function run(path: string, argv: string[]) {
       const id = `rustc-acceptance-${++sequence}`;
@@ -38,7 +38,7 @@ describe.skipIf(!available)("Rust compiler inside Kandelo", () => {
       return readRustCompilerJob(internals(host!), id);
     }
     try {
-      host = new NodeKernelHost({ maxWorkers: 8 });
+      host = new NodeComputer({ maxWorkers: 8 });
       await internals(host).start(start);
       const version = await run("/usr/bin/rustc", ["rustc", "-Zunstable-options", "--sysroot", "/usr", "-vV"]);
       expect(version.exitCode, version.stderr).toBe(0);
@@ -68,7 +68,7 @@ describe.skipIf(!available)("Rust compiler inside Kandelo", () => {
       expect(await host.readFileFromVfs("/home/maker/bad.rmeta")).toBeNull();
       await host.destroy();
       host = undefined;
-      host = new NodeKernelHost({ maxWorkers: 8 });
+      host = new NodeComputer({ maxWorkers: 8 });
       start.savedComputer.mustExist = true;
       await internals(host).start(start);
       expect(await run("/home/maker/hello.wasm", ["hello"]))

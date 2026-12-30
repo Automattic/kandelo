@@ -14,7 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { KandeloImageFs } from '../../../images/vfs/lib/kandelo-image-fs';
-import { resolveBinary } from '../../../host/src/binary-resolver';
+import { resolveBinary } from '../../../host/src/shared/binary-resolver';
 import { assertFreshGpuExecutor } from '../../../host/test/support/kgpu-executor-fresh';
 import { buildProgramsFixture, requireBuiltFixtures } from './support/program-fixtures';
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from './support/browser-memory-boundary';
@@ -55,7 +55,7 @@ test('egl_image_shares_a_kgpu_bo_between_processes', async ({ page }, info) => {
     await installBrowserMemoryBoundaryProbe(page);
     await page.goto(`/@fs${out}/index.html`);
     const result = await page.evaluate(async ({ root, out }) => {
-        const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserComputer, internals } = await import(`/@fs${root}/host/src/owner/browser/computer.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         let stdout = '', stderr = '';
@@ -63,7 +63,7 @@ test('egl_image_shares_a_kgpu_bo_between_processes', async ({ page }, info) => {
         // A kgpu display machine (ruling G1): GPU BOs are kgpu BOs. Nothing
         // is presented yet (slice 5 Task 8b), so the sink end stays idle.
         const display = new MessageChannel();
-        const host = new BrowserKernel({
+        const host = new BrowserComputer({
             onStdout: (_pid: number, bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
             onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),

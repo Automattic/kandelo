@@ -1,12 +1,12 @@
 /**
  * Browser test harness — runs PHP CLI via kandelo using
- * BrowserKernel + a kernel-owned image built with `KandeloImageFs` (the
+ * BrowserComputer + a kernel-owned image built with `KandeloImageFs` (the
  * browser code path).
  *
  * Runs multiple PHP invocations and reports results as JSON in #results.
  */
 
-import { BrowserKernel } from "../../../../../host/src/browser-kernel-host";
+import { BrowserComputer } from "../../../../../host/src/owner/browser/computer";
 import { KandeloImageFs } from "../../../../../images/vfs/lib/kandelo-image-fs";
 import {
   ensureDir,
@@ -119,7 +119,7 @@ async function runPhp(
   }
   const vfsImage = await memfs.saveImage();
 
-  const kernel = new BrowserKernel({
+  const kernel = new BrowserComputer({
     maxWorkers: 2,
     onStdout: (_pid, data) => { stdout += decoder.decode(data); },
     onStderr: (_pid, data) => { stderr += decoder.decode(data); },

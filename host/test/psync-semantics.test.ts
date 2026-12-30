@@ -7,7 +7,7 @@
  * each fix must flip its entry. The Chromium spec checks the same table.
  */
 import { describe, expect, it } from "vitest";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { checkPsyncSemantics } from "./fixtures/psync-semantics";
 import { PSYNC_GUEST_PATH, PSYNC_REJECTED, PSYNC_UNDECLARED_PATH, psyncTestImage } from "./fixtures/psync-test-image";
 import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from "./support/memory-group";
@@ -17,7 +17,7 @@ describe("process-shared synchronization", () => {
     const grouped = backend === "memory-group";
     let stdout = "", stderr = "";
     const decoder = new TextDecoder();
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       maxPages: 2048,
       onStdout: (_pid, bytes) => { stdout += decoder.decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += decoder.decode(bytes); },

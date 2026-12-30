@@ -19,7 +19,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { KandeloImageFs } from '../../../images/vfs/lib/kandelo-image-fs';
-import { resolveBinary } from '../../../host/src/binary-resolver';
+import { resolveBinary } from '../../../host/src/shared/binary-resolver';
 import { assertFreshGpuExecutor } from '../../../host/test/support/kgpu-executor-fresh';
 import { buildProgramsFixture, requireBuiltFixtures } from './support/program-fixtures';
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from './support/browser-memory-boundary';
@@ -58,7 +58,7 @@ async function run(page: import('@playwright/test').Page, args: string[], sample
     points: (w: number, h: number) => [number, number][]) {
     await page.goto(`/@fs${out}/index.html`);
     return page.evaluate(async ({ root, out, args, sampleOn, pointsSource }) => {
-        const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserComputer, internals } = await import(`/@fs${root}/host/src/owner/browser/computer.ts`);
         const { attachKgpuDisplaySink } = await import(`/@fs${root}/host/src/kgpu/display-sink.ts`);
         const pointsOf = new Function(`return ${pointsSource}`)() as (w: number, h: number) => [number, number][];
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
@@ -84,7 +84,7 @@ async function run(page: import('@playwright/test').Page, args: string[], sample
         }, 150)));
         let stdout = '', stderr = '', partial = '';
         const diagnostics: unknown[] = [];
-        const host = new BrowserKernel({
+        const host = new BrowserComputer({
             onStdout: (_pid: number, bytes: Uint8Array) => {
                 const text = new TextDecoder().decode(bytes);
                 stdout += text;

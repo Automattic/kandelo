@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ABI_VERSION, ERRNO } from "../src/generated/abi";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeComputer } from "../src/owner/node/computer";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { programOfAbi } from "./support/program-of-abi";
 
@@ -42,13 +42,13 @@ beforeAll(() => {
 }, 120_000);
 afterAll(() => starter?.cleanup());
 
-async function machine(program: Uint8Array, onOutput: (text: string) => void): Promise<NodeKernelHost> {
+async function machine(program: Uint8Array, onOutput: (text: string) => void): Promise<NodeComputer> {
   const fs = KandeloImageFs.create();
   fs.mkdir("/bin", 0o755);
   fs.writeFile("/bin/start", readFileSync(starter.programPath), 0o755);
   fs.writeFile("/bin/old", program, 0o755);
   const output = (_pid: number, data: Uint8Array) => onOutput(new TextDecoder().decode(data));
-  const host = new NodeKernelHost({ onStdout: output, onStderr: output,
+  const host = new NodeComputer({ onStdout: output, onStderr: output,
   }, { onPtyOutput: output });
   await host.start({ from: await fs.saveImage() });
   return host;

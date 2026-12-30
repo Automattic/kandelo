@@ -83,28 +83,28 @@ program in Safari can hit it.
 ## Workaround and its cost
 
 On JavaScriptCore (detected from the user agent with
-`isJavaScriptCoreUserAgent` in `host/src/runtime-memory-profile.ts`, the
+`isJavaScriptCoreUserAgent` in `host/src/shared/runtime-memory-profile.ts`, the
 same check that selects JSC's process-memory budget):
 
 - Browser process and thread workers keep every instance bound to a shared
-  memory reachable until their program ends (`host/src/wasm-instance-retention.ts`),
+  memory reachable until their program ends (`host/src/program/wasm-instance-retention.ts`),
   so the garbage collector never destroys one while another thread can
   still grow it. Every such instance is recorded: the program's own and its
-  side modules' (`host/src/worker-main.ts`, `host/src/dylink.ts`), the
+  side modules' (`host/src/program/main.ts`, `host/src/program/dylink.ts`), the
   generated modules that resume a fork or a continuation
-  (`host/src/fork-on-demand-resume.ts`), the syscall submit module's (`host/src/syscall-submit.ts`), the memory-fill
-  and memory-group access helpers' (`host/src/memory-fill.ts`,
-  `host/src/memory-group-notification.ts`, whose caches the drain empties
+  (`host/src/program/fork-on-demand-resume.ts`), the syscall submit module's (`host/src/program/syscall-submit.ts`), the memory-fill
+  and memory-group access helpers' (`host/src/program/memory-fill.ts`,
+  `host/src/program/memory-group-notification.ts`, whose caches the drain empties
   first), and the in-thread kernel's (`host/src/direct/`).
 - The worker then drains them, as described below, before it closes, and the
   Worker supervisor calls `terminate()` only after the drain
-  (`host/src/worker-supervisor.ts`). An exited thread's worker therefore ends
+  (`host/src/supervisor/supervisor.ts`). An exited thread's worker therefore ends
   within milliseconds, as on other engines, while its process runs on.
 
 A memory group has a wider lifetime: another process in the same group can
 allocate after one participant exits. The browser kernel worker entry
 therefore reports `MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION` on
-JavaScriptCore (`host/src/browser-kernel-worker-entry.ts`), and the kernel
+JavaScriptCore (`host/src/kernel/browser/kernel-worker.ts`), and the kernel
 creates each group's backing with its whole extent before any participant
 binds. Test fixtures that drive a kernel worker directly report the same flag
 (`host/test/support/fixture-memory-group.ts`). The group page allocator still
@@ -156,7 +156,7 @@ an unused prepared instance or one whose attach was refused.
 
 Retention alone cannot cover worker teardown: a process worker ends at exit
 while the kernel may still grow. So before a worker ends it drains
-(`drainRetainedInstances` in `host/src/wasm-instance-retention.ts`): it
+(`drainRetainedInstances` in `host/src/program/wasm-instance-retention.ts`): it
 drops its instances and, keeping every memory they import alive, has them
 collected until a `FinalizationRegistry` reports each one, driving the full
 collection by cloning those memories' buffers ("How the drain gets its
@@ -303,7 +303,7 @@ programs on webkit-2405, 31 of 35 process Workers were still alive in one run
 and 29 of 50 in another, each keeping its process's 1 GiB reservation. The
 development server, which the browser suites use, keeps the variable and did
 not show it.
-`keepReachable` (`host/src/keep-reachable.ts`) holds the registry now;
+`keepReachable` (`host/src/program/keep-reachable.ts`) holds the registry now;
 `apps/browser-demos/test/bundled-process-churn.spec.ts` runs a production
 build.
 
@@ -316,7 +316,7 @@ its own. Then a change, found before it was merged, left that function with a
 single caller, and the production bundle (terser) moved it back into the
 loader. The development server does not move functions, so only a production
 build showed the second case. Nothing makes a closure for the module now
-(`registerDecodedWasmModuleReflection` in `host/src/wasm-module-reflection.ts`).
+(`registerDecodedWasmModuleReflection` in `host/src/program/wasm-module-reflection.ts`).
 `bundled-process-churn.spec.ts` covers a program with a library too. Its short
 cases need three programs instead of a hundred: they wait until every Worker of
 the computer has ended, as `ended-workers.spec.ts` does.
@@ -393,14 +393,14 @@ stack above). Reproduces on Playwright webkit-2359 (26.6), macOS.
 
 A released Safari (and the WebKit builds Kandelo supports) that runs
 `repro.html` and `repro-faithful.html` without crashing. Then remove
-`host/src/wasm-instance-retention.ts` and its call sites, the
-`drainBeforeEnding` branches in `host/src/worker-entry-browser.ts` and
-`terminateAfterFence` in `host/src/worker-supervisor.ts`, and
+`host/src/program/wasm-instance-retention.ts` and its call sites, the
+`drainBeforeEnding` branches in `host/src/program/browser/program-worker.ts` and
+`terminateAfterFence` in `host/src/supervisor/supervisor.ts`, and
 `holdWorkerExistsLock` with its spec.
 
 Also let memory groups grow on WebKit as they do elsewhere: drop
 `MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION` from
-`host/src/browser-kernel-worker-entry.ts` and
+`host/src/kernel/browser/kernel-worker.ts` and
 `host/test/support/fixture-memory-group.ts`, then the flag itself from
 `crates/runtime-core/src/memory_group.rs` and `tools/xtask/src/dump_abi.rs`.
 This also needs

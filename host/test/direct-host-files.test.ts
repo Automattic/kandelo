@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ABI_SYSCALLS } from "../src/generated/abi";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 // A process Worker opens, reads, writes and closes files in host directories
@@ -45,7 +45,7 @@ async function run(directSyscalls: boolean, ...args: string[]) {
   let output = "";
   let opened = () => {};
   const left = new Promise<void>((resolve) => { opened = resolve; });
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     extraMounts: [{ mountPoint: "/mnt/work", hostPath, uid: 1000, gid: 1000 }],
     onStdout: (_pid, bytes) => {
       output += new TextDecoder().decode(bytes);

@@ -10,7 +10,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
-import { resolveBinary } from '../src/binary-resolver';
+import { resolveBinary } from '../src/shared/binary-resolver';
 import {
   CH_ARGS,
   CH_ARG_SIZE,
@@ -28,9 +28,9 @@ import {
 } from '../src/generated/abi';
 import { compileSdkFixture } from './support/compile-sdk-fixture';
 import { writeGroupHolder } from './support/group-holder';
-import { buildDlopenImports } from '../src/worker-main';
-import { GroupProcessAddressSpace } from '../src/process-address-space';
-import { processDataView } from '../src/process-memory-views';
+import { buildDlopenImports } from '../src/program/main';
+import { GroupProcessAddressSpace } from '../src/program/process-address-space';
+import { processDataView } from '../src/program/process-memory-views';
 import { KGPU2_IMPORT, KGPU2_MODULE } from '../src/generated/program-extensions';
 
 const root = resolve(import.meta.dirname, '../..');

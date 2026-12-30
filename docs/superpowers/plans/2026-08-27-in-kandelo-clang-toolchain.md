@@ -819,7 +819,7 @@ describe("clang compiles and runs in-guest", () => {
 ```
 
 (Match the exact `spawnFromVfs`/`NodeKernelHost` option names to
-`host/src/node-kernel-host.ts`; adjust `/bin/bash` if the SDK image's shell
+`host/src/owner/node/computer.ts`; adjust `/bin/bash` if the SDK image's shell
 path differs. The `/home/hello.c` file is already written by the SDK image
 builder.)
 

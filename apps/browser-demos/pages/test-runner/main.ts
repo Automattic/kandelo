@@ -1,14 +1,14 @@
 /**
- * Browser test runner — runs individual wasm test programs via BrowserKernel.
+ * Browser test runner — runs individual wasm test programs via BrowserComputer.
  *
  * Exposes window.__runTest(wasmBytes) for Playwright to call.
- * Each call creates a fresh BrowserKernel, runs the program, cleans up,
+ * Each call creates a fresh BrowserComputer, runs the program, cleans up,
  * and returns { exitCode, stdout, stderr, hostDiagnostics }.
  */
-import { BrowserKernel, type BrowserMachine, internals } from "@host/browser-kernel-host";
+import { BrowserComputer, type BrowserMachine, internals } from "@host/owner/browser/computer";
 import { writeVfsBinary } from "../../../../images/vfs/lib/image-helpers";
-import type { HostDiagnostic } from "@host/host-diagnostic";
-import type { WasmModuleCacheStats } from "@host/wasm-module-cache";
+import type { HostDiagnostic } from "@host/shared/host-diagnostic";
+import type { WasmModuleCacheStats } from "@host/kernel/wasm-module-cache";
 import type { BrowserCorsProxyConfig } from "@host/networking/web-gateway";
 import pcmAudioWorkletUrl from "@host/audio/pcm-audio-worklet.js?url";
 import {
@@ -59,7 +59,7 @@ interface AudioTestResult extends AudioTestSnapshot {
 }
 
 interface AudioTestSession {
-  kernel: BrowserKernel;
+  kernel: BrowserComputer;
   stdout: string;
   stderr: string;
   hostDiagnostics: string[];
@@ -273,7 +273,7 @@ async function init() {
     let session: AudioTestSession | null = null;
     const decoder = new TextDecoder();
     const hostDiagnostics: string[] = [];
-    const kernel = new BrowserKernel({
+    const kernel = new BrowserComputer({
       onStdout: (_pid: number, data: Uint8Array) => {
         if (session) session.stdout += decoder.decode(data);
       },
@@ -408,7 +408,7 @@ async function init() {
     }
     const vfsImage = await finalizeKernelOwnedImage(buildFs);
 
-    const kernel = new BrowserKernel({
+    const kernel = new BrowserComputer({
       // Null exercises an embedder with direct guest fetches. Undefined keeps
       // this runner's usual explicit proxy, whose requests the service worker
       // must preserve rather than treating them as unwrapped guest traffic.

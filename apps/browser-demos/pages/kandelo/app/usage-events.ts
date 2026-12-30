@@ -11,7 +11,7 @@
  * and the visitor has not opted out (see lib/usage-stats.ts).
  */
 import { bucket, usageStats, valueAllowed, viteEnv, type UsageEventName, type UsageProps } from "../../../lib/usage-stats";
-import type { KernelHost, MachineProgress, MountSource } from "../../../../../web-libs/kandelo-session/src/kernel-host";
+import type { ActiveComputer, MachineProgress, MountSource } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { LOCAL_VFS_IMAGE_REF, type ComputerLibrarySnapshot, type ComputerRetention, type StoredComputer } from "../../../../../web-libs/kandelo-session/src/computer-library";
 import type { SessionState } from "../../../lib/network-session";
 import type { ExchangeOfferItem, ExchangeOfferSource, ExchangeSession } from "../../../../../web-libs/kandelo-session/src/exchange-session";
@@ -331,9 +331,9 @@ export function failedStage(boot: Pick<ActiveBoot, "stage" | "progress">): BootS
  * boot, running completes it and error fails it. A boot that starts after
  * another one finished is a switch to a different computer.
  */
-export function trackBoots(host: KernelHost): () => void {
+export function trackBoots(host: ActiveComputer): () => void {
   let finishedBefore = false;
-  const onStatus = (status: ReturnType<KernelHost["getStatus"]>) => {
+  const onStatus = (status: ReturnType<ActiveComputer["getStatus"]>) => {
     if (status === "booting") {
       if (activeBoot) return;
       activeBoot = { startedAt: performance.now() };

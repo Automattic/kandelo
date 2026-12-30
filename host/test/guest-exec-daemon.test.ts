@@ -10,7 +10,7 @@ import { createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { GuestExecDaemon, type GuestExecHost } from "../src/guest-exec-daemon";
+import { GuestExecDaemon, type GuestExecHost } from "../src/owner/node/guest-exec-daemon";
 import {
   FrameKind,
   FrameReader,
@@ -20,7 +20,7 @@ import {
   encodeSignal,
   encodeStart,
   type GuestExecFrame,
-} from "../src/guest-exec-protocol";
+} from "../src/owner/node/guest-exec-protocol";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();

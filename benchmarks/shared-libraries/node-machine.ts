@@ -1,15 +1,15 @@
 /** One measured Node machine in its own process, driven by measure.ts. */
 import { readFileSync } from "node:fs";
-import { NodeKernelHost, internals } from "../../host/src/node-kernel-host";
+import { NodeComputer, internals } from "../../host/src/owner/node/computer";
 import { GPU_LAUNCH, MeasuredMachine } from "./machine";
 
-let host: NodeKernelHost | undefined;
+let host: NodeComputer | undefined;
 let errors = "";
 const machine = new MeasuredMachine(() => internals(host!));
 const methods: Record<string, (...args: any[]) => Promise<unknown>> = {
   async boot(image: string, gpu: boolean) {
     if (gpu) machine.launch = GPU_LAUNCH;
-    host = new NodeKernelHost({
+    host = new NodeComputer({
       maxWorkers: 4,
       onStdout: (_pid, data) => machine.write(data),
       onStderr: (_pid, data) => { errors += new TextDecoder().decode(data); },

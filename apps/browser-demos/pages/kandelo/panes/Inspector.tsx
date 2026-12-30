@@ -1,11 +1,11 @@
 // Inspector pane — live internals tabs.
 //
-// Each tab reads through the KernelHost interface. Methods whose live
+// Each tab reads through the ActiveComputer interface. Methods whose live
 // kernel-side endpoints are unavailable throw a clear "not implemented"
 // error; the pane catches those and renders a host-endpoint placeholder.
 
 import * as React from "react";
-import { useKernelHost, useDmesg, useLazyDownloadSummaries, useStatus } from "../kernel-host/react";
+import { useActiveComputer, useDmesg, useLazyDownloadSummaries, useStatus } from "../kernel-host/react";
 import type {
   DmesgLine, ProcessEvent, ProcessInfo, MountInfo, KernelStateKV,
   MemMapEntry, SyscallEvent, VfsDirent, LazyDownloadEvent, LazyDownloadSummary,
@@ -106,7 +106,7 @@ type LoadState<T> =
  * trigger a re-run. Defaults to "any event."
  */
 function useProcessEventBump(match?: (event: ProcessEvent) => boolean): number {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const [n, setN] = React.useState(0);
   React.useEffect(() => {
     return host.subscribeProcessEvents((event) => {
@@ -158,7 +158,7 @@ const MissingEndpoint: React.FC<{ label: string; detail: string }> = ({ label, d
     </div>
     <div style={{ marginTop: 12, color: "var(--k-text-faint)", fontSize: 11 }}>
       Wire this when the matching method on{" "}
-      <code style={{ color: "var(--k-accent-ink)" }}>LiveKernelHost</code> is implemented.
+      <code style={{ color: "var(--k-accent-ink)" }}>ActiveComputer</code> is implemented.
       See{" "}
       <code style={{ color: "var(--k-accent-ink)" }}>
         design_handoff_kandelo_ui/kernel-host-contract.md
@@ -182,7 +182,7 @@ const ErrorBox: React.FC<{ message: string }> = ({ message }) => (
 // ── Procs ─────────────────────────────────────────────────────────────────
 
 const ProcsTab: React.FC = () => {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   // Re-fetch the process table on every spawn/exec/exit. The host already
   // knows when these happen (kernel-worker posts exit messages, spawn
   // resolves on the main thread); we just re-run the snapshot loader.
@@ -256,7 +256,7 @@ const ProcsTab: React.FC = () => {
 };
 
 const ProcessMemoryDetails: React.FC<{ pid: number; bump: number }> = ({ pid, bump }) => {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const state = useAsyncOnce<MemMapEntry[]>(() => host.readMemMap(pid), [host, pid, bump]);
   return (
     <div style={{ borderTop: "1px solid var(--k-border)", borderBottom: "1px solid var(--k-border)" }}>
@@ -284,7 +284,7 @@ const ProcessMemoryDetails: React.FC<{ pid: number; bump: number }> = ({ pid, bu
 // ── VFS browser ───────────────────────────────────────────────────────────
 
 const VfsTab: React.FC = () => {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const [path, setPath] = React.useState("/");
   const [selected, setSelected] = React.useState<{ path: string; entry: VfsDirent } | null>(null);
   const [refresh, setRefresh] = React.useState(0);
@@ -462,7 +462,7 @@ const FilePreview: React.FC<{
   entry: VfsDirent;
   onClose: () => void;
 }> = ({ path, entry, onClose }) => {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const state = useAsyncOnce<Uint8Array>(() => host.readFile(path), [host, path]);
   return (
     <div style={{
@@ -617,7 +617,7 @@ function decodePreview(bytes: Uint8Array): { text: string; binary: boolean } {
 // ── Config ────────────────────────────────────────────────────────────────
 
 const ConfigTab: React.FC = () => {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const status = useStatus();
   const [revision, refresh] = React.useReducer(value => value + 1, 0);
   const librarySnapshot = useComputerLibrary(host.computers);
@@ -755,7 +755,7 @@ const MemMapTable: React.FC<{ entries: MemMapEntry[] }> = ({ entries }) => {
 // ── Syscalls ──────────────────────────────────────────────────────────────
 
 const SyscallsTab: React.FC = () => {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const [events, setEvents] = React.useState<SyscallEvent[]>([]);
   const [missingMsg, setMissingMsg] = React.useState<string | null>(null);
   const [recording, setRecording] = React.useState(true);

@@ -2588,7 +2588,7 @@ pub trait SharedMappingIo {
 ///
 /// A backend that cannot promise stable object identity reports `st_ino = 0`.
 /// That is the contract, written on the `PlatformIO` backend interface in
-/// `host/src/types.ts`, and this is the kernel side that consumes it. It is
+/// `host/src/shared/types.ts`, and this is the kernel side that consumes it. It is
 /// load-bearing across the host/kernel boundary rather than an incidental
 /// sanity check, which is why it is stated as a rule in both places instead of
 /// being left as two predicates that happen to agree.

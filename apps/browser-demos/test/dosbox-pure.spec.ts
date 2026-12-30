@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { dosSmokeImage } from "../../../packages/registry/dosbox-pure/test/fixtures";
 
 test.use({ serviceWorkers: "block" });
@@ -16,12 +16,12 @@ test(`DOSBox Pure interprets VGA, BIOS keyboard and DOS filesystem calls${suspen
   const moduleUrl = (path: string) => new URL(`/@fs/${fileURLToPath(new URL(path, import.meta.url))}`, baseURL).href;
   try {
     await page.evaluate(async urls => {
-      const { BrowserKernel, internals } = await import(urls.kernel);
+      const { BrowserComputer, internals } = await import(urls.kernel);
       const { attachCanvas } = await import(urls.canvas);
       const { BrowserInputSource } = await import(urls.input);
       const state = { stderr: "", kernel: null as any, child: null as any, detach: null as any };
       (window as any).__dosTest = Object.assign(state, { internals });
-      const kernel = state.kernel = new BrowserKernel({
+      const kernel = state.kernel = new BrowserComputer({
         onStderr: (_pid: number, bytes: Uint8Array) => { state.stderr += new TextDecoder().decode(bytes); },
       });
       await kernel.start({
@@ -44,7 +44,7 @@ test(`DOSBox Pure interprets VGA, BIOS keyboard and DOS filesystem calls${suspen
       state.detach = attachCanvas(canvas, internals(kernel).framebuffers, child.pid, { getProcessMemory: () => undefined });
       internals(kernel).attachInputSource(new BrowserInputSource(canvas, { pointer: false }));
     }, {
-      kernel: moduleUrl("../../../host/src/browser-kernel-host.ts"),
+      kernel: moduleUrl("../../../host/src/owner/browser/computer.ts"),
       canvas: moduleUrl("../../../host/src/framebuffer/canvas-renderer.ts"),
       input: moduleUrl("../../../host/src/input/browser-input-source.ts"),
     });

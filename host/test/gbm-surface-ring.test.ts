@@ -1,8 +1,8 @@
 import { beforeAll, describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
-import { resolveRootfsArtifact } from "../src/node-kernel-host";
+import { resolveRootfsArtifact } from "../src/owner/node/computer";
 import { groupedFixture, runCentralizedProgram } from "./centralized-test-helper";
-import { resolveBinary } from "../src/binary-resolver";
+import { resolveBinary } from "../src/shared/binary-resolver";
 
 const programBinary = resolveBinary("programs/gbm_surface_smoke.wasm");
 // WHY: source-checkout provenance checks are artifact preparation. Keep the

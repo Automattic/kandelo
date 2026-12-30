@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { ABI_SYSCALLS } from "../../../host/src/generated/abi";
-import type { DirectSyscallCount } from "../../../host/src/process-answers";
+import type { DirectSyscallCount } from "../../../host/src/owner/process-answers";
 import { DIRECT_FILE_READS_SOURCE, buildDirectFileReadsStorage } from "../../../host/test/fixtures/direct-file-reads";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { opfsTest as test } from "./support/opfs-page";
@@ -45,15 +45,15 @@ for (const directSyscalls of mode === "warm" || mode === "churn" ? [true] : [tru
     page.on("pageerror", error => errors.push(error.message));
     page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+    const module = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
     const result = await page.evaluate(async ({ url, root, mode, directSyscalls }) => {
-      const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
+      const { BrowserComputer, internals } = await import(/* @vite-ignore */ url);
       const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
       const kernelWasm = await (await fetch("/__reads_kernel")).arrayBuffer();
       const image = await (await fetch("/__reads_image")).arrayBuffer();
       const opfs = await navigator.storage.getDirectory();
       const name = `direct-reads-${crypto.randomUUID()}`;
-      const kernel = new BrowserKernel({
+      const kernel = new BrowserComputer({
         onStdout: (_pid: number, data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
         onStderr: (_pid: number, data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
         onHostDiagnostic: (value: unknown) => { state.diagnostics.push(value); },

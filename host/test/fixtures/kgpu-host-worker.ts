@@ -3,7 +3,7 @@
 // WHY a Worker of its own: the kernel worker must run off the main thread,
 // and each scenario needs a memory-group launch and direct inspection of the
 // kgpu device (pinned frames, images, the GPU host's status) that
-// NodeKernelHost hides behind its worker protocol. The GPU worker is the
+// NodeComputer hides behind its worker protocol. The GPU worker is the
 // real one (src/kgpu/gpu-worker-node.ts) with the real executor module; only
 // its WebGL 2 context is a test double, supplied the way an embedder
 // supplies a factory. Scenarios that must catch work in flight hold the GPU
@@ -13,17 +13,17 @@
 import { giveInput, reportDisplay } from "../support/machine-requests.ts";
 import { parentPort, workerData } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
-import { CentralizedKernelWorker } from '../../src/kernel-worker';
+import { KernelDriver } from '../../src/kernel/driver';
 import { fixtureGroupBudget, fixtureMemoryGroup, pinnedFrames } from '../support/fixture-memory-group';
 import { fixturePrograms } from '../support/fixture-programs';
-import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
+import { retryKernelEntryResult as retry } from '../../src/kernel/entry-retry';
 import { NodePlatformIO } from '../../src/vfs/host-directories';
-import { configureRootfsOverlayFromImage } from '../../src/process-lifecycle';
+import { configureRootfsOverlayFromImage } from '../../src/kernel/process-lifecycle';
 import { createClosedLazyAssetFetcher } from '../../src/vfs/closed-lazy-assets';
 import { imageReadFromContainer } from '../../src/vfs/deferred-fetch';
-import { NodeWorkerAdapter, type WorkerHandle } from '../../src/worker-adapter';
-import { createNodeGpuWorker, nodeKgpuConfig } from '../../src/kgpu-node';
-import { createNodeForkResumeServiceWorker } from '../../src/fork-resume-service-node';
+import { NodeWorkerAdapter, type WorkerHandle } from '../../src/shared/worker-adapter';
+import { createNodeGpuWorker, nodeKgpuConfig } from '../../src/kgpu/node/start';
+import { createNodeForkResumeServiceWorker } from '../../src/kernel/node/fork-resume-service';
 
 const { scenario, renderer } = workerData as { scenario: string; renderer: 'webgl2' | 'null' };
 /** The image path the scenarios launch; `run` and `run-crash` launch
@@ -128,7 +128,7 @@ async function execute() {
     ...(scenario === 'run-display-novblank' ? { testHooks: { stopVblanks: true } }
       : workerData.testHooks ? { testHooks: workerData.testHooks } : {}) };
   const programs = fixturePrograms(() => kernel, { adapter: new NodeWorkerAdapter(), report: message => diagnostics.push(message) });
-  const kernel: CentralizedKernelWorker = new CentralizedKernelWorker({
+  const kernel: KernelDriver = new KernelDriver({
     kernelMaxPages: 1024, kgpu,
     memoryGroups: fixtureGroupBudget(2048 * 65536),
     // The programs that fork resume on demand, as SDK programs do by default.

@@ -7,7 +7,7 @@ export function auditBrowserMessageTypes(candidate = "KernelToMainMessage"): str
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
   const virtualFile = resolve(root, "__memory_boundary_type_probe.ts");
   const source = `
-    import type { KernelToMainMessage } from "../../host/src/browser-kernel-protocol";
+    import type { KernelToMainMessage } from "../../host/src/owner/browser/messages";
     type Candidate = ${candidate};
     type GuestMemory = WebAssembly.Memory;
     type SharedBacking = SharedArrayBuffer;

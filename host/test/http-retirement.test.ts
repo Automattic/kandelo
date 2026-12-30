@@ -2,18 +2,18 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeComputer } from "../src/owner/node/computer";
 import { httpRetirementImage } from "./fixtures/http-retirement-image";
 import { exerciseHttpRetirement, HttpRetirementTranscript } from "./fixtures/http-retirement-workload";
 
 test("persistent Node HTTP timeout waves retire only host and unaccepted owners", async () => {
   const directory = mkdtempSync(join(tmpdir(), "kandelo-http-retirement-"));
   const transcript = new HttpRetirementTranscript();
-  let host: NodeKernelHost | undefined;
+  let host: NodeComputer | undefined;
   let closed = true;
   try {
     const image = httpRetirementImage(directory);
-    host = new NodeKernelHost({
+    host = new NodeComputer({
       maxWorkers: 1,
       maxPages: 1024,
       onStdout: (_pid, bytes) => transcript.append(bytes),

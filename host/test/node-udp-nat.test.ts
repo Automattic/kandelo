@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as dgram from "node:dgram";
 import { TcpNetworkBackend } from "../src/networking/tcp-backend";
-import { NodeKernelHost } from "../src/node-kernel-host";
-import type { UdpDatagram } from "../src/types";
+import { NodeComputer } from "../src/owner/node/computer";
+import type { UdpDatagram } from "../src/shared/types";
 
 // The kernel delivers loopback itself, so only a test hands the gateway a
 // loopback destination: it stands for a server beyond the machine.
@@ -40,7 +40,7 @@ describe("UDP beyond the machine on the Node host", () => {
   });
 
   it("is refused without the TCP egress link it uses", async () => {
-    const host = new NodeKernelHost({ enableUdpNetwork: true });
+    const host = new NodeComputer({ enableUdpNetwork: true });
     await expect(host.start({ from: "host", kernel: new ArrayBuffer(0) })).rejects.toThrow("enableUdpNetwork needs enableTcpNetwork");
   });
 

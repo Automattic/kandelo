@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { tryResolveBinaries } from "../src/binary-resolver";
+import { tryResolveBinaries } from "../src/shared/binary-resolver";
 import { resolveImageOwnedLazyAsset } from "../src/vfs/vfs-asset-group-reference";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { tryResolveRootfsArtifact } from "./support/rootfs-artifact";

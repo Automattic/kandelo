@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  createWasmPosixKernelTestHarness,
-  WasmPosixKernel,
+  createKernelInstanceTestHarness,
+  KernelInstance,
   type KernelCallbacks,
-} from "../src/kernel";
+} from "../src/kernel/instance";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 
 const ENOSYS = 38;
@@ -31,9 +31,9 @@ function kernelHarness(
   exports: Record<string, unknown> = {},
   pointerWidth: 4 | 8 = 4,
   callbacks: KernelCallbacks = {},
-): { kernel: WasmPosixKernel & Record<string, any>; memory: WebAssembly.Memory } {
+): { kernel: KernelInstance & Record<string, any>; memory: WebAssembly.Memory } {
   const memory = new WebAssembly.Memory({ initial: 2, maximum: 2 });
-  const kernel = createWasmPosixKernelTestHarness({
+  const kernel = createKernelInstanceTestHarness({
     memory,
     callbacks,
     pointerWidth,
@@ -51,12 +51,12 @@ function kernelHarness(
       4,
       [],
     ),
-  }) as WasmPosixKernel & Record<string, any>;
+  }) as KernelInstance & Record<string, any>;
   return { kernel, memory };
 }
 
 function importsOf(
-  kernel: WasmPosixKernel & Record<string, any>,
+  kernel: KernelInstance & Record<string, any>,
   memory: WebAssembly.Memory,
 ): { env: Record<string, (...args: any[]) => any> } {
   return kernel.testAuthority.buildImportObject(memory) as {

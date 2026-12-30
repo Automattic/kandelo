@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { resolveBinary } from "../../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../../host/src/shared/binary-resolver";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
 import { assertTracingOutput } from "./component-assertions";
 

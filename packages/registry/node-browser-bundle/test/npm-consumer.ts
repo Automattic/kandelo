@@ -1,6 +1,6 @@
 // Shared execution assertions promoted from the qualified npm consumer runner.
 // No automatic retries. Invocation limits include descendant retirement.
-import type { NodeMachine, NodeMachineOptions } from '../../../../host/src/node-kernel-host';
+import type { NodeMachine, NodeMachineOptions } from '../../../../host/src/owner/node/computer';
 type Host = Pick<NodeMachine, 'start' | 'spawn' | 'subscribeDestroyProgress' | 'destroy' | 'enumProcs' | 'readDirFromVfs' | 'readFileFromVfs'>;
 type Options = NodeMachineOptions;
 export async function runNpmCases(image: Uint8Array, kernel: Uint8Array, inventory: any, createHost: (options: Options) => Host, checkpoint: (receipt: any) => void = () => { }, readinessStartedAt?: number) {

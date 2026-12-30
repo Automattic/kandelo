@@ -1,4 +1,4 @@
-import { BrowserKernel, internals } from "../../../../../host/src/browser-kernel-host";
+import { BrowserComputer, internals } from "../../../../../host/src/owner/browser/computer";
 import { createEmptyBuildFs } from "../../../../../apps/browser-demos/lib/kernel-owned-boot";
 import {
   ensureDir,
@@ -38,7 +38,7 @@ function stressSource(iteration: number): string {
 }
 
 async function waitForProcessMemory(
-  kernel: BrowserKernel,
+  kernel: BrowserComputer,
   pid: number,
 ): Promise<number> {
   const deadline = Date.now() + 10_000;
@@ -50,7 +50,7 @@ async function waitForProcessMemory(
   throw new Error(`pid ${pid} did not appear in enumProcs`);
 }
 
-async function processLeaked(kernel: BrowserKernel, pid: number): Promise<boolean> {
+async function processLeaked(kernel: BrowserComputer, pid: number): Promise<boolean> {
   const deadline = Date.now() + 5_000;
   while (Date.now() < deadline) {
     const procs = await internals(kernel).enumProcs();
@@ -61,7 +61,7 @@ async function processLeaked(kernel: BrowserKernel, pid: number): Promise<boolea
 }
 
 async function runOne(
-  kernel: BrowserKernel,
+  kernel: BrowserComputer,
   iteration: number,
 ): Promise<IterationResult> {
   const { pid, exit } = await kernel.spawn(
@@ -89,7 +89,7 @@ async function main(): Promise<void> {
   let stdout = "";
   let stderr = "";
   const decoder = new TextDecoder();
-  let kernel: BrowserKernel | null = null;
+  let kernel: BrowserComputer | null = null;
 
   try {
     const [kernelBytes, jsBytes] = await Promise.all([
@@ -112,7 +112,7 @@ async function main(): Promise<void> {
     writeVfsBinary(memfs, JS_PATH, new Uint8Array(jsBytes));
     const vfsImage = await memfs.saveImage();
 
-    kernel = new BrowserKernel({
+    kernel = new BrowserComputer({
       maxWorkers: 2,
       maxPages: MAX_PROCESS_PAGES,
       onStdout: (_pid, data) => { stdout += decoder.decode(data); },

@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { MockWorkerHandle } from "../src/worker-adapter";
-import { createWorkerQuiescence } from "../src/worker-quiescence";
-import { ProcessGenerationObservations } from "../src/process-generation-observation";
-import { programWorkerEvents } from "../src/program-worker-events";
+import { MockWorkerHandle } from "../src/shared/worker-adapter";
+import { createWorkerQuiescence } from "../src/program/worker-quiescence";
+import { ProcessGenerationObservations } from "../src/shared/process-generation-observation";
+import { programWorkerEvents } from "../src/kernel/program-worker-events";
 import { WORKER_LEFT } from "../src/generated/abi";
-import type { CentralizedKernelWorker } from "../src/kernel-worker";
+import type { KernelDriver } from "../src/kernel/driver";
 
 const PID = 41, OTHER = 73, THREAD = 101;
 
@@ -23,7 +23,7 @@ function listenerControl(ptrWidth: 4 | 8) {
   const finalizations = vi.fn(), diagnostics = vi.fn(), timerDispatches = vi.fn();
   const failIfHeldLock = vi.fn(() => false);
   // The rule is the kernel's (runtime_core::worker_left).
-  const workerLeft = vi.fn<CentralizedKernelWorker["workerLeft"]>(() => WORKER_LEFT.failed);
+  const workerLeft = vi.fn<KernelDriver["workerLeft"]>(() => WORKER_LEFT.failed);
   const intentionallyTerminated = new WeakSet<object>(), ended = new WeakSet<object>();
   const events = programWorkerEvents<ReturnType<typeof makeGeneration>>({
     kernel: () => ({ sharedLibraries: { listen() {} }, connectForkResume: unexpected, rememberForkResumeModule: unexpected,

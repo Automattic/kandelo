@@ -68,7 +68,7 @@
 
 ### Task 1.3: Read v3 images on every host
 
-**Files:** `crates/kandelo-image-module/src/lib.rs` tests; `host/src/vfs/vfs-image-transport.ts`, `host/src/kernel-worker.ts` (container assumptions); `host/test/kifs-v3-image.test.ts`; `apps/browser-demos/test/kifs-v3-image.spec.ts`; `tools/xtask/src/vfs_image_describe.rs`, `vfs_image_build.rs`, `vfs_image_build/{layout,shell}.rs`.
+**Files:** `crates/kandelo-image-module/src/lib.rs` tests; `host/src/vfs/vfs-image-transport.ts`, `host/src/kernel/driver.ts` (container assumptions); `host/test/kifs-v3-image.test.ts`; `apps/browser-demos/test/kifs-v3-image.spec.ts`; `tools/xtask/src/vfs_image_describe.rs`, `vfs_image_build.rs`, `vfs_image_build/{layout,shell}.rs`.
 
 **Produces:** `cargo xtask vfs-image-convert <in> <out>`: writes any image as a zstd v3 image. PR 2 uses it to compare builds.
 
@@ -116,7 +116,7 @@
 
 ### Task 2.3: Export v3 disks
 
-**Files:** `kifs_export.rs`, `host/src/node-kernel-host.ts`, `host/src/browser-kernel-host.ts`, import dialog.
+**Files:** `kifs_export.rs`, `host/src/owner/node/computer.ts`, `host/src/owner/browser/computer.ts`, import dialog.
 
 - [x] Tests: export from a live v3 computer and from an unsaved one, boot the result on Node and in a browser. Lazy URLs become absolute as today. An old loader's container check refuses a v3 file by its magic number.
 - [x] Commit.

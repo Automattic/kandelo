@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { BrowserKernel } from "@host/browser-kernel-host";
+import type { BrowserComputer } from "@host/owner/browser/computer";
 import { UnconfirmedPersistentKernelQuiescence, withPersistentKernelCleanup } from "./persistent-kernel-lifecycle";
 
 test("successful persistent operations return only after cleanup", async () => {
@@ -41,7 +41,7 @@ test("ordinary dual failure retains both original errors", async () => {
 });
 
 test("unconfirmed cleanup retains the kernel ownership brand and both failures", async () => {
-  const kernel = {} as BrowserKernel;
+  const kernel = {} as BrowserComputer;
   const operationError = new Error("export EIO");
   const destroyError = new Error("OPFS close failed");
   const cleanupError = new UnconfirmedPersistentKernelQuiescence(kernel, { cause: destroyError });

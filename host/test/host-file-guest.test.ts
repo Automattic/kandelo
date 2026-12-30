@@ -12,8 +12,8 @@ import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { resolveBinary, tryResolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { resolveBinary, tryResolveBinary } from "../src/shared/binary-resolver";
+import { NodeComputer } from "../src/owner/node/computer";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const cc = join(repoRoot, "sdk/bin/wasm32posix-cc");
@@ -177,7 +177,7 @@ async function run(args: string[] = [], during: (work: string) => Promise<void> 
   }
   let output = "";
   const collect = (_pid: number, bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     extraMounts: [{ mountPoint: "/work", hostPath: work }],
     onStdout: collect,
     onStderr: collect,

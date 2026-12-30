@@ -1,6 +1,6 @@
-import { BrowserKernel } from "../../host/src/browser-kernel-host";
+import { BrowserComputer } from "../../host/src/owner/browser/computer";
 
-let active: {host:BrowserKernel;directory?:string} | undefined;
+let active: {host:BrowserComputer;directory?:string} | undefined;
 export async function runRustBrowserDebuggee(options: {
   origin:string; image:boolean; kernel:boolean; argv:string[]; env:string[];
 }): Promise<number> {
@@ -11,8 +11,8 @@ export async function runRustBrowserDebuggee(options: {
       const text = bytes ? decoders[stream].decode(bytes,{stream:true}) : decoders[stream].decode();
       outputDone = outputDone.then(() => (globalThis as any).__rustDebugOutput(stream,text));
     };
-    const host = new BrowserKernel({ onStdout:(_pid: number, data: Uint8Array) => output('stdout',data), onStderr:(_pid: number, data: Uint8Array) => output('stderr',data) });
-    const state: {host:BrowserKernel;directory?:string} = {host};
+    const host = new BrowserComputer({ onStdout:(_pid: number, data: Uint8Array) => output('stdout',data), onStderr:(_pid: number, data: Uint8Array) => output('stderr',data) });
+    const state: {host:BrowserComputer;directory?:string} = {host};
     active = state;
     const kernelWasm = options.kernel ? await (await fetch(options.origin+'/kernel.wasm')).arrayBuffer() : undefined;
     if (options.image) {

@@ -438,7 +438,7 @@ function checkRootfsAliasProjection(selected, sources) {
   if (rootfs.load !== "lazy") {
     throw new Error("platform-rootfs must stay lazy in the Pages registry");
   }
-  const hostSource = sourceNamed(sources, "browser-kernel-default-artifacts.ts");
+  const hostSource = sourceNamed(sources, "kernel-default-artifacts.ts");
   if (hostSource.includes(`from "${rootfsAlias}?url"`)) {
     throw new Error(
       "platform-rootfs is statically imported through @rootfs-vfs, which would " +
@@ -767,7 +767,7 @@ function extractDynamicImports(source) {
 
 function requireExactBrowserSourceKinds(sources) {
   for (const name of [
-    "browser-kernel-default-artifacts.ts",
+    "kernel-default-artifacts.ts",
     "vite.config.ts",
     "live-setup.ts",
     "optional-demo-vfs.ts",
@@ -833,7 +833,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     rosterPath: resolve(repoRoot, "apps/browser-demos/pages/kandelo/gallery-roster.json"),
     browserDepsPath: resolve(repoRoot, "run.sh"),
     browserSources: [
-      resolve(repoRoot, "host/src/browser-kernel-default-artifacts.ts"),
+      resolve(repoRoot, "host/src/owner/browser/kernel-default-artifacts.ts"),
       resolve(repoRoot, "apps/browser-demos/vite.config.ts"),
       resolve(repoRoot, "apps/browser-demos/pages/kandelo/kernel-host/live-setup.ts"),
       resolve(repoRoot, "apps/browser-demos/pages/kandelo/kernel-host/optional-demo-vfs.ts"),

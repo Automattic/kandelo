@@ -206,7 +206,7 @@ its own.
 ### How existing host-fed devices work
 
 The model is the evdev path. The host's `injectInputEvent`
-(`host/src/kernel-worker.ts:30499-30520`) calls the `kernel_input_event`
+(`host/src/kernel/driver.ts:30499-30520`) calls the `kernel_input_event`
 export (`wasm_api.rs:14016`). That export runs `push_event`
 (`crates/runtime-core/src/input/dispatch.rs:21`), which fans the record
 out to every OFD whose `input_state` names the device. The host then
@@ -271,10 +271,10 @@ clipboard text the host most recently offered":
   bounded timeout passes. While an offer is pending, the worker checks
   `kernel_clipboard_ack` after each kernel entry, next to the existing
   post-syscall `kernel_drain_wakeup_events` drain
-  (`kernel-worker.ts:15701`). Nothing is checked when no offer is
+  (`kernel/driver.ts:15701`). Nothing is checked when no offer is
   pending. This avoids a new kernel→host import or a new wakeup type.
 - `BrowserKernel` gets `offerClipboardText(text)` through a new
-  request/response pair in `browser-kernel-protocol.ts`, alongside
+  request/response pair in `owner/browser/messages.ts`, alongside
   `InputEventInjectMessage`. `NodeKernelHost` gets the same method with
   the same result type. On Node it is a real API for embedders and
   tests, not a no-op. The only browser-only part is the gesture in
@@ -317,7 +317,7 @@ once real Hyprland replaces `wlcompositor`. A compositor that reads
 
 The cheaper route needs no kernel change. The host writes the text to
 a file through the existing VFS write RPC (`writeFileToVfs`,
-`host/src/browser-kernel-host.ts:1429`, `host/src/node-kernel-host.ts:
+`host/src/owner/browser/computer.ts:1429`, `host/src/owner/node/computer.ts:
 986`), and a guest loop polls for the file, as the ScummVM upload
 watcher does (`SCUMMVM_LAUNCH_SCRIPT`,
 `images/vfs/scripts/build-source-rootfs-shell-image.ts:309-338`, with a

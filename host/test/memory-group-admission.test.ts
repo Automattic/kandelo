@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createCentralizedKernelWorkerTestDouble } from '../src/kernel-worker';
-import { KernelEntryGate, createKernelEntryGatedInstance, KernelReentrantEntryError } from '../src/kernel-entry-gate';
-import { allocateKernelScratchRegion } from '../src/kernel-scratch';
+import { createKernelDriverTestDouble } from '../src/kernel/driver';
+import { KernelEntryGate, createKernelEntryGatedInstance, KernelReentrantEntryError } from '../src/kernel/entry-gate';
+import { allocateKernelScratchRegion } from '../src/kernel/scratch';
 import { CH_TOTAL_SIZE, MEMORY_GROUP_PROTOCOL as P } from '../src/generated/abi';
 import { createKernelScratchTestInstance } from './support/kernel-scratch-instance';
 
@@ -32,7 +32,7 @@ function harness(pointerWidth: 4 | 8 = 4) {
   const instance = createKernelEntryGatedInstance(raw, gate);
   const scratch = allocateKernelScratchRegion(memory, instance.exports.kernel_alloc_scratch as (size: number) => number | bigint,
     CH_TOTAL_SIZE, pointerWidth, 'group admission test', instance);
-  const worker = createCentralizedKernelWorkerTestDouble();
+  const worker = createKernelDriverTestDouble();
   worker.testAuthority.initializeKernelForTest({ instance, gate, mainScratch: scratch });
   return { worker, instance, implementations, memory };
 }

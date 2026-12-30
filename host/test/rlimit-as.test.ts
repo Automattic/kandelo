@@ -7,7 +7,7 @@
  * 256 MiB under the constrained profile browsers on small-reservation-pool
  * devices (iOS Safari) select. That bound is invisible to a guest unless getrlimit reports
  * it, and a guest told the limit is infinite will size allocations it cannot
- * have. See host/src/runtime-memory-profile.ts for why the budgets differ.
+ * have. See host/src/shared/runtime-memory-profile.ts for why the budgets differ.
  */
 import { describe, expect, it } from "vitest";
 import { dirname, join } from "node:path";

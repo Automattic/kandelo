@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { tryResolveBinaries } from "../src/binary-resolver";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { tryResolveBinaries } from "../src/shared/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import type { ClosedLazyAsset } from "../src/vfs/closed-lazy-assets";
 
 // NetHack's saves, scores and lock file live in one shared playground,
@@ -87,7 +87,7 @@ describe.skipIf(!available)("NetHack shared playground (Node host, shell product
   it("saves and restores for two unprivileged users through the set-group-ID binary", async () => {
     let output = "";
     let pty = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
     }, {

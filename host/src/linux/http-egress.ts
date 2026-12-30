@@ -5,7 +5,7 @@ import { SyntheticHostAddresses } from "../networking/synthetic-addresses";
 import { parseHostTcpServiceAddress, type HostTcpConnection } from "../networking/host-tcp-service";
 import { validateSyntheticDnsHostname } from "../networking/hostname";
 import { WebGateway, type WebGatewayOptions } from "../networking/web-gateway";
-import type { GuestTcpPeer } from "../types";
+import type { GuestTcpPeer } from "../shared/types";
 import type { FileAgent } from "./file-agent";
 import { openAgentSocket } from "./agent-socket";
 import { LINUX_HTTP_SERVICE_PORT, LINUX_SERVICE_ADDRESS } from "./protocol";

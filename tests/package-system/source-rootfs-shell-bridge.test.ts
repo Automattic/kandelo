@@ -73,7 +73,7 @@ import {
 } from "../../scripts/assert-source-rootfs-shell-composition";
 
 import { prepareSharedMemorySdkFixture, fixtureDigest, type SdkImageFixture } from "./support/shared-memory-sdk-fixture";
-import { sharedMemoryProgramPath } from "../../host/src/shared-memory-program";
+import { sharedMemoryProgramPath } from "../../host/src/program/shared-memory-program";
 let sdkFixture: SdkImageFixture;
 beforeAll(() => {
   // Build one genuine SDK fixture and initialize the native image reader before

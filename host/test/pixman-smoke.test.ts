@@ -13,7 +13,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { runCentralizedProgram } from "./centralized-test-helper";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 
 const pixmanSmokeBinary = tryResolveBinary("programs/pixman_smoke.wasm");
 const hasBinary = !!pixmanSmokeBinary;

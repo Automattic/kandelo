@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { KernelHost, KernelOwnedJobRead, MachineStatus } from "../kernel-host";
+import type { ActiveComputer, KernelOwnedJobRead, MachineStatus } from "../kernel-host";
 import { ToolError } from "./contract.ts";
 import {
   announceGuestScript,
@@ -43,7 +43,7 @@ const completed: KernelOwnedJobRead = {
   truncated: false,
 };
 
-function fakeHost(overrides: Partial<KernelHost> = {}) {
+function fakeHost(overrides: Partial<ActiveComputer> = {}) {
   const calls: Calls = { reads: [], jobs: [], jobReads: [], jobReleases: [], announced: [] };
   const listeners: Array<(status: MachineStatus) => void> = [];
   let status: MachineStatus = "running";
@@ -74,7 +74,7 @@ function fakeHost(overrides: Partial<KernelHost> = {}) {
       return true;
     },
     ...overrides,
-  } as unknown as KernelHost;
+  } as unknown as ActiveComputer;
   const setStatus = (next: MachineStatus) => {
     status = next;
     for (const listener of listeners) listener(next);
@@ -82,7 +82,7 @@ function fakeHost(overrides: Partial<KernelHost> = {}) {
   return { host, calls, setStatus };
 }
 
-function attached(overrides: Partial<KernelHost> = {}) {
+function attached(overrides: Partial<ActiveComputer> = {}) {
   const fake = fakeHost(overrides);
   setWebMcpSession(fake.host, IDENTITY);
   return fake;
@@ -218,7 +218,7 @@ test("an image that lists no account for the agent gets /bin/sh at /", async () 
 });
 
 test("a login shell the image does not hold falls back to /bin/sh at the account's home", async () => {
-  const { host, calls } = attached({ readVfsDir: async () => [{ name: "sh" }] } as unknown as Partial<KernelHost>);
+  const { host, calls } = attached({ readVfsDir: async () => [{ name: "sh" }] } as unknown as Partial<ActiveComputer>);
   await startGuestJob(host, "job-1", { script: "true" });
   assert.equal(calls.jobs[0]?.[1], "/bin/sh");
   assert.deepEqual(calls.jobs[0]?.[2], ["sh", "-c", "true"]);

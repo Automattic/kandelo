@@ -34,16 +34,22 @@ Kandelo is organized as a kernel-first monorepo. The kernel and host runtimes ar
 
 ## Host Runtime Layout
 
-Node.js and browser hosts are peers and live beside each other under `host/src/`:
+Node.js and browser hosts are peers. A folder of `host/src/` says in which
+thread its files run, and `node/` or `browser/` in it what only one of the two
+has:
 
-| Concern | Node.js | Browser | Shared |
-|---------|---------|---------|--------|
-| Main-thread host proxy | `host/src/node-kernel-host.ts` | `host/src/browser-kernel-host.ts` | |
-| Main/kernel-worker protocol | `host/src/node-kernel-protocol.ts` | `host/src/browser-kernel-protocol.ts` | |
-| Dedicated kernel-worker entry | `host/src/node-kernel-worker-entry.ts` | `host/src/browser-kernel-worker-entry.ts` | |
-| Process-worker entry | | | `host/src/worker-main.ts`, `host/src/worker-entry.ts`, `host/src/worker-entry-browser.ts` |
-| Worker adapter | `host/src/worker-adapter.ts` | `host/src/worker-adapter-browser.ts` | |
-| Runtime services | | | `host/src/vfs/`, `host/src/networking/`, `host/src/framebuffer/` |
+| Folder | What runs there | Begins with |
+|---|---|---|
+| `owner/` | The page, or the program that starts a computer | `computer.ts`, `node/computer.ts`, `browser/computer.ts` |
+| `kernel/` | The kernel's Worker | `node/kernel-worker.ts`, `browser/kernel-worker.ts`, then `driver.ts` |
+| `supervisor/` | The Worker that owns the Workers of programs | `supervisor.ts` |
+| `program/` | The Worker of a program or one of its threads | `node/program-worker.ts`, `browser/program-worker.ts`, then `main.ts` |
+| `shared/` | More than one of them | |
+| `audio/`, `direct/`, `kgpu/`, `linux/`, `networking/`, `vfs/` and others | One subject, in several threads | |
+
+Files that both the kernel's Worker and those of programs load, nearly all of
+them for `fork` and shared libraries, are in `program/`, where their work is
+done.
 
 `apps/browser-demos/` imports the browser host runtime; it does not maintain it. Demo-only clients, terminal widgets, service-worker setup helpers, and UI components stay in the app tree.
 
@@ -179,9 +185,9 @@ The layout is designed so later CI path filters can make conservative, explainab
 
 | Changed path | Likely relevant checks |
 |--------------|------------------------|
-| `crates/runtime-core/**`, `crates/kernel/**`, `libc/glue/**`, `host/src/kernel*.ts`, `host/src/worker*.ts` | Kernel/host build, host vitest, conformance smoke tests, affected browser checks |
-| `host/src/node-*.ts` | Node host checks and host parity tests |
-| `host/src/browser-*.ts`, `host/src/worker-adapter-browser.ts` | Browser host checks, browser UI/tests, host parity tests |
+| `crates/runtime-core/**`, `crates/kernel/**`, `libc/glue/**`, `host/src/kernel/**`, `host/src/program/**`, `host/src/supervisor/**`, `host/src/shared/**` | Kernel/host build, host vitest, conformance smoke tests, affected browser checks |
+| `host/src/**/node/**` | Node host checks and host parity tests |
+| `host/src/**/browser/**` | Browser host checks, browser UI/tests, host parity tests |
 | `host/src/vfs/**`, `host/src/networking/**`, `host/src/framebuffer/**` | Shared host/runtime checks plus affected package/browser checks |
 | `packages/registry/<name>/**` | That package build and `packages/registry/<name>/test/**` |
 | `packages/sets/**`, `tools/xtask/**`, `docs/package-management*.md` | Package-system automation checks, including the `cargo test -p xtask` (`cargo-xtask`) unit-test suite |

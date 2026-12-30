@@ -2,8 +2,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import type { HostDiagnostic } from "../src/host-diagnostic";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import type { HostDiagnostic } from "../src/shared/host-diagnostic";
+import { NodeComputer } from "../src/owner/node/computer";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const program = join(repoRoot, "examples/channel_request_validation_test.wasm");
@@ -23,7 +23,7 @@ const BAD_REQUEST_CASES = [
 // shared kernel worker, which would take every other process down with it.
 //
 // The guest runs each bad request in a forked child; the parent is the
-// "other process". The harness drives NodeKernelHost directly so that a
+// "other process". The harness drives NodeComputer directly so that a
 // kernel-wide failure reports the guest output and host diagnostics it
 // produced before the kernel stopped, instead of only a timeout.
 describe("syscall channel request validation", () => {
@@ -38,7 +38,7 @@ describe("syscall channel request validation", () => {
     let stdout = "";
     let stderr = "";
     const diagnostics: HostDiagnostic[] = [];
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       maxWorkers: 4,
       onStdout: (_pid, data) => {
         stdout += new TextDecoder().decode(data);

@@ -1,5 +1,5 @@
-import { tryResolveBinary } from "../../src/binary-resolver";
-import { ROOTFS_ARTIFACT_REQUESTS, type ResolvedRootfsArtifact } from "../../src/node-kernel-host";
+import { tryResolveBinary } from "../../src/shared/binary-resolver";
+import { ROOTFS_ARTIFACT_REQUESTS, type ResolvedRootfsArtifact } from "../../src/owner/node/computer";
 
 /**
  * The default rootfs image as the binary resolver finds it -- the same two

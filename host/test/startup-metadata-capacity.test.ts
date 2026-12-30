@@ -9,9 +9,9 @@ import {
   PROCESS_FORK_MODE_FORK,
   PROCESS_FORK_MODE_VFORK,
 } from "../src/generated/abi";
-import { buildKernelImportsForTest } from "../src/worker-main";
-import { GroupProcessAddressSpace } from "../src/process-address-space";
-import type { ProcessMetadataEntry } from "../src/process-metadata-entry";
+import { buildKernelImportsForTest } from "../src/program/main";
+import { GroupProcessAddressSpace } from "../src/program/process-address-space";
+import type { ProcessMetadataEntry } from "../src/shared/process-metadata-entry";
 
 const EFAULT = 14;
 const EINVAL = 22;

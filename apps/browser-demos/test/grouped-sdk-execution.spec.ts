@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join, resolve } from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { GROUPED_SDK_FIXTURE_TIMEOUT_MS } from "../../../host/test/support/compile-sdk-fixture";
 import { groupedProgram, groupedProgramFiles } from "../../../host/test/support/grouped-program-files";
 import { GROUPED_PROGRAMS, HOLDER, type GroupedProgram } from "../../../host/test/support/grouped-programs";
@@ -36,12 +36,12 @@ async function run(
   await installBrowserMemoryBoundaryProbe(page);
   await page.goto(`/@fs${directory}/index.html`);
   return page.evaluate(async ({ root, directory, image, name, times, holds, endsAtOnce, inGroup }) => {
-    const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+    const { BrowserComputer, internals } = await import(`/@fs${root}/host/src/owner/browser/computer.ts`);
     const { endsByItself, GROUPED_PROGRAMS, GroupedConsole, groupOf, groupsAfter } = await import(`/@fs${root}/host/test/support/grouped-programs.ts`);
     const program = GROUPED_PROGRAMS.find((program: GroupedProgram) => program.name === name);
     const load = async (name: string) => (await fetch(`/@fs${directory}/${name}`)).arrayBuffer();
     const output = new GroupedConsole(), diagnostics: unknown[] = [];
-    const host = new BrowserKernel({
+    const host = new BrowserComputer({
       maxPages: program.maximumPages ?? 2048,
       onStdout: (_pid: number, data: Uint8Array) => output.onStdout(data),
       onStderr: (_pid: number, data: Uint8Array) => output.onStderr(data),

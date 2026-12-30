@@ -12,7 +12,7 @@ import { createServer, type ViteDevServer } from "vite";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "fs";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
-import { tryResolveBinary } from "../../host/src/binary-resolver.js";
+import { tryResolveBinary } from "../../host/src/shared/binary-resolver.js";
 import {
   BENCHMARK_STATIC_ARTIFACTS,
   benchmarkStaticArtifactEvidenceFlags,

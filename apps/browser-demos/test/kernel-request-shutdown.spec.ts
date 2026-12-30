@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
 test("lost native replies settle on shutdown and OPFS writes survive strict reopen", async ({ playwright, browserName, baseURL }, testInfo) => {
@@ -25,7 +25,7 @@ test("lost native replies settle on shutdown and OPFS writes survive strict reop
     await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
     await page.goto(new URL("/pages/test-runner/?minimal=1", baseURL).href);
     await page.waitForFunction(() => (window as unknown as { __testRunnerReady?: boolean }).__testRunnerReady === true);
-    const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+    const module = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
     const result = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl }) => {
       const NativeWorker = window.Worker;
       let allHeld!: () => void;
@@ -56,13 +56,13 @@ test("lost native replies settle on shutdown and OPFS writes survive strict reop
           else super.postMessage(message, transfer);
         }
       };
-      const { BrowserKernel, internals } = await import(moduleUrl);
+      const { BrowserComputer, internals } = await import(moduleUrl);
       const wasm = await (await fetch(kernelUrl)).arrayBuffer();
       const image = new Uint8Array(await (await fetch(imageUrl)).arrayBuffer());
       const name = `rpc-shutdown-${crypto.randomUUID()}`;
       const options = { from: image, kernel: wasm, savedComputer: { name } };
-      const kernel = new BrowserKernel({ maxPages: 1024 }, { kernelMaxPages: 1024 });
-      let recovered: InstanceType<typeof BrowserKernel> | undefined;
+      const kernel = new BrowserComputer({ maxPages: 1024 }, { kernelMaxPages: 1024 });
+      let recovered: InstanceType<typeof BrowserComputer> | undefined;
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         await kernel.start(options);
@@ -82,7 +82,7 @@ test("lost native replies settle on shutdown and OPFS writes survive strict reop
         let refusedAfterClose = false;
         try { await kernel.fetchInKernel(80, { method: "GET", url: "/after-close", headers: {}, body: null }); }
         catch (error) { refusedAfterClose = error instanceof Error && error.message === "kernel host is not accepting requests"; }
-        recovered = new BrowserKernel({ maxPages: 1024 }, { kernelMaxPages: 1024 });
+        recovered = new BrowserComputer({ maxPages: 1024 }, { kernelMaxPages: 1024 });
         await recovered.start({ ...options, savedComputer: { name, mustExist: true } });
         const saved = new TextDecoder().decode(await recovered.readFileFromVfs("/state"));
         return { heldRead, heldCount, errors, failure, uncertain, refusedAfterClose, saved };

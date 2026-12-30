@@ -8,9 +8,9 @@ import {
   SYSCALL_SUBMIT2_MODULE,
   SYSCALL_SUBMIT_MODULE,
 } from "../src/generated/program-extensions";
-import type { DirectSyscallCount } from "../src/process-answers";
+import type { DirectSyscallCount } from "../src/owner/process-answers";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
@@ -373,7 +373,7 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
     fs.mkdir("/tmp", 0o1777);
     let stdout = "";
     let stderr = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       extraMounts: [{ mountPoint: "/tmp", hostPath }],
       onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
       onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
@@ -566,7 +566,7 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
     it(`waits for a peer outside the machine with direct syscalls ${directSyscalls ? "on" : "off"}`, async () => {
       const program = compileSdkFixture(new URL("./fixtures/direct-syscall-outside.c", import.meta.url), [], { forkInstrument: true });
       let stdout = "", stderr = "";
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
         onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       }, {

@@ -15,7 +15,7 @@ fn is_legacy_dynamic_linker_import(module: &str, name: &str) -> bool {
 ///
 /// WHY: `dlsym(RTLD_DEFAULT, name)` and a side module's `GOT.func`
 /// relocation against a main-program symbol both install the export in that
-/// table (host/src/dylink.ts `symbolAddress`), so with no element segment
+/// table (host/src/program/dylink.ts `symbolAddress`), so with no element segment
 /// naming it the export is still a target of the program's own indirect
 /// calls. Empty unless the module imports a dynamic-linker function.
 pub(crate) fn runtime_table_exports(scan: &crate::streaming::Scan<'_>) -> (Option<u32>, Vec<u32>) {

@@ -18,8 +18,8 @@ import {
   SPAWN_SCRATCH_LARGE_WIRE_BYTES,
 } from "./spawn-scratch-evidence.js";
 import type { BenchmarkArtifacts } from "./types.js";
-import { BinaryNotFoundError } from "../host/src/binary-resolver.js";
-import { resolveRootfsArtifact } from "../host/src/node-kernel-host.js";
+import { BinaryNotFoundError } from "../host/src/shared/binary-resolver.js";
+import { resolveRootfsArtifact } from "../host/src/owner/node/computer.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 

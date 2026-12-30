@@ -18,15 +18,15 @@ test("browser guests reach a registered host TCP service and get ECONNREFUSED wi
   const fs = KandeloImageFs.create();
   for (const dir of ["/etc", "/tmp", "/root"]) fs.mkdir(dir, 0o755);
   const vfsImage = await fs.saveImage();
-  const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+  const modulePath = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
   await page.goto("/trap-signal-test.html");
 
   const result = await page.evaluate(async ({ modulePath, image, program }) => {
-    const { BrowserKernel, internals }: typeof import("../../../host/src/browser-kernel-host") =
+    const { BrowserComputer, internals }: typeof import("../../../host/src/owner/browser/computer") =
       await import(/* @vite-ignore */ modulePath);
     let stdout = "";
     let stderr = "";
-    const host = new BrowserKernel({
+    const host = new BrowserComputer({
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
@@ -85,12 +85,12 @@ test("the page connects to a server in the machine", async ({ page, baseURL }) =
     const image = await fs.saveImage();
     await page.route("**/__echo_image", (route) => route.fulfill({ body: Buffer.from(image) }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+    const modulePath = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
 
     const result = await page.evaluate(async (url) => {
-      const { BrowserKernel }: typeof import("../../../host/src/browser-kernel-host") =
+      const { BrowserComputer }: typeof import("../../../host/src/owner/browser/computer") =
         await import(/* @vite-ignore */ url);
-      const host = new BrowserKernel();
+      const host = new BrowserComputer();
       try {
         await host.start({ from: new Uint8Array(await (await fetch("/__echo_image")).arrayBuffer()) });
         const refused = await host.connectToGuest(7100).then(() => "connected", (error: Error) => error.message);

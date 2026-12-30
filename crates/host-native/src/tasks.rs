@@ -3,7 +3,7 @@
 //! Each runs on an operating-system thread of its own and has a syscall
 //! channel in its program's memory. The kernel decides everything about them
 //! (`runtime_core::thread_create`, `runtime_core::thread_slots`); this only
-//! starts and ends them, as `host/src/thread-workers.ts` does for JavaScript.
+//! starts and ends them, as `host/src/kernel/thread-workers.ts` does for JavaScript.
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender, channel};

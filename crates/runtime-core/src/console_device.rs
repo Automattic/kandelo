@@ -5,7 +5,7 @@
 //! reaches the host is `host_write` on handle 1 (stdout) or 2 (stderr), the
 //! streams fd 1 and fd 2 of a process started with host stdio are bound to.
 //! The Node and browser hosts deliver both through the same `Kernel` path
-//! (`host/src/kernel.ts`, `hostWrite`) to the embedder's `onStdout` /
+//! (`host/src/kernel/instance.ts`, `hostWrite`) to the embedder's `onStdout` /
 //! `onStderr` callback, falling back to `process.stdout` / `process.stderr`
 //! and then `console`. Both callbacks are attributed to the process the
 //! kernel is serving at the time: neither stream has an identity of its own.

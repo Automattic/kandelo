@@ -5,8 +5,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { resolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import { WLROOTS_ENV, compositorBytes, requireSession, sessionRootfs } from "./wlroots-session";
 import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
@@ -56,7 +56,7 @@ describe.skip("labwc — real decorated floating sessions", () => {
     const client = resolveBinary("programs/wlclient-test.wasm");
     const dash = resolveBinary("programs/dash.wasm");
     let stdout = "", stderr = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
       onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
     });

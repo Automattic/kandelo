@@ -29,8 +29,8 @@ Maintainer-approved exceptions in force:
 - **Side-module TLS block ownership** (approved 2026-12-04, slice 7 round
   5). Each Worker's loader records which per-thread TLS blocks its thread
   owns and unmaps them at `dlclose` and before the thread's `SYS_EXIT`
-  (`releaseThreadTls` in `host/src/worker-main.ts`, `threadTls` in
-  `host/src/dylink.ts`). Constraint: in a shared-memory group a mapping
+  (`releaseThreadTls` in `host/src/program/main.ts`, `threadTls` in
+  `host/src/program/dylink.ts`). Constraint: in a shared-memory group a mapping
   change is a group memory change whose physical half the host drives for
   a running caller (`group_memory_change.rs`, one pending change per
   process); the kernel has no way to retire an exited task's mappings.
@@ -39,7 +39,7 @@ Maintainer-approved exceptions in force:
   point the kernel frees a thread's TLS blocks on any exit.
 
 On Node.js and browsers, the kernel must run in a dedicated worker.
-`CentralizedKernelWorker` must never run on the main thread. Keep JavaScript
+`KernelDriver` must never run on the main thread. Keep JavaScript
 engine types and worker protocols inside their adapters so a native engine
 can use the same kernel and guest ABI.
 
@@ -81,12 +81,12 @@ instead of reporting quota, corruption or stale-generation fallback for every
 resource error. Aggregate storage-memory acceptance is still tracked in
 `docs/persistence-durability.md`; individual cache limits do not establish it. Host
 budgets live in
-`host/src/runtime-memory-profile.ts`; when a budget forces a smaller address
+`host/src/shared/runtime-memory-profile.ts`; when a budget forces a smaller address
 space than a caller asked for, report the reduction rather than applying it
 silently.
 
 Hold an object only for the garbage collector's sake with `keepReachable`
-(`host/src/keep-reachable.ts`), never with a variable that is only written.
+(`host/src/program/keep-reachable.ts`), never with a variable that is only written.
 Production bundles drop such a variable and what it held, while the
 development server keeps it. A `FinalizationRegistry` lost this way never
 calls back, and an allocation made for its side effect does not happen.
@@ -156,10 +156,10 @@ that were never published, not an old image another teardown may also own.
 How a program ends is decided in Rust
 (`crates/runtime-core/src/program_control/`): the order of steps, how long to
 wait for a Worker's fence, and whether its memory counts as exactly released.
-A host reports facts through `ProgramDriver` (`host/src/program-driver.ts`)
+A host reports facts through `ProgramDriver` (`host/src/kernel/program-driver.ts`)
 and performs the effects it gets back. Do not end a Worker, release a lease or
 detach a process beside it. What one engine does differently belongs in that
-host's `ProgramPlatform` record (`host/src/program-runtime.ts`). When you change a rule, extend the test
+host's `ProgramPlatform` record (`host/src/kernel/program-runtime.ts`). When you change a rule, extend the test
 that runs the machine through every order of events (`tests.rs` there).
 
 If a deferred Worker factory throws before returning its backing handle,
@@ -183,22 +183,22 @@ concurrent launches with a requested working directory on both hosts.
 
 | Concern | Node.js | Browser |
 |---|---|---|
-| Host proxy | `host/src/node-kernel-host.ts` | `host/src/browser-kernel-host.ts` |
-| Kernel-worker entry | `host/src/node-kernel-worker-entry.ts` | `host/src/browser-kernel-worker-entry.ts` |
-| What both entries do | shared `host/src/computer-worker.ts` | shared `host/src/computer-worker.ts` |
-| Worker adapter | `host/src/worker-adapter.ts` | `host/src/worker-adapter-browser.ts` |
-| Process-worker runtime | shared `host/src/worker-main.ts` | shared `host/src/worker-main.ts` |
-| Kernel worker | shared `host/src/kernel-worker.ts` | shared `host/src/kernel-worker.ts` |
-| Starting programs | shared `host/src/program-launcher.ts` | shared `host/src/program-launcher.ts` |
-| What an entry runs programs with | shared `host/src/program-runtime.ts` | shared `host/src/program-runtime.ts` |
-| Ending programs | shared `host/src/program-driver.ts` | shared `host/src/program-driver.ts` |
-| Events of a program's main Worker | shared `host/src/program-worker-events.ts` | shared `host/src/program-worker-events.ts` |
-| Launching and ending pthread Workers | shared `host/src/thread-workers.ts` | shared `host/src/thread-workers.ts` |
-| Kernel-worker lifecycle helpers | shared `host/src/process-lifecycle.ts` | shared `host/src/process-lifecycle.ts` |
-| Protocol types both entries declare | shared `host/src/kernel-protocol-shared.ts` | shared `host/src/kernel-protocol-shared.ts` |
+| Host proxy | `host/src/owner/node/computer.ts` | `host/src/owner/browser/computer.ts` |
+| Kernel-worker entry | `host/src/kernel/node/kernel-worker.ts` | `host/src/kernel/browser/kernel-worker.ts` |
+| What both entries do | shared `host/src/kernel/computer-worker.ts` | shared `host/src/kernel/computer-worker.ts` |
+| Worker adapter | `host/src/shared/worker-adapter.ts` | `host/src/shared/browser/worker-adapter.ts` |
+| Process-worker runtime | shared `host/src/program/main.ts` | shared `host/src/program/main.ts` |
+| Kernel worker | shared `host/src/kernel/driver.ts` | shared `host/src/kernel/driver.ts` |
+| Starting programs | shared `host/src/kernel/program-launcher.ts` | shared `host/src/kernel/program-launcher.ts` |
+| What an entry runs programs with | shared `host/src/kernel/program-runtime.ts` | shared `host/src/kernel/program-runtime.ts` |
+| Ending programs | shared `host/src/kernel/program-driver.ts` | shared `host/src/kernel/program-driver.ts` |
+| Events of a program's main Worker | shared `host/src/kernel/program-worker-events.ts` | shared `host/src/kernel/program-worker-events.ts` |
+| Launching and ending pthread Workers | shared `host/src/kernel/thread-workers.ts` | shared `host/src/kernel/thread-workers.ts` |
+| Kernel-worker lifecycle helpers | shared `host/src/kernel/process-lifecycle.ts` | shared `host/src/kernel/process-lifecycle.ts` |
+| Protocol types both entries declare | shared `host/src/owner/messages.ts` | shared `host/src/owner/messages.ts` |
 
 Shared JavaScript adapter code and worker messages live in
-`process-lifecycle.ts` and `kernel-protocol-shared.ts`. The lifecycle module is
+`process-lifecycle.ts` and `owner/messages.ts`. The lifecycle module is
 parameterised by an explicit `ProcessLifecycleHost` record, so each genuine
 platform difference is named there — most importantly
 `terminationProvesQuiescence`, which is `true` on Node (an awaited
@@ -318,11 +318,11 @@ pointer lock, and unavailable raw sockets, but POSIX-visible behavior should
 match Node unless documented otherwise.
 
 Shared files are cross-host changes by default. Changes to
-`host/src/kernel-worker.ts`, `host/src/worker-main.ts`, VFS behavior,
+`host/src/kernel/driver.ts`, `host/src/program/main.ts`, VFS behavior,
 networking, framebuffer, generated ABI constants, or worker protocol types need
 Node and browser consideration even when only one host-specific file changed.
 
-`BrowserKernel` is host/runtime code. Browser demos consume it; they do not own
+`BrowserComputer` is host/runtime code. Browser demos consume it; they do not own
 it. Fix runtime bugs in `host/src`, not inside demo pages, unless the bug is
 truly presentation-specific.
 

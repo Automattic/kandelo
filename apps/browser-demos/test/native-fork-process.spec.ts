@@ -55,17 +55,17 @@ for (const arch of ["wasm32", "wasm64"] as const) {
       try {
         await page.goto(new URL("/trap-signal-test.html", baseURL!).href);
         const modulePath = fileURLToPath(new URL(
-          "../../../host/src/browser-kernel-host.ts", import.meta.url,
+          "../../../host/src/owner/browser/computer.ts", import.meta.url,
         ));
         const result = await page.evaluate(async ({
           moduleUrl, image, bytes, name, maxMemoryPages,
         }) => {
-          const { BrowserKernel } = await import(/* @vite-ignore */ moduleUrl);
+          const { BrowserComputer } = await import(/* @vite-ignore */ moduleUrl);
           const decoder = new TextDecoder();
           let stdout = "";
           let stderr = "";
           const diagnostics: string[] = [];
-          const kernel = new BrowserKernel({
+          const kernel = new BrowserComputer({
             maxWorkers: 4,
             ...(maxMemoryPages === undefined ? {} : { maxPages: maxMemoryPages }),
             onStdout: (_pid: number, data: Uint8Array) => { stdout += decoder.decode(data); },

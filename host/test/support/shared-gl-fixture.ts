@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { sharedMemoryProgramPath } from "../../src/shared-memory-program";
+import { sharedMemoryProgramPath } from "../../src/program/shared-memory-program";
 import { resolvePackagePrefix } from "../package-prefix";
 
 const root = fileURLToPath(new URL("../../..", import.meta.url));

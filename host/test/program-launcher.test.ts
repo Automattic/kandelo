@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ProcessMemoryCreatorGate } from "../src/process-memory-creator-gate";
-import { MockWorkerHandle } from "../src/worker-adapter";
+import { ProcessMemoryCreatorGate } from "../src/kernel/process-memory-creator-gate";
+import { MockWorkerHandle } from "../src/shared/worker-adapter";
 import { CHILD, FIRST, PARENT, programRuntimeFixture } from "./support/program-runtime-fixture";
 import { refusingSupervisor } from "./support/refusing-supervisor";
 

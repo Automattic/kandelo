@@ -5,13 +5,13 @@
 import { readFileSync } from "fs";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
-import { CentralizedKernelWorker } from "../../../../host/src/kernel-worker";
+import { KernelDriver } from "../../../../host/src/kernel/driver";
 import { NodePlatformIO } from "../../../../host/src/vfs/host-directories";
-import { NodeWorkerAdapter } from "../../../../host/src/worker-adapter";
-import { resolveBinary } from "../../../../host/src/binary-resolver";
+import { NodeWorkerAdapter } from "../../../../host/src/shared/worker-adapter";
+import { resolveBinary } from "../../../../host/src/shared/binary-resolver";
 import type {
   CentralizedWorkerInitMessage,
-} from "../../../../host/src/worker-protocol";
+} from "../../../../host/src/program/worker-protocol";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "../../../..");
@@ -42,7 +42,7 @@ async function main() {
     resolveExit = resolve;
   });
 
-  const kernelWorker = new CentralizedKernelWorker(
+  const kernelWorker = new KernelDriver(
     {},
     io,
     {

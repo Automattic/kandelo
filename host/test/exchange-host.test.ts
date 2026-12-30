@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { encodeOffer, ExchangeSourceCache, readConsumer, readExchangeEvents, readOffered } from "../src/exchange-host";
-import { RecordWriter } from "../src/machine-request";
+import { encodeOffer, ExchangeSourceCache, readConsumer, readExchangeEvents, readOffered } from "../src/shared/exchange-host";
+import { RecordWriter } from "../src/shared/request-record";
 
 const text = (s: string) => new TextEncoder().encode(s);
 const BATCH = "0192f3a1-7c4e-7a2b-8f00-3c1d9e5b4a10";

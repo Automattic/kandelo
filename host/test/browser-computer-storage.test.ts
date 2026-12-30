@@ -6,7 +6,7 @@ import {
   browserComputersDirectory,
   browserPersistenceDirectory,
   browserStorageStepFailure,
-} from "../src/browser-computer-storage";
+} from "../src/kernel/browser/computer-storage";
 
 const id = "12345678-1234-1234-1234-123456789abc";
 const other = "87654321-4321-4321-4321-cba987654321";

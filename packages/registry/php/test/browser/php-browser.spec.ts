@@ -19,7 +19,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolvePackageRuntimeFile } from "../../../../../scripts/package-runtime-file";
-import { tryResolveBinary } from "../../../../../host/src/binary-resolver";
+import { tryResolveBinary } from "../../../../../host/src/shared/binary-resolver";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, "../../../../..");

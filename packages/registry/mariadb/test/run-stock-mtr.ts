@@ -1,7 +1,7 @@
 /** Run the pinned upstream MariaDB harness inside a private Kandelo guest. */
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { NodeComputer } from "../../../../host/src/owner/node/computer";
 import { MARIADB_STOCK_VARDIR, mariaDbStockCommand } from "./stock-command";
 import { prepareMariaDbStockImage } from "./stock-inputs";
 
@@ -13,7 +13,7 @@ async function main(): Promise<number> {
   const listOnly = args[0] === "--list";
   const command = mariaDbStockCommand(listOnly ? args.slice(1) : args, listOnly);
   const stockImage = prepareMariaDbStockImage(resolve(imagePath), scratch);
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStdout: (_pid, bytes) => process.stdout.write(bytes),
     onStderr: (_pid, bytes) => process.stderr.write(bytes),
   }, {

@@ -1,6 +1,6 @@
-import type { LoaderVersion } from "../../src/program-extensions";
-import { decodeLibraryFacts, type LibraryFacts } from "../../src/library-facts";
-import { bindProgramFacts, decodeProgramFacts, type LibraryRead, type ProgramFacts } from "../../src/program-facts";
+import type { LoaderVersion } from "../../src/program/program-extensions";
+import { decodeLibraryFacts, type LibraryFacts } from "../../src/program/library-facts";
+import { bindProgramFacts, decodeProgramFacts, type LibraryRead, type ProgramFacts } from "../../src/program/program-facts";
 import { kernelWasmReader } from "./syscall-submit-module";
 
 const reader = await kernelWasmReader();

@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
-import { readWasmCustomSectionPayload } from "../../../../host/src/constants";
+import { tryResolveBinary } from "../../../../host/src/shared/binary-resolver";
+import { readWasmCustomSectionPayload } from "../../../../host/src/shared/constants";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
 
 const fileBinary = tryResolveBinary("programs/file/file.wasm");

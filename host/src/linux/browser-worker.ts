@@ -2,7 +2,7 @@
 
 import { browserLinuxEngine } from "./browser-engine";
 import { serveLinuxWorker } from "./serve-worker";
-import { workerEventLoopTurns } from "../worker-event-loop-turns";
+import { workerEventLoopTurns } from "../program/worker-event-loop-turns";
 import type { LinuxWorkerInit } from "./worker-service";
 
 // [RUNTIME-WORKAROUND: WEBKIT-WORKER-OVERDUE-TIMER-STALL] This Worker idles between

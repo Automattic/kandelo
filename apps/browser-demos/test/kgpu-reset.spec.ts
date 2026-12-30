@@ -3,7 +3,7 @@
 //
 // programs/kgpu-egl-robust.c asks for GL_LOSE_CONTEXT_ON_RESET_EXT and
 // clears and finishes frame after frame. The GPU worker's spec-only hook
-// (`BrowserKernelOptions.gpuTestHooks.loseContextAfter`) calls
+// (`BrowserComputerOptions.gpuTestHooks.loseContextAfter`) calls
 // `WEBGL_lose_context.loseContext()` on the worker's own WebGL 2 context
 // after a few records, as a browser may lose it at any time. The worker
 // fails, the kernel worker terminates it and resets the device, and the
@@ -21,7 +21,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { KandeloImageFs } from '../../../images/vfs/lib/kandelo-image-fs';
-import { resolveBinary } from '../../../host/src/binary-resolver';
+import { resolveBinary } from '../../../host/src/shared/binary-resolver';
 import { assertFreshGpuExecutor } from '../../../host/test/support/kgpu-executor-fresh';
 import { buildProgramsFixture, requireBuiltFixtures } from './support/program-fixtures';
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from './support/browser-memory-boundary';
@@ -69,12 +69,12 @@ test('webgl_context_loss_reports_reset_and_restarts', async ({ page }, info) => 
     await installGroupsEnded(page);
     await page.goto(`/@fs${out}/index.html`);
     const result = await page.evaluate(async ({ root, out, loseAfter }) => {
-        const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserComputer, internals } = await import(`/@fs${root}/host/src/owner/browser/computer.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         let stdout = '', stderr = '';
         const diagnostics: unknown[] = [];
-        const host = new BrowserKernel({
+        const host = new BrowserComputer({
             onStdout: (_pid: number, bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
             onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
@@ -161,11 +161,11 @@ test('device_state_reaches_the_embedder', async ({ page }, info) => {
     await installGroupsEnded(page);
     await page.goto(`/@fs${out}/index.html`);
     const result = await page.evaluate(async ({ root, out, loseAfter }) => {
-        const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserComputer, internals } = await import(`/@fs${root}/host/src/owner/browser/computer.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         const states: { state: string; resets: number; delayMs?: number }[] = [];
-        const host = new BrowserKernel({}, {
+        const host = new BrowserComputer({}, {
             gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
             gpuTestHooks: { loseContextAfter: loseAfter, everyWorker: true },
             onGpuDeviceState: (state: { state: string; resets: number; delayMs?: number }) => states.push(state),
@@ -223,7 +223,7 @@ test('restart_button_restarts_the_device', async ({ page }, info) => {
     await installGroupsEnded(page);
     await page.goto(`/@fs${out}/index.html`);
     await page.evaluate(async ({ root, out, loseAfter }) => {
-        const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserComputer, internals } = await import(`/@fs${root}/host/src/owner/browser/computer.ts`);
         const { mountGpuDeviceToast } = await import(`/@fs${root}/apps/browser-demos/test/support/gpu-device-toast-harness.tsx`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
@@ -231,7 +231,7 @@ test('restart_button_restarts_the_device', async ({ page }, info) => {
         document.body.append(container);
         const states: { state: string; resets: number }[] = [];
         let toast: ReturnType<typeof mountGpuDeviceToast> | undefined;
-        const host = new BrowserKernel({}, {
+        const host = new BrowserComputer({}, {
             gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
             gpuTestHooks: { loseContextAfter: loseAfter, everyWorker: true },
             onGpuDeviceState: (state: { state: string; resets: number }) => { states.push(state); toast?.show(state as never); },

@@ -3,14 +3,14 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { build } from "vite";
 import { describe, expect, it } from "vitest";
-import { keepReachable, keptReachable } from "../src/keep-reachable";
+import { keepReachable, keptReachable } from "../src/program/keep-reachable";
 
 // A production bundle drops a variable that is only written, and what it
 // held. These tests run the bundled code, because the source alone keeps it.
 
-type Bundled = typeof import("../src/heap-safepoint")
-  & typeof import("../src/process-memory")
-  & typeof import("../src/wasm-instance-retention");
+type Bundled = typeof import("../src/program/heap-safepoint")
+  & typeof import("../src/program/process-memory")
+  & typeof import("../src/program/wasm-instance-retention");
 
 const source = (name: string) => JSON.stringify(fileURLToPath(new URL(`../src/${name}.ts`, import.meta.url)));
 const ENTRY = "\0keep-reachable-entry";
@@ -23,10 +23,10 @@ async function bundle(): Promise<Bundled> {
       name: "entry",
       resolveId: (id) => id === ENTRY ? ENTRY : null,
       load: (id) => id === ENTRY ? `
-        export { createHeapSafepointImport } from ${source("heap-safepoint")};
-        export { createProcessMemoryRetirementPressureHook } from ${source("process-memory")};
+        export { createHeapSafepointImport } from ${source("program/heap-safepoint")};
+        export { createProcessMemoryRetirementPressureHook } from ${source("program/process-memory")};
         export { drainRetainedInstances, noteProcessMemoryInstance, retainWasmInstancesUntilWorkerEnds }
-          from ${source("wasm-instance-retention")};` : null,
+          from ${source("program/wasm-instance-retention")};` : null,
     }],
     build: { write: false, target: "esnext", rollupOptions: { input: ENTRY, preserveEntrySignatures: "strict" } },
   });

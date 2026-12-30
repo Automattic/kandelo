@@ -17,7 +17,7 @@ const pages = (memory: WebAssembly.Memory) => memory.buffer.byteLength / PAGE;
 async function load(userAgent: string) {
   vi.stubGlobal("navigator", { userAgent });
   vi.resetModules();
-  return await import("../src/instance-memory-size");
+  return await import("../src/program/instance-memory-size");
 }
 
 afterEach(() => {
@@ -82,7 +82,7 @@ describe("instantiating on process memory that other threads grow", () => {
 
   it("keeps a replaced instance for the Worker's drain", async () => {
     const { instantiateOnProcessMemory } = await load(SAFARI);
-    const retention = await import("../src/wasm-instance-retention");
+    const retention = await import("../src/program/wasm-instance-retention");
     const note = vi.spyOn(retention, "noteProcessMemoryInstance");
     const memory = shared(1, 2);
     const [first, second] = [instance(), instance()];

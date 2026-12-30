@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
  *
  * `platform/native-metadata.ts` computed `process.platform === "win32"` into a
  * module-scope `const`. That module is reachable from the browser worker's
- * value-import graph — `browser-kernel-worker-entry` -> `process-lifecycle` ->
+ * value-import graph — `kernel-worker` -> `process-lifecycle` ->
  * `vfs/index` -> the host file system adapter -> here — so importing it in a worker threw
  * `ReferenceError: process is not defined` while the module was still being
  * evaluated. The kernel never finished initialising, and every browser test
@@ -27,7 +27,7 @@ import { describe, expect, it } from "vitest";
  *
  * # Why only the worker entry
  *
- * Scoped deliberately to `browser-kernel-worker-entry.ts`, which is where the
+ * Scoped deliberately to `kernel/browser/kernel-worker.ts`, which is where the
  * breakage was proven. A bundler may `define` some of these for main-thread
  * code, so asserting the same of every browser entry would risk failing on
  * code that genuinely works. Widen this only with evidence, not on principle.
@@ -39,12 +39,12 @@ import { describe, expect, it } from "vitest";
  * and method bodies are not — they run when called, by which time a host that
  * has `process` may legitimately be the caller. `typeof process` is the
  * guarded form and is always allowed; it is the idiom the codebase already
- * uses in `kernel-worker.ts`.
+ * uses in `kernel/driver.ts`.
  */
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(HERE, "../src");
-const ENTRY = join(SRC, "browser-kernel-worker-entry.ts");
+const ENTRY = join(SRC, "kernel/browser/kernel-worker.ts");
 
 /** Globals a browser worker does not have. */
 const NODE_ONLY_GLOBALS = new Set([
@@ -272,7 +272,7 @@ describe("browser kernel worker import graph", () => {
     // Guards the guard: a resolver that silently resolved nothing would make
     // every assertion below vacuously true.
     expect(modules.length).toBeGreaterThan(50);
-    expect(modules).toContain(join(SRC, "kernel-worker.ts"));
+    expect(modules).toContain(join(SRC, "kernel/driver.ts"));
   });
 
   it("evaluates no Node-only global when its modules load", () => {

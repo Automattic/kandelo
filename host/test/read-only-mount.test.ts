@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeComputer } from "../src/owner/node/computer";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 const source = new URL("./fixtures/read-only-mount.c", import.meta.url);
@@ -34,7 +34,7 @@ it.each([true, false])("a read-only mount cannot be changed (calls in the progra
   const before = statSync(join(hostPath, "file"));
   let output = "";
   const collect = (_pid: number, bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     extraMounts: [{ mountPoint: "/mnt/fixed", hostPath, readonly: true }],
     onStdout: collect,
     onStderr: collect,

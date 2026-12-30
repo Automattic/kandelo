@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const browserKernelModulePath = resolve(
   here,
-  "../../../host/src/browser-kernel-host.ts",
+  "../../../host/src/owner/browser/computer.ts",
 );
 const imageFsModulePath = resolve(
   here,
@@ -44,7 +44,7 @@ test("a posix_spawn child whose Worker cannot start dies of SIGKILL", async ({
     imageModuleBytes,
     programBytes,
   }) => {
-    const { BrowserKernel } = await import(
+    const { BrowserComputer } = await import(
       /* @vite-ignore */ browserKernelModuleUrl
     );
     const { KandeloImageFs } = await import(
@@ -66,7 +66,7 @@ test("a posix_spawn child whose Worker cannot start dies of SIGKILL", async ({
       0,
       new Uint8Array(programBytes),
     );
-    const kernel = new BrowserKernel({
+    const kernel = new BrowserComputer({
       maxWorkers: 4,
       onStdout: (_pid: number, data: Uint8Array) => {
         stdout += decoder.decode(data);

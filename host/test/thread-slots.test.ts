@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { WASM_PAGE_SIZE as PAGE } from "../src/constants";
-import { decodeThreadSlot } from "../src/thread-slots";
+import { WASM_PAGE_SIZE as PAGE } from "../src/shared/constants";
+import { decodeThreadSlot } from "../src/kernel/thread-slots";
 
 // Which slot a thread gets is decided and tested in
 // crates/runtime-core/src/thread_slots.rs.

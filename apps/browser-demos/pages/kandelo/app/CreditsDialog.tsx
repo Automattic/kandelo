@@ -11,12 +11,12 @@ import {
   THIRD_PARTY_LICENSE_NOTICES,
 } from "../../../../../web-libs/kandelo-session/src/credits";
 import { linuxRunSources } from "../kernel-host/linux-run-assets";
-import { useKernelHost, useStatus } from "../kernel-host/react";
+import { useActiveComputer, useStatus } from "../kernel-host/react";
 import { useDialogDismiss } from "./use-dialog-dismiss";
 
 export const CreditsDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const dialog = React.useRef<HTMLDialogElement>(null);
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const status = useStatus();
   const [hasLinuxRun, setHasLinuxRun] = React.useState(false);
   React.useEffect(() => {

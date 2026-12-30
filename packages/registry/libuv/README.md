@@ -164,7 +164,7 @@ library, builds a static guest executable, and applies the normal fork
 instrumenter. These checks use an empty guest filesystem, not a partial or
 canonical product image. The browser fixture explicitly disables canonical
 /etc seeding and historical ABI-fixture provisioning; it retains the real
-BrowserKernel, workers, syscalls and image writer.
+BrowserComputer, workers, syscalls and image writer.
 
 ```bash
 scripts/dev-shell.sh bash packages/registry/libuv/test/build-controls.sh "$PWD/.scratch/libuv-controls"

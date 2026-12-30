@@ -14,7 +14,7 @@ import {
   type SdkToolDecision,
   type SdkToolDelegationHost,
   type SdkToolDelegationOptions,
-} from "../src/sdk-tool-delegation";
+} from "../src/owner/sdk-tool-delegation";
 
 const repoRoot = join(import.meta.dirname, "../..");
 const driver = join(repoRoot, "sdk/.build/bin/kandelo-cc");

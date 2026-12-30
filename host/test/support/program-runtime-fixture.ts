@@ -1,18 +1,18 @@
 import { vi } from "vitest";
 import { PROCESS_FORK_MODE_FORK, PROCESS_FORK_MODE_VFORK, PROGRAM_CONTROL, WORKER_LEFT } from "../../src/generated/abi";
-import type { CentralizedKernelWorker } from "../../src/kernel-worker";
+import type { KernelDriver } from "../../src/kernel/driver";
 import type { DirectWorkers } from "../../src/direct/direct-workers";
-import type { OwnerRequests } from "../../src/owner-requests";
-import type { PreparedProgram } from "../../src/exec-target";
-import type { ProcessLayout } from "../../src/process-layout";
-import type { LaunchedImage } from "../../src/program-launcher";
-import { PreparedExecTargetError } from "../../src/exec-target";
-import { decodeProgramRecords, type ProgramRecord } from "../../src/program-records";
-import { ProgramRuntime, type ProgramMessage } from "../../src/program-runtime";
-import { SharedLibraries } from "../../src/shared-libraries";
-import { WasmModuleCache } from "../../src/wasm-module-cache";
-import { MockWorkerHandle, type WorkerHandle } from "../../src/worker-adapter";
-import type { CentralizedWorkerInitMessage } from "../../src/worker-protocol";
+import type { OwnerRequests } from "../../src/kernel/owner-requests";
+import type { PreparedProgram } from "../../src/kernel/exec-target";
+import type { ProcessLayout } from "../../src/kernel/process-layout";
+import type { LaunchedImage } from "../../src/kernel/program-launcher";
+import { PreparedExecTargetError } from "../../src/kernel/exec-target";
+import { decodeProgramRecords, type ProgramRecord } from "../../src/kernel/program-records";
+import { ProgramRuntime, type ProgramMessage } from "../../src/kernel/program-runtime";
+import { SharedLibraries } from "../../src/kernel/shared-libraries";
+import { WasmModuleCache } from "../../src/kernel/wasm-module-cache";
+import { MockWorkerHandle, type WorkerHandle } from "../../src/shared/worker-adapter";
+import type { CentralizedWorkerInitMessage } from "../../src/program/worker-protocol";
 import { grantedMemories } from "./granted-memories";
 import { decidingKernel } from "./program-driver-fixture";
 import { bindPlainProgramFacts } from "./program-facts";
@@ -91,7 +91,7 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
         launch.prepared(errno);
       }
       report(facts, (effects) => perform([...launchEffects.splice(0), ...effects]));
-    })(deciding.programReport) as CentralizedKernelWorker["programReport"],
+    })(deciding.programReport) as KernelDriver["programReport"],
     prepareProgram: async () => program,
     processCouldNotStart: (pid) => note(`kernel ends ${pid}`, undefined),
     deactivateProcess: (pid: number, expected?: WebAssembly.Memory) =>
@@ -126,9 +126,9 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     createStatLeaseBinding: () => undefined,
     // Direct syscalls are off in these launches.
     direct: { attachment: () => undefined, failIfHeldLock: () => false, release() {} } as unknown as DirectWorkers,
-  } satisfies Partial<CentralizedKernelWorker>);
+  } satisfies Partial<KernelDriver>);
   const runtime: ProgramRuntime = new ProgramRuntime({
-    kernel: () => kernel as unknown as CentralizedKernelWorker,
+    kernel: () => kernel as unknown as KernelDriver,
     memories: () => memories,
     hasMemoryGroups: () => false,
     createWorker(init) {
@@ -236,7 +236,7 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
           },
         } as Partial<OwnerRequests> as OwnerRequests,
         removeProcessFromKernelTable: (pid) => note(`remove ${pid}`, undefined),
-      } satisfies Partial<CentralizedKernelWorker>);
+      } satisfies Partial<KernelDriver>);
       await runtime.spawn({
         type: "run_program", requestId: 9, program: "/bin/first", terminal: false, order: new Uint8Array(),
       });

@@ -9,8 +9,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { tryResolveBinary } from "../../../../host/src/shared/binary-resolver";
+import { NodeComputer } from "../../../../host/src/owner/node/computer";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -307,7 +307,7 @@ describe.skipIf(!jsWasm)("SpiderMonkey js shell", () => {
 
     let stdout = "";
     let stderr = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       maxWorkers: 4,
       extraMounts: [{ mountPoint: "/mnt", hostPath: tempDir, readonly: true }],
       onStdout: (_pid, data) => {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { KernelHost, KernelOwnedJobRead, VfsChangeEvent } from "../kernel-host";
+import type { ActiveComputer, KernelOwnedJobRead, VfsChangeEvent } from "../kernel-host";
 import type { ModelContext, ModelContextTool } from "./model-context";
 import { setWebMcpSession } from "./runtime.ts";
 import { changedToolName, loadVfsTool, loadVfsTools, registerVfsTools, runVfsTool } from "./vfs-tool-registration.ts";
@@ -70,7 +70,7 @@ function fakeHost(files: Record<string, string>, listError: Error | null = null)
       watches.push({ prefix, callback });
       return () => { unsubscribed += 1; };
     },
-  } as unknown as KernelHost;
+  } as unknown as ActiveComputer;
   setWebMcpSession(host, { uid: 1000, gid: 1000, env: ["PATH=/bin"] });
   const change = (kind: VfsChangeEvent["kind"], path: string) => {
     for (const watch of watches) {

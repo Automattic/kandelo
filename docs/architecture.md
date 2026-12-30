@@ -307,35 +307,35 @@ decisions: a host tells the kernel what it saw, and performs what the kernel
 answers. A native engine can run the same kernel; the smoke test of
 `crates/host-native` does so with Wasmtime.
 
-An application talks to a computer through one class: `NodeKernelHost` on
-Node.js, `BrowserKernel` in a page. Both extend `Computer`, and the
+An application talks to a computer through one class: `NodeComputer` on
+Node.js, `BrowserComputer` in a page. Both extend `Computer`, and the
 [porting guide](porting-guide.md) lists all that they offer. Behind each is a
 machine, `NodeMachine` or `BrowserMachine`, with what only this repository uses
 ([requests of the machine's owner](#requests-of-the-machines-owner)). It sends
 requests to the kernel Worker and gets its messages. The kernel Worker must be
 a Worker of its own, never the main thread. In it,
-`CentralizedKernelWorker` keeps the kernel's instance, and lets one caller at a
+`KernelDriver` keeps the kernel's instance, and lets one caller at a
 time in.
 
 | Where it runs | File | Purpose |
 |---|---|---|
-| Application | `computer.ts` | What both hosts give an application |
-| | `machine-host.ts` | The machine behind it, as far as both hosts share it |
-| | `node-kernel-host.ts`, `browser-kernel-host.ts` | Start and end the kernel Worker, and what only their platform has |
-| Kernel Worker | `node-kernel-worker-entry.ts`, `browser-kernel-worker-entry.ts` | Its entry on each platform |
-| | `kernel-worker.ts` | `CentralizedKernelWorker`: calls the kernel, and does what it asks for |
-| | `kernel.ts` | Instantiates the kernel, and gives it its imports |
-| | `kernel-entry-gate.ts` | Lets one caller at a time into the kernel |
-| | `channel-listeners.ts` | Waits for the requests of programs with `Atomics.waitAsync` |
-| | `program-launcher.ts`, `program-driver.ts`, `thread-workers.ts` | Start and end programs and threads as the kernel decides |
-| | `process-memories.ts`, `runtime-memory-profile.ts` | Make memories when the kernel says so, within the engine's budget |
+| Application | `owner/computer.ts` | What both hosts give an application |
+| | `owner/machine.ts` | The machine behind it, as far as both hosts share it |
+| | `owner/node/computer.ts`, `owner/browser/computer.ts` | Start and end the kernel Worker, and what only their platform has |
+| Kernel Worker | `kernel/node/kernel-worker.ts`, `kernel/browser/kernel-worker.ts` | Its entry on each platform |
+| | `kernel/driver.ts` | `KernelDriver`: calls the kernel, and does what it asks for |
+| | `kernel/instance.ts` | Instantiates the kernel, and gives it its imports |
+| | `kernel/entry-gate.ts` | Lets one caller at a time into the kernel |
+| | `kernel/channel-listeners.ts` | Waits for the requests of programs with `Atomics.waitAsync` |
+| | `kernel/program-launcher.ts`, `kernel/program-driver.ts`, `kernel/thread-workers.ts` | Start and end programs and threads as the kernel decides |
+| | `kernel/process-memories.ts`, `shared/runtime-memory-profile.ts` | Make memories when the kernel says so, within the engine's budget |
 | | `vfs/host-directories.ts` | Directories of the host that the kernel mounts, one entry of an open directory at a time. Node only |
 | | `vfs/vfs-image-transport.ts`, `vfs/deferred-fetch.ts` | Unpack the boot image, and fetch files that it only names |
 | | `networking/` | Connections to the outside: sockets on Node, HTTP in browsers |
-| Worker supervisor | `worker-supervisor.ts`, `worker-adapter.ts`, `worker-adapter-browser.ts`, `spare-worker-pool.ts` | Makes and owns the Worker of each program and thread |
-| Program's Worker | `worker-main.ts` | Instantiates a program and runs it |
+| Worker supervisor | `supervisor/supervisor.ts`, `shared/worker-adapter.ts`, `shared/browser/worker-adapter.ts`, `shared/spare-worker-pool.ts` | Makes and owns the Worker of each program and thread |
+| Program's Worker | `program/main.ts` | Instantiates a program and runs it |
 | | `direct/` | The Worker's own instance of the kernel ([in-thread kernel](in-thread-kernel.md)) |
-| | `dylink.ts`, `process-libraries.ts` | Load shared libraries |
+| | `program/dylink.ts`, `program/process-libraries.ts` | Load shared libraries |
 | | `fork-*.ts` | The engine's part of `fork` ([fork instrumentation](fork-instrumentation.md)) |
 | GPU worker | `kgpu/` | Runs the GPU executor on WebGL 2 |
 
@@ -384,7 +384,7 @@ spare or constructs its own Worker.
 then ends, on every host. Launches are made faster with spares, each of which
 is also used once, and by making a Worker cheaper to start.
 
-Node Workers share one V8 code cache (`node-worker-code-cache.ts`). A Worker
+Node Workers share one V8 code cache (`shared/node/worker-code-cache.ts`). A Worker
 whose program has ended stores its compiled entry in shared memory, with the
 functions that program used, and Workers started later begin from it. It is
 stored twice, by an ordinary program and by a fork child, because they use
@@ -406,7 +406,7 @@ Pointer-width detection and `WebAssembly.compile` consume that same copy. So a
 later change by the caller cannot make the host configure wasm32 imports for a
 wasm64 module, or vice versa.
 
-A `WasmPosixKernel` wrapper owns exactly one instantiated kernel generation.
+A `KernelInstance` wrapper owns exactly one instantiated kernel generation.
 `init` and `initWithMemory` are mutually exclusive one-shot entry points:
 concurrent or post-success calls reject before changing pointer width, memory,
 instance, or cached scratch authority. A failed first attempt clears its
@@ -441,7 +441,7 @@ engine and mailbox distinguish a platform failure from an intended exception.
 ### Kernel-owned scratch transfers
 
 The host moves syscall payloads through allocations owned by the Rust kernel.
-`host/src/kernel-scratch.ts::KernelScratchRegion` carries each allocation's
+`host/src/kernel/scratch.ts::KernelScratchRegion` carries each allocation's
 pointer and declared capacity together. The exported region and lease are
 interfaces; their classes are private to the module. A compiler-backed contract inventories every direct or aliased
 factory call, so repository runtime code cannot add a callback that merely
@@ -583,7 +583,7 @@ in-flight descriptors in `BlockingRetryTarget::Sendmsg` and a retry uses
 those, never a control buffer a peer thread may have changed meanwhile.
 
 Guest process memory is a separate owner, not another spelling for kernel
-scratch. `CentralizedKernelWorker.registerProcess` rejects the active kernel
+scratch. `KernelDriver.registerProcess` rejects the active kernel
 `WebAssembly.Memory` object as a process memory before entering any export or
 publishing a channel. This identity check keeps later process-memory ranges,
 framebuffers, mappings, and worker transport outside the kernel-allocation
@@ -649,7 +649,7 @@ program of a memory group. Memory whose Workers all sent one, or whose threads
 the engine joined, is released exactly; otherwise it counts as forced and is
 never used again. A program that an embedder ends dies by `SIGKILL`, so its parent
 can reap it. The rules and their tests are in
-`crates/runtime-core/src/program_control/`; `host/src/program-driver.ts` does
+`crates/runtime-core/src/program_control/`; `host/src/kernel/program-driver.ts` does
 the work on Node and in browsers. A parent learns of the exit at once, before
 the Workers have stopped. Starting another program does not wait for them
 either: it shares neither memory nor Worker with the one that ends, and what
@@ -719,7 +719,7 @@ host only with `O_EXCL`, which is what tells the kernel that it made the file;
 The names of host files are bytes, and any bytes but `/` and NUL pass in both
 directions, also in the target of a symbolic link. What the host's file system
 does not take, it refuses itself: APFS on macOS takes only UTF-8 and answers
-`EILSEQ`. Node.js and `host/src/file-name.ts` keep a name as text; a byte that
+`EILSEQ`. Node.js and `host/src/program/file-name.ts` keep a name as text; a byte that
 is not UTF-8 is a code unit there that no text has.
 
 A guest's `chmod`, `chown` and `utimensat` on a host file stay in the kernel
@@ -745,7 +745,7 @@ copies the caller's blob straight out of the caller's memory inside
 Rust-lent host-import destinations are deliberately separate. Rust supplies a
 pointer and capacity valid for that synchronous import, so
 `checkedWasmImportMemoryRange` normalizes the raw wasm32/wasm64 import value
-and `host/src/lent-memory.ts` checks that range and the producer's byte length
+and `host/src/kernel/lent-memory.ts` checks that range and the producer's byte length
 without claiming it came from the scratch allocator.
 A process-to-kernel read copies directly into this authenticated allocation
 within the synchronous import. It retains neither an intermediate full-range
@@ -833,8 +833,8 @@ paired with an unrelated replacement, or a reintroduced bare channel pointer
 therefore requires an explicit review instead of passing a count-only
 allowlist.
 
-`WasmPosixKernel` and `CentralizedKernelWorker` are not part of the host
-package; embedders use `NodeKernelHost` or `BrowserKernel`. Neither class has a
+`KernelInstance` and `KernelDriver` are not part of the host
+package; embedders use `NodeComputer` or `BrowserComputer`. Neither class has a
 raw accessor (`getMemory`, `getInstance`, `getKernel`, `getKernelInstance`) any
 more. They give bounded queries such as kernel-memory page count, not mutable
 `WebAssembly.Memory`, a raw `WebAssembly.Instance`, or its export namespace. A
@@ -1046,7 +1046,7 @@ surface.
 Host-runtime failure diagnostics are kept separate from guest file descriptor
 2. Worker traps, protocol failures, failed process or thread transitions, and
 and GPU worker faults produce typed
-`host_diagnostic` messages; `NodeKernelHost` and `BrowserKernel`
+`host_diagnostic` messages; `NodeComputer` and `BrowserComputer`
 expose them through `onHostDiagnostic`. An ordinary process exit, including a
 nonzero exit used as POSIX control flow, is reported only through its exit
 status and is not a host warning. Node records actual host diagnostics on the
@@ -1072,7 +1072,7 @@ Compiled into every user program. The main files:
 Each process has a dedicated channel region in its SharedArrayBuffer memory. The channel is placed in a host-reserved control slab immediately before the guest-managed brk/mmap region, not at the maximum memory address. This lets a process start with a small shared `WebAssembly.Memory` while keeping the channel address stable as guest brk/mmap activity grows memory on demand.
 
 JavaScript-generated channel requests share `waitForChannelCompletion` in
-`host/src/channel-completion-wait.ts`. It borrows the caller's status view,
+`host/src/program/channel-completion-wait.ts`. It borrows the caller's status view,
 re-enters the native wait after notifications while the status remains pending,
 and preserves native failures. Each caller still owns request publication,
 result interpretation, signal handling and exit behavior. These waits retain
@@ -1296,7 +1296,7 @@ the list where a new submission would reset their deadline, and the host
 tells the kernel when a delivered signal interrupted a timed wait or a
 socket with a send or receive timeout (`kernel_signal_suppress_restart`).
 This holds for memory32 and memory64 programs alike. The shared
-`CentralizedKernelWorker` state machine provides the same behavior in Node.js
+`KernelDriver` state machine provides the same behavior in Node.js
 and browser hosts.
 
 A syscall can also end its own process. When a write raises `SIGPIPE` or
@@ -1748,7 +1748,7 @@ global without calling `__wasm_init_tls`, because copied memory already holds
 the parent's live TLS bytes and reinitialization would reset C++ unwinder state
 and application `thread_local` values. The recorded base is the loading
 thread's block. Every other thread's Worker materializes the module with a
-block of its own (`threadLocalStorage: "fresh"` in `host/src/dylink.ts`): it
+block of its own (`threadLocalStorage: "fresh"` in `host/src/program/dylink.ts`): it
 maps the block through the kernel (`mmap`, so the kernel owns the address
 space and its accounting), runs the module's `__wasm_init_tls` on it, and
 keeps it Worker-local, never in the archive. The Worker unmaps it at
@@ -1839,7 +1839,7 @@ that table since (`crates/runtime-core/src/libraries.rs`). It is state of the
 process like its mappings: fork copies it in the same step, and exec and exit
 drop it. Parent and child share the list until one of them changes it. A
 program's Workers read and change it with a request on their own channel
-(`extension_requests::LIBRARIES`, `host/src/process-libraries.ts`). The bytes of a
+(`extension_requests::LIBRARIES`, `host/src/program/process-libraries.ts`). The bytes of a
 library are not in it: it names them by their SHA-256, and says where they are in
 the process's memory if some Worker may have no compiled image of them.
 
@@ -2074,7 +2074,7 @@ and hanging in `__wasm_call_ctors`.
 
 POSIX `posix_spawn` is normally fork+exec done atomically. Our kernel
 ships a custom syscall (`SYS_SPAWN = 500`, host-intercepted in
-`host/src/kernel-worker.ts`) that builds the child directly — no fork,
+`host/src/kernel/driver.ts`) that builds the child directly — no fork,
 no `wpk_fork_*` rewind, no exec replay. This is the fast path popen,
 `system`, shell pipelines, nginx-FastCGI, and any direct posix_spawn
 caller now take.
@@ -2150,7 +2150,7 @@ caller now take.
    made, reaches the caller as an errno, and the child is removed. So is a
    child whose caller is gone.
 8. The host starts the child's Worker (`START`; `ProgramLauncher` in
-   `host/src/program-launcher.ts`, on both hosts). If that fails, the child
+   `host/src/kernel/program-launcher.ts`, on both hosts). If that fails, the child
    dies of `SIGKILL`. A program for a memory group gets its place at step 6,
    so a group without room for it is an errno as well.
 
@@ -2298,7 +2298,7 @@ with `EIO`. `docs/posix-status.md` lists this gap under `exit()`.
 ### Owned command families (jobs)
 
 A host can launch a top-level process as an *owned job*: one identifier that
-names that process and every descendant it creates. `host/src/owned-jobs.ts`
+names that process and every descendant it creates. `host/src/kernel/owned-jobs.ts`
 holds the record, and both kernel workers wire it the same way. `fork`,
 `vfork` and `posix_spawn` add the child to the family before the child's
 worker launches, so ownership cannot be lost in the gap. `exec`, reparenting
@@ -2406,8 +2406,8 @@ cost for large guests — SpiderMonkey caps all JIT and Wasm code at 2 GiB per
 content process — so the kernel worker shares a compiled copy across launches
 with the same executable identity.
 
-`WasmModuleCache` (`host/src/wasm-module-cache.ts`) is that compiler. One
-instance belongs to each `CentralizedKernelWorker` (`kernelWorker.wasmModules`)
+`WasmModuleCache` (`host/src/kernel/wasm-module-cache.ts`) is that compiler. One
+instance belongs to each `KernelDriver` (`kernelWorker.wasmModules`)
 on both hosts:
 
 | Launch | Module source |
@@ -2473,7 +2473,7 @@ never cached.
 
 One reader judges programs: `crates/wasm-artifact`. The kernel links it for the
 files that it launches, and carries it as a Wasm module for the host
-(`host/src/program-facts.ts`). The kernel worker runs that module once for each
+(`host/src/program/program-facts.ts`). The kernel worker runs that module once for each
 program it compiles, while the engine compiles. The answer is a few kilobytes of
 JSON (`crates/wasm-artifact/src/host_facts.rs`): the failures by the kernel's own
 rules, the imports with their exact types, and what the program needs of its
@@ -2484,7 +2484,7 @@ collect nothing in a blocked Worker. A program that an embedder passes as bytes 
 refused by these failures before a Worker exists.
 
 The same module reads shared libraries (`crates/wasm-artifact/src/library.rs`,
-`host/src/library-facts.ts`): what the dynamic linker needs, and the record that
+`host/src/program/library-facts.ts`): what the dynamic linker needs, and the record that
 libc reads before it maps one. A program's Worker does not run it. It asks the
 kernel worker for a library that nobody has read yet, and waits. A browser page can
 hold only about 120 Wasm memories, so a Worker cannot have one for this, and the
@@ -2564,7 +2564,7 @@ Apple silicon Mac.
 Its cost is the retained engine code of at most 128 MiB of Wasm for 30
 seconds after the last use, next to SpiderMonkey's 2 GiB code arena. That
 is engine code memory, not the `WebAssembly.Memory` and `SharedArrayBuffer`
-ceilings that `host/src/runtime-memory-profile.ts` budgets. The timer never
+ceilings that `host/src/shared/runtime-memory-profile.ts` budgets. The timer never
 keeps a Node kernel worker alive.
 
 A larger large-pool budget is a possible follow-up. 128 MiB cannot hold
@@ -2600,7 +2600,7 @@ own C library will: `LD_LIBRARY_PATH`, run paths, then the default directories.
 The program still searches for itself, so a wrong guess costs only time. A
 library opened with `dlopen` is compiled by the first process that opens it. That process reports the module, and the
 kernel worker gives it to every program launched later that can load
-libraries (`host/src/shared-libraries.ts`). A library is named by the
+libraries (`host/src/kernel/shared-libraries.ts`). A library is named by the
 kernel's version of its file, so a replaced library is compiled again and
 running programs keep the old one.
 
@@ -3208,7 +3208,7 @@ process containment, rather than turning a resolved no-op into a join proof.
 The kernel decides when a program gets memory
 (`runtime_core::program_control`, `memory.rs`). A host says how much the
 machine has, asks for each memory, and reports what became of it; it makes one
-only when told to (`host/src/process-memories.ts`, and `memories.rs` in the
+only when told to (`host/src/kernel/process-memories.ts`, and `memories.rs` in the
 Wasmtime host). The kernel limits how many memories there are and, before each
 new one, how many bytes they have together. A request over those limits waits,
 in the order of the requests, as long as some program is ending and may free
@@ -4524,7 +4524,7 @@ directly. The last watch releases its index. See
 ### Requests of the machine's owner
 
 Whoever owns a machine, a page or the program that embeds it, sends its
-requests to the kernel as records. The page writes one (`machine-request.ts`),
+requests to the kernel as records. The page writes one (`shared/request-record.ts`),
 the kernel Worker passes it on unread, and Rust reads it
 (`runtime_core::machine_request`; the layout is
 `wasm_posix_shared::machine_request_wire`). All kinds have the same header: the
@@ -4554,19 +4554,19 @@ system calls, to give a program standard input, to type into its terminal and
 to resize that, for events at the keyboard and the pointer, for the size of the
 display, for text to and from the clipboard, and for files into and out of the
 machine ("Kandelo exchange" below). The other requests still are messages of
-their own (`kernel-protocol-shared.ts`) with an export each.
+their own (`owner/messages.ts`) with an export each.
 
-`NodeKernelHost` and `BrowserKernel` have only what the [package
+`NodeComputer` and `BrowserComputer` have only what the [package
 gives](porting-guide.md#what-the-host-package-gives). Behind each is a machine
 with the rest, `NodeMachine` or `BrowserMachine`, which code in this repository
 gets with `internals(computer)`.
 
-The two machines have a common base, `MachineHost`
-(`machine-host.ts`). A request that both hosts serve belongs there. The two
+The two machines have a common base, `Machine`
+(`owner/machine.ts`). A request that both hosts serve belongs there. The two
 classes themselves only make and end the Workers, and handle what one platform
 alone has, such as framebuffers and audio in a browser or native ports on
 Node.js. The kernel Worker's side is alike: `ComputerWorker`
-(`computer-worker.ts`) is that Worker on both hosts. It starts the computer
+(`kernel/computer-worker.ts`) is that Worker on both hosts. It starts the computer
 (`startComputer`), serves its owner (`machineRequests` has a table of the
 requests) and ends it (`endComputer`), or itself if the kernel fails. Each
 Worker entry gives it only what one platform alone has (`WorkerPlatform`).
@@ -4575,8 +4575,8 @@ Worker entry gives it only what one platform alone has (`WorkerPlatform`).
 
 `spawn(program, argv)` runs a file of the machine or a program's bytes, the same
 way on both hosts. It resolves when the program has started, with the process ID
-and a promise of the exit status. `MachineHost` writes down how the program is to run, for
-the kernel (`owner-program.ts`), and sends that with the program to the kernel
+and a promise of the exit status. `Machine` writes down how the program is to run, for
+the kernel (`shared/owner-program.ts`), and sends that with the program to the kernel
 Worker, which does not read it. The kernel Worker compiles bytes that it was
 given, makes the request in its own name and starts the program's Worker when
 the kernel says so. The kernel refuses such a request from a page itself.
@@ -4799,7 +4799,7 @@ images may omit the field.
 
 ### Node host
 
-`NodeKernelHost.start({ from })` takes `"default"`, the bytes of an image, a
+`NodeComputer.start({ from })` takes `"default"`, the bytes of an image, a
 `{ file }` or `"host"`. With
 `"default"` (the path used by the vitest suite), the host first resolves
 `programs/rootfs.kandelo-disk` through the binary resolver's selected architecture
@@ -4855,7 +4855,7 @@ their separate result categories.
 
 ### Browser host
 
-`BrowserKernel.start({ from })` takes a VFS image
+`BrowserComputer.start({ from })` takes a VFS image
 (per-demo `.kandelo-disk`, typically built on top of the canonical rootfs as a base
 layer). The main thread zstd-decodes it and transfers the bytes to the kernel
 worker, which hands them to the kernel; the main thread holds no filesystem.
@@ -4956,8 +4956,8 @@ recreated on the next boot. Deferred files that were never read stay deferred
 after export, with their URIs and digests. Callers must await the export
 before destroying the host.
 
-`NodeKernelHost.exportBootableImage(path)` and
-`BrowserKernel.exportBootableImage(file)` take a live snapshot of the
+`NodeComputer.exportBootableImage(path)` and
+`BrowserComputer.exportBootableImage(file)` take a live snapshot of the
 published root filesystem. The existing serialized kernel entry keeps guest
 syscalls pending while the kernel writes the volume to local staging storage.
 Writable shared mappings contribute the changes already published to the
@@ -4980,7 +4980,7 @@ for retry without caching partial bytes. Its integrity verifier reuses one
 garbage accumulation during a synchronous export; they do not establish
 whole-process RSS, metadata admission or performance improvements.
 
-The browser demos consume images through `BrowserKernel.boot`; service
+The browser demos consume images through `BrowserComputer.boot`; service
 demos run dinit (`/sbin/dinit --container`), which reads `/etc/dinit.d/*`
 from the image and brings up the service tree, and single-program demos exec
 the language interpreter directly. Small test images (the browser test runner,
@@ -5003,7 +5003,7 @@ Build scripts are in `images/vfs/scripts/` and share common helpers
 `dinit-image-helpers.ts` for the dinit binary, standard rootfs files and
 service files). The Node counterparts of the service demos consume these same
 images: they write transient runtime configuration into a private copy of the
-image, give it to `NodeKernelHost`, and start `/sbin/dinit` with
+image, give it to `NodeComputer`, and start `/sbin/dinit` with
 `spawn()`.
 
 **Binary format.** A `.kandelo-disk` file is raw bytes or one zstd frame.
@@ -5070,7 +5070,7 @@ programs make. During a network session a server that listens on every address,
 or on the session's, belongs to the session, and its port on the computer is
 closed. The service demos, nginx's own tests and the WordPress benchmark set
 the option, because they send requests from the computer. A host can also reach
-a guest's HTTP server without a port, through `NodeKernelHost.fetchInKernel`.
+a guest's HTTP server without a port, through `NodeComputer.fetchInKernel`.
 
 User-visible networking is POSIX-first. Guest programs call normal AF_UNIX, AF_INET, and partial AF_INET6 socket syscalls (`socket`, `bind`, `connect`, `listen`, `accept`, `send`, `recv`, `sendto`, `recvfrom`, `poll`, and `select`). The Rust kernel owns the socket file descriptors, datagram queues, stream listener state, loopback routing, and errno behavior. Host transports plug in below that layer through `NetworkIO`; they are backends, not the userspace-visible abstraction.
 
@@ -5186,7 +5186,7 @@ In the browser, frames travel between computers over WebRTC. On Node and under W
 
 `TcpNetworkBackend` uses Node.js `net.Socket` for external raw TCP, through `SocketStreams`, which also carries the clients that reach a listening port of the computer. DNS uses `dns.lookup`. Node can therefore provide real socket-level TCP behavior for destinations outside the Kandelo process.
 
-`NodeKernelHost` attaches this backend only with `enableTcpNetwork`. With it, guest name resolution, including libcurl's in curl and CMake's `file(DOWNLOAD)`, reaches the computer's resolver: the lookup starts asynchronously and the syscall retries until it settles. A name the resolver does not know reaches the guest as `ENOENT` (`EAI_NONAME` from `getaddrinfo`); any other resolver failure is `EIO` (`EAI_FAIL`). Without the option the machine has no egress link and no resolver, so a lookup fails with `EAI_NONAME` and curl reports `Could not resolve host`. `runGuestBuild` machines are offline in the same way.
+`NodeComputer` attaches this backend only with `enableTcpNetwork`. With it, guest name resolution, including libcurl's in curl and CMake's `file(DOWNLOAD)`, reaches the computer's resolver: the lookup starts asynchronously and the syscall retries until it settles. A name the resolver does not know reaches the guest as `ENOENT` (`EAI_NONAME` from `getaddrinfo`); any other resolver failure is `EIO` (`EAI_FAIL`). Without the option the machine has no egress link and no resolver, so a lookup fails with `EAI_NONAME` and curl reports `Could not resolve host`. `runGuestBuild` machines are offline in the same way.
 
 The conformance runners select `OfflineEgressBackend`: it exposes the same
 guest internet interface as the browser while refusing external traffic.
@@ -5202,7 +5202,7 @@ Browsers cannot create external raw TCP or UDP sockets. Loopback sockets and the
 
 1. **Network gateway** (`crates/kandelo-net`): The far end of a guest's internet connections. It speaks HTTP/1.x with the program, decides which web requests to make, and writes the answers back as they arrive. The rules for what a request may carry through a CORS proxy are there too. It is a Wasm module that the kernel carries, on a private memory of its own; `WebGateway` (`host/src/networking/web-gateway.ts`) instantiates it in the kernel Worker, puts it behind the guest's sockets, calls `fetch()` when it asks, and hands it the pieces of each response.
 
-   Embedders set a proxy with `BrowserKernelOptions.corsProxy`. Service-worker-controlled apps may also proxy cross-origin fetches transparently.
+   Embedders set a proxy with `BrowserComputerOptions.corsProxy`. Service-worker-controlled apps may also proxy cross-origin fetches transparently.
 
    The gateway answers one request of a connection at a time and keeps the bytes of the next ones. It accepts request heads with either CRLF or consistent LF line endings, and bodies with a length or in chunks. HTTP/1.1 answers go to the program in chunks as they arrive; at 128 KiB of unread bytes the gateway stops reading from the web until the program has read half of them. HTTP/1.0 answers are collected first and have a known length. An answer that has no body by its status or method (HEAD, 204, 304) carries no length, because `fetch()` may have undone a compression that the original length describes.
 
@@ -5286,8 +5286,8 @@ different ages can meet. Their format is in
 `crates/runtime-core/src/session/wire.rs`. A machine that breaks the rules, for
 example by sending from another's address, loses its link.
 
-The other way round, `connectToGuest(port)` of `BrowserKernel` and
-`NodeKernelHost` connects the embedder to a server in the machine, as a client
+The other way round, `connectToGuest(port)` of `BrowserComputer` and
+`NodeComputer` connects the embedder to a server in the machine, as a client
 on 127.0.0.1 would, and resolves with Web streams. `whenListening(port)`
 resolves once a program listens there.
 
@@ -5434,8 +5434,8 @@ the binding and call `unbind_framebuffer(pid)`. Every browser framebuffer
 message carries the process execution generation. Exit and exec stop the
 exact generation's pixel copier and await acknowledgement that the UI removed
 its display binding. Delayed messages from an old generation cannot remove or
-replace a successor's surface. BrowserKernel no longer exposes a framebuffer
-process through `getProcessMemory()`; consumers use `KernelHost`'s framebuffer
+replace a successor's surface. BrowserComputer no longer exposes a framebuffer
+process through `getProcessMemory()`; consumers use `ActiveComputer`'s framebuffer
 handle. `fork` does not auto-bind the child (one mapping per process;
 documented limitation).
 
@@ -5582,7 +5582,7 @@ device and agent (below).
   last close or exit drops whatever it had not read. The state is machine-wide
   rather than per open file description, so `fork` carries nothing new. See
   `docs/posix-status.md` for the exact semantics.
-- **The host API** (`offerClipboardText`, `host/src/clipboard.ts`) is the same
+- **The host API** (`offerClipboardText`, `host/src/owner/clipboard.ts`) is the same
   on Node and in the browser. It resolves once the agent has acknowledged
   the offer, or with the reason it could not: no agent, over the cap, invalid
   text, the agent's own errno, superseded, or a 2 s timeout. The kernel
@@ -5761,7 +5761,7 @@ to do with. It is independent of drag and drop; the design is
   another way, because the kernel needs them in the middle of a program's read:
   the kernel Worker caches up to 1 MiB of each file that is being read
   (`ExchangeSourceCache`).
-- **The host interface** (`host/src/exchange-controller.ts`) is the same on
+- **The host interface** (`host/src/owner/exchange-controller.ts`) is the same on
   Node and in the browser. `offer()` resolves once the batch is visible to
   the guest, or rejects with a reason (`consumer-timeout` after 30 s by
   default, `quota`, `invalid-name`, `aborted`, `failed`); its batch exposes
@@ -6042,7 +6042,7 @@ tail and releases the voice; no descriptor remains to receive `EIO`. A
 suspended or interrupted `AudioContext` does not set that flag; it stops the
 consumer clock and applies normal queue backpressure until resume.
 
-Muting is not suspension. `KernelHost.setAudioMuted` sets the gain of a
+Muting is not suspension. `ActiveComputer.setAudioMuted` sets the gain of a
 `GainNode` between the worklet and the destination to 0 or 1. The worklet
 keeps consuming at the device rate, so a guest that writes to `/dev/dsp` keeps
 running while muted, but stops at a full queue while the context is suspended.
@@ -6529,7 +6529,7 @@ preferred mode follows the containing layout viewport's device pixels (or
 its explicit bitmap render scale). The fitted guest canvas is not display
 authority: changing a guest framebuffer's backing size or aspect must not
 withdraw the monitor mode that the guest selected before its first page
-flip. `LiveKernelHost.attachKmsDisplay` accepts a host-local
+flip. `ActiveComputer.attachKmsDisplay` accepts a host-local
 `displayViewport` element for this purpose, observes genuine viewport
 resizing, and never sends that DOM element to a worker. Standalone canvas
 embedders may retain the canvas itself as their physical surface. Closing or
@@ -7043,7 +7043,7 @@ record, or a submit that faults, is answered at once. A submit that ran
 is answered later, when the GPU has completed it (see
 [retirement](#retirement-on-gpu-completion)). The executor's memory is
 private, with a
-16 MiB ceiling that `host/src/runtime-memory-profile.ts` budgets as
+16 MiB ceiling that `host/src/shared/runtime-memory-profile.ts` budgets as
 `GPU_EXECUTOR_RESERVATION_BYTES`.
 
 The executor checks every record and stream completely before running any
@@ -7745,7 +7745,7 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   the resets so far. The kernel worker posts it (`gpu_device_state`) to
   `InternalBrowserOptions.onGpuDeviceState` and
   `InternalNodeOptions.onGpuDeviceState` alike; nothing is reported before
-  the first reset. The session keeps it on `KernelHost`
+  the first reset. The session keeps it on `ActiveComputer`
   (`setGpuDeviceState`, `getGpuDeviceState`, `restartGpu`), and the KMS pane
   shows "GPU stopped after repeated resets" with a Restart control that
   calls `restartGpu()` while the device is down (`gpuDeviceNotice`, rendered
@@ -7913,7 +7913,7 @@ choice; since the Rust GPU switch every machine is a display machine.
   it unbound; the null backend keeps nothing.
 - **Memory.** BO storage is WebGL texture memory, owned by the browser's
   GPU process (or the Node embedder's renderer), not WebAssembly memory or
-  a `SharedArrayBuffer`. So no `host/src/runtime-memory-profile.ts`
+  a `SharedArrayBuffer`. So no `host/src/shared/runtime-memory-profile.ts`
   reservation applies, and WebKit's reservation budget is unchanged. What
   the executor's own memory keeps per BO is one table entry (a few dozen
   bytes, counted against `PERSISTENT_CEILING`); the kernel's budget
@@ -8433,7 +8433,7 @@ and `ImageBitmap` effects only.
   rulings H3 to H6; the Rust GPU switch).** Every machine is a display
   machine. `constructMachineKernel`
   (`web-libs/kandelo-session/src/machine-display.ts`) gives every
-  `BrowserKernel` a display channel, and `gpuExecutorUrl` when the
+  `BrowserComputer` a display channel, and `gpuExecutorUrl` when the
   deployment serves the executor (the app's `@kandelo-gpu-executor32-wasm`
   module, which a build without `kandelo_gpu_executor32.wasm` cannot
   resolve). A profile with `kms` needs the executor, and otherwise fails
@@ -8445,7 +8445,7 @@ and `ImageBitmap` effects only.
   two retired display features by name (`RETIRED_RUNTIME_FEATURE`): a boot
   input is untrusted, and the platform refuses a claim it does not honor.
   The session keeps the channel's other port
-  (`LiveKernelHost.attachKernel(kernel, { displayPort })`, then
+  (`ActiveComputer.attachKernel(kernel, { displayPort })`, then
   `hasKmsDisplay()` is true). `attachKmsDisplay` attaches the sink to the
   pane's canvas once per canvas, never transfers it and mounts no cursor
   plane (the executor composites the cursor); it registers the pane's
@@ -8457,7 +8457,7 @@ and `ImageBitmap` effects only.
   grouped the terminals: a grouped terminal can exec only programs with a
   grouped output, so `find`, `less`, `tar` and most other packages failed
   there with `ENOEXEC`). The machine's command and its dock actions start
-  grouped in their own right instead: `KernelHost.startMachineProgram`
+  grouped in their own right instead: `ActiveComputer.startMachineProgram`
   spawns the machine terminal's ordinary login shell and has it `exec`
   the command through `kandelo-memgroup`, so the logged-in user creates
   the group, no shell stays behind the program, and when the program
@@ -8587,7 +8587,7 @@ nothing measurable.
 ### The Node boundary
 
 On Node the same kernel device, `KgpuHost`, GPU worker and executor run,
-with the worker on `worker_threads` (`host/src/kgpu-node.ts`). Node has no
+with the worker on `worker_threads` (`host/src/kgpu/node/start.ts`). Node has no
 WebGL 2. Unless the embedder passes `InternalNodeOptions.kgpuWebGL2Factory`,
 a module whose `createWebGL2Context()` returns `{ gl, canvas }`, the
 renderer is never set and context creation answers `-19`. The device does
@@ -10690,7 +10690,7 @@ In the browser, an additional layer wraps the kernel:
 
 ```
 Main Thread                              Kernel Worker
-├── BrowserKernel (thin proxy)           ├── CentralizedKernelWorker
+├── BrowserComputer (thin proxy)           ├── KernelDriver
 ├── UI code (HTML/JS)                    ├── Kernel-owned `/` (rootfs + tmpfs)
 ├── App clients (MySQL, Redis)           ├── Kernel Wasm instance
 ├── HTTP bridge / TCP injection          ├── Process sub-workers
@@ -10698,11 +10698,11 @@ Main Thread                              Kernel Worker
 └── PTY terminal (xterm.js)              └── Connection pump, blocking retries
 ```
 
-**`BrowserKernel`** (`host/src/browser-kernel-host.ts`): Main-thread proxy that communicates with the browser kernel worker via `postMessage`. This is host/runtime code, maintained beside the Node.js host (`host/src/node-kernel-host.ts`). Browser apps and demos consume it; they do not own it. `start({ from, ... })` starts the computer: the main thread decodes the image and hands the bytes to the kernel, which serves `/` itself. The main thread keeps no filesystem state. `spawn(program, argv, options)` runs a program, which is a file of the computer or, for test runners and the like, the program's bytes. The Rust `ProcessTable` allocates the PID, and `spawn` returns it with a promise of the exit status.
+**`BrowserComputer`** (`host/src/owner/browser/computer.ts`): Main-thread proxy that communicates with the browser kernel worker via `postMessage`. This is host/runtime code, maintained beside the Node.js host (`host/src/owner/node/computer.ts`). Browser apps and demos consume it; they do not own it. `start({ from, ... })` starts the computer: the main thread decodes the image and hands the bytes to the kernel, which serves `/` itself. The main thread keeps no filesystem state. `spawn(program, argv, options)` runs a program, which is a file of the computer or, for test runners and the like, the program's bytes. The Rust `ProcessTable` allocates the PID, and `spawn` returns it with a promise of the exit status.
 
 The remaining methods (`connectToGuest`, stdin/PTY routing, framebuffer registry mirroring) are pid-addressed.
 
-**Browser kernel worker** (`host/src/browser-kernel-worker-entry.ts`): Dedicated web worker that hosts `CentralizedKernelWorker`, following the standard architecture requirement. Process workers are sub-workers created by the kernel worker. Syscall notification remains event-driven through `Atomics.waitAsync`, not channel polling. The browser config uses batch size 1 so every relisten and already-`PENDING` dispatch is deferred through the MessageChannel-backed `setImmediate` queue; this keeps syscall handling and worker messages progressing together under multi-process bridge load. Node.js retains its native/default batching unchanged.
+**Browser kernel worker** (`host/src/kernel/browser/kernel-worker.ts`): Dedicated web worker that hosts `KernelDriver`, following the standard architecture requirement. Process workers are sub-workers created by the kernel worker. Syscall notification remains event-driven through `Atomics.waitAsync`, not channel polling. The browser config uses batch size 1 so every relisten and already-`PENDING` dispatch is deferred through the MessageChannel-backed `setImmediate` queue; this keeps syscall handling and worker messages progressing together under multi-process bridge load. Node.js retains its native/default batching unchanged.
 
 **HTTP readiness ownership:** the page reuses its host while replacing machine
 activations, so each activation owns a distinct abort controller for preview
@@ -10780,7 +10780,7 @@ generic; it does not special-case `modeset.wasm`.
 
 ### The dedicated worker thread is the optimization
 
-The single most impactful performance decision is running the kernel in a dedicated worker thread (`NodeKernelHost` on Node.js, `BrowserKernel` on browsers). Benchmarked gains from the worker thread architecture vs. running the kernel on the main thread:
+The single most impactful performance decision is running the kernel in a dedicated worker thread (`NodeComputer` on Node.js, `BrowserComputer` on browsers). Benchmarked gains from the worker thread architecture vs. running the kernel on the main thread:
 
 | Metric | Main thread | Worker thread | Change |
 |--------|------------|---------------|--------|
@@ -10795,7 +10795,7 @@ The `hello_start` regression is a fixed one-time cost: spinning up the kernel wo
 
 ### Do not micro-optimize the syscall hot path
 
-The following "optimizations" in `kernel-worker.ts` were benchmarked and **all made performance worse**:
+The following "optimizations" in `kernel/driver.ts` were benchmarked and **all made performance worse**:
 
 1. **Syscall argument count tables** (`SYSCALL_ARG_COUNTS`): Reading fewer BigInt args per syscall based on a lookup table. Saved ~nanoseconds per syscall but added branch overhead and a critical correctness risk — if the table uses wrong syscall numbers, args are silently zeroed, breaking networking and other subsystems.
 

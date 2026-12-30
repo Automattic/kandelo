@@ -333,7 +333,7 @@ function kernelScratchPointerExportContract(
   readonly errors: readonly string[];
 } {
   const contractFiles = sourceFiles.filter((sourceFile) =>
-    toPosix(sourceFile.fileName).endsWith("/host/src/kernel-scratch.ts"),
+    toPosix(sourceFile.fileName).endsWith("/host/src/kernel/scratch.ts"),
   );
   if (contractFiles.length === 0) {
     return { names: new Set(), errors: [] };
@@ -1118,7 +1118,7 @@ function isScratchRegionFactorySymbol(symbol: ts.Symbol | undefined): boolean {
         return false;
       }
       const file = toPosix(declaration.getSourceFile().fileName);
-      return file.endsWith("/host/src/kernel-scratch.ts");
+      return file.endsWith("/host/src/kernel/scratch.ts");
     }),
   );
 }
@@ -1134,7 +1134,7 @@ function isScratchRegionOwnershipValidatorSymbol(
         return false;
       }
       const file = toPosix(declaration.getSourceFile().fileName);
-      return file.endsWith("/host/src/kernel-scratch.ts");
+      return file.endsWith("/host/src/kernel/scratch.ts");
     }),
   );
 }
@@ -1157,7 +1157,7 @@ function isKernelScratchMemberDeclaration(
   if (!name || propertyNameText(name) !== member) return false;
   const file = toPosix(declaration.getSourceFile().fileName);
   return (
-    file.endsWith("/host/src/kernel-scratch.ts") &&
+    file.endsWith("/host/src/kernel/scratch.ts") &&
     owners.has(signatureOwnerName(declaration as ts.SignatureDeclaration) ?? "")
   );
 }
@@ -1179,7 +1179,7 @@ function isScratchLeaseMemberSymbol(symbol: ts.Symbol | undefined): boolean {
     symbol?.declarations?.some((declaration) => {
       const file = toPosix(declaration.getSourceFile().fileName);
       return (
-        file.endsWith("/host/src/kernel-scratch.ts") &&
+        file.endsWith("/host/src/kernel/scratch.ts") &&
         SCRATCH_ADDRESS_OWNERS.has(
           signatureOwnerName(declaration as ts.SignatureDeclaration) ?? "",
         )
@@ -1205,7 +1205,7 @@ function isScratchRegionMemberSymbol(symbol: ts.Symbol | undefined): boolean {
     symbol?.declarations?.some((declaration) => {
       const file = toPosix(declaration.getSourceFile().fileName);
       return (
-        file.endsWith("/host/src/kernel-scratch.ts") &&
+        file.endsWith("/host/src/kernel/scratch.ts") &&
         SCRATCH_REGION_OWNERS.has(
           signatureOwnerName(declaration as ts.SignatureDeclaration) ?? "",
         )
@@ -1352,7 +1352,7 @@ function isIntrinsicObjectFreezeCall(
         (declaration) =>
           ts.isVariableDeclaration(declaration) &&
           toPosix(declaration.getSourceFile().fileName).endsWith(
-            "/host/src/kernel-scratch.ts",
+            "/host/src/kernel/scratch.ts",
           ),
       ),
     );
@@ -5505,7 +5505,7 @@ export function auditWasmMemoryWrites(options: AuditOptions): AuditResult {
       const candidates: ts.MethodDeclaration[] = [];
       for (const sourceFile of sourceFiles) {
         if (
-          !toPosix(sourceFile.fileName).endsWith("/host/src/kernel-worker.ts")
+          !toPosix(sourceFile.fileName).endsWith("/host/src/kernel/driver.ts")
         ) {
           continue;
         }
@@ -5514,7 +5514,7 @@ export function auditWasmMemoryWrites(options: AuditOptions): AuditResult {
             ts.isMethodDeclaration(node) &&
             ts.isPrivateIdentifier(node.name) &&
             node.name.text === "#invokeEntryScratchExport" &&
-            signatureOwnerName(node) === "CentralizedKernelWorker"
+            signatureOwnerName(node) === "KernelDriver"
           ) {
             candidates.push(node);
           }
@@ -5706,7 +5706,7 @@ export function auditWasmMemoryWrites(options: AuditOptions): AuditResult {
     const candidates: ts.MethodDeclaration[] = [];
     for (const sourceFile of sourceFiles) {
       if (
-        !toPosix(sourceFile.fileName).endsWith("/host/src/kernel-worker.ts")
+        !toPosix(sourceFile.fileName).endsWith("/host/src/kernel/driver.ts")
       ) {
         continue;
       }
@@ -5715,7 +5715,7 @@ export function auditWasmMemoryWrites(options: AuditOptions): AuditResult {
           ts.isMethodDeclaration(node) &&
           ts.isPrivateIdentifier(node.name) &&
           node.name.text === methodName &&
-          signatureOwnerName(node) === "CentralizedKernelWorker"
+          signatureOwnerName(node) === "KernelDriver"
         ) {
           candidates.push(node);
         }
@@ -6270,7 +6270,7 @@ export function auditWasmMemoryWrites(options: AuditOptions): AuditResult {
         const regionProperty = accessedPropertyName(node);
         const insideScratchLeaseImplementation = toPosix(
           sourceFile.fileName,
-        ).endsWith("/host/src/kernel-scratch.ts");
+        ).endsWith("/host/src/kernel/scratch.ts");
         const directCall = directCallForMember(node);
         const exactDirectRegionCall = Boolean(
           directCall &&

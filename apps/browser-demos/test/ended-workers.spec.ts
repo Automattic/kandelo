@@ -3,9 +3,9 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { expect, test, type Page } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
-import { sharedMemoryProgramPath } from "../../../host/src/shared-memory-program";
-import { WORKER_EXISTS_LOCK } from "../../../host/src/worker-life-lock";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
+import { sharedMemoryProgramPath } from "../../../host/src/program/shared-memory-program";
+import { WORKER_EXISTS_LOCK } from "../../../host/src/supervisor/life-lock";
 import {
   buildContinuationLibraryFixture, CONTINUATION_LIBRARIES, CONTINUATION_LIBRARY_CASES,
 } from "../../../host/test/continuation-library-fixture";
@@ -85,21 +85,21 @@ test.beforeAll(async () => {
 });
 test.afterAll(() => { for (const cleanup of cleanups.reverse()) cleanup(); });
 
-type Host = typeof import("../../../host/src/browser-kernel-host");
+type Host = typeof import("../../../host/src/owner/browser/computer");
 /** `boot` leaves these in the page. */
-type MachineWindow = Window & { machine: InstanceType<Host["BrowserKernel"]>; internals: Host["internals"]; output: string };
+type MachineWindow = Window & { machine: InstanceType<Host["BrowserComputer"]>; internals: Host["internals"]; output: string };
 
 /** Start a machine that keeps running between the calls of a test. */
 async function boot(page: Page): Promise<void> {
   await page.goto(`/@fs${directory}/index.html`);
   await page.evaluate(async ({ root, directory }) => {
-    const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+    const { BrowserComputer, internals } = await import(`/@fs${root}/host/src/owner/browser/computer.ts`);
     const [kernelWasm, vfsImage] = await Promise.all(["kernel.wasm", "disk.image"]
       .map((name) => fetch(`/@fs${directory}/${name}`).then((response) => response.arrayBuffer())));
     const page = window as unknown as MachineWindow;
     Object.assign(page, { output: "", internals });
     const append = (bytes: Uint8Array) => { page.output += new TextDecoder().decode(bytes); };
-    page.machine = new BrowserKernel({ onStdout: (_pid: number, data: Uint8Array) => append(data), onStderr: (_pid: number, data: Uint8Array) => append(data) });
+    page.machine = new BrowserComputer({ onStdout: (_pid: number, data: Uint8Array) => append(data), onStderr: (_pid: number, data: Uint8Array) => append(data) });
     await internals(page.machine).start({ from: vfsImage, kernel: kernelWasm, transferImage: true });
   }, { root, directory });
 }

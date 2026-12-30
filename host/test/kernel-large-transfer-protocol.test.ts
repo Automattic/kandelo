@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { allocateKernelScratchRegion } from "../src/kernel-scratch";
+import { allocateKernelScratchRegion } from "../src/kernel/scratch";
 import {
-  createCentralizedKernelWorkerTestDouble,
-} from "../src/kernel-worker";
+  createKernelDriverTestDouble,
+} from "../src/kernel/driver";
 import {
   createKernelEntryGatedInstance,
   KernelEntryGate,
-} from "../src/kernel-entry-gate";
+} from "../src/kernel/entry-gate";
 import {
   DEVICE_NOTICE_WIRE,
   ABI_SYSCALLS,
@@ -197,7 +197,7 @@ function makeTransferHarness(
     kernel_transfer_io_execute: execute,
   };
 
-  worker = createCentralizedKernelWorkerTestDouble({
+  worker = createKernelDriverTestDouble({
     callbacks: { onKernelFatal },
   }) as unknown as Record<string, any>;
   // WHY: the real worker owns all entry, scratch, and fatal state. Tests may

@@ -86,5 +86,5 @@ The first-iteration resource measurements include the helper but do not isolate
 its cost. Full combined-develop, canonical-gallery memory and complete benchmark
 checks remain unrun; no broad performance improvement is claimed.
 
-Sites: `host/src/memory-group-notification.ts`, `host/src/group-memory-resources.ts`,
-`host/src/grouped-worker-runtime.ts`.
+Sites: `host/src/program/memory-group-notification.ts`, `host/src/kernel/group-memory-resources.ts`,
+`host/src/program/grouped-worker-runtime.ts`.

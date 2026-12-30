@@ -6,7 +6,7 @@
 // using the snapshot's mode + the encoded fragment.
 
 import * as React from "react";
-import { useKernelHost, useStatus } from "../kernel-host/react";
+import { useActiveComputer, useStatus } from "../kernel-host/react";
 import {
   buildShareUrl, encodeBootDescriptor,
 } from "../../../../../web-libs/kandelo-session/src/boot-descriptor";
@@ -27,7 +27,7 @@ interface UrlState {
 }
 
 export const LiveUrlBar: React.FC<{ onOpenShare: () => void }> = ({ onOpenShare }) => {
-  const host = useKernelHost();
+  const host = useActiveComputer();
   const status = useStatus();
   const [state, setState] = React.useState<UrlState>({
     snap: null,

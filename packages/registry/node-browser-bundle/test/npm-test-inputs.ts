@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createSourceOnlyBinarySnapshotSession, tryResolveBinaries } from '../../../../host/src/binary-resolver';
+import { createSourceOnlyBinarySnapshotSession, tryResolveBinaries } from '../../../../host/src/shared/binary-resolver';
 import { ensureDirRecursive, writeVfsBinary } from '../../../../images/vfs/lib/image-helpers';
 import { KandeloImageFs } from '../../../../images/vfs/lib/kandelo-image-fs';
 const fixtures = fileURLToPath(new URL('./fixtures/', import.meta.url));

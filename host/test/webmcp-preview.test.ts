@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { registerWebMcp, type AppBindings } from '../../apps/browser-demos/pages/kandelo/webmcp/adapter';
-import type { KernelHost, WebPreviewState } from '../../web-libs/kandelo-session/src/kernel-host';
+import type { ActiveComputer, WebPreviewState } from '../../web-libs/kandelo-session/src/kernel-host';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -16,7 +16,7 @@ it('distinguishes unsupported, initializing, and available previews through the 
     dmesgHistory: () => [],
     subscribeStatus: () => () => {},
     subscribeDmesg: () => () => {},
-  } as unknown as KernelHost;
+  } as unknown as ActiveComputer;
   const navigatePreview = vi.fn(() => true);
   const dispose = registerWebMcp(() => ({ host, terminals: [], navigatePreview } as unknown as AppBindings));
   try {

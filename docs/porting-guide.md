@@ -596,13 +596,13 @@ Follow the same layout for new ports; reviewers will expect it.
 
 ## Creating a Node.js Runner
 
-The simplest way to run a Wasm program is with `examples/run-example.ts`. For custom runners, use `NodeKernelHost`.
+The simplest way to run a Wasm program is with `examples/run-example.ts`. For custom runners, use `NodeComputer`.
 
 ```typescript
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "wasm-posix-host"; // here: "../host/src/node-kernel-host"
+import { NodeComputer } from "@kandelo/host"; // here: "../host/src/node-kernel-host"
 
-const host = new NodeKernelHost({
+const host = new NodeComputer({
   onStdout: (_pid, data) => { process.stdout.write(data); },
   onStderr: (_pid, data) => { process.stderr.write(data); },
 });
@@ -622,7 +622,7 @@ machine: its memory, its network and the host directories that it mounts.
 
 ## What The Host Package Gives
 
-The package `wasm-posix-host` runs Kandelo in an application of your own. These
+The package `@kandelo/host` runs Kandelo in an application of your own. These
 lists are complete: what they do not name is internal and can change at any
 time. `host/test/kernel-authority-boundary.test.ts` compares them with the code.
 
@@ -632,11 +632,11 @@ An embedder cannot show graphics yet; one small display interface is to come.
 
 | Path | What it is |
 |---|---|
-| `wasm-posix-host` | Kandelo for Node.js, or for the browser if your bundler asks for that |
-| `wasm-posix-host/browser` | Kandelo for the browser. It is a module without imports, so a page can also load it without a bundler. |
-| `wasm-posix-host/kernel.wasm` | The kernel |
-| `wasm-posix-host/rootfs.kandelo-disk` | The image that comes with Kandelo |
-| `wasm-posix-host/package.json` | For tools |
+| `@kandelo/host` | Kandelo for Node.js, or for the browser if your bundler asks for that |
+| `@kandelo/host/browser` | Kandelo for the browser. It is a module without imports, so a page can also load it without a bundler. |
+| `@kandelo/host/kernel.wasm` | The kernel |
+| `@kandelo/host/rootfs.kandelo-disk` | The image that comes with Kandelo |
+| `@kandelo/host/package.json` | For tools |
 
 The browser's part starts Workers from files beside it and loads the kernel and
 the image with addresses relative to itself (`new URL(..., import.meta.url)`).
@@ -647,13 +647,13 @@ needs [cross-origin isolation](browser-support.md#required-http-headers).
 
 | Name | What it is |
 |---|---|
-| `NodeKernelHost` | A computer in a Node.js process |
-| `BrowserKernel` | A computer in a page |
+| `NodeComputer` | A computer in a Node.js process |
+| `BrowserComputer` | A computer in a page |
 
-The rest are types: `BrowserCorsProxyConfig`, `BrowserImageSource`,
-`BrowserKernelOptions`, `BrowserStartOptions`, `GuestTcpConnection`,
+The rest are types: `BrowserComputerOptions`, `BrowserCorsProxyConfig`,
+`BrowserImageSource`, `BrowserStartOptions`, `GuestTcpConnection`,
 `HostDiagnostic`, `HttpRequest`, `HttpResponse`, `ImageIntegrity`,
-`ImageSource`, `LazyFiles`, `NodeImageSource`, `NodeKernelHostOptions`,
+`ImageSource`, `LazyFiles`, `NodeComputerOptions`, `NodeImageSource`,
 `NodeStartOptions`, `SavedComputer`, `SdkToolDecision`,
 `SdkToolDelegationOptions`, `SpawnOptions`, `StartOptions`,
 `VfsDirEntrySnapshot`.
@@ -729,14 +729,14 @@ An option with another name is an error.
 
 Behind each computer is a machine with much more, such as displays, the
 Inspector's data, network sessions and counters for tests. Code in this
-repository gets it with `internals(computer)` (`host/src/internals.ts`), and
+repository gets it with `internals(computer)` (`host/src/owner/internals.ts`), and
 gives internal options as the second argument of the constructor. Add a member
 to the classes, and to the lists above, only if somebody outside needs it: each
 is a promise.
 
 ## Browser UI Integration
 
-The browser UI uses `BrowserKernel` from `host/src/browser-kernel-host.ts`, which handles the browser kernel worker, process lifecycle, and filesystem in a browser-friendly API. Our own pages also use what is [behind it](#what-is-not-in-the-package). The product UI lives under `apps/browser-demos/pages/kandelo/`, retained browser labs live under `apps/browser-demos/pages/`, and the host runtime itself is maintained under `host/src/` beside the Node.js host.
+The browser UI uses `BrowserComputer` from `host/src/owner/browser/computer.ts`, which handles the browser kernel worker, process lifecycle, and filesystem in a browser-friendly API. Our own pages also use what is [behind it](#what-is-not-in-the-package). The product UI lives under `apps/browser-demos/pages/kandelo/`, retained browser labs live under `apps/browser-demos/pages/`, and the host runtime itself is maintained under `host/src/` beside the Node.js host.
 
 ### Lab page setup
 
@@ -794,7 +794,7 @@ gallery preset or a direct VFS image link.
 
 **main.ts**:
 ```typescript
-import { BrowserKernel } from "@host/browser-kernel-host";
+import { BrowserComputer } from "@host/browser-kernel-host";
 import myProgramUrl from "../../../../path/to/program.wasm?url";
 
 const output = document.getElementById("output") as HTMLPreElement;
@@ -814,7 +814,7 @@ runBtn.addEventListener("click", async () => {
 
   const programBytes = await fetch(myProgramUrl).then(r => r.arrayBuffer());
 
-  const kernel = new BrowserKernel({
+  const kernel = new BrowserComputer({
     onStdout: (_pid, data) => appendOutput(decoder.decode(data)),
     onStderr: (_pid, data) => appendOutput(decoder.decode(data), "stderr"),
   });
@@ -828,10 +828,10 @@ runBtn.addEventListener("click", async () => {
 });
 ```
 
-### BrowserKernel API
+### BrowserComputer API
 
 ```typescript
-const kernel = new BrowserKernel({
+const kernel = new BrowserComputer({
   maxWorkers?: number,         // Processes of the largest size that fit into the default memory budget (default: 4)
   maxPages?: number,           // Max Wasm pages per process (default: 16384 = 1 GiB; 256 MiB in WebKit)
   onStdout?: (pid: number, data: Uint8Array) => void,
@@ -894,7 +894,7 @@ The kernel owns the filesystem: it boots from a **VFS image** — a pre-built
 binary snapshot of the filesystem — and serves `/` from it:
 
 ```typescript
-import { BrowserKernel } from "@host/browser-kernel-host";
+import { BrowserComputer } from "@host/browser-kernel-host";
 
 // Fetch kernel wasm and VFS image in parallel
 const [kernelBuf, vfsImageBuf] = await Promise.all([
@@ -904,7 +904,7 @@ const [kernelBuf, vfsImageBuf] = await Promise.all([
 
 // The main thread decodes the image and transfers the bytes; the kernel
 // verifies and loads it. The page keeps no filesystem of its own.
-const kernel = new BrowserKernel({ onStdout, onStderr });
+const kernel = new BrowserComputer({ onStdout, onStderr });
 await kernel.start({ from: vfsImageBuf, kernel: kernelBuf });
 ```
 
@@ -914,7 +914,7 @@ For simple demos with few files, boot the canonical image and write the
 files you need between spawns:
 
 ```typescript
-const kernel = new BrowserKernel();
+const kernel = new BrowserComputer();
 await kernel.start({ from: "default" });
 
 // Write a config file
@@ -969,7 +969,7 @@ For shell or REPL demos, use `PtyTerminal` with xterm.js:
 import { PtyTerminal } from "../../lib/pty-terminal";
 import "xterm/css/xterm.css";
 
-const kernel = new BrowserKernel({ /* ... */ });
+const kernel = new BrowserComputer({ /* ... */ });
 await kernel.start({ from: "default" });
 
 const terminal = new PtyTerminal(document.getElementById("terminal")!, kernel);

@@ -1,13 +1,13 @@
 import { groupMemoryLayout } from './support/group-memory-layout';
 import { describe, expect, it, vi } from "vitest";
-import { createWorkerAbsence, DeferredWorkerHandle } from "../src/deferred-worker-handle";
-import type { WorkerAbsence } from "../src/deferred-worker-handle";
+import { createWorkerAbsence, DeferredWorkerHandle } from "../src/program/deferred-worker-handle";
+import type { WorkerAbsence } from "../src/program/deferred-worker-handle";
 import {
   type CentralizedKernelCallbacks,
-  createCentralizedKernelWorkerTestDouble,
-} from "../src/kernel-worker";
-import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
-import { MockWorkerAdapter } from "../src/worker-adapter";
+  createKernelDriverTestDouble,
+} from "../src/kernel/driver";
+import { KernelReentrantEntryError } from "../src/kernel/entry-gate";
+import { MockWorkerAdapter } from "../src/shared/worker-adapter";
 import {
   ABI_SYSCALLS,
   CHANNEL_STATUS_COMPLETE,

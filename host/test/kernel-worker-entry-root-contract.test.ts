@@ -4,8 +4,8 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 const ENTRY_SOURCES = [
-  "../src/browser-kernel-worker-entry.ts",
-  "../src/node-kernel-worker-entry.ts",
+  "../src/kernel/browser/kernel-worker.ts",
+  "../src/kernel/node/kernel-worker.ts",
 ] as const;
 
 // The rest come from `runtime.callbacks()`, which both entries spread.
@@ -18,7 +18,7 @@ const REQUIRED_KERNEL_CALLBACKS = [
 ] as const;
 
 // These names denote raw Wasm authority or mutable queues whose invariants
-// belong to CentralizedKernelWorker. An entry adapter may invoke the reviewed
+// belong to KernelDriver. An entry adapter may invoke the reviewed
 // public API, but must not recover these members through a structural cast.
 const FORBIDDEN_WORKER_MEMBERS = new Set([
   "kernel",
@@ -34,7 +34,7 @@ const FORBIDDEN_WORKER_MEMBERS = new Set([
 
 // Shared helpers an entry may hand `kernelWorker` to. Each is declared in
 // `process-lifecycle.ts` (so both entries share one implementation) and takes
-// the worker as a `CentralizedKernelWorker` parameter it uses only through
+// the worker as a `KernelDriver` parameter it uses only through
 // public ingress: `configureRootfsOverlayFromImage` calls
 // `root.use`. The declaration check keeps these helpers where
 // both entries share them.
@@ -200,7 +200,7 @@ function kernelCallbackNames(sourceText: string, fileName: string): string[] {
     if (
       ts.isNewExpression(node)
       && ts.isIdentifier(unwrapExpression(node.expression))
-      && unwrapExpression(node.expression).text === "CentralizedKernelWorker"
+      && unwrapExpression(node.expression).text === "KernelDriver"
     ) {
       const callbacks = node.arguments?.[2];
       if (callbacks !== undefined && ts.isObjectLiteralExpression(callbacks)) {
@@ -231,13 +231,13 @@ function kernelCallbackNames(sourceText: string, fileName: string): string[] {
 
   expect(
     callbackSets,
-    `${fileName} must construct exactly one CentralizedKernelWorker`,
+    `${fileName} must construct exactly one KernelDriver`,
   ).toHaveLength(1);
   return callbackSets[0]!;
 }
 
 describe("kernel worker entry-root authority contract", () => {
-  it.each([...ENTRY_SOURCES, "../src/start-computer.ts", "../src/computer-worker.ts"])(
+  it.each([...ENTRY_SOURCES, "../src/kernel/start-computer.ts", "../src/kernel/computer-worker.ts"])(
     "%s uses only the reviewed worker surface",
     (relativePath) => {
       const url = new URL(relativePath, import.meta.url);
@@ -249,15 +249,15 @@ describe("kernel worker entry-root authority contract", () => {
   );
 
   it("has one place where a kernel worker is made, with the reviewed callbacks", () => {
-    const url = new URL("../src/start-computer.ts", import.meta.url);
+    const url = new URL("../src/kernel/start-computer.ts", import.meta.url);
     expect(kernelCallbackNames(readFileSync(url, "utf8"), url.pathname)).toEqual([...REQUIRED_KERNEL_CALLBACKS]);
     for (const entry of ENTRY_SOURCES) {
-      expect(readFileSync(new URL(entry, import.meta.url), "utf8")).not.toContain("new CentralizedKernelWorker(");
+      expect(readFileSync(new URL(entry, import.meta.url), "utf8")).not.toContain("new KernelDriver(");
     }
   });
 
   it("declares every reviewed kernelWorker helper in the shared lifecycle", () => {
-    const url = new URL("../src/process-lifecycle.ts", import.meta.url);
+    const url = new URL("../src/kernel/process-lifecycle.ts", import.meta.url);
     const source = ts.createSourceFile(
       url.pathname,
       readFileSync(url, "utf8"),
@@ -283,8 +283,8 @@ describe("kernel worker entry-root authority contract", () => {
     for (const helper of REVIEWED_KERNEL_WORKER_HELPERS) {
       expect(
         declared.get(helper),
-        `${helper} must be exported from process-lifecycle.ts and take a CentralizedKernelWorker`,
-      ).toBe("CentralizedKernelWorker");
+        `${helper} must be exported from process-lifecycle.ts and take a KernelDriver`,
+      ).toBe("KernelDriver");
     }
   });
 });

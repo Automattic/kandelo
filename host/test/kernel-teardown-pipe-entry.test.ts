@@ -1,16 +1,16 @@
-import { EXIT_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
+import { EXIT_RETIRE_SIGNAL_CODE } from "../src/program/worker-protocol";
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  createCentralizedKernelWorkerTestDouble,
-} from "../src/kernel-worker";
+  createKernelDriverTestDouble,
+} from "../src/kernel/driver";
 import {
   createKernelEntryGatedInstance,
   KernelEntryGate,
-} from "../src/kernel-entry-gate";
+} from "../src/kernel/entry-gate";
 import {
   allocateKernelScratchRegion,
-} from "../src/kernel-scratch";
+} from "../src/kernel/scratch";
 import {
   ABI_SYSCALLS,
   CHANNEL_STATUS_PENDING,
@@ -45,7 +45,7 @@ interface TestChannel {
 }
 
 interface EntryHarness {
-  readonly worker: ReturnType<typeof createCentralizedKernelWorkerTestDouble>;
+  readonly worker: ReturnType<typeof createKernelDriverTestDouble>;
   readonly gate: KernelEntryGate;
   readonly gatedInstance: WebAssembly.Instance;
   readonly implementations: Record<string, unknown>;
@@ -108,7 +108,7 @@ function makeHarness(): EntryHarness {
     "teardown/pipe entry test scratch",
     gatedInstance,
   );
-  const worker = createCentralizedKernelWorkerTestDouble();
+  const worker = createKernelDriverTestDouble();
   worker.testAuthority.initializeKernelForTest({
     instance: gatedInstance,
     gate,

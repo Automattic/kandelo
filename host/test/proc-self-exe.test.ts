@@ -3,11 +3,11 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { NodePlatformIO } from "../src/vfs/host-directories";
-import { resolveBinary, tryResolveBinary } from "../src/binary-resolver";
+import { resolveBinary, tryResolveBinary } from "../src/shared/binary-resolver";
 import { ABI_SYSCALLS } from "../src/generated/abi";
-import type { CentralizedKernelWorker } from "../src/kernel-worker";
+import type { KernelDriver } from "../src/kernel/driver";
 import {
   makeHostScratchTempRoot,
   runCentralizedProgram,
@@ -236,7 +236,7 @@ async function runOnImage(argv: string[], directSyscalls: boolean) {
   }
   let stdout = "";
   let stderr = "";
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
   }, {
@@ -330,7 +330,7 @@ describe.skipIf(artifactsMissing)("/proc/self/exe", () => {
     const run = async (padding: number) => {
       const path = join(buildDir, `proc-self-exe-${padding}.wasm`);
       writeFileSync(path, padded(new Uint8Array(readFileSync(programPath)), padding));
-      let kernel: CentralizedKernelWorker | undefined;
+      let kernel: KernelDriver | undefined;
       let bytesAtLaunch = 0;
       const result = await runCentralizedProgram({
         programPath: path,

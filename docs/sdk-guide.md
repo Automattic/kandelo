@@ -2669,12 +2669,12 @@ operator can turn it on. The browser host has no such service.
 
 ### Turning it on
 
-With `NodeKernelHost`, name the native driver:
+With `NodeComputer`, name the native driver:
 
 ```ts
-import { NodeKernelHost } from "wasm-posix-host";
+import { NodeComputer } from "@kandelo/host";
 
-const host = new NodeKernelHost({
+const host = new NodeComputer({
   extraMounts: [{ mountPoint: "/build", hostPath: workspace }],
   sdkToolDelegation: {
     driver: "/path/to/kandelo/sdk/.build/bin/kandelo-cc",

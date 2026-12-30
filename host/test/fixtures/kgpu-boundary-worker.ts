@@ -2,21 +2,21 @@
 //
 // WHY a Worker of its own: the test plays the GPU host adapter, so it needs
 // the kernel worker's kgpu entry points and kick callback directly, and a
-// memory-group launch. NodeKernelHost hides both behind its worker protocol.
+// memory-group launch. NodeComputer hides both behind its worker protocol.
 // Results are owned scalars and copied strings, never a guest Memory.
 import { giveInput } from "../support/machine-requests.ts";
 import { parentPort, workerData } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
-import { CentralizedKernelWorker } from '../../src/kernel-worker';
+import { KernelDriver } from '../../src/kernel/driver';
 import { fixtureGroupBudget, fixtureMemoryGroup, pinnedFrames } from '../support/fixture-memory-group';
 import { fixturePrograms } from '../support/fixture-programs';
-import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
+import { retryKernelEntryResult as retry } from '../../src/kernel/entry-retry';
 import { NodePlatformIO } from '../../src/vfs/host-directories';
-import { configureRootfsOverlayFromImage } from '../../src/process-lifecycle';
+import { configureRootfsOverlayFromImage } from '../../src/kernel/process-lifecycle';
 import { createClosedLazyAssetFetcher } from '../../src/vfs/closed-lazy-assets';
 import { imageReadFromContainer } from '../../src/vfs/deferred-fetch';
-import { createNodeForkResumeServiceWorker } from '../../src/fork-resume-service-node';
-import { NodeWorkerAdapter } from '../../src/worker-adapter';
+import { createNodeForkResumeServiceWorker } from '../../src/kernel/node/fork-resume-service';
+import { NodeWorkerAdapter } from '../../src/shared/worker-adapter';
 import {
   KGPU_COMPLETION_CONTEXT_LOST,
   KGPU_COMPLETION_RETIRED,
@@ -52,7 +52,7 @@ async function execute() {
   let stdout = '', stderr = '', fatal: string | undefined, kicks = 0;
   const diagnostics: string[] = [];
   const programs = fixturePrograms(() => kernel, { adapter: new NodeWorkerAdapter(), report: message => diagnostics.push(message) });
-  const kernel: CentralizedKernelWorker = new CentralizedKernelWorker({ kernelMaxPages: 1024,
+  const kernel: KernelDriver = new KernelDriver({ kernelMaxPages: 1024,
     memoryGroups: fixtureGroupBudget(2048 * 65536),
     // R3: without a renderer, context creation is ENODEV. This fixture is the GPU
     // worker itself, the first one the kernel orders.

@@ -2,7 +2,7 @@
  * Kandelo exchange for a browser session: what the app shows about moving
  * files into and out of the machine.
  *
- * The platform does the work (`host/src/exchange-controller.ts`, reached
+ * The platform does the work (`host/src/owner/exchange-controller.ts`, reached
  * through `KernelLike.exchange`); this module only keeps the session's view
  * of it, so the UI can render it:
  *

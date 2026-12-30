@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { unzipSync } from "fflate";
 import { beforeAll, describe, expect, it } from "vitest";
-import { NodeKernelHost, internals } from "../../../../host/src/node-kernel-host";
-import { resolveBinary } from "../../../../host/src/binary-resolver";
+import { NodeComputer, internals } from "../../../../host/src/owner/node/computer";
+import { resolveBinary } from "../../../../host/src/shared/binary-resolver";
 import { dosSmokeImage } from "./fixtures";
 import { evdevRecords } from "../../../../host/src/input/host-input";
 
@@ -23,7 +23,7 @@ describe("DOSBox Pure interpreter", () => {
   it("runs real DOS code, reads a key, writes a file and releases devices for another launch", async () => {
     const stderr: string[] = [];
     const stdout: string[] = [];
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStderr: (_pid, bytes) => stderr.push(new TextDecoder().decode(bytes)),
       onStdout: (_pid, bytes) => stdout.push(new TextDecoder().decode(bytes)),
     });
@@ -53,7 +53,7 @@ describe("DOSBox Pure interpreter", () => {
   }, 90_000);
 
   it("loads a ZIP and flushes DOS writes to a separate per-user save overlay", async () => {
-    const host = new NodeKernelHost();
+    const host = new NodeComputer();
     await host.start({ from: zipImage, kernel: kernelBytes });
     try {
       const original = await host.readFileFromVfs("/games/game.zip");

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { groupedFixture } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { DISPLAY_GROUP, TEST_MEMORY_GROUPS } from "./support/memory-group";
@@ -27,7 +27,7 @@ beforeAll(() => {
 }, 120_000);
 afterAll(() => { fixture?.cleanup(); gemFixture?.cleanup(); inheritedFixture?.cleanup(); });
 
-async function ownedOutput(host: NodeKernelHost, id: string) {
+async function ownedOutput(host: NodeComputer, id: string) {
   // Owned command output is deliberately withheld from terminal callbacks.
   // Read the bounded public stream, including its actual retirement state.
   const state = await internals(host).readOwnedJob(id, 0, 65536);
@@ -48,7 +48,7 @@ it.each(["unmapped-owner", "mapped-owner", "terminate-owner", "trap-owner"])(
     const allocatorReady = new Promise<number>(resolve => { resolveReady = resolve; });
     let resolveAllocator!: (pid: number) => void;
     const allocatorReaped = new Promise<number>(resolve => { resolveAllocator = resolve; });
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, data) => {
         stdout += new TextDecoder().decode(data);
         const match = stdout.match(/allocator-reaped=(\d+)/);
@@ -97,7 +97,7 @@ it.each(["unmapped-owner", "mapped-owner", "terminate-owner", "trap-owner"])(
 
 it.each(["namespace", "prime"])("preserves the guest DRM file contract (%s)", async mode => {
   const diagnostics: unknown[] = [];
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onHostDiagnostic: diagnostic => diagnostics.push(diagnostic),
   }, {
     ...displayMachine,
@@ -130,7 +130,7 @@ it.each(["master", "cursor"])("retains the inherited KMS file after opener Worke
   const diagnostics: unknown[] = [];
   let resolveChildExit!: (status: number | undefined) => void;
   const childExit = new Promise<number | undefined>(resolve => { resolveChildExit = resolve; });
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onHostDiagnostic: diagnostic => diagnostics.push(diagnostic),
   }, {
     ...displayMachine,

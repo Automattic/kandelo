@@ -1,9 +1,9 @@
 import * as React from "react";
-import type { BootableImageArtifact, KernelHost } from "../../../../../web-libs/kandelo-session/src/kernel-host";
+import type { BootableImageArtifact, ActiveComputer } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import type { StagedRootfsImageProgress } from "../../../../../host/src/vfs/staged-rootfs-image";
 import { useDialogDismiss } from "./use-dialog-dismiss";
 
-export function useBootableImageExport(host: KernelHost) {
+export function useBootableImageExport(host: ActiveComputer) {
   const [open, setOpen] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [saving, setSaving] = React.useState(false);

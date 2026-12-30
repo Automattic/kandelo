@@ -4,7 +4,7 @@ import {
   registerDecodedWasmModuleReflection,
   wasmModuleExports,
   wasmModuleImports,
-} from "../src/wasm-module-reflection";
+} from "../src/program/wasm-module-reflection";
 
 const fixture = new Uint8Array([
   0x00, 0x61, 0x73, 0x6d,

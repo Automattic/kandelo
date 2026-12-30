@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { findRepoRoot, resolveBinary } from "../src/binary-resolver";
+import { findRepoRoot, resolveBinary } from "../src/shared/binary-resolver";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 const repoRoot = findRepoRoot();

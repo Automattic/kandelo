@@ -16,7 +16,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { runCentralizedProgram } from "./centralized-test-helper";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 
 const forkFromThreadBinary = tryResolveBinary("programs/fork-from-thread.wasm");
 const hasFork = !!forkFromThreadBinary;

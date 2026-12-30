@@ -1,7 +1,7 @@
 import { expect, test } from "../playwright-test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
@@ -18,12 +18,12 @@ test("a page's requests to a server in the machine arrive whole", async ({ page,
     await page.route("**/__requests_kernel", route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
     await page.route("**/__requests_image", route => route.fulfill({ body: Buffer.from(imageBytes) }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+    const module = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
     const result = await page.evaluate(async (url) => {
-      const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
+      const { BrowserComputer, internals } = await import(/* @vite-ignore */ url);
       let listening!: () => void;
       const ready = new Promise<void>(resolve => { listening = resolve; });
-      const kernel = new BrowserKernel({ maxPages: 2048, onStdout: () => listening() }, { kernelMaxPages: 1024 });
+      const kernel = new BrowserComputer({ maxPages: 2048, onStdout: () => listening() }, { kernelMaxPages: 1024 });
       try {
         await internals(kernel).start({
           from: await (await fetch("/__requests_image")).arrayBuffer(),

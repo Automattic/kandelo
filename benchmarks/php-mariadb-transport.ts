@@ -17,8 +17,8 @@ import {
 import os from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost } from "../host/src/node-kernel-host";
-import { tryResolveBinary } from "../host/src/binary-resolver";
+import { NodeComputer } from "../host/src/owner/node/computer";
+import { tryResolveBinary } from "../host/src/shared/binary-resolver";
 import { ensureSourceExtract } from "../images/vfs/scripts/source-extract-helper";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -145,7 +145,7 @@ interface Args {
 }
 
 interface MariaDBInstance {
-  host: NodeKernelHost;
+  host: NodeComputer;
   port: number;
   socketPath: string;
   dataDir: string;
@@ -273,7 +273,7 @@ async function startMariaDB(
     entry[kind] += text;
     processOutput.set(pid, entry);
   };
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     maxWorkers: 8,
     enableTcpNetwork: true,
     onStdout: (pid, data) => appendOutput(pid, "stdout", data),

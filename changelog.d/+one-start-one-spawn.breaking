@@ -2,7 +2,7 @@
 
 | Until now | Write |
 |---|---|
-| `new NodeKernelHost({ rootfsImage })`, `init(kernel)` | `new NodeKernelHost()`, `start({ from: image, kernel })` |
+| `new NodeComputer({ rootfsImage })`, `init(kernel)` | `new NodeComputer()`, `start({ from: image, kernel })` |
 | `init()` without an image | `start({ from: "host" })` |
 | `rootfsImageFile`, `rootfsImageIntegrity` | `start({ from: { file, integrity } })` |
 | `boot({ vfsImage, argv, ... })` | `start({ from: image })`, then `spawn(argv[0], argv, ...)` |

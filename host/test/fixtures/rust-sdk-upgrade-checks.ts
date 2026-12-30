@@ -1,4 +1,4 @@
-import type { NodeMachine } from "../../src/node-kernel-host";
+import type { NodeMachine } from "../../src/owner/node/computer";
 import { rustCompilerEnv } from "./rust-guest-env";
 import { readRustCompilerJob } from "./rust-guest-job";
 

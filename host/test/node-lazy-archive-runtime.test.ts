@@ -14,8 +14,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 
@@ -65,7 +65,7 @@ describe.skipIf(!available)("Node lazy archive runtime paths", () => {
 
     let stdout = "";
     const downloads: string[] = [];
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     }, {
       onLazyDownload: ({ status, url }) => { if (status === "complete") downloads.push(url); },
@@ -111,7 +111,7 @@ describe.skipIf(!available)("Node lazy archive runtime paths", () => {
     const fs = KandeloImageFs.create();
     fs.registerLazyArchive({ url, entries: parseZipCentralDirectory(archive), mountPrefix: "/", integrity: integrity(archive) });
     let stdout = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     });
     try {
@@ -160,7 +160,7 @@ describe.skipIf(!available)("Node lazy archive runtime paths", () => {
 
     let stdout = "";
     let stderr = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, bytes) => {
         stdout += new TextDecoder().decode(bytes);
       },
@@ -203,7 +203,7 @@ describe.skipIf(!available)("Node lazy archive runtime paths", () => {
     });
 
     let stdout = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, bytes) => {
         stdout += new TextDecoder().decode(bytes);
       },
@@ -239,7 +239,7 @@ describe.skipIf(!available)("Node lazy archive runtime paths", () => {
     const image = await fs.saveImage();
 
     let stdout = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, bytes) => {
         stdout += new TextDecoder().decode(bytes);
       },
@@ -276,7 +276,7 @@ describe.skipIf(!available)("Node lazy archive runtime paths", () => {
     const image = await fs.saveImage();
 
     let stdout = "";
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, bytes) => {
         stdout += new TextDecoder().decode(bytes);
       },

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
-import { GroupProcessAddressSpace, ProcessAddressFault } from '../src/process-address-space';
-import { captureProcessRead, processDataView, processMemoryByteLength, readProcessBytes, writeProcessBytes, fillProcessBytes, borrowOrCopyProcessBytes } from '../src/process-memory-views';
-import { createStackCaptureImport } from '../src/wasm-stack-capture';
+import { GroupProcessAddressSpace, ProcessAddressFault } from '../src/program/process-address-space';
+import { captureProcessRead, processDataView, processMemoryByteLength, readProcessBytes, writeProcessBytes, fillProcessBytes, borrowOrCopyProcessBytes } from '../src/program/process-memory-views';
+import { createStackCaptureImport } from '../src/program/wasm-stack-capture';
 import * as stack from '../src/generated/program-extensions';
 const P = 65536;
 function fixture() {

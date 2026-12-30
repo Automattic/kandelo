@@ -17,7 +17,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { runCentralizedProgram } from "./centralized-test-helper";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 
 const badAlloc = tryResolveBinary("programs/cxx_bad_alloc_test.wasm");
 const uncaught = tryResolveBinary("programs/cxx_uncaught_test.wasm");

@@ -13,7 +13,7 @@ import {
   type DylinkForkActivationOwner,
   type DylinkForkActivationRequest,
   type LoadSharedLibraryOptions,
-} from "../src/dylink.ts";
+} from "../src/program/dylink.ts";
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import v8 from "node:v8";
 import { runInNewContext } from "node:vm";
 import { fileURLToPath } from "node:url";
-import { LINKED_FRAME_FORMAT_SECTION } from "../src/fork-continuation";
+import { LINKED_FRAME_FORMAT_SECTION } from "../src/program/fork-continuation";
 import {
   ABI_VERSION,
   WPK_FORK_CAP_ACTIVATION_STATE_SAFE as FORK_CAP_ACTIVATION_STATE_SAFE,
@@ -29,9 +29,9 @@ import {
   WPK_FORK_CAPABILITIES_SECTION as FORK_CAPABILITIES_SECTION,
   WPK_FORK_CAPABILITIES_VERSION as FORK_CAPABILITIES_VERSION,
 } from "../src/generated/abi";
-import { ForkAnyrefTransitTable } from "../src/fork-anyref-transit";
-import { RESUME_MAP_IMPORTS } from "../src/program-extensions";
-import { continuationLibraryImports } from "../src/continuation-library";
+import { ForkAnyrefTransitTable } from "../src/program/fork-anyref-transit";
+import { RESUME_MAP_IMPORTS } from "../src/program/program-extensions";
+import { continuationLibraryImports } from "../src/program/continuation-library";
 import {
   CONTINUATION_LIBRARY_MODULE,
   FORK_RESUME_FRAME_COMMIT,
@@ -45,9 +45,9 @@ import {
 import {
   createForkUnwindTag,
   FORK_UNWIND_TAG_IMPORT_NAME,
-} from "../src/fork-unwind-transport";
+} from "../src/program/fork-unwind-transport";
 
-import { LIBRARY_ROLES } from "../src/program-facts";
+import { LIBRARY_ROLES } from "../src/program/program-facts";
 import { readLibrary } from "./support/wasm-reader";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -3752,7 +3752,7 @@ describe("side modules loaded while another thread grows the memory", () => {
     vi.stubGlobal("navigator", { userAgent: "AppleWebKit/605.1.15 Version/27.3 Safari/605.1.15" });
     vi.resetModules();
     try {
-      const loader = await import("../src/dylink.ts");
+      const loader = await import("../src/program/dylink.ts");
       const options = createSideForkLoadOptions();
       options.memory = new WebAssembly.Memory({ initial: 1, maximum: PAGES, shared: true });
       Object.assign(options, extra);

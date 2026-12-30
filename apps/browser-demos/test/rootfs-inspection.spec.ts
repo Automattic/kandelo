@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { inspectionImage, INSPECTION_MUTATION } from "../../../host/test/support/inspection-image";
 
 test("worker inspection reports native guest writes, mount-crossing links and large directories", async ({ page, baseURL }) => {
@@ -13,10 +13,10 @@ test("worker inspection reports native guest writes, mount-crossing links and la
   await page.route(imageUrl, (route) => route.fulfill({ body: Buffer.from(image) }));
   await page.goto(new URL("/pages/test-runner/?minimal=1", baseURL).href);
   await page.waitForFunction(() => (window as any).__testRunnerReady === true);
-  const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+  const modulePath = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
   const result = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl, command }) => {
-    const { BrowserKernel, internals } = await import(moduleUrl);
-    const kernel = new BrowserKernel();
+    const { BrowserComputer, internals } = await import(moduleUrl);
+    const kernel = new BrowserComputer();
     try {
       await kernel.start({
         from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
@@ -57,12 +57,12 @@ test("worker inspection lists live procfs descriptors and devfs through guest cl
   await page.route(imageUrl, (route) => route.fulfill({ body: Buffer.from(image) }));
   await page.goto(new URL("/pages/test-runner/?minimal=1", baseURL).href);
   await page.waitForFunction(() => (window as any).__testRunnerReady === true);
-  const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+  const modulePath = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
   const helperPath = fileURLToPath(new URL("../../../host/test/support/virtual-inspection.ts", import.meta.url));
   const result = await page.evaluate(async ({ moduleUrl, helperUrl, kernelUrl, imageUrl }) => {
-    const { BrowserKernel } = await import(moduleUrl);
+    const { BrowserComputer } = await import(moduleUrl);
     const { virtualInspection } = await import(helperUrl);
-    const kernel = new BrowserKernel();
+    const kernel = new BrowserComputer();
     try {
       await kernel.start({
         from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),

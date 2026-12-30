@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const orphanReparentWasm = join(
@@ -23,7 +23,7 @@ describe("orphan adoption by synthetic init on the Node host", () => {
       let stderr = "";
       const diagnostics: string[] = [];
       const decoder = new TextDecoder();
-      const host = new NodeKernelHost({
+      const host = new NodeComputer({
         onStdout: (_pid, data) => {
           stdout += decoder.decode(data, { stream: true });
         },

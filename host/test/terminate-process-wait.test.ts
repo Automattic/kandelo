@@ -7,8 +7,8 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { resolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 let probe: ReturnType<typeof compileSdkFixture>;
@@ -30,7 +30,7 @@ it.each(["sleep", "loop"].flatMap((mode) => [true, false].map((direct) => [mode,
     }
     let stdout = "";
     const exits: { pid: number; exitStatus?: number }[] = [];
-    const host = new NodeKernelHost({
+    const host = new NodeComputer({
       onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
     }, {
       directSyscalls,

@@ -1,8 +1,8 @@
-import { ProcessMemoryCreatorGate, isProcessMemoryCreatorAdmissionClosed } from "../src/process-memory-creator-gate";
+import { ProcessMemoryCreatorGate, isProcessMemoryCreatorAdmissionClosed } from "../src/kernel/process-memory-creator-gate";
 import { grantedMemories } from "./support/granted-memories";
-import { lookupComparisonMemoryShape } from "../src/process-snapshot-comparator";
+import { lookupComparisonMemoryShape } from "../src/program/process-snapshot-comparator";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BrowserProcessMemoryFactory } from "../src/browser-process-memory-factory";
+import { BrowserProcessMemoryFactory } from "../src/kernel/browser/process-memory-factory";
 
 class AllocationWorker {
   static instances: AllocationWorker[] = [];

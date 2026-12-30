@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   KernelToMainMessage,
   MainToKernelMessage,
-} from "../src/node-kernel-protocol";
+} from "../src/owner/node/messages";
 
 type WorkerEvent = "message" | "error" | "exit";
 type WorkerListener = (...args: any[]) => void;
@@ -79,11 +79,11 @@ vi.mock("node:worker_threads", async (importOriginal) => {
   };
 });
 
-import { NodeKernelHost, type NodeMachineOptions, internals, nodeOptions } from "../src/node-kernel-host";
+import { NodeComputer, type NodeMachineOptions, internals, nodeOptions } from "../src/owner/node/computer";
 
 type MockNodeWorker = InstanceType<typeof workerMock.MockNodeWorker>;
 
-async function startingHost(host: NodeKernelHost): Promise<{
+async function startingHost(host: NodeComputer): Promise<{
   worker: MockNodeWorker;
   init: Promise<void>;
 }> {
@@ -103,8 +103,8 @@ async function startingHost(host: NodeKernelHost): Promise<{
 
 async function initializedHost(
   options?: NodeMachineOptions,
-): Promise<{ host: NodeKernelHost; worker: MockNodeWorker }> {
-  const host = new NodeKernelHost(...nodeOptions(options));
+): Promise<{ host: NodeComputer; worker: MockNodeWorker }> {
+  const host = new NodeComputer(...nodeOptions(options));
   const { worker, init } = await startingHost(host);
   worker.emit("message", {
     type: "ready",
@@ -114,7 +114,7 @@ async function initializedHost(
 }
 
 async function runningProcess(
-  host: NodeKernelHost,
+  host: NodeComputer,
   worker: MockNodeWorker,
 ): Promise<{ exit: Promise<number> }> {
   const spawning = host.spawn("/bin/sleep", ["/bin/sleep"]);
@@ -128,14 +128,14 @@ async function runningProcess(
   return { exit: (await spawning).exit };
 }
 
-describe("NodeKernelHost fatal worker lifecycle", () => {
+describe("NodeComputer fatal worker lifecycle", () => {
   beforeEach(() => {
     workerMock.MockNodeWorker.instances = [];
     vi.restoreAllMocks();
   });
 
   it("preserves a typed kernel fatal that arrives before ready", async () => {
-    const host = new NodeKernelHost();
+    const host = new NodeComputer();
     const { worker, init } = await startingHost(host);
     const fatalMessage = "transfer reservation trapped during initialization";
     const rejected = expect(init).rejects.toThrow(
@@ -152,7 +152,7 @@ describe("NodeKernelHost fatal worker lifecycle", () => {
   });
 
   it("ends the Linux Worker too when a later step of the start fails", async () => {
-    const host = new NodeKernelHost(
+    const host = new NodeComputer(
       { sdkToolDelegation: { driver: "not/absolute" } }, { linux: true, offlineEgressLink: true });
     const { worker, init } = await startingHost(host);
     const refused = expect(init).rejects.toThrow("sdkToolDelegation.driver must be an absolute host path");
@@ -240,9 +240,9 @@ describe("NodeKernelHost fatal worker lifecycle", () => {
     expect(onHostDiagnostic).toHaveBeenCalledWith({
       pid: 0,
       source: "kernel worker",
-      message: `[NodeKernelHost] ${exitMessage}`,
+      message: `[NodeComputer] ${exitMessage}`,
     });
-    expect(consoleError).toHaveBeenCalledWith(`[NodeKernelHost] ${exitMessage}`);
+    expect(consoleError).toHaveBeenCalledWith(`[NodeComputer] ${exitMessage}`);
     await expect(internals(host).getKernelMemoryPages()).rejects.toThrow(exitMessage);
     expect(worker.sent).toHaveLength(messagesBeforeExit);
   });

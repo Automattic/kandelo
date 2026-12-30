@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
-import { sharedMemoryProgramPath, memoryGroupSourceDigest, MemoryGroupSourceDigests } from '../src/shared-memory-program';
+import { sharedMemoryProgramPath, memoryGroupSourceDigest, MemoryGroupSourceDigests } from '../src/program/shared-memory-program';
 it('addresses derived programs by exact ordinary executable content', async () => {
   const bytes = new TextEncoder().encode('ordinary executable');
   const digest = await memoryGroupSourceDigest(bytes.buffer);

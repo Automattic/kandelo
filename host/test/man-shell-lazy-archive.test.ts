@@ -5,8 +5,8 @@ import { describe, expect, it } from "vitest";
 
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { SHELL_LAZY_ARCHIVE_SPECS } from "../../images/vfs/scripts/shell-lazy-archives";
-import { tryResolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
 import type { ClosedLazyAsset } from "../src/vfs/closed-lazy-assets";
 
 // End-to-end Node-host proof that every manual page a shell image carries
@@ -339,7 +339,7 @@ async function runInShell(
   let stdout = "";
   let stderr = "";
   const decoder = new TextDecoder();
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStdout: (_pid, bytes) => {
       stdout += decoder.decode(bytes, { stream: true });
     },

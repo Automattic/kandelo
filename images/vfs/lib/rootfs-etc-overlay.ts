@@ -19,7 +19,7 @@ import {
 } from "./vfs-errors";
 import { OPEN_FLAGS } from "../../../host/src/generated/abi";
 import { KandeloImageFs } from "./kandelo-image-fs";
-import type { HostFileOffset, StatResult } from "../../../host/src/types";
+import type { HostFileOffset, StatResult } from "../../../host/src/shared/types";
 
 /**
  * What this module needs from a filesystem, split by the three roles it

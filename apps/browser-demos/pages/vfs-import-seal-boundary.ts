@@ -1,10 +1,10 @@
-import { BrowserKernel, internals } from "../../../host/src/browser-kernel-host";
+import { BrowserComputer, internals } from "../../../host/src/owner/browser/computer";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { ensureImageWriterInstalled } from "../lib/kernel-owned-boot";
 
 /**
- * Exercise the real BrowserKernel -> worker init path with explicit bytes.
- * BrowserKernel loads its default artifacts only when a caller requests them,
+ * Exercise the real BrowserComputer -> worker init path with explicit bytes.
+ * BrowserComputer loads its default artifacts only when a caller requests them,
  * so this boundary proof does not depend on unrelated demo binaries.
  *
  * WHAT THIS PROVES: a rejected image leaves no kernel worker alive. It does
@@ -36,7 +36,7 @@ export async function rejectRefusedImageAtBrowserWorkerInit(
   // A REAL KERNEL: the kernel judges the image, so it has to exist to do it.
   // That puts the Rust image loader, rather than host code, in front of
   // untrusted image bytes.
-  const kernel = new BrowserKernel();
+  const kernel = new BrowserComputer();
   try {
     await kernel.start({ from: image });
     throw new Error("refused VFS image unexpectedly passed browser worker init");

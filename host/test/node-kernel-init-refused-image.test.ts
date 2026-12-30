@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { tryResolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
+import { NodeComputer } from "../src/owner/node/computer";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 
 /**
@@ -24,7 +24,7 @@ function asArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   ) as ArrayBuffer;
 }
 
-describe("NodeKernelHost refuses an image the kernel rejects", () => {
+describe("NodeComputer refuses an image the kernel rejects", () => {
   it.skipIf(!haveKernel)(
     "fails init on an image declaring an ABI this kernel was not built for",
     async () => {
@@ -36,7 +36,7 @@ describe("NodeKernelHost refuses an image the kernel rejects", () => {
       // rather than a best-effort boot of one.
       const image = await fs.saveImage({ metadata: { version: 1, kernelAbi: 7 } });
 
-      const host = new NodeKernelHost();
+      const host = new NodeComputer();
       try {
         await expect(
           host.start({ from: image, kernel: asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))) }),
@@ -60,7 +60,7 @@ describe("NodeKernelHost refuses an image the kernel rejects", () => {
       fs.writeFile("/etc/hostname", new TextEncoder().encode("kandelo\n"), 0o644);
       const image = await fs.saveImage();
 
-      const host = new NodeKernelHost();
+      const host = new NodeComputer();
       try {
         await host.start({ from: image, kernel: asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))) });
         expect(await host.readFileFromVfs("/etc/hostname")).toEqual(

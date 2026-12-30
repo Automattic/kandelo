@@ -1,5 +1,5 @@
 import { initWithEngine } from "../../../../host/test/support/kernel-engine";
-import { createWasmPosixKernelTestHarness } from "../../../../host/src/kernel";
+import { createKernelInstanceTestHarness } from "../../../../host/src/kernel/instance";
 import { BrowserTimeProvider } from "../../../../host/src/vfs/time";
 
 interface ReusableKernelExports extends WebAssembly.Exports {
@@ -76,7 +76,7 @@ async function runProbe({
   const capture: { instance: WebAssembly.Instance | null } = {
     instance: null,
   };
-  const kernel = createWasmPosixKernelTestHarness({
+  const kernel = createKernelInstanceTestHarness({
     config: {
     },
     io: new BrowserTimeProvider(),

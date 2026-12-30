@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
@@ -12,7 +12,7 @@ import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 // keeps its process's memory.
 //
 // Every Worker holds a `kandelo-worker-life:` Web Lock until its program has
-// returned to JavaScript (host/src/worker-life-lock.ts), so a lock still held
+// returned to JavaScript (host/src/supervisor/life-lock.ts), so a lock still held
 // names a Worker that was left asleep.
 let probe: ReturnType<typeof compileSdkFixture> | undefined;
 test.use({ serviceWorkers: "block" });
@@ -36,12 +36,12 @@ for (const directSyscalls of [true, false]) {
     const warnings: string[] = [];
     page.on("console", message => { if (message.type() === "warning") warnings.push(message.text()); });
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+    const module = fileURLToPath(new URL("../../../host/src/owner/browser/computer.ts", import.meta.url));
     const result = await page.evaluate(async ({ url, directSyscalls, alone, stopped }) => {
-      const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
+      const { BrowserComputer, internals } = await import(/* @vite-ignore */ url);
       let stdout = "";
       const exits: (number | undefined)[] = [];
-      const kernel = new BrowserKernel({
+      const kernel = new BrowserComputer({
         onStdout: (_pid: number, data: Uint8Array) => { stdout += new TextDecoder().decode(data); },
       }, {
         directSyscalls,

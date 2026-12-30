@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeComputer } from "../src/owner/node/computer";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 // A program's changes to a mapped file of a host directory are in the file
@@ -31,7 +31,7 @@ it.each(["fsync", "range"])("%s writes the changes made through a mapping", asyn
     output += new TextDecoder().decode(bytes);
     if (output.includes("done\n")) done();
   };
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     extraMounts: [{ mountPoint: "/mnt/work", hostPath, uid: 0, gid: 0 }],
     onStdout: show,
     onStderr: show,

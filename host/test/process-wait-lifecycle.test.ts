@@ -17,16 +17,16 @@ import {
   HOST_PROCESS_FAILURES,
 } from "../src/generated/abi";
 import {
-  createCentralizedKernelWorkerTestDouble,
-} from "../src/kernel-worker";
+  createKernelDriverTestDouble,
+} from "../src/kernel/driver";
 import {
   createKernelEntryGatedInstance,
   KernelEntryGate,
-} from "../src/kernel-entry-gate";
+} from "../src/kernel/entry-gate";
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
 import { reportEnds } from "./support/ended-processes";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
-import { EXIT_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
+import { EXIT_RETIRE_SIGNAL_CODE } from "../src/program/worker-protocol";
 
 /** What ends a process in the kernel of `createWorkerHarness`. */
 const endings = new WeakMap<object, (pid: number, status: number) => void>();
@@ -346,7 +346,7 @@ function createWorkerHarness(
     excludedExports,
   );
   const kernelInstance = createKernelEntryGatedInstance(rawInstance, gate);
-  const worker = Object.assign(createCentralizedKernelWorkerTestDouble(), {
+  const worker = Object.assign(createKernelDriverTestDouble(), {
     processes: new Map(),
   });
   installKernelWorkerTestScratch(

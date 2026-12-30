@@ -23,11 +23,11 @@
  *
  * Worker-thread mode (default for runCentralizedProgram). Fork support
  * is sketchy in main-thread mode (see fork-from-thread.test.ts header),
- * so we don't pass `io:` — we want NodeKernelHost's full fork path.
+ * so we don't pass `io:` — we want NodeComputer's full fork path.
  */
 import { describe, it, expect } from "vitest";
 import { runCentralizedProgram } from "./centralized-test-helper";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 
 const dumbRoundtripBinary = tryResolveBinary("programs/dumb_roundtrip.wasm");
 const hasBinary = !!dumbRoundtripBinary;

@@ -23,7 +23,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { runCentralizedProgram } from "./centralized-test-helper";
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
 
 const wlSmokeBinary = tryResolveBinary("programs/wl_smoke.wasm");
 const hasBinary = !!wlSmokeBinary;

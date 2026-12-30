@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { retryImageActivityCleanup, runImageActivityCommand } from "./image-activity-command";
-import type { KernelHost, KernelOwnedJobRead } from "../../../../../web-libs/kandelo-session/src/kernel-host";
+import type { ActiveComputer, KernelOwnedJobRead } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 
 function fixture(read: (cancel: boolean) => KernelOwnedJobRead) {
   const started: unknown[][] = [];
@@ -11,7 +11,7 @@ function fixture(read: (cancel: boolean) => KernelOwnedJobRead) {
     startOwnedJob: async (...args: unknown[]) => { started.push(args); },
     readOwnedJob: async (id: string, _offset: number, limit: number, cancel = false) => { assert(limit >= 1); if (cancel) cancelled.push(id); return read(cancel); },
     releaseOwnedJob: async (id: string) => { released.push(id); },
-  } as unknown as KernelHost;
+  } as unknown as ActiveComputer;
   host.captureOwnedJobs = () => ({ closed: () => false, start: host.startOwnedJob.bind(host), read: host.readOwnedJob.bind(host), release: host.releaseOwnedJob.bind(host) });
   return { host, started, released, cancelled };
 }

@@ -12,7 +12,7 @@ import {
   parsePackageRuntimeFileContract,
   readPackageRuntimeFileContract,
 } from "../../scripts/package-runtime-file";
-import { findRepoRoot } from "../src/binary-resolver";
+import { findRepoRoot } from "../src/shared/binary-resolver";
 
 function metadata(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify({

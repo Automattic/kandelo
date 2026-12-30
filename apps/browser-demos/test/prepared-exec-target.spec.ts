@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const browserKernelModulePath = resolve(
   here,
-  "../../../host/src/browser-kernel-host.ts",
+  "../../../host/src/owner/browser/computer.ts",
 );
 // The Rust image writer. Its wasm arrives as bytes from Node, the shape the
 // program fixtures already use; the bridge no longer imports node builtins,
@@ -48,7 +48,7 @@ test("a replacement Worker failure after exact-target commit is fatal", async ({
     lifecycleBytes,
     childBytes,
   }) => {
-    const { BrowserKernel } = await import(
+    const { BrowserComputer } = await import(
       /* @vite-ignore */ browserKernelModuleUrl
     );
     const { KandeloImageFs } = await import(
@@ -71,7 +71,7 @@ test("a replacement Worker failure after exact-target commit is fatal", async ({
       0,
       new Uint8Array(childBytes),
     );
-    const kernel = new BrowserKernel({
+    const kernel = new BrowserComputer({
       maxWorkers: 4,
       onStdout: (_pid: number, data: Uint8Array) => {
         stdout += decoder.decode(data);

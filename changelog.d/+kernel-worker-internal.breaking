@@ -1,4 +1,4 @@
-**`CentralizedKernelWorker` and `WasmPosixKernel` are no longer in the package**, nor is the type `KernelCallbacks`. `WasmPosixKernel` could do nothing without the other class. `NodeKernelHost` and `BrowserKernel` run programs, give them input and reach their files and servers, with the same names on both hosts. [What the host package gives](https://github.com/Automattic/kandelo/blob/main/docs/porting-guide.md#what-the-host-package-gives)
+**`CentralizedKernelWorker` and `WasmPosixKernel` are no longer in the package**, nor is the type `KernelCallbacks`. `WasmPosixKernel` could do nothing without the other class. `NodeComputer` and `BrowserComputer` run programs, give them input and reach their files and servers, with the same names on both hosts. [What the host package gives](https://github.com/Automattic/kandelo/blob/main/docs/porting-guide.md#what-the-host-package-gives)
 
 What only those two classes could take is gone as well. Use the options of the hosts instead:
 
@@ -14,4 +14,4 @@ What only those two classes could take is gone as well. Use the options of the h
 
 `BrowserCorsProxyConfig` is only in the browser's part of the package now.
 
-A few answers of the two hosts changed as well. Reading a file that is too large to read as a whole fails with `EFBIG` instead of `ENOMEM`. An invalid signal number is an error with `errno` 22. `BrowserKernel` loses `isStdinConsumed`, `sysprofStart`, `sysprofDump` and `pidMapDump`, which had no use any more.
+A few answers of the two hosts changed as well. Reading a file that is too large to read as a whole fails with `EFBIG` instead of `ENOMEM`. An invalid signal number is an error with `errno` 22. `BrowserComputer` loses `isStdinConsumed`, `sysprofStart`, `sysprofDump` and `pidMapDump`, which had no use any more.

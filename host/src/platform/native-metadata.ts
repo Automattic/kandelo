@@ -4,7 +4,7 @@ import {
   type BigIntStats,
 } from "node:fs";
 import { FILE_MODES } from "../generated/abi";
-import type { StatResult } from "../types";
+import type { StatResult } from "../shared/types";
 
 const SET_ID_BITS = FILE_MODES.S_ISUID | FILE_MODES.S_ISGID;
 const MAX_SAFE_INTEGER = BigInt(Number.MAX_SAFE_INTEGER);

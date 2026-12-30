@@ -6,7 +6,7 @@ import {
   CHANNEL_STATUS_COMPLETE,
   CHANNEL_STATUS_PENDING,
 } from "../src/generated/abi";
-import { createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
+import { createKernelDriverTestDouble } from "../src/kernel/driver";
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
 
 function sharedMemory(): WebAssembly.Memory {
@@ -26,7 +26,7 @@ function harness(settle: (completing: number) => number = () => 0) {
     const memory = sharedMemory();
     return [pid, { pid, memory, source: memory, execGeneration: 0n, channels: [{ pid, tid: pid, memory, source: memory, channelOffset: 0 }] }];
   }));
-  const kw = Object.assign(createCentralizedKernelWorkerTestDouble(), {
+  const kw = Object.assign(createKernelDriverTestDouble(), {
     config: {}, currentHandlePid: 0, processes,
   });
   const exports = {

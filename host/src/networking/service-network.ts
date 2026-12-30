@@ -1,5 +1,5 @@
 import { ERRNO } from "../generated/abi";
-import type { GuestTcpPeer, NetworkAddress, NetworkIO, NetworkStreams, UdpDatagram, UdpReceiveTarget } from "../types";
+import type { GuestTcpPeer, NetworkAddress, NetworkIO, NetworkStreams, UdpDatagram, UdpReceiveTarget } from "../shared/types";
 import {
   HostTcpServiceLink, isReservedHostTcpServiceAddress, parseHostTcpServiceAddress, validHostTcpServicePort,
 } from "./host-tcp-service";

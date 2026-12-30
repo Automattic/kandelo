@@ -83,12 +83,12 @@ test("real SDK replacement invalidates Cargo caches and remains fresh across OPF
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const results = await page.evaluate(
       async (options) => {
-        const [{ BrowserKernel, internals }, { checkRustSdkUpgrade }] = await Promise.all([
+        const [{ BrowserComputer, internals }, { checkRustSdkUpgrade }] = await Promise.all([
           import(options.kernelModule),
           import(options.fixtureModule),
         ]);
         const createHost = () =>
-          new BrowserKernel({ maxWorkers: 8 });
+          new BrowserComputer({ maxWorkers: 8 });
         console.info("[SDK upgrade storage before]", JSON.stringify(await navigator.storage.estimate()));
         let host = createHost();
         const name = `rust-sdk-upgrade-${crypto.randomUUID()}`;
@@ -124,7 +124,7 @@ test("real SDK replacement invalidates Cargo caches and remains fresh across OPF
         lazyUrlMap,
         driverSize,
         identity,
-        kernelModule: moduleUrl("../../../host/src/browser-kernel-host.ts"),
+        kernelModule: moduleUrl("../../../host/src/owner/browser/computer.ts"),
         fixtureModule: moduleUrl(
           "../../../host/test/fixtures/rust-sdk-upgrade-checks.ts",
         ),

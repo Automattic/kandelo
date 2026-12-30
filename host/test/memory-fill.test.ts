@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { fillMemoryBytes, MEMORY_FILL32_WASM, MEMORY_FILL32_WAT } from "../src/memory-fill";
+import { fillMemoryBytes, MEMORY_FILL32_WASM, MEMORY_FILL32_WAT } from "../src/program/memory-fill";
 
 const PAGE = 65536;
 

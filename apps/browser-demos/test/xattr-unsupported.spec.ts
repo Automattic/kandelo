@@ -6,7 +6,7 @@ const xattrBinary = buildProgramsFixture("programs/wasm32/xattr-unsupported.wasm
 
 test.beforeAll(() => requireBuiltFixtures([xattrBinary]));
 
-test("extended attributes report missing support truthfully in BrowserKernel", async ({
+test("extended attributes report missing support truthfully in BrowserComputer", async ({
   page,
   baseURL,
 }) => {

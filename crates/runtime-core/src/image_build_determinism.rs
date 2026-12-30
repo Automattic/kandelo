@@ -41,7 +41,7 @@
 //!   (the export enforces that). A kernel that has run a guest on real
 //!   entropy cannot be switched to seeded entropy, and a seeded kernel cannot
 //!   be switched back.
-//! * Only the Node host can pass it (`NodeKernelHost`'s
+//! * Only the Node host can pass it (`NodeComputer`'s
 //!   `imageBuildDeterminism` option, used by the image builders). The browser
 //!   host has no way to express it: neither its worker protocol, nor boot
 //!   descriptors, nor share URLs carry the setting.

@@ -1,7 +1,7 @@
 import { resolveDependencies, verifyDependency } from "../../../../../web-libs/kandelo-session/src/session-dependencies";
 import { selectedDependency, localDependency, fetchActivityDependency, activityRequiresHost, type DependencySelections } from "./activity-dependencies";
 import * as React from "react";
-import type { KernelHost } from "../../../../../web-libs/kandelo-session/src/kernel-host";
+import type { ActiveComputer } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import {
   loadPackageSessions, resolveSessionOffer, sessionCommand, validateSessionValues, validateSessionLevels,
   type SessionLaunch, type InstalledPackageSessions, type SessionOffer, type SessionValues,
@@ -15,7 +15,7 @@ import { activityPorts, canLaunchLocally } from "./activity-launcher";
 import type { ImageActivity } from "../../../../../web-libs/kandelo-session/src/image-activities";
 
 export function usePackageSessions(
-  host: KernelHost, network: NetworkSession,
+  host: ActiveComputer, network: NetworkSession,
   launch: (command: string, title: string, assertCurrent: () => void, procedure: SessionLaunch, identity: string, ports?: number[], replaces?: string) => Promise<void>,
   clientImageUrl?: string,
 ) {

@@ -13,7 +13,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { runCentralizedProgram } from "./centralized-test-helper";
-import { resolveBinary } from "../src/binary-resolver";
+import { resolveBinary } from "../src/shared/binary-resolver";
 
 const dash = resolveBinary("programs/dash.wasm");
 const coreutils = resolveBinary("programs/coreutils/coreutils.wasm");

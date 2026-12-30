@@ -1,7 +1,7 @@
 #!/usr/bin/env -S npx tsx
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
-import { NodeKernelHost } from "../host/src/node-kernel-host";
+import { NodeComputer } from "../host/src/owner/node/computer";
 import { createRustDebugSession } from "./lib/rust-debug-session";
 import { NodeWorkerDebugger } from "./lib/node-worker-debugger";
 
@@ -34,7 +34,7 @@ const stop = () => { quitting = true; cancel(new Error("debug session cancelled"
 const debug = await createRustDebugSession(program, bytes, breakpoint, commands, stop);
 const transport = new NodeWorkerDebugger(debug.callbacks);
 const log = (text: string) => process.stderr.write(text + "\n");
-const host = new NodeKernelHost({
+const host = new NodeComputer({
   onStdout: (_pid, data) => { process.stdout.write(data); },
   onStderr: (_pid, data) => { process.stderr.write(data); },
 });

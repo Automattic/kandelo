@@ -20,7 +20,7 @@ import * as signalling from "./peer-signalling";
 import { decodeSessionInvitation } from "../../../web-libs/kandelo-session/src/session-invitation";
 import type { SessionOffer } from "../../../web-libs/kandelo-session/src/package-sessions";
 
-/** A running machine's session controls, as BrowserKernel provides them. */
+/** A running machine's session controls, as BrowserComputer provides them. */
 export interface SessionMachine {
   hostRemoteNetwork(): Promise<string>;
   joinRemoteNetwork(peer: RemoteSegmentPeer): Promise<string>;

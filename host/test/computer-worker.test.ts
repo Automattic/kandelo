@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ComputerWorker, type WorkerPlatform } from "../src/computer-worker";
-import type { CentralizedKernelWorker } from "../src/kernel-worker";
-import type { LaunchedImage } from "../src/program-launcher";
-import { startComputer, type ComputerPlatform, type StartMessage } from "../src/start-computer";
-import { StorageCloseLedger } from "../src/storage-close-ledger";
+import { ComputerWorker, type WorkerPlatform } from "../src/kernel/computer-worker";
+import type { KernelDriver } from "../src/kernel/driver";
+import type { LaunchedImage } from "../src/kernel/program-launcher";
+import { startComputer, type ComputerPlatform, type StartMessage } from "../src/kernel/start-computer";
+import { StorageCloseLedger } from "../src/kernel/storage-close-ledger";
 import { OlderComputerError, UnconfirmedDiskError } from "../src/vfs/saved-computer";
 
-vi.mock("../src/start-computer", () => ({ startComputer: vi.fn() }));
+vi.mock("../src/kernel/start-computer", () => ({ startComputer: vi.fn() }));
 
 type Start = StartMessage<unknown, unknown>;
 type Sent = { type: string; [field: string]: unknown };
@@ -33,7 +33,7 @@ function computer(own: Partial<WorkerPlatform<LaunchedImage, Start, Sent>> = {})
     die,
     ...own,
   });
-  const kernel = { sessionLinks: { dispose: vi.fn() }, failPersistenceWriter } as unknown as CentralizedKernelWorker;
+  const kernel = { sessionLinks: { dispose: vi.fn() }, failPersistenceWriter } as unknown as KernelDriver;
   /** What `startComputer` does here. */
   const starting = (rest: (platform: ComputerPlatform) => void | Promise<void> = () => {}) =>
     vi.mocked(startComputer).mockImplementation(async (_message, _runtime, platform) => {

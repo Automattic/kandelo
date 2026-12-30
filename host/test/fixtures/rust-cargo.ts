@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { extractZipEntry, parseZipCentralDirectory } from "../../../images/vfs/lib/zip";
 import { cargoProjectFiles, cargoProjectBinaryFiles } from "./cargo-project";
-import { resolveBinary, tryResolveBinary, tryResolveBinaries } from "../../src/binary-resolver";
+import { resolveBinary, tryResolveBinary, tryResolveBinaries } from "../../src/shared/binary-resolver";
 
 export function resolveRustCargoArtifacts(): Array<string | null> {
   const bundle = process.env.KANDELO_GUEST_RUST_SDK_BUNDLE;

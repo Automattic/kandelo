@@ -31,7 +31,7 @@ export interface MachineDeployment {
   gpuExecutorUrl?: string;
 }
 
-/** The `BrowserKernel` options every machine's kernel gets. */
+/** The `BrowserComputer` options every machine's kernel gets. */
 export interface MachineKernelOptions {
   /** Absent when the deployment does not serve the executor: the machine
    * then has no GPU worker. Its device goes down at the first kick, KMS
@@ -43,7 +43,7 @@ export interface MachineKernelOptions {
 
 export interface MachineKernel<K> {
   kernel: K;
-  /** The session's end of the display channel: `KernelHost.attachKernel`
+  /** The session's end of the display channel: `ActiveComputer.attachKernel`
    * takes it, and `attachKmsDisplay` hands it to the display sink. */
   displayPort: MessagePort;
 }
@@ -78,7 +78,7 @@ export function constructMachineKernel<K>(
     ? undefined
     : deployment.gpuExecutorUrl;
   assertMachineServed(runtime, deployment);
-  // port1 goes to the kernel (BrowserKernel transfers it to the kernel
+  // port1 goes to the kernel (BrowserComputer transfers it to the kernel
   // worker, whose KgpuHost relays frames on it); port2 stays here for the
   // display sink on the main thread. Only ImageBitmaps and acknowledgements
   // cross it, never guest memory.
@@ -119,7 +119,7 @@ export function launchesInMemoryGroup(
  * machine; those start in the group the image's other profiles declare,
  * when they all declare the same one. An image whose profiles declare
  * different groups, or none, gives such a machine no group, and a launch
- * that asks for one is refused (`KernelHost.dispatchShellCommand`,
+ * that asks for one is refused (`ActiveComputer.dispatchShellCommand`,
  * `runShellCommand`, `startMachineProgram`).
  */
 export function machineMemoryGroup(
@@ -216,7 +216,7 @@ export function memoryGroupShellCommand(group: DemoMemoryGroupConfig, command: s
  * Mutates `policy`.
  *
  * A `kms` machine's command is its terminal's program
- * (`KernelHost.startMachineProgram`): the login shell execs it, so no shell
+ * (`ActiveComputer.startMachineProgram`): the login shell execs it, so no shell
  * waits behind it. When it exits, the terminal's after-exit program becomes
  * the same automatic login as a new terminal's, and the user lands in a
  * shell. On any other machine the command runs from the terminal's shell,

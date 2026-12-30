@@ -1,1 +1,1 @@
-**`sendBridgePort` and `onHttpBridgePendingRequests` are gone** from `BrowserKernel`. Answer a service worker's requests on the page with `fetchInKernel(port, request)`, and count them there. Kandelo's own pages have done so for some time.
+**`sendBridgePort` and `onHttpBridgePendingRequests` are gone** from `BrowserComputer`. Answer a service worker's requests on the page with `fetchInKernel(port, request)`, and count them there. Kandelo's own pages have done so for some time.

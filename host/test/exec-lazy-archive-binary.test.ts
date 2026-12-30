@@ -7,8 +7,8 @@ import { fileURLToPath } from "node:url";
 import { zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 
-import { tryResolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { tryResolveBinary } from "../src/shared/binary-resolver";
+import { NodeComputer } from "../src/owner/node/computer";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 
@@ -16,7 +16,7 @@ import { parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 // `exec`'d through the in-kernel rootfs (the sole `/` authority). Reads of a
 // lazy member are covered by `node-lazy-archive-runtime.test.ts`; this pins the
 // exec path specifically, which needs the host exec-target reader
-// (`host/src/exec-target.ts`) to retry on the kernel's transient EAGAIN instead
+// (`host/src/kernel/exec-target.ts`) to retry on the kernel's transient EAGAIN instead
 // of throwing and cancelling the prepared-exec token on the first read attempt.
 //
 // This MUST use `registerLazyArchive` (the zip-archive format that feeds the
@@ -111,7 +111,7 @@ describe.skipIf(!available)(
 
         let stdout = "";
         let stderr = "";
-        const host = new NodeKernelHost({
+        const host = new NodeComputer({
           onStdout: (_pid, bytes) => {
             stdout += new TextDecoder().decode(bytes);
           },

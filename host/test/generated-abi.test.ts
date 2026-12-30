@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { SIDE_MODULE_FORK_EXPORTS } from "../src/dylink";
+import { SIDE_MODULE_FORK_EXPORTS } from "../src/program/dylink";
 import {
   ABI_CUSTOM_SECTION,
   ABI_KERNEL_EXPORT,

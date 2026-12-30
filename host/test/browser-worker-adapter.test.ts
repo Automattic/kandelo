@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { BrowserWorkerAdapter } from "../src/worker-adapter-browser";
-import { SPARE_WORKERS } from "../src/spare-worker-pool";
+import { BrowserWorkerAdapter } from "../src/shared/browser/worker-adapter";
+import { SPARE_WORKERS } from "../src/shared/spare-worker-pool";
 import type { DirectKernelPreparation } from "../src/direct/direct-workers";
 
 // ---------------------------------------------------------------------------

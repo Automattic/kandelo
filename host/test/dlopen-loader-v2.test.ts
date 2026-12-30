@@ -8,9 +8,9 @@
  * exercised here.
  */
 import { describe, expect, it, vi } from "vitest";
-import { buildDlopenImports, setLibraryReader } from "../src/worker-main";
-import type { LoaderVersion } from "../src/program-extensions";
-import { processDataView, readProcessBytes, writeProcessBytes } from "../src/process-memory-views";
+import { buildDlopenImports, setLibraryReader } from "../src/program/main";
+import type { LoaderVersion } from "../src/program/program-extensions";
+import { processDataView, readProcessBytes, writeProcessBytes } from "../src/program/process-memory-views";
 import {
   LOADER_IMPORT, LOADER_MODULE, LOADER2_ADVANCE, LOADER2_IMPORT, LOADER2_INSPECT, LOADER2_MAP,
   LOADER2_MODULE, LOADER2_REASON, LOADER3_IMPORT, LOADER3_INSPECT_VERSION, LOADER3_MAP_VERSION, LOADER3_MODULE,
@@ -27,8 +27,8 @@ setLibraryReader(readLibraryFile);
 const kernel = vi.hoisted(() => ({
   next: 0, libraries: (..._args: [number, number, number, number, number]): number => -38,
 }));
-vi.mock("../src/channel-completion-wait", async (importOriginal) => {
-  const original = await importOriginal<typeof import("../src/channel-completion-wait")>();
+vi.mock("../src/program/channel-completion-wait", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../src/program/channel-completion-wait")>();
   const abi = await import("../src/generated/abi");
   return {
     ...original,

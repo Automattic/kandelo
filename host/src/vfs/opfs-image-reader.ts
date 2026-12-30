@@ -1,4 +1,4 @@
-import type { StorageCloseLedger } from "../storage-close-ledger";
+import type { StorageCloseLedger } from "../kernel/storage-close-ledger";
 import { MAX_IMAGE_READ_BYTES } from "./image-integrity";
 
 interface PositionedOpfsHandle {

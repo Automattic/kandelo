@@ -34,7 +34,7 @@ export interface HttpResponse {
   body: Uint8Array;
 }
 
-/** Options for {@link CentralizedKernelWorker.sendHttpRequest}. */
+/** Options for {@link KernelDriver.sendHttpRequest}. */
 export interface SendHttpRequestOptions {
   /** Time to wait for a complete response before bailing with status 504.
    *  Defaults to 60 seconds. */

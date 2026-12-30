@@ -14,8 +14,8 @@ import {
   type PcmTransportDescriptor,
 } from "../src/audio/pcm-transport";
 import { NodePlatformIO } from "../src/vfs/host-directories";
-import { resolveBinary } from "../src/binary-resolver";
-import type { CentralizedKernelWorker } from "../src/kernel-worker";
+import { resolveBinary } from "../src/shared/binary-resolver";
+import type { KernelDriver } from "../src/kernel/driver";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { deviceSamples } from "./pcm-device-oracle";
 import { recordDevicePcm, soundEnds } from "./pcm-test-helpers";
@@ -47,7 +47,7 @@ interface MixRun {
 }
 
 async function runMix(specs: string[], timeoutMs = 60_000): Promise<MixRun> {
-  let kernel: CentralizedKernelWorker | null = null;
+  let kernel: KernelDriver | null = null;
   let recording: ReturnType<typeof recordDevicePcm> | null = null;
   let transport: PcmTransportDescriptor | null = null;
   let startedAt: number | undefined;

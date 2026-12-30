@@ -11,7 +11,7 @@ setup errors, without a running guest. Its copy lives in `HelpDialog.tsx`.
 
 **More → Export → Export files…** downloads the running computer's files as a ZIP,
 optionally limited to a selected folder. The browser UI uses
-`KernelHost.captureVfsReader()` for directory metadata and bounded range
+`ActiveComputer.captureVfsReader()` for directory metadata and bounded range
 reads through the existing kernel-worker APIs. The reader is pinned to an
 attachment generation and fails if the computer is detached or replaced,
 including while a read is pending. Only copied bytes reach the UI, without
@@ -37,7 +37,7 @@ contents are the same again. A folder counts as changed when something was made
 in it or removed from it, so it can be in the ZIP empty.
 
 For a computer that was made of an image that is no Kandelo product,
-`KernelHost.madeOfOwnImageAt` has the time from `computer.json`. An older disk of such a computer
+`ActiveComputer.madeOfOwnImageAt` has the time from `computer.json`. An older disk of such a computer
 does not say what the image had, and the kernel then goes by that time. The
 dialog names it.
 
@@ -146,11 +146,11 @@ refused origin private file system instead of a full quota
 
 ## Architecture
 
-The kernel runs in a dedicated web worker, freeing the main thread for UI rendering and coordination only. The main thread uses `BrowserKernel` as a thin proxy that communicates with the kernel worker via `postMessage`.
+The kernel runs in a dedicated web worker, freeing the main thread for UI rendering and coordination only. The main thread uses `BrowserComputer` as a thin proxy that communicates with the kernel worker via `postMessage`.
 
 ```
-Main Thread (BrowserKernel)              Kernel Worker
-├── UI / rendering                       ├── CentralizedKernelWorker
+Main Thread (BrowserComputer)              Kernel Worker
+├── UI / rendering                       ├── KernelDriver
 ├── Page API (boot, stdin, network)      ├── Boot image bytes (the kernel owns /)
 ├── PTY terminal ──pty events──>         ├── Kernel Wasm instance
 ├── HTTP bridge / TCP injection          ├── Syscall dispatch (Atomics.waitAsync)
@@ -168,13 +168,13 @@ Service Worker ──MessagePort──> Main Thread         │
 
 | Component | Location | Purpose |
 |-----------|----------|---------|
-| `BrowserKernel` | `host/src/browser-kernel-host.ts` | Main-thread proxy that sends messages to the browser kernel worker |
-| Kernel worker | `host/src/computer-worker.ts`, started from `host/src/browser-kernel-worker-entry.ts` | Hosts CentralizedKernelWorker, runs its programs and serves the page. The entry has what only a browser needs |
-| `CentralizedKernelWorker` | Kernel worker | Kernel instance, handles all syscalls |
-| Worker supervisor | `host/src/worker-supervisor.ts`, started from the process worker entry | Sibling of the kernel worker that owns every process and thread Worker ([in-thread kernel](in-thread-kernel.md#the-worker-supervisor)) |
+| `BrowserComputer` | `host/src/owner/browser/computer.ts` | Main-thread proxy that sends messages to the browser kernel worker |
+| Kernel worker | `host/src/kernel/computer-worker.ts`, started from `host/src/kernel/browser/kernel-worker.ts` | Hosts KernelDriver, runs its programs and serves the page. The entry has what only a browser needs |
+| `KernelDriver` | Kernel worker | Kernel instance, handles all syscalls |
+| Worker supervisor | `host/src/supervisor/supervisor.ts`, started from the process worker entry | Sibling of the kernel worker that owns every process and thread Worker ([in-thread kernel](in-thread-kernel.md#the-worker-supervisor)) |
 | Process Workers | Sub-workers of the Worker supervisor | One per process, communicates via SharedArrayBuffer + Atomics |
 | Service Worker | `apps/browser-demos/public/service-worker.js` | Intercepts HTTP for nginx/WordPress demos |
-| HTTP requests | `sendHttpRequest` in `host/src/kernel-worker.ts` | Passes a page's HTTP request to the server in the computer |
+| HTTP requests | `sendHttpRequest` in `host/src/kernel/driver.ts` | Passes a page's HTTP request to the server in the computer |
 
 Production worker bundles are minified and hold only ASCII characters. Every
 guest process and thread loads the worker entry, and V8 stores a script with
@@ -225,7 +225,7 @@ Native Safari has not been checked for this reproduction.
   reservations. The [construction controls](measurements/2026-10-23-webkit-memory-construction.md)
   record the WebKit application-pressure boundary and private control; they do
   not establish release acceptance of the new source candidate.
-- **The kernel owns the filesystem** (`kernel.start()`): the page hands `BrowserKernel` a pre-built VFS image, the main thread zstd-decodes it and transfers the bytes to the kernel worker, and the kernel parses it and serves `/` itself (`docs/architecture.md`, "Filesystem"); the scratch mounts and `/dev/shm` are an in-kernel tmpfs. `kernel.spawn()` then runs the first program. The main thread holds no filesystem and is not in the FS hot path. Service-supervised demos run dinit under the first kernel-allocated user PID (100); PID 1 remains the kernel's synthetic init reservation. Single-program demos exec the language interpreter directly.
+- **The kernel owns the filesystem** (`kernel.start()`): the page hands `BrowserComputer` a pre-built VFS image, the main thread zstd-decodes it and transfers the bytes to the kernel worker, and the kernel parses it and serves `/` itself (`docs/architecture.md`, "Filesystem"); the scratch mounts and `/dev/shm` are an in-kernel tmpfs. `kernel.spawn()` then runs the first program. The main thread holds no filesystem and is not in the FS hot path. Service-supervised demos run dinit under the first kernel-allocated user PID (100); PID 1 remains the kernel's synthetic init reservation. Single-program demos exec the language interpreter directly.
   Browser harnesses that must stage a transient file between process spawns use
   `BrowserMachine`'s methods (`writeFileToVfs`,
   `prepareVfsDirectory`, and `unlinkFileFromVfs`, with
@@ -242,7 +242,7 @@ Native Safari has not been checked for this reproduction.
   boundary still use `fsync`, `fdatasync`, or `sync`.
   Reads follow the same rule. `readFileFromVfs`, `readDirFromVfs` and
   `statVfsPath` ask the worker (both `BrowserMachine` and `NodeMachine`
-  implement them), and they are the only way `LiveKernelHost.readFile`,
+  implement them), and they are the only way `ActiveComputer.readFile`,
   `readDir`, `stat` and the process list's uid-to-name lookup reach the
   filesystem. There is no synchronous filesystem handle on the kernel object
   for UI code to fall back to; a kernel without these methods makes the call
@@ -267,7 +267,7 @@ Native Safari has not been checked for this reproduction.
   process or teardown is live, and returns the image the kernel writes of its live
   `/` (`kernel_rootfs_export_image`). Scratch mounts and `/dev/shm`
   are boot-local and are recreated when those bytes start another machine.
-  `BrowserKernel.exportBootableImage(file)` stages a portable disk image in an
+  `BrowserComputer.exportBootableImage(file)` stages a portable disk image in an
   empty OPFS file while processes stay alive. Kandelo names the download
   `.kandelo-disk` through **More → Export → Export disk image** and WebMCP's
   `kandelo_export_disk_image`.
@@ -298,7 +298,7 @@ Native Safari has not been checked for this reproduction.
   | 64-bit memory | wasm64 programs | 27.3 | they do not start; others run |
   | Multi-memory | the in-thread kernel's bridge to a program, the kernel's comparison of shared mappings | 27.3 | system calls go to the kernel Worker, fork copies in JavaScript ([in-thread kernel](in-thread-kernel.md)), and the kernel compares a copy |
 
-- **Signal-wait engine matrix**: the real BrowserKernel worker path runs the
+- **Signal-wait engine matrix**: the real BrowserComputer worker path runs the
   wasm32 ppoll/pselect interruption matrix and wait4 unknown-option rejection
   on Chromium, Firefox, and WebKit. Chromium and Firefox also run its wasm64
   counterpart. That recorded signal-wait scope is not a current WebKit
@@ -308,7 +308,7 @@ Native Safari has not been checked for this reproduction.
   on guest-published atomic gates in the real process memory, so acceptance
   does not depend on a fixed event-loop delay.
 - **Native fork process matrix**: the native instrumenter runs the
-  same SDK/libc fixtures on memory32 and memory64 through real BrowserKernel
+  same SDK/libc fixtures on memory32 and memory64 through real BrowserComputer
   workers in Chromium 153, Firefox 155 and Playwright WebKit 26.6. The matrix
   checks direct/indirect and loop forks, stack carryovers, recursive children,
   signals, pthread entry and allocation-failure recovery. At ABI 53 integration
@@ -333,8 +333,8 @@ Native Safari has not been checked for this reproduction.
   it. Page code waits for service-ready with `whenListening(port)`, then starts driving the demo over kernel-loopback TCP or the HTTP
   bridge. The corresponding Node demo commands resolve and authenticate the
   same VFS artifacts, apply only per-run configuration such as a listen port,
-  and start image-owned dinit through `NodeKernelHost.spawn()`.
-- **Requests to servers in the machine**: the service worker hands each request that it intercepts to the page over a `MessagePort`. The page asks the kernel with `BrowserKernel.fetchInKernel()`, and the kernel connects to the server like any client in the machine.
+  and start image-owned dinit through `NodeComputer.spawn()`.
+- **Requests to servers in the machine**: the service worker hands each request that it intercepts to the page over a `MessagePort`. The page asks the kernel with `BrowserComputer.fetchInKernel()`, and the kernel connects to the server like any client in the machine.
 - **App clients on main thread**: MySQL and Redis wire protocol clients stay on the main thread and use async pipe operations via the message protocol.
 - **Rust-owned advisory locks**: the browser host does not hold advisory-lock
   records in a `SharedArrayBuffer` or inspect their ranges. The machine-wide
@@ -368,7 +368,7 @@ contract remains exact unsigned 64-bit values.
 
 ```
 Process Worker → SharedArrayBuffer channel → Atomics.notify
-→ CentralizedKernelWorker.handleChannel() → kernel_handle_channel()
+→ KernelDriver.handleChannel() → kernel_handle_channel()
 → result written to channel → Atomics.notify → Process Worker resumes
 ```
 
@@ -376,7 +376,7 @@ Process Worker → SharedArrayBuffer channel → Atomics.notify
 
 ```
 Browser fetch → Service Worker intercepts
-→ MessagePort → BrowserKernel.fetchInKernel() → Kernel Worker
+→ MessagePort → BrowserComputer.fetchInKernel() → Kernel Worker
 → kernel_host_request_*() → the kernel connects and sends the request
 → nginx (Wasm) accepts, processes → the kernel reads the response
 → MessagePort → Service Worker → browser Response
@@ -543,8 +543,8 @@ pipe pair.
   exclusive Web Lock until the worker acknowledges storage closure and
   terminates; a timed-out destroy retains the lock until the tab closes.
   The page also leases the computer name across boot and kernel lifetime and
-  passes that lease into BrowserKernel. Low-level callers can acquire the same
-  computer lock by naming the computer. BrowserKernel refuses persistent boot
+  passes that lease into BrowserComputer. Low-level callers can acquire the same
+  computer lock by naming the computer. BrowserComputer refuses persistent boot
   without a computer name or claimed page lease.
 - Image capacity, runtime memory, and OPFS quota are distinct limits. Memory
   limits report `ENOMEM`, a full disk `ENOSPC`, and growth past the per-file
@@ -600,7 +600,7 @@ pipe pair.
 - xterm.js integration. The live Shell pane
   (`apps/browser-demos/pages/kandelo/panes/Shell.tsx`) builds its own
   `Terminal`; `apps/browser-demos/lib/pty-terminal.ts` provides a standalone
-  `PtyTerminal` for pages that drive a `BrowserKernel` directly.
+  `PtyTerminal` for pages that drive a `BrowserComputer` directly.
 - Each visited terminal tab retains its xterm renderer and keeps parsing PTY
   output while hidden, including when the primary view shows syslog or another
   demo surface. Revealing a tab refreshes its retained screen without
@@ -893,7 +893,7 @@ speaker and microphone settings are never changed by the test policy.
   `suspended`, `running`, `error`, …) says nothing about whether anything in
   the machine wants audio. The kernel reports each change of the device's state
   to the host, and the first one is the demand: the device is closed until a
-  guest opens `/dev/dsp`. `KernelHost.getAudioActivity()` /
+  guest opens `/dev/dsp`. `ActiveComputer.getAudioActivity()` /
   `subscribeAudioActivity()` report that, latched for the machine's lifetime,
   and the browser app shows its audio warning only when demand is set — so a
   shell machine stays silent while a machine that has opened the device still
@@ -2622,7 +2622,7 @@ The Kandelo app at `/pages/kandelo/` keeps the running machine as the primary
 browser canvas and exposes related tools through a bottom dock. Dock controls
 switch between Demo, Terminal, and Internals views, while dock panes open for
 new-machine setup, gallery browsing, system config, and sharing. These controls
-consume `KernelHost` state and actions rather than replacing the runtime path.
+consume `ActiveComputer` state and actions rather than replacing the runtime path.
 
 Opening Internals during boot keeps diagnostics visible while image composition
 enriches the boot descriptor and the machine becomes ready. Descriptor updates
@@ -2650,10 +2650,10 @@ are outside that text-contrast check.
 
 Image-declared demo guides from `/etc/kandelo/demo.json` remain part of the
 machine presentation owned by the demo image. Guide actions may run terminal or
-web actions through `KernelHost`, but they do not replace process supervision,
+web actions through `ActiveComputer`, but they do not replace process supervision,
 VFS state, networking, or runtime behavior.
 
-Lazy VFS diagnostics have two intentionally different `KernelHost` views.
+Lazy VFS diagnostics have two intentionally different `ActiveComputer` views.
 `lazyDownloadHistory()` is a 512-event chronological ring for recent transport
 detail. `lazyDownloadSummaries()` is the complete attached-kernel-lifecycle
 ledger: it retains one latest record per distinct asset, including its
@@ -2681,7 +2681,7 @@ cd apps/browser-demos
 VITE_CORS_PROXY_URL='https://your-proxy.example/?' npm run dev
 ```
 
-An explicit guest `BrowserKernel({ corsProxy })` configuration already directs
+An explicit guest `BrowserComputer({ corsProxy })` configuration already directs
 requests to the proxy in `NetworkIO`. Those deliberate requests keep their
 existing route and header policy. The GET/HEAD automatic-wrapping boundary
 applies to unwrapped page and worker requests, including guest fetches from
@@ -2690,7 +2690,7 @@ an embedder without an explicit backend proxy.
 Proxy prefixes ending in a bare `?` receive raw target URLs; `?url=`-style
 prefixes receive percent-encoded targets.
 
-`BrowserKernel({ corsProxy })` applies one complete immutable proxy profile to
+`BrowserComputer({ corsProxy })` applies one complete immutable proxy profile to
 two independent browser transports: guest HTTP(S) requests and external lazy
 VFS files or archives. Same-origin lazy assets still use direct `fetch()`. This distinction
 matters in a cross-origin-isolated page: lazy materialization must read the
@@ -3130,7 +3130,7 @@ use the composer, and it changes no file of the image.
    use at runtime is recorded as a number, so capacity never ships as download
    bytes.
 2. **Runtime**: The page fetches the `.kandelo-disk` file and passes it to
-   `BrowserKernel.start({ from })`; with `transferImage`, that takes the
+   `BrowserComputer.start({ from })`; with `transferImage`, that takes the
    caller's buffer without a copy. The main thread
    zstd-decodes it and transfers the bytes to the kernel worker; the kernel
    loads it with `kernel_start`, refusing an image whose ABI,
@@ -3184,7 +3184,7 @@ resolves it under the lazy-asset directory the page passes
   it does not serve fails as an I/O error on the read that needs it. Use
   `./run.sh build-browser`, which builds the group.
 - The Node host resolves lazy assets through the binary resolver, which
-  applies the same rule. `NodeKernelHost` also accepts
+  applies the same rule. `NodeComputer` also accepts
   `lazyFiles.assetDirectory`, for transports keyed by URL such as
   `lazyFiles.closedAssets`.
 
@@ -3336,7 +3336,7 @@ const [kernelBuf, vfsImageBuf] = await Promise.all([
   fetch(vfsImageUrl).then(r => r.arrayBuffer()),
 ]);
 
-const kernel = new BrowserKernel({ onStdout, onStderr });
+const kernel = new BrowserComputer({ onStdout, onStderr });
 // The image is decoded on the main thread and handed to the kernel, which
 // owns `/` from here on; the page keeps no filesystem.
 await kernel.start({ from: vfsImageBuf, kernel: kernelBuf });
@@ -3594,7 +3594,7 @@ so running something else means ending that program first. A click does what
 a person at the terminal would: the host types the interrupt character
 (Ctrl+C) into the machine's shell PTY, which the kernel's line discipline
 delivers as `SIGINT` to the foreground process group, and waits for the
-shell's prompt to come back (`KernelHost.interruptShellForeground`). The
+shell's prompt to come back (`ActiveComputer.interruptShellForeground`). The
 prompt is the evidence the program exited and released its devices; if it
 does not appear within ten seconds the action fails visibly and the command
 is not sent. A program that reads its keyboard from a raw-mode terminal, as
@@ -4908,9 +4908,9 @@ syscall's blocking and errno semantics, are unchanged; the timeout is not
 visible to the program. V8 and SpiderMonkey are not known to need
 safepoints, so on Chromium, Firefox, and Node the host answers the first
 timeout with an unbounded wait and the process waits exactly as before. The
-host import lives in `host/src/heap-safepoint.ts`; the bounded waits are in
+host import lives in `host/src/program/heap-safepoint.ts`; the bounded waits are in
 `crates/syscall-submit`. It keeps its newest allocation with `keepReachable`
-(`host/src/keep-reachable.ts`), because a production bundle drops an
+(`host/src/program/keep-reachable.ts`), because a production bundle drops an
 allocation that nothing reads.
 A syscall the in-thread kernel runs in the process's own Worker (see
 [the in-thread kernel](in-thread-kernel.md)) can also sleep: a pipe
@@ -4965,7 +4965,7 @@ Safari release branch had the fix on 2026-12-22.
 
 **Workaround.** On WebKit browsers the kernel Worker runs a no-op timer while
 a guest thread could send it a request
-(`host/src/wait-async-delivery-bound.ts`). Each time it fires, the Worker's
+(`host/src/program/wait-async-delivery-bound.ts`). Each time it fires, the Worker's
 event loop takes a turn and delivers a stranded wake. The loss still
 happens, roughly once in a million syscalls in that benchmark, and then
 costs up to about 10 ms instead of an unbounded wait. The delay is 10 ms
@@ -4993,7 +4993,7 @@ message and rarely met the defect (1 of 24 measured).
 
 **Workaround.** On WebKit browsers every long-lived Worker that waits in its
 event loop takes a few extra turns of it after each activity, from no-op
-timers (`host/src/worker-event-loop-turns.ts`). They let the engine's own
+timers (`host/src/program/worker-event-loop-turns.ts`). They let the engine's own
 timers run before one is a second overdue, which is what starts the stall.
 The first turn comes after 250 ms and each later delay doubles; after eleven
 turns, about eight and a half minutes, an idle Worker has no such timer until
@@ -5035,8 +5035,8 @@ reduction to a WebKit test case is incomplete. The entry becomes a confirmed
 WebKit defect only when a standalone page reproduces the crash by itself and
 judges its own outcome.
 
-**Mitigation.** Wasm name parsing (`host/src/constants.ts`) and the
-thread-patching export scans (`host/src/worker-main.ts`) share one
+**Mitigation.** Wasm name parsing (`host/src/shared/constants.ts`) and the
+thread-patching export scans (`host/src/program/main.ts`) share one
 `TextDecoder`; `decode()` without `stream` keeps no state between calls.
 Other host code still constructs decoders per call. A recurrence elsewhere
 would be evidence for the hypothesis and a reason to build the standalone

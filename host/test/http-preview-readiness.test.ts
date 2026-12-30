@@ -4,7 +4,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { once } from "node:events";
 import ts from "typescript";
 import { waitForHttpPreview as currentProbe } from "../../apps/browser-demos/lib/init/http-preview-readiness";
-import { formatErrorSummary } from "../src/host-diagnostic";
+import { formatErrorSummary } from "../src/shared/host-diagnostic";
 
 const beforeRoot = process.env.KANDELO_PREVIEW_READINESS_BEFORE_ROOT;
 const file = beforeRoot

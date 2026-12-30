@@ -17,8 +17,8 @@ vi.mock("node:worker_threads", async importOriginal => {
   } };
 });
 
-import { NodeKernelHost, internals } from "../src/node-kernel-host";
-import { resolveBinary } from "../src/binary-resolver";
+import { NodeComputer, internals } from "../src/owner/node/computer";
+import { resolveBinary } from "../src/shared/binary-resolver";
 
 const kernelBytes = readFileSync(resolveBinary("kernel.wasm"));
 
@@ -26,14 +26,14 @@ describe("the physical reads of a saved computer", () => {
   it("are little more than what is asked for", async () => {
     const directory = mkdtempSync(join(tmpdir(), "kandelo-file-read-io-"));
     const previous = getEnvironmentData("kandelo-persistent-io-probe");
-    let host: NodeKernelHost | undefined;
+    let host: NodeComputer | undefined;
     try {
       const fixture = await persistentBaseFixture(directory, 8 * 1024 * 1024 + 17);
       const disk = join(directory, "computer.g0.volume");
       const counts = new SharedArrayBuffer(32);
       const values = new BigUint64Array(counts);
       setEnvironmentData("kandelo-persistent-io-probe", { counts, path: disk, guard: { start: 0, end: 0 } });
-      host = new NodeKernelHost({ maxPages: 1024 }, { kernelMaxPages: 1024 });
+      host = new NodeComputer({ maxPages: 1024 }, { kernelMaxPages: 1024 });
       await host.start({
         from: { file: fixture.path },
         kernel: kernelBytes.buffer.slice(kernelBytes.byteOffset, kernelBytes.byteOffset + kernelBytes.byteLength) as ArrayBuffer,
@@ -71,7 +71,7 @@ describe("the physical reads of a saved computer", () => {
         const values = new BigUint64Array(counts);
         const disk = join(stage, "computer.g0.volume");
         const boot = async (existing: boolean) => {
-          const host = new NodeKernelHost({
+          const host = new NodeComputer({
             maxPages: 1024,
           }, {
             kernelMaxPages: 1024,

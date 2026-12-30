@@ -1,8 +1,8 @@
 import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, readSync } from "node:fs";
 import { join, posix } from "node:path";
 
-import { resolveRootfsArtifact } from "../host/src/node-kernel-host";
-import { resolveBinary, tryResolveBinaries } from "../host/src/binary-resolver";
+import { resolveRootfsArtifact } from "../host/src/owner/node/computer";
+import { resolveBinary, tryResolveBinaries } from "../host/src/shared/binary-resolver";
 import type { ClosedLazyAsset } from "../host/src/vfs/closed-lazy-assets";
 import { KandeloImageFs } from "../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive } from "../images/vfs/lib/image-helpers";

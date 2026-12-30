@@ -37,17 +37,17 @@ test("fork fails without a child when the browser has no Worker for it", async (
   const image = Array.from(await KandeloImageFs.create(
     new Uint8Array(readFileSync(inRepository("local-binaries/kandelo_image_module32.wasm")))).saveImage());
   let changed = 0;
-  await page.context().route(/\/worker-entry-browser\.ts/, async (route) => {
+  await page.context().route(/\/program\/browser\/program-worker\.ts/, async (route) => {
     const response = await route.fetch();
     changed++;
     await route.fulfill({ response, body: REFUSE + await response.text() });
   });
   await page.goto(new URL("/trap-signal-test.html", baseURL!).href);
   const result = await page.evaluate(async ({ moduleUrl, image, program }) => {
-    const { BrowserKernel } = await import(/* @vite-ignore */ moduleUrl);
+    const { BrowserComputer } = await import(/* @vite-ignore */ moduleUrl);
     const output: string[] = [], text = new TextDecoder();
     const hear = (bytes: Uint8Array) => { output.push(text.decode(bytes)); };
-    const kernel = new BrowserKernel({ onStdout: hear, onStderr: hear });
+    const kernel = new BrowserComputer({ onStdout: hear, onStderr: hear });
     try {
       await kernel.start({ from: new Uint8Array(image) });
       const status = await (await kernel.spawn(new Uint8Array(program).buffer, ["fork-refused"])).exit;
@@ -55,7 +55,7 @@ test("fork fails without a child when the browser has no Worker for it", async (
     } finally {
       await kernel.destroy();
     }
-  }, { moduleUrl: new URL(`/@fs${inRepository("host/src/browser-kernel-host.ts")}`, baseURL!).href, image, program });
+  }, { moduleUrl: new URL(`/@fs${inRepository("host/src/owner/browser/computer.ts")}`, baseURL!).href, image, program });
   expect(changed).toBeGreaterThan(0);
   expect(result).toEqual({ status: 0, output: "grouped-sdk-fork-refused PASS\n" });
 });

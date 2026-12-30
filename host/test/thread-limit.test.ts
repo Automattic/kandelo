@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveBinary } from "../src/binary-resolver";
+import { resolveBinary } from "../src/shared/binary-resolver";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 describe("a program's thread limit", () => {

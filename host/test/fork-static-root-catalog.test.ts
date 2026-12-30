@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ForkStaticRootCatalog,
-} from "../src/fork-static-root-catalog";
+} from "../src/program/fork-static-root-catalog";
 
 function externrefTable(values: readonly unknown[]): WebAssembly.Table {
   const table = new WebAssembly.Table({

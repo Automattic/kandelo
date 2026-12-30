@@ -18,8 +18,8 @@ import {
   type ForkResumeProgram,
   type ForkResumeSite,
   type ForkResumeSource,
-} from "../src/fork-on-demand-resume";
-import type { ForkResumeClientStack } from "../src/fork-resume-service";
+} from "../src/program/fork-on-demand-resume";
+import type { ForkResumeClientStack } from "../src/program/fork-resume-service";
 
 const EMPTY_MODULE = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
 

@@ -1,6 +1,6 @@
-import { SupervisedWorkerAdapter } from "../../src/supervised-worker-adapter";
-import { runWorkerSupervisor } from "../../src/worker-supervisor";
-import type { KernelToSupervisorMessage, SupervisorToKernelMessage } from "../../src/worker-supervisor-protocol";
+import { SupervisedWorkerAdapter } from "../../src/kernel/supervised-worker-adapter";
+import { runWorkerSupervisor } from "../../src/supervisor/supervisor";
+import type { KernelToSupervisorMessage, SupervisorToKernelMessage } from "../../src/supervisor/protocol";
 
 /**
  * The kernel Worker's adapter, joined to a real Worker supervisor whose engine

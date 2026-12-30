@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import process from "node:process";
 
-import { resolveBinary } from "../../src/binary-resolver";
-import { NodeKernelHost, internals } from "../../src/node-kernel-host";
+import { resolveBinary } from "../../src/shared/binary-resolver";
+import { NodeComputer, internals } from "../../src/owner/node/computer";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import {
   ensureDirRecursive,
@@ -24,7 +24,7 @@ const pressureBytes = Number(
 );
 
 // Permit the dedicated kernel Worker to consume this test-only measurement
-// control. Ordinary NodeKernelHost callers cannot alter the pressure default.
+// control. Ordinary NodeComputer callers cannot alter the pressure default.
 process.env.KANDELO_RECLAIM_MEASUREMENT = "1";
 
 type MemorySample = {
@@ -56,7 +56,7 @@ function delay(ms: number): Promise<void> {
 }
 
 async function waitUntilReaped(
-  host: NodeKernelHost,
+  host: NodeComputer,
   pids: ReadonlySet<number>,
 ): Promise<void> {
   const deadline = Date.now() + 15_000;
@@ -109,7 +109,7 @@ async function main(): Promise<void> {
   const stderr: string[] = [];
   const diagnostics: string[] = [];
   let currentPids = new Set<number>();
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStderr: (_pid, bytes) => {
       stderr.push(new TextDecoder().decode(bytes));
     },

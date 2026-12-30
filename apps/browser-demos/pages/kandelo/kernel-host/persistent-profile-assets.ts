@@ -1,4 +1,4 @@
-import type { BrowserMachine } from "@host/browser-kernel-host";
+import type { BrowserMachine } from "@host/owner/browser/computer";
 import type { DemoAssetConfig } from "../../../../../web-libs/kandelo-session/src/demo-config";
 
 export const MAX_PROFILE_ASSET_BYTES = 32 * 1024 * 1024;

@@ -5,7 +5,7 @@ inputs = [
   "images/vfs/scripts/create-deterministic-zip.sh",
   "scripts/install-package-man-pages.sh",
   "scripts/package-build-roots.sh",
-  # The capture boots a NodeKernelHost, so the host runtime it reaches
+  # The capture boots a NodeComputer, so the host runtime it reaches
   # (including vfs-image-transport.ts, which capture-help-output.ts imports
   # to read the rootfs) is part of the output's identity.
   "host/src",

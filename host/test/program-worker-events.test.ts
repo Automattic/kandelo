@@ -4,9 +4,9 @@
  */
 import { EventEmitter } from "node:events";
 import { expect, it } from "vitest";
-import type { LibraryImage } from "../src/library-image";
-import { programWorkerEvents, type ProgramWorkerEventsHost } from "../src/program-worker-events";
-import { SharedLibraries } from "../src/shared-libraries";
+import type { LibraryImage } from "../src/program/library-image";
+import { programWorkerEvents, type ProgramWorkerEventsHost } from "../src/kernel/program-worker-events";
+import { SharedLibraries } from "../src/kernel/shared-libraries";
 
 const unread = () => { throw new Error("no library is read here"); };
 

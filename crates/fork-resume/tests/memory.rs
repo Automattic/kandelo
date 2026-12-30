@@ -1,5 +1,5 @@
 //! How much memory generating takes. The generator runs in a Wasm memory with
-//! a fixed maximum (`host/src/fork-resume-budget.ts`) and traps beyond it, and
+//! a fixed maximum (`host/src/shared/fork-resume-budget.ts`) and traps beyond it, and
 //! then the program can't fork. This file has one test: other tests would
 //! count too.
 use std::alloc::{GlobalAlloc, Layout, System};

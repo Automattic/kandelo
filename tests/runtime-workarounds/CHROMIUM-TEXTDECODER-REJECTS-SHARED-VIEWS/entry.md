@@ -11,7 +11,7 @@ https://encoding.spec.whatwg.org/#interface-textdecoder on 2026-10-22),
 so a view over a `SharedArrayBuffer` is a valid argument. Code comments in
 the host say that Chrome throws a `TypeError` for such a view, and one
 comment says Firefox does too. The Firefox claim rests on that single
-comment (`host/src/worker-main.ts`, the dlopen name decode). No one has
+comment (`host/src/program/main.ts`, the dlopen name decode). No one has
 re-run any of these claims for this entry, and the comments give no
 browser versions.
 
@@ -25,8 +25,8 @@ debug string) is a view over a `SharedArrayBuffer`.
 
 Each site copies the bytes into an ordinary `ArrayBuffer` (`slice()` or
 `Uint8Array.set`) before `decode()`. The cost is one small copy per string.
-The tagged sites are in `host/src/kernel-worker.ts` and
-`host/src/worker-main.ts` (a third, in the old WebGL bridge, went with the
+The tagged sites are in `host/src/kernel/driver.ts` and
+`host/src/program/main.ts` (a third, in the old WebGL bridge, went with the
 Rust GPU switch); find them with
 `git grep -n "RUNTIME-WORKAROUND: CHROMIUM-TEXTDECODER-REJECTS-SHARED-VIEWS"`.
 Other host code may also copy before decoding without a comment that says why.
@@ -57,7 +57,7 @@ string), actual (TypeError), versions.
 A released Chromium (and Firefox, if it is confirmed there) accepts shared
 views. Then remove the copies whose only reason is this defect, and retire
 the entry. One site keeps its copy even then, because it also guards
-against another hazard: `host/src/worker-main.ts` (the dlopen name read,
+against another hazard: `host/src/program/main.ts` (the dlopen name read,
 where compilation may grow or detach memory). Its tag comment says so; when
 retiring, reword that comment and remove the tag rather than the copy. Check
 the other sites for the same second reason before deleting them.

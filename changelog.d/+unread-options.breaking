@@ -1,1 +1,1 @@
-**Options without an effect are gone:** `dataBufferSize` of `NodeKernelHost`, and `extraMounts` and `threadModule` of `BrowserKernel`. Remove them; the kernel compiles a program's threads by itself.
+**Options without an effect are gone:** `dataBufferSize` of `NodeComputer`, and `extraMounts` and `threadModule` of `BrowserComputer`. Remove them; the kernel compiles a program's threads by itself.

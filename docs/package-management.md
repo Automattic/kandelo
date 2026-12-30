@@ -687,7 +687,7 @@ choose the next thread deterministically, the kernel must know every
 thread's state (running, runnable, or blocked and on what) and must
 decide every wakeup itself. Today most of that lives in the host:
 `futex` waits and wakes are handled entirely in
-`host/src/kernel-worker.ts` with `Atomics.waitAsync`/`Atomics.notify`,
+`host/src/kernel/driver.ts` with `Atomics.waitAsync`/`Atomics.notify`,
 and the Rust kernel never sees them; sleeps, `waitpid`, signal waits and
 the poll/select/accept/lock retries are parked in host lists and resumed
 by host timers, several of them polling every 10, 50 or 500 ms of real
@@ -1361,7 +1361,7 @@ such as `kernel.wasm` or `programs/bash/bash.wasm`. It tries
 in that order. Rust tools call it as a library. Everything else uses one of:
 
 - `scripts/resolve-binary.sh PATH...` prints one path per line.
-- `host/src/binary-resolver.ts` has the synchronous functions that the Node
+- `host/src/shared/binary-resolver.ts` has the synchronous functions that the Node
   host, tests and Vite use. It holds no rules; it sends the names to
   `xtask resolve-artifacts --batch`.
 - `xtask check-artifact-closures` reports every built package that would not
@@ -2321,7 +2321,7 @@ The contract:
   this way (`packages/registry/ruby`).
 - `build.toml` `inputs` lists `scripts/guest-build.sh`,
   `scripts/guest-build.ts`, `tools/xtask/src/guest_build.rs`,
-  `host/src/node-guest-build.ts` and the host runtime
+  `host/src/owner/node/guest-build.ts` and the host runtime
   it imports, and `cargo:runtime-core`, as `coreutils-docs` does: the kernel and
   host runtime are part of the output's identity.
 - The workspace is mounted read-write at `/build` and must be a copy under

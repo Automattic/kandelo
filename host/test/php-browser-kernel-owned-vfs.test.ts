@@ -1,6 +1,6 @@
 /**
  * The browser PHPT page is a focused Vite entry rather than an ordinary host
- * unit-test import. Pin its BrowserKernel contract at the source boundary so
+ * unit-test import. Pin its BrowserComputer contract at the source boundary so
  * removal of the worker-owned VFS migration cannot silently return the page to
  * the deleted memfs/init API before a slow browser inventory run notices.
  */

@@ -59,8 +59,8 @@ function propertyName(
 
 function ownerName(method: WorkerMethod): string {
   return ts.isConstructorDeclaration(method)
-    ? "CentralizedKernelWorker.constructor"
-    : `CentralizedKernelWorker.${propertyName(method.name)}`;
+    ? "KernelDriver.constructor"
+    : `KernelDriver.${propertyName(method.name)}`;
 }
 
 function directThisMemberName(expression: ts.Expression): string | null {
@@ -336,7 +336,7 @@ export function auditKernelExportFailureCatches(
   allowances: readonly KernelExportFailureCatchAllowance[] = [],
 ): KernelExportFailureAuditResult {
   const source = ts.createSourceFile(
-    "/kernel-worker.ts",
+    "/kernel/driver.ts",
     sourceText,
     ts.ScriptTarget.Latest,
     true,
@@ -345,10 +345,10 @@ export function auditKernelExportFailureCatches(
   const worker = source.statements.find(
     (statement): statement is ts.ClassDeclaration =>
       ts.isClassDeclaration(statement)
-      && statement.name?.text === "CentralizedKernelWorker",
+      && statement.name?.text === "KernelDriver",
   );
   if (!worker) {
-    throw new Error("CentralizedKernelWorker declaration was not found");
+    throw new Error("KernelDriver declaration was not found");
   }
 
   const methods = new Map<string, WorkerMethod>();
@@ -502,7 +502,7 @@ export function auditKernelExportFailureCatches(
     ),
     contractErrors,
     exportBearingOwners: [...exportBearingMethods]
-      .map((name) => `CentralizedKernelWorker.${name}`)
+      .map((name) => `KernelDriver.${name}`)
       .sort(),
   };
 }

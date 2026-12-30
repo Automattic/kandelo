@@ -7,7 +7,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { expect, test } from "../playwright-test";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { resolveBinary } from "../../../host/src/shared/binary-resolver";
 import { assertFreshGpuExecutor } from "../../../host/test/support/kgpu-executor-fresh";
 import { buildSharedGlFixture, SHARED_GL_PROGRAM, sharedGlOutput, type SharedGlFixture } from "../../../host/test/support/shared-gl-fixture";
 import { buildImage } from "../../../host/test/support/shared-library-machine";
@@ -43,12 +43,12 @@ for (const variant of ["shared", "mixed", "plugin"] as const) {
     await installBrowserMemoryBoundaryProbe(page);
     await page.goto(`/@fs${out}/index.html`);
     const result = await page.evaluate(async ({ root, out, variant, program }) => {
-      const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+      const { BrowserComputer, internals } = await import(`/@fs${root}/host/src/owner/browser/computer.ts`);
       const [kernelWasm, vfsImage] = await Promise.all(["kernel.wasm", `${variant}.image`]
         .map((name) => fetch(`/@fs${out}/${name}`).then((response) => response.arrayBuffer())));
       let stdout = "", stderr = "";
       const diagnostics: unknown[] = [];
-      const host = new BrowserKernel({
+      const host = new BrowserComputer({
         onStdout: (_pid: number, bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
         onStderr: (_pid: number, bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
         onHostDiagnostic: (event: unknown) => diagnostics.push(event),

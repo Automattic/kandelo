@@ -4,8 +4,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { createServer } from "node:net";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
-import { NodeKernelHost, internals } from "../../../../host/src/node-kernel-host";
+import { tryResolveBinary } from "../../../../host/src/shared/binary-resolver";
+import { NodeComputer, internals } from "../../../../host/src/owner/node/computer";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive } from "../../../../images/vfs/lib/image-helpers";
 import {
@@ -34,7 +34,7 @@ async function boot() {
   const record = (_pid: number, bytes: Uint8Array) => {
     output += new TextDecoder().decode(bytes);
   };
-  const host = new NodeKernelHost({
+  const host = new NodeComputer({
     onStdout: record,
     onStderr: record,
   });

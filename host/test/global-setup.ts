@@ -16,7 +16,7 @@ import { join, dirname, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
 import { readBrowserMemory64FixtureSources } from "../../scripts/check-browser-memory64-example-fixtures";
-import { prepareXtask } from "../src/binary-resolver";
+import { prepareXtask } from "../src/shared/binary-resolver";
 import {
   captureProgramFixtureBuildContract,
   programFixtureNeedsRebuild,
@@ -521,7 +521,7 @@ export async function setup() {
   // checkout's kandelo.abi.contract digest. These fixtures are compiled here
   // instead, so without this step the host reports a fixture built seconds ago
   // as a "legacy binary [that] predates the ABI-contract-digest rollout"
-  // (host/src/constants.ts) and writes that to stderr — which breaks the tests
+  // (host/src/shared/constants.ts) and writes that to stderr — which breaks the tests
   // asserting the host stays quiet on an ordinary guest exit. The stamp is
   // additive and lives outside the freshness fingerprint above, so restamping
   // an already-current fixture is a no-op rather than a rebuild trigger.
