@@ -388,7 +388,8 @@ exists so the first lock split is checked from the start.
 A process Worker's instance creates its thread descriptor itself
 (`kernel_direct_self_attach`) the first time it needs to run a call. Until it
 has a stack of its own it runs on a 32 KiB boot stack, which one attaching
-instance at a time borrows under a boot-area word.
+instance at a time borrows under a boot-area word. The word holds the owner id
+of the Worker that has the area, or 0.
 
 | | Size |
 |---|---|
@@ -629,13 +630,20 @@ the kernel cannot repair it. The rule is truthful failure, not recovery:
   `kernel_direct_poison_if_held` poisons the lock if this thread holds it; an
   instance that has not attached never mistakes the kernel Worker's lock
   ownership for its own. A trap while attaching poisons too: the attaching
-  instance holds the lock under its own owner id, which the boot area
-  records while it attaches.
+  instance holds the lock under its own owner id, which the boot area's word
+  names while it attaches.
 - `kernel_direct_poison_if_holder` poisons the lock if a given Worker holds
   it. It touches only the lock's atomics, so the host can call it without
   taking the lock after a Worker is gone. Because the word names its holder
   from the instant of acquisition, no Worker that dies holding the lock goes
   unseen.
+- A Worker that ends while it has the boot area, but not the lock, poisons
+  nothing: the area has only a stack and a TLS block, which the next Worker
+  starts afresh, and what a Worker changes in the kernel, it changes under the
+  lock. The Worker supervisor (below) gives the area back. It does so only when
+  the Worker's life lock is free, or, on a host without Web Locks, at its
+  `exit`. In a browser `terminate()` returns before the Worker has stopped, and
+  two Workers must never stand on that stack.
 
 The kernel's next entry then traps, and the host fails that kernel instance
 with a message naming the dead holder's process (and thread).
@@ -926,11 +934,15 @@ the cancel.
 
 ### Stopping a Worker
 
-A Worker is not terminated while it holds the kernel lock. The kernel
+A Worker is not terminated while it holds the kernel lock, or while it
+attaches. An attaching Worker has the boot area, and may be waiting for the
+kernel lock with it, so the lock word alone would not name it. Ended there, it
+would leave the area taken, and no later program could attach. The kernel
 Worker's `ProgramRuntime` (`host/src/program-runtime.ts`, both hosts) asks the supervisor, which
-waits, with no time limit, until the lock word does not name that Worker
+waits, with no time limit, until the boot area's word does not name that Worker
+(`Atomics.waitAsync`), and then until the lock word does not
 (`kernel_direct_bkl_prepare_wait`, then `Atomics.waitAsync` on the value it
-returned), then calls `terminate()` and runs the poison check. A Worker
+returned). Then it calls `terminate()` and runs the poison check. A Worker
 holds the lock only for one syscall's kernel code, so the wait ends; one
 that dies instead is poisoned by the death handling above, which ends the
 wait too. On WebKit the wait keeps the delivery timer of

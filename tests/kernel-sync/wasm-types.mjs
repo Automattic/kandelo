@@ -87,7 +87,9 @@ export function selfAttach(k, kmem, pid, owner = pid + 100) {
   const BOOT_TLS = 16, BOOT_STACK_TOP = 16 + 256 + 32 * 1024;
   const boot = Number(k.KANDELO_DIRECT_BOOT.value);
   const words = new Int32Array(kmem.buffer);
-  while (Atomics.compareExchange(words, boot >>> 2, 0, 1) !== 0) Atomics.wait(words, boot >>> 2, 1, 1);
+  for (let holder; (holder = Atomics.compareExchange(words, boot >>> 2, 0, owner)) !== 0;) {
+    Atomics.wait(words, boot >>> 2, holder, 1);
+  }
   let desc;
   try {
     k.__stack_pointer.value = boot + BOOT_STACK_TOP;
@@ -99,7 +101,7 @@ export function selfAttach(k, kmem, pid, owner = pid + 100) {
     if (tls) k.__wasm_init_tls(tls);
   } finally {
     Atomics.store(words, boot >>> 2, 0);
-    Atomics.notify(words, boot >>> 2, 1);
+    Atomics.notify(words, boot >>> 2);
   }
   if (k.kernel_direct_attach(desc) !== 0) throw new Error("attach");
 }
