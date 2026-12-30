@@ -1050,7 +1050,13 @@ export default defineConfig(() => {
       // WHY ASCII: V8 stores a script at one byte a character only when it
       // holds nothing outside Latin-1. One dash in a message doubles the
       // worker script, which every guest process and thread keeps a copy of.
-      terserOptions: { format: { ascii_only: true } },
+      // WHY `inline` and `reduce_funcs`: by default terser moves a function
+      // that is called from a single place into its caller. A closure it makes
+      // then keeps the caller's variables. The loader makes the closures that
+      // live as long as a library in functions of their own to prevent just
+      // that (`releaseOnce` in host/src/program/dylink.ts). `inline: 1` still moves
+      // functions that take no arguments.
+      terserOptions: { format: { ascii_only: true }, compress: { inline: 1, reduce_funcs: false } },
       rollupOptions: {
         input: selectedDemoInputs(),
       },
