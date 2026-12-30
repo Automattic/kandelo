@@ -13,9 +13,8 @@ source "$REPO_ROOT/scripts/build-step-input-hash.sh"
 # Part of host/src, so they must be current before it is hashed.
 node "$REPO_ROOT/host/scripts/ensure-bindings.mjs"
 
-# host/dist is a pure function of host/ source + toolchain config: tsup does
-# not inline rootfs/kernel bytes into the built entries (the `@rootfs-vfs?url`
-# imports are Vite-only and unreachable from tsup's entry points), so no
+# host/dist is a pure function of host/ source + toolchain config: the package
+# has the kernel and the rootfs beside its code, by address, so no
 # binary/rootfs/kernel input belongs in this set.
 OUT="$REPO_ROOT/host/dist"
 STAMP="$OUT/.input-hash"

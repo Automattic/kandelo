@@ -3046,7 +3046,7 @@ file persistence applies. See [the desktop launch contract](shared-memory-groups
 Ordinary programs, including PHP-FPM, keep their existing build and launch
 behavior. Persistent writable shared mappings remain unsupported.
 
-`NodeKernelHost.getMemoryGroupUsage()` and `BrowserKernel.getMemoryGroupUsage()`
+`NodeMachine.getMemoryGroupUsage()` and `BrowserMachine.getMemoryGroupUsage()`
 provide copied admission and backing accounting without creating a group or
 exposing memory. Every size is in bytes. Shared memory is counted once across
 aliases; backing extent is capacity, not measured RAM. See [inspection units and lifetime semantics](shared-memory-groups.md#desktop-first-opt-in).

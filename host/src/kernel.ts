@@ -68,7 +68,7 @@ interface WasmPosixKernelRuntimeAccess {
 const wasmPosixKernelRuntimeAccess =
   new WeakMap<WasmPosixKernel, WasmPosixKernelRuntimeAccess>();
 
-/** @internal Dedicated-worker access; never return this from a public API. */
+/** Dedicated-worker access; never return this from a public API. */
 export function getWasmPosixKernelRuntimeAccess(
   kernel: WasmPosixKernel,
 ): WasmPosixKernelRuntimeAccess {

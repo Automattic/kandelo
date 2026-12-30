@@ -187,7 +187,7 @@ Then a killed thread's Worker can be terminated at once, as on other engines.
 - `crates/retirement-checks`, and its lines in `Cargo.toml` and
   `packages/registry/kernel/build.toml`.
 - `host/src/retirement-checks*.ts`, `host/test/retirement-checks.test.ts` and
-  their lines in `host/tsup.config.ts`,
+  their lines in
   `scripts/ci-vitest-evidence-classes.tsv`,
   `host/test/wasm-instance-retention.test.ts` and the allowances in
   `host/test/kernel-scratch-contract.test.ts`.

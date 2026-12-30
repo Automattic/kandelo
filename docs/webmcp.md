@@ -402,9 +402,9 @@ replaced file keeps its owner and mode. Every script the agent runs is announced
 on the active terminal as a dim `[agent] <first line>` output line.
 
 The owned family is a host primitive, not a WebMCP feature. The Node and browser
-kernel workers both implement it, and `NodeKernelHost` exposes the same
+kernel workers both implement it, and `NodeMachine` has the same
 `spawn(..., { ownedJob })`, `readOwnedJob()` and `releaseOwnedJob()` calls
-as `BrowserKernel`.
+as `BrowserMachine`.
 `docs/architecture.md` describes the primitive under "Owned command families
 (jobs)".
 

@@ -1,8 +1,6 @@
-/**
- * What `NodeKernelHost` and `BrowserKernel` have in common for people who use
- * the package. Each member here is a promise to them: add one only if somebody
- * outside needs it. All else is behind `internals()`.
- */
+// What `NodeKernelHost` and `BrowserKernel` have in common for people who use
+// the package. Each member here is a promise to them: add one only if somebody
+// outside needs it. All else is behind `internals()`.
 import type { HostDiagnostic } from "./host-diagnostic";
 import { internals } from "./internals";
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
@@ -78,6 +76,7 @@ export function checkStart(options: StartOptions<unknown>): void {
   checkNames("start({ savedComputer })", options.savedComputer, SAVED_COMPUTER);
 }
 
+/** What a computer can do on Node.js and in a browser. */
 export abstract class Computer {
   // ── Programs ──
 
