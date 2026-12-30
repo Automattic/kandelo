@@ -9,22 +9,39 @@ import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from "./sup
 // The browser half of host/test/machine-replication.test.ts: a BrowserKernel
 // records its replication log, and the `restore` option of another gives
 // the tasks of the copy the recorded readings and serves them in the
-// recorded order. Each program also runs in a copy with an empty log, and
-// in a copy that abandons an order whose next task does not exist.
+// recorded order, with the events of the recording host. The first two
+// programs also run in a copy with an empty log, and in a copy that
+// abandons an order whose next task does not exist.
 let readings: ReturnType<typeof compileSdkFixture>;
 let order: ReturnType<typeof compileSdkFixture>;
+let timers: ReturnType<typeof compileSdkFixture>;
+let network: ReturnType<typeof compileSdkFixture>;
 test.use({ serviceWorkers: "block" });
 test.beforeAll(() => {
   test.setTimeout(600_000);
   readings = compileSdkFixture(new URL("../../../host/test/fixtures/machine-replication-readings.c", import.meta.url), [], { forkInstrument: true });
   order = compileSdkFixture(new URL("../../../host/test/fixtures/machine-replication-order.c", import.meta.url), [], { forkInstrument: true });
+  timers = compileSdkFixture(new URL("../../../host/test/fixtures/machine-replication-timers.c", import.meta.url), [], { forkInstrument: true });
+  network = compileSdkFixture(new URL("../../../host/test/fixtures/machine-replication-network.c", import.meta.url), [], { forkInstrument: true });
 });
 test.afterAll(() => {
   readings?.cleanup();
   order?.cleanup();
+  timers?.cleanup();
+  network?.cleanup();
 });
 
-const programs = [
+interface Program {
+  name: string;
+  fixture: () => ReturnType<typeof compileSdkFixture>;
+  recorded: RegExp;
+  /** The host of the recording machine answers the program over its network. */
+  network?: true;
+  withEmptyLog?: { output: RegExp; status: number; diverges: boolean };
+  abandoned?: { output: RegExp; status: number };
+}
+
+const programs: Program[] = [
   {
     name: "give the tasks of a copy the clock readings and random bytes the machine recorded",
     fixture: () => readings,
@@ -38,6 +55,17 @@ const programs = [
     recorded: /^(?=.*ab)(?=.*ba)[ab]{4000}\n$/,
     withEmptyLog: { output: /^[ab]{4000}\n$/, status: 0, diverges: false },
     abandoned: { output: /^[ab]{4000}\n$/, status: 0 },
+  },
+  {
+    name: "end the waits of a copy in the order in which the timers of the machine ended them",
+    fixture: () => timers,
+    recorded: /^(?=.*a)(?=.*b)(?=.*c)(?=.*d)[abcd]{160}\n$/,
+  },
+  {
+    name: "give a copy the bytes and the requests that the network of the machine gave",
+    fixture: () => network,
+    recorded: /^[0-9a-z]+\n(\/[0-9a-z]+\n){4}$/,
+    network: true,
   },
 ];
 
@@ -58,11 +86,12 @@ for (const program of programs) for (const kind of ["with direct syscalls on", "
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
     try {
-      const result = await page.evaluate(async ({ url, directSyscalls }) => {
+      const result = await page.evaluate(async ({ url, directSyscalls, network, logOnly }) => {
         const { BrowserKernel } = await import(/* @vite-ignore */ url);
         const state = {
           first: "", second: "", third: "", fourth: "", stderr: "", notRecording: "", pid: 0,
           statuses: [] as number[], divergences: [] as unknown[], diagnostics: [] as unknown[],
+          answers: [] as (string | undefined)[], sent: "",
         };
         const probe: { kernels: { destroy(): Promise<void> }[] } = { kernels: [] };
         (globalThis as any).__replicationProbe = probe;
@@ -92,38 +121,88 @@ for (const program of programs) for (const kind of ["with direct syscalls on", "
         await source.drainReplicationLog();
         const checkpoint = await source.checkpoint();
         await source.thaw();
-        source.appendStdinData(pid, line);
+        if (network) {
+          const [answer, ...paths] = Array.from({ length: 5 }, () => Math.random().toString(36).slice(2));
+          const read = async (readable: ReadableStream<Uint8Array>) => {
+            let text = "";
+            const reader = readable.getReader();
+            for (let piece = await reader.read(); !piece.done; piece = await reader.read()) text += new TextDecoder().decode(piece.value);
+            return text;
+          };
+          const send = async (writable: WritableStream<Uint8Array>, text: string) => {
+            const writer = writable.getWriter();
+            await writer.write(new TextEncoder().encode(text));
+            await writer.close();
+          };
+          let asked: Promise<string> | undefined;
+          const service = await source.serveHostTcp("192.0.2.1", 7031, (connection: { readable: ReadableStream<Uint8Array>; writable: WritableStream<Uint8Array> }) => {
+            asked = read(connection.readable).then(async (text) => { await send(connection.writable, answer!); return text; });
+          });
+          const listening = source.whenListening(7032);
+          source.appendStdinData(pid, line);
+          await listening;
+          state.answers.push(await asked);
+          for (const [turn, path] of paths.entries()) {
+            if (turn % 2 === 1) {
+              const response = await source.fetchInKernel(7032, { method: "GET", url: `/${path}`, headers: {} });
+              state.answers.push(new TextDecoder().decode(response.body));
+              continue;
+            }
+            const connection = await source.connectToGuest(7032);
+            await send(connection.writable, `GET /${path} HTTP/1.1\r\n\r\n`);
+            state.answers.push((await read(connection.readable)).split("\r\n\r\n")[1]);
+          }
+          service.close();
+          await service.closed;
+          state.sent = `${answer}\n${paths.map((path) => `/${path}\n`).join("")}`;
+        } else {
+          source.appendStdinData(pid, line);
+        }
         state.statuses.push(await exit);
         const log = await source.drainReplicationLog();
         await source.destroy();
         await new Promise(resolve => setTimeout(resolve, 1100));
         const dispatchOfNoTask = new Uint8Array([3, 0xe7, 3, 0, 0, 0xe7, 3, 0, 0]);
-        for (const [output, replicationLog] of [["second", log], ["third", new Uint8Array(0)], ["fourth", dispatchOfNoTask]] as const) {
+        const copies = [["second", log], ["third", new Uint8Array(0)], ["fourth", dispatchOfNoTask]] as const;
+        for (const [output, replicationLog] of logOnly ? copies.slice(0, 1) : copies) {
           exit = new Promise<number>(resolve => { exited = resolve; });
           const target = await start(output, { restore: { checkpoint, timeoutMs: 20_000, replicationLog } });
           await target.drainReplicationLog().catch((error: Error) => { state.notRecording = error.message; });
           await target.thaw();
           if (output === "fourth") await target.abandonReplicationOrder();
-          target.appendStdinData(pid, line);
+          // A copy that follows a log gets the input of the recording machine.
+          if (output !== "second") target.appendStdinData(pid, line);
           state.statuses.push(await exit);
           state.divergences.push(await target.replicationDivergence());
           await target.destroy();
         }
         probe.kernels.length = 0;
         return state;
-      }, { url: new URL(`/@fs${module}`, baseURL).href, directSyscalls: kind === "with direct syscalls on" });
+      }, {
+        url: new URL(`/@fs${module}`, baseURL).href, directSyscalls: kind === "with direct syscalls on",
+        network: program.network === true, logOnly: program.withEmptyLog === undefined,
+      });
       expect(result.stderr).toBe("");
       expect(result.diagnostics).toEqual([]);
       expect(result.notRecording).toContain("the machine does not record a replication log");
       const recorded = result.first.slice("ready\n".length);
       expect(recorded).toMatch(program.recorded);
       expect(result.second).toBe(recorded);
-      expect(result.third).toMatch(program.withEmptyLog.output);
-      expect(result.fourth).toMatch(program.abandoned.output);
-      expect(result.statuses).toEqual([0, 0, program.withEmptyLog.status, program.abandoned.status]);
-      expect(result.divergences).toEqual([
-        null, program.withEmptyLog.diverges ? { pid: result.pid, tid: result.pid } : null, { pid: 999, tid: 999 },
-      ]);
+      if (program.network) {
+        expect(recorded).toBe(result.sent);
+        expect(result.answers).toEqual(["foo", ...recorded.split("\n").slice(1, 5)]);
+      }
+      if (program.withEmptyLog === undefined || program.abandoned === undefined) {
+        expect(result.statuses).toEqual([0, 0]);
+        expect(result.divergences).toEqual([null]);
+      } else {
+        expect(result.third).toMatch(program.withEmptyLog.output);
+        expect(result.fourth).toMatch(program.abandoned.output);
+        expect(result.statuses).toEqual([0, 0, program.withEmptyLog.status, program.abandoned.status]);
+        expect(result.divergences).toEqual([
+          null, program.withEmptyLog.diverges ? { pid: result.pid, tid: result.pid } : null, { pid: 999, tid: 999 },
+        ]);
+      }
     } finally {
       await page.evaluate(async () => {
         for (const kernel of (globalThis as any).__replicationProbe?.kernels ?? []) await kernel.destroy();

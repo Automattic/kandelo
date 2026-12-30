@@ -424,6 +424,22 @@ struct WasmHostIO;
 
 /// Map a negative i32 return value from the host to an `Errno`.
 /// Negative means error; the absolute value is the errno code.
+const NET_CONNECT: u32 = 1;
+const NET_CONNECT_STATUS: u32 = 2;
+const NET_SEND: u32 = 3;
+const NET_RECV: u32 = 4;
+const NET_LOCAL_ENDPOINT: u32 = 5;
+const NET_SHUTDOWN: u32 = 6;
+const NET_CLOSE: u32 = 7;
+
+/// What the host answers to the question `ask` about the connection `handle`
+/// that it carries, from `read`. The answer is in the replication log of a
+/// machine that records, and a copy gets it from that log: its host carries
+/// no connection of the recording machine (`runtime_core::replication`).
+fn net_answer(ask: u32, handle: i32, buf: &mut [u8], read: impl FnOnce(&mut [u8]) -> i32) -> i32 {
+    crate::replication::net_for_current_task(ask, handle as u32, buf, |buf| i64::from(read(buf))) as i32
+}
+
 fn i32_to_result(val: i32) -> Result<(), Errno> {
     if val < 0 {
         match Errno::from_u32(val.unsigned_abs()) {
@@ -1073,12 +1089,12 @@ impl HostIO for WasmHostIO {
     fn host_net_connect(
         &mut self, handle: i32, addr: &[u8], port: u16, peer: crate::socket::PeerCred,
     ) -> Result<(), Errno> {
-        i32_to_result(unsafe {
+        i32_to_result(net_answer(NET_CONNECT, handle, &mut [], |_| unsafe {
             host_net_connect(
                 handle, addr.as_ptr(), addr.len() as u32, port as u32,
                 peer.pid, peer.uid, peer.gid,
             )
-        })
+        }))
     }
 
     fn host_net_connect_from(
@@ -1090,7 +1106,7 @@ impl HostIO for WasmHostIO {
         source_port: u16,
         peer: crate::socket::PeerCred,
     ) -> Result<(), Errno> {
-        i32_to_result(unsafe {
+        i32_to_result(net_answer(NET_CONNECT, handle, &mut [], |_| unsafe {
             host_net_connect_from(
                 handle,
                 addr.as_ptr(),
@@ -1102,15 +1118,15 @@ impl HostIO for WasmHostIO {
                 peer.uid,
                 peer.gid,
             )
-        })
+        }))
     }
     fn host_net_connect_status(&mut self, handle: i32) -> Result<(), Errno> {
-        let result = unsafe { host_net_connect_status(handle) };
-        i32_to_result(result)
+        i32_to_result(net_answer(NET_CONNECT_STATUS, handle, &mut [], |_| unsafe { host_net_connect_status(handle) }))
     }
 
     fn host_net_send(&mut self, handle: i32, data: &[u8]) -> Result<usize, Errno> {
-        let result = unsafe { host_net_send(handle, data.as_ptr(), data.len() as u32) };
+        let result =
+            net_answer(NET_SEND, handle, &mut [], |_| unsafe { host_net_send(handle, data.as_ptr(), data.len() as u32) });
         if result < 0 {
             match Errno::from_u32((-result) as u32) {
                 Some(e) => Err(e),
@@ -1122,7 +1138,8 @@ impl HostIO for WasmHostIO {
     }
 
     fn host_net_recv(&mut self, handle: i32, buf: &mut [u8]) -> Result<usize, Errno> {
-        let result = unsafe { host_net_recv(handle, buf.as_mut_ptr(), buf.len() as u32) };
+        let result =
+            net_answer(NET_RECV, handle, buf, |buf| unsafe { host_net_recv(handle, buf.as_mut_ptr(), buf.len() as u32) });
         if result < 0 {
             match Errno::from_u32((-result) as u32) {
                 Some(e) => Err(e),
@@ -1134,7 +1151,9 @@ impl HostIO for WasmHostIO {
     }
 
     fn host_net_local_endpoint(&mut self, handle: i32) -> Result<([u8; 4], u16), Errno> {
-        let result = unsafe { host_net_local_endpoint(handle) };
+        let result = crate::replication::net_for_current_task(NET_LOCAL_ENDPOINT, handle as u32, &mut [], |_| unsafe {
+            host_net_local_endpoint(handle)
+        });
         if result < 0 {
             return Err(Errno::from_u32((-result) as u32).unwrap_or(Errno::EIO));
         }
@@ -1142,11 +1161,10 @@ impl HostIO for WasmHostIO {
         Ok((((value >> 16) as u32).to_be_bytes(), value as u16))
     }
     fn host_net_shutdown(&mut self, handle: i32, how: u32) -> Result<(), Errno> {
-        i32_to_result(unsafe { host_net_shutdown(handle, how) })
+        i32_to_result(net_answer(NET_SHUTDOWN, handle, &mut [], |_| unsafe { host_net_shutdown(handle, how) }))
     }
     fn host_net_close(&mut self, handle: i32, reset: bool) -> Result<(), Errno> {
-        let result = unsafe { host_net_close(handle, u32::from(reset)) };
-        i32_to_result(result)
+        i32_to_result(net_answer(NET_CLOSE, handle, &mut [], |_| unsafe { host_net_close(handle, u32::from(reset)) }))
     }
 
     fn host_net_port(&mut self, port: u16, news: Option<crate::listeners::Port>) {
@@ -14417,6 +14435,15 @@ pub fn kernel_pselect6(
 /// its data (`crate::net_stream`).
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_net_accept(port: u32, local_addr: u32, peer_addr: u32, peer_port: u32) -> i32 {
+    if !host_event(Event::NetAccept { port, local: local_addr, peer: peer_addr, peer_port }) {
+        return -(Errno::EBUSY as i32);
+    }
+    let accepted = net_accept(port, local_addr, peer_addr, peer_port);
+    host_event_over();
+    accepted
+}
+
+fn net_accept(port: u32, local_addr: u32, peer_addr: u32, peer_port: u32) -> i32 {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let to = Endpoint { address: local_addr.to_be_bytes(), port: port as u16 };
     let from = Endpoint { address: peer_addr.to_be_bytes(), port: peer_port as u16 };
@@ -14431,7 +14458,10 @@ pub extern "C" fn kernel_net_accept(port: u32, local_addr: u32, peer_addr: u32, 
 /// looks when it next settles.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_net_changed(number: u32) {
-    crate::net_stream::changed(number);
+    if host_event(Event::NetChanged { number }) {
+        crate::net_stream::changed(number);
+        host_event_over();
+    }
 }
 
 /// Take on an HTTP request from the host to the server on `port` of this
@@ -14440,6 +14470,15 @@ pub extern "C" fn kernel_net_changed(number: u32) {
 /// of `host_request_wire`, and `body` bytes of body. Returns its number.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_host_request_start(address: u32, port: u32, description: u32, body: u64) -> i32 {
+    if !host_event(Event::HttpStart { address, port, description, body }) {
+        return -(Errno::EBUSY as i32);
+    }
+    let started = host_request_start(address, port, description, body);
+    host_event_over();
+    started
+}
+
+fn host_request_start(address: u32, port: u32, description: u32, body: u64) -> i32 {
     let Ok(port) = u16::try_from(port) else { return -(Errno::EINVAL as i32) };
     match crate::host_request::with(|requests| requests.start((address.to_be_bytes(), port), description as usize, body)) {
         Ok(id) => id as i32,
@@ -14452,6 +14491,15 @@ pub extern "C" fn kernel_host_request_start(address: u32, port: u32, description
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_host_request_write(id: u32, data_ptr: *const u8, data_len: u32) -> i32 {
     let data = unsafe { slice::from_raw_parts(data_ptr, data_len as usize) };
+    if !host_event(Event::HttpWrite { id, data }) {
+        return -(Errno::EBUSY as i32);
+    }
+    let taken = host_request_write(id, data);
+    host_event_over();
+    taken
+}
+
+fn host_request_write(id: u32, data: &[u8]) -> i32 {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     match crate::host_request::with(|requests| requests.write(table, &mut WasmHostIO, id, data)) {
         Ok(taken) => taken as i32,
@@ -14465,6 +14513,15 @@ pub extern "C" fn kernel_host_request_write(id: u32, data_ptr: *const u8, data_l
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_host_request_read(id: u32, out_ptr: *mut u8, out_len: u32) -> i32 {
     let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
+    if !host_event(Event::HttpRead { id, room: out_len }) {
+        return -(Errno::EBUSY as i32);
+    }
+    let given = host_request_read(id, out);
+    host_event_over();
+    given
+}
+
+fn host_request_read(id: u32, out: &mut [u8]) -> i32 {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let result = crate::host_request::with(|requests| requests.read(table, &mut WasmHostIO, id, out));
     finish_machine_scm_rights_cleanup_if_pending();
@@ -14477,6 +14534,15 @@ pub extern "C" fn kernel_host_request_read(id: u32, out_ptr: *mut u8, out_len: u
 /// End request `id`. Unless its answer was complete, the server sees a reset.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_host_request_close(id: u32) -> i32 {
+    if !host_event(Event::HttpClose { id }) {
+        return -(Errno::EBUSY as i32);
+    }
+    let closed = host_request_close(id);
+    host_event_over();
+    closed
+}
+
+fn host_request_close(id: u32) -> i32 {
     let result = crate::host_request::with(|requests| requests.close(id));
     finish_machine_scm_rights_cleanup_if_pending();
     match result {
@@ -14661,32 +14727,28 @@ pub extern "C" fn kernel_inject_datagram(
     data_len: u32,
 ) -> i32 {
     let data = unsafe { slice::from_raw_parts(data_ptr, data_len as usize) };
+    let to = (u32::from_be_bytes([dst_addr_a as u8, dst_addr_b as u8, dst_addr_c as u8, dst_addr_d as u8]), dst_port);
+    let from = (u32::from_be_bytes([src_addr_a as u8, src_addr_b as u8, src_addr_c as u8, src_addr_d as u8]), src_port);
+    let via = u32::from_be_bytes(WasmHostIO.host_network_interface().map(|iface| iface.address).unwrap_or([0; 4]));
+    if !host_event(Event::Datagram { pid, to, from, via, data }) {
+        return -(Errno::EBUSY as i32);
+    }
+    let injected = inject_datagram(pid, to, from, via, data);
+    host_event_over();
+    injected
+}
+
+/// Give the sockets of `pid` the datagram `data` that came from `from` for
+/// `to`, each an address as a big-endian word and a port, through the
+/// interface with the address `via`.
+fn inject_datagram(pid: u32, to: (u32, u32), from: (u32, u32), via: u32, data: &[u8]) -> i32 {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let proc = match table.get_mut(pid) {
         Some(p) => p,
         None => return -(Errno::ESRCH as i32),
     };
     syscalls::inject_udp_datagram_into(
-        proc,
-        [
-            dst_addr_a as u8,
-            dst_addr_b as u8,
-            dst_addr_c as u8,
-            dst_addr_d as u8,
-        ],
-        dst_port as u16,
-        [
-            src_addr_a as u8,
-            src_addr_b as u8,
-            src_addr_c as u8,
-            src_addr_d as u8,
-        ],
-        src_port as u16,
-        data,
-        WasmHostIO
-            .host_network_interface()
-            .map(|iface| iface.address)
-            .unwrap_or([0; 4]),
+        proc, to.0.to_be_bytes(), to.1 as u16, from.0.to_be_bytes(), from.1 as u16, data, via.to_be_bytes(),
     )
 }
 
@@ -15201,6 +15263,38 @@ fn replay_host_events() -> Result<Option<i64>, Errno> {
                 crate::pty::replay_master_read(pty as usize, room as usize);
                 Ok(None)
             }
+            Event::NetSettle => {
+                crate::net_stream::settle(&mut WasmHostIO);
+                Ok(None)
+            }
+            Event::NetChanged { number } => {
+                crate::net_stream::changed(number);
+                Ok(None)
+            }
+            Event::NetAccept { port, local, peer, peer_port } => {
+                net_accept(port, local, peer, peer_port);
+                Ok(None)
+            }
+            Event::Datagram { pid, to, from, via, data } => {
+                inject_datagram(pid, to, from, via, &data);
+                Ok(None)
+            }
+            Event::HttpStart { address, port, description, body } => {
+                host_request_start(address, port, description, body);
+                Ok(None)
+            }
+            Event::HttpWrite { id, data } => {
+                host_request_write(id, &data);
+                Ok(None)
+            }
+            Event::HttpRead { id, room } => {
+                host_request_read(id, &mut alloc::vec![0u8; room as usize]);
+                Ok(None)
+            }
+            Event::HttpClose { id } => {
+                host_request_close(id);
+                Ok(None)
+            }
         };
         host_event_over();
         if !matches!(now, Ok(None)) {
@@ -15244,10 +15338,23 @@ fn settle_pass() -> Result<Option<i64>, Errno> {
     }
 }
 
+/// Move what can be moved for the connections that the host carries of which
+/// something changed. What the host answers decides what programs find, so
+/// the moment is in the replication log with the answers. A copy that
+/// follows a log moves nothing at the moments of its own host: it makes the
+/// recorded moves ([`replay_host_events`]).
+fn settle_net() {
+    if !crate::outside_pipes::host_is_due() || !host_event(Event::NetSettle) {
+        return;
+    }
+    crate::net_stream::settle(&mut WasmHostIO);
+    host_event_over();
+}
+
 /// Re-decide parked waits and queue the records their outcomes produce.
 /// Each step is a flag read when nothing changed since the last pass.
 fn settle_wakeup_sources() {
-    crate::net_stream::settle(&mut WasmHostIO);
+    settle_net();
     crate::listeners::settle(unsafe { &*PROCESS_TABLE.0.get() }, &mut WasmHostIO);
     settle_session(session::with(|session| session.role()));
     settle_exchange();
@@ -15268,8 +15375,12 @@ fn settle_wakeup_sources() {
     }
     // A notice asks for this very step. The host need not come back for it if
     // nothing is left.
+    // A copy that follows a log looks after the host's connections when the
+    // log says so, and the host hears of that event by itself.
+    let net_due = crate::outside_pipes::host_is_due() && !crate::replication::follows_order();
     if crate::device_notice::is_empty()
-        && !crate::outside_pipes::is_due()
+        && !crate::outside_pipes::session_is_due()
+        && !net_due
         && !crate::listeners::is_due()
         && !crate::exchange::is_due()
     {

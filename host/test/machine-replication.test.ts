@@ -10,17 +10,20 @@ import { compileSdkFixture } from "./support/compile-sdk-fixture";
 let readings: ReturnType<typeof compileSdkFixture>;
 let order: ReturnType<typeof compileSdkFixture>;
 let timers: ReturnType<typeof compileSdkFixture>;
+let network: ReturnType<typeof compileSdkFixture>;
 
 beforeAll(() => {
   readings = compileSdkFixture(new URL("./fixtures/machine-replication-readings.c", import.meta.url), [], { forkInstrument: true });
   order = compileSdkFixture(new URL("./fixtures/machine-replication-order.c", import.meta.url), [], { forkInstrument: true });
   timers = compileSdkFixture(new URL("./fixtures/machine-replication-timers.c", import.meta.url), [], { forkInstrument: true });
+  network = compileSdkFixture(new URL("./fixtures/machine-replication-network.c", import.meta.url), [], { forkInstrument: true });
 }, 600_000);
 
 afterAll(() => {
   readings?.cleanup();
   order?.cleanup();
   timers?.cleanup();
+  network?.cleanup();
 });
 
 const line = new TextEncoder().encode("foo\n");
@@ -34,9 +37,10 @@ describe.each([
   /**
    * Run `program` in a recording machine: its pid, a checkpoint of the
    * machine frozen after "ready", what it printed after and the log of that
-   * time.
+   * time. `drive` is what the host does to the machine in that time: it
+   * calls `go` to give the program its input.
    */
-  async function record(program = readings) {
+  async function record(program = readings, drive = async (_source: NodeKernelHost, go: () => void) => go()) {
     let first = "";
     let exited!: (status: number) => void;
     const exit = new Promise<number>((resolve) => { exited = resolve; });
@@ -60,7 +64,7 @@ describe.each([
       await source.drainReplicationLog();
       checkpoint = await source.checkpoint();
       await source.thaw();
-      source.appendStdinData(pid, line);
+      await drive(source, () => source.appendStdinData(pid, line));
       expect(await exit).toBe(0);
       log = await source.drainReplicationLog();
       expect(await source.replicationDivergence()).toBeNull();
@@ -154,6 +158,49 @@ describe.each([
     expect(recorded).toMatch(/^(?=.*a)(?=.*b)(?=.*c)(?=.*d)[abcd]{160}\n$/);
 
     for (let run = 0; run < 3; run++) {
+      expect(await restore(pid, checkpoint, { replicationLog: log }))
+        .toEqual({ output: recorded, status: 0, divergence: null, log: notRecording });
+    }
+  }, 120_000);
+
+  it("gives a copy the bytes and the requests that the network of the machine gave", async () => {
+    const [answer, ...paths] = Array.from({ length: 5 }, () => Math.random().toString(36).slice(2));
+    const encoder = new TextEncoder();
+    const read = async (readable: ReadableStream<Uint8Array>) => {
+      let text = "";
+      for await (const piece of readable as unknown as AsyncIterable<Uint8Array>) text += new TextDecoder().decode(piece);
+      return text;
+    };
+    const send = async (writable: WritableStream<Uint8Array>, text: string) => {
+      const writer = writable.getWriter();
+      await writer.write(encoder.encode(text));
+      await writer.close();
+    };
+    const { pid, checkpoint, log, recorded } = await record(network, async (source, go) => {
+      let asked: Promise<string> | undefined;
+      const service = await source.serveHostTcp("192.0.2.1", 7031, (connection) => {
+        asked = read(connection.readable).then(async (text) => { await send(connection.writable, answer!); return text; });
+      });
+      const listening = source.whenListening(7032);
+      go();
+      await listening;
+      expect(await asked).toBe("foo");
+      for (const [turn, path] of paths.entries()) {
+        if (turn % 2 === 1) {
+          const response = await source.fetchInKernel(7032, { method: "GET", url: `/${path}`, headers: {} });
+          expect(new TextDecoder().decode(response.body)).toBe(`/${path}`);
+          continue;
+        }
+        const connection = await source.connectToGuest(7032);
+        await send(connection.writable, `GET /${path} HTTP/1.1\r\n\r\n`);
+        expect(await read(connection.readable)).toContain(`\r\n\r\n/${path}`);
+      }
+      service.close();
+      await service.closed;
+    });
+    expect(recorded).toBe(`${answer}\n${paths.map((path) => `/${path}\n`).join("")}`);
+
+    for (let run = 0; run < 2; run++) {
       expect(await restore(pid, checkpoint, { replicationLog: log }))
         .toEqual({ output: recorded, status: 0, divergence: null, log: notRecording });
     }

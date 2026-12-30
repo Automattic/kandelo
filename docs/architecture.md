@@ -1706,7 +1706,8 @@ on. The kernel of the copy also runs the calls of its tasks in the order
 in which its own host runs their Workers, and the state of the kernel
 follows that order. The host of the copy also enters its kernel at its
 own moments: when a timer fires, when the owner of the machine gives input,
-when the host reads the output of a terminal. The replication log
+when the host reads the output of a terminal, when the network brings
+bytes. The replication log
 (`crates/runtime-core/src/replication.rs`) holds those readings, that
 order and those events, so a copy can repeat them.
 
@@ -1735,11 +1736,24 @@ order and those events, so a copy can repeat them.
    moment: the kernel reads each clock once in it, and that reading
    follows the entry of the event. A pass over the waits that reads no
    clock has no entry.
-3. `drainReplicationLog()` moves the recorded bytes to the host. The host
+3. The machine writes the events of its network in that same order: a
+   change of a connection that the host carries (`kernel_net_changed`), a
+   client that reached a port of the host (`kernel_net_accept`), a datagram
+   from outside with its bytes (`kernel_inject_datagram`), and each step
+   of an HTTP request of the host with its bytes
+   (`kernel_host_request_start`, `kernel_host_request_write`,
+   `kernel_host_request_read`, `kernel_host_request_close`). The kernel
+   moves the bytes of the connections that the host carries when it
+   settles (`net_stream::settle`): each such move is an event too. Each
+   answer of the host about such a connection is a reading: the outcome of
+   a connect, the address it got, the count of bytes sent, the bytes
+   received, a shutdown and a close (`host_net_*`). The reading belongs to
+   the task whose call asks, or to the event in which the kernel asks.
+4. `drainReplicationLog()` moves the recorded bytes to the host. The host
    does not read them: their format belongs to the kernel. A drain of a
    frozen machine ends at the freeze, so the next drain holds what the
    machine reads after a checkpoint of that freeze.
-4. `restore` with a `replicationLog` puts the new kernel in replay and feeds
+5. `restore` with a `replicationLog` puts the new kernel in replay and feeds
    it the log, after `kernel_freeze_restored` has read the clock of the new
    host. Each task then receives its own readings in their recorded order,
    and the kernel does not ask the host. The kernel runs a call only when
@@ -1754,7 +1768,7 @@ order and those events, so a copy can repeat them.
    the kernel then runs the call again as soon as it waits, and a thread
    in its own Worker does not sleep before its next try. The hosts hold
    no order: they transport the completions as for any wait.
-5. While a copy follows the order of its log, the kernel runs the recorded
+6. While a copy follows the order of its log, the kernel runs the recorded
    events and takes none from its own host. When the host enters the
    kernel for a pass over the waits, the kernel first runs every event
    that the log names next, each with its recorded clock readings. It runs
@@ -1768,7 +1782,12 @@ order and those events, so a copy can repeat them.
    the copy fails with `EBUSY`: the kernel makes the recorded requests,
    input included, and nobody reads their answers. A read of terminal
    output by the host of the copy gets the bytes that the recorded reads
-   took.
+   took. The host of the copy carries no connection of the recording
+   machine: the kernel does not ask it about one, and gives each task and
+   each recorded move the answers of the log. Programs of the copy receive
+   the bytes that the recording machine received, and what they send goes
+   nowhere. A client or an HTTP request of the host of the copy is refused
+   with `EBUSY`, and a datagram or a change that it reports is dropped.
 
 A reading enters the log when the kernel makes it for a task or for
 itself inside an event of the host. The clock that deadlines of waits are
@@ -1787,10 +1806,13 @@ records or replays, that read goes to the kernel.
 A task of a replay that asks for a reading the log does not hold next has
 diverged: another clock, random bytes where a clock reading is next, or a
 read past the end of the log. The read fails with `EIO`, and
-`replicationDivergence()` names the first task that diverged.
+`replicationDivergence()` names the first task that diverged. The same
+holds for an answer about a connection: another question, another
+connection, or more bytes than the kernel has room for. Where a recorded
+event asks so, the kernel itself has diverged, as task 0 of pid 0.
 
-A host event that the log does not hold, such as network bytes, can
-decide that a call waits in one machine and not in the other. The count of
+A host event that the log does not hold, such as the bytes of a file that
+the host resolves late, can decide that a call waits in one machine and not in the other. The count of
 retries is then not the same. A task that needs fewer tries passes over
 its recorded retries, and a task that needs more makes them without a
 turn. A task that takes a signal before the log names it takes that step
@@ -1817,8 +1839,12 @@ the log and waits for no turn.
 
 Limits:
 
-- The log holds no network event and no HTTP exchange. Those come from
-  the host of the copy. A task whose reads follow from them diverges.
+- The log holds no name lookup, no datagram that a program sends, no
+  frame of a session between machines, and no address of the network
+  interface that a program reads. Those come from the host of the copy.
+- After the last entry of the log, the kernel asks the host of the copy
+  about the connections that the recording host carried. That host knows
+  none of them, and their programs see a reset.
 - These entries of the host into the kernel are not in the log, and happen
   where the host of the copy runs them: the steps of a `fork`, a `clone`
   or an `exec`, the teardown of a process that ended, the bytes of a file

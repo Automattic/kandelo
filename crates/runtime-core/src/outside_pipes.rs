@@ -72,9 +72,14 @@ pub fn on_wake(pipe: u32, change: u8) -> bool {
     ours
 }
 
-/// Whether some connection is still due.
-pub fn is_due() -> bool {
-    SESSION_DUE.load(Ordering::Relaxed) || !HOST_DUE.lock().is_empty()
+/// Whether the session is still due.
+pub fn session_is_due() -> bool {
+    SESSION_DUE.load(Ordering::Relaxed)
+}
+
+/// Whether some connection with the host is still due.
+pub fn host_is_due() -> bool {
+    !HOST_DUE.lock().is_empty()
 }
 
 /// The session has something to do. It does so when the kernel next settles,

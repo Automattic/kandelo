@@ -37,6 +37,15 @@
 //! own host ([`event`]). The moment at which a task takes a caught signal is
 //! in that order as well ([`Replication::signal`]).
 //!
+//! The network of the host is in the log as well. Its events are a change
+//! of a connection that the host carries, a client that reached a port, a
+//! datagram from outside, the steps of an HTTP request of the host, and each
+//! time the kernel moves bytes between those connections and their
+//! programs. What the host answers about such a connection is a reading
+//! ([`Replication::net`]): of the task whose call asks, or of the kernel
+//! itself inside an event. The host of a copy carries none of those
+//! connections, and a replay does not ask it.
+//!
 //! The count of retries is not always the same in a copy, because a host
 //! event that is not in the log (network bytes) decides whether a call
 //! waits. A task that needs fewer tries passes over its own
@@ -56,8 +65,10 @@
 //! `u32`, then for a clock reading the clock id (`u32`), seconds and
 //! nanoseconds (`i64`), and for random bytes their count (`u32`) and the
 //! bytes. A dispatch, a retry and a taken signal have no more bytes. An
-//! event has pid 0 and tid 0, then the `u32` words of its variant; the piece
-//! of a request follows its count.
+//! answer about a connection has the question and the connection (`u32`),
+//! the answer (`i64`), then the count of the received bytes and those bytes.
+//! An event has pid 0 and tid 0, then the `u32` words of its variant; the
+//! bytes that the host gave follow their count.
 //!
 //! Every function here requires the caller to hold the kernel lock.
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -87,6 +98,15 @@ const ANSWER: u8 = 7;
 const REQUEST_END: u8 = 8;
 const PTY_READ: u8 = 9;
 const SIGNAL: u8 = 10;
+const NET: u8 = 11;
+const NET_SETTLE: u8 = 12;
+const NET_CHANGED: u8 = 13;
+const NET_ACCEPT: u8 = 14;
+const DATAGRAM: u8 = 15;
+const HTTP_START: u8 = 16;
+const HTTP_WRITE: u8 = 17;
+const HTTP_READ: u8 = 18;
+const HTTP_CLOSE: u8 = 19;
 /// The task of an entry of the kernel's own: no process has pid 0.
 const KERNEL: (u32, u32) = (0, 0);
 /// The clock id, in the log, of the monotonic clock in nanoseconds that
@@ -94,11 +114,13 @@ const KERNEL: (u32, u32) = (0, 0);
 /// is in the seconds of its entry.
 pub const PARK_CLOCK: u32 = u32::MAX;
 const HEADER_LEN: usize = 9;
-const CLOCK_LEN: usize = HEADER_LEN + 20;
 
 enum Reading {
     Clock { clock_id: u32, sec: i64, nsec: i64 },
     Random(Vec<u8>),
+    /// What the host answered when the kernel asked `ask` about the
+    /// connection `handle` that the host carries, with the bytes it gave.
+    Net { ask: u32, handle: u32, answer: i64, bytes: Vec<u8> },
 }
 
 /// The reading of each clock that the kernel made for itself in one event.
@@ -125,6 +147,51 @@ pub enum Event<B> {
     /// The host takes up to `room` bytes that programs wrote to terminal
     /// `pty` (`kernel_pty_master_read`).
     PtyRead { pty: u32, room: u32 },
+    /// The kernel moves bytes between the connections that the host
+    /// carries and their programs (`net_stream::settle`).
+    NetSettle,
+    /// The host's end of connection `number` changed (`kernel_net_changed`).
+    NetChanged { number: u32 },
+    /// A client reached the host's port `port` (`kernel_net_accept`).
+    /// Addresses are big-endian words.
+    NetAccept { port: u32, local: u32, peer: u32, peer_port: u32 },
+    /// A datagram for a socket of process `pid` came from outside
+    /// (`kernel_inject_datagram`), through the interface `via`.
+    Datagram { pid: u32, to: (u32, u32), from: (u32, u32), via: u32, data: B },
+    /// The host begins an HTTP request to a server of the machine
+    /// (`kernel_host_request_start`).
+    HttpStart { address: u32, port: u32, description: u32, body: u64 },
+    /// The host gives the next bytes of HTTP request `id`
+    /// (`kernel_host_request_write`).
+    HttpWrite { id: u32, data: B },
+    /// The host takes up to `room` bytes of the answer to HTTP request `id`
+    /// (`kernel_host_request_read`).
+    HttpRead { id: u32, room: u32 },
+    /// The host ends HTTP request `id` (`kernel_host_request_close`).
+    HttpClose { id: u32 },
+}
+
+impl Event<&[u8]> {
+    fn entry(self) -> Vec<u8> {
+        let (kind, words, piece) = match self {
+            Event::Settle => (SETTLE, alloc::vec![], None),
+            Event::Request { id, room, piece } => (REQUEST, alloc::vec![id, room], Some(piece)),
+            Event::Answer { id, room } => (ANSWER, alloc::vec![id, room], None),
+            Event::RequestEnd { id } => (REQUEST_END, alloc::vec![id], None),
+            Event::PtyRead { pty, room } => (PTY_READ, alloc::vec![pty, room], None),
+            Event::NetSettle => (NET_SETTLE, alloc::vec![], None),
+            Event::NetChanged { number } => (NET_CHANGED, alloc::vec![number], None),
+            Event::NetAccept { port, local, peer, peer_port } => (NET_ACCEPT, alloc::vec![port, local, peer, peer_port], None),
+            Event::Datagram { pid, to, from, via, data } => (DATAGRAM, alloc::vec![pid, to.0, to.1, from.0, from.1, via], Some(data)),
+            Event::HttpStart { address, port, description, body } => {
+                (HTTP_START, alloc::vec![address, port, description, body as u32, (body >> 32) as u32], None)
+            }
+            Event::HttpWrite { id, data } => (HTTP_WRITE, alloc::vec![id], Some(data)),
+            Event::HttpRead { id, room } => (HTTP_READ, alloc::vec![id, room], None),
+            Event::HttpClose { id } => (HTTP_CLOSE, alloc::vec![id], None),
+        };
+        entry(kind, KERNEL, &words, piece)
+    }
 }
 
 /// What a task does at its place in the order.
@@ -159,8 +226,9 @@ struct Replay {
     /// Counts the dispatches taken from `order`.
     turn: u32,
     /// The event of each entry of `order` that names no task, with the
-    /// readings that the kernel made for itself in it.
-    events: VecDeque<(Event<Vec<u8>>, Moment)>,
+    /// clock readings that the kernel made for itself in it, and what the
+    /// host answered about its connections in it.
+    events: VecDeque<(Event<Vec<u8>>, Moment, VecDeque<Reading>)>,
     /// Whether the kernel runs an event that it took from `order`.
     in_event: bool,
     /// The readings of that event.
@@ -181,20 +249,42 @@ enum State {
 
 pub struct Replication(State);
 
-fn entry(kind: u8, (pid, tid): (u32, u32), body_len: usize) -> Vec<u8> {
-    let mut entry = Vec::with_capacity(HEADER_LEN + body_len);
+/// An entry of `kind` for `task`: its `words`, then the count of the bytes
+/// of `piece` and those bytes, if its kind has a piece.
+fn entry(kind: u8, (pid, tid): (u32, u32), words: &[u32], piece: Option<&[u8]>) -> Vec<u8> {
+    let mut entry = Vec::with_capacity(HEADER_LEN + 4 * words.len() + piece.map_or(0, |piece| 4 + piece.len()));
     entry.push(kind);
-    entry.extend(pid.to_le_bytes());
-    entry.extend(tid.to_le_bytes());
+    for word in [pid, tid].iter().chain(words) {
+        entry.extend(word.to_le_bytes());
+    }
+    if let Some(piece) = piece {
+        entry.extend((piece.len() as u32).to_le_bytes());
+        entry.extend_from_slice(piece);
+    }
     entry
 }
 
-fn u32_at(bytes: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+/// The two words of `value`, as [`entry`] takes them.
+fn halves(value: i64) -> [u32; 2] {
+    [value as u32, (value >> 32) as u32]
 }
 
-fn i64_at(bytes: &[u8], at: usize) -> i64 {
-    i64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+/// How many words an entry of `kind` has after its header, and whether a
+/// piece follows them. `EINVAL` for a kind this kernel does not know.
+fn shape(kind: u8) -> Result<(usize, bool), Errno> {
+    Ok(match kind {
+        DISPATCH | RETRY | SIGNAL | SETTLE | NET_SETTLE => (0, false),
+        RANDOM => (0, true),
+        REQUEST_END | NET_CHANGED | HTTP_CLOSE => (1, false),
+        HTTP_WRITE => (1, true),
+        ANSWER | PTY_READ | HTTP_READ => (2, false),
+        REQUEST => (2, true),
+        NET_ACCEPT => (4, false),
+        NET => (4, true),
+        CLOCK | HTTP_START => (5, false),
+        DATAGRAM => (6, true),
+        _ => return Err(Errno::EINVAL),
+    })
 }
 
 /// The first entry of `bytes` with its task and its length, or `None` when
@@ -203,46 +293,56 @@ fn parse(bytes: &[u8]) -> Result<Option<((u32, u32), Entry, usize)>, Errno> {
     let Some(&kind) = bytes.first() else {
         return Ok(None);
     };
-    let body_at = match kind {
-        CLOCK => CLOCK_LEN,
-        RANDOM | REQUEST_END => HEADER_LEN + 4,
-        DISPATCH | RETRY | SETTLE | SIGNAL => HEADER_LEN,
-        ANSWER | PTY_READ => HEADER_LEN + 8,
-        REQUEST => HEADER_LEN + 12,
-        _ => return Err(Errno::EINVAL),
-    };
-    if bytes.len() < body_at {
+    let (words, has_piece) = shape(kind)?;
+    let words_end = HEADER_LEN + 4 * words;
+    let piece_at = words_end + if has_piece { 4 } else { 0 };
+    if bytes.len() < piece_at {
         return Ok(None);
     }
-    let task = (u32_at(bytes, 1), u32_at(bytes, 5));
-    let word = |index: usize| u32_at(bytes, HEADER_LEN + 4 * index);
+    let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let end = piece_at + if has_piece { u32_at(words_end) as usize } else { 0 };
+    if bytes.len() < end {
+        return Ok(None);
+    }
+    let task = (u32_at(1), u32_at(5));
+    let word = |index: usize| u32_at(HEADER_LEN + 4 * index);
+    let wide = |index: usize| (u64::from(word(index)) | u64::from(word(index + 1)) << 32) as i64;
+    let piece = || bytes[piece_at..end].to_vec();
     let entry = match kind {
         DISPATCH => Entry::Step(Step::Call),
         RETRY => Entry::Step(Step::Retry),
         SIGNAL => Entry::Step(Step::Signal),
-        CLOCK => Entry::Reading(Reading::Clock {
-            clock_id: word(0),
-            sec: i64_at(bytes, HEADER_LEN + 4),
-            nsec: i64_at(bytes, HEADER_LEN + 12),
-        }),
+        CLOCK => Entry::Reading(Reading::Clock { clock_id: word(0), sec: wide(1), nsec: wide(3) }),
+        RANDOM => Entry::Reading(Reading::Random(piece())),
+        NET => Entry::Reading(Reading::Net { ask: word(0), handle: word(1), answer: wide(2), bytes: piece() }),
         SETTLE => Entry::Event(Event::Settle),
+        REQUEST => Entry::Event(Event::Request { id: word(0), room: word(1), piece: piece() }),
         ANSWER => Entry::Event(Event::Answer { id: word(0), room: word(1) }),
         REQUEST_END => Entry::Event(Event::RequestEnd { id: word(0) }),
         PTY_READ => Entry::Event(Event::PtyRead { pty: word(0), room: word(1) }),
-        _ => {
-            let end = body_at + u32_at(bytes, body_at - 4) as usize;
-            if bytes.len() < end {
-                return Ok(None);
-            }
-            let body = bytes[body_at..end].to_vec();
-            let entry = match kind {
-                RANDOM => Entry::Reading(Reading::Random(body)),
-                _ => Entry::Event(Event::Request { id: word(0), room: word(1), piece: body }),
-            };
-            return Ok(Some((task, entry, end)));
+        NET_SETTLE => Entry::Event(Event::NetSettle),
+        NET_CHANGED => Entry::Event(Event::NetChanged { number: word(0) }),
+        NET_ACCEPT => {
+            Entry::Event(Event::NetAccept { port: word(0), local: word(1), peer: word(2), peer_port: word(3) })
         }
+        DATAGRAM => Entry::Event(Event::Datagram {
+            pid: word(0),
+            to: (word(1), word(2)),
+            from: (word(3), word(4)),
+            via: word(5),
+            data: piece(),
+        }),
+        HTTP_START => Entry::Event(Event::HttpStart {
+            address: word(0),
+            port: word(1),
+            description: word(2),
+            body: wide(3) as u64,
+        }),
+        HTTP_WRITE => Entry::Event(Event::HttpWrite { id: word(0), data: piece() }),
+        HTTP_READ => Entry::Event(Event::HttpRead { id: word(0), room: word(1) }),
+        _ => Entry::Event(Event::HttpClose { id: word(0) }),
     };
-    Ok(Some((task, entry, body_at)))
+    Ok(Some((task, entry, end)))
 }
 
 impl Replay {
@@ -306,9 +406,10 @@ impl Replay {
         self.order.pop_front();
         self.turn = self.turn.wrapping_add(1);
         self.in_event = true;
-        let (event, moment) = self.events.pop_front()?;
+        let (event, moment, answers) = self.events.pop_front()?;
         self.last.extend(&moment);
         self.moment = moment;
+        self.readings.insert(KERNEL, answers);
         Some(event)
     }
 
@@ -388,8 +489,13 @@ impl Replication {
         while let Some((task, entry, len)) = parse(&replay.partial[parsed..])? {
             match entry {
                 Entry::Reading(Reading::Clock { clock_id, sec, nsec }) if task == KERNEL => {
-                    if let Some((_, moment)) = replay.events.back_mut() {
+                    if let Some((_, moment, _)) = replay.events.back_mut() {
                         moment.insert(clock_id, (sec, nsec));
+                    }
+                }
+                Entry::Reading(reading) if task == KERNEL => {
+                    if let Some((_, _, answers)) = replay.events.back_mut() {
+                        answers.push_back(reading);
                     }
                 }
                 Entry::Reading(reading) => replay.readings.entry(task).or_default().push_back(reading),
@@ -399,7 +505,7 @@ impl Replication {
                 }
                 Entry::Event(event) => {
                     replay.order.push_back(KERNEL);
-                    replay.events.push_back((event, Moment::new()));
+                    replay.events.push_back((event, Moment::new(), VecDeque::new()));
                 }
             }
             parsed += len;
@@ -432,7 +538,7 @@ impl Replication {
         match &mut self.0 {
             State::Off => true,
             State::Recording { .. } => {
-                self.record(entry(if retry { RETRY } else { DISPATCH }, task, 0));
+                self.record(entry(if retry { RETRY } else { DISPATCH }, task, &[], None));
                 true
             }
             State::Replaying(replay) => replay.dispatch(task, retry),
@@ -450,7 +556,7 @@ impl Replication {
     pub fn signal(&mut self, task: (u32, u32)) {
         match &mut self.0 {
             State::Off => {}
-            State::Recording { .. } => self.record(entry(SIGNAL, task, 0)),
+            State::Recording { .. } => self.record(entry(SIGNAL, task, &[], None)),
             State::Replaying(replay) => replay.signal(task),
         }
     }
@@ -475,29 +581,9 @@ impl Replication {
                 *in_event = true;
                 *settle_owed = event == Event::Settle;
                 moment.clear();
-                self.record(match event {
-                    Event::Settle => return true,
-                    Event::Request { id, room, piece } => {
-                        let mut entry = entry(REQUEST, KERNEL, 12 + piece.len());
-                        entry.extend(id.to_le_bytes());
-                        entry.extend(room.to_le_bytes());
-                        entry.extend((piece.len() as u32).to_le_bytes());
-                        entry.extend_from_slice(piece);
-                        entry
-                    }
-                    Event::Answer { id, room } | Event::PtyRead { pty: id, room } => {
-                        let kind = if matches!(event, Event::Answer { .. }) { ANSWER } else { PTY_READ };
-                        let mut entry = entry(kind, KERNEL, 8);
-                        entry.extend(id.to_le_bytes());
-                        entry.extend(room.to_le_bytes());
-                        entry
-                    }
-                    Event::RequestEnd { id } => {
-                        let mut entry = entry(REQUEST_END, KERNEL, 4);
-                        entry.extend(id.to_le_bytes());
-                        entry
-                    }
-                });
+                if event != Event::Settle {
+                    self.record(event.entry());
+                }
                 true
             }
             State::Replaying(replay) => replay.order.is_empty(),
@@ -563,7 +649,7 @@ impl Replication {
                     return Ok(reading);
                 }
                 if core::mem::take(settle_owed) {
-                    self.record(entry(SETTLE, KERNEL, 0));
+                    self.record(Event::Settle.entry());
                 }
                 let reading = self.clock(KERNEL, clock_id, read)?;
                 if let State::Recording { moment, .. } = &mut self.0 {
@@ -657,11 +743,8 @@ impl Replication {
             return Ok(reading);
         }
         let (sec, nsec) = read()?;
-        let mut entry = entry(CLOCK, task, 20);
-        entry.extend(clock_id.to_le_bytes());
-        entry.extend(sec.to_le_bytes());
-        entry.extend(nsec.to_le_bytes());
-        self.record(entry);
+        let ([sec_low, sec_high], [nsec_low, nsec_high]) = (halves(sec), halves(nsec));
+        self.record(entry(CLOCK, task, &[clock_id, sec_low, sec_high, nsec_low, nsec_high], None));
         Ok((sec, nsec))
     }
 
@@ -683,11 +766,56 @@ impl Replication {
             });
         }
         let count = read(buf)?;
-        let mut entry = entry(RANDOM, task, 4 + count);
-        entry.extend((count as u32).to_le_bytes());
-        entry.extend_from_slice(&buf[..count]);
-        self.record(entry);
+        self.record(entry(RANDOM, task, &[], Some(&buf[..count])));
         Ok(count)
+    }
+
+    /// What the host answers when the kernel asks `ask` about the
+    /// connection `handle` that the host carries: from `read`, the host,
+    /// which can put bytes in `buf` and then answers their count. The
+    /// answer is a reading of `task`, or of the kernel itself inside an
+    /// event. A recording appends it with those bytes. A replay gives the
+    /// recorded answer, and `-EIO` where the log does not hold next an
+    /// answer to this question that fits `buf`: its host carries no
+    /// connection of the recording machine. An answer that the kernel asks
+    /// for itself outside an event comes from the host in every mode.
+    pub fn net(
+        &mut self,
+        task: Option<(u32, u32)>,
+        ask: u32,
+        handle: u32,
+        buf: &mut [u8],
+        read: impl FnOnce(&mut [u8]) -> i64,
+    ) -> i64 {
+        let in_event = match &self.0 {
+            State::Off => false,
+            State::Recording { in_event, .. } => *in_event,
+            State::Replaying(replay) => replay.in_event,
+        };
+        let Some(task) = task.or(in_event.then_some(KERNEL)) else {
+            return read(buf);
+        };
+        match &mut self.0 {
+            State::Off => read(buf),
+            State::Recording { .. } => {
+                let answer = read(buf);
+                let given = usize::try_from(answer).map_or(0, |count| count.min(buf.len()));
+                let [low, high] = halves(answer);
+                self.record(entry(NET, task, &[ask, handle, low, high], Some(&buf[..given])));
+                answer
+            }
+            State::Replaying(replay) => replay
+                .take(task, |reading| match reading {
+                    Reading::Net { ask: asked, handle: of, answer, bytes }
+                        if (*asked, *of) == (ask, handle) && bytes.len() <= buf.len() =>
+                    {
+                        buf[..bytes.len()].copy_from_slice(bytes);
+                        Some(*answer)
+                    }
+                    _ => None,
+                })
+                .unwrap_or(-(Errno::EIO as i64)),
+        }
     }
 }
 
@@ -870,6 +998,11 @@ pub fn clock_for_task(
     with(|replication| replication.clock(task, clock_id, read))
 }
 
+/// See [`Replication::net`].
+pub fn net_for_current_task(ask: u32, handle: u32, buf: &mut [u8], read: impl FnOnce(&mut [u8]) -> i64) -> i64 {
+    with(|replication| replication.net(current_task(), ask, handle, buf, read))
+}
+
 /// See [`Replication::random`]. A read of the kernel's own goes to `read`.
 pub fn random_for_current_task(
     buf: &mut [u8],
@@ -938,6 +1071,7 @@ mod tests {
         assert_eq!(off.own_clock(PARK_CLOCK, || Ok((5, 6))), Ok((5, 6)));
         off.event_over();
         assert_eq!(off.take_event(), None);
+        assert_eq!(off.net(Some(FOO), 1, 2, &mut [], |_| 3), 3);
         assert!(!off.follows_order());
         assert_eq!(off.set(3), Err(Errno::EINVAL));
     }
@@ -1122,6 +1256,14 @@ mod tests {
             Event::Request { id: 4, room: 8, piece: &[][..] },
             Event::RequestEnd { id: 3 },
             Event::PtyRead { pty: 2, room: 4096 },
+            Event::NetSettle,
+            Event::NetChanged { number: 5 },
+            Event::NetAccept { port: 80, local: 6, peer: 7, peer_port: 8 },
+            Event::Datagram { pid: 9, to: (10, 11), from: (12, 13), via: 14, data: &b"bar"[..] },
+            Event::HttpStart { address: 15, port: 16, description: 17, body: u64::MAX - 1 },
+            Event::HttpWrite { id: 18, data: &b"baz"[..] },
+            Event::HttpRead { id: 18, room: 19 },
+            Event::HttpClose { id: 18 },
         ];
         for step in [1, 7, 4096] {
             let mut recording = Replication::new();
@@ -1138,8 +1280,65 @@ mod tests {
             assert_eq!(replay.take_event(), Some(Event::Request { id: 4, room: 8, piece: Vec::new() }));
             assert_eq!(replay.take_event(), Some(Event::RequestEnd { id: 3 }));
             assert_eq!(replay.take_event(), Some(Event::PtyRead { pty: 2, room: 4096 }));
+            assert_eq!(replay.take_event(), Some(Event::NetSettle));
+            assert_eq!(replay.take_event(), Some(Event::NetChanged { number: 5 }));
+            assert_eq!(replay.take_event(), Some(Event::NetAccept { port: 80, local: 6, peer: 7, peer_port: 8 }));
+            assert_eq!(
+                replay.take_event(),
+                Some(Event::Datagram { pid: 9, to: (10, 11), from: (12, 13), via: 14, data: b"bar".to_vec() }),
+            );
+            assert_eq!(
+                replay.take_event(),
+                Some(Event::HttpStart { address: 15, port: 16, description: 17, body: u64::MAX - 1 }),
+            );
+            assert_eq!(replay.take_event(), Some(Event::HttpWrite { id: 18, data: b"baz".to_vec() }));
+            assert_eq!(replay.take_event(), Some(Event::HttpRead { id: 18, room: 19 }));
+            assert_eq!(replay.take_event(), Some(Event::HttpClose { id: 18 }));
             assert_eq!(replay.take_event(), None);
             assert!(replay.event(events[0]), "after the last recorded entry it does");
+        }
+    }
+
+    #[test]
+    fn a_replay_gets_what_the_host_of_the_machine_answered_about_its_connections() {
+        fn no_host(_: &mut [u8]) -> i64 {
+            panic!("a replay does not ask its host about a connection of the recording machine")
+        }
+        for step in [1, 7, 4096] {
+            let mut recording = Replication::new();
+            recording.set(MODE_RECORD).unwrap();
+            assert_eq!(recording.net(Some(FOO), 1, 3, &mut [], |_| 0), 0);
+            assert_eq!(recording.net(None, 2, 3, &mut [], |_| 5), 5, "the kernel's own, outside an event");
+            assert!(recording.event(Event::NetSettle));
+            let mut buf = [0u8; 8];
+            assert_eq!(recording.net(None, 2, 3, &mut buf, |buf| { buf[..3].copy_from_slice(b"foo"); 3 }), 3);
+            assert_eq!(recording.net(None, 2, 3, &mut buf, |_| -11), -11);
+            assert_eq!(recording.net(None, 4, 3, &mut [], |_| i64::MAX), i64::MAX);
+            recording.event_over();
+            assert!(recording.event(Event::NetSettle));
+            recording.event_over();
+            assert_eq!(recording.net(Some(FOO), 3, 3, &mut [], |_| 2), 2);
+
+            let mut replay = replaying(&drained(&mut recording, step), step);
+            assert_eq!(replay.net(None, 2, 3, &mut [], |_| 6), 6, "outside an event: its own host");
+            assert_eq!(replay.net(Some(FOO), 1, 3, &mut [], no_host), 0);
+            assert_eq!(replay.take_event(), Some(Event::NetSettle));
+            let mut buf = [0u8; 8];
+            assert_eq!(replay.net(None, 2, 4, &mut buf, no_host), -(Errno::EIO as i64), "another connection");
+            assert_eq!(replay.net(None, 2, 3, &mut buf[..2], no_host), -(Errno::EIO as i64), "less room");
+            assert_eq!(replay.diverged(), Some(KERNEL));
+            assert_eq!(replay.net(None, 2, 3, &mut buf, no_host), 3);
+            assert_eq!(&buf[..3], b"foo");
+            assert_eq!(replay.net(None, 2, 3, &mut buf, no_host), -11);
+            assert_eq!(replay.net(None, 4, 3, &mut [], no_host), i64::MAX);
+            assert_eq!(replay.net(None, 4, 3, &mut [], no_host), -(Errno::EIO as i64), "the event asked no more");
+            replay.event_over();
+            assert_eq!(replay.take_event(), Some(Event::NetSettle));
+            assert_eq!(replay.net(None, 2, 3, &mut buf, no_host), -(Errno::EIO as i64), "an event without answers");
+            replay.event_over();
+            assert_eq!(replay.net(Some(FOO), 2, 3, &mut [], no_host), -(Errno::EIO as i64), "another question");
+            assert_eq!(replay.net(Some(FOO), 3, 3, &mut [], no_host), 2);
+            assert_eq!(replay.net(Some(BAR), 3, 3, &mut [], no_host), -(Errno::EIO as i64), "another task");
         }
     }
 
