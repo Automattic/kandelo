@@ -26,10 +26,11 @@
 //! programs with the value of each uniform, up to `TABLE_BYTES` for one
 //! context, and which program is in use, 2D textures with their parameters
 //! (one that is a BO sibling, and one whose every image a `TextureImage`
-//! of RGBA bytes made, with the texels), up to `TEXTURE_RECORDS` for one
-//! context, renderbuffers that are BO siblings or have no storage,
-//! framebuffer objects and their attachments, the vertex array state,
-//! what each texture unit holds, the viewport, the clear color, the
+//! of RGBA bytes made, with the texels) and samplers with their
+//! parameters, up to `TEXTURE_RECORDS` for one context, renderbuffers that
+//! are BO siblings or have no storage, framebuffer objects and their
+//! attachments, the vertex array state, the texture and the sampler that
+//! each texture unit holds, the viewport, the clear color, the
 //! clear-time and draw-time state, and which surface and framebuffer
 //! object are bound. The stores and the texels of one context are at most
 //! `CONTENT_BYTES` together.
@@ -72,8 +73,8 @@ pub(crate) const STREAM_BYTES: usize =
 const CONTENT_BYTES: u64 = 256 << 20;
 
 /// The most images and parameters that `Carried` records for the textures
-/// of one context, in executor memory. A context past this budget is not
-/// carried.
+/// and the samplers of one context, in executor memory. A context past this
+/// budget is not carried.
 const TEXTURE_RECORDS: usize = 8192;
 
 /// The most bytes the interface tables of the programs of one carried
@@ -229,6 +230,11 @@ pub(crate) struct Carried {
     /// The textures that hold what `streams` does not write.
     unwritten: BTreeSet<u32>,
     units: [Option<Unit>; draw::UNITS as usize],
+    /// The value of each parameter that a `SamplerParam` set, by its
+    /// sampler.
+    samplers: BTreeMap<u32, BTreeMap<u32, u32>>,
+    /// The sampler that each texture unit holds, or 0.
+    unit_samplers: [u32; draw::UNITS as usize],
 }
 
 impl Carried {
@@ -259,6 +265,8 @@ impl Carried {
             texture_records: 0,
             unwritten: BTreeSet::new(),
             units: [None; draw::UNITS as usize],
+            samplers: BTreeMap::new(),
+            unit_samplers: [0; draw::UNITS as usize],
         }
     }
 
@@ -304,15 +312,24 @@ impl Carried {
         self.unwritten.insert(texture);
     }
 
-    /// The record of `texture`, with room for one more image or parameter.
-    fn recorded(&mut self, texture: u32) -> Option<&mut Texture> {
-        if self.unknown || self.unwritten.contains(&texture) {
-            return None;
+    /// Whether this record has room for one more image or parameter.
+    fn room(&mut self) -> bool {
+        if self.unknown {
+            return false;
         }
         if self.texture_records == TEXTURE_RECORDS {
             self.unknown = true;
             self.textures.clear();
+            self.samplers.clear();
             self.texture_records = 0;
+            return false;
+        }
+        true
+    }
+
+    /// The record of `texture`, with room for one more image or parameter.
+    fn recorded(&mut self, texture: u32) -> Option<&mut Texture> {
+        if self.unwritten.contains(&texture) || !self.room() {
             return None;
         }
         Some(self.textures.entry(texture).or_default())
@@ -453,7 +470,22 @@ impl Carried {
             Command::TextureBindBlack { unit, target, kind } => {
                 self.units[unit as usize] = Some(Unit { target, texture: 0, black: kind })
             }
-            Command::SamplerBind { sampler, .. } => self.unknown |= sampler != 0,
+            Command::SamplerParam { sampler, pname, value } => {
+                if self.room() && self.samplers.entry(sampler).or_default().insert(pname, value).is_none() {
+                    self.texture_records += 1;
+                }
+            }
+            Command::SamplerDestroy { sampler } => {
+                if let Some(params) = self.samplers.remove(&sampler) {
+                    self.texture_records -= params.len();
+                }
+                // The renderer leaves each unit that held the sampler with
+                // none.
+                for held in self.unit_samplers.iter_mut().filter(|held| **held == sampler) {
+                    *held = 0;
+                }
+            }
+            Command::SamplerBind { unit, sampler } => self.unit_samplers[unit as usize] = sampler,
 
             Command::SurfaceColor { .. }
             | Command::SurfaceBind { .. }
@@ -473,8 +505,6 @@ impl Carried {
             | Command::ProgramUse { .. }
             | Command::UniformData(_)
             | Command::SamplerCreate { .. }
-            | Command::SamplerDestroy { .. }
-            | Command::SamplerParam { .. }
             | Command::RenderbufferCreate { .. }
             | Command::RenderbufferDestroy { .. }
             | Command::RenderbufferFromBo { .. }
@@ -518,7 +548,6 @@ impl Carried {
             && self.unwritten.is_empty()
             && live.textures.values().all(|&target| target == tex::TEXTURE_2D)
             && stores.chain(texels).sum::<u64>() <= CONTENT_BYTES
-            && live.samplers.is_empty()
             && live.images.len() == 0
             && live.queries.iter().all(Option::is_none)
             && live.bo_surfaces.values().all(|window| window.samples == 0)
@@ -664,6 +693,14 @@ impl Carried {
                 out.command(Command::TextureParam { texture, pname, value });
             }
         }
+        for &sampler in &live.samplers {
+            out.room(1, 0);
+            out.command(Command::SamplerCreate { sampler });
+            for (&pname, &value) in self.samplers.get(&sampler).into_iter().flatten() {
+                out.room(1, 0);
+                out.command(Command::SamplerParam { sampler, pname, value });
+            }
+        }
         for &renderbuffer in &live.renderbuffers {
             out.room(2, 1);
             out.command(Command::RenderbufferCreate { renderbuffer });
@@ -718,7 +755,7 @@ impl Carried {
         let sampled = self.units.iter().flatten().filter_map(|unit| live.siblings.textures.get(&unit.texture));
         let sampled: BTreeSet<u32> =
             sampled.copied().filter(|bo| !colors.contains(bo) && window.is_none_or(|w| w.anchor != *bo)).collect();
-        out.room(7 + self.units.len(), 1 + colors.len() + sampled.len());
+        out.room(7 + 2 * self.units.len(), 1 + colors.len() + sampled.len());
         if let Some(window) = window {
             out.entry(Entry::Bo { bo: window.anchor, access: KGPU_ACCESS_READ });
         }
@@ -745,6 +782,11 @@ impl Carried {
                 0 => Command::TextureBind { unit, target, texture },
                 kind => Command::TextureBindBlack { unit, target, kind },
             });
+        }
+        for (unit, &sampler) in (0..).zip(&self.unit_samplers) {
+            if sampler != 0 {
+                out.command(Command::SamplerBind { unit, sampler });
+            }
         }
         out.command(Command::ProgramUse { program: live.programs.current });
         out.command(Command::SurfaceBind { surface: live.surfaces.bound });

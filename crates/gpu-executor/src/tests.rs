@@ -5381,6 +5381,59 @@ fn a_restored_context_gets_its_textures_with_their_texels_and_its_units() {
 }
 
 #[test]
+fn a_restored_context_gets_its_samplers_with_their_parameters() {
+    let param = |sampler, value| Command::SamplerParam { sampler, pname: tex::TEXTURE_MIN_FILTER, value };
+    let mut frozen = frozen_with(&[
+        Command::SamplerCreate { sampler: 9 },
+        param(9, tex::NEAREST),
+        param(9, tex::LINEAR),
+        Command::SamplerCreate { sampler: 10 },
+        Command::SamplerCreate { sampler: 11 },
+        param(11, tex::NEAREST),
+        Command::SamplerBind { unit: 0, sampler: 9 },
+        Command::SamplerBind { unit: 1, sampler: 10 },
+        Command::SamplerBind { unit: 1, sampler: 0 },
+        Command::SamplerBind { unit: 2, sampler: 10 },
+        Command::SamplerBind { unit: 3, sampler: 11 },
+        Command::SamplerDestroy { sampler: 11 },
+    ]);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let made = |exec: &Executor<RecordingBackend>| -> Vec<Call> {
+        let sampler = |call: &&Call| {
+            matches!(call, Call::CreateSampler { .. } | Call::SamplerParam { .. } | Call::SamplerBind { .. })
+        };
+        exec.backend().calls.iter().filter(sampler).cloned().collect()
+    };
+    let state = [
+        Call::CreateSampler { context: 1, sampler: 9 },
+        Call::SamplerParam { context: 1, sampler: 9, pname: tex::TEXTURE_MIN_FILTER, value: tex::LINEAR },
+        Call::CreateSampler { context: 1, sampler: 10 },
+        Call::SamplerBind { context: 1, unit: 0, sampler: 9 },
+        Call::SamplerBind { context: 1, unit: 2, sampler: 10 },
+    ];
+    let mut exec = restored_from(&mut frozen);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(made(&exec), state);
+    // The next checkpoint carries them again.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(made(&again), state);
+    // The parameters of its samplers are at the budget of one context, and
+    // the end of a sampler gives room for one more.
+    let full = (1..=4096).flat_map(|sampler| {
+        let mag = Command::SamplerParam { sampler, pname: tex::TEXTURE_MAG_FILTER, value: tex::NEAREST };
+        [Command::SamplerCreate { sampler }, param(sampler, tex::NEAREST), mag]
+    });
+    let more = Command::SamplerParam { sampler: 2, pname: tex::TEXTURE_WRAP_S, value: tex::CLAMP_TO_EDGE };
+    let past: Vec<Command> = full.clone().chain([more]).collect();
+    let mut exec = restored_from(&mut frozen_with(&past));
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextLost, 1, 0, EIO)));
+    let within: Vec<Command> = full.chain([Command::SamplerDestroy { sampler: 1 }, more]).collect();
+    let mut exec = restored_from(&mut frozen_with(&within));
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+}
+
+#[test]
 fn a_texture_that_no_checkpoint_writes_loses_its_context_while_it_lives() {
     let lost = Some(completion(CompletionKind::ContextLost, 1, 0, EIO));
     let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
@@ -5423,7 +5476,6 @@ fn a_context_that_holds_what_no_checkpoint_carries_is_lost_in_the_new_host() {
     let restore = control(SubmissionKind::ContextRestore, 1);
     for uncarried in [
         Command::TextureCreate { texture: 9, target: tex::TEXTURE_CUBE_MAP },
-        Command::SamplerCreate { sampler: 9 },
         rb_storage(6, fb::RGBA4, 4, 4),
         Command::SurfaceCreate { surface: 9, width: 4, height: 4, depth_bits: 24, stencil_bits: 0, format: 0 },
         Command::SurfaceBo { surface: 9, anchor: 1, depth_bits: 24, stencil_bits: 8, samples: 0 },
