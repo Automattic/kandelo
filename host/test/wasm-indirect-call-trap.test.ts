@@ -8,7 +8,7 @@ beforeAll(async () => {
   image = await indirectCallTrapImage();
 }, 240_000);
 
-it("records a terminal-only indirect call trap in guest dmesg", async () => {
+it("shows the start of the computer and a terminal-only indirect call trap in guest dmesg", async () => {
   let log = "";
   const host = new NodeComputer({
     onStdout: (_pid, bytes) => { log += new TextDecoder().decode(bytes); },
@@ -25,6 +25,8 @@ it("records a terminal-only indirect call trap in guest dmesg", async () => {
 
     const dmesg = await host.spawn("/bin/dmesg", ["dmesg", "-r"]);
     expect(await dmesg.exit).toBe(0);
+    expect(log).toMatch(/^<6>\[ +\d+\.\d{6}\] kernel ABI \d+, /m);
+    expect(log).toMatch(RegExp(`^<6>\\[ +\\d+\\.\\d{6}\\] rootfs: mounted VFS image of ${image.byteLength} bytes, `, "m"));
     expect(log).toMatch(RegExp(
       `process ${tty.pid} killed by signal 4 \\(SIGILL\\): Wasm indirect call trap \\((?:null table entry or )?signature mismatch\\)`,
     ));

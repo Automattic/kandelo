@@ -252,12 +252,12 @@ fn mount_image(
     open_image: OpenImage<'_>,
     host: &mut dyn HostIO,
 ) -> Result<(), Refusal> {
-    read_root(image, host, |length, source| {
-        let count = rootfs::check_image(length, source)?;
-        rootfs::mount_image_in_memory(open_image(length))?;
-        Ok(count)
-    })
-    .inspect_err(|_| rootfs::reset())?;
+    // Mounting forgets what the check found, which the kernel log tells.
+    check_image(image, host)?;
+    rootfs::mount_image_in_memory(open_image(image.length)).or_else(|errno| {
+        rootfs::reset();
+        refuse_image(errno)
+    })?;
     // The guest must be able to walk to every host directory.
     rootfs::ensure_foreign_mount_parents();
     // Mounting the image forgets this, and a program could get its owner's rights.
@@ -266,19 +266,11 @@ fn mount_image(
     Ok(())
 }
 
-/// See that `image` can become the disk of a saved computer. The disk is
-/// made of it next.
-pub fn check_image(image: &Image, host: &mut dyn HostIO) -> Result<(), Refusal> {
-    read_root(image, host, |length, source| rootfs::check_image(length, source))
-}
-
 type Source<'a> = dyn FnMut(rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno> + 'a;
 
-fn read_root(
-    image: &Image,
-    host: &mut dyn HostIO,
-    read: impl FnOnce(u64, &mut Source) -> Result<usize, Errno>,
-) -> Result<(), Refusal> {
+/// See that `image` can be mounted or become the disk of a saved computer, which
+/// comes next, and write to the kernel log what it is.
+pub fn check_image(image: &Image, host: &mut dyn HostIO) -> Result<(), Refusal> {
     if let Some(expected) = image.digest {
         let digest = crate::storage_digest::digest(image.length, |offset, bytes| host.image_read(bytes, offset))
             .named("reading the image to verify it")?;
@@ -286,18 +278,20 @@ fn read_root(
             return refuse(Errno::EIO, String::from("rootfs image is damaged; refusing to boot"));
         }
     }
-    let count = read_image(image.length, host, read).or_else(|errno| {
-        // An image that must be built again gets a hint: a bare errno is none.
-        let hint = match errno {
-            Errno::ENOMEM => format!("; rootfs metadata budget is {} bytes", rootfs::metadata_budget_usage().1),
-            Errno::EOPNOTSUPP => String::from("; it is in a format from before KIFS v3 and must be rebuilt"),
-            Errno::EPROTO => format!("; {}", other_abi()),
-            _ => String::new(),
-        };
-        refuse(errno, format!("kernel refused the `/` VFS image (errno {}){hint}", errno as u32))
-    })?;
+    let count = read_image(image.length, host, |length, source| rootfs::check_image(length, source)).or_else(refuse_image)?;
     rootfs::record_root_image_loaded(host, count);
     Ok(())
+}
+
+fn refuse_image<T>(errno: Errno) -> Result<T, Refusal> {
+    // An image that must be built again gets a hint: a bare errno is none.
+    let hint = match errno {
+        Errno::ENOMEM => format!("; rootfs metadata budget is {} bytes", rootfs::metadata_budget_usage().1),
+        Errno::EOPNOTSUPP => String::from("; it is in a format from before KIFS v3 and must be rebuilt"),
+        Errno::EPROTO => format!("; {}", other_abi()),
+        _ => String::new(),
+    };
+    refuse(errno, format!("kernel refused the `/` VFS image (errno {}){hint}", errno as u32))
 }
 
 /// What is wrong with an image for another kernel.
@@ -434,6 +428,26 @@ mod tests {
             let (_, found) = begin_on(&mut host, &record, || (rootfs::is_enabled(), rootfs::is_nosuid())).unwrap();
             assert_eq!(found, (true, ignored));
         }
+    }
+
+    #[test]
+    fn the_kernel_log_begins_with_the_kernel_and_the_image() {
+        let mut host = MockHostIO::new();
+        host.image = tiny_image().to_vec();
+        let length = host.image.len();
+        crate::kmsg::reset_test_ring();
+        let record = record(&[(wire::IMAGE_LENGTH, length as u64)]);
+        let (_, log) = begin_on(&mut host, &record, || {
+            crate::kmsg::with_ring(|ring| {
+                (ring.oldest_seq()..ring.head_seq())
+                    .map(|seq| String::from_utf8_lossy(ring.read_at(seq).unwrap().text).into_owned())
+                    .collect::<Vec<_>>()
+            })
+        })
+        .unwrap();
+        assert_eq!(log.len(), 2, "{log:?}");
+        assert!(log[0].starts_with(&format!("kernel ABI {}", wasm_posix_shared::ABI_VERSION)), "{log:?}");
+        assert!(log[1].starts_with(&format!("rootfs: mounted VFS image of {length} bytes")), "{log:?}");
     }
 
     #[test]
