@@ -18,7 +18,9 @@ const cases: BrowserCase[] = [
   {
     ...enomem,
     label: "p_11 wide-frame allocation recovery",
-    linkArgs: ["-DP11_WIDE_FRAME", "-DP11_RECURSION_DEPTH=256"],
+    // Deep enough to need a second 64 KiB of frames, and within the depth that
+    // WebKit's largest engine frames allow (docs/fork-instrumentation.md).
+    linkArgs: ["-DP11_WIDE_FRAME", "-DP11_RECURSION_DEPTH=224"],
   },
 ];
 

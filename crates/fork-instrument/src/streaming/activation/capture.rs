@@ -5,7 +5,7 @@ use super::{
 use crate::streaming::runtime::{load, ptr_const, store};
 use crate::streaming::{
     CallContinuation, ContinuationHooks, ContinuationLimits, ContinuationPlan,
-    DispatchEnvironment, DispatchLimits, DispatchRecord, FrameEnvironment, FrameLayout, FunctionIr,
+    DispatchEnvironment, DispatchLimits, DispatchRecord, FrameEnvironment, FrameLayout, FrameSave, FunctionIr,
     LocalKey, NativeRuntimeIndices, RegionId, RegionKind, Scan, SourceInstruction, SourceTypes,
     emit_continuation_dispatch, plan_continuations_with,
 };
@@ -274,13 +274,13 @@ pub enum CaptureExit {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct ActivationEmission {
+pub struct ActivationEmission<'a> {
     pub runtime: NativeRuntimeIndices,
     pub frame_select: u32,
     pub function_ordinal: u32,
     pub result_block: BlockType,
-    /// The shared helper that saves its scalars.
-    pub save_scalars: Option<u32>,
+    /// The shared helpers that save its scalars.
+    pub save_scalars: Option<&'a FrameSave>,
     pub exit: CaptureExit,
 }
 
@@ -375,7 +375,7 @@ pub struct ActivationResumeRecord {
 pub fn emit_native_activation<T: ContinuationHooks>(
     body: &FunctionIr<'_>,
     plan: &NativeActivationPlan,
-    emission: ActivationEmission,
+    emission: ActivationEmission<'_>,
     hooks: &mut T,
     limits: DispatchLimits,
     record: &mut DispatchRecord,
@@ -405,13 +405,6 @@ where
         "native activation reference-frame I/O is not installed"
     );
     plan.catches.validate_emission()?;
-    ensure!(
-        emission.save_scalars.is_none()
-            || layout
-                .codec_shape(plan.catches.selector.is_some(), references)
-                .is_some(),
-        "scalar codec is unavailable for this activation shape"
-    );
     // Only a fork capture can run out of storage or end at a sink.
     ensure!(
         matches!(emission.exit, CaptureExit::Unwind) == runtime.in_place.is_none(),
@@ -511,7 +504,7 @@ where
 /// Reserve storage for this activation's frame and record its call in it.
 fn select_frame(
     plan: &NativeActivationPlan,
-    emission: ActivationEmission,
+    emission: ActivationEmission<'_>,
     output: &mut Function,
     limit: usize,
 ) -> Result<()> {
@@ -581,23 +574,37 @@ fn is_stored_in_wasm_local(layout: &FrameLayout, key: LocalKey) -> bool {
 }
 fn save_frame(
     plan: &NativeActivationPlan,
-    emission: ActivationEmission,
+    emission: ActivationEmission<'_>,
     output: &mut Function,
     limit: usize,
 ) -> Result<()> {
     let runtime = emission.runtime;
     let layout = &plan.continuation.frame;
     if let Some(save) = emission.save_scalars {
+        let scalars: Vec<_> = layout
+            .fields
+            .iter()
+            .map(|field| field.local)
+            .filter(|&local| is_stored_in_wasm_local(layout, local))
+            .collect();
+        let (with_header, mut rest) = scalars.split_at(save.with_header);
+        for group in &save.groups {
+            output.instruction(&Instruction::I32Const(group.offset as i32));
+            let (scalars, after) = rest.split_at(group.scalars);
+            for &local in scalars {
+                layout.emit_get(local, output, limit)?;
+            }
+            output.instruction(&Instruction::Call(group.function));
+            rest = after;
+        }
         output.instruction(&Instruction::I32Const(emission.function_ordinal as i32));
         if let Some(selector) = plan.catches.selector {
             layout.emit_get(selector, output, limit)?;
         }
-        for field in &layout.fields {
-            if is_stored_in_wasm_local(layout, field.local) {
-                layout.emit_get(field.local, output, limit)?;
-            }
+        for &local in with_header {
+            layout.emit_get(local, output, limit)?;
         }
-        output.instruction(&Instruction::Call(save));
+        output.instruction(&Instruction::Call(save.header));
     } else {
         for (offset, value) in [(0, emission.function_ordinal), (8, 0), (12, 0)] {
             emit_frame_address(plan, runtime, output);
@@ -639,7 +646,6 @@ fn save_frame(
                 plan.catches.selector.is_some(),
                 &plan.continuation.references,
             )
-            .unwrap()
             .commits
     {
         emit_frame_address(plan, runtime, output);

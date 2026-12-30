@@ -162,7 +162,7 @@ fn native_catch_payloads_overlay_one_region_and_reference_plans_have_a_stable_pr
     );
     assert_eq!(refs.slots_by_call, [vec![0, 1, 2], vec![0, 1]]);
     assert_eq!(refs.null_locals_by_call[1][0].0, LocalKey(1));
-    assert!(!layout.codec_shape(true, &refs).unwrap().commits);
+    assert!(!layout.codec_shape(true, &refs).commits);
 }
 
 #[test]

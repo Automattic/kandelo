@@ -14,12 +14,12 @@ pub struct FrameReferencePlan {
     pub slots_by_call: Vec<Vec<usize>>,
     pub null_locals_by_call: Vec<Vec<(LocalKey, RefType)>>,
 }
-/// What a shared helper saves of a frame: its header and its scalars.
+/// What shared helpers save of a frame: its header and its scalars.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FrameCodecShape {
     pub scalars: Vec<ValType>,
     pub catch_selector: bool,
-    /// The helper also commits the frame, which nothing else is saved in.
+    /// The last helper also commits the frame, which nothing else is saved in.
     pub commits: bool,
 }
 
@@ -107,13 +107,11 @@ impl FrameLayout {
             null_locals_by_call,
         })
     }
-    /// The shape of a frame's shared helper, unless its scalars are too many
-    /// for a function's parameters.
     pub fn codec_shape(
         &self,
         catch_selector: bool,
         references: &FrameReferencePlan,
-    ) -> Option<FrameCodecShape> {
+    ) -> FrameCodecShape {
         let scalars: Vec<_> = self
             .fields
             .iter()
@@ -125,15 +123,12 @@ impl FrameLayout {
             })
             .map(|f| f.ty)
             .collect();
-        if scalars.len() > 900 {
-            return None;
-        }
-        Some(FrameCodecShape {
+        FrameCodecShape {
             scalars,
             catch_selector,
             commits: self.scratch.is_none()
                 && !catch_selector
                 && references.slots_by_call.iter().all(Vec::is_empty),
-        })
+        }
     }
 }
