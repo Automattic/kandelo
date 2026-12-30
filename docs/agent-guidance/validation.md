@@ -767,6 +767,15 @@ part of the task. Build what is missing:
    app demand, which is enough for `./run.sh browser` but leaves out the
    test-only packages the suites load (wasm64 libraries, the libevent and
    MariaDB test programs, `dash`, ...). `./run.sh test` builds `--all` itself.
+   **Before a full test run that does not start with `./run.sh test`, run
+   `./run.sh setup --all` or `./run.sh local-build --all`.** Many tests skip
+   when their program is missing, so an incomplete build looks clean.
+   `--all` leaves out the packages under `[[exclusions]]` in
+   `packages/sets/local-supported.toml`. Three of them have tests that
+   otherwise skip: dbus, quickshell and `kandelo-rust-sdk`. Add each with
+   `cargo xtask build-deps --binaries-dir "$PWD/binaries" resolve <name>`.
+   This uses another cache than `local-build`, so the Rust SDK builds LLVM and
+   rustc again there, which takes hours.
    To check just the wasm32 core SDK after editing libc inputs:
    ```bash
    scripts/dev-shell.sh bash scripts/build-musl.sh --ensure --core-only
