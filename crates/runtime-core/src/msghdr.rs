@@ -376,6 +376,17 @@ pub(crate) fn gather_prefix(
     entries: &[NativeIovec],
     length: usize,
 ) -> Result<crate::IoBuffer<u8>, Errno> {
+    gather_part(host, pid, entries, 0, length)
+}
+
+/// Gather `length` bytes of the table's, after its first `skip`.
+pub(crate) fn gather_part(
+    host: &mut dyn HostIO,
+    pid: i32,
+    entries: &[NativeIovec],
+    mut skip: usize,
+    length: usize,
+) -> Result<crate::IoBuffer<u8>, Errno> {
     let mut out =
         guest_ptr::zeroed_io_staging(length, platform_limits::MAX_REPORTABLE_TRANSFER_BYTES)?;
     let mut cursor = 0;
@@ -383,9 +394,18 @@ pub(crate) fn gather_prefix(
         if cursor == length {
             break;
         }
-        let take = entry.len.min(length - cursor);
+        let skipped = entry.len.min(skip);
+        skip -= skipped;
+        let take = (entry.len - skipped).min(length - cursor);
+        let base = entry
+            .base
+            .checked_add(skipped as u64)
+            .ok_or(Errno::EFAULT)?;
         guest_ptr::read_guest_bytes_into_at_any_address(
-            host, pid, entry.base, &mut out[cursor..cursor + take],
+            host,
+            pid,
+            base,
+            &mut out[cursor..cursor + take],
         )?;
         cursor += take;
     }

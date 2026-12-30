@@ -42,6 +42,13 @@ pub struct HostComponentWalk {
 
 /// Trait for host I/O operations that the kernel delegates to the runtime.
 pub trait HostIO {
+    /// Whether whoever makes the current call cannot wait in it, `timed` if the
+    /// wait has a time limit, and has the call made afresh elsewhere if it
+    /// would. A write that would wait for room must then transfer nothing.
+    fn cannot_wait(&self, _timed: bool) -> bool {
+        false
+    }
+
     /// Open `name` — exactly one path component — relative to a directory
     /// handle this host previously issued, and return a new handle.
     ///

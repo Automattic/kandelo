@@ -111,6 +111,7 @@ waits_in() {
 # All but networks and caught signals, which this host does not have.
 waits_in "$1" transfer-unix transfer-sendto transfer-readv transfer-writev transfer-stream transfer-eventfd \
     transfer-timerfd transfer-signalfd transfer-terminal transfer-timeout transfer-cancel transfer-stopped
+waits_in "$1" long-pipe long-descriptors long-timeout long-stopped long-nonblocking
 waits_in "$1" copy queue-received queue-sent queue-timeout sysv semaphore
 waits_in "$1" poll-pipe poll-hangup poll-room poll-eventfd poll-timerfd poll-terminal poll-shutdown poll-timeout \
     poll-epoll poll-added poll-cancel epoll ppoll-ready select pselect-ready

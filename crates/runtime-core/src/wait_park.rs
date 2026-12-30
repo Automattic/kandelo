@@ -212,7 +212,8 @@ impl Resume {
             // glue reissues them.
             Resume::Child(_) => 0,
             Resume::Retry(op) if op.restartable() => 0,
-            Resume::Call(call) if call.restartable => 0,
+            // (A part of a transfer is an answer, which nothing restarts.)
+            Resume::Call(call) if call.restartable && call.interrupted_value() < 0 => 0,
             Resume::Call(_) => wire::FLAG_SUPPRESS_RESTART,
             Resume::Retry(_) => wire::FLAG_SUPPRESS_RESTART,
             // Neither is ever restarted (signal(7)).

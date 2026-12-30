@@ -2196,6 +2196,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         retry_token: 0,
         blocking: None,
         slept: false,
+        announced: 0,
         deadline: None,
         left_ms: None,
         park: 0,
@@ -2315,6 +2316,8 @@ struct LockedStep<'a> {
     /// it finishes here. A socket timeout set since then applies to calls
     /// that start after it.
     slept: bool,
+    /// How much of its write the kernel Worker's readers were told of.
+    announced: i32,
     /// When a readiness wait, or a transfer on a socket with a timeout, ends
     /// (`CLOCK_MONOTONIC` nanoseconds), set when it first would sleep.
     deadline: Option<i64>,
@@ -2341,6 +2344,35 @@ impl LockedStep<'_> {
         if self.retry_token > 0 {
             kernel_blocking_retry_release(self.t.pid.get(), self.t.tid.get(), self.retry_token);
             self.retry_token = 0;
+        }
+    }
+
+    /// How much a blocked write has written. The channel would write that
+    /// once more, so such a call ends here.
+    #[cold]
+    #[inline(never)]
+    fn written(&self) -> i32 {
+        if self.retry_token <= 0 {
+            return 0;
+        }
+        // SAFETY: the kernel lock is held.
+        let table = unsafe { &*PROCESS_TABLE.0.get() };
+        table
+            .get(self.t.pid.get())
+            .map_or(0, |proc| proc.blocked_retries.written(self.t.tid.get()))
+    }
+
+    /// End a transfer that would still block with `errno`, or with what it
+    /// has written.
+    #[cold]
+    #[inline(never)]
+    fn end_blocked(&mut self, errno: u32) {
+        let written = self.written();
+        self.release_token();
+        if written > 0 {
+            finish(self, written.into(), 0)
+        } else {
+            finish(self, -1, errno)
         }
     }
 }
@@ -2382,11 +2414,15 @@ fn locked_step(s: &mut LockedStep) {
     if s.woke {
         note_thread_at(pid, tid, At::Program);
     }
-    // The host is ending the process. Nothing was transferred, and what the
-    // call held is released here, so it can be made again on the channel. A
-    // park may have been decided already, which `park_woke` finds first.
+    // The host is ending the process. Unless a part of a write was, nothing
+    // was transferred, and what the call held is released here, so it can be
+    // made again on the channel. A park may have been decided already, which
+    // `park_woke` finds first.
     if s.woke && s.park == 0 && t.torn_down.load(Ordering::Relaxed) != 0 {
         s.woke = false;
+        if s.written() > 0 {
+            return s.end_blocked(Errno::EINTR as u32);
+        }
         if awaits_readiness(nr) {
             end_readiness_wait(t, nr);
         }
@@ -2414,8 +2450,7 @@ fn locked_step(s: &mut LockedStep) {
             // Interrupted: report EINTR; libc runs the handler (and
             // SA_RESTART), or acts on the pending cancellation, as it does
             // for a channel EINTR.
-            s.release_token();
-            return finish(s, -1, Errno::EINTR as u32);
+            return s.end_blocked(Errno::EINTR as u32);
         }
         if eligible(t, nr, &s.args, s.retry_token).is_none() {
             // The process stopped or acquired a shared file while asleep,
@@ -2426,14 +2461,18 @@ fn locked_step(s: &mut LockedStep) {
             // parked on the channel keeps its description. Such a call is
             // finished here instead, once the process runs. So is one with a
             // socket timeout whose process stopped, since the channel would
-            // time it afresh.
+            // time it afresh, and a write that has written a part, which the
+            // channel would write again.
             let table = unsafe { &*PROCESS_TABLE.0.get() };
             let current = table.image_request(pid, t.image.get()) == Ok(crate::process_table::ImageRequest::Current);
             let proc = table.get(pid).filter(|_| current);
-            let renamed = proc.is_some_and(|proc| !names_pinned(proc, s.args[0] as i32, s.retry_token));
+            let stays = proc
+                .is_some_and(|proc| !names_pinned(proc, s.args[0] as i32, s.retry_token))
+                || s.written() > 0;
             match proc {
                 Some(proc)
-                    if proc.state != crate::process::ProcessState::Running && (renamed || s.deadline.is_some()) =>
+                    if proc.state != crate::process::ProcessState::Running
+                        && (stays || s.deadline.is_some()) =>
                 {
                     if let Some(wait) = transfer_wait(proc, nr, &s.args, s.retry_token) {
                         // Until it is continued, whatever its deadline: a
@@ -2441,7 +2480,7 @@ fn locked_step(s: &mut LockedStep) {
                         return transfer_sleep(s, wait.channel);
                     }
                 }
-                Some(_) if renamed => {}
+                Some(_) if stays => {}
                 _ => {
                     s.release_token();
                     s.outcome = Outcome::Fallback;
@@ -2499,17 +2538,14 @@ fn locked_step(s: &mut LockedStep) {
                 s.retry_token = token;
             }
             if s.cancel_wake && t.cancel_requested.swap(0, Ordering::Relaxed) != 0 {
-                s.release_token();
-                return finish(s, -1, Errno::EINTR as u32);
+                return s.end_blocked(Errno::EINTR as u32);
             }
             let blocking = *s.blocking.get_or_insert(wait.blocking);
             let timed = wait.timeout_us > 0;
-            let build = timed && crate::image_build_determinism::epoch_sec().is_some();
-            if blocking && (t.grouped || build) && !s.slept {
-                // A group task never sleeps here (`eligible`), and an image
-                // build's timed waits advance its own clock, on the channel
-                // (`readiness_eligible`). Nothing was transferred, so the
-                // channel can take the call over and wait for it.
+            if blocking && !s.slept && waits_on_channel(t, timed) {
+                // Nothing was transferred, not even a part of a write
+                // (`HostIO::cannot_wait`), so the channel can take the call
+                // over and wait for it.
                 s.release_token();
                 s.outcome = Outcome::Fallback;
                 return;
@@ -2518,10 +2554,7 @@ fn locked_step(s: &mut LockedStep) {
             if blocking && (s.deadline.is_some() || timed && !s.slept) {
                 let now = match crate::wait_park::now_ns(&mut WasmHostIO) {
                     Ok(now) => now,
-                    Err(error) => {
-                        s.release_token();
-                        return finish(s, -1, error as u32);
-                    }
+                    Err(error) => return s.end_blocked(error as u32),
                 };
                 let length = i64::try_from(wait.timeout_us).unwrap_or(i64::MAX).saturating_mul(1000);
                 let deadline = *s.deadline.get_or_insert(now.saturating_add(length));
@@ -2531,16 +2564,15 @@ fn locked_step(s: &mut LockedStep) {
                 // A signal already pending when the call would park interrupts
                 // it, as the channel path's park does; libc runs the handler
                 // (and SA_RESTART).
-                s.release_token();
-                return finish(s, -1, Errno::EINTR as u32);
+                return s.end_blocked(Errno::EINTR as u32);
             }
             if left.is_some_and(|left| left <= 0) {
                 // The timeout passed and this last look found nothing.
-                s.release_token();
-                return finish(s, -1, errno);
+                return s.end_blocked(errno);
             }
             if blocking {
                 s.timeout = left;
+                announce_part(s);
                 return transfer_sleep(s, wait.channel);
             }
         }
@@ -2670,6 +2702,30 @@ fn sleep_step(s: &mut LockedStep, now: Option<i64>) {
             s.timeout = None;
             sleep_on_channel(s, WaitChannel::Sleep);
         }
+    }
+}
+
+/// Whether a transfer that would block waits on the channel, not here: a group
+/// task never sleeps here (`eligible`), and an image build's `timed` waits
+/// advance its own clock, on the channel (`readiness_eligible`).
+#[inline]
+pub(super) fn waits_on_channel(t: &DirectThread, timed: bool) -> bool {
+    t.grouped || timed && crate::image_build_determinism::epoch_sec().is_some()
+}
+
+/// Before this thread sleeps: if a part of its write was accepted since it last
+/// did, a reader that the kernel Worker keeps has something to read.
+#[cold]
+#[inline(never)]
+fn announce_part(s: &mut LockedStep) {
+    let written = s.written();
+    if written <= s.announced {
+        return;
+    }
+    s.announced = written;
+    leave_to_kernel_workers_settle(s);
+    if core::mem::take(&mut s.ring) {
+        notify_doorbell();
     }
 }
 
@@ -2895,6 +2951,15 @@ fn finish(s: &mut LockedStep, ret: i64, errno: u32) {
             return;
         }
     }
+    leave_to_kernel_workers_settle(s);
+    s.outcome = Outcome::Done;
+    s.ret = ret;
+    s.errno = errno;
+}
+
+/// Bump the doorbell if this step left the kernel Worker something to settle.
+#[inline(always)]
+fn leave_to_kernel_workers_settle(s: &mut LockedStep) {
     // Leave the kernel Worker anything it must settle: wake records for its
     // parked requests, kernel parks one of them concerns, pending exits. With
     // no such park or request, pipe readiness and advisory-lock records have
@@ -2920,9 +2985,6 @@ fn finish(s: &mut LockedStep, ret: i64, errno: u32) {
             bump_doorbell(s);
         }
     }
-    s.outcome = Outcome::Done;
-    s.ret = ret;
-    s.errno = errno;
 }
 
 // ---------------------------------------------------------------------------

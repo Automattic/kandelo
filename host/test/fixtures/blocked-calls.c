@@ -526,6 +526,241 @@ static void stopped(void) {
     close(ends[1]);
 }
 
+/* A blocking write of more than a pipe or stream holds ends once all of it is
+ * accepted, or with what was accepted if something else ends it. */
+enum { LONG = 300000, QUEUE = 65536 };
+static size_t fill(int fd);
+static void drain(int fd, size_t total);
+static void close_pipes(int first[2], int second[2]);
+static unsigned char long_data[LONG];
+
+static ssize_t long_write(struct call *c) { return write(c->fd, long_data, LONG); }
+static ssize_t long_writev(struct call *c) {
+    struct iovec parts[3] = { { long_data, 70001 }, { NULL, 0 }, { long_data + 70001, LONG - 70001 } };
+    return writev(c->fd, parts, 3);
+}
+static ssize_t long_send(struct call *c) { return send(c->fd, long_data, LONG, 0); }
+static ssize_t long_sendto(struct call *c) { return sendto(c->fd, long_data, LONG, MSG_NOSIGNAL, NULL, 0); }
+static ssize_t long_sendmsg(struct call *c) {
+    struct iovec parts[2] = { { long_data, 1001 }, { long_data + 1001, LONG - 1001 } };
+    struct msghdr message = { .msg_iov = parts, .msg_iovlen = 2 };
+    return sendmsg(c->fd, &message, 0);
+}
+static int passed;
+static ssize_t long_message(struct call *c) {
+    struct iovec part = { long_data, LONG };
+    char control[CMSG_SPACE(sizeof(int))] = { 0 };
+    struct msghdr message = { .msg_iov = &part, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof control };
+    struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+    header->cmsg_level = SOL_SOCKET;
+    header->cmsg_type = SCM_RIGHTS;
+    header->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(header), &passed, sizeof passed);
+    return sendmsg(c->fd, &message, 0);
+}
+
+static void fill_long_data(void) {
+    for (int i = 0; i < LONG; i++) long_data[i] = i % 251;
+}
+
+/* Read from `fd` what follows the first `at` bytes, up to `end` of them. */
+static void read_long(int fd, int at, int end) {
+    static unsigned char data[50000];
+    while (at < end) {
+        ssize_t count = read(fd, data, end - at < (int)sizeof data ? end - at : (int)sizeof data);
+        CHECK(count > 0);
+        for (int i = 0; i < count; i++) CHECK(data[i] == (at + i) % 251);
+        at += count;
+    }
+}
+
+static void long_goes(int writer, int reader, ssize_t (*make)(struct call *)) {
+    struct call call;
+    start(&call, writer, make);
+    read_long(reader, 0, 1);
+    usleep(5000);
+    read_long(reader, 1, LONG);
+    finish(&call);
+    CHECK(call.result == LONG);
+    CHECK(fcntl(reader, F_SETFL, O_NONBLOCK) == 0 && read(reader, call.data, 1) == -1 && errno == EAGAIN);
+    close(writer);
+    close(reader);
+}
+
+static void long_pipes(void) {
+    int ends[2];
+    fill_long_data();
+    CHECK(pipe(ends) == 0);
+    long_goes(ends[1], ends[0], long_write);
+    CHECK(pipe(ends) == 0);
+    long_goes(ends[1], ends[0], long_writev);
+    unlink("/tmp/blocked-calls.fifo");
+    CHECK(mkfifo("/tmp/blocked-calls.fifo", 0600) == 0);
+    int both = open("/tmp/blocked-calls.fifo", O_RDWR), reader = open("/tmp/blocked-calls.fifo", O_RDONLY);
+    CHECK(both >= 0 && reader >= 0 && unlink("/tmp/blocked-calls.fifo") == 0);
+    long_goes(both, reader, long_write);
+}
+
+static int listener(struct sockaddr_in *address);
+
+static void long_streams(void) {
+    static ssize_t (*const makes[])(struct call *) = { long_write, long_writev, long_send, long_sendto, long_sendmsg };
+    fill_long_data();
+    for (size_t i = 0; i < sizeof makes / sizeof *makes; i++) {
+        int pair[2];
+        struct sockaddr_in address;
+        CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+        long_goes(pair[0], pair[1], makes[i]);
+        int listening = listener(&address), client = socket(AF_INET, SOCK_STREAM, 0);
+        CHECK(connect(client, (struct sockaddr *)&address, sizeof address) == 0);
+        int accepted = accept(listening, NULL, NULL);
+        CHECK(accepted >= 0);
+        long_goes(client, accepted, makes[i]);
+        close(listening);
+    }
+}
+
+/* Descriptors go with the first byte, and only once. */
+static void long_descriptors(void) {
+    fill_long_data();
+    for (int full = 0; full < 2; full++) {
+        int pair[2], ends[2], received = -1;
+        size_t before = 0;
+        struct call call;
+        CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0 && pipe(ends) == 0);
+        if (full) before = fill(pair[0]);
+        passed = ends[1];
+        start(&call, pair[0], long_message);
+        drain(pair[1], before);
+        unsigned char data[100];
+        char control[CMSG_SPACE(sizeof(int))] = { 0 };
+        struct iovec part = { data, sizeof data };
+        struct msghdr message = { .msg_iov = &part, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof control };
+        ssize_t count = recvmsg(pair[1], &message, 0);
+        CHECK(count > 0 && data[0] == 0 && CMSG_FIRSTHDR(&message) != NULL);
+        memcpy(&received, CMSG_DATA(CMSG_FIRSTHDR(&message)), sizeof received);
+        read_long(pair[1], count, LONG);
+        finish(&call);
+        CHECK(call.result == LONG);
+        close(ends[1]);
+        CHECK(write(received, "x", 1) == 1);
+        close(received);
+        CHECK(read(ends[0], data, sizeof data) == 1 && read(ends[0], data, sizeof data) == 0);
+        close(ends[0]);
+        close(pair[0]);
+        close(pair[1]);
+    }
+}
+
+/* Nobody reads, and a signal comes, with or without SA_RESTART. */
+static void long_signal(void) {
+    fill_long_data();
+    for (int flags = 0; flags <= SA_RESTART; flags += SA_RESTART) {
+        int ends[2];
+        struct sigaction action = { .sa_handler = on_signal, .sa_flags = flags }, old;
+        struct call call;
+        CHECK(pipe(ends) == 0 && sigaction(SIGUSR1, &action, &old) == 0);
+        caught = 0;
+        start(&call, ends[1], long_write);
+        CHECK(pthread_kill(call.thread, SIGUSR1) == 0);
+        finish(&call);
+        CHECK(call.result == QUEUE && caught == 1);
+        read_long(ends[0], 0, QUEUE);
+        CHECK(sigaction(SIGUSR1, &old, NULL) == 0);
+        close(ends[0]);
+        close(ends[1]);
+    }
+}
+
+static void long_closed(void) {
+    int ends[2], status;
+    struct call call;
+    struct sigaction ignore = { .sa_handler = SIG_IGN }, old;
+    fill_long_data();
+    CHECK(sigaction(SIGPIPE, &ignore, &old) == 0 && pipe(ends) == 0);
+    start(&call, ends[1], long_write);
+    read_long(ends[0], 0, 1000);
+    usleep(20000);
+    close(ends[0]);
+    finish(&call);
+    CHECK(call.result == QUEUE + 1000);
+    CHECK(write(ends[1], "x", 1) == -1 && errno == EPIPE);
+    close(ends[1]);
+    CHECK(sigaction(SIGPIPE, &old, NULL) == 0);
+    /* The default action of SIGPIPE, or another signal's, ends the writer. */
+    for (int number = SIGPIPE; ; number = SIGKILL) {
+        CHECK(pipe(ends) == 0);
+        pid_t child = fork();
+        CHECK(child >= 0);
+        if (child == 0) {
+            close(ends[0]);
+            _exit(write(ends[1], long_data, LONG) == LONG ? 0 : 1);
+        }
+        close(ends[1]);
+        read_long(ends[0], 0, 1000);
+        usleep(20000);
+        if (number == SIGPIPE) close(ends[0]);
+        else CHECK(kill(child, number) == 0);
+        CHECK(waitpid(child, &status, 0) == child && WIFSIGNALED(status) && WTERMSIG(status) == number);
+        if (number == SIGKILL) break;
+    }
+    /* What it wrote before is there, and then the end. */
+    read_long(ends[0], 1000, QUEUE + 1000);
+    CHECK(read(ends[0], &status, 1) == 0);
+    close(ends[0]);
+}
+
+static void long_timeout(void) {
+    int pair[2];
+    struct timeval limit = { 0, 80000 };
+    struct call call;
+    fill_long_data();
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    CHECK(setsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof limit) == 0);
+    start(&call, pair[0], long_send);
+    finish(&call);
+    CHECK(call.result == QUEUE && call.took >= 75 && call.took < 2000);
+    start(&call, pair[0], long_send);
+    finish(&call);
+    CHECK(call.result == -1 && call.error == EAGAIN);
+    close(pair[0]);
+    close(pair[1]);
+}
+
+/* A default stop does not end the write, whether or not there is room while
+ * the process is stopped. */
+static void long_stopped(void) {
+    int ends[2], status;
+    fill_long_data();
+    CHECK(pipe(ends) == 0);
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (child == 0) _exit(write(ends[1], long_data, LONG) == LONG ? 0 : 1);
+    read_long(ends[0], 0, 1000);
+    usleep(40000);
+    CHECK(kill(child, SIGSTOP) == 0);
+    CHECK(waitpid(child, &status, WUNTRACED) == child && WIFSTOPPED(status));
+    read_long(ends[0], 1000, 40000);
+    usleep(20000);
+    CHECK(kill(child, SIGCONT) == 0);
+    read_long(ends[0], 40000, LONG);
+    CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    close(ends[0]);
+    close(ends[1]);
+}
+
+/* Who does not want to wait gets a part, as before. */
+static void long_nonblocking(void) {
+    int ends[2], pair[2];
+    fill_long_data();
+    CHECK(pipe2(ends, O_NONBLOCK) == 0 && socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    CHECK(write(ends[1], long_data, LONG) == QUEUE);
+    CHECK(write(ends[1], long_data, LONG) == -1 && errno == EAGAIN);
+    CHECK(send(pair[0], long_data, LONG, MSG_DONTWAIT) == QUEUE);
+    CHECK(send(pair[0], long_data, LONG, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+    close_pipes(ends, pair);
+}
+
 static ssize_t call_accept(struct call *call) {
     call->from_length = sizeof call->from;
     return accept(call->fd, (struct sockaddr *)&call->from, &call->from_length);
@@ -1712,6 +1947,14 @@ static const struct { const char *name; void (*run)(void); } cases[] = {
     { "transfer-restart", signal_restarts },
     { "transfer-cancel", cancelled },
     { "transfer-stopped", stopped },
+    { "long-pipe", long_pipes },
+    { "long-stream", long_streams },
+    { "long-descriptors", long_descriptors },
+    { "long-signal", long_signal },
+    { "long-closed", long_closed },
+    { "long-timeout", long_timeout },
+    { "long-stopped", long_stopped },
+    { "long-nonblocking", long_nonblocking },
     { "connection-accept", accepts },
     { "connection-process", accepts_from_process },
     { "connection-timeout", accept_timeout },

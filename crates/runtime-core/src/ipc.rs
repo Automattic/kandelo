@@ -1648,7 +1648,15 @@ mod tests {
             let raw = [i64::from(set), 0x100, 1, 0, 0, 0];
             let call = Call::read(&mut host, 1, 4, wasm_posix_shared::abi::extended_syscalls::SYS_SEMOP, &raw).unwrap();
             let call = BlockedCall {
-                call, token: 0, timed_out: 0, over: false, restartable: true, missed: false, delivered: 0 };
+                call,
+                token: 0,
+                timed_out: 0,
+                over: false,
+                restartable: true,
+                missed: false,
+                delivered: 0,
+                written: 0,
+            };
             crate::wait_park::with(|parks| {
                 parks.park(1, tid, WaitKind::Poll, vec![source], None, Resume::Call(call)).unwrap()
             });
