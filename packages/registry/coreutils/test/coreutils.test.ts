@@ -235,6 +235,15 @@ describe.skipIf(!hasCoreutils)("GNU coreutils", () => {
     );
   }, 60_000);
 
+  it("/etc/hostname has the name that uname reports", async () => {
+    const output = async (...argv: string[]) => {
+      const result = await runCentralizedProgram({ programPath: coreutilsBinary!, argv, timeout: 10_000 });
+      expect(result.exitCode, result.stderr).toBe(0);
+      return result.stdout;
+    };
+    expect(await output("cat", "/etc/hostname")).toBe(await output("uname", "-n"));
+  }, 30_000);
+
   // The rootfs links /usr/bin/arch to coreutils, as macOS and Linux
   // provide arch. coreutils builds arch only when asked; without it the
   // link printed "unknown program", and Perl's Configure took that output

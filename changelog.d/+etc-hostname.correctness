@@ -1,0 +1,1 @@
+**`/etc/hostname` names the computer as the kernel does.** The file in our images said `wasm-posix`, while `uname -n` and `gethostname()` say `localhost`. Node-compat programs, which read the file, now get `localhost` too.
