@@ -567,15 +567,19 @@ it("keeps the GL context of a copy, and the pixels that it drew in a GPU buffer 
   // The index of the executor names the BO and one stream of the context.
   // Then the 64x64 BO, the color of the 64x64 pbuffer of the context, the
   // store of its GL buffer, the two sources and the interface table of its
-  // program, the stream, and the record that names it.
+  // program, the texel of its texture, the stream, and the record that
+  // names it.
   expect(checkpoint.device?.map((run) => run.byteLength).slice(0, 3)).toEqual([16 + 20 + 12, 64 * 64 * 4, 64 * 64 * 4]);
   expect(Array.from(new Float32Array(checkpoint.device![3]!.slice().buffer))).toEqual([-1, -1, 3, -1, -1, 3]);
-  expect(checkpoint.device).toHaveLength(9);
+  expect(checkpoint.device).toHaveLength(10);
   // The context reads the pixel it drew, and clears with the color it set
   // before the freeze. It then draws the triangle of its buffer with its
-  // program, in the color of the uniform it set before the freeze.
-  expect(await paintedCopyPrints(checkpoint, pid))
-    .toBe("status 0x0\nread 51 102 153 255\ncleared 102 153 204 255\ndrew 204 153 102 255\nkept 204 153 102 255\n");
+  // program, in the color of the uniform it set before the freeze, and
+  // reads the texel it gave its texture.
+  expect(await paintedCopyPrints(checkpoint, pid)).toBe(
+    "status 0x0\nread 51 102 153 255\ncleared 102 153 204 255\ndrew 204 153 102 255\ntexel 10 20 30 40\n"
+      + "kept 204 153 102 255\n",
+  );
 
   // Two more copies start with an empty device, as after a reset: one has
   // no device contents, and the executor refuses the index of the other.
@@ -588,7 +592,7 @@ it("keeps the GL context of a copy, and the pixels that it drew in a GPU buffer 
 }, 120_000);
 
 it("loses a GL context that holds what the checkpoint does not carry, and keeps the GPU buffer object", async () => {
-  const { checkpoint, pid } = await paintedCheckpoint(["texture"]);
+  const { checkpoint, pid } = await paintedCheckpoint(["cube"]);
   // The index names the BO and no stream.
   expect(checkpoint.device?.map((run) => run.byteLength)).toEqual([16 + 20, 64 * 64 * 4]);
   expect(await paintedCopyPrints(checkpoint, pid)).toBe("status 0x507\nkept 51 102 153 255\n");

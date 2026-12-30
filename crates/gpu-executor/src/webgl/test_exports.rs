@@ -299,6 +299,8 @@ exports! {
     be_snapshotRelease() => |b| b.snapshot_release();
     be_surfaceRead(context: u32, name: u32, width: u32, height: u32) => |b| b.surface_read(context, name, width, height);
     be_storeRead(context: u32, buffer: u32, which: u32, size: u32) => |b| b.store_read(context, buffer, twin(which), size);
+    be_textureRead(context: u32, texture: u32, level: i32, width: u32, height: u32) =>
+        |b| b.texture_read(context, texture, level, width, height);
     be_sourceRead(context: u32, program: u32, fragment: u32) => |b| b.source_read(context, program, fragment != 0).map(|(at, _)| at);
     // Word `word` of the value, or `u32::MAX` for an inactive location.
     be_uniformRead(context: u32, program: u32, location: u32, type_: u32, word: u32) => |b| {

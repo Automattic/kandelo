@@ -81,8 +81,8 @@ export interface TestBackend {
   takeFrame(): Frame | null;
   isLost(): boolean;
   extension(name: string): boolean;
-  /** The runs of contents that `boRead`, `surfaceRead` and `storeRead` have
-   * appended, in order. */
+  /** The runs of contents that `boRead`, `surfaceRead`, `storeRead` and
+   * `textureRead` have appended, in order. */
   kept(): Uint8Array[];
 }
 

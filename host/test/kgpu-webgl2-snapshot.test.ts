@@ -2,13 +2,15 @@
 // `snapshot`) over the WebGL 2 double: one renderer reads each BO into
 // snapshot bytes, and a second renderer, which stands for the GPU worker of
 // the host that restores the machine, fills its new BOs from them. The color
-// of a pbuffer and the store of a buffer are read the same way. No executor:
-// each case calls the backend as the executor does.
+// of a pbuffer, the store of a buffer and the texels of a texture are read
+// the same way. No executor: each case calls the backend as the executor
+// does.
 import { describe, expect, it } from 'vitest';
 import { EINVAL, EIO, ENOENT, createWebgl2Backend, type KgpuWebgl2Context } from './support/kgpu-webgl-backend';
 import { createWebGL2Context } from './support/kgpu-webgl2-double';
 
 const COLOR_BIT = 0x4000, SCISSOR_TEST = 0x0c11, STATIC_DRAW = 0x88e4;
+const TEXTURE_2D = 0x0de1, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, TEXTURE_BASE_LEVEL = 0x813c;
 
 /** A renderer whose context 1 draws into BO `bo` (4x2), the frame of window
  * surface 1. */
@@ -104,6 +106,23 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
     expect(gl.getError()).toBe(0);
     lose();
     expect(b.storeRead(1, 2, twin, store.length), 'a lost renderer holds no store').toBe(-EIO);
+  });
+
+  it('reads the texels of each image of a texture into snapshot bytes', () => {
+    const { b, gl, lose } = renderer(3, false);
+    const images = [[1, 2, 3, 4, 5, 6, 7, 8], [9, 10, 11, 12]];
+    expect(b.createTexture(1, 2, TEXTURE_2D)).toBe(0);
+    expect(b.textureParam(1, 2, TEXTURE_BASE_LEVEL, 1)).toBe(0);
+    for (const [level, texels] of images.entries()) {
+      const width = texels.length / 4;
+      expect(b.textureImage(1, 2, TEXTURE_2D, level, RGBA, width, 1, RGBA, UNSIGNED_BYTE, new Uint8Array(texels))).toBe(0);
+      expect(b.textureRead(1, 2, level, width, 1)).toBe(level * 8);
+    }
+    expect(b.kept().map(run => Array.from(run))).toEqual(images);
+    expect(b.textureRead(1, 9, 0, 2, 1), 'no such texture').toBe(-ENOENT);
+    expect(gl.getError()).toBe(0);
+    lose();
+    expect(b.textureRead(1, 2, 0, 2, 1), 'a lost renderer holds no texels').toBe(-EIO);
   });
 
   it('refuses contents that its snapshot bytes do not hold', () => {

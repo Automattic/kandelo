@@ -8,10 +8,10 @@
  * covers the target, links a program, sets its color uniform and uses it,
  * sets its vertex array to the buffer, draws the triangle and clears. It
  * prints "drawn r g b a", the pixel it reads back, sets another clear
- * color, prints "ready", and waits for a byte on its standard input. The
- * test freezes the machine there and restores it in a new host. With the
- * argument "texture" the context also holds a texture, which a machine
- * checkpoint does not carry.
+ * color, gives a texture one texel, prints "ready", and waits for a byte
+ * on its standard input. The test freezes the machine there and restores
+ * it in a new host. With the argument "cube" the context also holds a cube
+ * map texture, which a machine checkpoint does not carry.
  *
  * With the byte it reads a pixel with its context and prints
  * "status 0x...", the error of that read: GL_CONTEXT_LOST_KHR when the new
@@ -19,7 +19,8 @@
  * prints "read r g b a", clears with the color it set before the freeze,
  * and prints "cleared r g b a". It then draws the triangle again, with
  * the vertex array and the program it set before the freeze, and prints
- * "drew r g b a": the color of the uniform.
+ * "drew r g b a": the color of the uniform. It attaches the texture to a
+ * framebuffer object and prints "texel r g b a": the texel it gave.
  * The program then makes a second context,
  * imports the same BO again, and prints "kept r g b a": the pixel that the
  * BO holds now.
@@ -141,11 +142,17 @@ int main(int argc, char **argv) {
   glFinish();
   if (print_pixel("drawn")) return 1;
   glClearColor(0.4f, 0.6f, 0.8f, 1.0f);
-  if (argc > 1 && strcmp(argv[1], "texture") == 0) {
-    GLuint texture;
-    glGenTextures(1, &texture);
-    glBindTexture(GL_TEXTURE_2D, texture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+  const unsigned char texel[4] = {10, 20, 30, 40};
+  GLuint texture;
+  glGenTextures(1, &texture);
+  glBindTexture(GL_TEXTURE_2D, texture);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, texel);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  if (argc > 1 && strcmp(argv[1], "cube") == 0) {
+    GLuint cube;
+    glGenTextures(1, &cube);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, cube);
+    glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
   }
   glFinish();
 
@@ -163,6 +170,11 @@ int main(int argc, char **argv) {
     if (print_pixel("cleared")) return 1;
     glDrawArrays(GL_TRIANGLES, 0, 3);
     if (print_pixel("drew")) return 1;
+    GLuint fb;
+    glGenFramebuffers(1, &fb);
+    glBindFramebuffer(GL_FRAMEBUFFER, fb);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    if (print_pixel("texel")) return 1;
   }
   if (context_on_bo(dpy, config, prime) || print_pixel("kept")) return 1;
   return 0;

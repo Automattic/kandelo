@@ -3140,6 +3140,10 @@ impl<B: Backend> Executor<B> {
             }
             contents.programs.insert(program, carry::Program { vertex, fragment, table, uniforms });
         }
+        for (texture, level, [width, height]) in live.carried.images().filter(|(_, _, size)| !size.contains(&0)) {
+            let at = self.backend.texture_read(context, texture, level, width as u32, height as u32)?;
+            contents.images.insert((texture, level), at);
+        }
         let streams = live.carried.streams(live, &contents);
         let mut kept = Vec::new();
         let mut bytes = alloc::vec![0; carry::STREAM_BYTES];

@@ -22,13 +22,17 @@
 //! which is what happened to it.
 //!
 //! Carried: surfaces with no depth and no stencil (a pbuffer with its
-//! color, a window with the BOs it names), buffers with their stores, up
-//! to `STORE_BYTES` for one context, programs with the value of each
-//! uniform, up to `TABLE_BYTES` for one context, and which program is in
-//! use, renderbuffers that are BO siblings or have no storage, framebuffer
-//! objects and their attachments, the vertex array state, the viewport,
-//! the clear color, the clear-time and draw-time state, and which surface
-//! and framebuffer object are bound.
+//! color, a window with the BOs it names), buffers with their stores,
+//! programs with the value of each uniform, up to `TABLE_BYTES` for one
+//! context, and which program is in use, 2D textures with their parameters
+//! (one that is a BO sibling, and one whose every image a `TextureImage`
+//! of RGBA bytes made, with the texels), up to `TEXTURE_RECORDS` for one
+//! context, renderbuffers that are BO siblings or have no storage,
+//! framebuffer objects and their attachments, the vertex array state,
+//! what each texture unit holds, the viewport, the clear color, the
+//! clear-time and draw-time state, and which surface and framebuffer
+//! object are bound. The stores and the texels of one context are at most
+//! `CONTENT_BYTES` together.
 //!
 //! A program is made again from three things. The renderer keeps the two
 //! sources, on the shaders that stay attached to the program, and the
@@ -41,17 +45,17 @@
 //! holds the same store, and the executor makes the other twin from this
 //! one when a stream needs it.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use kgpu_stream::{
     AttribIPointer, AttribPointer, BlitFramebuffer, BlitResolve, CLEAR_COLOR_BIT, Command, DrawState, FramebufferAttach,
-    MAX_PAYLOAD_SIZE, ProgramCreate, RECORD_HEADER_SIZE, STREAM_HEADER_SIZE, StateBlock, TextureImage, UniformData,
-    buf, fb, tex, uni, vtx,
+    MAX_PAYLOAD_SIZE, ProgramCreate, RECORD_HEADER_SIZE, STREAM_HEADER_SIZE, StateBlock, TexImage, TexStorage,
+    TextureCopy, TextureImage, TextureKeep, UniformData, buf, draw, fb, tex, uni, vtx,
 };
 use wasm_posix_shared::kgpu::{KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_MAX_BUFFERS};
 
-use super::{Live, MAX_FRAMEBUFFERS_PER_CONTEXT, MAX_SURFACES_PER_CONTEXT, Twin};
+use super::{Live, MAX_FRAMEBUFFERS_PER_CONTEXT, MAX_SURFACES_PER_CONTEXT, MAX_TEXTURES_PER_CONTEXT, Point, Twin};
 
 /// The most records one stream of a checkpoint holds: far below
 /// `kgpu_stream::MAX_RECORDS`, so its bytes stay small.
@@ -61,10 +65,16 @@ const STREAM_RECORDS: usize = 1024;
 pub(crate) const STREAM_BYTES: usize =
     STREAM_HEADER_SIZE + STREAM_RECORDS * (RECORD_HEADER_SIZE + MAX_PAYLOAD_SIZE as usize);
 
-/// The most bytes the stores of the buffers of one carried context hold.
-/// The shell keeps at most 2 GiB of snapshot bytes for the device, and a
-/// context past this budget is not carried.
-const STORE_BYTES: u64 = 256 << 20;
+/// The most bytes the stores of the buffers and the texels of the textures
+/// of one carried context hold together. The shell keeps at most 2 GiB of
+/// snapshot bytes for the device, and a context past this budget is not
+/// carried.
+const CONTENT_BYTES: u64 = 256 << 20;
+
+/// The most images and parameters that `Carried` records for the textures
+/// of one context, in executor memory. A context past this budget is not
+/// carried.
+const TEXTURE_RECORDS: usize = 8192;
 
 /// The most bytes the interface tables of the programs of one carried
 /// context hold. `Carried` keeps a copy of each in executor memory, and a
@@ -88,12 +98,15 @@ pub(crate) struct Program {
 /// Where the contents that the renderer read back at the checkpoint begin
 /// in the snapshot bytes: the `width * height * 4` RGBA8 bytes of each of
 /// `Carried::pbuffers`, in that order, the store of each buffer that has
-/// one, by its name, and each program, by its name.
+/// one, by its name, each program, by its name, and the
+/// `width * height * 4` RGBA8 bytes of each image of `Carried::images`
+/// that is not empty, by its texture and level.
 #[derive(Debug, Default)]
 pub(crate) struct Contents {
     pub pbuffers: Vec<u32>,
     pub stores: BTreeMap<u32, u32>,
     pub programs: BTreeMap<u32, Program>,
+    pub images: BTreeMap<(u32, i32), u32>,
 }
 
 /// A surface that `SurfaceCreate` made, as the record gave it.
@@ -175,6 +188,25 @@ struct Attrib {
     current: Option<Current>,
 }
 
+/// What the records of a context gave a texture.
+#[derive(Clone, Debug, Default)]
+struct Texture {
+    /// The width and height of each image that a `TextureImage` of RGBA
+    /// bytes made, by its level.
+    images: BTreeMap<i32, [i32; 2]>,
+    /// The value of each parameter that a `TextureParam` set.
+    params: BTreeMap<u32, u32>,
+}
+
+/// What a texture unit holds, as the last `TextureBind` or
+/// `TextureBindBlack` of the unit left it: `black` is 0 for a texture.
+#[derive(Clone, Copy, Debug)]
+struct Unit {
+    target: u32,
+    texture: u32,
+    black: u32,
+}
+
 /// The state of a context that no table of `Live` holds.
 #[derive(Clone, Debug)]
 pub(crate) struct Carried {
@@ -192,6 +224,11 @@ pub(crate) struct Carried {
     tables: BTreeMap<u32, (ProgramCreate, Vec<u8>)>,
     table_bytes: usize,
     attribs: [Attrib; vtx::MAX_ATTRIBS as usize],
+    textures: BTreeMap<u32, Texture>,
+    texture_records: usize,
+    /// The textures that hold what `streams` does not write.
+    unwritten: BTreeSet<u32>,
+    units: [Option<Unit>; draw::UNITS as usize],
 }
 
 impl Carried {
@@ -218,6 +255,10 @@ impl Carried {
             tables: BTreeMap::new(),
             table_bytes: 0,
             attribs: [Attrib { array: None, enabled: false, divisor: 0, current: None }; vtx::MAX_ATTRIBS as usize],
+            textures: BTreeMap::new(),
+            texture_records: 0,
+            unwritten: BTreeSet::new(),
+            units: [None; draw::UNITS as usize],
         }
     }
 
@@ -241,6 +282,47 @@ impl Carried {
 
     pub fn pbuffers(&self) -> &[Pbuffer] {
         &self.pbuffers[..self.pbuffer_count]
+    }
+
+    /// Each image that `streams` writes, as its texture, level, width and
+    /// height.
+    pub fn images(&self) -> impl Iterator<Item = (u32, i32, [i32; 2])> {
+        self.textures
+            .iter()
+            .flat_map(|(&texture, recorded)| recorded.images.iter().map(move |(&level, &size)| (texture, level, size)))
+    }
+
+    fn forget(&mut self, texture: u32) {
+        if let Some(recorded) = self.textures.remove(&texture) {
+            self.texture_records -= recorded.images.len() + recorded.params.len();
+        }
+    }
+
+    /// A record gave `texture` what `streams` does not write.
+    fn unwritten(&mut self, texture: u32) {
+        self.forget(texture);
+        self.unwritten.insert(texture);
+    }
+
+    /// The record of `texture`, with room for one more image or parameter.
+    fn recorded(&mut self, texture: u32) -> Option<&mut Texture> {
+        if self.unknown || self.unwritten.contains(&texture) {
+            return None;
+        }
+        if self.texture_records == TEXTURE_RECORDS {
+            self.unknown = true;
+            self.textures.clear();
+            self.texture_records = 0;
+            return None;
+        }
+        Some(self.textures.entry(texture).or_default())
+    }
+
+    fn image(&mut self, texture: u32, level: i32, size: [i32; 2]) {
+        let Some(recorded) = self.recorded(texture) else { return };
+        if recorded.images.insert(level, size).is_none() {
+            self.texture_records += 1;
+        }
     }
 
     /// A stream of the context ran `command`.
@@ -311,26 +393,77 @@ impl Carried {
                 }
             }
 
+            Command::TextureDestroy { texture } => {
+                self.forget(texture);
+                self.unwritten.remove(&texture);
+                // The renderer leaves each unit that held the texture with
+                // no texture of the same target.
+                for unit in self.units.iter_mut().flatten().filter(|unit| unit.texture == texture) {
+                    unit.texture = 0;
+                }
+            }
+            Command::TextureImage(t) => {
+                if (t.face, t.format, t.type_) == (tex::TEXTURE_2D, tex::RGBA, tex::UNSIGNED_BYTE) {
+                    self.image(t.texture, t.level, [t.width, t.height]);
+                } else {
+                    self.unwritten(t.texture);
+                }
+            }
+            Command::TextureParam { texture, pname, value } => {
+                if let Some(recorded) = self.recorded(texture)
+                    && recorded.params.insert(pname, value).is_none()
+                {
+                    self.texture_records += 1;
+                }
+            }
+            // The renderer makes each smaller image, down to 1x1, from the
+            // image of level 0.
+            Command::GenerateMipmap { texture } => {
+                let base = self.textures.get(&texture).and_then(|recorded| recorded.images.get(&0).copied());
+                match base {
+                    Some([mut width, mut height]) if width != 0 && height != 0 => {
+                        for level in 1.. {
+                            if (width, height) == (1, 1) {
+                                break;
+                            }
+                            (width, height) = ((width / 2).max(1), (height / 2).max(1));
+                            self.image(texture, level, [width, height]);
+                        }
+                    }
+                    Some(_) => {}
+                    None => self.unwritten(texture),
+                }
+            }
+            // The storage of a BO takes the place of every image.
+            Command::TextureFromBo { texture, .. } => {
+                if let Some(recorded) = self.textures.get_mut(&texture) {
+                    self.texture_records -= recorded.images.len();
+                    recorded.images.clear();
+                }
+            }
+            Command::TextureCopy(TextureCopy { texture, .. })
+            | Command::TextureFromImage { texture, .. }
+            | Command::TextureOrphan { texture }
+            | Command::TextureKeep(TextureKeep { texture, .. })
+            | Command::TexImage(TexImage { texture, .. })
+            | Command::TexStorage(TexStorage { texture, .. }) => self.unwritten(texture),
+            Command::TextureBind { unit, target, texture } => {
+                self.units[unit as usize] = Some(Unit { target, texture, black: 0 })
+            }
+            Command::TextureBindBlack { unit, target, kind } => {
+                self.units[unit as usize] = Some(Unit { target, texture: 0, black: kind })
+            }
+            Command::SamplerBind { sampler, .. } => self.unknown |= sampler != 0,
+
             Command::SurfaceColor { .. }
             | Command::SurfaceBind { .. }
             | Command::SurfaceResolve { .. }
             | Command::TextureCreate { .. }
-            | Command::TextureDestroy { .. }
-            | Command::TextureImage(_)
             | Command::TextureSubImage(_)
-            | Command::TextureCopy(_)
             | Command::TextureCopySub(_)
-            | Command::TextureParam { .. }
-            | Command::GenerateMipmap { .. }
-            | Command::TextureFromBo { .. }
-            | Command::TextureFromImage { .. }
-            | Command::TextureOrphan { .. }
-            | Command::TextureKeep(_)
-            | Command::TexImage(_)
             | Command::TexSubImage(_)
             | Command::TexCopySub(_)
             | Command::TexSubImageFromBuffer(_)
-            | Command::TexStorage(_)
             | Command::BufferCreate { .. }
             | Command::BufferData { .. }
             | Command::BufferSubData { .. }
@@ -373,24 +506,26 @@ impl Carried {
             Command::RenderbufferStorage { .. }
             | Command::RenderbufferStorageMultisample(_)
             | Command::RenderbufferFromImage { .. }
-            | Command::FramebufferBuffers { .. }
-            | Command::TextureBind { .. }
-            | Command::TextureBindBlack { .. }
-            | Command::SamplerBind { .. } => self.unknown = true,
+            | Command::FramebufferBuffers { .. } => self.unknown = true,
         }
     }
 
     /// Whether `streams` writes everything the context holds.
     pub fn carries(&self, live: &Live) -> bool {
+        let stores = live.stores.values().map(|store| u64::from(store.size));
+        let texels = self.images().map(|(_, _, [width, height])| width as u64 * height as u64 * 4);
         !self.unknown
-            && live.textures.is_empty()
-            && live.stores.values().map(|store| u64::from(store.size)).sum::<u64>() <= STORE_BYTES
+            && self.unwritten.is_empty()
+            && live.textures.values().all(|&target| target == tex::TEXTURE_2D)
+            && stores.chain(texels).sum::<u64>() <= CONTENT_BYTES
             && live.samplers.is_empty()
             && live.images.len() == 0
             && live.queries.iter().all(Option::is_none)
             && live.bo_surfaces.values().all(|window| window.samples == 0)
             && self.pbuffers().iter().all(|p| (p.depth_bits | p.stencil_bits) == 0)
-            && (self.pbuffer_count == 0 || live.framebuffers.objects.len() < MAX_FRAMEBUFFERS_PER_CONTEXT)
+            && (self.pbuffer_count == 0
+                || (live.framebuffers.objects.len() < MAX_FRAMEBUFFERS_PER_CONTEXT
+                    && live.textures.len() < MAX_TEXTURES_PER_CONTEXT))
     }
 
     /// The streams that make the context again, with `contents` read back
@@ -497,6 +632,38 @@ impl Carried {
                 }));
             }
         }
+        for (&texture, &target) in &live.textures {
+            out.room(2, 1);
+            out.command(Command::TextureCreate { texture, target });
+            if let Some(&bo) = live.siblings.textures.get(&texture) {
+                let buffer = out.entry(Entry::Bo { bo, access: KGPU_ACCESS_READ });
+                out.command(Command::TextureFromBo { texture, buffer });
+            }
+            let Some(recorded) = self.textures.get(&texture) else { continue };
+            for (&level, &[width, height]) in &recorded.images {
+                out.room(1, 1);
+                let buffer = match contents.images.get(&(texture, level)) {
+                    Some(&at) => out.entry(Entry::Data { at, len: width as u32 * height as u32 * 4 }),
+                    None => tex::NO_BUFFER,
+                };
+                out.command(Command::TextureImage(TextureImage {
+                    texture,
+                    face: tex::TEXTURE_2D,
+                    level,
+                    internalformat: tex::RGBA,
+                    width,
+                    height,
+                    format: tex::RGBA,
+                    type_: tex::UNSIGNED_BYTE,
+                    buffer,
+                    buffer_offset: 0,
+                }));
+            }
+            for (&pname, &value) in &recorded.params {
+                out.room(1, 0);
+                out.command(Command::TextureParam { texture, pname, value });
+            }
+        }
         for &renderbuffer in &live.renderbuffers {
             out.room(2, 1);
             out.command(Command::RenderbufferCreate { renderbuffer });
@@ -505,8 +672,17 @@ impl Carried {
                 out.command(Command::RenderbufferFromBo { renderbuffer, buffer });
             }
         }
+        let sibling = |point: &Point| match point.kind {
+            fb::RENDERBUFFER => live.siblings.renderbuffers.get(&point.name).copied(),
+            _ => live.siblings.textures.get(&point.name).copied(),
+        };
+        // An attach makes GL bind the framebuffer object, so its stream
+        // lists the BO of each sibling of the object, with write access.
         for (&framebuffer, points) in &live.framebuffers.objects {
-            out.room(1 + points.len(), 0);
+            out.room(1 + points.len(), points.len());
+            for bo in points.iter().flatten().filter_map(sibling) {
+                out.entry(Entry::Bo { bo, access: KGPU_ACCESS_WRITE });
+            }
             out.command(Command::FramebufferCreate { framebuffer });
             for (point, &attachment) in points.iter().zip(&fb::ATTACHMENTS) {
                 if let Some(point) = point {
@@ -534,14 +710,20 @@ impl Carried {
         // their stream lists them, with write access for a color.
         let window = live.bo_surfaces.get(&live.surfaces.bound);
         let attached = live.framebuffers.objects.get(&live.framebuffers.bound);
-        let siblings = attached.into_iter().flatten().flatten().filter_map(|point| match point.kind {
-            fb::RENDERBUFFER => live.siblings.renderbuffers.get(&point.name),
-            _ => live.siblings.textures.get(&point.name),
-        });
-        let colors: Vec<u32> = window.and_then(|w| w.color).into_iter().chain(siblings.copied()).collect();
-        out.room(7, 1 + colors.len());
+        let siblings = attached.into_iter().flatten().flatten().filter_map(sibling);
+        let colors: Vec<u32> = window.and_then(|w| w.color).into_iter().chain(siblings).collect();
+        // A bind of a sibling makes a draw sample its BO, so the stream
+        // lists that one too.
+        let units = (0..).zip(&self.units).filter_map(|(unit, held)| held.map(|held| (unit, held)));
+        let sampled = self.units.iter().flatten().filter_map(|unit| live.siblings.textures.get(&unit.texture));
+        let sampled: BTreeSet<u32> =
+            sampled.copied().filter(|bo| !colors.contains(bo) && window.is_none_or(|w| w.anchor != *bo)).collect();
+        out.room(7 + self.units.len(), 1 + colors.len() + sampled.len());
         if let Some(window) = window {
             out.entry(Entry::Bo { bo: window.anchor, access: KGPU_ACCESS_READ });
+        }
+        for bo in sampled {
+            out.entry(Entry::Bo { bo, access: KGPU_ACCESS_READ });
         }
         for bo in colors {
             out.entry(Entry::Bo { bo, access: KGPU_ACCESS_WRITE });
@@ -557,6 +739,12 @@ impl Carried {
         }
         if let Some([r, g, b, a]) = self.clear_color {
             out.command(Command::ClearColor { r, g, b, a });
+        }
+        for (unit, Unit { target, texture, black }) in units {
+            out.command(match black {
+                0 => Command::TextureBind { unit, target, texture },
+                kind => Command::TextureBindBlack { unit, target, kind },
+            });
         }
         out.command(Command::ProgramUse { program: live.programs.current });
         out.command(Command::SurfaceBind { surface: live.surfaces.bound });

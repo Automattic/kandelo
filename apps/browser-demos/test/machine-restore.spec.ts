@@ -108,19 +108,20 @@ for (const kind of ["with direct syscalls on", "with direct syscalls off", "in a
   });
 }
 
-// GL_CONTEXT_LOST_KHR (0x507) for a context that holds a texture, which a
-// checkpoint does not carry: the program makes a new context.
+// GL_CONTEXT_LOST_KHR (0x507) for a context that holds a cube map texture,
+// which a checkpoint does not carry: the program makes a new context.
 for (const painted of [
   {
     name: "keep the GL context of a copy, and the pixels that it drew in a GPU buffer object",
     args: ["probe"],
-    runs: 9,
-    second: "status 0x0\nread 51 102 153 255\ncleared 102 153 204 255\ndrew 204 153 102 255\nkept 204 153 102 255\n",
+    runs: 10,
+    second: "status 0x0\nread 51 102 153 255\ncleared 102 153 204 255\ndrew 204 153 102 255\ntexel 10 20 30 40\n"
+      + "kept 204 153 102 255\n",
     stderr: "",
   },
   {
     name: "lose a GL context that holds what the checkpoint does not carry, and keep the GPU buffer object",
-    args: ["probe", "texture"],
+    args: ["probe", "cube"],
     runs: 2,
     second: "status 0x507\nkept 51 102 153 255\n",
     stderr: "kandelo-gl: glReadPixels: GPU context lost: EIO (renderer lost or device reset)\n",
@@ -194,10 +195,10 @@ for (const painted of [
     expect(result.first).toBe("drawn 51 102 153 255\nready\n");
     // The index of the executor and the BO. For a context that is carried:
     // the color of its pbuffer, the store of its GL buffer, the two sources
-    // and the interface table of its program, its stream, and the record
-    // that names it.
+    // and the interface table of its program, the texel of its texture, its
+    // stream, and the record that names it.
     expect(result.device).toHaveLength(painted.runs);
-    expect(result.device!.slice(0, 2)).toEqual([16 + 20 + (painted.runs === 9 ? 12 : 0), 64 * 64 * 4]);
+    expect(result.device!.slice(0, 2)).toEqual([16 + 20 + (painted.runs === 10 ? 12 : 0), 64 * 64 * 4]);
     expect(result.second).toBe(painted.second);
     expect(result.status).toBe(0);
   } finally {

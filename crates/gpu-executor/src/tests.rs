@@ -4969,7 +4969,7 @@ fn frozen_with(more: &[Command]) -> Executor<RecordingBackend> {
     let s = carried_stream(1);
     assert_eq!(frozen.answer(&submit_listing(1, 1, &s, &listed), &s), retired(1, 1));
     if !more.is_empty() {
-        let mut s = vec![0u8; 1 << 18];
+        let mut s = vec![0u8; 1 << 19];
         let mut e = Encoder::new(&mut s, 1);
         more.iter().for_each(|command| e.command(command).unwrap());
         let len = e.finish().unwrap();
@@ -5284,17 +5284,149 @@ fn a_restored_context_gets_its_vertex_array_state() {
     assert_eq!(set(&again), state);
 }
 
+/// A `TextureImage` of RGBA bytes that names no bytes.
+fn rgba(texture: u32, level: i32, width: i32, height: i32) -> Command {
+    let image = image(texture, tex::TEXTURE_2D, width, height, tex::NO_BUFFER);
+    Command::TextureImage(TextureImage { level, internalformat: tex::RGBA, format: tex::RGBA, ..image })
+}
+
+fn texture_2d(texture: u32) -> Command {
+    Command::TextureCreate { texture, target: tex::TEXTURE_2D }
+}
+
+#[test]
+fn a_restored_context_gets_its_textures_with_their_texels_and_its_units() {
+    let mut frozen = frozen_with(&[
+        texture_2d(9),
+        rgba(9, 0, 4, 2),
+        Command::GenerateMipmap { texture: 9 },
+        Command::TextureParam { texture: 9, pname: tex::TEXTURE_MIN_FILTER, value: tex::NEAREST },
+        Command::TextureParam { texture: 9, pname: tex::TEXTURE_MIN_FILTER, value: tex::LINEAR },
+        // Texture 10 had an image before it became a sibling of BO 4.
+        texture_2d(10),
+        rgba(10, 0, 1, 1),
+        Command::TextureFromBo { texture: 10, buffer: 2 },
+        texture_2d(11),
+        rgba(11, 0, 0, 0),
+        texture_2d(12),
+        rgba(12, 0, 1, 1),
+        Command::TextureBind { unit: 0, target: tex::TEXTURE_2D, texture: 9 },
+        Command::TextureBind { unit: 1, target: tex::TEXTURE_2D, texture: 10 },
+        Command::TextureBindBlack { unit: 2, target: tex::TEXTURE_2D, kind: 1 },
+        Command::TextureBind { unit: 3, target: tex::TEXTURE_2D, texture: 12 },
+        Command::TextureDestroy { texture: 12 },
+        Command::SamplerBind { unit: 0, sampler: 0 },
+        // No BO is the target, so only the sibling in a unit names BO 4.
+        Command::SurfaceBind { surface: 1 },
+        Command::FramebufferBind { framebuffer: 0 },
+    ]);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let mut exec = restored_from(&mut frozen);
+    let reads: Vec<Call> =
+        frozen.backend().calls.iter().filter(|call| matches!(call, Call::TextureRead { .. })).cloned().collect();
+    assert_eq!(reads, [
+        Call::TextureRead { context: 1, texture: 9, level: 0, width: 4, height: 2 },
+        Call::TextureRead { context: 1, texture: 9, level: 1, width: 2, height: 1 },
+        Call::TextureRead { context: 1, texture: 9, level: 2, width: 1, height: 1 },
+    ]);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    // The texture that carries the color of the pbuffer is gone first.
+    let calls = &exec.backend().calls;
+    let scratch = calls.iter().position(|call| matches!(call, Call::DestroyTexture { .. })).unwrap();
+    let made: Vec<Call> = calls[scratch + 1..]
+        .iter()
+        .filter_map(|call| match call {
+            Call::TextureImage { context, image, src } => Some(Call::TextureImage {
+                context: *context,
+                image: TextureImage { buffer: 0, ..*image },
+                src: src.clone(),
+            }),
+            Call::CreateTexture { .. }
+            | Call::TextureParam { .. }
+            | Call::TextureFromBo { .. }
+            | Call::TextureBind { .. }
+            | Call::TextureBindBlack { .. } => Some(call.clone()),
+            _ => None,
+        })
+        .collect();
+    // The texels come from the snapshot bytes, after the three BOs and the
+    // pbuffer of 64 bytes each. An empty image has none.
+    let level = |texture, level, width, height, src| {
+        let Command::TextureImage(image) = rgba(texture, level, width, height) else { unreachable!() };
+        Call::TextureImage { context: 1, image: TextureImage { buffer: 0, ..image }, src }
+    };
+    let create = |texture| Call::CreateTexture { context: 1, texture, target: tex::TEXTURE_2D };
+    assert_eq!(made, [
+        create(9),
+        level(9, 0, 4, 2, Some(vec![ext(256, 32)])),
+        level(9, 1, 2, 1, Some(vec![ext(288, 8)])),
+        level(9, 2, 1, 1, Some(vec![ext(296, 4)])),
+        Call::TextureParam { context: 1, texture: 9, pname: tex::TEXTURE_MIN_FILTER, value: tex::LINEAR },
+        create(10),
+        Call::TextureFromBo { context: 1, texture: 10, bo: 4 },
+        create(11),
+        level(11, 0, 0, 0, None),
+        Call::TextureBind { context: 1, unit: 0, target: tex::TEXTURE_2D, texture: 9 },
+        Call::TextureBind { context: 1, unit: 1, target: tex::TEXTURE_2D, texture: 10 },
+        Call::TextureBindBlack { context: 1, unit: 2, target: tex::TEXTURE_2D, kind: 1 },
+        Call::TextureBind { context: 1, unit: 3, target: tex::TEXTURE_2D, texture: 0 },
+    ]);
+    // The next checkpoint carries them again, and texels that the renderer
+    // refuses to read fault the device.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    frozen.backend_mut().raise_on = Some(|call| matches!(call, Call::TextureRead { .. }).then_some(0x0501));
+    assert_eq!(frozen.snapshot(), None);
+    assert!(frozen.device_faulted());
+}
+
+#[test]
+fn a_texture_that_no_checkpoint_writes_loses_its_context_while_it_lives() {
+    let lost = Some(completion(CompletionKind::ContextLost, 1, 0, EIO));
+    let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let copy = TextureCopy {
+        texture: 9, face: tex::TEXTURE_2D, level: 0, internalformat: tex::RGBA, x: 0, y: 0, width: 1, height: 1,
+        flip_y: false,
+    };
+    for unwritten in [
+        Command::TextureImage(image(9, tex::TEXTURE_2D, 1, 1, tex::NO_BUFFER)),
+        Command::TextureCopy(copy),
+        Command::GenerateMipmap { texture: 9 },
+    ] {
+        let mut exec = restored_from(&mut frozen_with(&[texture_2d(9), unwritten]));
+        assert_eq!(exec.handle_record(&restore, &[]), lost, "{unwritten:?}");
+        // A later image of RGBA bytes does not make the texture one that a
+        // checkpoint writes, and its end does.
+        let mut exec = restored_from(&mut frozen_with(&[texture_2d(9), unwritten, rgba(9, 0, 1, 1)]));
+        assert_eq!(exec.handle_record(&restore, &[]), lost, "{unwritten:?}");
+        let gone = [texture_2d(9), unwritten, Command::TextureDestroy { texture: 9 }, texture_2d(9), rgba(9, 0, 1, 1)];
+        let mut exec = restored_from(&mut frozen_with(&gone));
+        assert_eq!(exec.handle_record(&restore, &[]), ready, "{unwritten:?}");
+    }
+    // The images of its textures are past the budget of one context.
+    let levels = tex::MAX_LEVEL_2D + 1;
+    let many: Vec<Command> = (1..=8192 / levels as u32 + 1)
+        .flat_map(|texture| [texture_2d(texture)].into_iter().chain((0..levels).map(move |level| rgba(texture, level, 1, 1))))
+        .collect();
+    let mut exec = restored_from(&mut frozen_with(&many));
+    assert_eq!(exec.handle_record(&restore, &[]), lost);
+    // The texels of its textures are past the budget of one context.
+    let large: Vec<Command> = (1..=5).flat_map(|texture| [texture_2d(texture), rgba(texture, 0, 4096, 4096)]).collect();
+    let mut exec = restored_from(&mut frozen_with(&large));
+    assert_eq!(exec.handle_record(&restore, &[]), lost);
+}
+
 #[test]
 fn a_context_that_holds_what_no_checkpoint_carries_is_lost_in_the_new_host() {
     let lost = Some(completion(CompletionKind::ContextLost, 1, 0, EIO));
     let restore = control(SubmissionKind::ContextRestore, 1);
     for uncarried in [
-        Command::TextureCreate { texture: 9, target: tex::TEXTURE_2D },
+        Command::TextureCreate { texture: 9, target: tex::TEXTURE_CUBE_MAP },
         Command::SamplerCreate { sampler: 9 },
         rb_storage(6, fb::RGBA4, 4, 4),
         Command::SurfaceCreate { surface: 9, width: 4, height: 4, depth_bits: 24, stencil_bits: 0, format: 0 },
         Command::SurfaceBo { surface: 9, anchor: 1, depth_bits: 24, stencil_bits: 8, samples: 0 },
-        Command::TextureBind { unit: 0, target: tex::TEXTURE_2D, texture: 0 },
     ] {
         let mut exec = restored_from(&mut frozen_with(&[uncarried]));
         assert_eq!(exec.handle_record(&restore, &[]), lost, "{uncarried:?}");
@@ -5316,7 +5448,8 @@ fn a_context_that_holds_what_no_checkpoint_carries_is_lost_in_the_new_host() {
     let mut exec = restored_from(&mut frozen_with(&large));
     assert_eq!(exec.handle_record(&restore, &[]), lost);
     // An object that is gone at the checkpoint holds nothing.
-    let gone = [Command::TextureCreate { texture: 9, target: tex::TEXTURE_2D }, Command::TextureDestroy { texture: 9 }];
+    let gone =
+        [Command::TextureCreate { texture: 9, target: tex::TEXTURE_CUBE_MAP }, Command::TextureDestroy { texture: 9 }];
     let mut exec = restored_from(&mut frozen_with(&gone));
     assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
 }
