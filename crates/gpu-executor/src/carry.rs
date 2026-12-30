@@ -26,9 +26,9 @@
 //! programs with the value of each uniform, up to `TABLE_BYTES` for one
 //! context, and which program is in use, 2D and cube map textures with
 //! their parameters (one that is a BO sibling, and one whose every image
-//! a `TextureImage` or a `TexImage` of RGBA bytes, a `TexStorage` of
-//! RGBA8, or a `TextureCopy` that gives unsigned bytes made, with the
-//! texels) and samplers with their parameters, up to `TEXTURE_RECORDS`
+//! a `TextureImage` or a `TexImage` of RGBA or RGB bytes, a `TexStorage`
+//! of RGBA8 or RGB8, or a `TextureCopy` that gives unsigned bytes made,
+//! with the texels) and samplers with their parameters, up to `TEXTURE_RECORDS`
 //! for one context, renderbuffers that are BO siblings or have no storage,
 //! framebuffer objects and their attachments, the vertex array state, the
 //! texture and the sampler that each texture unit holds, the viewport, the
@@ -104,8 +104,8 @@ pub(crate) struct Program {
 /// in the snapshot bytes: the `width * height * 4` RGBA8 bytes of each of
 /// `Carried::pbuffers`, in that order, the store of each buffer that has
 /// one, by its name, each program, by its name, and the
-/// `width * height * 4` RGBA8 bytes of each image of `Carried::images`
-/// that is not empty, by its texture, face and level.
+/// tight rows of each image of `Carried::images` that is not empty, by its
+/// texture, face and level.
 #[derive(Debug, Default)]
 pub(crate) struct Contents {
     pub pbuffers: Vec<u32>,
@@ -193,12 +193,25 @@ struct Attrib {
     current: Option<Current>,
 }
 
-/// An image of RGBA bytes of a texture: its width and height, and its
-/// internal format, `tex::RGBA` or `tex::RGBA8`.
+/// An image of unsigned bytes of a texture: its width and height, and its
+/// internal format, `tex::RGBA`, `tex::RGBA8`, `tex::RGB` or `tex::RGB8`.
 #[derive(Clone, Copy, Debug)]
-struct Image {
-    size: [i32; 2],
+pub(crate) struct Image {
+    pub size: [i32; 2],
     internalformat: u32,
+}
+
+impl Image {
+    /// The format of its texels: `tex::RGBA` or `tex::RGB`.
+    pub fn format(&self) -> u32 {
+        if matches!(self.internalformat, tex::RGB | tex::RGB8) { tex::RGB } else { tex::RGBA }
+    }
+
+    /// The bytes of its tight rows.
+    fn bytes(&self) -> u64 {
+        let [width, height] = self.size;
+        width as u64 * height as u64 * if self.format() == tex::RGB { 3 } else { 4 }
+    }
 }
 
 /// What the records of a context gave a texture.
@@ -307,11 +320,10 @@ impl Carried {
         &self.pbuffers[..self.pbuffer_count]
     }
 
-    /// Each image that `streams` writes, as its texture, face, level, width
-    /// and height.
-    pub fn images(&self) -> impl Iterator<Item = (u32, u32, i32, [i32; 2])> {
+    /// Each image that `streams` writes, with its texture, face and level.
+    pub fn images(&self) -> impl Iterator<Item = (u32, u32, i32, Image)> {
         self.textures.iter().flat_map(|(&texture, recorded)| {
-            recorded.images.iter().map(move |(&(face, level), image)| (texture, face, level, image.size))
+            recorded.images.iter().map(move |(&(face, level), &image)| (texture, face, level, image))
         })
     }
 
@@ -444,16 +456,19 @@ impl Carried {
                 }
             }
             Command::TextureImage(t) => {
-                if (t.format, t.type_) == (tex::RGBA, tex::UNSIGNED_BYTE) {
-                    self.image(t.texture, t.face, t.level, [t.width, t.height], tex::RGBA);
+                if matches!(t.format, tex::RGBA | tex::RGB) && t.type_ == tex::UNSIGNED_BYTE {
+                    self.image(t.texture, t.face, t.level, [t.width, t.height], t.format);
                 } else {
                     self.unwritten(t.texture);
                 }
             }
             Command::TexImage(t) => {
-                let bytes = (t.format, t.type_) == (tex::RGBA, tex::UNSIGNED_BYTE);
-                let flat = tex::face_target(t.target).is_some();
-                if flat && bytes && matches!(t.internalformat, tex::RGBA | tex::RGBA8) {
+                let bytes = t.type_ == tex::UNSIGNED_BYTE
+                    && matches!(
+                        (t.internalformat, t.format),
+                        (tex::RGBA | tex::RGBA8, tex::RGBA) | (tex::RGB | tex::RGB8, tex::RGB)
+                    );
+                if tex::face_target(t.target).is_some() && bytes {
                     self.image(t.texture, t.target, t.level, [t.width, t.height], t.internalformat);
                 } else {
                     self.unwritten(t.texture);
@@ -465,13 +480,13 @@ impl Carried {
                     tex::TEXTURE_CUBE_MAP => CUBE_FACES,
                     _ => return self.unwritten(t.texture),
                 };
-                if t.internalformat != tex::RGBA8 {
+                if !matches!(t.internalformat, tex::RGBA8 | tex::RGB8) {
                     return self.unwritten(t.texture);
                 }
                 self.empty(t.texture);
                 for (face, level) in faces.flat_map(|face| (0..t.levels).map(move |level| (face, level))) {
                     let size = [(t.width >> level).max(1), (t.height >> level).max(1)];
-                    self.image(t.texture, face, level, size, tex::RGBA8);
+                    self.image(t.texture, face, level, size, t.internalformat);
                 }
                 if let Some(recorded) = self.textures.get_mut(&t.texture) {
                     recorded.levels = t.levels;
@@ -513,11 +528,13 @@ impl Carried {
             }
             // The storage of a BO takes the place of every image.
             Command::TextureFromBo { texture, .. } => self.empty(texture),
-            // A copy into an image of RGBA8, and a copy into one of RGBA
-            // from a window, give unsigned bytes. Any other copy into an
-            // image of RGBA gives the components of its source.
+            // A copy into an image of RGBA8 or RGB8, and a copy into one of
+            // RGBA or RGB from a window, give unsigned bytes. Any other
+            // copy into an image of RGBA or RGB gives the components of its
+            // source.
             Command::TextureCopy(t) => {
-                let bytes = t.internalformat == tex::RGBA8 || (t.flip_y && t.internalformat == tex::RGBA);
+                let bytes = matches!(t.internalformat, tex::RGBA8 | tex::RGB8)
+                    || (t.flip_y && matches!(t.internalformat, tex::RGBA | tex::RGB));
                 if bytes {
                     self.image(t.texture, t.face, t.level, [t.width, t.height], t.internalformat);
                 } else {
@@ -606,7 +623,7 @@ impl Carried {
     /// Whether `streams` writes everything the context holds.
     pub fn carries(&self, live: &Live) -> bool {
         let stores = live.stores.values().map(|store| u64::from(store.size));
-        let texels = self.images().map(|(_, _, _, [width, height])| width as u64 * height as u64 * 4);
+        let texels = self.images().map(|(_, _, _, image)| image.bytes());
         !self.unknown
             && self.unwritten.is_empty()
             && live.textures.values().all(|&target| matches!(target, tex::TEXTURE_2D | tex::TEXTURE_CUBE_MAP))
@@ -739,13 +756,14 @@ impl Carried {
                 out.room(1, 0);
                 out.command(Command::TexStorage(storage));
             }
-            for (&(face, level), &Image { size: [width, height], internalformat }) in &recorded.images {
+            for (&(face, level), image) in &recorded.images {
+                let Image { size: [width, height], internalformat } = *image;
                 out.room(1, 1);
                 let buffer = match contents.images.get(&(texture, face, level)) {
-                    Some(&at) => out.entry(Entry::Data { at, len: width as u32 * height as u32 * 4 }),
+                    Some(&at) => out.entry(Entry::Data { at, len: image.bytes() as u32 }),
                     None => tex::NO_BUFFER,
                 };
-                let (format, type_, buffer_offset) = (tex::RGBA, tex::UNSIGNED_BYTE, 0);
+                let (format, type_, buffer_offset) = (image.format(), tex::UNSIGNED_BYTE, 0);
                 let depth = 1;
                 out.command(if levels != 0 {
                     let (x, y, z) = (0, 0, 0);
@@ -753,7 +771,7 @@ impl Carried {
                     Command::TexSubImage(TexSubImage {
                         texture, target, level, x, y, z, width, height, depth, format, type_, buffer, buffer_offset,
                     })
-                } else if internalformat == tex::RGBA8 {
+                } else if matches!(internalformat, tex::RGBA8 | tex::RGB8) {
                     let target = face;
                     Command::TexImage(TexImage {
                         texture, target, level, internalformat, width, height, depth, format, type_, buffer,

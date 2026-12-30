@@ -124,7 +124,8 @@ export function createWebgl2Backend(context: KgpuWebgl2Context, onLost: () => vo
       postReadback: () => -EINVAL,
       runChecked: () => {},
       snapshotRelease: () => { restoring = undefined; },
-      snapshotKeep: () => { throw new Error('no streams of a checkpoint here'); },
+      snapshotKeep: (ptr: number, len: number) =>
+        begins(keeping, keeping.push(new Uint8Array(memory.buffer, ptr, len).slice()) - 1),
       snapshotSource: () => { throw new Error('no streams of a checkpoint here'); },
       diag: (ptr: number, len: number) => console.error(errors(ptr, len)),
       defect: (ptr: number, len: number) => { throw new Error(errors(ptr, len)); },

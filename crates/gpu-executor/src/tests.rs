@@ -5324,10 +5324,13 @@ fn a_restored_context_gets_its_textures_with_their_texels_and_its_units() {
     let mut exec = restored_from(&mut frozen);
     let reads: Vec<Call> =
         frozen.backend().calls.iter().filter(|call| matches!(call, Call::TextureRead { .. })).cloned().collect();
+    let read = |level, width, height| Call::TextureRead {
+        context: 1, texture: 9, face: tex::TEXTURE_2D, level, width, height, format: tex::RGBA,
+    };
     assert_eq!(reads, [
-        Call::TextureRead { context: 1, texture: 9, face: tex::TEXTURE_2D, level: 0, width: 4, height: 2 },
-        Call::TextureRead { context: 1, texture: 9, face: tex::TEXTURE_2D, level: 1, width: 2, height: 1 },
-        Call::TextureRead { context: 1, texture: 9, face: tex::TEXTURE_2D, level: 2, width: 1, height: 1 },
+        read(0, 4, 2),
+        read(1, 2, 1),
+        read(2, 1, 1),
     ]);
     assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
     // The texture that carries the color of the pbuffer is gone first.
@@ -5508,6 +5511,11 @@ fn a_restored_context_gets_its_sized_images_and_its_storage() {
         Command::FramebufferBind { framebuffer: 0 },
         texture_2d(14),
         Command::TextureCopy(TextureCopy { flip_y: true, ..copied(14) }),
+        // Images of RGB bytes, with and without a storage.
+        texture_2d(15),
+        Command::TextureImage(image(15, tex::TEXTURE_2D, 2, 1, tex::NO_BUFFER)),
+        texture_2d(16),
+        Command::TexStorage(storage_2d(16, 1, tex::RGB8, 1)),
     ]);
     let restore = control(SubmissionKind::ContextRestore, 1);
     // Each image has its own entry of the stream, after the three of the
@@ -5545,6 +5553,22 @@ fn a_restored_context_gets_its_sized_images_and_its_storage() {
         image(13, 0, tex::RGBA8, 1, 1, 10, 144),
         create(14),
         image(14, 0, tex::RGBA, 1, 1, 11, 148),
+        create(15),
+        Call::TextureImage {
+            context: 1,
+            image: crate::tests::image(15, tex::TEXTURE_2D, 2, 1, 12),
+            src: Some(vec![ext(152, 6)]),
+        },
+        create(16),
+        Call::TexStorage { context: 1, storage: storage_2d(16, 1, tex::RGB8, 1) },
+        Call::TextureSubImage {
+            context: 1,
+            image: TextureSubImage {
+                texture: 16, face: tex::TEXTURE_2D, level: 0, x: 0, y: 0, width: 1, height: 1, format: tex::RGB,
+                type_: tex::UNSIGNED_BYTE, buffer: 13, buffer_offset: 0,
+            },
+            src: vec![ext(158, 3)],
+        },
     ];
     let mut exec = restored_from(&mut frozen);
     assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
@@ -5616,11 +5640,11 @@ fn a_texture_that_no_checkpoint_writes_loses_its_context_while_it_lives() {
     let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
     let restore = control(SubmissionKind::ContextRestore, 1);
     let copy = copied(9);
-    let rgb8 = tex_image(9, tex::TEXTURE_2D, tex::RGB8, tex::RGB, tex::UNSIGNED_BYTE, tex::NO_BUFFER);
-    let storage = storage_2d(9, 1, tex::RGB8, 1);
+    let luminance = tex_image(9, tex::TEXTURE_2D, tex::LUMINANCE, tex::LUMINANCE, tex::UNSIGNED_BYTE, tex::NO_BUFFER);
+    let storage = storage_2d(9, 1, tex::R8, 1);
     for unwritten in [
-        Command::TextureImage(image(9, tex::TEXTURE_2D, 1, 1, tex::NO_BUFFER)),
-        Command::TexImage(rgb8),
+        Command::TextureImage(texture_image(&luminance)),
+        Command::TexImage(luminance),
         Command::TexStorage(storage),
         Command::TextureCopy(copy),
         Command::GenerateMipmap { texture: 9 },

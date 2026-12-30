@@ -571,13 +571,13 @@ it("keeps the GL context of a copy, and the pixels that it drew in a GPU buffer 
   // names it.
   expect(checkpoint.device?.map((run) => run.byteLength).slice(0, 3)).toEqual([16 + 20 + 12, 64 * 64 * 4, 64 * 64 * 4]);
   expect(Array.from(new Float32Array(checkpoint.device![3]!.slice().buffer))).toEqual([-1, -1, 3, -1, -1, 3]);
-  expect(checkpoint.device).toHaveLength(16);
+  expect(checkpoint.device).toHaveLength(17);
   // The context reads the pixel it drew, and clears with the color it set
   // before the freeze. It then draws the triangle of its buffer with its
   // program, in the color of the uniform it set before the freeze, and
   // reads the texel it gave its texture.
   expect(await paintedCopyPrints(checkpoint, pid)).toBe(
-    "status 0x0\nread 51 102 153 255\ncleared 102 153 204 255\ndrew 204 153 102 255\ntexel 10 20 30 40\nface 55 60 70 80\n"
+    "status 0x0\nread 51 102 153 255\ncleared 102 153 204 255\ndrew 204 153 102 255\ntexel 10 20 30 40\nface 55 60 70 80\nrgb 90 91 92 255\n"
       + "kept 204 153 102 255\n",
   );
 

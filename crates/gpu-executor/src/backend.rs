@@ -823,12 +823,13 @@ pub trait Backend {
     /// `UniformData` carries them: `false` for a location the link found
     /// inactive.
     fn uniform_read(&mut self, context: u32, program: u32, location: u32, type_: u32, out: &mut [u32]) -> Result<bool, i32>;
-    /// Append the `width * height * 4` RGBA8 bytes of image `level` of
-    /// face `face` (`tex::TEXTURE_2D` or a cube face) of texture `texture`
-    /// of `context`, an RGBA image of that size, in the order a
-    /// `TextureImage` takes them, to the snapshot bytes the shell keeps:
-    /// where they begin there.
-    fn texture_read(&mut self, context: u32, texture: u32, face: u32, level: i32, width: u32, height: u32)
+    /// Append the tight rows of image `level` of face `face`
+    /// (`tex::TEXTURE_2D` or a cube face) of texture `texture` of
+    /// `context`, an image of `size` whose texels are unsigned bytes of
+    /// `format` (`tex::RGBA` or `tex::RGB`), in the order a `TextureImage`
+    /// takes them, to the snapshot bytes the shell keeps: where they begin
+    /// there.
+    fn texture_read(&mut self, context: u32, texture: u32, face: u32, level: i32, size: [u32; 2], format: u32)
     -> Result<u32, i32>;
     /// Append `bytes` to the snapshot bytes the shell keeps: where they
     /// begin there.
@@ -1403,6 +1404,7 @@ pub enum Call {
         level: i32,
         width: u32,
         height: u32,
+        format: u32,
     },
     SourceRead {
         context: u32,
@@ -2162,10 +2164,12 @@ impl Backend for RecordingBackend {
         out.fill(location);
         Ok(true)
     }
-    fn texture_read(&mut self, context: u32, texture: u32, face: u32, level: i32, width: u32, height: u32)
+    fn texture_read(&mut self, context: u32, texture: u32, face: u32, level: i32, size: [u32; 2], format: u32)
     -> Result<u32, i32> {
-        self.record(Call::TextureRead { context, texture, face, level, width, height })?;
-        self.snapshot_keep(&alloc::vec![0; (width * height * 4) as usize])
+        let [width, height] = size;
+        self.record(Call::TextureRead { context, texture, face, level, width, height, format })?;
+        let texel = if format == kgpu_stream::tex::RGB { 3 } else { 4 };
+        self.snapshot_keep(&alloc::vec![0; (width * height * texel) as usize])
     }
     fn snapshot_keep(&mut self, bytes: &[u8]) -> Result<u32, i32> {
         let at = self.snapshot.len() as u32;

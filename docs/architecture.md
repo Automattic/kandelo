@@ -1742,14 +1742,15 @@ and their attachments, the vertex array state, the texture and the sampler
 that each texture unit holds, the viewport, the clear color, the
 clear-time and draw-time state, and which surface and framebuffer object
 are bound. A texture is carried when it is a sibling of a buffer object,
-or when each of its images is of RGBA bytes: one that a `TextureImage` or
-`TexImage` record made with the internal format RGBA or RGBA8, one of a
-`TexStorage` record of RGBA8, or one that a `TextureCopy` record made with
-the internal format RGBA8, or with RGBA from a window. A copy into an
-image of RGBA from a pbuffer or a framebuffer object is not carried,
-because the image takes the components of its source. The executor reads
-the texels of each image back from the renderer, and a texture with a
-storage gets a storage again.
+or when each of its images is of RGBA or RGB unsigned bytes: one that a
+`TextureImage` or `TexImage` record made with the internal format RGBA,
+RGBA8, RGB or RGB8, one of a `TexStorage` record of RGBA8 or RGB8, or one
+that a `TextureCopy` record made with the internal format RGBA8 or RGB8,
+or with RGBA or RGB from a window. A copy into an image of RGBA or RGB
+from a pbuffer or a framebuffer object is not carried, because the image
+takes the components of its source. The executor reads the texels of each
+image back from the renderer, and a texture with a storage gets a storage
+again.
 The new executor compiles and links each program again from its sources,
 so a renderer that refuses them loses the context. A context that holds a
 3D or 2D array texture, a texture with an image of another format or from

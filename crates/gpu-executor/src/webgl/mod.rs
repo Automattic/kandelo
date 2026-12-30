@@ -1754,8 +1754,9 @@ impl Backend for WebglBackend {
         u32::try_from(at).map_err(|_| at)
     }
 
-    fn texture_read(&mut self, context: u32, name: u32, face: u32, level: i32, width: u32, height: u32)
+    fn texture_read(&mut self, context: u32, name: u32, face: u32, level: i32, size: [u32; 2], format: u32)
     -> Result<u32, i32> {
+        let [width, height] = size.map(|side| side as i32);
         self.alive()?;
         let framebuffer = scratch_framebuffer(&mut self.zero_target)?;
         let texture = self.bound_texture(context, name)?;
@@ -1772,12 +1773,21 @@ impl Backend for WebglBackend {
         gl::framebufferTexture2D(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, face, object, level);
         gl::readBuffer(COLOR_ATTACHMENT0);
         gl::pixelStorei(PACK_ALIGNMENT, 4);
-        let at = gl::readPixelsToSnapshot(0, 0, width as i32, height as i32);
+        // WebGL 2 reads every image of unsigned bytes as RGBA.
+        let at = if format == RGB {
+            let mut texels = alloc::vec![0; (width * height * 4) as usize];
+            gl::read_pixels_here(0, 0, width, height, RGBA, UNSIGNED_BYTE, &mut texels);
+            let rows: Vec<u8> = texels.chunks_exact(4).flat_map(|texel| &texel[..3]).copied().collect();
+            gl::snapshot_keep(&rows)
+        } else {
+            let at = gl::readPixelsToSnapshot(0, 0, width, height);
+            u32::try_from(at).map_err(|_| at)
+        };
         gl::framebufferTexture2D(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, 0, 0);
         gl::texParameteri(target, TEXTURE_BASE_LEVEL, base);
         gl::texParameteri(target, TEXTURE_MAX_LEVEL, max);
         self.held.bind_sentinel();
-        u32::try_from(at).map_err(|_| at)
+        at
     }
 
     fn source_read(&mut self, context: u32, program: u32, fragment: bool) -> Result<(u32, u32), i32> {
