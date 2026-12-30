@@ -1,0 +1,1 @@
+**Programs that take `O_WRONLY` as a sign that `open()` is declared build again.** `<stdlib.h>` and `<unistd.h>` defined `O_RDONLY` and `O_WRONLY`, which POSIX does not ask of them, without declaring `open()`. NetHack and others include `<fcntl.h>` only where these are undefined, so they stopped compiling. Both headers now define only the flags that POSIX.1-2024 lists for them.

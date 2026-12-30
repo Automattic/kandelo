@@ -38,4 +38,14 @@ describe.each(["wasm32", "wasm64"])("%s headers", (arch) => {
       `)).not.toThrow();
     }
   });
+
+  // NetHack includes <fcntl.h> only where O_WRONLY is undefined.
+  it.each(["stdlib.h", "unistd.h"])("<%s> doesn't suggest that open() is declared", (header) => {
+    expect(() => check(arch, `
+      #include <${header}>
+      #if defined O_RDONLY || defined O_WRONLY
+      #error "defined without open()"
+      #endif
+    `)).not.toThrow();
+  });
 });

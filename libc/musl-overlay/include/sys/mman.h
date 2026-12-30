@@ -8,6 +8,9 @@ extern "C" {
 
 /* POSIX.1-2024: O_* flags visible from <sys/mman.h> */
 #include <bits/open_flags.h>
+#define O_RDONLY  00
+#define O_WRONLY  01
+#define O_RDWR    02
 
 #define __NEED_mode_t
 #define __NEED_size_t

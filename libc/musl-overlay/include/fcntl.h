@@ -41,6 +41,9 @@ int posix_fallocate(int, off_t, off_t);
 #define O_TTY_INIT 0
 
 #define O_ACCMODE (03|O_SEARCH)
+#define O_RDONLY  00
+#define O_WRONLY  01
+#define O_RDWR    02
 
 /* POSIX.1-2024: close-on-fork */
 #define FD_CLOFORK 2
