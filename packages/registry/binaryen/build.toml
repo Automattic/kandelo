@@ -1,6 +1,7 @@
 script_path = "packages/registry/binaryen/build-binaryen.sh"
 inputs = [
   "packages/registry/binaryen/build-binaryen.sh",
+  "packages/registry/binaryen/patches/0001-end-threads-without-the-pool-lock.patch",
   "scripts/package-build-roots.sh",
   "scripts/install-local-binary.sh",
   "sdk/activate.sh",
@@ -8,4 +9,4 @@ inputs = [
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
-revision    = 2
+revision    = 3
