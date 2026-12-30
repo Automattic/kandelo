@@ -1,0 +1,83 @@
+// The contents of kgpu BOs across a machine checkpoint (crates/gpu-executor
+// `snapshot`) over the WebGL 2 double: one renderer reads each BO into
+// snapshot bytes, and a second renderer, which stands for the GPU worker of
+// the host that restores the machine, fills its new BOs from them. No
+// executor: each case calls the backend as the executor does.
+import { describe, expect, it } from 'vitest';
+import { EINVAL, createWebgl2Backend, type KgpuWebgl2Context } from './support/kgpu-webgl-backend';
+import { createWebGL2Context } from './support/kgpu-webgl2-double';
+
+const COLOR_BIT = 0x4000, SCISSOR_TEST = 0x0c11;
+
+/** A renderer whose context 1 draws into BO `bo` (4x2), the frame of window
+ * surface 1. */
+function renderer(bo: number, rgbOnly: boolean, snapshot?: Uint8Array[]) {
+  const double = createWebGL2Context() as unknown as KgpuWebgl2Context;
+  const b = createWebgl2Backend(double, () => {}, snapshot ? { snapshot } : {});
+  expect(b.createContext(1)).toBe(0);
+  expect(b.boCreate(bo, 4, 2, rgbOnly)).toBe(0);
+  const window = () => {
+    expect(b.surfaceBo(1, 1, bo, 4, 2, rgbOnly, 0, 0, 0)).toBe(0);
+    expect(b.surfaceColor(1, 1, bo)).toBe(0);
+    b.bindSurface(1, 1);
+  };
+  const read = () => {
+    const out = new Uint8Array(4 * 2 * 4);
+    expect(b.readPixels(1, 0, 0, 4, 2, out)).toBe(0);
+    return Array.from(out);
+  };
+  return { b, window, read, gl: double.gl as unknown as { getError(): number } };
+}
+
+/** Clear the left half of the bound 4x2 window to `left` and the bottom
+ * right pixel to `corner`. */
+function paint(b: ReturnType<typeof renderer>['b'], left: number[], corner: number[]) {
+  b.setEnabled(1, SCISSOR_TEST, true);
+  for (const [rect, color] of [[[0, 0, 2, 2], left], [[3, 0, 1, 1], corner]] as const) {
+    b.scissor(1, ...rect);
+    b.clearColor(1, ...color);
+    expect(b.clear(1, COLOR_BIT)).toBe(0);
+  }
+  b.setEnabled(1, SCISSOR_TEST, false);
+}
+
+describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
+  it.each([
+    ['an RGBA BO', false, [0, 0, 0, 0]],
+    ['an RGB BO', true, [0, 0, 0, 255]],
+  ])('gives %s of a second renderer the pixels the first one drew', (_name, rgbOnly, untouched) => {
+    const frozen = renderer(3, rgbOnly);
+    frozen.window();
+    paint(frozen.b, [1, 0, 0, 1], [0, 0, 1, 0.5]);
+    const drawn = frozen.read();
+    expect(drawn.slice(0, 4)).toEqual([255, 0, 0, 255]);
+    expect(drawn.slice(8, 12)).toEqual(untouched);
+    expect(frozen.b.boCreate(5, 1, 1, false)).toBe(0);
+    expect(frozen.b.boRead(5, 1, 1)).toBe(0);
+    expect(frozen.b.boRead(3, 4, 2)).toBe(4);
+    expect(frozen.b.kept().map(run => run.byteLength)).toEqual([4, 32]);
+    expect(frozen.read(), 'a read for a checkpoint leaves the BO as it was').toEqual(drawn);
+    expect(frozen.gl.getError()).toBe(0);
+
+    const copy = renderer(3, rgbOnly, frozen.b.kept());
+    expect(copy.b.boFill(3, 4, 2, rgbOnly, 4)).toBe(0);
+    copy.window();
+    expect(copy.read()).toEqual(drawn);
+    expect(copy.gl.getError()).toBe(0);
+
+    // What the copy draws next lands on the restored pixels.
+    paint(copy.b, [0, 1, 0, 1], [0, 0, 1, 0.5]);
+    paint(frozen.b, [0, 1, 0, 1], [0, 0, 1, 0.5]);
+    expect(copy.read()).toEqual(frozen.read());
+  });
+
+  it('refuses contents that its snapshot bytes do not hold', () => {
+    const frozen = renderer(3, false);
+    expect(frozen.b.boRead(3, 4, 2)).toBe(0);
+    const copy = renderer(3, false, frozen.b.kept());
+    expect(copy.b.boFill(3, 4, 2, false, 1)).toBe(-EINVAL);
+    copy.b.snapshotRelease();
+    expect(copy.b.boFill(3, 4, 2, false, 0), 'the shell let the bytes go').toBe(-EINVAL);
+    expect(renderer(3, false).b.boFill(3, 4, 2, false, 0), 'a renderer started without a snapshot').toBe(-EINVAL);
+  });
+});

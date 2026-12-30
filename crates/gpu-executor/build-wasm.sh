@@ -31,7 +31,7 @@ fi
 # 2 MiB initial, 256 MiB maximum: room for a maximal record and stream plus
 # per-context state, while bounding what one worker can reserve.
 export RUSTFLAGS="-C target-feature=+bulk-memory -Zunstable-options -C panic=immediate-abort -C opt-level=z -C link-arg=--no-entry -C link-arg=--import-memory -C link-arg=--export-memory -C link-arg=--initial-memory=2097152 -C link-arg=--max-memory=268435456"
-for name in ge_version ge_interface ge_open ge_alloc ge_free ge_submissions ge_next ge_handle ge_flush ge_poll ge_pending ge_vblank ge_clock ge_frame ge_timer ge_capture ge_replay_feed ge_replay_finish ge_replay_message; do
+for name in ge_version ge_interface ge_open ge_alloc ge_free ge_submissions ge_next ge_handle ge_flush ge_poll ge_pending ge_vblank ge_clock ge_frame ge_timer ge_snapshot ge_restore ge_capture ge_replay_feed ge_replay_finish ge_replay_message; do
     RUSTFLAGS="$RUSTFLAGS -C link-arg=--export=$name"
 done
 cargo rustc --release -p kandelo-gpu-executor --bin kandelo-gpu-executor-module \
@@ -64,7 +64,7 @@ for (const { module: from, name, kind } of imports) {
 }
 if (!imports.some(({ module: from }) => from === "env")) throw new Error("Executor module does not import env.memory");
 const exportNames = WebAssembly.Module.exports(module).map((e) => e.name).sort();
-const expected = ["ge_alloc", "ge_capture", "ge_clock", "ge_flush", "ge_frame", "ge_free", "ge_handle", "ge_interface", "ge_next", "ge_open", "ge_pending", "ge_poll", "ge_replay_feed", "ge_replay_finish", "ge_replay_message", "ge_submissions", "ge_timer", "ge_vblank", "ge_version", "memory"];
+const expected = ["ge_alloc", "ge_capture", "ge_clock", "ge_flush", "ge_frame", "ge_free", "ge_handle", "ge_interface", "ge_next", "ge_open", "ge_pending", "ge_poll", "ge_replay_feed", "ge_replay_finish", "ge_replay_message", "ge_restore", "ge_snapshot", "ge_submissions", "ge_timer", "ge_vblank", "ge_version", "memory"];
 if (JSON.stringify(exportNames) !== JSON.stringify(expected)) {
   throw new Error(`Executor module exports ${exportNames.join(",")}, expected ${expected.join(",")}`);
 }

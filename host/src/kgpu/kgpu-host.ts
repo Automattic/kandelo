@@ -47,12 +47,14 @@ import {
   KGPU_FRAME,
   KGPU_FRAME_ACK,
   KGPU_READBACK,
+  KGPU_SNAPSHOT,
   type GpuWorkerInit,
   type KgpuFrameAck,
   type KgpuFrameMessage,
   type KgpuExecutorSource,
   type KgpuReadback,
   type KgpuRenderer,
+  type KgpuSnapshot,
 } from "./protocol";
 
 /** What the kernel worker records of a relayed frame (`onFrame`). */
@@ -167,6 +169,9 @@ interface Session {
   failing: boolean;
   /** Readbacks not yet written, in order. */
   readbacks: KgpuReadback[];
+  /** A `snapshot()` call: whether the worker was asked, what it answered,
+   * and the call's promise. */
+  snapshot?: { asked: boolean; answer?: Uint8Array[]; settle: (snapshot: Uint8Array[] | null) => void };
 }
 
 export class KgpuHost {
@@ -187,6 +192,9 @@ export class KgpuHost {
   #displaySequence = 0;
   #displayPending: { sequence: number; session: Session; own: number } | null = null;
   readonly #stats = { workersStarted: 0, resets: 0, submittedBytes: 0, ringFullStalls: 0, completions: 0 };
+  /** The device contents of the checkpoint this machine was restored from,
+   * for the first worker (`restoreFrom`). */
+  #restoring: Uint8Array[] | undefined;
 
   constructor(options: KgpuHostOptions) {
     this.#options = options;
@@ -250,6 +258,29 @@ export class KgpuHost {
     await new Promise<void>((resolve, reject) => { this.#restarts.push({ resolve, reject }); });
   }
 
+  /**
+   * The device contents of a frozen machine, for a machine checkpoint: what
+   * the GPU worker holds and the kernel memory does not, as bytes that only
+   * the executor reads (`KgpuSnapshot`). Null when no worker runs, and when
+   * the worker fails before it answers: the copy then starts with an empty
+   * device, as after a reset. Settles once the worker has run every record
+   * of the kernel and the kernel has every completion of them.
+   */
+  snapshot(): Promise<Uint8Array[] | null> {
+    const session = this.#session;
+    if (this.#closed || !session || session.failing || session.snapshot) return Promise.resolve(null);
+    return new Promise((settle) => {
+      session.snapshot = { asked: false, settle };
+      this.#schedulePump();
+    });
+  }
+
+  /** A restored machine: the first worker gets the device contents of its
+   * checkpoint (`GpuWorkerInit.snapshot`). */
+  restoreFrom(snapshot: Uint8Array[]): void {
+    this.#restoring = snapshot;
+  }
+
   /** Kernel teardown: stop the worker. The kernel hears nothing more; it is
    * going away. */
   async terminate(): Promise<void> {
@@ -260,6 +291,7 @@ export class KgpuHost {
     if (!session) return;
     session.failing = true;
     session.port.close();
+    session.snapshot?.settle(null);
     await session.handle.terminate();
   }
 
@@ -294,12 +326,16 @@ export class KgpuHost {
     channel.port1.onmessage = (event: MessageEvent) => {
       if (event.data === null || event.data === undefined) this.onDoorbell();
       else if ((event.data as { type?: unknown }).type === KGPU_FRAME) this.#frame(session, event.data);
+      else if ((event.data as { type?: unknown }).type === KGPU_SNAPSHOT) this.#snapshot(session, event.data);
       else this.#readback(session, event.data);
     };
     // The display size reported so far goes to every new worker.
     if (this.#displaySize) channel.port1.postMessage({ type: KGPU_DISPLAY_SIZE, ...this.#displaySize });
+    const snapshot = this.#restoring;
+    this.#restoring = undefined;
     const init: GpuWorkerInit = {
       type: GPU_WORKER_INIT,
+      ...(snapshot === undefined ? {} : { snapshot }),
       groupMemory: memory,
       submissions: session.submissions.buffer,
       completions: session.completions.buffer,
@@ -359,6 +395,7 @@ export class KgpuHost {
     if (session.failing) return;
     session.failing = true;
     session.port.close();
+    session.snapshot?.settle(null);
     if (this.#session !== session) return;
     void (async () => {
       try { await session.handle.terminate(); }
@@ -468,8 +505,20 @@ export class KgpuHost {
     }
     if (s.submissions.wakeConsumer()) doorbell = true;
     // 4. Sleep only with nothing left to do.
-    if (s.readbacks.length > 0 || !s.completions.idle()) this.#pumpAgain = true;
+    const idle = s.readbacks.length === 0 && s.completions.idle();
+    if (!idle) this.#pumpAgain = true;
     if (doorbell) s.port.postMessage(null);
+    // 5. A snapshot: ask once every record is in the ring, and settle once
+    //    the kernel has every completion the worker pushed before its answer.
+    const snapshot = s.snapshot;
+    if (snapshot && !snapshot.asked && s.backlog.length === 0) {
+      snapshot.asked = true;
+      s.port.postMessage({ type: KGPU_SNAPSHOT });
+    }
+    if (snapshot?.answer && idle) {
+      s.snapshot = undefined;
+      snapshot.settle(snapshot.answer);
+    }
   }
 
   /** The display's size changed (`kmsSetDisplaySize` on a display
@@ -519,6 +568,19 @@ export class KgpuHost {
     if (this.#session === pending.session && !pending.session.failing) {
       pending.session.port.postMessage({ type: KGPU_FRAME_ACK, sequence: pending.own });
     }
+  }
+
+  /** The session's GPU worker answered `snapshot()`. */
+  #snapshot(s: Session, message: unknown): void {
+    const { snapshot } = message as Partial<KgpuSnapshot>;
+    const asked = s.snapshot;
+    if (this.#session !== s || s.failing) return;
+    if (!asked?.asked || asked.answer || !Array.isArray(snapshot) || !snapshot.every(run => run instanceof Uint8Array)) {
+      this.#fail(s, "the GPU worker sent a malformed session message");
+      return;
+    }
+    asked.answer = snapshot;
+    this.#schedulePump();
   }
 
   /** A readback from the session's GPU worker. */

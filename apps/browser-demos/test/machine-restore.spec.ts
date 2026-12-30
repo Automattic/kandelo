@@ -4,20 +4,31 @@ import { expect, test } from "../playwright-test";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { groupedFixture } from "../../../host/test/support/grouped-fixture";
+import { assertFreshGpuExecutor } from "../../../host/test/support/kgpu-executor-fresh";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from "./support/browser-memory-boundary";
 
 // The browser half of host/test/machine-restore.test.ts: `checkpoint` copies
 // a frozen machine out of one BrowserKernel, and the `restore` option of
-// another runs it again.
+// another runs it again. The last test draws into a GPU buffer object with
+// the WebGL 2 of the browser, and reads its pixels in the copy.
 let ticker: ReturnType<typeof compileSdkFixture>;
+let painter: ReturnType<typeof compileSdkFixture>;
 test.use({ serviceWorkers: "block" });
 test.beforeAll(() => {
   test.setTimeout(600_000);
   ticker = compileSdkFixture(new URL("../../../host/test/fixtures/machine-freeze-ticker.c", import.meta.url), ["-pthread"], { forkInstrument: true });
+  assertFreshGpuExecutor(fileURLToPath(new URL("../../..", import.meta.url)));
+  painter = compileSdkFixture(
+    new URL("../../../host/test/fixtures/machine-restore-gl.c", import.meta.url),
+    ["libEGL.a", "libGLESv2.a", "libgbm.a", "libdrm.a"]
+      .map((archive) => fileURLToPath(new URL(`../../../sysroot/lib/${archive}`, import.meta.url))),
+    { forkInstrument: true },
+  );
 });
 test.afterAll(() => {
   ticker?.cleanup();
+  painter?.cleanup();
 });
 
 for (const kind of ["with direct syscalls on", "with direct syscalls off", "in a memory group"] as const) {
@@ -95,3 +106,82 @@ for (const kind of ["with direct syscalls on", "with direct syscalls off", "in a
     expect(await memoryBoundaryFailures(page)).toEqual([]);
   });
 }
+
+test("give the GPU buffer objects of a copy the pixels that the machine drew", async ({ page, baseURL }) => {
+  test.setTimeout(120_000);
+  const image = KandeloImageFs.create();
+  image.mkdir("/bin", 0o755);
+  image.mkdir("/tmp", 0o1777);
+  image.writeFile("/bin/probe", groupedFixture(readFileSync(painter.programPath)), 0o755);
+  const imageBytes = await image.saveImage();
+  for (const [path, bytes] of [
+    ["__restore_kernel", readFileSync(resolveBinary("kernel.wasm"))],
+    ["__restore_image", Buffer.from(imageBytes)],
+    ["__restore_executor", readFileSync(resolveBinary("kandelo_gpu_executor32.wasm"))],
+  ] as const) {
+    await page.route(`**/${path}`, route => route.fulfill({ body: bytes, contentType: "application/wasm" }));
+  }
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await installBrowserMemoryBoundaryProbe(page);
+  await page.goto(new URL("/trap-signal-test.html", baseURL).href);
+  const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+  try {
+    const result = await page.evaluate(async ({ url }) => {
+      const { BrowserKernel } = await import(/* @vite-ignore */ url);
+      const state = {
+        first: "", second: "", stderr: "", status: -1, device: [] as number[] | undefined,
+        diagnostics: [] as unknown[],
+      };
+      const probe: { kernels: { destroy(): Promise<void> }[] } = { kernels: [] };
+      (globalThis as any).__restoreProbe = probe;
+      const kernelWasm = await (await fetch("/__restore_kernel")).arrayBuffer();
+      const vfsImage = new Uint8Array(await (await fetch("/__restore_image")).arrayBuffer());
+      let pid = 0;
+      let exited!: (status: number) => void;
+      const exit = new Promise<number>(resolve => { exited = resolve; });
+      const start = async (output: "first" | "second", restore?: unknown) => {
+        const kernel = new BrowserKernel({ kernelOwnedFs: true, restore, gpuExecutorUrl: "/__restore_executor",
+          onStdout: (data: Uint8Array) => { state[output] += new TextDecoder().decode(data); },
+          onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
+          onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
+          onProcessEvent: (event: { kind: string; pid: number; exitStatus?: number }) => {
+            if (output === "second" && event.kind === "exit" && event.pid === pid) exited(event.exitStatus!);
+          },
+        });
+        probe.kernels.push(kernel);
+        await kernel.initFromImage({ kernelWasm, vfsImage: vfsImage.slice() });
+        return kernel;
+      };
+      const source = await start("first");
+      ({ pid } = await source.spawnFromVfs("/bin/probe", ["probe"], {
+        memoryGroup: { create: { memoryBytes: 2048 * 65536, maximumProcesses: 8, maximumTasks: 16, gpu: true } },
+      }));
+      while (!state.first.includes("ready\n")) await new Promise(resolve => setTimeout(resolve, 5));
+      await source.freeze(20_000);
+      const checkpoint = await source.checkpoint();
+      state.device = checkpoint.device?.map((run: Uint8Array) => run.byteLength);
+      await source.destroy();
+      probe.kernels.length = 0;
+      const target = await start("second", { checkpoint, timeoutMs: 20_000 });
+      await target.thaw();
+      target.appendStdinData(pid, new TextEncoder().encode("\n"));
+      state.status = await exit;
+      await target.destroy();
+      probe.kernels.length = 0;
+      return state;
+    }, { url: new URL(`/@fs${module}`, baseURL).href });
+    expect(result.stderr).toBe("kandelo-gl: glReadPixels: GPU context lost: EIO (renderer lost or device reset)\n");
+    expect(result.diagnostics).toEqual([]);
+    expect(result.first).toBe("drawn 51 102 153 255\nready\n");
+    expect(result.device).toEqual([8 + 20, 64 * 64 * 4]);
+    expect(result.second).toBe("status 0x507\nkept 51 102 153 255\n");
+    expect(result.status).toBe(0);
+  } finally {
+    await page.evaluate(async () => {
+      for (const kernel of (globalThis as any).__restoreProbe?.kernels ?? []) await kernel.destroy();
+    });
+  }
+  expect(errors).toEqual([]);
+  expect(await memoryBoundaryFailures(page)).toEqual([]);
+});

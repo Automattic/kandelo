@@ -1,0 +1,109 @@
+/*
+ * A program whose picture is in a GPU buffer object, for
+ * host/test/machine-restore.test.ts.
+ *
+ * It makes a 64x64 ARGB8888 GPU BO with gbm_bo_create, imports its dma-buf
+ * as an EGLImage, makes a renderbuffer its sibling and clears it through a
+ * framebuffer object. It prints "drawn r g b a", the pixel it reads back,
+ * then "ready", and waits for a byte on its standard input. The test
+ * freezes the machine there and restores it in a new host.
+ *
+ * With the byte it reads a pixel with its context and prints
+ * "status 0x...", the error of that read: a new host has lost the context.
+ * It then makes a second context, imports the same BO again, and prints
+ * "kept r g b a": the pixel that the BO holds now.
+ *
+ * WHY C: the test uses EGL, GLES and GBM as their C consumers do.
+ */
+#define EGL_EGLEXT_PROTOTYPES
+#define GL_GLEXT_PROTOTYPES
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES2/gl2.h>
+#include <GLES2/gl2ext.h>
+#include <fcntl.h>
+#include <gbm.h>
+#include <stdio.h>
+#include <unistd.h>
+
+#define SIZE 64
+
+static int fail(const char *call, unsigned error) {
+  printf("machine-restore-gl: %s failed: 0x%x\n", call, error);
+  return 1;
+}
+
+/* A new ES2 context of `dpy` that reports its loss, current on a new
+ * pbuffer, with a framebuffer object whose color is the BO of `prime`. */
+static int context_on_bo(EGLDisplay dpy, EGLConfig config, int prime) {
+  const EGLint surface_attribs[] = {EGL_WIDTH, SIZE, EGL_HEIGHT, SIZE, EGL_NONE};
+  EGLSurface surface = eglCreatePbufferSurface(dpy, config, surface_attribs);
+  const EGLint context_attribs[] = {
+      EGL_CONTEXT_MAJOR_VERSION, 2,
+      EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT, EGL_LOSE_CONTEXT_ON_RESET_EXT, EGL_NONE,
+  };
+  EGLContext context = eglCreateContext(dpy, config, EGL_NO_CONTEXT, context_attribs);
+  if (surface == EGL_NO_SURFACE || context == EGL_NO_CONTEXT || !eglMakeCurrent(dpy, surface, surface, context))
+    return fail("context setup", eglGetError());
+  const EGLint image_attribs[] = {
+      EGL_WIDTH, SIZE, EGL_HEIGHT, SIZE, EGL_LINUX_DRM_FOURCC_EXT, GBM_FORMAT_ARGB8888,
+      EGL_DMA_BUF_PLANE0_FD_EXT, prime, EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0,
+      EGL_DMA_BUF_PLANE0_PITCH_EXT, SIZE * 4, EGL_NONE,
+  };
+  EGLImageKHR image = eglCreateImageKHR(dpy, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, NULL, image_attribs);
+  if (image == EGL_NO_IMAGE_KHR) return fail("eglCreateImageKHR", eglGetError());
+  GLuint rb, fb;
+  glGenRenderbuffers(1, &rb);
+  glBindRenderbuffer(GL_RENDERBUFFER, rb);
+  glEGLImageTargetRenderbufferStorageOES(GL_RENDERBUFFER, (GLeglImageOES)image);
+  glGenFramebuffers(1, &fb);
+  glBindFramebuffer(GL_FRAMEBUFFER, fb);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
+  GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+  return status == GL_FRAMEBUFFER_COMPLETE ? 0 : fail("glCheckFramebufferStatus", status);
+}
+
+static int print_pixel(const char *name) {
+  unsigned char pixel[4] = {0};
+  glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+  GLenum error = glGetError();
+  if (error != GL_NO_ERROR) return fail("glReadPixels", error);
+  printf("%s %u %u %u %u\n", name, pixel[0], pixel[1], pixel[2], pixel[3]);
+  return 0;
+}
+
+int main(void) {
+  setvbuf(stdout, NULL, _IONBF, 0);
+  int drm = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+  struct gbm_device *gbm = drm < 0 ? NULL : gbm_create_device(drm);
+  struct gbm_bo *bo = gbm ? gbm_bo_create(gbm, SIZE, SIZE, GBM_FORMAT_ARGB8888, GBM_BO_USE_RENDERING) : NULL;
+  int prime = bo ? gbm_bo_get_fd(bo) : -1;
+  if (prime < 0) return fail("gbm_bo_get_fd", 0);
+
+  EGLDisplay dpy = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
+  if (dpy == EGL_NO_DISPLAY || !eglInitialize(dpy, NULL, NULL)) return fail("eglInitialize", eglGetError());
+  const EGLint config_attribs[] = {
+      EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+      EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE,
+  };
+  EGLConfig config;
+  EGLint count = 0;
+  if (!eglChooseConfig(dpy, config_attribs, &config, 1, &count) || count < 1) return fail("eglChooseConfig", eglGetError());
+
+  if (context_on_bo(dpy, config, prime)) return 1;
+  glViewport(0, 0, SIZE, SIZE);
+  glClearColor(0.2f, 0.4f, 0.6f, 1.0f);
+  glClear(GL_COLOR_BUFFER_BIT);
+  glFinish();
+  if (print_pixel("drawn")) return 1;
+
+  printf("ready\n");
+  char byte;
+  if (read(0, &byte, 1) != 1) return fail("read", 0);
+
+  unsigned char pixel[4];
+  glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+  printf("status 0x%x\n", glGetError());
+  if (context_on_bo(dpy, config, prime) || print_pixel("kept")) return 1;
+  return 0;
+}

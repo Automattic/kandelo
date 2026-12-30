@@ -81,13 +81,18 @@ export interface TestBackend {
   takeFrame(): Frame | null;
   isLost(): boolean;
   extension(name: string): boolean;
+  /** The runs of contents that `boRead` has appended, in order. */
+  kept(): Uint8Array[];
 }
 
 /** The renderer over `context`. */
 export function createWebgl2Backend(context: KgpuWebgl2Context, onLost: () => void = () => {},
-  options: GlOptions & { display?: boolean } = {}): TestBackend & Omit<WebglBackend, keyof TestBackend> {
+  options: GlOptions & { display?: boolean; snapshot?: Uint8Array[] } = {}): TestBackend & Omit<WebglBackend, keyof TestBackend> {
   const memory = new WebAssembly.Memory({ initial: 32, maximum: 4096 });
   let read = new Uint8Array(0), frame: Frame | null = null;
+  const keeping: Uint8Array[] = [];
+  let restoring = options.snapshot;
+  const begins = (runs: Uint8Array[], index: number) => runs.slice(0, index).reduce((at, run) => at + run.byteLength, 0);
   const errors = (ptr: number, len: number) => new TextDecoder().decode(new Uint8Array(memory.buffer, ptr, len));
   const gl = createGlImports(context, {
     memory,
@@ -99,6 +104,8 @@ export function createWebgl2Backend(context: KgpuWebgl2Context, onLost: () => vo
     },
     plane: () => { throw new Error('no CPU planes here'); },
     stage: (_context, _seqno, _entry, _at, bytes) => { read = bytes; },
+    keep: bytes => begins(keeping, keeping.push(bytes) - 1),
+    kept: at => restoring?.find((_, index) => begins(restoring!, index) === at) ?? -EINVAL,
   }, onLost, options);
   const instance = new WebAssembly.Instance(rendererModule(), {
     env: { memory },
@@ -115,6 +122,7 @@ export function createWebgl2Backend(context: KgpuWebgl2Context, onLost: () => vo
       },
       postReadback: () => -EINVAL,
       runChecked: () => {},
+      snapshotRelease: () => { restoring = undefined; },
       diag: (ptr: number, len: number) => console.error(errors(ptr, len)),
       defect: (ptr: number, len: number) => { throw new Error(errors(ptr, len)); },
       captureWrite: () => {}, captureCopy: () => {}, replayBacking: () => -EINVAL, replayPoke: () => -EINVAL,
@@ -164,6 +172,7 @@ export function createWebgl2Backend(context: KgpuWebgl2Context, onLost: () => vo
     takeFrame: () => { const taken = frame; frame = null; return taken; },
     isLost: () => call('isLost', []) !== 0,
     extension: name => call('extension', [name]) !== 0,
+    kept: () => keeping,
   };
   call('open', [options.display === true]);
   return new Proxy(own, {

@@ -795,6 +795,17 @@ pub trait Backend {
     /// Zero BO `bo`, which a faulted run wrote (ruling G4): every channel,
     /// whatever write masks or scissor any context set.
     fn zero_bo(&mut self, bo: u32) -> Result<(), i32>;
+    /// Append the `width * height * 4` RGBA8 bytes of BO `bo`, in the order
+    /// it is stored, to the snapshot bytes the shell keeps
+    /// (`crate::snapshot`): where they begin there, or `None` with no
+    /// renderer, which stores nothing.
+    fn bo_read(&mut self, bo: u32, width: u32, height: u32) -> Result<Option<u32>, i32>;
+    /// Give BO `bo` the RGBA8 bytes at `at` of the snapshot bytes the shell
+    /// was started with.
+    fn bo_fill(&mut self, bo: u32, width: u32, height: u32, rgb_only: bool, at: u32) -> Result<(), i32>;
+    /// No later `bo_fill` comes: the shell lets the snapshot bytes it was
+    /// started with go.
+    fn snapshot_release(&mut self);
     /// Texture `texture` of `context` (2D) becomes a sibling of BO `bo`:
     /// its level 0 is the BO's storage, sampled with the texture's own
     /// parameters. Re-specifying or destroying the texture ends it.
@@ -1336,6 +1347,19 @@ pub enum Call {
         context: u32,
         framebuffer: u32,
     },
+    SnapshotRelease,
+    BoRead {
+        bo: u32,
+        width: u32,
+        height: u32,
+    },
+    BoFill {
+        bo: u32,
+        width: u32,
+        height: u32,
+        rgb_only: bool,
+        at: u32,
+    },
     BoCreate {
         bo: u32,
         width: u32,
@@ -1457,6 +1481,8 @@ pub struct RecordingBackend {
     pub uniform_result: Result<(), i32>,
     /// What `bo_create` answers (after recording the call).
     pub bo_create_result: Result<(), i32>,
+    /// How many snapshot bytes `bo_read` has appended.
+    pub snapshot_bytes: u32,
     /// What `zero_bo` answers (after recording the call).
     pub zero_bo_result: Result<(), i32>,
     /// What `present` answers (after recording the call).
@@ -1522,6 +1548,7 @@ impl RecordingBackend {
             create_program_result: Ok(()),
             uniform_result: Ok(()),
             bo_create_result: Ok(()),
+            snapshot_bytes: 0,
             zero_bo_result: Ok(()),
             present_result: Ok(true),
             lose_on_create_program: false,
@@ -2038,6 +2065,18 @@ impl Backend for RecordingBackend {
     }
     fn bo_destroy(&mut self, bo: u32) {
         let _ = self.record(Call::BoDestroy { bo });
+    }
+    fn bo_read(&mut self, bo: u32, width: u32, height: u32) -> Result<Option<u32>, i32> {
+        self.record(Call::BoRead { bo, width, height })?;
+        let at = self.snapshot_bytes;
+        self.snapshot_bytes += width * height * 4;
+        Ok(Some(at))
+    }
+    fn bo_fill(&mut self, bo: u32, width: u32, height: u32, rgb_only: bool, at: u32) -> Result<(), i32> {
+        self.record(Call::BoFill { bo, width, height, rgb_only, at })
+    }
+    fn snapshot_release(&mut self) {
+        let _ = self.record(Call::SnapshotRelease);
     }
     fn surface_bo(&mut self, context: u32, surface: u32, anchor: u32, width: u32, height: u32, rgb_only: bool,
         depth_bits: u8, stencil_bits: u8, samples: u8) -> Result<(), i32> {

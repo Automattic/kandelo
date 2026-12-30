@@ -87,6 +87,7 @@ describe("migration message codec", () => {
         threads: [],
       }],
       groupMemories: [{ resource: 2n ** 63n + 34n, maximumPages: 35, memory: new Uint8Array([36]) }],
+      device: [new Uint8Array([37, 38]), new Uint8Array([39])],
     } satisfies MachineCheckpoint;
     expect(decodeMessage(encodeMessage(checkpoint))).toEqual(checkpoint);
   });

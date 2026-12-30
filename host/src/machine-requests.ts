@@ -123,14 +123,15 @@ export function machineRequests<Program extends LaunchedImage>(
     }
     if (type === "checkpoint") {
       const { requestId } = message as Extract<Question, { type: "checkpoint" }>;
-      void kernel().checkpointKernelMemory().then((kernelMemory) => {
+      void kernel().checkpointDevice().then(async (device) => {
+        const kernelMemory = await kernel().checkpointKernelMemory();
         const checkpoint: MachineCheckpoint = {
           kernelMemory, hostInput: kernel().checkpointHostInput(), processes: runtime.checkpoint(),
-          groupMemories: kernel().checkpointGroupMemories(),
+          groupMemories: kernel().checkpointGroupMemories(), ...(device ? { device } : {}),
         };
+        const memories = [...checkpoint.processes, ...checkpoint.groupMemories].flatMap(({ memory }) => memory ?? []);
         post({ type: "response", requestId, result: checkpoint },
-          [kernelMemory, ...[...checkpoint.processes, ...checkpoint.groupMemories].flatMap(({ memory }) => memory ?? [])]
-            .map((bytes) => bytes.buffer as ArrayBuffer));
+          [kernelMemory, ...memories, ...device ?? []].map((bytes) => bytes.buffer as ArrayBuffer));
       }).catch((error: unknown) => {
         post({ type: "response", requestId, result: null, error: formatErrorSummary(error) });
       });

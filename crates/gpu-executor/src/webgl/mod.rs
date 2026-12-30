@@ -1679,6 +1679,60 @@ impl Backend for WebglBackend {
         Ok(())
     }
 
+    fn bo_read(&mut self, bo: u32, width: u32, height: u32) -> Result<Option<u32>, i32> {
+        if !self.opened {
+            return Ok(None);
+        }
+        let texture = *self.bos.get(bo).ok_or(ENOENT)?;
+        self.alive()?;
+        let framebuffer = scratch_framebuffer(&mut self.zero_target)?;
+        if !self.held.bind_framebuffer(READ_FRAMEBUFFER, framebuffer) {
+            return Err(EIO);
+        }
+        gl::framebufferTexture2D(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, texture, 0);
+        gl::readBuffer(COLOR_ATTACHMENT0);
+        gl::pixelStorei(PACK_ALIGNMENT, 4);
+        let at = gl::readPixelsToSnapshot(0, 0, width as i32, height as i32);
+        gl::framebufferTexture2D(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, 0, 0);
+        self.held.bind_sentinel();
+        u32::try_from(at).map(Some).map_err(|_| at)
+    }
+
+    fn bo_fill(&mut self, bo: u32, width: u32, height: u32, rgb_only: bool, at: u32) -> Result<(), i32> {
+        if !self.opened {
+            return Ok(());
+        }
+        let texture = *self.bos.get(bo).ok_or(ENOENT)?;
+        self.alive()?;
+        let (width, height) = (width as i32, height as i32);
+        gl::pixelStorei(UNPACK_ALIGNMENT, 4);
+        if !rgb_only {
+            self.held.bind_texture(TEXTURE_2D, texture);
+            let filled =
+                gl::tex_sub_image_2d(TEXTURE_2D, 0, 0, 0, width, height, RGBA, UNSIGNED_BYTE, Source::Snapshot(at));
+            self.held.bind_texture(TEXTURE_2D, 0);
+            return filled;
+        }
+        // WebGL takes no RGBA bytes for RGB8 storage, so they go through an
+        // RGBA8 texture and a blit, which drops the alpha.
+        let scratch = gl::createTexture();
+        if scratch == 0 {
+            return Err(ENOMEM);
+        }
+        self.held.bind_texture(TEXTURE_2D, scratch);
+        let made = gl::tex_image_2d(TEXTURE_2D, 0, RGBA8, width, height, RGBA, UNSIGNED_BYTE, Source::Snapshot(at));
+        self.held.bind_texture(TEXTURE_2D, 0);
+        let named = |object| ImageRef { object, kind: ShareKind::Texture, face: TEXTURE_2D, level: 0 };
+        let Self { copies, held, .. } = self;
+        let filled = made.and_then(|()| copies.blit_image(held, named(scratch), named(texture), width, height));
+        held.delete_texture(scratch);
+        filled
+    }
+
+    fn snapshot_release(&mut self) {
+        gl::snapshotRelease();
+    }
+
     fn texture_from_bo(&mut self, context: u32, name: u32, bo: u32) -> Result<(), i32> {
         let lost = self.is_lost();
         let Self { contexts, held, bos, .. } = self;

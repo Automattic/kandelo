@@ -1,12 +1,14 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive, writeVfsBinary } from "../../images/vfs/lib/image-helpers";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { groupedFixture } from "./support/grouped-fixture";
+import { assertFreshGpuExecutor } from "./support/kgpu-executor-fresh";
 import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from "./support/memory-group";
 
 // A frozen machine (docs/architecture.md, "Machine freeze") copied out of
@@ -19,6 +21,7 @@ let timer: ReturnType<typeof compileSdkFixture>;
 let file: ReturnType<typeof compileSdkFixture>;
 let input: ReturnType<typeof compileSdkFixture>;
 let flipper: ReturnType<typeof compileSdkFixture>;
+let painter: ReturnType<typeof compileSdkFixture>;
 let readerImage: Uint8Array;
 let groupedImage: Uint8Array;
 const READER = "/bin/reader";
@@ -40,6 +43,7 @@ beforeAll(async () => {
   } finally {
     reader.cleanup();
   }
+  assertFreshGpuExecutor(fileURLToPath(new URL("../..", import.meta.url)));
   const image = KandeloImageFs.create();
   try {
     image.mkdir("/tmp", 0o1777);
@@ -54,6 +58,12 @@ beforeAll(async () => {
   file = compileSdkFixture(new URL("./fixtures/machine-restore-file.c", import.meta.url), [], { forkInstrument: true });
   input = compileSdkFixture(new URL("./fixtures/machine-restore-input.c", import.meta.url), [], { forkInstrument: true });
   flipper = compileSdkFixture(new URL("../../programs/kgpu-kms-dumb.c", import.meta.url), [], { forkInstrument: true });
+  painter = compileSdkFixture(
+    new URL("./fixtures/machine-restore-gl.c", import.meta.url),
+    ["libEGL.a", "libGLESv2.a", "libgbm.a", "libdrm.a"]
+      .map((archive) => fileURLToPath(new URL(`../../sysroot/lib/${archive}`, import.meta.url))),
+    { forkInstrument: true },
+  );
 }, 600_000);
 
 afterAll(() => {
@@ -64,6 +74,7 @@ afterAll(() => {
   file?.cleanup();
   input?.cleanup();
   flipper?.cleanup();
+  painter?.cleanup();
 });
 
 /** Each thread's counts, in the order printed. */
@@ -111,6 +122,8 @@ describe.each([
     } finally {
       await source.destroy();
     }
+    // No GPU worker ran, so the checkpoint holds nothing of a device.
+    expect(checkpoint.device).toBeUndefined();
 
     let second = "";
     const target = new NodeKernelHost({
@@ -473,6 +486,8 @@ it("runs a program that flips pages on the GPU display again in a new host, and 
   } finally {
     await source.destroy();
   }
+  // A host without a renderer stores no contents: the index names no BO.
+  expect(checkpoint.device?.map((run) => run.byteLength)).toEqual([8]);
 
   let second = "";
   let exited!: (status: number) => void;
@@ -491,4 +506,64 @@ it("runs a program that flips pages on the GPU display again in a new host, and 
   }
   expect(second).toContain("kms ok");
   expect((first + second).split("\n").filter((line) => line.startsWith("flip "))).toHaveLength(120);
+}, 120_000);
+
+it("gives the GPU buffer objects of a copy the pixels that the machine drew", async () => {
+  const machine = {
+    maxWorkers: 8, directSyscalls: true, rootfsImage: groupedImage, maxPages: 2048, kernelMaxPages: 1024,
+    memoryGroups: TEST_MEMORY_GROUPS,
+    kgpuWebGL2Factory: new URL("./support/kgpu-webgl2-double.ts", import.meta.url).href,
+  };
+  let first = "";
+  const source = new NodeKernelHost({
+    ...machine, onStdout: (_pid, data) => { first += new TextDecoder().decode(data); },
+  });
+  await source.init();
+  let checkpoint;
+  let pid!: number;
+  try {
+    const bytes = groupedFixture(readFileSync(painter.programPath));
+    void source.spawn(
+      bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), [painter.programPath],
+      {
+        onStarted: (started) => { pid = started; },
+        memoryGroup: memoryGroupOfPages(2048, { maximumProcesses: 8, maximumTasks: 16, gpu: true }),
+      },
+    ).catch(() => {});
+    while (!first.includes("ready\n")) await new Promise((resolve) => setTimeout(resolve, 5));
+    await source.freeze(20_000);
+    checkpoint = await source.checkpoint();
+  } finally {
+    await source.destroy();
+  }
+  expect(first).toBe("drawn 51 102 153 255\nready\n");
+  // The index of the executor, then the 64x64 BO.
+  expect(checkpoint.device?.map((run) => run.byteLength)).toEqual([8 + 20, 64 * 64 * 4]);
+
+  // Two more copies start with zeroed BOs, as after a device reset: one has
+  // no device contents, and the executor refuses the index of the other.
+  const { device, ...withoutDevice } = structuredClone(checkpoint);
+  const withoutIndex = { ...structuredClone(withoutDevice), device: [device![0]!.subarray(1), device![1]!] };
+  for (const [restored, kept] of [
+    [checkpoint, "kept 51 102 153 255"], [withoutDevice, "kept 0 0 0 0"], [withoutIndex, "kept 0 0 0 0"],
+  ] as const) {
+    let second = "";
+    let exited!: (status: number) => void;
+    const exit = new Promise<number>((resolve) => { exited = resolve; });
+    const target = new NodeKernelHost({
+      ...machine, restore: { checkpoint: restored, timeoutMs: 20_000 },
+      onStdout: (_pid, data) => { second += new TextDecoder().decode(data); },
+      onProcessEvent: (event) => { if (event.kind === "exit" && event.pid === pid) exited(event.exitStatus!); },
+    });
+    try {
+      await target.init();
+      await target.thaw();
+      target.appendStdinData(pid, new TextEncoder().encode("\n"));
+      expect(await exit, second).toBe(0);
+    } finally {
+      await target.destroy();
+    }
+    // GL_CONTEXT_LOST_KHR: the context of the frozen host is lost.
+    expect(second).toBe(`status 0x507\n${kept}\n`);
+  }
 }, 120_000);

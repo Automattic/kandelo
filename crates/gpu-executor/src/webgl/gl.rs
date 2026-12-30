@@ -185,6 +185,9 @@ unsafe extern "C" {
         entry: u32, at: u32, len: u32);
     /// `readPixels` into this module's memory.
     safe fn readPixelsHere(x: i32, y: i32, w: i32, h: i32, format: u32, type_: u32, out: *mut u8, len: usize);
+    /// `readPixels` of RGBA bytes, appended to the snapshot bytes the shell
+    /// keeps for a checkpoint: where they begin there, or a negative errno.
+    pub safe fn readPixelsToSnapshot(x: i32, y: i32, w: i32, h: i32) -> i32;
     /// `readPixels` into the buffer bound to PIXEL_PACK_BUFFER.
     pub safe fn readPixelsToBuffer(x: i32, y: i32, w: i32, h: i32, format: u32, type_: u32, offset: u32);
 
@@ -228,6 +231,9 @@ unsafe extern "C" {
     safe fn diag(ptr: *const u8, len: usize);
     /// Fails the worker: this module found its own state broken.
     safe fn defect(ptr: *const u8, len: usize) -> !;
+    /// No upload reads the snapshot bytes the shell was started with any
+    /// more (`Source::Snapshot`): it lets them go.
+    pub safe fn snapshotRelease();
     pub safe fn captureWrite(ptr: *const u8, len: usize);
     pub safe fn captureCopy(offset: u64, len: u32);
     pub safe fn replayBacking(bytes: u64) -> i32;
@@ -248,6 +254,8 @@ pub enum Source<'a> {
     Plane(u32),
     /// In the buffer bound to PIXEL_UNPACK_BUFFER, from this offset.
     Buffer(u32),
+    /// In the snapshot bytes the shell was started with, from this offset.
+    Snapshot(u32),
 }
 
 impl<'a> Source<'a> {
@@ -261,6 +269,7 @@ impl<'a> Source<'a> {
             Source::Bytes(b) => (2, b.as_ptr(), b.len()),
             Source::Plane(plane) => (3, core::ptr::null(), plane as usize),
             Source::Buffer(offset) => (4, core::ptr::null(), offset as usize),
+            Source::Snapshot(at) => (5, core::ptr::null(), at as usize),
         }
     }
 }

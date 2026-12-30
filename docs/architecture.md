@@ -1586,7 +1586,8 @@ host keeps it. A process in a memory group has no memory of its own: the
 checkpoint carries the memory of each memory group, and the kernel memory
 holds where each process is in it. The kernel says whether the machine is
 frozen (`kernel_freeze_complete`): the copy is refused otherwise. The
-`restore` option of a new host takes the checkpoint.
+`restore` option of a new host takes the checkpoint. The checkpoint also
+carries what the GPU worker held for the machine (`device`, below).
 `encodeMessage` and `decodeMessage` (`host/src/migration/codec.ts`) turn a
 checkpoint into bytes and back, for a host that structured clone does not
 reach.
@@ -1690,9 +1691,25 @@ the kernel gives the display its vblanks. The kernel replays the device
 state to the new worker, as it does after a reset: the live buffer objects,
 then the current scanout, color stage and cursor. The vblank that applies
 the replay completes a flip that was pending at the freeze. As after a
-reset, the contents of a GPU buffer object are lost and a guest creates
-its GL context again. A device that had no worker gets none until its
-first record.
+reset, a guest creates its GL context again. A device that had no worker
+gets none until its first record.
+
+The contents of the GPU buffer objects are in no memory of the machine:
+the renderer of the GPU worker holds them. `checkpoint()` asks that worker
+for them (`KgpuHost.snapshot`) before it copies the kernel memory. The
+worker first runs every record of the frozen machine, and the kernel takes
+each completion of them. The executor then reads each buffer object as
+RGBA8 bytes and writes an index of them (`Executor::snapshot`,
+`crates/gpu-executor/src/snapshot.rs`). The checkpoint carries the index
+and the bytes as `device`. Only the executor reads them: the hosts carry
+them, and the kernel does not hold them. The first GPU worker of the new
+host gets them at its start. Its executor gives a buffer object its bytes
+when the replay creates it with the size and the format that the index
+names. A buffer object that the checkpoint does not name that way starts
+zeroed, as after a reset, and so does every buffer object when the
+executor refuses the index. A scanout or a cursor that a program drew with
+GL therefore shows in the new host what it showed in the frozen one. A
+host without a renderer stores no contents, and its checkpoint holds none.
 
 A machine that is destroyed, or a process that is killed, while frozen
 ends each park request: the Worker of the thread stops and resumes nothing.

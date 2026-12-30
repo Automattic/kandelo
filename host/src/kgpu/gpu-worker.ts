@@ -74,7 +74,9 @@ import {
   KGPU_DISPLAY_SIZE,
   KGPU_FRAME,
   KGPU_FRAME_ACK,
+  KGPU_SNAPSHOT,
   type KgpuFrameMessage,
+  type KgpuSnapshot,
 } from "./protocol.ts";
 import { CaptureSink, ReplayBacking } from "./replay-capture.ts";
 
@@ -90,6 +92,10 @@ const MAX_READBACK_BYTES = 64 * 1024 * 1024;
 /** The largest CPU plane the presenter stages: a 4096 x 4096 plane of
  * 8-byte pixels (the kernel's framebuffer limit and widest format). */
 const MAX_PLANE_BYTES = 4096 * 4096 * 8;
+/** The room `ge_snapshot` gets for its index: its header, then an entry for
+ * each of the most buffer objects the kernel's budget allows
+ * (crates/gpu-executor `snapshot`). */
+const SNAPSHOT_INDEX_BYTES = 8 + 65_536 * 20;
 /** Completions one `ge_poll` call may write. */
 const POLL_COMPLETIONS = 64;
 /** The poll chain's interval: WebGL updates sync status only between
@@ -107,7 +113,7 @@ const DEVICE_FAULT = "kgpu device work refused a WebGL call";
 
 /** The executor interface this shell speaks (crates/gpu-executor
  * `GE_INTERFACE_VERSION`; `build-wasm.sh` checks the two agree). */
-const GE_INTERFACE_VERSION = 17;
+const GE_INTERFACE_VERSION = 18;
 /** The same, for code that instantiates an executor without a shell (the
  * crossing bench), so it refuses a stale one too (Task 3 review M8). */
 export const SHELL_INTERFACE_VERSION = GE_INTERFACE_VERSION;
@@ -129,6 +135,8 @@ interface ExecutorExports {
   ge_clock(now: number, frames: number): number;
   ge_frame(time: number): number;
   ge_timer(now: number): number;
+  ge_snapshot(outPtr: number, cap: number): number;
+  ge_restore(ptr: number, len: number): number;
   /** Regression replays (slice 7 J8), test-only: `replay-capture.ts`. */
   ge_capture(on: number): void;
   ge_replay_feed(ptr: number, len: number): number;
@@ -293,6 +301,16 @@ export class GpuShell {
   readonly #staging: Uint8Array[] = [];
   /** The frame the presenter drew, until `takeFrame`. */
   #frame: DrawnFrame | null = null;
+  /** `KgpuHost` asked for the device contents (`KGPU_SNAPSHOT`), and the
+   * executor still has work to finish first. */
+  #snapshotAsked = false;
+  /** The runs of contents `ge_snapshot` has read so far, and their bytes. */
+  #keeping: Uint8Array[] = [];
+  #keptBytes = 0;
+  /** The contents of the checkpoint this worker restores from
+   * (`GpuWorkerInit.snapshot`), each run by where it begins, until the
+   * executor lets them go. */
+  #restoring: Map<number, Uint8Array> | null = null;
   /** Readbacks posted on the session port, mod 2^32: the `aux` of every
    * completion pushed after them. */
   #readbacks = 0;
@@ -346,6 +364,14 @@ export class GpuShell {
       gather: (extentsPtr, count) => this.#gather(extentsPtr, count),
       plane: which => this.#planes[which]!,
       stage: (owner, seqno, entry, at, bytes) => this.#stage(owner, BigInt.asUintN(64, seqno), entry, at, bytes),
+      keep: (bytes) => {
+        const at = this.#keptBytes;
+        if (at + bytes.byteLength > 0x7fff_ffff) return -ENOMEM;
+        this.#keeping.push(bytes);
+        this.#keptBytes += bytes.byteLength;
+        return at;
+      },
+      kept: at => this.#restoring?.get(at) ?? -EINVAL,
     }, () => this.rendererLost(), { checkEachCall: init.checkEachCall === true });
     this.fail = fail;
     this.#submissions = new ByteRing(init.submissions);
@@ -378,6 +404,49 @@ export class GpuShell {
     if (!this.#chunk || !this.#next || !this.#stream || !this.#out) throw new Error("executor could not allocate its transport buffers");
     this.#exports = exports;
     if (this.#rendering) exports.ge_open(this.init.display === true ? 1 : 0);
+    if (this.init.snapshot) this.#restore(exports, this.init.snapshot);
+  }
+
+  /** Give the executor the index of the device contents of a checkpoint,
+   * and keep the contents for its uploads. The executor refuses bytes that
+   * are no index: the buffer objects then start zeroed, as after a device
+   * reset. */
+  #restore(exports: ExecutorExports, [index, ...contents]: Uint8Array[]): void {
+    const length = index?.byteLength ?? 0;
+    const at = exports.ge_alloc(length);
+    if (at !== 0) new Uint8Array(this.memory.buffer, at, length).set(index!);
+    const taken = at !== 0 && exports.ge_restore(at, length) === 0;
+    exports.ge_free(at, length);
+    if (!taken) {
+      console.error("kgpu: the device contents of the checkpoint are not a snapshot of this executor");
+      return;
+    }
+    this.#restoring = new Map();
+    let begins = 0;
+    for (const run of contents) {
+      this.#restoring.set(begins, run);
+      begins += run.byteLength;
+    }
+  }
+
+  /** Answer `KgpuHost`'s request for the device contents, once the executor
+   * has handled every forwarded record and holds no unfinished work. Until
+   * then, each later entry tries again. */
+  #answerSnapshot(): void {
+    const exports = this.#exports!;
+    if (!this.#snapshotAsked || this.#rendererLost) return;
+    if (this.#pending.length > 0 || !this.#submissions.isEmpty() || exports.ge_pending() !== 0) return;
+    this.#snapshotAsked = false;
+    const index = exports.ge_alloc(SNAPSHOT_INDEX_BYTES);
+    if (!index) throw new Error("executor could not allocate the index of a snapshot");
+    const length = exports.ge_snapshot(index, SNAPSHOT_INDEX_BYTES);
+    if (length >>> 0 === GE_DEVICE_FAULT) throw this.#deviceFault();
+    if (length < 0) throw new Error(`ge_snapshot answered ${length}`);
+    const snapshot = [new Uint8Array(this.memory.buffer, index, length).slice(), ...this.#keeping.splice(0)];
+    this.#keptBytes = 0;
+    exports.ge_free(index, SNAPSHOT_INDEX_BYTES);
+    const message: KgpuSnapshot = { type: KGPU_SNAPSHOT, snapshot };
+    this.init.port.postMessage(message, snapshot.map(run => run.buffer));
   }
 
   isLost(): boolean {
@@ -399,6 +468,7 @@ export class GpuShell {
       postReadback: (context: number, seqno: bigint, entry: number, at: number, ptr: number, len: number) =>
         this.#postReadback(context >>> 0, BigInt.asUintN(64, seqno), entry >>> 0, at >>> 0, ptr >>> 0, len),
       runChecked: (ok: number) => this.#runChecked(ok !== 0),
+      snapshotRelease: () => { this.#restoring = null; },
       diag: (ptr: number, len: number) => console.error(this.#text(ptr >>> 0, len)),
       defect: (ptr: number, len: number) => { throw new Error(`kgpu: ${this.#text(ptr >>> 0, len)}: a GPU worker defect`); },
       // Regression replays (slice 7 J8): bytes only, in the order and at
@@ -737,10 +807,12 @@ export class GpuShell {
   }
 
   /** A message on the session port: a doorbell (null), the sink's
-   * acknowledgement of the last frame, or the display's size (Task 8b). */
+   * acknowledgement of the last frame, the display's size (Task 8b), or a
+   * request for the device contents (`KGPU_SNAPSHOT`). */
   message(data: unknown): void {
     if (data !== null && typeof data === "object") {
       const m = data as { type?: unknown; sequence?: unknown; width?: unknown; height?: unknown };
+      if (m.type === KGPU_SNAPSHOT) this.#snapshotAsked = true;
       if (m.type === KGPU_FRAME_ACK) {
         if (m.sequence === this.#frameSequence) this.#frameOutstanding = false;
         return;
@@ -769,6 +841,7 @@ export class GpuShell {
     this.#pumping = true;
     try {
       work();
+      this.#answerSnapshot();
       if (!this.#rendererLost) {
         this.#armPoll();
         this.#syncClock();

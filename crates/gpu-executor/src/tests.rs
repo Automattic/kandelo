@@ -4888,6 +4888,50 @@ fn bo_create_destroy_device_table() {
 }
 
 #[test]
+fn a_restored_device_gives_each_bo_the_contents_its_checkpoint_kept() {
+    let mut frozen = recording();
+    frozen.handle_record(&bo_create(3, 64, 32, ARGB8888), &[]);
+    frozen.handle_record(&bo_create(5, 8, 8, XBGR8888), &[]);
+    frozen.handle_record(&bo_create(7, 4, 4, ARGB8888), &[]);
+    let index = frozen.snapshot().unwrap();
+    assert_eq!(frozen.backend().calls[3..], [
+        Call::BoRead { bo: 3, width: 64, height: 32 },
+        Call::BoRead { bo: 5, width: 8, height: 8 },
+        Call::BoRead { bo: 7, width: 4, height: 4 },
+    ]);
+    assert!(!frozen.device_faulted());
+
+    let mut exec = recording();
+    assert!(!exec.restore(&index[..index.len() - 1]), "bytes that are no index");
+    assert!(exec.restore(&index));
+    // The replay of the kernel: BO 5 with another size, BO 7 not at all.
+    exec.handle_record(&bo_create(3, 64, 32, ARGB8888), &[]);
+    exec.handle_record(&bo_create(5, 8, 4, XBGR8888), &[]);
+    create(&mut exec, 1);
+    exec.handle_record(&bo_create(7, 4, 4, ARGB8888), &[]);
+    let kept: Vec<_> =
+        exec.backend().calls.iter().filter(|call| matches!(call, Call::BoFill { .. } | Call::SnapshotRelease)).collect();
+    assert_eq!(kept, [&Call::BoFill { bo: 3, width: 64, height: 32, rgb_only: false, at: 0 }, &Call::SnapshotRelease]);
+    assert!(!exec.device_faulted());
+}
+
+#[test]
+fn a_snapshot_that_the_renderer_refuses_faults_the_device() {
+    let mut frozen = recording();
+    frozen.handle_record(&bo_create(3, 4, 4, ARGB8888), &[]);
+    let index = frozen.snapshot().unwrap();
+    frozen.backend_mut().raise_on = Some(|call| matches!(call, Call::BoRead { .. }).then_some(0x0501));
+    assert_eq!(frozen.snapshot(), None);
+    assert!(frozen.device_faulted());
+
+    let mut exec = recording();
+    exec.backend_mut().raise_on = Some(|call| matches!(call, Call::BoFill { .. }).then_some(0x0501));
+    assert!(exec.restore(&index));
+    assert_eq!(exec.handle_record(&bo_create(3, 4, 4, ARGB8888), &[]), None);
+    assert!(exec.device_faulted());
+}
+
+#[test]
 fn duplicate_bo_create_faults_device() {
     // Anything the kernel could not have sent is a protocol violation.
     for (setup, bad) in [

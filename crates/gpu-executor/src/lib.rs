@@ -400,6 +400,7 @@ pub mod intake;
 mod presenter;
 pub mod replay;
 pub mod scanout;
+mod snapshot;
 #[cfg(all(target_arch = "wasm32", feature = "standalone"))]
 pub mod wasm;
 #[cfg(all(target_arch = "wasm32", feature = "standalone"))]
@@ -2261,7 +2262,10 @@ struct Run {
 /// 17: the renderer is in the executor (`webgl`): the imports are WebGL 2's own
 /// calls (`gl`) and a few host services (`shell`), and `ge_open` says there is
 /// a WebGL 2 context.
-pub const GE_INTERFACE_VERSION: u32 = 17;
+/// 18: a machine checkpoint carries the contents of the BOs (`snapshot`):
+/// `ge_snapshot` and `ge_restore`, `readPixelsToSnapshot`, uploads from the
+/// shell's snapshot bytes, and the shell's `snapshotRelease`.
+pub const GE_INTERFACE_VERSION: u32 = 18;
 
 /// The oldest interface whose replays (`replay`) still run. A replay holds calls of
 /// `Executor`, so only a change to what those mean raises this. 16 changed how the
@@ -2457,6 +2461,9 @@ pub struct Executor<B: Backend> {
     /// Every segment id named and not yet deleted, and the next to try.
     segment_ids: BTreeSet<u32>,
     next_segment: u32,
+    /// The BO contents of the checkpoint this machine was restored from
+    /// (`restore`), until the kernel's replay has created its BOs.
+    kept: Option<snapshot::KeptBos>,
     /// Each context fault's `run_write_bos`, for tests.
     #[cfg(test)]
     pub(crate) faulted_write_bos: Vec<(u32, Vec<u32>)>,
@@ -2489,6 +2496,7 @@ impl<B: Backend> Executor<B> {
             window_depth: BTreeMap::new(),
             run_write_bos: Vec::new(),
             handed_over: false,
+            kept: None,
             presenter: presenter::Presenter { dirty: false, gamma_dirty: false, display: [0, 0], frames: 0 },
             gl_images: BTreeMap::new(),
             offers: Vec::new(),
@@ -2914,7 +2922,9 @@ impl<B: Backend> Executor<B> {
                             if stored {
                                 self.device_bytes += kgpu_accounted_bytes(p.width, p.height);
                             }
-                            self.bos.insert(p.bo, Bo { width: p.width, height: p.height, rgb_only, stored });
+                            let bo = Bo { width: p.width, height: p.height, rgb_only, stored };
+                            self.bos.insert(p.bo, bo);
+                            self.bo_contents(p.bo, bo);
                             Ok(())
                         }
                         Err(status) => Err(alloc::format!(
@@ -3009,6 +3019,61 @@ impl<B: Backend> Executor<B> {
         made.map(|()| true)
     }
 
+    /// Give BO `bo`, which the replay after a restore just created, the
+    /// contents its checkpoint kept, if the checkpoint kept a BO of this
+    /// size and format under its id. A refusal faults the device.
+    fn bo_contents(&mut self, id: u32, bo: Bo) {
+        let Some(kept) = self.kept.as_mut().and_then(|kept| kept.remove(&id)) else { return };
+        if !bo.stored || (kept.width, kept.height, kept.rgb_only) != (bo.width, bo.height, bo.rgb_only) {
+            return;
+        }
+        let filled = self.device_run(|exec| {
+            exec.issued();
+            exec.backend.bo_fill(id, bo.width, bo.height, bo.rgb_only, kept.at)
+        });
+        if let Err(status) = filled {
+            self.device_checked(status);
+        }
+    }
+
+    /// Read the contents of every stored BO into the shell's snapshot
+    /// bytes, for a machine checkpoint: the index of them (`snapshot`), or
+    /// `None` after a device fault. The shell calls it when every record
+    /// it forwarded has been handled, so the bytes hold what those drew.
+    pub fn snapshot(&mut self) -> Option<Vec<u8>> {
+        let bos: Vec<(u32, Bo)> = self.bos.iter().filter(|(_, bo)| bo.stored).map(|(&id, &bo)| (id, bo)).collect();
+        let mut kept = snapshot::KeptBos::new();
+        for (id, bo) in bos {
+            let read = self.device_run(|exec| {
+                exec.issued();
+                exec.backend.bo_read(id, bo.width, bo.height)
+            });
+            match read {
+                Ok(Some(at)) => {
+                    kept.insert(id, snapshot::KeptBo { width: bo.width, height: bo.height, rgb_only: bo.rgb_only, at });
+                }
+                Ok(None) => {}
+                Err(status) => self.device_checked(status),
+            }
+            if self.device_fault {
+                return None;
+            }
+        }
+        Some(snapshot::encode(&kept))
+    }
+
+    /// Take the index of the checkpoint this machine was restored from,
+    /// before the first record: whether `index` is one.
+    pub fn restore(&mut self, index: &[u8]) -> bool {
+        match snapshot::decode(index) {
+            Some(kept) => {
+                self.kept = Some(kept);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The BOs a submission lists (ruling G9), each with its access. Every
     /// one must be in the device table: the kernel lists only live kgpu
     /// BOs, created before the submission was queued, so an unknown one
@@ -3060,6 +3125,11 @@ impl<B: Backend> Executor<B> {
         }
         if matches!(header.kind, SubmissionKind::BoCreate | SubmissionKind::BoDestroy) {
             return self.bo_record(&view, stream);
+        }
+        // The kernel's replay creates every live BO before any other
+        // record: a BO created later is new, and starts zeroed.
+        if self.kept.take().is_some() {
+            self.backend.snapshot_release();
         }
         if header.kind == SubmissionKind::Display {
             // A display record may show a BO the current run rendered: a

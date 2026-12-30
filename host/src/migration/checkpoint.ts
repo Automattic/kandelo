@@ -14,6 +14,12 @@ export interface MachineCheckpoint {
   processes: ProcessCheckpoint[];
   /** The memory of each memory group. It holds every process of the group. */
   groupMemories: GroupMemoryCheckpoint[];
+  /**
+   * What the GPU worker of the frozen host held and no memory above holds:
+   * the contents of the GPU buffer objects, as bytes that only the GPU
+   * executor reads (`KgpuHost.snapshot`). Absent when no GPU worker ran.
+   */
+  device?: Uint8Array[];
 }
 
 export interface GroupMemoryCheckpoint {
