@@ -198,13 +198,26 @@ impl Copies {
 
     /// Copy image (`face`, `level`) of the texture `from` (of `target`, with
     /// `params`) into the same image of `to`, for a luminance or alpha format
-    /// WebGL 2 cannot attach: draw it into an RGBA8 texture, then copy that
-    /// into `to` (a copy of RGBA8 into LUMINANCE, ALPHA or LUMINANCE_ALPHA
-    /// keeps red and alpha, which the draw took exactly from the 8-bit
-    /// texels).
+    /// WebGL 2 cannot attach: a copy of the RGBA8 texture that `level_by_draw`
+    /// draws into LUMINANCE, ALPHA or LUMINANCE_ALPHA keeps red and alpha.
     #[allow(clippy::too_many_arguments)]
     pub fn keep_by_draw(&mut self, held: &mut Held, from: u32, target: u32, params: &[(u32, Param)], face: u32,
         level: i32, width: i32, height: i32, to: &Texture) -> Result<(), i32> {
+        self.level_by_draw(held, from, target, params, face, level, width, height, || {
+            gl::bindTexture(to.target, to.object);
+            gl::copyTexSubImage2D(face, level, 0, 0, 0, 0, width, height);
+            gl::bindTexture(to.target, 0);
+        })
+    }
+
+    /// Draw image (`face`, `level`) of the texture `from` (of `target`, with
+    /// `params`) into an RGBA8 texture, for a luminance or alpha format
+    /// WebGL 2 cannot attach, and run `then` while that texture is the color
+    /// of the bound framebuffer. The draw takes red and alpha exactly from
+    /// the 8-bit texels.
+    #[allow(clippy::too_many_arguments)]
+    pub fn level_by_draw<T>(&mut self, held: &mut Held, from: u32, target: u32, params: &[(u32, Param)], face: u32,
+        level: i32, width: i32, height: i32, then: impl FnOnce() -> T) -> Result<T, i32> {
         if self.level.is_none() {
             let vertex_array = gl::createVertexArray();
             if vertex_array == 0 {
@@ -256,16 +269,14 @@ impl Copies {
         held.bind_sampler(unit, 0);
         gl::bindTexture(target, 0);
         gl::activeTexture(TEXTURE0);
-        // The scratch framebuffer is the read framebuffer of the copy.
-        gl::bindTexture(to.target, to.object);
-        gl::copyTexSubImage2D(face, level, 0, 0, 0, 0, width, height);
-        gl::bindTexture(to.target, 0);
+        // The scratch framebuffer is the read framebuffer of `then`.
+        let done = then();
         gl::framebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, 0, 0);
         gl::bindFramebuffer(FRAMEBUFFER, held.sentinel);
         gl::useProgram(0);
         gl::bindVertexArray(0);
         gl::deleteTexture(scratch);
-        Ok(())
+        Ok(done)
     }
 
     /// Write `depth` and `stencil` into a rectangle of an image of the

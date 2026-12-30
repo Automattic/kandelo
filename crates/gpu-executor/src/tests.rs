@@ -5580,7 +5580,7 @@ fn a_restored_context_gets_its_sized_images_and_its_storage() {
 }
 
 #[test]
-fn a_restored_context_gets_its_images_of_packed_red_and_red_green_texels() {
+fn a_restored_context_gets_its_images_of_each_format_of_bytes_and_packed_shorts() {
     let (short_565, short_4444, short_5551) =
         (tex::UNSIGNED_SHORT_5_6_5, tex::UNSIGNED_SHORT_4_4_4_4, tex::UNSIGNED_SHORT_5_5_5_1);
     let mut frozen = frozen_with(&[
@@ -5602,6 +5602,12 @@ fn a_restored_context_gets_its_images_of_packed_red_and_red_green_texels() {
         Command::TexStorage(storage_2d(15, 1, tex::RG8, 1)),
         texture_2d(16),
         Command::TextureCopy(TextureCopy { internalformat: tex::RGB5_A1, ..copied(16) }),
+        texture_2d(17),
+        Command::TextureImage(image_of(17, tex::LUMINANCE, tex::UNSIGNED_BYTE, 2, 1)),
+        texture_2d(18),
+        Command::TextureImage(image_of(18, tex::ALPHA, tex::UNSIGNED_BYTE, 2, 1)),
+        texture_2d(19),
+        Command::TextureImage(image_of(19, tex::LUMINANCE_ALPHA, tex::UNSIGNED_BYTE, 2, 1)),
     ]);
     let restore = control(SubmissionKind::ContextRestore, 1);
     // The texture, the internal format (0 for a storage), the format, the
@@ -5627,6 +5633,9 @@ fn a_restored_context_gets_its_images_of_packed_red_and_red_green_texels() {
         (14, tex::RGB565, tex::RGB, short_565, 8),
         (15, 0, tex::RG, tex::UNSIGNED_BYTE, 2),
         (16, tex::RGB5_A1, tex::RGBA, short_5551, 2),
+        (17, tex::LUMINANCE, tex::LUMINANCE, tex::UNSIGNED_BYTE, 2),
+        (18, tex::ALPHA, tex::ALPHA, tex::UNSIGNED_BYTE, 2),
+        (19, tex::LUMINANCE_ALPHA, tex::LUMINANCE_ALPHA, tex::UNSIGNED_BYTE, 4),
     ];
     let mut exec = restored_from(&mut frozen);
     let read = |call: &Call| match *call {
@@ -5704,12 +5713,11 @@ fn a_texture_that_no_checkpoint_writes_loses_its_context_while_it_lives() {
     let ready = Some(completion(CompletionKind::ContextReady, 1, 0, 0));
     let restore = control(SubmissionKind::ContextRestore, 1);
     let copy = copied(9);
-    let luminance = tex_image(9, tex::TEXTURE_2D, tex::LUMINANCE, tex::LUMINANCE, tex::UNSIGNED_BYTE, tex::NO_BUFFER);
+    let floats = tex_image(9, tex::TEXTURE_2D, tex::RGBA16F, tex::RGBA, tex::HALF_FLOAT, tex::NO_BUFFER);
     let storage = storage_2d(9, 1, tex::RGBA16F, 1);
     for unwritten in [
-        Command::TextureImage(texture_image(&luminance)),
         Command::TextureImage(image_of(9, tex::RGBA, tex::HALF_FLOAT_OES, 1, 1)),
-        Command::TexImage(luminance),
+        Command::TexImage(floats),
         Command::TexStorage(storage),
         Command::TextureCopy(copy),
         Command::GenerateMipmap { texture: 9 },

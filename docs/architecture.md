@@ -1742,17 +1742,20 @@ and their attachments, the vertex array state, the texture and the sampler
 that each texture unit holds, the viewport, the clear color, the
 clear-time and draw-time state, and which surface and framebuffer object
 are bound. A texture is carried when it is a sibling of a buffer object,
-or when each of its images holds unsigned normalized red, green, blue or
-alpha. Such an image has the internal format RGBA, RGB, red or red-green
-with texels of bytes or of packed shorts (5-6-5, 4-4-4-4, 5-5-5-1), or the
-sized format RGBA8, RGB8, RGBA4, RGB5_A1, RGB565, R8 or RG8. A
+or when each of its images holds unsigned normalized red, green, blue,
+alpha or luminance. Such an image has the internal format RGBA, RGB, red,
+red-green, luminance, alpha or luminance-alpha with texels of bytes or of
+packed shorts (5-6-5, 4-4-4-4, 5-5-5-1), or the sized format RGBA8, RGB8,
+RGBA4, RGB5_A1, RGB565, R8 or RG8. A
 `TextureImage`, `TexImage` or `TexStorage` record makes it, or a
 `TextureCopy` record with a sized format, or with an unsized format from a
 window. A copy into an image of an unsized format from a pbuffer or a
 framebuffer object is not carried, because the image takes the components
 of its source. The executor reads each image back from the renderer as
 RGBA bytes and packs them into texels of the type of the image, which is
-exact. A texture with a storage gets a storage again.
+exact. WebGL 2 attaches no luminance or alpha image to a framebuffer
+object, so the WebGL backend first draws such an image into an RGBA8
+texture. A texture with a storage gets a storage again.
 The new executor compiles and links each program again from its sources,
 so a renderer that refuses them loses the context. A context that holds a
 3D or 2D array texture, a texture with an image of another format or from

@@ -191,9 +191,9 @@ struct Attrib {
     current: Option<Current>,
 }
 
-/// An image of a texture that holds unsigned normalized red, green, blue
-/// or alpha: its width and height, its internal format, and the format and
-/// the type of its texels in the snapshot bytes.
+/// An image of a texture that holds unsigned normalized red, green, blue,
+/// alpha or luminance: its width and height, its internal format, and the
+/// format and the type of its texels in the snapshot bytes.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Image {
     pub size: [i32; 2],
@@ -215,7 +215,7 @@ impl Image {
             tex::RGB565 => (tex::RGB, tex::UNSIGNED_SHORT_5_6_5),
             tex::R8 => (tex::RED, tex::UNSIGNED_BYTE),
             tex::RG8 => (tex::RG, tex::UNSIGNED_BYTE),
-            tex::RGBA | tex::RGB | tex::RED | tex::RG if type_ != tex::HALF_FLOAT_OES => (internalformat, type_),
+            _ if tex::FORMATS.contains(&internalformat) && type_ != tex::HALF_FLOAT_OES => (internalformat, type_),
             _ => return None,
         };
         Some(Image { size, internalformat, format, type_ })

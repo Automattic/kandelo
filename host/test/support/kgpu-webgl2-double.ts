@@ -2051,8 +2051,8 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
      * gl_Position from one vec4 input, and a fragment shader that writes
      * one vec4 uniform, one vec4 varying the vertex shader copies from
      * a vec4 input, interpolated, or `texture(<sampler2D>, vec2(...))`,
-     * which reads texel (0, 0) of level 0 of an RGBA/UNSIGNED_BYTE image
-     * ((0, 0, 0, 1) for no texture or another format). Only the scissor test and color mask
+     * which reads texel (0, 0) of level 0 of an image of bytes or packed
+     * shorts ((0, 0, 0, 1) for no texture or half floats). Only the scissor test and color mask
      * apply; with blending, depth or stencil tests or culling enabled, or
      * any other program, the draw is checked and recorded but writes no
      * pixels. A pixel is written when its center is inside the triangle
@@ -2063,6 +2063,20 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       if (mode !== 4 || [BLEND, DEPTH_TEST, STENCIL_TEST, CULL_FACE].some(c => caps.has(c))) return false;
       const vs = program.executable?.vertex ?? '';
       const fs = program.executable?.fragment ?? '';
+      // The executor's copy of a level of a 2D texture
+      // (crates/gpu-executor/src/webgl/copies.rs `level_by_draw`): each
+      // pixel takes the texel at its position in the base level.
+      if (fs.includes('texelFetch(uFlat, ivec2(gl_FragCoord.xy), 0)') && (program.values.get('uFace')?.[0] ?? 0) < 0) {
+        const flat = textures.get('uFlat'), target = gl.colorTarget(fb);
+        const image = flat?.images.get(`${TEXTURE_2D}:${flat.params.get(TEXTURE_BASE_LEVEL) ?? 0}`);
+        if (!image || !target || target.float || image.type === HALF_FLOAT) return false;
+        const bpp = PIXEL_FORMATS[`${image.format}/${image.type}`]!;
+        for (let y = 0; y < image.height; y++) for (let x = 0; x < image.width; x++) {
+          const at = (y * image.width + x) * bpp;
+          target.set(x, y, unpackPixel(image.data.subarray(at, at + bpp), image.format, image.type), colorMask);
+        }
+        return true;
+      }
       const input = (name: string) => vs.match(new RegExp(`layout\\(location=(\\d+)\\) in highp vec4 ${name};`));
       const position = vs.match(/\(gl_Position = (\w+)\);/);
       const sampler = fs.match(/\(_gFragColor = texture\((\w+), vec2\([^)]*\)\)\);/);
@@ -2087,8 +2101,8 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       let colorAt: number | null = null, uniform: number[] | null = null;
       if (sampler) {
         const image = textures.get(sampler[1]!)?.images.get(`${TEXTURE_2D}:0`);
-        uniform = image && image.format === RGBA && image.type === UNSIGNED_BYTE
-          ? [...image.data.subarray(0, 4)].map(b => b / 255) : [0, 0, 0, 1];
+        uniform = image && image.type !== HALF_FLOAT
+          ? unpackPixel(image.data, image.format, image.type).map(b => b / 255) : [0, 0, 0, 1];
       } else if (fs.match(new RegExp(`uniform (?:highp|mediump|lowp) vec4 ${out[1]};`))) {
         uniform = program.values.get(out[1]!) ?? [0, 0, 0, 0];
       } else {

@@ -12,6 +12,7 @@ import { createWebGL2Context } from './support/kgpu-webgl2-double';
 const COLOR_BIT = 0x4000, SCISSOR_TEST = 0x0c11, STATIC_DRAW = 0x88e4;
 const TEXTURE_2D = 0x0de1, TEXTURE_CUBE_MAP = 0x8513, CUBE_MAP_POSITIVE_X = 0x8515, TEXTURE_BASE_LEVEL = 0x813c;
 const RED = 0x1903, R8 = 0x8229, RG = 0x8227, RG8 = 0x822b, RGB = 0x1907, RGBA = 0x1908, RGBA8 = 0x8058, UNSIGNED_BYTE = 0x1401;
+const ALPHA = 0x1906, LUMINANCE = 0x1909, LUMINANCE_ALPHA = 0x190a;
 const SHORT_4_4_4_4 = 0x8033, SHORT_5_5_5_1 = 0x8034, SHORT_5_6_5 = 0x8363;
 
 /** A renderer whose context 1 draws into BO `bo` (4x2), the frame of window
@@ -172,6 +173,9 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
     ['RGBA of 5-5-5-1 shorts', RGBA, RGBA, SHORT_5_5_5_1, [0x34, 0x12, 0xcd, 0xab]],
     ['red bytes', R8, RED, UNSIGNED_BYTE, [7, 9]],
     ['red-green bytes', RG8, RG, UNSIGNED_BYTE, [1, 2, 3, 4]],
+    ['luminance bytes', LUMINANCE, LUMINANCE, UNSIGNED_BYTE, [7, 9]],
+    ['alpha bytes', ALPHA, ALPHA, UNSIGNED_BYTE, [7, 9]],
+    ['luminance-alpha bytes', LUMINANCE_ALPHA, LUMINANCE_ALPHA, UNSIGNED_BYTE, [1, 2, 3, 4]],
   ])('reads the texels of an image of %s into snapshot bytes as it took them', (_name, internal, format, type, texels) => {
     const { b, gl } = renderer(3, false);
     expect(b.createTexture(1, 2, TEXTURE_2D)).toBe(0);

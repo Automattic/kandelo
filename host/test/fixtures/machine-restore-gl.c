@@ -9,11 +9,11 @@
  * sets its vertex array to the buffer, draws the triangle and clears. It
  * prints "drawn r g b a", the pixel it reads back, sets another clear
  * color, gives a texture, each face of a cube map texture, a texture of
- * RGB bytes and a texture of RGB 5-6-5 shorts one texel, prints "ready",
- * and waits for a byte on its standard input. The test
- * freezes the machine there and restores it in a new host. With the
- * argument "luminance" the context also holds a luminance texture, which
- * a machine checkpoint does not carry.
+ * RGB bytes, a texture of RGB 5-6-5 shorts and a texture of
+ * luminance-alpha bytes one texel, prints "ready", and waits for a byte
+ * on its standard input. The test freezes the machine there and restores
+ * it in a new host. With the argument "half-float" the context also holds
+ * a texture of half floats, which a machine checkpoint does not carry.
  *
  * With the byte it reads a pixel with its context and prints
  * "status 0x...", the error of that read: GL_CONTEXT_LOST_KHR when the new
@@ -26,7 +26,9 @@
  * does the same with the last face of the cube map and prints
  * "face r g b a", with the texture of RGB bytes and prints
  * "rgb r g b a", and with the texture of 5-6-5 shorts and prints
- * "packed r g b a".
+ * "packed r g b a". No framebuffer object takes a luminance-alpha
+ * texture, so it draws the triangle into the first texture with a program
+ * that samples the luminance-alpha texture, and prints "sampled r g b a".
  * The program then makes a second context,
  * imports the same BO again, and prints "kept r g b a": the pixel that the
  * BO holds now.
@@ -89,11 +91,11 @@ static GLuint shader(GLenum type, const char *source) {
   return name;
 }
 
-/* A linked program that gives every fragment the color of its uniform. */
-static GLuint color_program(void) {
+/* A linked program with the fragment shader `fragment`. */
+static GLuint program_of(const char *fragment) {
   GLuint program = glCreateProgram();
   glAttachShader(program, shader(GL_VERTEX_SHADER, "attribute vec4 pos; void main() { gl_Position = pos; }"));
-  glAttachShader(program, shader(GL_FRAGMENT_SHADER, "precision mediump float; uniform vec4 color; void main() { gl_FragColor = color; }"));
+  glAttachShader(program, shader(GL_FRAGMENT_SHADER, fragment));
   glBindAttribLocation(program, 0, "pos");
   glLinkProgram(program);
   return program;
@@ -133,7 +135,7 @@ int main(int argc, char **argv) {
   glBindBuffer(GL_ARRAY_BUFFER, buffer);
   const GLfloat triangle[6] = {-1, -1, 3, -1, -1, 3};
   glBufferData(GL_ARRAY_BUFFER, sizeof(triangle), triangle, GL_STATIC_DRAW);
-  GLuint program = color_program();
+  GLuint program = program_of("precision mediump float; uniform vec4 color; void main() { gl_FragColor = color; }");
   GLint linked = GL_FALSE;
   glGetProgramiv(program, GL_LINK_STATUS, &linked);
   if (!linked) return fail("glLinkProgram", glGetError());
@@ -171,11 +173,17 @@ int main(int argc, char **argv) {
   glGenTextures(1, &packed);
   glBindTexture(GL_TEXTURE_2D, packed);
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 1, 1, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, &packed_texel);
-  if (argc > 1 && strcmp(argv[1], "luminance") == 0) {
-    GLuint luminance;
-    glGenTextures(1, &luminance);
-    glBindTexture(GL_TEXTURE_2D, luminance);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, 1, 1, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, NULL);
+  const unsigned char gray_texel[2] = {77, 99};
+  GLuint gray;
+  glGenTextures(1, &gray);
+  glBindTexture(GL_TEXTURE_2D, gray);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE_ALPHA, 1, 1, 0, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, gray_texel);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  if (argc > 1 && strcmp(argv[1], "half-float") == 0) {
+    GLuint half_float;
+    glGenTextures(1, &half_float);
+    glBindTexture(GL_TEXTURE_2D, half_float);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_HALF_FLOAT_OES, NULL);
   }
   glFinish();
 
@@ -204,6 +212,11 @@ int main(int argc, char **argv) {
     if (print_pixel("rgb")) return 1;
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, packed, 0);
     if (print_pixel("packed")) return 1;
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    glUseProgram(program_of("precision mediump float; uniform sampler2D gray; void main() { gl_FragColor = texture2D(gray, vec2(0.5)); }"));
+    glBindTexture(GL_TEXTURE_2D, gray);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (print_pixel("sampled")) return 1;
   }
   if (context_on_bo(dpy, config, prime) || print_pixel("kept")) return 1;
   return 0;

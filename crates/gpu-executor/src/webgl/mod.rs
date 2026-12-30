@@ -1760,6 +1760,24 @@ impl Backend for WebglBackend {
         let (format, type_) = texels;
         let texel = kgpu_stream::tex::bytes_per_pixel(format, type_).ok_or(EINVAL)? as usize;
         self.alive()?;
+        // WebGL 2 reads every image of unsigned normalized values as RGBA
+        // bytes, from which each texel of the image is exact.
+        let packed = || {
+            let mut read = alloc::vec![0; (width * height * 4) as usize];
+            gl::pixelStorei(PACK_ALIGNMENT, 4);
+            gl::read_pixels_here(0, 0, width, height, RGBA, UNSIGNED_BYTE, &mut read);
+            let mut rows = alloc::vec![0; read.len() / 4 * texel];
+            for (rgba, out) in read.as_chunks().0.iter().zip(rows.chunks_exact_mut(texel)) {
+                kgpu_stream::tex::pack_rgba8(rgba, format, type_, out);
+            }
+            gl::snapshot_keep(&rows)
+        };
+        if matches!(format, LUMINANCE | ALPHA | LUMINANCE_ALPHA) {
+            let Self { contexts, held, copies, .. } = self;
+            let texture = contexts.get(context).and_then(|c| c.textures.get(name)).ok_or(ENOENT)?;
+            let (object, target) = (texture.object, texture.target);
+            return copies.level_by_draw(held, object, target, &texture.params, face, level, width, height, packed)?;
+        }
         let framebuffer = scratch_framebuffer(&mut self.zero_target)?;
         let texture = self.bound_texture(context, name)?;
         let (object, target) = (texture.object, texture.target);
@@ -1774,20 +1792,12 @@ impl Backend for WebglBackend {
         gl::texParameteri(target, TEXTURE_MAX_LEVEL, level);
         gl::framebufferTexture2D(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, face, object, level);
         gl::readBuffer(COLOR_ATTACHMENT0);
-        gl::pixelStorei(PACK_ALIGNMENT, 4);
-        // WebGL 2 reads every image of unsigned normalized values as RGBA
-        // bytes, from which each texel of the image is exact.
         let at = if texels == (RGBA, UNSIGNED_BYTE) {
+            gl::pixelStorei(PACK_ALIGNMENT, 4);
             let at = gl::readPixelsToSnapshot(0, 0, width, height);
             u32::try_from(at).map_err(|_| at)
         } else {
-            let mut read = alloc::vec![0; (width * height * 4) as usize];
-            gl::read_pixels_here(0, 0, width, height, RGBA, UNSIGNED_BYTE, &mut read);
-            let mut rows = alloc::vec![0; read.len() / 4 * texel];
-            for (rgba, out) in read.as_chunks().0.iter().zip(rows.chunks_exact_mut(texel)) {
-                kgpu_stream::tex::pack_rgba8(rgba, format, type_, out);
-            }
-            gl::snapshot_keep(&rows)
+            packed()
         };
         gl::framebufferTexture2D(READ_FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, 0, 0);
         gl::texParameteri(target, TEXTURE_BASE_LEVEL, base);
