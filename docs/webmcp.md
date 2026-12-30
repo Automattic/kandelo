@@ -130,8 +130,9 @@ not trigger another refresh when its last writable descriptor closes.
 The kernel allows 16 watched absolute directory prefixes and retains at most
 256 distinct pending paths for each. A burst beyond that limit becomes a
 refresh of that directory. These hints are not a complete history of edits.
-Changes through memory mappings and external edits to Node host mounts do
-not produce these notifications. A watched directory is identified by its
+Changes through memory mappings do not produce these notifications, and neither
+does what [programs outside the machine](architecture.md#changes-that-outside-programs-make-are-not-reported)
+change in a mounted host directory. A watched directory is identified by its
 canonical guest path; changes through another hard-link name are not reported
 under every alias.
 
