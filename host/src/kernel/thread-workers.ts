@@ -169,9 +169,12 @@ export class ThreadWorkers<Image extends ThreadedImage> {
      * program must then not get a thread in the new one. */
     const isCurrentImage = () =>
       isCurrentProcessGeneration(host.images, pid, image, memory, kernel.isExecHandoffActive(pid));
-    const threadModule = this.#modules.get(pid)
+    // WHY await what may be there already: this begins in the turn in which the
+    // kernel made the thread, and that turn refuses another kernel entry. It
+    // would be tried again after a timer, on Node a millisecond later.
+    const threadModule = await (this.#modules.get(pid)
       // Threads of every process that runs these exact bytes share one module.
-      ?? await kernel.wasmModules.threadModule(image.programBytes, patchWasmForThread);
+      ?? kernel.wasmModules.threadModule(image.programBytes, patchWasmForThread));
     const state = (): Promise<"runs" | "gone" | number> => retryKernelEntryResult(() => kernel.programState(pid, space));
     if (await state() !== "runs") throw new Error(`Process ${pid} changed generation during clone`);
     this.#modules.set(pid, threadModule);
