@@ -88,6 +88,7 @@ type ForkReplayCoordinatorPhase =
   | "cancelled";
 
 const observedReplays = new WeakMap<WorkerHandle, ForkReplayGateCoordinator>();
+const forkChildWorkers = new WeakSet<WorkerHandle>();
 const processRetirements = new WeakMap<Error, {
   coordinator: ForkReplayGateCoordinator;
   completion: Promise<void>;
@@ -95,6 +96,12 @@ const processRetirements = new WeakMap<Error, {
 
 /** A Worker transport failed before the child could complete fork replay. */
 export class ForkReplayWorkerStartupError extends Error {}
+
+/** Whether `worker` was to run the child of a `fork` or `vfork`. If the engine
+ * makes no Worker, that call fails, and there is no child to end. */
+export function startsForkChild(worker: WorkerHandle): boolean {
+  return forkChildWorkers.has(worker);
+}
 
 /** Called by the exact process-exit owner after publishing its teardown.
  * A Worker exit event alone cannot authorize abandoning a fork transaction. */
@@ -212,6 +219,7 @@ export function observeForkReplayWorker(
   isCurrentGeneration: () => boolean,
   retireWithProcessExit = false,
 ): () => void {
+  forkChildWorkers.add(worker);
   // Ordinary fork may join its independent child's exit owner. vfork keeps
   // its borrower-specific completion and address-space containment protocol.
   if (retireWithProcessExit) observedReplays.set(worker, coordinator);
