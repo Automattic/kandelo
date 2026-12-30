@@ -17,6 +17,11 @@ const PIECE_ENTRIES: usize = 128;
 /// Names, and as many inodes. Together they take 6 MB. Walking 9,000 files with
 /// a table for 4,096 took a fifth longer.
 const MAX_ENTRIES: usize = 32 * 1024;
+/// Of what finds only entries in its place that were used lately, one in so
+/// many comes in. A walk takes all files in the same order each time. If each
+/// came in, five that share a place for four would push each other out, and the
+/// walk would find none of them.
+const COMES_IN: usize = 4;
 /// Longer names are looked up in the tree each time.
 const NAME_BYTES: usize = 47;
 
@@ -33,13 +38,13 @@ struct Table<E> {
     /// I/O budget: a refusal there is `ENOMEM` for a program, and what is kept
     /// only for speed must not cause one.
     pieces: Vec<Piece<E>>,
-    /// Entries that others pushed out since the table grew last.
-    pushed_out: usize,
+    /// Entries that found no free place since the table grew last.
+    crowded: usize,
 }
 
 impl<E: Entry> Table<E> {
     const fn new() -> Self {
-        Self { pieces: Vec::new(), pushed_out: 0 }
+        Self { pieces: Vec::new(), crowded: 0 }
     }
 
     fn len(&self) -> usize {
@@ -75,55 +80,65 @@ impl<E: Entry> Table<E> {
 
     /// Add an entry that is not here.
     fn add(&mut self, entry: E, most_entries: usize) {
-        if self.pieces.is_empty() || self.pushed_out > self.len() / 2 {
+        if self.pieces.is_empty() || self.crowded > self.len() / 4 {
             self.grow(most_entries.min(most::<E>(super::record_cache_budget() / 2)));
         }
-        self.pushed_out += usize::from(self.place(entry));
+        self.place(entry);
     }
 
-    /// Whether it pushed another entry out.
     #[optimize(speed)]
-    fn place(&mut self, entry: E) -> bool {
-        let set = self.set(entry.hash());
+    fn place(&mut self, entry: E) {
+        let (hash, crowded) = (entry.hash(), self.crowded);
+        let set = self.set(hash);
         if let Some(place) = set.iter_mut().find(|place| place.is_none()) {
             *place = Some((entry, true));
-            return false;
-        }
-        // The first one not used since the set was full last.
-        let old = set.iter().position(|place| place.as_ref().is_some_and(|(_, recent)| !recent));
-        if old.is_none() {
-            for (_, recent) in set.iter_mut().flatten() {
-                *recent = false;
-            }
-        }
-        let start = (entry.hash() >> 32) as usize & (WAYS - 1);
-        if let Some(place) = set.get_mut(old.unwrap_or(start)) {
-            *place = Some((entry, true));
-        }
-        true
-    }
-
-    fn grow(&mut self, max_entries: usize) {
-        self.pushed_out = 0;
-        let entries = (2 * self.len()).max(FIRST_ENTRIES);
-        if entries > max_entries {
             return;
         }
-        // The old table goes first, so that there are never two. What it had is
-        // in the tree. Without memory for a new one, it starts small again.
-        self.pieces = Vec::new();
-        self.pieces = (|| {
-            let mut pieces = Vec::new();
-            pieces.try_reserve_exact(entries / PIECE_ENTRIES)?;
-            for _ in 0..entries / PIECE_ENTRIES {
-                let mut piece = Vec::new();
-                piece.try_reserve_exact(PIECE_ENTRIES)?;
-                piece.resize(PIECE_ENTRIES, None);
-                pieces.push(piece.into_boxed_slice());
+        let old = set.iter().position(|place| place.as_ref().is_some_and(|(_, recent)| !recent));
+        if old.is_some() || (crowded ^ (hash >> 40) as usize) % COMES_IN == 0 {
+            if old.is_none() {
+                for (_, recent) in set.iter_mut().flatten() {
+                    *recent = false;
+                }
             }
-            Ok::<_, TryReserveError>(pieces)
-        })()
-        .unwrap_or_default();
+            if let Some(place) = set.get_mut(old.unwrap_or((hash >> 32) as usize & (WAYS - 1))) {
+                *place = Some((entry, true));
+            }
+        }
+        self.crowded += 1;
+    }
+
+    /// Twice as many places, if that is no more than `max_entries` and there is
+    /// memory for it. What is here stays: with one more bit of the hash, each
+    /// entry keeps its place or moves to the same one in the new half.
+    fn grow(&mut self, max_entries: usize) {
+        self.crowded = 0;
+        let old = self.pieces.len();
+        let entries = (2 * self.len()).max(FIRST_ENTRIES);
+        if entries > max_entries || self.add_pieces(entries / PIECE_ENTRIES - old).is_err() {
+            self.pieces.truncate(old);
+            return;
+        }
+        let half = old * PIECE_ENTRIES / WAYS;
+        let (lower, upper) = self.pieces.split_at_mut(old);
+        for (lower, upper) in lower.iter_mut().zip(upper) {
+            for (here, there) in lower.iter_mut().zip(upper.iter_mut()) {
+                if here.as_ref().is_some_and(|(entry, _)| entry.hash() as usize & half != 0) {
+                    *there = here.take();
+                }
+            }
+        }
+    }
+
+    fn add_pieces(&mut self, count: usize) -> Result<(), TryReserveError> {
+        self.pieces.try_reserve_exact(count)?;
+        for _ in 0..count {
+            let mut piece = Vec::new();
+            piece.try_reserve_exact(PIECE_ENTRIES)?;
+            piece.resize(PIECE_ENTRIES, None);
+            self.pieces.push(piece.into_boxed_slice());
+        }
+        Ok(())
     }
 }
 
@@ -195,9 +210,31 @@ fn decode(key: &[u8]) -> Option<Key<'_>> {
 pub(super) struct RecordCache {
     names: Table<Name>,
     inodes: Table<Record>,
+    /// Without `files`.
     most_entries: usize,
+    /// For as many places as there are files.
+    files: Option<Files>,
     /// It has an edit that is not done.
     uncertain: bool,
+}
+
+/// How many files there are, about: an edit that failed is counted, too.
+#[derive(Clone, Copy)]
+struct Files {
+    count: u64,
+    next_inode: u64,
+}
+
+impl Files {
+    fn edit(&mut self, inode: u64, stays: bool) {
+        if !stays {
+            self.count = self.count.saturating_sub(1);
+        } else if inode >= self.next_inode {
+            // Numbers are given in order, and none twice.
+            self.next_inode = inode + 1;
+            self.count += 1;
+        }
+    }
 }
 
 impl RecordCache {
@@ -210,20 +247,25 @@ impl RecordCache {
         Self::with_most_entries(4 * 1024)
     }
 
-    /// For a computer that keeps its changes in memory. It has a place for each
-    /// of the `files` in its image, so that whoever walks through all of them
-    /// again finds them here. That is half of what a list of them would take.
-    pub(super) fn for_image(files: u64) -> Self {
-        let files = usize::try_from(files).unwrap_or(MAX_ENTRIES).clamp(4 * 1024, MAX_ENTRIES);
-        Self::with_most_entries(files.next_power_of_two())
+    /// For a computer that keeps its changes in memory, made of an image whose
+    /// inodes have numbers below `next_inode`. It has a place for each file that
+    /// there is, so that whoever walks through all of them again finds them here.
+    /// That is half of what a list of them would take.
+    pub(super) fn for_image(next_inode: u64) -> Self {
+        Self { files: Some(Files { count: next_inode, next_inode }), ..Self::with_most_entries(0) }
     }
 
     fn with_most_entries(most_entries: usize) -> Self {
-        Self { names: Table::new(), inodes: Table::new(), most_entries, uncertain: false }
+        Self { names: Table::new(), inodes: Table::new(), most_entries, files: None, uncertain: false }
     }
 
     pub(super) fn clear(&mut self) {
-        *self = Self::with_most_entries(self.most_entries);
+        *self = Self { files: self.files, ..Self::with_most_entries(self.most_entries) };
+    }
+
+    fn most_entries(&self) -> usize {
+        let Some(Files { count, .. }) = self.files else { return self.most_entries };
+        usize::try_from(count).unwrap_or(MAX_ENTRIES).clamp(4 * 1024, MAX_ENTRIES).next_power_of_two()
     }
 
     #[cfg(test)]
@@ -267,7 +309,8 @@ impl RecordCache {
     }
 
     pub(super) fn remember_inode(&mut self, inode: u64, record: InodeRecord) {
-        self.inodes.add(Record { inode, record }, self.most_entries);
+        let most = self.most_entries();
+        self.inodes.add(Record { inode, record }, most);
     }
 
     /// Keep that `name` is `inode`, or that there is no such name when it is 0.
@@ -277,7 +320,8 @@ impl RecordCache {
         }
         let mut bytes = [0; NAME_BYTES];
         bytes[..name.len()].copy_from_slice(name);
-        self.names.add(Name { parent, inode, length: name.len() as u8, bytes }, self.most_entries);
+        let most = self.most_entries();
+        self.names.add(Name { parent, inode, length: name.len() as u8, bytes }, most);
     }
 
     /// Keep what the tree or a pending edit says.
@@ -305,6 +349,9 @@ impl RecordCache {
     pub(super) fn edit(&mut self, key: &[u8], value: Option<&[u8]>) {
         match decode(key) {
             Some(Key::Inode(inode)) => {
+                if let Some(files) = &mut self.files {
+                    files.edit(inode, value.is_some());
+                }
                 let old = self.inodes.find(hash_number(inode), |entry| entry.inode == inode);
                 let new = value.and_then(|value| InodeRecord::decode(value.try_into().ok()?).ok());
                 if let (Some(old), Some(record)) = (old, new) {
@@ -339,10 +386,79 @@ fn most<E>(budget: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kifs_v3::Timestamp;
+
+    /// How many of `files` inodes a walk through all of them finds.
+    fn walk(cache: &mut RecordCache, files: core::ops::Range<u64>) -> usize {
+        files.filter(|&inode| {
+            let known = cache.inode(inode).is_some();
+            if !known {
+                cache.remember_inode(inode, InodeRecord::new(0o100_644, 0, 0, Timestamp { seconds: 1, nanoseconds: 0 }));
+            }
+            known
+        }).count()
+    }
+
+    #[test]
+    fn growing_loses_nothing() {
+        let mut table = Table::new();
+        let entry = |inode| Record { inode, record: InodeRecord::new(0, 0, 0, Timestamp { seconds: 1, nanoseconds: 0 }) };
+        (1..=300).for_each(|inode| table.place(entry(inode)));
+        assert!(table.pieces.is_empty(), "no places yet");
+        table.grow(1024);
+        (1..=200).for_each(|inode| table.place(entry(inode)));
+        let known = |table: &mut Table<Record>| -> Vec<u64> {
+            (1..=300).filter(|&inode| table.find(hash_number(inode), |entry| entry.inode == inode).is_some()).collect()
+        };
+        let before = known(&mut table);
+        assert!(before.len() > 150);
+        for entries in [512, 1024, 1024] {
+            table.grow(1024);
+            assert_eq!((table.len(), known(&mut table)), (entries, before.clone()));
+        }
+    }
+
+    #[test]
+    fn walking_through_all_files_again_finds_most_of_them() {
+        let _normal = crate::io_buffer::test_budget(crate::page_cache::FULL_IO_LIMIT);
+        for files in [1500, 3137, 6100, 29_407] {
+            let mut cache = RecordCache::for_image(files);
+            assert_eq!(walk(&mut cache, 0..files), 0);
+            (0..3).for_each(|_| { walk(&mut cache, 0..files); });
+            let known = walk(&mut cache, 0..files) as u64;
+            assert!(known * 100 >= files * 70, "{known} of {files}");
+        }
+        // Other files take their places soon.
+        let mut cache = RecordCache::for_image(3137);
+        (0..4).for_each(|_| { walk(&mut cache, 0..3137); });
+        (0..4).for_each(|_| { walk(&mut cache, 10_000..11_500); });
+        assert!(walk(&mut cache, 10_000..11_500) >= 1200);
+    }
+
+    /// As many places as there are files now, whoever made them.
+    #[test]
+    fn the_limit_follows_the_files_of_the_computer() {
+        let mut cache = RecordCache::for_image(3138);
+        let record = InodeRecord::new(0o100_644, 0, 0, Timestamp { seconds: 1, nanoseconds: 0 }).encode().unwrap();
+        let mut edit = |inode: u64, value: Option<&[u8]>| {
+            let key = crate::kifs_v3::EncodedKey::new(crate::kifs_v3::Key::Inode(inode)).unwrap();
+            cache.edit(key.bytes(), value);
+            cache.settle(true);
+            cache.most_entries()
+        };
+        assert_eq!((3138..4096).map(|inode| edit(inode, Some(&record))).last(), Some(4096));
+        assert_eq!((4096..6200).map(|inode| edit(inode, Some(&record))).last(), Some(8192));
+        assert_eq!(edit(6199, Some(&record)), 8192, "changing one adds none");
+        assert_eq!((3138..6200).map(|inode| edit(inode, None)).last(), Some(4096));
+        // Making and deleting files does not add up.
+        for inode in 6200..60_000 {
+            assert_eq!((edit(inode, Some(&record)), edit(inode, None)), (4096, 4096));
+        }
+    }
 
     #[test]
     fn a_computer_can_remember_every_file_of_its_image() {
-        let most = |files| RecordCache::for_image(files).most_entries;
+        let most = |files| RecordCache::for_image(files).most_entries();
         assert_eq!([0, 4096, 4097, 29_407].map(most), [4096, 4096, 8192, 32_768]);
         assert_eq!([32_769, u64::MAX].map(most), [MAX_ENTRIES; 2]);
     }

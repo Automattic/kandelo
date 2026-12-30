@@ -1,0 +1,4 @@
+**Walking through many files again is faster on an unsaved computer.** The kernel
+remembers the files used last. It now has room for the files that programs made,
+too, and not only for as many as the image has. Files that share a place in its
+table no longer push each other out at every walk.
