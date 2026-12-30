@@ -1,0 +1,4 @@
+**`find` through a Git repository is faster again on an unsaved computer.** A
+listing also says what kind each file is. For files that were not made in the
+order of their names, such as Git's objects, the kernel searched for each of
+them at every run. Now it remembers them.
