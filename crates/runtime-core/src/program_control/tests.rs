@@ -482,6 +482,36 @@ fn a_process_that_dies_during_exec_ends_with_its_old_image() {
 }
 
 #[test]
+fn a_process_that_dies_during_exec_ends_as_soon_as_any_other() {
+    use super::launching_tests::IN_GROUP;
+    // As without an exec, a Worker that was still loading gets longer, and so
+    // does one in a memory group.
+    for (task, canceled, wait) in [(PID, false, 100), (PID, true, 5000), (IN_GROUP, false, 5000)] {
+        let mut control = ProgramControl::new();
+        let replaced = effects(&mut control, &[
+            fact(fact::ENDED, 1, task, reason::REPLACED),
+            fact(fact::WORKER, 1, task, fence::PROVEN),
+            fact(fact::WORKER, 1, THREADS[0], fence::NONE_YET),
+        ]);
+        assert_eq!(timer(&replaced), Some(5000));
+        let old_timer = fact(fact::TIMER, 1, task, replaced[0].a);
+        let ended = effects(&mut control, &[Record { b: 137, ..fact(fact::ENDED, 1, task, reason::EXITED) }]);
+        let kinds: Vec<u32> = ended.iter().map(|effect| effect.kind).collect();
+        assert_eq!(kinds, [effect::PUBLISH_EXIT, effect::CLEAR_TIMER, effect::CANCEL_STARTUP, effect::WAKE]);
+        assert_eq!(ended[2].task, THREADS[0]);
+        // The timer can have fired already.
+        assert!(effects(&mut control, &[old_timer]).is_empty());
+        if canceled {
+            effects(&mut control, &[fact(fact::STARTUP_CANCELED, 1, THREADS[0], 0)]);
+        }
+        let waiting = effects(&mut control, &[fact(fact::WOKEN, 1, task, ended[3].a)]);
+        assert_eq!(timer(&waiting), Some(wait));
+        let stops = effects(&mut control, &[fact(fact::TIMER, 1, task, waiting[0].a)]);
+        assert!(stops.iter().any(|effect| (effect.kind, effect.task) == (effect::END_WORKER, THREADS[0])));
+    }
+}
+
+#[test]
 fn a_late_failure_of_a_replaced_image_is_not_its_successors() {
     let mut host = Host::new(&[&[Behavior::Leaves]]);
     host.leave(1);
