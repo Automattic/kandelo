@@ -722,6 +722,12 @@ host appended at the same moment, and exact otherwise. `O_CREAT` reaches the
 host only with `O_EXCL`, which is what tells the kernel that it made the file;
 `O_TRUNC` is an open and a truncate.
 
+The names of host files are bytes, and any bytes but `/` and NUL pass in both
+directions, also in the target of a symbolic link. What the host's file system
+does not take, it refuses itself: APFS on macOS takes only UTF-8 and answers
+`EILSEQ`. Node.js and `host/src/file-name.ts` keep a name as text; a byte that
+is not UTF-8 is a code unit there that no text has.
+
 A guest's `chmod`, `chown` and `utimensat` on a host file stay in the kernel
 (`crates/runtime-core/src/hostdir/metadata.rs`). The host reports its own mode,
 the owner its mount is configured with, and its own times; the kernel lays over
