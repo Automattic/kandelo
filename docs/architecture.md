@@ -108,9 +108,10 @@ Node/browser performance acceptance.
 The Node/browser process entries share a memory-free prepare/ready exchange
 before one backing is transported on the authenticated parent channel. They
 validate the versioned artifact, reject an implicit Wasm start, and bind replica
-controls before initialization. The kernel names the group of every launch
-from the root's exec memory group (`kernel_memory_group_launch_target`); both public hosts relay a host-launched root's
-`memoryGroup` launch attribute to the kernel and select nothing themselves.
+controls before initialization. The kernel takes the group of every launch
+from the process's exec memory group (`runtime_core::memgroup`); both public
+hosts pass on the `memoryGroup` of a program that the embedder starts, and
+select nothing themselves.
 Ordinary artifacts retain their ordinary backend. Commit owns the executable descriptor and advances generation before
 execution admission reserves its receipt. Grouped-parent `posix_spawn` also
 validates the pending child and parent group; it preserves the committed
@@ -137,28 +138,36 @@ acceptance remain unfinished. See
 
 ### 1. Kernel (Rust → Wasm)
 
-**Location**: `crates/kernel/`
+**Location**: `crates/runtime-core/`, `crates/kernel/`, `crates/shared/`
 
-The kernel is written in Rust, compiled to `wasm32-unknown-unknown` with `no_std` (on wasm32). It exports C-compatible functions that the host calls to handle syscalls.
+The kernel is Rust, compiled to WebAssembly without the standard library.
+`runtime-core` holds the POSIX system and every portable decision; it knows
+nothing of the engine, and its tests run natively. `kernel` is the Wasm module
+around it: the exports the host calls and the imports it gets. `shared` holds
+the layouts and numbers that programs, kernel and hosts agree on, from which
+`cargo xtask bindings` makes `host/src/generated/abi.ts`.
 
-Key source files:
+Some of the source files:
 
 | File | Purpose |
 |------|---------|
-| `syscalls.rs` | Syscall dispatch — maps syscall numbers to handler functions |
-| `fd.rs` | Per-process file descriptor table (fd → OFD index mapping) |
-| `ofd.rs` | Open file descriptions (shared state for dup'd/forked fds) |
-| `pipe.rs` | Kernel-space pipe ring buffers with cross-process wakeup |
-| `pty.rs` | Pseudoterminal pairs with line discipline (canonical/raw mode) |
-| `process.rs` | Process struct, HostIO trait, per-process state |
-| `process_table.rs` | ProcessTable — maps PIDs to Process structs and owns the machine-wide PID/TID allocator |
-| `signal.rs` | Signal subsystem: masks, handlers, RT queuing, delivery |
-| `socket.rs` | AF_INET and AF_UNIX socket implementation |
-| `fork.rs` | Fork/exec state serialization and deserialization |
-| `memory.rs` | Memory management (mmap regions, brk tracking) |
-| `terminal.rs` | Termios state and ioctl handling |
-| `lock.rs` | Machine-wide advisory file-lock manager and POSIX range semantics |
-| `wasm_api.rs` | Wasm export/import boundary (`#[no_mangle] extern "C"`) |
+| `runtime-core/src/syscalls.rs` | The system calls |
+| `runtime-core/src/guest_request.rs` | Reads a call's arguments from the program, once, and writes its results back |
+| `runtime-core/src/wait_park.rs`, `wait_queue.rs`, `wait_retry.rs` | Calls that wait: what they wait for, and how they go on |
+| `runtime-core/src/process_table.rs`, `process.rs` | Processes and threads, the machine-wide PID/TID allocator, and the `HostIO` trait |
+| `runtime-core/src/program_control/` | How programs start and end, and which memories they get |
+| `runtime-core/src/fork.rs`, `exec_request.rs`, `spawn.rs` | `fork`, `exec` and `posix_spawn` |
+| `runtime-core/src/libraries.rs` | A process's list of loaded libraries |
+| `runtime-core/src/fd.rs`, `ofd.rs` | Descriptors, and the open file descriptions they share |
+| `runtime-core/src/rootfs.rs`, `tmpfs.rs`, `hostdir.rs`, `procfs.rs`, `devfs.rs` | File systems |
+| `runtime-core/src/lock.rs` | Advisory file locks |
+| `runtime-core/src/memory.rs` | Address spaces: `mmap`, `brk` and shared mappings |
+| `runtime-core/src/memory_group.rs`, `group_*.rs` | Programs that share one Wasm memory |
+| `runtime-core/src/signal.rs` | Signals: masks, handlers, queues, delivery |
+| `runtime-core/src/pipe.rs`, `socket.rs`, `net_stream.rs` | Pipes, sockets, and connections to the outside |
+| `runtime-core/src/pty.rs`, `terminal.rs` | Terminals |
+| `runtime-core/src/machine_request.rs` | Requests of the machine's owner |
+| `kernel/src/wasm_api.rs`, `wasm_api/` | The exports, and the host's imports behind `HostIO` |
 
 Key kernel exports (called by the host):
 
@@ -189,9 +198,6 @@ kernel_alloc_scratch(size) → kernel_owned_pointer | 0
 
 kernel_channel_request(room, length, pid, tid, channel, generation) → what is left for the host | -errno
 kernel_channel_retire(pid, tid, channel, reason)
-kernel_set_max_addr(pid, addr) → 0
-kernel_set_wait_queue_enabled(enabled) → previous | -errno
-kernel_wait_retire_process(pid) → dropped_waits
 ```
 
 The host-facing export list is deliberately small. Ordinary syscalls are not
@@ -293,31 +299,45 @@ import would stall all of them.
 
 **Location**: `host/src/`
 
-The host runtime instantiates the kernel and guest modules, manages engine
-resources, transports requests and results, and provides platform I/O. Rust
-owns guest state and portable runtime decisions. Existing TypeScript paths
-for shared mappings and network bridges are migration work. Keep the
-kernel-host protocol usable by native Wasm engines.
+The host runtime does what only the embedding engine and platform can do. It
+compiles and instantiates modules, makes memories and Workers, waits for the
+requests of programs, and gives access to files, network, screen, sound and
+input of the machine it runs on. Rust owns guest state and portable
+decisions: a host tells the kernel what it saw, and performs what the kernel
+answers. A native engine can run the same kernel; the smoke test of
+`crates/host-native` does so with Wasmtime.
 
-The JavaScript host has two main classes:
+An application talks to a computer through one class: `NodeKernelHost` on
+Node.js, `BrowserKernel` in a page. Both extend `Computer`, and the
+[porting guide](porting-guide.md) lists all that they offer. Behind each is a
+machine, `NodeMachine` or `BrowserMachine`, with what only this repository uses
+([requests of the machine's owner](#requests-of-the-machines-owner)). It sends
+requests to the kernel Worker and gets its messages. The kernel Worker must be
+a Worker of its own, never the main thread. In it,
+`CentralizedKernelWorker` keeps the kernel's instance, and lets one caller at a
+time in.
 
-**`CentralizedKernelWorker`** (`kernel-worker.ts`): The primary runtime. Creates the kernel Wasm instance, manages process registration, listens for syscall channel activity via `Atomics.waitAsync`, and dispatches to the kernel's `kernel_handle_guest_call` export. **Must be instantiated in a dedicated worker thread**, not on the main thread.
-
-**`WasmPosixKernel`** (`kernel.ts`): Lower-level kernel wrapper that instantiates the Wasm module and provides the host import functions.
-
-Key host components:
-
-| Component | File | Purpose |
-|-----------|------|---------|
-| CentralizedKernelWorker | `kernel-worker.ts` | Manages the kernel instance and process channels |
-| HostDirectories | `vfs/host-directories.ts` | Native directories the kernel mounts, one entry of an open directory at a time. Node only |
-| NodePlatformIO | `vfs/host-directories.ts` | The Node host's whole file system as `/`, for a machine started without a root image: a `HostDirectories` with one mount |
-| Image transport | `vfs/vfs-image-transport.ts`, `vfs/deferred-fetch.ts` | zstd decode of the boot image; host fetch of deferred files the image names |
-| NetworkIO backends | `networking/*.ts` | Host-side external TCP/HTTP bridges and local virtual UDP/TCP networking |
-| NodeWorkerAdapter | `worker-adapter.ts` | Creates Node.js worker_threads |
-| BrowserWorkerAdapter | `worker-adapter-browser.ts` | Creates Web Workers |
-| SpareWorkerPool | `spare-worker-pool.ts` | Keeps process and thread Workers started before a launch takes them |
-| Worker supervisor | `worker-supervisor.ts`, `supervised-worker-adapter.ts` | The kernel Worker's sibling that owns every process and thread Worker |
+| Where it runs | File | Purpose |
+|---|---|---|
+| Application | `computer.ts` | What both hosts give an application |
+| | `machine-host.ts` | The machine behind it, as far as both hosts share it |
+| | `node-kernel-host.ts`, `browser-kernel-host.ts` | Start and end the kernel Worker, and what only their platform has |
+| Kernel Worker | `node-kernel-worker-entry.ts`, `browser-kernel-worker-entry.ts` | Its entry on each platform |
+| | `kernel-worker.ts` | `CentralizedKernelWorker`: calls the kernel, and does what it asks for |
+| | `kernel.ts` | Instantiates the kernel, and gives it its imports |
+| | `kernel-entry-gate.ts` | Lets one caller at a time into the kernel |
+| | `channel-listeners.ts` | Waits for the requests of programs with `Atomics.waitAsync` |
+| | `program-launcher.ts`, `program-driver.ts`, `thread-workers.ts` | Start and end programs and threads as the kernel decides |
+| | `process-memories.ts`, `runtime-memory-profile.ts` | Make memories when the kernel says so, within the engine's budget |
+| | `vfs/host-directories.ts` | Directories of the host that the kernel mounts, one entry of an open directory at a time. Node only |
+| | `vfs/vfs-image-transport.ts`, `vfs/deferred-fetch.ts` | Unpack the boot image, and fetch files that it only names |
+| | `networking/` | Connections to the outside: sockets on Node, HTTP in browsers |
+| Worker supervisor | `worker-supervisor.ts`, `worker-adapter.ts`, `worker-adapter-browser.ts`, `spare-worker-pool.ts` | Makes and owns the Worker of each program and thread |
+| Program's Worker | `worker-main.ts` | Instantiates a program and runs it |
+| | `direct/` | The Worker's own instance of the kernel ([in-thread kernel](in-thread-kernel.md)) |
+| | `dylink.ts`, `process-libraries.ts` | Load shared libraries |
+| | `fork-*.ts` | The engine's part of `fork` ([fork instrumentation](fork-instrumentation.md)) |
+| GPU worker | `kgpu/` | Runs the GPU executor on WebGL 2 |
 
 Process and thread Workers are not children of the kernel Worker. The host
 starts a Worker supervisor beside the kernel Worker; the supervisor creates
@@ -422,9 +442,8 @@ engine and mailbox distinguish a platform failure from an intended exception.
 
 The host moves syscall payloads through allocations owned by the Rust kernel.
 `host/src/kernel-scratch.ts::KernelScratchRegion` carries each allocation's
-pointer and declared capacity together. The exported region, lease, and
-guarded-data-view names are structural interfaces; their concrete classes are
-module-private. A compiler-backed contract inventories every direct or aliased
+pointer and declared capacity together. The exported region and lease are
+interfaces; their classes are private to the module. A compiler-backed contract inventories every direct or aliased
 factory call, so repository runtime code cannot add a callback that merely
 claims an arbitrary pointer/capacity pair without a new exact review entry.
 Callers can read or write a region only inside a synchronous
@@ -450,27 +469,15 @@ a 70 KiB write may fit comfortably in a multi-megabyte `Memory` while crossing
 the end of a 65 KiB scratch allocation and corrupting the next Rust heap
 object.
 
-The central worker owns separate main-syscall and TCP regions for the kernel
-lifetime. Sequential operations reuse them cheaply. A lease rejects nested or
-promise-returning work, and a guarded data view is revoked when the lease ends,
-so a callback or retry cannot observe bytes replaced by another operation.
-The lease is revoked before the callback's return value is inspected for a
-promise. Bulk copies detach their output, and each bulk write goes to a view of
-exactly the checked allocation range. The host uses JavaScript's built-ins as
-they are: it does not guard against code of the embedder that replaces them.
-Scalar access checks the lease on every operation. The native `DataView` stays
-private and may be reused only while `Memory.buffer` has the same identity; a
-`memory.grow()` replaces that buffer and forces the complete capacity and
-current-memory proof to run again before the view is refreshed.
-Validation messages are assembled only on failure.
-
-Opaque export-pointer tokens remain registered only for their synchronous
-lease. The lease links its existing private pointer records and deletes their
-weak-table registrations when it ends, along with its one-shot invalidator.
-An expired token is rejected before any export call. Prompt deletion matters
-because weak tables otherwise leave dead lease graphs for a later garbage
-collection pass; fewer allocations alone do not guarantee a shorter pause.
-The lifecycle cleanup changes no syscall wire or kernel ABI.
+The central worker owns separate regions for system calls and for TCP, for the
+lifetime of the kernel. A lease rejects nested or promise-returning work, and
+ends with its callback. Every transfer is a copy into or out of a range that is
+checked first, so nothing a caller keeps reaches the region later. The memory
+is looked at each time, because growth replaces its buffer. A kernel export gets
+the address of a range only through an opaque token, which is valid for its
+lease alone and is refused once that has ended. The host uses JavaScript's
+built-ins as they are: it does not guard against code of the embedder that
+replaces them.
 
 The generated channel `request_flags` word records whether the call entered
 through libc's cancellation-point path and whether that point may currently be
@@ -582,31 +589,18 @@ publishing a channel. This identity check keeps later process-memory ranges,
 framebuffers, mappings, and worker transport outside the kernel-allocation
 model even if an internal caller accidentally passes the wrong memory object.
 
-Scalar reads and writes at most `CH_DATA_SIZE` use the main channel region.
-Vector syscalls pass caller-native metadata to Rust, which copies and validates
-the table once and performs one operation. Entropy reads use the bounded
-cursor described above. Other vectors gather or stage under the I/O budget;
-a vector is never split merely to fit scratch. This preserves pipe atomicity,
-datagram boundaries, short reads, EOF, and operation-wide file-size limits.
+The kernel reads and writes the buffers of a call in the program's memory
+itself. Vector syscalls pass caller-native metadata to Rust, which copies and
+validates the table once and performs one operation. Entropy reads use the
+bounded cursor described above. Other vectors gather or stage under the I/O
+budget; a vector is never split merely to fit scratch. This preserves pipe
+atomicity, datagram boundaries, short reads, EOF, and operation-wide file-size
+limits.
 
-Large scalar I/O uses the guest-address transport described above. Other
-widened channel and path operations reserve
-`crates/runtime-core/src/transfer.rs::TransferScratch`. Begin creates a fresh,
-initialized Rust-owned allocation and returns a positive token. The
-host reads the token's pointer and explicit capacity together, proves the
-current-memory range, and copies under one synchronous lease. Execute changes
-the reservation from `Reserved` to `Executing` before releasing the mutex and
-entering exactly one kernel operation. A normal return, including an errno,
-changes it to `Ready`; cancellation then drops the allocation. No pointer-only
-execute path exists.
-
-A host-import trap can prevent Rust from leaving `Executing`. Cancellation
-must not free or reuse a region whose callback may have observed only a prefix,
-so this state poisons the complete kernel generation. `KernelEntryGate`
-serializes every export entry, revokes its lexical scope before running
-detached callbacks, and discards queued ingress after a fatal latch. This is a
-lifetime guarantee: later work cannot overwrite the reservation or publish a
-channel completion against an uncertain Rust transition.
+A host import that traps stops Rust in the middle of an operation, and nobody
+knows then what state it is in. `KernelEntryGate` serializes every entry into
+the kernel. After such a trap it lets nobody in again and drops what was
+queued, so no later work can build on an uncertain state.
 
 Shared-mapping publication preserves that same fatal signal before its
 ordinary host rollback. A branded export failure must reach generation
@@ -751,8 +745,8 @@ copies the caller's blob straight out of the caller's memory inside
 Rust-lent host-import destinations are deliberately separate. Rust supplies a
 pointer and capacity valid for that synchronous import, so
 `checkedWasmImportMemoryRange` normalizes the raw wasm32/wasm64 import value
-and `WasmPosixKernel.writeKernelBytes` checks that range and the producer's
-byte length without claiming it came from the scratch allocator.
+and `host/src/lent-memory.ts` checks that range and the producer's byte length
+without claiming it came from the scratch allocator.
 A process-to-kernel read copies directly into this authenticated allocation
 within the synchronous import. It retains neither an intermediate full-range
 JavaScript snapshot nor a process-memory view after that call. The destination
@@ -1065,11 +1059,11 @@ actually wrote.
 
 **Location**: `libc/glue/`
 
-Compiled into every user program. Three main files:
+Compiled into every user program. The main files:
 
 | File | Purpose |
 |------|---------|
-| `channel_syscall.c` | Channel-based syscall dispatcher. Writes syscall number + args to SharedArrayBuffer, notifies kernel via `Atomics.store` + `Atomics.notify`, waits for response via `Atomics.wait`. Also handles fork (`wasm-fork-instrument` save/restore), clone (thread setup), exec, and signal delivery. |
+| `channel_syscall.c` | Channel-based syscall dispatcher. Writes the syscall number and arguments into the thread's channel and calls the host's `kandelo.syscall-submit.v2` import, which returns when the result is there. Also handles fork (`wasm-fork-instrument` save/restore), clone (thread setup), exec, and signal delivery. |
 | `compiler_rt.c` | Compiler runtime: soft-float (`__floatditf`, `__fixunstfdi`, etc.) and 64-bit builtins needed by musl on wasm32. |
 | `dlopen.c` | Process-owned `dlopen`/`dlsym`: handles, scopes and symbol binding in libc; the host maps the selected module through `kandelo.loader.v3`. |
 

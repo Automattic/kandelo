@@ -6,8 +6,8 @@
  * that makes no system call has to leave Wasm by itself. The rewriter
  * (crates/retirement-checks, run as Wasm) makes it: the rewritten program
  * reads its thread's retirement word at every loop header, in recursion and
- * around its own atomic waits, and traps once the kernel worker has cleared it
- * (`CentralizedKernelWorker`, `#retireRunningChannel`). The Worker then
+ * around its own atomic waits, and traps once the kernel has cleared it
+ * (`kernel_channel_retire`). The Worker then
  * drains and ends as any other does (docs/in-thread-kernel.md, "Ending
  * Workers on JavaScriptCore").
  *
