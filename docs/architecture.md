@@ -1741,18 +1741,19 @@ that are siblings of a buffer object, framebuffer objects and their
 attachments, the vertex array state, the texture and the sampler that each
 texture unit holds, the viewport, the clear color, the clear-time and
 draw-time state, and which surface and framebuffer object are bound. A 2D
-texture is carried when it is a sibling of a buffer object, or when a
-`TextureImage` record of RGBA bytes made each of its images: the executor
-reads the texels of each image back from the renderer. The new executor
-compiles and links each program again from its sources, so a renderer that
-refuses them loses the context. A context
-that holds a texture of another target, a 2D texture with an image of
-another format or from another record, an image of a GL object, a
-renderbuffer with its own storage, a surface with depth or stencil, an
-active query, GL buffer stores and texels that pass 256 MiB together,
-programs whose interface tables pass 256 KiB together, or more than 8192
-images and parameters of textures and samplers is not in the checkpoint,
-and is lost in the new host.
+texture is carried when it is a sibling of a buffer object, or when each of
+its images is of RGBA bytes: one that a `TextureImage` or `TexImage`
+record made with the internal format RGBA or RGBA8, or one of a
+`TexStorage` record of RGBA8. The executor reads the texels of each image
+back from the renderer, and a texture with a storage gets a storage again.
+The new executor compiles and links each program again from its sources,
+so a renderer that refuses them loses the context. A context that holds a
+texture of another target, a 2D texture with an image of another format or
+from another record, an image of a GL object, a renderbuffer with its own
+storage, a surface with depth or stencil, an active query, GL buffer stores
+and texels that pass 256 MiB together, programs whose interface tables
+pass 256 KiB together, or more than 8192 images and parameters of textures
+and samplers is not in the checkpoint, and is lost in the new host.
 
 A machine that is destroyed, or a process that is killed, while frozen
 ends each park request: the Worker of the thread stops and resumes nothing.

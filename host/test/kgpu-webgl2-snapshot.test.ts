@@ -10,7 +10,7 @@ import { EINVAL, EIO, ENOENT, createWebgl2Backend, type KgpuWebgl2Context } from
 import { createWebGL2Context } from './support/kgpu-webgl2-double';
 
 const COLOR_BIT = 0x4000, SCISSOR_TEST = 0x0c11, STATIC_DRAW = 0x88e4;
-const TEXTURE_2D = 0x0de1, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, TEXTURE_BASE_LEVEL = 0x813c;
+const TEXTURE_2D = 0x0de1, RGBA = 0x1908, RGBA8 = 0x8058, UNSIGNED_BYTE = 0x1401, TEXTURE_BASE_LEVEL = 0x813c;
 
 /** A renderer whose context 1 draws into BO `bo` (4x2), the frame of window
  * surface 1. */
@@ -123,6 +123,20 @@ describe('kgpu WebGL 2 backend: BO contents across a checkpoint', () => {
     expect(gl.getError()).toBe(0);
     lose();
     expect(b.textureRead(1, 2, 0, 2, 1), 'a lost renderer holds no texels').toBe(-EIO);
+  });
+
+  it('reads the texels of each image of a storage into snapshot bytes', () => {
+    const { b, gl } = renderer(3, false);
+    const images = [[1, 2, 3, 4, 5, 6, 7, 8], [9, 10, 11, 12]];
+    expect(b.createTexture(1, 2, TEXTURE_2D)).toBe(0);
+    expect(b.texStorage(1, 2, TEXTURE_2D, images.length, RGBA8, 2, 1, 1)).toBe(0);
+    for (const [level, texels] of images.entries()) {
+      const width = texels.length / 4;
+      expect(b.textureSubImage(1, 2, TEXTURE_2D, level, 0, 0, width, 1, RGBA, UNSIGNED_BYTE, new Uint8Array(texels))).toBe(0);
+      expect(b.textureRead(1, 2, level, width, 1)).toBe(level * 8);
+    }
+    expect(b.kept().map(run => Array.from(run))).toEqual(images);
+    expect(gl.getError()).toBe(0);
   });
 
   it('refuses contents that its snapshot bytes do not hold', () => {

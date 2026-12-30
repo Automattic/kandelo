@@ -5433,6 +5433,106 @@ fn a_restored_context_gets_its_samplers_with_their_parameters() {
     assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
 }
 
+fn storage_2d(texture: u32, levels: i32, internalformat: u32, size: i32) -> kgpu_stream::TexStorage {
+    kgpu_stream::TexStorage {
+        texture, target: tex::TEXTURE_2D, levels, internalformat, width: size, height: size, depth: 1,
+    }
+}
+
+#[test]
+fn a_restored_context_gets_its_sized_images_and_its_storage() {
+    let sized = |texture, internalformat, width, height| {
+        let image = tex_image(texture, tex::TEXTURE_2D, internalformat, tex::RGBA, tex::UNSIGNED_BYTE, tex::NO_BUFFER);
+        TexImage { width, height, ..image }
+    };
+    let storage = storage_2d(10, 2, tex::RGBA8, 4);
+    let mut frozen = frozen_with(&[
+        // The maximum level ends the images that the renderer makes.
+        texture_2d(9),
+        Command::TexImage(sized(9, tex::RGBA8, 4, 2)),
+        Command::TextureParam { texture: 9, pname: tex::TEXTURE_MAX_LEVEL, value: 1 },
+        Command::GenerateMipmap { texture: 9 },
+        // A storage takes the place of each image, has its two images, and
+        // gets no more.
+        texture_2d(10),
+        Command::TexImage(TexImage { level: 3, ..sized(10, tex::RGBA8, 1, 1) }),
+        Command::TexStorage(storage),
+        Command::GenerateMipmap { texture: 10 },
+        texture_2d(11),
+        Command::TexImage(sized(11, tex::RGBA, 1, 1)),
+        // The renderer makes the smaller images from that of the base level.
+        texture_2d(12),
+        Command::TexImage(TexImage { level: 1, ..sized(12, tex::RGBA8, 2, 2) }),
+        Command::TextureParam { texture: 12, pname: tex::TEXTURE_BASE_LEVEL, value: 1 },
+        Command::GenerateMipmap { texture: 12 },
+    ]);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let made = |exec: &Executor<RecordingBackend>| -> Vec<Call> {
+        let calls = &exec.backend().calls;
+        let scratch = calls.iter().position(|call| matches!(call, Call::DestroyTexture { .. })).unwrap();
+        let texture = |call: &&Call| {
+            matches!(
+                call,
+                Call::CreateTexture { .. }
+                    | Call::TextureImage { .. }
+                    | Call::TexStorage { .. }
+                    | Call::TextureSubImage { .. }
+                    | Call::TextureParam { .. }
+            )
+        };
+        let mut made: Vec<Call> = calls[scratch + 1..].iter().filter(texture).cloned().collect();
+        let mut first = None;
+        for call in &mut made {
+            let src = match call {
+                Call::TextureImage { src: Some(src), .. } | Call::TextureSubImage { src, .. } => src,
+                _ => continue,
+            };
+            src[0].offset -= *first.get_or_insert(src[0].offset);
+        }
+        made
+    };
+    // The texels follow each other in the snapshot bytes, from those of
+    // the first image. Each image has its own entry of the stream, after
+    // the three of the surfaces.
+    let create = |texture| Call::CreateTexture { context: 1, texture, target: tex::TEXTURE_2D };
+    let image = |texture, level, internalformat, width, height, buffer, at| Call::TextureImage {
+        context: 1,
+        image: TextureImage { level, buffer, ..texture_image(&sized(texture, internalformat, width, height)) },
+        src: Some(vec![ext(at, width as u32 * height as u32 * 4)]),
+    };
+    let sub = |level, width, height, buffer, at| Call::TextureSubImage {
+        context: 1,
+        image: TextureSubImage {
+            texture: 10, face: tex::TEXTURE_2D, level, x: 0, y: 0, width, height, format: tex::RGBA,
+            type_: tex::UNSIGNED_BYTE, buffer, buffer_offset: 0,
+        },
+        src: vec![ext(at, width as u32 * height as u32 * 4)],
+    };
+    let state = [
+        create(9),
+        image(9, 0, tex::RGBA8, 4, 2, 3, 0),
+        image(9, 1, tex::RGBA8, 2, 1, 4, 32),
+        Call::TextureParam { context: 1, texture: 9, pname: tex::TEXTURE_MAX_LEVEL, value: 1 },
+        create(10),
+        Call::TexStorage { context: 1, storage },
+        sub(0, 4, 4, 5, 40),
+        sub(1, 2, 2, 6, 104),
+        create(11),
+        image(11, 0, tex::RGBA, 1, 1, 7, 120),
+        create(12),
+        image(12, 1, tex::RGBA8, 2, 2, 8, 124),
+        image(12, 2, tex::RGBA8, 1, 1, 9, 140),
+        Call::TextureParam { context: 1, texture: 12, pname: tex::TEXTURE_BASE_LEVEL, value: 1 },
+    ];
+    let mut exec = restored_from(&mut frozen);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(made(&exec), state);
+    // The next checkpoint carries them again.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(made(&again), state);
+}
+
 #[test]
 fn a_texture_that_no_checkpoint_writes_loses_its_context_while_it_lives() {
     let lost = Some(completion(CompletionKind::ContextLost, 1, 0, EIO));
@@ -5442,8 +5542,12 @@ fn a_texture_that_no_checkpoint_writes_loses_its_context_while_it_lives() {
         texture: 9, face: tex::TEXTURE_2D, level: 0, internalformat: tex::RGBA, x: 0, y: 0, width: 1, height: 1,
         flip_y: false,
     };
+    let rgb8 = tex_image(9, tex::TEXTURE_2D, tex::RGB8, tex::RGB, tex::UNSIGNED_BYTE, tex::NO_BUFFER);
+    let storage = storage_2d(9, 1, tex::RGB8, 1);
     for unwritten in [
         Command::TextureImage(image(9, tex::TEXTURE_2D, 1, 1, tex::NO_BUFFER)),
+        Command::TexImage(rgb8),
+        Command::TexStorage(storage),
         Command::TextureCopy(copy),
         Command::GenerateMipmap { texture: 9 },
     ] {
