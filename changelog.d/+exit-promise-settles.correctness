@@ -1,0 +1,1 @@
+**Waiting for a program always ends.** If a computer had to be stopped by force, for example because it did not answer in time, the `exit` promise of `spawn()` stayed open for ever. It now rejects with "kernel host destroyed".
