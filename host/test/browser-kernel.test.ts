@@ -616,12 +616,12 @@ describe("BrowserComputer", () => {
 
     const how = { cwd: "/tmp", uid: 1, gid: 2 };
     const file = await order(() => kernel.spawn("/bin/sh", ["sh", "-c", ":"], { ...how, env: ["A=1"] }));
-    expect(file).toMatchObject({ program: "/bin/sh", terminal: false, stdin: end });
+    expect(file).toMatchObject({ program: "/bin/sh", hear: false, stdin: end });
     expect(file.order).toEqual(encodeOwnerProgram({ ...how, argv: ["sh", "-c", ":"], env: env(["A=1"]) }));
 
     const bytes = new ArrayBuffer(8);
     const terminal = await order(() => kernel.spawn(bytes, ["sh"], { pty: true, ptyRows: 30, ptyCols: 90 }).then(({ exit }) => exit));
-    expect(terminal).toMatchObject({ program: new ArrayBuffer(8), terminal: true, stdin: undefined });
+    expect(terminal).toMatchObject({ program: new ArrayBuffer(8), hear: false, stdin: undefined });
     expect(terminal.order).toEqual(encodeOwnerProgram({
       argv: ["sh"], env: env(["HOME=/root"]), terminal: { rows: 30, columns: 90 },
     }));
@@ -1361,10 +1361,6 @@ describe("BrowserComputer", () => {
       fmt: "BGRA32",
       pixels: memory,
     });
-    const { earlyPtyOutput } = internals(kernel) as unknown as { earlyPtyOutput: Map<number, unknown> };
-    (internals(kernel) as unknown as { handleWorkerMessage(message: unknown): void })
-      .handleWorkerMessage({ type: "pty_output", pid: 41, data: new Uint8Array([1]) });
-    expect(earlyPtyOutput.size).toBe(1);
 
     const destroyPromise = kernel.destroy();
     await new Promise((r) => setTimeout(r, 0));
@@ -1379,31 +1375,35 @@ describe("BrowserComputer", () => {
     expect(worker.terminated).toBe(true);
     expect(internals(kernel).framebuffers.get(41)?.hostBuffer?.buffer).toBeUndefined();
     expect(internals(kernel).framebuffers.get(41)).toBeUndefined();
-    expect(earlyPtyOutput.size).toBe(0);
     expect(diagnostics).toEqual([
       expect.stringContaining("incomplete graceful generation detach"),
     ]);
   });
 
-  it("loses early output only of a terminal that nobody listens to for too long", async () => {
+  it("asks for the output of a terminal when somebody listens, and gives it before the end", async () => {
     const BrowserComputer = await loadBrowserComputer();
     const kernel = new BrowserComputer();
-    const output = (pid: number, data: Uint8Array) =>
-      (internals(kernel) as unknown as { handleWorkerMessage(message: unknown): void })
-        .handleWorkerMessage({ type: "pty_output", pid, data });
-    output(42, new Uint8Array([1, 2]));
-    for (let index = 0; index < 100; index += 1) output(41, new Uint8Array(4_096));
-    output(42, new Uint8Array([3]));
-
-    expect(() => kernel.onPtyOutput(41, vi.fn())).toThrow("exceeded 65536 bytes");
-    const heard: number[] = [];
-    kernel.onPtyOutput(42, (data) => heard.push(...data));
-    output(42, new Uint8Array([4]));
-    expect(heard).toEqual([1, 2, 3, 4]);
-
-    // What was kept is gone, so the memory does not grow with the output.
-    const { earlyPtyOutput } = internals(kernel) as unknown as { earlyPtyOutput: Map<number, { chunks: Uint8Array[] }> };
-    expect([...earlyPtyOutput].map(([pid, { chunks }]) => [pid, chunks.length])).toEqual([[41, 0]]);
+    const start = kernel.start({ from: new Uint8Array(0), kernel: new ArrayBuffer(8) });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const worker = MockWorker.instances[0]!;
+    worker.simulateMessage({ type: "ready" });
+    await start;
+    const spawned = kernel.spawn("/bin/sh", ["sh"], { pty: true });
+    worker.simulateMessage({ type: "response", requestId: worker.lastMessage("run_program").requestId, result: 41 });
+    const { exit } = await spawned;
+    const seen: unknown[] = [];
+    void exit.then((status) => seen.push(status));
+    kernel.onPtyOutput(41, (data) => seen.push(...data));
+    const hear = worker.lastMessage("hear_terminal");
+    expect(hear).toMatchObject({ pid: 41 });
+    // It has ended before the kernel Worker saw the request.
+    worker.simulateMessage({ type: "exit", pid: 41, status: 7 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(seen).toEqual([]);
+    worker.simulateMessage({ type: "pty_output", pid: 41, data: new Uint8Array([1, 2]) });
+    worker.simulateMessage({ type: "response", requestId: hear.requestId, result: undefined });
+    expect(await exit).toBe(7);
+    expect(seen).toEqual([1, 2, 7]);
   });
 
   it("stops syscall trace polling when the browser kernel host is destroyed", async () => {

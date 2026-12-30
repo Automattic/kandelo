@@ -620,6 +620,79 @@ static void drain(int fd, size_t total) {
     }
 }
 
+/* A terminal whose output nobody reads takes only so much. */
+static size_t full_terminal(int *master, int *slave) {
+    char name[64];
+    *master = posix_openpt(O_RDWR | O_NOCTTY);
+    CHECK(*master >= 0 && grantpt(*master) == 0 && unlockpt(*master) == 0);
+    CHECK(ptsname_r(*master, name, sizeof name) == 0);
+    CHECK((*slave = open(name, O_RDWR | O_NOCTTY)) >= 0);
+    size_t total = fill(*slave);
+    CHECK(total >= 4096 && total <= 1 << 20);
+    return total;
+}
+
+static char large[200000];
+static ssize_t call_write_large(struct call *c) { return write(c->fd, large, sizeof large); }
+
+/* Its writer waits, and then the whole write is done. */
+static void terminal_full(void) {
+    int master, slave;
+    char data[16];
+    struct call call;
+    size_t total = full_terminal(&master, &slave);
+    memset(large, 'l', sizeof large);
+    start(&call, slave, call_write_large);
+    drain(master, total);
+    finish(&call);
+    CHECK(call.result == sizeof large);
+    drain(master, sizeof large - 1);
+    CHECK(read(master, data, sizeof data) == 1 && data[0] == 'l');
+    /* Discarding what nobody read makes room, too. */
+    total = fill(slave);
+    start(&call, slave, call_write_large);
+    CHECK(tcflush(slave, TCOFLUSH) == 0);
+    finish(&call);
+    CHECK(call.result == sizeof large);
+    close(slave);
+    close(master);
+}
+
+/* The end of the other side ends the wait. */
+static void terminal_full_closed(void) {
+    void (*broken)(int) = signal(SIGPIPE, SIG_IGN);
+    int master, slave;
+    struct call call;
+    full_terminal(&master, &slave);
+    start(&call, slave, call_write_large);
+    close(master);
+    finish(&call);
+    CHECK(call.result == -1 && call.error == EIO);
+    close(slave);
+    signal(SIGPIPE, broken);
+}
+
+/* So does a signal, and nothing is written then. */
+static void terminal_full_signal(void) {
+    struct sigaction action = { .sa_handler = on_signal }, old;
+    int master, slave;
+    char data[16];
+    struct call call;
+    size_t total = full_terminal(&master, &slave);
+    CHECK(sigaction(SIGUSR1, &action, &old) == 0);
+    caught = 0;
+    start(&call, slave, call_write_large);
+    CHECK(pthread_kill(call.thread, SIGUSR1) == 0);
+    finish(&call);
+    CHECK(call.result == -1 && call.error == EINTR && caught == 1);
+    CHECK(sigaction(SIGUSR1, &old, NULL) == 0);
+    drain(master, total);
+    CHECK(fcntl(master, F_SETFL, O_NONBLOCK) == 0);
+    CHECK(read(master, data, sizeof data) == -1 && errno == EAGAIN);
+    close(slave);
+    close(master);
+}
+
 /* From a file to a pipe that has no room. */
 static void copies_to_pipe(void) {
     char data[8];
@@ -1058,6 +1131,17 @@ static void poll_terminal(void) {
     close(master);
 }
 
+static void poll_terminal_room(void) {
+    int master, slave;
+    struct call call;
+    size_t total = full_terminal(&master, &slave);
+    watch(&call, slave, POLLOUT);
+    drain(master, total);
+    saw(&call, POLLOUT);
+    close(slave);
+    close(master);
+}
+
 /* An epoll that watches another. */
 static void poll_epoll(void) {
     struct epoll_event event = { .events = EPOLLIN };
@@ -1492,6 +1576,14 @@ static int open_slave(int *other) {
     return open(name, O_RDWR | O_NOCTTY);
 }
 static int open_master(int *other) { int master, slave = open_slave(&master); *other = slave; return master; }
+static int open_full_terminal(int *other) { int slave; full_terminal(other, &slave); return slave; }
+static void read_terminal(int fd, int other) {
+    static char data[4096];
+    (void)fd;
+    CHECK(fcntl(other, F_SETFL, O_NONBLOCK) == 0);
+    while (read(other, data, sizeof data) > 0) {}
+    CHECK(errno == EAGAIN);
+}
 static int open_udp(int *other) {
     struct sockaddr_in here, there;
     int fd = udp_socket(&here);
@@ -1554,6 +1646,7 @@ static const struct kind kinds[] = {
     KIND("terminal", 0, EPOLLIN, open_slave, write_other),
     KIND("terminal master", 0, EPOLLIN, open_master, write_other),
     KIND("terminal hangup", 0, EPOLLHUP, open_slave, close_other),
+    KIND("room on a terminal", 0, EPOLLOUT, open_full_terminal, read_terminal),
     KIND("datagrams", 0, EPOLLIN, open_datagrams, write_other),
     KIND("room for datagrams", 0, EPOLLOUT, open_full_datagrams, take_datagrams),
     KIND("stream", 0, EPOLLIN, open_stream, write_other),
@@ -1706,6 +1799,9 @@ static const struct { const char *name; void (*run)(void); } cases[] = {
     { "transfer-timerfd", timer },
     { "transfer-signalfd", signals },
     { "transfer-terminal", terminal },
+    { "transfer-terminal-full", terminal_full },
+    { "transfer-terminal-closed", terminal_full_closed },
+    { "transfer-signal-terminal", terminal_full_signal },
     { "transfer-sound", sound },
     { "transfer-timeout", socket_timeout },
     { "transfer-signal", signal_ends },
@@ -1739,6 +1835,7 @@ static const struct { const char *name; void (*run)(void); } cases[] = {
     { "poll-eventfd", poll_event },
     { "poll-timerfd", poll_timer },
     { "poll-terminal", poll_terminal },
+    { "poll-terminal-room", poll_terminal_room },
     { "poll-epoll", poll_epoll },
     { "poll-added", poll_epoll_added },
     { "epoll-waits", epoll_waits },

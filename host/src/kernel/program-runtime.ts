@@ -299,7 +299,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
     }
   }
 
-  async #spawn({ requestId, program, order, terminal, stdin, ownedJob }: RunProgramMessage): Promise<void> {
+  async #spawn({ requestId, program, order, hear, stdin, ownedJob }: RunProgramMessage): Promise<void> {
     const { lifecycle, jobs } = this;
     let created: number | undefined;
     let endMutation: (() => void) | undefined;
@@ -311,7 +311,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
         created: (pid) => {
           created = pid;
           if (ownedJob) jobs.create(ownedJob.id, pid, ownedJob.timeoutMs);
-          if (terminal) return kernel.onPtyOutput(pid, (data) => this.#platform.post({ type: "pty_output", pid, data }));
+          if (hear) this.#passOnTerminal(pid);
           if (!stdin) return;
           // The answer comes when the program has read enough. If it ends
           // before that, nobody misses the rest.
@@ -326,6 +326,16 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
     } finally {
       endMutation?.();
     }
+  }
+
+  /** Report what is written to the terminal that `pid` was started with.
+   * Resolves after what is there already. */
+  hearTerminal(pid: number): Promise<void> {
+    return new Promise((heard) => this.#passOnTerminal(pid, heard));
+  }
+
+  #passOnTerminal(pid: number, heard?: () => void): void {
+    this.#platform.kernel().onPtyOutput(pid, (data) => this.#platform.post({ type: "pty_output", pid, data }), heard);
   }
 
   /** End `pid` for the main thread, and answer it. */

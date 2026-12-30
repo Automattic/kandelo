@@ -84,6 +84,7 @@ const { pid, exit } = await kernel.spawn("/bin/bash", ["bash", "-l", "-i"], {
   pty: true,
 });
 
+// Also gives what the program wrote before this call.
 kernel.onPtyOutput(pid, (data) => {
   log.textContent += decoder.decode(data);
 });

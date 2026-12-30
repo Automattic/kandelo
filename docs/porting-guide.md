@@ -690,7 +690,7 @@ The rest are types: `BrowserComputerOptions`, `BrowserCorsProxyConfig`,
 | `setStdinData` | both | Gives a program all of its input |
 | `ptyWrite` | both | Types into a program's terminal |
 | `ptyResize` | both | Changes the size of a terminal |
-| `onPtyOutput` | both | Gives what a program writes to its terminal |
+| `onPtyOutput` | both | Gives what a program writes to its terminal, also what it wrote before this call |
 | `readFileFromVfs` | both | Reads a file |
 | `readDirFromVfs` | both | Lists a directory, with sizes, modes and owners |
 | `writeFileToVfs` | both | Makes or replaces a file |
@@ -740,11 +740,19 @@ The rest are types: `BrowserComputerOptions`, `BrowserCorsProxyConfig`,
 | `uid` | both | The user ID |
 | `gid` | both | The group ID |
 | `stdin` | both | The program's input, or `"open"` to give it later |
-| `pty` | both | Run on a terminal |
+| `pty` | both | Run on a terminal, and listen to it with `onPtyOutput` |
 | `ptyCols` | both | The terminal's first width |
 | `ptyRows` | both | The terminal's first height |
 
 An option with another name is an error.
+
+Start a program with `pty` only if you listen to it. While 64 KiB of its output
+are unread, the program waits, as on macOS, the BSDs and Linux. If you do not
+want the output, say so:
+
+```ts
+computer.onPtyOutput(pid, () => {});
+```
 
 ### What is not in the package
 
@@ -896,7 +904,7 @@ kernel.appendStdinData(pid, data)    // Write the bytes, keep open (interactive)
 // PTY operations (for terminal demos)
 kernel.ptyWrite(pid, data)           // Write to PTY master
 kernel.ptyResize(pid, rows, cols)    // Resize PTY
-kernel.onPtyOutput(pid, callback)    // Receive PTY output
+kernel.onPtyOutput(pid, callback)    // Receive PTY output, also what came before
 
 // Connect to a server in the machine, for clients on the page such as MySQL's
 await kernel.whenListening(port)

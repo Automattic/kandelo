@@ -6403,6 +6403,12 @@ pub fn sys_write(
                 proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
                 return Err(Errno::EIO);
             }
+            if !buf.is_empty() {
+                if !pty.takes_output() {
+                    return Err(Errno::EAGAIN);
+                }
+                pty.reserve_output(buf)?;
+            }
             // Slave write → output processing → master read
             let n = pty.slave_write(buf);
             Ok(n)
@@ -17780,8 +17786,8 @@ fn poll_check_depth(
                     if pollfd.events & POLLIN != 0 && pty.slave_has_data() {
                         revents |= POLLIN;
                     }
-                    if pollfd.events & POLLOUT != 0 {
-                        revents |= POLLOUT; // slave write always ready
+                    if pollfd.events & POLLOUT != 0 && pty.takes_output() {
+                        revents |= POLLOUT;
                     }
                     if pty.master_refs == 0 {
                         revents |= POLLHUP;
@@ -19336,7 +19342,7 @@ pub(crate) fn sys_ioctl_local(
                         }
                         if queue == 1 || queue == 2 {
                             // TCOFLUSH or TCIOFLUSH
-                            pty.output_buf.clear();
+                            pty.flush_output();
                         }
                     }
                 }
@@ -20473,7 +20479,9 @@ fn epoll_backing_readiness(
                     } {
                         ready |= EPOLLIN | EPOLLRDNORM;
                     }
-                    ready |= EPOLLOUT | EPOLLWRNORM;
+                    if master || pty.takes_output() {
+                        ready |= EPOLLOUT | EPOLLWRNORM;
+                    }
                     if if master {
                         pty.slave_refs == 0
                     } else {

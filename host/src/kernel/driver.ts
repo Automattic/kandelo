@@ -1728,18 +1728,20 @@ export class KernelDriver {
     });
   }
 
-  /** Pass on what programs write to the terminal that `pid` was started with. */
-  onPtyOutput(pid: number, callback: (data: Uint8Array) => void): void {
+  /** Pass on what programs write to the terminal that `pid` was started with.
+   * `heard` is called after what is there already. */
+  onPtyOutput(pid: number, callback: (data: Uint8Array) => void, heard: () => void = () => {}): void {
     this.ptyOutputCallbacks.set(pid, callback);
     this.#runOrDeferKernelEntry("terminal output", (entry) => {
       this.#passOnTerminalOutputWithinKernelEntry(pid, entry);
+      entry.deferObserverEffect(() => { heard(); });
       return undefined;
     });
   }
 
   #passOnTerminalOutputWithinKernelEntry(pid: number, entry: KernelWorkerEntryContext): void {
     const callback = this.ptyOutputCallbacks.get(pid);
-    // It reads when it comes.
+    // Nobody listens yet. The terminal keeps it.
     if (!callback) return;
     for (;;) {
       const data = this.#requireMainScratchRegion().withLease((lease) => {
