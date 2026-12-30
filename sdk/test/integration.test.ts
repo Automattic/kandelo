@@ -779,6 +779,27 @@ describe('integration: compile C program', () => {
     }
   }, 60_000);
 
+  it('gives strings bytes of their own, except with the linker at -O2', () => {
+    const srcFile = join(TMP_DIR, 'string-tails.c');
+    const outFile = join(TMP_DIR, 'string-tails.wasm');
+    writeFileSync(srcFile, `
+      #include <stdio.h>
+      int main(void) { puts("/usr/lib/kandelo-tail-3.15.3"); puts("kandelo-tail-3.15.3"); return 0; }
+    `);
+    const copies = (...args: string[]) => {
+      const result = sdk(CC, ['-O2', ...args, srcFile, '-o', outFile]);
+      expect(result.exitCode, result.stderr).toBe(0);
+      return readFileSync(outFile, 'latin1').split('kandelo-tail-3.15.3').length - 1;
+    };
+    try {
+      expect(copies()).toBe(2);
+      expect(copies('-Wl,-O2')).toBe(1);
+    } finally {
+      try { unlinkSync(srcFile); } catch {}
+      try { unlinkSync(outFile); } catch {}
+    }
+  }, 60_000);
+
   it('compiles in compile-only mode', () => {
     mkdirSync(TMP_DIR, { recursive: true });
 

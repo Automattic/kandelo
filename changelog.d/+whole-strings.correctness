@@ -1,0 +1,1 @@
+**A string in a program no longer shares its bytes with the end of a longer one.** `wasm-ld` stored `3.15.3` as the last part of `/usr/local/Cellar/python@3.15/3.15.3`, so a tool that changes a path in a finished program could change its version text too. It now does this only with `-Wl,-O2`, as LLD's linker for ELF programs does.
