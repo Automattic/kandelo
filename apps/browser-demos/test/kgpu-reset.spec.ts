@@ -25,6 +25,7 @@ import { resolveBinary } from '../../../host/src/binary-resolver';
 import { assertFreshGpuExecutor } from '../../../host/test/support/kgpu-executor-fresh';
 import { buildProgramsFixture, requireBuiltFixtures } from './support/program-fixtures';
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from './support/browser-memory-boundary';
+import { installGroupsEnded, type GroupsEnded } from './support/memory-groups-ended';
 
 const root = resolve(import.meta.dirname, '../../..');
 const program = buildProgramsFixture('programs/wasm32/kgpu-egl-robust.wasm');
@@ -58,33 +59,14 @@ test.beforeAll(async () => {
 });
 test.afterAll(() => { if (out) rmSync(out, { recursive: true, force: true }); });
 
-type Run = { code: number; stdout: string; stderr: string; pinned: number };
-
-type GroupsEnded = { groupsEnded(host: { getMemoryGroupUsage(): Promise<readonly unknown[]> }): Promise<void> };
-
-/** Give the page `groupsEnded(host)`. A program's exit is reported a moment
- * before its memory group ends. This waits for the end itself, so the
- * test's next step finds no group with the GPU. */
-const installGroupsEnded = (page: Page) => page.addInitScript(() => {
-    (window as unknown as GroupsEnded).groupsEnded = async host => {
-        for (const deadline = Date.now() + 30_000; ;) {
-            // EAGAIN: the kernel is busy, so ask again.
-            const groups = await host.getMemoryGroupUsage().catch((error: unknown) => {
-                if (!/EAGAIN/.test(String(error))) throw error;
-                return null;
-            });
-            if (groups?.length === 0) return;
-            if (Date.now() > deadline) throw new Error(`memory groups: ${JSON.stringify(groups)}`);
-            await new Promise(resolve => setTimeout(resolve, 10));
-        }
-    };
-});
+type Run = { code: number; stdout: string; stderr: string };
 
 test('webgl_context_loss_reports_reset_and_restarts', async ({ page }, info) => {
     test.setTimeout(120000);
     const pageErrors: string[] = [];
     page.on('pageerror', error => pageErrors.push(error.message));
     await installBrowserMemoryBoundaryProbe(page);
+    await installGroupsEnded(page);
     await page.goto(`/@fs${out}/index.html`);
     const result = await page.evaluate(async ({ root, out, loseAfter }) => {
         const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
@@ -99,21 +81,13 @@ test('webgl_context_loss_reports_reset_and_restarts', async ({ page }, info) => 
             onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
         });
-        const pinned = async (): Promise<number> => {
-            for (let attempt = 0; ; attempt++) {
-                try { return (await host.getMemoryGroupUsage())[0]?.backing?.devicePinnedBytes ?? 0; }
-                catch (error) {
-                    if (attempt >= 100 || !/EAGAIN/.test(String(error))) throw error;
-                    await new Promise(resolve => setTimeout(resolve, 10));
-                }
-            }
-        };
         const run = async (frames: string): Promise<Run> => {
             stdout = ''; stderr = '';
             const child = await host.spawn('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', frames],
                 { memoryGroup: { create: { name: 'display', memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true }, stdin: new Uint8Array() });
             const code = await child.exit;
-            return { code, stdout, stderr, pinned: await pinned() };
+            await (window as unknown as GroupsEnded).groupsEnded(host);
+            return { code, stdout, stderr };
         };
         try {
             await host.start({ from: image, kernel, transferImage: true });
@@ -156,12 +130,10 @@ test('webgl_context_loss_reports_reset_and_restarts', async ({ page }, info) => 
     expect(lost.stdout).toContain('reset 0x8255\n');
     expect(lost.stdout).not.toContain('reset reported twice');
     expect(lost.stderr).toMatch(/GPU context lost: EIO \(renderer lost or device reset\)/);
-    expect(lost.pinned).toBe(0);
     const recovered = attempts.at(-1)!;
     expect(recovered.code, JSON.stringify(attempts)).toBe(0);
     expect(recovered.stdout).toContain('pixel 51 102 153 255\nreset none\n');
     expect(recovered.stderr).toBe('');
-    expect(recovered.pinned).toBe(0);
     expect(JSON.stringify(diagnostics)).toMatch(/WebGL context lost/);
     // One loss, one reset, and the worker the kernel's restart started
     // (Task 4 review M7); the manual restart starts none. No group has the

@@ -23,6 +23,7 @@ import { resolveBinary } from '../../../host/src/binary-resolver';
 import { assertFreshGpuExecutor } from '../../../host/test/support/kgpu-executor-fresh';
 import { buildProgramsFixture, requireBuiltFixtures } from './support/program-fixtures';
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from './support/browser-memory-boundary';
+import { installGroupsEnded, type GroupsEnded } from './support/memory-groups-ended';
 
 const root = resolve(import.meta.dirname, '../../..');
 const program = buildProgramsFixture('programs/wasm32/kgpu-egl-triangle.wasm');
@@ -55,12 +56,11 @@ test.beforeAll(async () => {
 });
 test.afterAll(() => { if (out) rmSync(out, { recursive: true, force: true }); });
 
-type Run = { code: number; stdout: string; stderr: string; pinned: number };
+type Run = { code: number; stdout: string; stderr: string };
 type Machine = { runs: Run[]; diagnostics: unknown[] };
 
 /** Boot one grouped BrowserKernel in the page and run the program `count`
- * times, in order, returning each run's output and the group's pinned
- * device frames after its exit. */
+ * times, in order, returning each run's output once its memory group has ended. */
 async function machine(page: import('@playwright/test').Page, count: number, path = '/bin/kgpu-egl-triangle'): Promise<Machine> {
     return await page.evaluate(async ({ root, out, count, path }) => {
         const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
@@ -74,16 +74,6 @@ async function machine(page: import('@playwright/test').Page, count: number, pat
             onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
         });
-        // The usage read answers EAGAIN while the guest allocator is busy.
-        const pinned = async (): Promise<number> => {
-            for (let attempt = 0; ; attempt++) {
-                try { return (await host.getMemoryGroupUsage())[0]?.backing?.devicePinnedBytes ?? 0; }
-                catch (error) {
-                    if (attempt >= 100 || !/EAGAIN/.test(String(error))) throw error;
-                    await new Promise(resolve => setTimeout(resolve, 10));
-                }
-            }
-        };
         const runs: Run[] = [];
         try {
             await host.start({ from: image, kernel, transferImage: true });
@@ -91,7 +81,8 @@ async function machine(page: import('@playwright/test').Page, count: number, pat
                 stdout = ''; stderr = '';
                 const child = await host.spawn(path, [path], { memoryGroup: { create: { name: 'display', memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true }, stdin: new Uint8Array() });
                 const code = await child.exit;
-                runs.push({ code, stdout, stderr, pinned: await pinned() });
+                await (window as unknown as GroupsEnded).groupsEnded(host);
+                runs.push({ code, stdout, stderr });
             }
         } finally {
             await host.destroy();
@@ -104,6 +95,7 @@ async function open(page: import('@playwright/test').Page): Promise<string[]> {
     const pageErrors: string[] = [];
     page.on('pageerror', error => pageErrors.push(error.message));
     await installBrowserMemoryBoundaryProbe(page);
+    await installGroupsEnded(page);
     await page.goto(`/@fs${out}/index.html`);
     return pageErrors;
 }
@@ -141,7 +133,6 @@ test('egl_triangle_draws_on_the_engine_webgl2', async ({ page }, info) => {
     for (const [value, want] of [[r, 247], [g, 4], [b, 4]]) expect(Math.abs(value! - want!)).toBeLessThanOrEqual(1);
     expect(a).toBe(255);
     expect(run.stdout.endsWith('triangle ok\n')).toBe(true);
-    expect(run.pinned).toBe(0);
     expect(result.diagnostics).toEqual([]);
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
