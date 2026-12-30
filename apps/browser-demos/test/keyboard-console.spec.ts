@@ -37,7 +37,7 @@ for (const [name, mode, bytes] of [
     const moduleUrl = (path: string) =>
       new URL(`/@fs/${fileURLToPath(new URL(path, import.meta.url))}`, baseURL).href;
     await page.evaluate(async ({ urls, mode, count }) => {
-      const { BrowserKernel } = await import(/* @vite-ignore */ urls.kernel);
+      const { BrowserKernel, internals } = await import(/* @vite-ignore */ urls.kernel);
       const { BrowserInputSource } = await import(/* @vite-ignore */ urls.input);
       const state = (window as any).__keyboard = { output: "", kernel: null as any, exit: null as any };
       const kernel = state.kernel = new BrowserKernel();
@@ -45,7 +45,7 @@ for (const [name, mode, bytes] of [
         from: new Uint8Array(await (await fetch("/__keyboard_image")).arrayBuffer()),
         kernel: await (await fetch("/__keyboard_kernel")).arrayBuffer(),
       });
-      kernel.attachInputSource(new BrowserInputSource(window));
+      internals(kernel).attachInputSource(new BrowserInputSource(window));
       const child = await kernel.spawn("/bin/keyboard-console",
         ["keyboard-console", String(mode), String(count)], { pty: true });
       kernel.onPtyOutput(child.pid, (data: Uint8Array) => { state.output += new TextDecoder().decode(data); });

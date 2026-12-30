@@ -7,6 +7,7 @@
  * resulting response is sent back through the bridge.
  */
 import type { BrowserKernel } from "@host/browser-kernel-host";
+import { internals } from "@host/internals";
 import { HttpBridgeHost, type HttpRequest } from "../http-bridge";
 import { initServiceWorkerBridge } from "./service-worker-bridge";
 
@@ -41,7 +42,7 @@ export function attachBridgeToKernel(
     const completed = options?.onRequestStart?.(request);
     updatePendingRequests(1);
     try {
-      const response = await kernel.fetchInKernel(port, request, {
+      const response = await internals(kernel).fetchInKernel(port, request, {
         timeoutMs: options?.timeoutMs,
         hostname: options?.hostname,
       });

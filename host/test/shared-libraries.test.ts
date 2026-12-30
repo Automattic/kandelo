@@ -17,6 +17,7 @@ import { makeHostScratchTempRoot } from "./centralized-test-helper";
 import { memoryGroupOfPages, TEST_MEMORY_GROUPS } from "./support/memory-group";
 import { SharedLibraryMachine } from "./support/shared-library-machine";
 import { readLibrary, readLibraryFile, readProgram } from "./support/wasm-reader";
+import { internals } from "../src/internals";
 
 const root = join(__dirname, "../..");
 const kernel = tryResolveBinary("kernel.wasm") !== null;
@@ -123,7 +124,7 @@ describe.each([["wasm32", "sysroot"], ["wasm64", "sysroot64"]])("%s programs lin
     machine = await SharedLibraryMachine.boot({}, { extraMounts: [{ mountPoint: "/usr/local/lib", hostPath, readonly: true }] });
     const run = () => machine.run("/usr/local/lib/program-b.wasm", ["program-b"]);
     const compiles = async () => {
-      const { compiles, libraries } = await machine.host.getWasmModuleCacheStats();
+      const { compiles, libraries } = await internals(machine.host).getWasmModuleCacheStats();
       return { programs: compiles, libraries: libraries!.compiles };
     };
     expect(await run()).toEqual(PROGRAM_B_OUTPUT);

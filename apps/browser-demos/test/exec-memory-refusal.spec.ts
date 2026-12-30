@@ -9,15 +9,15 @@ test("exec ENOMEM preserves PID and CLOEXEC descriptors and permits a later spaw
   const image = await createExecMemoryRefusalImage();
   const modulePath = resolve(import.meta.dirname, "../../../host/src/browser-kernel-host.ts");
   const result = await page.evaluate(async ({ moduleUrl, image, limits }) => {
-    const { BrowserKernel } = await import(/* @vite-ignore */ moduleUrl);
+    const { BrowserKernel, browserOptions } = await import(/* @vite-ignore */ moduleUrl);
     let stdout = "";
     let stderr = "";
     const decoder = new TextDecoder();
-    const kernel = new BrowserKernel({
+    const kernel = new BrowserKernel(...browserOptions({
       ...limits,
       onStdout: (bytes: Uint8Array) => { stdout += decoder.decode(bytes); },
       onStderr: (bytes: Uint8Array) => { stderr += decoder.decode(bytes); },
-    });
+    }));
     try {
       await kernel.start({ from: new Uint8Array(image) });
       // Ordinary process output reaches these callbacks, as in the Node test.

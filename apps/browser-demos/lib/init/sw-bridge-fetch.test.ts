@@ -3,6 +3,13 @@ import test from "node:test";
 import { HttpBridgeHost } from "../http-bridge";
 import { attachBridgeToKernel } from "./sw-bridge-fetch";
 import type { BrowserKernel } from "@host/browser-kernel-host";
+import { setMachine } from "@host/internals";
+
+/** A computer whose machine is this stand-in. */
+function computer(machine: object): BrowserKernel {
+  setMachine(machine, machine as Parameters<typeof setMachine>[1]);
+  return machine as BrowserKernel;
+}
 
 for (const active of [true, false]) {
   test(`a ${active ? "live" : "retired"} bridge only forwards requests for its active kernel`, { timeout: 5_000 }, async () => {
@@ -11,12 +18,12 @@ for (const active of [true, false]) {
     const pending: number[] = [];
     const completed: Array<number | null> = [];
     let forwarded = 0;
-    const kernel = {
+    const kernel = computer({
       async fetchInKernel() {
         forwarded++;
         return { status: 200, headers: {}, body: new Uint8Array([7]) };
       },
-    } as unknown as BrowserKernel;
+    });
     try {
       attachBridgeToKernel(bridge, kernel, 80, {
         isActive: () => active,
@@ -54,7 +61,7 @@ test("an entered request reports kernel shutdown and drains its pending count", 
   let entered!: () => void;
   const started = new Promise<void>(resolve => { entered = resolve; });
   const fetching = new Promise<never>((_resolve, reject) => { rejectFetch = reject; });
-  const kernel = { fetchInKernel() { entered(); return fetching; } } as unknown as BrowserKernel;
+  const kernel = computer({ fetchInKernel() { entered(); return fetching; } });
   const pending: number[] = [];
   try {
     attachBridgeToKernel(bridge, kernel, 80, { onPendingRequests: count => pending.push(count) });

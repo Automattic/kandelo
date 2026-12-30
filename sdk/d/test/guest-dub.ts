@@ -3,7 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload } from "../../../host/src/constants";
-import { NodeKernelHost } from "../../../host/src/node-kernel-host";
+import { NodeKernelHost, internals } from "../../../host/src/node-kernel-host";
 import { readRustCompilerJob as readGuestJob } from "../../../host/test/fixtures/rust-guest-job";
 import {
   buildDubGuestImage,
@@ -54,13 +54,13 @@ async function run(host: NodeKernelHost, argv: string[]) {
   const id = `d-guest-${++commandNumber}`;
   const timeoutMs = 600_000;
   console.log(argv.join(" "));
-  const { exit } = await host.spawn(argv[0], argv, {
+  const { exit } = await internals(host).spawn(argv[0], argv, {
     cwd: DUB_GUEST_CWD,
     env: DUB_GUEST_ENV,
     ownedJob: { id, timeoutMs },
   });
   void exit.catch(() => {});
-  const result = await readGuestJob(host, id, timeoutMs + 30_000);
+  const result = await readGuestJob(internals(host), id, timeoutMs + 30_000);
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
   assert.equal(result.status, "completed");
@@ -85,14 +85,14 @@ try {
       if (step.stdout) assert.match(result.stdout, step.stdout);
     }
     for (const program of DUB_GUEST_PROGRAMS) await assertProgramAbi(online, program);
-    cachedImage = await online.exportRootfsImage();
+    cachedImage = await internals(online).exportRootfsImage();
   } finally {
     await online.destroy();
   }
 
   // Reboot the saved filesystem without network egress and rebuild from the
   // package cache.
-  const offline = new NodeKernelHost({ maxWorkers: 10, offlineEgressLink: true });
+  const offline = new NodeKernelHost({ maxWorkers: 10 }, { offlineEgressLink: true });
   try {
     await offline.start({ from: cachedImage, kernel: kernel.slice(0) });
     const rebuild = await run(offline, ["/usr/bin/dub", "run", "--skip-registry=all", "--force", "--verbose"]);

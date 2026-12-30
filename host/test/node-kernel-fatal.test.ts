@@ -79,7 +79,7 @@ vi.mock("node:worker_threads", async (importOriginal) => {
   };
 });
 
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, type NodeMachineOptions, internals, nodeOptions } from "../src/node-kernel-host";
 
 type MockNodeWorker = InstanceType<typeof workerMock.MockNodeWorker>;
 
@@ -102,9 +102,9 @@ async function startingHost(host: NodeKernelHost): Promise<{
 }
 
 async function initializedHost(
-  options?: ConstructorParameters<typeof NodeKernelHost>[0],
+  options?: NodeMachineOptions,
 ): Promise<{ host: NodeKernelHost; worker: MockNodeWorker }> {
-  const host = new NodeKernelHost(options);
+  const host = new NodeKernelHost(...nodeOptions(options));
   const { worker, init } = await startingHost(host);
   worker.emit("message", {
     type: "ready",
@@ -152,9 +152,8 @@ describe("NodeKernelHost fatal worker lifecycle", () => {
   });
 
   it("ends the Linux Worker too when a later step of the start fails", async () => {
-    const host = new NodeKernelHost({
-      linux: true, offlineEgressLink: true, sdkToolDelegation: { driver: "not/absolute" },
-    });
+    const host = new NodeKernelHost(
+      { sdkToolDelegation: { driver: "not/absolute" } }, { linux: true, offlineEgressLink: true });
     const { worker, init } = await startingHost(host);
     const refused = expect(init).rejects.toThrow("sdkToolDelegation.driver must be an absolute host path");
     worker.emit("message", { type: "ready" } satisfies KernelToMainMessage);
@@ -195,10 +194,10 @@ describe("NodeKernelHost fatal worker lifecycle", () => {
 
   it("rejects pending, process-exit, and future work after kernel_fatal", async () => {
     const { host, worker } = await initializedHost();
-    const owner = host.getOwnedJobLifetime();
+    const owner = internals(host).getOwnedJobLifetime();
     expect(owner.closed).toBe(false);
     const { exit: processExit } = await runningProcess(host, worker);
-    const pendingRequest = host.getKernelMemoryPages();
+    const pendingRequest = internals(host).getKernelMemoryPages();
     const fatalMessage = "reserved transfer execution trapped";
     const pendingRejection = expect(pendingRequest).rejects.toThrow(
       `Kernel worker failed: ${fatalMessage}`,
@@ -218,7 +217,7 @@ describe("NodeKernelHost fatal worker lifecycle", () => {
     expect(owner.closed).toBe(false);
     worker.emit("exit", 1);
     expect(owner.closed).toBe(true);
-    await expect(host.getKernelMemoryPages()).rejects.toThrow(
+    await expect(internals(host).getKernelMemoryPages()).rejects.toThrow(
       `Kernel worker failed: ${fatalMessage}`,
     );
     expect(worker.sent).toHaveLength(messagesBeforeFatal);
@@ -229,7 +228,7 @@ describe("NodeKernelHost fatal worker lifecycle", () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
     const { host, worker } = await initializedHost({ onHostDiagnostic });
     const { exit: processExit } = await runningProcess(host, worker);
-    const pendingRequest = host.getKernelMemoryPages();
+    const pendingRequest = internals(host).getKernelMemoryPages();
     const exitMessage = "Kernel worker exited unexpectedly (code 17)";
     const pendingRejection = expect(pendingRequest).rejects.toThrow(exitMessage);
     const processRejection = expect(processExit).rejects.toThrow(exitMessage);
@@ -244,7 +243,7 @@ describe("NodeKernelHost fatal worker lifecycle", () => {
       message: `[NodeKernelHost] ${exitMessage}`,
     });
     expect(consoleError).toHaveBeenCalledWith(`[NodeKernelHost] ${exitMessage}`);
-    await expect(host.getKernelMemoryPages()).rejects.toThrow(exitMessage);
+    await expect(internals(host).getKernelMemoryPages()).rejects.toThrow(exitMessage);
     expect(worker.sent).toHaveLength(messagesBeforeExit);
   });
 });

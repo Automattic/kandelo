@@ -62,7 +62,7 @@ test("lazy jq filters JSON with regexes and decimal precision in a browser", asy
   await page.waitForFunction(() => (window as any).__testRunnerReady === true);
   const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
   const results = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl }) => {
-    const { BrowserKernel } = await import(moduleUrl);
+    const { BrowserKernel, internals } = await import(moduleUrl);
     let stdout = "";
     let stderr = "";
     const downloads: any[] = [];
@@ -70,7 +70,7 @@ test("lazy jq filters JSON with regexes and decimal precision in a browser", asy
       onStdout: (data: Uint8Array) => { stdout += new TextDecoder().decode(data); },
       onStderr: (data: Uint8Array) => { stderr += new TextDecoder().decode(data); },
     });
-    kernel.subscribeLazyDownloads((event: any) => downloads.push(event));
+    internals(kernel).subscribeLazyDownloads((event: any) => downloads.push(event));
     try {
       await kernel.start({
         from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),

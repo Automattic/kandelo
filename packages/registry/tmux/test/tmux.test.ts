@@ -7,7 +7,7 @@ import { TMUX_CONTROL_MARKERS, TMUX_CONTROL_SCRIPT } from "./contracts";
 import { tmuxProgram, tmuxTerminfoFiles } from "./artifacts";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive, writeVfsBinary } from "../../../../images/vfs/lib/image-helpers";
-import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { NodeKernelHost, internals } from "../../../../host/src/node-kernel-host";
 
 async function tmuxTestImage(): Promise<Uint8Array> {
   const image = KandeloImageFs.create();
@@ -66,7 +66,7 @@ describe("tmux on Kandelo", () => {
       expect(await second.exit).toBe(0);
       const stop = await host.spawn("/usr/bin/tmux", [...common, "kill-server"], { env, uid: 1000, gid: 1000 });
       expect(await stop.exit).toBe(0);
-      await expect.poll(async () => (await host.enumProcs()).filter(proc => proc.pid !== 1), { timeout: 10_000 }).toEqual([]);
+      await expect.poll(async () => (await internals(host).enumProcs()).filter(proc => proc.pid !== 1), { timeout: 10_000 }).toEqual([]);
       expect(diagnostics).toEqual([]);
     } finally {
       await host.destroy();

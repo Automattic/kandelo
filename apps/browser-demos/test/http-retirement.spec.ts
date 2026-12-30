@@ -18,7 +18,7 @@ test("persistent OPFS HTTP timeout waves release unaccepted ownership and preser
     await page.route(imageUrl, route => route.fulfill({ body: readFileSync(image) }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async parameters => {
-      const { BrowserKernel } = await import(parameters.kernelModule) as typeof import("../../../host/src/browser-kernel-host");
+      const { BrowserKernel, internals } = await import(parameters.kernelModule) as typeof import("../../../host/src/browser-kernel-host");
       const { exerciseHttpRetirement, HttpRetirementTranscript } = await import(parameters.workloadModule) as typeof import("../../../host/test/fixtures/http-retirement-workload");
       const transcript = new HttpRetirementTranscript();
       const root = await navigator.storage.getDirectory();
@@ -28,9 +28,15 @@ test("persistent OPFS HTTP timeout waves release unaccepted ownership and preser
       const response = await fetch(parameters.imageUrl);
       if (!response.ok || response.body === null) throw new Error("HTTP retirement base download failed");
       await response.body.pipeTo(await base.createWritable());
-      const kernel = new BrowserKernel({ kernelMaxPages: 1024, maxMemoryPages: 1024,
-        maxWorkers: 1, memoryProfile: "constrained", onStdout: bytes => transcript.append(bytes),
-        onStderr: bytes => transcript.append(bytes) });
+      const kernel = new BrowserKernel({
+        maxMemoryPages: 1024,
+        maxWorkers: 1,
+        onStdout: bytes => transcript.append(bytes),
+        onStderr: bytes => transcript.append(bytes),
+      }, {
+        kernelMaxPages: 1024,
+        memoryProfile: "constrained",
+      });
       let clean = false;
       try {
         const kernelWasm = await (await fetch(parameters.kernelUrl)).arrayBuffer();
@@ -44,10 +50,10 @@ test("persistent OPFS HTTP timeout waves release unaccepted ownership and preser
         const result = await exerciseHttpRetirement(kernel, pid, transcript, 8097);
         const code = await exited;
         if (code !== 0) throw new Error(`HTTP retirement guest failed (${code}): ${transcript.text}`);
-        return { ...result, pages: await kernel.getKernelMemoryPages(), transcript: transcript.text };
+        return { ...result, pages: await internals(kernel).getKernelMemoryPages(), transcript: transcript.text };
       } finally {
         await kernel.destroy();
-        clean = !kernel.hasUnconfirmedKernelQuiescence() && kernel.getPersistenceShutdownFailure() === null;
+        clean = !internals(kernel).hasUnconfirmedKernelQuiescence() && kernel.getPersistenceShutdownFailure() === null;
         if (clean) await root.removeEntry(name, { recursive: true });
         else throw new Error(`Retained HTTP retirement storage after uncertain close: ${name}`);
       }

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { tryResolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 // Host-supplied stdin is a kernel pipe (kernel_install_host_stdin_pipe):
@@ -68,7 +68,7 @@ describe("host-supplied stdin", () => {
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
     await host.start({ from: "default" });
-    const unsubscribe = host.subscribeSyscalls(event => {
+    const unsubscribe = internals(host).subscribeSyscalls(event => {
       if (pid !== 0 && event.pid >= pid && event.nr === 3 && (event.args[0] === 0 || event.args[0] === 0n)) readerReady();
     });
     let deadline: ReturnType<typeof setTimeout> | undefined;

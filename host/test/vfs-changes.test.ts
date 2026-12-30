@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { resolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import type { VfsChangeEvent } from "../src/vfs/types";
 import { assertVfsWatchPrefix } from "../src/vfs/vfs";
 
@@ -43,8 +43,8 @@ describe("native filesystem change events", () => {
     const host = await boot();
     const events: VfsChangeEvent[] = [];
     try {
-      const offRoot = host.subscribeVfsChanges("/etc/mcp", event => events.push(event));
-      const offTmp = host.subscribeVfsChanges("/tmp", event => events.push(event));
+      const offRoot = internals(host).subscribeVfsChanges("/etc/mcp", event => events.push(event));
+      const offTmp = internals(host).subscribeVfsChanges("/tmp", event => events.push(event));
       await run(host, "printf '{}' > /etc/mcp/a.json; printf '{}' > /tmp/a.json");
       await expect.poll(() => paths(events)).toEqual([
         { kind: "modify", path: "/etc/mcp/a.json" },
@@ -84,7 +84,7 @@ describe("native filesystem change events", () => {
         stdin: "open",
       }).then(({ pid: started, exit }) => { pid = started; return exit; });
       await expect.poll(() => stdout, { timeout: 10_000 }).toBe("ready\n");
-      host.subscribeVfsChanges("/tmp", event => events.push(event));
+      internals(host).subscribeVfsChanges("/tmp", event => events.push(event));
       host.appendStdinData(pid, new Uint8Array([10]));
       await expect.poll(() => paths(events), { timeout: 5_000 }).toEqual([{ kind: "modify", path: "/tmp/watched" }]);
     } finally { await host.destroy(); }
@@ -95,7 +95,7 @@ describe("native filesystem change events", () => {
     const events: VfsChangeEvent[] = [];
     let followup: Promise<void> | undefined;
     try {
-      const off = host.subscribeVfsChanges("/etc/mcp", event => {
+      const off = internals(host).subscribeVfsChanges("/etc/mcp", event => {
         events.push(event);
         if (event.path === "/etc/mcp/first.json") {
           followup = host.writeFileToVfs("/etc/mcp/second.json", new TextEncoder().encode("{}"));
@@ -121,7 +121,7 @@ describe("native filesystem change events", () => {
         { dir: "/etc/mcp", old: "/etc/outside.json", renamed: "/etc/mcp/imported.json", replaceOldName: false },
         { dir: "/etc/mcp", old: "/etc/mcp/open.json", renamed: "/etc/mcp/replaced.json", replaceOldName: true },
       ]) {
-        const off = host.subscribeVfsChanges(dir, event => events.push(event));
+        const off = internals(host).subscribeVfsChanges(dir, event => events.push(event));
         events.length = 0;
         let pid = 0;
         const bytes = readFileSync(resolveBinary("programs/bash/bash.wasm"));
@@ -152,7 +152,7 @@ describe("native filesystem change events", () => {
     const host = await boot();
     const events: VfsChangeEvent[] = [];
     try {
-      const off = host.subscribeVfsChanges("/etc/mcp", event => events.push(event));
+      const off = internals(host).subscribeVfsChanges("/etc/mcp", event => events.push(event));
       let pid = 0;
       const bytes = readFileSync(resolveBinary("programs/bash/bash.wasm"));
       const exit = host.spawn(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), ["bash", "-c",
@@ -176,7 +176,7 @@ describe("native filesystem change events", () => {
     const host = await boot();
     const events: VfsChangeEvent[] = [];
     try {
-      const off = host.subscribeVfsChanges("/etc/mcp", event => events.push(event));
+      const off = internals(host).subscribeVfsChanges("/etc/mcp", event => events.push(event));
       await host.writeFileToVfs("/etc/mcp/a.json", new TextEncoder().encode("{}"));
       await expect.poll(() => paths(events)).toEqual([{ kind: "modify", path: "/etc/mcp/a.json" }]);
       events.length = 0;
@@ -192,7 +192,7 @@ describe("the name of a watched directory", () => {
     const host = new NodeKernelHost();
     for (const prefix of ["relative", "/etc/../mcp", "/etc//mcp", "/etc/mcp/", "/a\0b"]) {
       expect(() => assertVfsWatchPrefix(prefix)).toThrow("canonical absolute");
-      expect(() => host.subscribeVfsChanges(prefix, () => {})).toThrow("canonical absolute");
+      expect(() => internals(host).subscribeVfsChanges(prefix, () => {})).toThrow("canonical absolute");
     }
     expect(() => assertVfsWatchPrefix("/")).not.toThrow();
   });

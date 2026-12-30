@@ -85,7 +85,7 @@ async function runRubyCases(
       rubyUrl,
       cases,
     }) => {
-      const { BrowserKernel } = await import(
+      const { BrowserKernel, internals, browserOptions } = await import(
         /* @vite-ignore */ browserKernelUrl
       );
       const rubyResponse = await fetch(rubyUrl);
@@ -106,7 +106,7 @@ async function runRubyCases(
         const childEvents: string[] = [];
         const forkSamples: Array<Promise<bigint>> = [];
         const diagnostics: Array<{ source: string; message: string }> = [];
-        const kernel = new BrowserKernel({
+        const kernel = new BrowserKernel(...browserOptions({
           maxWorkers: 4,
           ...(rubyCase.maxProcessMemoryBytes === undefined
             ? {}
@@ -133,12 +133,12 @@ async function runRubyCases(
             ) {
               childPids.add(event.pid);
               childEvents.push(event.kind);
-              forkSamples.push(kernel.getForkCount(parentPid));
+              forkSamples.push(internals(kernel).getForkCount(parentPid));
             } else if (childPids.has(event.pid)) {
               childEvents.push(event.kind);
             }
           },
-        });
+        }));
 
         try {
           await kernel.start({ from: vfsImage.slice(0) });

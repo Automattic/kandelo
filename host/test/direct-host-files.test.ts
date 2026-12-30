@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ABI_SYSCALLS } from "../src/generated/abi";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 // A process Worker opens, reads, writes and closes files in host directories
@@ -46,13 +46,14 @@ async function run(directSyscalls: boolean, ...args: string[]) {
   let opened = () => {};
   const left = new Promise<void>((resolve) => { opened = resolve; });
   const host = new NodeKernelHost({
-    directSyscalls,
     extraMounts: [{ mountPoint: "/mnt/work", hostPath, uid: 1000, gid: 1000 }],
     onStdout: (_pid, bytes) => {
       output += new TextDecoder().decode(bytes);
       if (output.includes("opened\n")) opened();
     },
     onStderr: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
+  }, {
+    directSyscalls,
   });
   const forever = args[0] === "leave";
   let held: number[] = [];
@@ -62,7 +63,7 @@ async function run(directSyscalls: boolean, ...args: string[]) {
     if (forever) await left;
     const status = forever ? undefined : await exit;
     held = descriptorsOf(...paths);
-    return { status, output, held, counts: await host.getDirectSyscallCounts(), files: paths.map((path) => readFileSync(path)) };
+    return { status, output, held, counts: await internals(host).getDirectSyscallCounts(), files: paths.map((path) => readFileSync(path)) };
   } finally {
     await host.destroy();
     // Whatever the program left open, nothing outlives the machine.

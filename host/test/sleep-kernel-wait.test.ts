@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 import { ABI_SYSCALLS } from "../src/generated/abi";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
@@ -122,13 +122,14 @@ describe("PTY signals versus kernel-owned sleeps", () => {
     const host = new NodeKernelHost({
       onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); changed(); },
       onHostDiagnostic: (event) => diagnostics.push(event.message),
+    }, {
       onProcessEvent: (event) => {
         if (event.kind === "exit") exits.set(event.pid, event.exitStatus);
         changed();
       },
     });
     await host.start({ from: rootfsImage });
-    const unsubscribe = host.subscribeSyscalls((event) => {
+    const unsubscribe = internals(host).subscribeSyscalls((event) => {
       if (event.nr === ABI_SYSCALLS.Nanosleep || event.nr === ABI_SYSCALLS.ClockNanosleep) {
         sleepingPid = event.pid;
       }
@@ -174,13 +175,14 @@ describe("PTY signals versus kernel-owned sleeps", () => {
     const host = new NodeKernelHost({
       onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); changed(); },
       onHostDiagnostic: (event) => diagnostics.push(event.message),
+    }, {
       onProcessEvent: (event) => {
         if (event.kind === "exit") exits.set(event.pid, event.exitStatus);
         changed();
       },
     });
     await host.start({ from: rootfsImage });
-    const unsubscribe = host.subscribeSyscalls((event) => {
+    const unsubscribe = internals(host).subscribeSyscalls((event) => {
       if (event.nr === ABI_SYSCALLS.Nanosleep || event.nr === ABI_SYSCALLS.ClockNanosleep) {
         sleepingPid = event.pid;
       }

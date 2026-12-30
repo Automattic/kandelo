@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 
 const artifacts = join(import.meta.dirname, "../../local-binaries/source-only-v1");
 
@@ -31,7 +31,7 @@ it("uid 1000 copies three random files, each larger than a journal", async () =>
       const host = new NodeKernelHost(options);
       closed = false;
       try {
-        await host.start({
+        await internals(host).start({
           ...start,
           kernel: new Uint8Array(readFileSync(join(artifacts, "kernel.wasm"))).buffer,
           savedComputer: { name: join(directory, "journal"), mustExist: reopen },
@@ -90,7 +90,7 @@ it("a host write of many journals keeps every byte", async () => {
     onStderr: (_pid: number, bytes: Uint8Array) => output.push(new TextDecoder().decode(bytes)),
   });
   try {
-    await host.start({
+    await internals(host).start({
       from: new Uint8Array(readFileSync(join(artifacts, "programs/wasm32/shell.kandelo-disk"))),
       kernel: new Uint8Array(readFileSync(join(artifacts, "kernel.wasm"))).buffer,
       lazyFiles: { urlBase: "https://kandelo.invalid/", closedAssets: [{

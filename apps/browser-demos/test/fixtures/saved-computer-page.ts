@@ -1,8 +1,8 @@
 /** What the saved computer specs do in the page. */
-import { BrowserKernel, type BrowserStartOptions } from "../../../../host/src/browser-kernel-host";
+import { BrowserKernel, type BrowserMachineOptions, type BrowserMachineStartOptions, internals, browserOptions } from "../../../../host/src/browser-kernel-host";
 
-type KernelOptions = NonNullable<ConstructorParameters<typeof BrowserKernel>[0]>;
-type Start = Partial<BrowserStartOptions> & { mustExist?: boolean };
+type KernelOptions = BrowserMachineOptions;
+type Start = Partial<BrowserMachineStartOptions> & { mustExist?: boolean };
 export type Fault = { fault: string; close?: "refuse" };
 
 const faultWorker = new URL("./saved-computer-fault-worker.ts", import.meta.url).href;
@@ -60,7 +60,7 @@ export async function start(kernel: BrowserKernel, name: string, { mustExist, ..
     };
   }
   try {
-    await kernel.start({
+    await internals(kernel).start({
       from: { file: await (await diskDirectory()).getFileHandle(`${name}.base`) },
       kernel: await bytes("/saved-computer-kernel.wasm"), savedComputer: { name, mustExist }, ...options,
     });
@@ -69,7 +69,7 @@ export async function start(kernel: BrowserKernel, name: string, { mustExist, ..
 
 export async function use<T>(name: string, run: (kernel: BrowserKernel) => Promise<T>, options: Start = {},
   kernelOptions: KernelOptions = {}): Promise<T> {
-  const kernel = new BrowserKernel({ memoryProfile: "constrained", ...kernelOptions });
+  const kernel = new BrowserKernel(...browserOptions({ memoryProfile: "constrained", ...kernelOptions }));
   try {
     await start(kernel, name, options);
     return await run(kernel);
@@ -82,4 +82,4 @@ export async function guest(kernel: BrowserKernel, mode?: string): Promise<numbe
 }
 
 export const failure = (run: Promise<unknown>) => run.then(() => "", error => String(error));
-export { BrowserKernel };
+export { BrowserKernel, internals };

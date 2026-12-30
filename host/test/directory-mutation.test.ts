@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { createDirectoryMutationFixture, directoryMutationKernel } from "./fixtures/directory-mutation-build";
 import { readRustCompilerJob as readGuestJob } from "./fixtures/rust-guest-job";
 
@@ -17,11 +17,11 @@ describe.skipIf(!directoryMutationKernel)("Directory cookies during mutation", (
         kernel: Uint8Array.from(readFileSync(directoryMutationKernel!)).buffer,
         savedComputer: root === "a saved computer" ? { name: join(directory, "computer") } : undefined,
       });
-      const command = await host.spawn("/usr/bin/directory-mutation", ["directory-mutation"], {
+      const command = await internals(host).spawn("/usr/bin/directory-mutation", ["directory-mutation"], {
         uid: 1000, gid: 1000, ownedJob: { id: "directory-mutation", timeoutMs: 300_000 },
       });
       void command.exit.catch(() => {});
-      const result = await readGuestJob(host, "directory-mutation", 330_000);
+      const result = await readGuestJob(internals(host), "directory-mutation", 330_000);
       expect(result.exitCode, JSON.stringify(result)).toBe(0);
       expect(result.stdout).toContain("directory-cookies: rootfs=256 tmpfs=256 seekdir=ok");
       expect(result.stderr).toBe("");

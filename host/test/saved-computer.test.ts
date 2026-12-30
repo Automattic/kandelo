@@ -17,7 +17,7 @@ import {
   CH_STATUS, CH_SYSCALL, CHANNEL_STATUS_COMPLETE, CHANNEL_STATUS_PENDING, ERRNO,
 } from "../src/generated/abi";
 import { createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
-import { NodeKernelHost, type NodeKernelHostOptions, type NodeStartOptions } from "../src/node-kernel-host";
+import { NodeKernelHost, type NodeMachineOptions, type NodeStartOptions, internals, nodeOptions } from "../src/node-kernel-host";
 import { imageReadFromContainer } from "../src/vfs/deferred-fetch";
 import { configureRootfsOverlayFromImage } from "../src/process-lifecycle";
 import type { DiskDirectory, DiskStorage } from "../src/vfs/disk-files";
@@ -57,18 +57,18 @@ function makeImage(state = "abcdefgh", largeFileBytes = 0, options: { capacity?:
   return filesystem.exportImage();
 }
 
-type Use = Omit<NodeStartOptions, "kernel"> & { machine?: NodeKernelHostOptions };
+type Use = Omit<NodeStartOptions, "kernel"> & { machine?: NodeMachineOptions };
 
 /** Use a computer, and close it whatever happens. */
 async function use<T>({ machine, ...start }: Use, run: (host: NodeKernelHost) => Promise<T>): Promise<T> {
-  const host = new NodeKernelHost(machine);
+  const host = new NodeKernelHost(...nodeOptions(machine));
   try {
     await host.start({ ...start, kernel });
     return await run(host);
   } finally { await host.destroy(); }
 }
 
-const computer = (image: Uint8Array, { mustExist, ...machine }: NodeKernelHostOptions & { mustExist?: boolean } = {}, at = path): Use =>
+const computer = (image: Uint8Array, { mustExist, ...machine }: NodeMachineOptions & { mustExist?: boolean } = {}, at = path): Use =>
   ({ from: image, savedComputer: { name: at, mustExist }, machine });
 const existing = { mustExist: true };
 
@@ -102,11 +102,11 @@ describe("a saved computer", () => {
         await guest(host, mode);
         if (mode === "resize" || mode === "verify-resize" || mode === "verify-zero") {
           const tail = 8 * 1024 * 1024 * 1024 + 7;
-          expect(await host.readFileRangeFromVfs("/state", tail - 2, 6)).toEqual(
+          expect(await internals(host).readFileRangeFromVfs("/state", tail - 2, 6)).toEqual(
             mode === "resize" ? Uint8Array.of(0, 0, 71, 82, 79, 87) : new Uint8Array(6));
-          expect(await host.readFileRangeFromVfs("/state", tail + 4, 16)).toEqual(new Uint8Array(0));
-          expect(await host.readFileRangeFromVfs("/missing", 0, 1)).toBeNull();
-          await expect(host.readFileRangeFromVfs("/state", 0, 1024 * 1024 + 1)).rejects.toThrow(RangeError);
+          expect(await internals(host).readFileRangeFromVfs("/state", tail + 4, 16)).toEqual(new Uint8Array(0));
+          expect(await internals(host).readFileRangeFromVfs("/missing", 0, 1)).toBeNull();
+          await expect(internals(host).readFileRangeFromVfs("/state", 0, 1024 * 1024 + 1)).rejects.toThrow(RangeError);
         }
       });
     }
@@ -233,7 +233,7 @@ describe("a saved computer", () => {
     for (let index = 0; index < largeWriteBytes; index++) expected[index + 13] = ((index / 4096) ^ index) & 0xff;
     await use(computer(image, existing), async host => {
       expect(Buffer.compare((await host.readFileFromVfs("/large"))!, expected)).toBe(0);
-      expect(await host.readFileRangeFromVfs("/large", 100_000, 1024 * 1024))
+      expect(await internals(host).readFileRangeFromVfs("/large", 100_000, 1024 * 1024))
         .toEqual(expected.subarray(100_000, 100_000 + 1024 * 1024));
     });
   }, 90_000);
@@ -302,14 +302,14 @@ describe("a saved computer", () => {
     });
     await use(computer(image, existing), async host => {
       expect(await state(host)).toBe("SNAP");
-      const integrity = await host.exportRootfsImageToFile(snapshot);
+      const integrity = await internals(host).exportRootfsImageToFile(snapshot);
       const bytes = readFileSync(snapshot);
       expect(integrity).toMatchObject({ length: bytes.length, imageSha256: createHash("sha256").update(bytes).digest("hex") });
       expect(bytes.length).toBeLessThan(64 * 1024 * 1024);
       expect(bytes.toString("latin1", 0, 4)).toBe("KIFS");
       expect(KandeloImageFs.readImageCapacity(new Uint8Array(bytes)).maxByteLength)
         .toBeGreaterThanOrEqual(KandeloImageFs.readImageCapacity(image).maxByteLength);
-      await expect(host.exportRootfsImageToFile(snapshot)).rejects.toThrow();
+      await expect(internals(host).exportRootfsImageToFile(snapshot)).rejects.toThrow();
       expect(readFileSync(snapshot).equals(bytes)).toBe(true);
     });
     await use({ from: { file: snapshot } }, async host => {
@@ -317,7 +317,7 @@ describe("a saved computer", () => {
       expect(text(await host.readFileFromVfs("/created"))).toBe("created");
       await guest(host, "verify-fifo", "verify-socket", "verify-snapshot-sparse", "verify-snapshot-dense-reextend");
     });
-    await use({ from: { file: snapshot } }, host => host.exportRootfsImageToFile(again));
+    await use({ from: { file: snapshot } }, host => internals(host).exportRootfsImageToFile(again));
     await use({ from: { file: again } }, host =>
       guest(host, "verify-snapshot-sparse", "verify-snapshot-dense-reextend"));
   }, 90_000);
@@ -515,9 +515,9 @@ describe("a small memory budget", () => {
     });
     await use(computer(image, { ...limits, ...existing }), async host => {
       await guest(host, `verify-${mode}`);
-      expect(await host.getKernelMemoryPages()).toBeLessThanOrEqual(1024);
+      expect(await internals(host).getKernelMemoryPages()).toBeLessThanOrEqual(1024);
     });
-    await use(computer(image, { ...limits, ...existing }), host => host.exportRootfsImageToFile(snapshot));
+    await use(computer(image, { ...limits, ...existing }), host => internals(host).exportRootfsImageToFile(snapshot));
     await use({ from: { file: snapshot }, machine: limits }, host => guest(host, `verify-${mode}`));
   }, 180_000);
 

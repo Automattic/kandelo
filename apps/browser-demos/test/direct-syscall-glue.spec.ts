@@ -97,12 +97,14 @@ for (const kind of ["on", "off"] as const) {
     const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
     try {
       const result = await page.evaluate(async ({ url, exitGroup, directSyscalls, argv }) => {
-        const { BrowserKernel } = await import(/* @vite-ignore */ url);
+        const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
         const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
-        const kernel = new BrowserKernel({ directSyscalls,
+        const kernel = new BrowserKernel({
           onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
           onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
           onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
+        }, {
+          directSyscalls,
         });
         (globalThis as any).__directProbe = { kernel, state };
         await kernel.start({
@@ -110,12 +112,12 @@ for (const kind of ["on", "off"] as const) {
           kernel: await (await fetch("/__direct_kernel")).arrayBuffer(),
         });
         const trace: { pid: number; nr: number; decoded?: string }[] = [];
-        const unsubscribe = kernel.subscribeSyscalls((event: { pid: number; nr: number; decoded?: string }) => {
+        const unsubscribe = internals(kernel).subscribeSyscalls((event: { pid: number; nr: number; decoded?: string }) => {
           trace.push({ pid: event.pid, nr: event.nr, decoded: event.decoded });
         });
         const child = await kernel.spawn("/bin/probe", argv, { uid: 1000, gid: 1000 });
         const status = await child.exit;
-        const counts = await kernel.getDirectSyscallCounts();
+        const counts = await internals(kernel).getDirectSyscallCounts();
         // The trace is FIFO and exit_group is the probe's last call: once it
         // arrives, every earlier record has too.
         const deadline = performance.now() + 10_000;
@@ -124,7 +126,7 @@ for (const kind of ["on", "off"] as const) {
           await new Promise(resolve => setTimeout(resolve, 50));
         }
         unsubscribe();
-        await kernel.terminateProcess(child.pid, 0);
+        await internals(kernel).terminateProcess(child.pid, 0);
         return { ...state, status, counts, trace: trace.filter(event => event.pid === child.pid) };
       }, { url: new URL(`/@fs${module}`, baseURL).href, exitGroup: ABI_SYSCALLS.ExitGroup, directSyscalls: kind === "on",
         argv: { tcp: ["probe", "direct", "tcp"], "tcp mixed": ["probe", "mixed", "tcp"] }[program as string]
@@ -295,24 +297,28 @@ for (const probe of groupedProbes) for (const kind of ["on", "off"] as const) {
       await page.goto(new URL("/trap-signal-test.html", baseURL).href);
       const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
       const result = await page.evaluate(async ({ url, directSyscalls }) => {
-        const { BrowserKernel } = await import(/* @vite-ignore */ url);
+        const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
         const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
-        const kernel = new BrowserKernel({ maxMemoryPages: 2048, kernelMaxPages: 1024, directSyscalls,
+        const kernel = new BrowserKernel({
+          maxMemoryPages: 2048,
           onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
           onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
           onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
+        }, {
+          kernelMaxPages: 1024,
+          directSyscalls,
         });
         try {
-          await kernel.start({
+          await internals(kernel).start({
             from: await (await fetch("/__direct_image")).arrayBuffer(),
             kernel: await (await fetch("/__direct_kernel")).arrayBuffer(),
             transferImage: true,
           });
-          const child = await kernel.spawn("/bin/probe", ["probe"], {
+          const child = await internals(kernel).spawn("/bin/probe", ["probe"], {
             memoryGroup: { create: { memoryBytes: 2048 * 65536, maximumProcesses: 4, maximumTasks: 8 } },
           });
           const status = await child.exit;
-          return { ...state, status, counts: await kernel.getDirectSyscallCounts() };
+          return { ...state, status, counts: await internals(kernel).getDirectSyscallCounts() };
         } finally {
           await kernel.destroy();
         }
@@ -355,14 +361,18 @@ for (const kind of ["on", "off"] as const) {
       await page.goto(new URL("/trap-signal-test.html", baseURL).href);
       const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
       const result = await page.evaluate(async ({ url, directSyscalls }) => {
-        const { BrowserKernel } = await import(/* @vite-ignore */ url);
+        const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
         const state = { stdout: "", stderr: "", sizes: [] as number[] };
-        const kernel = new BrowserKernel({ maxMemoryPages: 2048, kernelMaxPages: 1024, directSyscalls,
+        const kernel = new BrowserKernel({
+          maxMemoryPages: 2048,
           onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
           onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
+        }, {
+          kernelMaxPages: 1024,
+          directSyscalls,
         });
         try {
-          await kernel.start({
+          await internals(kernel).start({
             from: await (await fetch("/__direct_image")).arrayBuffer(),
             kernel: await (await fetch("/__direct_kernel")).arrayBuffer(),
             transferImage: true,
@@ -379,7 +389,7 @@ for (const kind of ["on", "off"] as const) {
             else await new Promise(resolve => setTimeout(resolve, 50));
           }
           const status = await child.exit;
-          return { ...state, status, counts: await kernel.getDirectSyscallCounts() };
+          return { ...state, status, counts: await internals(kernel).getDirectSyscallCounts() };
         } finally {
           await kernel.destroy();
         }

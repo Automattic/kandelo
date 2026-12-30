@@ -22,7 +22,7 @@ test("browser guests reach a registered host TCP service and get ECONNREFUSED wi
   await page.goto("/trap-signal-test.html");
 
   const result = await page.evaluate(async ({ modulePath, image, program }) => {
-    const { BrowserKernel }: typeof import("../../../host/src/browser-kernel-host") =
+    const { BrowserKernel, internals }: typeof import("../../../host/src/browser-kernel-host") =
       await import(/* @vite-ignore */ modulePath);
     let stdout = "";
     let stderr = "";
@@ -46,7 +46,7 @@ test("browser guests reach a registered host TCP service and get ECONNREFUSED wi
       const refused = await run(0);
       let echo: Promise<void> | undefined;
       const peers: Array<{ pid: number; uid: number; gid: number }> = [];
-      const service = await host.serveHostTcp("192.0.2.1", 7022, (connection) => {
+      const service = await internals(host).serveHostTcp("192.0.2.1", 7022, (connection) => {
         peers.push(connection.peer);
         const upper = new TransformStream<Uint8Array, Uint8Array>({
           transform: (chunk, controller) => controller.enqueue(chunk.map((byte) =>

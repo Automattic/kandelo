@@ -20,12 +20,12 @@ test("a page's requests to a server in the machine arrive whole", async ({ page,
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
     const result = await page.evaluate(async (url) => {
-      const { BrowserKernel } = await import(/* @vite-ignore */ url);
+      const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
       let listening!: () => void;
       const ready = new Promise<void>(resolve => { listening = resolve; });
-      const kernel = new BrowserKernel({ maxMemoryPages: 2048, kernelMaxPages: 1024, onStdout: () => listening() });
+      const kernel = new BrowserKernel({ maxMemoryPages: 2048, onStdout: () => listening() }, { kernelMaxPages: 1024 });
       try {
-        await kernel.start({
+        await internals(kernel).start({
           from: await (await fetch("/__requests_image")).arrayBuffer(),
           kernel: await (await fetch("/__requests_kernel")).arrayBuffer(),
           transferImage: true,

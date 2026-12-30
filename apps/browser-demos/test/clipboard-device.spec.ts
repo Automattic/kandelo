@@ -27,7 +27,7 @@ test("clipboard offers and copies end in the browser", async ({ page, baseURL })
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
   const result = await page.evaluate(async (url) => {
-    const { BrowserKernel } = await import(/* @vite-ignore */ url);
+    const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
     let output = "";
     const append = (bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
     const kernel = new BrowserKernel({ onStdout: append, onStderr: append });
@@ -42,25 +42,25 @@ test("clipboard offers and copies end in the browser", async ({ page, baseURL })
         from: new Uint8Array(await (await fetch("/__clipboard_image")).arrayBuffer()),
         kernel: await (await fetch("/__clipboard_kernel")).arrayBuffer(),
       });
-      const noAgent = await kernel.offerClipboardText("nobody home");
+      const noAgent = await internals(kernel).offerClipboardText("nobody home");
       const child = await kernel.spawn("/bin/clipboard-device", ["clipboard-device"], { stdin: "open" });
       const go = () => kernel.appendStdinData(child.pid, new Uint8Array([0x0a]));
       await printed("CLIPDEV_HELD");
       go();
       await printed("CLIPDEV_WAIT_SMALL");
-      const small = await kernel.offerClipboardText("héllo");
+      const small = await internals(kernel).offerClipboardText("héllo");
       await printed("CLIPDEV_WAIT_LARGE");
       const large = "abcdefghijklmnopqrstuvwxyz".repeat(41_000).slice(0, 1024 * 1024);
-      const refused = await kernel.offerClipboardText(large);
+      const refused = await internals(kernel).offerClipboardText(large);
       await printed("CLIPDEV_COPY_READY");
       const start = performance.now();
-      const nothing = await kernel.waitForGuestClipboardText({ timeoutMs: 100 });
+      const nothing = await internals(kernel).waitForGuestClipboardText({ timeoutMs: 100 });
       const waited = performance.now() - start;
-      let copy = kernel.waitForGuestClipboardText({ timeoutMs: 20_000 });
+      let copy = internals(kernel).waitForGuestClipboardText({ timeoutMs: 20_000 });
       go();
       const copied = await copy;
       await printed("CLIPDEV_COPY_LARGE_READY");
-      copy = kernel.waitForGuestClipboardText({ timeoutMs: 20_000 });
+      copy = internals(kernel).waitForGuestClipboardText({ timeoutMs: 20_000 });
       go();
       const copiedLarge = await copy;
       go();

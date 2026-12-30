@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 
 describe("native deferred content integrity", () => {
@@ -40,22 +40,22 @@ describe("native deferred content integrity", () => {
 
   it("refuses corrupt bytes once and reads the verified bytes the reload returns", async () => {
     await readThrough([bad, good], good, async (host, fetches, diagnostics) => {
-      const before = await host.statVfsPath("/data");
+      const before = await internals(host).statVfsPath("/data");
       const read = await host.readFileFromVfs("/data");
       expect(Buffer.compare(read!, good)).toBe(0);
       expect(fetches(), "one reload bypassing caches").toBe(2);
       expect(diagnostics, "the refusal stays visible").toContainEqual(rejected);
-      expect(await host.statVfsPath("/data")).toEqual(before);
+      expect(await internals(host).statVfsPath("/data")).toEqual(before);
     });
   }, 60_000);
 
   it("fails without mutation when the reload is corrupt too, and a deliberate later read fetches again", async () => {
     await readThrough([bad, bad, good], good, async (host, fetches, diagnostics) => {
-      const before = await host.statVfsPath("/data");
+      const before = await internals(host).statVfsPath("/data");
       await expect(host.readFileFromVfs("/data")).rejects.toThrow();
       expect(fetches(), "only one automatic reload").toBe(2);
       expect(diagnostics).toContainEqual(rejected);
-      expect(await host.statVfsPath("/data")).toEqual(before);
+      expect(await internals(host).statVfsPath("/data")).toEqual(before);
       const recovered = await host.readFileFromVfs("/data");
       expect(Buffer.compare(recovered!, good)).toBe(0);
       expect(fetches()).toBe(3);

@@ -36,7 +36,7 @@ import { tryResolveRootfsArtifact } from "./support/rootfs-artifact";
 import { fileURLToPath } from "node:url";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { NodePlatformIO } from "../src/vfs/host-directories";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 
 
@@ -66,7 +66,7 @@ describe("node session seed configuration", () => {
   });
 
   it("rejects seeds without a rootfs before starting a worker", async () => {
-    const host = new NodeKernelHost({
+    const host = new NodeKernelHost({}, {
       sessionSeedTrees: [{
         sourcePath: "/not-consulted",
         destinationPath: "/tmp/seed",
@@ -149,7 +149,7 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
     const fixtureRoot = mkdtempSync(join(tmpdir(), "kandelo-node-list-"));
     mkdirSync(join(fixtureRoot, "suite", "nested"), { recursive: true });
     writeFileSync(join(fixtureRoot, "suite", "fixture"), "seed");
-    const host = new NodeKernelHost({
+    const host = new NodeKernelHost({}, {
       sessionSeedTrees: [{
         sourcePath: fixtureRoot,
         destinationPath: "/var/lib/kandelo-tests/runner",
@@ -170,11 +170,11 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
       expect(dir.mode & 0o170000).toBe(0o040000);
 
       await expect(
-        host.statVfsPath("/var/lib/kandelo-tests/runner/suite/fixture"),
+        internals(host).statVfsPath("/var/lib/kandelo-tests/runner/suite/fixture"),
       ).resolves.toMatchObject({ size: 4 });
       // A missing path is `null`, never an empty listing or a zeroed stat.
       await expect(host.readDirFromVfs("/var/lib/kandelo-tests/runner/absent")).resolves.toBeNull();
-      await expect(host.statVfsPath("/var/lib/kandelo-tests/runner/absent")).resolves.toBeNull();
+      await expect(internals(host).statVfsPath("/var/lib/kandelo-tests/runner/absent")).resolves.toBeNull();
     } finally {
       await host.destroy();
       rmSync(fixtureRoot, { recursive: true, force: true });
@@ -198,13 +198,14 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
     function makeSeededHost(): { host: NodeKernelHost; readOut: () => string } {
       let out = "";
       const host = new NodeKernelHost({
+        onStdout: (_pid, data) => {
+          out += new TextDecoder().decode(data);
+        },
+      }, {
         sessionSeedTrees: [{
           sourcePath: fixtureRoot,
           destinationPath: "/var/lib/kandelo-tests/runner",
         }],
-        onStdout: (_pid, data) => {
-          out += new TextDecoder().decode(data);
-        },
       });
       return { host, readOut: () => out };
     }
@@ -376,14 +377,14 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
           "/etc/services",
         ])).exit,
       ).toBe(0);
-      const before = await host.enumProcs();
+      const before = await internals(host).enumProcs();
 
       await expect(
         host.spawn(programBytes, ["mount_probe_test", "rootfs", "/etc/services"], {
           cwd: "/no/such/cwd",
         }).then(({ exit }) => exit),
       ).rejects.toThrow(/it cannot start in the directory \/no\/such\/cwd \(errno 2\)/);
-      expect(await host.enumProcs()).toEqual(before);
+      expect(await internals(host).enumProcs()).toEqual(before);
 
       await expect(
         host.spawn(programBytes, ["mount_probe_test", "rootfs", "/etc/services"], {
@@ -392,7 +393,7 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
           gid: 1000,
         }).then(({ exit }) => exit),
       ).rejects.toThrow(/it cannot start in the directory \/root \(errno 13\)/);
-      expect(await host.enumProcs()).toEqual(before);
+      expect(await internals(host).enumProcs()).toEqual(before);
     } finally {
       await host.destroy();
     }

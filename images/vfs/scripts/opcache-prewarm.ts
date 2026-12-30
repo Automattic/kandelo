@@ -121,15 +121,16 @@ export async function prewarmOpcache(
     // callback delegates to whichever phase is currently running.
     let activeStdoutSink: ((data: Uint8Array) => void) | null = null;
     const host = new NodeKernelHost({
-      imageBuildDeterminism: options.determinismSeed === undefined ? undefined : {
-        seed: options.determinismSeed,
-        epochSeconds: timestampMs / 1000,
-      },
       onStdout: (_pid, data) => {
         activeStdoutSink?.(new Uint8Array(data));
       },
       onStderr: (_pid, data) => {
         process.stderr.write(data);
+      },
+    }, {
+      imageBuildDeterminism: options.determinismSeed === undefined ? undefined : {
+        seed: options.determinismSeed,
+        epochSeconds: timestampMs / 1000,
       },
     });
 

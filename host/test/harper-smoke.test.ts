@@ -4,7 +4,7 @@ import { registerDeclaredShellLazyArchive, SHELL_LAZY_ARCHIVE_SPECS } from "../.
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { resolveBinary } from "../src/binary-resolver";
 import { ABI_VERSION } from "../src/generated/abi";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { ensureDirRecursive } from "../../images/vfs/lib/image-helpers";
 import { resolveImageOwnedLazyAsset } from "../src/vfs/vfs-asset-group-reference";
 import type { LazyDownloadEvent } from "../src/vfs/lazy-download-event";
@@ -36,10 +36,10 @@ describe("Harper package on Kandelo", () => {
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
     const downloads: LazyDownloadEvent[] = [];
-    host.subscribeLazyDownloads(event => downloads.push(event));
+    internals(host).subscribeLazyDownloads(event => downloads.push(event));
     const env = ["HOME=/home/maker", "PATH=/usr/bin:/bin", "LANG=C.UTF-8"];
     try {
-      await host.start({
+      await internals(host).start({
         from: await fs.saveImage(),
         kernel: new Uint8Array(readFileSync(resolveBinary("kernel.wasm"))).buffer,
         lazyFiles: { assetDirectory: lazyDirectory, closedAssets: assets },

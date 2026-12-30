@@ -48,9 +48,10 @@ test("a fork waits for the memory of the child before it, and no longer", async 
       const decoder = new TextDecoder();
       const output = { stdout: "", stderr: "" };
       const kernel = new BrowserKernel({
-        maxProcessMemoryBytes,
         onStdout: (data: Uint8Array) => { output.stdout += decoder.decode(data); },
         onStderr: (data: Uint8Array) => { output.stderr += decoder.decode(data); },
+      }, {
+        maxProcessMemoryBytes,
       });
       try {
         await kernel.start({ from: new Uint8Array(image) });
@@ -115,13 +116,6 @@ test(`browser retires exact-fenced process memory across repeated fork and exec 
       const kernel = new BrowserKernel({
         maxWorkers: 4,
         maxPages: maximumPages,
-        kernelMaxPages: maximumPages === 4096 ? 12288 : 16384,
-        // The SDK's fallback brk base makes each fixture address space about
-        // 17 MiB. This budget fits the legitimate concurrent parent,
-        // pre-exec child, and replacement, but not twelve quarantined exec
-        // generations. Passing proves that exact retirement releases host
-        // allocation authority; it intentionally makes no GC/RSS claim.
-        maxProcessMemoryBytes: 64 * 1024 * 1024,
         onStdout: (data: Uint8Array) => {
           stdout += decoder.decode(data);
         },
@@ -132,6 +126,14 @@ test(`browser retires exact-fenced process memory across repeated fork and exec 
           source: string;
           message: string;
         }) => diagnostics.push(diagnostic),
+      }, {
+        kernelMaxPages: maximumPages === 4096 ? 12288 : 16384,
+        // The SDK's fallback brk base makes each fixture address space about
+        // 17 MiB. This budget fits the legitimate concurrent parent,
+        // pre-exec child, and replacement, but not twelve quarantined exec
+        // generations. Passing proves that exact retirement releases host
+        // allocation authority; it intentionally makes no GC/RSS claim.
+        maxProcessMemoryBytes: 64 * 1024 * 1024,
       });
 
       try {

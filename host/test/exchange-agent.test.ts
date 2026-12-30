@@ -11,7 +11,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { ExchangeOfferError } from "../src/exchange-controller";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
@@ -76,15 +76,15 @@ describe("Kandelo exchange userland", () => {
       const host = new NodeKernelHost();
       try {
         await host.start({ from: await exchangeImage() });
-        const first = await host.exchange.offer([{ name: "notes.txt", source: new Blob(["first"]) }])
+        const first = await internals(host).exchange.offer([{ name: "notes.txt", source: new Blob(["first"]) }])
           .catch(async (error: Error) => {
             const log = decode(await host.readFileFromVfs("/var/log/kxchgd.log"));
-            throw new Error(`${error.message}; consumer ${JSON.stringify(await host.exchange.consumerState())}; log:\n${log}`);
+            throw new Error(`${error.message}; consumer ${JSON.stringify(await internals(host).exchange.consumerState())}; log:\n${log}`);
           });
         expect(await first.settled).toEqual({ outcome: "removed", status: "saved to ~/Downloads/notes.txt" });
         expect(decode(await host.readFileFromVfs("/home/maker/Downloads/notes.txt"))).toBe("first");
         // The handler ran as maker, the account exchange.conf names.
-        expect(await host.statVfsPath("/home/maker/Downloads/notes.txt")).toMatchObject({ uid: 1000 });
+        expect(await internals(host).statVfsPath("/home/maker/Downloads/notes.txt")).toMatchObject({ uid: 1000 });
 
         // A colliding name, a folder, and a stream in one batch.
         const feed = new ReadableStream<Uint8Array>({
@@ -94,7 +94,7 @@ describe("Kandelo exchange userland", () => {
             controller.close();
           },
         });
-        const second = await host.exchange.offer([
+        const second = await internals(host).exchange.offer([
           { name: "notes.txt", source: new Blob(["second"]) },
           { name: "a.txt", dirs: ["folder"], source: new Blob(["inside"]) },
           { name: "feed.log", source: feed },
@@ -107,7 +107,7 @@ describe("Kandelo exchange userland", () => {
         // An empty rule in /etc masks the vendor catch-all; the next batch
         // sees it with no restart.
         await host.writeFileToVfs("/etc/kandelo/exchange-handlers.d/99-save.handler", new Uint8Array(0));
-        const masked = await host.exchange.offer([{ name: "b.txt", source: new Blob(["b"]) }]);
+        const masked = await internals(host).exchange.offer([{ name: "b.txt", source: new Blob(["b"]) }]);
         expect(await masked.settled).toEqual({ outcome: "removed", status: "no handler: b.txt" });
 
         // A rule anyone may write is refused, not run.
@@ -116,7 +116,7 @@ describe("Kandelo exchange userland", () => {
           text("kind any\nrun /usr/libexec/kandelo/exchange-save\n"),
           0o666,
         );
-        const unsafe = await host.exchange.offer([{ name: "c.txt", source: new Blob(["c"]) }]);
+        const unsafe = await internals(host).exchange.offer([{ name: "c.txt", source: new Blob(["c"]) }]);
         expect(await unsafe.settled).toEqual({ outcome: "removed", status: "no handler: c.txt" });
 
         // A safe runtime rule takes effect on the next batch.
@@ -125,11 +125,11 @@ describe("Kandelo exchange userland", () => {
           text("match extension .txt\nrun /usr/libexec/kandelo/exchange-save\n"),
           0o644,
         );
-        const restored = await host.exchange.offer([{ name: "d.txt", source: new Blob(["d"]) }]);
+        const restored = await internals(host).exchange.offer([{ name: "d.txt", source: new Blob(["d"]) }]);
         expect(await restored.settled).toEqual({ outcome: "removed", status: "saved to ~/Downloads/d.txt" });
-        const nontext = await host.exchange.offer([{ name: "e.bin", source: new Blob(["e"]) }]);
+        const nontext = await internals(host).exchange.offer([{ name: "e.bin", source: new Blob(["e"]) }]);
         expect(await nontext.settled).toEqual({ outcome: "removed", status: "no handler: e.bin" });
-        expect(host.exchange.stats()).toMatchObject({ sources: 0, batches: 0 });
+        expect(internals(host).exchange.stats()).toMatchObject({ sources: 0, batches: 0 });
       } finally {
         await host.destroy();
       }
@@ -143,7 +143,7 @@ describe("Kandelo exchange userland", () => {
     try {
       await host.start({ from: await exchangeImage() });
       const outputs: Record<string, { kind: string; mime?: string; text: string }> = {};
-      host.exchange.onOutput(
+      internals(host).exchange.onOutput(
         async (output) => {
           const body = await new Response(output.read()).text().catch((error: Error) => `ERROR ${error.message}`);
           outputs[output.name] = { kind: output.kind, ...(output.mimeType ? { mime: output.mimeType } : {}), text: body };
@@ -180,14 +180,14 @@ describe("Kandelo exchange userland", () => {
     try {
       await host.start({ from: await exchangeImage() });
       const taken: string[] = [];
-      host.exchange.onOutput((output) => { taken.push(output.id); }, { signal: listening.signal });
+      internals(host).exchange.onOutput((output) => { taken.push(output.id); }, { signal: listening.signal });
       await host.writeFileToVfs("/tmp/report.txt", text("a report"));
       const program = new Uint8Array(readFileSync(publish!)).buffer;
       for (let i = 0; i < 20; i++) {
         expect(await (await host.spawn(program, ["kandelo-publish", "/tmp/report.txt"])).exit).toBe(0);
         // The name is free again once the host has released the output.
         const deadline = Date.now() + 20_000;
-        while ((taken.length <= i || host.exchange.stats().leases > 0) && Date.now() < deadline) {
+        while ((taken.length <= i || internals(host).exchange.stats().leases > 0) && Date.now() < deadline) {
           await new Promise((r) => setTimeout(r, 1));
         }
       }
@@ -204,9 +204,9 @@ describe("Kandelo exchange userland", () => {
       await host.start({ from: await exchangeImage() });
       await host.writeFileToVfs("/etc/kandelo/exchange.conf", text("user nobody-here\n"));
       const states: unknown[] = [];
-      const unsubscribe = host.exchange.onConsumer((state) => states.push(state));
+      const unsubscribe = internals(host).exchange.onConsumer((state) => states.push(state));
       await expect(
-        host.exchange.offer([{ name: "a.txt", source: new Blob(["a"]) }], { consumerTimeoutMs: 1_500 }),
+        internals(host).exchange.offer([{ name: "a.txt", source: new Blob(["a"]) }], { consumerTimeoutMs: 1_500 }),
       ).rejects.toSatisfy((error) => error instanceof ExchangeOfferError && error.reason === "consumer-timeout");
       // kxchgd exits EX_CONFIG (78) before opening events: a failure.
       expect(states).toContainEqual(expect.objectContaining({ lastFailure: { exitStatus: 78 } }));
@@ -232,9 +232,9 @@ describe("Kandelo exchange userland", () => {
       expect(await run("handler", "list")).toBe(0);
       expect(out).toMatch(/20-wad\.handler +\/etc\/kandelo\/exchange-handlers\.d +kind=file extension=\.wad +run \/usr\/libexec\/kandelo\/exchange-save/);
       expect(out).toMatch(/99-save\.handler +\/etc\/kandelo\/exchange-handlers\.d +\(masked\)/);
-      const wad = await host.exchange.offer([{ name: "doom.wad", source: new Blob(["IWAD"]) }]);
+      const wad = await internals(host).exchange.offer([{ name: "doom.wad", source: new Blob(["IWAD"]) }]);
       expect(await wad.settled).toEqual({ outcome: "removed", status: "saved to ~/Downloads/doom.wad" });
-      const other = await host.exchange.offer([{ name: "doom.txt", source: new Blob(["x"]) }]);
+      const other = await internals(host).exchange.offer([{ name: "doom.txt", source: new Blob(["x"]) }]);
       expect(await other.settled).toEqual({ outcome: "removed", status: "no handler: doom.txt" });
       expect(await run("handler", "remove", "20-wad")).toBe(0);
       expect(await run("handler", "remove", "20-wad")).toBe(1);
@@ -266,7 +266,7 @@ describe("Kandelo exchange userland", () => {
       await host.start({ from: await exchangeImage() });
       let published = false;
       // Hold the lease, so the output stays in outbox/ while the tools look.
-      host.exchange.onOutput(async () => { published = true; await held; }, { signal: listening.signal });
+      internals(host).exchange.onOutput(async () => { published = true; await held; }, { signal: listening.signal });
       await host.writeFileToVfs("/tmp/report.txt", text("a report"));
       expect(await spawnFile(publish!, ["kandelo-publish", "--mime", "text/plain", "/tmp/report.txt"])).toBe(0);
       while (!published) await new Promise((r) => setTimeout(r, 5));

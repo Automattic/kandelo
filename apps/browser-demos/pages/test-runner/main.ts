@@ -5,7 +5,7 @@
  * Each call creates a fresh BrowserKernel, runs the program, cleans up,
  * and returns { exitCode, stdout, stderr, hostDiagnostics }.
  */
-import { BrowserKernel } from "@host/browser-kernel-host";
+import { BrowserKernel, type BrowserMachine, internals } from "@host/browser-kernel-host";
 import { writeVfsBinary } from "../../../../images/vfs/lib/image-helpers";
 import type { HostDiagnostic } from "@host/host-diagnostic";
 import type { WasmModuleCacheStats } from "@host/wasm-module-cache";
@@ -35,8 +35,8 @@ interface PtyInput {
 }
 
 interface AudioTestSnapshot {
-  audioState: ReturnType<BrowserKernel["getAudioState"]>;
-  audioStates: ReturnType<BrowserKernel["getAudioState"]>[];
+  audioState: ReturnType<BrowserMachine["getAudioState"]>;
+  audioStates: ReturnType<BrowserMachine["getAudioState"]>[];
   workletAssetUrl: string;
   workletPrepared: boolean;
   producerBytes: number;
@@ -63,7 +63,7 @@ interface AudioTestSession {
   stdout: string;
   stderr: string;
   hostDiagnostics: string[];
-  audioStates: ReturnType<BrowserKernel["getAudioState"]>[];
+  audioStates: ReturnType<BrowserMachine["getAudioState"]>[];
   workletPrepared: boolean;
   settled: boolean;
   resumeAttempts: number;
@@ -143,10 +143,10 @@ function safeCursorNumber(value: bigint, label: string): number {
 
 async function snapshotAudioTest(session = activeAudioTest): Promise<AudioTestSnapshot> {
   if (!session) throw new Error("No browser audio test is active");
-  const { producer, consumer, discard, config } = await session.kernel.getAudioTransportSnapshot();
+  const { producer, consumer, discard, config } = await internals(session.kernel).getAudioTransportSnapshot();
   const effectiveConsumer = consumer > discard ? consumer : discard;
   return {
-    audioState: session.kernel.getAudioState(),
+    audioState: internals(session.kernel).getAudioState(),
     audioStates: session.audioStates.slice(),
     workletAssetUrl: pcmAudioWorkletUrl,
     workletPrepared: session.workletPrepared,
@@ -300,7 +300,7 @@ async function init() {
         lastResumeError: null,
       };
       activeAudioTest = session;
-      session.unsubscribeAudioState = kernel.onAudioStateChange((state) => {
+      session.unsubscribeAudioState = internals(kernel).onAudioStateChange((state) => {
         if (session && session.audioStates.at(-1) !== state) {
           session.audioStates.push(state);
         }
@@ -309,9 +309,9 @@ async function init() {
       // Loading the default worklet URL is part of preparation. Force a
       // suspended starting point even in browsers whose autoplay policy lets
       // a newly-created context run, then queue guest PCM behind that clock.
-      await kernel.prepareAudio();
+      await internals(kernel).prepareAudio();
       session.workletPrepared = true;
-      await kernel.suspendAudio();
+      await internals(kernel).suspendAudio();
       const startedAt = performance.now();
       session.result = withTimeout(
         kernel.spawn(wasmBytes, argv, { env: ["SDL_AUDIODRIVER=dsp"] }).then(({ exit }) => exit),
@@ -350,7 +350,7 @@ async function init() {
   window.__suspendAudioTest = async () => {
     const session = activeAudioTest;
     if (!session) throw new Error("No browser audio test is active");
-    await session.kernel.suspendAudio();
+    await internals(session.kernel).suspendAudio();
     const resumeButton = document.getElementById("resume-audio") as HTMLButtonElement;
     resumeButton.disabled = false;
     document.getElementById("audio-status")!.textContent = "Audio suspended";
@@ -413,8 +413,6 @@ async function init() {
       // this runner's usual explicit proxy, whose requests the service worker
       // must preserve rather than treating them as unwrapped guest traffic.
       corsProxy: options?.corsProxy === null ? undefined : options?.corsProxy ?? corsProxy,
-      dnsAliases: options?.dnsAliases,
-      directSyscalls: options?.directSyscalls,
       onStdout: (data: Uint8Array) => {
         const text = new TextDecoder().decode(data);
         stdout += text;
@@ -428,6 +426,9 @@ async function init() {
       onHostDiagnostic: (diagnostic: HostDiagnostic) => {
         hostDiagnostics.push(diagnostic);
       },
+    }, {
+      dnsAliases: options?.dnsAliases,
+      directSyscalls: options?.directSyscalls,
     });
 
     try {
@@ -482,7 +483,7 @@ async function init() {
           stderr,
           combined,
           hostDiagnostics,
-          wasmModuleCacheStats: await kernel.getWasmModuleCacheStats(),
+          wasmModuleCacheStats: await internals(kernel).getWasmModuleCacheStats(),
         };
       }
       return { exitCode, stdout, stderr, combined, hostDiagnostics };

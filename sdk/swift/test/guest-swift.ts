@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload } from "../../../host/src/constants";
-import { NodeKernelHost } from "../../../host/src/node-kernel-host";
+import { NodeKernelHost, internals } from "../../../host/src/node-kernel-host";
 import { readRustCompilerJob as readGuestJob } from "../../../host/test/fixtures/rust-guest-job";
 import {
   createSwiftCompilerImage, swiftCompileArgv, swiftCompilerEnv, swiftLinkArgv,
@@ -26,12 +26,12 @@ async function run(host: NodeKernelHost, path: string, argv: string[]) {
   const id = `swift-guest-${++sequence}`;
   console.log(argv.join(" "));
   const started = Date.now();
-  const { exit } = await host.spawn(path, argv, {
+  const { exit } = await internals(host).spawn(path, argv, {
     uid: 1000, gid: 1000, cwd: "/home/maker", env: swiftCompilerEnv,
     ownedJob: { id, timeoutMs: 900_000 },
   });
   void exit.catch(() => {});
-  const result = await readGuestJob(host, id, 930_000);
+  const result = await readGuestJob(internals(host), id, 930_000);
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
   console.log(`  exit ${result.exitCode} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
@@ -41,7 +41,7 @@ async function run(host: NodeKernelHost, path: string, argv: string[]) {
 
 const host = new NodeKernelHost({ maxWorkers: 8 });
 try {
-  await host.start({ from: image, kernel: kernel.slice(0), lazyFiles: { closedAssets: assets } });
+  await internals(host).start({ from: image, kernel: kernel.slice(0), lazyFiles: { closedAssets: assets } });
   const version = await run(host, "/usr/bin/swift-frontend", ["swift-frontend", "--version"]);
   assert.match(version.stdout, /Swift version 6\.4\.2/);
   assert.match(version.stdout, /Target: wasm32-unknown-kandelo-musl/);

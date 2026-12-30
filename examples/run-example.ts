@@ -15,7 +15,7 @@
 
 import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from "fs";
 import { resolve, dirname, isAbsolute } from "path";
-import { NodeKernelHost } from "../host/src/node-kernel-host";
+import { NodeKernelHost, internals } from "../host/src/node-kernel-host";
 import { resolveBinary, tryResolveBinaries } from "../host/src/binary-resolver";
 import { writeAllSync } from "./run-example-output";
 import { assertPersistentFixtureUnchanged, inspectPersistentFixture } from "./run-example-persistence-verification";
@@ -466,19 +466,20 @@ async function main() {
         }
         host = new NodeKernelHost({
             maxWorkers: 4,
+            onStdout: (_pid, data) => writeGuestOutput(process.stdout, data),
+            onStderr: (_pid, data) => writeGuestOutput(process.stderr, data),
+        }, {
             sessionSeedTrees: runnerFilesystem.sessionSeedTrees,
             ...(runnerNetwork() === "offline-egress"
                 ? { offlineEgressLink: true }
                 : {}),
-            onStdout: (_pid, data) => writeGuestOutput(process.stdout, data),
-            onStderr: (_pid, data) => writeGuestOutput(process.stderr, data),
         });
 
         // Exec authority stays in the image; local bytes only supply its
         // declared lazy transport.
         const saved = runnerFilesystem.experimentalResizablePersistencePath;
         const lazyFiles = { urlBase: rootfs?.rootfsLazyUrlBase, closedAssets: rootfs?.rootfsLazyAssets };
-        await host.start({
+        await internals(host).start({
             from: persistentImage ?? rootfs?.rootfsImage ?? runnerFilesystem.rootfsImage ?? "host",
             kernel: kernelWasm,
             lazyFiles: persistentImage && lazyFiles,
@@ -537,7 +538,7 @@ async function main() {
                 if (persistentImage === undefined || runnerFilesystem.experimentalResizablePersistencePath === undefined) {
                     throw new Error("persistent runner reboot requires a composed image and journal");
                 }
-                const fixtureBeforeReboot = await inspectPersistentFixture(host);
+                const fixtureBeforeReboot = await inspectPersistentFixture(internals(host));
                 await host.destroy();
                 const shutdownFailure = host.getPersistenceShutdownFailure();
                 host = undefined;
@@ -548,8 +549,8 @@ async function main() {
                     maxWorkers: 4,
                 });
                 try {
-                    await reopened.start({ from: persistentImage, lazyFiles, savedComputer: { name: saved!, mustExist: true } });
-                    assertPersistentFixtureUnchanged(fixtureBeforeReboot, await inspectPersistentFixture(reopened));
+                    await internals(reopened).start({ from: persistentImage, lazyFiles, savedComputer: { name: saved!, mustExist: true } });
+                    assertPersistentFixtureUnchanged(fixtureBeforeReboot, await inspectPersistentFixture(internals(reopened)));
                 } finally {
                     await reopened.destroy();
                 }

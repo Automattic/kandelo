@@ -42,7 +42,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
@@ -123,9 +123,9 @@ describe.skip("wayland desktop — multi-client compositing, routing, move grabs
         `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       const moveTo = (x: number, y: number) => {
-        host.reportInput(evdevRecords([1, EV_ABS, ABS_X, x]));
-        host.reportInput(evdevRecords([1, EV_ABS, ABS_Y, y]));
-        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([1, EV_ABS, ABS_X, x]));
+        internals(host).reportInput(evdevRecords([1, EV_ABS, ABS_Y, y]));
+        internals(host).reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
       };
       // libinput's button debounce (evdev-debounce.c) treats a
       // release→press pair spaced <25 ms apart as switch bounce and
@@ -138,14 +138,14 @@ describe.skip("wayland desktop — multi-client compositing, routing, move grabs
       // (CLOCK_MONOTONIC) in the poll path.
       const DEBOUNCE_SETTLE_MS = 40;
       const button = async (state: 0 | 1) => {
-        host.reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, state]));
-        host.reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
+        internals(host).reportInput(evdevRecords([1, EV_KEY, BTN_LEFT, state]));
+        internals(host).reportInput(evdevRecords([1, EV_SYN, SYN_REPORT, 0]));
         await new Promise((r) => setTimeout(r, DEBOUNCE_SETTLE_MS));
       };
 
       try {
         await host.start({ from: "host" });
-        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
+        internals(host).reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(loadBytes(compositorBin!), ["wlcompositor"], {}).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);

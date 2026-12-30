@@ -55,7 +55,7 @@ test('egl_image_shares_a_kgpu_bo_between_processes', async ({ page }, info) => {
     await installBrowserMemoryBoundaryProbe(page);
     await page.goto(`/@fs${out}/index.html`);
     const result = await page.evaluate(async ({ root, out }) => {
-        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { BrowserKernel, internals } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         let stdout = '', stderr = '';
@@ -64,15 +64,16 @@ test('egl_image_shares_a_kgpu_bo_between_processes', async ({ page }, info) => {
         // is presented yet (slice 5 Task 8b), so the sink end stays idle.
         const display = new MessageChannel();
         const host = new BrowserKernel({
-            gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
-            displayPort: display.port1,
             onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
             onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
+        }, {
+            gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
+            displayPort: display.port1,
         });
         try {
-            await host.start({ from: image, kernel, transferImage: true });
-            const child = await host.spawn('/bin/kgpu-egl-image', ['/bin/kgpu-egl-image'],
+            await internals(host).start({ from: image, kernel, transferImage: true });
+            const child = await internals(host).spawn('/bin/kgpu-egl-image', ['/bin/kgpu-egl-image'],
                 { memoryGroup: { create: { name: 'display', memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true }, stdin: new Uint8Array() });
             const code = await child.exit;
             return { code, stdout, stderr, diagnostics };

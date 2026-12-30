@@ -52,9 +52,10 @@ async function runPartialShell(args: string[], stdin: Buffer): Promise<number> {
   }
   const host = new NodeKernelHost({
     maxWorkers: 8,
-    linux: manifest.packages.includes("linux-run") ? {} : undefined,
     onStdout: (_pid, data) => process.stdout.write(data),
     onStderr: (_pid, data) => process.stderr.write(data),
+  }, {
+    linux: manifest.packages.includes("linux-run") ? {} : undefined,
   });
   await host.start({ from: image });
   try {

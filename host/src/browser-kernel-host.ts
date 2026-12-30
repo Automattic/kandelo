@@ -1,10 +1,15 @@
 import { startLinuxWorkerService } from "./linux/worker-service";
 import linuxWorkerUrl from "./linux/browser-worker.ts?worker&url";
 export type { ProcessGenerationEvent } from "./process-generation-observation";
-export type { SpawnOptions } from "./machine-host";
+export type { SpawnOptions } from "./computer";
 import type { PcmTransportSnapshot } from "./audio/pcm-transport";
-import { MachineHost, type MachineHostOptions } from "./machine-host";
-import type { ImageSource, SavedComputer, StartOptions } from "./start-options";
+import {
+  checkNames, checkStart, Computer, COMPUTER_OPTIONS, splitOptions, type ComputerOptions, type Names,
+} from "./computer";
+import { internals, setMachine } from "./internals";
+export { internals };
+import { MachineHost, type InternalOptions } from "./machine-host";
+import type { ImageSource, MachineLazyFiles, SavedComputer, StartOptions } from "./start-options";
 import { referenceOpfsFile } from "./vfs/opfs-file-reference";
 import { createOwnedJobLifetime } from "./owned-job-lifetime";
 /**
@@ -66,7 +71,31 @@ const defaultPcmWorkletUrl = new URL(
   import.meta.url,
 );
 
-export interface BrowserKernelOptions extends MachineHostOptions {
+export interface BrowserKernelOptions extends ComputerOptions {
+  /**
+   * Maximum wasm memory pages per process. This caps guest brk/mmap growth;
+   * initial process memory is computed separately.
+   *
+   * Defaults to this host's runtime memory profile (1 GiB on engines that
+   * reserve address space lazily, 256 MiB on WebKit, which charges declared
+   * ceilings against a reservation pool). A request above the profile's
+   * budget is clamped to it and reported through `onHostDiagnostic`, because
+   * silently handing a guest less address space than a demo asked for would
+   * hide the real platform boundary.
+   */
+  maxMemoryPages?: number;
+  /** Called when a process writes to stdout */
+  onStdout?: (data: Uint8Array) => void;
+  /** Called when a process writes to stderr */
+  onStderr?: (data: Uint8Array) => void;
+  /** Browser pages that are not controlled by Kandelo's service worker can
+   *  use this to route guest HTTP(S) and external lazy VFS downloads through
+   *  a CORS-capable proxy. Same-origin lazy assets remain direct. */
+  corsProxy?: BrowserCorsProxyConfig;
+}
+
+/** The options that only our own code uses. */
+export interface InternalBrowserOptions extends InternalOptions {
   /**
    * Where the deployment serves `kandelo_gpu_executor32.wasm`, the kgpu GPU
    * worker's executor. Without it the machine has no renderer and kgpu
@@ -85,30 +114,14 @@ export interface BrowserKernelOptions extends MachineHostOptions {
   /** Workers that the page made earlier for this kernel's first start. */
   preparedWorkers?: PreparedKernelWorkers;
   /**
-   * Maximum wasm memory pages per process. This caps guest brk/mmap growth;
-   * initial process memory is computed separately.
-   *
-   * Defaults to this host's runtime memory profile (1 GiB on engines that
-   * reserve address space lazily, 256 MiB on WebKit, which charges declared
-   * ceilings against a reservation pool). A request above the profile's
-   * budget is clamped to it and reported through `onHostDiagnostic`, because
-   * silently handing a guest less address space than a demo asked for would
-   * hide the real platform boundary.
-   */
-  maxMemoryPages?: number;
-  /**
    * Override the detected runtime memory profile by id ("desktop" or
    * "constrained"). Intended for tests and deliberate product decisions; the
    * chosen id is reported through `onHostDiagnostic` when it is not the
    * default desktop budget.
    */
   memoryProfile?: string;
-  /** Environment variables for spawned processes */
+  /** The environment of a program that is started without its own. */
   env?: string[];
-  /** Called when a process writes to stdout */
-  onStdout?: (data: Uint8Array) => void;
-  /** Called when a process writes to stderr */
-  onStderr?: (data: Uint8Array) => void;
   /** PID-attributed stdout for protected runners and process-aware consumers. */
   onProcessStdout?: (pid: number, data: Uint8Array) => void;
   /** PID-attributed stderr for protected runners and process-aware consumers. */
@@ -123,13 +136,19 @@ export interface BrowserKernelOptions extends MachineHostOptions {
   syscallLogPtrWidth?: 4 | 8;
   /** Names that stand for a web address (WebGatewayOptions.dnsAliases). */
   dnsAliases?: Record<string, string>;
-  /** Browser pages that are not controlled by Kandelo's service worker can
-   *  use this to route guest HTTP(S) and external lazy VFS downloads through
-   *  a CORS-capable proxy. Same-origin lazy assets remain direct. */
-  corsProxy?: BrowserCorsProxyConfig;
   /** Override the packaged PCM AudioWorklet asset URL. */
   audioWorkletUrl?: string | URL;
 }
+
+export type BrowserMachineOptions = BrowserKernelOptions & InternalBrowserOptions;
+
+const BROWSER_OPTIONS: Names<BrowserKernelOptions> = {
+  ...COMPUTER_OPTIONS, maxMemoryPages: true, onStdout: true, onStderr: true, corsProxy: true,
+};
+
+/** The arguments for `new BrowserKernel(...)` from all options in one object. */
+export const browserOptions = (all: BrowserMachineOptions = {}) =>
+  splitOptions<BrowserKernelOptions, InternalBrowserOptions>(all, BROWSER_OPTIONS);
 
 export type BrowserImageSource =
   | ImageSource
@@ -137,12 +156,18 @@ export type BrowserImageSource =
    * they are read. */
   | { file: FileSystemFileHandle; integrity?: ImageIntegrity }
   /** The disk of `savedComputer`, which has all files. */
-  | "disk"
-  /** The same, but the disk is only an image that was downloaded to its place,
+  | "disk";
+
+export type BrowserStartOptions = StartOptions<BrowserImageSource>;
+
+/** `BrowserImageSource`, with what only our own code uses. */
+export type BrowserMachineImageSource =
+  | BrowserImageSource
+  /** The disk of `savedComputer`, but it is only an image that was downloaded to its place,
    * and has this SHA-256. This makes it the computer's own. */
   | { downloadedDisk: string };
 
-export interface BrowserSavedComputer extends SavedComputer {
+export interface BrowserMachineSavedComputer extends SavedComputer {
   /**
    * What keeps other pages from using the computer meanwhile: its name if that
    * is not `name`, or a lease that the page has already.
@@ -150,7 +175,8 @@ export interface BrowserSavedComputer extends SavedComputer {
   lock?: string | BrowserPersistenceComputerLease;
 }
 
-export interface BrowserStartOptions extends StartOptions<BrowserImageSource, BrowserSavedComputer> {
+/** `BrowserStartOptions`, with what only our own code uses. */
+export interface BrowserMachineStartOptions extends StartOptions<BrowserMachineImageSource, BrowserMachineSavedComputer, MachineLazyFiles> {
   /** Take the buffer of `from` away from the caller instead of copying it. It
    * must be the whole buffer. */
   transferImage?: boolean;
@@ -284,7 +310,45 @@ async function readImageSource(
   return { bytes: decodeVfsImage(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)) };
 }
 
-export class BrowserKernel extends MachineHost<MainToKernelMessage> {
+/** A computer in this page. */
+export class BrowserKernel extends Computer {
+  constructor(options?: BrowserKernelOptions);
+  /** @internal */
+  constructor(options: BrowserKernelOptions | undefined, internal: InternalBrowserOptions);
+  constructor(options: BrowserKernelOptions = {}, internal: InternalBrowserOptions = {}) {
+    super();
+    checkNames("BrowserKernel", options, BROWSER_OPTIONS);
+    setMachine(this, new BrowserMachine({ ...options, ...internal }));
+  }
+
+  /**
+   * Start the computer. Programs can run once this resolves (`spawn`).
+   *
+   * The kernel has the computer's files, and this page keeps none of them.
+   */
+  async start(options: BrowserStartOptions): Promise<void> {
+    checkStart(options);
+    await internals(this).start(options);
+  }
+
+  /** Hear what the program on the terminal of `pid` writes, also what it wrote
+   * since it started. */
+  onPtyOutput(pid: number, callback: (data: Uint8Array) => void): void { internals(this).onPtyOutput(pid, callback); }
+
+  /** Let programs be heard. Browsers allow that only in the handler of a click
+   * or a key. */
+  resumeAudio(): Promise<void> { return internals(this).resumeAudio(); }
+
+  /** Save the computer's files as an image, from which a computer can start
+   * anywhere, in an empty file of the browser's storage. Programs may go on
+   * meanwhile. */
+  exportBootableImage(file: FileSystemFileHandle): Promise<{ length: number }> {
+    return internals(this).exportBootableImage(file);
+  }
+}
+
+/** The machine behind a `BrowserKernel`; see `internals()`. */
+export class BrowserMachine extends MachineHost<MainToKernelMessage> {
   protected readonly hostName = "BrowserKernel";
   private kernelWorkerHandle!: Worker;
   /**
@@ -309,9 +373,9 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
   /** Set when a caller asked for more per-process pages than the budget allows. */
   private clampedProcessMaxPagesFrom: number | undefined;
   protected options: Required<
-    Pick<BrowserKernelOptions, "maxWorkers" | "env">
+    Pick<BrowserMachineOptions, "maxWorkers" | "env">
   > &
-    BrowserKernelOptions;
+    BrowserMachineOptions;
   private ptyOutputCallbacks = new Map<number, (data: Uint8Array) => void>();
   /**
    * Mirror of the kernel-worker's FramebufferRegistry, populated by
@@ -340,7 +404,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
   private audioMuted = false;
   private audioActivityListeners = new Set<(active: boolean) => void>();
 
-  constructor(options: BrowserKernelOptions = {}) {
+  constructor(options: BrowserMachineOptions) {
     super();
     if (options.displayPort !== undefined && typeof MessagePort === "function"
         && !(options.displayPort instanceof MessagePort)) {
@@ -445,7 +509,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
    *
    * The kernel has the computer's files, and this page keeps none of them.
    */
-  async start(options: BrowserStartOptions): Promise<void> {
+  async start(options: BrowserMachineStartOptions): Promise<void> {
     const { from, savedComputer, transferImage = false } = options;
     const downloadedDisk = typeof from === "object" && "downloadedDisk" in from ? from.downloadedDisk : undefined;
     if (downloadedDisk !== undefined && !/^[0-9a-f]{64}$/.test(downloadedDisk)) {
@@ -455,7 +519,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
     if (fromDisk && savedComputer === undefined) throw new Error("A computer starts from its disk only if it is saved");
     const [kernelWasm, image] = await Promise.all([
       options.kernel ?? fetchDefaultBrowserKernelArtifact("kernelWasm"),
-      fromDisk ? null : readImageSource(from as Exclude<BrowserImageSource, "disk" | { downloadedDisk: string }>),
+      fromDisk ? null : readImageSource(from as Exclude<BrowserMachineImageSource, "disk" | { downloadedDisk: string }>),
     ]);
     if (this.workerStarted || this.workerStarting || this.persistentJournalQuiescenceUnproven) {
       throw new Error("browser kernel worker is already running");
@@ -743,12 +807,6 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
     }
   }
 
-  /** Remove any registered or buffered PTY output for a process. */
-  clearPtyOutput(pid: number): void {
-    this.ptyOutputCallbacks.delete(pid);
-    this.earlyPtyOutput.delete(pid);
-  }
-
   /** Write a quiescent snapshot to an empty OPFS staging file without buffering it in JS. */
   async exportRootfsImageToFile(
     file: FileSystemFileHandle,
@@ -765,8 +823,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
     return this.exportPortableTo(await referenceOpfsFile(file), onProgress);
   }
 
-  /** Join a session over a connected peer's byte bridge to its host;
-   *  resolves with the address the host assigned. */
+  /** Whether the kernel Worker may still write to the disk of a saved computer. */
   hasUnconfirmedKernelQuiescence(): boolean {
     return this.workerStarted || this.persistentJournalQuiescenceUnproven;
   }
@@ -837,7 +894,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
 
   // ── Private helpers ──
 
-  /** Without its own, a program has the environment of `BrowserKernelOptions`. */
+  /** Without its own, a program has the environment of `InternalBrowserOptions`. */
   protected override environment(given: readonly string[] = this.options.env): string[] {
     return withBrowserMitmCaEnv(super.environment(given));
   }

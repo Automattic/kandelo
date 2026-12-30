@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { resolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -43,9 +43,6 @@ async function runChurn(
   const diagnostics: string[] = [];
   const rootfsImage = mode === "spawn" ? await spawnChurnRootfs() : "host";
   const host = new NodeKernelHost({
-    execPrograms: mode === "spawn"
-      ? { "/bin/kernel_allocator_churn_test": churnProgram }
-      : undefined,
     onStdout: (_pid, bytes) => {
       stdout += new TextDecoder().decode(bytes);
     },
@@ -73,7 +70,7 @@ async function runChurn(
       `KERNEL_ALLOCATOR_${mode.toUpperCase()}_PASS count=${count}`,
     );
     return {
-      pages: await host.getKernelMemoryPages(),
+      pages: await internals(host).getKernelMemoryPages(),
       stdout,
     };
   } finally {

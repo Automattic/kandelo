@@ -10,7 +10,7 @@ import {
 } from "../src/generated/program-extensions";
 import type { DirectSyscallCount } from "../src/process-answers";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
@@ -383,7 +383,7 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
       const { exit } = await host.spawn("/bin/direct-syscall-locks", ["direct-syscall-locks", "/tmp"]);
       expect(await exit, stderr).toBe(0);
       expect(stdout, stderr).toBe("ok\n");
-      const counts = await host.getDirectSyscallCounts();
+      const counts = await internals(host).getDirectSyscallCounts();
       expect(counted(counts, ABI_SYSCALLS.Fcntl), JSON.stringify(counts)).toMatchObject({ fallback: 0 });
       expect(counted(counts, ABI_SYSCALLS.Fcntl).direct, JSON.stringify(counts)).toBeGreaterThanOrEqual(lockCalls.fcntl);
       expect(counted(counts, ABI_SYSCALLS.Flock), JSON.stringify(counts)).toMatchObject({ fallback: 0 });
@@ -567,9 +567,10 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
       const program = compileSdkFixture(new URL("./fixtures/direct-syscall-outside.c", import.meta.url), [], { forkInstrument: true });
       let stdout = "", stderr = "";
       const host = new NodeKernelHost({
-        directSyscalls,
         onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
         onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
+      }, {
+        directSyscalls,
       });
       try {
         await host.start({ from: "host" });
@@ -589,7 +590,7 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
         }
         expect(await exit, stderr).toBe(0);
         expect({ stdout, stderr }).toEqual({ stdout: "ok\n", stderr: "" });
-        const counts = await host.getDirectSyscallCounts();
+        const counts = await internals(host).getDirectSyscallCounts();
         const context = JSON.stringify(counts);
         for (const nr of [ABI_SYSCALLS.Poll, ABI_SYSCALLS.EpollPwait]) {
           // At least the wait for each connection.

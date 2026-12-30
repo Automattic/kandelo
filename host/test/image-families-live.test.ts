@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 import type { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { createShellDerivedImageFilesystem } from "../../images/vfs/scripts/package-shell-vfs-build";
@@ -22,17 +22,17 @@ async function computer(image: string, initial: string, prepare?: (fs: KandeloIm
   void init.exit.catch(() => {});
   const command = async (script: string, uid = 0, expected = 0) => {
     const id = `family-test-${randomUUID()}`;
-    const child = await host.spawn("/bin/sh", ["sh", "-c", script], { uid, gid: uid, env: environment, ownedJob: { id, timeoutMs: 90000 } });
+    const child = await internals(host).spawn("/bin/sh", ["sh", "-c", script], { uid, gid: uid, env: environment, ownedJob: { id, timeoutMs: 90000 } });
     const exitCode = await child.exit;
-    let result = await host.readOwnedJob(id, 0, 65536);
+    let result = await internals(host).readOwnedJob(id, 0, 65536);
     await expect.poll(async () => {
-      result = await host.readOwnedJob(id, 0, 65536);
+      result = await internals(host).readOwnedJob(id, 0, 65536);
       return !result.expired && result.terminationObserved;
     }, { timeout: 10000 }).toBe(true);
     expect(result.expired).toBe(false);
     if (result.expired) throw new Error("Command output expired");
     expect(result.terminationObserved).toBe(true);
-    await host.releaseOwnedJob(id);
+    await internals(host).releaseOwnedJob(id);
     const output = result.chunks.map(chunk => new TextDecoder().decode(chunk.bytes)).join("");
     expect(exitCode, `${script}\n${output}\n${logs}`).toBe(expected);
     return output;

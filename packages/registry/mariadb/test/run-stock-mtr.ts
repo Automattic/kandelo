@@ -14,9 +14,10 @@ async function main(): Promise<number> {
   const command = mariaDbStockCommand(listOnly ? args.slice(1) : args, listOnly);
   const stockImage = prepareMariaDbStockImage(resolve(imagePath), scratch);
   const host = new NodeKernelHost({
-    offlineEgressLink: true,
     onStdout: (_pid, bytes) => process.stdout.write(bytes),
     onStderr: (_pid, bytes) => process.stderr.write(bytes),
+  }, {
+    offlineEgressLink: true,
   });
 
   try {

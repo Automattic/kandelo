@@ -34,7 +34,7 @@ export async function runGbmFixture(
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const module = fileURLToPath(new URL("../../../../host/src/browser-kernel-host.ts", import.meta.url));
   const result = await page.evaluate(async ({ url, grouped, args }) => {
-    const { BrowserKernel } = await import(/* @vite-ignore */ url);
+    const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
     const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
     const kernel = new BrowserKernel({
       onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
@@ -48,12 +48,12 @@ export async function runGbmFixture(
         from: new Uint8Array(await (await fetch("/__gbm_image")).arrayBuffer()),
         kernel: await (await fetch("/__gbm_kernel")).arrayBuffer(),
       });
-      const child = await kernel.spawn("/bin/probe", ["probe", ...args], {
+      const child = await internals(kernel).spawn("/bin/probe", ["probe", ...args], {
         uid: 1000, gid: 1000, ...(grouped ? { memoryGroup: { create: { memoryBytes: 2048 * 65536, gpu: true } } } : {}),
       });
       status = await child.exit;
-      await kernel.terminateProcess(child.pid, 0);
-      gpu = await kernel.getGpuStatus();
+      await internals(kernel).terminateProcess(child.pid, 0);
+      gpu = await internals(kernel).getGpuStatus();
     } finally {
       await kernel.destroy();
     }

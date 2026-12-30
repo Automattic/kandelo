@@ -3,7 +3,7 @@ import { MessageChannel } from "node:worker_threads";
 import { describe, expect, it, vi } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { resolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { link } from "./support/session-room";
 
 const CONNECTED_NAMES_PATH = "/run/kandelo/hosts-connected";
@@ -34,13 +34,13 @@ describe("connected names in the Node-host kernel VFS", () => {
     try {
       await start();
       expect(await contents(host)).toBe("");
-      const directory = await host.statVfsPath("/run/kandelo");
+      const directory = await internals(host).statVfsPath("/run/kandelo");
       expect(directory).toMatchObject({ uid: 0, gid: 0 });
       expect(directory!.mode & 0o7777).toBe(0o755);
-      const file = await host.statVfsPath(CONNECTED_NAMES_PATH);
+      const file = await internals(host).statVfsPath(CONNECTED_NAMES_PATH);
       expect(file).toMatchObject({ uid: 0, gid: 0 });
       expect(file!.mode & 0o7777).toBe(0o644);
-      await host.hostRemoteNetwork();
+      await internals(host).hostRemoteNetwork();
       expect(await contents(host)).toBe("10.89.0.1\thost\n");
       expect(new TextDecoder().decode((await host.readFileFromVfs("/etc/hosts"))!))
         .toBe("127.0.0.1 administrator.test\n");
@@ -58,10 +58,10 @@ describe("connected names in the Node-host kernel VFS", () => {
     try {
       await start();
       await startPeer();
-      await host.hostRemoteNetwork();
+      await internals(host).hostRemoteNetwork();
       const { port1, port2 } = new MessageChannel();
-      const joining = peer.joinRemoteNetwork({ port: port2, maxPayload: 65507, maxControlBytes: 65536 });
-      expect(await host.attachRemotePeer({ port: port1, maxPayload: 65507, maxControlBytes: 65536 })).toBe(2);
+      const joining = internals(peer).joinRemoteNetwork({ port: port2, maxPayload: 65507, maxControlBytes: 65536 });
+      expect(await internals(host).attachRemotePeer({ port: port1, maxPayload: 65507, maxControlBytes: 65536 })).toBe(2);
       expect(await joining).toBe("10.89.0.2");
       const expected = "10.89.0.1\thost\n10.89.0.2\tpeer-2\n";
       expect(await contents(host)).toBe(expected);
@@ -75,9 +75,9 @@ describe("connected names in the Node-host kernel VFS", () => {
         await vi.waitFor(async () => expect(await contents(peer)).toBe(three));
       } finally { await other.destroy(); }
       await vi.waitFor(async () => expect(await contents(peer)).toBe(expected));
-      await peer.leaveRemoteNetwork();
+      await internals(peer).leaveRemoteNetwork();
       expect(await contents(peer)).toBe("");
-      await host.leaveRemoteNetwork();
+      await internals(host).leaveRemoteNetwork();
       expect(await contents(host)).toBe("");
     } finally {
       await peer.destroy();

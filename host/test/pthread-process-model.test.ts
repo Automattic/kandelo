@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import { resolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { PTHREAD_LIBRARY, PTHREAD_PROGRAM, pthreadProcessImage } from "./support/pthread-process-image";
 import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from "./support/memory-group";
 
@@ -16,11 +16,12 @@ async function run(
   const decoder = new TextDecoder();
   const host = new NodeKernelHost({
     maxPages: 2048,
-    memoryGroups: TEST_MEMORY_GROUPS,
     onStdout: (_pid, bytes) => { if (!pty) stdout += decoder.decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += decoder.decode(bytes); },
     onPtyOutput: (_pid, bytes) => { if (pty) stdout += decoder.decode(bytes); },
     onHostDiagnostic: event => diagnostics.push(event.message),
+  }, {
+    memoryGroups: TEST_MEMORY_GROUPS,
   });
   let deadline: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -28,7 +29,7 @@ async function run(
       from: rootfsImage,
       kernel: Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer,
     });
-    const { exit } = await host.spawn(PTHREAD_PROGRAM, [PTHREAD_PROGRAM, argument], {
+    const { exit } = await internals(host).spawn(PTHREAD_PROGRAM, [PTHREAD_PROGRAM, argument], {
       ...(backend === "memory-group" ? { memoryGroup: memoryGroupOfPages(2048) } : {}), pty,
     });
     const status = await Promise.race([

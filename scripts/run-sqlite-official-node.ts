@@ -22,13 +22,14 @@ async function main(): Promise<number> {
     return value;
   });
   const host = new NodeKernelHost({
-    offlineEgressLink: true,
     extraMounts: [
       { mountPoint: guestWorkdir, hostPath: workdir, uid, gid },
       { mountPoint: "/tcl", hostPath: tclLibrary, readonly: true },
     ],
     onStdout: (_pid, bytes) => { process.stdout.write(bytes); },
     onStderr: (_pid, bytes) => { process.stderr.write(bytes); },
+  }, {
+    offlineEgressLink: true,
   });
   const abort = new AbortController();
   try {

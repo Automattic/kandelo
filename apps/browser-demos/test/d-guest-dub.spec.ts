@@ -155,7 +155,7 @@ test("LDC and DUB fetch, build, test and run a project in the guest", async ({ p
   const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
   await page.evaluate(({ moduleUrl, proxyUrl }) => {
     window.__runDubGuest = async (request) => {
-      const { BrowserKernel } = await import(moduleUrl);
+      const { BrowserKernel, internals } = await import(moduleUrl);
       let stdout = "";
       let stderr = "";
       const kernel = new BrowserKernel({
@@ -166,7 +166,7 @@ test("LDC and DUB fetch, build, test and run a project in the guest", async ({ p
       const steps: StepResult[] = [];
       const programs: Array<string | null> = [];
       try {
-        await kernel.start({
+        await internals(kernel).start({
           from: new Uint8Array(await (await fetch(request.vfsUrl)).arrayBuffer()),
           kernel: await (await fetch(request.kernelUrl)).arrayBuffer(),
           lazyFiles: { urlMap: request.lazyUrlMap },

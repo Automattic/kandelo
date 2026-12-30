@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { artifactPolicyFailures } from "./support/artifact-policy";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { addIncompatibleForkFixture, addInitialLaunchFixtures } from "./fixtures/program-compatibility";
@@ -61,14 +61,14 @@ describe("supported program baseline: unchanged previously compiled programs", (
   it("refuses unchanged retired ABI-55 bytes without deleting or restamping them", async () => {
     expect(artifactPolicyFailures(retired, { expectedAbi: 56 }))
       .toContain("ABI 55, expected 56");
-    await expect(host.spawn("/bin/retired-abi55", ["retired-abi55"], {
+    await expect(internals(host).spawn("/bin/retired-abi55", ["retired-abi55"], {
       ownedJob: { id: "retired-abi55", timeoutMs: 30_000 },
     })).rejects.toThrow(/built for another version of Kandelo .*\(errno 71\)/);
     expect(await host.readFileFromVfs("/bin/retired-abi55")).toEqual(Uint8Array.from(retired));
   });
 
   it("preserves incompatible user-built fork programs and explains the rebuild requirement", async () => {
-    await expect(host.spawn("/launch/incompatible-fork", ["incompatible-fork"], {
+    await expect(internals(host).spawn("/launch/incompatible-fork", ["incompatible-fork"], {
       uid: 1000, gid: 1000, ownedJob: { id: "incompatible-fork", timeoutMs: 30_000 },
     })).rejects.toThrow(/Rebuild user-built forking programs with the current Kandelo SDK/);
     expect(await host.readFileFromVfs("/launch/incompatible-fork")).toEqual(incompatibleFork);
@@ -76,18 +76,18 @@ describe("supported program baseline: unchanged previously compiled programs", (
 
   it("launches retained initial paths with requested credentials, cwd and shebang argv", async () => {
     const options = { uid: 1000, gid: 1000, cwd: "/launch", ownedJob: { id: "initial-path", timeoutMs: 30_000 } };
-    await expect(host.spawn("./not-executable", ["refused"], options)).rejects.toThrow(/errno 13/);
-    await expect(host.spawn("./missing", ["missing"], options)).rejects.toThrow(/errno 2/);
-    await expect(host.spawn("./invalid", ["invalid"], options)).rejects.toThrow(/errno 8/);
-    await expect(host.spawn("./echo-no-read", ["echo", "x".repeat(65_537)], options)).rejects.toThrow(/errno 7/);
+    await expect(internals(host).spawn("./not-executable", ["refused"], options)).rejects.toThrow(/errno 13/);
+    await expect(internals(host).spawn("./missing", ["missing"], options)).rejects.toThrow(/errno 2/);
+    await expect(internals(host).spawn("./invalid", ["invalid"], options)).rejects.toThrow(/errno 8/);
+    await expect(internals(host).spawn("./echo-no-read", ["echo", "x".repeat(65_537)], options)).rejects.toThrow(/errno 7/);
     for (const [path, marker] of [["./echo-no-read", "INITIAL_EXECUTE_ONLY"], ["./script", "INITIAL_SCRIPT ./script"]]) {
-      const process = await host.spawn(path, ["original-argv", marker], options);
+      const process = await internals(host).spawn(path, ["original-argv", marker], options);
       void process.exit.catch(() => {});
       let cursor = 0;
       let output = "";
       const deadline = Date.now() + 45_000;
       for (;;) {
-        const result = await host.readOwnedJob("initial-path", cursor, 16384);
+        const result = await internals(host).readOwnedJob("initial-path", cursor, 16384);
         if (result.expired) throw new Error("Initial launch output expired");
         output += result.chunks.map(chunk => new TextDecoder().decode(chunk.bytes)).join("");
         cursor = result.next;
@@ -95,7 +95,7 @@ describe("supported program baseline: unchanged previously compiled programs", (
           expect(result.status, output).toBe("completed");
           expect(result.exitCode, output).toBe(0);
           expect(output).toContain(marker);
-          await host.releaseOwnedJob("initial-path");
+          await internals(host).releaseOwnedJob("initial-path");
           break;
         }
         if (Date.now() >= deadline) throw new Error("Initial launch did not retire");
@@ -107,7 +107,7 @@ describe("supported program baseline: unchanged previously compiled programs", (
   for (const fixture of manifest.fixtures) {
     it(`runs frozen ${fixture.name} bytes without rebuilding or restamping`, async () => {
       const id = `baseline-${fixture.name}`;
-      const process = await host.spawn(`/bin/${fixture.name}`, [fixture.name, ...(fixture.name === "echo" ? ["BASELINE_ECHO"] : [])], {
+      const process = await internals(host).spawn(`/bin/${fixture.name}`, [fixture.name, ...(fixture.name === "echo" ? ["BASELINE_ECHO"] : [])], {
         env: ["INITIAL=parent", "REMOVE=before-fork"],
         ownedJob: { id, timeoutMs: 30_000 },
       });
@@ -116,7 +116,7 @@ describe("supported program baseline: unchanged previously compiled programs", (
       let cursor = 0;
       const deadline = Date.now() + 45_000;
       for (;;) {
-        const result = await host.readOwnedJob(id, cursor, 16384);
+        const result = await internals(host).readOwnedJob(id, cursor, 16384);
         if (result.expired) throw new Error("Baseline fixture output expired");
         output += result.chunks.map(chunk => new TextDecoder().decode(chunk.bytes)).join("");
         cursor = result.next;
@@ -124,7 +124,7 @@ describe("supported program baseline: unchanged previously compiled programs", (
           expect(result.status, output).toBe("completed");
           expect(result.exitCode, output).toBe(0);
           expect(output).toContain(markers[fixture.name]);
-          await host.releaseOwnedJob(id);
+          await internals(host).releaseOwnedJob(id);
           return;
         }
         if (Date.now() >= deadline) throw new Error(`Baseline fixture did not retire: ${fixture.name}`);

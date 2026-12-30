@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { HOST_INPUT_WIRE } from "../src/generated/abi";
 import { hostKeyPress, hostKeyRecord } from "../src/input/host-input";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 let fixture: ReturnType<typeof compileSdkFixture>;
@@ -46,10 +46,10 @@ describe("the keyboard of a framebuffer program", () => {
       ).then(({ exit }) => exit);
       await Promise.race([isReady, exit]);
       expect(out).toContain("READY");
-      host.reportInput(hostKeyPress("ArrowUp", true));
-      host.reportInput(hostKeyPress("ArrowUp", false));
-      host.reportInput(typed("Digit7", "è"));
-      host.reportInput(hostKeyPress("Digit7", false));
+      internals(host).reportInput(hostKeyPress("ArrowUp", true));
+      internals(host).reportInput(hostKeyPress("ArrowUp", false));
+      internals(host).reportInput(typed("Digit7", "è"));
+      internals(host).reportInput(hostKeyPress("Digit7", false));
       expect(await exit, out).toBe(0);
       expect(out).toContain(`tty ${bytes}\r\n`);
       // The keyboard device has the keys in every mode.

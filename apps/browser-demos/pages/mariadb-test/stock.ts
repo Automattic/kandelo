@@ -1,4 +1,4 @@
-import { BrowserKernel } from "@host/browser-kernel-host";
+import { BrowserKernel, internals } from "@host/browser-kernel-host";
 import {
   MARIADB_STOCK_VARDIR, mariaDbStockCommand,
 } from "../../../../packages/registry/mariadb/test/stock-command";
@@ -38,7 +38,7 @@ export async function runMariadbStock(
       kernel: kernelWasm,
       savedComputer: { name },
     });
-    if (kernel.getRootfsFormatVersion() !== 3) {
+    if (internals(kernel).getRootfsFormatVersion() !== 3) {
       throw new Error("The stock MariaDB suite requires a file-backed KIFS v3 test volume");
     }
 

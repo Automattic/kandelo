@@ -20,19 +20,19 @@ test("boots a portable VFS image exported from a saved OPFS computer", async ({ 
     await page.route(kernelUrl, route => route.fulfill({ body: inputs.kernel }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async ({ imageUrl, kernelUrl, adapterUrl, assets }) => {
-      const { BrowserKernel } = await import(adapterUrl);
+      const { BrowserKernel, browserOptions, internals } = await import(adapterUrl);
       const root = await navigator.storage.getDirectory();
       const name = `portable-kifs-${crypto.randomUUID()}`;
       const file = await root.getFileHandle(name, { create: true });
       const portable = await root.getFileHandle(name + ".vfs", { create: true });
       const options = { memoryProfile: "constrained" };
-      const source = new BrowserKernel(options);
-      const restored = new BrowserKernel(options);
+      const source = new BrowserKernel(...browserOptions(options));
+      const restored = new BrowserKernel(...browserOptions(options));
       const closedLazyAssets = assets.map(asset => ({ ...asset, bytes: Uint8Array.from(asset.bytes) }));
       try {
         await (await fetch(imageUrl)).body!.pipeTo(await file.createWritable());
         const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
-        await source.start({
+        await internals(source).start({
           from: { file },
           kernel: kernelWasm,
           lazyFiles: { closedAssets: closedLazyAssets },
@@ -41,7 +41,7 @@ test("boots a portable VFS image exported from a saved OPFS computer", async ({ 
         await source.writeFileToVfs("/opt/captured", new Uint8Array([7]));
         await source.exportBootableImage(portable);
         await source.writeFileToVfs("/opt/captured", new Uint8Array([8]));
-        await restored.start({
+        await internals(restored).start({
           from: { file: portable },
           kernel: kernelWasm,
           lazyFiles: { closedAssets: closedLazyAssets },
@@ -77,7 +77,7 @@ test("preserves guest file and directory identities across namespace changes and
     await page.route(kernelUrl, (route) => route.fulfill({ body: inputs.kernel }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async ({ imageUrl, kernelUrl, adapterUrl, program, assets }) => {
-      const { BrowserKernel } = await import(adapterUrl);
+      const { BrowserKernel, internals } = await import(adapterUrl);
       const root = await navigator.storage.getDirectory();
       const name = `kifs-v3-guest-${crypto.randomUUID()}`;
       const file = await root.getFileHandle(name, { create: true });
@@ -91,20 +91,21 @@ test("preserves guest file and directory identities across namespace changes and
         const decoder = new TextDecoder();
         let output = "";
         const kernel = new BrowserKernel({
-          memoryProfile: "constrained",
           onStdout: (bytes: Uint8Array) => { output += decoder.decode(bytes); },
           onStderr: (bytes: Uint8Array) => { output += decoder.decode(bytes); },
+        }, {
+          memoryProfile: "constrained",
         });
         try {
-          await kernel.start({
+          await internals(kernel).start({
             from: { file: volume },
             kernel: kernelWasm,
             lazyFiles: { closedAssets: assets.map(asset => ({ ...asset, bytes: Uint8Array.from(asset.bytes) })) },
             savedComputer: { name: disk(volume) },
           });
           if (args[0] === "snapshot") {
-            const exported = await kernel.exportRootfsImageToFile(snapshot);
-            const bytes = await kernel.exportRootfsImage();
+            const exported = await internals(kernel).exportRootfsImageToFile(snapshot);
+            const bytes = await internals(kernel).exportRootfsImage();
             const saved = new Uint8Array(await (await snapshot.getFile()).arrayBuffer());
             if (bytes.byteLength !== exported.length || saved.byteLength !== bytes.byteLength ||
                 saved.some((byte, index) => byte !== bytes[index])) throw new Error("Snapshot contents differ");
@@ -161,7 +162,7 @@ test("creates small files on a 1 GiB staged package shell and reopens it", async
     await page.route(url("/capacity-kernel.wasm"), route => route.fulfill({ body: inputs.kernel }));
     await page.goto(url("/trap-signal-test.html"));
     const result = await page.evaluate(async ({ adapterUrl, count }) => {
-      const { BrowserKernel } = await import(adapterUrl);
+      const { BrowserKernel, internals } = await import(adapterUrl);
       const root = await navigator.storage.getDirectory();
       const name = `kifs-shell-${crypto.randomUUID()}`;
       const file = await root.getFileHandle(name, { create: true });
@@ -178,7 +179,7 @@ test("creates small files on a 1 GiB staged package shell and reopens it", async
           let output = "";
           const decoder = new TextDecoder();
           const write = (bytes: Uint8Array) => { output += decoder.decode(bytes); };
-          const host = new BrowserKernel({ memoryProfile: "constrained", onStdout: write, onStderr: write });
+          const host = new BrowserKernel({ onStdout: write, onStderr: write }, { memoryProfile: "constrained" });
           try {
             const start = performance.now();
             await host.start({
@@ -187,12 +188,12 @@ test("creates small files on a 1 GiB staged package shell and reopens it", async
               savedComputer: { name: round === "snapshot" ? `${name}-copy` : name },
             });
             const bootMs = performance.now() - start;
-            const bootPages = await host.getKernelMemoryPages();
+            const bootPages = await internals(host).getKernelMemoryPages();
             if (round === "restart") {
               const started = performance.now();
-              const exported = await host.exportRootfsImageToFile(snapshot);
+              const exported = await internals(host).exportRootfsImageToFile(snapshot);
               checkpoint = { bytes: exported.length, imageSha256: exported.imageSha256,
-                compactMs: performance.now() - started, pages: await host.getKernelMemoryPages() };
+                compactMs: performance.now() - started, pages: await internals(host).getKernelMemoryPages() };
             }
             const running = performance.now();
             const last = `/home/capacity-test/entry-${String(count - 1).padStart(8, "0")}`;
@@ -202,7 +203,7 @@ test("creates small files on a 1 GiB staged package shell and reopens it", async
                 'test -s "$1" && test -s /home/capacity-test/entry-00000000 && echo restart-passed', "bash", last])).exit;
             if (status !== 0) throw new Error(`Guest exited ${status}: ${output}`);
             rounds.push({ round, output, bootMs, bootPages, workloadMs: performance.now() - running,
-              finalPages: await host.getKernelMemoryPages() });
+              finalPages: await internals(host).getKernelMemoryPages() });
           } finally {
             await host.destroy();
           }

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
 import { ensureDirRecursive } from '../../images/vfs/scripts/vfs-image-helpers';
 import { resolveBinary, tryResolveBinary } from '../src/binary-resolver';
-import { NodeKernelHost } from '../src/node-kernel-host';
+import { NodeKernelHost, internals } from '../src/node-kernel-host';
 import { sharedMemoryProgramPath } from '../src/shared-memory-program';
 import { extractZipEntry, parseZipCentralDirectory } from '../../images/vfs/lib/zip';
 import { compileSdkFixture } from './support/compile-sdk-fixture';
@@ -63,11 +63,14 @@ interface Output { stdout: string; stderr: string; diagnostics: unknown[] }
 
 async function machine(run: (host: NodeKernelHost, output: Output) => Promise<void>) {
   const output: Output = { stdout: '', stderr: '', diagnostics: [] };
-  const host = new NodeKernelHost({ maxPages: 2048, kernelMaxPages: 1024,
-    memoryGroups: { totalBytes: 128 * MiB, maximumGroups: 3 },
+  const host = new NodeKernelHost({
+    maxPages: 2048,
     onStdout: (_pid, bytes) => { output.stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { output.stderr += new TextDecoder().decode(bytes); },
     onHostDiagnostic: event => output.diagnostics.push(event),
+  }, {
+    kernelMaxPages: 1024,
+    memoryGroups: { totalBytes: 128 * MiB, maximumGroups: 3 },
   });
   try {
     await host.start({
@@ -90,7 +93,7 @@ describe.skipIf(!built)('kandelo-memgroup in a guest', () => {
       expect(output.stdout).toContain(`parent group name=desktop bytes=${32 * MiB} processes=1 gpu=0 allocated=1\n`);
       expect({ stderr: output.stderr, diagnostics: output.diagnostics }).toEqual({ stderr: '', diagnostics: [] });
       // The group ended with its only member.
-      await expect.poll(() => host.getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
+      await expect.poll(() => internals(host).getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
     });
   }, 120_000);
 
@@ -115,7 +118,7 @@ describe.skipIf(!built)('kandelo-memgroup in a guest', () => {
       expect(output.stdout).toContain('spawned exit 0\n');
       expect({ stderr: output.stderr, diagnostics: output.diagnostics }).toEqual({ stderr: '', diagnostics: [] });
       // Once that group has ended, the same command creates it again.
-      await expect.poll(() => host.getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
+      await expect.poll(() => internals(host).getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
       output.stdout = '';
       expect(await memgroup(host, '-n', 'desktop', '--create', '--memory', '16M', '--', '/bin/member'), output.stderr).toBe(0);
       expect(output.stdout).toContain(`parent group name=desktop bytes=${16 * MiB} processes=1 gpu=0 allocated=1\n`);
@@ -168,7 +171,7 @@ describe.skipIf(!built)('kandelo-memgroup in a guest', () => {
       expect(output.stderr).toContain('cannot create the group: the machine does not have that much group memory free');
       expect(output.stdout).toBe('');
       // Each refused launch left no group behind.
-      await expect.poll(() => host.getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
+      await expect.poll(() => internals(host).getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
     });
   }, 120_000);
 
@@ -192,7 +195,7 @@ describe.skipIf(!built)('kandelo-memgroup in a guest', () => {
       await expect.poll(() => output.stdout, { timeout: 60_000 }).toContain('holding\n');
       expect(await memgroup(host, '--kill', 'desktop'), output.stderr).toBe(0);
       expect(await held.exit).toBe(128 + 9);
-      await expect.poll(() => host.getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
+      await expect.poll(() => internals(host).getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
       expect(await memgroup(host, '--kill', 'desktop')).toBe(FAILED);
       expect(output.stderr).toContain('cannot stop group desktop: no such group');
     });

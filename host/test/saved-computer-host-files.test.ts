@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { persistentBaseFixture } from "./fixtures/persistent-base-image";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 
 const kernelPath = resolveBinary("kernel.wasm");
@@ -50,8 +50,8 @@ describe("files that the host writes on a saved computer", () => {
       const reopened = await boot(path, committed, true);
       try {
         for (const target of paths) expect(new TextDecoder().decode((await reopened.readFileFromVfs(target))!)).toBe(target);
-        expect((await reopened.statVfsPath("/home/maker"))!.uid).toBe(1000);
-        expect((await reopened.statVfsPath("/root"))!.mode & 0o7777).toBe(0o700);
+        expect((await internals(reopened).statVfsPath("/home/maker"))!.uid).toBe(1000);
+        expect((await internals(reopened).statVfsPath("/root"))!.mode & 0o7777).toBe(0o700);
       } finally { await reopened.destroy(); }
     } finally { rmSync(directory, { recursive: true, force: true }); }
   }, 90000);
@@ -75,7 +75,7 @@ describe("files that the host writes on a saved computer", () => {
         const actual = await reopened.readFileFromVfs("/published");
         expect(actual?.byteLength).toBe(length);
         expect(createHash("sha256").update(actual!).digest("hex")).toBe(digest);
-        expect((await reopened.statVfsPath("/published"))!.mode & 0o7777).toBe(0o640);
+        expect((await internals(reopened).statVfsPath("/published"))!.mode & 0o7777).toBe(0o640);
       } finally { await reopened.destroy(); }
     } finally { rmSync(directory, { recursive: true, force: true }); }
   }, 90000);

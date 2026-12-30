@@ -8,7 +8,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { resolveBinary } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 let probe: ReturnType<typeof compileSdkFixture>;
@@ -31,8 +31,9 @@ it.each(["sleep", "loop"].flatMap((mode) => [true, false].map((direct) => [mode,
     let stdout = "";
     const exits: { pid: number; exitStatus?: number }[] = [];
     const host = new NodeKernelHost({
-      directSyscalls,
       onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
+    }, {
+      directSyscalls,
       onProcessEvent: (event) => { if (event.kind === "exit") exits.push(event); },
     });
     try {
@@ -45,7 +46,7 @@ it.each(["sleep", "loop"].flatMap((mode) => [true, false].map((direct) => [mode,
       const child = Number(/child (\d+)/.exec(stdout)![1]);
       // Let the child get into its sleep or loop.
       await new Promise((done) => setTimeout(done, 100));
-      await host.terminateProcess(child, 143);
+      await internals(host).terminateProcess(child, 143);
       expect(await parent.exit).toBe(0);
       expect(stdout).toBe(`child ${child}\nsignal 9\n`);
       expect(exits.filter(({ pid }) => pid === child).map(({ exitStatus }) => exitStatus)).toEqual([143]);

@@ -3,7 +3,7 @@
  *
  * Exposes window.__runSqliteTest("select1.test", timeoutMs) for Playwright.
  */
-import { BrowserKernel } from "@host/browser-kernel-host";
+import { BrowserKernel, internals } from "@host/browser-kernel-host";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { writeVfsFile } from "../../../../images/vfs/lib/image-helpers";
 import { restoreVerifiedImageForBuild } from "../../lib/kernel-owned-boot";
@@ -184,10 +184,11 @@ async function init() {
     const vfsImage = await finalizeKernelOwnedImage(buildFs);
     const kernel = new BrowserKernel({
       maxWorkers: 4,
-      enableSyscallLog: import.meta.env.VITE_SQLITE_BROWSER_SYSCALL_LOG === "1",
-      syscallLogPtrWidth: sqliteSyscallLogPtrWidth(),
       onStdout: (data) => { appendStdout(new TextDecoder().decode(data)); },
       onStderr: (data) => { stderr += new TextDecoder().decode(data); },
+    }, {
+      enableSyscallLog: import.meta.env.VITE_SQLITE_BROWSER_SYSCALL_LOG === "1",
+      syscallLogPtrWidth: sqliteSyscallLogPtrWidth(),
     });
     const readArtifacts = () => collectArtifactsFromKernel(kernel);
     const publishArtifactSnapshot = () => {
@@ -214,7 +215,7 @@ async function init() {
           kernel: kernelBytes!,
           savedComputer: { name },
         });
-        if (kernel.getRootfsFormatVersion() !== 3) {
+        if (internals(kernel).getRootfsFormatVersion() !== 3) {
           throw new Error("SQLite requires a file-backed KIFS v3 test volume");
         }
         console.info("[sqlite-storage] KIFS v3 on OPFS");

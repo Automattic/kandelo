@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
-import { NodeKernelHost } from '../src/node-kernel-host';
+import { NodeKernelHost, internals } from '../src/node-kernel-host';
 import { resolveBinary } from '../src/binary-resolver';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
 import { compileSdkFixture } from './support/compile-sdk-fixture';
@@ -32,11 +32,14 @@ it.each(['identity', 'exec'] as const)('runs ordinary and grouped %s from one un
     const rootfsImage = await fs.saveImage(); fs.reset();
     let stdout = '', stderr = '';
     const diagnostics: unknown[] = [];
-    host = new NodeKernelHost({ maxPages: 2048, kernelMaxPages: 1024,
-      memoryGroups: TEST_MEMORY_GROUPS,
+    host = new NodeKernelHost({
+      maxPages: 2048,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       onHostDiagnostic: event => diagnostics.push(event),
+    }, {
+      kernelMaxPages: 1024,
+      memoryGroups: TEST_MEMORY_GROUPS,
     });
     await host.start({
       from: rootfsImage,
@@ -44,18 +47,18 @@ it.each(['identity', 'exec'] as const)('runs ordinary and grouped %s from one un
     });
     // Bytes with no build for a memory group cannot start in one, and a
     // grouped build cannot start outside one.
-    await expect(host.spawn(Uint8Array.from(ordinary).buffer, ['probe'], { memoryGroup: GROUP }).then(({ exit }) => exit)).rejects.toThrow('has no build for a memory group');
+    await expect(internals(host).spawn(Uint8Array.from(ordinary).buffer, ['probe'], { memoryGroup: GROUP }).then(({ exit }) => exit)).rejects.toThrow('has no build for a memory group');
     await expect(host.spawn(variantPath, ['probe'])).rejects.toThrow();
     for (const backend of ['ordinary', 'memory-group', 'ordinary'] as const) {
       stdout = ''; stderr = '';
-      const launched = await host.spawn('/bin/probe', kind === 'identity' ? ['/bin/probe', '/bin/probe'] : ['/bin/probe', 'start', 'fixture'],
+      const launched = await internals(host).spawn('/bin/probe', kind === 'identity' ? ['/bin/probe', '/bin/probe'] : ['/bin/probe', 'start', 'fixture'],
         { ...(backend === 'memory-group' ? { memoryGroup: GROUP } : {}), env: ['PATH=/bin'] });
       expect(await launched.exit, `${backend}: ${stderr}`).toBe(0);
       if (kind === 'identity') expect(stdout.match(/grouped-sdk-executable-identity PASS/g)).toHaveLength(2);
       else expect(stdout).toContain('grouped-sdk-exec-handoff PASS 16');
       expect(stderr).toBe('');
       // A group ends with its last member, so none is left after any run.
-      await expect.poll(() => host!.getMemoryGroupUsage(), { timeout: 10_000 }).toEqual([]);
+      await expect.poll(() => internals(host!).getMemoryGroupUsage(), { timeout: 10_000 }).toEqual([]);
     }
     expect(diagnostics).toEqual([]);
   } finally { await host?.destroy(); fixture.cleanup(); }

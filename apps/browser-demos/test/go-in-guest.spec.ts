@@ -23,7 +23,7 @@ test("builds and runs a local Go module offline from the Kandelo shell @slow", a
 
   const moduleUrl = (file: string) => `/@fs/${fileURLToPath(new URL(`../../../host/src/${file}`, import.meta.url))}`;
   const result = await page.evaluate(async (fixture) => {
-    const [{ BrowserKernel }, { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload }] = await Promise.all([
+    const [{ BrowserKernel, internals }, { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload }] = await Promise.all([
       import(/* @vite-ignore */ fixture.kernelModule),
       import(/* @vite-ignore */ fixture.constantsModule),
     ]);
@@ -44,7 +44,7 @@ test("builds and runs a local Go module offline from the Kandelo shell @slow", a
       onStderr: (bytes: Uint8Array) => { stderr += stderrDecoder.decode(bytes, { stream: true }); },
     });
     try {
-      await host.start({
+      await internals(host).start({
         from: new Uint8Array(image),
         kernel: kernelWasm,
         lazyFiles: { urlBase: fixture.lazyBase, assetDirectory: fixture.lazyBase, closedAssets: [{ ...fixture.archive, bytes: new Uint8Array(archiveBytes) }] },

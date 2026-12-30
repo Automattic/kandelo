@@ -29,11 +29,13 @@ for (const directSyscalls of [true, false]) {
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
     const result = await page.evaluate(async ({ url, directSyscalls, mode }) => {
-      const { BrowserKernel } = await import(/* @vite-ignore */ url);
+      const { BrowserKernel, internals } = await import(/* @vite-ignore */ url);
       let stdout = "";
       const exits: { pid: number; exitStatus?: number }[] = [];
-      const kernel = new BrowserKernel({ kernelOwnedFs: true, directSyscalls,
+      const kernel = new BrowserKernel({
         onStdout: (data: Uint8Array) => { stdout += new TextDecoder().decode(data); },
+      }, {
+        directSyscalls,
         onProcessEvent: (event: { kind: string; pid: number; exitStatus?: number }) => {
           if (event.kind === "exit") exits.push(event);
         },
@@ -48,7 +50,7 @@ for (const directSyscalls of [true, false]) {
         const child = Number(/child (\d+)/.exec(stdout)![1]);
         // Let the child get into its sleep or loop.
         await new Promise(done => setTimeout(done, 200));
-        await kernel.terminateProcess(child, 143);
+        await internals(kernel).terminateProcess(child, 143);
         return { parent: await parent.exit, stdout: stdout.replace(String(child), "PID"),
           child: exits.filter(({ pid }) => pid === child).map(({ exitStatus }) => exitStatus) };
       } finally {

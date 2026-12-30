@@ -16,7 +16,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 
 const compositorBin = tryResolveBinary("programs/wayland-demo/wlcompositor.wasm");
@@ -90,7 +90,7 @@ describe.skip("kclipd — host clipboard into the Wayland selection", () => {
         await waitFor(() => all, "KCLIPD_READY", 20_000, dump);
 
         const hostText = "pasted from the host ✓";
-        const offered = await host.offerClipboardText(hostText);
+        const offered = await internals(host).offerClipboardText(hostText);
         expect(offered, dump()).toEqual({ ok: true, seq: expect.any(Number) });
         // Installed through ext_data_control_v1, with the four text types.
         expect(all).toMatch(/SELECTION_SET via=ext-data-control mimes=4/);
@@ -107,7 +107,7 @@ describe.skip("kclipd — host clipboard into the Wayland selection", () => {
         );
 
         // kclipd's own selection (the host text) is not a guest copy.
-        expect(await host.waitForGuestClipboardText({ timeoutMs: 300 }), dump())
+        expect(await internals(host).waitForGuestClipboardText({ timeoutMs: 300 }), dump())
           .toEqual({ ok: false, reason: "timeout" });
         expect(all).not.toContain("KCLIPD_COPIED");
 
@@ -115,7 +115,7 @@ describe.skip("kclipd — host clipboard into the Wayland selection", () => {
         // a host that started waiting before the copy (as the browser does on
         // the copy chord's keydown).
         const guestText = "copied in the guest ✓";
-        const copiedOut = host.waitForGuestClipboardText({ timeoutMs: 20_000 });
+        const copiedOut = internals(host).waitForGuestClipboardText({ timeoutMs: 20_000 });
         host.spawn(clipBytes, ["wlclip-test", "copy", guestText], {}).then(({ exit }) => exit)
           .catch(() => {});
         await waitFor(() => all, "CLIP_COPY_SET", 20_000, dump);
@@ -125,7 +125,7 @@ describe.skip("kclipd — host clipboard into the Wayland selection", () => {
         expect(await paste("guest copy")).toContain(`text=${guestText}`);
 
         // ...and the next host offer replaces that.
-        expect(await host.offerClipboardText("second host text")).toEqual({
+        expect(await internals(host).offerClipboardText("second host text")).toEqual({
           ok: true,
           seq: expect.any(Number),
         });

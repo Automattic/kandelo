@@ -29,7 +29,7 @@ for (const backend of ["ordinary", "memory-group"] as const) {
     page.on("pageerror", error => pageErrors.push(error.message));
     await page.goto(`/@fs${directory}/index.html`);
     const result = await page.evaluate(async ({ repository, directory, backend, program, undeclared, rejected }) => {
-      const { BrowserKernel } = await import(`/@fs${repository}/host/src/browser-kernel-host.ts`);
+      const { BrowserKernel, internals } = await import(`/@fs${repository}/host/src/browser-kernel-host.ts`);
       const [kernelWasm, vfsImage] = await Promise.all(["kernel.wasm", "rootfs.vfs"].map(async asset => {
         const response = await fetch(`/@fs${directory}/${asset}`);
         if (!response.ok) throw Error(`Could not load ${asset}: ${response.status}`);
@@ -40,13 +40,15 @@ for (const backend of ["ordinary", "memory-group"] as const) {
       const diagnostics: unknown[] = [];
       const decoder = new TextDecoder();
       const host = new BrowserKernel({
-        maxMemoryPages: 1024, kernelMaxPages: 1024,
+        maxMemoryPages: 1024,
         onStdout: (bytes: Uint8Array) => { stdout += decoder.decode(bytes); },
         onStderr: (bytes: Uint8Array) => { stderr += decoder.decode(bytes); },
         onHostDiagnostic: (event: unknown) => diagnostics.push(event),
+      }, {
+        kernelMaxPages: 1024,
       });
       try {
-        await host.start({ from: vfsImage, kernel: kernelWasm, transferImage: true });
+        await internals(host).start({ from: vfsImage, kernel: kernelWasm, transferImage: true });
         for (const { path, reason } of rejected) {
           try {
             await host.spawn(path, [path]);
@@ -58,16 +60,16 @@ for (const backend of ["ordinary", "memory-group"] as const) {
         }
         const probe = await host.spawn(undeclared, [undeclared]);
         const undeclaredExit = await probe.exit;
-        const guest = await host.spawn(program, [program], grouped ? {
+        const guest = await internals(host).spawn(program, [program], grouped ? {
           memoryGroup: { create: { memoryBytes: 2048 * 65536, maximumProcesses: 8, maximumTasks: 16 } },
         } : {});
         const exitCode = await guest.exit;
         // The group ends with its last member; its retirement follows the
         // exit, so wait for the machine to list no group.
-        let groups = await host.getMemoryGroupUsage();
+        let groups = await internals(host).getMemoryGroupUsage();
         for (const deadline = Date.now() + 10_000; groups.length > 0 && Date.now() < deadline;) {
           await new Promise(resolve => setTimeout(resolve, 20));
-          groups = await host.getMemoryGroupUsage();
+          groups = await internals(host).getMemoryGroupUsage();
         }
         return { exitCode, undeclaredExit, stdout, stderr, diagnostics, groups: groups.length };
       } finally { await host.destroy(); }

@@ -18,7 +18,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { evdevRangeRecord, evdevRecords } from "../src/input/host-input";
 
@@ -139,7 +139,7 @@ describe.skip("wlcompositor — dwindle tiling partitions the output", () => {
 
       try {
         await host.start({ from: "host" });
-        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
+        internals(host).reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         // Compositor in dwindle mode.
         const compExit = host.spawn(compositorBytes, ["wlcompositor"], {
@@ -205,7 +205,7 @@ describe.skip("wlcompositor — dwindle tiling partitions the output", () => {
 
       try {
         await host.start({ from: "host" });
-        host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
+        internals(host).reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle"],
@@ -221,8 +221,8 @@ describe.skip("wlcompositor — dwindle tiling partitions the output", () => {
         // with SUPER+SHIFT+2 (press the modifiers, tap 2, release all). The
         // compositor consumes the combo — the client never sees the keys.
         const tap = (code: number, val: number) => {
-          host.reportInput(evdevRecords([0, EV_KEY, code, val]));
-          host.reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
+          internals(host).reportInput(evdevRecords([0, EV_KEY, code, val]));
+          internals(host).reportInput(evdevRecords([0, EV_SYN, SYN_REPORT, 0]));
         };
         tap(KEY_LEFTMETA, 1);
         tap(KEY_LEFTSHIFT, 1);

@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ABI_SYSCALLS } from "../src/generated/abi";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from "./support/memory-group";
 
@@ -31,16 +31,21 @@ async function runGrouped(source: string, directSyscalls: boolean): Promise<Grou
     const rootfsImage = await image.saveImage();
     image.reset();
     let stdout = "", stderr = "";
-    host = new NodeKernelHost({ maxPages: 2048, kernelMaxPages: 1024, memoryGroups: TEST_MEMORY_GROUPS, directSyscalls,
+    host = new NodeKernelHost({
+      maxPages: 2048,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
+    }, {
+      kernelMaxPages: 1024,
+      memoryGroups: TEST_MEMORY_GROUPS,
+      directSyscalls,
     });
     await host.start({ from: rootfsImage });
-    const status = await (await host.spawn(Uint8Array.from(readFileSync(path)).buffer, [source], {
+    const status = await (await internals(host).spawn(Uint8Array.from(readFileSync(path)).buffer, [source], {
       memoryGroup: memoryGroupOfPages(2048, { maximumProcesses: 4, maximumTasks: 8 }),
       stdin: new Uint8Array(),
     })).exit;
-    const counts = await host.getDirectSyscallCounts();
+    const counts = await internals(host).getDirectSyscallCounts();
     const count = (nr: number) => counts?.find((entry) => entry.nr === nr);
     return { status, stdout, stderr,
       served: (nr) => count(nr)?.direct ?? 0, fellBack: (nr) => count(nr)?.fallback ?? 0 };

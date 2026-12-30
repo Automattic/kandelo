@@ -1,4 +1,4 @@
-import { BrowserKernel } from "../../../host/src/browser-kernel-host";
+import { BrowserKernel, internals } from "../../../host/src/browser-kernel-host";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { ensureImageWriterInstalled } from "../lib/kernel-owned-boot";
 
@@ -44,7 +44,7 @@ export async function rejectRefusedImageAtBrowserWorkerInit(
     return {
       error: cause instanceof Error ? cause.message : String(cause),
       workerStartedAfterRejection: (
-        kernel as unknown as { workerStarted: boolean }
+        internals(kernel) as unknown as { workerStarted: boolean }
       ).workerStarted,
     };
   } finally {

@@ -19,7 +19,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { ABI_SYSCALLS } from "../src/generated/abi";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -57,6 +57,7 @@ describe.skipIf(!hasBinaries)("teardown reclamation of Atomics.wait-blocked work
     const exits = new Map<number, number | undefined>();
     const host = new NodeKernelHost({
       maxWorkers: 4,
+    }, {
       onProcessEvent: (e) => {
         if (e.kind === "exit") exits.set(e.pid, e.exitStatus);
       },
@@ -79,7 +80,7 @@ describe.skipIf(!hasBinaries)("teardown reclamation of Atomics.wait-blocked work
       );
     });
     const sleepingPids = new Set<number>();
-    const unsubscribeSyscalls = host.subscribeSyscalls((event) => {
+    const unsubscribeSyscalls = internals(host).subscribeSyscalls((event) => {
       if (
         (event.nr === ABI_SYSCALLS.Nanosleep ||
           event.nr === ABI_SYSCALLS.ClockNanosleep)

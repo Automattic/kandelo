@@ -31,7 +31,7 @@ import { join, resolve } from 'node:path';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
 import { ensureDirRecursive } from '../../images/vfs/scripts/vfs-image-helpers';
 import { resolveBinary, tryResolveBinary } from '../src/binary-resolver';
-import { NodeKernelHost } from '../src/node-kernel-host';
+import { NodeKernelHost, internals } from '../src/node-kernel-host';
 import { sharedMemoryProgramPath } from '../src/shared-memory-program';
 import { makeHostScratchTempRoot } from './centralized-test-helper';
 import { packagePrefixForBinary } from './package-prefix';
@@ -220,17 +220,19 @@ const GROUP = memoryGroupOfPages(16384);
 
 async function run(backend: 'ordinary' | 'memory-group', second = GUEST_NO_VARIANT, ...rest: string[]) {
   let stdout = '', stderr = '';
-  const host = new NodeKernelHost({ maxPages: 16384,
-    memoryGroups: TEST_MEMORY_GROUPS,
+  const host = new NodeKernelHost({
+    maxPages: 16384,
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
+  }, {
+    memoryGroups: TEST_MEMORY_GROUPS,
   });
   try {
     await host.start({
       from: await image,
       kernel: Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer,
     });
-    const { exit } = await host.spawn(GUEST_MAIN, ['grouped-side-module', GUEST_LIB, second, ...rest],
+    const { exit } = await internals(host).spawn(GUEST_MAIN, ['grouped-side-module', GUEST_LIB, second, ...rest],
       backend === 'memory-group' ? { memoryGroup: GROUP } : {});
     const status = await exit;
     return { status, stdout, stderr };
@@ -350,10 +352,12 @@ describe.skipIf(kernelPath === null)('grouped side modules', () => {
   it('grouped_dlopen_without_variant_keeps_no_group_pages', async () => {
     // The program pauses at each marker; the test reads the group's
     // accounting there, then lets it continue with one stdin byte.
-    const host = new NodeKernelHost({ maxPages: 16384,
-      memoryGroups: TEST_MEMORY_GROUPS,
+    const host = new NodeKernelHost({
+      maxPages: 16384,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); wake(); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
+    }, {
+      memoryGroups: TEST_MEMORY_GROUPS,
     });
     let stdout = '', stderr = '', wake = () => {};
     const marker = (text: string) => new Promise<void>((resolve, reject) => {
@@ -366,14 +370,14 @@ describe.skipIf(kernelPath === null)('grouped side modules', () => {
         from: await image,
         kernel: Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer,
       });
-      const { pid, exit } = await host.spawn(GUEST_MAIN,
+      const { pid, exit } = await internals(host).spawn(GUEST_MAIN,
         ['grouped-side-module', GUEST_LIB, GUEST_NO_VARIANT, 'sample', GUEST_UNSTAMPED],
         { memoryGroup: GROUP, stdin: 'open' });
       const pages: number[] = [];
       for (const text of ['sample start\n', 'sample before\n', 'sample refused refused\n', 'sample refused-again refused\n',
         'sample loaded 1\n']) {
         await marker(text);
-        const [usage] = await host.getMemoryGroupUsage();
+        const [usage] = await internals(host).getMemoryGroupUsage();
         expect(usage?.backing, 'a grouped run has group backing').toBeTruthy();
         // This case compares 64 KiB page counts, the unit a loader mapping takes.
         pages.push(usage!.backing!.allocatedBytes / 65536);

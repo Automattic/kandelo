@@ -81,16 +81,17 @@ test("PTY Ctrl-C interrupts a foreground kernel sleep with status 130", async ({
   image.writeFile("/bin/sleep", readFileSync(resolveBinary("programs/coreutils/coreutils.wasm")), 0o755);
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const result = await page.evaluate(async ({ moduleUrl, imageBytes, sleepCalls }) => {
-    const { BrowserKernel } = await import(/* @vite-ignore */ moduleUrl);
+    const { BrowserKernel, internals } = await import(/* @vite-ignore */ moduleUrl);
     let output = "";
     let sleepingPid: number | undefined;
     const exits = new Map<number, number | undefined>();
     const diagnostics: string[] = [];
     const kernel = new BrowserKernel({
+      onHostDiagnostic: (event: { message: string }) => diagnostics.push(event.message),
+    }, {
       onProcessEvent: (event: { kind: string; pid: number; exitStatus?: number }) => {
         if (event.kind === "exit") exits.set(event.pid, event.exitStatus);
       },
-      onHostDiagnostic: (event: { message: string }) => diagnostics.push(event.message),
     });
     const waitUntil = async (condition: () => boolean, timeout = 60_000) => {
       const deadline = performance.now() + timeout;
@@ -101,7 +102,7 @@ test("PTY Ctrl-C interrupts a foreground kernel sleep with status 130", async ({
     };
     try {
       await kernel.start({ from: new Uint8Array(imageBytes) });
-      const unsubscribe = kernel.subscribeSyscalls((event: { nr: number; pid: number }) => {
+      const unsubscribe = internals(kernel).subscribeSyscalls((event: { nr: number; pid: number }) => {
         if (sleepCalls.includes(event.nr)) sleepingPid = event.pid;
       });
       const shell = await kernel.spawn("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], {
@@ -161,7 +162,7 @@ for (const [pipeline, title] of [
 
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async ({ moduleUrl, imageBytes, calls, channelDataSize, pipeline }) => {
-      const { BrowserKernel } = await import(/* @vite-ignore */ moduleUrl);
+      const { BrowserKernel, internals } = await import(/* @vite-ignore */ moduleUrl);
       const SIGCONT = 18;
       const prompt = "SUSPEND_PROMPT> ";
       let output = "";
@@ -172,10 +173,11 @@ for (const [pipeline, title] of [
       const exits = new Map<number, number | undefined>();
       const diagnostics: string[] = [];
       const kernel = new BrowserKernel({
+        onHostDiagnostic: (event: { message: string }) => diagnostics.push(event.message),
+      }, {
         onProcessEvent: (event: { kind: string; pid: number; exitStatus?: number }) => {
           if (event.kind === "exit") exits.set(event.pid, event.exitStatus);
         },
-        onHostDiagnostic: (event: { message: string }) => diagnostics.push(event.message),
       });
       const waitUntil = async (condition: () => boolean, timeout = 60_000) => {
         const deadline = performance.now() + timeout;
@@ -204,7 +206,7 @@ for (const [pipeline, title] of [
       };
       try {
         await kernel.start({ from: new Uint8Array(imageBytes) });
-        const unsubscribe = kernel.subscribeSyscalls(({ nr, pid, args }: { nr: number; pid: number; args: unknown[] }) => {
+        const unsubscribe = internals(kernel).subscribeSyscalls(({ nr, pid, args }: { nr: number; pid: number; args: unknown[] }) => {
           if (pid === shellPid) {
             if (nr === calls.kill && Number(args[1]) === SIGCONT) continued = true;
           } else if (calls.sleep.includes(nr)) {

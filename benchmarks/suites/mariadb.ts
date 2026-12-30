@@ -8,7 +8,7 @@ import { existsSync, readFileSync, mkdirSync, rmSync } from "fs";
 import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { createServer } from "net";
-import { NodeKernelHost } from "../../host/src/node-kernel-host.js";
+import { NodeKernelHost, internals } from "../../host/src/node-kernel-host.js";
 import { tryResolveBinary } from "../../host/src/binary-resolver.js";
 import { ensureSourceExtract } from "../../images/vfs/scripts/source-extract-helper.js";
 import { createBenchmarkScratchDirectory } from "./scratch.js";
@@ -333,7 +333,7 @@ async function startMariaDB(programs: MariaDBPrograms, dataDir: string, bootstra
     if (!bootstrap && livePid !== undefined) {
       if (liveExitStatus === undefined) {
         try {
-          await host.terminateProcess(livePid, 137);
+          await internals(host).terminateProcess(livePid, 137);
         } catch (error) {
           cleanupError = error;
         }

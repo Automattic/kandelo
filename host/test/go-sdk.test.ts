@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import { goRuntimeEnv } from "../../sdk/go-runtime-env.js";
 import { ABI_SYSCALLS } from "../src/generated/abi";
 import type { DirectSyscallCount } from "../src/process-answers";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, internals } from "../src/node-kernel-host";
 import { createGoSdkImage, goSdkProbeOutput, goSdkProbeParallelism, goSdkProbePath } from "./fixtures/go-sdk-image";
 
 const probe = process.env.KANDELO_GO_SDK_PROBE;
@@ -54,7 +54,7 @@ async function runProbe(procs: ProbeProcs, kernelBytes?: ArrayBuffer): Promise<D
     }
     expect(stdout).toBe(goSdkProbeOutput);
     expect(stderr).toBe("");
-    return await host.getDirectSyscallCounts();
+    return await internals(host).getDirectSyscallCounts();
   } finally {
     await host.destroy();
   }
