@@ -5653,6 +5653,34 @@ fn a_restored_context_gets_its_images_of_each_format_of_bytes_and_packed_shorts(
 }
 
 #[test]
+fn a_restored_context_gets_the_draw_and_read_buffers_of_its_framebuffer_objects() {
+    let buffers = |framebuffer, draw, read| Command::FramebufferBuffers { framebuffer, draw, read };
+    let mut frozen = frozen_with(&[
+        Command::FramebufferCreate { framebuffer: 9 },
+        buffers(9, 0b0001, fb::READ_NONE),
+        buffers(9, 0b0101, fb::COLOR_ATTACHMENT0 + 2),
+        // A new object with the name of a deleted one has the buffers of a
+        // new object.
+        Command::FramebufferCreate { framebuffer: 10 },
+        buffers(10, 0b0010, fb::READ_NONE),
+        Command::FramebufferDestroy { framebuffer: 10 },
+        Command::FramebufferCreate { framebuffer: 10 },
+    ]);
+    let restore = control(SubmissionKind::ContextRestore, 1);
+    let set = |exec: &Executor<RecordingBackend>| -> Vec<Call> {
+        exec.backend().calls.iter().filter(|call| matches!(call, Call::FramebufferBuffers { .. })).cloned().collect()
+    };
+    let state = [Call::FramebufferBuffers { context: 1, framebuffer: 9, draw: 0b0101, read: fb::COLOR_ATTACHMENT0 + 2 }];
+    let mut exec = restored_from(&mut frozen);
+    assert_eq!(exec.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(set(&exec), state);
+    // The next checkpoint carries them again.
+    let mut again = restored_from(&mut exec);
+    assert_eq!(again.handle_record(&restore, &[]), Some(completion(CompletionKind::ContextReady, 1, 0, 0)));
+    assert_eq!(set(&again), state);
+}
+
+#[test]
 fn a_restored_context_gets_the_faces_of_its_cube_maps() {
     let (first, last) = (tex::CUBE_MAP_POSITIVE_X, tex::CUBE_MAP_NEGATIVE_Z);
     let face = |face, level, size, buffer| TextureImage {

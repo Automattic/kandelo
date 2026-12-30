@@ -28,11 +28,12 @@
 //! their parameters (one that is a BO sibling, and one whose every image
 //! `Image::of` takes, with the texels) and samplers with their parameters,
 //! up to `TEXTURE_RECORDS` for one context, renderbuffers that are BO
-//! siblings or have no storage, framebuffer objects and their attachments,
-//! the vertex array state, the texture and the sampler that each texture
-//! unit holds, the viewport, the clear color, the clear-time and draw-time
-//! state, and which surface and framebuffer object are bound. The stores
-//! and the texels of one context are at most `CONTENT_BYTES` together.
+//! siblings or have no storage, framebuffer objects with their attachments,
+//! their draw buffers and their read buffer, the vertex array state, the
+//! texture and the sampler that each texture unit holds, the viewport, the
+//! clear color, the clear-time and draw-time state, and which surface and
+//! framebuffer object are bound. The stores and the texels of one context
+//! are at most `CONTENT_BYTES` together.
 //!
 //! A program is made again from three things. The renderer keeps the two
 //! sources, on the shaders that stay attached to the program, and the
@@ -277,6 +278,9 @@ pub(crate) struct Carried {
     samplers: BTreeMap<u32, BTreeMap<u32, u32>>,
     /// The sampler that each texture unit holds, or 0.
     unit_samplers: [u32; draw::UNITS as usize],
+    /// The draw buffers and the read buffer that a `FramebufferBuffers` set,
+    /// by its framebuffer object.
+    buffers: BTreeMap<u32, (u32, u32)>,
 }
 
 impl Carried {
@@ -309,6 +313,7 @@ impl Carried {
             units: [None; draw::UNITS as usize],
             samplers: BTreeMap::new(),
             unit_samplers: [0; draw::UNITS as usize],
+            buffers: BTreeMap::new(),
         }
     }
 
@@ -563,6 +568,12 @@ impl Carried {
                 }
             }
             Command::SamplerBind { unit, sampler } => self.unit_samplers[unit as usize] = sampler,
+            Command::FramebufferBuffers { framebuffer, draw, read } => {
+                self.buffers.insert(framebuffer, (draw, read));
+            }
+            Command::FramebufferDestroy { framebuffer } => {
+                self.buffers.remove(&framebuffer);
+            }
 
             Command::SurfaceColor { .. }
             | Command::SurfaceBind { .. }
@@ -586,7 +597,6 @@ impl Carried {
             | Command::RenderbufferDestroy { .. }
             | Command::RenderbufferFromBo { .. }
             | Command::FramebufferCreate { .. }
-            | Command::FramebufferDestroy { .. }
             | Command::FramebufferAttach(_)
             | Command::FramebufferAttachLayer(_)
             | Command::FramebufferBind { .. }
@@ -612,8 +622,7 @@ impl Carried {
 
             Command::RenderbufferStorage { .. }
             | Command::RenderbufferStorageMultisample(_)
-            | Command::RenderbufferFromImage { .. }
-            | Command::FramebufferBuffers { .. } => self.unknown = true,
+            | Command::RenderbufferFromImage { .. } => self.unknown = true,
         }
     }
 
@@ -807,7 +816,7 @@ impl Carried {
         // An attach makes GL bind the framebuffer object, so its stream
         // lists the BO of each sibling of the object, with write access.
         for (&framebuffer, points) in &live.framebuffers.objects {
-            out.room(1 + points.len(), points.len());
+            out.room(2 + points.len(), points.len());
             for bo in points.iter().flatten().filter_map(sibling) {
                 out.entry(Entry::Bo { bo, access: KGPU_ACCESS_WRITE });
             }
@@ -816,6 +825,9 @@ impl Carried {
                 if let Some(point) = point {
                     out.command(point.attach(framebuffer, attachment));
                 }
+            }
+            if let Some(&(draw, read)) = self.buffers.get(&framebuffer) {
+                out.command(Command::FramebufferBuffers { framebuffer, draw, read });
             }
         }
         for (index, attrib) in (0..).zip(&self.attribs) {
