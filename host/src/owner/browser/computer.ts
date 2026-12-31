@@ -52,7 +52,6 @@ import {
   type BrowserPersistenceComputerLease,
 } from "./persistence-computer-lease";
 import { acquireBrowserPersistenceJournalLease, type BrowserPersistenceJournalLease } from "./persistence-journal-lease";
-import { maybeDecompressImage } from "../../vfs/vfs-image-transport";
 import type { ImageIntegrity } from "../../vfs/image-integrity";
 import { resolveImageOwnedLazyAsset } from "../../vfs/vfs-asset-group-reference";
 import { BrowserPcmDriver } from "../../audio/browser-pcm-driver";
@@ -248,29 +247,6 @@ async function fetchDefaultRootfsVfsImage(): Promise<ArrayBuffer> {
   return response.arrayBuffer();
 }
 
-/**
- * Decode a zstd-compressed VFS image (`rootfs.kandelo-disk`, `*.kandelo-disk`) into one
- * whole ordinary ArrayBuffer view; return any other image unchanged.
- *
- * The kernel's image reader takes decoded bytes — zstd is a host-side
- * transport codec — so the host decodes before the worker sees the image,
- * whichever entry point the caller used.
- */
-function decodeVfsImage(image: Uint8Array): Uint8Array {
-  const decoded = maybeDecompressImage(image);
-  if (decoded === image) return image;
-  if (
-    decoded.buffer instanceof ArrayBuffer &&
-    decoded.byteOffset === 0 &&
-    decoded.byteLength === decoded.buffer.byteLength
-  ) {
-    return decoded;
-  }
-  const whole = new Uint8Array(new ArrayBuffer(decoded.byteLength));
-  whole.set(decoded);
-  return whole;
-}
-
 function isWholeBuffer({ buffer, byteLength }: Uint8Array): boolean {
   return buffer instanceof ArrayBuffer && byteLength === buffer.byteLength;
 }
@@ -282,7 +258,7 @@ async function readImageSource(
     return { file: await referenceOpfsFile(from.file), integrity: from.integrity };
   }
   const bytes = from === "default" ? await fetchDefaultRootfsVfsImage() : from;
-  return { bytes: decodeVfsImage(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)) };
+  return { bytes: bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes) };
 }
 
 /** A computer in this page. */

@@ -24,7 +24,9 @@ export type InitMessage = StartMessage<MessagePort, BrowserPlatform>;
 export interface BrowserPlatform {
   /**
    * The computer's image: its bytes (what `KandeloImageFs.saveImage()` gives,
-   * or a decoded `.kandelo-disk`), or its file, which the kernel Worker opens.
+   * or a `.kandelo-disk`), or its file, which the kernel Worker opens.
+   * WHY only that Worker decompresses: it takes seconds for a large image, in
+   * which a page could not even draw.
    * Null if a saved computer's own disk has everything.
    */
   image: { bytes: Uint8Array } | { file: OpfsFileReference; integrity?: ImageIntegrity } | null;

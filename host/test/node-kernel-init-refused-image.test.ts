@@ -1,9 +1,15 @@
-import { existsSync, readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import type { Worker } from "node:worker_threads";
+import { zstdCompressSync } from "node:zlib";
+import { describe, expect, it, vi } from "vitest";
 
 import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { NodeComputer } from "../src/owner/node/computer";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
+import { maybeDecompressImage } from "../src/vfs/vfs-image-transport";
+
+// Counts what this thread decompresses. The kernel's Worker has its own module.
+vi.mock("../src/vfs/vfs-image-transport", { spy: true });
 
 /**
  * An image the kernel refuses fails init rather than booting a half-usable
@@ -72,4 +78,35 @@ describe("NodeComputer refuses an image the kernel rejects", () => {
     },
     30_000,
   );
+
+  it.skipIf(!haveKernel)("has the kernel's Worker decompress an image, and refuse a broken one", async () => {
+    const fs = KandeloImageFs.create();
+    fs.mkdir("/etc", 0o755);
+    fs.writeFile("/etc/hostname", new TextEncoder().encode("kandelo\n"), 0o644);
+    const image = new Uint8Array(zstdCompressSync(await fs.saveImage()));
+    const kernel = asArrayBuffer(new Uint8Array(readFileSync(kernelPath!)));
+    vi.mocked(maybeDecompressImage).mockClear();
+    // The caller keeps the image, and can start another computer from it.
+    const buffer = asArrayBuffer(image);
+    for (const from of [image, buffer, buffer]) {
+      const host = new NodeComputer();
+      try {
+        await host.start({ from, kernel });
+        expect(await host.readFileFromVfs("/etc/hostname")).toEqual(new TextEncoder().encode("kandelo\n"));
+      } finally {
+        await host.destroy();
+      }
+    }
+    const workers: Worker[] = [];
+    const noteWorker = (worker: Worker) => { workers.push(worker); };
+    process.on("worker", noteWorker);
+    try {
+      await expect(new NodeComputer().start({ from: image.subarray(0, 20), kernel })).rejects.toThrow(/zstd/);
+    } finally {
+      process.off("worker", noteWorker);
+    }
+    // The kernel's Worker and the supervisor. One that has ended has no number.
+    expect(workers.map(({ threadId }) => threadId)).toEqual([-1, -1]);
+    expect(maybeDecompressImage).not.toHaveBeenCalled();
+  }, 30_000);
 });
